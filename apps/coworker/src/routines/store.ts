@@ -91,7 +91,8 @@ export interface RoutineStore {
   /**
    * Stores the workspace's routine `id`'s sealed webhook secret (NIC-1973), or deletes it when
    * `sealed` is undefined. With `readsBody`, a run the webhook starts reads that request's body
-   * (NIC-1980). Returns false when the workspace has none by that number.
+   * (NIC-1980). Deletes the requests' bodies kept so far, so one sent with a replaced secret is
+   * never read (NIC-1981). Returns false when the workspace has none by that number.
    */
   setWebhook(
     platform: NewRoutine["platform"],
@@ -277,13 +278,28 @@ export function createRoutineStore(pool: pg.Pool): RoutineStore {
       return rowCount === 1;
     },
     async setWebhook(platform, workspaceId, id, sealed, readsBody = false) {
-      const { rowCount } = await pool.query(
-        `update coworker_routines set webhook_secret = $4, webhook_signed_at = null,
-           webhook_reads_body = $5
-         where platform = $1 and workspace_id = $2 and id = $3`,
-        [platform, workspaceId, id, sealed ?? null, sealed !== undefined && readsBody],
-      );
-      return rowCount === 1;
+      // Both or neither: a failed delete must not leave the secret replaced and its requests kept.
+      const client = await pool.connect();
+      try {
+        await client.query("begin");
+        const { rowCount } = await client.query(
+          `update coworker_routines set webhook_secret = $4, webhook_signed_at = null,
+             webhook_reads_body = $5
+           where platform = $1 and workspace_id = $2 and id = $3`,
+          [platform, workspaceId, id, sealed ?? null, sealed !== undefined && readsBody],
+        );
+        // A statement of its own, so it sees a request that was kept while the update waited.
+        if (rowCount === 1) {
+          await client.query("delete from coworker_routine_requests where routine_id = $1", [id]);
+        }
+        await client.query("commit");
+        return rowCount === 1;
+      } catch (error) {
+        await client.query("rollback").catch(() => undefined);
+        throw error;
+      } finally {
+        client.release();
+      }
     },
     async webhook(id) {
       const { rows } = await pool.query<{
