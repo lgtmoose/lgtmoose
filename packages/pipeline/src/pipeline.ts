@@ -260,6 +260,12 @@ export interface ReviewReport {
   held?: string;
   /** The open findings `summary` lists, by severity, for the check run's title. */
   openCounts: FindingCounts;
+  /**
+   * Why the run decided as it did, for the check run's title when no finding is open (NIC-1647):
+   * one of the summary's reasons, in plain text, and how many others the summary gives. On a
+   * request for changes, it's what blocks. Undefined when the summary gives none.
+   */
+  decisionReason?: { text: string; others: number };
   /** Whether the run reviewed only what changed since the last review. */
   kind: "full" | "incremental";
   /**
@@ -596,19 +602,22 @@ function namedCheckParts(checks: readonly SettledCheck[] | undefined): {
   shouldFix: number;
   rows: readonly SettledCheck[];
   reasons: string[];
+  /** The first of `reasons` that blocks the merge, if any does. */
+  blockingReason: string | undefined;
 } {
   const rows = checks ?? [];
-  const reasons = rows.flatMap((check) => {
-    if (check.effect === "none") return [];
+  const reasonOf = (check: SettledCheck) => {
     const how = check.result === "fail" ? "failed" : "was inconclusive";
     const counts = check.effect === "blocking" ? "which blocks the merge" : "which is a should-fix";
-    return [`check ${check.name} ${how}, ${counts} (see Checks)`];
-  });
+    return `check ${check.name} ${how}, ${counts} (see Checks)`;
+  };
+  const blocking = rows.filter((check) => check.effect === "blocking");
   return {
-    blocking: rows.filter((check) => check.effect === "blocking").length,
+    blocking: blocking.length,
     shouldFix: rows.filter((check) => check.effect === "should_fix").length,
     rows,
-    reasons,
+    reasons: rows.filter((check) => check.effect !== "none").map(reasonOf),
+    blockingReason: blocking[0] === undefined ? undefined : reasonOf(blocking[0]),
   };
 }
 
@@ -2713,6 +2722,10 @@ export async function finishReview(
     },
     config,
   );
+  const verifyReason =
+    verifyBlocking > 0
+      ? `${verifyBlocking === 1 ? "a failed verify scenario blocks" : `${verifyBlocking} failed verify scenarios block`} the merge: raised by a verify run with verify.blocking: true, see its comment`
+      : undefined;
   const reasons = [
     ...(decision.outcome === "skipped" ? ["the PR's head moved during the run"] : []),
     ...(failedBatches > 0 ? [failedBatchesText(failedBatches, failedFiles)] : []),
@@ -2723,7 +2736,7 @@ export async function finishReview(
     waitingBatches === 0 &&
     unreviewed.length === 0 &&
     options.spendCap === undefined
-      ? ["the review of this commit was incomplete, and this run only rechecked fix claims"]
+      ? ["the review of this commit was incomplete, and this run only decided again"]
       : []),
     ...(waitingBatches > 0
       ? [
@@ -2752,17 +2765,17 @@ export async function finishReview(
         ]
       : []),
     ...checks.reasons,
-    ...(verifyBlocking > 0
-      ? [
-          `${verifyBlocking === 1 ? "a failed verify scenario blocks" : `${verifyBlocking} failed verify scenarios block`} the merge: raised by a verify run with verify.blocking: true, see its comment`,
-        ]
-      : []),
+    ...(verifyReason === undefined ? [] : [verifyReason]),
     ...((options.heldResolutions ?? 0) > 0
       ? [
           `${options.heldResolutions === 1 ? "a resolved review thread still counts" : `${options.heldResolutions} resolved review threads still count`}: a blocking or protected finding counts as resolved only when someone other than the PR's author, with write access, resolves it`,
         ]
       : []),
   ];
+  // What blocks first: a failed batch, say, comes before it in the summary but only holds approval.
+  const blockingReason =
+    decision.event === "REQUEST_CHANGES" ? (checks.blockingReason ?? verifyReason) : undefined;
+  const mainReason = blockingReason ?? reasons[0];
   const coverage = runCoverage(prepared, options);
   const summaryInput: SummaryInput = {
     headSha: pr.headSha,
@@ -2856,6 +2869,14 @@ export async function finishReview(
       humanApproval,
     ),
     openCounts: countFindings(open),
+    ...(mainReason === undefined
+      ? {}
+      : {
+          decisionReason: {
+            text: typeof mainReason === "string" ? mainReason : mainReason.text,
+            others: reasons.length - 1,
+          },
+        }),
     kind: prepared.kind,
     posted,
     escalated,

@@ -251,7 +251,13 @@ export function countsNote(
   listed: readonly Pick<AgentFinding, "severity" | "source" | "status">[],
 ): string | undefined {
   if (decision === undefined) return undefined;
-  const open = listed.filter((finding) => isOwnFinding(finding) && finding.status !== "outdated");
+  // The decision counts a verify finding only when it's blocking (NIC-1399).
+  const open = listed.filter(
+    (finding) =>
+      isOwnFinding(finding) &&
+      finding.status !== "outdated" &&
+      (finding.source !== "verify" || finding.severity === "blocking"),
+  );
   const of = (severity: AgentFinding["severity"]) =>
     open.filter((finding) => finding.severity === severity).length;
   const more =
