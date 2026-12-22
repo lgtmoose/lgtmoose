@@ -66,10 +66,10 @@ async function refreshed(
   try {
     fresh = await deps.refresh(client, grant, deps.now());
   } catch (error) {
-    if (!(error instanceof SourceAuthError)) throw error;
     // Another worker may have refreshed it first, which spends the refresh token this one sent.
     const current = await usableReplacement(deps, personId, source, grant);
     if (current === undefined) {
+      if (!(error instanceof SourceAuthError)) throw error;
       console.warn("coworker: a source refused to refresh a grant; its person must connect again", {
         source,
       });
