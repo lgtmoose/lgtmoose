@@ -22,7 +22,7 @@ export {
   type FileStatus,
   type ReviewDiff,
 } from "./diff.js";
-export { GitError } from "./exec.js";
+export { GitError, withoutRepoEnv } from "./exec.js";
 export { importLines, languageOf } from "./imports.js";
 export {
   parsePatch,
