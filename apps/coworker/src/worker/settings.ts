@@ -55,7 +55,8 @@ export const TURN_QUEUE_OPTIONS = {
 const FIXED = {
   slack: { timeoutMs: 10_000, usersMaxAgeMs: 60_000, maxThreadMessages: 50, maxMessageChars: 4000 },
   maxToolResultChars: 20_000,
-  previewIntervalMs: 1000,
+  // `chat.update` is limited per minute across the workspace, and every running turn shares it.
+  previewIntervalMs: 3000,
   previewSettleMs: 2000,
   queue: TURN_QUEUE_OPTIONS,
   heartbeatMs: 15_000,

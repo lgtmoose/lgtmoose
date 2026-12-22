@@ -55,8 +55,16 @@ export interface ChatPoster {
    *
    * Not covered: a request the adapter gave up on that Slack still applies later, after the next
    * update. That preview holds only what the thread could read when the turn started.
+   *
+   * A `draft` is a preview a later update replaces, so the adapter may drop it when the chat limits
+   * how often it may call; any other update waits for the limit to pass, within the adapter's bound.
    */
-  update(channelId: string, messageId: string, message: SlackReply | WorkingMessage): Promise<void>;
+  update(
+    channelId: string,
+    messageId: string,
+    message: SlackReply | WorkingMessage,
+    kind?: "draft",
+  ): Promise<void>;
   /** Sends messages to the account by DM, in order. */
   dm(account: ChatAccount, messages: readonly SlackReply[]): Promise<void>;
 }
@@ -363,7 +371,7 @@ async function answer(
     minIntervalMs: deps.previewIntervalMs,
     now,
     show: (preview) =>
-      deps.poster.update(job.channelId, workingId, workingMessage(job.messageId, preview)),
+      deps.poster.update(job.channelId, workingId, workingMessage(job.messageId, preview), "draft"),
   });
 
   let outcome;

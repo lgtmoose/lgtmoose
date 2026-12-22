@@ -2,7 +2,17 @@ import type { ChatAccount } from "../../contracts/index.js";
 import type { SlackReply } from "../../links/index.js";
 import type { WorkingMessage } from "../../reply/index.js";
 import type { ChatPoster, ThreadRef } from "../../turn/index.js";
-import type { SlackCall } from "./web.js";
+import { SlackApiError, type SlackCall } from "./web.js";
+
+/** The longest one request waits in all, when Slack limits how often the coworker may call. */
+export const RATE_LIMIT_WAIT_MS = 15_000;
+/** The wait when Slack names none. */
+const DEFAULT_RETRY_SECONDS = 1;
+
+export interface SlackPosterOptions {
+  readonly sleep?: (ms: number) => Promise<void>;
+  readonly now?: () => number;
+}
 
 /**
  * The turn runner's `ChatPoster` on Slack (NIC-1423).
@@ -15,14 +25,49 @@ import type { SlackCall } from "./web.js";
  *   that can show.
  * - `dm` opens the DM with `conversations.open` and posts each message in order.
  *
+ * When Slack answers 429 it did nothing with the request, so it is sent again after the wait Slack
+ * asks for, up to `RATE_LIMIT_WAIT_MS` in all (NIC-2061). A draft isn't: it is dropped, and so is
+ * every draft until that wait is over, which leaves Slack's limit to the finished replies.
+ *
  * Messages go as built: each already carries its blocks, and the reply turns link previews off.
  */
-export function createSlackPoster(call: SlackCall): ChatPoster {
+export function createSlackPoster(call: SlackCall, options: SlackPosterOptions = {}): ChatPoster {
+  const sleep =
+    options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const now = options.now ?? Date.now;
   const queues = new Map<string, Promise<unknown>>();
+  /** Until when Slack asked for no more `chat.update`, so drafts aren't sent. */
+  let noDraftsUntil = 0;
+
+  const send: SlackCall = async (method, body) => {
+    let waited = 0;
+    for (;;) {
+      try {
+        return await call(method, body);
+      } catch (error) {
+        const wait = rateLimitWait(error);
+        if (wait === undefined) throw error;
+        if (method === "chat.update") noDraftsUntil = now() + wait;
+        if (waited + wait > RATE_LIMIT_WAIT_MS) throw error;
+        waited += wait;
+        await sleep(wait);
+      }
+    }
+  };
+  const sendDraft = async (body: Readonly<Record<string, unknown>>): Promise<void> => {
+    if (now() < noDraftsUntil) return;
+    try {
+      await call("chat.update", body);
+    } catch (error) {
+      const wait = rateLimitWait(error);
+      if (wait !== undefined) noDraftsUntil = now() + wait;
+      throw error;
+    }
+  };
 
   return {
     async post(thread: ThreadRef, message: SlackReply | WorkingMessage): Promise<string> {
-      const result = await call<{ ts?: unknown }>("chat.postMessage", {
+      const result = await send<{ ts?: unknown }>("chat.postMessage", {
         channel: thread.channelId,
         thread_ts: thread.threadId,
         ...message,
@@ -31,13 +76,20 @@ export function createSlackPoster(call: SlackCall): ChatPoster {
       return result.ts;
     },
 
-    update(channelId: string, messageId: string, message: SlackReply | WorkingMessage) {
+    update(
+      channelId: string,
+      messageId: string,
+      message: SlackReply | WorkingMessage,
+      kind?: "draft",
+    ) {
       const key = `${channelId}:${messageId}`;
+      const body = { channel: channelId, ts: messageId, ...message };
       const previous = queues.get(key) ?? Promise.resolve();
       const sent = previous
         .catch(() => undefined)
-        .then(() => call("chat.update", { channel: channelId, ts: messageId, ...message }))
-        .then(() => undefined);
+        .then(async () => {
+          await (kind === "draft" ? sendDraft(body) : send("chat.update", body));
+        });
       queues.set(key, sent);
       // Forget the message once its last update settles, so the map doesn't grow.
       void sent
@@ -49,15 +101,21 @@ export function createSlackPoster(call: SlackCall): ChatPoster {
     },
 
     async dm(account: ChatAccount, messages: readonly SlackReply[]): Promise<void> {
-      const opened = await call<{ channel?: { id?: unknown } }>("conversations.open", {
+      const opened = await send<{ channel?: { id?: unknown } }>("conversations.open", {
         users: account.userId,
       });
       const channel = opened.channel?.id;
       if (typeof channel !== "string")
         throw new Error("Slack conversations.open returned no channel");
       for (const message of messages) {
-        await call("chat.postMessage", { channel, ...message });
+        await send("chat.postMessage", { channel, ...message });
       }
     },
   };
+}
+
+/** How long a 429 asks to wait, in milliseconds, or undefined for any other failure. */
+function rateLimitWait(error: unknown): number | undefined {
+  if (!(error instanceof SlackApiError) || error.code !== "ratelimited") return undefined;
+  return (error.retryAfter ?? DEFAULT_RETRY_SECONDS) * 1000;
 }

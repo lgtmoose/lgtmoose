@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import { noticeReply } from "../../reply/index.js";
-import { createSlackPoster, type SlackCall } from "./index.js";
+import { createSlackPoster, SlackApiError, type SlackCall } from "./index.js";
+import { RATE_LIMIT_WAIT_MS } from "./poster.js";
 
 function recorder(answer: (method: string, body: Record<string, unknown>) => Promise<unknown>) {
   const log: Array<{ method: string; body: Record<string, unknown> }> = [];
@@ -11,6 +12,66 @@ function recorder(answer: (method: string, body: Record<string, unknown>) => Pro
   }) as SlackCall;
   return { call, log };
 }
+
+/** A Slack that answers 429 to each request the script says, and the clock the poster waits on. */
+function limited(retryAfter: (method: string, at: number) => number | undefined) {
+  let clock = 0;
+  const { call, log } = recorder(async (method) => {
+    const wait = retryAfter(method, clock);
+    if (wait !== undefined) throw new SlackApiError(method, "ratelimited", wait);
+    return { ok: true, ts: "9.9", channel: { id: "D1" } };
+  });
+  const poster = createSlackPoster(call, {
+    now: () => clock,
+    sleep: async (ms) => {
+      clock += ms;
+    },
+  });
+  const sent = () => log.map((entry) => `${entry.method} ${String(entry.body.text)}`);
+  return { poster, sent, clock: () => clock, tick: (ms: number) => (clock += ms) };
+}
+
+describe("a Slack that limits requests (NIC-2061)", () => {
+  it("waits as long as Slack asks, then delivers the update, the thread post and the DM", async () => {
+    const seen = new Set<string>();
+    // The first request to each method is refused.
+    const { poster, sent, clock } = limited((method) =>
+      seen.has(method) ? undefined : (seen.add(method), 3),
+    );
+    await poster.update("C1", "5.0", noticeReply("answer"));
+    await expect(
+      poster.post({ channelId: "C1", threadId: "1.0" }, noticeReply("part two")),
+    ).resolves.toBe("9.9");
+    await poster.dm({ platform: "slack", workspaceId: "T1", userId: "U1" }, [noticeReply("dm")]);
+    expect(sent()).toEqual([
+      "chat.update answer",
+      "chat.update answer",
+      "chat.postMessage part two",
+      "chat.postMessage part two",
+      "conversations.open undefined",
+      "conversations.open undefined",
+      "chat.postMessage dm",
+    ]);
+    expect(clock()).toBe(9000);
+  });
+
+  it("gives up once the waits would pass its bound", async () => {
+    const { poster, clock } = limited(() => 6);
+    await expect(poster.update("C1", "5.0", noticeReply("answer"))).rejects.toThrow("ratelimited");
+    expect(clock()).toBeLessThanOrEqual(RATE_LIMIT_WAIT_MS);
+  });
+
+  it("drops drafts until the wait is over, and never resends one", async () => {
+    const { poster, sent, tick } = limited((_method, at) => (at < 5000 ? 5 : undefined));
+    const draft = (text: string) => poster.update("C1", "5.0", noticeReply(text), "draft");
+    await expect(draft("one")).rejects.toThrow("ratelimited");
+    await draft("two");
+    expect(sent()).toEqual(["chat.update one"]);
+    tick(5000);
+    await draft("three");
+    expect(sent()).toEqual(["chat.update one", "chat.update three"]);
+  });
+});
 
 describe("createSlackPoster", () => {
   it("posts in the thread and returns the message's ts", async () => {
