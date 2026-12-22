@@ -3,7 +3,12 @@ import { describe, expect, it } from "vitest";
 import { CLOSED_CHECK_MARKER, annotationsFor, queuedCheckExternalId } from "./check-run.js";
 import { MAX_MARKER_LENGTH, SUMMARY_MARKER_ROOM } from "@lgtmoose/summary";
 import { GitHubClient, GitHubError } from "./github.js";
-import { GitHubPoster, changesRequestedBefore, dismissalMessage } from "./poster.js";
+import {
+  DismissalError,
+  GitHubPoster,
+  changesRequestedBefore,
+  dismissalMessage,
+} from "./poster.js";
 import { buildReview, reviewMarkerComment } from "./review.js";
 import { ShadowPoster } from "./shadow.js";
 import { fakeCheckRunsApi, fakeFetch, fileDiff, finding } from "./testing/fixtures.js";
@@ -801,15 +806,29 @@ describe("GitHubPoster", () => {
       );
     });
 
-    it("throws when GitHub refuses one, for the caller to log", async () => {
-      const fake = fakeFetch([
-        { status: 200, body: reviewsOf() },
-        { status: 403, body: { message: "Resource not accessible by integration" } },
-      ]);
-      const github = new GitHubClient({ token: async () => TOKEN, fetch: fake.fetch });
-      const p = new GitHubPoster(github, { appSlug: async () => "lgtmoose" });
-      await expect(p.dismissChangesRequested(PULL, 9)).rejects.toThrow("HTTP 403");
-    });
+    it.each([
+      { refused: "the first", before: [], dismissed: [], failed: 5 },
+      { refused: "a later one", before: [{ status: 200, body: {} }], dismissed: [5], failed: 7 },
+    ])(
+      "stops when GitHub refuses $refused, and says which were dismissed (NIC-1859)",
+      async ({ before, dismissed, failed }) => {
+        const fake = fakeFetch([
+          { status: 200, body: reviewsOf() },
+          ...before,
+          { status: 403, body: { message: "Resource not accessible by integration" } },
+        ]);
+        const github = new GitHubClient({ token: async () => TOKEN, fetch: fake.fetch });
+        const p = new GitHubPoster(github, { appSlug: async () => "lgtmoose" });
+        const error = await p.dismissChangesRequested(PULL, 9).catch((e: unknown) => e);
+        expect(error).toBeInstanceOf(DismissalError);
+        const { cause, message } = error as DismissalError;
+        expect(error).toMatchObject({ dismissed, failed });
+        expect(cause).toBeInstanceOf(GitHubError);
+        expect(cause).toMatchObject({ status: 403, message });
+        // The list, the ones dismissed and the refused one: nothing after it.
+        expect(fake.calls).toHaveLength(2 + dismissed.length);
+      },
+    );
 
     it("dismisses nothing without the new review's ID or the App's slug", async () => {
       const { poster: p, calls } = poster([]);

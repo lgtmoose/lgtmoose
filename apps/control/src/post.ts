@@ -54,6 +54,7 @@ import {
   type ReviewReport,
 } from "@lgtmoose/pipeline";
 import {
+  DismissalError,
   GitHubError,
   annotationsFor,
   buildReview,
@@ -3425,6 +3426,9 @@ async function postRun(
     } catch (error) {
       deps.log("our earlier request for changes not dismissed", {
         runId,
+        ...(error instanceof DismissalError
+          ? { dismissed: error.dismissed, failed: error.failed }
+          : {}),
         error: error instanceof Error ? error.message : String(error),
       });
     }
