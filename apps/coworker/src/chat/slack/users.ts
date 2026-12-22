@@ -51,8 +51,6 @@ export const MAX_SINGLE_READS = 50;
 const LIST_PAGE = 500;
 /** The most `users.list` pages one listing reads. Slack allows about 20 a minute. */
 export const MAX_LIST_PAGES = 10;
-/** A listing this close to `maxAgeMs` is read again, so it can't expire during one audience read. */
-const LISTING_MARGIN_MS = 10_000;
 
 /**
  * Reads users with `users.info` (NIC-1504), keeping each answer for `maxAgeMs`. A lookup that
@@ -61,7 +59,8 @@ const LISTING_MARGIN_MS = 10_000;
  *
  * Slack limits `users.info` to about 100 calls a minute, so a large channel's members are read with
  * `prefetch` first (NIC-2062). It pages `users.list` and keeps the accounts for `maxAgeMs` too, for
- * every turn that uses this object. Workers running at the same time each read their own.
+ * every turn that uses this object. The worker makes one object each time it wakes, so questions
+ * minutes, or a worker, apart each list again.
  */
 export function createSlackUsers(call: SlackCall, options: SlackUsersOptions): SlackDirectory {
   const now = options.now ?? Date.now;
@@ -103,13 +102,14 @@ export function createSlackUsers(call: SlackCall, options: SlackUsersOptions): S
       get: (userId) => {
         const user =
           listed !== undefined && isFresh(listed.at) ? listed.users.get(userId) : undefined;
-        return fresh(userId) ?? (user === undefined ? get(userId) : Promise.resolve(user));
+        return user === undefined ? get(userId) : Promise.resolve(user);
       },
     },
 
     async prefetch(userIds) {
       if (userIds.length <= MAX_SINGLE_READS) return;
-      if (listed?.complete === true && isFresh(listed.at - LISTING_MARGIN_MS)) return;
+      // Read again at half its age: one audience read, or a listing that fails, must not outlast it.
+      if (listed?.complete === true && isFresh(listed.at - options.maxAgeMs / 2)) return;
       listing ??= list().finally(() => {
         listing = undefined;
       });

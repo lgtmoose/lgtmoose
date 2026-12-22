@@ -130,11 +130,11 @@ describe("a large channel (NIC-2062)", () => {
     await users.get("W0");
     clock = 3000;
     await Promise.all([read(), read()]);
-    clock = 52_000;
+    clock = 32_000;
     await expect(read()).resolves.toHaveLength(300);
     expect(count("users.list")).toBe(2);
     expect(count("users.info")).toBe(1);
-    clock = 53_000;
+    clock = 33_000;
     await read();
     expect(count("users.list")).toBe(4);
   });
