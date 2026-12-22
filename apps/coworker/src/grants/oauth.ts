@@ -6,6 +6,7 @@ import {
   selectClientAuthMethod,
   startAuthorization,
 } from "@modelcontextprotocol/sdk/client/auth.js";
+import { InvalidClientError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
 import type {
   AuthorizationServerMetadata,
   OAuthClientInformationFull,
@@ -42,6 +43,20 @@ export class SourceAuthError extends Error {
     super(message);
     this.name = "SourceAuthError";
   }
+}
+
+/** The source no longer knows the coworker's registration (`invalid_client`): register again. */
+export class SourceClientError extends SourceAuthError {
+  constructor() {
+    super("The source doesn't know the coworker's registration any more.");
+    this.name = "SourceClientError";
+  }
+}
+
+/** Whether the registration's client secret has expired, or will by `at`. A 0 means it never does. */
+export function clientSecretExpired({ client }: SourceClient, at: Date): boolean {
+  const expires = client.client_secret_expires_at ?? 0;
+  return client.client_secret !== undefined && expires > 0 && expires * 1000 <= at.getTime();
 }
 
 /** How long one request to an authorization server may take. */
@@ -199,7 +214,8 @@ export async function finishSignIn(
       ...(source.resource === undefined ? {} : { resource: new URL(source.resource) }),
       fetchFn: timed(doFetch),
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof InvalidClientError) throw new SourceClientError();
     throw new SourceAuthError("The source refused the sign-in.");
   }
   return grantFrom(tokens, now);

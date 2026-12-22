@@ -21,9 +21,11 @@ import {
 import { errorText } from "../deployed.js";
 import {
   beginSignIn,
+  clientSecretExpired,
   openValue,
   sealValue,
   SourceAuthError,
+  SourceClientError,
   type Grant,
   type GrantStore,
   type SourceClient,
@@ -310,6 +312,16 @@ async function afterSource(request: AdminRequest, deps: ConnectDeps): Promise<Ad
   } catch (error) {
     if (!(error instanceof SourceAuthError)) throw error;
     console.error(`coworker: a sign-in to ${target.source} failed:`, error.message);
+    if (error instanceof SourceClientError) {
+      const callback = url(request, CONNECT_ROUTES.callback);
+      try {
+        await sourceClient(deps, target.source, serverUrl, callback, target.clientId);
+      } catch (failure) {
+        if (!(failure instanceof SourceAuthError)) throw failure;
+        console.error(`coworker: couldn't register at ${target.source} again:`, failure.message);
+      }
+      return failed(`${label} didn't recognise the coworker any more. ${START_AGAIN}`, clear);
+    }
     return failed(`${label} refused the sign-in, so nothing was connected.`, clear);
   }
   try {
@@ -333,16 +345,26 @@ async function afterSource(request: AdminRequest, deps: ConnectDeps): Promise<Ad
 
 /**
  * The source's registration, made once and reused. A registration for another redirect URI, from
- * before the coworker moved, is replaced, or the source would refuse every sign-in.
+ * before the coworker moved, is replaced, or the source would refuse every sign-in. So is one the
+ * source refused (`refusedId`), or whose client secret ends before this sign-in does (NIC-2068).
+ * People who signed in with the replaced registration connect again once their access runs out.
  */
 async function sourceClient(
   deps: ConnectDeps,
   name: string,
   serverUrl: URL,
   redirectUri: string,
+  refusedId?: string,
 ): Promise<SourceClient> {
   const stored = await deps.clients.get(name, serverUrl.href);
-  if (stored?.client.redirect_uris.includes(redirectUri) === true) return stored;
+  const signInEnds = new Date(deps.now().getTime() + SIGN_IN_MINUTES * 60_000);
+  if (
+    stored?.client.redirect_uris.includes(redirectUri) === true &&
+    stored.client.client_id !== refusedId &&
+    !clientSecretExpired(stored, signInEnds)
+  ) {
+    return stored;
+  }
   const registered = await deps.register(serverUrl, redirectUri);
   await deps.clients.put(name, serverUrl.href, registered);
   return registered;

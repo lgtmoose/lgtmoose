@@ -6,6 +6,7 @@ import { SignInError, type SignedInPerson } from "../admin/slack-sign-in.js";
 import {
   GRANT_KEY_BYTES,
   SourceAuthError,
+  SourceClientError,
   type Grant,
   type SourceClient,
 } from "../grants/index.js";
@@ -257,6 +258,49 @@ describe("handleConnect", () => {
     const { location } = await toSource(connect);
     expect(connect.register).toHaveBeenCalledTimes(1);
     expect(location.searchParams.get("client_id")).toBe("client-2");
+  });
+
+  it("registers again once the stored registration's client secret has expired (NIC-2068)", async () => {
+    const seconds = Math.floor(NOW.getTime() / 1000);
+    const secret = (expires: number): SourceClient => {
+      const known = client("client-1");
+      return {
+        ...known,
+        client: { ...known.client, client_secret: "s", client_secret_expires_at: expires },
+      };
+    };
+    for (const [expires, registrations] of [
+      [0, 0],
+      [seconds + 86_400, 0],
+      [seconds + 60, 1],
+      [seconds - 1, 1],
+    ] as const) {
+      const { deps: connect } = deps({ clients: clientStore(secret(expires)) });
+      await toSource(connect);
+      expect(connect.register).toHaveBeenCalledTimes(registrations);
+    }
+  });
+
+  it("registers again after the source refuses the registration, so the next connect works (NIC-2068)", async () => {
+    const finish = vi.fn(async (source: SourceClient) => {
+      if (source.client.client_id === "client-1") throw new SourceClientError();
+      return GRANT;
+    });
+    const { deps: connect, stored } = deps({ finish });
+    const connectOnce = async () => {
+      const { state, cookies } = await toSource(connect);
+      return handleConnect(
+        request(CONNECT_ROUTES.callback, `state=${state}&code=c`, cookies),
+        connect,
+      );
+    };
+    const refused = await connectOnce();
+    expect(refused.status).toBe(400);
+    expect(refused.body).toContain("/coworker connect");
+    expect(connect.register).toHaveBeenCalledTimes(1);
+    expect((await connectOnce()).status).toBe(200);
+    expect(connect.register).toHaveBeenCalledTimes(1);
+    expect(stored).toHaveLength(1);
   });
 
   it("shows a fixed message when the source can't be registered", async () => {

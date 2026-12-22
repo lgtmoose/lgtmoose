@@ -8,6 +8,7 @@ import {
   registerSource,
   revokeGrant,
   SourceAuthError,
+  SourceClientError,
   type SourceClient,
 } from "./index.js";
 
@@ -295,6 +296,20 @@ describe("refreshing a grant", () => {
     });
     const token = servers.requests.find((r) => r.url.endsWith("/token"));
     expect(new URLSearchParams(token?.body).get("refresh_token")).toBe("rt-old");
+  });
+
+  it("tells a source that forgot the coworker's registration from a refused sign-in (NIC-2068)", async () => {
+    const finish = (status: number, error: string) =>
+      finishSignIn(
+        source,
+        "code",
+        "verifier",
+        redirectUri,
+        now,
+        fakeServers({ tokenStatus: status, tokens: { error } }).doFetch,
+      );
+    await expect(finish(401, "invalid_client")).rejects.toThrow(SourceClientError);
+    await expect(finish(400, "invalid_grant")).rejects.not.toThrow(SourceClientError);
   });
 
   it("reports a refused refresh, and a grant without a refresh token, as SourceAuthError", async () => {
