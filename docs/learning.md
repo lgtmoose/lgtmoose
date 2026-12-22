@@ -8,7 +8,7 @@ Memory writes are the main way an attacker could steer a reviewer, so who may wr
 
 ## Where learnings come from
 
-- **`@lgtmoose learn: <text>`** in a PR comment. Tags narrow or widen it: `[path <glob>]`, `[org]`, `[kind <kind>]`, `[category <name>]`. See [Commands](commands.md).
+- **`@lgtmoose learn: <text>`** in a PR comment. Tags narrow or widen it: `[path <glob>]`, `[org]`, `[kind <kind>]`, `[category <name>]`, each at most once. A comment that repeats one, such as two `[path]` tags, is refused with a reply naming the tag, and nothing is stored: send one learning per path. See [Commands](commands.md).
 - **The repository's review history.** A bootstrap reads past code review comments and proposes the team's rules. They are always pending until a person approves them. See [Starting with your history](#starting-with-your-history).
 - **A declined finding.** When a person declines a finding in a reply and the reply judge sees a general rule in their reason, it proposes a learning on their behalf. When it sees no rule, it offers one line instead: reply `@lgtmoose remember` in the thread to stop raising findings like it in this repository.
 - **Repeated rejections.** See [Learning from outcomes](#learning-from-outcomes).

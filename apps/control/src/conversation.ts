@@ -27,6 +27,7 @@ import {
   helpText,
   learningProposal,
   parseCommands,
+  repeatedTagReply,
   type Command,
 } from "./commands.js";
 import { decisionChangedBy, type NamedCheckStore } from "./named-checks.js";
@@ -1154,7 +1155,10 @@ function learningDeps(context: Context): LearningDeps {
 }
 
 async function learnCommand(context: Context, text: string): Promise<Outcome> {
-  const result = await proposeLearning(learningDeps(context), learningProposal(text), {
+  const proposal = learningProposal(text);
+  if ("repeatedTag" in proposal)
+    return { ok: false, reply: repeatedTagReply(proposal.repeatedTag) };
+  const result = await proposeLearning(learningDeps(context), proposal, {
     repo: context.job.repo,
     pr: context.job.prNumber,
     // A review's ID isn't a comment ID, so a learning from a review body records none.
