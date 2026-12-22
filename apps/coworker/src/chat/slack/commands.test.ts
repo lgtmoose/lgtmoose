@@ -31,6 +31,14 @@ import {
   NO_SOURCES_TEXT,
   connectLinkText,
   disconnectedText,
+  FOLLOWUPS_ALREADY_OFF_TEXT,
+  FOLLOWUPS_ALREADY_ON_TEXT,
+  FOLLOWUPS_CHANNEL_OFF_TEXT,
+  FOLLOWUPS_DIRECT_TEXT,
+  FOLLOWUPS_OFF_TEXT,
+  FOLLOWUPS_ON_TEXT,
+  FOLLOWUPS_REFUSED_TEXT,
+  FOLLOWUPS_USAGE_TEXT,
   forgetConfirmText,
   sourceUsageText,
   spendReportText,
@@ -80,6 +88,7 @@ function deps(options: { admins?: string[]; fail?: boolean } = {}) {
   const switches: string[] = [];
   const allowed: string[] = [];
   const onChannels = new Set(["C-on"]);
+  const followUps = new Set<string>();
   const pausedChannels = new Set(["C-public"]);
   const wasPrivate = new Set(["C-was-private"]);
   let paused = false;
@@ -90,6 +99,7 @@ function deps(options: { admins?: string[]; fail?: boolean } = {}) {
     switches,
     allowed,
     onChannels,
+    followUps,
     deps: {
       signingSecret: secret,
       now: () => now,
@@ -134,6 +144,18 @@ function deps(options: { admins?: string[]; fail?: boolean } = {}) {
           if (options.fail) throw new Error("no database in this test");
           switches.push(`off ${channelId}`);
           return onChannels.delete(channelId);
+        },
+      },
+      followUps: {
+        turnOn: async (channelId: string) => {
+          if (!onChannels.has(channelId)) return "channel-off" as const;
+          if (followUps.has(channelId)) return "already-on" as const;
+          followUps.add(channelId);
+          return "on" as const;
+        },
+        turnOff: async (channelId: string) => {
+          if (options.fail) throw new Error("no database in this test");
+          return followUps.delete(channelId);
         },
       },
       pauseSwitch: {
@@ -244,6 +266,40 @@ describe("handleSlackCommands (NIC-1633)", () => {
     expect(await say("U-admin", "on", "D1", "directmessage")).toBe(DIRECT_SWITCH_TEXT);
     expect(await say("U-admin", "off", "G1", "mpdm-ana--ben-1")).toBe(DIRECT_SWITCH_TEXT);
     expect(switches).toHaveLength(4);
+  });
+
+  it("lets an admin turn follow-ups on and off in a channel the coworker is on in (NIC-1982)", async () => {
+    const { deps: d, followUps } = deps();
+    const say = async (user: string, text: string, channel = "C-on", name = "general") =>
+      replyText(
+        await handleSlackCommands(
+          signed({
+            command: "/coworker",
+            text,
+            user_id: user,
+            channel_id: channel,
+            channel_name: name,
+          }),
+          d,
+        ),
+      );
+    expect(await say("U-other", "followups on")).toBe(FOLLOWUPS_REFUSED_TEXT);
+    expect(await say("U-admin", "followups on", "C-new")).toBe(FOLLOWUPS_CHANNEL_OFF_TEXT);
+    expect(await say("U-admin", "followups on", "D1", "directmessage")).toBe(FOLLOWUPS_DIRECT_TEXT);
+    expect(await say("U-admin", "followups")).toBe(FOLLOWUPS_USAGE_TEXT);
+    expect([...followUps]).toEqual([]);
+
+    expect(await say("U-admin", "followups on")).toBe(FOLLOWUPS_ON_TEXT);
+    expect(await say("U-admin", "Followups ON")).toBe(FOLLOWUPS_ALREADY_ON_TEXT);
+    expect(await say("U-other", "followups off")).toBe(FOLLOWUPS_REFUSED_TEXT);
+    expect([...followUps]).toEqual(["C-on"]);
+    expect(await say("U-admin", "followups off")).toBe(FOLLOWUPS_OFF_TEXT);
+    expect(await say("U-admin", "followups off")).toBe(FOLLOWUPS_ALREADY_OFF_TEXT);
+
+    // Turning the coworker off ends them too.
+    await say("U-admin", "followups on");
+    await say("U-admin", "off");
+    expect([...followUps]).toEqual([]);
   });
 
   it("lets an admin lift the pause in the channel they run allow in (NIC-1673)", async () => {

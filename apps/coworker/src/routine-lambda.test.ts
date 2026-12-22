@@ -2,6 +2,7 @@ import type pg from "pg";
 import { describe, expect, it } from "vitest";
 
 import { SlackApiError } from "./chat/slack/index.js";
+import { FOLLOWUP_OFFER } from "./followups/index.js";
 import { createRoutineHandler, type RoutineDeps } from "./routine-lambda.js";
 import { RUN_BUDGET_MS } from "./routines/index.js";
 
@@ -13,6 +14,9 @@ const env = {
   COWORKER_CHAT_SECRET_ARN: "arn:chat",
   COWORKER_CONFIG: JSON.stringify({ monthlyCapUsd: 40 }),
 };
+
+/** The id of a question asked two hours and ten minutes before `now`. */
+const question = String(now.getTime() / 1000 - 130 * 60);
 
 const routineRow = {
   id: "7",
@@ -40,6 +44,8 @@ function deps(
     slack?: Record<string, unknown>;
     /** What the routine has spent this month (NIC-1978). */
     spentUsd?: number;
+    /** A channel that is due for follow-ups (NIC-1982), told of them two hours and a bit ago. */
+    followUps?: boolean;
     /** Header posts Slack rate-limits before one goes through. */
     rateLimited?: number;
   } = {},
@@ -51,6 +57,9 @@ function deps(
   let ended = false;
   let claimed = false;
   let limited = options.rateLimited ?? 0;
+  const followUps = options.followUps
+    ? [{ channel_id: "C7", announced_at: new Date("2027-01-04T05:00:00.000Z") }]
+    : [];
   const query = async (text: string) => {
     queries.push(text.replace(/\s+/g, " ").trim());
     if (text.includes("routine_id = $1")) {
@@ -64,6 +73,10 @@ function deps(
     }
     if (text.includes("coworker_pauses")) {
       return { rows: options.paused ? [{ paused_by: "U-admin", paused_at: now }] : [] };
+    }
+    if (text.includes("update coworker_followups set checked_at")) {
+      const channel = followUps.shift();
+      return { rows: channel === undefined ? [] : [channel], rowCount: 0 };
     }
     if (text.includes("coworker_channel_states")) {
       if (options.channelRow === false) return { rows: [], rowCount: 0 };
@@ -94,6 +107,10 @@ function deps(
       async <T>(method: string, body: Record<string, unknown>) => {
         posts.push({ token, method, body });
         if (method === "conversations.info") return { ok: true, channel: options.slack ?? {} } as T;
+        if (method === "conversations.history") {
+          const asked = { ts: question, user: "U1", text: "Who owns billing?" };
+          return { ok: true, messages: [asked] } as T;
+        }
         if (limited > 0) {
           limited -= 1;
           throw new SlackApiError(method, "ratelimited", 0);
@@ -116,6 +133,38 @@ function deps(
 }
 
 describe("the routine scheduler Lambda (NIC-1961)", () => {
+  it("offers on an unanswered question after the routines, in its thread (NIC-1982)", async () => {
+    const d = deps({ due: false, followUps: true });
+    await createRoutineHandler(d.deps)();
+    expect(d.posts.map(({ method, body }) => ({ method, body }))).toEqual([
+      { method: "conversations.info", body: { channel: "C7" } },
+      {
+        method: "conversations.history",
+        body: {
+          channel: "C7",
+          oldest: String(Date.parse("2027-01-04T05:00:00.000Z") / 1000),
+          latest: String(now.getTime() / 1000),
+          limit: 200,
+        },
+      },
+      {
+        method: "chat.postMessage",
+        body: { channel: "C7", text: FOLLOWUP_OFFER, thread_ts: question },
+      },
+    ]);
+  });
+
+  it("doesn't fail the pass when follow-ups fail (NIC-1982)", async () => {
+    const d = deps({ due: false, followUps: true });
+    const failing: RoutineDeps = {
+      ...d.deps,
+      slackCall: () => async (method) => {
+        throw new SlackApiError(method, "internal_error");
+      },
+    };
+    expect(await createRoutineHandler(failing)()).toMatchObject({ failed: 0 });
+  });
+
   it("posts a due routine's header with the bot token, queues its run, wakes a worker and closes its pool", async () => {
     const d = deps();
     expect(await createRoutineHandler(d.deps)()).toEqual({

@@ -8,7 +8,14 @@ import {
   slackChannel,
   type SlackCall,
 } from "./chat/slack/index.js";
-import { awsDeps, openDatabase, readRequiredSecret, type DeployedDeps } from "./deployed.js";
+import {
+  awsDeps,
+  errorText,
+  openDatabase,
+  readRequiredSecret,
+  type DeployedDeps,
+} from "./deployed.js";
+import { createFollowUpStore, sendFollowUps, type ChannelMessage } from "./followups/index.js";
 import { readRoutineSpend } from "./model/index.js";
 import { createChannelPauses, createPauseSwitch } from "./pause/index.js";
 import { createTurnQueue } from "./queue/index.js";
@@ -51,7 +58,8 @@ export interface RoutineDeps extends DeployedDeps {
  * database and chat secrets before it claims anything, so a secret it can't read or use throws
  * and claims nothing; the next minute's run tries again. A routine already claimed isn't run
  * twice. A pass in which any run couldn't start throws after the others have started, so the
- * function's error alarm fires. Each run opens and closes its own pool.
+ * function's error alarm fires. After the routines, it sends ambient follow-ups (NIC-1982,
+ * `sendFollowUps`); one that fails is logged and never fails the pass. Each run opens and closes its own pool.
  */
 export function createRoutineHandler(deps: RoutineDeps) {
   return async (_event?: unknown, context?: LambdaContext): Promise<SchedulerResult> => {
@@ -114,6 +122,36 @@ export function createRoutineHandler(deps: RoutineDeps) {
         timeLeft: () => deadline - Date.now(),
         sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
       });
+      try {
+        const followUps = await sendFollowUps({
+          store: createFollowUpStore(pool),
+          paused: async () => (await pause.state()) !== undefined,
+          shared: async (channelId) => (await channelOf(channelId)).shared,
+          history: async (channel, since) => {
+            const read = await slack<{ messages?: ChannelMessage[] }>("conversations.history", {
+              channel,
+              oldest: String(since.getTime() / 1000),
+              latest: String(deps.now().getTime() / 1000),
+              limit: 200,
+            });
+            return read.messages ?? [];
+          },
+          post: async (channel, text, threadId) => {
+            await slack("chat.postMessage", {
+              channel,
+              text,
+              ...(threadId === undefined ? {} : { thread_ts: threadId }),
+            });
+          },
+          now: () => deps.now(),
+          timeLeft: () => deadline - Date.now(),
+        });
+        if (followUps.offered + followUps.failed > 0) {
+          console.log("coworker: sent follow-ups", followUps);
+        }
+      } catch (error) {
+        console.error("coworker: follow-ups failed", errorText(error));
+      }
       if (result.started + result.skipped + result.failed > 0) {
         console.log("coworker: ran the routine scheduler", result);
       }

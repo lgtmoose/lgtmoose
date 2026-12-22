@@ -1,4 +1,5 @@
 import { LINK_MINUTES } from "../../connect/handler.js";
+import type { FollowUpStore } from "../../followups/index.js";
 import type { SpendReport } from "../../model/index.js";
 import type { ChannelPauses, PauseSwitch, WritesOff, WritesSwitch } from "../../pause/index.js";
 import {
@@ -39,6 +40,8 @@ export interface SlackCommandDeps extends SlackHandlerDeps {
    * the opt-in (NIC-1687), which `/coworker on` and `/coworker off` turn on and off there.
    */
   readonly channelPauses: Pick<ChannelPauses, "allow" | "turnOn" | "turnOff">;
+  /** Ambient follow-ups (NIC-1982), which `/coworker followups on` and `off` switch in a channel. */
+  readonly followUps: Pick<FollowUpStore, "turnOn" | "turnOff">;
   /**
    * The writes-off switch (NIC-1900), which `/coworker writes off` and `/coworker writes on` turn
    * off and on, everywhere or for one of `sources` (the configured sources' names). Undefined, the
@@ -117,6 +120,7 @@ export const HELP_TEXT =
   "Try `/coworker spend` to see this month's spend, or `/coworker spend csv` for a CSV by DM (admins only). " +
   "Admins can stop me everywhere with `/coworker pause` and turn me back on with `/coworker resume`. " +
   "I answer only in channels an admin has turned on: an admin runs `/coworker on` in a channel to turn me on there, and `/coworker off` to turn me off. DMs always work. " +
+  "Admins can have me offer help on unanswered questions in a channel with `/coworker followups on`. " +
   "If I'm paused in a channel because it was made public, an admin can run `/coworker allow` there. " +
   "For a privacy request, an admin runs `/coworker export @person` for what I keep about someone, or `/coworker forget @person` to delete it. " +
   "To let me read a custom source as you, run `/coworker connect <source>`, and `/coworker disconnect <source>` to stop. " +
@@ -191,6 +195,22 @@ export const TURNED_OFF_TEXT =
   "I'm off in this channel now: I won't answer here until an admin runs `/coworker on`. Answers already being written finish.";
 export const ALREADY_OFF_TEXT = "I wasn't on in this channel, so nothing changed.";
 export const DIRECT_SWITCH_TEXT = "DMs are always on, so there's nothing to turn on or off here.";
+
+export const FOLLOWUPS_REFUSED_TEXT =
+  "Only the coworker's admins can turn follow-ups on or off in a channel.";
+export const FOLLOWUPS_USAGE_TEXT =
+  "Use `/coworker followups on` or `/coworker followups off` in a channel. When they're on, I look for questions there that nobody has answered and offer once to help. They're off unless an admin turns them on.";
+export const FOLLOWUPS_ON_TEXT =
+  "Follow-ups are on in this channel. I'll post a message here to say so in the next few minutes, and then read new messages for questions nobody has answered. I never read a channel shared with another workspace this way.";
+export const FOLLOWUPS_ALREADY_ON_TEXT =
+  "Follow-ups were already on in this channel, so nothing changed.";
+export const FOLLOWUPS_OFF_TEXT =
+  "Follow-ups are off in this channel. I read messages here only when someone mentions me.";
+export const FOLLOWUPS_ALREADY_OFF_TEXT =
+  "Follow-ups weren't on in this channel, so nothing changed.";
+export const FOLLOWUPS_CHANNEL_OFF_TEXT =
+  "I'm off in this channel, so follow-ups can't be on. Run `/coworker on` here first.";
+export const FOLLOWUPS_DIRECT_TEXT = "Follow-ups work only in channels, not in DMs.";
 
 export const SPEND_EXPORT_QUEUED_TEXT =
   "I'll send you this month's spend as a CSV by DM in a moment.";
@@ -384,12 +404,42 @@ export async function handleSlackCommands(
     }[result];
     return ephemeral(enabled ? reply : `${reply} ${STILL_OFF_TEXT}`);
   }
+  if (verb === "followups") {
+    if (!admin) return ephemeral(FOLLOWUPS_REFUSED_TEXT);
+    const turned = words[1]?.toLowerCase();
+    if (words.length !== 2 || (turned !== "on" && turned !== "off")) {
+      return ephemeral(FOLLOWUPS_USAGE_TEXT);
+    }
+    const channelId = form.get("channel_id") ?? "";
+    if (channelId === "" || isDirect(channelId, form.get("channel_name") ?? "")) {
+      return ephemeral(FOLLOWUPS_DIRECT_TEXT);
+    }
+    const turnOff = async () =>
+      (await deps.followUps.turnOff(channelId)) ? ("off" as const) : ("already-off" as const);
+    const outcome = await (turned === "on" ? deps.followUps.turnOn(channelId) : turnOff());
+    if (outcome === "on" || outcome === "off") {
+      console.warn(`coworker: an admin turned follow-ups ${outcome} in a channel`, {
+        channel: channelId,
+        by: userId,
+      });
+    }
+    const replies = {
+      on: FOLLOWUPS_ON_TEXT,
+      "already-on": FOLLOWUPS_ALREADY_ON_TEXT,
+      "channel-off": FOLLOWUPS_CHANNEL_OFF_TEXT,
+      off: FOLLOWUPS_OFF_TEXT,
+      "already-off": FOLLOWUPS_ALREADY_OFF_TEXT,
+    };
+    return ephemeral(replies[outcome]);
+  }
   if (text === "on" || text === "off") {
     if (!admin) return ephemeral(SWITCH_REFUSED_TEXT);
     const channelId = form.get("channel_id") ?? "";
     if (channelId === "" || isDirect(channelId, form.get("channel_name") ?? "")) {
       return ephemeral(DIRECT_SWITCH_TEXT);
     }
+    // Follow-ups end with the coworker there, so turning it on again doesn't bring them back.
+    if (text === "off") await deps.followUps.turnOff(channelId);
     const changed =
       text === "on"
         ? await deps.channelPauses.turnOn(channelId, userId)

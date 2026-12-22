@@ -4,7 +4,7 @@ What the LGTMoose coworker reads when someone asks it something, what it keeps a
 
 ## What it reads
 
-The coworker reads only when someone asks it: a mention in a channel, or a DM. First it reads:
+The coworker reads when someone asks it, with a mention in a channel or a DM, and in a channel where an admin turned on [follow-ups](#follow-ups). When someone asks, it first reads:
 
 - the asker's Slack profile: their email, to find them in the people list, and whether they are a guest or from another workspace;
 - the channel's details: whether it is private, and whether it is shared with another workspace.
@@ -17,6 +17,12 @@ It reads these before it checks whether an admin turned it on in the channel. So
 It reuses a profile it read for up to a minute, only in memory while the worker runs, and never stores it in its database.
 
 The question and its thread go to the model provider for that turn (`coworker.model.provider`: Anthropic's API or Amazon Bedrock), under that provider's terms. A tool the model calls gets the arguments the model gives it. The coworker's own database and logs never hold the text. A write it holds for approval keeps the arguments the model gave, which can quote it (`coworker.writes`).
+
+### Follow-ups
+
+Follow-ups are off unless an admin (`coworker.admins`) runs `/coworker followups on` in a channel the coworker is on in. The coworker then posts a message there to say so. From that message on, it reads the channel's new messages about every half hour, as `conversations.history` returns them: at most the latest 200, and none older than a day. It looks for a question that has waited two hours with no reply, reaction or message from someone else soon after, and offers once, in the question's thread, to help. It makes at most three offers a day in a channel.
+
+Plain rules pick the question, so no message text goes to a model, and none is stored or logged. It answers only when someone then mentions it, as with any question. It never reads a channel shared with another workspace this way, nor one it is off or paused in, and it doesn't read replies in threads, except those also sent to the channel. `/coworker followups off` or `/coworker off` stops it.
 
 ## The notice
 
@@ -43,6 +49,8 @@ In its database:
 | Routines           | A prompt an admin set to run on a schedule, the admin's Slack user id as its creator, and its workspace and channel                 | Until an admin deletes it with `/coworker routine delete`, or forgets its creator; Slack deactivating its creator only pauses it |
 | Routine webhooks   | A routine's webhook secret, encrypted with the grant key, and when a request was last accepted and last started a run               | Until an admin turns the webhook off with `/coworker routine webhook <number> off`, or the routine is deleted                    |
 | Webhook requests   | The body of a request that started a routine, only for a routine an admin lets read them. It holds whatever the calling system sent | About a day, at most two, or until the routine is deleted                                                                        |
+
+For [follow-ups](#follow-ups) it also keeps which channels have them on, and the ids of the messages it offered on, for about two days. Neither names a person.
 
 A daily job deletes and blanks rows as they age.
 

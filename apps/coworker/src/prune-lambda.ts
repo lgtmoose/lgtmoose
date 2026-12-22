@@ -2,6 +2,7 @@ import { coworkerSchema } from "@lgtmoose/config";
 
 import { prunePendingActions, pruneWriteTombstones } from "./approvals/index.js";
 import { awsDeps, openDatabase, readRequiredSecret, type DeployedDeps } from "./deployed.js";
+import { pruneFollowUpOffers } from "./followups/index.js";
 import { pruneGatewayRecords, type PruneResult } from "./gateway/index.js";
 import { forgetOldSpendAskers } from "./model/index.js";
 import { pruneTurnQueue, type TurnQueuePruneResult } from "./queue/index.js";
@@ -22,7 +23,8 @@ export interface PruneDeps extends DeployedDeps {
  * `expires_at` is more than `coworker.auditRetentionDays` ago, as long as the audit row of the
  * call that held each is kept (`prunePendingActions`, NIC-1890), and the tombstones forget left of
  * such writes on the same schedule (`pruneWriteTombstones`, NIC-1902), then deletes webhook request
- * bodies more than a day old (`pruneRoutineRequests`, NIC-1980). It runs on a schedule; a failure throws,
+ * bodies more than a day old (`pruneRoutineRequests`, NIC-1980) and
+ * follow-up offers more than two days old (`pruneFollowUpOffers`, NIC-1982). It runs on a schedule; a failure throws,
  * so Lambda retries the run and its error metric counts it, and tomorrow's run deletes what this
  * one left. Each run opens and closes its own pool.
  */
@@ -34,6 +36,7 @@ export function createPruneHandler(deps: PruneDeps) {
       pendingActions: number;
       writeTombstones: number;
       routineRequests: number;
+      followUpOffers: number;
     }
   > => {
     const env = deps.env;
@@ -67,6 +70,7 @@ export function createPruneHandler(deps: PruneDeps) {
         retentionDays: auditRetentionDays,
       });
       const routineRequests = await pruneRoutineRequests(pool, { now });
+      const followUpOffers = await pruneFollowUpOffers(pool, { now });
       const result = {
         ...gateway,
         turnQueue,
@@ -74,6 +78,7 @@ export function createPruneHandler(deps: PruneDeps) {
         pendingActions,
         writeTombstones,
         routineRequests,
+        followUpOffers,
       };
       console.log("coworker: pruned old records", result);
       return result;
