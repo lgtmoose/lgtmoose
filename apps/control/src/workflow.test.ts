@@ -53,6 +53,7 @@ import {
   coveringReviews,
   markerRun,
   post,
+  reasonTitle,
   reviewMarker,
   type PostAttempt,
 } from "./post.js";
@@ -3147,6 +3148,15 @@ describe("later runs", { timeout: 30_000 }, () => {
     expect(promptOf(h, prepared.runId)).not.toContain("src/total.ts");
   });
 
+  it("cuts a title's reason to one plain line that fits GitHub's limit (NIC-1647)", () => {
+    expect(reasonTitle("Changes requested", { text: "check `a`\nfailed\u202e", others: 1 })).toBe(
+      "Changes requested: check 'a' failed (and 1 more reason)",
+    );
+    const long = reasonTitle("Reviewed, not approved", { text: "word ".repeat(100), others: 12 });
+    expect(long.length).toBeLessThanOrEqual(255);
+    expect(long).toMatch(/word… \(and 12 more reasons\)$/);
+  });
+
   // NIC-1639: the summary, the review body and the check run lead with the decision and counts,
   // and an incremental run says it read only the changes since the last reviewed commit.
   it("says what each run covered, with the open findings' counts", async () => {
@@ -5358,6 +5368,11 @@ describe("later runs", { timeout: 30_000 }, () => {
         reviewed: true,
       });
       expect(checks(h)).toEqual(["success", "failure"]);
+      // No finding is open, so the title says what blocks instead (NIC-1647).
+      expect(shadowRecords(h.objects, "check-run").at(-1)).toMatchObject({
+        title:
+          "Changes requested: a failed verify scenario blocks the merge: raised by a verify run with verify.blocking: true, see its comment",
+      });
       expect(h.runs.pr.statusLabel).toBeDefined();
       expect(h.runs.pr.statusLabel).not.toBe(approved);
       expect(String(shadowRecords(h.objects, "summary-comment").at(-1)?.body)).toContain(
@@ -7301,6 +7316,12 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       const first = await checked(h, 1);
       expect(first.manifest?.checks?.index).toBeDefined();
       expect(first.posted).toMatchObject({ event: "REQUEST_CHANGES" });
+      // No finding is open, so the title names the check (NIC-1647).
+      expect(shadowRecords(h.objects, "check-run").at(-1)).toMatchObject({
+        conclusion: "failure",
+        title:
+          "Changes requested: check migration-rollback failed, which blocks the merge (see Checks)",
+      });
       // The head's result is reused: no checks batch, and nothing else to do.
       const { prepared } = await checked(h, 2, claimsOnlyJob);
       expect(prepared.batches).toEqual([]);

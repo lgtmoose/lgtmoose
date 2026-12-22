@@ -11,6 +11,7 @@ import {
 } from "@lgtmoose/config";
 import {
   isMoneyOrSecurity,
+  plainLine,
   type Finding,
   type FindingBlocker,
   type FindingPlace,
@@ -61,7 +62,7 @@ import {
   type MarkedReview,
   type PullRef,
 } from "@lgtmoose/poster";
-import { openFindingsText, syncStatusLabel, type ProviderUsage } from "@lgtmoose/summary";
+import { clip, openFindingsText, syncStatusLabel, type ProviderUsage } from "@lgtmoose/summary";
 import { z } from "zod";
 import {
   UNCHECKED_CREDENTIALS_NOTICE,
@@ -412,12 +413,29 @@ export interface PostOutput {
   reviewed: boolean;
 }
 
-/** The check run's title, before the open findings' counts (`checkTitle`). */
+/** The check run's title, before the open findings' counts or the reason (`checkTitle`). */
 const CHECK_TITLE: Record<ReviewEvent, string> = {
   APPROVE: "Approved",
   COMMENT: "Reviewed, not approved",
   REQUEST_CHANGES: "Changes requested",
 };
+
+/** Longest reason in the check run's title: GitHub takes 255 characters in all. */
+const TITLE_REASON_LENGTH = 200;
+
+/**
+ * The check run's title with a reason instead of counts (NIC-1647). A title is plain text, so
+ * the reason isn't escaped as Markdown: it's made one line and cut, and the count of other
+ * reasons always fits after it.
+ */
+export function reasonTitle(
+  decision: string,
+  reason: NonNullable<ReviewReport["decisionReason"]>,
+): string {
+  const text = clip(plainLine(reason.text), TITLE_REASON_LENGTH);
+  if (reason.others === 0) return `${decision}: ${text}`;
+  return `${decision}: ${text} (and ${reason.others} more ${reason.others === 1 ? "reason" : "reasons"})`;
+}
 
 /** The check run's title for a large PR's run that waits for a full review (NIC-1643). */
 const WAITING_FOR_FULL_REVIEW_TITLE = "Approval waits for a full review";
@@ -3155,6 +3173,21 @@ async function postRun(
       return WAITING_ON_AUTHOR_TITLE;
     }
     // With the open findings' counts (NIC-1639), such as "Changes requested: 2 blocking findings".
+    // With none open, a decision that isn't an approval gives its reason instead (NIC-1647): a
+    // failed named check, a ticket gap or a verify result counts but is no open finding.
+    const { blocking, should_fix, nit } = report.openCounts;
+    const reason = report.decisionReason;
+    const waits =
+      decision.holds.includes("full_review_required") ||
+      decision.holds.includes("human_approval_required");
+    if (
+      blocking + should_fix + nit === 0 &&
+      decision.event !== "APPROVE" &&
+      !waits &&
+      reason !== undefined
+    ) {
+      return reasonTitle(CHECK_TITLE[decision.event], reason);
+    }
     let title = CHECK_TITLE[decision.event];
     if (decision.holds.includes("full_review_required")) title = WAITING_FOR_FULL_REVIEW_TITLE;
     if (decision.holds.includes("human_approval_required")) title = WAITING_FOR_PERSON_TITLE;

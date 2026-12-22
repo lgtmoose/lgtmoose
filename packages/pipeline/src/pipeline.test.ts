@@ -937,7 +937,8 @@ describe("prepareReview and finishReview with earlier runs", () => {
     const { repo, prepare } = await setUp();
     const prepared = await prepare({});
     const index = prepared.jobs[0]?.index ?? 0;
-    const said = "the review of this commit was incomplete";
+    // Whatever the run did (a fix-claim recheck, an override, a verify result: NIC-1648).
+    const said = "the review of this commit was incomplete, and this run only decided again";
     const ran = [{ index, findings: [], transcriptKeys: [] }];
     const before = await finishReview(repo, prepared, ran, headSha, {
       reviewedBefore: { complete: false },
@@ -1156,6 +1157,43 @@ describe("prepareReview and finishReview with earlier runs", () => {
       ],
     });
     expect(unfinished.decision.event).toBe("REQUEST_CHANGES");
+  });
+
+  it("gives the reason behind the decision, and how many others there are (NIC-1647)", async () => {
+    const { repo, prepare } = await setUp();
+    const prepared = await prepare({});
+    const clean = [{ index: 0, findings: [], transcriptKeys: [] }];
+    const check = (name: string, effect: "blocking" | "should_fix") => ({
+      name,
+      instruction: "A migration has a rollback.",
+      mode: effect === "blocking" ? ("error" as const) : ("warning" as const),
+      result: "fail" as const,
+      reason: "No down migration.",
+      overridden: false,
+      effect,
+    });
+    const warning = check("changelog", "should_fix");
+    const error = check("api-contract", "blocking");
+    const reasonOf = async (options: Parameters<typeof finishReview>[4], batches = clean) =>
+      (await finishReview(repo, prepared, batches, headSha, options)).decisionReason;
+
+    expect(await reasonOf({})).toBeUndefined();
+    expect(await reasonOf({ checks: [warning] })).toEqual({
+      text: "check changelog failed, which is a should-fix (see Checks)",
+      others: 0,
+    });
+    // What requests changes comes before a failed batch and a warning, which only hold approval.
+    const failed = await finishReview(repo, prepared, [], headSha, { checks: [warning, error] });
+    expect(failed.decision).toMatchObject({ event: "REQUEST_CHANGES", conclusion: "failure" });
+    expect(failed.summary).toMatch(/1 batch failed[^]*check changelog[^]*check api-contract/);
+    expect(failed.decisionReason).toEqual({
+      text: "check api-contract failed, which blocks the merge (see Checks)",
+      others: 2,
+    });
+    expect((await reasonOf({ checks: [warning], verifyBlocking: 1 }))?.text).toMatch(
+      /^a failed verify scenario blocks the merge/,
+    );
+    expect((await reasonOf({}, []))?.text).toMatch(/^1 batch failed/);
   });
 
   it("shows only keys, levels and counts of a public repository's tickets", async () => {
