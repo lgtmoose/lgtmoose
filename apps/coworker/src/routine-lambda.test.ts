@@ -81,8 +81,8 @@ function deps(
     if (text.includes("coworker_pauses")) {
       return { rows: options.paused ? [{ paused_by: "U-admin", paused_at: now }] : [] };
     }
-    if (text.includes("select was_private")) {
-      return { rows: [{ was_private: options.madePublic === true }], rowCount: 1 };
+    if (text.includes("select was_private or")) {
+      return { rows: [{ paused: options.madePublic === true }], rowCount: 1 };
     }
     if (text.includes("coworker_channel_states")) {
       if (options.channelRow === false) return { rows: [], rowCount: 0 };

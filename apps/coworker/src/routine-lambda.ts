@@ -135,7 +135,7 @@ export function createRoutineHandler(deps: RoutineDeps) {
             if (archived) throw new SlackApiError("conversations.info", "is_archived");
             if (shared || orgShared) return false;
             // A question here would pause the channel, so an offer could only be refused.
-            return visibility !== "public" || !(await channels.wasPrivate(channelId));
+            return visibility !== "public" || !(await channels.pausedOncePublic(channelId));
           },
           channelGone,
           history: async (channel, since) => {

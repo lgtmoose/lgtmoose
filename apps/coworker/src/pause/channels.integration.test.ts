@@ -42,6 +42,7 @@ describe.skipIf(adminUrl === undefined)("the per-channel pause on Postgres (NIC-
     // Made public: paused from this question, and it stays paused.
     expect((await pauses.observe("C1", "public")).paused).toBe(true);
     expect((await pauses.observe("C1", "public")).paused).toBe(true);
+    expect(await pauses.pausedOncePublic("C1")).toBe(true);
     // Made private again while paused: still paused.
     expect((await pauses.observe("C1", "private")).paused).toBe(true);
 
@@ -57,9 +58,9 @@ describe.skipIf(adminUrl === undefined)("the per-channel pause on Postgres (NIC-
     await pauses.turnOn("C4", "U-admin");
     expect((await pauses.observe("C4", "private")).paused).toBe(false);
     // Made public, and an admin allows it before the next question.
-    expect(await pauses.wasPrivate("C4")).toBe(true);
+    expect(await pauses.pausedOncePublic("C4")).toBe(true);
     expect((await pauses.allow("C4")).result).toBe("cleared");
-    expect(await pauses.wasPrivate("C4")).toBe(false);
+    expect(await pauses.pausedOncePublic("C4")).toBe(false);
     expect((await pauses.observe("C4", "public")).paused).toBe(false);
     expect((await pauses.allow("C4")).result).toBe("none");
 
