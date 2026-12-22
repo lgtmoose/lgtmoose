@@ -16,6 +16,7 @@ import { renderBatchFile, type BatchFile } from "./diff.js";
 import {
   FAIL_FAST_SEVERITY,
   renderConventions,
+  renderDirectoryConventions,
   renderPullRequest,
   renderRulePacks,
   TEST_FINDING_SEVERITY,
@@ -60,6 +61,8 @@ export interface VerifierPromptInput {
   comments?: readonly PullRequestComment[];
   /** Convention files, read by the caller (see `readConventionFiles`). */
   conventions: readonly ConventionFile[];
+  /** Convention files from the directories above the cited files. Left out when there are none. */
+  directoryConventions?: readonly ConventionFile[];
   /** The rule packs the reviewer used, so convention and rule findings can be checked. */
   rulePacks: readonly RulePack[];
   /** The findings for this run (see `verifierRuns`). */
@@ -161,11 +164,13 @@ export function buildVerifierPrompt(input: VerifierPromptInput): string {
   const cited = new Set(input.targets.map((target) => target.finding.path));
   const diffs = input.files.filter((entry) => cited.has(entry.file.path)).map(renderBatchFile);
   const count = input.targets.length;
+  const directoryConventions = renderDirectoryConventions(input.directoryConventions ?? []);
   return `${[
     ROLE,
     renderRulePacks(input.rulePacks),
     renderConventions(input.conventions),
     renderPullRequest(input.pr, input.comments ?? []),
+    ...(directoryConventions === undefined ? [] : [directoryConventions]),
     [
       "# Findings to verify",
       `This run has ${count} finding${count === 1 ? "" : "s"}. Give a verdict for each.`,

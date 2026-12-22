@@ -1,3 +1,4 @@
+import { posix } from "node:path";
 import { reviewerOutputSchema } from "@lgtmoose/core";
 import { z } from "zod";
 import type { ConventionFile } from "./conventions.js";
@@ -30,6 +31,12 @@ export interface ReviewerPromptInput {
   comments?: readonly PullRequestComment[];
   /** Convention file contents, read by the caller (see `readConventionFiles`). */
   conventions: readonly ConventionFile[];
+  /**
+   * Convention files from the directories above this batch's files (see
+   * `readDirectoryConventionsAt`). They differ per batch, so they go in its own part. Left out
+   * when there are none.
+   */
+  directoryConventions?: readonly ConventionFile[];
   /** Rule packs, in order (see `selectRulePacks`). */
   rulePacks: readonly RulePack[];
   /**
@@ -243,6 +250,22 @@ export function renderConventions(files: readonly ConventionFile[]): string {
   ].join("\n\n");
 }
 
+/** Convention files of single directories, each named with its directory. Undefined when none. */
+export function renderDirectoryConventions(files: readonly ConventionFile[]): string | undefined {
+  if (files.length === 0) return undefined;
+  return [
+    "# Directory conventions",
+    "Each of these convention files applies only to the files under its directory.",
+    ...files.map((file) =>
+      wrapUntrusted("convention_file", file.text, {
+        path: file.path,
+        directory: posix.dirname(file.path),
+        truncated: file.truncated === true ? "true" : undefined,
+      }),
+    ),
+  ].join("\n\n");
+}
+
 export function renderPullRequest(
   pr: PullRequestInfo,
   comments: readonly PullRequestComment[],
@@ -383,7 +406,7 @@ export interface ReviewerPromptParts {
    */
   shared: string;
   /**
-   * This batch only: its learnings, the inline comments on its files, and its diff last.
+   * This batch only: its directories' convention files, its learnings, the inline comments on its files, and its diff last.
    */
   prompt: string;
 }
@@ -399,6 +422,7 @@ export function buildReviewerParts(input: ReviewerPromptInput): ReviewerPromptPa
   const general = comments.filter((comment) => comment.path === undefined);
   const inline = comments.filter((comment) => comment.path !== undefined);
   // Per batch, so after everything the batches share and before the diff.
+  const directoryConventions = renderDirectoryConventions(input.directoryConventions ?? []);
   const learnings = renderLearnings(input.learnings ?? []);
   const inlineComments = renderInlineComments(inline);
   const ci = renderCiSignals(input.ci ?? []);
@@ -413,6 +437,7 @@ export function buildReviewerParts(input: ReviewerPromptInput): ReviewerPromptPa
       ...(generated === undefined ? [] : [generated]),
     ].join("\n\n"),
     prompt: `${[
+      ...(directoryConventions === undefined ? [] : [directoryConventions]),
       ...(learnings === undefined ? [] : [learnings]),
       ...(inlineComments === undefined ? [] : [inlineComments]),
       renderDiff(input.batch),

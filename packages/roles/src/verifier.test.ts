@@ -66,6 +66,18 @@ describe("buildVerifierPrompt", () => {
     expect(buildVerifierPrompt(input)).toMatchSnapshot();
   });
 
+  it("adds the directory conventions before the findings, and nothing when there are none", () => {
+    const directoryConventions = [{ path: "src/AGENTS.md", text: "Totals are in cents.\n" }];
+    const prompt = buildVerifierPrompt({ ...input, directoryConventions });
+    const at = prompt.indexOf("# Directory conventions");
+    expect(at).toBeGreaterThan(prompt.indexOf("# Pull request"));
+    expect(at).toBeLessThan(prompt.indexOf("# Findings to verify"));
+    expect(prompt).toContain('path="src/AGENTS.md" directory="src"');
+    expect(buildVerifierPrompt({ ...input, directoryConventions: [] })).toBe(
+      buildVerifierPrompt(input),
+    );
+  });
+
   it("shows only the diffs of files the findings cite", () => {
     const prompt = buildVerifierPrompt(input);
     expect(prompt).toContain('path="src/total.ts"');

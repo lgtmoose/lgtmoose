@@ -487,6 +487,112 @@ describe("runReview", () => {
     expect(prompts[0]).not.toContain("## Rule pack: generic");
   });
 
+  describe("with convention files in directories", () => {
+    /** A PR of 20 files, 10 in each of two packages: a batch for each, then the root's files. */
+    async function twoPackages(base: Record<string, string>): Promise<void> {
+      await git(work, "checkout", "--quiet", "main");
+      baseSha = await commit({ "README.md": "Shop.\n", ...base }, "packages");
+      await git(work, "checkout", "--quiet", "-b", "packages");
+      const files = ["a", "b"].flatMap((name) =>
+        Array.from({ length: 10 }, (_, i) => [
+          `packages/${name}/src/file-${i}.ts`,
+          `export const ${name}${i} = ${i};\n`,
+        ]),
+      );
+      headSha = await commit(Object.fromEntries(files), "files");
+    }
+
+    it("sends each only to the batches with a file under it, after the shared part", async () => {
+      await twoPackages({});
+      const plain = deps();
+      await runReview(plain.deps, OPTIONS);
+      await git(work, "checkout", "--quiet", "main");
+      await git(work, "branch", "--quiet", "-D", "packages");
+      await twoPackages({
+        "packages/a/AGENTS.md": "Package a uses cents.\n",
+        "packages/a/CLAUDE.md": "Use pnpm.\n",
+        "packages/b/REVIEW.md": "Package b uses dollars.\n",
+        "packages/c/AGENTS.md": "Package c is not touched.\n",
+      });
+      const { deps: d, prompts, shared, systems } = deps();
+      const report = await runReview(d, OPTIONS);
+
+      expect(prompts).toHaveLength(2);
+      // What every batch shares is the same text as without the files, so the cache still works.
+      expect(shared).toEqual(plain.shared);
+      expect(shared[0]).toBeDefined();
+      expect(systems).toEqual(plain.systems);
+      const [a, b] = prompts;
+      expect(a).toContain("Package a uses cents.");
+      expect(a).not.toContain("Package b uses dollars.");
+      expect(b).toContain("Package b uses dollars.");
+      expect(b).not.toContain("Package a uses cents.");
+      expect(prompts.join()).not.toContain("Package c");
+      // After its own block, each prompt is what it was.
+      prompts.forEach((prompt, i) => {
+        expect(prompt.startsWith("# Directory conventions")).toBe(true);
+        expect(prompt.endsWith(plain.prompts[i] ?? "missing")).toBe(true);
+      });
+      expect(report.summary).toContain("Convention files skipped as copies");
+      expect(report.summary).toContain("packages/a/CLAUDE.md");
+    });
+
+    it("lists what a batch left out in the summary", async () => {
+      await twoPackages({
+        "packages/a/AGENTS.md": "x".repeat(40_000),
+        "packages/a/CLAUDE.md": "Dropped.\n",
+      });
+      const { deps: d, prompts } = deps();
+      const report = await runReview(d, OPTIONS);
+      expect(prompts.join()).not.toContain("Dropped.");
+      expect(report.summary).toContain("Convention files left out");
+      expect(report.summary).toContain("packages/a/CLAUDE.md");
+    });
+
+    it("sends none when the repository sets its own conventions", async () => {
+      await twoPackages({
+        ".lgtmoose.yaml": "conventions: [CLAUDE.md]\n",
+        "packages/a/AGENTS.md": "Package a uses cents.\n",
+      });
+      const { deps: d, prompts } = deps();
+      await runReview(d, OPTIONS);
+      expect(prompts.join()).not.toContain("# Directory conventions");
+    });
+
+    it("gives the verifier the files above a finding, and survives a made-up path", async () => {
+      await twoPackages({
+        "packages/a/AGENTS.md": "Package a uses cents.\n",
+        "packages/b/AGENTS.md": "Package b uses dollars.\n",
+      });
+      const at = { line: 1, evidence: "export const a0 = 0;" };
+      const { deps: d } = deps({
+        findings: [
+          finding({ ...at, path: "packages/a/src/file-0.ts" }),
+          finding({ ...at, path: "/../../etc/x.ts" }),
+        ],
+      });
+      const seen: string[] = [];
+      const verifier: Harness = {
+        id: "fake-verifier",
+        run: async <T>(options: HarnessRunOptions<T>) => {
+          seen.push(options.prompt);
+          return {
+            output: options.schema.parse({ verdicts: [] }),
+            transcriptKey: "transcripts/x/2.jsonl",
+          };
+        },
+      };
+      await runReview(d, { ...OPTIONS, verifier: { harness: verifier, model: "opus" } });
+      const first = seen.filter((prompt) => prompt.includes("packages/a/src/file-0.ts"));
+      expect(first.length).toBeGreaterThan(0);
+      for (const prompt of first) {
+        expect(prompt).toContain("Package a uses cents.");
+        expect(prompt).not.toContain("Package b uses dollars.");
+      }
+      expect(seen.some((prompt) => prompt.includes("/../../etc/x.ts"))).toBe(true);
+    });
+  });
+
   it("keeps the reviewer's notes for the cross-file pass, within the soft limits", async () => {
     const notes = ["exports total() from src/total.ts", "exports total() from src/total.ts", " "];
     const { deps: d } = deps({ notes: [...notes, "x".repeat(600)] });
