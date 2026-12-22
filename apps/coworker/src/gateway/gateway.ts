@@ -81,8 +81,9 @@ export interface WriteHold {
    */
   readonly perPersonPerSourcePerHour?: number;
   /**
-   * Shows a newly held action to its asker, for approval: its card, by DM (NIC-1895). Called once
-   * per action, when `hold` stores it. If it throws, the failure's kind is logged and the model is
+   * Shows a newly held action to its asker, for approval: its card, by DM (NIC-1895). Called when
+   * `hold` stores it, and again when a new worker finds it still pending, since the earlier one may
+   * have stopped before it sent the card (NIC-2070). If it throws, the failure's kind is logged and the model is
    * told the asker got no card, so it can say so.
    */
   readonly announce?: (action: PendingAction) => Promise<void>;
@@ -145,6 +146,8 @@ export function createGateway(config: GatewayConfig): ToolGateway {
   const now = config.now ?? (() => new Date());
   const sources = new Map(config.sources.map((source) => [source.name, source]));
   const excluded = new Set(config.excluded);
+  /** The held writes whose cards this gateway has sent. */
+  const announced = new Set<string>();
 
   async function runFor(token: RunToken): Promise<RunToken | undefined> {
     const run = await config.runs.get(token.runId);
@@ -259,7 +262,18 @@ export function createGateway(config: GatewayConfig): ToolGateway {
         if (writes === undefined) {
           return refuse("tool-not-allowed", `The tool ${call.name} isn't available to this run.`);
         }
-        return holdWrite(writes, run, source.name, call.name, args, now(), audit, refuse, log);
+        return holdWrite(
+          writes,
+          run,
+          source.name,
+          call.name,
+          args,
+          now(),
+          audit,
+          refuse,
+          log,
+          announced,
+        );
       }
 
       let fields: readonly LabelledField[];
@@ -297,6 +311,7 @@ async function holdWrite(
     message: string,
   ) => Promise<ToolResult>,
   log: (message: string, detail: Readonly<Record<string, unknown>>) => void,
+  announcedIds: Set<string>,
 ): Promise<ToolResult> {
   const label: Label = {
     source,
@@ -363,11 +378,18 @@ async function holdWrite(
     log("coworker: couldn't audit a held write", { tool, actionId, ...errorKind(error) });
   }
   let announced = true;
-  if (held.created && writes.announce !== undefined) {
+  const { announce } = writes;
+  const unsent =
+    announce !== undefined && held.action.state === "pending" && !announcedIds.has(actionId);
+  const isNew = held.created || unsent;
+  if (isNew && announce !== undefined) {
+    // Before it is sent, so a repeat of the call meanwhile sends no second card.
+    announcedIds.add(actionId);
     try {
-      await writes.announce(held.action);
+      await announce(held.action);
     } catch (error) {
       announced = false;
+      announcedIds.delete(actionId);
       log("coworker: couldn't send a held write's approval card", {
         tool,
         actionId,
@@ -376,7 +398,7 @@ async function holdWrite(
     }
   }
   let message: string;
-  if (!held.created) {
+  if (!isNew) {
     // A repeat: whether its card reached the asker, and where the action stands, is the first
     // call's answer, so this one claims neither.
     message = `Nothing was sent: the write ${tool} is already held as action ${actionId}. Calling it again changes nothing.`;

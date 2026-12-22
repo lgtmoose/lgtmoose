@@ -7,6 +7,7 @@ import {
   createAuditLog,
   createGateway,
   createRunStore,
+  runIdFor,
   type ToolSource,
 } from "../gateway/index.js";
 import { createDecide } from "../policy/index.js";
@@ -274,6 +275,60 @@ describe.skipIf(adminUrl === undefined)("held writes on Postgres (NIC-1890)", ()
       "held-for-approval",
     ]);
     expect(JSON.stringify(audit.rows)).not.toContain("secret-title-value");
+  });
+
+  it("holds a write once when its turn runs again after a crash, and sends its card again (NIC-2070)", async () => {
+    const linear: ToolSource = {
+      name: "linear",
+      listTools: async () => [
+        { name: "save_issue", description: "", inputSchema: { type: "object" }, readOnly: false },
+      ],
+      call: async () => ({}),
+      label: () => [],
+    };
+    const runs = createRunStore(pool, { allowedTools: ["linear__save_issue"] });
+    const runId = runIdFor("slack", "T1", "C1", "100.0");
+    const place = { channelId: "C1", threadId: "100.0" };
+    const cards: string[] = [];
+    const worker = async (expiresAt: number) => {
+      const gateway = createGateway({
+        sources: [linear],
+        runs,
+        audit: createAuditLog(pool),
+        excluded: [],
+        writes: {
+          allow: [{ tool: "linear__save_issue", people: ["U0ANA"] }],
+          decide: createDecide({ linkHosts: [] }),
+          actions: createPendingActionStore(pool),
+          approvalMinutes: 60,
+          announce: async (action) => void cards.push(action.id),
+        },
+      });
+      const token = await runs.issue(ana, new Date(expiresAt), place, runId);
+      return () => gateway.call(token, { name: "linear__save_issue", args: { title: "A" } });
+    };
+    const first = await worker(Date.now() + 60_000);
+    await first();
+    await first();
+    expect(cards).toHaveLength(1);
+
+    const second = await worker(Date.now() + 120_000);
+    await expect(second()).resolves.toMatchObject({
+      error: { actionId: cards[0], message: expect.stringContaining("waits for the asker") },
+    });
+    await second();
+    expect(cards).toEqual([cards[0], cards[0]]);
+    // The first worker, if it still runs, can't call tools any more.
+    await expect(first()).resolves.toMatchObject({ error: { code: "token-invalid" } });
+
+    // Once it is decided, a third run sends no card for it.
+    await pool.query("update coworker_pending_actions set state = 'done'");
+    await (
+      await worker(Date.now() + 180_000)
+    )();
+    expect(cards).toHaveLength(2);
+    const { rows } = await pool.query("select id from coworker_pending_actions");
+    expect(rows).toHaveLength(1);
   });
 
   it("prunes actions that expired more than the retention ago, and keeps the rest", async () => {

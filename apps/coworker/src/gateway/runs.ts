@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type pg from "pg";
 
 import type { ChatPlatform, Principal, RunPlace, RunToken } from "../contracts/index.js";
@@ -10,6 +10,16 @@ export interface RunOptions {
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * The run id for a chat message's turn: the same each time that turn runs, so a write it proposes
+ * again after a crash finds the one already held (NIC-2070).
+ */
+export function runIdFor(...message: readonly string[]): string {
+  const hex = createHash("sha256").update(JSON.stringify(message)).digest("hex");
+  // The version and variant of a UUIDv8, which is for ids made this way.
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
 
 interface RunRow {
   run_id: string;
@@ -25,26 +35,37 @@ interface RunRow {
 
 /**
  * The gateway's record of runs on Postgres (NIC-1425). `issue` is the turn's `RunIssuer`: it
- * writes a run with a random id, the asker and the curated tool list, and returns its token. `get`
+ * writes a run with the given id or a random one, the asker and the curated tool list, and returns its token. `get`
  * is the gateway's `RunStore`. A token is only as good as its row: the gateway compares the two
- * and refuses a token that differs or has expired.
+ * and refuses a token that differs or has expired. Issuing a run again replaces its row, so the
+ * earlier token stops working unless it expires at the same millisecond.
  *
  * Expired runs are deleted by `pruneGatewayRecords`.
  */
 export function createRunStore(pool: pg.Pool, options: RunOptions) {
   const allowedTools = [...options.allowedTools];
   return {
-    async issue(principal: Principal, expiresAt: Date, place?: RunPlace): Promise<RunToken> {
+    async issue(
+      principal: Principal,
+      expiresAt: Date,
+      place?: RunPlace,
+      runId: string = randomUUID(),
+    ): Promise<RunToken> {
       if (Number.isNaN(expiresAt.getTime())) throw new RangeError("expiresAt must be a date");
       if (place !== undefined && (place.channelId === "" || place.threadId === "")) {
         throw new RangeError("a place needs a channel and a thread");
       }
-      const runId = randomUUID();
       await pool.query(
         `insert into coworker_runs
            (run_id, person_id, platform, workspace_id, user_id, allowed_tools, expires_at,
             channel_id, thread_id)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         on conflict (run_id) do update
+           set person_id = excluded.person_id, platform = excluded.platform,
+               workspace_id = excluded.workspace_id, user_id = excluded.user_id,
+               allowed_tools = excluded.allowed_tools, expires_at = excluded.expires_at,
+               channel_id = excluded.channel_id, thread_id = excluded.thread_id,
+               created_at = now()`,
         [
           runId,
           principal.personId,

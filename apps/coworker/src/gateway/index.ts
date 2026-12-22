@@ -18,6 +18,7 @@ export {
   MAX_AUDIT_NAME,
   MAX_AUDIT_RETENTION_DAYS,
   pruneGatewayRecords,
+  runIdFor,
   type PgRunStore,
   type PruneOptions,
   type PruneResult,
