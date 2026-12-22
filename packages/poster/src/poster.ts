@@ -105,10 +105,25 @@ export interface Poster {
    * `supersededBy`, requests none: a COMMENT review never replaces it on GitHub. It's the App's
    * own reviews in CHANGES_REQUESTED state posted before `supersededBy`, newer than its last
    * approval or dismissal. A person's or another bot's review is never touched. Returns the
-   * dismissed reviews' IDs. Throws when GitHub refuses one; the caller logs it. In shadow mode,
-   * recorded, never sent: none are dismissed.
+   * dismissed reviews' IDs. Stops at the first dismissal that fails and throws a `DismissalError`;
+   * the caller logs it. In shadow mode, recorded, never sent: none are dismissed.
    */
   dismissChangesRequested(pull: PullRef, supersededBy: number | undefined): Promise<number[]>;
+}
+
+/**
+ * Dismissing one of our reviews failed (see `Poster.dismissChangesRequested`): `dismissed` holds
+ * the IDs already dismissed, `failed` the one whose request failed. The message is the cause's own.
+ */
+export class DismissalError extends Error {
+  constructor(
+    readonly dismissed: readonly number[],
+    readonly failed: number,
+    cause: unknown,
+  ) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = "DismissalError";
+  }
 }
 
 function rateLimited(error: unknown): boolean {
@@ -391,10 +406,14 @@ export class GitHubPoster implements Poster {
     const url = reviews.find((review) => review.id === supersededBy)?.html_url ?? undefined;
     const dismissed: number[] = [];
     for (const id of changesRequestedBefore(reviews, bot, supersededBy)) {
-      await this.github.request("PUT", `${path}/${id}/dismissals`, {
-        message: dismissalMessage(url),
-        event: "DISMISS",
-      });
+      try {
+        await this.github.request("PUT", `${path}/${id}/dismissals`, {
+          message: dismissalMessage(url),
+          event: "DISMISS",
+        });
+      } catch (error) {
+        throw new DismissalError(dismissed, id, error);
+      }
       dismissed.push(id);
     }
     return dismissed;

@@ -21,6 +21,7 @@ import {
   type PullRequest,
 } from "@lgtmoose/pipeline";
 import {
+  DismissalError,
   GitHubClient,
   GitHubError,
   GitHubPoster,
@@ -1561,14 +1562,35 @@ describe("dismissing our earlier request for changes (NIC-1744)", () => {
     expect(calls).toEqual(["submitReview"]);
   });
 
-  it("logs a dismissal GitHub refuses, and the run still succeeds", async () => {
+  it("logs a failure before any dismissal, and the run still succeeds", async () => {
     const { h, result } = await postWith([finding({ severity: "should_fix" })], async () => {
-      throw new Error("HTTP 403: dismissals are restricted");
+      throw new Error("The reviews couldn't be read");
     });
     expect(result).toMatchObject({ posted: true, event: "COMMENT" });
-    expect(h.logs).toContain("our earlier request for changes not dismissed");
+    expect(h.logFields).toContainEqual({
+      message: "our earlier request for changes not dismissed",
+      runId: RUN_ID,
+      error: "The reviews couldn't be read",
+    });
     expect(h.runs.runs.get(RUN_ID)?.status).toBe("succeeded");
   });
+
+  it.each([{ dismissed: [] }, { dismissed: [5] }])(
+    "logs the reviews already dismissed ($dismissed) and the one that failed (NIC-1859)",
+    async ({ dismissed }) => {
+      const { h } = await postWith([finding({ severity: "should_fix" })], async () => {
+        throw new DismissalError(dismissed, 7, new Error("HTTP 403: dismissals are restricted"));
+      });
+      expect(h.logFields).toContainEqual({
+        message: "our earlier request for changes not dismissed",
+        runId: RUN_ID,
+        dismissed,
+        failed: 7,
+        error: "HTTP 403: dismissals are restricted",
+      });
+      expect(h.runs.runs.get(RUN_ID)?.status).toBe("succeeded");
+    },
+  );
 
   it("clears it only for a COMMENT decision that counts no blocking finding", () => {
     const decision = (
