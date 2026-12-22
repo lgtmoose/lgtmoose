@@ -285,16 +285,13 @@ export class CoworkerStack extends Stack {
       Port.tcp(443),
       "HTTPS to chat, tools and AWS",
     );
-    // That rule is why a source on another port could never be read here (NIC-2057). Checked in the
-    // stack, not the config: under Docker Compose nothing limits the port. An annotation stops
-    // `cdk deploy` but not `cdk destroy`; the redeploys a destroy makes first skip it.
-    if (!props.purge && !props.allowDatabaseDeletion) {
-      for (const { name, url } of props.config.sources) {
-        if (new URL(url).port === "") continue;
-        Annotations.of(this).addError(
-          `coworker.sources: "${name}" must use port 443, the only port the coworker can reach on AWS: ${url}`,
-        );
-      }
+    // That rule is why a source on another port can never be read here (NIC-2057). A warning, not an
+    // error, so it never blocks the redeploys of `lgtmoose destroy --purge`.
+    for (const { name, url } of props.config.sources) {
+      if (new URL(url).port === "") continue;
+      Annotations.of(this).addWarning(
+        `coworker.sources: the coworker can't reach "${name}" (${url}). On AWS it can only reach port 443.`,
+      );
     }
     const databaseSecurityGroup = new SecurityGroup(this, "DatabaseSg", {
       vpc: this.vpc,

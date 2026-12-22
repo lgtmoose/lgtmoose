@@ -47,15 +47,15 @@ describe("the coworker stack", () => {
     expect(parseDeployConfig(EXAMPLE_CONFIG).coworker).toMatchObject({ enabled: false });
   });
 
-  it("refuses a source on a port the worker's security group doesn't open (NIC-2057)", () => {
-    const errors = (url: string) => {
+  it("warns of a source on a port the worker's security group doesn't open (NIC-2057)", () => {
+    const warnings = (url: string) => {
       const sources = [{ name: "linear", url }];
       const stack = build({ enabled: true, model: MODEL, sources }).coworker!;
-      return Annotations.fromStack(stack).findError("*", Match.anyValue());
+      return Annotations.fromStack(stack).findWarning("*", Match.anyValue());
     };
-    expect(errors("https://mcp.example.com:443/mcp")).toEqual([]);
-    expect(JSON.stringify(errors("https://mcp.example.com:8443/mcp"))).toContain(
-      "must use port 443",
+    expect(warnings("https://mcp.example.com:443/mcp")).toEqual([]);
+    expect(JSON.stringify(warnings("https://mcp.example.com:8443/mcp"))).toContain(
+      "can only reach port 443",
     );
   }, 60_000);
 
