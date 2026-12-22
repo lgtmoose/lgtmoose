@@ -8,9 +8,12 @@ export {
   readConventionFiles,
   readConventionFilesAt,
   readDirectoryConventionsAt,
+  readReviewConventionsAt,
+  scopedConventionsFor,
   type ConventionFile,
   type ConventionFiles,
   type ReadConventionsOptions,
+  type ReviewConventions,
 } from "./conventions.js";
 export { placeFindings, type PlacedFindings } from "./placement.js";
 export {

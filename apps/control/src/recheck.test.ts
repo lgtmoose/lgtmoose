@@ -1,3 +1,8 @@
+import { execFile } from "node:child_process";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { promisify } from "node:util";
 import type { FindingBlocker } from "@lgtmoose/core";
 import { describe, expect, it } from "vitest";
 import type { FindingRecord } from "./ports.js";
@@ -341,6 +346,85 @@ describe("a protected finding fixed in its own file (NIC-1713)", () => {
   });
 });
 
+// NIC-1737: git quotes a path with non-ASCII characters (`"src/caf\\303\\251/keys.ts"`) unless told
+// not to, and the verdict names the plain one. With a real repository, as the quoting is git's.
+describe("a protected finding on a path git would quote (NIC-1737)", () => {
+  const exec = promisify(execFile);
+
+  it.each(["src/café", 'src/say "hi"'])(
+    "closes on a verdict naming its file in %s",
+    async (dir) => {
+      const own = `${dir}/keys.ts`;
+      const near = `${dir}/auth.ts`;
+      const root = await mkdtemp(join(tmpdir(), "lgtmoose-recheck-"));
+      try {
+        const git = async (args: readonly string[]) =>
+          (await exec("git", ["-C", root, ...args], { encoding: "utf8" })).stdout;
+        const commit = async (files: Record<string, string>) => {
+          for (const [path, text] of Object.entries(files)) {
+            await mkdir(dirname(join(root, path)), { recursive: true });
+            await writeFile(join(root, path), text);
+          }
+          await git(["add", "--all"]);
+          await git(["commit", "--quiet", "-m", "change"]);
+          return (await git(["rev-parse", "HEAD"])).trim();
+        };
+        await git(["init", "--quiet"]);
+        for (const [key, value] of [
+          ["user.name", "Fixture"],
+          ["user.email", "fixture@example.com"],
+          ["commit.gpgsign", "false"],
+          // Git's default, whatever the machine's own config says.
+          ["core.quotePath", "true"],
+        ] as const) {
+          await git(["config", key, value]);
+        }
+        const baseSha = await commit({ "README.md": "app\n" });
+        const raised = await commit({
+          [own]: 'export const name = "app";\nexport const key = "hard-coded";\n',
+          [near]: "export const auth = 1;\n",
+        });
+        const headSha = await commit({
+          [own]: 'export const name = "app";\nexport const key = process.env.KEY;\n',
+          [near]: "export const auth = 2;\n",
+        });
+        const job = await recheckJob({
+          repo: {
+            fetchCommits: async () => {},
+            hasCommits: async (shas: Iterable<string>) => new Set(shas),
+            readBlobs: async () => new Map(),
+            git,
+          } as unknown as Parameters<typeof recheckJob>[0]["repo"],
+          // On the line above the fix, so it's still open.
+          records: [record({ path: own, line: 1, ruleCategory: "secrets", raisedAtSha: raised })],
+          skip: new Set(),
+          sinceSha: raised,
+          headSha,
+          baseSha,
+          index: 0,
+          log: () => {},
+        });
+        if (job === undefined) throw new Error("no recheck");
+        expect(job.targets[0]?.related?.toSorted()).toEqual([near, own]);
+        const closedBy = (reason: string) =>
+          fixedByRecheck(job, [{ id: "F1", confirmed: false, reason }], {
+            reraised: new Set(),
+            open: new Set(["f1"]),
+          }).map((fix) => fix.entry.findingId);
+        expect(closedBy(`${own} line 2 now reads the key from the environment.`)).toEqual(["f1"]);
+        // Still only on a changed file named by its full path.
+        expect(closedBy("The key is no longer hard-coded.")).toEqual([]);
+        expect(closedBy("keys.ts now reads the key from the environment.")).toEqual([]);
+        expect(closedBy(`${dir}/other.ts now reads the key.`)).toEqual([]);
+        // The diff's headers are the only place the prompt names a related file.
+        if (!dir.includes('"')) expect(job.prompt).toContain(`diff --git a/${near} b/${near}`);
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+});
+
 // Review finding 3: a recheck that doesn't run took nobody's place, so nobody waits on its limit.
 describe("recheckNotRun (NIC-1202)", () => {
   it("says why its targets weren't rechecked, and turns its own limit into the same", () => {
@@ -401,10 +485,10 @@ describe("recheckJob", () => {
         if (args.includes("--raw")) return "";
         if (args[0] === "diff" && args.includes("--name-only")) {
           return args.some((arg) => arg.includes("..."))
-            ? "src/pay/checkout.ts\nsrc/pay/TeeTimePayment.tsx\n"
-            : [...merged, "src/pay/checkout.ts"].join("\n");
+            ? "src/pay/checkout.ts\0src/pay/TeeTimePayment.tsx\0"
+            : [...merged, "src/pay/checkout.ts"].join("\0");
         }
-        if (args[0] === "diff") {
+        if (args.includes("diff")) {
           const path = args.at(-1) ?? "";
           diffs.push(path);
           return `diff --git a/${path} b/${path}\n`;
@@ -622,10 +706,10 @@ describe("NIC-1201: findings on generated files, fixed in another package", () =
         // No file changed between commits as far as following lines goes (`trackLines`).
         if (args.includes("--raw")) return "";
         if (args[0] === "diff" && args.includes("--name-only")) {
-          if (args.some((arg) => arg.includes("..."))) return OWN.join("\n");
-          return (args.includes(RAISED) ? changedSinceRaised : changedSinceLast).join("\n");
+          if (args.some((arg) => arg.includes("..."))) return OWN.join("\0");
+          return (args.includes(RAISED) ? changedSinceRaised : changedSinceLast).join("\0");
         }
-        if (args[0] === "diff") {
+        if (args.includes("diff")) {
           // Every diff but the fix is large: the generated pair and what a merge of main brought.
           const path = args.at(-1) ?? "";
           const body =
@@ -949,10 +1033,10 @@ describe("the recheck's diff on a large PR (NIC-1201)", () => {
       // No file changed between commits as far as following lines goes (`trackLines`).
       if (args.includes("--raw")) return "";
       if (args[0] === "diff" && args.includes("--name-only")) {
-        if (args.some((arg) => arg.includes("..."))) return all.join("\n");
-        return [...all, MAIN_ONLY].join("\n");
+        if (args.some((arg) => arg.includes("..."))) return all.join("\0");
+        return [...all, MAIN_ONLY].join("\0");
       }
-      if (args[0] === "diff") {
+      if (args.includes("diff")) {
         const path = args.at(-1) ?? "";
         const big = noise.includes(path) || path === GENERATED || path === MAIN_ONLY;
         return `diff --git a/${path} b/${path}\n${big ? "+x\n".repeat(5_000) : "+fix\n"}`;
@@ -1091,12 +1175,12 @@ describe("claimed findings (NIC-1201)", () => {
         if (args[0] === "diff" && args.includes("--name-only")) {
           // The PR's own files: a merge of main brought in MERGED.
           if (args.some((arg) => arg.includes("...")))
-            return [ROUTE, HANDLER, UNRELATED].join("\n");
+            return [ROUTE, HANDLER, UNRELATED].join("\0");
           return (args.includes(RAISED) ? sinceRaised : (options.sinceLast ?? [UNRELATED])).join(
-            "\n",
+            "\0",
           );
         }
-        if (args[0] === "diff") {
+        if (args.includes("diff")) {
           const body = options.bigDiffs === true ? "+x\n".repeat(25_000) : "";
           return `diff --git a/${args.at(-1)} b/${args.at(-1)}\n${body}`;
         }

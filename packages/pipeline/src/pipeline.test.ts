@@ -560,10 +560,39 @@ describe("runReview", () => {
       expect(prompts.join()).not.toContain("# Directory conventions");
     });
 
+    it("sends a file that names globs only to the batches with a match, after the shared part", async () => {
+      const everywhere = { ".cursor/rules/d.mdc": "---\nglobs: a: b: c\n---\nBroken.\n" };
+      await twoPackages(everywhere);
+      const plain = deps();
+      await runReview(plain.deps, OPTIONS);
+      await git(work, "checkout", "--quiet", "main");
+      await git(work, "branch", "--quiet", "-D", "packages");
+      await twoPackages({
+        ...everywhere,
+        ".cursor/rules/a.mdc": "---\nglobs: packages/a/**/*.ts\n---\nPackage a uses cents.\n",
+        ".cursor/rules/c.mdc": "---\nglobs: packages/c/**\n---\nNot touched.\n",
+      });
+      const { deps: d, prompts, shared } = deps();
+      const report = await runReview(d, OPTIONS);
+      expect(prompts).toHaveLength(2);
+      expect(shared[0]).toContain("Broken.");
+      expect(shared).toEqual(plain.shared);
+      expect(prompts[0]).toBe(
+        `${prompts[0]?.slice(0, prompts[0].indexOf(plain.prompts[0] ?? "missing"))}${plain.prompts[0]}`,
+      );
+      expect(prompts[0]).toContain("Package a uses cents.");
+      expect(prompts[1]).toBe(plain.prompts[1]);
+      // It matched no file: nothing was cut.
+      expect(report.summary).not.toContain("c.mdc");
+      expect(report.summary).not.toContain("Convention files left out");
+    });
+
     it("gives the verifier the files above a finding, and survives a made-up path", async () => {
       await twoPackages({
         "packages/a/AGENTS.md": "Package a uses cents.\n",
         "packages/b/AGENTS.md": "Package b uses dollars.\n",
+        ".cursor/rules/a.mdc": "---\nglobs: packages/a/**\n---\nScoped to a.\n",
+        ".cursor/rules/b.mdc": "---\nglobs: packages/b/**\n---\nScoped to b.\n",
       });
       const at = { line: 1, evidence: "export const a0 = 0;" };
       const { deps: d } = deps({
@@ -589,6 +618,8 @@ describe("runReview", () => {
       for (const prompt of first) {
         expect(prompt).toContain("Package a uses cents.");
         expect(prompt).not.toContain("Package b uses dollars.");
+        expect(prompt).toContain("Scoped to a.");
+        expect(prompt).not.toContain("Scoped to b.");
       }
       expect(seen.some((prompt) => prompt.includes("/../../etc/x.ts"))).toBe(true);
     });
