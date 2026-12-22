@@ -35,6 +35,8 @@ With a personal provider (`credentials: "personal"`, or the deprecated `personal
 
 Plain code, with no model, scans every line a pull request adds for credentials in well-known formats. Each line with one gets a blocking finding in the protected `secrets` category, at most 10 a run. The finding names the kind of credential and never repeats the value. GitHub still shows the line itself beside the comment, as it does for any inline comment.
 
+If the reviewer reports a secret on just that line too, only the detector's finding is posted. A reviewer's finding over several lines is posted as well, and so is one on a line whose detector finding a person already resolved or declined, since it may be about something else there.
+
 If the credential is real, revoke or rotate it. Deleting the line isn't enough, since git history keeps it.
 
 **What it flags**

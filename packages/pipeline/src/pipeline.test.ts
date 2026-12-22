@@ -19,6 +19,7 @@ import {
   type PrepareOptions,
   type ReviewDeps,
 } from "./pipeline.js";
+import { MAX_SECRET_FINDINGS } from "./secrets.js";
 
 const exec = promisify(execFile);
 
@@ -1591,6 +1592,109 @@ describe("prepareReview and finishReview with earlier runs", () => {
     };
     const quiet = await finishReview(repo, allowed, outcomes, headSha);
     expect(quiet.inline).toEqual([]);
+  });
+
+  describe("when the reviewer reports a secret where the credential detector does (NIC-1984)", () => {
+    const password = ["Vq8", "zR2m", "Lw9"].join("");
+    const LINE = 8;
+    const model = (overrides: Partial<Finding> = {}) =>
+      finding({
+        rule_category: "secrets",
+        severity: "should_fix",
+        line: LINE,
+        title: "Hardcoded database credentials",
+        ...overrides,
+      });
+    const titles = (findings: readonly { finding: Finding }[]) =>
+      findings.map((entry) => entry.finding.title);
+    const DETECTED = "This line commits a password in a URL";
+
+    /** Finishes a review of a head with `count` lines holding a credential, from line 8. */
+    async function secretReview(count = 1) {
+      const urls = Array.from(
+        { length: count },
+        (_, i) => `const db${i} = "postgres://app${i}:${password}@db.corp.net/app";\n`,
+      );
+      headSha = await commit({ "src/total.ts": `${TOTAL}${urls.join("")}` }, "credential");
+      const { repo, prepare } = await setUp();
+      const prepared = await prepare({});
+      return (
+        findings: Finding[],
+        options: Parameters<typeof finishReview>[4] = {},
+        allow: string[] = [],
+      ) =>
+        finishReview(
+          repo,
+          { ...prepared, config: { ...prepared.config, secrets: { allow } } },
+          [{ index: 0, findings, transcriptKeys: [] }],
+          headSha,
+          options,
+        );
+    }
+
+    it("posts only the detector's, blocking, on this run and the next", async () => {
+      const finish = await secretReview();
+      const report = await finish([model(), model({ start_line: LINE, title: "Leaked login" })]);
+      expect(titles(report.posted)).toEqual([DETECTED]);
+      expect(report.posted[0]?.finding.severity).toBe("blocking");
+      expect(report.dropped.map((entry) => entry.reason)).toEqual(["duplicate", "duplicate"]);
+
+      const next = await finish([model()], { earlier: report.posted });
+      expect(next.posted).toEqual([]);
+      expect(next.decision.counts).toMatchObject({ blocking: 1, should_fix: 0 });
+    });
+
+    it.each([
+      ["over several lines", { start_line: LINE - 1 }],
+      ["in another category", { rule_category: "security" }],
+      ["on another line", { line: LINE - 1 }],
+    ] as const)("keeps the reviewer's finding %s", async (_name, overrides) => {
+      const finish = await secretReview();
+      const report = await finish([model(overrides)]);
+      expect(titles(report.posted).sort()).toEqual(["Hardcoded database credentials", DETECTED]);
+    });
+
+    it("keeps the reviewer's finding on the old side", async () => {
+      // Line 3 is changed on both sides: the old line has a finding, the new one a credential.
+      const url = `connect("postgres://app:${password}@db.corp.net/app");`;
+      headSha = await commit(
+        { "src/total.ts": TOTAL.replace("  for (let i = 0; i < items.length; i++) {", url) },
+        "credential",
+      );
+      const { repo, prepare } = await setUp();
+      const old = model({
+        line: 3,
+        side: "LEFT",
+        evidence: "for (let i = 0; i < items.length; i++) {",
+      });
+      const outcomes = [{ index: 0, findings: [old], transcriptKeys: [] }];
+      const report = await finishReview(repo, await prepare({}), outcomes, headSha);
+      expect(report.posted.map(({ finding: f }) => [f.side, f.line])).toEqual([
+        ["LEFT", 3],
+        ["RIGHT", 3],
+      ]);
+    });
+
+    it("keeps the reviewer's finding when the detector raises none there", async () => {
+      const finish = await secretReview(MAX_SECRET_FINDINGS + 1);
+      const allowed = await finish([model()], {}, ["src/total.ts"]);
+      expect(titles(allowed.posted)).toEqual(["Hardcoded database credentials"]);
+
+      // The detector stopped at its limit, one line before this one.
+      const past = model({ line: LINE + MAX_SECRET_FINDINGS });
+      const report = await finish([model(), past]);
+      expect(report.posted).toHaveLength(MAX_SECRET_FINDINGS + 1);
+      expect(report.posted.filter((entry) => entry.finding.title === past.title)).toMatchObject([
+        { finding: { line: past.line } },
+      ]);
+    });
+
+    it("keeps the reviewer's finding where a person closed the detector's", async () => {
+      const finish = await secretReview();
+      const first = await finish([]);
+      const report = await finish([model()], { closed: first.posted });
+      expect(titles(report.posted)).toEqual(["Hardcoded database credentials"]);
+    });
   });
 
   it("says in the summary when a resolved thread still counts", async () => {

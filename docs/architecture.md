@@ -148,5 +148,5 @@ The full threat model, with the test behind each control, is on the [Security](s
 - A credential detector, also in plain code, raises a blocking `secrets` finding on an added line that holds a credential in a well-known format, without repeating it. See [Security: committed credentials](security.md#committed-credentials).
 - `extraEgressHosts` refuses GitHub's hosts, so no deploy config can let the sandbox reach GitHub.
 - Learnings are written only through a policy check (author permission and provenance from GitHub, redaction before storage), and the model can only propose them. Learning text reaches the reviewer only inside an untrusted block. See [Learning](learning.md).
-- Protected categories (`authz`, `tenant_scoping`, `money`, `secrets`) can't be suppressed by learnings or dedupe, or merged into another finding (NIC-1220).
+- Protected categories (`authz`, `tenant_scoping`, `money`, `secrets`) can't be suppressed by learnings or dedupe, or merged into another finding (NIC-1220). The one exception: a reviewer's `secrets` finding on just a line where the credential detector's own finding is posted or open is dropped for that one, which is blocking.
 - PR code is never executed, except by [verify runs](verify.md): an opt-in, off by default, that both the deployment and the repository must turn on, and that gets test credentials only.

@@ -20,6 +20,7 @@ import {
   isMoneyOrSecurity,
   judgementSchema,
   mergeSameIssue,
+  placeText,
   recheckOutputSchema,
   reviewerOutputSchema,
   verifierOutputSchema,
@@ -2340,11 +2341,10 @@ export async function finishReview(
   });
   inline.push(...injection.findings);
   // The credential detector, also plain code: a blocking finding on each added line with one.
-  inline.push(
-    ...detectSecrets(prepared.files, {
-      allow: (config as Partial<RepoConfig>).secrets?.allow ?? [],
-    }),
-  );
+  const secrets = detectSecrets(prepared.files, {
+    allow: (config as Partial<RepoConfig>).secrets?.allow ?? [],
+  });
+  inline.push(...secrets);
 
   const statuses = batchFileStatuses(prepared, batches);
 
@@ -2394,6 +2394,26 @@ export async function finishReview(
     if (match === undefined) fresh.add(finding);
     else knownDropped.push(match);
   }
+  // The reviewer's new `secrets` finding on just a line the credential detector raised is the same
+  // issue: the detector's stands for it, blocking and without the value. Only when that one is
+  // posted now or still open: one a person closed says nothing about what else is on the line.
+  const ourPrints = new Set(ours.map((entry) => entry.fingerprint));
+  const matchedPrint = new Map(knownDropped.map((entry) => [entry.finding, entry.matched]));
+  const detected = new Map<string, string>();
+  for (const finding of secrets) {
+    const matched = matchedPrint.get(finding);
+    if (matched === undefined || ourPrints.has(storedOf.get(matched) ?? matched)) {
+      detected.set(placeText(finding), matched ?? fingerprint(partsFor(finding)));
+    }
+  }
+  const fromDetector = new Set(secrets);
+  for (const finding of fresh) {
+    if (finding.rule_category !== SECRETS_CATEGORY || fromDetector.has(finding)) continue;
+    const matched = detected.get(placeText(finding));
+    if (matched === undefined) continue;
+    fresh.delete(finding);
+    knownDropped.push({ finding, reason: "exact", matched });
+  }
   // Findings about the same issue, from any batch, merged into one at its most specific place,
   // which stays inline or in the body as it was placed; the others are listed in its body and
   // kept as its `alsoAt`.
@@ -2429,7 +2449,6 @@ export async function finishReview(
   // them: the reviewer is told not to repeat our comments, so its silence doesn't clear one.
   // One raised again more severely (dedupe matched it to the finding itself, never by line
   // alone) counts at the higher severity.
-  const ourPrints = new Set(ours.map((entry) => entry.fingerprint));
   const raisedTo = new Map<string, Severity>();
   // Every earlier finding matched at all, at any severity.
   const reraisedPrints = new Set<string>();
