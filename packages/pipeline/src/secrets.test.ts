@@ -4,6 +4,7 @@ import { redactSensitive } from "@lgtmoose/learnings";
 import { describe, expect, it } from "vitest";
 import {
   detectSecrets,
+  isDetectorFinding,
   maskUrlPasswords,
   MAX_SECRET_FINDINGS,
   scanSecrets,
@@ -249,6 +250,23 @@ describe("unquotedTokens", () => {
   it("leaves out a token that is a URL's password, and a private key", () => {
     expect(unquotedTokens(`https://app:${GITHUB}@git.corp.net/x`, [])).toEqual([]);
     expect(unquotedTokens(`KEY=${HEADER}${KEY_LINE}`, [])).toEqual([]);
+  });
+});
+
+describe("isDetectorFinding", () => {
+  it("knows a stored finding by its title's opening words, which must not change", () => {
+    const [found] = detectSecrets([fileWith("a.env", [`KEY=${GITHUB}`])]);
+    if (found === undefined) throw new Error("nothing raised");
+    expect(found.title).toBe("This line commits a GitHub token");
+    expect(isDetectorFinding({ ...found, evidence: found.title })).toBe(true);
+    for (const other of [
+      { title: "Hardcoded token" },
+      { rule_category: "security" },
+      { side: "LEFT" as const },
+      { start_line: 1 },
+    ]) {
+      expect(isDetectorFinding({ ...found, ...other })).toBe(false);
+    }
   });
 });
 

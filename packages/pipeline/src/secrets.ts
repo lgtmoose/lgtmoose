@@ -112,8 +112,8 @@ function tokensIn(text: string): { kind: SecretKind; token: string }[] {
 /**
  * The tokens on a line that its normalised `code` leaves out, for the detector's fingerprint: an
  * unquoted one is only `$id` there, while a quoted one is in it whole. Only long random tokens,
- * whose hash can't be guessed: never a URL's password, and nothing of a private key. They go into
- * the hash and nowhere else.
+ * whose hash can't be guessed, and nothing of a private key. A URL's password is left out, unless
+ * it's such a token in a URL the mask doesn't recognise. They go into the hash and nowhere else.
  */
 export function unquotedTokens(line: string, code: readonly string[]): string[] {
   const tokens = tokensIn(maskUrlPasswords(line.slice(0, MAX_LINE))).map(({ token }) => token);
@@ -167,11 +167,20 @@ const KIND_TEXT: Record<SecretKind, string> = {
   url_password: "a password in a URL",
 };
 
+/** How the detector's titles open. Stored findings are recognised by it, so don't change it. */
 const TITLE_START = "This line commits ";
 
-/** Whether a recorded finding is the detector's: only its title says so once it's stored. */
+/**
+ * Whether a recorded finding is the detector's: nothing stored says so but its title, and that it's
+ * on one line of the new side.
+ */
 export function isDetectorFinding(finding: Finding): boolean {
-  return finding.rule_category === SECRETS_CATEGORY && finding.title.startsWith(TITLE_START);
+  return (
+    finding.rule_category === SECRETS_CATEGORY &&
+    finding.side === "RIGHT" &&
+    finding.start_line === undefined &&
+    finding.title.startsWith(TITLE_START)
+  );
 }
 
 function findingFor(path: string, line: number, kinds: readonly SecretKind[]): Finding {

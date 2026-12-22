@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { citedCode, codeOccurrence, fingerprint, type Finding } from "@lgtmoose/core";
-import { cloneAtSha, type FileDiff } from "@lgtmoose/git";
+import { cloneAtSha, trackLines, type FileDiff } from "@lgtmoose/git";
 import { HarnessError, type Harness, type HarnessRunOptions } from "@lgtmoose/harness";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { CiSignal } from "./ci.js";
@@ -1852,6 +1852,21 @@ describe("prepareReview and finishReview with earlier runs", () => {
       const outcomes = [{ index: 0, findings, transcriptKeys: [] }];
       return finishReview(repo, await prepare({}), outcomes, headSha, options);
     }
+    /** Reviews `lines` with `entries` followed from the last review's head, as post does. */
+    async function reviewAfter(lines: string[], as: "closed" | "earlier", entries: Known[]) {
+      const from = headSha;
+      headSha = await commit({ [PATH]: `${lines.join("\n")}\n` }, "moved");
+      const { repo, prepare } = await setUp();
+      await repo.fetchCommits([from]);
+      const refs = entries.map((entry) => ({ path: PATH, line: entry.finding.line }));
+      const places = await trackLines(repo, from, headSha, refs);
+      const followed = entries.map((entry, i) => {
+        const line = places[i]?.line;
+        return line === undefined ? gone(entry) : at(entry, line);
+      });
+      const outcomes = [{ index: 0, findings: [], transcriptKeys: [] }];
+      return finishReview(repo, await prepare({}), outcomes, headSha, { [as]: followed });
+    }
     const linesOf = (report: Awaited<ReturnType<typeof review>>) =>
       report.posted.map((entry) => entry.finding.line);
     /** The first review's finding, as recorded: only its title says what raised it. */
@@ -1896,6 +1911,49 @@ describe("prepareReview and finishReview with earlier runs", () => {
       const closed = await first(lines);
       const added = ["MODE=live", `OLD_TOKEN=${SECOND}`, "PORT=80", ...lines];
       expect(linesOf(await review(added, { closed: [at(closed, 5)] }))).toEqual([2]);
+    });
+
+    const [A, B] = [`export A_TOKEN=${FIRST}`, `export B_TOKEN=${SECOND}`];
+    const MODE = "export MODE=live";
+    it.each([
+      ["two swapped", [A, B], [B, A]],
+      ["one re-indented where the other was removed", [A, B], ["if true; then", `  ${B}`, "fi"]],
+      ["one moved below a new similar line", [A, "", "PORT=80"], ["", "PORT=80", MODE, A]],
+      ["one re-indented under a new similar line", [A], ["if true; then", `  ${MODE}`, `  ${A}`]],
+    ])("doesn't raise closed ones again: %s", async (_name, before, after) => {
+      const closed = (await review(before)).posted;
+      expect(closed).toHaveLength(before.filter((line) => [A, B].includes(line)).length);
+      expect(linesOf(await reviewAfter(after, "closed", closed))).toEqual([]);
+    });
+
+    it("raises an outdated one under its own fingerprint below a new similar line", async () => {
+      const entry = await first([A]);
+      const back = await review([MODE, "", `  ${A}`], { outdated: [gone(entry)] });
+      expect(back.posted.map((posted) => posted.fingerprint)).toEqual([entry.fingerprint]);
+      expect(back.decision.counts).toMatchObject({ blocking: 1 });
+    });
+
+    it("raises the same token on two similar lines twice", async () => {
+      const report = await review([A, B, `export C_TOKEN=${FIRST}`]);
+      expect(linesOf(report)).toEqual([1, 2, 3]);
+      expect(new Set(report.posted.map((entry) => entry.fingerprint)).size).toBe(3);
+    });
+
+    it("matches a reviewer's finding that has a range and the detector's opening words", async () => {
+      const own = (line: number) =>
+        finding({
+          rule_category: "secrets",
+          path: PATH,
+          line,
+          start_line: line - 1,
+          title: "This line commits a live login",
+          evidence: MODE,
+        });
+      const start = await review([MODE, A], {}, [own(2)]);
+      const entry = start.posted.find((posted) => posted.finding.title === own(2).title) as Known;
+      const earlier = [at({ ...entry, finding: own(4) }, 4)];
+      const report = await review([MODE, B, MODE, A], { earlier }, [own(4)]);
+      expect(report.posted.map((posted) => posted.finding.title)).not.toContain(own(4).title);
     });
 
     it("raises an outdated one again under its own fingerprint when its line comes back", async () => {

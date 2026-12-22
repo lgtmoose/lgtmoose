@@ -20,6 +20,7 @@ import {
   isMoneyOrSecurity,
   judgementSchema,
   mergeSameIssue,
+  normalizeCode,
   placeText,
   recheckOutputSchema,
   reviewerOutputSchema,
@@ -2407,7 +2408,17 @@ export async function finishReview(
     });
     if (!withTokens) return parts;
     const tokens = unquotedTokens(read[finding.line - 1] ?? "", parts.code);
-    return { ...parts, code: [...parts.code, ...tokens] };
+    if (tokens.length === 0) return parts;
+    // Only earlier lines with the same tokens count, as for quoted ones: moving the line past a
+    // similar one with another value leaves its fingerprint alone.
+    const code = [...parts.code, ...tokens];
+    const same = code.join(" ");
+    const occurrence = read.slice(0, finding.line - 1).filter((text, i) => {
+      if (!tokens.every((token) => text.includes(token))) return false;
+      const other = normalizeCode(citedCode(lines, i + 1));
+      return [...other, ...unquotedTokens(text, other)].join(" ") === same;
+    }).length;
+    return { ...parts, code, occurrence };
   };
   // The credential detector's findings also hash an unquoted token (NIC-1995), so another one on
   // the same line, or on a similar line above, is a new finding.

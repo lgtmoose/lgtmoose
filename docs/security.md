@@ -33,7 +33,7 @@ With a personal provider (`credentials: "personal"`, or the deprecated `personal
 
 ## Committed credentials
 
-Plain code, with no model, scans every line a pull request adds for credentials in well-known formats. Each line with one gets a blocking finding in the protected `secrets` category, at most 10 a run, not counting ones a person already closed. The finding names the kind of credential and never repeats the value. What's stored to recognise the finding again is a one-way hash, which a long random token goes into and a URL's password never does. GitHub still shows the line itself beside the comment, as it does for any inline comment.
+Plain code, with no model, scans every line a pull request adds for credentials in well-known formats. Each line with one gets a blocking finding in the protected `secrets` category, at most 10 a run, not counting ones a person already closed. The finding names the kind of credential and never repeats the value. What's stored to recognise the finding again is a one-way hash, which a long random token goes into. A URL's password is left out, unless it's a long random token in a URL the mask doesn't recognise. GitHub still shows the line itself beside the comment, as it does for any inline comment.
 
 If the reviewer reports a secret on just that line too, only the detector's finding is posted. A reviewer's finding over several lines is posted as well, and so is one on a line whose detector finding a person already resolved or declined, since it may be about something else there.
 
