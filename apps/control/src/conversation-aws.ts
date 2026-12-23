@@ -441,7 +441,7 @@ export function drizzleConversationStore(
       });
     },
     unlinkedFindings: (repo, number) => unlinkedFindings(db, tenantId, { repo, number }),
-    linkComments: (links) => linkFindingComments(db, tenantId, links),
+    linkComments: (links, tried) => linkFindingComments(db, tenantId, links, tried),
     async findingsAt(repo, number, path, line) {
       return withTenant(db, tenantId, async (tx) => {
         const rows = await tx

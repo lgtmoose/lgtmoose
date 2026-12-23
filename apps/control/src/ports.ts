@@ -235,8 +235,8 @@ export interface FindingStore {
    * `relinkFindings`. Optional, with `linkComments`: without them, none are linked again.
    */
   unlinkedFindings?(pullRequestId: string): Promise<UnlinkedFinding[]>;
-  /** Stores findings' review comment IDs, as `RelinkPorts.link` says. */
-  linkComments?(links: readonly CommentLink[]): Promise<number>;
+  /** Stores findings' review comment IDs and marks the tried ones, as `RelinkPorts.link` says. */
+  linkComments?(links: readonly CommentLink[], tried: readonly string[]): Promise<number>;
   /** Marks open findings outdated at `sha`: the lines they're on no longer exist. */
   markOutdated(ids: readonly string[], sha: string): Promise<void>;
   /** Reopens outdated findings at `sha`: the lines they're on exist again. */

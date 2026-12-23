@@ -10,12 +10,14 @@ import {
   verifyRuns,
 } from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
+import type { ListedReviewComment } from "@lgtmoose/poster";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { drizzleConversationStore } from "./conversation-aws.js";
 import { drizzleDispatchStore } from "./dispatch-aws.js";
+import { relinkFindings } from "./relink.js";
 
 // The migrations create the vector extension (for learnings).
 const client = new PGlite({ extensions: { vector } });
@@ -218,13 +220,16 @@ describe("drizzleConversationStore", () => {
 
     // Never a closed finding, a comment another finding on the PR has, or two for one comment.
     expect(
-      await store.linkComments?.([
-        { findingId: fixed, commentId: 901 },
-        { findingId: open, commentId: 700 },
-        { findingId: outdated, commentId: 902 },
-        { findingId: open, commentId: 902 },
-        { findingId: elsewhere, commentId: 700 },
-      ]),
+      await store.linkComments?.(
+        [
+          { findingId: fixed, commentId: 901 },
+          { findingId: open, commentId: 700 },
+          { findingId: outdated, commentId: 902 },
+          { findingId: open, commentId: 902 },
+          { findingId: elsewhere, commentId: 700 },
+        ],
+        [open, outdated, elsewhere],
+      ),
     ).toBe(2);
     const ids = async () =>
       new Map(
@@ -240,9 +245,112 @@ describe("drizzleConversationStore", () => {
       stored.get(elsewhere),
     ]).toEqual([null, null, 902, 700]);
     // One already linked is never overwritten.
-    expect(await store.linkComments?.([{ findingId: outdated, commentId: 903 }])).toBe(0);
+    expect(await store.linkComments?.([{ findingId: outdated, commentId: 903 }], [outdated])).toBe(
+      0,
+    );
     stored = await ids();
     expect(stored.get(outdated)).toBe(902);
+  });
+
+  // NIC-1821: a finding in the review's body has no comment, so the PR's are listed for it once.
+  it("tries a finding once per review, again after a failed, too early or replaced try", async () => {
+    const id = await pull(48);
+    const run = async (reviewId: number, minutesAgo: number) => {
+      const [row] = await db
+        .insert(reviewRuns)
+        .values({
+          pullRequestId: id,
+          headSha: "h",
+          kind: "first",
+          status: "succeeded",
+          reviewId,
+          finishedAt: new Date(Date.now() - minutesAgo * 60_000),
+        })
+        .returning({ id: reviewRuns.id });
+      if (row === undefined) throw new Error("no run");
+      return row.id;
+    };
+    const old = await run(60, 30);
+    const saved = async (fingerprint: string, line: number, runId: string) => {
+      const [row] = await db
+        .insert(findings)
+        .values({
+          pullRequestId: id,
+          runId,
+          fingerprint,
+          ruleCategory: "correctness",
+          severity: "should_fix",
+          path: "src/a.ts",
+          line,
+          side: "RIGHT",
+          title: "Off by one",
+          body: "The loop skips the last item.",
+          raisedAtSha: "h",
+        })
+        .returning({ id: findings.id });
+      if (row === undefined) throw new Error("no finding");
+      return row.id;
+    };
+    let lists = 0;
+    let listed: ListedReviewComment[] | "fail" = "fail";
+    const relink = () =>
+      relinkFindings({
+        unlinked: async () => (await store.unlinkedFindings?.("acme/shop", 48)) ?? [],
+        comments: async () => {
+          lists += 1;
+          if (listed === "fail") throw new Error("GitHub answered 502");
+          return listed;
+        },
+        bot: async () => "lgtmoose[bot]",
+        link: async (links, tried) => (await store.linkComments?.(links, tried)) ?? 0,
+      });
+    const comment = (commentId: number, reviewId: number, line: number): ListedReviewComment => ({
+      id: commentId,
+      pull_request_review_id: reviewId,
+      path: "src/a.ts",
+      side: "RIGHT",
+      line,
+      user: { login: "lgtmoose[bot]", type: "Bot" },
+    });
+    const inline = await saved("t1", 10, old);
+    const inBody = await saved("t2", 40, old);
+
+    // A failed list marks nothing: the finding with a comment is linked by the next try.
+    await expect(relink()).rejects.toThrow("502");
+    listed = [comment(950, 60, 10)];
+    expect(await relink()).toBe(1);
+    expect((await store.findingByComment("acme/shop", 48, 950))?.id).toBe(inline);
+    // The one in the body was tried: nothing is listed for it again, but it keeps its place.
+    expect(await relink()).toBe(0);
+    expect(lists).toBe(2);
+    expect(await store.unlinkedFindings?.("acme/shop", 48)).toMatchObject([
+      { id: inBody, tracked: false },
+    ]);
+
+    // Posted again by a later run: tried in that review, again while it's too new to be sure.
+    const fresh = await run(61, 1);
+    await db.update(findings).set({ runId: fresh }).where(eq(findings.id, inBody));
+    expect(await relink()).toBe(0);
+    listed = [comment(950, 60, 10), comment(951, 61, 40)];
+    expect(await relink()).toBe(1);
+    expect(lists).toBe(4);
+    expect((await store.findingByComment("acme/shop", 48, 951))?.id).toBe(inBody);
+
+    // A review with nothing inline: one list, then none.
+    await saved("t3", 70, old);
+    expect(await relink()).toBe(0);
+    expect(await relink()).toBe(0);
+    expect(lists).toBe(5);
+    // Only a finding left without a comment is marked.
+    const marks = await db
+      .select({ fingerprint: findings.fingerprint, review: findings.relinkTriedReviewId })
+      .from(findings)
+      .where(eq(findings.pullRequestId, id));
+    expect(Object.fromEntries(marks.map((row) => [row.fingerprint, row.review]))).toEqual({
+      t1: null,
+      t2: 60,
+      t3: 60,
+    });
   });
 
   it("declines an open finding once, with the person's event", async () => {

@@ -167,7 +167,7 @@ async function relinkOwnFindings(
       unlinked: async () => (await findings.unlinkedFindings?.(pullRequestId)) ?? [],
       comments: () => reviewComments(target),
       bot: async () => (github.slug === undefined ? undefined : `${await github.slug()}[bot]`),
-      link: async (links) => (await findings.linkComments?.(links)) ?? 0,
+      link: async (links, tried) => (await findings.linkComments?.(links, tried)) ?? 0,
     });
     if (linked > 0) deps.log("findings linked to their review comments", { runId, linked });
   } catch (error) {
