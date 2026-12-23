@@ -99,12 +99,12 @@ A repository with more than one app, such as a monorepo, can describe each in `v
 ```yaml
 verify:
   image: node24
-  setup: [pnpm install --frozen-lockfile]
+  setup: [npx --yes pnpm@10 install --frozen-lockfile]
   branches: [main]
   apps:
     - name: web
       paths: ["apps/web/**", "packages/ui/**"]
-      start: [pnpm --filter web dev]
+      start: [npx --yes pnpm@10 --filter web dev]
       ready: { url: http://localhost:3000/health }
       environment: staging
       hosts: [api.staging.example.com]
@@ -123,6 +123,8 @@ verify:
 - **Names** are lowercase letters, digits and hyphens, up to 32, starting with a letter, and unique in the block. `plan` and `all` are reserved.
 - **`paths`** are 1 to 20 globs for the app's files, each at most 200 characters and not blank.
 - **At most 10 apps.** Each app's ready URL host must be `localhost`, `127.0.0.1`, `[::1]` or in that app's own `hosts`, and each of its hosts must be in the deployment's `verify.hosts`.
+
+The commands find programs on the base image's own `PATH`, which is why the example runs pnpm with `npx` and `python -m api` ([Programs on the `PATH`](#programs-on-the-path)).
 
 A block without `apps` reads as it always has.
 
@@ -328,6 +330,13 @@ Not covered:
 - **Registry egress is a way out.** A malicious dependency can send what setup holds, the checkout, to a registry it can publish to. Setup holds no environment value, URL of the run or AWS credential.
 
 Under docker compose, `docker compose --profile verify up -d` starts the verify egress proxy on its own internal network, `lgtmoose-verify`, with `LGTMOOSE_VERIFY_HOSTS` as its allowlist, and `docker compose --profile verify-build build` builds the runner's image. Neither starts without its profile. Nothing checks `LGTMOOSE_VERIFY_HOSTS` against `verify.hosts`, so keep the two the same yourself; the config's refusal of GitHub's hosts doesn't apply to it.
+
+#### Programs on the `PATH`
+
+`setup` and `start` commands get the base image's own `PATH`, unless the run's environment has a `PATH`, which `start` then gets instead. Each command runs in a shell of its own, so a `PATH` one sets doesn't reach the next.
+
+- **pnpm.** The official Node 24 images have `npm`, `npx` and `corepack`, but no `pnpm`, and `corepack enable` fails, because the root filesystem is read-only. Run it as `npx --yes pnpm@10 …`, with the same version in `setup` and `start`. Setup downloads it to `/work/home`, so the run has it too, and package scripts that call `pnpm` find it. Corepack reads the setup proxy only with `NODE_USE_ENV_PROXY=1`, so `corepack pnpm` alone can't download pnpm in setup.
+- **Commands that pip installs.** Setup isn't root, so in the official Python images pip installs commands such as `uvicorn` to `/work/home/.local/bin`, which isn't on the `PATH`. Start them as modules (`python -m uvicorn app:app`), or set the `PATH` in the command: `PATH="$HOME/.local/bin:$PATH" uvicorn app:app`.
 
 ## Scenarios
 
