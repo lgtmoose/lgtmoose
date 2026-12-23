@@ -2,7 +2,7 @@
 
 Start one of the LGTMoose coworker's routines from another system, such as a deploy script, by sending a signed request to that routine's own webhook URL.
 
-By default the request says when to run, and nothing else: the coworker uses its body only to check the signature, and never stores it or shows it to the model. An admin can also [let the run read the body](#let-the-run-read-the-body). The routine still runs on its schedule too.
+By default the request says when to run, and nothing else: the coworker uses its body only to check the signature, and never stores it or shows it to the model. An admin can also [let the run read the body](#let-the-run-read-the-body). The routine still runs on its schedule too, but a request within about a minute of a scheduled run can share that run: the routine then runs once, and reads the request if you let it.
 
 ## Turn it on
 
