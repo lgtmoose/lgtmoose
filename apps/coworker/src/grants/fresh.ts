@@ -92,16 +92,26 @@ async function refreshed(
   return usableReplacement(deps, personId, source, grant);
 }
 
-/** Marks the registration refused, unless a connect has replaced it meanwhile. */
+/**
+ * Marks the registration refused, unless a connect has replaced it meanwhile. Never throws: a
+ * failure is logged, and the next refused refresh tries again.
+ */
 async function markRefused(
   deps: FreshGrantDeps,
   source: string,
   server: URL,
   used: SourceClient,
 ): Promise<void> {
-  const stored = await deps.clients.get(source, server.href);
-  if (stored?.client.client_id !== used.client.client_id || stored.refused === true) return;
-  await deps.clients.put(source, server.href, { ...stored, refused: true });
+  try {
+    const stored = await deps.clients.get(source, server.href);
+    if (stored?.client.client_id !== used.client.client_id || stored.refused === true) return;
+    await deps.clients.put(source, server.href, { ...stored, refused: true });
+  } catch (error) {
+    console.warn("coworker: couldn't mark a source's registration as refused", {
+      source,
+      error: error instanceof Error ? error.name : typeof error,
+    });
+  }
 }
 
 /**

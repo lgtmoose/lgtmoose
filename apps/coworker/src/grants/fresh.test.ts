@@ -27,7 +27,7 @@ function setup(held: Grant | undefined, refresh: FreshGrantDeps["refresh"]) {
   const store = new Map<string, Grant>(held === undefined ? [] : [["p-ana/crm", held]]);
   const puts: string[] = [];
   const refreshes: string[] = [];
-  const registration = { stored: client };
+  const registration = { stored: client, fails: false };
   const deps: FreshGrantDeps = {
     grants: {
       get: async (personId, source) => store.get(`${personId}/${source}`),
@@ -43,6 +43,7 @@ function setup(held: Grant | undefined, refresh: FreshGrantDeps["refresh"]) {
       get: async (source, server) =>
         source === "crm" && server === url.href ? registration.stored : undefined,
       put: async (_source, _server, value) => {
+        if (registration.fails) throw new Error("database down");
         registration.stored = value;
       },
     },
@@ -122,6 +123,17 @@ describe("freshGrants (NIC-1871)", () => {
     });
     await replaced.grants.get("p-ana", "crm");
     expect(replaced.registration.stored).toBe(next);
+  });
+
+  it("still counts the person as not connected when the mark can't be saved", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const forgotten = setup(grant("at-1", -5), async () => {
+      forgotten.registration.fails = true;
+      throw new SourceClientError();
+    });
+    await expect(forgotten.grants.get("p-ana", "crm")).resolves.toBeUndefined();
+    expect(forgotten.registration.stored).toBe(client);
+    warn.mockRestore();
   });
 
   it("uses the grant another worker refreshed meanwhile", async () => {
