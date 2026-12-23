@@ -69,8 +69,8 @@ export interface ChatPoster {
     message: SlackReply | WorkingMessage,
     kind?: "draft",
   ): Promise<void>;
-  /** Sends messages to the account by DM, in order. */
-  dm(account: ChatAccount, messages: readonly SlackReply[]): Promise<void>;
+  /** Sends messages to the account by DM, in order. Calls `onBegun` once the first has landed. */
+  dm(account: ChatAccount, messages: readonly SlackReply[], onBegun?: () => void): Promise<void>;
 }
 
 /**
@@ -456,20 +456,33 @@ async function answer(
   let plan: ReplyPlan;
   /** The thread holds the reply's first part, which a later failure must not overwrite. */
   let begun: SlackReply | undefined;
+  /** The asker's DM holds the reply's first part, and the thread says so (NIC-2167). */
+  let dmBegun = false;
   try {
     const notice = statusNotice(outcome.status);
     const text = [outcome.text, notice]
       .filter((part) => part !== undefined && part !== "")
       .join("\n\n");
     plan = planReply({ ...context, text, labels: outcome.labels, audience });
-    await deliver(plan, deps.poster, job, workingId, account, (first) => {
-      begun = first;
+    await deliver(plan, deps.poster, job, workingId, account, {
+      thread: (first) => {
+        begun = first;
+      },
+      dm: () => {
+        dmBegun = true;
+      },
     });
   } catch {
+    // Why the turn stopped was at the end of the reply, so it is said again.
+    const why = statusNotice(outcome.status);
+    const lost = why === undefined ? REST_LOST_NOTICE : `${REST_LOST_NOTICE}\n\n${why}`;
+    if (dmBegun) {
+      await deps.poster.dm(account, [noticeReply(lost)]).catch(() => {
+        console.warn("coworker: couldn't post that part of an answer may be missing");
+      });
+      return { kind: "answered", status: outcome.status, delivery: "dm" };
+    }
     if (begun !== undefined) {
-      // Why the turn stopped was at the end of the reply, so it is said again.
-      const why = statusNotice(outcome.status);
-      const lost = why === undefined ? REST_LOST_NOTICE : `${REST_LOST_NOTICE}\n\n${why}`;
       try {
         await deps.poster.post(where, noticeReply(lost));
       } catch {
@@ -499,14 +512,14 @@ async function deliver(
   job: TurnRequest,
   workingId: string,
   account: ChatAccount,
-  onBegun: (first: SlackReply) => void,
+  onBegun: { readonly thread: (first: SlackReply) => void; readonly dm: () => void },
 ): Promise<void> {
   switch (plan.kind) {
     case "thread": {
       const [first, ...rest] = plan.messages;
       if (first !== undefined) {
         await poster.update(job.channelId, workingId, first);
-        onBegun(first);
+        onBegun.thread(first);
       }
       for (const message of rest) {
         await poster.post({ channelId: job.channelId, threadId: job.threadId }, message);
@@ -516,7 +529,7 @@ async function deliver(
     case "dm":
       // The notice goes first, so the thread never keeps a preview once the reply has moved.
       await poster.update(job.channelId, workingId, plan.threadNotice);
-      await poster.dm(account, plan.messages);
+      await poster.dm(account, plan.messages, onBegun.dm);
       return;
     case "refused":
       await poster.update(job.channelId, workingId, plan.threadNotice);

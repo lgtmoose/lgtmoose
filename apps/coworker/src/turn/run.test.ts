@@ -672,6 +672,43 @@ describe("runChatTurn", () => {
   );
 
   it.each([
+    ["after its first part, keeps the thread notice and says part may be missing", true],
+    ["before its first part, fails the turn", false],
+  ])("when a DM answer fails %s (NIC-2167)", async (_, landed) => {
+    const { p, log } = poster();
+    let sends = 0;
+    const flaky: ChatPoster = {
+      ...p,
+      dm: async (account, messages, onBegun) => {
+        sends += 1;
+        if (sends > 1) return p.dm(account, messages);
+        if (landed) onBegun?.();
+        throw new Error("http_503");
+      },
+    };
+    const result = await runChatTurn(
+      job,
+      deps({
+        poster: flaky,
+        gateway: gateway(anaOnly),
+        model: model([
+          message([{ type: "tool_use", id: "t1", name: "partake__sales", input: {} }], "tool_use"),
+          say("Your sales are 12."),
+        ]),
+      }),
+      live(),
+    );
+    if (landed) {
+      expect(result).toEqual({ kind: "answered", status: { kind: "done" }, delivery: "dm" });
+      expect(log.at(-1)).toEqual({ kind: "dm", to: "U1", texts: [REST_LOST_NOTICE] });
+      expect(log.at(-2)).toMatchObject({ kind: "update", text: DM_NOTICE });
+    } else {
+      expect(result).toEqual({ kind: "failed", stage: "deliver" });
+      expect(sends).toBe(1);
+    }
+  });
+
+  it.each([
     ["adds the notice to the first part", 2000, `${"a".repeat(2000)}\n\n${REST_LOST_NOTICE}`],
     ["leaves a first part with no room as it is", 2990, "a".repeat(2990)],
   ])("when Slack refuses that notice too, it %s (NIC-2153)", async (_, length, shown) => {
