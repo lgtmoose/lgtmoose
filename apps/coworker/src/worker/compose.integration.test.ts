@@ -325,6 +325,30 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     },
   );
 
+  it("says in the thread that a question stopped when its worker crashed on every try (NIC-2186)", async () => {
+    const queue = createTurnQueue(pool, settings.queue);
+    const crashing = { ...job, threadId: "700.1", messageId: "700.1" };
+    await queue.enqueue(crashing, "Ev-crash");
+    for (let attempt = 1; attempt <= settings.queue.maxAttempts; attempt += 1) {
+      expect((await queue.schedule()).started).toHaveLength(1);
+      await pool.query("update coworker_turn_jobs set lease_until = now() where state = 'running'");
+    }
+    const slack = fakeSlack();
+    const worker = composeWorker(pool, settings, {
+      slackCall: slack.call,
+      modelClient: fakeModel("Hello Ana"),
+    });
+    for (let wake = 1; wake <= 2; wake += 1) {
+      await wakeWorker({ ...worker, remainingMs: () => 60_000, minRemainingMs: 1000 });
+    }
+    const posts = slack.calls.filter(({ method }) => method === "chat.postMessage");
+    expect(posts).toHaveLength(1);
+    expect(posts[0]?.args).toMatchObject({ channel: "D1", thread_ts: "700.1" });
+    expect(JSON.stringify(posts[0]?.args)).toContain(
+      "If there's no complete answer above, ask again.",
+    );
+  });
+
   it("stops answering in a private channel once it's made public (NIC-1673)", async () => {
     await pool.query("delete from coworker_turn_jobs");
     await createPersonStore(pool).add({ email: "ana@example.com", name: "Ana" });

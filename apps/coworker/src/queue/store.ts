@@ -4,6 +4,7 @@ import { TurnJobSchema, type TurnJob } from "../contracts/index.js";
 import { dedupeKeys, threadKey } from "./keys.js";
 import {
   isRunJob,
+  newer,
   plan,
   type PlanLimits,
   type RunJob,
@@ -44,7 +45,13 @@ export interface QueueDepth {
 
 export interface ScheduleResult {
   readonly started: readonly StartedTurn[];
-  /** Turns left queued because their workspace is at its cap. */
+  /**
+   * Turns this look marked failed, because their worker crashed on their last attempt (NIC-2186).
+   * Each is returned once, and nobody else tells the asker. One with a newer message in its
+   * thread, or its asker's stop, is left out: its asker has moved on.
+   */
+  readonly crashed: readonly RunJob[];
+  /** Turns left queued: their workspace is at its cap, or they wait out a retry's backoff. */
   readonly waiting: readonly string[];
 }
 
@@ -141,7 +148,7 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
     async schedule(): Promise<ScheduleResult> {
       return inTransaction(async (client) => {
         await client.query("select pg_advisory_xact_lock($1)", [SCHEDULE_LOCK]);
-        await recoverExpired(client);
+        const outOfAttempts = await recoverExpired(client);
 
         const open = await client.query<{
           id: string;
@@ -151,6 +158,9 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
         }>(
           `select id::text, state, job, run_after <= now() as due from coworker_turn_jobs
            where state in ('queued', 'running') order by id`,
+        );
+        const crashed = outOfAttempts.filter(
+          (job) => !open.rows.some((row) => movedOn(job, row.job)),
         );
         const queued: QueuedJob[] = [];
         const running: RunningTurn[] = [];
@@ -191,7 +201,7 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
             }
           }
         }
-        return { started, waiting };
+        return { started, crashed, waiting };
       });
     },
 
@@ -276,17 +286,30 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
     },
   };
 
-  async function recoverExpired(client: pg.PoolClient): Promise<void> {
+  /** Ends or requeues the turns whose lease ran out, and returns those out of attempts. */
+  async function recoverExpired(client: pg.PoolClient): Promise<RunJob[]> {
     await client.query(
       `update coworker_turn_jobs set state = 'dropped', drop_reason = 'interrupted'
        where state = 'interrupted' and lease_until <= now()`,
     );
-    await client.query(
+    const recovered = await client.query<{ state: string; job: TurnJob }>(
       `update coworker_turn_jobs set ${retryOrFail("$1", "$2")}
-       where state = 'running' and lease_until <= now()`,
+       where state = 'running' and lease_until <= now() returning state, job`,
       [options.maxAttempts, 0],
     );
+    return recovered.rows
+      .filter((row) => row.state === "failed")
+      .map((row) => row.job)
+      .filter(isRunJob);
   }
+}
+
+/** Whether the open job says the turn's asker no longer waits: a newer message in the thread, or their stop. */
+function movedOn(turn: RunJob, open: TurnJob): boolean {
+  if (threadKey(open) !== threadKey(turn)) return false;
+  return isRunJob(open)
+    ? newer(open, turn)
+    : open.messageId === turn.messageId && open.userId === turn.userId;
 }
 
 /** The update for a turn that crashed or failed. Takes the parameters for max attempts and the first wait. */

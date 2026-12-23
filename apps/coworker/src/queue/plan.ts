@@ -179,7 +179,7 @@ export function plan(
  * one delivered late still counts as older (NIC-2066). So does an old message edited to mention the
  * coworker. Otherwise, by when each was received.
  */
-function newer(a: TurnJob, b: TurnJob): boolean {
+export function newer(a: TurnJob, b: TurnJob): boolean {
   if (a.platform === "slack") {
     const [atA, atB] = [Number(a.messageId), Number(b.messageId)];
     if (Number.isFinite(atA) && Number.isFinite(atB) && atA !== atB) return atA > atB;

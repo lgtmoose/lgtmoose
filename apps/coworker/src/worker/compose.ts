@@ -74,9 +74,11 @@ import {
 import { createChannelPauses, createPauseSwitch, createWritesSwitch } from "../pause/index.js";
 import { createDecide } from "../policy/index.js";
 import { createPrivacyNotice } from "../privacy/index.js";
-import { createThreadOutcomePost, tellAskerThenThread } from "../reply/index.js";
-import { createTurnQueue, type QueueOptions, type TurnQueue } from "../queue/index.js";
+import { createThreadOutcomePost, noticeReply, tellAskerThenThread } from "../reply/index.js";
+import { createTurnQueue, type QueueOptions, type RunJob, type TurnQueue } from "../queue/index.js";
 import {
+  CRASHED_NOTICE,
+  type ChatPoster,
   runChatTurn,
   type DriveOptions,
   type RunTurn,
@@ -424,18 +426,22 @@ export function composeWorker(
 
   const queue = createTurnQueue(pool, settings.queue);
   const metrics = overrides.metrics;
+  /** What earlier looks for turns still send or read; it never rejects. */
+  let pending: Promise<unknown> = Promise.resolve();
   return {
     leases: {
       // Each time the worker looks for turns, it writes how many wait and for how long (NIC-1669).
       schedule: async () => {
         const result = await queue.schedule();
-        if (metrics !== undefined) {
-          const written = writeQueueDepth(queue, metrics);
-          // Not awaited when turns started, so a slow read never delays them; it catches its errors.
-          // Awaited when none did, since the worker may then return, and Lambda freeze, before an
-          // unawaited read finishes (NIC-1677).
-          if (result.started.length === 0) await written;
-        }
+        pending = Promise.all([
+          pending,
+          metrics === undefined ? undefined : writeQueueDepth(queue, metrics),
+          ...result.crashed.map((crashed) => tellCrashed(poster, crashed)),
+        ]);
+        // Not awaited when turns started, so a slow call never delays them; each catches its errors.
+        // Awaited when none did, since the worker may then return, and Lambda freeze, before an
+        // unawaited call finishes (NIC-1677).
+        if (result.started.length === 0) await pending;
         return result;
       },
       heartbeat: (turn) => queue.heartbeat(turn),
@@ -484,6 +490,24 @@ export function composeWorker(
     },
     approvedActions,
   };
+}
+
+/**
+ * Says in the thread that the turn stopped, when its worker crashed on its last attempt (NIC-2186).
+ * Tried once: a failure is logged.
+ */
+async function tellCrashed(poster: ChatPoster, job: RunJob): Promise<void> {
+  try {
+    await poster.post(
+      { channelId: job.channelId, threadId: job.threadId },
+      noticeReply(CRASHED_NOTICE),
+    );
+  } catch (error) {
+    console.error(
+      "coworker: couldn't say that a question's worker crashed",
+      error instanceof Error ? error.message : String(error),
+    );
+  }
 }
 
 /**
