@@ -70,6 +70,14 @@ describe("readWorkerSettings", () => {
     );
   });
 
+  it("tells the model how Slack formats text (NIC-2227)", () => {
+    expect(read().system).toContain(
+      "In your answer, write Slack's own formatting, not Markdown: `*bold*`",
+    );
+    expect(read().system).toContain("Text you pass to a tool");
+    expect(read().system).toContain("Name each item so the reader can find it");
+  });
+
   it("reads Slack accounts again after a minute, so a deactivation or a guest counts within it", () => {
     expect(read().slack.usersMaxAgeMs).toBe(60_000);
   });

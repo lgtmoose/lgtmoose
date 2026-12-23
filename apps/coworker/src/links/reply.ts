@@ -8,6 +8,8 @@ export interface SlackReply {
     {
       readonly type: "section";
       readonly text: { readonly type: "mrkdwn"; readonly text: string; readonly verbatim: true };
+      /** Slack may fold a section without it behind "See more" (NIC-2227). */
+      readonly expand: true;
     },
   ];
   /** Slack fetches a link to build its preview; that fetch would carry the URL out (NIC-1476). */
@@ -128,7 +130,9 @@ export function buildReply(
   return {
     reply: {
       text: filtered,
-      blocks: [{ type: "section", text: { type: "mrkdwn", text: filtered, verbatim: true } }],
+      blocks: [
+        { type: "section", text: { type: "mrkdwn", text: filtered, verbatim: true }, expand: true },
+      ],
       unfurl_links: false,
       unfurl_media: false,
     },

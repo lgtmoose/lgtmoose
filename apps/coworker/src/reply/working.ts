@@ -8,6 +8,7 @@ export interface WorkingMessage {
     {
       readonly type: "section";
       readonly text: { readonly type: "mrkdwn"; readonly text: string; readonly verbatim: true };
+      readonly expand: true;
     },
     {
       readonly type: "actions";
@@ -38,7 +39,7 @@ export function workingMessage(messageId: string, preview?: SlackReply): Working
   return {
     text,
     blocks: [
-      { type: "section", text: { type: "mrkdwn", text, verbatim: true } },
+      { type: "section", text: { type: "mrkdwn", text, verbatim: true }, expand: true },
       {
         type: "actions",
         elements: [

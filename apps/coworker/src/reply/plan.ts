@@ -153,7 +153,7 @@ export function filterLinks(
 export function noticeReply(text: string): SlackReply {
   return {
     text,
-    blocks: [{ type: "section", text: { type: "mrkdwn", text, verbatim: true } }],
+    blocks: [{ type: "section", text: { type: "mrkdwn", text, verbatim: true }, expand: true }],
     unfurl_links: false,
     unfurl_media: false,
   };

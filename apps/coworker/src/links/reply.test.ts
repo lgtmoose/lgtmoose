@@ -162,6 +162,7 @@ describe("buildReply", () => {
     const { reply } = build("evil.example/x and https://evil.example/y");
     expect(reply).toMatchObject({ unfurl_links: false, unfurl_media: false });
     expect(reply.blocks[0].text).toEqual({ type: "mrkdwn", text: reply.text, verbatim: true });
+    expect(reply.blocks[0].expand).toBe(true);
   });
 
   it("filters every link in a reply, case-insensitively", () => {
