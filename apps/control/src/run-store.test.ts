@@ -487,7 +487,10 @@ describe("drizzleRunStore", () => {
       { kind: "full", complete: null },
     ] as const;
     let pullRequestId = "";
-    const add = async (i: number, row: (typeof rows)[number] | { kind: "first" | "full" }) => {
+    const add = async (
+      i: number,
+      row: (typeof rows)[number] | { kind: "first" | "full" | "incremental" },
+    ) => {
       const run = await start(`arn:exec:1643-${i}`, 1643, head);
       pullRequestId = run.pullRequestId;
       await db
@@ -500,10 +503,18 @@ describe("drizzleRunStore", () => {
           complete: "complete" in row ? row.complete : true,
         })
         .where(eq(reviewRuns.id, run.runId));
+      return run.runId;
     };
     for (const [i, row] of rows.entries()) await add(i, row);
     expect(await store.fullReviewAt?.(pullRequestId, head)).toBe(false);
-    await add(rows.length, { kind: "full" });
+    // The same test finds the one a later head is compared with (NIC-2116).
+    expect(await store.lastFullReview?.(pullRequestId)).toBeUndefined();
+    const first = await add(rows.length, { kind: "first" });
+    expect(await store.lastFullReview?.(pullRequestId)).toBe(first);
+    const last = await add(rows.length + 1, { kind: "full" });
+    await add(rows.length + 2, { kind: "incremental" });
+    expect(await store.lastFullReview?.(pullRequestId)).toBe(last);
+    expect(await store.lastFullReview?.(randomUUID())).toBeUndefined();
     expect(await store.fullReviewAt?.(pullRequestId, head)).toBe(true);
     expect(await store.fullReviewAt?.(pullRequestId, "d".repeat(40))).toBe(false);
   });

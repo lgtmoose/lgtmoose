@@ -2669,7 +2669,7 @@ async function postRun(
     // never counts as one. A manifest from before the setting has no limit: no wait, as before.
     const largeLines = prepared.config.review.full_before_approval_lines ?? 0;
     const fullRun = manifest.reviewedBefore === undefined && prepared.kind === "full";
-    const waitsForFull = fullReviewRequired({
+    const needsFull = fullReviewRequired({
       changedLines: prepared.pr.changedLines,
       largeLines,
       fullRun,
@@ -2678,6 +2678,12 @@ async function postRun(
           ? undefined
           : await deps.runs.fullReviewAt?.(run.pullRequestId, prepared.pr.headSha),
     });
+    // The last full review counts while the PR's change is the same (NIC-2116): prepare compared.
+    const waitsForFull = needsFull && manifest.fullReviewOf === undefined;
+    const earlierFullNotice =
+      needsFull && manifest.fullReviewOf !== undefined
+        ? `The full review of ${manifest.fullReviewOf.slice(0, 7)} still counts: this pull request's change is the same.`
+        : undefined;
     // Read just now, not from the event: it may have been marked ready, or turned back into a
     // draft, while the run was going (NIC-2113). A retry keeps the hold an earlier attempt's review
     // was posted with: what it records must match that review, for the decision after it.
@@ -2707,12 +2713,14 @@ async function postRun(
         // with no output keeps its own error.
         ...(waitedBatches.length === 0 ? {} : { waitedOnAuthor: { batches: waitedBatches } }),
         ...(manifest.notices === undefined &&
+        earlierFullNotice === undefined &&
         verificationNotice === undefined &&
         uncheckedNotice === undefined
           ? {}
           : {
               notices: [
                 ...(manifest.notices ?? []),
+                ...(earlierFullNotice === undefined ? [] : [earlierFullNotice]),
                 ...(verificationNotice === undefined ? [] : [verificationNotice]),
                 ...(uncheckedNotice === undefined ? [] : [uncheckedNotice]),
               ],

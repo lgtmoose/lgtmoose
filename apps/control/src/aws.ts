@@ -327,6 +327,20 @@ export function drizzleRunStore(
         });
     });
 
+  /** A posted run of the PR that read all of it, and so counts as a full review of its head. */
+  const completeFullReview = (pullRequestId: string) =>
+    and(
+      eq(reviewRuns.tenantId, tenantId),
+      eq(reviewRuns.pullRequestId, pullRequestId),
+      eq(reviewRuns.status, "succeeded"),
+      inArray(reviewRuns.kind, ["first", "full"]),
+      // A claims-only run reviewed no code; one a spend cap stopped didn't read it all.
+      sql`coalesce(${reviewRuns.reviewsCode}, true)`,
+      isNull(reviewRuns.spendCap),
+      // Only a complete one (NIC-1733): every planned file was read and nothing left the
+      // review incomplete. One that recorded nothing doesn't count.
+      eq(reviewRuns.complete, true),
+    );
   return {
     async startRun(input) {
       return withTenant(db, tenantId, async (tx) => {
@@ -424,23 +438,20 @@ export function drizzleRunStore(
         const [row] = await tx
           .select({ id: reviewRuns.id })
           .from(reviewRuns)
-          .where(
-            and(
-              eq(reviewRuns.tenantId, tenantId),
-              eq(reviewRuns.pullRequestId, pullRequestId),
-              eq(reviewRuns.headSha, headSha),
-              eq(reviewRuns.status, "succeeded"),
-              inArray(reviewRuns.kind, ["first", "full"]),
-              // A claims-only run reviewed no code; one a spend cap stopped didn't read it all.
-              sql`coalesce(${reviewRuns.reviewsCode}, true)`,
-              isNull(reviewRuns.spendCap),
-              // Only a complete one (NIC-1733): every planned file was read and nothing left the
-              // review incomplete. One that recorded nothing doesn't count.
-              eq(reviewRuns.complete, true),
-            ),
-          )
+          .where(and(completeFullReview(pullRequestId), eq(reviewRuns.headSha, headSha)))
           .limit(1);
         return row !== undefined;
+      });
+    },
+    async lastFullReview(pullRequestId) {
+      return withTenant(db, tenantId, async (tx) => {
+        const [row] = await tx
+          .select({ id: reviewRuns.id })
+          .from(reviewRuns)
+          .where(completeFullReview(pullRequestId))
+          .orderBy(desc(reviewRuns.createdAt))
+          .limit(1);
+        return row?.id;
       });
     },
     async takingReplies(runId) {

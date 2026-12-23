@@ -361,6 +361,12 @@ export interface RunStore {
    * incomplete. A large PR is approved only then. Optional: without it, no decision waits for a full review.
    */
   fullReviewAt?(pullRequestId: string, headSha: string): Promise<boolean>;
+  /**
+   * The PR's latest run that counts as a full review of its own head, by the same test as
+   * `fullReviewAt` (NIC-2116): what a later head is compared with (`earlierFullReview`). Optional:
+   * without it, only a full review of the head itself counts.
+   */
+  lastFullReview?(pullRequestId: string): Promise<string | undefined>;
   /** Records what the run reviews: how many files, and whether only since `fromSha`. */
   setPlan(
     runId: string,

@@ -316,6 +316,15 @@ function memoryRuns(): RunStore & {
           (run.kind === "first" || run.kind === "full"),
       );
     },
+    async lastFullReview() {
+      return [...runs.values()].findLast(
+        (run) =>
+          run.status === "succeeded" &&
+          run.reviewsCode !== false &&
+          run.result?.complete === true &&
+          (run.kind === "first" || run.kind === "full"),
+      )?.runId;
+    },
     async reviewedFiles() {
       // The latest posted run's record of each path, with that run's head.
       const latest = new Map<string, FileRecord & { reviewedAt: string }>();
@@ -9783,6 +9792,9 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       // Now a full review read the head: a claims-only decision there may approve.
       const again = await prepare(h.deps, settled, exec(5), SETTINGS);
       expect(await post(h.deps, again.runId)).toMatchObject({ event: "APPROVE" });
+      // The head's own full review: no earlier one is named, or compared with by another.
+      expect(summary(h)).not.toContain("still counts");
+      expect((await run(h, 6, [], undefined, FULL_REVIEW)).manifest.fullReviewOf).toBeUndefined();
     });
 
     // NIC-1659: the reconciler queues that full review itself.
@@ -9805,6 +9817,233 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       expect(checkRun(h)).toMatchObject({ conclusion: "success" });
       expect(h.runs.pause.arms).toEqual([]);
       expect(h.runs.pause.noted).toEqual([]);
+    });
+
+    // NIC-2116: "Update branch" or a clean rebase leaves the PR's change as the full review read it.
+    describe("an earlier full review of the same change", () => {
+      const COUNTS = /_The full review of [0-9a-f]{7} still counts: this pull request's change/;
+
+      /** Commits to the base branch, then merges it into the PR's: "Update branch". */
+      async function updateBranch(files: Record<string, string>) {
+        await git(work, "checkout", "--quiet", "main");
+        baseSha = await commit(files, "on the base");
+        await git(work, "checkout", "--quiet", "feature");
+        await git(work, "merge", "--quiet", "--no-edit", "main");
+        headSha = await git(work, "rev-parse", "HEAD");
+        await git(work, "push", "--quiet", "--force", "--all", "origin");
+      }
+
+      /** A large PR whose first review, a full one, approved its head. */
+      async function approved(setup: Setup = {}) {
+        const { h } = rechecking({ changedLines: LARGE, ...setup });
+        h.deps.shadow = true;
+        const first = await run(h, 1);
+        expect(first.posted).toMatchObject({ event: "APPROVE" });
+        return { h, first, reviewed: headSha };
+      }
+
+      /** Runs the next review, which must wait for a full one. */
+      async function waits(h: ReturnType<typeof harness>, n = 2) {
+        const next = await run(h, n);
+        expect(next.manifest.review.kind).toBe("incremental");
+        expect(next.manifest.fullReviewOf).toBeUndefined();
+        expect(next.posted).toMatchObject({ event: "COMMENT" });
+        expect(h.runs.runs.get(next.prepared.runId)?.result?.decision?.holds).toEqual([
+          "full_review_required",
+        ]);
+        expect(summary(h)).not.toMatch(COUNTS);
+      }
+
+      it("approves after Update branch, time after time, and says why", async () => {
+        const { h, reviewed } = await approved();
+        for (const n of [2, 3]) {
+          await updateBranch({ [`docs/${n}.md`]: "Unrelated.\n" });
+          const { manifest, posted, prepared } = await run(h, n);
+          expect(manifest.review.kind).toBe("incremental");
+          // The full review itself, not the run before this one.
+          expect(manifest.fullReviewOf).toBe(reviewed);
+          expect(posted).toMatchObject({ event: "APPROVE" });
+          expect(h.runs.runs.get(prepared.runId)?.result?.decision?.holds).toEqual([]);
+          expect(summary(h)).toContain(
+            `_The full review of ${reviewed.slice(0, 7)} still counts: this pull request's change is the same._`,
+          );
+        }
+        // A decision with no review of its own compares as well.
+        const decided = await prepare(h.deps, settled, exec(4), SETTINGS);
+        expect(await post(h.deps, decided.runId)).toMatchObject({ event: "APPROVE" });
+      });
+
+      it("approves after a clean rebase", async () => {
+        const { h, reviewed } = await approved();
+        await git(work, "checkout", "--quiet", "main");
+        baseSha = await commit({ "docs/new.md": "Unrelated.\n" }, "on the base");
+        await git(work, "checkout", "--quiet", "feature");
+        await git(work, "rebase", "--quiet", "main");
+        await git(work, "push", "--quiet", "--force", "--all", "origin");
+        headSha = await git(work, "rev-parse", "HEAD");
+        const { manifest, posted } = await run(h, 2);
+        expect(manifest.fullReviewOf).toBe(reviewed);
+        expect(posted).toMatchObject({ event: "APPROVE" });
+      });
+
+      it.each<[string, () => Promise<unknown>]>([
+        ["a file is added", () => commit({ "src/new.ts": "export const a = 1;\n" }, "add")],
+        ["a file is edited", () => commit({ "src/total.ts": `${HEAD_TOTAL}\n` }, "edit")],
+        ["a skipped file is added", () => commit({ "dist/out.js": "a();\n" }, "build")],
+        ["a binary file is added", () => commit({ "logo.bin": "\0\u0001" }, "binary")],
+        [
+          "a file is renamed",
+          async () => {
+            await git(work, "mv", "src/total.ts", "src/sum.ts");
+            await commit({}, "rename");
+          },
+        ],
+        [
+          "a file is deleted",
+          async () => {
+            await rm(join(work, "src/total.ts"));
+            await commit({}, "delete");
+          },
+        ],
+        [
+          "only a file's mode changes",
+          async () => {
+            await git(work, "update-index", "--chmod=+x", "src/total.ts");
+            await git(work, "commit", "--quiet", "-m", "mode");
+            await git(work, "push", "--quiet", "--force", "--all", "origin");
+          },
+        ],
+        [
+          "the base changes a file the PR changes",
+          () => updateBranch({ "src/total.ts": `${TOTAL}\nexport const more = 1;\n` }),
+        ],
+      ])("waits for a full review when %s", async (_name, change) => {
+        const { h } = await approved();
+        await change();
+        headSha = await git(work, "rev-parse", "HEAD");
+        await waits(h);
+      });
+
+      it("waits for a full review when a submodule .gitmodules ignores moves", async () => {
+        const pointTo = async (sha: string) => {
+          await git(work, "update-index", "--add", "--cacheinfo", `160000,${sha},lib`);
+          await git(work, "commit", "--quiet", "-m", "submodule");
+          await git(work, "push", "--quiet", "--force", "--all", "origin");
+          headSha = await git(work, "rev-parse", "HEAD");
+        };
+        await commit(
+          { ".gitmodules": '[submodule "lib"]\n\tpath = lib\n\turl = ./lib\n\tignore = all\n' },
+          "modules",
+        );
+        await pointTo(baseSha);
+        const { h } = await approved();
+        await pointTo(headSha);
+        await waits(h);
+      });
+
+      it("reads a file the full review skipped once the base no longer marks it generated", async () => {
+        await git(work, "checkout", "--quiet", "main");
+        baseSha = await commit(
+          {
+            ".gitattributes": "src/gen.ts linguist-generated\n",
+            "src/gen.ts": "export const a = 0;\n",
+          },
+          "mark",
+        );
+        await git(work, "checkout", "--quiet", "feature");
+        await git(work, "merge", "--quiet", "--no-edit", "main");
+        headSha = await commit({ "src/gen.ts": "export const a = 1;\n" }, "generated");
+        const { h, first, reviewed } = await approved();
+        const planned = (manifest: RunManifest) =>
+          manifest.review.plan.files.map((entry) => entry.file.path);
+        expect(planned(first.manifest)).toEqual(["src/total.ts"]);
+        await updateBranch({ ".gitattributes": "" });
+        // Its batch writes no output: the review is incomplete, so nothing approves.
+        const { runId: id } = await prepare(h.deps, JOB, exec(2), SETTINGS);
+        const manifest = readManifest(h.objects.get(runKeys(id).prepared) ?? "");
+        expect(manifest.fullReviewOf).toBe(reviewed);
+        expect(planned(manifest)).toEqual(["src/gen.ts"]);
+        expect(await post(h.deps, id)).toMatchObject({ event: "COMMENT", complete: false });
+      });
+
+      it("compares with the full review, not with the run before", async () => {
+        const { h } = await approved();
+        await commit({ "src/new.ts": "export const a = 1;\n" }, "add");
+        headSha = await git(work, "rev-parse", "HEAD");
+        await waits(h);
+        // Unchanged since the run before, but not since the full review.
+        await updateBranch({ "docs/new.md": "Unrelated.\n" });
+        await waits(h, 3);
+      });
+
+      it.each([
+        ["the config", ".lgtmoose.yaml", `${WALKTHROUGH_OFF}skip: ["docs/**"]\n`],
+        ["a convention file", ".cursor/rules/money.mdc", "Money is in cents.\n"],
+        ["a folder's rules", "src/AGENTS.md", "Money is in cents.\n"],
+        ["a repository rule pack", "rules/money.md", "Money is in cents.\n"],
+      ])("waits for a full review when the base changed %s", async (_name, path, text) => {
+        const { h } = await approved();
+        await updateBranch({ [path]: text });
+        await waits(h);
+      });
+
+      it("waits for a full review when the PR was retargeted", async () => {
+        const { h } = await approved();
+        await updateBranch({ "docs/new.md": "Unrelated.\n" });
+        const github = h.deps.github.bind(h.deps);
+        h.deps.github = async (installationId) => {
+          const client = await github(installationId);
+          const { reader } = client;
+          const pullOf = reader.pull.bind(reader);
+          reader.pull = async (target) => ({ ...(await pullOf(target)), baseRef: "release" });
+          return client;
+        };
+        await waits(h);
+      });
+
+      it("waits for a full review when the record of the last one is gone or unreadable", async () => {
+        const { h, first } = await approved();
+        await updateBranch({ "docs/new.md": "Unrelated.\n" });
+        const key = runKeys(first.prepared.runId).prepared;
+        h.objects.set(key, "{}");
+        await waits(h);
+        h.objects.delete(key);
+        await waits(h, 3);
+      });
+
+      it("waits for a full review when the last one's commits are gone", async () => {
+        const { h, first } = await approved();
+        await updateBranch({ "docs/new.md": "Unrelated.\n" });
+        const key = runKeys(first.prepared.runId).prepared;
+        const manifest = readManifest(h.objects.get(key) ?? "");
+        manifest.review.pr.headSha = "d".repeat(40);
+        h.objects.set(key, JSON.stringify(manifest));
+        await waits(h);
+      });
+
+      it("doesn't count one that failed, and holds for open findings as before", async () => {
+        const { h } = rechecking({ changedLines: LARGE });
+        h.deps.shadow = true;
+        const failed = await prepare(h.deps, JOB, exec(1), SETTINGS);
+        expect(await post(h.deps, failed.runId)).toMatchObject({ complete: false });
+        expect((await run(h, 2, [finding()], undefined, FULL_REVIEW)).posted).toMatchObject({
+          event: "REQUEST_CHANGES",
+        });
+        const reviewed = headSha;
+        await updateBranch({ "docs/new.md": "Unrelated.\n" });
+        const { manifest, posted } = await run(h, 3);
+        expect(manifest.fullReviewOf).toBe(reviewed);
+        expect(posted).toMatchObject({ event: "REQUEST_CHANGES" });
+      });
+
+      it("compares nothing on a small PR", async () => {
+        const { h } = await approved({ changedLines: 10 });
+        await updateBranch({ "docs/new.md": "Unrelated.\n" });
+        const { manifest, posted } = await run(h, 2);
+        expect(manifest.fullReviewOf).toBeUndefined();
+        expect(posted).toMatchObject({ event: "APPROVE" });
+        expect(summary(h)).not.toMatch(COUNTS);
+      });
     });
 
     // NIC-1733: a first review whose batches all failed read nothing.
