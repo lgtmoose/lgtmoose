@@ -222,14 +222,33 @@ describe("a large channel (NIC-2062)", () => {
     await expect(partial(1).read()).rejects.toMatchObject({ code: "ratelimited" });
   });
 
-  it("falls back to users.info when the list fails or never ends", async () => {
+  it("reads no one alone when the list leaves out too many (NIC-2085)", async () => {
+    const without = (missing: number) => {
+      const slackOf = large(100, {
+        infos: 100,
+        list: () => ({
+          ok: true,
+          members: Array.from({ length: 100 - missing }, (_, index) => slackOf.user(index)),
+        }),
+      });
+      return slackOf;
+    };
+    await expect(without(MAX_SINGLE_READS).read()).resolves.toHaveLength(100);
+    const tooMany = without(MAX_SINGLE_READS + 1);
+    await expect(tooMany.read()).rejects.toThrow("aren't in Slack's account list");
+    expect(tooMany.count("users.info")).toBe(0);
+    // Who asked can still be read.
+    await expect(tooMany.users.get("W99")).resolves.toMatchObject({ id: "W99" });
+  });
+
+  it("reads no one alone when the list fails or never ends", async () => {
     const failing = large(60, {
       infos: 60,
       list: () => {
         throw new SlackApiError("users.list", "ratelimited", 30);
       },
     });
-    await expect(failing.read()).resolves.toHaveLength(60);
+    await expect(failing.read()).rejects.toThrow("aren't in Slack's account list");
     const endless = large(60, {
       infos: 60,
       list: (page) => ({
@@ -238,8 +257,9 @@ describe("a large channel (NIC-2062)", () => {
         response_metadata: { next_cursor: `${page + 1}` },
       }),
     });
-    await expect(endless.read()).resolves.toHaveLength(60);
+    await expect(endless.read()).rejects.toThrow("aren't in Slack's account list");
     expect(endless.count("users.list")).toBe(MAX_LIST_PAGES);
+    expect(failing.count("users.info") + endless.count("users.info")).toBe(0);
   });
 });
 
