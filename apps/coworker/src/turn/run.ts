@@ -29,6 +29,7 @@ import {
   type TurnStatus,
 } from "../loop/index.js";
 import {
+  DM_NOTICE,
   noticeReply,
   planReply,
   ReplyStream,
@@ -477,9 +478,14 @@ async function answer(
     const why = statusNotice(outcome.status);
     const lost = why === undefined ? REST_LOST_NOTICE : `${REST_LOST_NOTICE}\n\n${why}`;
     if (dmBegun) {
-      await deps.poster.dm(account, [noticeReply(lost)]).catch(() => {
-        console.warn("coworker: couldn't post that part of an answer may be missing");
-      });
+      try {
+        await deps.poster.dm(account, [noticeReply(lost)]);
+      } catch {
+        // Slack limits new posts apart from updates, so the thread's notice says it instead.
+        console.warn("coworker: couldn't send by DM that part of an answer may be missing");
+        const both = noticeReply(`${DM_NOTICE}\n\n${REST_LOST_NOTICE}`);
+        await deps.poster.update(job.channelId, workingId, both).catch(() => undefined);
+      }
       return { kind: "answered", status: outcome.status, delivery: "dm" };
     }
     if (begun !== undefined) {

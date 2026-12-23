@@ -672,16 +672,18 @@ describe("runChatTurn", () => {
   );
 
   it.each([
-    ["after its first part, keeps the thread notice and says part may be missing", true],
-    ["before its first part, fails the turn", false],
-  ])("when a DM answer fails %s (NIC-2167)", async (_, landed) => {
+    ["after its first part, keeps the thread notice and says part may be missing", true, true],
+    ["after its first part, and the notice too, says it in the thread", true, false],
+    ["before its first part, fails the turn", false, false],
+  ])("when a DM answer fails %s (NIC-2167)", async (_, landed, noticed) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const { p, log } = poster();
     let sends = 0;
     const flaky: ChatPoster = {
       ...p,
       dm: async (account, messages, onBegun) => {
         sends += 1;
-        if (sends > 1) return p.dm(account, messages);
+        if (sends > 1 && noticed) return p.dm(account, messages);
         if (landed) onBegun?.();
         throw new Error("http_503");
       },
@@ -700,12 +702,23 @@ describe("runChatTurn", () => {
     );
     if (landed) {
       expect(result).toEqual({ kind: "answered", status: { kind: "done" }, delivery: "dm" });
-      expect(log.at(-1)).toEqual({ kind: "dm", to: "U1", texts: [REST_LOST_NOTICE] });
-      expect(log.at(-2)).toMatchObject({ kind: "update", text: DM_NOTICE });
+      expect(log.slice(-2)).toMatchObject(
+        noticed
+          ? [
+              { kind: "update", text: DM_NOTICE },
+              { kind: "dm", to: "U1", texts: [REST_LOST_NOTICE] },
+            ]
+          : [
+              { kind: "update", text: DM_NOTICE },
+              { kind: "update", text: `${DM_NOTICE}\n\n${REST_LOST_NOTICE}` },
+            ],
+      );
+      expect(warn).toHaveBeenCalledTimes(noticed ? 0 : 1);
     } else {
       expect(result).toEqual({ kind: "failed", stage: "deliver" });
       expect(sends).toBe(1);
     }
+    warn.mockRestore();
   });
 
   it.each([
