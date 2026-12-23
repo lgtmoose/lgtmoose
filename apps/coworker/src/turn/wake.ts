@@ -82,7 +82,12 @@ export async function wakeWorker(deps: WakeDeps): Promise<WakeResult> {
       return result;
     }
     drained = true;
-    const outcomes = await drainTurns(deps.leases, deps.run, deps.drive);
+    const outcomes = await drainTurns(
+      deps.leases,
+      deps.run,
+      deps.drive,
+      () => deps.remainingMs() >= deps.minRemainingMs,
+    );
     if (outcomes.some((outcome) => outcome !== "finished")) result = "again";
     if (outcomes.length === 0) {
       // The queue starts nothing more, so the approved writes take the time left, never a turn's.

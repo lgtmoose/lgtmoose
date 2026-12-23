@@ -217,7 +217,12 @@ describe("driveTurn", () => {
       driveTurn(turn("a"), fake, async () => answered, { ...OPTS, heartbeatMs: 400 }),
     ).rejects.toThrow(RangeError);
     await expect(
-      drainTurns(fake, async () => answered, { heartbeatMs: 0, leaseMs: 1000 }),
+      drainTurns(
+        fake,
+        async () => answered,
+        { heartbeatMs: 0, leaseMs: 1000 },
+        () => true,
+      ),
     ).rejects.toThrow(RangeError);
   });
 
@@ -304,6 +309,7 @@ describe("drainTurns", () => {
         return answered;
       },
       { heartbeatMs: 1000, leaseMs: 10_000 },
+      () => false,
     );
 
     expect(outcomes).toEqual(["finished", "finished"]);

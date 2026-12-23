@@ -141,17 +141,40 @@ export async function driveTurn(
 
 /**
  * One worker wake-up (NIC-1419): starts what the queue allows and runs those turns side by side
- * until each has ended. Turns that wait for their workspace's cap start on a later wake-up.
+ * until each has ended. When one ends while others still run, and `mayStart` allows, it asks the
+ * queue again, so a turn that waited for its workspace's cap needn't wait for the slowest
+ * (NIC-2137). Throws when the first read of the queue fails; a later one is logged and left to
+ * the next drain.
  */
 export async function drainTurns(
   leases: TurnLeases,
   run: RunTurn,
   options: DriveOptions,
+  mayStart: () => boolean,
 ): Promise<DriveOutcome[]> {
   checkOptions(options);
-  const leasedAt = (options.now ?? Date.now)();
-  const { started } = await leases.schedule();
-  return Promise.all(started.map((turn) => driveTurn(turn, leases, run, { ...options, leasedAt })));
+  const outcomes: DriveOutcome[] = [];
+  let running = 0;
+  const drain = async (): Promise<void> => {
+    const leasedAt = (options.now ?? Date.now)();
+    const { started } = await leases.schedule();
+    running += started.length;
+    await Promise.all(
+      started.map(async (turn) => {
+        outcomes.push(await driveTurn(turn, leases, run, { ...options, leasedAt }));
+        running -= 1;
+        if (running === 0 || !mayStart()) return;
+        await drain().catch((error: unknown) => {
+          console.error(
+            "coworker: couldn't look for waiting turns while others run",
+            error instanceof Error ? error.message : String(error),
+          );
+        });
+      }),
+    );
+  };
+  await drain();
+  return outcomes;
 }
 
 function checkOptions(options: DriveOptions): void {
