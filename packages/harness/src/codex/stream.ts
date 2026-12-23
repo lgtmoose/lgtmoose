@@ -21,6 +21,7 @@ export interface CodexRun {
 interface CodexUsage {
   input_tokens?: number;
   cached_input_tokens?: number;
+  cache_write_input_tokens?: number;
   output_tokens?: number;
 }
 
@@ -86,20 +87,28 @@ export function parseCodexEvents(stdout: string): CodexRun {
 }
 
 /**
- * Codex's `input_tokens` includes `cached_input_tokens`, as the Responses API's does (Codex's own
- * `TokenUsage::non_cached_input` subtracts them). Other harnesses report input without the cached
- * part, and the cost estimate and usage line add cache reads to it, so take them out here.
+ * Codex's `input_tokens` includes `cached_input_tokens` and `cache_write_input_tokens`, as the
+ * Responses API's does. OpenAI bills each input token once: as ordinary input, a cache read or,
+ * from GPT-5.6 on, a cache write (NIC-1613). Other harnesses report input without the cached
+ * parts, and the cost estimate and usage line add those to it, so take them out here.
  */
 function usageOf(usage: CodexUsage | undefined): HarnessUsage {
   const out: HarnessUsage = {};
   const cached =
     typeof usage?.cached_input_tokens === "number" ? Math.max(usage.cached_input_tokens, 0) : 0;
+  const written =
+    typeof usage?.cache_write_input_tokens === "number"
+      ? Math.max(usage.cache_write_input_tokens, 0)
+      : 0;
   if (typeof usage?.input_tokens === "number") {
-    out.inputTokens = Math.max(usage.input_tokens - cached, 0);
+    out.inputTokens = Math.max(usage.input_tokens - cached - written, 0);
   }
   if (typeof usage?.output_tokens === "number") out.outputTokens = usage.output_tokens;
   if (typeof usage?.cached_input_tokens === "number") {
     out.cacheReadTokens = usage.cached_input_tokens;
+  }
+  if (typeof usage?.cache_write_input_tokens === "number") {
+    out.cacheWriteTokens = usage.cache_write_input_tokens;
   }
   return out;
 }

@@ -38,7 +38,20 @@ describe("parseCodexEvents", () => {
       { inputTokens: 0, cacheReadTokens: 25 },
     ],
     [{ cached_input_tokens: 40 }, { cacheReadTokens: 40 }],
-  ])("reports input %j without the cached part as %j", (usage, expected) => {
+    // Written to the cache: in the input too, and priced apart (NIC-1613).
+    [
+      { input_tokens: 100, cached_input_tokens: 40, cache_write_input_tokens: 50 },
+      { inputTokens: 10, cacheReadTokens: 40, cacheWriteTokens: 50 },
+    ],
+    [
+      { input_tokens: 100, cache_write_input_tokens: 60 },
+      { inputTokens: 40, cacheWriteTokens: 60 },
+    ],
+    [
+      { input_tokens: 100, cached_input_tokens: 40, cache_write_input_tokens: 0 },
+      { inputTokens: 60, cacheReadTokens: 40, cacheWriteTokens: 0 },
+    ],
+  ])("reports input %j without the cached parts as %j", (usage, expected) => {
     const run = parseCodexEvents(jsonl({ type: "turn.completed", usage }));
     expect(run.usage).toEqual(expected);
   });
