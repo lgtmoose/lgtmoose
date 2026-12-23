@@ -6,8 +6,8 @@ export type ReviewEvent = "APPROVE" | "REQUEST_CHANGES" | "COMMENT";
 
 /**
  * The check-run conclusions the decision uses. `action_required` asks a person to look (the
- * review didn't finish or something tried to steer it); `skipped` is for a run whose commit is
- * no longer the PR's head.
+ * review didn't finish, something tried to steer it, or the PR's head moved). No decision gives
+ * `skipped`: it passes a required check, and a force-push can go back to the commit (NIC-2099).
  */
 export type CheckConclusion = "success" | "failure" | "neutral" | "action_required" | "skipped";
 
@@ -101,16 +101,14 @@ export function countFindings(findings: readonly OpenFinding[]): FindingCounts {
 
 /**
  * What the check reports under the gate setting: an optional gate never fails or holds a
- * merge, so anything short of success (or skipped) becomes neutral; `off` posts no check.
+ * merge, so anything short of success becomes neutral; `off` posts no check.
  */
 function forGate(
   conclusion: CheckConclusion,
   checkRun: DecisionConfig["gate"]["check_run"],
 ): CheckConclusion | undefined {
   if (checkRun === "off") return undefined;
-  if (checkRun === "optional" && conclusion !== "success" && conclusion !== "skipped") {
-    return "neutral";
-  }
+  if (checkRun === "optional" && conclusion !== "success") return "neutral";
   return conclusion;
 }
 
@@ -129,7 +127,7 @@ function forGate(
  * person to look (`action_required`). With `gate.approve: false` a clean review posts COMMENT
  * instead of APPROVE but keeps the approved label and a passing check. When the head moved
  * during the run, the decision is skipped: the post is a COMMENT, labels are left alone and the
- * check is marked skipped.
+ * check asks a person to look (`action_required`), never passing the old commit.
  *
  * `fullReviewRequired` (NIC-1643): a clean result that would approve posts COMMENT with the
  * pending label and a check that asks a person to look (`action_required`) instead, holding
@@ -171,7 +169,7 @@ export function decide(
     counts,
   });
 
-  if (context.headMoved) return result("skipped", "COMMENT", undefined, "skipped", []);
+  if (context.headMoved) return result("skipped", "COMMENT", undefined, "action_required", []);
 
   const holds: HoldReason[] = [];
   if (!context.complete) holds.push("incomplete");

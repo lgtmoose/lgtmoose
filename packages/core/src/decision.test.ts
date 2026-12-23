@@ -120,7 +120,7 @@ describe("decide", () => {
       outcome: "skipped",
       event: "COMMENT",
       label: undefined,
-      conclusion: "skipped",
+      conclusion: "action_required",
       holds: [],
       counts: { blocking: 1, should_fix: 0, nit: 0 },
     });
@@ -247,7 +247,7 @@ describe("decide", () => {
       expect(decide(open(), { ...CLEAN, complete: false }, optional).conclusion).toBe("neutral");
       expect(decide(open("should_fix"), CLEAN, optional).conclusion).toBe("neutral");
       expect(decide(open(), CLEAN, optional).conclusion).toBe("success");
-      expect(decide(open(), { ...CLEAN, headMoved: true }, optional).conclusion).toBe("skipped");
+      expect(decide(open(), { ...CLEAN, headMoved: true }, optional).conclusion).toBe("neutral");
     });
 
     it("posts no check run when off, but still decides", () => {
