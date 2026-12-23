@@ -432,6 +432,8 @@ export interface FinishOptions {
    * approving (`DecisionContext.fullReviewRequired`), and the summary says to ask for one.
    */
   fullReviewRequired?: boolean;
+  /** The PR is a draft now, as GitHub says at the decision (`DecisionContext.draft`). */
+  draft?: boolean;
   /**
    * The handle that works here, for the summary's pointer to the commands: the App's slug, else
    * the deployment's first alias (`SummaryInput.commandHandle`).
@@ -880,6 +882,7 @@ type HoldSaidElsewhere = "incomplete" | "full_review_required" | "human_approval
 const HOLD_TEXT: Record<Exclude<HoldReason, HoldSaidElsewhere>, string> = {
   prompt_injection: "a prompt-injection attempt was flagged",
   approve_disabled: "approvals are turned off (gate.approve: false)",
+  draft: "LGTMoose never approves a draft, and decides again once it's marked ready for review",
 };
 
 /** Why a hit outside the diff held approval, for the summary. Logins are shown only if valid. */
@@ -2787,6 +2790,7 @@ export async function finishReview(
       // Hits on added lines are blocking findings instead, which hold approval on their own.
       injectionFlagged: injection.text.length > 0 || ticketsInjected.length > 0,
       headMoved: latestHeadSha !== pr.headSha,
+      ...(options.draft === true ? { draft: true } : {}),
       ...(options.fullReviewRequired === true ? { fullReviewRequired: true } : {}),
       ...(humanApproval === undefined ? {} : { humanApprovalRequired: true }),
     },
@@ -3296,6 +3300,7 @@ export async function runReview(deps: ReviewDeps, options: ReviewOptions): Promi
       outcomes,
       latest.headSha,
       {
+        ...(latest.draft === true ? { draft: true } : {}),
         ...(verified?.notice === undefined ? {} : { notices: [verified.notice] }),
         ...(walked?.walkthrough === undefined ? {} : { walkthrough: walked.walkthrough }),
       },

@@ -42,6 +42,12 @@ import { startBootstraps, type BootstrapStarter } from "./bootstrap-start.js";
  *   over. One that waits for CI runs when a check suite or commit status webhook says CI passed
  *   (NIC-1684); the reconciler doesn't check that wait again. One turned away or failed isn't
  *   queued again for that head: a person comments `full review`.
+ * - It isn't a draft, but its head's newest decision is held because it was one (`draft`, NIC-2113):
+ *   it was marked ready as that decision was made, or the webhook was lost. A `pr_ready` job is
+ *   queued, once an hour at most, and the dispatcher has the decision made again.
+ *   The only one of these that a bot's PR gets: no webhook has it done when a bot marks it ready.
+ * - It's a draft: only what someone asked for goes on (NIC-2113): a requested review waiting for
+ *   CI, replies and missed comments.
  * - A human comment newer than the comments the PR's record has been through (`commentsThrough`)
  *   is queued as a comment job. Until comment handling arrives (M5) nothing records that time,
  *   so nothing is queued for comments.
@@ -196,6 +202,11 @@ export interface ReconcileStore {
    */
   heldForFullReview?(repo: string, numbers: readonly number[]): Promise<Map<number, string>>;
   /**
+   * Of `numbers`, the PRs whose newest decision is held because they were drafts (NIC-2113), each
+   * with the head it was made at. Optional: without it, none is decided again.
+   */
+  heldAsDraft?(repo: string, numbers: readonly number[]): Promise<Map<number, string>>;
+  /**
    * Records that a run was queued for the turned-away run `runId` once its author stored a
    * credential: one per turned-away run, whatever becomes of it.
    */
@@ -272,6 +283,8 @@ export interface ChecksWaitRow {
   headSha: string;
   since: Date;
   state: string | undefined;
+  /** It holds a `review` or `full review` someone asked for: resumed on a draft too (NIC-2113). */
+  asked?: boolean;
 }
 
 /** Where jobs go: the gateway's FIFO queue, one message group per PR. */
@@ -487,16 +500,20 @@ async function reconcileRepo(
   // read or written row by row.
   await recordClosedOutOfReview(deps, github, counts, repo, open);
   if (open.length === 0) return;
-  const pulls = open.filter((pull) => !pull.authorIsBot && !outOfReview(pull));
-  // Read for the PRs to review, and for the drafts and skip-labelled ones to record: only the open ones.
-  const recorded =
-    pulls.length > 0 || deps.store.markOutOfReview !== undefined
-      ? await deps.store.pullRequests(
-          repo,
-          open.map((pull) => pull.number),
-        )
-      : new Map<number, RecordedPull>();
+  // Only the open ones, the drafts and skip-labelled ones included, to record them.
+  const recorded = await deps.store.pullRequests(
+    repo,
+    open.map((pull) => pull.number),
+  );
   await recordOutOfReview(deps, counts, repo, open, recorded);
+  await queueReadyDecisions({ deps, installationId, repo, counts }, open);
+  // A draft with no record has had no command.
+  const pulls = open.filter(
+    (pull) =>
+      !pull.authorIsBot &&
+      (!outOfReview(pull) ||
+        (pull.draft && !pull.labels.includes(SKIP_LABEL) && recorded.has(pull.number))),
+  );
   if (pulls.length === 0) return;
   const waits = (await deps.store.checksWaits?.(repo)) ?? new Map<number, ChecksWaitRow>();
   const credentials =
@@ -530,7 +547,7 @@ async function reconcileRepo(
   };
   const context = { deps, github, installationId, repo, counts, statusLabels, waiting };
   for (const pull of pulls) {
-    counts.openPullRequests += 1;
+    if (!pull.draft) counts.openPullRequests += 1;
     try {
       await reconcilePull(
         context,
@@ -540,6 +557,7 @@ async function reconcileRepo(
         credentials.get(pull.number),
         skipped.get(pull.number),
       );
+      if (pull.draft) continue;
       if (held.get(pull.number) === pull.headSha) await queueFullForApproval(context, pull);
     } catch (error) {
       counts.errors += 1;
@@ -705,7 +723,12 @@ async function reconcilePull(
     }
     return;
   }
-  if (record.lastReviewedSha === pull.headSha) {
+  if (pull.draft) {
+    // Nothing on a draft starts a review but one someone asked for, waiting for CI.
+    if (checksWait?.asked === true && checksWait.headSha === pull.headSha) {
+      await queueChecks(context, pull, checksWait);
+    }
+  } else if (record.lastReviewedSha === pull.headSha) {
     // A shadow run's label was never on GitHub (NIC-1141): once live, it isn't put there.
     if (record.statusLabel !== undefined && record.reviewLive === true) {
       await resyncLabel(context, pull, record.statusLabel);
@@ -831,7 +854,49 @@ async function reconcilePull(
   }
 }
 
-function jobBase(context: RepoContext, pull: OpenPull) {
+/**
+ * Has the decisions of ready PRs that were held as drafts made again (NIC-2113), as the
+ * `ready_for_review` webhook does. Of a bot's PR too: the gateway drops the webhook when a bot marks
+ * its own PR ready. The delivery ID names the hour, so one that failed is tried again.
+ */
+async function queueReadyDecisions(
+  context: Pick<RepoContext, "deps" | "installationId" | "repo" | "counts">,
+  open: readonly OpenPull[],
+): Promise<void> {
+  const { deps, repo } = context;
+  const now = (deps.now?.() ?? new Date()).getTime();
+  const ready = open.filter(
+    (pull) => !outOfReview(pull) && now - Date.parse(pull.updatedAt) <= deps.lookbackMs,
+  );
+  if (deps.store.heldAsDraft === undefined || ready.length === 0) return;
+  try {
+    const held = await deps.store.heldAsDraft(
+      repo,
+      ready.map((pull) => pull.number),
+    );
+    for (const pull of ready) {
+      const { number: prNumber, headSha } = pull;
+      if (held.get(prNumber) !== headSha) continue;
+      const deliveryId = reconcileDeliveryId(
+        `${repo.toLowerCase()}#${prNumber}@${headSha}:ready:${Math.floor(now / 3_600_000)}`,
+      );
+      await deps.queue.send(
+        { ...jobBase(context, pull), kind: "pr_ready", deliveryId, actor: pull.author },
+        { groupId: reviewJobGroupId({ repo, prNumber }), dedupeId: deliveryId },
+      );
+      deps.log("reconcile: queued a decision held while the PR was a draft", {
+        repo,
+        prNumber,
+        headSha,
+      });
+    }
+  } catch (error) {
+    context.counts.errors += 1;
+    deps.log("reconcile: decisions held on drafts not queued", { repo, error: reason(error) });
+  }
+}
+
+function jobBase(context: Pick<RepoContext, "deps" | "installationId" | "repo">, pull: OpenPull) {
   return {
     installationId: context.installationId,
     ...(context.deps.tenantId === undefined ? {} : { tenantId: context.deps.tenantId }),

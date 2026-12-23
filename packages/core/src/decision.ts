@@ -19,6 +19,7 @@ export type HoldReason =
   | "incomplete"
   | "prompt_injection"
   | "approve_disabled"
+  | "draft"
   | "full_review_required"
   | "human_approval_required";
 
@@ -41,6 +42,11 @@ export interface DecisionContext {
   injectionFlagged: boolean;
   /** The PR's head SHA moved while the run was going; its result is about an old commit. */
   headMoved: boolean;
+  /**
+   * The PR is a draft now (NIC-2113): a clean result comments instead of approving, until it's
+   * marked ready and the decision is made again. Left out: false.
+   */
+  draft?: boolean;
   /**
    * A large PR whose head no full review has read (NIC-1643): a clean result comments instead
    * of approving, until a full review of the head decides. Left out: false.
@@ -144,6 +150,10 @@ function forGate(
  * When both apply, `full_review_required` alone is listed and keeps its `action_required`: the
  * full review comes first, and its decision then holds for a person.
  *
+ * `draft` (NIC-2113): a clean result that would approve is held as `fullReviewRequired` holds it,
+ * with the same label and check, holding `draft`. It comes before the two above and is listed
+ * without them: once the PR is ready, the decision is made again and says which still applies.
+ *
  * `gate.check_run: optional` turns failing and held checks into neutral ones; `off` posts no
  * check run. `gate.nit_cap` limits how many nits are posted; it doesn't affect the decision.
  */
@@ -185,10 +195,10 @@ export function decide(
     return result("comment", "COMMENT", labels.pending, conclusion, holds);
   }
   if (held) return result("comment", "COMMENT", labels.pending, "action_required", holds);
-  if (context.fullReviewRequired === true) {
+  if (context.draft === true || context.fullReviewRequired === true) {
     return result("comment", "COMMENT", labels.pending, "action_required", [
       ...holds,
-      "full_review_required",
+      context.draft === true ? "draft" : "full_review_required",
     ]);
   }
   if (context.humanApprovalRequired === true) {

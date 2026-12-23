@@ -68,6 +68,8 @@ A pull request gets one comment, with the hidden marker `<!-- lgtmoose:credentia
 
 The table lists the config's personal providers, each with what a person may store for it (its `auth` list) and the command for each. "Contributors page" links the dashboard's Contributors page when the dashboard is deployed; under docker compose, where the dashboard has no token form, only the command is shown. The handle is the App's, or the first of `commandAliases` when the App's name can't be read.
 
+On a draft, it says to comment the command, not to push: only a comment starts a review there ([Drafts](commands.md#drafts)).
+
 After a `review` or `full review` command on a commit that was already reviewed, the comment starts "**This commit was reviewed; a new review needs @octocat's own credentials.**" instead. It replaces a "Credentials added" note (below): the author has none stored now.
 
 The check run on the commit is titled "Add your credentials to get a review". Its conclusion follows the repository's `gate.check_run`: `action_required` when it's `required` (the default), so a branch protection rule on the check keeps the pull request from merging unreviewed; `neutral` when it's `optional`; none when it's `off`.

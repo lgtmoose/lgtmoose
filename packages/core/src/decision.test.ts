@@ -126,6 +126,27 @@ describe("decide", () => {
     });
   });
 
+  // NIC-2113
+  it("never approves a draft, and lists that hold alone, only when it's what holds", () => {
+    const draft = { ...CLEAN, draft: true, fullReviewRequired: true, humanApprovalRequired: true };
+    expect(decide(open("nit"), draft, config())).toMatchObject({
+      event: "COMMENT",
+      label: "needs-review",
+      conclusion: "action_required",
+      holds: ["draft"],
+    });
+    expect(decide(open(), draft, config({ approve: false }))).toMatchObject({
+      label: "needs-review",
+      conclusion: "action_required",
+      holds: ["approve_disabled", "draft"],
+    });
+    expect(decide(open("blocking"), draft, config())).toMatchObject({
+      event: "REQUEST_CHANGES",
+      holds: [],
+    });
+    expect(decide(open(), { ...draft, complete: false }, config()).holds).toEqual(["incomplete"]);
+  });
+
   // NIC-1643: a large PR's head that no full review has read.
   describe("a full review required", () => {
     const waiting = { ...CLEAN, fullReviewRequired: true };

@@ -296,7 +296,8 @@ export function githubPullReader(get: GitHubGet): PullReader {
         baseRef: pr.base.ref,
         state: pr.state,
         ...(pr.labels === undefined ? {} : { labels: pr.labels.map((label) => label.name) }),
-        ...(pr.draft === undefined ? {} : { draft: pr.draft }),
+        // Unsaid counts as a draft, which is never approved (NIC-2113).
+        draft: pr.draft ?? true,
         ...(pr.additions === undefined || pr.deletions === undefined
           ? {}
           : { changedLines: pr.additions + pr.deletions }),

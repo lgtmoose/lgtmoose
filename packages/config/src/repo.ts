@@ -378,7 +378,7 @@ export const repoConfigSchema = z
           .min(1)
           .default("Ready for Review")
           .describe(
-            "Set when no blocking finding is open but the review doesn't approve: should-fix findings are open, it was incomplete, it flagged a prompt-injection attempt, it's a large PR (review.full_before_approval_lines) whose head no full review has read, or it needs a person's approval (gate.human_approval).",
+            "Set when no blocking finding is open but the review doesn't approve: should-fix findings are open, it was incomplete, it flagged a prompt-injection attempt, the PR is a draft, it's a large PR (review.full_before_approval_lines) whose head no full review has read, or it needs a person's approval (gate.human_approval).",
           ),
         changes: z
           .string()
@@ -390,7 +390,7 @@ export const repoConfigSchema = z
           .min(1)
           .default("Approved")
           .describe(
-            "Set when no blocking or should-fix finding is open, also with gate.approve: false. On a large PR (review.full_before_approval_lines) whose head no full review has read, or one that needs a person's approval (gate.human_approval), the pending label is set instead, with gate.approve: false too.",
+            "Set when no blocking or should-fix finding is open, also with gate.approve: false. On a draft, a large PR (review.full_before_approval_lines) whose head no full review has read, or one that needs a person's approval (gate.human_approval), the pending label is set instead, with gate.approve: false too.",
           ),
       })
       .strict()

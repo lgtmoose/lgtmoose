@@ -686,6 +686,33 @@ describe("the access gate in the prepare step", () => {
     expect([...auto.comments.values()][0]?.body).toContain("then push or comment");
   });
 
+  it("tells a draft's author to comment, not to push or to wait (NIC-2113)", async () => {
+    for (const trigger of ["auto", "command"]) {
+      for (const draft of [true, false]) {
+        const h = harness({ pr: { draft }, repoConfig: `review:\n  trigger: ${trigger}\n` });
+        await prepare(
+          h.withSpend(),
+          job({ requested: "review", actor: "lead" }),
+          EXECUTION,
+          settings(),
+        );
+        expect(h.turnedAway).toEqual(["credentials_required"]);
+        const body = [...h.comments.values()][0]?.body;
+        const check = h.checkRuns[0]?.summary;
+        if (draft) {
+          expect(body).toMatch(/Add one of these, then comment `@[\w-]+ review`:/);
+          expect(check).toMatch(/how to add one\. Then comment `@[\w-]+ review`\.$/);
+        } else if (trigger === "auto") {
+          expect(body).toMatch(/Add one of these, then push or comment `@[\w-]+ review`:/);
+          expect(check).toMatch(/Then push, or comment `@[\w-]+ review`\.$/);
+        } else {
+          expect(body).toContain("Add one of these, and LGTMoose queues a review once you have:");
+          expect(check).toMatch(/A review is queued once they have\.$/);
+        }
+      }
+    }
+  });
+
   it("keeps the label run a push carried, as its trigger let it through", async () => {
     // `on_push: manual` after a review: the push alone waits, but it carries the label someone
     // added (NIC-1204), whose run's gate lets it through.

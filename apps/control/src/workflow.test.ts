@@ -1515,6 +1515,12 @@ describe("waiting for CI (NIC-1078)", () => {
       turnedAway: "not_a_trigger",
     });
     expect(h.clones.count).toBe(0);
+
+    // The wait of a review someone asked for goes on (NIC-2113).
+    const asked = { ...push, kind: "pr_checks" as const, requested: "review" as const };
+    expect(
+      await prepare(h.deps, { ...asked, actor: "lead" }, `${EXECUTION}:asked`, SETTINGS),
+    ).toMatchObject({ superseded: false });
   });
 });
 
@@ -5617,6 +5623,92 @@ describe("later runs", { timeout: 30_000 }, () => {
     expect(await post(h.deps, prepared.runId)).toMatchObject({
       event: "REQUEST_CHANGES",
       findings: 1,
+    });
+  });
+
+  describe("a draft (NIC-2113)", () => {
+    async function drafted() {
+      const h = harness();
+      const state = { draft: true };
+      const reader = (await h.deps.github(99)).reader;
+      const original = reader.pull.bind(reader);
+      reader.pull = async (target) => ({ ...(await original(target)), draft: state.draft });
+      return { h, state };
+    }
+    const ASKED = { ...JOB, requested: "review" as const, actor: "lead" };
+    /** What the dispatcher makes of `ready_for_review` on a reviewed head. */
+    const READY: WorkflowJob = {
+      ...ASKED,
+      kind: "pr_ready",
+      claimsOnly: true,
+      verifySettled: true,
+    };
+    async function runJob(h: ReturnType<typeof harness>, n: number, job: WorkflowJob) {
+      const prepared = await prepare(h.deps, job, exec(n), SETTINGS);
+      for (const batch of prepared.batches) {
+        const key = runKeys(prepared.runId).batchOutput(batch.index);
+        h.objects.set(key, JSON.stringify(output({ findings: [] })));
+      }
+      return { prepared, posted: await post(h.deps, prepared.runId) };
+    }
+    const events = (h: ReturnType<typeof harness>) =>
+      shadowRecords(h.objects, "review").map((review) => review.event);
+
+    it("is held when clean, and approved with no new review once it's ready", async () => {
+      const { h, state } = await drafted();
+      expect((await runJob(h, 1, ASKED)).posted).toMatchObject({ event: "COMMENT" });
+      expect(shadowRecords(h.objects, "check-run").at(-1)).toMatchObject({
+        conclusion: "action_required",
+        title: "Approval waits until this is ready for review: no open findings",
+      });
+      state.draft = false;
+      const ready = await runJob(h, 2, READY);
+      expect(ready.prepared.batches).toEqual([]);
+      expect(ready.posted).toMatchObject({ event: "APPROVE", reviewed: true });
+      // Turned back into a draft and ready again: the approval still stands, so nothing is posted.
+      expect((await runJob(h, 3, READY)).posted).toMatchObject({ reviewed: false });
+      expect(events(h)).toEqual(["COMMENT", "APPROVE"]);
+    });
+
+    it("is read as the decision is made: ready, or a draft, since the run started", async () => {
+      for (const draft of [true, false]) {
+        const { h, state } = await drafted();
+        state.draft = draft;
+        const prepared = await prepare(h.deps, ASKED, exec(1), SETTINGS);
+        h.objects.set(
+          runKeys(prepared.runId).batchOutput(0),
+          JSON.stringify(output({ findings: [] })),
+        );
+        state.draft = !draft;
+        expect(await post(h.deps, prepared.runId)).toMatchObject({
+          event: draft ? "APPROVE" : "COMMENT",
+        });
+      }
+    });
+
+    it("gets a decision from a full review after a force-push back to an earlier commit", async () => {
+      const { h, state } = await drafted();
+      const first = headSha;
+      await runJob(h, 1, ASKED);
+      await addOther();
+      await runJob(h, 2, ASKED);
+      headSha = first;
+      state.draft = false;
+      // Marked ready there, its decision isn't made again: the last review was of the other head.
+      expect((await prepare(h.deps, READY, exec(3), SETTINGS)).superseded).toBe(true);
+      const full = { ...ASKED, requested: "full_review" as const };
+      expect((await runJob(h, 4, full)).posted).toMatchObject({ event: "APPROVE", reviewed: true });
+    });
+
+    it("answers a reply on an unreviewed head without reviewing it", async () => {
+      const { h } = await drafted();
+      const reply = { ...ASKED, requested: "replies" as const };
+      const prepared = await prepare(h.deps, reply, exec(1), SETTINGS);
+      expect(prepared).toMatchObject({ batches: [] });
+      const manifest = JSON.parse(h.objects.get(runKeys(prepared.runId).prepared) ?? "") as {
+        conversationOnly?: boolean;
+      };
+      expect(manifest.conversationOnly).toBe(true);
     });
   });
 
