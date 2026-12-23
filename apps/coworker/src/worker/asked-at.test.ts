@@ -1,0 +1,42 @@
+import { describe, expect, it } from "vitest";
+
+import type { ThreadReader } from "../turn/index.js";
+import { withAskedAt } from "./asked-at.js";
+
+const job = {
+  version: 1,
+  kind: "turn",
+  platform: "slack",
+  workspaceId: "T1",
+  channelId: "C1",
+  threadId: "100.1",
+  userId: "U1",
+  messageId: "100.5",
+  // Already the 24th in Auckland.
+  receivedAt: "2026-12-23T14:00:00.000Z",
+} as const;
+
+const thread: ThreadReader = {
+  read: async () => [
+    { role: "user", content: "<@U1>: Hi" },
+    { role: "assistant", content: "Hello" },
+    { role: "user", content: "<@U1>: What merged today?" },
+  ],
+};
+
+describe("withAskedAt (NIC-2229)", () => {
+  it("ends the last message with when it was asked, in the asker's time zone", async () => {
+    const messages = await withAskedAt(thread, async () => "Pacific/Auckland").read(job);
+    expect(messages.slice(0, -1)).toEqual((await thread.read(job)).slice(0, -1));
+    expect(messages.at(-1)).toEqual({
+      role: "user",
+      content:
+        "<@U1>: What merged today?\n\n[Asked Thu, 24 Dec 2026, 03:00 Pacific/Auckland (2026-12-23T14:00:00.000Z).]",
+    });
+  });
+
+  it.each([undefined, "Not/AZone"])("says UTC for the zone %s", async (zone) => {
+    const messages = await withAskedAt(thread, async () => zone).read(job);
+    expect(messages.at(-1)?.content).toContain("[Asked Wed, 23 Dec 2026, 14:00 UTC (");
+  });
+});

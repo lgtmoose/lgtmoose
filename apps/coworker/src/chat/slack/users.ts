@@ -18,6 +18,8 @@ export interface SlackUser {
   readonly isGuest: boolean;
   readonly email: string | undefined;
   readonly emailConfirmed: boolean;
+  /** The user's time zone (`tz`), such as `Europe/London`, as Slack sent it, or undefined. */
+  readonly timeZone?: string | undefined;
 }
 
 export interface SlackUsersOptions {
@@ -206,6 +208,7 @@ function toSlackUser(user: SlackUserJson, userId: string): SlackUser {
     isGuest: user.is_restricted === true || user.is_ultra_restricted === true,
     email: typeof email === "string" ? email : undefined,
     emailConfirmed: user.is_email_confirmed === true,
+    timeZone: typeof user.tz === "string" ? user.tz : undefined,
   };
 }
 
@@ -218,6 +221,7 @@ interface SlackUserJson {
   readonly is_restricted?: unknown;
   readonly is_ultra_restricted?: unknown;
   readonly is_email_confirmed?: unknown;
+  readonly tz?: unknown;
   readonly profile?: { readonly email?: unknown };
 }
 

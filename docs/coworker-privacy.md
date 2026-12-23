@@ -16,7 +16,7 @@ It reads these before it checks whether an admin turned it on in the channel. So
 
 It reuses a profile it read for up to a minute, only in memory while the worker runs, and never stores it in its database.
 
-The question and its thread go to the model provider for that turn (`coworker.model.provider`: Anthropic's API or Amazon Bedrock), under that provider's terms. A tool the model calls gets the arguments the model gives it. The coworker's own database and logs never hold the text. A write it holds for approval keeps the arguments the model gave, which can quote it (`coworker.writes`).
+The question and its thread, with when it was asked in the asker's Slack time zone, go to the model provider for that turn (`coworker.model.provider`: Anthropic's API or Amazon Bedrock), under that provider's terms. A tool the model calls gets the arguments the model gives it. The coworker's own database and logs never hold the text. A write it holds for approval keeps the arguments the model gave, which can quote it (`coworker.writes`).
 
 ### Follow-ups
 

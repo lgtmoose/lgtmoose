@@ -87,6 +87,7 @@ import {
   type TurnResult,
 } from "../turn/index.js";
 import { createSpendAlert } from "./alerts.js";
+import { withAskedAt } from "./asked-at.js";
 
 /** Everything the worker needs to run turns, apart from the database pool. */
 export interface WorkerSettings {
@@ -323,15 +324,22 @@ export function composeWorker(
     identity,
     audience,
     // A routine's run reads its prompt from the routine store (NIC-1959), and so does a reply in
-    // its thread, before the run's answer (NIC-1960).
-    thread: createRoutineThreadReader(
-      routineStore,
-      createSlackThreadReader(call, {
-        botUserId: settings.slack.botUserId,
-        maxMessages: settings.slack.maxThreadMessages,
-        maxMessageChars: settings.slack.maxMessageChars,
-        threadStart: routineThreadStart(routineStore),
-      }),
+    // its thread, before the run's answer (NIC-1960). Each ends with when it was asked: a run in
+    // its routine's time zone, a question in the asker's (NIC-2229).
+    thread: withAskedAt(
+      createRoutineThreadReader(
+        routineStore,
+        createSlackThreadReader(call, {
+          botUserId: settings.slack.botUserId,
+          maxMessages: settings.slack.maxThreadMessages,
+          maxMessageChars: settings.slack.maxMessageChars,
+          threadStart: routineThreadStart(routineStore),
+        }),
+      ),
+      async (job) =>
+        job.kind === "routine"
+          ? (await routineStore.get(job.platform, job.workspaceId, Number(job.routineId)))?.timeZone
+          : (await users.get(job.userId))?.timeZone,
     ),
     // The webhook request that started a routine's run, when its admin lets it read them (NIC-1980).
     attached: routineRequest(routineStore),
