@@ -14,7 +14,7 @@ import {
 } from "@lgtmoose/core";
 import type { FileDiff } from "@lgtmoose/git";
 import type { Plan, ReadingDepth, SkipReason, SkippedFile } from "@lgtmoose/planner";
-import { clip, codeSpan, inline, inlineWithCode, link } from "./markdown.js";
+import { clip, codeSpan, inline, inlineWithCode, link, midLine } from "./markdown.js";
 
 /** GitHub refuses issue and PR comments longer than this. */
 export const GITHUB_COMMENT_LIMIT = 65_536;
@@ -403,7 +403,7 @@ function renderLearningsApplied(ids: readonly string[]): string | undefined {
   // anything else is escaped as text.
   const listed = ids
     .slice(0, LEARNINGS_LISTED)
-    .map((id) => (/^[0-9a-z-]{1,64}$/i.test(id) ? `\`${id}\`` : inline(clip(id, 64))));
+    .map((id) => (/^[0-9a-z-]{1,64}$/i.test(id) ? `\`${id}\`` : midLine(clip(id, 64))));
   const more = ids.length > LEARNINGS_LISTED ? ` and ${ids.length - LEARNINGS_LISTED} more` : "";
   return `_Applied ${count(ids.length, "learning")}: ${listed.join(", ")}${more}._`;
 }
@@ -716,12 +716,12 @@ function renderHeader(input: SummaryInput): string {
   lines.push(
     label === undefined
       ? "- **Label:** unchanged (the review is for an older commit)"
-      : `- **Label:** ${inline(clip(label, ITEM_LENGTH))}`,
+      : `- **Label:** ${midLine(clip(label, ITEM_LENGTH))}`,
   );
   const missing = input.missingLabels ?? [];
   if (missing.length > 0) {
     lines.push(
-      `  - The repository has no ${missing.map((label) => inline(clip(label, ITEM_LENGTH))).join(", ")} ${missing.length === 1 ? "label" : "labels"}. LGTMoose doesn't create labels; add them in the repository's settings.`,
+      `  - The repository has no ${missing.map((label) => midLine(clip(label, ITEM_LENGTH))).join(", ")} ${missing.length === 1 ? "label" : "labels"}. LGTMoose doesn't create labels; add them in the repository's settings.`,
     );
   }
   const over = input.findingsOverLimit ?? 0;
@@ -972,18 +972,18 @@ function fileTable(files: readonly FileDiff[], ctx: Context, detail: Detail): st
 }
 
 function renderTickets(tickets: TicketCoverage): string {
-  const lines = [`### Ticket coverage (${inline(clip(tickets.provider, 50))})`, ""];
+  const lines = [`### Ticket coverage (${midLine(clip(tickets.provider, 50))})`, ""];
   if (tickets.tickets.length === 0) {
     lines.push(tickets.notice === undefined ? "No linked tickets." : `_${tickets.notice}_`);
     return lines.join("\n");
   }
   lines.push("| Ticket | Coverage | Notes |", "| --- | --- | --- |");
   for (const ticket of tickets.tickets.slice(0, LIST_LIMIT)) {
-    const name = `${link(clip(ticket.key, 50), ticket.url)} ${inline(clip(ticket.title, 120))}`;
+    const name = `${link(clip(ticket.key, 50), ticket.url)} ${midLine(clip(ticket.title, 120))}`;
     const missing = ticket.missing ?? [];
     const notes = [
-      ...(ticket.note === undefined || ticket.note === "" ? [] : [inline(clip(ticket.note, 300))]),
-      ...missing.slice(0, MISSING_PER_TICKET).map((text) => `Missing: ${inline(clip(text, 200))}`),
+      ...(ticket.note === undefined || ticket.note === "" ? [] : [midLine(clip(ticket.note, 300))]),
+      ...missing.slice(0, MISSING_PER_TICKET).map((text) => `Missing: ${midLine(clip(text, 200))}`),
       ...(missing.length > MISSING_PER_TICKET
         ? [`…and ${count(missing.length - MISSING_PER_TICKET, "more missing requirement")}`]
         : []),
@@ -1008,7 +1008,7 @@ function renderChecks(checks: SummaryChecks, handle: string | undefined): string
   const lines = ["### Checks", "", "| Check | Result | Counts as |", "| --- | --- | --- |"];
   for (const row of checks.rows) {
     const name = CHECK_NAME.test(row.name) ? `\`${row.name}\`` : "a check";
-    const reason = row.reason === "" ? "" : `<br>${inline(clip(row.reason, 300))}`;
+    const reason = row.reason === "" ? "" : `<br>${midLine(clip(row.reason, 300))}`;
     const counts = row.overridden ? "Overridden" : CHECK_EFFECT[row.effect];
     lines.push(`| ${name} | ${CHECK_RESULT[row.result]}${reason} | ${counts} |`);
   }
@@ -1042,12 +1042,12 @@ export function renderVerifyPlan(plan: VerifyPlan): string {
     const covered =
       scenario.test === undefined
         ? "manual"
-        : `covered by an existing test: ${inline(clip(scenario.test, 200))}`;
+        : `covered by an existing test: ${midLine(clip(scenario.test, 200))}`;
     const block = [
-      `${i + 1}. **${inline(clip(scenario.goal, 200))}** (${covered})`,
+      `${i + 1}. **${midLine(clip(scenario.goal, 200))}** (${covered})`,
       ...scenario.steps.map((step, j) => `   ${j + 1}. ${inline(clip(step, 300))}`),
       "",
-      `   _Expected:_ ${inline(clip(scenario.expected, 300))}`,
+      `   _Expected:_ ${midLine(clip(scenario.expected, 300))}`,
     ].join("\n");
     if (length + block.length + 2 > VERIFY_PLAN_SECTION_LIMIT) {
       const left = plan.scenarios.length - i;
@@ -1144,12 +1144,12 @@ function renderUsage(usage: readonly ProviderUsage[]): string | undefined {
       estimate(entry.costUsd, escapeDollar),
     ];
     if (entry.authorCredential !== true) {
-      details.push(entry.payer === undefined ? "payer unknown" : inline(clip(entry.payer, 50)));
+      details.push(entry.payer === undefined ? "payer unknown" : midLine(clip(entry.payer, 50)));
     }
     if (entry.limitHits > 0) details.push(count(entry.limitHits, "limit hit"));
     if (entry.fallbacks > 0) details.push(count(entry.fallbacks, "fallback"));
     const name =
-      entry.authorCredential === true ? "author's credential" : inline(clip(entry.providerId, 50));
+      entry.authorCredential === true ? "author's credential" : midLine(clip(entry.providerId, 50));
     return `${name} (${details.join(", ")})`;
   });
   if (usage.length > USAGE_LIMIT) parts.push(`${usage.length - USAGE_LIMIT} more`);
@@ -1208,7 +1208,7 @@ function renderCiSignals(input: SummaryInput): string | undefined {
       signal.path === undefined
         ? ""
         : ` (${codeSpan(clip(signal.path, 120))}${signal.line === undefined ? "" : `:${signal.line}`})`;
-    return `${codeSpan(clip(signal.name, 80))} ${inline(clip(signal.state, 40))}${where}`;
+    return `${codeSpan(clip(signal.name, 80))} ${midLine(clip(signal.state, 40))}${where}`;
   });
   if (signals.length > shown.length) parts.push(`${signals.length - shown.length} more`);
   const known = new Set(signals.map((signal) => signal.name));
@@ -1254,7 +1254,7 @@ function renderWalkthrough(walkthrough: Walkthrough): string {
       const more = group.files.length - WALKTHROUGH_FILES_SHOWN;
       if (more > 0) files.push(`and ${more} more`);
       lines.push(
-        `| ${inline(clip(group.area, WALKTHROUGH_CELL))} | ${files.join(", ")} | ${inline(clip(group.change, WALKTHROUGH_CELL))} |`,
+        `| ${midLine(clip(group.area, WALKTHROUGH_CELL))} | ${files.join(", ")} | ${midLine(clip(group.change, WALKTHROUGH_CELL))} |`,
       );
     }
     if (groups.length > WALKTHROUGH_ROWS) {
@@ -1278,7 +1278,7 @@ function renderAt(
   }
   sections.push(renderChanges(input, ctx, detail));
   sections.push(renderStatus(input));
-  for (const notice of input.notices ?? []) sections.push(`_${inline(clip(notice, 300))}_`);
+  for (const notice of input.notices ?? []) sections.push(`_${midLine(clip(notice, 300))}_`);
   const ci = renderCiSignals(input);
   if (ci !== undefined) sections.push(ci);
   const retired = renderShadowRetired(input.shadowRetired, input.commandHandle);

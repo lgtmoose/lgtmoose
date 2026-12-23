@@ -1191,6 +1191,25 @@ describe("renderSummary", () => {
   });
 });
 
+describe("markers in the middle of a line (NIC-1649)", () => {
+  it("aren't escaped in a table cell, but are where the text starts a line or a list item", () => {
+    const text = renderSummary(
+      input({
+        walkthrough: {
+          summary: "- not a list",
+          groups: [{ area: "- area", files: ["src/a.ts"], change: "1. change" }],
+        },
+        notices: ["- notice"],
+        rulePackProblems: ["- problem"],
+      }),
+    );
+    expect(text).toContain("| - area | `src/a.ts` | 1. change |");
+    expect(text).toContain("\n_- notice_");
+    expect(text).toContain("\n\\- not a list\n");
+    expect(text).toContain("\n  - \\- problem");
+  });
+});
+
 describe("renderFailedChecks (NIC-1716)", () => {
   it("names each failed check as code, or says nothing without one", () => {
     expect(renderFailedChecks([])).toBeUndefined();
