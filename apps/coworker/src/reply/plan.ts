@@ -1,5 +1,5 @@
 import type { AudienceMember, Decide, Label, Principal } from "../contracts/index.js";
-import { buildReply, type SlackReply } from "../links/index.js";
+import { buildReply, escapeOtherTokens, type SlackReply } from "../links/index.js";
 import { splitReply } from "../loop/index.js";
 
 export interface ReplyInput {
@@ -118,7 +118,7 @@ export function wrap(
 
 /**
  * The text with every link that `decide` doesn't run for one of `labels`, or for the reply's own
- * label, written out as plain text.
+ * label, written out as plain text. Every `<` that then opens no allowed token is escaped.
  */
 export function filterLinks(
   input: string,
@@ -142,7 +142,7 @@ export function filterLinks(
       text = buildReply(text, label, principal, within, context.decide, askerOnly).reply.text;
     }
   }
-  return text;
+  return escapeOtherTokens(text);
 }
 
 /**

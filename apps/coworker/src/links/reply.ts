@@ -31,10 +31,11 @@ export interface LinkFilterResult {
 const SLACK_LINK = /<([a-z][a-z0-9+.-]*:[^<>|\s]*)(?:\|([^<>]*))?>/gi;
 
 /**
- * The `<` of an explicit link with whitespace in its URL or before it, which `SLACK_LINK` doesn't
- * match (NIC-2152). Text such as `if a <b: c>` matches too.
+ * A `<` that opens none of the tokens a filtered reply may hold (NIC-2152): an http(s) link
+ * `SLACK_LINK` matches, so `decide` ran it, a channel, or a mention of one person.
  */
-const SPACED_LINK_OPEN = /<(?=[^<>|]*\s)(?=\s*[a-z][a-z0-9+.\s-]*:[^<>]*>)/gi;
+const OTHER_OPEN =
+  /<(?!(?:[hH][tT][tT][pP][sS]?:[^<>|\s]*|#[CG][A-Z0-9]+|@[UW][A-Z0-9]+)(?:\|[^<>]*)?>)/g;
 
 /** How a URL starts that was meant as a link: a scheme and `//`, or an http(s) or mail one. */
 const LINK_START = /^(?:[^:]*:\/\/|https?:|mailto:)/i;
@@ -64,8 +65,6 @@ const BROADCASTS = new Set(["here", "channel", "everyone"]);
  *   path or query can carry data.
  * - Text in angle brackets that only looks like a link, such as `<image:tag>`, has no label and no
  *   `//`: it is shown as written, escaped so Slack doesn't read it as one (NIC-2147).
- * - A link with whitespace in its URL or before it is never kept, whatever its host: its `<` is
- *   escaped, so the text stays and Slack sees no link (NIC-2152).
  * - A link nested in another's label is filtered too: it filters until nothing changes, so no link
  *   is left that `decide` didn't run.
  * - Slack's special tokens go out as plain text: a broadcast (`@here`, `@channel`, `@everyone`)
@@ -78,7 +77,8 @@ const BROADCASTS = new Set(["here", "channel", "everyone"]);
  *
  * `label` is the label for everything the reply carries. `within` is the sink the reply itself
  * goes to; the caller decides that sink separately. Slack refuses a section longer than 3,000
- * characters, so the caller splits a longer reply into several messages first.
+ * characters, so the caller splits a longer reply into several messages first. The caller also
+ * runs `escapeOtherTokens` on the text once every label's pass is done.
  */
 export function buildReply(
   text: string,
@@ -93,7 +93,6 @@ export function buildReply(
   const keepMentions = label.trusted || askerOnly;
   const filterOnce = (input: string): string =>
     input
-      .replace(SPACED_LINK_OPEN, "&lt;")
       .replace(SLACK_SPECIAL, (_match, body: string, linkLabel: string | undefined) =>
         special(body, linkLabel, removedHosts),
       )
@@ -135,6 +134,15 @@ export function buildReply(
     },
     removedHosts,
   };
+}
+
+/**
+ * The filtered text with every other `<` escaped, so Slack shows it as written and never reads a
+ * token the filter didn't match, such as a link with a space in its URL (NIC-2152). For text that
+ * has passed `buildReply` for every label: escaping sooner would hide a link from a later pass.
+ */
+export function escapeOtherTokens(filtered: string): string {
+  return filtered.replace(OTHER_OPEN, "&lt;");
 }
 
 /**

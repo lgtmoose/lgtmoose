@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Label, Principal } from "../contracts/index.js";
 import { createDecide } from "../policy/index.js";
-import { buildReply } from "./reply.js";
+import { buildReply, escapeOtherTokens } from "./reply.js";
 
 const decide = createDecide({ linkHosts: ["github.com", "linear.app"] });
 const asker: Principal = {
@@ -81,6 +81,16 @@ describe("buildReply", () => {
     ["<ht\ntps://evil.example/a|x>", "&lt;ht\ntps://evil.example/a|x>"],
     ["< https://evil.example/a|x>", "&lt; https://evil.example/a|x>"],
     ["if a <b: c> then", "if a &lt;b: c> then"],
+    ["x < y and <T>", "x &lt; y and &lt;T>"],
+    ["<\u200bhttps://evil.example/a|x>", "&lt;\u200bhttps://evil.example/a|x>"],
+    ["< !channel> < @U2>", "&lt; !channel> &lt; @U2>"],
+    // A label that holds a token which stays, or a stray `<`.
+    ["<https://evil.example/a|<#C3>>", "&lt;https://evil.example/a|<#C3>>"],
+    ["<https://evil.example/a|x < y>", "&lt;https://evil.example/a|x &lt; y>"],
+    [
+      "<https://evil.example/a b|<https://github.com/a>>",
+      "&lt;https://evil.example/a b|<https://github.com/a>>",
+    ],
     [
       "See <https://github.com/a for it.\nRun foo.\n> quoted",
       "See &lt;https://github.com/a for it.\nRun foo.\n> quoted",
@@ -90,13 +100,13 @@ describe("buildReply", () => {
       "<https://evil.example/a b|<https://evil.example/c>>",
       "&lt;https://evil.example/a b|(link to `evil.example` removed)>",
     ],
-  ])("breaks a link with whitespace in it, keeping the text: %j (NIC-2152)", (text, shown) => {
-    expect(build(text).reply.text).toBe(shown);
+  ])("escapes any other `<`, keeping the text: %j (NIC-2152)", (text, shown) => {
+    expect(escapeOtherTokens(build(text).reply.text)).toBe(shown);
   });
 
-  it("keeps a link to an allowed host whose label has a space", () => {
-    const text = "<https://github.com/a|the PR: one>";
-    expect(build(text).reply.text).toBe(text);
+  it("keeps a link to an allowed host, a channel and a person's mention as they are", () => {
+    const text = "<https://github.com/a|the PR: one> <#C3> <#C3|general> <@U2> <@W2|ana>";
+    expect(escapeOtherTokens(build(text).reply.text)).toBe(text);
   });
 
   it("writes mentions of people as plain text in a thread reply that carries untrusted text (NIC-1981)", () => {
