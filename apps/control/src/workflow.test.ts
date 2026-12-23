@@ -10878,7 +10878,7 @@ describe("an invalid repo config on the base (NIC-2112)", () => {
     expect(summary).toContain("`gaet`: unknown key");
     expect(summary).toContain("base branch");
     // The pull request has the same copy: nothing more to say about it.
-    expect(summary).not.toContain("this pull request's branch");
+    expect(summary).not.toContain("The copy on this pull request's branch");
   });
 
   it("names one the YAML parser gives up on without a parse error", async () => {

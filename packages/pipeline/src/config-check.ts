@@ -25,11 +25,11 @@ const MAX_KEY = 100;
 const MAX_RULE = 300;
 
 interface ConfigProblem {
-  /** The key's path, safe in a code span; empty for the file as a whole. */
-  key: string;
-  /** The rule it breaks, as Markdown. */
+  /** The key's path in the file; undefined for the file as a whole. */
+  path?: readonly PropertyKey[];
+  /** The rule it breaks, as the schema says it: not escaped. */
   rule: string;
-  /** Its line in the file, from 1, when known. */
+  /** The line, from 1, where the file stops being YAML. */
   line?: number;
 }
 
@@ -45,34 +45,55 @@ function configProblems(text: string | undefined): ConfigProblem[] {
     return [];
   } catch (error) {
     // Too many aliases, an unknown one or too much nesting: thrown as other errors.
-    if (!(error instanceof ConfigError)) return [{ key: "", rule: "can't be read as YAML" }];
-    return error.issues.flatMap((issue): ConfigProblem[] => {
-      const { keys, unknownKeys } = issue;
+    if (!(error instanceof ConfigError)) return [{ rule: "can't be read as YAML" }];
+    return error.issues.flatMap(({ keys, unknownKeys, message, line }): ConfigProblem[] => {
       if (keys === undefined) {
-        const { line } = issue;
         return [
           line === undefined
-            ? { key: "", rule: "not valid YAML" }
-            : { key: "", rule: `not valid YAML (line ${line})`, line },
+            ? { rule: "not valid YAML" }
+            : { rule: `not valid YAML (line ${line})`, line },
         ];
       }
-      const at = (path: readonly PropertyKey[], rule: string): ConfigProblem => {
-        const line = yamlKeyLine(text ?? "", path);
-        return { key: safeKey(path), rule, ...(line === undefined ? {} : { line }) };
-      };
       return unknownKeys === undefined
-        ? [at(keys, inline(redactSensitive(issue.message).text.slice(0, MAX_RULE)))]
-        : unknownKeys.map((key) => at([...keys, key], "unknown key"));
+        ? [{ path: keys, rule: message }]
+        : unknownKeys.map((key) => ({ path: [...keys, key], rule: "unknown key" }));
     });
   }
 }
 
-function problemList(problems: readonly ConfigProblem[]): string {
-  const lines = problems
-    .slice(0, MAX_PROBLEMS)
-    .map(({ key, rule }) => (key === "" ? `- ${rule}` : `- \`${key}\`: ${rule}`));
+/**
+ * The first problems, as a list. `escape` is for text that goes to GitHub as it is: a finding's
+ * body is escaped when its comment is written.
+ */
+function problemList(problems: readonly ConfigProblem[], escape = (text: string) => text): string {
+  const lines = problems.slice(0, MAX_PROBLEMS).map(({ path, rule }) => {
+    const said = escape(redactSensitive(rule).text.slice(0, MAX_RULE).replace(/\s+/g, " "));
+    return path === undefined ? `- ${said}` : `- \`${safeKey(path)}\`: ${said}`;
+  });
   if (problems.length > MAX_PROBLEMS) lines.push(`- and ${problems.length - MAX_PROBLEMS} more`);
   return lines.join("\n");
+}
+
+/**
+ * The finding's own category: the reviewer's findings are never merged into it, or it into them,
+ * which would lose the problems its fingerprint is made of.
+ */
+const CONFIG_CATEGORY = "repo_config";
+/** How its title opens. Stored findings are recognised by it, so don't change it. */
+const TITLE_START = `This \`${REPO_CONFIG_PATH}\` is invalid: `;
+
+/**
+ * The bad keys and rules the check's finding lists, for its fingerprint: its cited line can't tell
+ * two bad keys apart, since a fingerprint ignores names. Read from the body, which is stored, so a
+ * new finding and a stored one give the same. Undefined for any other finding, and for one about
+ * the file as a whole (`not valid YAML`), which has no key: its line stands for it.
+ */
+export function configFindingProblems(finding: Finding): string | undefined {
+  if (finding.rule_category !== CONFIG_CATEGORY || !finding.title.startsWith(TITLE_START)) {
+    return undefined;
+  }
+  const list = finding.body.split("\n\n").find((part) => part.startsWith("- `"));
+  return list?.split("\n").sort().join("\n");
 }
 
 /** An older deployment refuses a key that a newer version added. */
@@ -81,9 +102,10 @@ const VERSION_NOTE =
 
 /**
  * The finding on the pull request's own copy, when it changes the file and `text`, its text at
- * head, is invalid. It's on an added line, as the credential detector's are, so a fix outdates it:
- * the first bad key's that was added, else the first added line. A change that only deletes lines
- * has none: it's then on the bad key's line, outside the diff.
+ * head, is invalid. It's on an added line, as the credential detector's are: the first listed bad
+ * key's that was added, else the first added line. A fix that doesn't touch that line, such as
+ * adding a missing key, leaves it to the recheck to close. A change that only deletes lines has no
+ * added line: it's then on the bad key's line, outside the diff.
  */
 export function checkChangedConfig(
   file: FileDiff,
@@ -97,18 +119,23 @@ export function checkChangedConfig(
       line.kind === "add" && line.newLine !== undefined ? [line.newLine] : [],
     ),
   );
-  const onAdded = problems.find(({ line }) => line !== undefined && added.includes(line));
-  const named = onAdded ?? problems[0];
+  // Only the listed ones: finding a key's line parses the file again.
+  const listed = problems.slice(0, MAX_PROBLEMS).map(({ path, line }) => ({
+    key: path === undefined ? "" : safeKey(path),
+    line: path === undefined ? line : yamlKeyLine(text, path),
+  }));
+  const onAdded = listed.find(({ line }) => line !== undefined && added.includes(line));
+  const named = onAdded ?? listed[0];
   const line = onAdded?.line ?? added[0];
   return {
     inline: line !== undefined,
     finding: {
-      rule_category: "correctness",
+      rule_category: CONFIG_CATEGORY,
       severity: "should_fix",
       path: file.path,
       line: line ?? named?.line ?? 1,
       side: "RIGHT",
-      title: `This \`${REPO_CONFIG_PATH}\` is invalid: ${named?.key ? `\`${named.key}\`` : "it can't be read as YAML"}`,
+      title: `${TITLE_START}${named?.key ? `\`${named.key}\`` : "it can't be read as YAML"}`,
       body: `LGTMoose can't use this copy of \`${REPO_CONFIG_PATH}\`:\n\n${problemList(problems)}\n\nThis review used the base branch's config, so nothing here was applied. Once this copy is on the base branch, every review of a pull request into it fails until it's fixed. ${VERSION_NOTE}`,
       evidence: "(not shown: values in the config aren't repeated)",
     },
@@ -127,8 +154,8 @@ export async function invalidBaseConfigSummary(
   const problems = configProblems(base);
   if (problems.length === 0) return undefined;
   const parts = [
-    `\`${REPO_CONFIG_PATH}\` at this pull request's base is invalid, so LGTMoose can't review it:\n\n${problemList(problems)}`,
-    `Fix it on the base branch. LGTMoose reads its config only from there, so it can't review the pull request that fixes it either: a person has to review and merge that one. A push or a review command then starts another review here. ${VERSION_NOTE}`,
+    `\`${REPO_CONFIG_PATH}\` at this pull request's base is invalid, so LGTMoose can't review it:\n\n${problemList(problems, inline)}`,
+    `Fix it on the base branch. LGTMoose reads its config only from there, so it can't review the pull request that fixes it either: a person has to review and merge that one. Then merge the base branch into this pull request's branch, or rebase onto it, to start another review: without that, this pull request can still be read at its old base. ${VERSION_NOTE}`,
   ];
   const head = await headCopy().then(
     (text) => ({ text }),
@@ -139,7 +166,7 @@ export async function invalidBaseConfigSummary(
     parts.push(
       own.length === 0
         ? "The copy on this pull request's branch is valid: if this pull request changes the file, merging it fixes this."
-        : `The copy on this pull request's branch is invalid too:\n\n${problemList(own)}`,
+        : `The copy on this pull request's branch is invalid too:\n\n${problemList(own, inline)}`,
     );
   }
   return parts.join("\n\n");

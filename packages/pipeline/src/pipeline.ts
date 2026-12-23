@@ -140,7 +140,7 @@ import { humanApprovalMatch } from "./human-approval.js";
 import type { PullComment, PullReader, PullRequest, PullTarget } from "./pull.js";
 import { reviewerMisses, type OtherReviewerFinding, type ReviewerMiss } from "./other-reviewers.js";
 import { relatedCodeByBatch } from "./related-code.js";
-import { REPO_CONFIG_PATH, checkChangedConfig } from "./config-check.js";
+import { REPO_CONFIG_PATH, checkChangedConfig, configFindingProblems } from "./config-check.js";
 import {
   detectSecrets,
   isDetectorFinding,
@@ -2551,6 +2551,11 @@ export async function finishReview(
         .filter((text) => alone(text).join(" ") === same).length;
       const own = [maskUrlPasswords(cited)];
       return { ...fingerprintParts({ ruleCategory, path, title, code: own }), code, occurrence };
+    }
+    // The config check's finding is told apart by the bad keys it lists, wherever they are.
+    const problems = configFindingProblems(finding);
+    if (problems !== undefined) {
+      return { ...fingerprintParts({ ruleCategory, path, title, code: [] }), code: [problems] };
     }
     return fingerprintParts({
       ruleCategory,

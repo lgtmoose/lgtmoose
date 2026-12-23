@@ -84,6 +84,14 @@ describe("checkChangedConfig", () => {
     expect(many?.finding.body).toContain("`key4`: unknown key\n- and 35 more\n");
   });
 
+  it("doesn't look for the line of every one of a long list of bad keys", () => {
+    const text = Array.from({ length: 3000 }, (_, i) => `key${i}: 1\n`).join("");
+    const from = performance.now();
+    expect(check(text)?.finding.line).toBe(1);
+    // About 0.1 s; over a minute when each key's line is looked for.
+    expect(performance.now() - from).toBeLessThan(5000);
+  });
+
   it("survives aliases, nesting and size meant to exhaust the parser", () => {
     const row = (name: string, of: string) => `${name}: &${name} [${`*${of},`.repeat(9)}]\n`;
     const bomb = `a: &a [x]\n${row("b", "a")}${row("c", "b")}${row("d", "c")}${row("e", "d")}`;
@@ -94,6 +102,13 @@ describe("checkChangedConfig", () => {
 });
 
 describe("invalidBaseConfigSummary", () => {
+  it("escapes the rules, and says how the fix gets here", async () => {
+    const summary = await invalidBaseConfigSummary("review:\n  trigger: x\n", async () => "");
+    expect(summary).toContain("- `review.trigger`: Invalid option: expected one of");
+    expect(summary).toContain("\\|");
+    expect(summary).toContain("merge the base branch into this pull request's branch");
+  });
+
   it("says nothing when the base is valid", async () => {
     expect(await invalidBaseConfigSummary(undefined, async () => "gaet: 1")).toBeUndefined();
   });
@@ -103,6 +118,6 @@ describe("invalidBaseConfigSummary", () => {
       throw new Error("boom");
     });
     expect(summary).toContain("`gaet`: unknown key");
-    expect(summary).not.toContain("this pull request's branch");
+    expect(summary).not.toContain("The copy on this pull request's branch");
   });
 });

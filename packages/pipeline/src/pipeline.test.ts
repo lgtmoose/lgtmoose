@@ -1899,6 +1899,40 @@ describe("prepareReview and finishReview with earlier runs", () => {
       expect(fixed.report.inline).toEqual([]);
     });
 
+    it("raises another bad key after one was closed, and never the same one again", async () => {
+      const pairs = [
+        ["gate:\n  aprove: false\n", "review:\n  relatd_code: false\n"],
+        ["gate:\n  aprove: false\n", "gate:\n  aproved: false\n"],
+        ["labels:\n  aproved: x\n", "labels:\n  pendng: x\n"],
+      ] as const;
+      for (const [first, second] of pairs) {
+        const [closed] = (await review(first)).report.posted;
+        if (closed === undefined) throw new Error("expected a posted finding");
+        const other = await review(second, { closed: [closed] });
+        expect(other.report.posted, second).toHaveLength(1);
+        expect(other.report.decision.counts.should_fix).toBe(1);
+        // Closed too, stored with the line it was on: both stay closed on a later push.
+        const [next] = other.report.posted;
+        if (next === undefined) throw new Error("expected a posted finding");
+        for (const [text, entry] of [
+          [first, closed],
+          [second, next],
+        ] as const) {
+          for (const followed of [true, false]) {
+            const later = await review(`# moved ${followed}\nskip: []\n${text}`, {
+              closed: [{ ...entry, followed }],
+            });
+            expect(later.report.posted).toEqual([]);
+            expect(later.report.decision.counts.should_fix).toBe(0);
+          }
+        }
+        // Beside the closed one, a new bad key is raised.
+        if (first.split("\n")[0] === second.split("\n")[0]) continue;
+        const both = await review(first + second, { closed: [closed] });
+        expect(both.report.posted).toHaveLength(1);
+      }
+    }, 60_000);
+
     it("is on a line the PR adds when the bad key isn't on one", async () => {
       const check = (n: number, name = `rule-${n}`) =>
         `  - name: ${name}\n    instruction: Is rule ${n} met?\n    mode: warning\n`;
