@@ -183,6 +183,13 @@
       "when": 1797982277936,
       "tag": "0025_run_turn_id",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1798013342120,
+      "tag": "0026_spend_alert_cap",
+      "breakpoints": true
     }
   ]
 }

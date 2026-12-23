@@ -113,6 +113,21 @@ describe.skipIf(adminUrl === undefined)("the spend budget on Postgres", () => {
     expect(await budget.settle(ids[3]!, 0)).toEqual({ alerts: [] });
   });
 
+  it("alerts again under a raised cap, once each (NIC-2136)", async () => {
+    const spend = async (capUsd: number, costUsd: number) => {
+      const budget = createSpendBudget(pool, { capUsd });
+      const reservation = await budget.reserve(general, 1);
+      if (!reservation.ok) throw new Error("expected a reservation");
+      return (await budget.settle(reservation.id, costUsd)).alerts;
+    };
+    expect(await spend(100, 92)).toEqual([75, 90]);
+    expect(await spend(200, 10)).toEqual([]);
+    expect(await spend(200, 50)).toEqual([75]);
+    expect(await spend(200, 1)).toEqual([]);
+    expect(await spend(200, 30)).toEqual([90]);
+    expect(await spend(200, 1)).toEqual([]);
+  });
+
   it("doesn't alert on open reservations, so a later real crossing still alerts", async () => {
     const budget = createSpendBudget(pool, { capUsd: 100 });
     const ids: number[] = [];

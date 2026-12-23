@@ -37,13 +37,15 @@ export const spend = pgTable(
   (table) => [index("coworker_spend_created_at").on(table.createdAt)],
 );
 
-/** Each alert sent, so a month crosses each threshold once. */
+/** Each alert sent, so a month crosses each threshold once under each cap. */
 export const spendAlerts = pgTable(
   "coworker_spend_alerts",
   {
     period: text().notNull(),
     percent: integer().notNull(),
+    /** The cap the percent is of. 0 on alerts sent before the cap was kept. */
+    capUsd: doublePrecision().default(0).notNull(),
     createdAt: timestamp(tz).defaultNow().notNull(),
   },
-  (table) => [primaryKey({ columns: [table.period, table.percent] })],
+  (table) => [primaryKey({ columns: [table.period, table.percent, table.capUsd] })],
 );
