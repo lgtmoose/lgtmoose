@@ -3094,7 +3094,7 @@ describe("a re-run of our check (NIC-2114)", () => {
     expect(await handleCheckRerun(f.deps, rerun())).toMatchObject({ started: [] });
     expect(f.queued).toEqual([]);
     expect(f.restored).toEqual([
-      "No open pull request has this commit as its head, so it isn't reviewed.",
+      "LGTMoose knows no open pull request with this commit as its head.",
     ]);
   });
 

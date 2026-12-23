@@ -1991,7 +1991,7 @@ export async function handleCheckRerun(
     notes.push(
       job.botActor === true
         ? "Bots can't start a review this way."
-        : "No open pull request has this commit as its head, so it isn't reviewed.",
+        : "LGTMoose knows no open pull request with this commit as its head.",
     );
   }
   const note = started.length === 0 ? notes.join(" ") : undefined;
