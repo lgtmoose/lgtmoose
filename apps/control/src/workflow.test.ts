@@ -3155,6 +3155,16 @@ describe("later runs", { timeout: 30_000 }, () => {
     const long = reasonTitle("Reviewed, not approved", { text: "word ".repeat(100), others: 12 });
     expect(long.length).toBeLessThanOrEqual(255);
     expect(long).toMatch(/word… \(and 12 more reasons\)$/);
+    // With the open findings' counts when they fit whole (NIC-2089).
+    const nit = { blocking: 0, should_fix: 0, nit: 1 };
+    expect(reasonTitle("Changes requested", { text: "check a failed", others: 1 }, nit)).toBe(
+      "Changes requested: check a failed (and 1 more reason) · 1 nit",
+    );
+    const most = { text: "x".repeat(300), others: 12 };
+    const many = { blocking: 0, should_fix: 100, nit: 100 };
+    expect(reasonTitle("Changes requested", most, many)).toBe(
+      reasonTitle("Changes requested", most),
+    );
   });
 
   // NIC-1639: the summary, the review body and the check run lead with the decision and counts,
@@ -7271,6 +7281,7 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       n: number,
       job: Parameters<typeof prepare>[1] = JOB,
       checksFinish = true,
+      findings: Finding[] = [],
     ) {
       const prepared = await prepare(h.deps, job, exec(n), SETTINGS);
       // A run turned away writes no manifest and posts nothing.
@@ -7297,7 +7308,7 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
             }),
           );
         } else {
-          h.objects.set(key, JSON.stringify(output({ index: batch.index, findings: [] })));
+          h.objects.set(key, JSON.stringify(output({ index: batch.index, findings })));
         }
       }
       return { prepared, manifest, posted: await post(h.deps, prepared.runId) };
@@ -7322,6 +7333,12 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
         title:
           "Changes requested: check migration-rollback failed, which blocks the merge (see Checks)",
       });
+      // The review says so too, in its first line, and still ends with its marker (NIC-2089).
+      const body = String(shadowRecords(h.objects, "review").at(-1)?.body);
+      expect(body).toMatch(
+        /^\*\*Changes requested\*\* · check migration-rollback failed, which blocks the merge \(see Checks\) · reviewed the whole PR/,
+      );
+      expect(markerRun(markerIn(body))).toBe(first.prepared.runId);
       // The head's result is reused: no checks batch, and nothing else to do.
       const { prepared } = await checked(h, 2, claimsOnlyJob);
       expect(prepared.batches).toEqual([]);
@@ -7331,6 +7348,26 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       });
       expect(spend.reserved.has(prepared.runId)).toBe(false);
     });
+
+    it.each([
+      [
+        "nit",
+        "Changes requested: check migration-rollback failed, which blocks the merge (see Checks) · 1 nit",
+      ],
+      ["blocking", "Changes requested: 1 blocking finding"],
+    ] as const)(
+      "titles a failed check with a %s finding open by what blocks (NIC-2089)",
+      async (severity, title) => {
+        await withCheck();
+        const { h } = rechecking();
+        const { posted } = await checked(h, 1, JOB, true, [finding({ severity })]);
+        expect(posted).toMatchObject({ event: "REQUEST_CHANGES" });
+        expect(shadowRecords(h.objects, "check-run").at(-1)).toMatchObject({
+          conclusion: "failure",
+          title,
+        });
+      },
+    );
 
     it("runs and posts a claims-only run whose only batch is the checks, never turning it away after reserving it", async () => {
       await withCheck();

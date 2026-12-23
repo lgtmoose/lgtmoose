@@ -451,6 +451,31 @@ describe("renderSummary", () => {
     expect(text).toContain(`\n${renderHeadline(input())}\n`);
   });
 
+  it("gives a reason in the headline, escaped as the summary's reasons are (NIC-2089)", () => {
+    const text = "check **a** `b` @octo-org <!-- lgtmoose-run:x --> [c](d) #1 failed";
+    const none = input({
+      findings: [],
+      decision: { event: "REQUEST_CHANGES", label: "x", reasons: [text] },
+    });
+    const line = renderHeadline(none, { text, others: 0 });
+    const listed = /^- (check .*)$/m.exec(renderSummary(none))?.[1] ?? "";
+    expect(line).toBe(`**Changes requested** · ${listed} · reviewed the whole PR (5 files)`);
+    expect(line).not.toContain("<!--");
+    expect(line).not.toMatch(/@octo|\*\*a\*\*/);
+    // The summary's own first line keeps the counts, and says each reason once.
+    expect(renderSummary(none).split(listed)).toHaveLength(2);
+    expect(renderSummary(none)).toContain("**Changes requested** · no open findings · ");
+
+    // Open findings are still counted after it, and other reasons too. A money amount stays as is.
+    const money = { text: "a cap of $5 was reached", money: true as const };
+    expect(renderHeadline(input(), { text: money, others: 1 })).toBe(
+      "**Changes requested** · a cap of $5 was reached (and 1 more reason) · 3 open findings (1 blocking, 1 should fix, 1 nit) · reviewed the whole PR (5 files)",
+    );
+    const long = renderHeadline(none, { text: "word ".repeat(100), others: 2 });
+    expect(long).toContain("word… (and 2 more reasons) · reviewed");
+    expect(long.length).toBeLessThan(300);
+  });
+
   it("collapses run details: convention files, learnings and usage, in that order", () => {
     const text = renderSummary(
       input({

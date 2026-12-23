@@ -62,7 +62,13 @@ import {
   type MarkedReview,
   type PullRef,
 } from "@lgtmoose/poster";
-import { clip, openFindingsText, syncStatusLabel, type ProviderUsage } from "@lgtmoose/summary";
+import {
+  clip,
+  moreReasonsText,
+  openFindingsText,
+  syncStatusLabel,
+  type ProviderUsage,
+} from "@lgtmoose/summary";
 import { z } from "zod";
 import {
   UNCHECKED_CREDENTIALS_NOTICE,
@@ -420,21 +426,26 @@ const CHECK_TITLE: Record<ReviewEvent, string> = {
   REQUEST_CHANGES: "Changes requested",
 };
 
-/** Longest reason in the check run's title: GitHub takes 255 characters in all. */
+/** Longest check run title GitHub takes, and the longest reason in ours. */
+const TITLE_LENGTH = 255;
 const TITLE_REASON_LENGTH = 200;
 
 /**
  * The check run's title with a reason instead of counts (NIC-1647). A title is plain text, so
  * the reason isn't escaped as Markdown: it's made one line and cut, and the count of other
- * reasons always fits after it.
+ * reasons always fits after it. The counts of any findings `open` follow when they fit whole
+ * (NIC-2089).
  */
 export function reasonTitle(
   decision: string,
   reason: NonNullable<ReviewReport["decisionReason"]>,
+  open: ReviewReport["openCounts"] = { blocking: 0, should_fix: 0, nit: 0 },
 ): string {
   const text = clip(plainLine(reason.text), TITLE_REASON_LENGTH);
-  if (reason.others === 0) return `${decision}: ${text}`;
-  return `${decision}: ${text} (and ${reason.others} more ${reason.others === 1 ? "reason" : "reasons"})`;
+  const title = `${decision}: ${text}${moreReasonsText(reason.others)}`;
+  if (open.blocking + open.should_fix + open.nit === 0) return title;
+  const counted = `${title} · ${openFindingsText(open)}`;
+  return counted.length <= TITLE_LENGTH ? counted : title;
 }
 
 /** The check run's title for a large PR's run that waits for a full review (NIC-1643). */
@@ -3024,7 +3035,8 @@ async function postRun(
     outsideDiff: report.body,
     files: prepared.files,
     nitCap: config.gate.nit_cap,
-    // The summary's headline leads the body (NIC-1639): the decision, counts and coverage.
+    // The summary's headline leads the body (NIC-1639): the decision, counts and coverage, with
+    // the reason when no open finding explains the decision (NIC-2089).
     intro: report.headline,
     // Why a COMMENT review didn't approve (NIC-1715), or the CI checks that failed under an
     // approval (NIC-1716): the summary that said so is edited later.
@@ -3174,19 +3186,17 @@ async function postRun(
     }
     // With the open findings' counts (NIC-1639), such as "Changes requested: 2 blocking findings".
     // With none open, a decision that isn't an approval gives its reason instead (NIC-1647): a
-    // failed named check, a ticket gap or a verify result counts but is no open finding.
+    // failed named check, a ticket gap or a verify result counts but is no open finding. So does
+    // a request for changes whose open findings aren't what blocks (NIC-2089).
     const { blocking, should_fix, nit } = report.openCounts;
     const reason = report.decisionReason;
     const waits =
       decision.holds.includes("full_review_required") ||
       decision.holds.includes("human_approval_required");
-    if (
-      blocking + should_fix + nit === 0 &&
-      decision.event !== "APPROVE" &&
-      !waits &&
-      reason !== undefined
-    ) {
-      return reasonTitle(CHECK_TITLE[decision.event], reason);
+    const noneOpen = blocking + should_fix + nit === 0 && decision.event !== "APPROVE" && !waits;
+    const noneBlocks = decision.event === "REQUEST_CHANGES" && blocking === 0;
+    if ((noneOpen || noneBlocks) && reason !== undefined) {
+      return reasonTitle(CHECK_TITLE[decision.event], reason, report.openCounts);
     }
     let title = CHECK_TITLE[decision.event];
     if (decision.holds.includes("full_review_required")) title = WAITING_FOR_FULL_REVIEW_TITLE;

@@ -8,6 +8,7 @@ export {
   MAX_MARKER_LENGTH,
   SUMMARY_MARKER_ROOM,
   VERIFY_PLAN_SECTION_LIMIT,
+  moreReasonsText,
   openFindingsText,
   renderFailedChecks,
   renderGuardedHeld,
