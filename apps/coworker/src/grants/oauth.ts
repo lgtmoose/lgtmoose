@@ -227,7 +227,7 @@ export async function finishSignIn(
     if (error instanceof InvalidClientError) throw new SourceClientError();
     throw new SourceAuthError("The source refused the sign-in.");
   }
-  return grantFrom(tokens, now);
+  return grantFrom(source, tokens, now);
 }
 
 /** Whether a failed token request says nothing about the grant. `status` is undefined for no answer. */
@@ -241,6 +241,17 @@ function couldNotAnswer(status: number | undefined, error: unknown): boolean {
     error instanceof TemporarilyUnavailableError ||
     error instanceof TooManyRequestsError
   );
+}
+
+/**
+ * Throws when the grant was made with another registration (NIC-2088): the coworker has replaced it,
+ * maybe at another authorization server, which must not be sent this one's tokens.
+ */
+function assertMadeWith(source: SourceClient, { client }: Grant): void {
+  if (client === undefined) return;
+  if (client.id !== source.client.client_id || client.server !== source.authorizationServerUrl) {
+    throw new SourceAuthError("The sign-in was made with a registration that has been replaced.");
+  }
 }
 
 /** True when the grant's access token expires within `REFRESH_AHEAD_MS` and it can be refreshed. */
@@ -263,8 +274,8 @@ export function hasLapsed(grant: Grant, now: Date): boolean {
 
 /**
  * Trades the grant's refresh token for a new access token. Keeps the old refresh token when the
- * server sends no new one. Throws `SourceAuthError` when the server refuses: the person must sign
- * in again. Any other error means the server couldn't answer now (NIC-2069): the request failed or
+ * server sends no new one. Throws `SourceAuthError` when the server refuses, or when the grant was
+ * made with another registration (`assertMadeWith`): the person must sign in again. Any other error means the server couldn't answer now (NIC-2069): the request failed or
  * timed out, or it answered 408, 429, a 5xx or that it is busy, without calling the grant invalid. The grant may still be good.
  */
 export async function refreshGrant(
@@ -276,6 +287,7 @@ export async function refreshGrant(
   if (grant.refreshToken === undefined) {
     throw new SourceAuthError("The grant can't be refreshed.");
   }
+  assertMadeWith(source, grant);
   const send = timed(doFetch);
   let status: number | undefined;
   let tokens: OAuthTokens;
@@ -300,7 +312,8 @@ export async function refreshGrant(
     }
     throw new SourceAuthError("The source refused to refresh the sign-in.");
   }
-  return grantFrom({ ...tokens, refresh_token: tokens.refresh_token ?? grant.refreshToken }, now);
+  const refreshed = { ...tokens, refresh_token: tokens.refresh_token ?? grant.refreshToken };
+  return grantFrom(source, refreshed, now);
 }
 
 /**
@@ -308,7 +321,8 @@ export async function refreshGrant(
  * 7009): its refresh token, which on most servers also ends the access tokens issued from it, and
  * its access token, at once and within `timeoutMs`. True when the server confirmed both; false
  * when it publishes no https revocation endpoint, so there is nothing to ask. Throws
- * `SourceAuthError` when a request fails, times out or is refused.
+ * `SourceAuthError` when a request fails, times out or is refused, and, sending nothing, when the
+ * grant was made with another registration: a server may answer 200 without revoking it.
  *
  * The client authenticates as it does at the token endpoint: the method it registered with, or
  * else the best one the server lists.
@@ -323,6 +337,7 @@ export async function revokeGrant(
   const metadata: Readonly<Record<string, unknown>> = source.metadata;
   const endpoint = metadata.revocation_endpoint;
   if (typeof endpoint !== "string" || !isHttps(endpoint)) return false;
+  assertMadeWith(source, grant);
   const listed = metadata.revocation_endpoint_auth_methods_supported;
   const method = selectClientAuthMethod(
     source.client,
@@ -368,11 +383,12 @@ function authenticate(
   if (method === "client_secret_post" && secret !== undefined) params.set("client_secret", secret);
 }
 
-function grantFrom(tokens: OAuthTokens, now: Date): Grant {
+function grantFrom(source: SourceClient, tokens: OAuthTokens, now: Date): Grant {
   if (tokens.access_token === "") throw new SourceAuthError("The source sent no access token.");
   const expiresIn = tokens.expires_in;
   return {
     accessToken: tokens.access_token,
+    client: { id: source.client.client_id, server: source.authorizationServerUrl },
     ...(tokens.refresh_token === undefined || tokens.refresh_token === ""
       ? {}
       : { refreshToken: tokens.refresh_token }),

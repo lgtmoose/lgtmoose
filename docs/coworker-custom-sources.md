@@ -60,7 +60,7 @@ A custom source's answers are for the asker alone. When someone else in the thre
 
 ## Disconnecting
 
-`/coworker disconnect <name>` deletes the person's sign-in at once. When the source has a revocation endpoint, the coworker also asks it to end the sign-in, and says whether it did. Otherwise the reply asks the person to remove the coworker's access in the source's own settings.
+`/coworker disconnect <name>` deletes the person's sign-in at once. When the source has a revocation endpoint, the coworker also asks it to end the sign-in, and says whether it did. It doesn't ask when it has registered again since the person signed in, because only the old registration could end that sign-in. Unless the source confirmed it, the reply asks the person to remove the coworker's access in the source's own settings.
 
 An admin's `/coworker forget @person`, or removing the person from the people list, also deletes their sign-ins, without telling the sources. See [What the coworker keeps](coworker-privacy.md).
 

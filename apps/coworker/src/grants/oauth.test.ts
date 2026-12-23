@@ -17,6 +17,8 @@ import {
 const serverUrl = new URL("https://crm.example.test/mcp");
 const redirectUri = "https://coworker.example.test/connect/callback";
 const now = new Date("2026-12-16T12:00:00.000Z");
+/** The registration the fakes' grants are made with. */
+const madeWith = { id: "cid-1", server: "https://auth.example.test" };
 
 interface FakeOptions {
   /** The resource its protected resource metadata names; null serves a 404. */
@@ -230,6 +232,7 @@ describe("signing a person in", () => {
       accessToken: "at-1",
       refreshToken: "rt-1",
       expiresAt: "2026-12-16T13:00:00.000Z",
+      client: madeWith,
     });
     const token = servers.requests.find((r) => r.url.endsWith("/token"));
     expect(Object.fromEntries(new URLSearchParams(token?.body))).toMatchObject({
@@ -247,6 +250,7 @@ describe("signing a person in", () => {
     });
     expect(await finishSignIn(source, "c", "v", redirectUri, now, servers.doFetch)).toEqual({
       accessToken: "at-2",
+      client: madeWith,
     });
   });
 
@@ -295,9 +299,30 @@ describe("refreshing a grant", () => {
       accessToken: "at-new",
       refreshToken: "rt-old",
       expiresAt: "2026-12-16T12:01:00.000Z",
+      client: madeWith,
     });
     const token = servers.requests.find((r) => r.url.endsWith("/token"));
     expect(new URLSearchParams(token?.body).get("refresh_token")).toBe("rt-old");
+  });
+
+  it("sends no token of a grant made with another registration (NIC-2088)", async () => {
+    const servers = fakeServers();
+    const revocable = {
+      ...source,
+      metadata: { ...authMetadata, revocation_endpoint: "https://auth.example.test/revoke" },
+    } as SourceClient;
+    const doFetch = vi.fn(servers.doFetch);
+    for (const client of [
+      { ...madeWith, id: "cid-0" },
+      { ...madeWith, server: "https://old.example.test" },
+    ]) {
+      const grant = { accessToken: "a", refreshToken: "r", client };
+      await expect(refreshGrant(source, grant, now, doFetch)).rejects.toThrow(SourceAuthError);
+      await expect(revokeGrant(revocable, grant, doFetch)).rejects.toThrow(SourceAuthError);
+    }
+    expect(doFetch).not.toHaveBeenCalled();
+    const grant = { accessToken: "a", refreshToken: "r", client: madeWith };
+    await expect(refreshGrant(source, grant, now, doFetch)).resolves.toBeDefined();
   });
 
   it("tells a source that forgot the coworker's registration from a refused sign-in (NIC-2068)", async () => {

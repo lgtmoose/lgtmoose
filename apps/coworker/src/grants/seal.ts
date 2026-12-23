@@ -6,6 +6,11 @@ export interface Grant {
   readonly refreshToken?: string | undefined;
   /** ISO-8601, when the access token expires, if the server said. */
   readonly expiresAt?: string | undefined;
+  /**
+   * The registration it was made with (NIC-2088): its client id, at this authorization server.
+   * Undefined for a grant stored before it was kept.
+   */
+  readonly client?: { readonly id: string; readonly server: string } | undefined;
 }
 
 /** The grant key's length: AES-256. */
@@ -94,11 +99,12 @@ export function openGrant(
 
 function asGrant(value: unknown): Grant | undefined {
   if (typeof value !== "object" || value === null) return undefined;
-  const { accessToken, refreshToken, expiresAt } = value as Record<string, unknown>;
+  const { accessToken, refreshToken, expiresAt, client } = value as Record<string, unknown>;
   if (typeof accessToken !== "string" || accessToken === "") return undefined;
   return {
     accessToken,
     ...(typeof refreshToken === "string" ? { refreshToken } : {}),
     ...(typeof expiresAt === "string" ? { expiresAt } : {}),
+    ...(client === undefined ? {} : { client: client as NonNullable<Grant["client"]> }),
   };
 }
