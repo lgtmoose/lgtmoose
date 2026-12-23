@@ -137,10 +137,24 @@ describe("readSlackEvent", () => {
     for (const other of [
       { ...reply, bot_id: "B1" },
       { ...reply, channel_type: "channel" },
-      { ...reply, files: [{ id: "F1" }] },
     ]) {
       expect(readSlackEvent(JSON.stringify(callback(other)), now)).toEqual({ kind: "ignore" });
     }
+  });
+
+  it("takes a DM with a file attached, also as a reply sent to the DM (NIC-2214)", () => {
+    const dm = { type: "message", channel_type: "im", channel: "D1", user: "U1", ts: "2.0" };
+    for (const subtype of ["file_share", "thread_broadcast"]) {
+      const event = callback({ ...dm, subtype, files: [{ id: "F1" }] });
+      expect(readSlackEvent(JSON.stringify(event), now)).toMatchObject({ kind: "turn" });
+    }
+    const own = {
+      ...callback({ ...dm, user: "UBOT", subtype: "file_share", files: [{ id: "F1" }] }),
+      authorizations: [{ user_id: "UBOT", is_bot: true }],
+    };
+    expect(readSlackEvent(JSON.stringify(own), now)).toEqual({ kind: "ignore" });
+    const channel = callback({ ...dm, channel_type: "channel", subtype: "file_share" });
+    expect(readSlackEvent(JSON.stringify(channel), now)).toEqual({ kind: "ignore" });
   });
 
   it("ignores bots, edits, channel messages without a mention, other events and bad JSON", () => {
@@ -150,14 +164,6 @@ describe("readSlackEvent", () => {
         type: "message",
         channel_type: "im",
         subtype: "message_changed",
-        channel: "D1",
-        user: "U1",
-        ts: "1.0",
-      }),
-      callback({
-        type: "message",
-        channel_type: "im",
-        subtype: "file_share",
         channel: "D1",
         user: "U1",
         ts: "1.0",

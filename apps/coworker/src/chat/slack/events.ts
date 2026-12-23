@@ -16,7 +16,6 @@ const SlackMessageEvent = z.object({
   channel_type: z.string().optional(),
   subtype: z.string().optional(),
   bot_id: z.string().optional(),
-  files: z.array(z.unknown()).optional(),
 });
 
 /**
@@ -42,6 +41,10 @@ const EventCallback = z.object({
   type: z.literal("event_callback"),
   team_id: z.string().min(1),
   event_id: z.string().min(1),
+  /** Whose install the event is for: the app's own bot user, marked `is_bot`. */
+  authorizations: z
+    .array(z.object({ user_id: z.string().nullish(), is_bot: z.boolean().optional() }))
+    .optional(),
   event: z.unknown(),
 });
 
@@ -68,9 +71,9 @@ export type SlackEventAction =
 /**
  * Reads a verified Events API body. A person's app mention, or their message in a DM with the app,
  * becomes a turn. Everything else is ignored: other event types, messages from bots (the coworker's
- * own replies included), and every DM with a subtype but `thread_broadcast`, a thread reply also
- * sent to the DM (NIC-2164): edits, and also a DM sent with a file (`file_share`, or a
- * `thread_broadcast` with `files`), which the coworker can't read yet. A `user_change` for an
+ * own replies included), and every DM with a subtype, such as an edit, but two: `thread_broadcast`, a
+ * thread reply also sent to the DM (NIC-2164), and `file_share`, one sent with a file. The coworker
+ * can't read the file, and the thread reader tells the model so (NIC-2214). A `user_change` for an
  * account Slack marks `deleted` says it was deactivated; any other account change is ignored. An
  * `app_home_opened` for the Home tab asks for the opener's App Home; one for the Messages tab is
  * ignored.
@@ -111,8 +114,11 @@ export function readSlackEvent(rawBody: string, receivedAt: Date): SlackEventAct
     (event.type === "message" &&
       event.channel_type === "im" &&
       (event.subtype === undefined ||
-        (event.subtype === "thread_broadcast" && !event.files?.length)));
-  if (event.user === undefined || event.bot_id !== undefined || !asksTheApp) {
+        event.subtype === "thread_broadcast" ||
+        event.subtype === "file_share"));
+  // A file the coworker sends by DM, such as a spend CSV, may come back without a `bot_id`.
+  const fromTheApp = body.authorizations?.some((one) => one.is_bot && one.user_id === event.user);
+  if (event.user === undefined || event.bot_id !== undefined || fromTheApp || !asksTheApp) {
     return { kind: "ignore" };
   }
   return {

@@ -28,6 +28,7 @@ interface SlackMessage {
   readonly bot_id?: unknown;
   readonly text?: unknown;
   readonly subtype?: unknown;
+  readonly files?: unknown;
 }
 
 /**
@@ -40,10 +41,14 @@ interface SlackMessage {
  * - Messages in a row from the same side are joined, so the roles alternate, and the conversation
  *   starts and ends with a user message. A thread that doesn't end with the asker's message
  *   throws: the message is gone or was edited away.
- * - Only the latest `maxMessages` are kept, and each is cut at `maxMessageChars`.
+ * - Only the latest `maxMessages` are kept, and each is cut at `maxMessageChars`. A first line says
+ *   how many earlier messages, and how many from other apps, were left out (NIC-2215).
+ * - A person's message with a file says so: the file itself isn't read (NIC-2214).
  * - A thread the coworker started, such as a routine's header, starts with the message
  *   `threadStart` gives for it, in place of its first message, so the coworker's answer to it is
- *   kept (NIC-1960). Without one, the coworker's messages before anyone spoke are dropped.
+ *   kept (NIC-1960). Without one, a line says that the coworker wrote first, so a reply under an
+ *   answer it sent by DM is read with that answer (NIC-2213). When the first message is someone
+ *   else's and can't be shown, such as a deleted one, the line says that instead.
  *
  * In a DM or a channel message with no thread, the thread is the message itself.
  */
@@ -99,14 +104,31 @@ export function createSlackThreadReader(
         const side = message === last ? ("user" as const) : sideOf(message, options.botUserId);
         return side === undefined ? [] : [{ message, side }];
       });
+      const kept = spoken.slice(-Math.max(options.maxMessages, 1));
+      const otherApps = upTo.filter(
+        (message) => message !== last && isOtherApp(message, options.botUserId),
+      ).length;
+      const opening = [
+        ...(start === undefined ? [] : [cut(start, options.maxMessageChars)]),
+        ...leftOutNote(spoken.length - kept.length, otherApps),
+      ];
+      // The model's conversation has to start with a user message.
+      if (opening.length === 0 && kept[0]?.side === "assistant") {
+        opening.push(
+          root?.user === options.botUserId
+            ? "[You wrote the first message in this thread.]"
+            : "[The first message in this thread was deleted or can't be shown.]",
+        );
+      }
       const turns: Anthropic.MessageParam[] =
-        start === undefined ? [] : [{ role: "user", content: cut(start, options.maxMessageChars) }];
-      for (const { message, side } of spoken.slice(-Math.max(options.maxMessages, 1))) {
+        opening.length === 0 ? [] : [{ role: "user", content: opening.join("\n\n") }];
+      for (const { message, side } of kept) {
         const text = cut(
           typeof message.text === "string" ? message.text : "",
           options.maxMessageChars,
         );
-        const line = side === "user" ? `<@${String(message.user)}>: ${text}` : text;
+        const line =
+          side === "user" ? `<@${String(message.user)}>: ${text}${fileNote(message)}` : text;
         const previous = turns.at(-1);
         if (previous?.role === side && typeof previous.content === "string") {
           turns[turns.length - 1] = { role: side, content: `${previous.content}\n\n${line}` };
@@ -114,7 +136,6 @@ export function createSlackThreadReader(
           turns.push({ role: side, content: line });
         }
       }
-      while (turns[0]?.role === "assistant") turns.shift();
       if (turns.at(-1)?.role !== "user") {
         throw new Error("The thread doesn't end with the asker's message");
       }
@@ -136,6 +157,25 @@ function sideOf(message: SlackMessage, botUserId: string): "user" | "assistant" 
   if (message.subtype !== undefined && !PERSON_SUBTYPES.has(message.subtype)) return undefined;
   if (message.bot_id !== undefined) return undefined;
   return typeof message.user === "string" ? "user" : undefined;
+}
+
+function isOtherApp(message: SlackMessage, botUserId: string): boolean {
+  return message.bot_id !== undefined && message.user !== botUserId;
+}
+
+/** What the thread has that the model doesn't get, or nothing when it gets it all. */
+function leftOutNote(earlier: number, otherApps: number): string[] {
+  const parts = [
+    ...(earlier > 0 ? [`earlier messages: ${String(earlier)}`] : []),
+    ...(otherApps > 0 ? [`messages from other apps: ${String(otherApps)}`] : []),
+  ];
+  return parts.length === 0 ? [] : [`[Left out of this thread, ${parts.join(", ")}.]`];
+}
+
+function fileNote(message: SlackMessage): string {
+  return Array.isArray(message.files) && message.files.length > 0
+    ? "\n[This message has a file, which you can't read.]"
+    : "";
 }
 
 /** Well formed after the cut: the model API refuses half an emoji (NIC-2064). */
