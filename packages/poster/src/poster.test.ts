@@ -786,7 +786,13 @@ describe("GitHubPoster", () => {
         user: { login: "other[bot]", type: "Bot" },
       },
       { commit_id: "c2", body: "> <!-- lgtmoose-run:r2 -->", user: { login: "dev", type: "User" } },
-      { commit_id: "c3", state: "COMMENTED", body: "x\n\n<!-- lgtmoose-run:r3 -->", user: ours },
+      {
+        id: 3,
+        commit_id: "c3",
+        state: "COMMENTED",
+        body: "x\n\n<!-- lgtmoose-run:r3 -->",
+        user: ours,
+      },
       { commit_id: "c4", body: "no marker", user: ours },
     ];
     const fake = fakeFetch(Array.from({ length: 5 }, () => ({ status: 200, body: reviews })));
@@ -795,10 +801,18 @@ describe("GitHubPoster", () => {
     expect(await p.markersAt(PULL, "c1", "lgtmoose-run:")).toEqual([]);
     expect(await p.markersAt(PULL, "c2", "lgtmoose-run:")).toEqual([]);
     expect(await p.markersAt(PULL, "c3", "lgtmoose-run:")).toEqual([
-      { marker: "lgtmoose-run:r3", state: "COMMENTED" },
+      { id: 3, marker: "lgtmoose-run:r3", state: "COMMENTED" },
     ]);
     expect(await p.markersAt(PULL, "c4", "lgtmoose-run:")).toEqual([]);
     expect(await p.markersAt(PULL, "c9", "lgtmoose-run:")).toEqual([]);
+    // Without the App's slug, any bot's review is listed, so none is given by its ID.
+    const anyBot = fakeFetch([{ status: 200, body: reviews }]);
+    const unsure = new GitHubPoster(
+      new GitHubClient({ token: async () => TOKEN, fetch: anyBot.fetch }),
+    );
+    expect(await unsure.markersAt(PULL, "c3", "lgtmoose-run:")).toEqual([
+      { marker: "lgtmoose-run:r3", state: "COMMENTED" },
+    ]);
   });
 
   describe("dismissing our earlier request for changes (NIC-1744)", () => {

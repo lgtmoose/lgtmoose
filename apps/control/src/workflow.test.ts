@@ -905,8 +905,15 @@ function harness(setup: Setup = {}) {
      * Puts a review of ours with this marker on the commit, and, `finished`, its run's check
      * run too: that run finished the head.
      */
-    addReview: (commitId: string, marker: string, state = "COMMENTED", finished = true) => {
-      reviewsOnGitHub.set(commitId, [...(reviewsOnGitHub.get(commitId) ?? []), { marker, state }]);
+    addReview: (
+      commitId: string,
+      marker: string,
+      state = "COMMENTED",
+      finished = true,
+      id?: number,
+    ) => {
+      const review = { marker, state, ...(id === undefined ? {} : { id }) };
+      reviewsOnGitHub.set(commitId, [...(reviewsOnGitHub.get(commitId) ?? []), review]);
       if (finished) checkRunsOnGitHub.add(markerRun(marker));
     },
     tasks,
@@ -1598,10 +1605,11 @@ describe("dismissing our earlier request for changes (NIC-1744)", () => {
   describe("when an earlier attempt posted the review and died before dismissing", () => {
     const NEWER_HEAD = "f".repeat(40);
     /**
-     * A run whose first attempt dies as it dismisses, its COMMENT review (ID 77) on GitHub, and
-     * `retry`, its next attempt. `asked` holds each dismissal's `supersededBy`.
+     * A run whose first attempt dies as it dismisses, or as GitHub has just accepted its review
+     * (`accepted`), its COMMENT review (ID 77) on GitHub, and `retry`, its next attempt. `asked`
+     * holds each dismissal's `supersededBy`.
      */
-    async function died() {
+    async function died(when: "dismissing" | "accepted" = "dismissing") {
       const setup: Setup = {};
       const h = harness(setup);
       await prepare(h.deps, JOB, EXECUTION, SETTINGS);
@@ -1624,7 +1632,11 @@ describe("dismissing our earlier request for changes (NIC-1744)", () => {
             poster.submitReview = async (ref, commitId, payload) => {
               submitted += 1;
               const state = payload.event === "COMMENT" ? "COMMENTED" : "CHANGES_REQUESTED";
-              h.addReview(commitId, markerIn(payload.body), state, false);
+              h.addReview(commitId, markerIn(payload.body), state, false, 77);
+              if (when === "accepted") {
+                crash.reached();
+                return new Promise<never>(() => undefined);
+              }
               return { ...(await submit(ref, commitId, payload)), id: 77 };
             };
             poster.dismissChangesRequested = async (_ref, supersededBy) => {
@@ -1680,6 +1692,53 @@ describe("dismissing our earlier request for changes (NIC-1744)", () => {
       expect(asked).toEqual([77]);
     });
 
+    it("dismisses it when the first attempt died before saving its review's ID", async () => {
+      const { h, asked, retry, progress, submitted } = await died("accepted");
+      expect(progress().review).toBeUndefined();
+      expect(await retry()).toMatchObject({ posted: true, event: "COMMENT" });
+      expect(asked).toEqual([77]);
+      expect(submitted()).toBe(1);
+      // The PR's record has the review it found too.
+      expect(h.runs.runs.get(RUN_ID)?.result?.review).toMatchObject({ event: "COMMENT", id: 77 });
+      await retry();
+      expect(asked).toEqual([77]);
+    });
+
+    it("does so when the head moved too, or an earlier version saved no ID", async () => {
+      const moved = await died("accepted");
+      moved.setup.head = NEWER_HEAD;
+      await moved.retry();
+      expect(moved.asked).toEqual([77]);
+
+      const older = await died("accepted");
+      older.h.objects.set(runKeys(RUN_ID).posted, JSON.stringify({ review: true }));
+      await older.retry();
+      expect(older.asked).toEqual([77]);
+    });
+
+    it.each<["dismissing" | "accepted"]>([["dismissing"], ["accepted"]])(
+      "leaves it when its own review was dismissed since (died %s)",
+      async (when) => {
+        const { h, asked, retry } = await died(when);
+        const [own] = h.reviewsOnGitHub.get(headSha) ?? [];
+        if (own !== undefined) own.state = "DISMISSED";
+        await retry();
+        expect(asked).toEqual([]);
+        expect(h.logFields).toContainEqual({
+          message: "our earlier request for changes left as it is",
+          runId: RUN_ID,
+          reason: "this run's review isn't a standing comment",
+        });
+      },
+    );
+
+    it("leaves it when a blocking finding is open by the retry", async () => {
+      const { h, asked, retry } = await died("accepted");
+      h.deps.findings.openVerifyBlocking = async () => 1;
+      await retry();
+      expect(asked).toEqual([]);
+    });
+
     it.each<[string, (from: Awaited<ReturnType<typeof died>>) => void]>([
       [
         "at the new head",
@@ -1700,21 +1759,22 @@ describe("dismissing our earlier request for changes (NIC-1744)", () => {
         },
       ],
     ])("leaves it when a newer review requests changes %s", async (_where, newer) => {
-      const from = await died();
-      newer(from);
-      expect(await from.retry()).toMatchObject({ posted: true });
-      expect(from.asked).toEqual([]);
-      expect(from.h.logFields).toContainEqual({
-        message: "our earlier request for changes left as it is",
-        runId: RUN_ID,
-        reason: "a newer review requests changes",
-      });
+      for (const when of ["dismissing", "accepted"] as const) {
+        const from = await died(when);
+        newer(from);
+        expect(await from.retry()).toMatchObject({ posted: true });
+        expect(from.asked).toEqual([]);
+        expect(from.h.logFields).toContainEqual({
+          message: "our earlier request for changes left as it is",
+          runId: RUN_ID,
+          reason: "a newer review requests changes",
+        });
+      }
     });
 
-    // Not covered: the review's ID went with the attempt.
-    it("leaves it, and says so, when the first attempt died before saving its review", async () => {
-      const { h, asked, retry, submitted } = await died();
-      h.objects.delete(runKeys(RUN_ID).posted);
+    it("leaves it, and says so, when the review it finds has no ID", async () => {
+      const { h, asked, retry, submitted } = await died("accepted");
+      delete h.reviewsOnGitHub.get(headSha)?.[0]?.id;
       expect(await retry()).toMatchObject({ posted: true });
       expect(submitted()).toBe(1);
       expect(asked).toEqual([]);

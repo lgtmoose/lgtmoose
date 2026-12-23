@@ -486,9 +486,9 @@ interface PostProgress {
   /** It posted no review: GitHub's already says what its decision does (see `post`). */
   quiet?: boolean;
   /**
-   * Whether our earlier request for changes is still to be dismissed (NIC-1858): true once a
-   * review that clears it is posted, false once that was tried. Missing in progress saved before
-   * it was kept.
+   * Whether our earlier request for changes is still to be dismissed (NIC-1858): true when the
+   * review about to be posted clears it, false once that was tried. Missing in progress saved
+   * before it was kept.
    */
   owesDismissal?: boolean;
   /** Its findings are recorded: outdated, reopened, escalated and new ones. */
@@ -2902,12 +2902,14 @@ async function postRun(
   const headReviews = once(() => poster.markersAt(pull, pr.headSha, REVIEW_MARKER_PREFIX));
   const ownMarker = `${REVIEW_MARKER_PREFIX}${runId}:`;
   const ownReview = async () =>
-    (await headReviews()).some((review) => review.marker.startsWith(ownMarker));
+    (await headReviews()).find((review) => review.marker.startsWith(ownMarker));
 
   // An earlier attempt may have posted this run's review and stopped before saving that. Then
   // it's posted, whatever has happened to the PR since: record it, never supersede.
-  if (!progress.review && (await ownReview())) {
+  const adopted = progress.review ? undefined : await ownReview();
+  if (adopted !== undefined) {
     progress.review = true;
+    if (adopted.id !== undefined) progress.reviewId = adopted.id;
     await save();
   }
 
@@ -3510,12 +3512,15 @@ async function postRun(
   };
   /** Why a retry must leave our earlier request for changes, by the PR as it is now. */
   const dismissalBlocked = async (): Promise<string | undefined> => {
-    if (progress.reviewId === undefined) return "this run's review ID isn't known";
     if (decision.counts.blocking > 0) return "a blocking finding is open";
     // The head's claim is held: no other run posts at this head meanwhile.
     const ours = await headReviews();
     const at = ours.findIndex((review) => review.marker.startsWith(ownMarker));
     if (ours[at]?.state !== "COMMENTED") return "this run's review isn't a standing comment";
+    // Missing when an earlier version found the review by its marker.
+    const reviewId = progress.reviewId ?? ours[at].id;
+    if (reviewId === undefined) return "this run's review ID isn't known";
+    progress.reviewId = reviewId;
     const { headSha } = await github.reader.pull(target);
     const later = [
       ...ours.slice(at + 1),
@@ -3595,11 +3600,12 @@ async function postRun(
         deps.log("the PR's review already says this; not posting another", { runId });
         progress.quiet = true;
       } else if (coveredBy === undefined) {
+        // Saved with it, for a retry that finds the review by its marker.
+        progress.owesDismissal = clearsChangesRequested(decision);
         await saveIntent();
         try {
           const review = await poster.submitReview(pull, pr.headSha, payload);
           if (review.id !== undefined) progress.reviewId = review.id;
-          progress.owesDismissal = clearsChangesRequested(decision);
           for (const [i, finding] of review.payload.commented.entries()) {
             const id = review.commentIds[i];
             if (id !== undefined) commentIds.set(finding, id);

@@ -237,6 +237,8 @@ export interface GitHubPosterOptions {
 
 /** A marker found in one of our reviews, and that review's state. */
 export interface MarkedReview {
+  /** The review's GitHub ID; left out when the App's slug isn't known, so it may not be ours. */
+  id?: number;
   marker: string;
   state: string;
 }
@@ -386,7 +388,11 @@ export class GitHubPoster implements Poster {
       for (let at = body.indexOf(opening); at >= 0; at = body.indexOf(opening, at + 1)) {
         const end = body.indexOf(" -->", at);
         if (end > at) {
-          markers.push({ marker: body.slice(at + "<!-- ".length, end), state: review.state ?? "" });
+          markers.push({
+            ...(bot !== undefined && typeof review.id === "number" ? { id: review.id } : {}),
+            marker: body.slice(at + "<!-- ".length, end),
+            state: review.state ?? "",
+          });
         }
       }
     }
