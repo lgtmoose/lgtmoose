@@ -43,9 +43,12 @@ const BLOCK_KEYWORDS = new Set(
     " ",
   ),
 );
-/** Words that open a block but aren't functions, or come before a call. */
+/**
+ * Words that open a block but aren't functions, or come before a call. `class` and `record` can
+ * have constructor parameters (Kotlin, Java, C#): as functions, they'd hold every change in them.
+ */
 const KEYWORDS = new Set(
-  "if else elif for foreach while do switch case catch except try finally with using lock return await yield new throw typeof sizeof delete when match synchronized unless until select defer go".split(
+  "class record if else elif for foreach while do switch case catch except try finally with using lock return await yield new throw typeof sizeof delete when match synchronized unless until select defer go".split(
     " ",
   ),
 );

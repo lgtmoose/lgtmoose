@@ -145,6 +145,24 @@ describe("relatedFunctions", () => {
     expect(relatedFunctions([deletion])).toEqual([caller]);
   });
 
+  it("doesn't count a class with constructor parameters as a function around a change (NIC-1670)", () => {
+    const service = [
+      "class UserService(private val db: Db) {", // 1
+      "    fun load(id: Int) {", // 2
+      "        db.find(id)", // 3
+      "    }", // 4
+      "}", // 5
+    ];
+    const uses = ["fun screen(db: Db) {", "    render(UserService(db))", "}"];
+    const calls = ["fun open(s: UserService) {", "    s.load(1)", "}"];
+    expect(
+      relatedFunctions([
+        source("UserService.kt", service, [3]),
+        source("Screens.kt", [...uses, ...calls], []),
+      ]),
+    ).toEqual([{ path: "Screens.kt", name: "open", start: 4, end: 6, reason: "caller" }]);
+  });
+
   it("never reads a file it isn't given", () => {
     // Line 13 calls `pay`, which only payments.ts defines.
     const payments = ["export function pay(cents) {", "  return charge(cents);", "}"];
