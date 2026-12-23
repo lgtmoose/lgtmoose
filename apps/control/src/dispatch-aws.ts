@@ -117,7 +117,7 @@ export function sqsConversationQueue(
 const lower = (repo: string) => repo.toLowerCase();
 
 /** A stored request (NIC-1204), or undefined for none or one this version can't read. */
-function readRequest(stored: unknown): Carried | undefined {
+export function readRequest(stored: unknown): Carried | undefined {
   const parsed = carriedSchema.safeParse(stored);
   if (!parsed.success) return undefined;
   const { command, labels, conversation, answersOnly, fullForApproval } = parsed.data;
