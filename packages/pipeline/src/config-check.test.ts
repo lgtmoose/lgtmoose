@@ -1,10 +1,14 @@
+import { yamlKeyLine } from "@lgtmoose/config";
 import type { FileDiff } from "@lgtmoose/git";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   MAX_CHECKED_CONFIG,
   checkChangedConfig,
   invalidBaseConfigSummary,
 } from "./config-check.js";
+
+// The real one, with its calls counted.
+vi.mock("@lgtmoose/config", { spy: true });
 
 /** A diff that adds the lines of `text` numbered in `added`, every one by default. */
 function diffOf(text: string, added?: readonly number[]): FileDiff {
@@ -94,12 +98,12 @@ describe("checkChangedConfig", () => {
     expect(many?.finding.body).toContain("`key4`: unknown key\n- and 35 more\n");
   });
 
-  it("doesn't look for the line of every one of a long list of bad keys", () => {
-    const text = Array.from({ length: 3000 }, (_, i) => `key${i}: 1\n`).join("");
-    const from = performance.now();
+  it("looks for the line of the listed bad keys only", () => {
+    vi.mocked(yamlKeyLine).mockClear();
+    const text = Array.from({ length: 50 }, (_, i) => `key${i}: 1\n`).join("");
     expect(check(text)?.finding.line).toBe(1);
-    // About 0.1 s; over a minute when each key's line is looked for.
-    expect(performance.now() - from).toBeLessThan(5000);
+    // Each look parses the whole file again.
+    expect(yamlKeyLine).toHaveBeenCalledTimes(5);
   });
 
   it("survives aliases, nesting and size meant to exhaust the parser", () => {
