@@ -130,7 +130,11 @@ export interface CheckRunInput {
   externalId?: string;
 }
 
-/** The output object for one request, with at most one page of annotations. */
+/**
+ * The output object for one request, with at most one page of annotations. `text` is always sent:
+ * left out, an update could keep the text the check run had, such as `CLOSED_CHECK_MARKER` on one
+ * that now holds a decision.
+ */
 export function checkOutput(
   input: Pick<CheckRunInput, "title" | "summary" | "text">,
   annotations: readonly Annotation[],
@@ -138,7 +142,7 @@ export function checkOutput(
   return {
     title: clip(input.title, ANNOTATION_TITLE_LIMIT),
     summary: clip(input.summary, SUMMARY_LIMIT),
-    ...(input.text === undefined ? {} : { text: clip(input.text, TEXT_LIMIT) }),
+    text: clip(input.text ?? "", TEXT_LIMIT),
     ...(annotations.length === 0 ? {} : { annotations }),
   };
 }

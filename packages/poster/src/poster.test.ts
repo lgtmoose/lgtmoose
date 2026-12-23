@@ -647,6 +647,16 @@ describe("GitHubPoster", () => {
       }
     });
 
+    it("clears a closed check run's marker when a decision is written to it", async () => {
+      const { api, poster: p } = live();
+      await p.startCheckRun(PULL, start);
+      await p.closeCheckRun(PULL, close);
+      expect(api.runs[0]?.output.text).toContain(CLOSED_CHECK_MARKER);
+      await p.completeCheckRun(PULL, decided);
+      expect(api.runs).toMatchObject([{ conclusion: "failure", output: { text: "" } }]);
+      expect(await p.checkRunsOn(PULL, sha)).toEqual([{ externalId: "run-1", annotations: 1 }]);
+    });
+
     it("never shows a skipped run's result again: it says nothing about the head", async () => {
       const { api, poster: p } = live();
       await p.startCheckRun(PULL, { ...start, externalId: "run-0" });

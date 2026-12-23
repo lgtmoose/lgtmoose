@@ -9,8 +9,10 @@ import {
 import {
   and,
   asc,
+  desc,
   eq,
   gt,
+  gte,
   inArray,
   isNotNull,
   isNull,
@@ -1632,10 +1634,67 @@ export async function updateQueuedCheckRunMetadata(
   });
 }
 
+/** How long passes keep trying to close a canceled entry's check run (its repo may be gone). */
+const CLOSE_CANCELED_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * A canceled entry whose check run may still be open: the queue pass marks it once closed.
+ * Canceling sets `updatedAt`, and a try that fails doesn't.
+ */
+function canceledCheckRunOpen(now: Date) {
+  return and(
+    eq(priorityReviewQueue.status, "canceled"),
+    gte(priorityReviewQueue.updatedAt, new Date(now.getTime() - CLOSE_CANCELED_MS)),
+    isNotNull(priorityReviewQueue.checkRunId),
+    or(
+      isNull(priorityReviewQueue.canceledReason),
+      notLike(priorityReviewQueue.canceledReason, "%[check-closed]"),
+    ),
+  );
+}
+
+/**
+ * The canceled entries whose check run is to be closed now (NIC-2090): no review of the commit is
+ * queued or running, on any PR. The others wait for a later pass, or for that review's own end.
+ * Newest first, so ones that can't be closed don't hold up later ones.
+ */
+export async function listCanceledToClose(
+  db: Database,
+  tenantId: string,
+  now: Date = new Date(),
+): Promise<PriorityQueueRow[]> {
+  assertTenantId(tenantId);
+  const { repo, headSha, status } = priorityReviewQueue;
+  return withTenant(db, tenantId, async (tx) => {
+    const inTenant = eq(priorityReviewQueue.tenantId, tenantId);
+    const canceled = await tx
+      .select()
+      .from(priorityReviewQueue)
+      .where(and(inTenant, canceledCheckRunOpen(now)))
+      .orderBy(desc(priorityReviewQueue.updatedAt));
+    const left: PriorityQueueRow[] = [];
+    for (const row of canceled) {
+      const queued = await tx
+        .select({ id: priorityReviewQueue.id })
+        .from(priorityReviewQueue)
+        .where(and(inTenant, eq(repo, row.repo), eq(headSha, row.headSha), eq(status, "queued")))
+        .limit(1);
+      const running = and(
+        eq(dispatchedExecutions.repo, row.repo),
+        eq(dispatchedExecutions.headSha, row.headSha),
+      );
+      if (queued.length > 0) continue;
+      if ((await countActiveTenantRunsInTx(tx, tenantId, now, running)) === 0) left.push(row);
+    }
+    return left;
+  });
+}
+
 /**
  * The head an ended run (or an execution that never had one) was for, when the queue may have
- * left its check run open there (NIC-1758): the queue dispatched a review of the head, and no
- * other review of it is queued or running, on any PR: a check run belongs to the commit.
+ * left its check run open there (NIC-1758): the queue dispatched a review of the head, or
+ * canceled one and hasn't closed its check run (NIC-2090), and no other review of it is queued or
+ * running, on any PR: a check run belongs to the commit.
  */
 export async function headLeftByQueue(
   db: Database,
@@ -1659,7 +1718,7 @@ export async function headLeftByQueue(
           eq(priorityReviewQueue.tenantId, tenantId),
           eq(priorityReviewQueue.repo, repo),
           eq(priorityReviewQueue.headSha, headSha),
-          ne(priorityReviewQueue.status, "canceled"),
+          or(ne(priorityReviewQueue.status, "canceled"), canceledCheckRunOpen(now)),
         ),
       )
       .leftJoin(
@@ -1732,6 +1791,7 @@ export async function cancelQueuedReviewsForPr(
 export async function hasPendingPriorityQueueWork(
   db: Database,
   tenantId: string = DEFAULT_TENANT_ID,
+  now: Date = new Date(),
 ): Promise<boolean> {
   assertTenantId(tenantId);
   return withTenant(db, tenantId, async (tx) => {
@@ -1741,17 +1801,7 @@ export async function hasPendingPriorityQueueWork(
       .where(
         and(
           eq(priorityReviewQueue.tenantId, tenantId),
-          or(
-            eq(priorityReviewQueue.status, "queued"),
-            and(
-              eq(priorityReviewQueue.status, "canceled"),
-              isNotNull(priorityReviewQueue.checkRunId),
-              or(
-                isNull(priorityReviewQueue.canceledReason),
-                notLike(priorityReviewQueue.canceledReason, "%[check-closed]"),
-              ),
-            ),
-          ),
+          or(eq(priorityReviewQueue.status, "queued"), canceledCheckRunOpen(now)),
         ),
       )
       .limit(1);

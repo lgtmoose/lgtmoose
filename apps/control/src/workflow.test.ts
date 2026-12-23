@@ -10930,6 +10930,21 @@ describe("the queue's check run when its review decides nothing (NIC-1758, NIC-1
     expect(calls).toEqual([]);
   });
 
+  it("never passes when a superseded run closes a canceled entry's check run too (NIC-2090)", async () => {
+    const setup: Setup = {};
+    const { h, runs, dequeue } = queued(setup);
+    await dequeue();
+    const prepared = await prepare(h.deps, JOB, EXECUTION, SETTINGS);
+    // A second entry's, created beside the run's own.
+    await dequeue();
+    h.objects.set(runKeys(prepared.runId).batchOutput(0), JSON.stringify(output()));
+    setup.head = "f".repeat(40);
+    expect(await post(h.deps, prepared.runId)).toMatchObject({ posted: false });
+    expect(runs.map((run) => [run.status, run.conclusion])).toEqual(
+      Array(2).fill(["completed", "action_required"]),
+    );
+  });
+
   it("only records the close in shadow mode", async () => {
     const h = harness();
     h.deps.runs.headLeftByQueue = left;
