@@ -47,7 +47,8 @@ interface SlackMessage {
  * - A thread the coworker started, such as a routine's header, starts with the message
  *   `threadStart` gives for it, in place of its first message, so the coworker's answer to it is
  *   kept (NIC-1960). Without one, a line says that the coworker wrote first, so a reply under an
- *   answer it sent by DM is read with that answer (NIC-2213).
+ *   answer it sent by DM is read with that answer (NIC-2213). When the first message is someone
+ *   else's and can't be shown, such as a deleted one, the line says that instead.
  *
  * In a DM or a channel message with no thread, the thread is the message itself.
  */
@@ -113,7 +114,11 @@ export function createSlackThreadReader(
       ];
       // The model's conversation has to start with a user message.
       if (opening.length === 0 && kept[0]?.side === "assistant") {
-        opening.push("[You wrote the first message in this thread.]");
+        opening.push(
+          root?.user === options.botUserId
+            ? "[You wrote the first message in this thread.]"
+            : "[The first message in this thread was deleted or can't be shown.]",
+        );
       }
       const turns: Anthropic.MessageParam[] =
         opening.length === 0 ? [] : [{ role: "user", content: opening.join("\n\n") }];

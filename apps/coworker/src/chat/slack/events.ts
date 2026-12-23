@@ -41,6 +41,10 @@ const EventCallback = z.object({
   type: z.literal("event_callback"),
   team_id: z.string().min(1),
   event_id: z.string().min(1),
+  /** Whose install the event is for: the app's own bot user, marked `is_bot`. */
+  authorizations: z
+    .array(z.object({ user_id: z.string().nullish(), is_bot: z.boolean().optional() }))
+    .optional(),
   event: z.unknown(),
 });
 
@@ -112,7 +116,9 @@ export function readSlackEvent(rawBody: string, receivedAt: Date): SlackEventAct
       (event.subtype === undefined ||
         event.subtype === "thread_broadcast" ||
         event.subtype === "file_share"));
-  if (event.user === undefined || event.bot_id !== undefined || !asksTheApp) {
+  // A file the coworker sends by DM, such as a spend CSV, may come back without a `bot_id`.
+  const fromTheApp = body.authorizations?.some((one) => one.is_bot && one.user_id === event.user);
+  if (event.user === undefined || event.bot_id !== undefined || fromTheApp || !asksTheApp) {
     return { kind: "ignore" };
   }
   return {

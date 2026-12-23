@@ -148,6 +148,11 @@ describe("readSlackEvent", () => {
       const event = callback({ ...dm, subtype, files: [{ id: "F1" }] });
       expect(readSlackEvent(JSON.stringify(event), now)).toMatchObject({ kind: "turn" });
     }
+    const own = {
+      ...callback({ ...dm, user: "UBOT", subtype: "file_share", files: [{ id: "F1" }] }),
+      authorizations: [{ user_id: "UBOT", is_bot: true }],
+    };
+    expect(readSlackEvent(JSON.stringify(own), now)).toEqual({ kind: "ignore" });
     const channel = callback({ ...dm, channel_type: "channel", subtype: "file_share" });
     expect(readSlackEvent(JSON.stringify(channel), now)).toEqual({ kind: "ignore" });
   });

@@ -91,6 +91,26 @@ describe("createSlackThreadReader", () => {
     ]);
   });
 
+  it("says when the first message was deleted, not that the coworker wrote it (NIC-2213)", async () => {
+    const { read } = reader([
+      {
+        messages: [
+          { ts: "100.000100", user: "USLACKBOT", subtype: "tombstone", text: "Deleted" },
+          { ts: "100.000300", user: "UBOT", text: "Here is what I found." },
+          { ts: "100.000500", user: "U1", text: "why?" },
+        ],
+      },
+    ]);
+    await expect(read.read(job)).resolves.toEqual([
+      {
+        role: "user",
+        content: "[The first message in this thread was deleted or can't be shown.]",
+      },
+      { role: "assistant", content: "Here is what I found." },
+      { role: "user", content: "<@U1>: why?" },
+    ]);
+  });
+
   it("leaves no half emoji where it cuts a long message (NIC-2064)", async () => {
     const text = `${"x".repeat(39)}🎉${"x".repeat(9)}`;
     const { read } = reader([{ messages: [{ ts: "100.000500", user: "U1", text }] }]);
