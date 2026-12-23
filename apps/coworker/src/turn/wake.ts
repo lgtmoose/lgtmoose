@@ -14,18 +14,18 @@ export interface WakeDeps {
   readonly minRemainingMs: number;
   /**
    * Sends a fresh wake-up to the turn queue (NIC-1676). Called when time runs short after at least
-   * one drain, unless `startableTurns` reads 0 (NIC-1680), so a turn a new worker could start (one
+   * one drain, unless `startableWork` reads 0 (NIC-1680), so what a new worker could start (a turn
    * that waited for its workspace's cap, say) starts now, not when the waking message comes back
    * minutes later. Without it, or when it
    * fails, the wake-up asks to come back instead.
    */
   readonly wakeAgain?: () => Promise<void>;
   /**
-   * How many turns a new worker could start or recover now (NIC-1680): due turns, and turns whose
-   * worker crashed and whose lease has run out. When it reads 0, no fresh wake-up is sent. When it
-   * can't be read, the wake-up is sent anyway.
+   * How much a new worker could start now (NIC-1680): due turns, turns whose worker crashed and
+   * whose lease has run out, and approved writes that wait (NIC-2130). When it reads 0, no
+   * fresh wake-up is sent. When it can't be read, the wake-up is sent anyway.
    */
-  readonly startableTurns?: () => Promise<number>;
+  readonly startableWork?: () => Promise<number>;
   /**
    * Runs the approved writes waiting to run (NIC-1899), once, after a drain that started nothing,
    * so it never takes a turn's time. It fails left claims and tells their askers. When it throws,
@@ -37,10 +37,10 @@ export interface WakeDeps {
 /**
  * How a wake-up ended for the message that woke the worker:
  * - `done`: every turn this wake-up ran is finished, and either the queue started nothing more or
- *   time ran short, and then either no turn was startable or a fresh wake-up was sent
+ *   time ran short, and then either nothing was startable or a fresh wake-up was sent
  *   (`wakeAgain`).
  * - `again`: a turn failed (the queue retries it, or marks it failed when it is out of attempts),
- *   a turn's lease was lost, or time ran short with turns maybe startable and no fresh wake-up
+ *   a turn's lease was lost, or time ran short with something maybe startable and no fresh wake-up
  *   was sent. The waking message should come back later (SQS redelivers it), so the retry or the
  *   queue's recovery gets a wake-up of its own. A turn whose lease ran out is due again as soon as
  *   the queue recovers it.
@@ -51,7 +51,7 @@ export type WakeResult = "done" | "again";
  * One worker wake-up (NIC-1419): drains the turn queue until a drain starts nothing, then runs the
  * approved writes waiting to run (`actions`, NIC-1899); or, until too
  * little time is left for another drain, when it sends a fresh wake-up (`wakeAgain`) if a new
- * worker could start or recover a turn (`startableTurns`). Each finished turn may free its thread
+ * worker could start something (`startableWork`). Each finished turn may free its thread
  * or its workspace's cap for a turn that waited, so the worker looks again rather than wait for
  * another message.
  *
@@ -63,7 +63,6 @@ export type WakeResult = "done" | "again";
  * backoff (`retryAfterSeconds` doubled per attempt) under the visibility timeout. Also a lost
  * lease that hasn't run out yet when the message comes back: the turn still looks running, so
  * nothing starts. Keep the visibility timeout longer than the worker's timeout plus the lease.
- * And a wake-up that ends short of time runs no approved writes: they wait for a later wake-up.
  */
 export async function wakeWorker(deps: WakeDeps): Promise<WakeResult> {
   let result: WakeResult = "done";
@@ -108,14 +107,14 @@ async function runActions(deps: WakeDeps): Promise<boolean> {
   }
 }
 
-/** The turns a new worker could start or recover, or undefined when they can't be read (logged). */
+/** What a new worker could start (`startableWork`), or undefined when that can't be read (logged). */
 async function startableOrUnknown(deps: WakeDeps): Promise<number | undefined> {
-  if (deps.startableTurns === undefined) return undefined;
+  if (deps.startableWork === undefined) return undefined;
   try {
-    return await deps.startableTurns();
+    return await deps.startableWork();
   } catch (error) {
     console.error(
-      "coworker: couldn't count the startable turns before a fresh wake-up",
+      "coworker: couldn't count what is startable before a fresh wake-up",
       error instanceof Error ? error.message : String(error),
     );
     return undefined;

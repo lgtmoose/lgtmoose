@@ -249,7 +249,7 @@ describe("createDeployedHandler", () => {
     await wake.wakeAgain?.();
     expect(wakes).toEqual(["https://sqs.test/turns"]);
     // It counts the startable turns before it sends one (NIC-1680).
-    expect(wake.startableTurns).toBeTypeOf("function");
+    expect(wake.startableWork).toBeTypeOf("function");
     // It runs the approved writes on each wake-up (NIC-1899).
     expect(wake.actions).toBeTypeOf("function");
   });

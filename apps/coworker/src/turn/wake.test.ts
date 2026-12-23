@@ -234,7 +234,7 @@ describe("wakeWorker", () => {
     ],
   ])(
     "when time runs short and %s, sends a fresh wake-up only if one may be needed (NIC-1680)",
-    async (_, startableTurns, expected, wakes) => {
+    async (_, startableWork, expected, wakes) => {
       const error = vi.spyOn(console, "error").mockImplementation(() => {});
       const { leases, run, log } = queue([["a"], ["b"]]);
       const left = [60_000, 500];
@@ -249,7 +249,7 @@ describe("wakeWorker", () => {
           wakeAgain: async () => {
             sent.push("wake");
           },
-          startableTurns,
+          startableWork,
         }),
       ).resolves.toBe(expected);
       expect(sent).toEqual(wakes);
@@ -271,7 +271,7 @@ describe("wakeWorker", () => {
         wakeAgain: async () => {
           throw new Error("not sent when nothing is startable");
         },
-        startableTurns: async () => 0,
+        startableWork: async () => 0,
       }),
     ).resolves.toBe("again");
   });
