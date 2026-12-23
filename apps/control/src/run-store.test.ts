@@ -158,6 +158,51 @@ describe("drizzleRunStore", () => {
     expect(await store.automaticReviews("acme/shop", 91)).toBe(1);
   });
 
+  it("doesn't count a run that only answered on a head already reviewed (NIC-1621)", async () => {
+    const [reviewed, pushed] = ["1".repeat(40), "2".repeat(40)];
+    const add = async (
+      arn: string,
+      headSha: string,
+      plan: { filesTotal: number; fromSha: string | undefined },
+    ) => {
+      const run = await start(`arn:exec:1621-${arn}`, 1621, headSha);
+      const kind = plan.fromSha === undefined ? "first" : "incremental";
+      // As prepare plans it: such a run isn't one kept from the code.
+      await store.setPlan(run.runId, { ...plan, kind, reviewsCode: true });
+      await store.succeedRun(run.runId, {
+        filesDone: plan.filesTotal,
+        costUsd: undefined,
+        headSha,
+        statusLabel: undefined,
+        summaryCommentId: undefined,
+        complete: true,
+      });
+      return run;
+    };
+    const counted = () => store.automaticReviews("acme/shop", 1621);
+
+    const first = await add("first", reviewed, { filesTotal: 1, fromSha: undefined });
+    expect(await counted()).toBe(1);
+    // A reply or an `explain` on the reviewed head: nothing new to review.
+    const answers = await add("answers", reviewed, { filesTotal: 0, fromSha: reviewed });
+    expect(await counted()).toBe(1);
+    // It still stands as the head's latest run that reviewed the code.
+    expect(await store.headReview?.(first.pullRequestId, reviewed)).toEqual({
+      runId: answers.runId,
+      complete: true,
+    });
+    // One that also reviews files, left from a failed batch say, counts.
+    await add("answers-and-reviews", reviewed, { filesTotal: 1, fromSha: reviewed });
+    expect(await counted()).toBe(2);
+    // So does a push with nothing to review, a merge of the base branch say.
+    await add("push", pushed, { filesTotal: 0, fromSha: reviewed });
+    expect(await counted()).toBe(3);
+    // A run with no plan recorded can't be told apart: it counts, as before.
+    const old = await start("arn:exec:1621-old", 1621, pushed);
+    await db.update(reviewRuns).set({ status: "succeeded" }).where(eq(reviewRuns.id, old.runId));
+    expect(await counted()).toBe(4);
+  });
+
   it("records a running run with its execution ARN, once per execution", async () => {
     const run = await start("arn:exec:1");
     expect(await start("arn:exec:1")).toEqual(run);

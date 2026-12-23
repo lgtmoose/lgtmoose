@@ -1837,16 +1837,16 @@ describe("post", () => {
     Object.assign(setup, change);
     const result = await post(h.deps, RUN_ID, { running: async () => running });
     expect(result).toMatchObject({ posted: false });
-    // Only the check run it showed in progress, closed (NIC-1755): skipped only when the head
-    // moved on. Stopped on the PR's head, or on a PR closed there (it can be reopened as it is),
-    // it doesn't pass a required check.
+    // Only the check run it showed in progress, closed (NIC-1755), never passing a required
+    // check: a force-push can go back to this head (NIC-2098), and a PR closed there can be
+    // reopened as it is.
     expect(shadowed(h).map((key) => key.replace(/^.*\/\d{3}-/, ""))).toEqual([
       "check-run-start.json",
       "check-run-close.json",
     ]);
     expect(shadowRecords(h.objects, "check-run-close")).toMatchObject([
       "head" in change
-        ? { conclusion: "skipped", title: "Superseded", external_id: RUN_ID }
+        ? { conclusion: "action_required", title: "Superseded", external_id: RUN_ID }
         : { conclusion: "action_required", title: "Stopped", external_id: RUN_ID },
     ]);
     // Superseded, with nothing recorded for the PR.
@@ -4455,6 +4455,42 @@ describe("later runs", { timeout: 30_000 }, () => {
       expect(r.writes[0]).toMatch(/^reply 1000: .*hasn't changed since this was raised/);
       expect(r.writes[0]).toContain("<!-- lgtmoose:reply -->");
       expect(r.events).toEqual([`${h.findings.rows[0]?.id} replied`]);
+    });
+
+    // `automaticReviews` tells an answers-only run by this plan (run-store.test.ts).
+    it("plans no files since the head itself when it only answers on a reviewed head (NIC-1621)", async () => {
+      for (const requested of ["replies", "explain"] as const) {
+        const h = harness({ commentIds: true });
+        await review(h, 1, [finding()]);
+        withReplies(h, { body: "Why is this a problem?", author: "dev" });
+        const { runId } = await prepare(h.deps, { ...JOB, requested }, exec(2), {
+          ...SETTINGS,
+          maxReplyJudgements: 10,
+        });
+        expect(h.runs.runs.get(runId)).toMatchObject({
+          kind: "incremental",
+          headSha,
+          fromSha: headSha,
+          filesTotal: 0,
+          reviewsCode: true,
+        });
+      }
+    });
+
+    it("plans the files a failed batch left when it answers on that head (NIC-1621)", async () => {
+      const h = harness({ commentIds: true });
+      await review(h, 1, [finding()]);
+      await addOther();
+      // The next push's batch fails, so its file isn't reviewed.
+      const failed = await prepare(h.deps, JOB, exec(2), SETTINGS);
+      await post(h.deps, failed.runId);
+      expect(h.runs.pr.lastReviewedSha).toBe(headSha);
+      withReplies(h, { body: "Why is this a problem?", author: "dev" });
+      const { runId } = await prepare(h.deps, { ...JOB, requested: "replies" }, exec(3), {
+        ...SETTINGS,
+        maxReplyJudgements: 10,
+      });
+      expect(h.runs.runs.get(runId)).toMatchObject({ fromSha: headSha, filesTotal: 1 });
     });
 
     it("counts a failed judge as an attempt and leaves the finding as it is", async () => {
@@ -10891,6 +10927,68 @@ describe("the check run while a review runs (NIC-1755)", () => {
     expect(runs.some((run) => run.external_id === queuedCheckExternalId(headSha))).toBe(false);
   });
 
+  describe("superseded, on a head a force-push can go back to (NIC-2098)", () => {
+    /** Runs the PR's head through prepare, then post once the head has moved on. */
+    async function superseded(setup: Setup, h: ReturnType<typeof harness>, execution = EXECUTION) {
+      const prepared = await prepare(h.deps, push, execution, SETTINGS);
+      h.objects.set(runKeys(prepared.runId).batchOutput(0), JSON.stringify(output()));
+      setup.head = "f".repeat(40);
+      expect(await post(h.deps, prepared.runId)).toMatchObject({ posted: false });
+      delete setup.head;
+      return prepared.runId;
+    }
+
+    it.each([
+      ["required", "action_required"],
+      ["optional", "neutral"],
+    ])("with gate.check_run: %s it ends %s, for two requests", async (gate, conclusion) => {
+      const setup: Setup = { config: `gate:\n  check_run: ${gate}\n` };
+      const h = harness(setup);
+      const { runs, calls } = liveCheckRuns(h);
+      const runId = await superseded(setup, h);
+      expect(runs).toMatchObject([
+        { status: "completed", conclusion, external_id: runId, output: { title: "Superseded" } },
+      ]);
+      // Prepare's list and create, then the close's list and update.
+      expect(calls).toEqual(["GET list", "POST run", "GET list", "PATCH run"]);
+    });
+
+    it("shows a result another review decided on the commit, such as another PR's", async () => {
+      const setup: Setup = {};
+      const h = harness(setup);
+      const { runs, live } = liveCheckRuns(h);
+      await live.completeCheckRun(
+        { ...PULL, pull: 8 },
+        {
+          headSha,
+          conclusion: "success",
+          title: "Approved: no open findings",
+          summary: "Reviewed.",
+          annotations: [],
+          externalId: "run-of-pr-8",
+        },
+      );
+      const before = structuredClone(runs[0]);
+      await superseded(setup, h);
+      expect(runs[0]).toEqual(before);
+      expect(runs[1]).toMatchObject({
+        conclusion: "success",
+        output: { title: "Approved: no open findings" },
+      });
+    });
+
+    it("isn't taken for the head's result by the review a force-push back starts", async () => {
+      const setup: Setup = {};
+      const h = harness(setup);
+      const { runs } = liveCheckRuns(h);
+      await superseded(setup, h, exec(1));
+      const again = await prepare(h.deps, push, exec(2), SETTINGS);
+      h.objects.set(runKeys(again.runId).batchOutput(0), JSON.stringify(output()));
+      expect(await post(h.deps, again.runId)).toMatchObject({ posted: true });
+      expect(runs.map((run) => run.conclusion)).toEqual(["action_required", "failure"]);
+    });
+  });
+
   it("leaves no path's check run in progress", async () => {
     const ends: Record<string, LiveCheckRun[]> = {};
 
@@ -10903,7 +11001,9 @@ describe("the check run while a review runs (NIC-1755)", () => {
       h.objects.set(runKeys(prepared.runId).batchOutput(0), JSON.stringify(output()));
       setup.head = "f".repeat(40);
       expect(await post(h.deps, prepared.runId)).toMatchObject({ posted: false });
-      expect(runs).toMatchObject([{ conclusion: "skipped", output: { title: "Superseded" } }]);
+      expect(runs).toMatchObject([
+        { conclusion: "action_required", output: { title: "Superseded" } },
+      ]);
       ends.superseded = runs;
     }
 
@@ -11215,6 +11315,21 @@ describe("the queue's check run when its review decides nothing (NIC-1758, NIC-1
     await prepare(h.deps, push, EXECUTION, asBot(h));
     expect(runs).toMatchObject([{ status: "in_progress" }]);
     expect(calls).toEqual([]);
+  });
+
+  it("never passes when a superseded run closes a canceled entry's check run too (NIC-2090)", async () => {
+    const setup: Setup = {};
+    const { h, runs, dequeue } = queued(setup);
+    await dequeue();
+    const prepared = await prepare(h.deps, JOB, EXECUTION, SETTINGS);
+    // A second entry's, created beside the run's own.
+    await dequeue();
+    h.objects.set(runKeys(prepared.runId).batchOutput(0), JSON.stringify(output()));
+    setup.head = "f".repeat(40);
+    expect(await post(h.deps, prepared.runId)).toMatchObject({ posted: false });
+    expect(runs.map((run) => [run.status, run.conclusion])).toEqual(
+      Array(2).fill(["completed", "action_required"]),
+    );
   });
 
   it("only records the close in shadow mode", async () => {

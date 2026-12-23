@@ -539,7 +539,8 @@ export interface RunStore {
    * Succeeded automatic reviews of the pull request (`first` or `incremental`, not a full review
    * and not one a spend cap stopped) that started after `resume` or a review someone asked for.
    * The run that fulfills the request is not one of them. A failed run is not one of them, nor
-   * one that reviewed no code (a claims-only run).
+   * one that reviewed no code (a claims-only run, or one that planned no files on a head already
+   * reviewed, such as a run that only answers a reply or an `explain`).
    */
   automaticReviews(repo: string, number: number): Promise<number>;
   /** Whether automatic reviews of the pull request are paused now (`@lgtmoose pause`). */

@@ -7,12 +7,14 @@ import {
   cancelQueuedReviewsForPr,
   classifyPriorityLane,
   countGlobalActiveRuns,
+  dispatchedExecutions,
   drainPriorityQueue,
   enqueuePriorityReview,
   hasPendingPriorityQueueWork,
   headLeftByQueue,
   isPriorityTierPlan,
   listActiveInstallationTenants,
+  listCanceledToClose,
   listQueuedPriorityEntries,
   prHasInitialCompletedReview,
   priorityReviewQueue,
@@ -26,13 +28,14 @@ import {
   type PriorityQueueRow,
   type TenantPlan,
 } from "@lgtmoose/db";
+import type { PullReader } from "@lgtmoose/pipeline";
 import type { Poster, PullRef } from "@lgtmoose/poster";
-import { and, eq, isNotNull, isNull, notLike, or } from "drizzle-orm";
-import { endCheckRun } from "./check-run-lifecycle.js";
+import { and, eq } from "drizzle-orm";
+import { endCheckRun, type CheckRunEnd } from "./check-run-lifecycle.js";
 import type { DispatchStore, Executions, WorkflowInput } from "./dispatch.js";
 import { carriedOf, asksFor, type Carried } from "./job.js";
 import type { Db } from "./database.js";
-import type { EndedRun } from "./ports.js";
+import type { EndedRun, RunStore } from "./ports.js";
 import { emitQueueWaitMetric, emitSchedulerTickMetrics } from "./scheduler-metrics.js";
 
 function splitPull(repo: string, pull: number): PullRef {
@@ -43,7 +46,7 @@ function splitPull(repo: string, pull: number): PullRef {
 export const DEFAULT_ESTIMATED_UNITS = 1;
 export const LIGHTWEIGHT_ESTIMATED_UNITS = LIGHTWEIGHT_REVIEW_UNITS.command;
 export const DEFAULT_ETA_REFRESH_INTERVAL_MS = 45_000;
-/** How long the check run's update may keep a dequeued review from starting. */
+/** How long a dequeued review's start waits for its check run, and a pass for canceled ones'. */
 const DEQUEUE_UPDATE_MS = 5_000;
 /** Minimum share of open global slots reserved per tick for Business & Enterprise priority tenants (`NIC-1060`). */
 export const DEFAULT_PRIORITY_TIER_SHARE = 0.4;
@@ -482,7 +485,12 @@ export interface RefreshQueueDeps {
   posterForInstallation(
     installationId: number,
     signal?: AbortSignal,
-  ): Promise<Pick<Poster, "upsertQueuedCheckRun" | "completeCheckRun" | "closeCheckRun">>;
+  ): Promise<Pick<Poster, "upsertQueuedCheckRun" | "closeCheckRun">>;
+  /** Reads `gate.check_run` at the PR's base. Without it, a closed check run never passes. */
+  readerForInstallation?(
+    installationId: number,
+    signal?: AbortSignal,
+  ): Promise<Pick<PullReader, "pull" | "fileAt">>;
   now?: () => Date;
   log(message: string, fields?: Record<string, unknown>): void;
   refreshIntervalMs?: number;
@@ -521,38 +529,29 @@ function parseStoredPayload(raw: Record<string, unknown>): {
   return { workflowInput, executionName, eventAt };
 }
 
+/**
+ * Closes the check runs canceled entries left, as `endCheckRun` closes any the queue left: never
+ * passing on code nobody reviewed (NIC-2090). One that can't be closed now, the next pass closes.
+ */
 async function closeCanceledCheckRunsForTenant(
   deps: RefreshQueueDeps,
   tenantId: string,
   now: Date,
 ): Promise<void> {
-  const canceledRows = await withTenant(deps.db, tenantId, (tx) =>
-    tx
-      .select()
-      .from(priorityReviewQueue)
-      .where(
-        and(
-          eq(priorityReviewQueue.tenantId, tenantId),
-          eq(priorityReviewQueue.status, "canceled"),
-          isNotNull(priorityReviewQueue.checkRunId),
-          or(
-            isNull(priorityReviewQueue.canceledReason),
-            notLike(priorityReviewQueue.canceledReason, "%[check-closed]"),
-          ),
-        ),
-      ),
-  ).catch(() => [] as PriorityQueueRow[]);
-
-  if (canceledRows.length === 0) return;
-
+  const signal = AbortSignal.timeout(deps.dequeueUpdateMs ?? DEQUEUE_UPDATE_MS);
+  // Not every request stops at the signal: the installation token's doesn't.
+  const timedOut = new Promise<false>((resolve) => {
+    signal.addEventListener("abort", () => resolve(false), { once: true });
+  });
   const closedRows: PriorityQueueRow[] = [];
-  for (const row of canceledRows) {
-    const ok = await completeCanceledQueuedCheckRuns(
-      [row],
-      row.canceledReason ?? "canceled",
-      (installationId) => deps.posterForInstallation(installationId),
-    );
-    if (ok) closedRows.push(row);
+  for (const row of await listCanceledToClose(deps.db, tenantId, now)) {
+    if (signal.aborted) break;
+    const { installationId, repo, prNumber: pull, headSha } = row;
+    const left = async () => ({ installationId, repo, pull, headSha });
+    // It never had an execution: this only names it in the log.
+    const ended = { executionArn: `queue-entry:${row.id}` };
+    const closing = closeQueued(deps, left, ended, "canceled", signal);
+    if (await Promise.race([closing, timedOut])) closedRows.push(row);
   }
   if (closedRows.length === 0) return;
 
@@ -565,6 +564,34 @@ async function closeCanceledCheckRunsForTenant(
         .where(eq(priorityReviewQueue.id, row.id));
     }
   }).catch(() => undefined);
+}
+
+/**
+ * The entry's stored check run, to update without looking it up. None once a review of the commit
+ * was dispatched, on any PR (NIC-2091): its run may have taken the check run over and decided it,
+ * so the poster looks for one that still has the queue's ID, and creates one when there's none.
+ */
+async function storedCheckRun(
+  deps: RefreshQueueDeps,
+  tenantId: string,
+  entry: PriorityQueueRow,
+): Promise<number | null> {
+  if (entry.checkRunId === null) return null;
+  const { executionArn, repo, headSha } = dispatchedExecutions;
+  const dispatched = await withTenant(deps.db, tenantId, (tx) =>
+    tx
+      .select({ executionArn })
+      .from(dispatchedExecutions)
+      .where(
+        and(
+          eq(dispatchedExecutions.tenantId, tenantId),
+          eq(repo, entry.repo),
+          eq(headSha, entry.headSha),
+        ),
+      )
+      .limit(1),
+  ).catch(() => undefined);
+  return dispatched?.length === 0 ? entry.checkRunId : null;
 }
 
 /**
@@ -595,16 +622,29 @@ async function closeNotStarted(deps: RefreshQueueDeps, tenantId: string, executi
   // A start that threw may have started it all the same: that run closes it.
   const status = await deps.executions.status(executionArn).catch(() => "RUNNING");
   if (status === "RUNNING") return;
+  const left = (ended: EndedRun) => headLeftByQueue(deps.db, tenantId, ended);
+  await closeQueued(deps, left, { executionArn }, "failed");
+}
+
+/** Closes the queue's check run on a head no run will close it on (`endCheckRun`). */
+function closeQueued(
+  deps: RefreshQueueDeps,
+  headLeft: NonNullable<RunStore["headLeftByQueue"]>,
+  ended: EndedRun,
+  end: CheckRunEnd,
+  signal?: AbortSignal,
+): Promise<boolean> {
   const parts = {
     ...deps,
     store: { getText: async () => undefined },
-    runs: { headLeftByQueue: (ended: EndedRun) => headLeftByQueue(deps.db, tenantId, ended) },
+    runs: { headLeftByQueue: headLeft },
     async github(installationId: number) {
-      const poster = await deps.posterForInstallation(installationId);
-      return { poster: () => poster };
+      const poster = await deps.posterForInstallation(installationId, signal);
+      const reader = await deps.readerForInstallation?.(installationId, signal);
+      return { poster: () => poster, ...(reader === undefined ? {} : { reader }) };
     },
   };
-  await endCheckRun(parts, { executionArn }, "failed");
+  return endCheckRun(parts, ended, end);
 }
 
 async function dispatchDrainedEntry(
@@ -615,7 +655,9 @@ async function dispatchDrainedEntry(
   now: Date,
 ): Promise<{ dispatched: boolean; errors: number }> {
   const store = deps.storeForTenant(tenantId);
-  const { entry, reservedUnits, overageReservedUnits } = item;
+  const { reservedUnits, overageReservedUnits } = item;
+  // Read before this execution is recorded: only another one's run can have the check run.
+  const entry = { ...item.entry, checkRunId: await storedCheckRun(deps, tenantId, item.entry) };
   const { workflowInput, executionName, eventAt } = parseStoredPayload(entry.jobPayload);
   const executionArn = deps.executions.arnOf(executionName);
   const request = carriedOf(workflowInput);
@@ -751,9 +793,10 @@ async function refreshTenantCheckRunEtas(
     try {
       const poster = await deps.posterForInstallation(item.entry.installationId);
       const pull = splitPull(item.entry.repo, item.entry.prNumber);
+      const existingId = await storedCheckRun(deps, tenantId, item.entry);
       const checkRunId = await poster.upsertQueuedCheckRun(pull, {
         headSha: item.entry.headSha,
-        ...(item.entry.checkRunId === null ? {} : { existingId: item.entry.checkRunId }),
+        ...(existingId === null ? {} : { existingId }),
         status: "queued",
         title: formatted.title,
         summary: formatted.summary,
@@ -795,7 +838,7 @@ export async function refreshAndDrainTenantQueue(
   const globalCap = deps.maxGlobalConcurrentRuns ?? readGlobalMaxConcurrentRuns();
   const counts = { drained: 0, checkRunsRefreshed: 0, errors: 0 };
 
-  await closeCanceledCheckRunsForTenant(deps, tenantId, now);
+  await closeCanceledCheckRunsForTenant(deps, tenantId, now).catch(() => undefined);
 
   const drained = await drainPriorityQueue(deps.db, {
     tenantId,
@@ -823,33 +866,6 @@ export async function refreshAndDrainTenantQueue(
   counts.errors += etaResult.errors;
 
   return counts;
-}
-
-/** Completes canceled queued check runs (`skipped`) so closed/superseded commits don't stay queued. */
-export async function completeCanceledQueuedCheckRuns(
-  canceled: readonly PriorityQueueRow[],
-  reason: string,
-  posterForInstallation: (installationId: number) => Promise<Pick<Poster, "completeCheckRun">>,
-): Promise<boolean> {
-  let allSucceeded = true;
-  for (const entry of canceled) {
-    if (entry.checkRunId === null) continue;
-    try {
-      const poster = await posterForInstallation(entry.installationId);
-      const pull = splitPull(entry.repo, entry.prNumber);
-      await poster.completeCheckRun(pull, {
-        headSha: entry.headSha,
-        existingId: entry.checkRunId,
-        conclusion: "skipped",
-        title: "Removed from priority queue",
-        summary: `This queued review was canceled (${reason}).`,
-        annotations: [],
-      });
-    } catch {
-      allSucceeded = false;
-    }
-  }
-  return allSucceeded;
 }
 
 /**
@@ -895,7 +911,10 @@ export async function refreshAndDrainAllTenants(
   const pendingTenants: { tenantId: string; plan: TenantPlan }[] = [];
   for (const tenantId of candidateIds) {
     try {
-      if (targetTenantId === undefined && !(await hasPendingPriorityQueueWork(deps.db, tenantId))) {
+      if (
+        targetTenantId === undefined &&
+        !(await hasPendingPriorityQueueWork(deps.db, tenantId, now))
+      ) {
         continue;
       }
       pendingTenants.push({ tenantId, plan: planByTenant.get(tenantId) ?? "pro" });

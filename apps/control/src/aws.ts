@@ -792,6 +792,10 @@ export function drizzleRunStore(
               inArray(reviewRuns.kind, ["first", "incremental"]),
               // A run that reviewed no code (a claims-only run, NIC-1206, NIC-1396) isn't a review.
               sql`coalesce(${reviewRuns.reviewsCode}, true)`,
+              // Nor is one on a head already reviewed that planned no files (NIC-1621): it only
+              // answered a reply or an `explain`, say. Read from its plan, not `reviewsCode`: it
+              // stands as its head's review (`headReview`). A push that planned none still counts.
+              sql`not (${reviewRuns.fromSha} is not distinct from ${reviewRuns.headSha} and ${reviewRuns.filesTotal} is not distinct from 0)`,
               isNull(reviewRuns.spendCap),
               ...(dispatch?.resetAt == null ? [] : [gt(reviewRuns.startedAt, dispatch.resetAt)]),
               ...(dispatch?.excludedRunId == null

@@ -2204,8 +2204,7 @@ export async function post(
 ): Promise<PostOutput> {
   const output = await postRun(deps, runId, options);
   // The run's check run, if this run didn't write its decision there (NIC-1755): stale, stopped,
-  // covered by another run's review, or one that posts no decision (it only answered). Skipped
-  // only when the PR's head moved on: a PR closed on this head may be reopened as it is.
+  // covered by another run's review, or one that posts no decision (it only answered).
   let end: CheckRunEnd = "no_decision";
   if (output.stale === "head_moved") end = "superseded";
   else if (output.stale === "stopped") end = "stopped";

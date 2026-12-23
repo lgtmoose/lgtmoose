@@ -1,5 +1,6 @@
 import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { SFNClient } from "@aws-sdk/client-sfn";
+import { githubPullReader } from "@lgtmoose/pipeline";
 import {
   GitHubClient,
   GitHubPoster,
@@ -80,23 +81,27 @@ export async function handler(event: unknown = {}): Promise<RefreshQueueCounts> 
   // Memoize installationTokenProvider per installationId for this invocation so multiple
   // queued/canceled check runs on the same installation reuse one token.
   const tokens = new Map<number, TokenProvider>();
-  const posterForInstallation = async (installationId: number, signal?: AbortSignal) => {
+  const clientFor = (installationId: number, signal?: AbortSignal) => {
     const token =
       tokens.get(installationId) ??
       installationTokenProvider({ ...parts.app, installationId, timeoutMs: GITHUB_TIMEOUT_MS });
     tokens.set(installationId, token);
-    const github = new GitHubClient({
+    return new GitHubClient({
       token,
       timeoutMs: GITHUB_TIMEOUT_MS,
       ...(signal === undefined ? {} : { signal }),
     });
-    return new GitHubPoster(github, { appId: parts.app.appId });
   };
   const deps: RefreshQueueDeps = {
     db: parts.db,
     executions: parts.executions,
     storeForTenant: (tenantId: string) => drizzleDispatchStore(parts.db, undefined, tenantId),
-    posterForInstallation,
+    posterForInstallation: async (installationId, signal) =>
+      new GitHubPoster(clientFor(installationId, signal), { appId: parts.app.appId }),
+    readerForInstallation: async (installationId, signal) => {
+      const github = clientFor(installationId, signal);
+      return githubPullReader((path) => github.request("GET", path));
+    },
     log,
   };
 

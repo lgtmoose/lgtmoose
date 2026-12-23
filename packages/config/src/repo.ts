@@ -298,7 +298,7 @@ export const repoConfigSchema = z
           .max(50)
           .optional()
           .describe(
-            "After this many automatic reviews of a pull request, later pushes wait. Unset never pauses. @lgtmoose review, full review and resume start the count over.",
+            "After this many automatic reviews of a pull request, later pushes wait. A run that only answers a reply or an explain isn't one. Unset never pauses. @lgtmoose review, full review and resume start the count over.",
           ),
         // NIC-1643: see apps/control/src/full-before-approval.ts.
         full_before_approval_lines: z

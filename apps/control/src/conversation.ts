@@ -1846,7 +1846,7 @@ async function handleReview(deps: ConversationDeps, job: ReviewJob): Promise<Con
  * and other replies with nothing to judge are left alone, and so is everything else: top-level
  * comments and other reviewers' threads. A reply on a thread the App started that no finding is
  * linked to, even after the re-link, is answered with how to decline the finding by its ID
- * (NIC-1816).
+ * (NIC-1816), unless it's thanks or the like (NIC-1830).
  */
 async function recordReply(
   deps: ConversationDeps,
@@ -1866,6 +1866,8 @@ async function recordReply(
     if (!(await unlinkedAppThread(deps, github, job, job.commentId, root))) {
       return { action: "ignored", reason: "not one of our findings' threads" };
     }
+    // Thanks and the like ask for no answer (NIC-1830). Not claimed: nothing is posted.
+    if (isTrivialReply(comment.body)) return { action: "ignored", reason: "nothing to answer" };
     // The App's own, with no finding linked even after the re-link (NIC-1816): one answer per
     // reply, claimed before it's posted, as a command's reply is (NIC-1829).
     const body = `${unlinkedThreadReply(job.repo, job.prNumber)}\n\n${REPLY_MARKER}`;

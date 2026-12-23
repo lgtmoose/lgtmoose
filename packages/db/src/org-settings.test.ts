@@ -169,7 +169,7 @@ describe("org settings, members, ticket creds, and usage headroom snapshot (NIC-
 
     const now = new Date("2026-12-14T15:00:00Z"); // Monday (working day)
     await withTenant(db, TENANT_A, async (tx) => {
-      await tx.insert(dispatchedExecutions).values({
+      const execution = {
         executionArn: "arn:aws:states:us-east-1:123:exec:run-1",
         tenantId: TENANT_A,
         repo: "acme/api",
@@ -177,7 +177,17 @@ describe("org settings, members, ticket creds, and usage headroom snapshot (NIC-
         headSha: "a".repeat(40),
         eventAt: now,
         createdAt: now,
-      });
+      };
+      await tx.insert(dispatchedExecutions).values([
+        execution,
+        // Failed before it had a run, its reservation released (NIC-2092): not active.
+        {
+          ...execution,
+          executionArn: "arn:aws:states:us-east-1:123:exec:run-2",
+          poolReservedUnits: "1.0000",
+          poolSettledAt: now,
+        },
+      ]);
     });
     await enqueuePriorityReview(db, {
       tenantId: TENANT_A,
