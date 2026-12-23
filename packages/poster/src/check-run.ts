@@ -102,11 +102,11 @@ export interface CloseCheckRunInput {
   conclusion: CheckConclusion;
   title: string;
   summary: string;
-  /** Why the run ended without a decision, shown under the earlier result it shows again. */
+  /** Shown under another run's result, when that's what it shows: why it does. */
   note: string;
   /**
    * The run's review is out, and `conclusion` is its result (NIC-2106): used whatever the head's
-   * earlier result, and shown again by later closes.
+   * earlier result, and shown again by later closes. Only a newer run's result is shown instead.
    */
   posted?: boolean;
   /** Also closes the queue's check run on the head when it's still open: no run took it over. */

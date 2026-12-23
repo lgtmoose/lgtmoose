@@ -159,12 +159,13 @@ const CHECK_OFF = {
  * Completes the run's check run if it's still in progress: for a run that ends any way but by
  * writing its decision. It shows the head's earlier result again when there is one (see
  * `Poster.closeCheckRun`); otherwise a result that doesn't pass a required check, whether or not
- * the PR's head moved on. A failed run whose review is out (`posted`) never shows the earlier
- * result: its own, or one that doesn't pass when its own isn't known (NIC-2106). The queue's check
- * run, when no run took it over, is closed with it once no other review of the head is queued or
- * running (NIC-1758): so call this after the run's status says it ended. Nothing for a run with
- * neither. Best effort: a failure is logged, never thrown, so it can't fail the step that ends the
- * run. Says whether it went through, for a caller that tries again.
+ * the PR's head moved on. A failed run whose review is out (`posted`), stopped or not, never shows
+ * the earlier result: its own, or one that doesn't pass when its own isn't known (NIC-2106), unless
+ * a newer run has decided the head since: then that run's (NIC-2108). The queue's check run, when
+ * no run took it over, is closed with it once no other review of the head is queued or running
+ * (NIC-1758): so call this after the run's status says it ended. Nothing for a run with neither.
+ * Best effort: a failure is logged, never thrown, so it can't fail the step that ends the run. Says
+ * whether it went through, for a caller that tries again.
  */
 export async function endCheckRun(
   deps: Pick<ControlDeps, "log"> & {
@@ -207,7 +208,11 @@ export async function endCheckRun(
       // Only for a run that started its check run: `gate.check_run` was on for it.
       ...(posted === undefined || text === undefined
         ? {}
-        : { ...(posted.conclusion === undefined ? POSTED_UNKNOWN : posted), posted: true }),
+        : {
+            ...(posted.conclusion === undefined ? POSTED_UNKNOWN : posted),
+            posted: true,
+            note: "A newer run on this commit decided after this run posted its review. This is the newer run's result.",
+          }),
       queued: left !== undefined,
     });
     return true;

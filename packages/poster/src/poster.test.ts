@@ -618,6 +618,20 @@ describe("GitHubPoster", () => {
       expect(api.runs[2]).toMatchObject({ conclusion: "failure", output: { title: close.title } });
     });
 
+    it("closes a run whose review is out with a newer run's result (NIC-2108)", async () => {
+      const { api, poster: p } = live();
+      await p.startCheckRun(PULL, start);
+      await p.startCheckRun(PULL, { ...start, externalId: "run-2" });
+      await p.completeCheckRun(PULL, { ...decided, externalId: "run-2" });
+      await p.closeCheckRun(PULL, { ...close, conclusion: "success", posted: true });
+      expect(api.runs).toMatchObject([
+        { conclusion: "failure", output: { title: decided.title } },
+        { conclusion: "failure", external_id: "run-2" },
+      ]);
+      // It's the newer run's result, not a decision of its own.
+      expect(await p.checkRunsOn(PULL, sha)).toEqual([{ externalId: "run-2", annotations: 1 }]);
+    });
+
     it("closes the queue's open run too, only when asked, and frees its ID", async () => {
       const { api, poster: p } = live();
       const queue = { headSha: sha, title: "Queued", summary: "…" };
