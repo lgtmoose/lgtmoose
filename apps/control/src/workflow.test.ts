@@ -10187,6 +10187,182 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       expect(events(h).filter((event) => event === "APPROVE")).toHaveLength(1);
     });
 
+    // NIC-2000: GitHub keeps our approval past a COMMENT review.
+    describe("dismissing our earlier approval", () => {
+      /**
+       * `rechecking`, with reviews posted live as IDs 101, 102 and so on, on "GitHub" too. `calls`
+       * has each review and each dismissal, by the ID given; `github.dismiss` stands in for GitHub.
+       */
+      const live = (setup: Setup = {}) => {
+        const { h } = rechecking(setup);
+        const calls: string[] = [];
+        const github = { dismiss: async (): Promise<number[]> => [] };
+        const real = h.deps.github.bind(h.deps);
+        let id = 100;
+        h.deps.github = async (installationId) => {
+          const found = await real(installationId);
+          return {
+            ...found,
+            poster: (runId, pull) => {
+              const poster = found.poster(runId, pull);
+              const submit = poster.submitReview.bind(poster);
+              poster.submitReview = async (ref, commitId, payload) => {
+                id += 1;
+                const mine = id;
+                calls.push(`${payload.event} ${mine}`);
+                const state = payload.event === "APPROVE" ? "APPROVED" : "COMMENTED";
+                h.addReview(commitId, markerIn(payload.body), state, false, mine);
+                return { ...(await submit(ref, commitId, payload)), id: mine };
+              };
+              poster.dismissApprovals = async (_ref, supersededBy) => {
+                calls.push(`dismiss before ${supersededBy}`);
+                return github.dismiss();
+              };
+              return poster;
+            },
+          };
+        };
+        return { h, calls, github };
+      };
+      const touchInfra = async () => {
+        headSha = await commit({ "infra/queue.ts": "export const depth = 1;\n" }, "infra");
+      };
+      const infraOnly = "{ paths: ['infra/**'] }";
+
+      it("dismisses it after the review that leaves the PR to a person, and on a quiet run", async () => {
+        await requirePerson(infraOnly);
+        const { h, calls, github } = live();
+        await run(h, 1);
+        expect(calls).toEqual(["APPROVE 101"]);
+        await touchInfra();
+        github.dismiss = async () => {
+          throw new DismissalError([], 101, new Error("HTTP 403: dismissals are restricted"));
+        };
+        const held = await run(h, 2);
+        expect(held.posted).toMatchObject({ event: "COMMENT", posted: true });
+        expect(calls.slice(1)).toEqual(["COMMENT 102", "dismiss before 102"]);
+        expect(h.logFields).toContainEqual({
+          message: "our earlier approval not dismissed",
+          runId: held.prepared.runId,
+          dismissed: [],
+          failed: 101,
+          error: "HTTP 403: dismissals are restricted",
+        });
+        expect(h.runs.runs.get(held.prepared.runId)?.status).toBe("succeeded");
+
+        // Refused then, so it still stands: the next run posts no review, and tries again.
+        github.dismiss = async () => [101];
+        await fixElsewhere();
+        expect((await run(h, 3)).posted).toMatchObject({ event: "COMMENT", reviewed: false });
+        expect(calls.slice(3)).toEqual(["dismiss before 102"]);
+        expect(h.logs).toContain("dismissed our earlier approval");
+      });
+
+      it.each(["APPROVED", "DISMISSED"])(
+        "posts over our approval of the same commit (%s) when only the config changed",
+        async (state) => {
+          await requirePerson("{ paths: ['docs/**'] }");
+          const { h, calls } = live();
+          await run(h, 1);
+          const [approval] = h.reviewsOnGitHub.get(headSha) ?? [];
+          if (approval !== undefined) approval.state = state;
+          await git(work, "checkout", "--quiet", "main");
+          const config = `${WALKTHROUGH_OFF}gate:\n  human_approval: { paths: ['src/**'] }\n`;
+          baseSha = await commit({ ".lgtmoose.yaml": config }, "gate");
+          await git(work, "checkout", "--quiet", "feature");
+
+          const { posted } = await run(h, 2);
+          expect(posted).toMatchObject({ event: "COMMENT", posted: true });
+          expect(calls.slice(1)).toEqual(["COMMENT 102", "dismiss before 102"]);
+          expect(checkRun(h)).toMatchObject({
+            conclusion: "neutral",
+            title: "Approval waits for a person: no open findings",
+          });
+          expect(summary(h)).toContain("A person needs to approve this pull request");
+          expect(summary(h)).not.toMatch(/approved/i);
+        },
+      );
+
+      it("leaves it to the run whose review of the commit covers this one", async () => {
+        await requirePerson(infraOnly);
+        // A PR that matches nothing is covered by our approval, as before.
+        const free = live();
+        await run(free.h, 1);
+        expect((await run(free.h, 2)).posted).toMatchObject({ posted: false });
+        expect(free.calls).toEqual(["APPROVE 101"]);
+
+        await touchInfra();
+        const { h, calls } = live();
+        const first = await run(h, 1);
+        const second = await run(h, 2);
+        expect(second.posted).toMatchObject({
+          posted: false,
+          coveredBy: reviewMarker(first.prepared.runId, true),
+        });
+        expect(calls).toEqual(["COMMENT 101", "dismiss before 101"]);
+      });
+
+      it("leaves it for any other hold, an approval, or a run that's superseded", async () => {
+        await requirePerson(infraOnly);
+        // A should-fix finding, on a PR that matches too.
+        await touchInfra();
+        const other = live();
+        await run(other.h, 1, [finding({ severity: "should_fix" })]);
+        expect(other.calls).toEqual(["COMMENT 101"]);
+        // The head moves before the post.
+        const setup: Setup = {};
+        const moved = live(setup);
+        const prepared = await prepare(moved.h.deps, JOB, exec(1), SETTINGS);
+        moved.h.objects.set(
+          runKeys(prepared.runId).batchOutput(0),
+          JSON.stringify(output({ findings: [] })),
+        );
+        setup.head = "f".repeat(40);
+        expect(await post(moved.h.deps, prepared.runId)).toMatchObject({ posted: false });
+        expect(moved.calls).toEqual([]);
+      });
+
+      it.each([
+        { by: "nothing newer", newer: undefined, dismisses: true },
+        { by: "a newer run that comments", newer: "COMMENT" as const, dismisses: true },
+        { by: "a newer run that approves", newer: "APPROVE" as const, dismisses: false },
+      ])(
+        "when the post died before dismissing, its retry goes by $by, once",
+        async ({ newer, dismisses }) => {
+          await requirePerson(infraOnly);
+          await touchInfra();
+          const setup: Setup = {};
+          const { h, calls, github } = live(setup);
+          const prepared = await prepare(h.deps, JOB, exec(1), SETTINGS);
+          h.objects.set(
+            runKeys(prepared.runId).batchOutput(0),
+            JSON.stringify(output({ findings: [] })),
+          );
+          const attempt = (id: string) =>
+            post(h.deps, prepared.runId, { attempt: { id, taskArn: undefined } });
+          // The task is killed as it dismisses: nothing after it runs or is saved.
+          const reached = new Promise<void>((resolve) => {
+            github.dismiss = () => {
+              resolve();
+              return new Promise<never>(() => undefined);
+            };
+          });
+          void attempt("a1");
+          await reached;
+          github.dismiss = async () => [];
+          calls.length = 0;
+          setup.head = "f".repeat(40);
+          if (newer !== undefined) {
+            h.runs.newer.posted = true;
+            h.runs.pr.lastReviewEvent = newer;
+          }
+          await attempt("a2");
+          await attempt("a3");
+          expect(calls).toEqual(dismisses ? ["dismiss before 101"] : []);
+        },
+      );
+    });
+
     it("decides again for a person when a recheck closes the last finding", async () => {
       await requirePerson("{ paths: ['src/total.ts'] }");
       headSha = await commit({ "src/total.ts": HEAD_TOTAL }, "head");
