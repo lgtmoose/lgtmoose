@@ -17,6 +17,7 @@ import {
   listCanceledToClose,
   listQueuedForPr,
   listQueuedPriorityEntries,
+  personAtDailyLimit,
   prHasInitialCompletedReview,
   priorityReviewQueue,
   releasePoolUnits,
@@ -24,7 +25,6 @@ import {
   tryAcquirePoolDispatchSlot,
   updateQueuedCheckRunMetadata,
   withTenant,
-  type OwnQueuedJob,
   type PoolDeferralReason,
   type PriorityLane,
   type PriorityQueueRow,
@@ -35,7 +35,7 @@ import type { Poster, PullRef } from "@lgtmoose/poster";
 import { and, eq } from "drizzle-orm";
 import { endCheckRun, type CheckRunEnd } from "./check-run-lifecycle.js";
 import type { DispatchStore, Executions, WorkflowInput } from "./dispatch.js";
-import { carriedOf, asksFor, keepsCommand, type Carried } from "./job.js";
+import { carriedOf, asksFor, type Carried } from "./job.js";
 import type { Db } from "./database.js";
 import type { EndedRun, RunStore } from "./ports.js";
 import { emitQueueWaitMetric, emitSchedulerTickMetrics } from "./scheduler-metrics.js";
@@ -79,18 +79,8 @@ export interface PriorityQueueAdmissionInput {
   name: string;
   eventAt: Date;
   carried?: Carried | undefined;
-  /** Someone else's job that `job` stands for too: admitted while `job`'s actor is at their limit. */
-  own?: OwnJob | undefined;
-}
-
-/**
- * Someone else's job that a queued command took on or replaced (NIC-2126), and its execution's
- * name. Started in the command's place, it ends the command, unless it may review nothing
- * (`keepsCommand`).
- */
-export interface OwnJob {
-  job: WorkflowInput & { headSha: string };
-  name: string;
+  /** Queued beside a command it doesn't take on (NIC-2126), not left to it. */
+  beside?: boolean;
 }
 
 export type PriorityQueueAdmissionResult =
@@ -100,8 +90,6 @@ export type PriorityQueueAdmissionResult =
       overageReservedUnits: number;
       billingPeriod: string;
       lane: PriorityLane;
-      /** `own` was admitted, not `job`. */
-      own?: true;
     }
   | {
       admitted: false;
@@ -131,16 +119,23 @@ export interface PriorityQueuePort {
     keepHeadSha?: string;
     /** Leaves what does more for this head than this job (NIC-2122, NIC-2124). */
     keepStronger?: { headSha: string; job: ReviewJob };
+    /** Only these entries. */
+    ids?: readonly string[];
   }): Promise<PriorityQueueRow[]>;
-  /** The PR's queued jobs (NIC-2123), the first to start first. */
-  queuedForPr?(input: { tenantId: string; repo: string; prNumber: number }): Promise<QueuedJob[]>;
+  /**
+   * The PR's queued jobs (NIC-2123), the first to start first. Those that carry a command whose
+   * asker isn't `actor`, and is at their daily limit now, are `held` (NIC-2126).
+   */
+  queuedForPr?(input: {
+    tenantId: string;
+    repo: string;
+    prNumber: number;
+    actor: string;
+  }): Promise<{ jobs: QueuedJob[]; held: { id: string; headSha: string }[] }>;
 }
 
 /** A queued job, as it will start. */
-export type QueuedJob = WorkflowInput & {
-  headSha: string;
-  queued: { name: string; own?: OwnJob };
-};
+export type QueuedJob = WorkflowInput & { headSha: string };
 
 /**
  * Pure deterministic cross-tenant round-robin allocator with a priority tier (Business / Enterprise)
@@ -366,35 +361,14 @@ export function drizzlePriorityQueuePort(
       });
       const units = estimatedUnitsForJob(job);
 
-      const acquire = (actor: string, units: number) =>
-        tryAcquirePoolDispatchSlot(db, {
-          tenantId,
-          repo: job.repo,
-          actor,
-          units,
-          now,
-          maxGlobalConcurrentRuns: globalCap,
-        });
-      const own: OwnQueuedJob | undefined =
-        input.own === undefined
-          ? undefined
-          : {
-              actor: input.own.job.actor,
-              units: estimatedUnitsForJob(input.own.job),
-              keep: keepsCommand(input.own),
-              payload: {
-                ...input.own.job,
-                __executionName: input.own.name,
-                __eventAt: input.eventAt.toISOString(),
-              },
-            };
-      let attempt = await acquire(job.actor, units);
-      const reason = attempt.acquired ? undefined : attempt.reason;
-      if (reason === "person_daily_limit" && own !== undefined) {
-        attempt = await acquire(own.actor, own.units);
-      }
-      const ownAdmitted = attempt.acquired && reason !== undefined;
-      let admitted: PriorityQueueAdmissionResult | undefined;
+      const attempt = await tryAcquirePoolDispatchSlot(db, {
+        tenantId,
+        repo: job.repo,
+        actor: job.actor,
+        units,
+        now,
+        maxGlobalConcurrentRuns: globalCap,
+      });
       if (attempt.acquired) {
         if (options.log !== undefined) {
           emitQueueWaitMetric(options.log, {
@@ -406,16 +380,14 @@ export function drizzlePriorityQueuePort(
             now,
           });
         }
-        admitted = {
+        return {
           admitted: true,
           reservedUnits: attempt.reservedUnits,
           overageReservedUnits: attempt.overageReservedUnits,
           billingPeriod: attempt.snapshot.billingPeriod,
           lane,
-          ...(ownAdmitted ? { own: true as const } : {}),
         };
       }
-      if (admitted !== undefined && !(ownAdmitted && own?.keep === true)) return admitted;
 
       const queuedResult = await enqueuePriorityReview(db, {
         tenantId,
@@ -428,14 +400,14 @@ export function drizzlePriorityQueuePort(
         deliveryId: job.deliveryId,
         lane,
         conversationOnly: job.conversationOnly === true,
+        beside: input.beside === true,
         estimatedUnits: units,
         jobPayload: {
           ...job,
           __executionName: name,
           __eventAt: input.eventAt.toISOString(),
-          ...(own === undefined || ownAdmitted ? {} : { __own: own }),
         },
-        reason,
+        reason: attempt.reason,
         now,
       });
 
@@ -448,7 +420,7 @@ export function drizzlePriorityQueuePort(
         position: queuedResult.queued.position,
         queueLength: queuedResult.queued.queueLength,
         estimatedStartAt: queuedResult.queued.estimatedStartAt.toISOString(),
-        reason,
+        reason: attempt.reason,
       });
 
       if (options.onQueued !== undefined) {
@@ -464,7 +436,7 @@ export function drizzlePriorityQueuePort(
             position: queuedResult.queued.position,
             queueLength: queuedResult.queued.queueLength,
             estimatedStartAt: queuedResult.queued.estimatedStartAt,
-            reason: reason ?? "person_daily_limit",
+            reason: attempt.reason,
             superseded: queuedResult.superseded,
           })
           .catch((error: unknown) => {
@@ -476,7 +448,6 @@ export function drizzlePriorityQueuePort(
           });
       }
 
-      if (admitted !== undefined) return admitted;
       return {
         admitted: false,
         queueId: queuedResult.queued.entry.id,
@@ -484,7 +455,7 @@ export function drizzlePriorityQueuePort(
         position: queuedResult.queued.position,
         queueLength: queuedResult.queued.queueLength,
         estimatedStartAt: queuedResult.queued.estimatedStartAt,
-        reason: reason ?? "person_daily_limit",
+        reason: attempt.reason,
         superseded: queuedResult.superseded,
       };
     },
@@ -518,6 +489,7 @@ export function drizzlePriorityQueuePort(
         prNumber: input.prNumber,
         reason: input.reason,
         ...(input.keepHeadSha === undefined ? {} : { keepHeadSha: input.keepHeadSha }),
+        ...(input.ids === undefined ? {} : { ids: input.ids }),
         ...(input.keepStronger === undefined
           ? {}
           : { keepStronger: { ...input.keepStronger, job: { ...input.keepStronger.job } } }),
@@ -530,23 +502,24 @@ export function drizzlePriorityQueuePort(
     },
 
     async queuedForPr(input) {
-      const rows = await listQueuedForPr(db, input);
-      return rows.map(({ headSha, jobPayload }) => {
-        const { workflowInput, executionName: name, own } = parseStoredPayload(jobPayload);
-        const parsed = own === undefined ? undefined : parseStoredPayload(own.payload);
-        return {
-          ...workflowInput,
-          headSha,
-          queued: {
-            name,
-            ...(parsed === undefined
-              ? {}
-              : {
-                  own: { job: { ...parsed.workflowInput, headSha }, name: parsed.executionName },
-                }),
-          },
+      const jobs: QueuedJob[] = [];
+      const held: { id: string; headSha: string }[] = [];
+      for (const { id, headSha, actor, jobPayload } of await listQueuedForPr(db, input)) {
+        const job = { ...parseStoredPayload(jobPayload).workflowInput, headSha };
+        const others =
+          carriedOf(job).command !== undefined &&
+          job.claimsOnly !== true &&
+          actor.toLowerCase() !== input.actor.toLowerCase();
+        const asker = {
+          tenantId: input.tenantId,
+          actor,
+          units: estimatedUnitsForJob(job),
+          now: clock(),
         };
-      });
+        if (others && (await personAtDailyLimit(db, asker))) held.push({ id, headSha });
+        else jobs.push(job);
+      }
+      return { jobs, held };
     },
   };
 }
@@ -589,9 +562,8 @@ function parseStoredPayload(raw: Record<string, unknown>): {
   workflowInput: WorkflowInput;
   executionName: string;
   eventAt: Date;
-  own?: OwnQueuedJob;
 } {
-  const { __executionName, __eventAt, __own, ...rest } = raw;
+  const { __executionName, __eventAt, ...rest } = raw;
   const workflowInput = rest as unknown as WorkflowInput;
   const executionName = executionNameFromPayload(
     workflowInput,
@@ -601,8 +573,7 @@ function parseStoredPayload(raw: Record<string, unknown>): {
     typeof __eventAt === "string" && !Number.isNaN(Date.parse(__eventAt))
       ? new Date(__eventAt)
       : new Date();
-  const own = __own as OwnQueuedJob | undefined;
-  return { workflowInput, executionName, eventAt, ...(own === undefined ? {} : { own }) };
+  return { workflowInput, executionName, eventAt };
 }
 
 /**

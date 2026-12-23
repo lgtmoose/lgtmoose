@@ -1339,6 +1339,8 @@ export async function enqueuePriorityReview(
     deliveryId: string;
     lane: PriorityLane;
     conversationOnly?: boolean;
+    /** Queued also beside an entry in a lane before its own (NIC-2126). */
+    beside?: boolean;
     estimatedUnits: number;
     jobPayload: Record<string, unknown>;
     reason?: PoolDeferralReason | undefined;
@@ -1395,7 +1397,7 @@ export async function enqueuePriorityReview(
           eq(priorityReviewQueue.prNumber, input.prNumber),
           eq(priorityReviewQueue.headSha, input.headSha),
           eq(priorityReviewQueue.status, "queued"),
-          input.conversationOnly === true
+          input.conversationOnly === true || input.beside === true
             ? stronger
             : or(lt(priorityReviewQueue.lane, input.lane), stronger),
         ),
@@ -1483,18 +1485,6 @@ export async function enqueuePriorityReview(
 }
 
 /**
- * What an entry's payload may hold under `__own` (NIC-2126): someone else's job that the entry
- * stands for too, started in its place, as theirs, while the entry's actor is at the daily limit per
- * person. The entry ends then, unless `keep`: it's queued again, without this.
- */
-export interface OwnQueuedJob {
-  actor: string;
-  units: number;
-  keep: boolean;
-  payload: Record<string, unknown>;
-}
-
-/**
  * Drains queued items for a tenant in strict 4-lane / FIFO order (`lane ASC, seq ASC`).
  * Repo/person daily sub-limits skip only the blocked scope so unrelated PRs/authors keep moving.
  */
@@ -1546,26 +1536,18 @@ export async function drainPriorityQueue(
       const units = roundUnits(Number(candidate.estimatedUnits));
       const currentGlobalActive =
         globalActiveRuns === undefined ? undefined : globalActiveRuns + dispatched.length;
-      const acquire = (actor: string, units: number) =>
-        acquirePoolDispatchSlotInTx(tx, {
-          tenantId,
-          repo: candidate.repo,
-          actor,
-          units,
-          now,
-          ...(activeCountOverride === undefined ? {} : { activeRunsOverride: activeCountOverride }),
-          ...(currentGlobalActive === undefined ? {} : { globalActiveRuns: currentGlobalActive }),
-          ...(input.maxGlobalConcurrentRuns === undefined
-            ? {}
-            : { maxGlobalConcurrentRuns: input.maxGlobalConcurrentRuns }),
-        });
-      const { __own, ...payload } = candidate.jobPayload;
-      let own: OwnQueuedJob | undefined;
-      let slot = await acquire(candidate.actor, units);
-      if (!slot.acquired && slot.reason === "person_daily_limit" && __own !== undefined) {
-        own = __own as OwnQueuedJob;
-        slot = await acquire(own.actor, own.units);
-      }
+      const slot = await acquirePoolDispatchSlotInTx(tx, {
+        tenantId,
+        repo: candidate.repo,
+        actor: candidate.actor,
+        units,
+        now,
+        ...(activeCountOverride === undefined ? {} : { activeRunsOverride: activeCountOverride }),
+        ...(currentGlobalActive === undefined ? {} : { globalActiveRuns: currentGlobalActive }),
+        ...(input.maxGlobalConcurrentRuns === undefined
+          ? {}
+          : { maxGlobalConcurrentRuns: input.maxGlobalConcurrentRuns }),
+      });
 
       if (!slot.acquired) {
         blockedReason ??= slot.reason;
@@ -1587,18 +1569,8 @@ export async function drainPriorityQueue(
         })
         .where(eq(priorityReviewQueue.id, candidate.id))
         .returning();
-      if (own?.keep === true) {
-        const again: typeof priorityReviewQueue.$inferInsert = {
-          ...candidate,
-          jobPayload: payload,
-        };
-        delete again.id;
-        delete again.seq;
-        await tx.insert(priorityReviewQueue).values(again);
-      }
-      const entry = marked ?? candidate;
       dispatched.push({
-        entry: own === undefined ? entry : { ...entry, actor: own.actor, jobPayload: own.payload },
+        entry: marked ?? candidate,
         reservedUnits: slot.reservedUnits,
         overageReservedUnits: slot.overageReservedUnits,
       });
@@ -1657,6 +1629,35 @@ export async function listQueuedPriorityEntries(
       ...(reason === undefined ? {} : { reason }),
     });
   });
+}
+
+/** Whether the daily limit per person keeps `actor` from starting a run of `units` today. */
+export async function personAtDailyLimit(
+  db: Database,
+  input: { tenantId: string; actor: string; units: number; now: Date },
+): Promise<boolean> {
+  const { tenantId, now } = input;
+  assertTenantId(tenantId);
+  const [allowance, usage, byo] = [tenantPoolAllowances, tenantPoolSubUsage, tenantByoCredentials];
+  const rows = await withTenant(db, tenantId, (tx) =>
+    tx
+      .select({ id: usage.id })
+      .from(usage)
+      .innerJoin(allowance, eq(allowance.tenantId, usage.tenantId))
+      .where(
+        and(
+          eq(usage.tenantId, tenantId),
+          eq(usage.usageDay, utcDateString(now)),
+          eq(usage.scopeKind, "person"),
+          eq(usage.scopeKey, normalizeContributorLogin(input.actor)),
+          eq(allowance.billingPeriod, getBillingPeriodKey(now)),
+          sql`${usage.unitsUsed} + ${input.units}::numeric > ${allowance.perPersonDailyLimit}`,
+          // A tenant's own key has no daily limits.
+          sql`not exists (select 1 from ${byo} where ${byo.tenantId} = ${tenantId} and ${byo.status} = 'active')`,
+        ),
+      ),
+  );
+  return rows.length > 0;
 }
 
 /** A PR's queued entries, in the order they'd start. */
@@ -1833,6 +1834,8 @@ export async function cancelQueuedReviewsForPr(
     reason: string;
     keepHeadSha?: string;
     keepStronger?: { headSha: string; job: Record<string, unknown> };
+    /** Only these entries. */
+    ids?: readonly string[];
     now?: Date;
   },
 ): Promise<PriorityQueueRow[]> {
@@ -1855,6 +1858,7 @@ export async function cancelQueuedReviewsForPr(
           sql`lower(${priorityReviewQueue.repo}) = ${repoLower}`,
           eq(priorityReviewQueue.prNumber, input.prNumber),
           eq(priorityReviewQueue.status, "queued"),
+          ...(input.ids === undefined ? [] : [inArray(priorityReviewQueue.id, [...input.ids])]),
           ...(input.keepHeadSha === undefined
             ? []
             : [ne(priorityReviewQueue.headSha, input.keepHeadSha)]),

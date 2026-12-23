@@ -18,7 +18,6 @@ import {
   carriedOf,
   carrying,
   combine,
-  keepsCommand,
   NOTHING_CARRIED,
   workflowJobSchema,
   type Carried,
@@ -455,12 +454,6 @@ export type DispatchResult =
   | { action: "repositories_synced"; tenantId: string; added: number; removed: number }
   | { action: "ignored"; reason: string };
 
-/** Someone else's job a command took on or replaced, as `OwnJob` before its debounce is known. */
-interface Own {
-  job: StartJob;
-  name: string;
-}
-
 type QueuedAdmission = Extract<PriorityQueueAdmissionResult, { admitted: false }>;
 
 function queuedDispatchResult(queued: QueuedAdmission, stopped: string[]): DispatchResult {
@@ -510,8 +503,8 @@ async function stopOlder(
 
 /**
  * Records and starts the named execution, with the request its job is (NIC-1204). `debounced`
- * is the job its wait is reckoned from: a push carrying a request still waits like a push. `own`
- * is started in its place while the job's actor is at their daily limit (NIC-2126), and returned.
+ * is the job its wait is reckoned from: a push carrying a request still waits like a push. It's
+ * queued `beside` a command that waits for its asker's daily limit, not left to it (NIC-2126).
  */
 async function startExecution(
   deps: DispatchDeps,
@@ -519,32 +512,39 @@ async function startExecution(
   name: string,
   eventAt: Date,
   debounced: Pick<ReviewJob, "kind" | "requested"> = job,
-  own?: Own,
-): Promise<{ started: boolean; executionArn: string; queued?: QueuedAdmission; own?: Own }> {
-  let executionArn = deps.executions.arnOf(name);
-  let request = carriedOf(job);
-  const inputFor = (starting: StartJob, from: Pick<ReviewJob, "kind" | "requested">) => ({
-    ...starting,
-    debounceSeconds: debounceSeconds(from, deps.pushDebounceSeconds),
-  });
-  let payload: WorkflowInput & { headSha: string } = inputFor(job, debounced);
-  let startedOwn: Own | undefined;
+  beside = false,
+): Promise<{ started: boolean; executionArn: string; queued?: QueuedAdmission }> {
+  const executionArn = deps.executions.arnOf(name);
+  const request = carriedOf(job);
+  const payload: WorkflowInput = {
+    ...job,
+    debounceSeconds: debounceSeconds(debounced, deps.pushDebounceSeconds),
+  };
 
   let reservedUnits: number | undefined;
   let overageReservedUnits: number | undefined;
   let billingPeriod: string | undefined;
   if (deps.priorityQueue !== undefined && job.tenantId !== undefined) {
-    if (await isDone(deps, job, name)) return { started: false, executionArn };
-    const other = own === undefined || (await isDone(deps, own.job, own.name)) ? undefined : own;
+    const existingStatus = await deps.executions.status(executionArn);
+    if (existingStatus !== undefined) {
+      return { started: false, executionArn };
+    }
+    // The full review the approval gate waits for (NIC-1659) is of a reviewed head on purpose.
+    if (
+      !asksFor(request) &&
+      job.requested === undefined &&
+      job.fullForApproval !== true &&
+      (await deps.store.reviewed(job.repo, job.prNumber, job.headSha))
+    ) {
+      return { started: false, executionArn };
+    }
     const admission = await deps.priorityQueue.tryAcquireOrEnqueue({
       tenantId: job.tenantId,
-      job: payload,
+      job: { ...payload, headSha: job.headSha },
       name,
       eventAt,
       carried: request,
-      ...(other === undefined
-        ? {}
-        : { own: { job: inputFor(other.job, other.job), name: other.name } }),
+      beside,
     });
     if (!admission.admitted) {
       return { started: false, executionArn, queued: admission };
@@ -552,13 +552,6 @@ async function startExecution(
     reservedUnits = admission.reservedUnits;
     overageReservedUnits = admission.overageReservedUnits;
     billingPeriod = admission.billingPeriod;
-    if (admission.own === true && other !== undefined) {
-      startedOwn = other;
-      ({ job, name } = other);
-      executionArn = deps.executions.arnOf(name);
-      request = carriedOf(job);
-      payload = inputFor(job, job);
-    }
   }
 
   let recorded = false;
@@ -596,7 +589,7 @@ async function startExecution(
         await deps.store.markStopped(executionArn).catch(() => undefined);
       }
     }
-    return { started, executionArn, ...(startedOwn === undefined ? {} : { own: startedOwn }) };
+    return { started, executionArn };
   } catch (error) {
     if (
       (reservedUnits !== undefined || overageReservedUnits !== undefined) &&
@@ -618,18 +611,6 @@ async function startExecution(
     }
     throw error;
   }
-}
-
-/** Whether the job's execution exists already, or it's a plain push or label on a reviewed head. */
-async function isDone(deps: DispatchDeps, job: StartJob, name: string): Promise<boolean> {
-  if ((await deps.executions.status(deps.executions.arnOf(name))) !== undefined) return true;
-  // The full review the approval gate waits for (NIC-1659) is of a reviewed head on purpose.
-  return (
-    !asksFor(carriedOf(job)) &&
-    job.requested === undefined &&
-    job.fullForApproval !== true &&
-    (await deps.store.reviewed(job.repo, job.prNumber, job.headSha))
-  );
 }
 
 /** The jobs that take on a request whose run they supersede (NIC-1204): a push, open or ready. */
@@ -689,10 +670,30 @@ async function inherited(
   return { carried, waitElsewhere };
 }
 
-async function queuedJobs(deps: DispatchDeps, job: StartJob): Promise<QueuedJob[]> {
-  const { tenantId, repo, prNumber } = job;
-  if (tenantId === undefined || deps.priorityQueue?.queuedForPr === undefined) return [];
-  return deps.priorityQueue.queuedForPr({ tenantId, repo, prNumber });
+/**
+ * The PR's queued jobs that `job` can take on, and whether it runs `beside` one it can't: a command
+ * whose asker is at their daily limit (NIC-2126), which `job` would wait with. Someone else's push,
+ * `review` or `full review` ends that command. A label, which may review nothing, leaves it queued.
+ */
+async function queuedJobs(
+  deps: DispatchDeps,
+  job: StartJob,
+): Promise<{ entries: QueuedJob[]; beside: boolean }> {
+  const { tenantId, repo, prNumber, actor, requested } = job;
+  if (tenantId === undefined || deps.priorityQueue?.queuedForPr === undefined) {
+    return { entries: [], beside: false };
+  }
+  const { jobs, held } = await deps.priorityQueue.queuedForPr({ tenantId, repo, prNumber, actor });
+  if (job.kind === "pr_labeled" && requested === undefined) {
+    return { entries: jobs, beside: held.some((entry) => entry.headSha === job.headSha) };
+  }
+  const reviews = requested !== "replies" && requested !== "explain" && job.claimsOnly !== true;
+  if (held.length > 0 && reviews) {
+    const reason = "its asker is at their daily limit, and someone else's review goes ahead";
+    const ids = held.map(({ id }) => id);
+    await deps.priorityQueue.cancelForPr?.({ tenantId, repo, prNumber, reason, ids });
+  }
+  return { entries: jobs, beside: false };
 }
 
 /**
@@ -723,7 +724,7 @@ function labelled(
   deps: DispatchDeps,
   job: StartJob,
   entries: readonly QueuedJob[],
-): { job: StartJob; own: Own } | undefined {
+): StartJob | undefined {
   const entry = entries.find(
     (queued) =>
       queued.headSha === job.headSha &&
@@ -732,47 +733,8 @@ function labelled(
       queued.conversationOnly !== true,
   );
   if (entry === undefined) return undefined;
-  const { queued, ...stored } = entry;
-  const adding = (to: StartJob): StartJob => {
-    const { labels } = withQueued(deps, to, [job]);
-    return labels.length === 0 ? to : { ...to, carriedLabels: labels };
-  };
-  const own =
-    queued.own === undefined ? labelsOwn(job) : { ...queued.own, job: adding(queued.own.job) };
-  return { job: adding(stored), own };
-}
-
-/**
- * Someone else's job queued for the head that `job` replaces (NIC-2126), to start in its place
- * while its actor is at their daily limit. Not for one that only decides again or answers, or
- * that the approval gate waits for.
- */
-async function replaced(
-  deps: DispatchDeps,
-  job: StartJob,
-  entries: readonly QueuedJob[],
-): Promise<Own | undefined> {
-  const { claimsOnly, conversationOnly, fullForApproval } = job;
-  if (claimsOnly ?? conversationOnly ?? fullForApproval) return undefined;
-  const entry = entries.find(
-    (other) =>
-      other.headSha === job.headSha &&
-      other.claimsOnly !== true &&
-      other.conversationOnly !== true &&
-      (other.actor !== job.actor || other.queued.own !== undefined),
-  );
-  if (entry === undefined) return undefined;
-  const { queued, ...own } = entry;
-  if (own.actor === job.actor && queued.own !== undefined) return queued.own;
-  if (own.kind !== "pr_labeled") return { job: own, name: queued.name };
-  // Under another name from here on, so delivered again it's ignored.
-  await deps.store.noteDelivery(own.repo, own.prNumber, own.deliveryId);
-  return labelsOwn(own);
-}
-
-/** A label's own run beside a command that stays queued, which may have the head's name. */
-function labelsOwn(job: StartJob): Own {
-  return { job, name: executionName(job.repo, job.prNumber, job.headSha, job.deliveryId) };
+  const { labels } = withQueued(deps, entry, [job]);
+  return labels.length === 0 ? entry : { ...entry, carriedLabels: labels };
 }
 
 /** What names a head's plan runs (`planExecutionName`): never a delivery's ID. */
@@ -836,12 +798,7 @@ async function planRun(
   return { action: "duplicate", name: retry, stopped: [] };
 }
 
-async function review(
-  deps: DispatchDeps,
-  job: StartJob,
-  eventAt: Date,
-  label?: Own,
-): Promise<DispatchResult> {
+async function review(deps: DispatchDeps, job: StartJob, eventAt: Date): Promise<DispatchResult> {
   if (job.requested === "verify_plan") return planRun(deps, job);
   // Most bots' labels are LGTMoose's own status labels, set as it posts a review: on a head
   // that's reviewed, a bot's label starts nothing, so nothing is recorded or started for it.
@@ -869,20 +826,19 @@ async function review(
   if (job.labelGone === true && (await deps.store.paused(job.repo, job.prNumber))) {
     job = { ...job, pausedPr: true };
   }
-  const entries = await queuedJobs(deps, job);
   const { repo, prNumber, deliveryId } = job;
   // Delivered again: noted below, it's part of a job that has another name.
   if (job.requested === undefined && (await deps.store.startedFor(repo, prNumber, deliveryId))) {
     return { action: "ignored", reason: "handled with a queued job" };
   }
-  const joined = job.kind === "pr_labeled" ? labelled(deps, job, entries) : undefined;
-  const queuedJob = joined?.job;
+  const { entries, beside } = await queuedJobs(deps, job);
+  const queuedJob = job.kind === "pr_labeled" ? labelled(deps, job, entries) : undefined;
   // On a paused PR a label runs, and a push queued before doesn't.
   if (
     queuedJob !== undefined &&
     (runsWhenPaused(queuedJob) || !(await deps.store.paused(repo, prNumber)))
   ) {
-    const result = await review(deps, queuedJob, eventAt, joined?.own);
+    const result = await review(deps, queuedJob, eventAt);
     await deps.store.noteDelivery(repo, prNumber, deliveryId);
     // A push that carries a command starts as that command now, not under the push's name.
     if (queuedJob.requested !== undefined) {
@@ -901,7 +857,7 @@ async function review(
     job.requested === "explain" ||
     job.claimsOnly === true
   ) {
-    return fullReview(deps, job, eventAt, entries, label);
+    return fullReview(deps, job, eventAt, entries);
   }
   const unstopped = await deps.store.unstopped(job.repo, job.prNumber);
   // Requests whose runs this job is about to supersede are carried on by it (NIC-1204).
@@ -915,34 +871,23 @@ async function review(
       labels: inherit.carried.labels.length,
     });
   }
-  let name = executionName(job.repo, job.prNumber, job.headSha);
-  // What starts instead while the actor is at their daily limit: this job without a command it took
-  // on from someone else, or the job it replaces.
-  const plain =
-    run.actor === job.actor ? undefined : carrying(job, withoutCommand(inherit.carried));
-  const ownAs = async (as: string, alone = plain) =>
-    label ?? (alone === undefined ? await replaced(deps, run, entries) : { job: alone, name: as });
-  let { started, executionArn, queued, own } = await startExecution(
+  // The command it runs beside may have the head's name.
+  let name = executionName(job.repo, job.prNumber, job.headSha, beside ? deliveryId : undefined);
+  let { started, executionArn, queued } = await startExecution(
     deps,
     run,
     name,
     eventAt,
     job,
-    await ownAs(name),
+    beside,
   );
+  if (beside) await deps.store.noteDelivery(repo, prNumber, deliveryId);
   let action: "started" | "retried" = "started";
   let startedConversationOnly = false;
   // A job for a head that was reviewed, or is being, is a duplicate.
   if (queued === undefined && !started && (await needsRetry(deps, job, name, unstopped))) {
     name = executionName(job.repo, job.prNumber, job.headSha, job.deliveryId);
-    ({ started, executionArn, queued, own } = await startExecution(
-      deps,
-      run,
-      name,
-      eventAt,
-      job,
-      await ownAs(name),
-    ));
+    ({ started, executionArn, queued } = await startExecution(deps, run, name, eventAt, job));
     action = "retried";
   }
   const asked = carriedOf(run);
@@ -969,15 +914,7 @@ async function review(
       name = retry;
       // It carries on what the executions it stops asked for (a label's run, say).
       const taking = takenOver(deps, run, asked, pushes, alongside);
-      const alone = plain && takenOver(deps, plain, carriedOf(plain), pushes, alongside);
-      ({ started, executionArn, queued, own } = await startExecution(
-        deps,
-        taking,
-        name,
-        eventAt,
-        job,
-        await ownAs(name, alone),
-      ));
+      ({ started, executionArn, queued } = await startExecution(deps, taking, name, eventAt, job));
       action = "retried";
       if (queued === undefined && !started && (await runningAlready(deps, name))) {
         // A redelivery: what it takes over now (a label carried on a push since) goes on its
@@ -986,7 +923,7 @@ async function review(
         await carryOnto(deps, executionArn, taking);
         started = true;
       }
-      if (takesPushes(started, queued, own)) {
+      if (started || queued !== undefined) {
         await stopAll(deps, pushes, `Superseded by a requested review of ${job.headSha}.`);
       }
     }
@@ -1035,10 +972,7 @@ async function review(
     job.tenantId !== undefined &&
     deps.priorityQueue?.cancelForPr !== undefined
   ) {
-    const keepHead =
-      queued !== undefined || startedConversationOnly || (own !== undefined && keepsCommand(own))
-        ? job.headSha
-        : undefined;
+    const keepHead = queued !== undefined || startedConversationOnly ? job.headSha : undefined;
     await deps.priorityQueue.cancelForPr({
       tenantId: job.tenantId,
       repo: job.repo,
@@ -1064,7 +998,6 @@ async function fullReview(
   job: StartJob,
   eventAt: Date,
   entries: readonly QueuedJob[],
-  label?: Own,
 ): Promise<DispatchResult> {
   const unstopped = await deps.store.unstopped(job.repo, job.prNumber);
   const name = executionName(job.repo, job.prNumber, job.headSha, job.deliveryId);
@@ -1122,22 +1055,15 @@ async function fullReview(
     const { labels } = withQueued(deps, job, here);
     if (labels.length > 0) taking = { ...taking, carriedLabels: labels };
   }
-  const start = await startExecution(
-    deps,
-    taking,
-    name,
-    eventAt,
-    taking,
-    label ?? (await replaced(deps, taking, entries)),
-  );
-  const { executionArn, queued, own } = start;
+  const start = await startExecution(deps, taking, name, eventAt);
+  const { executionArn, queued } = start;
   let { started } = start;
   if (queued === undefined && !started && (await runningAlready(deps, name))) {
     // A redelivery, as in `review`.
     await carryOnto(deps, executionArn, taking);
     started = true;
   }
-  if (takesPushes(started, queued, own) && pushes.length > 0) {
+  if ((started || queued !== undefined) && pushes.length > 0) {
     await stopAll(deps, pushes, `Superseded by a requested full review of ${job.headSha}.`);
   }
   if (
@@ -1146,11 +1072,7 @@ async function fullReview(
     deps.priorityQueue?.cancelForPr !== undefined
   ) {
     const keepHead =
-      queued !== undefined ||
-      taking.conversationOnly === true ||
-      (own !== undefined && keepsCommand(own))
-        ? job.headSha
-        : undefined;
+      queued !== undefined || taking.conversationOnly === true ? job.headSha : undefined;
     await deps.priorityQueue.cancelForPr({
       tenantId: job.tenantId,
       repo: job.repo,
@@ -1313,15 +1235,6 @@ async function runningAlready(deps: DispatchDeps, name: string): Promise<boolean
 async function carryOnto(deps: DispatchDeps, executionArn: string, job: StartJob): Promise<void> {
   const asked = carriedOf(job);
   if (asksFor(asked)) await deps.store.carry(executionArn, asked);
-}
-
-/**
- * Whether a command's job takes the place of the runs it would stop: not while it waits for its
- * asker's own daily limit (NIC-2126).
- */
-function takesPushes(started: boolean, queued?: QueuedAdmission, own?: Own): boolean {
-  if (queued !== undefined) return queued.reason !== "person_daily_limit";
-  return started && (own === undefined || !keepsCommand(own));
 }
 
 /** Stops `executions`, as `stopOlder` does: each run marked superseded first. */
