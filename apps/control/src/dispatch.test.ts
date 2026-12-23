@@ -162,6 +162,9 @@ function fakeDeps() {
             ...(request === undefined ? {} : { request }),
           }));
       },
+      async supersededUnplanned(executionArn) {
+        return runs.get(executionArn) === "superseded";
+      },
       async supersedeRun(executionArn) {
         calls.push(`supersede ${executionArn}`);
         if (runs.get(executionArn) === "running") runs.set(executionArn, "superseded");

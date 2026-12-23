@@ -352,6 +352,11 @@ export interface DispatchStore {
    * turned away (NIC-1221) or failed: it reviews and answers nothing.
    */
   runState(executionArn: string): Promise<RunState>;
+  /**
+   * Whether the execution's run ended as superseded in the last hour, before it planned a review
+   * (NIC-2193): its prepare found a newer commit on GitHub.
+   */
+  supersededUnplanned(executionArn: string): Promise<boolean>;
   /** Marks the execution's run superseded, if it has one that hasn't finished. */
   supersedeRun(executionArn: string): Promise<void>;
   /** Marks the execution stopped, so later jobs leave it alone. */
@@ -631,6 +636,10 @@ const INHERITS: ReadonlySet<ReviewJob["kind"]> = new Set(["pr_updated", "pr_open
  * supersede, merged. Running executions of older jobs for other heads (one that ended is done
  * with its request), each with what its duplicates asked for, oldest first, and a wait for CI on
  * another head last. And its queued jobs (NIC-2123), which starting or queuing this one cancels.
+ *
+ * One for `lastHead` that ended isn't done with its request when its run found this push's commit
+ * on GitHub before the push got here (NIC-2193). As in `queuedJobs`, only the first push off that
+ * head takes it on.
  */
 async function inherited(
   deps: DispatchDeps,
@@ -638,6 +647,7 @@ async function inherited(
   eventAt: Date,
   unstopped: readonly DispatchedExecution[],
   entries: readonly QueuedJob[],
+  lastHead: string | undefined,
 ): Promise<{ carried: Carried; waitElsewhere: boolean }> {
   if (!INHERITS.has(job.kind) || job.requested !== undefined) {
     // A command or a label takes on only what's queued for its own head.
@@ -655,10 +665,14 @@ async function inherited(
         execution.eventAt.getTime() < eventAt.getTime(),
     )
     .sort((a, b) => a.eventAt.getTime() - b.eventAt.getTime());
-  const statuses = await Promise.all(
-    older.map((execution) => deps.executions.status(execution.executionArn)),
+  const unfinished = await Promise.all(
+    older.map(async ({ executionArn, headSha }) => {
+      if ((await deps.executions.status(executionArn)) === "RUNNING") return true;
+      // Read after the status: a run is marked superseded before its execution ends.
+      return headSha === lastHead && (await deps.store.supersededUnplanned(executionArn));
+    }),
   );
-  const running = older.filter((_, index) => statuses[index] === "RUNNING").reverse();
+  const running = older.filter((_, index) => unfinished[index]).reverse();
   const wait = await deps.checksWaits?.get(job.repo, job.prNumber);
   const waitElsewhere = wait !== undefined && wait.headSha !== job.headSha;
   // Newest first. What each run's own job asked for is never pushed out by what duplicates of it
@@ -898,7 +912,7 @@ async function review(
   }
   const unstopped = await deps.store.unstopped(job.repo, job.prNumber);
   // Requests whose runs this job is about to supersede are carried on by it (NIC-1204).
-  const inherit = await inherited(deps, job, eventAt, unstopped, entries);
+  const inherit = await inherited(deps, job, eventAt, unstopped, entries, lastHead);
   const run: StartJob = asksFor(inherit.carried) ? carrying(job, inherit.carried) : job;
   if (asksFor(inherit.carried)) {
     deps.log("carrying a requested review", {
