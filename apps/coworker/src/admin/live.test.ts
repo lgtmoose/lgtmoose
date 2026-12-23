@@ -213,7 +213,7 @@ describe("liveHtml (NIC-1867)", () => {
       pausedBy: "U0ADMIN",
       pausedAt: at("11:00:00"),
     });
-    expect(html).toContain("<code>retrying</code>");
+    expect(html).toContain('<span class="pill warn">retrying</span>');
     expect(html).toContain("<h2>Queued today and finished</h2>");
     expect(html).toContain("58s / 120s");
     expect(html).toContain("2 / 20");

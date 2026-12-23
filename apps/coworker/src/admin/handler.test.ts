@@ -403,7 +403,7 @@ describe("handleAdmin", () => {
       const response = await handleAdmin(live(session("U0ADMIN")), deps({ live: read }));
       expect(response.status).toBe(200);
       expect(read).toHaveBeenCalledWith(NOW);
-      expect(response.body).toContain("<code>running</code>");
+      expect(response.body).toContain('<span class="pill info">running</span>');
       expect(response.body).toContain("<code>linear__get_issue</code>");
       expect(response.body).toContain("59s / 120s");
       expect(response.body).toContain("$0.00 + $1.00 held");
@@ -480,12 +480,16 @@ describe("handleAdmin", () => {
         source: undefined,
       });
       for (const outcome of WRITE_OUTCOMES) {
-        expect(response.body).toContain(`<code>${outcome}</code>`);
+        expect(response.body).toContain(`">${outcome}</span>`);
         expect(response.body).toContain(`Run linear__save_issue ${outcome}`);
       }
-      expect(response.body).toContain("<code>failed</code> (<code>writes-off</code>)");
-      expect(response.body).toContain("<code>asker</code> at 2026-12-01 12:00:00");
-      expect(response.body).toContain("Writes are on everywhere.");
+      expect(response.body).toContain(
+        '<span class="pill bad">failed</span> (<code>writes-off</code>)',
+      );
+      expect(response.body).toContain(
+        '<code>asker</code> at <span class="t">2026-12-01 12:00:00</span>',
+      );
+      expect(response.body).toContain("Writes are on everywhere");
       expect(response.body).not.toContain("http-equiv");
       expect(response.headers["content-security-policy"]).toContain("default-src 'none'");
       expect(response.headers["cache-control"]).toBe("no-store");
@@ -527,12 +531,12 @@ describe("handleAdmin", () => {
         }),
       );
       expect(response.body).toContain(
-        "<strong>Writes are off everywhere</strong>, by <code>U0ADMIN</code> at 2026-12-01 11:00:00 UTC.",
+        "<h2>Writes are off everywhere</h2><p>By <code>U0ADMIN</code> at 2026-12-01 11:00:00 UTC.",
       );
       expect(response.body).toContain(
-        "<strong>Writes to <code>github</code> are off</strong>, by <code>U0OTHER</code>",
+        "<h2>Writes to <code>github</code> are off</h2><p>By <code>U0OTHER</code>",
       );
-      expect(response.body).not.toContain("Writes are on everywhere.");
+      expect(response.body).not.toContain("Writes are on everywhere");
     });
 
     it("filters by the person who asked and by source, and keeps the filter in the CSV link", async () => {
@@ -630,10 +634,8 @@ describe("handleAdmin", () => {
       };
       const w = writes({ read: vi.fn(async () => ({ rows: [row], truncated: false })) });
       const page = await handleAdmin(tab(session("U0ADMIN")), deps({ writes: w }));
-      expect(page.body).toContain("<td><em>a forgotten person</em></td>");
-      expect(page.body).toContain(
-        "<code>forgotten</code>: the asker was forgotten before it ended",
-      );
+      expect(page.body).toContain('<td data-l="Asked by"><em>a forgotten person</em></td>');
+      expect(page.body).toContain("forgotten</span> the asker was forgotten before it ended");
       const csv = await handleAdmin(
         tab(session("U0ADMIN"), "tab=writes&format=csv"),
         deps({ writes: w }),
@@ -705,8 +707,8 @@ describe("handleAdmin", () => {
       request("GET", ADMIN_ROUTES.page, session("<b>")),
       deps({ admins: new Set(["<b>"]) }),
     );
-    expect(response.body).toContain("&lt;b&gt;");
-    expect(response.body).not.toContain("<b>");
+    expect(response.body).toContain("<code>&lt;b&gt;</code>");
+    expect(response.body).not.toContain("<code><b>");
   });
 
   describe("the usage figures", () => {
@@ -720,14 +722,25 @@ describe("handleAdmin", () => {
       expect(spendReport).toHaveBeenCalledWith(10);
       const body = response.body;
       expect(body).toContain("<h2>December 2026</h2>");
-      expect(body).toContain("<strong>$42.50</strong> of the $100.00 monthly limit (43%)");
-      expect(body).toContain("$40.00 from finished turns, $2.50 held by turns still running.");
+      expect(body).toContain('<p class="big">$42.50</p><p>of the $100.00 monthly limit (43%)</p>');
+      expect(body).toContain(
+        "<dt>Held by running turns</dt><dd>$2.50</dd><dd>$40.00 from finished turns</dd>",
+      );
       // Ten days in: $4.25 a day, $131.75 over 31 days.
-      expect(body).toContain("17 turns, about $4.25 a day");
-      expect(body).toContain("near $131.75, past the limit.");
+      expect(body).toContain("<dt>A day, on average</dt><dd>$4.25</dd>");
+      expect(body).toContain("<dd>$131.75</dd><dd>past the limit, at this rate</dd>");
       expect(body).toContain('<td>2026-12-03</td><td class="n">13</td><td class="n">$32.50</td>');
-      expect(body).toContain('<span style="width:100%">');
-      expect(body).toContain('<span style="width:31%">');
+      expect(body).toContain("<dt>Turns</dt><dd>17</dd>");
+      // A column for each of the 31 days, the third the highest.
+      const columns = /<div class="cols">(.*?)<\/div>/
+        .exec(body)![1]!
+        .split("</span>")
+        .slice(0, -1);
+      expect(columns).toHaveLength(31);
+      expect(columns[0]).toContain("height:31%");
+      expect(columns[1]).toBe("<span>");
+      expect(columns[2]).toContain("2026-12-03: $32.50, 13 turns");
+      expect(columns[2]).toContain("height:100%");
       expect(body).toContain('<code>C0GENERAL</code></td><td class="n">$30.00');
       expect(body).toContain('<code>U0ANA</code></td><td class="n">$42.50');
       expect(body).toContain("<code>C&lt;script&gt;</code>");
@@ -749,7 +762,9 @@ describe("handleAdmin", () => {
         deps({ spendReport: async () => empty, dailySpend: async () => [] }),
       );
       expect(response.status).toBe(200);
-      expect(response.body).toContain("$0.00</strong> of the $100.00 monthly limit (0%)");
+      expect(response.body).toContain(
+        '<p class="big">$0.00</p><p>of the $100.00 monthly limit (0%)</p>',
+      );
       expect(response.body).toContain("No turns yet this month.");
       expect(response.body).toContain("None yet this month.");
     });
@@ -896,7 +911,9 @@ describe("handleAdmin", () => {
       expect(await show("already-paused")).toContain("already paused");
       // Not a notice, whatever an object's prototype has.
       for (const done of ["constructor", "toString", "__proto__"]) {
-        expect(await show(done)).toContain("<code>U0ADMIN</code>.</p><h2>Paused</h2>");
+        expect(await show(done)).toContain(
+          '<div class="head"><h1>Usage</h1></div><section class="panel is-warn">',
+        );
       }
     });
 

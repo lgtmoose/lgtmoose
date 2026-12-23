@@ -12,6 +12,7 @@ import {
   sign,
   verify,
 } from "../admin/http.js";
+import { pageHtml } from "../admin/layout.js";
 import {
   authorizeUrl,
   SignInError,
@@ -390,12 +391,11 @@ function failed(message: string, cookies: string[] = []): AdminResponse {
 
 /** A page. `body` is HTML: callers escape what they put in it. */
 function page(status: number, title: string, body: string, cookies: string[] = []): AdminResponse {
-  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeHtml(title)}</title><style>body{font:16px/1.5 system-ui,sans-serif;max-width:48rem;margin:2rem auto;padding:0 1rem}</style></head><body><h1>${escapeHtml(title)}</h1>${body}</body></html>`;
   return {
     status,
     headers: { ...PAGE_HEADERS, "content-type": "text/html; charset=utf-8" },
     cookies,
-    body: html,
+    body: pageHtml({ title, body }),
   };
 }
 

@@ -1,5 +1,6 @@
 import { csvField } from "../model/index.js";
 import { escapeHtml } from "./http.js";
+import { pill, table, type Tone } from "./layout.js";
 import type { WriteOutcome, WriteRow, WritesFilter, WritesView } from "./writes.js";
 
 /** The Writes tab, on the page's own route: `/admin?tab=writes` (NIC-1901). */
@@ -16,6 +17,17 @@ const OUTCOME_TEXT: Readonly<Record<WriteOutcome, string>> = {
   failed: "it didn't run, or the source failed; the reason says which",
   forgotten:
     "the asker was forgotten before it ended; forgetting deleted it, so it never ran, unless a worker had already taken it",
+};
+
+const OUTCOME_TONE: Readonly<Record<WriteOutcome, Tone>> = {
+  pending: "warn",
+  expired: "",
+  denied: "",
+  approved: "info",
+  running: "info",
+  done: "ok",
+  failed: "bad",
+  forgotten: "",
 };
 
 /** Who asked, for a write whose asker `/coworker forget` forgot (NIC-1902). */
@@ -52,27 +64,24 @@ export function filterQuery(filter: WritesFilter): string {
 export function writesHtml(view: WritesView): string {
   const keep = filterQuery(view.filter);
   return [
-    `<p>Writes held since ${time(view.since)} UTC, newest first, as of ${time(view.asOf)} UTC.</p>`,
-    "<h2>Writes on or off</h2>",
     offHtml(view),
-    "<h2>Writes</h2>",
     view.refused.length === 0
       ? ""
-      : `<p><strong>The ${view.refused.join(" and ")} filter isn't one this tab knows, so it shows writes without it.</strong></p>`,
+      : `<p class="note"><strong>The ${view.refused.join(" and ")} filter isn't one this tab knows, so it shows writes without it.</strong></p>`,
     filterForm(view),
-    `<p><a href="${WRITES_TAB}&amp;format=csv${escapeHtml(keep)}">Download these writes as CSV</a></p>`,
     view.truncated
-      ? `<p><strong>There are more writes than the tab reads: it shows the newest ${view.rows.length}.</strong></p>`
+      ? `<p class="note"><strong>There are more writes than the tab reads: it shows the newest ${view.rows.length}.</strong></p>`
       : "",
+    `<p class="quiet">Held since ${time(view.since)} UTC, newest first, as of ${time(view.asOf)} UTC. <a href="${WRITES_TAB}&amp;format=csv${escapeHtml(keep)}">Download these writes as CSV</a></p>`,
     view.rows.length === 0 ? "<p>No write was held.</p>" : rowsTable(view.rows),
-    "<h2>About these writes</h2>",
-    "<ul>",
+    "<details><summary>What the outcomes mean</summary><ul>",
     ...Object.entries(OUTCOME_TEXT).map(
-      ([outcome, text]) => `<li><code>${outcome}</code>: ${escapeHtml(text)}.</li>`,
+      ([outcome, text]) =>
+        `<li>${pill(outcome, OUTCOME_TONE[outcome as WriteOutcome])} ${escapeHtml(text)}.</li>`,
     ),
     "<li>Decided by <em>asker</em> means the person who asked approved or denied it; another value is the deciding person's id on the people list.</li>",
     `<li>A write is listed until the daily prune deletes it, <code>coworker.auditRetentionDays</code> after its approval would expire. <code>/coworker forget</code> deletes a person's writes and keeps only when each was held, its tool and how it ended, shown as asked by <em>${FORGOTTEN_ASKER}</em>; the person filter leaves these out.</li>`,
-    "</ul>",
+    "</ul></details>",
   ].join("");
 }
 
@@ -106,19 +115,20 @@ function offHtml(view: WritesView): string {
   const lines: string[] = [];
   if (view.off.all !== undefined) {
     lines.push(
-      `<p><strong>Writes are off everywhere</strong>, by <code>${escapeHtml(view.off.all.by)}</code> at ${time(view.off.all.at)} UTC.</p>`,
+      `<h2>Writes are off everywhere</h2><p>By <code>${escapeHtml(view.off.all.by)}</code> at ${time(view.off.all.at)} UTC.</p>`,
     );
   }
   for (const [source, off] of view.off.sources) {
     lines.push(
-      `<p><strong>Writes to <code>${escapeHtml(source)}</code> are off</strong>, by <code>${escapeHtml(off.by)}</code> at ${time(off.at)} UTC.</p>`,
+      `<h2>Writes to <code>${escapeHtml(source)}</code> are off</h2><p>By <code>${escapeHtml(off.by)}</code> at ${time(off.at)} UTC.</p>`,
     );
   }
-  if (lines.length === 0) lines.push("<p>Writes are on everywhere.</p>");
+  const off = lines.length > 0;
+  if (!off) lines.push("<h2>Writes are on everywhere</h2>");
   lines.push(
-    "<p>An admin turns writes off with <code>/coworker writes off</code>, or one source's with <code>/coworker writes off &lt;source&gt;</code>, in Slack.</p>",
+    '<p class="quiet">An admin turns writes off with <code>/coworker writes off</code>, or one source\'s with <code>/coworker writes off &lt;source&gt;</code>, in Slack.</p>',
   );
-  return lines.join("");
+  return `<section class="${off ? "panel is-warn" : "panel"}"><div>${lines.join("")}</div></section>`;
 }
 
 function filterForm(view: WritesView): string {
@@ -130,7 +140,7 @@ function filterForm(view: WritesView): string {
     ),
   ];
   return [
-    '<form method="get" action="/admin">',
+    '<form class="filters" method="get" action="/admin">',
     '<input type="hidden" name="tab" value="writes">',
     `<label>Asked by (Slack user id) <input name="person" value="${escapeHtml(view.filter.person ?? "")}" pattern="[UW][A-Z0-9]{2,}"></label> `,
     `<label>Source <select name="source">${options.join("")}</select></label> `,
@@ -142,9 +152,14 @@ function filterForm(view: WritesView): string {
 function rowsTable(rows: readonly WriteRow[]): string {
   const body = rows.map(
     (row) =>
-      `<tr><td>${time(row.heldAt)}</td><td>${row.askerId === null ? `<em>${FORGOTTEN_ASKER}</em>` : `<code>${escapeHtml(row.askerId)}</code>`}</td><td><code>${escapeHtml(row.tool)}</code></td><td>${escapeHtml(row.title)}</td><td><code>${row.outcome}</code>${row.failure === null ? "" : ` (<code>${escapeHtml(row.failure)}</code>)`}</td><td>${row.decidedBy === null ? "" : `<code>${escapeHtml(row.decidedBy)}</code>`}${row.decidedAt === null ? "" : ` at ${time(row.decidedAt)}`}</td><td>${row.finishedAt === null ? "" : time(row.finishedAt)}</td></tr>`,
+      `<tr><td data-l="Held (UTC)" class="t">${time(row.heldAt)}</td><td data-l="Asked by">${row.askerId === null ? `<em>${FORGOTTEN_ASKER}</em>` : `<code>${escapeHtml(row.askerId)}</code>`}</td><td data-l="Tool"><code>${escapeHtml(row.tool)}</code></td><td data-l="Title" class="title">${escapeHtml(row.title)}</td><td data-l="Outcome">${pill(row.outcome, OUTCOME_TONE[row.outcome])}${row.failure === null ? "" : ` (<code>${escapeHtml(row.failure)}</code>)`}</td><td data-l="Decided (UTC)">${row.decidedBy === null ? "" : `<code>${escapeHtml(row.decidedBy)}</code>`}${row.decidedAt === null ? "" : ` at <span class="t">${time(row.decidedAt)}</span>`}</td><td data-l="Finished (UTC)">${row.finishedAt === null ? "" : time(row.finishedAt)}</td></tr>`,
   );
-  return `<table><thead><tr><th>Held (UTC)</th><th>Asked by</th><th>Tool</th><th>Title</th><th>Outcome</th><th>Decided</th><th>Finished</th></tr></thead><tbody>${body.join("")}</tbody></table>`;
+  return table(
+    "Writes",
+    "<th>Held (UTC)</th><th>Asked by</th><th>Tool</th><th>Title</th><th>Outcome</th><th>Decided (UTC)</th><th>Finished (UTC)</th>",
+    body,
+    true,
+  );
 }
 
 function time(at: Date): string {
