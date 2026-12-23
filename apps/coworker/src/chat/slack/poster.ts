@@ -119,15 +119,20 @@ export function createSlackPoster(call: SlackCall, options: SlackPosterOptions =
       return sent;
     },
 
-    async dm(account: ChatAccount, messages: readonly SlackReply[]): Promise<void> {
+    async dm(
+      account: ChatAccount,
+      messages: readonly SlackReply[],
+      onBegun?: () => void,
+    ): Promise<void> {
       const opened = await send<{ channel?: { id?: unknown } }>("conversations.open", {
         users: account.userId,
       });
       const channel = opened.channel?.id;
       if (typeof channel !== "string")
         throw new Error("Slack conversations.open returned no channel");
-      for (const message of messages) {
+      for (const [index, message] of messages.entries()) {
         await send("chat.postMessage", { channel, ...message });
+        if (index === 0) onBegun?.();
       }
     },
   };

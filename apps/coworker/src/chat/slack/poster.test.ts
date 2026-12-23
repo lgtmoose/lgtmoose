@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { noticeReply } from "../../reply/index.js";
 import { createSlackPoster, SlackApiError, type SlackCall } from "./index.js";
@@ -168,6 +168,29 @@ describe("createSlackPoster", () => {
     await Promise.all([second, other]);
     expect(order.indexOf("end preview")).toBeLessThan(order.indexOf("start final"));
   });
+
+  it.each([
+    [1, 0],
+    [2, 1],
+  ])(
+    "says the DM has begun only once its first message landed: post %i fails",
+    async (bad, times) => {
+      let posts = 0;
+      const { call } = recorder(async (method) => {
+        if (method === "conversations.open") return { ok: true, channel: { id: "D1" } };
+        posts += 1;
+        if (posts === bad) throw new Error("http_503");
+        return { ok: true, ts: "1" };
+      });
+      const begun = vi.fn();
+      const messages = [noticeReply("one"), noticeReply("two")];
+      const account = { platform: "slack", workspaceId: "T1", userId: "U1" } as const;
+      await expect(createSlackPoster(call).dm(account, messages, begun)).rejects.toThrow(
+        "http_503",
+      );
+      expect(begun).toHaveBeenCalledTimes(times);
+    },
+  );
 
   it("opens the DM and posts each message in order", async () => {
     const { call, log } = recorder(async (method) =>
