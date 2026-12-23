@@ -770,10 +770,19 @@ export function authorOnlyBatches(manifest: unknown): Set<number> {
 }
 
 /**
+ * The batches prepare reserved and then left out for the author's budget
+ * (`RunManifest.authorBudgetLeftOut`, NIC-1671). Read as stored: malformed counts as none.
+ */
+function leftOutBatches(manifest: Record<string, unknown> | undefined): ReadonlySet<unknown> {
+  const indices = manifest?.authorBudgetLeftOut;
+  return new Set<unknown>(Array.isArray(indices) ? indices : []);
+}
+
+/**
  * Settles reservations the post step never did (NIC-1079): runs a newer push stopped, and runs
  * that failed after their batches ran. Each is priced from its batches' outputs as post would,
  * with a batch that left no output kept at the run's estimate, so the ledger comes to what was
- * spent. Until then a reservation counts at its estimate. Runs from the reconciler; a failure
+ * spent. A batch prepare left out after reserving it (`leftOutBatches`) never ran: it's nothing. Until then a reservation counts at its estimate. Runs from the reconciler; a failure
  * is logged, never thrown, and the rest wait for the next run. Returns how many it settled.
  */
 export async function settleStaleSpend(
@@ -799,7 +808,9 @@ export async function settleStaleSpend(
         const manifest = await recordedManifest(artifacts, run.runId);
         const firstShared = firstSharedOf(manifest) ?? spend.firstShared;
         const authorOnly = authorOnlyBatches(manifest);
-        for (const batch of run.dispatched) {
+        const leftOut = leftOutBatches(manifest);
+        const dispatched = run.dispatched.filter((batch) => !leftOut.has(batch.index));
+        for (const batch of dispatched) {
           const attempts = await readAttempts(
             (key) => artifacts.getText(key),
             run.runId,
@@ -810,7 +821,7 @@ export async function settleStaleSpend(
           const replaced = deploymentReplacedUsage(attempts);
           ours.push(replaced.length === 0 ? batch : { ...batch, replaced });
         }
-        const personal = run.dispatched.length - ours.length;
+        const personal = dispatched.length - ours.length;
         let costUsd: number;
         if (run.dispatched.length === 0) costUsd = run.costUsd;
         else if (ours.length === 0) costUsd = 0;

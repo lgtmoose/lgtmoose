@@ -338,6 +338,13 @@ export interface RunManifest {
    */
   walkthrough?: { index: number };
   /**
+   * The verification plan's and walkthrough's batches the spend plan reserved and prepare then
+   * left out, with no room on the author's credentials (NIC-1671). They never run, so the
+   * reconciler doesn't settle them (`settleStaleSpend`), and the verifier doesn't reuse their
+   * indices. Left out when there are none.
+   */
+  authorBudgetLeftOut?: number[];
+  /**
    * Our open findings the new commits may have fixed, checked again in one batch after the
    * explains' (NIC-1120). The post step closes the ones it shows are fixed.
    */
@@ -2718,6 +2725,7 @@ async function prepareRun(
         : 0;
     let keptPlan = planBatch !== undefined && spent.runs(planBatch.index) ? planBatch : undefined;
     let planPerson: PersonBatch | undefined;
+    const authorBudgetLeftOut: number[] = [];
     if (keptPlan !== undefined) {
       const who = personForBatch(person, pr.author, "plan", undefined, !access.legacy);
       if (who !== undefined) {
@@ -2726,6 +2734,7 @@ async function prepareRun(
           deps.log("verification plan left out: no room on the author's credentials", {
             runId: run.runId,
           });
+          authorBudgetLeftOut.push(keptPlan.index);
           keptPlan = undefined;
         } else {
           planPerson = fits.person;
@@ -2768,6 +2777,7 @@ async function prepareRun(
         : planPersonalBatch(walker, eventsLeft, verifierBatches(walker));
     if (keptWalkthrough !== undefined && walker !== undefined && walks === undefined) {
       deps.log("walkthrough left out: no room on the author's credentials", { runId: run.runId });
+      authorBudgetLeftOut.push(keptWalkthrough.index);
       keptWalkthrough = undefined;
     }
     if (keptWalkthrough !== undefined) {
@@ -2845,6 +2855,7 @@ async function prepareRun(
       ...(planJob === undefined ? {} : { verifyPlan: planJob }),
       ...(planSkipped === undefined ? {} : { verifyPlanSkipped: planSkipped }),
       ...(keptWalkthrough === undefined ? {} : { walkthrough: { index: keptWalkthrough.index } }),
+      ...(authorBudgetLeftOut.length === 0 ? {} : { authorBudgetLeftOut }),
       ...(waiting.size === 0
         ? {}
         : {

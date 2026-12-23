@@ -165,7 +165,10 @@ export function applyVerification(
   };
 }
 
-/** The highest batch index already used, so verifier batches follow the others. */
+/**
+ * The index after the highest one already used, so verifier batches follow the others. One
+ * reserved for a batch prepare then left out counts too: the spend row still lists it.
+ */
 function nextIndex(manifest: RunManifest): number {
   const used = [
     ...manifest.review.jobs.map((job) => job.index),
@@ -180,6 +183,7 @@ function nextIndex(manifest: RunManifest): number {
     ...(manifest.recheck === undefined ? [] : [manifest.recheck.index]),
     ...(manifest.verifyPlan?.index === undefined ? [] : [manifest.verifyPlan.index]),
     ...(manifest.walkthrough === undefined ? [] : [manifest.walkthrough.index]),
+    ...(manifest.authorBudgetLeftOut ?? []),
   ];
   return Math.max(-1, ...used) + 1;
 }

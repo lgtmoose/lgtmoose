@@ -441,6 +441,35 @@ describe("settleStaleSpend", () => {
     expect(settle).toHaveBeenCalledWith(RUN, 4);
   });
 
+  it("counts nothing for a batch prepare reserved and then left out (NIC-1671)", async () => {
+    const settledAt = async (authorBudgetLeftOut: unknown) => {
+      const settle = vi.fn(async (_runId: string, _costUsd: number) => undefined);
+      const dispatched = [0, 1].map((index) => ({ index, tier: "standard" }));
+      await settleStaleSpend(
+        {
+          store: {
+            unsettled: async () => [{ runId: RUN, costUsd: 2, batches: 2, dispatched }],
+            settle,
+          },
+          budgets: budgetsSchema.parse({}),
+        },
+        {
+          getText: async (key) =>
+            key === runKeys(RUN).prepared ? JSON.stringify({ authorBudgetLeftOut }) : undefined,
+        },
+        NOW,
+        () => undefined,
+        6 * 3600 * 1000,
+      );
+      return settle.mock.calls[0]?.[1];
+    };
+    // Batch 0 ran and left no output, so it keeps its $1 estimate; batch 1 never ran.
+    expect(await settledAt([1])).toBe(1);
+    // A manifest from before, or a malformed one: every reserved batch counts.
+    expect(await settledAt(undefined)).toBe(2);
+    expect(await settledAt("1")).toBe(2);
+  });
+
   it("leaves out a superseded run's batches its PR author's own plan paid for (NIC-1230)", async () => {
     const settle = vi.fn(async () => undefined);
     const keys = runKeys(RUN);

@@ -186,10 +186,10 @@ export interface ReviewOptions {
   verifier?: { harness: Harness; model: string; thinkingTokens?: number; timeoutMs?: number };
   /**
    * Set, a full review also writes the walkthrough (NIC-1641, `wantsWalkthrough`), as the
-   * workflow does. The dry run sets it; the evals don't, so their findings and cost are the
-   * review's alone.
+   * workflow does, on this `model`: a harness ignores a run's tier, so name a fast one. The dry
+   * run sets it; the evals don't, so their findings and cost are the review's alone.
    */
-  walkthrough?: true;
+  walkthrough?: { model: string };
 }
 
 export interface BatchReport {
@@ -244,6 +244,11 @@ export interface ReviewReport {
    */
   complete: boolean;
   batches: BatchReport[];
+  /**
+   * What the walkthrough's run used (`runReview` with `ReviewOptions.walkthrough`), apart from the
+   * batches'. Undefined when it didn't run, failed or reported none.
+   */
+  walkthroughUsage?: HarnessUsage;
   plan: { reviewed: number; skipped: number };
   /** The summary comment that would be posted. */
   summary: string;
@@ -3223,13 +3228,13 @@ export async function runReview(deps: ReviewDeps, options: ReviewOptions): Promi
     const prepared = await prepareReview(deps, target, repo, pr);
     // The walkthrough (NIC-1641) runs beside the review's batches; a failed one is left out.
     const walkthrough =
-      options.walkthrough === true && wantsWalkthrough(prepared)
+      options.walkthrough !== undefined && wantsWalkthrough(prepared)
         ? runWalkthrough(
             deps.harness,
             { index: prepared.jobs.length, prompt: walkthroughPrompt(prepared) },
             {
               cwd: work.dir,
-              model: options.model,
+              model: options.walkthrough.model,
               timeoutMs: Math.min(options.batchTimeoutMs, WALKTHROUGH_TIMEOUT_MS),
               runId: `${options.runId}-walkthrough`,
             },
@@ -3267,10 +3272,8 @@ export async function runReview(deps: ReviewDeps, options: ReviewOptions): Promi
           );
     const walked = await walkthrough;
     if (walked?.error !== undefined) deps.progress("The walkthrough failed; the summary has none.");
-    const host = outcomes.find((outcome) => outcome.usage !== undefined) ?? outcomes[0];
-    if (host !== undefined) addUsage(host, walked?.usage);
     const latest = await deps.github.pull(target);
-    return await finishReview(
+    const report = await finishReview(
       repo,
       verified === undefined ? prepared : { ...prepared, carried: verified.carried },
       outcomes,
@@ -3280,6 +3283,7 @@ export async function runReview(deps: ReviewDeps, options: ReviewOptions): Promi
         ...(walked?.walkthrough === undefined ? {} : { walkthrough: walked.walkthrough }),
       },
     );
+    return walked?.usage === undefined ? report : { ...report, walkthroughUsage: walked.usage };
   } finally {
     await work.remove();
   }

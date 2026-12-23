@@ -345,6 +345,34 @@ describe("planVerification", () => {
     expect(planned).toEqual({ run: false, batches: [] });
   });
 
+  it("reserves the verifier under an index of its own when prepare left out a reserved batch (NIC-1671)", async () => {
+    const snapshot: SpendSnapshot = {
+      prDayRuns: 1,
+      prDayUsd: 0.2,
+      repoMonthUsd: 0.2,
+      monthUsd: 0.2,
+      averageBatchUsd: undefined,
+    };
+    // Batch 1, the walkthrough, was reserved and then dropped for the author's budget.
+    const reserved = {
+      ...row,
+      batches: 2,
+      dispatched: [...row.dispatched, { index: 1, tier: "fast" }],
+    };
+    const added: unknown[] = [];
+    const extend: SpendStore["extend"] = async (...args) => {
+      const result = await ledger(snapshot, reserved)(...args);
+      added.push(result.added?.dispatched);
+      return result;
+    };
+    const planned = await planVerification(deps(extend, {}, { authorBudgetLeftOut: [1] }), RUN, {
+      model: "sonnet",
+      batchTimeoutMs: 1000,
+    });
+    expect(planned.batches).toEqual([{ index: 2 }]);
+    expect(added).toEqual([[{ index: 2, tier: "deep" }]]);
+  });
+
   it("names the author on each verifier batch when the run waits on their credentials", async () => {
     const snapshot: SpendSnapshot = {
       prDayRuns: 1,
