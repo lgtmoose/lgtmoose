@@ -80,7 +80,7 @@ export interface FakeCheckRun {
   external_id: string | null;
   status: string;
   conclusion: string | null;
-  completed_at?: string;
+  completed_at?: string | undefined;
   check_suite?: { id: number };
   output: { title?: string; summary?: string; text?: string; annotations_count: number };
 }
@@ -104,7 +104,11 @@ export function fakeCheckRunsApi(): { fetch: typeof fetch; runs: FakeCheckRun[] 
       run.conclusion = body.conclusion;
       run.status = "completed";
     }
-    if (typeof body.completed_at === "string") run.completed_at = body.completed_at;
+    // GitHub's docs don't say what completing a run without `completed_at` does to the time it
+    // had, so the fake drops it: a caller that needs the time must send it.
+    if (body.status !== undefined || body.conclusion !== undefined) {
+      run.completed_at = typeof body.completed_at === "string" ? body.completed_at : undefined;
+    }
     if (run.status !== "completed") run.conclusion = null;
     if (typeof body.external_id === "string") run.external_id = body.external_id;
     if (output !== undefined) {
