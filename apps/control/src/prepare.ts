@@ -2170,6 +2170,8 @@ async function prepareRun(
         {
           reviewed,
           resumed,
+          // Those runs drop the review batches below.
+          relatedCode: !conversationOnly && !claimsOnly,
           hiddenThreads: new Set([...repliedThreads(replied), ...fixedIds, ...hidden]),
           ...(deps.defaultRulepacks === undefined
             ? {}

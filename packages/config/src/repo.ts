@@ -315,7 +315,7 @@ export const repoConfigSchema = z
           .boolean()
           .default(true)
           .describe(
-            "On an incremental review, also re-read the functions in the reviewed files that the changed lines call or that call the changed functions, found by name. At most 20 functions and 400 lines a run. false: only the changed lines, as before.",
+            "On an incremental review, also re-read, in the files read in full, the functions that the changed lines call or that call the changed functions, found by name. At most 20 functions and 400 lines a run. false: only the changed lines, as before.",
           ),
       })
       .strict()
