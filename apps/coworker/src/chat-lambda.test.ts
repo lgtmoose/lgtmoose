@@ -1016,7 +1016,7 @@ describe("createChatHandler", () => {
         expect(revokes.sort()).toEqual(["access_token at-ana", "refresh_token rt-ana"]);
         expect(reply).toBe(
           status === 200
-            ? "Disconnected notion. I no longer read it as you, and notion has ended my sign-in."
+            ? "Disconnected notion. I no longer read it as you, and notion has ended my latest sign-in. If you connected it more than once, an earlier one may still work: to be sure, remove my access in your notion account's settings."
             : "Disconnected notion. I no longer read it as you. notion didn't confirm it ended my sign-in, so to be sure, remove my access in your notion account's settings.",
         );
       }

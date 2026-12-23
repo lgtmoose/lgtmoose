@@ -118,7 +118,7 @@ export function connectLinkText(source: string, url: string, minutes: number): s
 export function disconnectedText(source: string, removed: boolean, revoked: boolean): string {
   if (!removed) return `You weren't connected to ${source}, so nothing changed.`;
   return revoked
-    ? `Disconnected ${source}. I no longer read it as you, and ${source} has ended my sign-in.`
+    ? `Disconnected ${source}. I no longer read it as you, and ${source} has ended my latest sign-in. If you connected it more than once, an earlier one may still work: to be sure, remove my access in your ${source} account's settings.`
     : `Disconnected ${source}. I no longer read it as you. ${source} didn't confirm it ended my sign-in, so to be sure, remove my access in your ${source} account's settings.`;
 }
 
