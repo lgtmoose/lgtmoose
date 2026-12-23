@@ -2835,6 +2835,78 @@ describe("prepareReview and finishReview with earlier runs", () => {
     });
   });
 
+  describe("with a short comment on the finding's line", () => {
+    const remark = (body: string, overrides: Partial<PullComment> = {}): PullComment => ({
+      id: 4242,
+      author: "alice",
+      body,
+      path: "src/total.ts",
+      line: 3,
+      side: "RIGHT",
+      ...overrides,
+    });
+
+    /** A review through prepare and post's finish, with this comment read from GitHub. */
+    async function review(
+      comment: PullComment,
+      raised: Finding,
+      options: Parameters<typeof finishReview>[4] = {},
+    ) {
+      const { repo } = await setUp();
+      const prepared = await prepareReview(
+        { github: { pull: async () => pull(), comments: async () => [comment] }, progress() {} },
+        OPTIONS.target,
+        repo,
+        pull(),
+        { ownLogin: "moose-bot[bot]" },
+      );
+      const outcome = { index: 0, findings: [raised], transcriptKeys: [] };
+      return finishReview(repo, prepared, [outcome], headSha, options);
+    }
+
+    it.each(["No.", "Why?", "Done", "Done in `9ea4187`."])(
+      "posts a new finding when the comment names nothing: %s",
+      async (body) => {
+        for (const reply of [{}, { inReplyTo: 7 }]) {
+          const report = await review(remark(body, reply), finding());
+          expect(report.dropped).toEqual([]);
+          expect(report.inline).toEqual([finding()]);
+          expect(report.decision.event).toBe("REQUEST_CHANGES");
+        }
+      },
+    );
+
+    it.each(["Yes.", "Yes, thanks", "Done in latest commit", "Agreed", "Good catch"])(
+      "posts a new finding when the comment's nouns aren't its title's: %s",
+      async (body) => {
+        expect((await review(remark(body), finding())).inline).toEqual([finding()]);
+      },
+    );
+
+    it.each(["`userId` is wrong", "orderTotal is wrong", "Items is wrong"])(
+      "still drops a finding when the comment names only code: %s",
+      async (body) => {
+        const report = await review(remark(body, { author: "other[bot]" }), finding());
+        expect(report.dropped).toEqual([{ finding: finding(), reason: "duplicate" }]);
+      },
+    );
+
+    it("keeps our own comment standing for its finding, whatever its title", async () => {
+      // Recorded over lines 1-3 with a title that names nothing; our comment sits at line 3.
+      const vague = finding({ severity: "nit", title: "Possible bug", start_line: 1 });
+      const comment = remark("🔵 **Nit** · `correctness`\n\n**Possible bug**", {
+        author: "moose-bot[bot]",
+      });
+      const [posted] = (await review(remark("Why?"), vague)).posted;
+      if (posted === undefined) throw new Error("expected a posted finding");
+      const report = await review(comment, finding(), {
+        earlier: [{ ...posted, commentId: 4242 }],
+      });
+      expect(report.dropped).toEqual([{ finding: finding(), reason: "duplicate" }]);
+      expect(report.escalated).toEqual([{ fingerprint: posted.fingerprint, severity: "blocking" }]);
+    });
+  });
+
   it("matches a re-raise to an earlier finding through our own comment on it, by its ID", async () => {
     const { repo, prepare } = await setUp();
     // Over lines 1-3; our comment on it (ID 4242) sits at line 3 alone.

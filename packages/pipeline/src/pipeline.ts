@@ -30,6 +30,7 @@ import {
   coverageLevel,
   missingCore,
   namedChecksOutputSchema,
+  namesNothing,
   ticketCoverageSchema,
   keepPrFiles,
   walkthroughSchema,
@@ -1180,7 +1181,9 @@ function commentsForBatch(
  * already raised isn't raised again. Comments on lines no longer in the diff are left out:
  * their code may have changed. So are our own replies: we only ever raise a finding in a
  * thread's first comment, and a reply that answers someone can be worded like another problem on
- * its line. Anyone else's reply stays, since a person can raise a second problem in one.
+ * its line. Anyone else's reply stays, since a person can raise a second problem in one. A
+ * comment that names nothing ("Why?", "Done.") is left out too, unless it's ours on an earlier
+ * finding: it raises no problem, and would match any finding on the same code.
  */
 async function knownFindings(
   comments: readonly PullComment[],
@@ -1197,15 +1200,18 @@ async function knownFindings(
     if (file === undefined) continue;
     const lines = await readLines(comment.side === "LEFT" ? file.oldBlob : file.newBlob);
     const start = comment.startLine ?? comment.line;
+    const title = commentTitle(comment.body);
+    const code = citedCode(lines, comment.line, start);
     const parts = fingerprintParts({
       path: comment.path,
-      title: commentTitle(comment.body),
-      code: citedCode(lines, comment.line, start),
+      title,
+      code,
       occurrence: codeOccurrence(lines, comment.line, start),
     });
     // Our comment on an earlier finding (by its GitHub ID) stands for it.
     const own =
       comment.id === undefined ? undefined : ours.find((entry) => entry.commentId === comment.id);
+    if (own === undefined && namesNothing(title, code)) continue;
     known.push({ fingerprint: own?.fingerprint ?? fingerprint(parts), parts });
   }
   return known;
