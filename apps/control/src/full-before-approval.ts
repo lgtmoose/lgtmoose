@@ -4,7 +4,7 @@ import type { Repo } from "@lgtmoose/git";
 import { runKeys, type PreparedReview, type PullReader, type PullTarget } from "@lgtmoose/pipeline";
 import type { WorkflowJob } from "./job.js";
 import type { ControlDeps, RunRecord } from "./ports.js";
-import { readManifest } from "./prepare.js";
+import { readManifest, type RunManifest } from "./prepare.js";
 
 /**
  * A large PR is approved only after a full review of its head (NIC-1643). An incremental run
@@ -52,7 +52,7 @@ const TREE_DIFF = ["diff-tree", "-r", "-z", "--no-renames", "--ignore-submodules
 const RULE_FILES = /(?:^|\/)(?:REVIEW|AGENTS|CLAUDE)\.md$|^rules\/[^/]+\.md$/;
 
 /**
- * The head of the PR's last complete full review, while it still counts at this run's head
+ * The PR's last complete full review, while it still counts at this run's head
  * (NIC-2116), such as after "Update branch": every file the PR changes has the same mode and
  * content now as then, at the head and at the merge base. It's always compared with that review
  * itself, never with a run between the two. Undefined, so the approval waits for a full review as
@@ -65,13 +65,16 @@ const RULE_FILES = /(?:^|\/)(?:REVIEW|AGENTS|CLAUDE)\.md$|^rules\/[^/]+\.md$/;
  *
  * Other base changes don't count: a problem only they cause, in files the PR doesn't change, is
  * missed. A file the review skipped and this run wouldn't has no record as read: this run reads it.
+ *
+ * Whether a finding stopped counting since is left to the post step, which can close one itself
+ * (`FindingStore.closedSinceFullReview`).
  */
 export async function earlierFullReview(
   deps: Pick<ControlDeps, "runs" | "store" | "log">,
   repo: Repo,
   run: Pick<RunRecord, "runId" | "pullRequestId">,
   { pr, config, mergeBase }: PreparedReview,
-): Promise<string | undefined> {
+): Promise<RunManifest["fullReviewOf"]> {
   if (!isLargePr(pr.changedLines, config.review.full_before_approval_lines)) return undefined;
   const differs = (reason: string) => {
     deps.log("the last full review doesn't count at this head", { runId: run.runId, reason });
@@ -102,7 +105,8 @@ export async function earlierFullReview(
         (path) =>
           RULE_FILES.test(path) || config.conventions.some((glob) => matchesGlob(path, glob)),
       );
-    return rules ? differs("rules for reviewers changed on the base") : then.pr.headSha;
+    if (rules) return differs("rules for reviewers changed on the base");
+    return { runId: fullRun, headSha: then.pr.headSha };
   } catch (error) {
     return differs(error instanceof Error ? error.message : String(error));
   }

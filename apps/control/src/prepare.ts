@@ -320,9 +320,10 @@ export interface RunManifest {
   fullForApproval?: true;
   /**
    * The earlier head whose full review still counts at this one, on a large PR, since the PR's
-   * change is the same (`earlierFullReview`, NIC-2116). Left out when none does.
+   * change is the same (`earlierFullReview`, NIC-2116). Left out when none does. The post step
+   * still checks that no finding stopped counting since.
    */
-  fullReviewOf?: string;
+  fullReviewOf?: { runId: string; headSha: string };
   /** The replies the reply judge reads in this run (their batches follow the review's). */
   judgements?: JudgeJob[];
   /** The PR's linked tickets (NIC-839); their checker batches follow the judges'. */

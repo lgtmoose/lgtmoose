@@ -214,6 +214,15 @@ export interface FindingStore {
    */
   retiredShadowFindings?(pullRequestId: string): Promise<string[]>;
   /**
+   * Whether one of the PR's blocking or should-fix findings stopped counting since the full review
+   * `runId` with no person settling it (NIC-2116): closed as fixed or disputed, outdated, or
+   * retired from shadow mode. That review then doesn't count at a later head: the finding's problem
+   * may be back. Closed at another head while that review ran counts too: it may not have read the
+   * code that closed it. Its own closes don't, nor a dispute answered at its head. Without it, an
+   * earlier full review never counts.
+   */
+  closedSinceFullReview?(pullRequestId: string, runId: string): Promise<boolean>;
+  /**
    * How many of the PR's verify findings are open and blocking (NIC-1380): raised by a verify
    * run with `verify.blocking`. Each counts as a blocking finding in the review's decision.
    * Without it, none do.

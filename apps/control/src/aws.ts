@@ -1257,6 +1257,41 @@ export function drizzleFindingStore(
         return rows.map((row) => row.fingerprint);
       });
     },
+    async closedSinceFullReview(pullRequestId, runId) {
+      return withTenant(db, tenantId, async (tx) => {
+        const [row] = await tx
+          .select({ id: findings.id })
+          .from(findings)
+          .innerJoin(findingEvents, eq(findingEvents.findingId, findings.id))
+          .innerJoin(reviewRuns, eq(reviewRuns.id, runId))
+          .where(
+            and(
+              eq(findings.tenantId, tenantId),
+              eq(findingEvents.tenantId, tenantId),
+              eq(reviewRuns.tenantId, tenantId),
+              eq(findings.pullRequestId, pullRequestId),
+              // Not a verify finding: a full review runs no scenario, so it couldn't raise one.
+              eq(findings.source, "self"),
+              // The event that gave it the status it has. A severity is only ever raised, but for
+              // one retired from shadow mode and raised again: its earlier one isn't kept, so it
+              // counts whatever it is now, unless a person settled it.
+              sql`(
+                (${findings.severity} <> 'nit' and (${findings.status}::text, ${findingEvents.type}::text) in
+                  (('fixed', 'fixed'), ('outdated', 'outdated'), ('disputed', 'dispute_answered'), ('shadow', 'shadow_retired')))
+                or (${findingEvents.type} = 'shadow_retired' and ${findings.status} not in ('shadow', 'declined', 'resolved_by_human'))
+              )`,
+              // When its row was made, on the database's clock as the events are: before it read a line.
+              gt(findingEvents.createdAt, reviewRuns.createdAt),
+              sql`(
+                ${findingEvents.sha} is distinct from ${reviewRuns.headSha}
+                or (${findingEvents.type} <> 'dispute_answered' and ${findingEvents.createdAt} > ${reviewRuns.finishedAt})
+              )`,
+            ),
+          )
+          .limit(1);
+        return row !== undefined;
+      });
+    },
     unlinkedFindings: (pullRequestId) => unlinkedFindings(db, tenantId, { id: pullRequestId }),
     linkComments: (links, tried) => linkFindingComments(db, tenantId, links, tried),
     markOutdated: (ids, sha) => moveStatus(ids, "open", "outdated", "outdated", sha),

@@ -139,6 +139,7 @@ The last complete full review of an earlier commit still counts at a new one whi
 
 - the PR has another base branch than at that review;
 - `.lgtmoose.yaml` reads differently at the PR's base (skipped paths, tiers, named checks, rule packs, any key), or the base changed a file that can hold rules for reviewers: one that `conventions` matches, a `REVIEW.md`, `AGENTS.md` or `CLAUDE.md` in any folder, or a `rules/*.md` pack;
+- a blocking or should-fix finding of LGTMoose's stopped counting since that review without a person settling it: closed as fixed or as a mistake, outdated because its line is gone, or retired from shadow mode, also by the run that decides. A fix that is then reverted brings the finding's problem back with the same change, and nothing else would read it again. It's judged by the highest severity it had, so a nit doesn't count. One that a person resolved or declined doesn't either, nor one closed as a mistake on the very commit that review read;
 - the comparison can't be made: the review's stored record has expired (30 days; at most 3 on a multi-tenant deployment), or its commits are gone.
 
 Not covered: a problem caused only by new base code in files the PR doesn't change. The full review read the PR against the older base, so nothing reads the PR again for it. Nor is a changed model, prompt, learning or deployment rule pack a reason for a new full review, as at an unchanged commit. Comment `@lgtmoose full review` to have the PR read again.
@@ -192,7 +193,7 @@ It applies to every run that decides: a first, incremental or full review, a fix
 | An incomplete review or a flagged prompt injection              | COMMENT         | `action_required`                  |
 | An open should-fix finding                                      | COMMENT         | `neutral`                          |
 | A draft                                                         | COMMENT         | `action_required`                  |
-| A large pull request whose head no full review has read         | COMMENT         | `action_required`                  |
+| A large pull request that waits for a full review               | COMMENT         | `action_required`                  |
 | `gate.human_approval`                                           | COMMENT         | `neutral`                          |
 | `gate.approve: false` (the approved label, not the pending one) | COMMENT         | `success`                          |
 | None of these                                                   | APPROVE         | `success`                          |

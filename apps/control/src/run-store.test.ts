@@ -1100,6 +1100,66 @@ describe("drizzleFindingStore", () => {
     expect(await stored()).toEqual([["blocking", 503]]);
   });
 
+  it("says whether a finding stopped counting since a full review (NIC-2116)", async () => {
+    const head = sha("a");
+    const full = await start("arn:exec:2116", 2116, head);
+    const pr = full.pullRequestId;
+    const at = (minute: number) => new Date(Date.UTC(2030, 0, 1, 0, minute));
+    await db
+      .update(reviewRuns)
+      .set({ createdAt: at(10), finishedAt: at(20) })
+      .where(eq(reviewRuns.id, full.runId));
+    await findingStore.saveFindings(pr, full.runId, head, [
+      { finding: finding("Since"), fingerprint: "fp:since" },
+    ]);
+    const [row] = await db.select().from(findings).where(eq(findings.pullRequestId, pr));
+    const id = row?.id ?? "";
+    const other = sha("c");
+    type Status = (typeof findings.$inferSelect)["status"];
+    type Event = (typeof findingEvents.$inferSelect)["type"];
+    const cases: [Status, Event, number, string, "blocking" | "should_fix" | "nit", boolean][] = [
+      ["fixed", "fixed", 30, other, "blocking", true],
+      ["fixed", "fixed", 30, other, "should_fix", true],
+      ["fixed", "fixed", 30, head, "blocking", true],
+      ["outdated", "outdated", 30, other, "blocking", true],
+      ["disputed", "dispute_answered", 30, other, "blocking", true],
+      ["shadow", "shadow_retired", 30, head, "blocking", true],
+      // Closed at another head while the review ran; by the review itself; before it started.
+      ["fixed", "fixed", 15, other, "blocking", true],
+      ["fixed", "fixed", 15, head, "blocking", false],
+      ["fixed", "fixed", 5, other, "blocking", false],
+      // A mistake, on the very commit the review read.
+      ["disputed", "dispute_answered", 30, head, "blocking", false],
+      // Never held approval; retired and raised again as a nit, it may have been worse.
+      ["fixed", "fixed", 30, other, "nit", false],
+      ["shadow", "shadow_retired", 30, other, "nit", false],
+      ["open", "shadow_retired", 30, other, "nit", true],
+      // Open again, or settled by a person after we closed it.
+      ["open", "fixed", 30, other, "blocking", false],
+      ["declined", "fixed", 30, other, "blocking", false],
+      ["declined", "shadow_retired", 30, other, "blocking", false],
+      ["resolved_by_human", "shadow_retired", 30, other, "blocking", false],
+      // An event that isn't the one its status is from.
+      ["outdated", "dispute_answered", 30, other, "blocking", false],
+    ];
+    const since = (of = pr) => findingStore.closedSinceFullReview?.(of, full.runId);
+    for (const [status, type, minute, eventSha, severity, counts] of cases) {
+      await db.update(findings).set({ status, severity }).where(eq(findings.id, id));
+      await db.delete(findingEvents).where(eq(findingEvents.findingId, id));
+      await db
+        .insert(findingEvents)
+        .values({ findingId: id, type, actor: "self", sha: eventSha, createdAt: at(minute) });
+      expect(await since(), `${status} ${type} ${minute} ${eventSha} ${severity}`).toBe(counts);
+    }
+    // Another PR's finding, and a verify run's.
+    await db.update(findings).set({ status: "fixed" }).where(eq(findings.id, id));
+    await db.update(findingEvents).set({ type: "fixed" }).where(eq(findingEvents.findingId, id));
+    expect(await since()).toBe(true);
+    expect(await since((await start("arn:exec:2117", 2117)).pullRequestId)).toBe(false);
+    await db.update(findings).set({ source: "verify" }).where(eq(findings.id, id));
+    expect(await since()).toBe(false);
+  });
+
   describe("findings raised in shadow mode (NIC-1141)", () => {
     const number = 47;
     const run = async (arn: string, shadow: boolean) => {
