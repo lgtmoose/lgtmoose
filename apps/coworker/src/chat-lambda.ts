@@ -64,6 +64,7 @@ import type { PersonRequest, SpendExportRequest } from "./export-lambda.js";
 import { createFollowUpStore } from "./followups/index.js";
 import {
   createGrantStore,
+  deleteSlackUserGrant,
   deleteSlackUserGrants,
   createSourceClientStore,
   finishSignIn,
@@ -205,6 +206,8 @@ interface ChatRuntime {
    * origin the connect pages build their redirect URLs from.
    */
   readonly connections: ((origin: string) => SourceConnections) | undefined;
+  /** Deletes a sign-in to a source `connections` doesn't list (NIC-2149). */
+  readonly forgetSignIn: SlackCommandDeps["forgetSignIn"];
   /**
    * Publishes the App Home of whoever opened it, with connect links to `origin` (NIC-1887), or
    * undefined when the chat secret has no bot token.
@@ -312,6 +315,7 @@ export function createChatHandler(deps: ChatEndpointDeps) {
         capUsd: loaded.capUsd,
         admins: loaded.admins,
         connections: loaded.connections?.(`https://${event.requestContext.domainName}`),
+        forgetSignIn: loaded.forgetSignIn,
         homeOpened: loaded.home?.(`https://${event.requestContext.domainName}`),
         decideClick: loaded.decideClick,
         undoClick: loaded.undoClick,
@@ -627,6 +631,7 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
           },
     connect: connecting?.connect,
     connections: connecting?.connections,
+    forgetSignIn: (userId, source) => deleteSlackUserGrant(pool, userId, source),
     home:
       homeCall === undefined
         ? undefined
