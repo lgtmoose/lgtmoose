@@ -58,7 +58,10 @@ export const MAX_UNLISTED_READS = 80;
 const LIST_PAGE = 500;
 /** The most `users.list` pages one listing reads. Slack allows about 20 a minute. */
 export const MAX_LIST_PAGES = 10;
-/** A listing starts no page after this long, so a slow one leaves time to post the reply. */
+/**
+ * A listing starts no page after this long, so a slow one leaves time to post the reply. When the
+ * whole list takes longer, the accounts on its later pages are never listed.
+ */
 export const MAX_LIST_MS = 15_000;
 /** How long to wait after a rate limit that didn't say. */
 const DEFAULT_RETRY_AFTER_S = 30;
@@ -79,21 +82,16 @@ export function createSlackUsers(call: SlackCall, options: SlackUsersOptions): S
     string,
     { readonly at: number; readonly user: Promise<SlackUser | undefined> }
   >();
-  /** The accounts listings read, each with when, and when the last complete listing started. */
-  const listed = new Map<string, { readonly at: number; readonly user: SlackUser }>();
-  let listedAt: number | undefined;
+  /** The accounts listings read, each with when Slack was asked for it. */
+  const listed = new Map<string, ListedUser>();
   let listing: Promise<void> | undefined;
   /** No listing starts before this: Slack said when to come back (`Retry-After`). */
   let listAgainAt = 0;
   const isFresh = (at: number) => now() - at < options.maxAgeMs;
   /** Lists the accounts. One that fails keeps the accounts it read before. */
   const list = async () => {
-    const at = now();
     try {
-      for await (const user of listUsers(call, () => now() - at < MAX_LIST_MS)) {
-        listed.set(user.id, { at: now(), user });
-      }
-      listedAt = at;
+      for await (const entry of listUsers(call, now)) listed.set(entry.user.id, entry);
     } catch (error) {
       if (error instanceof SlackApiError && error.code === "ratelimited") {
         listAgainAt = now() + (error.retryAfter ?? DEFAULT_RETRY_AFTER_S) * 1000;
@@ -127,17 +125,17 @@ export function createSlackUsers(call: SlackCall, options: SlackUsersOptions): S
     async prefetch(userIds) {
       if (userIds.length <= MAX_SINGLE_READS) return;
       // An answer older than half its age may expire before the audience read that needs it ends,
-      // so it is listed again, and counts as left out when the listing fails.
-      const lasts = (at: number) => isFresh(at - options.maxAgeMs / 2);
-      if ((listedAt === undefined || !lasts(listedAt)) && now() >= listAgainAt) {
+      // so it counts as left out, and is listed again.
+      const lasts = (entry: { readonly at: number } | undefined) =>
+        entry !== undefined && isFresh(entry.at - options.maxAgeMs / 2);
+      const leftOut = () => userIds.filter((id) => !lasts(listed.get(id)) && !lasts(kept.get(id)));
+      if (leftOut().length > MAX_SINGLE_READS && now() >= listAgainAt) {
         listing ??= list().finally(() => {
           listing = undefined;
         });
         await listing;
       }
-      const left = userIds.filter(
-        (id) => ![listed.get(id), kept.get(id)].some((entry) => entry && lasts(entry.at)),
-      );
+      const left = leftOut();
       if (left.length > MAX_UNLISTED_READS) {
         throw new Error(`${left.length} of the channel's members aren't in Slack's account list`);
       }
@@ -145,21 +143,28 @@ export function createSlackUsers(call: SlackCall, options: SlackUsersOptions): S
   };
 }
 
+interface ListedUser {
+  readonly at: number;
+  readonly user: SlackUser;
+}
+
 /**
  * The accounts `users.list` holds, up to `MAX_LIST_PAGES`, as each page is read. Throws when a page
- * fails, or when `inTime` says no before one.
+ * fails, or when `MAX_LIST_MS` has passed before one.
  */
-async function* listUsers(call: SlackCall, inTime: () => boolean): AsyncGenerator<SlackUser> {
+async function* listUsers(call: SlackCall, now: () => number): AsyncGenerator<ListedUser> {
+  const started = now();
   let cursor: string | undefined;
   for (let page = 0; page < MAX_LIST_PAGES; page += 1) {
-    if (!inTime()) throw new SlackApiError("users.list", "timeout");
+    const at = now();
+    if (at - started >= MAX_LIST_MS) throw new SlackApiError("users.list", "timeout");
     const answer: { members?: unknown; response_metadata?: { next_cursor?: unknown } } = await call(
       "users.list",
       { limit: LIST_PAGE, ...(cursor === undefined ? {} : { cursor }) },
     );
     if (!Array.isArray(answer.members)) throw new SlackApiError("users.list", "invalid_response");
     for (const json of answer.members as readonly SlackUserJson[]) {
-      if (typeof json.id === "string") yield toSlackUser(json, json.id);
+      if (typeof json.id === "string") yield { at, user: toSlackUser(json, json.id) };
     }
     const next = answer.response_metadata?.next_cursor;
     if (typeof next !== "string" || next === "") return;

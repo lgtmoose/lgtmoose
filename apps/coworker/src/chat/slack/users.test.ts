@@ -230,7 +230,11 @@ describe("a large channel (NIC-2062)", () => {
       },
     });
     await expect(slackOf.read()).resolves.toHaveLength(60);
-    expect(slackOf.count("users.list")).toBe(Math.ceil(MAX_LIST_MS / 6000));
+    const pages = Math.ceil(MAX_LIST_MS / 6000);
+    expect(slackOf.count("users.list")).toBe(pages);
+    // Everyone in the channel is known, so nothing is listed again.
+    await slackOf.read();
+    expect(slackOf.count("users.list")).toBe(pages);
     expect(slackOf.count("users.info")).toBe(0);
   });
 
