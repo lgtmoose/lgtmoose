@@ -77,43 +77,41 @@ export function createGrantStore(pool: pg.Pool, key: Buffer, servers: ReadonlyMa
     },
 
     /**
-     * Deletes this person's grant for this source and returns it, so it can be revoked at the
-     * source. `removed` is false when they had none; `grant` is undefined when the stored one
-     * didn't open, as for a source whose URL has changed, which must not be sent its tokens.
+     * Deletes the grants for this source that this Slack account connected, under any person entry
+     * (NIC-2166), and this person's, when `personId` is known. Returns them so they can be revoked
+     * at the source: none when there were none, and undefined for one that didn't open, as for a
+     * source whose URL has changed, which must not be sent its tokens. One statement, so a failure
+     * leaves every grant in place.
      */
     async take(
-      personId: string,
       source: string,
-    ): Promise<
-      { readonly removed: false } | { readonly removed: true; readonly grant: Grant | undefined }
-    > {
-      if (!UUID.test(personId)) return { removed: false };
-      const result = await pool.query<{ sealed: Buffer }>(
-        `delete from coworker_source_grants where person_id = $1::uuid and source = $2
-         returning sealed`,
-        [personId, source],
+      slackUserId: string,
+      personId: string | undefined,
+    ): Promise<(Grant | undefined)[]> {
+      if (slackUserId === "") return [];
+      const result = await pool.query<{ person_id: string; sealed: Buffer }>(
+        `delete from coworker_source_grants
+         where source = $1 and (slack_user_id = $2 or person_id = $3::uuid)
+         returning person_id, sealed`,
+        [source, slackUserId, personId !== undefined && UUID.test(personId) ? personId : null],
       );
-      const row = result.rows[0];
-      if (row === undefined) return { removed: false };
-      return { removed: true, grant: open(personId, source, row.sealed) };
+      return result.rows.map((row) => open(row.person_id, source, row.sealed));
     },
 
     /**
      * Deletes every sign-in this Slack account connected, as when Slack says it was deactivated
      * (NIC-1919), and returns each with its source, so it can be revoked there. `grant` is
      * undefined for one that doesn't open, as for a source whose URL has changed or that is no
-     * longer configured: it is only deleted, as `deleteSlackUserGrants` deletes it. With `source`,
-     * only its sign-in to that source (NIC-2166).
+     * longer configured: it is only deleted, as `deleteSlackUserGrants` deletes it.
      */
     async takeSlackUser(
       slackUserId: string,
-      source?: string,
     ): Promise<{ readonly source: string; readonly grant: Grant | undefined }[]> {
       if (slackUserId === "") return [];
       const result = await pool.query<{ person_id: string; source: string; sealed: Buffer }>(
-        `delete from coworker_source_grants where slack_user_id = $1${source === undefined ? "" : " and source = $2"}
+        `delete from coworker_source_grants where slack_user_id = $1
          returning person_id, source, sealed`,
-        source === undefined ? [slackUserId] : [slackUserId, source],
+        [slackUserId],
       );
       return result.rows.map((row) => ({
         source: row.source,

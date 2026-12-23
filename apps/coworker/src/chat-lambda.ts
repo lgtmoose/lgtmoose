@@ -803,11 +803,7 @@ async function connectSettings(
       // refused: a changed email or a guest account must not strand it (NIC-2166).
       async disconnect(userId, source) {
         const found = await person(userId);
-        const own = found.ok ? await grants.take(found.personId, source) : undefined;
-        const taken = [
-          ...(own?.removed === true ? [own.grant] : []),
-          ...(await grants.takeSlackUser(userId, source)).map(({ grant }) => grant),
-        ];
+        const taken = await grants.take(source, userId, found.ok ? found.personId : undefined);
         if (taken.length === 0) {
           return found.ok ? { ok: true, removed: false, revoked: false } : found;
         }

@@ -228,8 +228,9 @@ function deps(
           // `/coworker disconnect` and a deactivation (NIC-1919): Ana's sign-in, and the client
           // that revokes it.
           if (text.includes("delete from coworker_source_grants")) {
-            const byPerson = text.includes("where person_id");
-            if (!signedIn || (byPerson && pool.strayGrant)) return { rows: [], rowCount: 0 };
+            // A stray sign-in is found only by the Slack account that asks.
+            const found = !pool.strayGrant || params.includes("U0ANA");
+            if (!signedIn || !found) return { rows: [], rowCount: 0 };
             signedIn = false;
             return {
               rows: [{ person_id: anaPersonId, source: "notion", sealed: anaNotionGrant }],
@@ -1055,7 +1056,7 @@ describe("createChatHandler", () => {
       expect(text(await handle(command("disconnect notion")))).toContain("Disconnected notion.");
       expect(revokes.sort()).toEqual(["access_token at-ana", "refresh_token rt-ana"]);
       expect(statements).toContain(
-        "delete from coworker_source_grants where slack_user_id = $1 and source = $2 returning person_id, source, sealed",
+        "delete from coworker_source_grants where source = $1 and (slack_user_id = $2 or person_id = $3::uuid) returning person_id, sealed",
       );
       // Nothing is left: a second disconnect says so, or gives the refusal.
       expect(text(await handle(command("disconnect notion")))).not.toContain("Disconnected");
