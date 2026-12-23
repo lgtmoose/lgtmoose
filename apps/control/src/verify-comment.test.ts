@@ -90,6 +90,12 @@ describe("verifyRunComment", () => {
     expect(verifyRunComment({ ...RUN, blocking: true }, end)).toContain(
       "This run had `verify.blocking: true`: each of its findings that stays open blocks the merge",
     );
+    // A run without it that closed or lowered a blocking finding changes the decision (NIC-2105).
+    const released = verifyRunComment(RUN, { ...end, releasedBlocking: true });
+    expect(released).not.toContain("don't change the review's decision");
+    expect(released).toContain(
+      "it closed at least one blocking finding of an earlier run, or raised it again as should-fix",
+    );
   });
 
   it("has no counts for a run blocked before any scenario ran", () => {

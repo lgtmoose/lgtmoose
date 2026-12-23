@@ -199,7 +199,7 @@ describe("recordVerifyFindings with a fake store", () => {
       async closeVerifyFindings(ids, headSha) {
         calls.push(["close", [...ids], headSha]);
       },
-      closedBlocking: async () => false,
+      releasedBlocking: async () => false,
     };
     return { store, calls };
   }
@@ -575,9 +575,10 @@ describe("verify findings in Postgres", () => {
     expect(posted[1]?.body).toContain("### LGTMoose verify run passed");
   });
 
-  it("asks for the decision when a run without verify.blocking closed a blocking finding, a retry too (NIC-1616)", async () => {
+  it("asks for the decision when a run without verify.blocking closed or lowered a blocking finding, a retry too (NIC-1616, NIC-2105)", async () => {
     const objects = new Map<string, string>();
     const sent: string[] = [];
+    const comments: string[] = [];
     const runs = drizzleVerifyRunStore(db);
     /** Finishes the run; `dies` stops it once its findings are recorded, before it asks. */
     const finish = async (id: string, scenarios: unknown[], dies = false) => {
@@ -589,7 +590,7 @@ describe("verify findings in Postgres", () => {
         ? store
         : {
             ...store,
-            closedBlocking: async () => {
+            releasedBlocking: async () => {
               throw new Error("the task died");
             },
           };
@@ -601,7 +602,7 @@ describe("verify findings in Postgres", () => {
           } as never,
           log: () => undefined,
           github: (async () => ({
-            conversation: { comment: async () => undefined },
+            conversation: { comment: async (_: unknown, body: string) => void comments.push(body) },
             reader: { pull: async () => ({ headSha: LATER, state: "open", author: "dev" }) },
           })) as never,
           verifyRuns: runs,
@@ -639,6 +640,31 @@ describe("verify findings in Postgres", () => {
     await finish(closing, [passed("checkout")]);
     await finish(await started(), [passed("checkout")]);
     expect(sent).toEqual([`verify-${closing}`]);
+
+    // Failing a closed one again lowers nothing: no decision counted it.
+    await finish(await started(), [failed("checkout")]);
+    expect(sent).toEqual([`verify-${closing}`]);
+    expect(comments.at(-1)).toContain("This run's findings don't change the review's decision");
+
+    // An open blocking finding a run raises again as should-fix (NIC-2105): the attempt that
+    // lowered it dies, and its retry asks, even when another run raised it again in between.
+    await finish(await started(true), [failed("checkout")]);
+    sent.length = 0;
+    const lowering = await started();
+    await expect(finish(lowering, [failed("checkout")], true)).rejects.toThrow("the task died");
+    expect((await rows())[0]).toMatchObject({ severity: "should_fix", status: "open" });
+    expect(sent).toEqual([]);
+    await finish(await started(), [failed("checkout")]);
+    expect(sent).toEqual([]);
+    await finish(lowering, [failed("checkout")]);
+    expect(sent).toEqual([`verify-${lowering}`]);
+    expect(comments.at(-1)).toContain("raised it again as should-fix");
+
+    // A blocking finding of another scenario, untouched by the run, asks for nothing.
+    await finish(await started(true), [failed("cart")]);
+    sent.length = 0;
+    await finish(await started(), [failed("checkout")]);
+    expect(sent).toEqual([]);
   });
 
   it("finds the PR by its name in any case, and says when it has no row", async () => {

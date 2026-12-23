@@ -20,6 +20,22 @@ export interface VerifyRunEnd {
   reason?: string;
   /** The runner's completed result, when it gave one. */
   result?: VerifyRunResult;
+  /**
+   * For a run without `verify.blocking`: whether it closed a blocking finding, or raised one again
+   * as should-fix, so the decision no longer counts it (NIC-2105).
+   */
+  releasedBlocking?: boolean;
+}
+
+/** What the run means for the review's decision: fixed text. */
+function decisionLine(blocking: boolean, releasedBlocking: boolean): string {
+  if (blocking) {
+    return "This run had `verify.blocking: true`: each of its findings that stays open blocks the merge. When this commit is the pull request's head and was reviewed, the decision is made again with them; otherwise the next review counts them.";
+  }
+  if (releasedBlocking) {
+    return "This run's own findings don't block the merge (`verify.blocking` was off for it), but it closed at least one blocking finding of an earlier run, or raised it again as should-fix. When this commit is the pull request's head and was reviewed, the decision is made again without it; otherwise the next review leaves it out.";
+  }
+  return "This run's findings don't change the review's decision (`verify.blocking` was off for it).";
 }
 
 /** The most scenarios each list names; the rest are counted. */
@@ -119,12 +135,7 @@ export function verifyRunComment(
       ),
     );
   }
-  lines.push(
-    "",
-    run.blocking
-      ? "This run had `verify.blocking: true`: each of its findings that stays open blocks the merge. When this commit is the pull request's head and was reviewed, the decision is made again with them; otherwise the next review counts them."
-      : "This run's findings don't change the review's decision (`verify.blocking` was off for it).",
-  );
+  lines.push("", decisionLine(run.blocking, end.releasedBlocking === true));
   return `${lines.join("\n")}\n`;
 }
 

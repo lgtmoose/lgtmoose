@@ -1027,7 +1027,7 @@ describe("finishVerifyRun: settles the run from its result", () => {
       closeVerifyFindings: async (ids) => {
         recorded.push({ failed: [], passed: [...ids] });
       },
-      closedBlocking: async () => false,
+      releasedBlocking: async () => false,
     };
     const f = fakeDeps(objects);
     await finishVerifyRun(
@@ -1244,7 +1244,7 @@ describe("finishVerifyRun: asks for the PR's decision again after a blocking run
     openVerifyFindings: async () => ({ pullRequestId: "pull", findings: [] }),
     raiseVerifyFindings: async () => undefined,
     closeVerifyFindings: async () => undefined,
-    closedBlocking: async () => false,
+    releasedBlocking: async () => false,
   };
 
   /** Finishes a run whose result failed a scenario, on a PR at `pr`'s head. */
@@ -1256,7 +1256,7 @@ describe("finishVerifyRun: asks for the PR's decision again after a blocking run
       queue?: boolean;
       send?: () => Promise<void>;
       /** Whether the run closed a blocking finding, in this attempt or an earlier one. */
-      closedBlocking?: boolean;
+      releasedBlocking?: boolean;
       order?: string[];
     } = {},
   ) {
@@ -1280,7 +1280,10 @@ describe("finishVerifyRun: asks for the PR's decision again after a blocking run
           return runs.store.settle(...args);
         },
       },
-      verifyFindings: { ...findings, closedBlocking: async () => options.closedBlocking === true },
+      verifyFindings: {
+        ...findings,
+        releasedBlocking: async () => options.releasedBlocking === true,
+      },
       runs: {
         headReview: async (pullRequestId: string, headSha: string) => {
           reviewedAt.push([pullRequestId, headSha]);
@@ -1336,7 +1339,7 @@ describe("finishVerifyRun: asks for the PR's decision again after a blocking run
   });
 
   it("asks for a run without verify.blocking that closed a blocking finding (NIC-1616)", async () => {
-    const { sent } = await finishOn({ ...BLOCKING, blocking: false }, { closedBlocking: true });
+    const { sent } = await finishOn({ ...BLOCKING, blocking: false }, { releasedBlocking: true });
     expect(sent).toMatchObject([{ verifySettled: true, deliveryId: `verify-${ID}` }]);
   });
 

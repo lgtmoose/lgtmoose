@@ -490,7 +490,8 @@ export const findingEvents = pgTable(
     githubCommentId: bigint("github_comment_id", { mode: "number" }),
     /**
      * For a `declined` event given from the CLI or the dashboard (NIC-1140), with no GitHub reply
-     * behind it: the person's reason. Untrusted text, as a reply's body is.
+     * behind it: the person's reason. Untrusted text, as a reply's body is. For a `raised` event
+     * of a verify finding: that the run lowered it from blocking, and which run (NIC-2105).
      */
     reason: text("reason"),
     /**
