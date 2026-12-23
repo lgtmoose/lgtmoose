@@ -191,7 +191,7 @@ export const GAVE_UP_NOTICE =
 
 /** Posted when a turn's worker crashed on its last attempt, maybe after it had answered (NIC-2186). */
 export const CRASHED_NOTICE =
-  "_Something went wrong while I worked on this question, so I stopped. If there's no answer above, ask again._";
+  "_Something went wrong while I worked on this question, so I stopped. If there's no complete answer above, ask again._";
 
 /**
  * The reason `interrupt` aborts with when the worker gave up the turn's lease (`driveTurn`). The

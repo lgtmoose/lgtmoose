@@ -344,7 +344,9 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     const posts = slack.calls.filter(({ method }) => method === "chat.postMessage");
     expect(posts).toHaveLength(1);
     expect(posts[0]?.args).toMatchObject({ channel: "D1", thread_ts: "700.1" });
-    expect(JSON.stringify(posts[0]?.args)).toContain("If there's no answer above, ask again.");
+    expect(JSON.stringify(posts[0]?.args)).toContain(
+      "If there's no complete answer above, ask again.",
+    );
   });
 
   it("stops answering in a private channel once it's made public (NIC-1673)", async () => {

@@ -426,19 +426,22 @@ export function composeWorker(
 
   const queue = createTurnQueue(pool, settings.queue);
   const metrics = overrides.metrics;
+  /** What earlier looks for turns still send or read; it never rejects. */
+  let pending: Promise<unknown> = Promise.resolve();
   return {
     leases: {
       // Each time the worker looks for turns, it writes how many wait and for how long (NIC-1669).
       schedule: async () => {
         const result = await queue.schedule();
-        const written = Promise.all([
+        pending = Promise.all([
+          pending,
           metrics === undefined ? undefined : writeQueueDepth(queue, metrics),
           ...result.crashed.map((crashed) => tellCrashed(poster, crashed)),
         ]);
         // Not awaited when turns started, so a slow call never delays them; each catches its errors.
         // Awaited when none did, since the worker may then return, and Lambda freeze, before an
         // unawaited call finishes (NIC-1677).
-        if (result.started.length === 0) await written;
+        if (result.started.length === 0) await pending;
         return result;
       },
       heartbeat: (turn) => queue.heartbeat(turn),

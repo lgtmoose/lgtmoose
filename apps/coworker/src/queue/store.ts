@@ -46,7 +46,8 @@ export interface ScheduleResult {
   readonly started: readonly StartedTurn[];
   /**
    * Turns this look marked failed, because their worker crashed on their last attempt (NIC-2186).
-   * Each is returned once, and nobody else tells the asker.
+   * Each is returned once, and nobody else tells the asker. One whose thread already has a newer
+   * message or a stop is left out: its asker has moved on.
    */
   readonly crashed: readonly RunJob[];
   /** Turns left queued: their workspace is at its cap, or they wait out a retry's backoff. */
@@ -146,7 +147,7 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
     async schedule(): Promise<ScheduleResult> {
       return inTransaction(async (client) => {
         await client.query("select pg_advisory_xact_lock($1)", [SCHEDULE_LOCK]);
-        const crashed = await recoverExpired(client);
+        const outOfAttempts = await recoverExpired(client);
 
         const open = await client.query<{
           id: string;
@@ -157,6 +158,8 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
           `select id::text, state, job, run_after <= now() as due from coworker_turn_jobs
            where state in ('queued', 'running') order by id`,
         );
+        const openThreads = new Set(open.rows.map((row) => threadKey(row.job)));
+        const crashed = outOfAttempts.filter((job) => !openThreads.has(threadKey(job)));
         const queued: QueuedJob[] = [];
         const running: RunningTurn[] = [];
         for (const row of open.rows) {
