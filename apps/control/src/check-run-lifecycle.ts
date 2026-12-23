@@ -73,7 +73,7 @@ export type PostedResult = Partial<Record<"title" | "summary", string>> & {
 const POSTED_UNKNOWN = {
   title: "Review result not known",
   summary:
-    "The run posted its review, or may have, and then failed before it wrote its result here. The pull request shows the review, if there is one. A push or a review command starts another review.",
+    "The run posted its review, or may have, and then failed before it wrote its result here. The pull request shows the review, if there is one. A push or a `full review` command starts another review.",
 };
 
 /** What a run that started its check run saved, for whichever step ends the run. */
