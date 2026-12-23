@@ -1421,10 +1421,12 @@ async function triggered(
   // waits for CI. The head is remembered so the run CI releases can be left out of the count
   // without also dropping reviews that finished while it waited. A verify run's decision
   // (NIC-1396) isn't anyone asking: it doesn't start the count over, nor take the excluded run's
-  // place below. It reviews no code, so the count leaves it out (`automaticReviews`).
+  // place below. It reviews no code, so the count leaves it out (`automaticReviews`). The same
+  // goes for an override's (NIC-2197).
   if (
     (job.requested === "review" || job.requested === "full_review") &&
-    job.verifySettled !== true
+    job.verifySettled !== true &&
+    job.overrideDecision !== true
   ) {
     await deps.runs.armRequestedReview(job.repo, job.prNumber, pr.headSha);
   }
@@ -1492,7 +1494,8 @@ async function triggered(
     await showInProgress?.(repoGate);
     const fulfillsRequest =
       ((job.requested === "review" || job.requested === "full_review") &&
-        job.verifySettled !== true) ||
+        job.verifySettled !== true &&
+        job.overrideDecision !== true) ||
       (job.kind === "pr_checks" && armedHead === pr.headSha);
     if (fulfillsRequest) {
       // Leaves this run out of the count. A push on the same commit does not: that is another review.
@@ -1924,6 +1927,9 @@ async function prepareRun(
   // the claimed findings are rechecked (the recheck's `noSince` build), with no review batches;
   // post records what it found and makes the decision again.
   let claimsOnly = job.claimsOnly === true && !conversationOnly;
+  // An override's decision (NIC-2197) lifts no spend cap, but needs no batch: past one, it's still
+  // made. Only a tenant's budget stops it.
+  const overrideOnly = claimsOnly && job.overrideDecision === true;
   let posts: "all" | "comment" | "none" = "all";
   if (answersOnly) posts = "none";
   else if (askedAgain) posts = "comment";
@@ -2108,9 +2114,10 @@ async function prepareRun(
       return { runId: run.runId, superseded: true, batches: [] };
     }
     // A run for `verify-plan` (NIC-1284) has nothing to post but the plan: any cap stops it, and
-    // it says so.
+    // it says so. An override's decision goes on: what was posted doesn't count the override.
     if (
       cap !== undefined &&
+      !overrideOnly &&
       (planAsked || (await quietlyCapped(store, run, job.requested, pr.headSha, cap)))
     ) {
       // With a duty to answer, it answers when a judge batch still fits (NIC-1209).
@@ -2546,9 +2553,9 @@ async function prepareRun(
     const notRun = wanted.filter((batch) => !spent.runs(batch.index));
     // A cap that left out only the recheck (NIC-1120), the plan or the walkthrough (NIC-1641)
     // doesn't make the review a capped one: its carried findings stay open, as before the
-    // recheck, and the review says nothing about it.
+    // recheck, and the review says nothing about it. Every batch of an override's decision is.
     const optional = (kind: PlannedBatch["kind"]) =>
-      kind === "recheck" || kind === "plan" || kind === "walkthrough";
+      overrideOnly || kind === "recheck" || kind === "plan" || kind === "walkthrough";
     const optionalOnly = notRun.length > 0 && notRun.every((batch) => optional(batch.kind));
     if (optionalOnly) {
       deps.log("left out by a spend cap", {
@@ -2626,9 +2633,12 @@ async function prepareRun(
     // build took no claim, the claims it read and left out for a reason that holds at this head
     // (`settledClaims`) are marked checked here, so the next `review` says the head is reviewed
     // instead of asking for another run like this one. One the spend cap left out stays
-    // unchecked, for later.
+    // unchecked, for later. An override whose checks batch the cap left out still decides
+    // (NIC-2197), from the head's last decision's results.
+    const checksCapped = checksManifest?.note === CHECK_SPEND_CAP_NOTE;
     if (
       claimsOnly &&
+      !(overrideOnly && checksCapped) &&
       // A verify run's decision (NIC-1396): the PR's verify findings changed at this head.
       job.verifySettled !== true &&
       keptRecheck === undefined &&
@@ -2643,7 +2653,6 @@ async function prepareRun(
       }
       // A spend cap that left out its recheck or its checks batch turned it away, not a lack of
       // work: it says so, with the checks' note.
-      const checksCapped = checksManifest?.note === CHECK_SPEND_CAP_NOTE;
       const reason = recheck === undefined && !checksCapped ? "nothing_to_recheck" : "spend_cap";
       await deps.runs.turnAwayRun(run.runId, reason);
       deps.log("claims-only recheck: nothing to recheck", {
