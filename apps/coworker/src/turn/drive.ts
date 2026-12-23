@@ -141,40 +141,27 @@ export async function driveTurn(
 
 /**
  * One worker wake-up (NIC-1419): starts what the queue allows and runs those turns side by side
- * until each has ended. When one ends while others still run, and `mayStart` allows, it asks the
- * queue again, so a turn that waited for its workspace's cap needn't wait for the slowest
- * (NIC-2137). Throws when the first read of the queue fails; a later one is logged and left to
- * the next drain.
+ * until each has ended. Turns that wait for their workspace's cap start on a later wake-up, so it
+ * calls `freed` each time a turn ends while others still run (NIC-2137). `freed` must not throw.
  */
 export async function drainTurns(
   leases: TurnLeases,
   run: RunTurn,
   options: DriveOptions,
-  mayStart: () => boolean,
+  freed: () => Promise<void>,
 ): Promise<DriveOutcome[]> {
   checkOptions(options);
-  const outcomes: DriveOutcome[] = [];
-  let running = 0;
-  const drain = async (): Promise<void> => {
-    const leasedAt = (options.now ?? Date.now)();
-    const { started } = await leases.schedule();
-    running += started.length;
-    await Promise.all(
-      started.map(async (turn) => {
-        outcomes.push(await driveTurn(turn, leases, run, { ...options, leasedAt }));
-        running -= 1;
-        if (running === 0 || !mayStart()) return;
-        await drain().catch((error: unknown) => {
-          console.error(
-            "coworker: couldn't look for waiting turns while others run",
-            error instanceof Error ? error.message : String(error),
-          );
-        });
-      }),
-    );
-  };
-  await drain();
-  return outcomes;
+  const leasedAt = (options.now ?? Date.now)();
+  const { started } = await leases.schedule();
+  let running = started.length;
+  return Promise.all(
+    started.map(async (turn) => {
+      const outcome = await driveTurn(turn, leases, run, { ...options, leasedAt });
+      running -= 1;
+      if (running > 0) await freed();
+      return outcome;
+    }),
+  );
 }
 
 function checkOptions(options: DriveOptions): void {

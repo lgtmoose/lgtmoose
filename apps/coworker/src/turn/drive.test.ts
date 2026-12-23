@@ -221,7 +221,7 @@ describe("driveTurn", () => {
         fake,
         async () => answered,
         { heartbeatMs: 0, leaseMs: 1000 },
-        () => true,
+        async () => undefined,
       ),
     ).rejects.toThrow(RangeError);
   });
@@ -309,11 +309,14 @@ describe("drainTurns", () => {
         return answered;
       },
       { heartbeatMs: 1000, leaseMs: 10_000 },
-      () => false,
+      async () => {
+        log.push("freed");
+      },
     );
 
     expect(outcomes).toEqual(["finished", "finished"]);
     expect(order.slice(0, 2)).toEqual(["start a.0", "start b.0"]);
-    expect(log.sort()).toEqual(["finish a#1", "finish b#1"]);
+    // Once: when the first ended, not when the last did.
+    expect(log.sort()).toEqual(["finish a#1", "finish b#1", "freed"]);
   });
 });

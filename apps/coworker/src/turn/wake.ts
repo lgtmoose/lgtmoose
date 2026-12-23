@@ -13,8 +13,8 @@ export interface WakeDeps {
    */
   readonly minRemainingMs: number;
   /**
-   * Sends a fresh wake-up to the turn queue (NIC-1676). Called when time runs short after at least
-   * one drain, unless `startableWork` reads 0 (NIC-1680), so what a new worker could start (a turn
+   * Sends a fresh wake-up to the turn queue (NIC-1676). Called when a turn ends while others still
+   * run (NIC-2137), and when time runs short after at least one drain, unless `startableWork` reads 0 (NIC-1680), so what a new worker could start (a turn
    * that waited for its workspace's cap, say) starts now, not when the waking message comes back
    * minutes later. Without it, or when it
    * fails, the wake-up asks to come back instead.
@@ -53,7 +53,8 @@ export type WakeResult = "done" | "again";
  * little time is left for another drain, when it sends a fresh wake-up (`wakeAgain`) if a new
  * worker could start something (`startableWork`). Each finished turn may free its thread
  * or its workspace's cap for a turn that waited, so the worker looks again rather than wait for
- * another message.
+ * another message. While other turns of the drain still run, it asks for a fresh wake-up instead,
+ * so another worker starts the turn that waited.
  *
  * It throws when the queue can't be read; the caller reports the message failed, so SQS retries.
  *
@@ -72,28 +73,30 @@ export async function wakeWorker(deps: WakeDeps): Promise<WakeResult> {
       // A wake-up that drained nothing never sends another: a worker whose timeout is too short
       // would otherwise wake itself in a loop. Its message comes back instead.
       if (!drained || deps.wakeAgain === undefined) return "again";
-      if ((await startableOrUnknown(deps)) === 0) return result;
-      try {
-        await deps.wakeAgain();
-      } catch (error) {
-        console.error("coworker: the worker couldn't send a fresh wake-up", error);
-        return "again";
-      }
-      return result;
+      return (await wakeAnother(deps)) ? result : "again";
     }
     drained = true;
-    const outcomes = await drainTurns(
-      deps.leases,
-      deps.run,
-      deps.drive,
-      () => deps.remainingMs() >= deps.minRemainingMs,
-    );
+    const outcomes = await drainTurns(deps.leases, deps.run, deps.drive, async () => {
+      await wakeAnother(deps);
+    });
     if (outcomes.some((outcome) => outcome !== "finished")) result = "again";
     if (outcomes.length === 0) {
       // The queue starts nothing more, so the approved writes take the time left, never a turn's.
       if (!(await runActions(deps))) result = "again";
       return result;
     }
+  }
+}
+
+/** Sends a fresh wake-up unless nothing is startable; false when it can't be sent (logged). */
+async function wakeAnother(deps: WakeDeps): Promise<boolean> {
+  if (deps.wakeAgain === undefined || (await startableOrUnknown(deps)) === 0) return true;
+  try {
+    await deps.wakeAgain();
+    return true;
+  } catch (error) {
+    console.error("coworker: the worker couldn't send a fresh wake-up", error);
+    return false;
   }
 }
 

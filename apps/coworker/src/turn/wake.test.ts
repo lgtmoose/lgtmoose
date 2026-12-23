@@ -57,61 +57,39 @@ describe("wakeWorker", () => {
     expect(log).toEqual(["schedule", "finish a", "schedule", "finish b", "schedule"]);
   });
 
-  describe("while a slow turn runs (NIC-2137)", () => {
-    /** Wakes a worker for a slow turn and a quick one, with one more waiting. */
-    function wake(options: { left?: number; failLook?: boolean } = {}) {
-      const { leases, log } = queue([["slow", "quick"], ["waited"]]);
-      let end = () => {};
-      const slow = new Promise<void>((resolve) => (end = resolve));
-      let looks = 0;
-      const result = wakeWorker({
-        leases: {
-          ...leases,
-          schedule: async () => {
-            looks += 1;
-            if (looks === 2 && options.failLook) throw new Error("connection terminated");
-            return leases.schedule();
-          },
-        },
-        run: async (job) => {
-          if (job.messageId === "slow.0") await slow;
-          return answered;
-        },
-        drive: DRIVE,
-        // Enough time for the first look; then what the test says.
-        remainingMs: () => (looks === 0 ? 60_000 : (options.left ?? 60_000)),
-        minRemainingMs: 1000,
-      });
-      return { log, result, end: () => end() };
-    }
-
-    it("starts a turn that waited as soon as another ends", async () => {
-      const { log, result, end } = wake();
-      await vi.waitFor(() => expect(log).toContain("finish waited"));
-      expect(log).not.toContain("finish slow");
-      end();
-      await expect(result).resolves.toBe("done");
-      expect(log.filter((entry) => entry.startsWith("finish"))).toHaveLength(3);
+  it.each([
+    ["wakes another worker when a turn ends while a slow one runs (NIC-2137)", 1, false, 1],
+    ["wakes none then when nothing could start", 0, false, 0],
+    ["keeps the slow turn when that wake-up can't be sent", 1, true, 1],
+  ])("%s", async (_, startable, fails, wakes) => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const { leases, log } = queue([["slow", "quick"]]);
+    let end = () => {};
+    const slow = new Promise<void>((resolve) => (end = resolve));
+    const wakeAgain = vi.fn(async () => {
+      if (fails) throw new Error("SQS is down");
     });
-
-    it("starts none with too little time left", async () => {
-      const { log, result, end } = wake({ left: 999 });
-      await vi.waitFor(() => expect(log).toContain("finish quick"));
-      end();
-      await expect(result).resolves.toBe("again");
-      expect(log).not.toContain("finish waited");
+    const startableWork = vi.fn(async () => startable);
+    const result = wakeWorker({
+      leases,
+      run: async (job) => {
+        if (job.messageId === "slow.0") await slow;
+        return answered;
+      },
+      drive: DRIVE,
+      remainingMs: () => 60_000,
+      minRemainingMs: 1000,
+      startableWork,
+      wakeAgain,
     });
-
-    it("keeps the running turns when the queue can't be read, and looks again after", async () => {
-      const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
-      const { log, result, end } = wake({ failLook: true });
-      await vi.waitFor(() => expect(error).toHaveBeenCalledOnce());
-      end();
-      await expect(result).resolves.toBe("done");
-      expect(log).toContain("finish slow");
-      expect(log).toContain("finish waited");
-      error.mockRestore();
-    });
+    await vi.waitFor(() => expect(startableWork).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(wakeAgain).toHaveBeenCalledTimes(wakes));
+    expect(log).not.toContain("finish slow");
+    end();
+    await expect(result).resolves.toBe("done");
+    expect(log).toContain("finish slow");
+    expect(wakeAgain).toHaveBeenCalledTimes(wakes);
+    error.mockRestore();
   });
 
   it("runs the approved writes once, after a drain that starts nothing (NIC-1899)", async () => {
@@ -176,7 +154,7 @@ describe("wakeWorker", () => {
     await expect(
       wakeWorker({ leases, run, drive: DRIVE, remainingMs: () => 60_000, minRemainingMs: 1000 }),
     ).resolves.toBe("again");
-    expect(log.filter((entry) => entry !== "schedule")).toEqual(["finish a", "fail b"]);
+    expect(log).toEqual(["schedule", "finish a", "fail b", "schedule"]);
   });
 
   it("asks to come back when a turn's lease was lost", async () => {
@@ -235,7 +213,8 @@ describe("wakeWorker", () => {
         },
       }),
     ).resolves.toBe("again");
-    expect(log).toEqual(["schedule", "finish a", "fail b", "wake"]);
+    expect(log.at(-1)).toBe("wake");
+    expect(log).not.toContain("finish c");
   });
 
   it("asks to come back when the fresh wake-up can't be sent", async () => {
