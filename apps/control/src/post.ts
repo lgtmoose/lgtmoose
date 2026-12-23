@@ -1022,6 +1022,9 @@ function transient(error: unknown): boolean {
   return networkFailure(error);
 }
 
+/** How often a dismissal of our earlier reviews is tried while it fails for now (NIC-2203). */
+const DISMISSAL_ATTEMPTS = 3;
+
 /** 4xx answers worth trying again: bad credentials (a token refreshed), a timeout, a conflict. */
 const RETRIED_STATUSES = new Set([401, 408, 409, 429]);
 
@@ -3659,16 +3662,43 @@ async function postRun(
       : undefined;
   };
   /**
+   * Runs a dismissal of our earlier reviews, and again shortly after when it fails for now
+   * (NIC-2203): the earlier review would stand until another run. It never throws: the last
+   * failure is logged like the others. Trying again is safe, since only reviews that still stand
+   * are dismissed.
+   */
+  const dismissing = async (what: string, dismiss: () => Promise<void>) => {
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        await dismiss();
+        return;
+      } catch (error) {
+        const failure = error instanceof DismissalError ? error.cause : error;
+        const again = attempt < DISMISSAL_ATTEMPTS && transient(failure);
+        deps.log(`${what} not dismissed${again ? "; trying again" : ""}`, {
+          runId,
+          ...(error instanceof DismissalError
+            ? { dismissed: error.dismissed, failed: error.failed }
+            : {}),
+          error: error instanceof Error ? error.message : String(error),
+        });
+        if (!again) return;
+        await new Promise((resolve) => setTimeout(resolve, deps.dismissalRetryMs ?? 2_000));
+      }
+    }
+  };
+  /**
    * Our earlier request for changes, dismissed once this run's review is out (NIC-1744): a
    * COMMENT review never replaces it on GitHub, so it would show LGTMoose requesting changes
    * until an approval, which `gate.approve: false` never posts. Only for a decision that
    * requests none (`clearsChangesRequested`). Best effort: a dismissal GitHub refuses (a repo
    * that restricts who may dismiss, a review gone) is logged, and neither fails the run nor is
-   * tried again. An attempt that dies before this leaves it to the retry (NIC-1858), which may
-   * come after a newer run's review: it dismisses only while none of ours requests changes since.
+   * tried again; one that fails for now is (`dismissing`). An attempt that dies before this
+   * leaves it to the retry (NIC-1858), which may come after a newer run's review: it dismisses
+   * only while none of ours requests changes since.
    */
-  const dismissStaleRequest = async () => {
-    try {
+  const dismissStaleRequest = () =>
+    dismissing("our earlier request for changes", async () => {
       if (postedEarlier) {
         const reason = await dismissalBlocked();
         if (reason !== undefined) {
@@ -3680,24 +3710,15 @@ async function postRun(
       if (dismissed.length > 0) {
         deps.log("dismissed our earlier request for changes", { runId, reviews: dismissed });
       }
-    } catch (error) {
-      deps.log("our earlier request for changes not dismissed", {
-        runId,
-        ...(error instanceof DismissalError
-          ? { dismissed: error.dismissed, failed: error.failed }
-          : {}),
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-  };
+    });
   /**
    * Our earlier approvals, dismissed once this run's review leaves the approval to a person
    * (NIC-2000). A quiet run goes by the PR's last review, which said the same. Best effort, as
    * `dismissStaleRequest`: a retry dismisses what's left. Not once a newer run approves: at the
    * same head, it may count on an approval from before.
    */
-  const dismissApprovals = async () => {
-    try {
+  const dismissApprovals = () =>
+    dismissing("our earlier approval", async () => {
       if (
         (await deps.runs.newerRunPosted(run)) &&
         (await deps.runs.getRun(runId))?.lastReviewEvent === "APPROVE"
@@ -3710,16 +3731,7 @@ async function postRun(
       if (dismissed.length > 0) {
         deps.log("dismissed our earlier approval", { runId, reviews: dismissed });
       }
-    } catch (error) {
-      deps.log("our earlier approval not dismissed", {
-        runId,
-        ...(error instanceof DismissalError
-          ? { dismissed: error.dismissed, failed: error.failed }
-          : {}),
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-  };
+    });
   try {
     // The fixes the review counted stay open: should this attempt die too, the failure path
     // mustn't pass the commit on what the review said (NIC-2106).
