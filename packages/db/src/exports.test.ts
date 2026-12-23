@@ -146,15 +146,20 @@ describe("tenant exports (NIC-1558)", () => {
         actor: "owner-a",
         actorPermission: "admin",
       });
-      await tx.insert(providerUsage).values({
-        tenantId: TENANT_A,
-        runId: run!.id,
-        providerId: "bedrock",
-        role: "reviewer",
-        inputTokens: 1200,
-        outputTokens: 300,
-        costUsd: "0.0210",
-      });
+      const usage = { tenantId: TENANT_A, runId: run!.id, providerId: "bedrock" };
+      await tx.insert(providerUsage).values([
+        {
+          ...usage,
+          role: "reviewer",
+          inputTokens: 1200,
+          outputTokens: 300,
+          costUsd: "0.0210",
+          details: { outcome: "ok", cacheReadTokens: 40_000, cacheWriteTokens: 0 },
+        },
+        // Reported no cache counts, and a row with no details at all.
+        { ...usage, role: "verifier", inputTokens: 7, details: { outcome: "ok" } },
+        { ...usage, role: "summary" },
+      ]);
       await tx.insert(activeContributors).values({
         tenantId: TENANT_A,
         billingPeriod: "2026-12",
@@ -242,8 +247,18 @@ describe("tenant exports (NIC-1558)", () => {
       learningEvents: 1,
       feedback: 1,
       findingEvents: 1,
-      providerUsage: 1,
+      providerUsage: 3,
       activeContributors: 1,
+    });
+    // Each count as its row has it, never added together; null where none was reported (NIC-2143).
+    const tokensByRole = dataExport.providerUsage.map((row) => [
+      row.role,
+      [row.inputTokens, row.cacheReadTokens, row.cacheWriteTokens],
+    ]);
+    expect(Object.fromEntries(tokensByRole)).toEqual({
+      reviewer: [1200, 40_000, 0],
+      verifier: [7, null, null],
+      summary: [null, null, null],
     });
     expect(dataExport.findings[0]?.title).toBe("Missing auth check");
     expect(JSON.stringify(dataExport)).not.toContain("Tenant B Secret Finding");
