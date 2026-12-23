@@ -1,7 +1,7 @@
 import { request, type Server } from "node:http";
 import { connect, createServer, type AddressInfo, type Socket } from "node:net";
 import { connect as tlsConnect } from "node:tls";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createProxy,
   DEFAULT_IDLE_TIMEOUT_MS,
@@ -54,6 +54,12 @@ async function startProxy(overrides: Partial<ProxyOptions> = {}): Promise<void> 
     ...overrides,
   });
   proxyPort = await listen(proxy);
+}
+
+async function restartProxy(overrides: Partial<ProxyOptions>): Promise<void> {
+  proxy.closeAllConnections();
+  await new Promise((resolve) => proxy.close(resolve));
+  await startProxy(overrides);
 }
 
 beforeEach(async () => {
@@ -292,6 +298,49 @@ describe("egress proxy", () => {
     const { status, socket } = await connectThrough("api.anthropic.com:443");
     expect(status).toBe(200);
     await new Promise((resolve) => socket.once("close", resolve));
+  });
+
+  it("probes a quiet upstream well before a NAT gateway's 350 seconds", async () => {
+    const keepAlives: unknown[][][] = [];
+    await restartProxy({
+      dial: () => {
+        const socket = connect({ host: "127.0.0.1", port: upstreamPort });
+        keepAlives.push(vi.spyOn(socket, "setKeepAlive").mock.calls);
+        return socket;
+      },
+    });
+    const { status, socket } = await connectThrough("api.anthropic.com:443");
+    expect(status).toBe(200);
+    socket.destroy();
+    // One dial, with keepalive set once on it.
+    expect(keepAlives).toEqual([[[true, 60_000]]]);
+  });
+
+  it("closes an idle tunnel at the limit while keepalive probes are answered", async () => {
+    let upstreamTimedOut = false;
+    let probing = false;
+    await restartProxy({
+      idleTimeoutMs: 2_500,
+      dial: () => {
+        const socket = connect({ host: "127.0.0.1", port: upstreamPort });
+        // Probe every second, the shortest TCP allows, so two go out before the limit.
+        const setKeepAlive = socket.setKeepAlive.bind(socket);
+        vi.spyOn(socket, "setKeepAlive").mockImplementation(() => {
+          probing = true;
+          return setKeepAlive(true, 1_000);
+        });
+        // The upstream's own idle timer: the client's would close the tunnel too.
+        socket.once("timeout", () => (upstreamTimedOut = true));
+        return socket;
+      },
+    });
+    const { status, socket } = await connectThrough("api.anthropic.com:443");
+    expect(status).toBe(200);
+    const hello = clientHello("api.anthropic.com");
+    expect(await echo(socket, hello)).toEqual(hello);
+    expect(await closes(socket, 4_000)).toBe(true);
+    expect(probing).toBe(true);
+    expect(upstreamTimedOut).toBe(true);
   });
 
   it("keeps a quiet tunnel open for at least 10 minutes, as Grok Build's network docs ask", () => {
