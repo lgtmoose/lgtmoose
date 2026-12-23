@@ -296,7 +296,7 @@ Lgtmoose-Coworker/DatabaseSgfromLgtmooseCoworkerWorkerSgD6C1991F5432007B2378 Gro
 Lgtmoose-Coworker/DatabaseSgfromLgtmooseCoworkerWorkerSgD6C1991F5432007B2378 IpProtocol "tcp"
 Lgtmoose-Coworker/DatabaseSgfromLgtmooseCoworkerWorkerSgD6C1991F5432007B2378 SourceSecurityGroupId "⟪GetAtt:WorkerSgD9B79631.GroupId⟫"
 Lgtmoose-Coworker/DatabaseSgfromLgtmooseCoworkerWorkerSgD6C1991F5432007B2378 ToPort 5432
-Lgtmoose-Coworker/DatabaseStorageAlarm389BBB53 AlarmDescription "The coworker's database has under 2 GiB of free storage. Storage grows on its own up to 50 GiB; past that, raise maxAllocatedStorage."
+Lgtmoose-Coworker/DatabaseStorageAlarm389BBB53 AlarmDescription "The coworker's database has under 2 GiB of free storage. Storage grows on its own up to 50 GiB; past that, raise coworker.databaseMaxStorageGiB."
 Lgtmoose-Coworker/DatabaseStorageAlarm389BBB53 ComparisonOperator "LessThanThreshold"
 Lgtmoose-Coworker/DatabaseStorageAlarm389BBB53 Dimensions [{"Name":"DBInstanceIdentifier","Value":"⟪Ref:DatabaseB269D8BB⟫"}]
 Lgtmoose-Coworker/DatabaseStorageAlarm389BBB53 EvaluationPeriods 1

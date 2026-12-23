@@ -505,6 +505,12 @@ describe("the coworker stack", () => {
       AllocatedStorage: Match.absent(),
       MaxAllocatedStorage: 120,
     });
+    raised.hasResourceProperties("AWS::CloudWatch::Alarm", {
+      MetricName: "FreeStorageSpace",
+      AlarmDescription: Match.stringLikeRegexp(
+        "up to 120 GiB; past that, raise coworker.databaseMaxStorageGiB",
+      ),
+    });
     // A new password, in a new secret, which the functions and the migrations read.
     expect(JSON.stringify(instances[id]!.Properties.MasterUserPassword)).toContain(
       "RestoredDatabase",

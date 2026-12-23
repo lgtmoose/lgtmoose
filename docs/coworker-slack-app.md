@@ -18,6 +18,8 @@ Turn on the coworker first (`coworker.enabled`) and deploy. The coworker's stack
 
    The bot token is on **OAuth & Permissions** after the install. The bot user id is the `user_id` that Slack's `auth.test` returns for that token, and starts with `U`; it isn't the app id (`A…`) or the bot id (`B…`). The signing secret, client id and client secret are on **Basic Information**. [Revoking the coworker's credentials](coworker-revoke.md#what-the-coworker-holds) says where each value comes from, and its steps 2 and 3 show how to find the secret and store the file.
 
+   Until the secret holds this JSON, the routine scheduler fails each minute, so `RoutineErrorAlarm` is raised. It clears within about ten minutes after you fill the secret in.
+
 6. Slack checks the events request URL when you create the app, and that check fails until the chat secret holds the signing secret. The chat endpoint reads it again within five minutes; then open **Event Subscriptions**, choose **Retry**, then **Save Changes**.
 7. In a channel where people should be able to ask, invite the bot (`/invite @Coworker`), and an admin (`coworker.admins`) runs `/coworker on`. DMs always work. If you set `coworker.alertChannel`, invite the bot there too.
 8. An admin adds each person who may ask, themselves included: `/coworker people add @person`. The coworker refuses anyone who isn't on this list, admins too. `/coworker people list` shows who is on it, and `/coworker people remove @person` takes someone off. To also delete what the coworker keeps about them, use `/coworker forget @person` instead.
