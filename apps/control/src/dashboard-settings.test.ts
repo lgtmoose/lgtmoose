@@ -1,7 +1,7 @@
 import { PGlite } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
 import { budgetsSchema } from "@lgtmoose/config";
-import { postgresSettings, settingEvents, settings } from "@lgtmoose/db";
+import { postgresSettings, settingEvents, settings, tenants } from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
 import { drizzleLearningStore } from "@lgtmoose/learnings";
 import { drizzle } from "drizzle-orm/pglite";
@@ -309,9 +309,8 @@ describe("PUT and DELETE /api/settings/{key}", () => {
     ]);
     const broken = await call(MEMBER, "GET", "/api/settings");
     expect(broken.status).toBe(409);
-    // Its DELETE answers 404, so the page offers no Reset for it.
+    // It's ignored, so it isn't what's invalid: the page offers no Reset for it.
     expect(broken.body.stored).toEqual(["budgets.monthlyUsd"]);
-    expect((await call(OWNER, "DELETE", "/api/settings/budgets.retiredUsd")).status).toBe(404);
   });
 });
 
@@ -511,6 +510,193 @@ describe("provider settings (NIC-1469)", () => {
     const removed = await call(OWNER, "DELETE", "/api/settings/providers.gone.models.deep");
     expect(removed.status).toBe(200);
     expect(await db.select().from(settings)).toEqual([]);
+  });
+});
+
+describe("overrides ignored because their provider left the deploy file (NIC-1474)", () => {
+  const GONE = "providers.gone.models.deep";
+  const REASON = "provider not in deploy file";
+  const by = { updatedBy: "Olga", updatedAt: NOW };
+  const ignored = async (token: string, from: DashboardDeps = deps) => {
+    const response = await handleDashboardRequest(
+      from,
+      request("GET", "/api/settings", { headers: { [TOKEN_HEADER]: token } }),
+    );
+    expect(response.status).toBe(200);
+    return (JSON.parse(response.body) as { ignored?: unknown }).ignored;
+  };
+
+  it("lists each to an owner, apart from the settings, until it's unset", async () => {
+    const before = await listed(OWNER);
+    await db.insert(settings).values([
+      { key: GONE, value: "opus", ...by },
+      { key: "providers.claude-api.models.fast", value: "haiku", ...by },
+    ]);
+    expect(await ignored(OWNER)).toEqual([
+      { key: GONE, value: "opus", reason: REASON, updatedBy: "Olga", updatedAt: NOW.toISOString() },
+    ]);
+    // The settings' own entries stay as they were: the ignored one isn't among them.
+    expect((await listed(OWNER)).map(({ key }) => key)).toEqual(before.map(({ key }) => key));
+
+    expect((await call(OWNER, "DELETE", `/api/settings/${GONE}`)).status).toBe(200);
+    expect(await ignored(OWNER)).toEqual([]);
+    expect(await recorded()).toEqual([
+      { key: GONE, oldValue: "opus", newValue: null, changedBy: "Olga", source: "token" },
+    ]);
+  });
+
+  it("leaves them out for a member, who can't unset them", async () => {
+    await db.insert(settings).values([{ key: GONE, value: "opus", ...by }]);
+    expect(await ignored(MEMBER)).toBeUndefined();
+  });
+
+  it("isn't broken by a value or a key the current schema refuses", async () => {
+    await db.insert(settings).values([
+      // An id that names an `Object.prototype` member is still a provider the file doesn't have.
+      { key: "providers.constructor.effort.fast", value: { was: ["an object"] }, ...by },
+      { key: "providers.gone.effort.deep", value: "extreme", ...by },
+      // No DELETE path can name these: not offered.
+      { key: "providers.Old_One.models.deep", value: "opus", ...by },
+      { key: "providers..models.deep\u001b[2J", value: 1, ...by },
+    ]);
+    expect(await ignored(OWNER)).toMatchObject([
+      { key: "providers.constructor.effort.fast", value: { was: ["an object"] } },
+      { key: "providers.gone.effort.deep", value: "extreme" },
+    ]);
+  });
+
+  it("lists none when the dashboard wasn't given the deploy file's providers", async () => {
+    await db.insert(settings).values([{ key: GONE, value: "opus", ...by }]);
+    expect(await ignored(OWNER, { ...deps, runtimeFile: { shadow: true } })).toEqual([]);
+  });
+
+  it("lists only the tenant's own", async () => {
+    const tenantId = "0b8f0c52-6a57-4f7e-9d0e-2b6a3f1c7d11";
+    await db
+      .insert(tenants)
+      .values({
+        id: tenantId,
+        githubInstallationId: 7,
+        login: "other",
+        accountType: "Organization",
+        plan: "pro",
+        status: "active",
+      })
+      .onConflictDoNothing();
+    await db.insert(settings).values([{ tenantId, key: GONE, value: "opus", ...by }]);
+    expect(await ignored(OWNER)).toEqual([]);
+    const other = { ...deps, settings: postgresSettings(db, tenantId) };
+    expect(await ignored(OWNER, other)).toMatchObject([{ key: GONE }]);
+  });
+});
+
+describe("the other overrides that apply to nothing (NIC-2102)", () => {
+  const DROPPED = "budgets.retiredUsd";
+  const by = { updatedBy: "Olga", updatedAt: NOW };
+  const OTHER = "0b8f0c52-6a57-4f7e-9d0e-2b6a3f1c7d11";
+  const get = async (from: DashboardDeps = deps) => {
+    const response = await handleDashboardRequest(
+      from,
+      request("GET", "/api/settings", { headers: { [TOKEN_HEADER]: OWNER } }),
+    );
+    expect(response.status).toBe(200);
+    return JSON.parse(response.body) as { settings: Listed; ignored: Record<string, unknown>[] };
+  };
+  const reasons = async (from?: DashboardDeps) =>
+    (await get(from)).ignored.map(({ key, reason }) => [key, reason]);
+
+  it("lists a model override whose provider moved to Bedrock, until it's unset", async () => {
+    const key = "providers.bedrock.models.deep";
+    await db.insert(settings).values([
+      { key, value: "opus", ...by },
+      { key: "providers.bedrock.effort.deep", value: "max", ...by },
+    ]);
+    expect(await reasons()).toEqual([
+      [key, "a Bedrock or Vertex provider's models are set in the deploy file"],
+    ]);
+    expect((await call(OWNER, "DELETE", `/api/settings/${key}`)).status).toBe(200);
+    expect(await reasons()).toEqual([]);
+  });
+
+  it("lists an override of a setting a later release dropped, and lets an owner unset it", async () => {
+    await db.insert(settings).values([{ key: DROPPED, value: 5, ...by }]);
+    expect(await reasons()).toEqual([[DROPPED, "no longer a setting"]]);
+    // Even when the dashboard wasn't given the deploy file's providers.
+    expect(await reasons({ ...deps, runtimeFile: { shadow: true } })).toHaveLength(1);
+
+    for (const token of [MEMBER, OUTSIDER, OWNER_READ_ORG, OWNER_FINE_GRAINED]) {
+      expect((await call(token, "DELETE", `/api/settings/${DROPPED}`)).status).toBe(403);
+    }
+    expect((await call(OWNER, "PUT", `/api/settings/${DROPPED}`, { value: 6 })).status).toBe(404);
+    expect(await recorded()).toEqual([]);
+
+    // Two at once: under the lock, one removes it and the other finds nothing.
+    const both = await Promise.all(
+      [1, 2].map(() => call(OWNER, "DELETE", `/api/settings/${DROPPED}`)),
+    );
+    expect(both.map(({ status }) => status).sort((a, b) => a - b)).toEqual([200, 404]);
+    expect(both.find(({ status }) => status === 200)?.body).toEqual({
+      key: DROPPED,
+      value: null,
+      source: "file",
+      priceWarnings: [],
+    });
+    expect(await reasons()).toEqual([]);
+    expect(await recorded()).toEqual([
+      { key: DROPPED, oldValue: 5, newValue: null, changedBy: "Olga", source: "token" },
+    ]);
+  });
+
+  it("never lists or removes the onboarding wizard's own keys", async () => {
+    const keys = ["onboarding.repos_confirmed", "onboarding.rulepacks", "onboarding.sample_review"];
+    await db.insert(settings).values(keys.map((key) => ({ key, value: true, ...by })));
+    expect(await reasons()).toEqual([]);
+    for (const key of keys) {
+      expect((await call(OWNER, "DELETE", `/api/settings/${key}`)).status, key).toBe(404);
+    }
+    expect(await db.select().from(settings)).toHaveLength(3);
+    expect(await recorded()).toEqual([]);
+  });
+
+  it("never lists or removes another tenant's", async () => {
+    await db
+      .insert(tenants)
+      .values({
+        id: OTHER,
+        githubInstallationId: 7,
+        login: "other",
+        accountType: "Organization",
+        plan: "pro",
+        status: "active",
+      })
+      .onConflictDoNothing();
+    await db.insert(settings).values([{ tenantId: OTHER, key: DROPPED, value: 5, ...by }]);
+    expect(await reasons()).toEqual([]);
+    expect((await call(OWNER, "DELETE", `/api/settings/${DROPPED}`)).status).toBe(404);
+    expect(await db.select().from(settings)).toHaveLength(1);
+    expect(await recorded()).toEqual([]);
+  });
+
+  it("lists tickets overrides once Linear is removed in Cloud mode, and not as in effect", async () => {
+    const key = "tickets.maxPerPullRequest";
+    await db.insert(settings).values([{ key, value: 5, ...by }]);
+    const cloud = (teamKeys?: string[]): DashboardDeps => ({
+      ...deps,
+      activeTickets: async () => (teamKeys === undefined ? undefined : { teamKeys }),
+    });
+    const shown = async (from: DashboardDeps) =>
+      (await get(from)).settings.find((setting) => setting.key === key);
+    expect(await reasons(cloud(["ENG"]))).toEqual([]);
+    expect(await shown(cloud(["ENG"]))).toMatchObject({ value: 5, source: "database" });
+
+    expect(await reasons(cloud())).toEqual([[key, "Linear isn't connected"]]);
+    expect(await shown(cloud())).toMatchObject({ value: null, source: "file" });
+    const removed = await handleDashboardRequest(
+      cloud(),
+      request("DELETE", `/api/settings/${key}`, { headers: { [TOKEN_HEADER]: OWNER } }),
+    );
+    expect(removed.status).toBe(200);
+    expect(await reasons(cloud())).toEqual([]);
   });
 });
 

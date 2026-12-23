@@ -16,7 +16,16 @@ export {
   type TierPrice,
   type TokenUsage,
 } from "./budgets.js";
-export { ConfigError, type ConfigIssue } from "./errors.js";
+export {
+  CLI_CREDENTIALS_HINT,
+  DEFINITE_CLIENT_ERRORS,
+  awsError,
+  awsMessage,
+  awsReason,
+  errorName,
+  isScheduledForDeletion,
+} from "./aws-errors.js";
+export { ConfigError, formatPath, type ConfigIssue } from "./errors.js";
 export { PAYERS, payerOf, type Payer, type PayerKey } from "./payer.js";
 export {
   TIER_PRICE_FAMILIES,
@@ -102,6 +111,7 @@ export {
   DEFAULT_TIER_MODELS,
   EFFORT_ENV,
   EFFORT_LEVELS,
+  providerEffortSchema,
   HARNESSES,
   HARNESS_AUTH,
   MAX_CREDENTIAL_CONCURRENCY,
@@ -153,6 +163,7 @@ export {
   parseRepoConfig,
   parseDeclineList,
   parseRepoConfigYaml,
+  yamlKeyLine,
   parseVerifyRunsBlock,
   repoConfigSchema,
   statusLabels,

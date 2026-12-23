@@ -314,6 +314,13 @@ describe("lgtmoose findings --gate (NIC-1244)", () => {
     );
   });
 
+  it("exits 1 and says so when it was held as a draft (NIC-2113)", async () => {
+    const held = { ...LIVE, decision: "comment", blocking: 0, shouldFix: 0, holds: ["draft"] };
+    const result = await gate({ findings: [], decision: held, headSha: HEAD });
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain("but it was a draft: LGTMoose decides again");
+  });
+
   it("goes with a listing only", async () => {
     const { deps: d } = deps();
     const result = await run(["findings", "ack", ID, "fixed", "--gate"], {

@@ -1,3 +1,4 @@
 secrets/
 coworker.config.json
 .env
+compose.override.yaml

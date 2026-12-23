@@ -319,6 +319,9 @@ export interface FindingStore {
   fixedCommentIds?(pullRequestId: string): Promise<number[]>;
 }
 
+/** A run that ended, or an execution that failed before it had one. */
+export type EndedRun = { runId: string } | { executionArn: string };
+
 /** `review_runs` and `pull_requests` in the database. */
 export interface RunStore {
   /** Records the PR and a running review run for it, with the workflow's execution ARN. */
@@ -507,6 +510,10 @@ export interface RunStore {
       };
     },
   ): Promise<void>;
+  /** `headLeftByQueue` in @lgtmoose/db (NIC-1758). Without it, there's no priority queue. */
+  headLeftByQueue?(
+    ended: EndedRun,
+  ): Promise<{ installationId: number; repo: string; pull: number; headSha: string } | undefined>;
   /** Marks a queued or running run superseded: a newer head or a close made it moot. */
   supersedeRun(runId: string): Promise<void>;
   /**
@@ -532,7 +539,8 @@ export interface RunStore {
    * Succeeded automatic reviews of the pull request (`first` or `incremental`, not a full review
    * and not one a spend cap stopped) that started after `resume` or a review someone asked for.
    * The run that fulfills the request is not one of them. A failed run is not one of them, nor
-   * one that reviewed no code (a claims-only run).
+   * one that reviewed no code (a claims-only run, or one that planned no files on a head already
+   * reviewed, such as a run that only answers a reply or an `explain`).
    */
   automaticReviews(repo: string, number: number): Promise<number>;
   /** Whether automatic reviews of the pull request are paused now (`@lgtmoose pause`). */

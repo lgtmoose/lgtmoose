@@ -14,7 +14,7 @@ import {
 } from "@lgtmoose/core";
 import type { FileDiff } from "@lgtmoose/git";
 import type { Plan, ReadingDepth, SkipReason, SkippedFile } from "@lgtmoose/planner";
-import { clip, codeSpan, inline, inlineWithCode, link } from "./markdown.js";
+import { clip, codeSpan, inline, inlineWithCode, link, midLine } from "./markdown.js";
 
 /** GitHub refuses issue and PR comments longer than this. */
 export const GITHUB_COMMENT_LIMIT = 65_536;
@@ -145,9 +145,7 @@ export interface SummaryInput {
   /**
    * What the PR does and its changes by area (NIC-1641), from the model, with paths not in the PR
    * already dropped. Untrusted: every field is escaped. Rendered expanded, in a `<details open>`
-   * block, so LGTMoose's later reviews don't read it back from this comment. Not covered: a PR
-   * file path that itself holds `</details>` or `<!--` can still end that strip early, since
-   * paths are shown raw in code spans, as in the Files table.
+   * block, so LGTMoose's later reviews don't read it back from this comment (`trimOwnComment`).
    */
   walkthrough?: Walkthrough;
   /** Only when a ticket provider is configured. */
@@ -367,6 +365,7 @@ const HELD_TEXT: Record<HoldReason, string> = {
   incomplete: "the review of this commit is incomplete",
   prompt_injection: "a prompt-injection attempt was flagged",
   approve_disabled: "approvals are turned off (`gate.approve: false`)",
+  draft: "LGTMoose never approves a draft, and decides again once it's marked ready for review",
   full_review_required: "a large PR is approved only after a full review of its head",
   human_approval_required: "LGTMoose leaves the approval to a person",
 };
@@ -405,7 +404,7 @@ function renderLearningsApplied(ids: readonly string[]): string | undefined {
   // anything else is escaped as text.
   const listed = ids
     .slice(0, LEARNINGS_LISTED)
-    .map((id) => (/^[0-9a-z-]{1,64}$/i.test(id) ? `\`${id}\`` : inline(clip(id, 64))));
+    .map((id) => (/^[0-9a-z-]{1,64}$/i.test(id) ? `\`${id}\`` : midLine(clip(id, 64))));
   const more = ids.length > LEARNINGS_LISTED ? ` and ${ids.length - LEARNINGS_LISTED} more` : "";
   return `_Applied ${count(ids.length, "learning")}: ${listed.join(", ")}${more}._`;
 }
@@ -639,6 +638,11 @@ function countsOf(findings: readonly Finding[]): FindingCounts {
   return counts;
 }
 
+/** What follows a decision's one reason when the summary gives others: " (and 2 more reasons)". */
+export function moreReasonsText(others: number): string {
+  return others === 0 ? "" : ` (and ${count(others, "more reason")})`;
+}
+
 /** "2 of 42 files" when the PR's total is known, else "2 files". */
 function filesOf(read: number, total: number | undefined): string {
   return total === undefined ? count(read, "file") : `${read} of ${count(total, "file")}`;
@@ -670,14 +674,20 @@ function coverageText(
  * The one line that leads the summary and the review body (NIC-1639): the decision, the open
  * findings by severity, and what the run covered, such as
  * "**Approved** · no open findings · reviewed the changes since `abc1234` (2 of 42 files)".
+ *
+ * With `reason` (NIC-2089), for the review body only, that comes before the counts, or instead
+ * of "no open findings", escaped as the summary's list of reasons is.
  */
 export function renderHeadline(
   input: Pick<SummaryInput, "decision" | "findings" | "files" | "coverage" | "notReviewed">,
+  reason?: { text: string | MoneyReason; others: number },
 ): string {
-  const parts = [
-    `**${EVENT_TEXT[input.decision.event]}**`,
-    openFindingsText(countsOf(input.findings)),
-  ];
+  const parts = [`**${EVENT_TEXT[input.decision.event]}**`];
+  if (reason !== undefined)
+    parts.push(`${reasonText(reason.text)}${moreReasonsText(reason.others)}`);
+  if (reason === undefined || input.findings.length > 0) {
+    parts.push(openFindingsText(countsOf(input.findings)));
+  }
   const notReviewed = notReviewedOf(input).size;
   if (input.coverage !== undefined) {
     parts.push(coverageText(input.coverage, input.files, notReviewed));
@@ -707,12 +717,12 @@ function renderHeader(input: SummaryInput): string {
   lines.push(
     label === undefined
       ? "- **Label:** unchanged (the review is for an older commit)"
-      : `- **Label:** ${inline(clip(label, ITEM_LENGTH))}`,
+      : `- **Label:** ${midLine(clip(label, ITEM_LENGTH))}`,
   );
   const missing = input.missingLabels ?? [];
   if (missing.length > 0) {
     lines.push(
-      `  - The repository has no ${missing.map((label) => inline(clip(label, ITEM_LENGTH))).join(", ")} ${missing.length === 1 ? "label" : "labels"}. LGTMoose doesn't create labels; add them in the repository's settings.`,
+      `  - The repository has no ${missing.map((label) => midLine(clip(label, ITEM_LENGTH))).join(", ")} ${missing.length === 1 ? "label" : "labels"}. LGTMoose doesn't create labels; add them in the repository's settings.`,
     );
   }
   const over = input.findingsOverLimit ?? 0;
@@ -963,18 +973,18 @@ function fileTable(files: readonly FileDiff[], ctx: Context, detail: Detail): st
 }
 
 function renderTickets(tickets: TicketCoverage): string {
-  const lines = [`### Ticket coverage (${inline(clip(tickets.provider, 50))})`, ""];
+  const lines = [`### Ticket coverage (${midLine(clip(tickets.provider, 50))})`, ""];
   if (tickets.tickets.length === 0) {
     lines.push(tickets.notice === undefined ? "No linked tickets." : `_${tickets.notice}_`);
     return lines.join("\n");
   }
   lines.push("| Ticket | Coverage | Notes |", "| --- | --- | --- |");
   for (const ticket of tickets.tickets.slice(0, LIST_LIMIT)) {
-    const name = `${link(clip(ticket.key, 50), ticket.url)} ${inline(clip(ticket.title, 120))}`;
+    const name = `${link(clip(ticket.key, 50), ticket.url)} ${midLine(clip(ticket.title, 120))}`;
     const missing = ticket.missing ?? [];
     const notes = [
-      ...(ticket.note === undefined || ticket.note === "" ? [] : [inline(clip(ticket.note, 300))]),
-      ...missing.slice(0, MISSING_PER_TICKET).map((text) => `Missing: ${inline(clip(text, 200))}`),
+      ...(ticket.note === undefined || ticket.note === "" ? [] : [midLine(clip(ticket.note, 300))]),
+      ...missing.slice(0, MISSING_PER_TICKET).map((text) => `Missing: ${midLine(clip(text, 200))}`),
       ...(missing.length > MISSING_PER_TICKET
         ? [`…and ${count(missing.length - MISSING_PER_TICKET, "more missing requirement")}`]
         : []),
@@ -999,7 +1009,7 @@ function renderChecks(checks: SummaryChecks, handle: string | undefined): string
   const lines = ["### Checks", "", "| Check | Result | Counts as |", "| --- | --- | --- |"];
   for (const row of checks.rows) {
     const name = CHECK_NAME.test(row.name) ? `\`${row.name}\`` : "a check";
-    const reason = row.reason === "" ? "" : `<br>${inline(clip(row.reason, 300))}`;
+    const reason = row.reason === "" ? "" : `<br>${midLine(clip(row.reason, 300))}`;
     const counts = row.overridden ? "Overridden" : CHECK_EFFECT[row.effect];
     lines.push(`| ${name} | ${CHECK_RESULT[row.result]}${reason} | ${counts} |`);
   }
@@ -1033,12 +1043,12 @@ export function renderVerifyPlan(plan: VerifyPlan): string {
     const covered =
       scenario.test === undefined
         ? "manual"
-        : `covered by an existing test: ${inline(clip(scenario.test, 200))}`;
+        : `covered by an existing test: ${midLine(clip(scenario.test, 200))}`;
     const block = [
-      `${i + 1}. **${inline(clip(scenario.goal, 200))}** (${covered})`,
+      `${i + 1}. **${midLine(clip(scenario.goal, 200))}** (${covered})`,
       ...scenario.steps.map((step, j) => `   ${j + 1}. ${inline(clip(step, 300))}`),
       "",
-      `   _Expected:_ ${inline(clip(scenario.expected, 300))}`,
+      `   _Expected:_ ${midLine(clip(scenario.expected, 300))}`,
     ].join("\n");
     if (length + block.length + 2 > VERIFY_PLAN_SECTION_LIMIT) {
       const left = plan.scenarios.length - i;
@@ -1135,12 +1145,12 @@ function renderUsage(usage: readonly ProviderUsage[]): string | undefined {
       estimate(entry.costUsd, escapeDollar),
     ];
     if (entry.authorCredential !== true) {
-      details.push(entry.payer === undefined ? "payer unknown" : inline(clip(entry.payer, 50)));
+      details.push(entry.payer === undefined ? "payer unknown" : midLine(clip(entry.payer, 50)));
     }
     if (entry.limitHits > 0) details.push(count(entry.limitHits, "limit hit"));
     if (entry.fallbacks > 0) details.push(count(entry.fallbacks, "fallback"));
     const name =
-      entry.authorCredential === true ? "author's credential" : inline(clip(entry.providerId, 50));
+      entry.authorCredential === true ? "author's credential" : midLine(clip(entry.providerId, 50));
     return `${name} (${details.join(", ")})`;
   });
   if (usage.length > USAGE_LIMIT) parts.push(`${usage.length - USAGE_LIMIT} more`);
@@ -1199,7 +1209,7 @@ function renderCiSignals(input: SummaryInput): string | undefined {
       signal.path === undefined
         ? ""
         : ` (${codeSpan(clip(signal.path, 120))}${signal.line === undefined ? "" : `:${signal.line}`})`;
-    return `${codeSpan(clip(signal.name, 80))} ${inline(clip(signal.state, 40))}${where}`;
+    return `${codeSpan(clip(signal.name, 80))} ${midLine(clip(signal.state, 40))}${where}`;
   });
   if (signals.length > shown.length) parts.push(`${signals.length - shown.length} more`);
   const known = new Set(signals.map((signal) => signal.name));
@@ -1227,12 +1237,9 @@ function hasWalkthrough(input: SummaryInput): boolean {
 
 /**
  * The walkthrough (NIC-1641): its summary as one line of prose, then a table of area, files and
- * what changed. Model text is escaped with `inline`, code spans included: a code span would keep
- * a `</details>` or `<!--` raw, and end `trimBotCommentBody`'s strip early. Paths are code
- * (`codeSpan`). The block opens expanded; `trimBotCommentBody` in @lgtmoose/pipeline drops it
- * from the comments later reviews read, as it does every `<details>` block of ours. Not covered:
- * a PR file path that itself holds `</details>` or `<!--` is raw inside its code span, as in the
- * Files table, so it can still end that strip early.
+ * what changed. Model text is escaped with `inline`, code spans included. Paths are code
+ * (`codeSpan`). The block opens expanded; `trimOwnComment` drops it from the comments later
+ * reviews read, as it does the summary's other `<details>` blocks.
  */
 function renderWalkthrough(walkthrough: Walkthrough): string {
   const lines = ["<details open>", "<summary>Walkthrough</summary>", ""];
@@ -1248,7 +1255,7 @@ function renderWalkthrough(walkthrough: Walkthrough): string {
       const more = group.files.length - WALKTHROUGH_FILES_SHOWN;
       if (more > 0) files.push(`and ${more} more`);
       lines.push(
-        `| ${inline(clip(group.area, WALKTHROUGH_CELL))} | ${files.join(", ")} | ${inline(clip(group.change, WALKTHROUGH_CELL))} |`,
+        `| ${midLine(clip(group.area, WALKTHROUGH_CELL))} | ${files.join(", ")} | ${midLine(clip(group.change, WALKTHROUGH_CELL))} |`,
       );
     }
     if (groups.length > WALKTHROUGH_ROWS) {
@@ -1272,7 +1279,7 @@ function renderAt(
   }
   sections.push(renderChanges(input, ctx, detail));
   sections.push(renderStatus(input));
-  for (const notice of input.notices ?? []) sections.push(`_${inline(clip(notice, 300))}_`);
+  for (const notice of input.notices ?? []) sections.push(`_${midLine(clip(notice, 300))}_`);
   const ci = renderCiSignals(input);
   if (ci !== undefined) sections.push(ci);
   const retired = renderShadowRetired(input.shadowRetired, input.commandHandle);
@@ -1348,8 +1355,8 @@ function cutToFit(text: string, max: number): string {
  * hidden markers: the poster finds the comment to edit by the ID it stored, and the same data
  * always gives the same comment. Untrusted text (the walkthrough, paths, finding titles,
  * lockfile notes, ticket titles) is escaped so it can't add HTML, links, images or mentions;
- * code spans in finding titles stay code, the walkthrough's are escaped so its `<details>`
- * block's strip can't end early, and paths are shown as code.
+ * code spans in finding titles stay code, the walkthrough's are escaped, and paths are shown as
+ * code. `trimOwnComment` knows the `<details>` blocks here by their opening lines.
  *
  * The comment stays under GitHub's limit: when it's too long, the walkthrough, per-file rows and
  * findings list are dropped in turn, and the comment says what was left out.

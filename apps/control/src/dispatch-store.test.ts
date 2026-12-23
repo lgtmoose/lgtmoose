@@ -519,6 +519,12 @@ describe("the wait for CI (NIC-1078)", () => {
 
     const reconciled = await drizzleReconcileStore(db).checksWaits?.("ACME/shop");
     expect(reconciled?.get(70)).toEqual({ headSha: B, since: T3, state: "pending" });
+    // One that holds a command says so (NIC-2113).
+    const request = { command: { kind: "review" as const, actor: "lead" }, labels: [] };
+    await waits.wait("acme/shop", 70, B, "pending", T3, request);
+    expect((await drizzleReconcileStore(db).checksWaits?.("acme/shop"))?.get(70)).toMatchObject({
+      asked: true,
+    });
 
     await waits.clear("acme/shop", 70);
     expect(await waits.get("acme/shop", 70)).toBeUndefined();

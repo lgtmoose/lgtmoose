@@ -17,9 +17,15 @@ const MAX_FRONT_MATTER = 4096;
 const MAX_GLOBS = 50;
 const MAX_GLOB_LENGTH = 200;
 
-// A `globs:` value or list item that starts with `*`, `{` or `!`, which plain YAML can't hold
+/**
+ * The keys that name a file's globs: `globs` in `.cursor/rules/`, `paths` in `.claude/rules/` and
+ * `applyTo` in `.github/instructions/`. Each is a comma-separated string or a list.
+ */
+const GLOB_KEYS = ["globs", "paths", "applyTo"] as const;
+
+// A `globs:`, `paths:` or `applyTo:` value or list item that starts with `*`, `{` or `!`, which plain YAML can't hold
 // unquoted. Rule files are written that way (`globs: **/*.ts`), so it's quoted first.
-const UNQUOTED_GLOB = /^(globs:|[ \t]*-)[ \t]+((?:[*{]|!(?!!)).*)$/gm;
+const UNQUOTED_GLOB = /^((?:globs|paths|applyTo):|[ \t]*-)[ \t]+((?:[*{]|!(?!!)).*)$/gm;
 
 /** Splits a comma-separated list of globs, but not inside braces. Undefined when they don't pair. */
 function splitGlobs(list: string): string[] | undefined {
@@ -62,9 +68,39 @@ function isUsableGlob(glob: string): boolean {
 /** A path with a dot folder that isn't at the root, such as `packages/a/.cursor/rules/x.mdc`. */
 const NESTED_DOT_FOLDER = /\/\.[^/]+\//;
 
+/** The front matter's keys. Undefined when there is none, or it can't be read. */
+function readFrontMatter(text: string): Record<string, unknown> | undefined {
+  const front = splitFrontMatter(text)?.front;
+  if (front === undefined || front.length > MAX_FRONT_MATTER) return undefined;
+  const quoted = front.replace(
+    UNQUOTED_GLOB,
+    (_line, key: string, value: string) => `${key} ${JSON.stringify(value.replace(/\s#.*$/, ""))}`,
+  );
+  try {
+    const doc = parseDocument(quoted, { logLevel: "error" });
+    if (doc.errors.length > 0) return undefined;
+    const data: unknown = doc.toJS({ maxAliasCount: 20 });
+    return typeof data === "object" && data !== null
+      ? (data as Record<string, unknown>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
- * The globs a rule file's front matter limits it to: a comma-separated string or a list under
- * `globs`. Undefined when the file applies everywhere: it has no front matter or no globs, it
+ * Whether a `*.instructions.md` file says `excludeAgent: "code-review"`: it isn't for reviews.
+ * Any other value, or front matter that can't be read, keeps the file.
+ */
+export function isExcludedFromReview(path: string, text: string): boolean {
+  return (
+    path.endsWith(".instructions.md") && readFrontMatter(text)?.["excludeAgent"] === "code-review"
+  );
+}
+
+/**
+ * The globs a rule file's front matter limits it to, under any of `GLOB_KEYS`; with more than one
+ * key, all their globs. In `paths`, a glob with no slash matches at any depth. Undefined when the file applies everywhere: it has no front matter or no globs, it
  * says `alwaysApply: true`, or any of it can't be read or used. So a mistake sends the file to
  * more batches, never to fewer. A file with only a `description` applies everywhere too: its
  * editor lets the model decide from the description, and there's no such step here. So does a
@@ -72,28 +108,19 @@ const NESTED_DOT_FOLDER = /\/\.[^/]+\//;
  */
 export function frontMatterGlobs(path: string, text: string): string[] | undefined {
   if (NESTED_DOT_FOLDER.test(path)) return undefined;
-  const front = splitFrontMatter(text)?.front;
-  if (front === undefined || front.length > MAX_FRONT_MATTER) return undefined;
-  const quoted = front.replace(
-    UNQUOTED_GLOB,
-    (_line, key: string, value: string) => `${key} ${JSON.stringify(value.replace(/\s#.*$/, ""))}`,
-  );
-  let data: unknown;
-  try {
-    const doc = parseDocument(quoted, { logLevel: "error" });
-    if (doc.errors.length > 0) return undefined;
-    data = doc.toJS({ maxAliasCount: 20 });
-  } catch {
-    return undefined;
-  }
-  if (typeof data !== "object" || data === null) return undefined;
-  const { globs: value, alwaysApply = false } = data as { globs?: unknown; alwaysApply?: unknown };
+  const data = readFrontMatter(text);
+  if (data === undefined) return undefined;
+  const { alwaysApply = false } = data;
   if (alwaysApply !== false) return undefined;
   const globs: string[] = [];
-  for (const entry of Array.isArray(value) ? (value as unknown[]) : [value]) {
-    const split = typeof entry === "string" ? splitGlobs(entry) : undefined;
-    if (split === undefined || !split.every(isUsableGlob)) return undefined;
-    globs.push(...split);
+  for (const key of GLOB_KEYS.filter((name) => Object.hasOwn(data, name))) {
+    const value = data[key];
+    for (const entry of Array.isArray(value) ? (value as unknown[]) : [value]) {
+      const split = typeof entry === "string" ? splitGlobs(entry) : undefined;
+      if (split === undefined || !split.every(isUsableGlob)) return undefined;
+      const anyDepth = (glob: string) => key === "paths" && !/^!|\//.test(glob);
+      globs.push(...split.map((glob) => (anyDepth(glob) ? `**/${glob}` : glob)));
+    }
   }
   return globs.length === 0 || globs.length > MAX_GLOBS ? undefined : globs;
 }

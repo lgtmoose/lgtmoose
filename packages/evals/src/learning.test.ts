@@ -299,6 +299,14 @@ describe("learning eval pieces", () => {
       expect(next.measuredAt).toBe(new Date(0).toISOString());
     });
 
+    it("keeps the previous rate and model when the run had no learning report (NIC-1865)", () => {
+      const recallOnly = buildReport([], "sonnet", new Date(0));
+      const next = baselineFrom(recallOnly, previous);
+      expect(next).toMatchObject({ learningRepeatRate: 1, learningModel: "haiku" });
+      expect(next.measuredAt).toBe(new Date(0).toISOString());
+      expect(baselineFrom(recallOnly, noRate)).not.toHaveProperty("learningRepeatRate");
+    });
+
     it("takes the run's rate and model when it had enough repeat chances", () => {
       const next = baselineFrom(run(1, MIN_LEARNING_REPEAT_CHANCES), previous);
       expect(next).toMatchObject({

@@ -9,6 +9,8 @@ export interface GitHubClientOptions {
   userAgent?: string;
   /** Gives up on a request after this long (an AbortSignal timeout). No limit by default. */
   timeoutMs?: number;
+  /** Once aborted, stops the request being sent and sends no more. */
+  signal?: AbortSignal;
 }
 
 /** GitHub said no. `githubMessage` is GitHub's short reason; it never holds the token. */
@@ -49,6 +51,7 @@ export class GitHubClient {
   private readonly fetchFn: typeof fetch;
   private readonly userAgent: string;
   private readonly timeoutMs: number | undefined;
+  private readonly signal: AbortSignal | undefined;
 
   constructor(options: GitHubClientOptions) {
     this.apiUrl = (options.apiUrl ?? "https://api.github.com").replace(/\/+$/, "");
@@ -56,6 +59,7 @@ export class GitHubClient {
     this.fetchFn = options.fetch ?? fetch;
     this.userAgent = options.userAgent ?? "lgtmoose";
     this.timeoutMs = options.timeoutMs;
+    this.signal = options.signal;
   }
 
   /**
@@ -79,6 +83,10 @@ export class GitHubClient {
 
   private async send<T>(method: string, url: string, path: string, body?: object): Promise<T> {
     const token = await this.token();
+    const signals = [
+      ...(this.timeoutMs === undefined ? [] : [AbortSignal.timeout(this.timeoutMs)]),
+      ...(this.signal === undefined ? [] : [this.signal]),
+    ];
     const response = await this.fetchFn(url, {
       method,
       headers: {
@@ -89,7 +97,7 @@ export class GitHubClient {
         ...(body === undefined ? {} : { "content-type": "application/json" }),
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      ...(this.timeoutMs === undefined ? {} : { signal: AbortSignal.timeout(this.timeoutMs) }),
+      ...(signals.length === 0 ? {} : { signal: AbortSignal.any(signals) }),
     });
     if (!response.ok) {
       const reply = (await response.json().catch(() => ({}))) as { message?: unknown };

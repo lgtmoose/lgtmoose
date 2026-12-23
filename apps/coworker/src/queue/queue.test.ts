@@ -95,6 +95,24 @@ describe("plan", () => {
     ]);
   });
 
+  it("orders Slack messages by when they were written, so one delivered late isn't newer (NIC-2066)", () => {
+    const late = turn("1700000000.000200", 9);
+    const newer = turn("1700000000.000300", 5);
+    expect(plan([q("a", late)], [run(newer)], limits)).toEqual([
+      { kind: "drop", id: "a", reason: "superseded" },
+    ]);
+    expect(plan([q("a", late), q("b", newer)], [], limits)).toEqual([
+      { kind: "drop", id: "a", reason: "superseded" },
+      { kind: "start", id: "b" },
+    ]);
+    // Teams ids aren't read as times.
+    const teams = (id: string, second: number) => turn(id, second, { platform: "teams" });
+    expect(plan([q("a", teams("1", 9))], [run(teams("2", 5))], limits)).toContainEqual({
+      kind: "start",
+      id: "a",
+    });
+  });
+
   it("never starts a turn older than the one running", () => {
     expect(plan([q("a", turn("m1", 1))], [run(turn("m2", 2))], limits)).toEqual([
       { kind: "drop", id: "a", reason: "superseded" },

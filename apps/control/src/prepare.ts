@@ -35,7 +35,9 @@ import {
 import type { Repo } from "@lgtmoose/git";
 import {
   batchInputSchema,
+  invalidBaseConfigSummary,
   prepareReview,
+  REPO_CONFIG_PATH,
   runKeys,
   WALKTHROUGH_TIMEOUT_MS,
   walkthroughPrompt,
@@ -113,7 +115,8 @@ import {
 import { z } from "zod";
 import { readOutcome } from "./outcomes.js";
 import { firstSharedFor } from "./env.js";
-import type { ControlDeps, FindingRecord } from "./ports.js";
+import type { ControlDeps, FindingRecord, RunRecord } from "./ports.js";
+import { gateReviewDone } from "./full-before-approval.js";
 import { endCheckRun, startCheckRun } from "./check-run-lifecycle.js";
 import { inline } from "@lgtmoose/summary";
 import { JUDGE_REPLY_MARKER, type PendingReply } from "./replies.js";
@@ -337,6 +340,13 @@ export interface RunManifest {
    * author's budget kept it back.
    */
   walkthrough?: { index: number };
+  /**
+   * The verification plan's and walkthrough's batches the spend plan reserved and prepare then
+   * left out, with no room on the author's credentials (NIC-1671). They never run, so the
+   * reconciler doesn't settle them (`settleStaleSpend`), and the verifier doesn't reuse their
+   * indices. Left out when there are none.
+   */
+  authorBudgetLeftOut?: number[];
   /**
    * Our open findings the new commits may have fixed, checked again in one batch after the
    * explains' (NIC-1120). The post step closes the ones it shows are fixed.
@@ -979,6 +989,15 @@ function promptsFrom(from: PreparedReview, into: PreparedReview): PreparedReview
 
 type RunGitHub = Awaited<ReturnType<ControlDeps["github"]>>;
 
+/** The App's slug, or undefined when it can't be read. */
+async function slugOf(github: { slug?: () => Promise<string> }): Promise<string | undefined> {
+  try {
+    return await github.slug?.();
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * The handle a check run or the summary names when it says how to use a command (NIC-1119): the
  * App's slug, or the deployment's first alias when the slug can't be read. Undefined when there's
@@ -988,13 +1007,7 @@ export async function commandHandle(
   deps: Pick<ControlDeps, "commandAliases">,
   github: { slug?: () => Promise<string> },
 ): Promise<string | undefined> {
-  try {
-    const slug = await github.slug?.();
-    if (slug !== undefined) return slug;
-  } catch {
-    // Falls back below.
-  }
-  return deps.commandAliases?.[0];
+  return (await slugOf(github)) ?? deps.commandAliases?.[0];
 }
 
 /**
@@ -1092,6 +1105,7 @@ async function gateOnCredentials(
       reviewedOnShared,
       ...(reviewedHead ? { reviewedHead: true } : {}),
       ...(!pushReviews && !reviewedOnShared && !reviewedHead ? { queuedOnceAdded: true } : {}),
+      ...(pr.draft === true ? { draft: true } : {}),
     });
     // Found by its marker and edited, so a PR has one, however many pushes it gets.
     const { id } = await github
@@ -1141,7 +1155,13 @@ async function gateOnCredentials(
     // Posted first, so a run turned away has said why, as far as GitHub let it.
     const check =
       posts === "all"
-        ? credentialsCheckRun(repoGate, pr.author, await commandHandle(deps, github), !pushReviews)
+        ? credentialsCheckRun(
+            repoGate,
+            pr.author,
+            await commandHandle(deps, github),
+            !pushReviews,
+            pr.draft === true,
+          )
         : undefined;
     if (check !== undefined) {
       await bestEffort("check run", () =>
@@ -1294,6 +1314,9 @@ async function dashboardOrigin(deps: ControlDeps, runId: string): Promise<string
  *   beside another run on the head (`conversationOnly`, NIC-1209) is one too, without a check
  *   run: the other run has the head's.
  *
+ * The approval gate's own full review is turned away too when its head was fully reviewed since it
+ * was queued (`gateReviewDone`, NIC-1738), or only answers when it has that duty.
+ *
  * Without a way to read the config (the CLI), every run reviews.
  */
 async function triggered(
@@ -1302,13 +1325,16 @@ async function triggered(
   queued: WorkflowJob,
   target: ReturnType<typeof jobTarget>,
   pr: PullRequest,
-  run: { runId: string; executionArn: string },
+  run: RunRecord & { executionArn: string },
   reviewedBefore: boolean,
   /**
    * Shows the run's check run in progress, once its trigger and the wait for CI let it review
    * (NIC-1755).
    */
-  showInProgress?: (gate: RepoConfig["gate"]) => Promise<void>,
+  showInProgress?: (
+    gate: Pick<RepoConfig["gate"], "check_run">,
+    invalidConfig?: string,
+  ) => Promise<void>,
 ): Promise<{
   mode: "review" | "conversation" | "skip";
   notices?: string[];
@@ -1329,9 +1355,20 @@ async function triggered(
 }> {
   const { runId, executionArn } = run;
   let job = queued;
-  const config = parseRepoConfigYaml(
-    await github.reader.fileAt?.(target, pr.baseSha, ".lgtmoose.yaml"),
-  );
+  const configAt = async (sha: string) => github.reader.fileAt?.(target, sha, REPO_CONFIG_PATH);
+  const configText = await configAt(pr.baseSha);
+  let config: RepoConfig;
+  try {
+    config = parseRepoConfigYaml(configText);
+  } catch (error) {
+    // The run fails, and its check run says why (NIC-2112), so it has to have one: `required`, as
+    // when `gate.check_run` can't be read. Not beside another run, which has the head's.
+    if (showInProgress !== undefined && job.conversationOnly !== true) {
+      const why = await invalidBaseConfigSummary(configText, () => configAt(pr.headSha));
+      await showInProgress({ check_run: "required" }, why);
+    }
+    throw error;
+  }
   const { gate: repoGate } = config;
   // Beside another run on the head (NIC-1209): it only answers, so it neither reviews nor waits
   // for CI, and leaves the head's check run to that run.
@@ -1346,15 +1383,34 @@ async function triggered(
   const conversation = job.requested === "replies" || job.requested === "explain";
   const pull = { owner: target.owner, repo: target.repo, pull: target.number };
   // A finished check is about the head, not a PR event: on a PR that isn't open, is a draft or
-  // carries the skip label, it starts nothing (the gateway checks those for PR events).
+  // carries the skip label, it starts nothing (the gateway checks those for PR events). On a draft,
+  // it still resumes a review someone asked for, which waited for these checks (NIC-2113).
+  const asked = job.requested === "review" || job.requested === "full_review";
   if (
     job.kind === "pr_checks" &&
-    (pr.state !== "open" || pr.draft === true || (pr.labels ?? []).includes(SKIP_LABEL))
+    (pr.state !== "open" || (pr.draft === true && !asked) || (pr.labels ?? []).includes(SKIP_LABEL))
   ) {
     // Turned away, not superseded: nothing newer stopped it (NIC-1221).
     await deps.runs.turnAwayRun(runId, "not_a_trigger");
     deps.log("not triggered", { runId, reason: "the PR isn't one to review" });
     return { mode: "skip", gate: repoGate };
+  }
+  // Before its trigger and the wait for CI, whose check runs would replace the full review's.
+  if (await gateReviewDone(deps, github.reader, target, job, run, pr.headSha)) {
+    // Its own wait for CI is over, or each check that finishes would start it again. One that
+    // also holds a review someone asked for stays, for that review's run.
+    const wait = await deps.checksWaits?.get(job.repo, job.prNumber);
+    if (
+      wait?.headSha === pr.headSha &&
+      wait.request?.command === undefined &&
+      (wait.request?.labels ?? []).length === 0
+    ) {
+      await deps.checksWaits?.clear(job.repo, job.prNumber);
+    }
+    const answers = await answersInstead(deps, job, executionArn);
+    if (!answers) await deps.runs.turnAwayRun(runId, "full_review_done");
+    deps.log("not triggered", { runId, reason: "the head has its full review", answers });
+    return { mode: answers ? "conversation" : "skip", gate: repoGate };
   }
   // A review someone asked for starts the automatic-review count over, including when it then
   // waits for CI. The head is remembered so the run CI releases can be left out of the count
@@ -1707,7 +1763,7 @@ export async function prepare(
   settings: PrepareSettings,
 ): Promise<PrepareOutput> {
   const output = await prepareRun(deps, job, executionArn, settings);
-  if (output.superseded) await endCheckRun(deps, output.runId, "not_reviewed");
+  if (output.superseded) await endCheckRun(deps, { runId: output.runId }, "not_reviewed");
   return output;
 }
 
@@ -1774,6 +1830,15 @@ async function prepareRun(
   // It takes no replies or explains: those are left to the runs that answer them.
   const planAsked = job.requested === "verify_plan";
   if (planAsked && job.conversationOnly !== true) job = { ...job, conversationOnly: true };
+  // On a draft, a reply or an `explain` never reviews commits nobody asked about (NIC-2113): on a
+  // ready PR it's gated as a push, but a draft's pushes start nothing.
+  if (
+    pr.draft === true &&
+    (job.requested === "replies" || job.requested === "explain") &&
+    lastReviewed !== pr.headSha
+  ) {
+    job = { ...job, conversationOnly: true };
+  }
   const noPlan = (why: string) =>
     planAsked ? planNotMade(deps, github, target, pr.headSha, run.runId, why) : Promise.resolve();
   // A bot's or a fork's PR the access gate skips: before its trigger, which could post a check
@@ -1796,8 +1861,17 @@ async function prepareRun(
   const showInProgress =
     planAsked || answersReviewedHead
       ? undefined
-      : (gate: RepoConfig["gate"]) =>
-          startCheckRun(deps, github, run.runId, job.installationId, checkPull, pr.headSha, gate);
+      : (gate: Pick<RepoConfig["gate"], "check_run">, invalidConfig?: string) =>
+          startCheckRun(
+            deps,
+            github,
+            run.runId,
+            job.installationId,
+            checkPull,
+            pr.headSha,
+            gate,
+            invalidConfig,
+          );
   const {
     mode,
     notices,
@@ -1810,7 +1884,7 @@ async function prepareRun(
     job,
     target,
     pr,
-    { runId: run.runId, executionArn },
+    { ...run, executionArn },
     lastReviewed !== undefined,
     showInProgress,
   );
@@ -2142,6 +2216,7 @@ async function prepareRun(
         target.githubCommentId === undefined ? [] : [target.githubCommentId],
       ) ?? [];
     let recheckIds = commentsOf(rechecking);
+    const slug = await slugOf(github);
     const review = (hidden: readonly number[]) =>
       prepareReview(
         {
@@ -2166,10 +2241,13 @@ async function prepareRun(
         {
           reviewed,
           resumed,
+          // Those runs drop the review batches below.
+          relatedCode: !conversationOnly && !claimsOnly,
           hiddenThreads: new Set([...repliedThreads(replied), ...fixedIds, ...hidden]),
           ...(deps.defaultRulepacks === undefined
             ? {}
             : { defaultRulepacks: deps.defaultRulepacks }),
+          ...(slug === undefined ? {} : { ownLogin: `${slug}[bot]` }),
         },
       );
     const planned = await review(recheckIds);
@@ -2711,6 +2789,7 @@ async function prepareRun(
         : 0;
     let keptPlan = planBatch !== undefined && spent.runs(planBatch.index) ? planBatch : undefined;
     let planPerson: PersonBatch | undefined;
+    const authorBudgetLeftOut: number[] = [];
     if (keptPlan !== undefined) {
       const who = personForBatch(person, pr.author, "plan", undefined, !access.legacy);
       if (who !== undefined) {
@@ -2719,6 +2798,7 @@ async function prepareRun(
           deps.log("verification plan left out: no room on the author's credentials", {
             runId: run.runId,
           });
+          authorBudgetLeftOut.push(keptPlan.index);
           keptPlan = undefined;
         } else {
           planPerson = fits.person;
@@ -2761,6 +2841,7 @@ async function prepareRun(
         : planPersonalBatch(walker, eventsLeft, verifierBatches(walker));
     if (keptWalkthrough !== undefined && walker !== undefined && walks === undefined) {
       deps.log("walkthrough left out: no room on the author's credentials", { runId: run.runId });
+      authorBudgetLeftOut.push(keptWalkthrough.index);
       keptWalkthrough = undefined;
     }
     if (keptWalkthrough !== undefined) {
@@ -2838,6 +2919,7 @@ async function prepareRun(
       ...(planJob === undefined ? {} : { verifyPlan: planJob }),
       ...(planSkipped === undefined ? {} : { verifyPlanSkipped: planSkipped }),
       ...(keptWalkthrough === undefined ? {} : { walkthrough: { index: keptWalkthrough.index } }),
+      ...(authorBudgetLeftOut.length === 0 ? {} : { authorBudgetLeftOut }),
       ...(waiting.size === 0
         ? {}
         : {

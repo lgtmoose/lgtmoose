@@ -1,3 +1,4 @@
+import type { EffortLevel } from "@lgtmoose/config";
 import {
   AgentSdkHarness,
   ClaudeCodeHarness,
@@ -18,6 +19,8 @@ export interface HarnessSetup {
   env: Env;
   /** The provider's binary, when it isn't the default on PATH. */
   binaryPath?: string;
+  /** Codex's effort, on every tier. Unset keeps its defaults. The other providers ignore it. */
+  codexEffort?: EffortLevel;
 }
 
 /** A provider the evals can run: a harness, how to tell it has a credential, its default model. */
@@ -88,6 +91,15 @@ export const EVAL_PROVIDERS: Readonly<Record<string, EvalProvider>> = {
         transcripts: setup.transcripts,
         env: setup.env,
         ...(setup.binaryPath === undefined ? {} : { binaryPath: setup.binaryPath }),
+        ...(setup.codexEffort === undefined
+          ? {}
+          : {
+              effort: {
+                fast: setup.codexEffort,
+                standard: setup.codexEffort,
+                deep: setup.codexEffort,
+              },
+            }),
       }),
   },
   "grok-build": {

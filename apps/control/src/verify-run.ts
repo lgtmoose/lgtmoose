@@ -13,7 +13,7 @@ import {
   type VerifyRunsPolicy,
 } from "@lgtmoose/config";
 import { globMatcher } from "@lgtmoose/planner";
-import { codeText, inline } from "@lgtmoose/summary";
+import { codeText, midLine } from "@lgtmoose/summary";
 import type { PullInfo } from "./conversation.js";
 import { NotAFile } from "./repo-config.js";
 
@@ -178,7 +178,7 @@ export async function verifyRunCommand(request: VerifyRunRequest): Promise<Verif
   if (baseRef === undefined || branchTip === undefined || blockAt === undefined) {
     return cantRead();
   }
-  const base = inline(baseRef);
+  const base = midLine(baseRef);
   const files = await changedFiles(request);
   const editsConfig = changesRepoConfig(files);
   // Every refusal from here on, the block read or not, says the PR's own `.lgtmoose.yaml` doesn't count.
@@ -221,7 +221,7 @@ export async function verifyRunCommand(request: VerifyRunRequest): Promise<Verif
     );
   }
   if (defaultBranch !== baseRef) {
-    const where = `default branch ${inline(defaultBranch)}`;
+    const where = `default branch ${midLine(defaultBranch)}`;
     let allowed: Awaited<ReturnType<typeof defaultBranchAllows>>;
     try {
       allowed = await defaultBranchAllows(branchTip, blockAt, defaultBranch, baseRef);

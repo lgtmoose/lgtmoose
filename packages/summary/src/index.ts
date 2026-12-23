@@ -8,6 +8,7 @@ export {
   MAX_MARKER_LENGTH,
   SUMMARY_MARKER_ROOM,
   VERIFY_PLAN_SECTION_LIMIT,
+  moreReasonsText,
   openFindingsText,
   renderFailedChecks,
   renderGuardedHeld,
@@ -26,6 +27,7 @@ export {
   type TicketCoverage,
   type TicketCoverageLevel,
 } from "./render.js";
+export { trimOwnComment } from "./own-comment.js";
 export {
   syncStatusLabel,
   type LabelClient,
@@ -38,6 +40,7 @@ export {
   codeText,
   htmlText,
   inline,
+  midLine,
   inlineWithCode,
   link,
   paragraphs,

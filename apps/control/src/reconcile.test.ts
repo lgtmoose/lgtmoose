@@ -1113,6 +1113,51 @@ describe("PRs out of review", () => {
   });
 });
 
+describe("reconcile: drafts (NIC-2113)", () => {
+  it("queues the decision of a ready PR held as a draft, within the lookback window", async () => {
+    const { deps, sent } = setup({
+      pulls: [
+        pull(),
+        pull({ number: 8, draft: true }),
+        pull({ number: 9, updatedAt: "2026-11-01T10:00:00Z" }),
+      ],
+      records: new Map([7, 8, 9].map((n) => [n, recorded({ id: `pr-${n}` })])),
+    });
+    deps.store.heldAsDraft = async (_repo, numbers) => new Map(numbers.map((n) => [n, HEAD]));
+    await reconcile(deps);
+    expect(sent.map(({ job }) => job)).toMatchObject([
+      { kind: "pr_ready", prNumber: 7, headSha: HEAD },
+    ]);
+  });
+
+  it("queues that decision for a bot's PR too, and nothing else for one", async () => {
+    // Recorded at an older head: a person's PR would get a missed-head review.
+    const { deps, sent } = setup({
+      pulls: [7, 8].map((number) => pull({ number, authorIsBot: true, author: "agent[bot]" })),
+      records: new Map([7, 8].map((n) => [n, recorded({ headSha: OLD, lastReviewedSha: OLD })])),
+    });
+    deps.store.heldAsDraft = async () => new Map([[7, HEAD]]);
+    expect(await reconcile(deps)).toMatchObject({ openPullRequests: 0, missedHeads: 0, errors: 0 });
+    expect(sent.map(({ job }) => job)).toMatchObject([
+      { kind: "pr_ready", prNumber: 7, headSha: HEAD, actor: "agent[bot]" },
+    ]);
+  });
+
+  it("checks again only a draft's wait for CI that someone's command holds", async () => {
+    for (const asked of [true, false]) {
+      const { deps, sent } = setup({
+        pulls: [pull({ draft: true })],
+        records: new Map([[7, recorded({ lastReviewedSha: OLD })]]),
+      });
+      const wait = { headSha: HEAD, since: new Date("2026-11-14T10:00:00Z"), state: "pending" };
+      deps.store.checksWaits = async () => new Map([[7, asked ? { ...wait, asked } : wait]]);
+      // The missed head itself is never queued, and the PR isn't counted.
+      expect(await reconcile(deps)).toMatchObject({ openPullRequests: 0, missedHeads: 0 });
+      expect(sent.map(({ job }) => job.kind)).toEqual(asked ? ["pr_checks"] : []);
+    }
+  });
+});
+
 // NIC-1659: a PR the approval gate holds (NIC-1643) gets its full review without a command.
 describe("reconcile: full reviews the approval gate waits for", () => {
   const DELIVERY = reconcileDeliveryId(`acme/shop#7@${HEAD}:full_for_approval`);

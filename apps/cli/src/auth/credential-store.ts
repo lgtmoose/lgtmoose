@@ -11,21 +11,19 @@ import {
   UpdateSecretCommand,
 } from "@aws-sdk/client-secrets-manager";
 import {
+  DEFINITE_CLIENT_ERRORS,
   PROVIDER_CREDENTIAL_KIND,
   PROVIDER_CREDENTIAL_TAGS,
   PROVIDER_SECRET_PREFIX,
   SECRET_NAMES,
-  type AuthMethod,
-  type Harness,
-} from "@lgtmoose/config";
-import {
   awsError,
   awsMessage,
   awsReason,
-  DEFINITE_CLIENT_ERRORS,
   errorName,
   isScheduledForDeletion,
-} from "../aws-errors.js";
+  type AuthMethod,
+  type Harness,
+} from "@lgtmoose/config";
 
 /** What a provider credential is for. Stored as tags, never with the value. */
 export interface CredentialLabel {

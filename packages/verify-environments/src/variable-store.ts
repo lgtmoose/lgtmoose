@@ -8,11 +8,15 @@ import {
   PutParameterCommand,
 } from "@aws-sdk/client-ssm";
 import {
+  CLI_CREDENTIALS_HINT,
   SECRET_NAMES,
   VERIFY_ENVIRONMENT_KIND,
   VERIFY_ENVIRONMENT_NAME,
   VERIFY_ENVIRONMENT_TAGS,
   VERIFY_VARIABLE_NAME,
+  awsError,
+  errorName,
+  isScheduledForDeletion,
   verifyEnvironmentPrefix,
   verifySecretFile,
   verifySettingParameter,
@@ -20,7 +24,6 @@ import {
   verifySettingRepoPath,
   verifyVariablePrefix,
 } from "@lgtmoose/config";
-import { CLI_CREDENTIALS_HINT, awsError, errorName, isScheduledForDeletion } from "./aws-errors.js";
 import {
   storeSecret,
   type AwsVerifyEnvStoreOptions,

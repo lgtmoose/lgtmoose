@@ -2,22 +2,31 @@ import { PGlite } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
 import {
   dispatchedExecutions,
+  hasPendingPriorityQueueWork,
   listQueuedPriorityEntries,
   priorityReviewQueue,
   pullRequests,
   tenantPoolAllowances,
   tenants,
+  tryAcquirePoolDispatchSlot,
   upsertTenantPoolAllowance,
   withTenant,
   type Database,
 } from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
-import type { CheckRunInput, Poster, QueuedCheckRunInput } from "@lgtmoose/poster";
+import {
+  GitHubClient,
+  GitHubPoster,
+  type CloseCheckRunInput,
+  type Poster,
+  type QueuedCheckRunInput,
+} from "@lgtmoose/poster";
 import { and, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { drizzleRunStore } from "./aws.js";
+import { drizzleConversationStore } from "./conversation-aws.js";
 import { drizzleDispatchStore } from "./dispatch-aws.js";
 import { dispatch, type DispatchDeps, type DispatchJob } from "./dispatch.js";
 import {
@@ -60,18 +69,48 @@ function makeExecutions() {
 function makeFakePoster() {
   let nextCheckRunId = 100;
   const queuedCalls: { pull: unknown; input: QueuedCheckRunInput }[] = [];
-  const completedCalls: { pull: unknown; input: CheckRunInput }[] = [];
-  const poster: Pick<Poster, "upsertQueuedCheckRun" | "completeCheckRun"> = {
+  const closedCalls: { pull: unknown; input: CloseCheckRunInput }[] = [];
+  const poster: Pick<Poster, "upsertQueuedCheckRun" | "closeCheckRun"> = {
+    async closeCheckRun(pull, input) {
+      closedCalls.push({ pull, input });
+      return undefined;
+    },
     async upsertQueuedCheckRun(pull, input) {
       queuedCalls.push({ pull, input });
       return input.existingId ?? ++nextCheckRunId;
     },
-    async completeCheckRun(pull, input) {
-      completedCalls.push({ pull, input });
-      return input.existingId ?? ++nextCheckRunId;
-    },
   };
-  return { poster, queuedCalls, completedCalls };
+  return { poster, queuedCalls, closedCalls };
+}
+
+interface LiveCheckRun {
+  id: number;
+  status?: string;
+  conclusion?: string;
+  external_id?: string;
+  output?: { title?: string; text?: string };
+}
+
+/** A real poster on GitHub's check-runs endpoints for one commit, with each request's method. */
+function liveGitHub() {
+  const runs: LiveCheckRun[] = [];
+  const calls: string[] = [];
+  const github = { runs, calls, down: false };
+  const fetchFn = (async (url: string | URL | Request, init?: RequestInit) => {
+    const method = init?.method ?? "GET";
+    calls.push(method);
+    if (github.down) return new Response("{}", { status: 422 });
+    if (method === "GET") return Response.json({ check_runs: runs });
+    const id = Number(/check-runs\/(\d+)$/.exec(url as string)?.[1] ?? runs.length + 1);
+    const run = runs.find((candidate) => candidate.id === id) ?? { id };
+    if (!runs.includes(run)) runs.push(run);
+    const { output, ...fields } = JSON.parse(init?.body as string) as LiveCheckRun;
+    Object.assign(run, fields, { output: { ...run.output, ...output } });
+    if (run.status !== "completed") delete run.conclusion;
+    return Response.json(run);
+  }) as typeof fetch;
+  const poster = new GitHubPoster(new GitHubClient({ token: async () => "", fetch: fetchFn }));
+  return Object.assign(github, { poster });
 }
 
 function makeJob(overrides: Partial<DispatchJob> = {}): DispatchJob {
@@ -150,7 +189,7 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
     let nowMs = Date.parse("2026-12-11T15:00:00Z");
     const now = () => new Date(nowMs);
     const { executions, started } = makeExecutions();
-    const { poster, queuedCalls, completedCalls } = makeFakePoster();
+    const { poster, queuedCalls, closedCalls } = makeFakePoster();
 
     // Burst capacity starts at 1.0 -> first job admits immediately, excess jobs enter the 4-lane queue.
     await upsertTenantPoolAllowance(db as unknown as Database, {
@@ -262,7 +301,7 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
       queuedCalls.slice(callsBeforeRefresh).every((c) => c.input.existingId !== undefined),
     ).toBe(true);
 
-    // 4. Closing PR #4 cancels its queued bot entry and completes its check run as cancelled.
+    // 4. Closing PR #4 cancels its queued bot entry.
     const closed = await dispatch(
       deps,
       makeJob({
@@ -275,7 +314,7 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
     expect(closed).toMatchObject({ action: "stopped" });
 
     // 5. Refilling burst capacity + running refresher drains strictly Lane 1 -> Lane 2 -> Lane 3
-    //    and transitions dequeued check runs to `in_progress`, while completing canceled PR #4 as `cancelled`.
+    //    and transitions dequeued check runs to `in_progress`, while closing canceled PR #4's check run.
     await upsertTenantPoolAllowance(db as unknown as Database, {
       tenantId: TENANT_ID,
       now: now(),
@@ -296,7 +335,9 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
       TENANT_ID,
     );
     expect(drained.drained).toBe(3);
-    expect(completedCalls.some((c) => c.input.conclusion === "skipped")).toBe(true);
+    expect(closedCalls.map((c) => [c.pull, c.input.conclusion])).toEqual([
+      [{ owner: "acme", repo: "app", pull: 4 }, "action_required"],
+    ]);
 
     // Verify exact priority execution dispatch sequence: PR #1 (initial) -> PR #5 (Lane 1) -> PR #2 (Lane 2) -> PR #3 (Lane 3).
     const dispatchedPrs = started.map((s) => (s.input as { prNumber: number }).prNumber);
@@ -369,6 +410,1031 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
     expect(started.at(-1)?.input).toMatchObject({ fullForApproval: true, headSha: head });
   });
 
+  describe("a full review and a decision-only job at capacity (NIC-2122)", () => {
+    const TENANT_K = "99999999-9999-4999-8999-999999999999";
+    const OTHER = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const now = () => new Date("2026-12-11T18:00:00Z");
+    let prNumber = 400;
+    let head = "";
+    let deps: DispatchDeps;
+    let started: { name: string; input: unknown }[];
+
+    const capacity = (units: number) =>
+      upsertTenantPoolAllowance(db as unknown as Database, {
+        tenantId: TENANT_K,
+        now: now(),
+        monthlyUnitsLimit: 100,
+        burstBucketCapacity: 50,
+        burstBucketAvailable: units,
+        maxConcurrentRuns: 50,
+      });
+    const drain = () =>
+      refreshAndDrainTenantQueue(
+        {
+          db,
+          executions: deps.executions,
+          storeForTenant: (tenantId) => drizzleDispatchStore(db, now, tenantId),
+          posterForInstallation: async () => makeFakePoster().poster,
+          now,
+          log: () => undefined,
+        },
+        TENANT_K,
+      );
+    const ran = () => started.map(({ input }) => (input as DispatchJob).deliveryId);
+
+    beforeAll(async () => {
+      await (db as unknown as Database).insert(tenants).values({
+        id: TENANT_K,
+        githubInstallationId: 990,
+        login: "kilo",
+        accountType: "Organization",
+        plan: "pro",
+      });
+    });
+
+    // Executions left running count toward the other tests' global cap, and entries left queued
+    // would start in the next test.
+    afterEach(async () => {
+      for (const tenantId of [TENANT_K, OTHER]) {
+        await withTenant(db as unknown as Database, tenantId, async (tx) => {
+          await tx.delete(dispatchedExecutions).where(eq(dispatchedExecutions.tenantId, tenantId));
+          await tx.delete(priorityReviewQueue).where(eq(priorityReviewQueue.tenantId, tenantId));
+        });
+      }
+    });
+    const setPaused = (by: string | undefined) =>
+      drizzleConversationStore(db, now, TENANT_K).setPaused("acme/app", prNumber, by);
+
+    // A PR whose head was reviewed, on a tenant with no capacity left.
+    beforeEach(async () => {
+      prNumber += 1;
+      head = String(prNumber).padStart(40, "b");
+      const made = makeExecutions();
+      started = made.started;
+      deps = {
+        multiTenant: true,
+        resolveTenant: async () => ({ allowed: true, tenantId: TENANT_K, status: "active" }),
+        executions: made.executions,
+        store: drizzleDispatchStore(db, now),
+        storeForTenant: (tenantId) => drizzleDispatchStore(db, now, tenantId),
+        priorityQueue: drizzlePriorityQueuePort(db, { now, log: () => undefined }),
+        deadLetter: async () => undefined,
+        now,
+        log: () => undefined,
+      };
+      await capacity(10);
+      const first = await dispatch(deps, job("push", {}));
+      if (first.action !== "started") throw new Error("expected started");
+      const runs = drizzleRunStore(db, now, TENANT_K);
+      const run = await runs.startRun({
+        installationId: 990,
+        repo: "acme/app",
+        number: prNumber,
+        author: "alice",
+        headSha: head,
+        baseSha: "0".repeat(40),
+        executionArn: first.executionArn,
+      });
+      await runs.succeedRun(run.runId, {
+        filesDone: 1,
+        costUsd: undefined,
+        headSha: head,
+        statusLabel: undefined,
+        summaryCommentId: undefined,
+      });
+      await made.executions.stop(first.executionArn);
+      started.length = 0;
+      await capacity(0);
+    });
+
+    const job = (deliveryId: string, more: Partial<DispatchJob>) =>
+      makeJob({
+        kind: "pr_updated",
+        prNumber,
+        installationId: 990,
+        headSha: head,
+        eventAt: "2026-12-11T15:00:01Z",
+        deliveryId: `${deliveryId}-${prNumber}`,
+        ...more,
+      });
+    const fullReview = () => job("full", { requested: "full_review", actor: "bob" });
+    const decisions: [string, () => DispatchJob][] = [
+      [
+        "a verify result",
+        () =>
+          job("decision", {
+            requested: "review",
+            claimsOnly: true,
+            verifySettled: true,
+            // As `decideAfterVerifyRun` queues it.
+            eventAt: "1970-01-01T00:00:00Z",
+          }),
+      ],
+      ["an override", () => job("decision", { requested: "review", claimsOnly: true })],
+      ["replies", () => job("decision", { requested: "replies" })],
+    ];
+
+    it.each(decisions)("runs the full review when %s is queued after it", async (_, decision) => {
+      expect(await dispatch(deps, fullReview())).toMatchObject({ action: "queued" });
+      expect(await dispatch(deps, decision())).toMatchObject({ action: "queued" });
+      await capacity(10);
+      await drain();
+      expect(ran()).toEqual([`full-${prNumber}`]);
+      expect(started[0]?.input).toMatchObject({ requested: "full_review", actor: "bob" });
+    });
+
+    it.each(decisions)("runs the full review when %s starts at once", async (_, decision) => {
+      expect(await dispatch(deps, fullReview())).toMatchObject({ action: "queued" });
+      await capacity(10);
+      expect(await dispatch(deps, decision())).toMatchObject({ action: "retried" });
+      await drain();
+      expect(ran()).toEqual([`decision-${prNumber}`, `full-${prNumber}`]);
+    });
+
+    it.each(decisions)("runs only the full review when it follows %s", async (_, decision) => {
+      for (const units of [0, 10]) {
+        await capacity(0);
+        started.length = 0;
+        const full = { ...fullReview(), deliveryId: `full-${units}-${prNumber}` };
+        const earlier = decision();
+        const queuedFirst = { ...earlier, deliveryId: `decision-${units}-${prNumber}` };
+        expect(await dispatch(deps, queuedFirst)).toMatchObject({ action: "queued" });
+        await capacity(units);
+        await dispatch(deps, full);
+        await capacity(10);
+        await drain();
+        expect(ran()).toEqual([full.deliveryId]);
+        await deps.executions.stop(deps.executions.arnOf(started[0]!.name), "done");
+      }
+    });
+
+    const next = () => head.replace(/^b/, "c");
+    const push = (more: Partial<DispatchJob> = {}) =>
+      job("next", { headSha: next(), actor: "carol", eventAt: "2026-12-11T15:00:02Z", ...more });
+    const inputs = () => started.map(({ input }) => input);
+    const rows = () =>
+      withTenant(db as unknown as Database, TENANT_K, (tx) =>
+        tx
+          .select()
+          .from(priorityReviewQueue)
+          .where(
+            and(
+              eq(priorityReviewQueue.tenantId, TENANT_K),
+              eq(priorityReviewQueue.prNumber, prNumber),
+              eq(priorityReviewQueue.status, "queued"),
+            ),
+          ),
+      );
+
+    describe("a push while a request is queued (NIC-2123)", () => {
+      it.each([
+        ["starts at once", 10],
+        ["is queued", 0],
+      ])("carries on the full review, once, when it %s", async (_, units) => {
+        await dispatch(deps, fullReview());
+        await capacity(units);
+        await dispatch(deps, push());
+        await dispatch(deps, push());
+        if (units === 0) {
+          // It counts toward who asked, not who pushed.
+          expect(await rows()).toMatchObject([{ lane: 1, actor: "bob", headSha: next() }]);
+        }
+        await capacity(10);
+        // Delivered again as there's capacity, before the queue drains.
+        await dispatch(deps, push());
+        await drain();
+        expect(inputs()).toEqual([
+          expect.objectContaining({ headSha: next(), requested: "full_review", actor: "bob" }),
+        ]);
+        // The command, delivered again.
+        await dispatch(deps, fullReview());
+        await drain();
+        expect(started).toHaveLength(1);
+      });
+
+      it("carries on what a queued push carries: its command, labels and replies' duty", async () => {
+        await dispatch(deps, job("replies", { requested: "replies" }));
+        await dispatch(deps, push());
+        const label = { kind: "pr_labeled", label: "ship", headSha: next() } as const;
+        await dispatch(deps, job("label", { ...label, eventAt: "2026-12-11T15:00:03Z" }));
+        await dispatch(deps, {
+          ...job("bug", { ...label, label: "bug", eventAt: "2026-12-11T15:00:03Z" }),
+          actor: "dave",
+        });
+        const third = head.replace(/^b/, "d");
+        const later = { headSha: third, eventAt: "2026-12-11T15:00:04Z" };
+        await dispatch(deps, { ...push(later), deliveryId: "third" });
+        await capacity(10);
+        await drain();
+        expect(inputs()).toEqual([
+          expect.objectContaining({ headSha: third, answersConversation: true }),
+        ]);
+        expect(started[0]?.input).toMatchObject({
+          carriedLabels: [
+            { label: "ship", actor: "alice" },
+            { label: "bug", actor: "dave" },
+          ],
+        });
+        expect(started[0]?.input).not.toHaveProperty("requested");
+      });
+
+      it.each(decisions.slice(0, 2))("asks for no review for %s", async (_, decision) => {
+        await dispatch(deps, decision());
+        await dispatch(deps, push());
+        await capacity(10);
+        await drain();
+        expect(started).toHaveLength(1);
+        expect(started[0]?.input).toMatchObject({ headSha: next(), actor: "carol" });
+        expect(started[0]?.input).not.toHaveProperty("requested");
+      });
+
+      it("carries nothing on a paused PR, and leaves the request for the first push once resumed", async () => {
+        await dispatch(deps, fullReview());
+        await setPaused("bob");
+        expect(await dispatch(deps, push())).toEqual({ action: "paused" });
+        expect(await rows()).toMatchObject([{ headSha: head, actor: "bob" }]);
+        await setPaused(undefined);
+        const third = head.replace(/^b/, "d");
+        const later = { headSha: third, eventAt: "2026-12-11T15:00:04Z" };
+        await dispatch(deps, { ...push(later), deliveryId: "third" });
+        expect(await rows()).toMatchObject([{ headSha: third, actor: "bob" }]);
+      });
+
+      it("asks for nothing when the PR was closed and opened again", async () => {
+        await dispatch(deps, fullReview());
+        await dispatch(deps, push({ kind: "pr_closed" }));
+        await dispatch(deps, push({ kind: "pr_opened", eventAt: "2026-12-11T15:00:05Z" }));
+        const [row] = await rows();
+        expect(row?.jobPayload).not.toHaveProperty("requested");
+      });
+
+      it("takes nothing from another tenant's PR of the same name", async () => {
+        await (db as unknown as Database)
+          .insert(tenants)
+          .values({
+            id: OTHER,
+            githubInstallationId: 991,
+            login: "lima",
+            accountType: "Organization",
+            plan: "pro",
+          })
+          .onConflictDoNothing();
+        await dispatch(deps, fullReview());
+        const theirs: DispatchDeps = {
+          ...deps,
+          resolveTenant: async () => ({ allowed: true, tenantId: OTHER, status: "active" }),
+        };
+        await upsertTenantPoolAllowance(db as unknown as Database, {
+          tenantId: OTHER,
+          now: now(),
+          monthlyUnitsLimit: 100,
+          burstBucketCapacity: 50,
+          burstBucketAvailable: 10,
+          maxConcurrentRuns: 50,
+        });
+        await dispatch(theirs, push({ installationId: 991 }));
+        expect(started).toHaveLength(1);
+        expect(started[0]?.input).not.toHaveProperty("requested");
+        expect(await rows()).toMatchObject([{ headSha: head, actor: "bob" }]);
+      });
+    });
+
+    describe("what a job for the same head does to a queued one (NIC-2124)", () => {
+      it.each([
+        ["starts at once", 10],
+        ["is queued", 0],
+      ])("runs the full review alone when a review that %s follows it", async (_, units) => {
+        const at = { headSha: next(), eventAt: "2026-12-11T15:00:02Z" };
+        await dispatch(deps, { ...fullReview(), ...at });
+        await capacity(units);
+        await dispatch(deps, job("review", { requested: "review", ...at }));
+        await capacity(10);
+        await drain();
+        expect(inputs()).toEqual([
+          expect.objectContaining({ requested: "full_review", actor: "bob" }),
+        ]);
+      });
+
+      it("counts a replaced entry toward who asked last", async () => {
+        await dispatch(deps, decisions[0]![1]());
+        await dispatch(deps, fullReview());
+        expect(await rows()).toMatchObject([{ actor: "bob" }]);
+      });
+
+      it.each(decisions.slice(0, 2))(
+        "still decides again when replies follow %s",
+        async (_, decision) => {
+          await dispatch(deps, decision());
+          await dispatch(deps, job("replies", { requested: "replies" }));
+          await capacity(10);
+          await drain();
+          expect(ran()).toEqual([`decision-${prNumber}`]);
+        },
+      );
+
+      it("still decides again when replies that start at once follow a verify result", async () => {
+        await dispatch(deps, decisions[0]![1]());
+        await capacity(10);
+        await dispatch(deps, job("replies", { requested: "replies" }));
+        await drain();
+        expect(ran()).toEqual([`replies-${prNumber}`, `decision-${prNumber}`]);
+      });
+
+      const at = () => ({ headSha: next(), eventAt: "2026-12-11T15:00:02Z" });
+      const label = (more: Partial<DispatchJob> = {}) =>
+        job("label", { kind: "pr_labeled", label: "bug", actor: "dave", ...at(), ...more });
+      const review = () => job("review", { requested: "review", ...at() });
+      const bug = { carriedLabels: [{ label: "bug", actor: "dave" }] };
+      const queuedBefore: [string, () => DispatchJob[], object][] = [
+        ["a push", () => [push()], { kind: "pr_updated", actor: "carol" }],
+        ["an opened PR", () => [push({ kind: "pr_opened" })], { kind: "pr_opened" }],
+        ["a review", () => [review()], { requested: "review" }],
+        ["a full review", () => [{ ...fullReview(), ...at() }], { requested: "full_review" }],
+        [
+          "a push that carries a full review",
+          () => [fullReview(), push()],
+          { requested: "full_review", actor: "bob" },
+        ],
+        [
+          "replies",
+          () => [job("replies", { requested: "replies", ...at() })],
+          { requested: "replies" },
+        ],
+      ];
+
+      it.each(queuedBefore.flatMap((row) => [10, 0].map((units) => [...row, units] as const)))(
+        "adds a label to %s queued for the head, and runs that once",
+        async (_, before, runs, units) => {
+          for (const earlier of before()) await dispatch(deps, earlier);
+          await capacity(units);
+          await dispatch(deps, label());
+          await dispatch(deps, label());
+          await capacity(10);
+          await drain();
+          await dispatch(deps, label());
+          await dispatch(deps, before().at(-1)!);
+          await drain();
+          expect(inputs()).toEqual([expect.objectContaining({ ...runs, ...bug })]);
+        },
+      );
+
+      it("runs a label on a paused PR in place of a push queued before", async () => {
+        await dispatch(deps, push());
+        await setPaused("bob");
+        await capacity(10);
+        await dispatch(deps, label());
+        await drain();
+        expect(ran()).toEqual([`label-${prNumber}`]);
+      });
+
+      it("leaves a queued push alone when a bot adds a label", async () => {
+        await dispatch(deps, push());
+        await dispatch(deps, label({ actor: "some[bot]", botActor: true }));
+        await capacity(10);
+        await dispatch(deps, label({ actor: "some[bot]", botActor: true }));
+        await drain();
+        expect(inputs()).toEqual([expect.objectContaining({ kind: "pr_updated", actor: "carol" })]);
+      });
+
+      it.each([
+        ["a push", () => push(), { kind: "pr_updated" }],
+        [
+          "replies",
+          () => job("replies", { requested: "replies", ...at() }),
+          { requested: "replies" },
+        ],
+      ])("adds a queued label to %s", async (_, later, runs) => {
+        await dispatch(deps, label());
+        await dispatch(deps, later());
+        await capacity(10);
+        await drain();
+        expect(inputs()).toEqual([expect.objectContaining({ ...runs, ...bug })]);
+      });
+    });
+  });
+
+  describe("a dequeued review's check run (NIC-1758, NIC-1760)", () => {
+    const TENANT_D = "55555555-5555-4555-8555-555555555555";
+    const now = () => new Date("2026-12-11T18:00:00Z");
+    let store: ReturnType<typeof drizzleDispatchStore>;
+    let runs: ReturnType<typeof drizzleRunStore>;
+
+    beforeAll(async () => {
+      await (db as unknown as Database).insert(tenants).values({
+        id: TENANT_D,
+        githubInstallationId: 555,
+        login: "delta",
+        accountType: "Organization",
+        plan: "pro",
+      });
+      await upsertTenantPoolAllowance(db as unknown as Database, {
+        tenantId: TENANT_D,
+        now: now(),
+        monthlyUnitsLimit: 50,
+        burstBucketCapacity: 20,
+        burstBucketAvailable: 20,
+        maxConcurrentRuns: 20,
+      });
+      store = drizzleDispatchStore(db, now, TENANT_D);
+      runs = drizzleRunStore(db, now, TENANT_D);
+    });
+
+    // Nothing left for the other tests' passes over every tenant.
+    afterAll(() =>
+      withTenant(db as unknown as Database, TENANT_D, (tx) =>
+        tx.delete(priorityReviewQueue).where(eq(priorityReviewQueue.tenantId, TENANT_D)),
+      ),
+    );
+
+    const headOf = (prNumber: number) => String(prNumber).padStart(40, "d");
+    const enqueue = (
+      prNumber: number,
+      lane = 3,
+      status: "queued" | "dispatched" = "queued",
+      headSha = headOf(prNumber),
+    ) =>
+      withTenant(db as unknown as Database, TENANT_D, (tx) =>
+        tx.insert(priorityReviewQueue).values({
+          tenantId: TENANT_D,
+          lane,
+          status,
+          installationId: 555,
+          repo: "acme/app",
+          prNumber,
+          headSha,
+          actor: "alice",
+          deliveryId: `d-${prNumber}`,
+          jobPayload: {
+            ...makeJob({ prNumber, installationId: 555, headSha }),
+            __executionName: `run-${prNumber}`,
+          },
+        }),
+      );
+    const drain = (
+      executions: ReturnType<typeof makeExecutions>["executions"],
+      poster: ReturnType<typeof makeFakePoster>["poster"],
+      onSignal: (signal?: AbortSignal) => void = () => undefined,
+    ) =>
+      refreshAndDrainTenantQueue(
+        {
+          db,
+          executions,
+          storeForTenant: () => store,
+          posterForInstallation: async (_id, signal) => {
+            if (signal !== undefined) onSignal(signal);
+            return poster;
+          },
+          dequeueUpdateMs: 1000,
+          now,
+          log: () => undefined,
+        },
+        TENANT_D,
+      );
+    const run = (prNumber: number, executionArn: string) =>
+      runs.startRun({
+        installationId: 555,
+        repo: "acme/app",
+        number: prNumber,
+        author: "alice",
+        headSha: headOf(prNumber),
+        baseSha: "0".repeat(40),
+        executionArn,
+      });
+    const record = (prNumber: number, executionArn: string, headSha = headOf(prNumber)) =>
+      store.record("acme/app", prNumber, {
+        executionArn,
+        headSha,
+        eventAt: now(),
+      });
+
+    it("sets it in progress before the execution starts, so nothing undoes the run's takeover", async () => {
+      const { executions } = makeExecutions();
+      const { poster, queuedCalls, closedCalls } = makeFakePoster();
+      const start = executions.start.bind(executions);
+      const before: number[] = [];
+      executions.start = async (name, input) => {
+        before.push(queuedCalls.length);
+        return start(name, input);
+      };
+      await enqueue(50);
+      expect(await drain(executions, poster)).toMatchObject({ drained: 1 });
+      expect(before).toEqual([1]);
+      expect(queuedCalls.map((call) => call.input.status)).toEqual(["in_progress"]);
+      expect(closedCalls).toEqual([]);
+    });
+
+    it("starts the review when the check run can't be updated", async () => {
+      const { executions, started } = makeExecutions();
+      await enqueue(51);
+      const poster = {
+        ...makeFakePoster().poster,
+        upsertQueuedCheckRun: async () => {
+          throw new Error("GitHub 502");
+        },
+      };
+      expect(await drain(executions, poster)).toMatchObject({ drained: 1, errors: 0 });
+      expect(started).toHaveLength(1);
+    });
+
+    it("starts the review when the check run's update hangs, and stops that update", async () => {
+      const { executions, started } = makeExecutions();
+      await enqueue(56);
+      let signal: AbortSignal | undefined;
+      const poster = {
+        ...makeFakePoster().poster,
+        upsertQueuedCheckRun: () => new Promise<number>(() => undefined),
+      };
+      const counts = await drain(executions, poster, (given) => (signal = given));
+      expect(counts).toMatchObject({ drained: 1, errors: 0 });
+      expect(started).toHaveLength(1);
+      // Aborted before the start: no request goes out after it.
+      expect(signal?.aborted).toBe(true);
+    });
+
+    it("closes it when the execution doesn't start", async () => {
+      const { executions } = makeExecutions();
+      const { poster, closedCalls } = makeFakePoster();
+      executions.start = async () => {
+        throw new Error("throttled");
+      };
+      await enqueue(52);
+      expect(await drain(executions, poster)).toMatchObject({ drained: 0, errors: 1 });
+      // Started, though the call threw: its run closes the check run.
+      executions.start = async (name) => {
+        const status = executions.status.bind(executions);
+        const arn = executions.arnOf(name);
+        executions.status = async (asked) => (asked === arn ? "RUNNING" : status(asked));
+        throw new Error("timed out");
+      };
+      await enqueue(55);
+      await drain(executions, poster);
+      executions.start = async () => ({ started: false });
+      await enqueue(53);
+      expect(await drain(executions, poster)).toMatchObject({ drained: 0 });
+      expect(closedCalls.map((call) => call.input)).toMatchObject(
+        [52, 53].map((pr) => ({
+          headSha: headOf(pr),
+          conclusion: "action_required",
+          queued: true,
+        })),
+      );
+      expect(JSON.stringify(closedCalls)).not.toContain("arn:");
+    });
+
+    it("names the head an ended run left only once no other review of it is running or queued", async () => {
+      const left = { installationId: 555, repo: "acme/app", pull: 54, headSha: headOf(54) };
+      const asked = async (executionArn: string) => runs.headLeftByQueue?.({ executionArn });
+      await record(54, "arn:one");
+      const one = await run(54, "arn:one");
+      // The queue never had the head.
+      expect(await asked("arn:one")).toBeUndefined();
+      await enqueue(54, 3, "dispatched");
+      expect(await asked("arn:one")).toEqual(left);
+      expect(await runs.headLeftByQueue?.({ runId: one.runId })).toEqual(left);
+      expect(await asked("arn:unknown")).toBeUndefined();
+
+      // Another execution for the head, before and once it has a run.
+      await record(54, "arn:two");
+      expect(await asked("arn:one")).toBeUndefined();
+      const two = await run(54, "arn:two");
+      expect(await asked("arn:one")).toBeUndefined();
+      // The last one to end closes it.
+      await runs.turnAwayRun(one.runId, "checks");
+      expect(await asked("arn:two")).toEqual(left);
+      await runs.turnAwayRun(two.runId, "checks");
+      expect(await asked("arn:one")).toEqual(left);
+
+      await enqueue(54, 1);
+      expect(await asked("arn:one")).toBeUndefined();
+    });
+
+    it("counts a review of the same commit on another PR", async () => {
+      const sha = headOf(57);
+      const asked = async () => runs.headLeftByQueue?.({ executionArn: "arn:main" });
+      await record(57, "arn:main");
+      await enqueue(57, 3, "dispatched");
+      expect(await asked()).toMatchObject({
+        pull: 57,
+      });
+      await record(58, "arn:release", sha);
+      expect(await asked()).toBeUndefined();
+      await store.markStopped("arn:release");
+      expect(await asked()).toMatchObject({
+        pull: 57,
+      });
+      await enqueue(58, 3, "queued", sha);
+      expect(await asked()).toBeUndefined();
+    });
+  });
+
+  describe("a check run another review or a cancel reaches (NIC-2090, NIC-2091)", () => {
+    const TENANT_G = "88888888-8888-4888-8888-888888888888";
+    const now = () => new Date("2026-12-11T18:00:00Z");
+    let store: ReturnType<typeof drizzleDispatchStore>;
+    let runs: ReturnType<typeof drizzleRunStore>;
+    let sha = "";
+    let prNumber = 200;
+    const pull = () => ({ owner: "acme", repo: "app", pull: prNumber });
+
+    beforeAll(async () => {
+      await (db as unknown as Database).insert(tenants).values({
+        id: TENANT_G,
+        githubInstallationId: 668,
+        login: "golf",
+        accountType: "Organization",
+        plan: "pro",
+      });
+      await upsertTenantPoolAllowance(db as unknown as Database, {
+        tenantId: TENANT_G,
+        now: now(),
+        monthlyUnitsLimit: 50,
+        burstBucketCapacity: 20,
+        burstBucketAvailable: 20,
+        maxConcurrentRuns: 20,
+      });
+      store = drizzleDispatchStore(db, now, TENANT_G);
+      runs = drizzleRunStore(db, now, TENANT_G);
+    });
+    const clear = () =>
+      withTenant(db as unknown as Database, TENANT_G, (tx) =>
+        tx.delete(priorityReviewQueue).where(eq(priorityReviewQueue.tenantId, TENANT_G)),
+      );
+    beforeEach(async () => {
+      await clear();
+      prNumber += 2;
+      sha = String(prNumber).padStart(40, "e");
+    });
+    afterAll(clear);
+
+    const enqueue = (onPull = prNumber, lane = 3) =>
+      withTenant(db as unknown as Database, TENANT_G, (tx) =>
+        tx.insert(priorityReviewQueue).values({
+          tenantId: TENANT_G,
+          lane,
+          installationId: 668,
+          repo: "acme/app",
+          prNumber: onPull,
+          headSha: sha,
+          actor: "alice",
+          deliveryId: `e-${onPull}-${lane}`,
+          jobPayload: {
+            ...makeJob({ prNumber: onPull, installationId: 668, headSha: sha }),
+            __executionName: `queued-${onPull}`,
+          },
+        }),
+      );
+    const cancel = (reason: string, onPull = prNumber, at = now()) =>
+      drizzlePriorityQueuePort(db, { now: () => at }).cancelForPr?.({
+        tenantId: TENANT_G,
+        repo: "acme/app",
+        prNumber: onPull,
+        reason,
+      });
+    /** One queue pass; without `slots`, queued entries stay queued. Returns its requests. */
+    const pass = async (
+      github: Pick<ReturnType<typeof liveGitHub>, "calls"> & { poster: Poster },
+      options: Partial<Parameters<typeof refreshAndDrainTenantQueue>[0]> & { slots?: number } = {},
+    ) => {
+      const { slots = 0, ...rest } = options;
+      github.calls.length = 0;
+      const counts = await refreshAndDrainTenantQueue(
+        {
+          db,
+          executions: makeExecutions().executions,
+          storeForTenant: () => store,
+          posterForInstallation: async () => github.poster,
+          now,
+          log: () => undefined,
+          refreshIntervalMs: 0,
+          maxGlobalConcurrentRuns: slots,
+          ...rest,
+        },
+        TENANT_G,
+      );
+      return { counts, calls: [...github.calls] };
+    };
+    /** Another execution for the commit, admitted directly, on this PR or another. */
+    const dispatchDirectly = (onPull = prNumber) =>
+      store.record("acme/app", onPull, {
+        executionArn: `arn:direct-${onPull}`,
+        headSha: sha,
+        eventAt: now(),
+      });
+    const decide = async (github: ReturnType<typeof liveGitHub>) => {
+      await github.poster.startCheckRun(pull(), {
+        headSha: sha,
+        externalId: "run-1",
+        title: "Reviewing",
+        summary: "…",
+      });
+      await github.poster.completeCheckRun(pull(), {
+        headSha: sha,
+        externalId: "run-1",
+        conclusion: "success",
+        title: "Approved",
+        summary: "…",
+        annotations: [],
+      });
+    };
+    const DECIDED = { status: "completed", conclusion: "success", external_id: "run-1" };
+
+    it("never passes while a command's review of the head runs, nor when that decides nothing", async () => {
+      const github = liveGitHub();
+      await enqueue();
+      await pass(github);
+      await dispatchDirectly();
+      await cancel(`superseded by ${sha}`);
+      expect((await pass(github)).calls).toEqual([]);
+      expect(github.runs).toMatchObject([{ status: "queued" }]);
+
+      // Its end closes it, by the gate at the base.
+      const ended = { executionArn: `arn:direct-${prNumber}` };
+      expect(await runs.headLeftByQueue?.(ended)).toMatchObject({ pull: prNumber, headSha: sha });
+      // Stopped with no step left to run, the next pass does.
+      await store.markStopped(ended.executionArn);
+      expect((await pass(github)).calls).toEqual(["GET", "PATCH"]);
+      expect(github.runs).toMatchObject([
+        {
+          status: "completed",
+          conclusion: "action_required",
+          output: { title: "Removed from priority queue" },
+        },
+      ]);
+      // Closed once: later passes, and later runs on the head, have nothing left to close.
+      expect((await pass(github)).calls).toEqual([]);
+      expect(await runs.headLeftByQueue?.(ended)).toBeUndefined();
+    });
+
+    it("goes by the gate at the base for a PR closed on the head", async () => {
+      for (const [gate, conclusion] of [
+        ["required", "action_required"],
+        ["optional", "neutral"],
+        ["off", "neutral"],
+      ] as const) {
+        const github = liveGitHub();
+        await enqueue();
+        await pass(github);
+        await cancel("pull_request_closed");
+        const reader = {
+          pull: async () => ({ baseSha: "0".repeat(40) }) as never,
+          fileAt: async () => `gate:\n  check_run: ${gate}\n`,
+        };
+        await pass(github, { readerForInstallation: async () => reader });
+        expect(github.runs, gate).toMatchObject([{ status: "completed", conclusion }]);
+      }
+    });
+
+    it("keeps a decision when the entry that opened the check run is canceled", async () => {
+      const github = liveGitHub();
+      await enqueue();
+      await pass(github);
+      await dispatchDirectly();
+      await decide(github);
+      await cancel(`superseded by ${sha}`);
+      await store.markStopped(`arn:direct-${prNumber}`);
+      await pass(github);
+      expect(github.runs).toHaveLength(1);
+      expect(github.runs).toMatchObject([DECIDED]);
+    });
+
+    it("leaves it to a queued review of the same commit on another PR", async () => {
+      const github = liveGitHub();
+      await enqueue();
+      await enqueue(prNumber + 1);
+      await pass(github);
+      await cancel("pull_request_closed");
+      await pass(github);
+      expect(github.runs).toMatchObject([{ status: "queued" }]);
+    });
+
+    it("closes it in a later pass when GitHub fails or hangs, without failing the pass", async () => {
+      const github = liveGitHub();
+      await enqueue();
+      await pass(github);
+      await cancel("pull_request_closed");
+      github.down = true;
+      expect((await pass(github)).counts).toMatchObject({ errors: 0 });
+      // A request that never ends, whatever the signal says (the installation token's): the pass
+      // goes on, and stops before the next entry.
+      github.down = false;
+      await enqueue(prNumber + 1);
+      await pass(github);
+      await cancel("pull_request_closed", prNumber + 1);
+      let asked = 0;
+      const hung = () => {
+        asked += 1;
+        return new Promise<never>(() => undefined);
+      };
+      const late = await pass(github, { posterForInstallation: hung, dequeueUpdateMs: 50 });
+      expect(late.counts).toMatchObject({ errors: 0 });
+      expect(asked).toBe(1);
+      expect(github.runs).toMatchObject([{ status: "queued" }]);
+      await pass(github);
+      expect(github.runs).toMatchObject([{ conclusion: "action_required" }]);
+    });
+
+    it("closes the newest first, and gives up on one a day after it was canceled", async () => {
+      const github = liveGitHub();
+      const hoursAgo = (hours: number) => new Date(now().getTime() - hours * 3_600_000);
+      const shas: string[] = [];
+      for (const index of [0, 1, 2]) {
+        sha = String(index).padStart(40, "7");
+        shas.push(sha);
+        await enqueue(prNumber + index);
+      }
+      await pass(github);
+      for (const [index, hours] of [25, 2, 1].entries()) {
+        await cancel("pull_request_closed", prNumber + index, hoursAgo(hours));
+      }
+      const close = vi.spyOn(github.poster, "closeCheckRun");
+      github.down = true;
+      await pass(github);
+      expect(close.mock.calls.map(([, input]) => input.headSha)).toEqual([shas[2], shas[1]]);
+
+      // The failed try didn't make them any newer.
+      const pending = (hours: number) =>
+        hasPendingPriorityQueueWork(db as unknown as Database, TENANT_G, hoursAgo(-hours));
+      expect([await pending(22.5), await pending(23.5)]).toEqual([true, false]);
+      expect((await pass(github, { now: () => hoursAgo(-23.5) })).calls).toEqual([]);
+      github.down = false;
+      await pass(github);
+      expect(github.runs.map((run) => run.status)).toEqual(["queued", "completed", "completed"]);
+    });
+
+    it("keeps another review's decision when it refreshes or dequeues an entry", async () => {
+      for (const [slots, status] of [
+        [0, "queued"],
+        [20, "in_progress"],
+      ] as const) {
+        await clear();
+        sha = String(slots).padStart(40, sha);
+        const github = liveGitHub();
+        await enqueue();
+        expect((await pass(github)).calls).toEqual(["GET", "POST"]);
+        // Nothing else reviewed the commit: updated by its ID, with no look-up.
+        expect((await pass(github)).calls).toEqual(["PATCH"]);
+        // On another PR with the same head.
+        await store.record("acme/app", prNumber + 1, {
+          executionArn: `arn:other-${sha}`,
+          headSha: sha,
+          eventAt: now(),
+        });
+        await decide(github);
+        await pass(github, { slots });
+        expect(github.runs).toHaveLength(2);
+        expect(github.runs).toMatchObject([
+          DECIDED,
+          { status, external_id: `lgtmoose-queue-${sha}` },
+        ]);
+      }
+    });
+  });
+
+  describe("an execution that fails before it has a run (NIC-2092)", () => {
+    const TENANT_E = "66666666-6666-4666-8666-666666666666";
+    const TENANT_F = "77777777-7777-4777-8777-777777777777";
+    const now = () => new Date("2026-12-11T18:00:00Z");
+    const database = () => db as unknown as Database;
+    const head = "e".repeat(40);
+
+    beforeAll(async () => {
+      for (const [id, githubInstallationId, login] of [
+        [TENANT_E, 666, "echo"],
+        [TENANT_F, 667, "foxtrot"],
+      ] as const) {
+        await database()
+          .insert(tenants)
+          .values({ id, githubInstallationId, login, accountType: "Organization", plan: "pro" });
+        await upsertTenantPoolAllowance(database(), {
+          tenantId: id,
+          now: now(),
+          monthlyUnitsLimit: 20,
+          burstBucketCapacity: 10,
+          burstBucketAvailable: 10,
+          maxConcurrentRuns: 1,
+        });
+      }
+    });
+
+    /** Takes the tenant's slot and records the execution, or says why there's none. */
+    const take = async (tenantId: string, executionArn: string, bypassPoolAllowance = false) => {
+      const slot = await tryAcquirePoolDispatchSlot(database(), {
+        tenantId,
+        repo: "acme/app",
+        actor: "alice",
+        units: 1,
+        now: now(),
+        bypassPoolAllowance,
+      });
+      if (!slot.acquired) return slot.reason;
+      await drizzleDispatchStore(db, now, tenantId).record("acme/app", 60, {
+        executionArn,
+        headSha: head,
+        eventAt: now(),
+        poolReservedUnits: slot.reservedUnits,
+        poolOverageUnits: slot.overageReservedUnits,
+        poolBillingPeriod: slot.snapshot.billingPeriod,
+      });
+      return "taken";
+    };
+    const allowance = (tenantId: string) =>
+      withTenant(database(), tenantId, async (tx) => {
+        const [row] = await tx
+          .select()
+          .from(tenantPoolAllowances)
+          .where(eq(tenantPoolAllowances.tenantId, tenantId));
+        return {
+          reserved: Number(row?.monthlyUnitsReserved),
+          burst: Number(row?.burstBucketAvailable),
+        };
+      });
+    const startRun = (runs: ReturnType<typeof drizzleRunStore>, executionArn: string) =>
+      runs.startRun({
+        installationId: 666,
+        repo: "acme/app",
+        number: 60,
+        author: "alice",
+        headSha: head,
+        baseSha: "0".repeat(40),
+        executionArn,
+      });
+
+    it("frees its slot and its units once, however often it fails, in its tenant only", async () => {
+      const runs = drizzleRunStore(db, now, TENANT_E);
+      expect(await take(TENANT_E, "arn:early:1")).toBe("taken");
+      expect(await take(TENANT_F, "arn:other:1")).toBe("taken");
+      // Still preparing: it holds the only slot.
+      expect(await take(TENANT_E, "arn:early:2")).toBe("concurrency_full");
+
+      // Another tenant's failure path doesn't reach it.
+      await drizzleRunStore(db, now, TENANT_F).failRun("arn:early:1", "States.TaskFailed");
+      expect(await take(TENANT_E, "arn:early:2")).toBe("concurrency_full");
+
+      await Promise.all([
+        runs.failRun("arn:early:1", "States.TaskFailed"),
+        runs.failRun("arn:early:1", "States.TaskFailed"),
+      ]);
+      expect(await allowance(TENANT_E)).toEqual({ reserved: 0, burst: 10 });
+      expect(await take(TENANT_E, "arn:early:2")).toBe("taken");
+      expect(await take(TENANT_F, "arn:other:2")).toBe("concurrency_full");
+
+      // Late, once the next review has the slot: that one's units and slot stay its own.
+      await runs.failRun("arn:early:1", "States.TaskFailed");
+      expect(await allowance(TENANT_E)).toEqual({ reserved: 1, burst: 9 });
+      expect(await take(TENANT_E, "arn:early:3")).toBe("concurrency_full");
+
+      // The dispatcher still finds it until its execution ends, to take over what it was asked.
+      const unstopped = await drizzleDispatchStore(db, now, TENANT_E).unstopped("acme/app", 60);
+      expect(unstopped.map(({ executionArn }) => executionArn)).toContain("arn:early:1");
+      await runs.failRun("arn:early:2", "States.TaskFailed");
+    });
+
+    it("keeps the slot of a run that settled its units and hasn't ended", async () => {
+      const runs = drizzleRunStore(db, now, TENANT_E);
+      expect(await take(TENANT_E, "arn:posting")).toBe("taken");
+      const { runId } = await startRun(runs, "arn:posting");
+      await runs.recordBatchCredentials!(runId, []);
+      expect(await allowance(TENANT_E)).toMatchObject({ reserved: 0 });
+      expect(await take(TENANT_E, "arn:next")).toBe("concurrency_full");
+      await runs.failRun("arn:posting", "States.TaskFailed");
+      expect(await take(TENANT_E, "arn:next")).toBe("taken");
+      await runs.failRun("arn:next", "States.TaskFailed");
+    });
+
+    it("frees the slot of a review on the tenant's own keys, which reserves no units", async () => {
+      const runs = drizzleRunStore(db, now, TENANT_E);
+      expect(await take(TENANT_E, "arn:byo:1", true)).toBe("taken");
+      expect(await take(TENANT_E, "arn:byo:2", true)).toBe("concurrency_full");
+      await runs.failRun("arn:byo:1", "States.TaskFailed");
+      expect(await take(TENANT_E, "arn:byo:2", true)).toBe("taken");
+      await runs.failRun("arn:byo:2", "States.TaskFailed");
+    });
+
+    it("lets a later run on the head close the queue's check run", async () => {
+      const runs = drizzleRunStore(db, now, TENANT_E);
+      await withTenant(database(), TENANT_E, (tx) =>
+        tx.insert(priorityReviewQueue).values({
+          tenantId: TENANT_E,
+          lane: 3,
+          status: "dispatched",
+          installationId: 666,
+          repo: "acme/app",
+          prNumber: 60,
+          headSha: head,
+          actor: "alice",
+          deliveryId: "e-60",
+          jobPayload: {},
+        }),
+      );
+      expect(await take(TENANT_E, "arn:gone")).toBe("taken");
+      await runs.failRun("arn:gone", "States.TaskFailed");
+      expect(await take(TENANT_E, "arn:later")).toBe("taken");
+      const { runId } = await startRun(runs, "arn:later");
+      await runs.turnAwayRun(runId, "checks");
+      expect(await runs.headLeftByQueue?.({ runId })).toMatchObject({ pull: 60, headSha: head });
+    });
+  });
+
   it("settles pool reservations on completion/BYO/failure/supersession without double-refunds and cancels stale same-head queue entries", async () => {
     const TENANT_B = "22222222-2222-4222-8222-222222222222";
     const TENANT_IDLE = "33333333-3333-4333-8333-333333333333";
@@ -403,7 +1469,7 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
     });
 
     const { executions, started } = makeExecutions();
-    const { poster, completedCalls } = makeFakePoster();
+    const { poster, closedCalls } = makeFakePoster();
     const dispatchStore = drizzleDispatchStore(db, now, TENANT_B);
     const runStore = drizzleRunStore(db, now, TENANT_B);
     const deps: DispatchDeps = {
@@ -594,6 +1660,7 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
         jobPayload: {},
         checkRunId: 999,
         canceledReason: "pr_99_closed_by_author",
+        updatedAt: now(),
       });
     });
 
@@ -620,12 +1687,10 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
       log: () => undefined,
     });
     // TENANT_IDLE had no work so only tenants with pending work were processed;
-    // canceled PR #99 closed with its own canceledReason.
-    expect(
-      completedCalls.some(
-        (c) => c.input.existingId === 999 && c.input.summary.includes("pr_99_closed_by_author"),
-      ),
-    ).toBe(true);
+    // canceled PR #99's check run is closed, short of passing a required check.
+    expect(closedCalls.map((c) => c.input)).toContainEqual(
+      expect.objectContaining({ headSha: "f".repeat(40), conclusion: "action_required" }),
+    );
     expect(refreshResult.errors).toBe(1);
 
     const exec14Rows = await withTenant(db as unknown as Database, TENANT_B, (tx) =>

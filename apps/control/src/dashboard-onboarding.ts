@@ -19,7 +19,7 @@ import { z } from "zod";
 import { BOOTSTRAP_DEFAULTS } from "./bootstrap.js";
 import type { Bootstrap, BootstrapStore } from "./bootstrap-store.js";
 import { json, randomToken, type DashboardResponse } from "./dashboard-http.js";
-import type { SettingsStore } from "./dashboard-settings.js";
+import { INTERNAL_SETTING_PREFIX, type SettingsStore } from "./dashboard-settings.js";
 import type { DashboardSession } from "./dashboard-store.js";
 
 /**
@@ -33,9 +33,9 @@ import type { DashboardSession } from "./dashboard-store.js";
 
 const MAX_BODY = 64 * 1024;
 const REPO_NAME = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
-const SETTING_REPOS_CONFIRMED = "onboarding.repos_confirmed";
-const SETTING_RULEPACKS = "onboarding.rulepacks";
-const SETTING_SAMPLE_REVIEW = "onboarding.sample_review";
+const SETTING_REPOS_CONFIRMED = `${INTERNAL_SETTING_PREFIX}repos_confirmed`;
+const SETTING_RULEPACKS = `${INTERNAL_SETTING_PREFIX}rulepacks`;
+const SETTING_SAMPLE_REVIEW = `${INTERNAL_SETTING_PREFIX}sample_review`;
 
 export const ONBOARDING_PATHS = {
   state: "/api/onboarding",
