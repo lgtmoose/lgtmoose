@@ -59,10 +59,12 @@ const LIST_PAGE = 500;
 /** The most `users.list` pages one listing reads. Slack allows about 20 a minute. */
 export const MAX_LIST_PAGES = 10;
 /**
- * A listing starts no page after this long, so a slow one leaves time to post the reply. When the
+ * A listing starts no page after this long, to leave time to post the reply. When the
  * whole list takes longer, the accounts on its later pages are never listed.
  */
 export const MAX_LIST_MS = 15_000;
+/** The code of a listing stopped at `MAX_LIST_MS`. A request that timed out has `timeout`. */
+const LIST_TOO_LONG = "list_too_long";
 /** How long to wait after a rate limit that didn't say. */
 const DEFAULT_RETRY_AFTER_S = 30;
 
@@ -97,7 +99,7 @@ export function createSlackUsers(call: SlackCall, options: SlackUsersOptions): S
     try {
       for await (const entry of listUsers(call, now)) listed.set(entry.user.id, entry);
     } catch (error) {
-      if (!(error instanceof SlackApiError) || error.code === "timeout") return;
+      if (!(error instanceof SlackApiError) || error.code === LIST_TOO_LONG) return;
       const wait = error.code === "ratelimited" ? (error.retryAfter ?? DEFAULT_RETRY_AFTER_S) : 0;
       listAgainAt = now() + wait * 1000;
     }
@@ -162,7 +164,7 @@ async function* listUsers(call: SlackCall, now: () => number): AsyncGenerator<Li
   let cursor: string | undefined;
   for (let page = 0; page < MAX_LIST_PAGES; page += 1) {
     const at = now();
-    if (at - started >= MAX_LIST_MS) throw new SlackApiError("users.list", "timeout");
+    if (at - started >= MAX_LIST_MS) throw new SlackApiError("users.list", LIST_TOO_LONG);
     const answer: { members?: unknown; response_metadata?: { next_cursor?: unknown } } = await call(
       "users.list",
       { limit: LIST_PAGE, ...(cursor === undefined ? {} : { cursor }) },

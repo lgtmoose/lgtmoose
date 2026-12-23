@@ -231,6 +231,19 @@ describe("a large channel (NIC-2062)", () => {
     expect(slackOf.count("users.list")).toBe(2);
   });
 
+  it("lists again at once after a request that timed out (NIC-2086)", async () => {
+    let calls = 0;
+    const slackOf = large(100, {
+      list: () => {
+        calls += 1;
+        if (calls === 1) throw new SlackApiError("users.list", "timeout");
+        return { ok: true, members: Array.from({ length: 100 }, (_, i) => slackOf.user(i)) };
+      },
+    });
+    await expect(slackOf.read()).rejects.toThrow("aren't in Slack's account list");
+    await expect(slackOf.read()).resolves.toHaveLength(100);
+  });
+
   it("stops a slow listing, keeping what it read (NIC-2086)", async () => {
     let clock = 0;
     const slackOf = large(60, {
