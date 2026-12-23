@@ -1317,6 +1317,23 @@ describe("runChatTurn", () => {
       }
     });
 
+    it("tells the model which sources couldn't be reached, once each (NIC-2243)", async () => {
+      const { systems, port } = recording();
+      await runChatTurn(
+        job,
+        deps({
+          model: port,
+          unconnected: async () => ["crm"],
+          // A source the asker hasn't connected fails to list too.
+          unanswered: () => ["crm", "linear"],
+        }),
+        live(),
+      );
+      expect(systems).toEqual([
+        `${withConnectNote("You are the coworker.", ["crm"])}\nThese sources couldn't be reached just now, so you have none of their tools: \`linear\`. If answering needs one of them, say that you couldn't reach it, and suggest trying again later.`,
+      ]);
+    });
+
     it("lists the tools once, before it reads the unconnected sources, and gives the model that list (NIC-1881)", async () => {
       const order: string[] = [];
       const offered: string[][] = [];

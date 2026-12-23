@@ -113,6 +113,10 @@ describe("the tool gateway", () => {
         detail: { source: "linear", error: "Error", code: 401 },
       },
     ]);
+    // The turn can name it (NIC-2243), when the run lists one of its tools.
+    expect(gateway.unanswered(run)).toEqual(["linear"]);
+    const other = { ...run, allowedTools: ["sentry__get_issue"] };
+    expect(gateway.unanswered(other)).toEqual([]);
   });
 
   describe("tools the run lists that the source can't offer (NIC-2225)", () => {

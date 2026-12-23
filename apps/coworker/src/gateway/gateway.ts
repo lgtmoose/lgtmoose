@@ -118,6 +118,15 @@ export interface GatewayConfig {
   readonly writes?: WriteHold;
 }
 
+/** The gateway with what a turn asks it besides the tools. */
+export interface TurnGateway extends ToolGateway {
+  /**
+   * The sources that failed when `listTools` last ran for this token, of those the run lists a
+   * tool of (NIC-2243). Empty before it ran.
+   */
+  unanswered(token: RunToken): readonly string[];
+}
+
 const SEPARATOR = "__";
 
 /** The most tool names one log line gives. */
@@ -158,7 +167,8 @@ const LISTABLE_TOOL = /^[a-z]+__[\w.-]{1,128}$/;
  * - a repeated call in one run gets the action already held, whatever its state, and hears
  *   what became of one that no longer waits.
  */
-export function createGateway(config: GatewayConfig): ToolGateway {
+export function createGateway(config: GatewayConfig): TurnGateway {
+  const unanswered = new WeakMap<RunToken, readonly string[]>();
   const now = config.now ?? (() => new Date());
   const sources = new Map(config.sources.map((source) => [source.name, source]));
   const excluded = new Set(config.excluded);
@@ -248,18 +258,25 @@ export function createGateway(config: GatewayConfig): ToolGateway {
           readTools(source, run, (tools) => reportUnusable(source, tools, run)),
         ),
       );
-      lists.forEach((list, index) => {
-        if (list.status === "rejected") {
-          log("coworker: a tool source failed to list its tools", {
-            source: config.sources[index]?.name,
-            ...errorKind(list.reason),
-          });
+      const failed: string[] = [];
+      config.sources.forEach(({ name }, index) => {
+        const list = lists[index];
+        if (list?.status !== "rejected") return;
+        log("coworker: a tool source failed to list its tools", {
+          source: name,
+          ...errorKind(list.reason),
+        });
+        if (run.allowedTools.some((tool) => tool.startsWith(`${name}${SEPARATOR}`))) {
+          failed.push(name);
         }
       });
+      unanswered.set(token, failed);
       return lists
         .flatMap((list) => (list.status === "fulfilled" ? list.value : []))
         .map(({ own: _own, ...tool }) => tool);
     },
+
+    unanswered: (token) => unanswered.get(token) ?? [],
 
     async call(token, call) {
       const run = await runFor(token);
