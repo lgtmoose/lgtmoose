@@ -1,7 +1,7 @@
 import { PGlite } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
 import { budgetsSchema } from "@lgtmoose/config";
-import { postgresSettings, settingEvents, settings } from "@lgtmoose/db";
+import { postgresSettings, settingEvents, settings, tenants } from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
 import { drizzleLearningStore } from "@lgtmoose/learnings";
 import { drizzle } from "drizzle-orm/pglite";
@@ -511,6 +511,84 @@ describe("provider settings (NIC-1469)", () => {
     const removed = await call(OWNER, "DELETE", "/api/settings/providers.gone.models.deep");
     expect(removed.status).toBe(200);
     expect(await db.select().from(settings)).toEqual([]);
+  });
+});
+
+describe("overrides ignored because their provider left the deploy file (NIC-1474)", () => {
+  const GONE = "providers.gone.models.deep";
+  const REASON = "provider not in deploy file";
+  const by = { updatedBy: "Olga", updatedAt: NOW };
+  const ignored = async (token: string, from: DashboardDeps = deps) => {
+    const response = await handleDashboardRequest(
+      from,
+      request("GET", "/api/settings", { headers: { [TOKEN_HEADER]: token } }),
+    );
+    expect(response.status).toBe(200);
+    return (JSON.parse(response.body) as { ignored?: unknown }).ignored;
+  };
+
+  it("lists each to an owner, apart from the settings, until it's unset", async () => {
+    const before = await listed(OWNER);
+    await db.insert(settings).values([
+      { key: GONE, value: "opus", ...by },
+      { key: "providers.claude-api.models.fast", value: "haiku", ...by },
+    ]);
+    expect(await ignored(OWNER)).toEqual([
+      { key: GONE, value: "opus", reason: REASON, updatedBy: "Olga", updatedAt: NOW.toISOString() },
+    ]);
+    // The settings' own entries stay as they were: the ignored one isn't among them.
+    expect((await listed(OWNER)).map(({ key }) => key)).toEqual(before.map(({ key }) => key));
+
+    expect((await call(OWNER, "DELETE", `/api/settings/${GONE}`)).status).toBe(200);
+    expect(await ignored(OWNER)).toEqual([]);
+    expect(await recorded()).toEqual([
+      { key: GONE, oldValue: "opus", newValue: null, changedBy: "Olga", source: "token" },
+    ]);
+  });
+
+  it("leaves them out for a member, who can't unset them", async () => {
+    await db.insert(settings).values([{ key: GONE, value: "opus", ...by }]);
+    expect(await ignored(MEMBER)).toBeUndefined();
+  });
+
+  it("isn't broken by a value or a key the current schema refuses", async () => {
+    await db.insert(settings).values([
+      // An id that names an `Object.prototype` member is still a provider the file doesn't have.
+      { key: "providers.constructor.effort.fast", value: { was: ["an object"] }, ...by },
+      { key: "providers.gone.effort.deep", value: "extreme", ...by },
+      // Not a setting's shape now, so its DELETE answers 404: not offered.
+      { key: "providers.Old_One.models.deep", value: "opus", ...by },
+      { key: "providers.gone.retired.deep", value: 1, ...by },
+      { key: "providers..models.deep\u001b[2J", value: 1, ...by },
+    ]);
+    expect(await ignored(OWNER)).toMatchObject([
+      { key: "providers.constructor.effort.fast", value: { was: ["an object"] } },
+      { key: "providers.gone.effort.deep", value: "extreme" },
+    ]);
+  });
+
+  it("lists none when the dashboard wasn't given the deploy file's providers", async () => {
+    await db.insert(settings).values([{ key: GONE, value: "opus", ...by }]);
+    expect(await ignored(OWNER, { ...deps, runtimeFile: { shadow: true } })).toEqual([]);
+  });
+
+  it("lists only the tenant's own", async () => {
+    const tenantId = "0b8f0c52-6a57-4f7e-9d0e-2b6a3f1c7d11";
+    await db
+      .insert(tenants)
+      .values({
+        id: tenantId,
+        githubInstallationId: 7,
+        login: "other",
+        accountType: "Organization",
+        plan: "pro",
+        status: "active",
+      })
+      .onConflictDoNothing();
+    await db.insert(settings).values([{ tenantId, key: GONE, value: "opus", ...by }]);
+    expect(await ignored(OWNER)).toEqual([]);
+    const other = { ...deps, settings: postgresSettings(db, tenantId) };
+    expect(await ignored(OWNER, other)).toMatchObject([{ key: GONE }]);
   });
 });
 

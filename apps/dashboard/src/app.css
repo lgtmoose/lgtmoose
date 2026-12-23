@@ -1107,6 +1107,7 @@ pre.body {
 .setting__meta dd[data-current] {
   color: var(--ink);
   font: 500 12px/18px var(--font-mono);
+  overflow-wrap: anywhere;
 }
 
 .setting__meta dd[data-default] {

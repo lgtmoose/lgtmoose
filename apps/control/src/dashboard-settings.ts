@@ -3,6 +3,7 @@ import {
   budgetsSchema,
   isCloudModeEnv,
   isRuntimeSettingKey,
+  providerSettingOf,
   runtimeSettingInfo,
   runtimeSettingKeys,
   runtimeSettingRefusal,
@@ -25,7 +26,8 @@ import { budgetsWithOverrides } from "./spend.js";
  * - `GET /api/settings`: every runtime setting's effective value, whether it comes from the
  *   deploy file or the database, its default and its description. Any member of an allowed org.
  *   If a stored override is invalid, a 409 with zod's message (`error`) and the stored keys
- *   of current settings (`stored`).
+ *   of current settings (`stored`). An owner also gets `ignored` (NIC-1474): the stored overrides
+ *   for a provider the deploy file no longer has, which apply to nothing, so each can be unset.
  * - `PUT /api/settings/{key}` with `{"value": …}` sets an override; `DELETE` removes it, so the
  *   file's value applies again. Only an owner of an allowed org, and with a token, only a token
  *   GitHub shows can administer orgs (NIC-1414). A `PUT` is checked against the merged config
@@ -157,7 +159,37 @@ async function fileConfigForTenant(deps: DashboardDeps) {
   return { ...base, tickets: { provider: "linear", teamKeys: active.teamKeys } };
 }
 
-async function listSettings(deps: DashboardDeps, store: SettingsStore): Promise<DashboardResponse> {
+/**
+ * The stored overrides for a provider the deploy file doesn't have (NIC-1474), which
+ * `applyRuntimeSettings` ignores. Only keys with a current setting's shape, as `DELETE` refuses
+ * any other. The values are as stored, never checked. None when the dashboard wasn't given the
+ * file's providers, since it can't tell then.
+ */
+function ignoredOverrides(
+  file: Readonly<Record<string, unknown>>,
+  rows: Awaited<ReturnType<SettingsStore["list"]>>,
+) {
+  const { providers } = file;
+  if (typeof providers !== "object" || providers === null) return [];
+  return rows
+    .filter(({ key }) => {
+      const setting = providerSettingOf(key);
+      return setting !== undefined && !Object.hasOwn(providers, setting.providerId);
+    })
+    .map(({ key, value, updatedBy, updatedAt }) => ({
+      key,
+      value,
+      reason: "provider not in deploy file",
+      updatedBy,
+      updatedAt: updatedAt.toISOString(),
+    }));
+}
+
+async function listSettings(
+  deps: DashboardDeps,
+  store: SettingsStore,
+  owner: boolean,
+): Promise<DashboardResponse> {
   const cloud = isCloudSettings(deps);
   const rows = await store.list();
   const file = await fileConfigForTenant(deps);
@@ -189,6 +221,7 @@ async function listSettings(deps: DashboardDeps, store: SettingsStore): Promise<
           : { updatedBy: row.updatedBy, updatedAt: row.updatedAt.toISOString() }),
       };
     }),
+    ...(owner ? { ignored: ignoredOverrides(file, rows) } : {}),
   });
 }
 
@@ -286,10 +319,11 @@ export async function handleSettingsRequest(
   const store = deps.settings;
   if (store === undefined) return json(404, { error: "not found" });
   if (request.method === "GET") {
-    if ((await roleOf(deps, asker)) === "none") {
+    const role = await roleOf(deps, asker);
+    if (role === "none") {
       return json(403, { error: "only a member of an allowed org may read settings" });
     }
-    return listSettings(deps, store);
+    return listSettings(deps, store, role === "admin");
   }
   const key = SETTING_PATH.exec(request.path)?.[1] ?? "";
   // A PUT without a body is a bad request, never a removal.

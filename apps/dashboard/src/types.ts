@@ -340,6 +340,15 @@ export interface Setting {
   updatedAt?: string;
 }
 
+/** A stored override that applies to nothing (NIC-1474): its value as stored, and why. */
+export interface IgnoredOverride {
+  key: string;
+  value: unknown;
+  reason: string;
+  updatedBy?: string;
+  updatedAt?: string;
+}
+
 export interface OnboardingRepositoryItem {
   repo: string;
   private: boolean;
