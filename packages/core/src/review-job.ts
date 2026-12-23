@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { isBotUser } from "./contributors.js";
 
 /**
@@ -264,6 +265,19 @@ export function reviewJobGroupId(job: Pick<ReviewJob, "repo" | "prNumber">): str
  */
 export function commitStatusGroupId(repo: string, sha: string): string {
   return `${repo}#${sha}`;
+}
+
+/** SQS caps group and deduplication IDs at 128 characters from this set. */
+const FIFO_ID = /^[\w!"#$%&'()*+,\-./:;<=>?@[\\\]^`{|}~]{1,128}$/;
+
+/**
+ * A group or deduplication ID SQS accepts. Real values fit (`owner/repo#123`, a delivery GUID),
+ * but an owner and repo name can together pass 128 characters, so anything that doesn't fit is
+ * hashed. Every sender to a FIFO queue uses this, so they shorten a long ID the same way. Hashing
+ * is deterministic, so ordering per PR and dedupe per delivery still hold.
+ */
+export function fifoId(id: string): string {
+  return FIFO_ID.test(id) ? id : `sha256-${createHash("sha256").update(id).digest("hex")}`;
 }
 
 type Json = Record<string, unknown>;

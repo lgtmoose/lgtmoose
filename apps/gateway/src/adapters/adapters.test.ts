@@ -1,12 +1,11 @@
 import type { GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";
 import type { SendMessageCommand } from "@aws-sdk/client-sqs";
-import type { ReviewJob } from "@lgtmoose/core";
+import { fifoId, type ReviewJob } from "@lgtmoose/core";
 import { describe, expect, it, vi } from "vitest";
 import { parseAllowedOrgs, requiredEnv } from "../env.js";
 import {
   SECRET_MIN_REFRESH_MS,
   SECRET_TTL_MS,
-  fifoId,
   secretsManagerWebhookSecret,
   sqsJobQueue,
 } from "./aws.js";
@@ -102,28 +101,25 @@ describe("sqsJobQueue", () => {
     });
   });
 
+  it("shortens IDs SQS would refuse", async () => {
+    const send = vi.fn(async (_command: SendMessageCommand) => ({}));
+    const long = `${"o".repeat(39)}/${"r".repeat(100)}#42`;
+    await sqsJobQueue({ client: { send }, queueUrl: "q" }).send(job, {
+      groupId: long,
+      dedupeId: long,
+    });
+    expect(send.mock.calls[0]?.[0].input).toMatchObject({
+      MessageGroupId: fifoId(long),
+      MessageDeduplicationId: fifoId(long),
+    });
+  });
+
   it("passes SQS errors up, so the gateway answers 500", async () => {
     const send = vi.fn(async () => {
       throw new Error("AccessDenied");
     });
     const queue = sqsJobQueue({ client: { send }, queueUrl: "q" });
     await expect(queue.send(job, { groupId: "g", dedupeId: "d" })).rejects.toThrow("AccessDenied");
-  });
-});
-
-describe("fifoId", () => {
-  it("keeps IDs SQS accepts as they are", () => {
-    for (const id of ["acme-corp/widgets#42", "72d3162e-cc78-11e3-81ab-4c9367dc0958", "a.b_c"]) {
-      expect(fifoId(id)).toBe(id);
-    }
-  });
-
-  it("hashes IDs that are too long or use other characters, deterministically", () => {
-    const long = `${"o".repeat(39)}/${"r".repeat(100)}#123456`;
-    const hashed = fifoId(long);
-    expect(hashed).toMatch(/^sha256-[0-9a-f]{64}$/);
-    expect(fifoId(long)).toBe(hashed);
-    expect(fifoId("acme/ünïcode#1")).toMatch(/^sha256-/);
   });
 });
 

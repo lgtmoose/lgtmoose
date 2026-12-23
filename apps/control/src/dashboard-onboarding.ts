@@ -1,5 +1,5 @@
 import { SendMessageCommand, type SQSClient } from "@aws-sdk/client-sqs";
-import { reviewJobGroupId, type ReviewJob } from "@lgtmoose/core";
+import { fifoId, reviewJobGroupId, type ReviewJob } from "@lgtmoose/core";
 import {
   DEFAULT_TENANT_ID,
   assertTenantId,
@@ -266,8 +266,8 @@ export function sqsOnboardingReviewQueue(
       new SendMessageCommand({
         QueueUrl: queueUrl,
         MessageBody: JSON.stringify(job),
-        MessageGroupId: reviewJobGroupId(job),
-        MessageDeduplicationId: job.deliveryId,
+        MessageGroupId: fifoId(reviewJobGroupId(job)),
+        MessageDeduplicationId: fifoId(job.deliveryId),
       }),
     );
   };
