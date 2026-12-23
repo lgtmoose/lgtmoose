@@ -3092,6 +3092,9 @@ async function postRun(
     outsideDiff: report.body,
     files: prepared.files,
     nitCap: config.gate.nit_cap,
+    // How nits are posted changes nothing else (NIC-2115): the decision, the check run and what's
+    // stored count them the same. A manifest from before the setting has none: inline.
+    collapseNits: config.gate.nits === "collapsed",
     // The summary's headline leads the body (NIC-1639): the decision, counts and coverage, with
     // the reason when no open finding explains the decision (NIC-2089).
     intro: report.headline,

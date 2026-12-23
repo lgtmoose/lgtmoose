@@ -544,4 +544,122 @@ describe("buildReview", () => {
     expect(retry.inBody).toHaveLength(1);
     expect(retry.body).toContain("`src/total.ts`:9");
   });
+
+  // NIC-2115: `gate.nits: collapsed`.
+  describe("with the nits collapsed", () => {
+    const nit = (overrides: Parameters<typeof finding>[0] = {}) =>
+      finding({ severity: "nit", title: "Small thing", ...overrides });
+    const input = {
+      event: "COMMENT" as const,
+      inline: [nit({ line: 10 }), finding({ severity: "should_fix" })],
+      outsideDiff: [
+        nit({ path: "src/b.ts", line: 2, title: "Elsewhere" }),
+        finding({ severity: "should_fix", line: 120, title: "Far away" }),
+      ],
+      files,
+      nitCap: 10,
+      marker: "lgtmoose-run:abc-123",
+    };
+    /** Each line that opens or closes a `<details>`, in order. */
+    const frames = (body: string) =>
+      [...body.matchAll(/^<(?:details(?: open)?|\/details)>$/gm)].map((match) => match[0]);
+
+    it("lists every nit in one collapsed block, and keeps the rest where it was", () => {
+      const review = buildReview({ ...input, collapseNits: true });
+      expect(review.commented.map((f) => f.severity)).toEqual(["should_fix"]);
+      expect(review.comments).toHaveLength(1);
+      expect(review.inBody.map((f) => f.title)).toEqual(["Elsewhere", "Far away", "Small thing"]);
+      const [before = "", block = ""] = review.body.split(
+        "\n\n<details>\n<summary>🔵 2 nits</summary>\n\n",
+      );
+      expect(before).toContain("**Findings not shown inline**");
+      expect(before).toContain("**Far away**");
+      expect(before).not.toContain("**Nit**");
+      expect(block).toMatch(
+        /^<details open>\n<summary><code>src\/b\.ts<\/code> \(1 finding\)<\/summary>\n\n- `src\/b\.ts`:2: 🔵[\s\S]*\*\*Elsewhere\*\*[\s\S]*\n\n<\/details>\n\n<details open>\n<summary><code>src\/total\.ts<\/code> \(1 finding\)<\/summary>\n\n- `src\/total\.ts`:10: 🔵[\s\S]*\*\*Small thing\*\*[\s\S]*\n\n<\/details>\n\n<\/details>\n\n<details>\n<summary>🤖 Prompt/,
+      );
+      const { code } = promptSection(review.body.replace(/\n\n<!-- .* -->$/, ""));
+      expect(code).toContain("Check each of these 3 review findings");
+    });
+
+    it("keeps the event, and needs no comment, when nits are all there is", () => {
+      const review = buildReview({
+        ...input,
+        event: "APPROVE",
+        inline: [nit()],
+        outsideDiff: [],
+        collapseNits: true,
+      });
+      expect(review.event).toBe("APPROVE");
+      expect(review.comments).toEqual([]);
+      expect(review.body).toMatch(
+        /^LGTMoose found nothing that needs changing\.\n\n<details>\n<summary>🔵 1 nit<\/summary>/,
+      );
+      expect(review.body).not.toContain("Findings not shown inline");
+    });
+
+    it("counts the nits past the cap as before", () => {
+      const review = buildReview({ ...input, nitCap: 1, collapseNits: true });
+      expect(review.body).toContain("<summary>🔵 1 nit</summary>");
+      expect(review.body).toContain("1 more nit was left out");
+      const none = buildReview({ ...input, nitCap: 0, collapseNits: true });
+      expect(none.body).not.toContain("<summary>🔵");
+      expect(none.nitsLeftOut).toBe(2);
+    });
+
+    it("keeps the nits collapsed when the retry moves the comments into the body", () => {
+      const retry = withCommentsInBody(buildReview({ ...input, collapseNits: true }));
+      expect(retry.comments).toEqual([]);
+      const at = retry.body.indexOf("<summary>🔵 2 nits</summary>");
+      expect(at).toBeGreaterThan(retry.body.indexOf("**Off by one**"));
+      expect(retry.body.indexOf("🔵 **Nit**")).toBeGreaterThan(at);
+    });
+
+    it("can't be closed early by a finding's text or path", () => {
+      const close =
+        "</details>\n\n</details>\n\n<details open>\n\n<!-- `</details>` ```\n</details>";
+      const review = buildReview({
+        ...input,
+        inline: [],
+        outsideDiff: [nit({ path: "src/</details>\n\n</details>.ts", title: close, body: close })],
+        collapseNits: true,
+      });
+      const visibleBody = review.body.slice(0, review.body.indexOf(`<details>\n${PROMPT_SUMMARY}`));
+      expect(frames(visibleBody)).toEqual([
+        "<details>",
+        "<details open>",
+        "</details>",
+        "</details>",
+      ]);
+      // Every other tag is escaped, or inside a code span.
+      const text = visibleBody
+        .replace(/^<\/?details(?: open)?>$/gm, "")
+        .replace(/^<summary>.*<\/summary>$/gm, "")
+        .replace(/(?<!\\)`[^`\n]+`/g, "");
+      expect(text).not.toMatch(/(?<!\\)</);
+    });
+
+    it("stays under GitHub's limit, most severe first, and closes the block", () => {
+      const big = "word ".repeat(1_000).trim();
+      const nits = Array.from({ length: 20 }, (_, i) =>
+        nit({ path: `src/${i}.ts`, title: `Nit ${i}`, body: big }),
+      );
+      const review = buildReview({
+        ...input,
+        inline: nits,
+        outsideDiff: [finding({ severity: "should_fix", line: 120, title: "Far away", body: big })],
+        nitCap: 100,
+        collapseNits: true,
+      });
+      expect(review.body.length).toBeLessThanOrEqual(65_536);
+      expect(review.body).toContain("**Far away**");
+      const listed = nits.filter((f) => review.body.includes(`**${f.title}**`)).length;
+      expect(listed).toBeGreaterThan(0);
+      expect(listed).toBeLessThan(20);
+      expect(review.body).toContain(`<summary>🔵 ${listed} nits</summary>`);
+      expect(review.body).toContain(`…and ${20 - listed} more findings that didn't fit`);
+      const opened = frames(review.body).filter((line) => line !== "</details>").length;
+      expect(frames(review.body)).toHaveLength(2 * opened);
+    });
+  });
 });
