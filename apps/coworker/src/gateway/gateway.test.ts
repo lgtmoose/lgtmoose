@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
 
 import type { Principal, RunToken, ToolDescriptor } from "../contracts/index.js";
-import { checkArguments, createGateway, type AuditEntry, type ToolSource } from "./index.js";
+import {
+  checkArguments,
+  createGateway,
+  type AuditEntry,
+  type GatewayConfig,
+  type ToolSource,
+  type WriteHold,
+} from "./index.js";
 
 const ana: Principal = {
   personId: "p-ana",
@@ -106,6 +113,79 @@ describe("the tool gateway", () => {
         detail: { source: "linear", error: "Error", code: 401 },
       },
     ]);
+  });
+
+  describe("tools the run lists that the source can't offer (NIC-2225)", () => {
+    const message = "coworker: tools in allowedTools weren't offered for a question";
+
+    function logging(tools: ToolDescriptor[], options: Partial<GatewayConfig> = {}) {
+      const logs: { message: string; detail: Readonly<Record<string, unknown>> }[] = [];
+      const run = {
+        ...token,
+        allowedTools: ["github__get_issue", "github__add_star", "github__list_issues"],
+      };
+      const github: ToolSource = {
+        name: "github",
+        listTools: async () => tools,
+        call: async () => ({}),
+        label: () => [],
+      };
+      const gateway = createGateway({
+        sources: [github],
+        runs: { get: async () => run },
+        audit: { record: async () => undefined },
+        excluded: [],
+        now: () => NOW,
+        log: (text, detail) => logs.push({ message: text, detail }),
+        ...options,
+      });
+      return { gateway, run, logs };
+    }
+    const listed = [
+      tool("issue_read"),
+      tool("x".repeat(129)),
+      tool("list_issues"),
+      tool("add_star", false),
+      tool("delete_file", false),
+    ];
+
+    it("logs them when a turn lists its tools and not on a call, with why and the names that would work", async () => {
+      const { gateway, run, logs } = logging(listed);
+      const names = (await gateway.listTools(run)).map((offered) => offered.name);
+      await gateway.call(run, { name: "github__list_issues", args: {} });
+      expect(names).toEqual(["github__list_issues"]);
+      expect(logs).toEqual([
+        {
+          message,
+          detail: {
+            source: "github",
+            notListedForAsker: ["github__get_issue"],
+            notMarkedReadOnly: ["github__add_star"],
+            readOnlyTools: ["github__issue_read", "github__list_issues"],
+          },
+        },
+      ]);
+    });
+
+    it("leaves out a write that `writes` gives to someone else, and an excluded tool", async () => {
+      const { gateway, run, logs } = logging(listed, {
+        excluded: ["github__get_issue"],
+        writes: {
+          allow: [{ tool: "github__add_star", people: ["U-ben"] }],
+          decide: () => ({ outcome: "refuse", reason: "a write" }),
+          actions: {} as WriteHold["actions"],
+          approvalMinutes: 60,
+        },
+      });
+      await gateway.listTools(run);
+      expect(logs).toEqual([]);
+    });
+
+    it("says nothing when the source lists no tools, as for a person who hasn't connected", async () => {
+      const { gateway, run, logs } = logging([]);
+      await gateway.listTools(run);
+      expect(logs).toEqual([]);
+    });
   });
 
   it("logs a source's network failure by its code, and no code that isn't a name (NIC-1679)", async () => {
