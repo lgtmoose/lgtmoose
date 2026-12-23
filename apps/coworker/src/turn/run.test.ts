@@ -233,6 +233,15 @@ describe("runChatTurn", () => {
       expect(logged.mock.calls).toEqual([line]);
     });
 
+    it("when the model stops for a reason the loop doesn't handle", async () => {
+      const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const full = message([], "model_context_window_exceeded");
+      const result = await runChatTurn(job, deps({ model: model([full]) }), live());
+      expect(result).toMatchObject({ kind: "answered", status: { kind: "failed" } });
+      const reason = "The model stopped: model_context_window_exceeded.";
+      expect(logged.mock.calls).toEqual([["coworker: a turn failed", { stage: "run", reason }]]);
+    });
+
     it("when it can't read who sees the thread, and still answers", async () => {
       const logged = vi.spyOn(console, "warn").mockImplementation(() => undefined);
       const audience = { ...audienceSource(), members: boom };

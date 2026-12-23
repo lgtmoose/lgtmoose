@@ -461,6 +461,10 @@ async function answer(
     return fail("run", error);
   }
   spent.usd = costOf(outcome, deps.caps.maxCostUsd);
+  if (outcome.status.kind === "failed") {
+    // The loop's own words, never the provider's. A failed model call also logs its error itself.
+    console.error("coworker: a turn failed", { stage: "run", reason: outcome.status.reason });
+  }
   await stream.finish(deps.previewSettleMs);
   if (gaveUp(interrupt)) return giveUp();
 
