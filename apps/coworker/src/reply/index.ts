@@ -6,6 +6,7 @@ export {
   type ReplyContext,
   type ReplyInput,
   type ReplyPlan,
+  wrap,
 } from "./plan.js";
 export {
   createThreadOutcomePost,

@@ -1,5 +1,5 @@
 import type Anthropic from "@anthropic-ai/sdk";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { AudienceSource, ChannelMember } from "../audience/index.js";
 import type { ChatAccount, Label, RunToken, ToolGateway, TurnJob } from "../contracts/index.js";
@@ -670,6 +670,29 @@ describe("runChatTurn", () => {
       ]);
     },
   );
+
+  it.each([
+    ["adds the notice to the first part", 2000, `${"a".repeat(2000)}\n\n${REST_LOST_NOTICE}`],
+    ["leaves a first part with no room as it is", 2990, "a".repeat(2990)],
+  ])("when Slack refuses that notice too, it %s (NIC-2153)", async (_, length, shown) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { p, log } = poster();
+    let posts = 0;
+    const limited: ChatPoster = {
+      ...p,
+      post: async (thread, posted) => {
+        posts += 1;
+        if (posts > 1) throw new Error("ratelimited");
+        return p.post(thread, posted);
+      },
+    };
+    const answer = say(["a", "b"].map((letter) => letter.repeat(length)).join("\n\n"));
+    await runChatTurn(job, deps({ poster: limited, model: model([answer]) }), live());
+
+    expect(log.at(-1)).toEqual({ kind: "update", id: "m1", text: shown, stop: false });
+    expect(warn).toHaveBeenCalledOnce();
+    warn.mockRestore();
+  });
 
   it("says a stopped turn stopped, after the text it wrote", async () => {
     const { p, log } = poster();
