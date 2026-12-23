@@ -2891,6 +2891,55 @@ describe("prepareReview and finishReview with earlier runs", () => {
       },
     );
 
+    describe("and a finding whose title names only code", () => {
+      const codeOnly = finding({ title: "`userId` is wrong" });
+
+      it.each([
+        "Yes.",
+        "Good catch",
+        "Loop skips the last item",
+        "`orderId` is wrong",
+        "orderId can be undefined",
+      ])("posts it when the comment doesn't name that code: %s", async (body) => {
+        for (const reply of [{}, { inReplyTo: 7 }]) {
+          const report = await review(remark(body, reply), codeOnly);
+          expect(report.dropped).toEqual([]);
+          expect(report.inline).toEqual([codeOnly]);
+        }
+      });
+
+      it.each(["`userId` is wrong", "userId is wrong", "userId can be undefined"])(
+        "still drops it when the comment names that code: %s",
+        async (body) => {
+          const report = await review(remark(body, { author: "other[bot]" }), codeOnly);
+          expect(report.dropped).toEqual([{ finding: codeOnly, reason: "duplicate" }]);
+        },
+      );
+
+      it("reads a name in the cited code as code, without backticks", async () => {
+        const items = finding({ title: "Items is wrong" });
+        const dropped = await review(remark("`items` can be undefined"), items);
+        expect(dropped.dropped).toEqual([{ finding: items, reason: "duplicate" }]);
+        expect((await review(remark("Good catch"), items)).inline).toEqual([items]);
+      });
+
+      it("still matches it to our own comment on an earlier finding", async () => {
+        const earlier = finding({ severity: "nit", start_line: 1 });
+        const [posted] = (await review(remark("Why?"), earlier)).posted;
+        if (posted === undefined) throw new Error("expected a posted finding");
+        const ours = remark("🔵 **Nit** · `correctness`\n\n**Loop skips the last item**", {
+          author: "moose-bot[bot]",
+        });
+        const report = await review(ours, codeOnly, {
+          earlier: [{ ...posted, commentId: 4242 }],
+        });
+        expect(report.dropped).toEqual([{ finding: codeOnly, reason: "duplicate" }]);
+        expect(report.escalated).toEqual([
+          { fingerprint: posted.fingerprint, severity: "blocking" },
+        ]);
+      });
+    });
+
     it("keeps our own comment standing for its finding, whatever its title", async () => {
       // Recorded over lines 1-3 with a title that names nothing; our comment sits at line 3.
       const vague = finding({ severity: "nit", title: "Possible bug", start_line: 1 });
