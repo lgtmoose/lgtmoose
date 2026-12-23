@@ -905,6 +905,37 @@ describe("runChatTurn", () => {
     });
   });
 
+  it("says in the thread why a turn that read a private field stopped before it wrote anything (NIC-2230)", async () => {
+    const { p, log } = poster();
+    const controller = new AbortController();
+    const result = await runChatTurn(
+      job,
+      deps({
+        poster: p,
+        model: model(
+          [
+            message(
+              [{ type: "tool_use", id: "t1", name: "partake__sales", input: {} }],
+              "tool_use",
+            ),
+          ],
+          () => {},
+        ),
+        gateway: {
+          ...gateway(anaOnly),
+          call: async () => {
+            controller.abort();
+            return { ok: true, fields: [{ path: "/total", value: 1, label: anaOnly }] };
+          },
+        },
+      }),
+      controller.signal,
+    );
+
+    expect(result).toMatchObject({ status: { kind: "interrupted" }, delivery: "thread" });
+    expect(log.at(-1)).toEqual({ kind: "update", id: "m1", text: "_Stopped._", stop: false });
+  });
+
   it.each([
     ["the thread", workspaceLabel],
     ["a DM", anaOnly],
