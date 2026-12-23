@@ -120,6 +120,29 @@ describe("readSlackEvent", () => {
     expect(readSlackEvent(JSON.stringify(callback(dm)), now).kind).toBe("turn");
   });
 
+  it("takes a DM thread reply also sent to the DM, in its thread (NIC-2164)", () => {
+    const reply = {
+      type: "message",
+      channel_type: "im",
+      subtype: "thread_broadcast",
+      channel: "D1",
+      user: "U1",
+      ts: "2.0",
+      thread_ts: "1.0",
+    };
+    expect(readSlackEvent(JSON.stringify(callback(reply)), now)).toMatchObject({
+      kind: "turn",
+      job: { messageId: "2.0", threadId: "1.0" },
+    });
+    for (const other of [
+      { ...reply, bot_id: "B1" },
+      { ...reply, channel_type: "channel" },
+      { ...reply, files: [{ id: "F1" }] },
+    ]) {
+      expect(readSlackEvent(JSON.stringify(callback(other)), now)).toEqual({ kind: "ignore" });
+    }
+  });
+
   it("ignores bots, edits, channel messages without a mention, other events and bad JSON", () => {
     const ignored = [
       callback({ ...mention, bot_id: "B1" }),

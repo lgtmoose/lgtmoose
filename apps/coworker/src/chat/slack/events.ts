@@ -16,6 +16,7 @@ const SlackMessageEvent = z.object({
   channel_type: z.string().optional(),
   subtype: z.string().optional(),
   bot_id: z.string().optional(),
+  files: z.array(z.unknown()).optional(),
 });
 
 /**
@@ -67,10 +68,12 @@ export type SlackEventAction =
 /**
  * Reads a verified Events API body. A person's app mention, or their message in a DM with the app,
  * becomes a turn. Everything else is ignored: other event types, messages from bots (the coworker's
- * own replies included), and every DM with a subtype: edits, and also a DM sent with a file
- * (`file_share`), which the coworker can't read yet. A `user_change` for an account Slack marks
- * `deleted` says it was deactivated; any other account change is ignored. An `app_home_opened` for
- * the Home tab asks for the opener's App Home; one for the Messages tab is ignored.
+ * own replies included), and every DM with a subtype but `thread_broadcast`, a thread reply also
+ * sent to the DM (NIC-2164): edits, and also a DM sent with a file (`file_share`, or a
+ * `thread_broadcast` with `files`), which the coworker can't read yet. A `user_change` for an
+ * account Slack marks `deleted` says it was deactivated; any other account change is ignored. An
+ * `app_home_opened` for the Home tab asks for the opener's App Home; one for the Messages tab is
+ * ignored.
  */
 export function readSlackEvent(rawBody: string, receivedAt: Date): SlackEventAction {
   let json: unknown;
@@ -105,7 +108,10 @@ export function readSlackEvent(rawBody: string, receivedAt: Date): SlackEventAct
   const event = message.data;
   const asksTheApp =
     event.type === "app_mention" ||
-    (event.type === "message" && event.channel_type === "im" && event.subtype === undefined);
+    (event.type === "message" &&
+      event.channel_type === "im" &&
+      (event.subtype === undefined ||
+        (event.subtype === "thread_broadcast" && !event.files?.length)));
   if (event.user === undefined || event.bot_id !== undefined || !asksTheApp) {
     return { kind: "ignore" };
   }
