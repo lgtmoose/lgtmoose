@@ -124,7 +124,7 @@ verify:
 - **`paths`** are 1 to 20 globs for the app's files, each at most 200 characters and not blank.
 - **At most 10 apps.** Each app's ready URL host must be `localhost`, `127.0.0.1`, `[::1]` or in that app's own `hosts`, and each of its hosts must be in the deployment's `verify.hosts`.
 
-The commands find programs on the base image's own `PATH`, which is why the example runs pnpm with `npx` and `python -m api` ([Programs on the `PATH`](#programs-on-the-path)).
+The official Node 24 images have no `pnpm`, which is why the example runs it with `npx` ([Programs on the `PATH`](#programs-on-the-path)).
 
 A block without `apps` reads as it always has.
 
@@ -302,7 +302,7 @@ The proxy allows all of `verify.hosts` to every run. A run's own `hosts`, from i
 With verify runs on, deploying also adds a setup task per base image, for a repository's install commands, apart from the run (NIC-1382). The verify workflow starts one before each run whose `verify:` block has `setup` commands ([What a run does](#what-a-run-does)), in the sandbox subnets with no public IP. The run starts only after it has stopped and only from what it uploaded. Each task has three containers, which share a `/work` volume:
 
 - **setup-fetch** runs the runner image. It downloads the checkout and the setup input (the setup commands, never an environment value) with its own two presigned GETs, unpacks the checkout into `/work/checkout`, writes the setup script to `/work/run`, and exits. If any of that fails, nothing else in the task starts.
-- **setup** runs the base image, as uid 10001 with every Linux capability dropped and a read-only root filesystem, once setup-fetch has exited successfully. It runs the setup commands in the checkout with `sh`, the first that fails ending them, then writes their exit status to `/work/run`. Its home and the caches base images otherwise keep on their read-only root filesystem are under `/work/home` (`HOME`, `XDG_CACHE_HOME`, `GOPATH`, `GOMODCACHE`, `CARGO_HOME` and `GRADLE_USER_HOME`), so what it downloads is in `/work`. It's given the setup proxy (`HTTPS_PROXY`, `https_proxy`, `YARN_HTTPS_PROXY` for Yarn 2 and later, and `JAVA_TOOL_OPTIONS` for the JVM's tools), and no URL and no verify environment value. Its output goes to the task's log in CloudWatch, for you; a run's comment shows only a reason. It has 20 minutes: the workflow stops the task 30 minutes after its start, the 10-minute start-up allowance included.
+- **setup** runs the base image, as uid 10001 with every Linux capability dropped and a read-only root filesystem, once setup-fetch has exited successfully. It runs the setup commands in the checkout with `sh`, the first that fails ending them, then writes their exit status to `/work/run`. Its home and the caches base images otherwise keep on their read-only root filesystem are under `/work/home` (`HOME`, `XDG_CACHE_HOME`, `GOPATH`, `GOMODCACHE`, `CARGO_HOME` and `GRADLE_USER_HOME`), so what it downloads is in `/work`. It's given the setup proxy (`HTTPS_PROXY`, `https_proxy`, `YARN_HTTPS_PROXY` for Yarn 2 and later, `JAVA_TOOL_OPTIONS` for the JVM's tools, and `NODE_USE_ENV_PROXY=1`, so that Node's own `fetch` and `https` use it), and no URL and no verify environment value. Its output goes to the task's log in CloudWatch, for you; a run's comment shows only a reason. It has 20 minutes: the workflow stops the task 30 minutes after its start, the 10-minute start-up allowance included.
 - **carrier** runs the runner image, and starts only once setup has stopped, so its presigned PUT is never in a process while setup's code runs. The PUT is signed before the task starts, and only the carrier is given it. It mounts `/work` read-only. If setup succeeded, it packs `/work/checkout` and `/work/home` (symlinks as links, never followed) and uploads them with its PUT. It counts the packed bytes as it writes them and stops at 4 GiB, uploading nothing. Its exit code says which: 0 uploaded, 10 setup failed, 11 too large, 1 its own failure, which includes a disk that fills before the pack reaches 4 GiB. The task stops when it exits. The run's fetch unpacks it into the run's `/work`, so the app finds the checkout and home where setup left them.
 
 Like the run task, it has no task role, so no container gets AWS credentials, and its own execution role (shared with no other task) only pulls its images, the base images through the same pull-through cache, and writes its logs. 2 vCPU, 4 GiB of memory and 30 GiB of disk; the volumes go with the task. `VerifySetupTaskDefinitionArns` and `VerifySetupSecurityGroupId` in the Workflow stack's outputs name its task definitions and security group.
@@ -332,10 +332,18 @@ Under docker compose, `docker compose --profile verify up -d` starts the verify 
 
 #### Programs on the `PATH`
 
-`setup` and `start` commands get the base image's own `PATH`, unless the run's environment has a `PATH`, which `start` then gets instead. Each command runs in a shell of its own, so a `PATH` one sets doesn't reach the next.
+`setup` and `start` commands get the base image's `PATH` with `/work/home/.local/bin` added at the end, so nothing installed there replaces one of the image's programs. A `PATH` in the run's environment replaces all of that for `start`, exactly as written: include `/work/home/.local/bin` in it if you need it. Each command runs in a shell of its own, so a `PATH` one sets doesn't reach the next.
 
-- **pnpm.** The official Node 24 images have `npm`, `npx` and `corepack`, but no `pnpm`, and `corepack enable` fails, because the root filesystem is read-only. Run it as `npx --yes pnpm@10 …`, with the same version in `setup` and `start`. Setup downloads it to `/work/home`, so the run has it too, and package scripts that call `pnpm` find it. Corepack reads the setup proxy only with `NODE_USE_ENV_PROXY=1`, so `corepack pnpm` alone can't download pnpm in setup.
-- **Commands that pip installs.** Setup isn't root, so in the official Python images pip installs commands such as `uvicorn` to `/work/home/.local/bin`, which isn't on the `PATH`. Start them as modules (`python -m uvicorn app:app`), or set the `PATH` in the command: `PATH="$HOME/.local/bin:$PATH" uvicorn app:app`.
+- **Commands that pip installs.** Setup isn't root, so in the official Python images pip installs commands such as `uvicorn` to `/work/home/.local/bin`: `start: [uvicorn app:app]` works.
+- **pnpm.** The official Node 24 images have `npm`, `npx` and `corepack`, but no `pnpm`. Run it as `npx --yes pnpm@10 …`, with the same version in `setup` and `start`, or, with `packageManager` set in `package.json`, as `corepack pnpm …`. To call `pnpm` by name, also from package scripts that `corepack pnpm` runs, make this the first setup command: `mkdir -p "$HOME/.local/bin" && corepack enable --install-directory "$HOME/.local/bin"`.
+
+Not covered:
+
+- **`corepack enable` alone, and `npm install -g`.** Both write beside the image's own programs and fail, because the root filesystem is read-only.
+- **Yarn 2 and later through corepack.** Corepack downloads it from `repo.yarnpkg.com`, which you must add to `verify.setupHosts`.
+- **Corepack on Node older than 22.21.** It ignores `NODE_USE_ENV_PROXY`, so corepack can't download anything in setup.
+- **HTTPS from Node to loopback, in setup.** It goes to the setup proxy, which refuses it, unless the command sets `NO_PROXY=localhost,127.0.0.1`.
+- **Other install directories.** Programs in `/work/home/go/bin` or `/work/home/.cargo/bin` need their path.
 
 ## Scenarios
 
