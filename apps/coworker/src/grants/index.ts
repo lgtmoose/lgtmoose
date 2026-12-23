@@ -13,6 +13,7 @@ export {
   revokeGrant,
   SourceAuthError,
   SourceClientError,
+  SourceUnansweredError,
   type SourceClient,
 } from "./oauth.js";
 export { grantKeyFrom, MIN_GRANT_SECRET_CHARS } from "./key.js";
