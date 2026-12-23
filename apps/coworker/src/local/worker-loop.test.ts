@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { WakeResult } from "../turn/index.js";
+import { TURN_QUEUE_OPTIONS } from "../worker/index.js";
 import { listenForWakes, WAKE_CHANNEL, type ListenClient } from "./wake.js";
 import {
   DAY_MS,
@@ -141,6 +142,17 @@ describe("the Compose worker's wake-ups side by side (NIC-1928)", () => {
     expect(wake).toHaveBeenCalledTimes(2);
     finish();
     finish();
+  });
+
+  it("has a wake-up free for a stop while a workspace runs all its turns (NIC-2231)", async () => {
+    const { wake, finish } = controlledWake();
+    loop = startWorkerLoop({ wake, pollMs: 60_000 });
+    const turns = TURN_QUEUE_OPTIONS.maxRunningPerWorkspace;
+    for (let kick = 0; kick < turns; kick += 1) loop.kick();
+    loop.kick();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(wake).toHaveBeenCalledTimes(turns + 1);
+    for (let left = 0; left < turns + 1; left += 1) finish();
   });
 
   it("runs at most MAX_WAKES at once, and one more when one ends", async () => {
