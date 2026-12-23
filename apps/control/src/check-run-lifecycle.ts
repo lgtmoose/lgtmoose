@@ -18,9 +18,9 @@ const IN_PROGRESS_SUMMARY =
   "LGTMoose is reviewing this commit. The result shows here when it's done.";
 
 /**
- * How a run ended without writing its decision to its check run. Only `superseded`, for a PR
- * whose head moved on, may end it `skipped`: a run stopped on a head that's still the PR's, or on
- * a PR closed there (`stopped`), never passes a required check.
+ * How a run ended without writing its decision to its check run. None ends it `skipped`, which
+ * passes a required check: not even `superseded`, for a PR whose head moved on, since a force-push
+ * can make the commit the PR's head again (NIC-2098).
  */
 export type CheckRunEnd =
   "superseded" | "stopped" | "not_reviewed" | "no_decision" | "failed" | "canceled";
@@ -28,7 +28,8 @@ export type CheckRunEnd =
 const ENDS: Record<CheckRunEnd, { title: string; summary: string; reason: string }> = {
   superseded: {
     title: "Superseded",
-    summary: "The pull request moved on to a newer commit before this review finished.",
+    summary:
+      "The pull request moved on to another commit before this review finished. If this commit is the pull request's head again and no review starts, a review command starts one.",
     reason: "it was superseded",
   },
   stopped: {
@@ -145,8 +146,8 @@ const CHECK_OFF = {
 /**
  * Completes the run's check run if it's still in progress: for a run that ends any way but by
  * writing its decision. It shows the head's earlier result again when there is one (see
- * `Poster.closeCheckRun`); otherwise `skipped` for a superseded run that leaves no check run of the queue's, and for any other a
- * result that doesn't pass a required check. The queue's check run, when no run took it over, is
+ * `Poster.closeCheckRun`); otherwise a result that doesn't pass a required check, whether or not
+ * the PR's head moved on. The queue's check run, when no run took it over, is
  * closed with it once no other review of the head is queued or running (NIC-1758): so call this
  * after the run's status says it ended. Nothing for a run with neither. Best
  * effort: a failure is logged, never thrown, so it can't fail the step that ends the run. Says
@@ -179,9 +180,8 @@ export async function endCheckRun(
     const github = await deps.github(started.installationId);
     const { title, summary, reason } = ENDS[end];
     const gate = text === undefined ? await checkRunGate(github.reader, pull) : undefined;
-    let conclusion: CheckConclusion = started.standIn;
-    if (gate !== undefined && gate !== "required") conclusion = "neutral";
-    else if (end === "superseded" && left === undefined) conclusion = "skipped";
+    const conclusion: CheckConclusion =
+      gate === undefined || gate === "required" ? started.standIn : "neutral";
     await github.poster(runId, pull).closeCheckRun(pull, {
       headSha: started.headSha,
       externalId: "runId" in ended ? runId : undefined,
