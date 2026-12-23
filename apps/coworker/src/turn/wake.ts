@@ -39,10 +39,10 @@ export interface WakeDeps {
  * - `done`: every turn this wake-up ran is finished, and either the queue started nothing more or
  *   time ran short, and then either nothing was startable or a fresh wake-up was sent
  *   (`wakeAgain`).
- * - `retry`: the only reason to come back is a turn that failed: the queue retries it after its
- *   backoff, or marked it failed when it was out of attempts. The waking message may come back as
- *   soon as the queue's longest backoff has passed (NIC-2183).
- * - `again`: a turn's lease was lost, the approved writes couldn't run, or time ran short with something maybe startable and no fresh wake-up
+ * - `retry`: the only reason to come back is a turn whose first try failed, which the queue retries
+ *   after its backoff. The waking message may come back as soon as the queue's longest backoff has
+ *   passed (NIC-2183).
+ * - `again`: a turn failed a later try, a turn's lease was lost, the approved writes couldn't run, or time ran short with something maybe startable and no fresh wake-up
  *   was sent. The waking message should come back later (SQS redelivers it), so the retry or the
  *   queue's recovery gets a wake-up of its own. A turn whose lease ran out is due again as soon as
  *   the queue recovers it.
@@ -66,6 +66,9 @@ export type WakeResult = "done" | "retry" | "again";
  * backoff (`retryAfterSeconds` doubled per attempt) under the visibility timeout. Also a lost
  * lease that hasn't run out yet when the message comes back: the turn still looks running, so
  * nothing starts. Keep the visibility timeout longer than the worker's timeout plus the lease.
+ * Also a message that comes back sooner for a retry (`retry`) while another message's worker runs
+ * that turn: nothing starts, and this message is done. If that worker's message was on its last
+ * delivery and the turn fails again, the turn waits for the next message in any thread.
  */
 export async function wakeWorker(deps: WakeDeps): Promise<WakeResult> {
   let result: WakeResult = "done";
@@ -81,7 +84,7 @@ export async function wakeWorker(deps: WakeDeps): Promise<WakeResult> {
     const outcomes = await drainTurns(deps.leases, deps.run, deps.drive, async () => {
       await wakeAnother(deps);
     });
-    if (outcomes.includes("lost")) result = "again";
+    if (outcomes.includes("lost") || outcomes.includes("late-retry")) result = "again";
     else if (outcomes.includes("retry") && result === "done") result = "retry";
     if (outcomes.length === 0) {
       // The queue starts nothing more, so the approved writes take the time left, never a turn's.

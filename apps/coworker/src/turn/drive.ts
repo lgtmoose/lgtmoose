@@ -30,10 +30,11 @@ const FINISH_RETRY_MS = 1000;
  * - `retry`: the run threw before it posted anything, or gave up after the worker gave up its lease
  *   (it posted only `GAVE_UP_NOTICE`), and the queue still held the lease. The queue will start
  *   the turn again after a backoff, or mark it failed when it is out of attempts.
+ * - `late-retry`: the same, when this wasn't the turn's first try (NIC-2183).
  * - `lost`: the lease ran out or may have, or the queue couldn't be told. The turn is no longer
  *   this worker's; the queue's recovery takes over.
  */
-export type DriveOutcome = "finished" | "retry" | "lost";
+export type DriveOutcome = "finished" | "retry" | "late-retry" | "lost";
 
 /**
  * Runs one started turn (NIC-1423): heartbeats while it runs, aborts the run when the queue says
@@ -138,7 +139,8 @@ export async function driveTurn(
     // So is a run that gave up: it posted no answer, so if the queue still held the lease after
     // all, the turn runs again rather than ending with only the notice.
     if ((threw || gaveUp) && !stopped) {
-      return (await leases.fail(turn)) ? "retry" : "lost";
+      if (!(await leases.fail(turn))) return "lost";
+      return turn.attempt === 1 ? "retry" : "late-retry";
     }
     return (await finish(turn, leases, now, extendedAt + options.leaseMs)) ? "finished" : "lost";
   } catch {

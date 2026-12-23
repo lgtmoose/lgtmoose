@@ -23,9 +23,10 @@ export type WakeDepsFor = (context: Pick<Context, "getRemainingTimeInMillis">) =
  * lost lease, or too little time when no fresh wake-up was sent). After the queue's last attempt it
  * goes to the dead-letter queue.
  *
- * When only a failed turn is left to retry, `comeBackSoon` first asks SQS to deliver the message
- * again within seconds (NIC-2183). That is on the message's first delivery only: the turn's last
- * try then comes after the queue's usual wait, so it can outlast a short Slack outage. The message
+ * When all that is left is to retry turns whose first try failed, `comeBackSoon` asks SQS to
+ * deliver the message again within seconds (NIC-2183), on the message's first delivery only. A
+ * later try never asks for this, so a turn's last try can outlast a short Slack outage, unless
+ * another message wakes a worker sooner. The message
  * still counts each delivery toward the dead-letter queue. When that request fails, the message
  * comes back after the usual wait.
  */

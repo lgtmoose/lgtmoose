@@ -157,6 +157,17 @@ describe("wakeWorker", () => {
     expect(log).toEqual(["schedule", "finish a", "fail b", "schedule"]);
   });
 
+  it("asks to come back in full when a turn failed a later try, also beside a first one (NIC-2183)", async () => {
+    const late = { ...turn("b"), attempt: 2 };
+    for (const batches of [[[late]], [[turn("a"), late]], [[turn("a")], [late]]]) {
+      const { leases, run } = queue([], ["a", "b"]);
+      leases.schedule = async () => ({ started: batches.shift() ?? [] });
+      await expect(
+        wakeWorker({ leases, run, drive: DRIVE, remainingMs: () => 60_000, minRemainingMs: 1000 }),
+      ).resolves.toBe("again");
+    }
+  });
+
   it("asks to come back in full when one turn is retried and another's lease was lost (NIC-2183)", async () => {
     for (const batches of [[["a", "b"]], [["a"], ["b"]], [["b"], ["a"]]]) {
       const { leases, run } = queue(batches, ["b"]);
