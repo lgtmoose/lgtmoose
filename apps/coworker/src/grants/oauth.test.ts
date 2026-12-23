@@ -1,3 +1,5 @@
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -497,6 +499,34 @@ describe("revoking a grant at the source (NIC-1871)", () => {
         revokeGrant(sourceWith(metadata), { accessToken: "at", refreshToken: "rt" }, doFetch),
       ).resolves.toBe(false);
       expect(seen).toEqual([]);
+    }
+  });
+
+  it("follows no redirect, so it counts as not confirmed (NIC-2131)", async () => {
+    const paths: string[] = [];
+    const server = http.createServer((request, response) => {
+      paths.push(request.url ?? "");
+      if (request.url === "/login") return response.end("Sign in");
+      const status = Number(request.url?.slice(1));
+      return response.writeHead(status, { location: "/login" }).end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    try {
+      for (const status of [302, 307]) {
+        const local: typeof fetch = (_input, init) =>
+          fetch(`http://127.0.0.1:${String(port)}/${String(status)}`, init);
+        await expect(
+          revokeGrant(
+            sourceWith({ revocation_endpoint: revocation }),
+            { accessToken: "at" },
+            local,
+          ),
+        ).rejects.toThrow(SourceAuthError);
+      }
+      expect(paths).toEqual(["/302", "/307"]);
+    } finally {
+      server.close();
     }
   });
 

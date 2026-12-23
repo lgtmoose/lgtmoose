@@ -321,7 +321,7 @@ export async function refreshGrant(
  * 7009): its refresh token, which on most servers also ends the access tokens issued from it, and
  * its access token, at once and within `timeoutMs`. True when the server confirmed both; false
  * when it publishes no https revocation endpoint, so there is nothing to ask. Throws
- * `SourceAuthError` when a request fails, times out or is refused, and, sending nothing, when the
+ * `SourceAuthError` when a request fails, times out, is redirected or is refused, and, sending nothing, when the
  * grant was made with another registration: a server may answer 200 without revoking it.
  *
  * The client authenticates as it does at the token endpoint: the method it registered with, or
@@ -353,7 +353,14 @@ export async function revokeGrant(
       const headers = new Headers({ "content-type": "application/x-www-form-urlencoded" });
       const params = new URLSearchParams({ token, token_type_hint: hint });
       authenticate(method, source.client, headers, params);
-      const response = await doFetch(endpoint, { method: "POST", headers, body: params, signal });
+      // A redirect isn't followed: it would send the token elsewhere, or drop it and still answer 200.
+      const response = await doFetch(endpoint, {
+        method: "POST",
+        headers,
+        body: params,
+        signal,
+        redirect: "manual",
+      });
       await response.body?.cancel();
       return response.ok;
     }),
