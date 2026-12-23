@@ -539,6 +539,10 @@ async function closeCanceledCheckRunsForTenant(
   now: Date,
 ): Promise<void> {
   const signal = AbortSignal.timeout(deps.dequeueUpdateMs ?? DEQUEUE_UPDATE_MS);
+  // Not every request stops at the signal: the installation token's doesn't.
+  const timedOut = new Promise<false>((resolve) => {
+    signal.addEventListener("abort", () => resolve(false), { once: true });
+  });
   const closedRows: PriorityQueueRow[] = [];
   for (const row of await listCanceledToClose(deps.db, tenantId, now)) {
     if (signal.aborted) break;
@@ -546,7 +550,8 @@ async function closeCanceledCheckRunsForTenant(
     const left = async () => ({ installationId, repo, pull, headSha });
     // It never had an execution: this only names it in the log.
     const ended = { executionArn: `queue-entry:${row.id}` };
-    if (await closeQueued(deps, left, ended, "canceled", signal)) closedRows.push(row);
+    const closing = closeQueued(deps, left, ended, "canceled", signal);
+    if (await Promise.race([closing, timedOut])) closedRows.push(row);
   }
   if (closedRows.length === 0) return;
 
@@ -906,7 +911,10 @@ export async function refreshAndDrainAllTenants(
   const pendingTenants: { tenantId: string; plan: TenantPlan }[] = [];
   for (const tenantId of candidateIds) {
     try {
-      if (targetTenantId === undefined && !(await hasPendingPriorityQueueWork(deps.db, tenantId))) {
+      if (
+        targetTenantId === undefined &&
+        !(await hasPendingPriorityQueueWork(deps.db, tenantId, now))
+      ) {
         continue;
       }
       pendingTenants.push({ tenantId, plan: planByTenant.get(tenantId) ?? "pro" });

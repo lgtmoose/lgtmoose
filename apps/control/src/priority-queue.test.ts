@@ -2,6 +2,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
 import {
   dispatchedExecutions,
+  hasPendingPriorityQueueWork,
   listQueuedPriorityEntries,
   priorityReviewQueue,
   pullRequests,
@@ -23,7 +24,7 @@ import {
 import { and, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { drizzleRunStore } from "./aws.js";
 import { drizzleDispatchStore } from "./dispatch-aws.js";
 import { dispatch, type DispatchDeps, type DispatchJob } from "./dispatch.js";
@@ -678,11 +679,11 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
           },
         }),
       );
-    const cancel = (reason: string) =>
-      drizzlePriorityQueuePort(db, { now }).cancelForPr?.({
+    const cancel = (reason: string, onPull = prNumber, at = now()) =>
+      drizzlePriorityQueuePort(db, { now: () => at }).cancelForPr?.({
         tenantId: TENANT_G,
         repo: "acme/app",
-        prNumber,
+        prNumber: onPull,
         reason,
       });
     /** One queue pass; without `slots`, queued entries stay queued. Returns its requests. */
@@ -809,21 +810,51 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
       await cancel("pull_request_closed");
       github.down = true;
       expect((await pass(github)).counts).toMatchObject({ errors: 0 });
-      let aborted = false;
-      const hung = (_id: number, signal?: AbortSignal) =>
-        new Promise<never>((_, reject) => {
-          signal?.addEventListener("abort", () => {
-            aborted = true;
-            reject(new Error("aborted"));
-          });
-        });
+      // A request that never ends, whatever the signal says (the installation token's): the pass
+      // goes on, and stops before the next entry.
+      github.down = false;
+      await enqueue(prNumber + 1);
+      await pass(github);
+      await cancel("pull_request_closed", prNumber + 1);
+      let asked = 0;
+      const hung = () => {
+        asked += 1;
+        return new Promise<never>(() => undefined);
+      };
       const late = await pass(github, { posterForInstallation: hung, dequeueUpdateMs: 50 });
       expect(late.counts).toMatchObject({ errors: 0 });
-      expect(aborted).toBe(true);
+      expect(asked).toBe(1);
       expect(github.runs).toMatchObject([{ status: "queued" }]);
-      github.down = false;
       await pass(github);
       expect(github.runs).toMatchObject([{ conclusion: "action_required" }]);
+    });
+
+    it("closes the newest first, and gives up on one a day after it was canceled", async () => {
+      const github = liveGitHub();
+      const hoursAgo = (hours: number) => new Date(now().getTime() - hours * 3_600_000);
+      const shas: string[] = [];
+      for (const index of [0, 1, 2]) {
+        sha = String(index).padStart(40, "7");
+        shas.push(sha);
+        await enqueue(prNumber + index);
+      }
+      await pass(github);
+      for (const [index, hours] of [25, 2, 1].entries()) {
+        await cancel("pull_request_closed", prNumber + index, hoursAgo(hours));
+      }
+      const close = vi.spyOn(github.poster, "closeCheckRun");
+      github.down = true;
+      await pass(github);
+      expect(close.mock.calls.map(([, input]) => input.headSha)).toEqual([shas[2], shas[1]]);
+
+      // The failed try didn't make them any newer.
+      const pending = (hours: number) =>
+        hasPendingPriorityQueueWork(db as unknown as Database, TENANT_G, hoursAgo(-hours));
+      expect([await pending(22.5), await pending(23.5)]).toEqual([true, false]);
+      expect((await pass(github, { now: () => hoursAgo(-23.5) })).calls).toEqual([]);
+      github.down = false;
+      await pass(github);
+      expect(github.runs.map((run) => run.status)).toEqual(["queued", "completed", "completed"]);
     });
 
     it("keeps another review's decision when it refreshes or dequeues an entry", async () => {
@@ -1225,6 +1256,7 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
         jobPayload: {},
         checkRunId: 999,
         canceledReason: "pr_99_closed_by_author",
+        updatedAt: now(),
       });
     });
 

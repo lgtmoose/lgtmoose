@@ -145,7 +145,7 @@ const CHECK_OFF = {
 /**
  * Completes the run's check run if it's still in progress: for a run that ends any way but by
  * writing its decision. It shows the head's earlier result again when there is one (see
- * `Poster.closeCheckRun`); otherwise `skipped` for a superseded run, and for any other a
+ * `Poster.closeCheckRun`); otherwise `skipped` for a superseded run that leaves no check run of the queue's, and for any other a
  * result that doesn't pass a required check. The queue's check run, when no run took it over, is
  * closed with it once no other review of the head is queued or running (NIC-1758): so call this
  * after the run's status says it ended. Nothing for a run with neither. Best
@@ -181,7 +181,7 @@ export async function endCheckRun(
     const gate = text === undefined ? await checkRunGate(github.reader, pull) : undefined;
     let conclusion: CheckConclusion = started.standIn;
     if (gate !== undefined && gate !== "required") conclusion = "neutral";
-    else if (end === "superseded" && text !== undefined) conclusion = "skipped";
+    else if (end === "superseded" && left === undefined) conclusion = "skipped";
     await github.poster(runId, pull).closeCheckRun(pull, {
       headSha: started.headSha,
       externalId: "runId" in ended ? runId : undefined,
