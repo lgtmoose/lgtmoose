@@ -35,7 +35,7 @@ The services run as uid 10001, so the config must be readable by others. It hold
 
 In `.env`, set `COWORKER_PUBLIC_HOST` to your host name, with no scheme or path. Every `docker compose` command reads it from there.
 
-`coworker.config.json` is the `coworker` section of the [configuration](configuration.md), as JSON. Set `model.id` and `model.pricing` from your provider's price list, `monthlyCapUsd`, and `admins`, the Slack user ids of the people who run the coworker. Leave `enabled` on.
+`coworker.config.json` is the `coworker` section of the [configuration](configuration.md), as JSON. Set `model.id` and `model.pricing` from your provider's price list, `monthlyCapUsd`, and `admins`, the Slack user ids of the people who run the coworker. For each source in `sources`, list the tools it may call in `allowedTools`, such as `linear__list_issues`; without one, the coworker can't use the source, and the worker's log says so. Leave `enabled` on.
 
 If you raise `caps.maxSeconds` above 135, raise `COWORKER_STOP_GRACE_PERIOD` in `.env` to at least that plus 45 seconds, so that a stop lets the turn under way finish.
 

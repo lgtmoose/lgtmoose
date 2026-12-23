@@ -50,13 +50,25 @@ describe("the coworker stack", () => {
   it("warns of a source on a port the worker's security group doesn't open (NIC-2057)", () => {
     const warnings = (url: string) => {
       const sources = [{ name: "linear", url }];
-      const stack = build({ enabled: true, model: MODEL, sources }).coworker!;
+      const allowedTools = ["linear__list_issues"];
+      const stack = build({ enabled: true, model: MODEL, sources, allowedTools }).coworker!;
       return Annotations.fromStack(stack).findWarning("*", Match.anyValue());
     };
     expect(warnings("https://mcp.example.com:443/mcp")).toEqual([]);
     expect(JSON.stringify(warnings("https://mcp.example.com:8443/mcp"))).toContain(
       "can only reach port 443",
     );
+  }, 60_000);
+
+  it("warns of a source with no allowed tool (NIC-2216)", () => {
+    const stack = build({
+      enabled: true,
+      model: MODEL,
+      sources: [{ name: "linear", url: "https://mcp.example.com/mcp" }],
+    }).coworker!;
+    expect(
+      JSON.stringify(Annotations.fromStack(stack).findWarning("*", Match.anyValue())),
+    ).toContain("lists no");
   }, 60_000);
 
   it("refuses to deploy a config too long for a function's environment, naming the settings (NIC-2058)", () => {

@@ -371,3 +371,29 @@ export const coworkerSchema = z
   });
 
 export type CoworkerConfig = z.infer<typeof coworkerSchema>;
+
+/**
+ * What in `allowedTools` leaves the coworker without tools it was meant to have (NIC-2216): a tool
+ * of a source that isn't configured, and a source with no tool listed. Warnings, not errors, so an
+ * upgrade doesn't stop an install that runs with one.
+ */
+export function coworkerToolWarnings(
+  coworker: Pick<CoworkerConfig, "sources" | "allowedTools">,
+): string[] {
+  const names = coworker.sources.map((source) => source.name);
+  const sourceOf = (tool: string) => tool.slice(0, tool.indexOf("__"));
+  return [
+    ...coworker.allowedTools
+      .filter((tool) => !names.includes(sourceOf(tool)))
+      .map(
+        (tool) =>
+          `coworker.allowedTools: "${tool}" does nothing: coworker.sources has no "${sourceOf(tool)}".`,
+      ),
+    ...names
+      .filter((name) => !coworker.allowedTools.some((tool) => sourceOf(tool) === name))
+      .map(
+        (name) =>
+          `coworker.sources: the coworker can't use "${name}": coworker.allowedTools lists no "${name}__" tool.`,
+      ),
+  ];
+}
