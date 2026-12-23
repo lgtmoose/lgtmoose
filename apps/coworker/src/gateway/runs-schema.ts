@@ -21,6 +21,11 @@ export const runs = pgTable(
     /** The chat thread the turn was asked in (NIC-1896): both set, or both null. */
     channelId: text(),
     threadId: text(),
+    /**
+     * The chat message's turn (`turnIdFor`, NIC-2070), the same for each run that answers it; null
+     * for a run issued without one. Held writes are matched by it.
+     */
+    turnId: uuid(),
   },
   // Pruning deletes expired runs (`pruneGatewayRecords`). The admin page's Live tab reads the runs
   // created since a time (`readLiveRows`).

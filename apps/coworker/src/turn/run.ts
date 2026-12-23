@@ -16,6 +16,7 @@ import type { Reservation, SpendPlace } from "../model/index.js";
 import type { RunJob } from "../queue/index.js";
 import { resolveAudience, type AudienceSource } from "../audience/index.js";
 import type { Admission, RefusalReason } from "../chat/index.js";
+import { turnIdFor } from "../gateway/index.js";
 import { resolvePrincipal, type IdentitySource } from "../identity/index.js";
 import {
   runTurn,
@@ -80,8 +81,16 @@ export interface ThreadReader {
 
 /** Issues the run token for a turn and writes the gateway's record of it (NIC-1425). */
 export interface RunIssuer {
-  /** `place` is the thread the turn was asked in, kept with the run for its held writes. */
-  issue(principal: RunToken["principal"], expiresAt: Date, place?: RunPlace): Promise<RunToken>;
+  /**
+   * `place` is the thread the turn was asked in, kept with the run for its held writes. `turnId` is
+   * the same each time this turn runs, so a write held before a crash isn't held twice (NIC-2070).
+   */
+  issue(
+    principal: RunToken["principal"],
+    expiresAt: Date,
+    place: RunPlace,
+    turnId: string,
+  ): Promise<RunToken>;
 }
 
 /** The organisation's monthly spend cap (`createSpendBudget`, NIC-1491). */
@@ -363,10 +372,12 @@ async function answer(
     // the audience is read again for the finished reply (NIC-2062).
   }
   try {
-    token = await deps.runs.issue(principal, new Date(startedAt + deps.caps.maxMs), {
-      channelId: job.channelId,
-      threadId: job.threadId,
-    });
+    token = await deps.runs.issue(
+      principal,
+      new Date(startedAt + deps.caps.maxMs),
+      { channelId: job.channelId, threadId: job.threadId },
+      turnIdFor(job.platform, job.workspaceId, job.channelId, job.messageId),
+    );
     // The tools are listed before the note, so a source that refused the asker's sign-in while
     // listing (a 401) is named in it too (NIC-1881).
     tools = await deps.gateway.listTools(token);

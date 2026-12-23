@@ -11,6 +11,7 @@ import type {
   Label,
   LabelledField,
   PendingAction,
+  PendingActionState,
   Principal,
   RunToken,
   ToolDescriptor,
@@ -35,9 +36,15 @@ export interface ToolSource {
   label(principal: Principal, tool: string, result: unknown): readonly LabelledField[];
 }
 
+/** What the gateway keeps of a run: its token, and the turn it is for, which the token leaves out. */
+export interface RunRecord extends RunToken {
+  /** The same for every run of one chat message's turn (NIC-2070). */
+  readonly turnId?: string;
+}
+
 /** The gateway's own record of each turn, written when the turn starts. */
 export interface RunStore {
-  get(runId: string): Promise<RunToken | undefined>;
+  get(runId: string): Promise<RunRecord | undefined>;
 }
 
 export interface AuditEntry {
@@ -81,8 +88,10 @@ export interface WriteHold {
    */
   readonly perPersonPerSourcePerHour?: number;
   /**
-   * Shows a newly held action to its asker, for approval: its card, by DM (NIC-1895). Called once
-   * per action, when `hold` stores it. If it throws, the failure's kind is logged and the model is
+   * Shows a newly held action to its asker, for approval: its card, by DM (NIC-1895). Called when
+   * `hold` stores it, and again when a new worker finds it still pending, since the earlier one may
+   * have stopped before it sent the card (NIC-2070). Both cards name the same action, so it can be
+   * decided once. If it throws, the failure's kind is logged and the model is
    * told the asker got no card, so it can say so.
    */
   readonly announce?: (action: PendingAction) => Promise<void>;
@@ -138,15 +147,17 @@ const SEPARATOR = "__";
  *   result is readable by the asker alone (`askerOnly`), so nothing the model read could reach a
  *   write the asker couldn't read. Once labels per team land (NIC-1426), the gateway must decide
  *   each field the write carries.
- * - a repeated call in one run gets the action already held, whatever its state: one denied or
- *   expired is answered as held all the same.
+ * - a repeated call in one run gets the action already held, whatever its state, and hears
+ *   what became of one that no longer waits.
  */
 export function createGateway(config: GatewayConfig): ToolGateway {
   const now = config.now ?? (() => new Date());
   const sources = new Map(config.sources.map((source) => [source.name, source]));
   const excluded = new Set(config.excluded);
+  /** Whether each held write's card was sent, by action id. A card that failed is forgotten. */
+  const cards = new Map<string, Promise<boolean>>();
 
-  async function runFor(token: RunToken): Promise<RunToken | undefined> {
+  async function runFor(token: RunToken): Promise<RunRecord | undefined> {
     const run = await config.runs.get(token.runId);
     if (run === undefined || !sameRun(run, token)) {
       return undefined;
@@ -259,7 +270,18 @@ export function createGateway(config: GatewayConfig): ToolGateway {
         if (writes === undefined) {
           return refuse("tool-not-allowed", `The tool ${call.name} isn't available to this run.`);
         }
-        return holdWrite(writes, run, source.name, call.name, args, now(), audit, refuse, log);
+        return holdWrite(
+          writes,
+          run,
+          source.name,
+          call.name,
+          args,
+          now(),
+          audit,
+          refuse,
+          log,
+          cards,
+        );
       }
 
       let fields: readonly LabelledField[];
@@ -286,7 +308,7 @@ export function createGateway(config: GatewayConfig): ToolGateway {
  */
 async function holdWrite(
   writes: WriteHold,
-  run: RunToken,
+  run: RunRecord,
   source: string,
   tool: string,
   args: Readonly<Record<string, unknown>>,
@@ -297,6 +319,7 @@ async function holdWrite(
     message: string,
   ) => Promise<ToolResult>,
   log: (message: string, detail: Readonly<Record<string, unknown>>) => void,
+  cards: Map<string, Promise<boolean>>,
 ): Promise<ToolResult> {
   const label: Label = {
     source,
@@ -332,7 +355,8 @@ async function holdWrite(
   let held: HeldAction;
   try {
     held = await writes.actions.hold({
-      runId: run.runId,
+      // By turn, so a turn that runs again after a crash holds a write once (NIC-2070).
+      runId: run.turnId ?? run.runId,
       principal: run.principal,
       ...(run.place === undefined ? {} : { place: run.place }),
       tool,
@@ -362,31 +386,42 @@ async function holdWrite(
   } catch (error) {
     log("coworker: couldn't audit a held write", { tool, actionId, ...errorKind(error) });
   }
-  let announced = true;
-  if (held.created && writes.announce !== undefined) {
-    try {
-      await writes.announce(held.action);
-    } catch (error) {
-      announced = false;
-      log("coworker: couldn't send a held write's approval card", {
-        tool,
-        actionId,
-        ...errorKind(error),
-      });
-    }
+  const { announce } = writes;
+  const expired = Date.parse(held.action.expiresAt) <= createdAt.getTime();
+  const state = held.action.state === "pending" && expired ? "expired" : held.action.state;
+  // Equal calls share one card, and each hears whether it was sent.
+  let card = cards.get(actionId);
+  if (card === undefined && announce !== undefined && state === "pending") {
+    card = announce(held.action).then(
+      () => true,
+      (error: unknown) => {
+        cards.delete(actionId);
+        const detail = { tool, actionId, ...errorKind(error) };
+        log("coworker: couldn't send a held write's approval card", detail);
+        return false;
+      },
+    );
+    cards.set(actionId, card);
   }
   let message: string;
-  if (!held.created) {
-    // A repeat: whether its card reached the asker, and where the action stands, is the first
-    // call's answer, so this one claims neither.
-    message = `Nothing was sent: the write ${tool} is already held as action ${actionId}. Calling it again changes nothing.`;
-  } else if (announced) {
-    message = `Nothing was sent: the write ${tool} is held as action ${actionId}, and waits for the asker's approval.`;
+  if (state !== "pending") {
+    message = `Nothing new was sent: this turn already held the write ${tool} as action ${actionId}, and ${STANDINGS[state]}. Calling it again changes nothing.`;
+  } else if ((await card) === false) {
+    message = `Nothing was sent: the write ${tool} is held as action ${actionId}, but its approval card couldn't be sent to the asker now. Unless an earlier card reached them, it can't be approved yet. The same call with the same arguments tries to send it again.`;
   } else {
-    message = `Nothing was sent: the write ${tool} is held as action ${actionId}, but its approval card couldn't be sent to the asker, so it can't be approved. It expires unapproved.`;
+    message = `Nothing was sent: the write ${tool} is held as action ${actionId}, and waits for the asker's approval.`;
   }
   return { ok: false, error: { code: "held-for-approval", message, actionId } };
 }
+
+/** What became of a held write that no longer waits, for the model. */
+const STANDINGS: Readonly<Record<Exclude<PendingActionState, "pending">, string>> = {
+  approved: "it was approved and is being made",
+  done: "it was approved and has been made",
+  failed: "it was approved, but it failed or its outcome isn't known",
+  denied: "the asker denied it",
+  expired: "it expired before anyone approved it",
+};
 
 /** At most this many problems are named back to the model. */
 const MAX_ISSUES = 3;

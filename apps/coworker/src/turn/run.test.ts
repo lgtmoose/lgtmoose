@@ -394,15 +394,32 @@ describe("runChatTurn", () => {
       job,
       deps({
         runs: {
-          issue: async (principal, expiresAt, place) => {
+          issue: async (principal, expiresAt, place, turnId) => {
             places.push(place);
-            return base.runs.issue(principal, expiresAt);
+            return base.runs.issue(principal, expiresAt, place, turnId);
           },
         },
       }),
       live(),
     );
     expect(places).toEqual([{ channelId: "C1", threadId: "100.0" }]);
+  });
+
+  it("gives a turn that runs again the same turn id, and another message its own (NIC-2070)", async () => {
+    const ids: string[] = [];
+    const base = deps();
+    const runs: TurnDeps["runs"] = {
+      issue: async (principal, expiresAt, place, turnId) => {
+        ids.push(turnId);
+        return base.runs.issue(principal, expiresAt, place, turnId);
+      },
+    };
+    await runChatTurn(job, deps({ runs }), live());
+    await runChatTurn({ ...job, receivedAt: "2026-12-11T12:20:00.000Z" }, deps({ runs }), live());
+    await runChatTurn({ ...job, messageId: "101.0" }, deps({ runs }), live());
+    await runChatTurn({ ...job, channelId: "C2" }, deps({ runs }), live());
+    expect(ids[1]).toBe(ids[0]);
+    expect(new Set(ids).size).toBe(3);
   });
 
   it("runs a routine's run as its creator, in its header's thread, from its prompt (NIC-1959)", async () => {
@@ -435,9 +452,9 @@ describe("runChatTurn", () => {
           },
         }).gate,
         runs: {
-          issue: async (principal, expiresAt, place) => {
+          issue: async (principal, expiresAt, place, turnId) => {
             sent.push({ person: principal.personId, place });
-            return base.runs.issue(principal, expiresAt);
+            return base.runs.issue(principal, expiresAt, place, turnId);
           },
         },
       }),

@@ -1,8 +1,8 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type pg from "pg";
 
 import type { ChatPlatform, Principal, RunPlace, RunToken } from "../contracts/index.js";
-import type { AuditEntry, AuditLog, RunStore } from "./gateway.js";
+import type { AuditEntry, AuditLog, RunRecord, RunStore } from "./gateway.js";
 
 export interface RunOptions {
   /** The gateway names (`<source>__<tool>`) every run may call: the curated list. */
@@ -10,6 +10,17 @@ export interface RunOptions {
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * The id of a chat message's turn, the same each time it runs, so a write it proposes again after a
+ * crash finds the one already held (NIC-2070). Anyone who knows the message can work it out, so it
+ * never stands for a run or a right.
+ */
+export function turnIdFor(...message: readonly string[]): string {
+  const hex = createHash("sha256").update(JSON.stringify(message)).digest("hex");
+  // The version and variant of a UUIDv8, which is for ids made this way.
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
 
 interface RunRow {
   run_id: string;
@@ -21,6 +32,7 @@ interface RunRow {
   expires_at: Date;
   channel_id: string | null;
   thread_id: string | null;
+  turn_id: string | null;
 }
 
 /**
@@ -34,7 +46,12 @@ interface RunRow {
 export function createRunStore(pool: pg.Pool, options: RunOptions) {
   const allowedTools = [...options.allowedTools];
   return {
-    async issue(principal: Principal, expiresAt: Date, place?: RunPlace): Promise<RunToken> {
+    async issue(
+      principal: Principal,
+      expiresAt: Date,
+      place?: RunPlace,
+      turnId?: string,
+    ): Promise<RunToken> {
       if (Number.isNaN(expiresAt.getTime())) throw new RangeError("expiresAt must be a date");
       if (place !== undefined && (place.channelId === "" || place.threadId === "")) {
         throw new RangeError("a place needs a channel and a thread");
@@ -43,8 +60,8 @@ export function createRunStore(pool: pg.Pool, options: RunOptions) {
       await pool.query(
         `insert into coworker_runs
            (run_id, person_id, platform, workspace_id, user_id, allowed_tools, expires_at,
-            channel_id, thread_id)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+            channel_id, thread_id, turn_id)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
         [
           runId,
           principal.personId,
@@ -55,6 +72,7 @@ export function createRunStore(pool: pg.Pool, options: RunOptions) {
           expiresAt,
           place?.channelId ?? null,
           place?.threadId ?? null,
+          turnId ?? null,
         ],
       );
       return {
@@ -69,11 +87,11 @@ export function createRunStore(pool: pg.Pool, options: RunOptions) {
     },
 
     /** The run with this id, or undefined. An id that isn't a lower-case uuid names no run. */
-    async get(runId: string): Promise<RunToken | undefined> {
+    async get(runId: string): Promise<RunRecord | undefined> {
       if (!UUID.test(runId)) return undefined;
       const result = await pool.query<RunRow>(
         `select run_id, person_id, platform, workspace_id, user_id, allowed_tools, expires_at,
-                channel_id, thread_id
+                channel_id, thread_id, turn_id
          from coworker_runs where run_id = $1`,
         [runId],
       );
@@ -90,10 +108,16 @@ export function createRunStore(pool: pg.Pool, options: RunOptions) {
         ...(row.channel_id === null || row.thread_id === null
           ? {}
           : { place: { channelId: row.channel_id, threadId: row.thread_id } }),
+        ...(row.turn_id === null ? {} : { turnId: row.turn_id }),
       };
     },
   } satisfies RunStore & {
-    issue(principal: Principal, expiresAt: Date, place?: RunPlace): Promise<RunToken>;
+    issue(
+      principal: Principal,
+      expiresAt: Date,
+      place?: RunPlace,
+      turnId?: string,
+    ): Promise<RunToken>;
   };
 }
 
