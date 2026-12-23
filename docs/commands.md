@@ -302,7 +302,7 @@ Not covered: a nit's suggested change isn't shown in the block, as for any findi
 When a later review raises an open finding again as should-fix or blocking, and it was less severe before, it counts at the higher severity from then on. LGTMoose says so once each time:
 
 - **It has an inline comment:** one reply in its thread, "This now counts as **blocking**, up from nit", with the commit whose review raised it again. The comment itself keeps its old label. The reply doesn't resolve or reopen the thread, and isn't read as an answer to the finding.
-- **It has none** (a collapsed nit, one past `gate.nit_cap`, or one in the review's body): the review posts it inline at its current line. If that line isn't in the diff, the review's body lists it.
+- **It has none** (a collapsed nit, one past `gate.nit_cap`, or one in the review's body): the review posts it inline at its current line. If that line isn't in the diff, the review's body lists it. A finding merged from several places keeps its text as first written, so the other places it names may be out of date, and it's listed in the body when the file of its main place isn't part of this review.
 
 Nothing is posted when it's raised at the same or a lower severity, when someone resolved or declined it, or in shadow mode. A reply GitHub fails to take isn't sent again; the summary, the dashboard and `lgtmoose findings` always show the current severity.
 

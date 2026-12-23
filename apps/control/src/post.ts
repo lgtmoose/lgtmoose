@@ -1992,7 +1992,8 @@ function recordToEarlier(
       ...(startLine === undefined || startLine < 1 ? {} : { start_line: startLine }),
       title: record.title,
       body: record.body,
-      // Not kept: earlier findings are only counted, listed and matched, never posted again.
+      // Not kept, and never shown: this is a stand-in, not quoted code. An earlier finding is only
+      // counted, listed and matched, or posted again without it when it's more severe (NIC-2120).
       evidence: record.title,
     },
     fingerprint: record.fingerprint,
