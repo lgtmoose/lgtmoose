@@ -2515,8 +2515,9 @@ export async function finishReview(
     ownConfig === undefined ? undefined : await blobAt(repo, pr.headSha, REPO_CONFIG_PATH);
   if (ownConfig !== undefined && ownBlob !== undefined) {
     const text = (await repo.readBlobs([ownBlob])).get(ownBlob)?.toString("utf8") ?? "";
-    const invalid = checkChangedConfig(ownConfig, text);
-    if (invalid !== undefined) (invalid.inline ? inline : body).push(invalid.finding);
+    for (const invalid of checkChangedConfig(ownConfig, text)) {
+      (invalid.inline ? inline : body).push(invalid.finding);
+    }
   }
 
   const statuses = batchFileStatuses(prepared, batches);
@@ -2552,7 +2553,7 @@ export async function finishReview(
       const own = [maskUrlPasswords(cited)];
       return { ...fingerprintParts({ ruleCategory, path, title, code: own }), code, occurrence };
     }
-    // The config check's finding is told apart by the bad keys it lists, wherever they are.
+    // Each of the config check's findings is told apart by the bad keys it lists, wherever they are.
     const problems = configFindingProblems(finding);
     if (problems !== undefined) {
       return { ...fingerprintParts({ ruleCategory, path, title, code: [] }), code: [problems] };

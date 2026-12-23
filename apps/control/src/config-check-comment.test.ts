@@ -7,7 +7,7 @@ import { expect, it } from "vitest";
 function commentOn(text: string): string {
   const lines = text.split("\n").map((line, i) => ({ kind: "add", text: line, newLine: i + 1 }));
   const file = { path: ".lgtmoose.yaml", status: "added", hunks: [{ lines }] };
-  const checked = checkChangedConfig(file as unknown as FileDiff, text);
+  const [checked] = checkChangedConfig(file as unknown as FileDiff, text);
   if (checked === undefined) throw new Error("expected a finding");
   return formatComment(checked.finding);
 }

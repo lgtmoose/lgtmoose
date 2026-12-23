@@ -585,6 +585,8 @@ export function parseDeclineList(text: string | undefined, source = ".lgtmoose.y
       result.error.issues.map((issue) => ({
         path: formatPath(["decline", ...issue.path]),
         message: issue.message,
+        keys: ["decline", ...issue.path],
+        ...(issue.code === "unrecognized_keys" ? { unknownKeys: issue.keys } : {}),
       })),
     );
   }
@@ -618,7 +620,8 @@ export function parseVerifyRunsBlock(
   const result = schema.safeParse(raw);
   if (!result.success) {
     // With apps, a top-level key that goes on each app gets its own message in this error, not
-    // "unknown key". The `@lgtmoose verify` reply names only the key's path, not the message.
+    // "unknown key". The `@lgtmoose verify` reply names only the key's path, not the message; the
+    // finding on a pull request's own copy shows both.
     const perApp = (path: readonly PropertyKey[], key: string) =>
       schema === verifyAppsBlockSchema &&
       path.length === 0 &&
@@ -631,8 +634,15 @@ export function parseVerifyRunsBlock(
           ? issue.keys.map((key) => ({
               path: formatPath(["verify", ...issue.path, key]),
               message: perApp(issue.path, key) ? verifyAppsTopLevelIssue(key) : "unknown key",
+              keys: ["verify", ...issue.path, key],
             }))
-          : [{ path: formatPath(["verify", ...issue.path]), message: issue.message }],
+          : [
+              {
+                path: formatPath(["verify", ...issue.path]),
+                message: issue.message,
+                keys: ["verify", ...issue.path],
+              },
+            ],
       ),
     );
   }

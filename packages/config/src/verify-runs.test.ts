@@ -78,7 +78,9 @@ function blockIssues(text: string) {
   try {
     parseVerifyRunsBlock(text);
   } catch (error) {
-    if (error instanceof ConfigError) return error.issues;
+    if (error instanceof ConfigError) {
+      return error.issues.map(({ path, message }) => ({ path, message }));
+    }
     throw error;
   }
   throw new Error("expected parseVerifyRunsBlock to throw");
@@ -635,7 +637,7 @@ describe("verify: in .lgtmoose.yaml", () => {
     ).toEqual([
       {
         path: "verify.ready.url",
-        message: "the ready URL's host must be localhost or listed in hosts, not example.org",
+        message: "the ready URL's host must be localhost or listed in hosts",
       },
     ]);
   });
@@ -835,7 +837,7 @@ describe("verify.apps in .lgtmoose.yaml (NIC-1873)", () => {
     }
     expect(parseVerifyRunsBlock(appsBlock(app("a".repeat(32)) + app("w-2")))).toBeDefined();
     expect(blockIssues(appsBlock(app("web") + app("api") + app("web")))).toEqual([
-      { path: "verify.apps[2].name", message: "app names are unique: web is listed twice" },
+      { path: "verify.apps[2].name", message: "app names are unique" },
     ]);
   });
 
@@ -878,7 +880,7 @@ describe("verify.apps in .lgtmoose.yaml (NIC-1873)", () => {
     expect(blockIssues(appsBlock(ready("[]") + app("api")))).toEqual([
       {
         path: "verify.apps[0].ready.url",
-        message: "the ready URL's host must be localhost or listed in hosts, not web.example.com",
+        message: "the ready URL's host must be localhost or listed in hosts",
       },
     ]);
     // Another app's hosts don't count.
