@@ -41,11 +41,12 @@ export function createWorkerHandler(depsFor: WakeDepsFor) {
 }
 
 /**
- * Time kept back after a turn's time cap, to post its reply, send a person's privacy notice after
- * its first posted outcome for them (NIC-1697), and tell the queue how it ended. Not covered: Slack
- * slow enough on all three to use it up, so the turn isn't marked finished and runs again.
+ * Time kept back beside a turn's time cap, to post its reply, send a person's privacy notice after
+ * its first posted outcome for them (NIC-1697), and tell the queue how it ended. It also holds the
+ * poster's waits for Slack's rate limit, 15 seconds before the cap starts and 15 after it ends
+ * (`RATE_LIMIT_WAIT_MS`, NIC-2061). Not covered: Slack slow enough on all three to use it up, so the turn isn't marked finished and runs again.
  */
-export const FINISH_MS = 30_000;
+export const FINISH_MS = 45_000;
 
 /** What the deployed worker loads once per Lambda container. */
 export interface WorkerRuntime {

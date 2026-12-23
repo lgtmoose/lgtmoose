@@ -118,7 +118,7 @@ export const COWORKER_MIGRATIONS_DIR = join(REPO_ROOT, "apps/coworker/migrations
 
 /**
  * Time the worker keeps after a turn's time cap, to post its reply and tell the queue how it ended.
- * The worker starts no turn with less left than the cap plus 30 seconds (`FINISH_MS`).
+ * The worker starts no turn with less left than the cap plus 45 seconds (`FINISH_MS`).
  */
 const WORKER_TIMEOUT_MARGIN_SECONDS = 60;
 /**
