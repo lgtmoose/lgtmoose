@@ -18,6 +18,7 @@ import {
   type ReviewDecision,
   type ReviewEvent,
   type SettledCheck,
+  type Severity,
   type Verdict,
 } from "@lgtmoose/core";
 import { DEFAULT_TENANT_ID } from "@lgtmoose/db";
@@ -488,6 +489,23 @@ const decidedSchema = z.object({
   summary: z.string(),
 });
 
+/** A finding raised again as more severe that's still to be told so in its thread (NIC-2120). */
+const escalationReplySchema = z.object({
+  findingId: z.string(),
+  commentId: z.number().int().positive(),
+  body: z.string(),
+});
+
+/**
+ * The reply in the thread of a finding that counts at a higher severity now (NIC-2120). Fixed
+ * text: the duplicate check reads our replies as comments on the line, so a title in one could
+ * hide a later finding.
+ */
+function escalationReply(headSha: string, from: Severity, to: Severity): string {
+  const text = (severity: Severity) => severity.replace("_", "-");
+  return `This now counts as **${text(to)}**, up from ${text(from)}: the review of ${headSha.slice(0, 7)} raised it again at that severity.`;
+}
+
 /** What the post step has posted for a run, so far. */
 interface PostProgress {
   /** Set when another run's review covered the head, so this run posted nothing. */
@@ -523,6 +541,12 @@ interface PostProgress {
    * was kept.
    */
   decided?: z.infer<typeof decidedSchema>;
+  /**
+   * The replies it owes threads whose finding became more severe (NIC-2120), saved with its
+   * review: once the findings are recorded, a retry can't tell which did. Each is taken off
+   * before it's sent, so none is sent twice.
+   */
+  escalations?: z.infer<typeof escalationReplySchema>[];
   /** Its findings are recorded: outdated, reopened, escalated and new ones. */
   findings?: boolean;
   /** What the reply judge led to is written: replies and resolved threads (`writeReplies`). */
@@ -560,6 +584,7 @@ const postProgressSchema = z.object({
   owesDismissal: z.boolean().optional(),
   // Unreadable (another version's), it counts as missing: the check run then never passes.
   decided: decidedSchema.optional().catch(undefined),
+  escalations: z.array(escalationReplySchema).optional(),
   findings: z.boolean().optional(),
   replies: z.boolean().optional(),
   explanations: z.boolean().optional(),
@@ -1967,7 +1992,8 @@ function recordToEarlier(
       ...(startLine === undefined || startLine < 1 ? {} : { start_line: startLine }),
       title: record.title,
       body: record.body,
-      // Not kept: earlier findings are only counted, listed and matched, never posted again.
+      // Not kept, and never shown: this is a stand-in, not quoted code. An earlier finding is only
+      // counted, listed and matched, or posted again without it when it's more severe (NIC-2120).
       evidence: record.title,
     },
     fingerprint: record.fingerprint,
@@ -3067,6 +3093,23 @@ async function postRun(
   const { outcome, counts: decidedCounts, holds } = decidedThen ?? decision;
   const { event, held } = reviewSaid ?? { event: decision.event, held: report.held };
   const fresh = report.inline.length + report.body.length;
+  // Open findings this review raised again as more severe (NIC-2120), at their place now. One with
+  // a comment gets a reply in its thread; one without is posted with this review, like a new one.
+  // Not in shadow mode, where no finding has a comment.
+  const escalated =
+    deps.shadow === true
+      ? []
+      : report.escalated.flatMap(({ fingerprint, severity }) => {
+          const entry = stillOpen.find((candidate) => candidate.fingerprint === fingerprint);
+          return entry === undefined ? [] : [{ ...entry, severity }];
+        });
+  const uncommented = escalated
+    .filter((entry) => entry.commentId === undefined)
+    .map(({ finding, fingerprint, severity, alsoAt }) => ({
+      finding: { ...finding, severity },
+      fingerprint,
+      ...(alsoAt === undefined ? {} : { alsoAt: [...alsoAt] }),
+    }));
   // Nothing to say when the review on GitHub already says it: same event, same label, the same
   // reason approval is held (NIC-1771), and for an approval, one that still stands (a push can
   // dismiss it as stale). Decided once: a retry after the review was posted (or skipped) goes
@@ -3089,6 +3132,7 @@ async function postRun(
     return (
       report.kind === "incremental" &&
       fresh === 0 &&
+      uncommented.length === 0 &&
       decision.label !== undefined &&
       decision.label === run.statusLabel &&
       (await sameEvent())
@@ -3099,7 +3143,7 @@ async function postRun(
   const commentIds = new Map<Finding, number>();
   const payload = buildReview({
     event: decision.event,
-    inline: report.inline,
+    inline: [...report.inline, ...uncommented.map((entry) => entry.finding)],
     outsideDiff: report.body,
     files: prepared.files,
     nitCap: config.gate.nit_cap,
@@ -3148,10 +3192,10 @@ async function postRun(
     await deps.findings.markOutdated(outdated, pr.headSha);
     await deps.findings.reopen(reopened, pr.headSha);
     // Raised again more severely: stored at the higher severity, as the decision counted it.
-    const escalated = new Map(report.escalated.map((entry) => [entry.fingerprint, entry.severity]));
+    const raisedTo = new Map(report.escalated.map((entry) => [entry.fingerprint, entry.severity]));
     await deps.findings.escalate(
       records.flatMap((record) => {
-        const severity = escalated.get(record.fingerprint);
+        const severity = raisedTo.get(record.fingerprint);
         return severity === undefined ? [] : [{ id: record.id, severity }];
       }),
       pr.headSha,
@@ -3160,7 +3204,8 @@ async function postRun(
       run.pullRequestId,
       runId,
       pr.headSha,
-      report.posted.map((entry) => {
+      // Those posted again as more severe too: they're this run's now, with its comment's ID.
+      [...report.posted, ...uncommented].map((entry) => {
         const id = commentIds.get(entry.finding);
         const file = prepared.files.find((candidate) => candidate.path === entry.finding.path);
         const basePath = file === undefined ? undefined : (file.oldPath ?? file.path);
@@ -3542,6 +3587,29 @@ async function postRun(
     delete progress.recheckAttempts;
     await save();
   };
+  /**
+   * The replies owed to threads whose finding became more severe (NIC-2120). Best effort: one that
+   * fails is logged and not tried again, since GitHub may have it. A finding closed since is
+   * left alone.
+   */
+  const writeEscalations = async () => {
+    const writer = github.conversation;
+    while (writer !== undefined && progress.escalations?.[0] !== undefined) {
+      const [{ findingId, commentId, body }, ...left] = progress.escalations;
+      progress.escalations = left;
+      await save();
+      if (!records.some((record) => record.id === findingId)) continue;
+      try {
+        await writer.reply(target, commentId, `${body}\n\n${JUDGE_REPLY_MARKER}`);
+      } catch (error) {
+        deps.log("higher severity not said in the finding's thread", {
+          runId,
+          findingId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+  };
   /** Why a retry must leave our earlier request for changes, by the PR as it is now. */
   const dismissalBlocked = async (): Promise<string | undefined> => {
     if (decision.counts.blocking > 0) return "a blocking finding is open";
@@ -3615,6 +3683,17 @@ async function postRun(
       // recorded holding the claims, before the review is written and the findings saved. Once
       // the review is out, no attempt records it again, so it stays the mode it was posted in.
       await deps.runs.recordShadow?.(runId, deps.shadow === true);
+      progress.escalations = escalated.flatMap(({ id, commentId, finding, severity }) =>
+        commentId === undefined
+          ? []
+          : [
+              {
+                findingId: id,
+                commentId,
+                body: escalationReply(pr.headSha, finding.severity, severity),
+              },
+            ],
+      );
       // Our review on the head covers this run when it's complete, or when this run wouldn't
       // be complete either (see `coveringReviews`), and its run finished the head. A run that
       // didn't (it died after its review) leaves the head to this one, which posts a review
@@ -3770,6 +3849,7 @@ async function postRun(
     if (decision.label !== undefined && !progress.label && !(await deps.runs.newerRunPosted(run))) {
       await writeLabel(decision.label);
     }
+    await writeEscalations();
     await writeRechecks();
   } catch (error) {
     // The review is on GitHub: record the run, with the summary comment if it got that far, so
