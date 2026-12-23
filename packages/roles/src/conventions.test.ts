@@ -40,6 +40,24 @@ describe("readConventionFiles", () => {
     ]);
   });
 
+  it("reads .cursor/rules after the root files only when more files match than the limit", async () => {
+    await writeFile(join(checkout, "AGENTS.md"), "Agents.");
+    await writeFile(join(checkout, "CLAUDE.md"), "Claude.");
+    for (const name of ["a", "b"]) {
+      await writeFile(join(checkout, ".cursor", "rules", `${name}.mdc`), `Rule ${name}.`);
+    }
+    // Not a regular file, so not a match: it doesn't count.
+    await symlink(join(root, "secret.txt"), join(checkout, ".cursor", "rules", "c.mdc"));
+    const paths = async (maxFiles: number) => (await read({ maxFiles })).map((file) => file.path);
+    expect(await paths(4)).toEqual([
+      ".cursor/rules/a.mdc",
+      ".cursor/rules/b.mdc",
+      "AGENTS.md",
+      "CLAUDE.md",
+    ]);
+    expect(await paths(3)).toEqual(["AGENTS.md", "CLAUDE.md", ".cursor/rules/a.mdc"]);
+  });
+
   it("lists a file whose text is the same as one already read", async () => {
     await writeFile(join(checkout, "AGENTS.md"), "One label.\n");
     await writeFile(join(checkout, "CLAUDE.md"), "One label.\n");

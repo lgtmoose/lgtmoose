@@ -123,8 +123,8 @@ describe("readConventionFilesAt", () => {
     });
     const { files, omitted, copies } = await readConventionFilesAt(repo, sha);
     expect(files.map((file) => file.path)).toEqual([
-      ...Object.keys(mdc),
       ".github/copilot-instructions.md",
+      ...Object.keys(mdc),
     ]);
     expect(copies).toEqual(["AGENTS.md", "CLAUDE.md"]);
     expect(omitted).toEqual([]);
@@ -341,12 +341,55 @@ describe("readReviewConventionsAt", () => {
     expect(shared).toHaveLength(20);
     expect(shared.slice(0, 5).map((file) => file.path)).toEqual([
       "REVIEW.md",
-      ".cursor/rules/a.mdc",
       ".github/copilot-instructions.md",
       "AGENTS.md",
       "CLAUDE.md",
+      ".cursor/rules/a.mdc",
     ]);
     expect(omitted).toHaveLength(105);
+  });
+
+  it("reads .cursor/rules after the root files when more files match than the limit", async () => {
+    const rules = Array.from({ length: 21 }, (_, i) => `.cursor/rules/${10 + i}.mdc`);
+    const sha = await commit({
+      ...Object.fromEntries(rules.map((path, i) => [path, `Rule ${i}.`])),
+      ".github/copilot-instructions.md": "Same rules.",
+      "AGENTS.md": "Same rules.",
+      "CLAUDE.md": "Claude.",
+    });
+    const { shared, omitted, copies } = await readReviewConventionsAt(repo, sha, ["a.ts"]);
+    expect(shared.map((file) => file.path)).toEqual([
+      ".github/copilot-instructions.md",
+      "CLAUDE.md",
+      ...rules.slice(0, 18),
+    ]);
+    expect(copies).toEqual(["AGENTS.md"]);
+    expect(omitted).toEqual(rules.slice(18));
+  });
+
+  it("keeps the order by path at the limit, and one file more changes it", async () => {
+    // A rule file that is a near copy of part of AGENTS.md: sent only when it's read first.
+    const lines = (name: string) => Array.from({ length: 40 }, (_, i) => `${name} rule ${i}.`);
+    const rules = Array.from({ length: 18 }, (_, i) => `.cursor/rules/${10 + i}.mdc`);
+    const files = {
+      ...Object.fromEntries(rules.map((path, i) => [path, `Rule ${i}.`])),
+      ".cursor/rules/10.mdc": [...lines("Shared"), "Only here."].join("\n"),
+      "AGENTS.md": [...lines("Shared"), ...lines("Root")].join("\n"),
+      "CLAUDE.md": "Claude.",
+    };
+    const at = await readReviewConventionsAt(repo, await commit(files), ["a.ts"]);
+    expect(at.shared.map((file) => file.path)).toEqual([...rules, "AGENTS.md", "CLAUDE.md"]);
+    expect(at.copies).toEqual([]);
+    // A file that applies to no path here still counts as a match.
+    const sha = await commit({ ".cursor/rules/ios.mdc": rule("ios/**", "iOS.") });
+    const over = await readReviewConventionsAt(repo, sha, ["a.ts"]);
+    expect(over.shared.map((file) => file.path)).toEqual([
+      "AGENTS.md",
+      "CLAUDE.md",
+      ...rules.slice(1),
+    ]);
+    expect(over.copies).toEqual([".cursor/rules/10.mdc"]);
+    expect(over.omitted).toEqual([]);
   });
 
   it("keeps a copy of a scoped file whose rules other batches would miss", async () => {
