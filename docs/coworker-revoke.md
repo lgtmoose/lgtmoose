@@ -36,6 +36,10 @@ The tool gateway's run tokens live in the coworker's database. Each expires with
 
 In Slack, an admin runs `/coworker pause`, or uses the admin page's pause switch. No new turn starts until an admin runs `/coworker resume`. Turns already running finish.
 
+If a credential may have leaked, revoke it now: go on to the next steps at once, and accept that running turns can lose their replies.
+
+Otherwise, before you revoke anything, wait the turn worker's timeout, the larger of `coworker.caps.maxSeconds` and 120 seconds, plus a minute, so no turn or approved write is still running: a turn still running when the bot token is revoked loses its reply without an error, and an approved write loses its message to the asker.
+
 The pause is stored in the database, so it holds while the credentials change. Slash commands stop working from the moment the signing secret is regenerated until the chat endpoint reads the new one (step 4).
 
 ## 2. Find the secret and the functions
@@ -90,7 +94,7 @@ Run it for each function from step 2. The worker and the chat endpoint need it; 
 3. An admin runs `/coworker resume`, then asks the coworker one question for each tool source, about something only that source can tell. For a custom source, ask as someone who has connected it; after a new grant key, connect it again first. An answer with that source's data means the bot token, the model key and that source's token work. An answer without it doesn't: the coworker answers anyway when a source fails.
 4. Check that the coworker's alarms are quiet: its functions' error alarms, the chat endpoint's 5xx alarm and the dead-letter alarm.
 
-Before you revoke, wait the turn worker's timeout after pausing, the larger of `coworker.caps.maxSeconds` and 120 seconds, plus a minute, so no turn or approved write is still running: a turn still running when the bot token is revoked loses its reply without an error, and an approved write loses its message to the asker. A message sent to the coworker between revoking the bot token and step 4 can fail until the worker reads the new token. If it fails every try, it goes to the dead-letter queue, which can be after check 4, and the dead-letter alarm stays on until that queue is emptied. Check 4 then fails for that reason alone.
+A message sent to the coworker between revoking the bot token and step 4 can fail until the worker reads the new token. If it fails every try, it goes to the dead-letter queue, which can be after check 4, and the dead-letter alarm stays on until that queue is emptied. Check 4 then fails for that reason alone.
 
 If a check fails, pause again and compare each value in the secret with its source. Then read the log of the function that served the check: the chat endpoint for checks 1 and 2, the worker for check 3. The worker's log names a missing or empty key, and the chat endpoint's names a missing signing secret, never their values. A missing client id or client secret isn't logged: the admin page answers 404. A wrong value isn't always logged.
 
