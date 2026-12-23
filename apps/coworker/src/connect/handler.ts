@@ -378,6 +378,9 @@ async function afterSource(request: AdminRequest, deps: ConnectDeps): Promise<Ad
  * before the coworker moved, is replaced, or the source would refuse every sign-in. So is one the
  * source refused (`refused`), or whose client secret has expired (NIC-2068). People who signed in
  * with the replaced registration connect again once their access runs out.
+ *
+ * Registering takes a while, so another connect may have stored a usable registration meanwhile.
+ * That one is used: replacing it would break the other person's sign-in (NIC-2246).
  */
 async function sourceClient(
   deps: ConnectDeps,
@@ -385,15 +388,19 @@ async function sourceClient(
   serverUrl: URL,
   redirectUri: string,
 ): Promise<SourceClient> {
-  const stored = await deps.clients.get(name, serverUrl.href);
-  if (
-    stored?.client.redirect_uris.includes(redirectUri) === true &&
-    stored.refused !== true &&
-    !clientSecretExpired(stored, deps.now())
-  ) {
-    return stored;
-  }
+  const usable = async (): Promise<SourceClient | undefined> => {
+    const stored = await deps.clients.get(name, serverUrl.href);
+    return stored?.client.redirect_uris.includes(redirectUri) === true &&
+      stored.refused !== true &&
+      !clientSecretExpired(stored, deps.now())
+      ? stored
+      : undefined;
+  };
+  const stored = await usable();
+  if (stored !== undefined) return stored;
   const registered = await deps.register(serverUrl, redirectUri);
+  const meanwhile = await usable();
+  if (meanwhile !== undefined) return meanwhile;
   await deps.clients.put(name, serverUrl.href, registered);
   return registered;
 }
