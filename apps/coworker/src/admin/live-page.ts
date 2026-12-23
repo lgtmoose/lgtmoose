@@ -1,7 +1,7 @@
 import { usd } from "../chat/slack/index.js";
 import type { PauseState } from "../pause/index.js";
 import { escapeHtml } from "./http.js";
-import { pill, table, tiles, type Tone } from "./layout.js";
+import { idHtml, pill, table, tiles, type Names, type Tone } from "./layout.js";
 import type { LiveState, LiveTurn, LiveView } from "./live.js";
 
 /** What each state means, as the Live tab's legend says it. */
@@ -29,9 +29,9 @@ const STATE_TONE: Readonly<Record<LiveState, Tone>> = {
 
 /**
  * The body of the Live tab (NIC-1867). Every value from the database is escaped; the page shows
- * ids, states, times and amounts, never message text.
+ * ids, names, states, times and amounts, never message text.
  */
-export function liveHtml(view: LiveView, paused: PauseState | undefined): string {
+export function liveHtml(view: LiveView, paused: PauseState | undefined, names: Names): string {
   const { caps } = view;
   return [
     view.truncated
@@ -42,17 +42,17 @@ export function liveHtml(view: LiveView, paused: PauseState | undefined): string
     "<h2>Now</h2>",
     view.open.length === 0
       ? "<p>No turn is queued or running.</p>"
-      : turnTable(view.open, view, true),
+      : turnTable(view.open, view, true, names),
     `<p class="quiet">As of ${time(view.asOf)} UTC. Caps on one turn: ${caps.maxToolCalls} tool calls, ${caps.maxTokens} tokens, ${caps.maxSeconds} seconds, ${usd(caps.maxCostUsd)}.</p>`,
     "<h2>Queued today and finished</h2>",
     view.finished.length === 0
       ? "<p>No turn queued today has finished.</p>"
-      : turnTable(view.finished, view, false),
+      : turnTable(view.finished, view, false, names),
     view.finishedCount > view.finished.length
       ? `<p>The newest ${view.finished.length} of ${view.finishedCount} finished turns that were queued today.</p>`
       : "",
     "<h2>Pauses and channels</h2>",
-    pausesHtml(view, paused),
+    pausesHtml(view, paused, names),
     // Open, since each reload would close it again.
     "<details open><summary>About these figures</summary><ul>",
     ...Object.entries(STATE_TEXT).map(
@@ -85,18 +85,18 @@ function totalsHtml(view: LiveView): string {
   ].join("");
 }
 
-function pausesHtml(view: LiveView, paused: PauseState | undefined): string {
+function pausesHtml(view: LiveView, paused: PauseState | undefined, names: Names): string {
   const global =
     paused === undefined
       ? "<p>The coworker is answering.</p>"
-      : `<p><strong>Paused everywhere</strong> by <code>${escapeHtml(paused.pausedBy)}</code> at ${time(paused.pausedAt)} UTC.</p>`;
+      : `<p><strong>Paused everywhere</strong> by ${idHtml(paused.pausedBy, names)} at ${time(paused.pausedAt)} UTC.</p>`;
   const pausedRows = view.pausedChannels.map(
     (c) =>
-      `<tr><td data-l="Channel"><code>${escapeHtml(c.channelId)}</code></td><td data-l="Paused (UTC)">${time(c.pausedAt)}</td></tr>`,
+      `<tr><td data-l="Channel">${idHtml(c.channelId, names)}</td><td data-l="Paused (UTC)">${time(c.pausedAt)}</td></tr>`,
   );
   const onRows = view.enabledChannels.map(
     (c) =>
-      `<tr><td data-l="Channel"><code>${escapeHtml(c.channelId)}</code></td><td data-l="On since (UTC)">${time(c.enabledAt)}</td><td data-l="By">${c.enabledBy === null ? "" : `<code>${escapeHtml(c.enabledBy)}</code>`}</td></tr>`,
+      `<tr><td data-l="Channel">${idHtml(c.channelId, names)}</td><td data-l="On since (UTC)">${time(c.enabledAt)}</td><td data-l="By">${c.enabledBy === null ? "" : idHtml(c.enabledBy, names)}</td></tr>`,
   );
   return [
     global,
@@ -116,7 +116,12 @@ function pausesHtml(view: LiveView, paused: PauseState | undefined): string {
   ].join("");
 }
 
-function turnTable(turns: readonly LiveTurn[], view: LiveView, open: boolean): string {
+function turnTable(
+  turns: readonly LiveTurn[],
+  view: LiveView,
+  open: boolean,
+  names: Names,
+): string {
   const { caps } = view;
   const rows = turns.map((turn) => {
     const ran = turn.ranSeconds === undefined ? "" : `${secs(turn.ranSeconds)}`;
@@ -127,8 +132,8 @@ function turnTable(turns: readonly LiveTurn[], view: LiveView, open: boolean): s
     return [
       "<tr>",
       `<td data-l="Turn">${escapeHtml(turn.id)}</td>`,
-      `<td data-l="Channel"><code>${escapeHtml(turn.channelId)}</code></td>`,
-      `<td data-l="Asker"><code>${escapeHtml(turn.userId)}</code></td>`,
+      `<td data-l="Channel">${idHtml(turn.channelId, names)}</td>`,
+      `<td data-l="Asker">${idHtml(turn.userId, names)}</td>`,
       `<td data-l="State">${stateText(turn, view.maxAttempts)}</td>`,
       `<td data-l="Queued (UTC)" class="t">${time(turn.enqueuedAt)}</td>`,
       `<td data-l="Waited" class="n">${secs(turn.waitedSeconds)}</td>`,

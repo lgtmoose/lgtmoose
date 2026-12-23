@@ -197,7 +197,7 @@ describe("assembleLive (NIC-1867)", () => {
     expect(view.finished).toHaveLength(LIVE_FINISHED_SHOWN);
     expect(view.finished[0]!.id).toBe(String(LIVE_FINISHED_SHOWN + 4));
     expect(view.finishedCount).toBe(LIVE_FINISHED_SHOWN + 5);
-    expect(liveHtml(view, undefined)).toContain(
+    expect(liveHtml(view, undefined, new Map())).toContain(
       `The newest ${LIVE_FINISHED_SHOWN} of ${LIVE_FINISHED_SHOWN + 5} finished turns that were queued today.`,
     );
   });
@@ -209,10 +209,14 @@ describe("assembleLive (NIC-1867)", () => {
 
 describe("liveHtml (NIC-1867)", () => {
   it("shows turns, their calls against the caps, the pauses and the totals", () => {
-    const html = liveHtml(assembleLive(ROWS, NOW, OPTIONS), {
-      pausedBy: "U0ADMIN",
-      pausedAt: at("11:00:00"),
-    });
+    const html = liveHtml(
+      assembleLive(ROWS, NOW, OPTIONS),
+      {
+        pausedBy: "U0ADMIN",
+        pausedAt: at("11:00:00"),
+      },
+      new Map(),
+    );
     expect(html).toContain('<span class="pill warn">retrying</span>');
     expect(html).toContain("<h2>Queued today and finished</h2>");
     expect(html).toContain("58s / 120s");
@@ -245,10 +249,14 @@ describe("liveHtml (NIC-1867)", () => {
       ],
       channels: [{ channelId: "C<i>", pausedAt: at("09:00:00"), enabledAt: null, enabledBy: null }],
     };
-    const html = liveHtml(assembleLive(rows, NOW, OPTIONS), {
-      pausedBy: "<u>",
-      pausedAt: at("11:00:00"),
-    });
+    const html = liveHtml(
+      assembleLive(rows, NOW, OPTIONS),
+      {
+        pausedBy: "<u>",
+        pausedAt: at("11:00:00"),
+      },
+      new Map(),
+    );
     for (const raw of ["<script>", "<img", "<b>", "<i>", "<u>", "<1>", "U\"'&"]) {
       expect(html).not.toContain(raw);
     }
@@ -369,8 +377,8 @@ describe("review round 1 fixes (NIC-1867)", () => {
       "github__search",
       "linear__save_issue",
     ]);
-    expect(liveHtml(view, undefined)).not.toContain("the customer list");
-    expect(liveHtml(view, undefined)).not.toContain("made up");
+    expect(liveHtml(view, undefined, new Map())).not.toContain("the customer list");
+    expect(liveHtml(view, undefined, new Map())).not.toContain("made up");
   });
 
   it("says rows may be missing when a channel list is cut off", () => {

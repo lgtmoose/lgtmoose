@@ -27,6 +27,8 @@ import {
 import {
   createSlackCall,
   createSlackResponder,
+  createSlackNames,
+  NAME_TIMEOUT_MS,
   createSlackUsers,
   handleSlackCommands,
   handleSlackEvents,
@@ -628,6 +630,17 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
               read: (since, now, filter) => readWriteRows(pool, since, now, filter),
               off: () => writesSwitch.state(),
             },
+            // People's and public channels' names (NIC-2221).
+            names:
+              botToken === undefined
+                ? undefined
+                : createSlackNames(
+                    createSlackCall({
+                      token: botToken,
+                      timeoutMs: NAME_TIMEOUT_MS,
+                      ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),
+                    }),
+                  ),
           },
     connect: connecting?.connect,
     connections: connecting?.connections,

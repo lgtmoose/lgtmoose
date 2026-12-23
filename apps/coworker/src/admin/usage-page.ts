@@ -1,13 +1,14 @@
 import { monthName, monthProgress, usd } from "../chat/slack/index.js";
 import type { DaySpend, SpendReport } from "../model/index.js";
 import { escapeHtml } from "./http.js";
-import { table, tiles, type Tone } from "./layout.js";
+import { idHtml, table, tiles, type Names, type Tone } from "./layout.js";
 
 /** The month's spend, as the admin page shows it (NIC-1636). */
 export interface UsageFigures {
   readonly report: SpendReport;
   readonly days: readonly DaySpend[];
   readonly capUsd: number;
+  readonly names: Names;
 }
 
 /**
@@ -16,7 +17,7 @@ export interface UsageFigures {
  * reservation, as the cap and `/coworker spend` do. Every value from the database is escaped.
  */
 export function usageHtml(figures: UsageFigures, exportForm: string): string {
-  const { report, days, capUsd } = figures;
+  const { report, days, capUsd, names } = figures;
   const usedUsd = report.settledUsd + report.openUsd;
   const percent = Math.round((usedUsd / capUsd) * 100);
   const { elapsedDays, daysInMonth } = monthProgress(report.period, report.asOf);
@@ -48,11 +49,13 @@ export function usageHtml(figures: UsageFigures, exportForm: string): string {
     spendTable(
       "Channel",
       report.topChannels.map((c) => [c.channelId, c.costUsd]),
+      names,
     ),
     "</section><section><h2>Top people</h2>",
     spendTable(
       "Person",
       report.topPeople.map((p) => [p.userId, p.costUsd]),
+      names,
     ),
     "</section></div>",
     "<h2>Every turn</h2>",
@@ -98,14 +101,17 @@ function turnCount(turns: number): string {
   return `${turns} ${turns === 1 ? "turn" : "turns"}`;
 }
 
-function spendTable(label: string, rows: ReadonlyArray<readonly [string, number]>): string {
+function spendTable(
+  label: string,
+  rows: ReadonlyArray<readonly [string, number]>,
+  names: Names,
+): string {
   if (rows.length === 0) return "<p>None yet this month.</p>";
   return table(
     `Spend by ${label.toLowerCase()}`,
     `<th>${label}</th><th class="n">Spend</th>`,
     rows.map(
-      ([id, cost]) =>
-        `<tr><td><code>${escapeHtml(id)}</code></td><td class="n">${usd(cost)}</td></tr>`,
+      ([id, cost]) => `<tr><td>${idHtml(id, names)}</td><td class="n">${usd(cost)}</td></tr>`,
     ),
   );
 }

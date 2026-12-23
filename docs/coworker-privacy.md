@@ -56,6 +56,8 @@ A daily job deletes and blanks rows as they age.
 
 Outside the database, the export queue holds the Slack user id of an admin who asked for a spend CSV, an export or a forget, and for an export or a forget the person's user id, until it runs, and at most an hour.
 
+The admin page shows people's and public channels' Slack names beside their ids. It reads them from Slack when an admin opens a page and keeps them only in memory, never in the database. A private channel or group DM shows only its id.
+
 Its logs in CloudWatch name Slack user and channel ids in some lines, never message text. They expire after `logRetentionDays` when it is set. Otherwise the functions' logs expire after a week on the `lean` profile and a month otherwise, and the database's after a week. A longer `logRetentionDays` keeps these ids longer, and `/coworker forget` doesn't delete them.
 
 ## Export and delete
