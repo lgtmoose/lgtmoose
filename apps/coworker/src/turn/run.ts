@@ -28,6 +28,7 @@ import {
   type TurnOutcome,
   type TurnStatus,
 } from "../loop/index.js";
+import { failureDetail } from "./failure.js";
 import {
   DM_NOTICE,
   noticeReply,
@@ -260,7 +261,8 @@ export async function runChatTurn(
   let paused: boolean;
   try {
     paused = await deps.paused();
-  } catch {
+  } catch (error) {
+    logFailure("pause", error);
     await deps.poster.post(where, noticeReply(FAILED_NOTICE));
     return { kind: "failed", stage: "pause" };
   }
@@ -272,7 +274,8 @@ export async function runChatTurn(
   let admission: Admission;
   try {
     admission = await deps.admission(job);
-  } catch {
+  } catch (error) {
+    logFailure("admission", error);
     await deps.poster.post(where, noticeReply(FAILED_NOTICE));
     return { kind: "failed", stage: "admission" };
   }
@@ -300,7 +303,8 @@ export async function runChatTurn(
       },
       deps.caps.maxCostUsd,
     );
-  } catch {
+  } catch (error) {
+    logFailure("budget", error);
     await deps.poster.post(where, noticeReply(FAILED_NOTICE));
     return { kind: "failed", stage: "budget" };
   }
@@ -369,7 +373,8 @@ async function answer(
       workingId = await deps.poster.post(where, message);
     }
   };
-  const fail = async (stage: Stage): Promise<TurnResult> => {
+  const fail = async (stage: Stage, error: unknown): Promise<TurnResult> => {
+    logFailure(stage, error);
     await replaceWorking(noticeReply(FAILED_NOTICE)).catch(() => undefined);
     return { kind: "failed", stage };
   };
@@ -387,14 +392,15 @@ async function answer(
   try {
     messages = await deps.thread.read(job);
     attached = await deps.attached?.(job);
-  } catch {
-    return fail("thread");
+  } catch (error) {
+    return fail("thread", error);
   }
   try {
     // Resources aren't known yet: a field labelled for one stops the stream, and the finished
     // reply reads the audience again with its resources.
     startAudience = await resolveAudience(deps.audience, workspace, job.channelId, []);
-  } catch {
+  } catch (error) {
+    logUnreadAudience(error);
     // Unknown, as after the turn: with an empty audience the stream stops at the first label, and
     // the audience is read again for the finished reply (NIC-2062).
   }
@@ -409,8 +415,8 @@ async function answer(
     // listing (a 401) is named in it too (NIC-1881).
     tools = await deps.gateway.listTools(token);
     system = withConnectNote(deps.system, (await deps.unconnected?.(principal.personId)) ?? []);
-  } catch {
-    return fail("start");
+  } catch (error) {
+    return fail("start", error);
   }
 
   const context = {
@@ -447,14 +453,18 @@ async function answer(
       now,
       startedAt,
     });
-  } catch {
+  } catch (error) {
     // What the loop spent before it threw is unknown, so all of the reservation counts.
     spent.usd = deps.caps.maxCostUsd;
     await stream.finish(deps.previewSettleMs);
     if (gaveUp(interrupt)) return giveUp();
-    return fail("run");
+    return fail("run", error);
   }
   spent.usd = costOf(outcome, deps.caps.maxCostUsd);
+  if (outcome.status.kind === "failed") {
+    // The loop's own words, never the provider's. A failed model call also logs its error itself.
+    console.error("coworker: a turn failed", { stage: "run", reason: outcome.status.reason });
+  }
   await stream.finish(deps.previewSettleMs);
   if (gaveUp(interrupt)) return giveUp();
 
@@ -466,7 +476,8 @@ async function answer(
       job.channelId,
       resourcesOf(outcome.labels),
     );
-  } catch {
+  } catch (error) {
+    logUnreadAudience(error);
     // Unknown: `decide` refuses the thread for an empty audience, so the reply goes by DM or not
     // at all. A turn that read nothing has no labels and may still answer in the thread, since
     // its reply holds only what the model wrote from the thread.
@@ -492,10 +503,11 @@ async function answer(
         dmBegun = true;
       },
     });
-  } catch {
+  } catch (error) {
     // Why the turn stopped was at the end of the reply, so it is said again.
     const why = statusNotice(outcome.status);
     const lost = why === undefined ? REST_LOST_NOTICE : `${REST_LOST_NOTICE}\n\n${why}`;
+    if (dmBegun || begun !== undefined) logFailure("deliver", error);
     if (dmBegun) {
       try {
         await deps.poster.dm(account, [noticeReply(lost)]);
@@ -522,9 +534,19 @@ async function answer(
       }
       return { kind: "answered", status: outcome.status, delivery: "thread" };
     }
-    return fail("deliver");
+    return fail("deliver", error);
   }
   return { kind: "answered", status: outcome.status, delivery: plan.kind };
+}
+
+/** The person is told only that something went wrong, so the log says what (NIC-2226). */
+function logFailure(stage: Stage, error: unknown): void {
+  console.error("coworker: a turn failed", { stage, ...failureDetail(error) });
+}
+
+/** Without the audience, an answer that used a tool goes by DM or nowhere. */
+function logUnreadAudience(error: unknown): void {
+  console.warn("coworker: couldn't read who can see a thread", failureDetail(error));
 }
 
 function gaveUp(interrupt: AbortSignal): boolean {

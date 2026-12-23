@@ -1,4 +1,5 @@
 import type { Heartbeat, RunJob, StartedTurn, TurnStart } from "../queue/index.js";
+import { failureDetail } from "./failure.js";
 import { LeaseGivenUp, type TurnResult } from "./run.js";
 
 /** The parts of the turn queue a worker uses while it runs turns (NIC-1419). */
@@ -125,8 +126,12 @@ export async function driveTurn(
   let gaveUp = false;
   try {
     gaveUp = (await run(turn.job, controller.signal)).kind === "gave-up";
-  } catch {
+  } catch (error) {
     threw = true;
+    console.error("coworker: a turn stopped before it posted its working message", {
+      attempt: turn.attempt,
+      ...failureDetail(error),
+    });
   } finally {
     done = true;
     clearInterval(timer);

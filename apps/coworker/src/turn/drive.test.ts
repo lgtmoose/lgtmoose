@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { SlackApiError } from "../chat/slack/index.js";
 import type { Heartbeat, StartedTurn } from "../queue/index.js";
 import { drainTurns, driveTurn, LeaseGivenUp, type TurnLeases } from "./index.js";
 import type { TurnResult } from "./run.js";
@@ -87,6 +88,27 @@ describe("driveTurn", () => {
     expect(log).toEqual(["beat a", "beat a", "finish a#1"]);
     await vi.advanceTimersByTimeAsync(1000);
     expect(log).toHaveLength(3);
+  });
+
+  it("logs why a run threw, and which attempt it was (NIC-2226)", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const { fake } = leases();
+    const run = async () => {
+      throw new SlackApiError("chat.postMessage", "restricted_action");
+    };
+    await expect(driveTurn(turn("a"), fake, run, OPTS)).resolves.toBe("retry");
+    expect(logged.mock.calls).toEqual([
+      [
+        "coworker: a turn stopped before it posted its working message",
+        {
+          attempt: 1,
+          error: "SlackApiError",
+          method: "chat.postMessage",
+          code: "restricted_action",
+        },
+      ],
+    ]);
+    logged.mockRestore();
   });
 
   it("aborts the run when the turn is stopped, then finishes it", async () => {
