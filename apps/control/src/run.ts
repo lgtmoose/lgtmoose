@@ -306,7 +306,11 @@ export async function runCommand(
             await deps.runs.supersedeRun(prepared.runId);
             stopped = prepared.runId;
           }
-          if (stopped !== undefined) await endCheckRun(deps, stopped, "stopped");
+          await endCheckRun(
+            deps,
+            stopped === undefined ? { executionArn } : { runId: stopped },
+            "stopped",
+          );
         },
       );
       return;
@@ -353,7 +357,7 @@ export async function runCommand(
         async () => {
           if (failure === undefined) return;
           const stopped = await deps.runs.failRun(executionArn, POST_FAILED);
-          if (stopped !== undefined) await endCheckRun(deps, stopped, "stopped");
+          if (stopped !== undefined) await endCheckRun(deps, { runId: stopped }, "stopped");
         },
       );
       return;
@@ -381,7 +385,7 @@ export async function runCommand(
         async () => {
           if (planned === undefined) await deps.runs.failRun(executionArn, VERIFY_FAILED);
           else await deps.runs.supersedeRun(command.runId);
-          await endCheckRun(deps, command.runId, "stopped");
+          await endCheckRun(deps, { runId: command.runId }, "stopped");
         },
       );
       return;

@@ -14,7 +14,7 @@ const MAX_ERROR = 500;
 export async function fail(deps: ControlDeps, executionArn: string, error: string): Promise<void> {
   const text = error.length > MAX_ERROR ? `${error.slice(0, MAX_ERROR - 1)}…` : error;
   const failed = await deps.runs.failRun(executionArn, text);
-  if (failed !== undefined) await endCheckRun(deps, failed, "failed");
+  await endCheckRun(deps, failed === undefined ? { executionArn } : { runId: failed }, "failed");
   // Its retries are over: what its run took and left unanswered is free for the next run
   // (NIC-1210), whatever its status (post may have recorded it succeeded before failing).
   try {

@@ -24,6 +24,7 @@ import {
   filesReviewed,
   findingEvents,
   findings,
+  headLeftByQueue,
   DbCooldownStore,
   batchUsageRows,
   dispatchedExecutions,
@@ -700,6 +701,10 @@ export function drizzleRunStore(
           .limit(1);
         return ended?.runId;
       });
+    },
+    async headLeftByQueue(ended) {
+      if (tenantId === DEFAULT_TENANT_ID) return undefined;
+      return headLeftByQueue(db as unknown as Database, tenantId, ended, now());
     },
     async recordShadow(runId, shadow) {
       await withTenant(db, tenantId, async (tx) => {

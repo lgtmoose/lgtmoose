@@ -2164,7 +2164,7 @@ export async function post(
   let end: CheckRunEnd = "no_decision";
   if (output.stale === "head_moved") end = "superseded";
   else if (output.stale === "stopped") end = "stopped";
-  await endCheckRun(deps, runId, end);
+  await endCheckRun(deps, { runId }, end);
   // Ended, after every write: what this run took and left unanswered is free for the next run
   // (NIC-1210). Until now a retry of this step could still answer it. Best effort: left held,
   // the claim lapses (`CLAIM_LAPSES_AFTER_MS`).
