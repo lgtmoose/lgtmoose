@@ -461,6 +461,40 @@ describe("handleAdmin", () => {
     });
   });
 
+  describe("names beside the Slack ids (NIC-2221)", () => {
+    const names = async () =>
+      new Map([
+        ["U0ADMIN", "Zoe"],
+        ["U0ANA", "Ana <b>"],
+        ["C0GENERAL", "#general"],
+      ]);
+
+    it("shows them on every tab, escaped, with the id still there", async () => {
+      const { pauseSwitch } = switchFake({ pausedBy: "U0ANA", pausedAt: NOW });
+      const ana = "<bdi>Ana &lt;b&gt;</bdi> <code>U0ANA</code>";
+      const off = async () => ({ all: { by: "U0ANA", at: NOW }, sources: new Map() });
+      const admin = deps({ names, pauseSwitch, writes: { ...deps().writes, off } });
+      const shown = async (query: string) =>
+        (await handleAdmin(request("GET", ADMIN_ROUTES.page, session("U0ADMIN"), query), admin))
+          .body;
+      for (const query of ["", "tab=live", "tab=writes"]) {
+        const body = await shown(query);
+        expect(body).toContain("Signed in as <bdi>Zoe</bdi> <code>U0ADMIN</code>");
+        expect(body).toContain(`y ${ana} at`);
+        expect(body).toContain(`>${ana}</td>`);
+        expect(body).not.toContain("Ana <b>");
+      }
+      expect(await shown("")).toContain("<td><bdi>#general</bdi> <code>C0GENERAL</code></td>");
+      expect(await shown("tab=live")).toContain("<bdi>#general</bdi> <code>C0GENERAL</code>");
+    });
+
+    it("are looked up only for an admin", async () => {
+      const read = vi.fn(names);
+      await handleAdmin(request("GET", ADMIN_ROUTES.page, session("U0BEN")), deps({ names: read }));
+      expect(read).not.toHaveBeenCalled();
+    });
+  });
+
   describe("the Writes tab (NIC-1901)", () => {
     const tab = (cookies: Record<string, string>, query = "tab=writes") =>
       request("GET", ADMIN_ROUTES.page, cookies, query);
@@ -567,7 +601,7 @@ describe("handleAdmin", () => {
         source: undefined,
       });
       expect(response.body).toContain("The person and source filter isn't one this tab knows");
-      expect(response.body).not.toContain("<b>");
+      expect(response.body).not.toContain("Ana <b>");
     });
 
     it("escapes a card's title, which is the model's text", async () => {

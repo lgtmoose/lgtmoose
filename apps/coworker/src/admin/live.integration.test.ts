@@ -122,7 +122,7 @@ describe.skipIf(adminUrl === undefined)("the Live tab on Postgres (NIC-1867)", (
     });
     expect(view.today).toMatchObject({ turns: 1, done: 1, costUsd: 0.12 });
 
-    const html = liveHtml(view, undefined);
+    const html = liveHtml(view, undefined, new Map());
     expect(html).toContain("<code>linear__get_issue</code>");
     expect(html).not.toContain(SECRET);
     expect(JSON.stringify(await readLiveRows(pool, startOfDay(await now())))).not.toContain(SECRET);

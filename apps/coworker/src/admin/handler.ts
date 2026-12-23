@@ -20,7 +20,7 @@ import {
   type SignedInPerson,
   type SlackClient,
 } from "./slack-sign-in.js";
-import { headingHtml, pageHtml } from "./layout.js";
+import { headingHtml, idHtml, pageHtml, type Names } from "./layout.js";
 import { liveHtml } from "./live-page.js";
 import type { LiveView } from "./live.js";
 import { usageHtml } from "./usage-page.js";
@@ -102,6 +102,8 @@ export interface AdminDeps {
     /** What is off (`WritesSwitch.state`). */
     readonly off: () => Promise<WritesOff>;
   };
+  /** People's and public channels' names (`createSlackNames`). Without it the tabs show ids only. */
+  readonly names?: ((ids: Iterable<string>) => Promise<Names>) | undefined;
 }
 
 const SessionSchema = z.object({ userId: z.string(), exp: z.number() });
@@ -185,10 +187,16 @@ async function showPage(request: AdminRequest, deps: AdminDeps): Promise<AdminRe
     );
   }
   const paused: PauseState | undefined = state.value;
+  const ids = [userId, ...(paused === undefined ? [] : [paused.pausedBy])];
+  if (spend.status === "fulfilled") {
+    const [{ topChannels, topPeople }] = spend.value;
+    ids.push(...topChannels.map((c) => c.channelId), ...topPeople.map((p) => p.userId));
+  }
+  const names = await namesOf(deps, ids);
   let usage: string;
   if (spend.status === "fulfilled") {
     const [report, days]: [SpendReport, readonly DaySpend[]] = spend.value;
-    usage = usageHtml({ report, days, capUsd: deps.capUsd }, exportForm());
+    usage = usageHtml({ report, days, capUsd: deps.capUsd, names }, exportForm());
   } else {
     console.error("coworker: the admin page couldn't read the spend", errorText(spend.reason));
     usage = "<p>The spend couldn't be read. Try again shortly.</p>";
@@ -197,9 +205,9 @@ async function showPage(request: AdminRequest, deps: AdminDeps): Promise<AdminRe
   return page(
     200,
     "Usage",
-    `${headingHtml("Usage")}${notice}${switchHtml(paused)}${usage}`,
+    `${headingHtml("Usage")}${notice}${switchHtml(paused, names)}${usage}`,
     [],
-    headerHtml("usage", userId),
+    headerHtml("usage", userId, names),
   );
 }
 
@@ -220,9 +228,13 @@ async function showLive(
   const controls = refresh
     ? `<p class="quiet">Reloads every ${LIVE_REFRESH_SECONDS} seconds. <a href="${LIVE_TAB}">Reload now</a> · <a href="${LIVE_TAB}&amp;refresh=off">Stop reloading</a></p>`
     : `<p class="quiet"><a href="${LIVE_TAB}&amp;refresh=off">Reload now</a> · <a href="${LIVE_TAB}">Reload every ${LIVE_REFRESH_SECONDS} seconds</a></p>`;
+  const ids = [userId];
+  if (view.status === "fulfilled") ids.push(...liveIds(view.value));
+  if (state.status === "fulfilled" && state.value !== undefined) ids.push(state.value.pausedBy);
+  const names = await namesOf(deps, ids);
   let body: string;
   if (view.status === "fulfilled" && state.status === "fulfilled") {
-    body = liveHtml(view.value, state.value);
+    body = liveHtml(view.value, state.value, names);
   } else {
     for (const result of [view, state]) {
       if (result.status === "rejected") {
@@ -239,7 +251,7 @@ async function showLive(
     "Live",
     `${headingHtml("Live", controls)}${body}`,
     [],
-    headerHtml("live", userId),
+    headerHtml("live", userId, names),
     refresh ? `<meta http-equiv="refresh" content="${LIVE_REFRESH_SECONDS}; url=${LIVE_TAB}">` : "",
   );
 }
@@ -282,27 +294,58 @@ async function showWrites(
       body: writesCsv(read.value.rows),
     };
   }
-  const body = writesHtml({
-    asOf: now,
-    since,
-    rows: read.value.rows,
-    truncated: read.value.truncated,
-    off: off.value ?? { sources: new Map() },
-    sources: deps.writes.sources,
-    filter,
-    refused,
-  });
-  return page(200, "Writes", `${headingHtml("Writes")}${body}`, [], headerHtml("writes", userId));
+  const switched: WritesOff = off.value ?? { sources: new Map() };
+  const names = await namesOf(deps, [
+    userId,
+    ...[switched.all, ...switched.sources.values()].flatMap((o) => (o === undefined ? [] : [o.by])),
+    ...read.value.rows.flatMap((row) => (row.askerId === null ? [] : [row.askerId])),
+  ]);
+  const body = writesHtml(
+    {
+      asOf: now,
+      since,
+      rows: read.value.rows,
+      truncated: read.value.truncated,
+      off: switched,
+      sources: deps.writes.sources,
+      filter,
+      refused,
+    },
+    names,
+  );
+  return page(
+    200,
+    "Writes",
+    `${headingHtml("Writes")}${body}`,
+    [],
+    headerHtml("writes", userId, names),
+  );
+}
+
+/** The names to show, read only once the ids are known to be on the page. */
+async function namesOf(deps: AdminDeps, ids: Iterable<string>): Promise<Names> {
+  return deps.names === undefined ? new Map() : deps.names(ids);
+}
+
+/** The Slack ids the Live tab shows. */
+function liveIds(view: LiveView): string[] {
+  return [
+    ...[...view.open, ...view.finished].flatMap((turn) => [turn.channelId, turn.userId]),
+    ...view.pausedChannels.map((c) => c.channelId),
+    ...view.enabledChannels.flatMap((c) =>
+      c.enabledBy === null ? [c.channelId] : [c.channelId, c.enabledBy],
+    ),
+  ];
 }
 
 /** The top of every tab: the links between them, who is signed in, and signing out. */
-function headerHtml(current: "usage" | "live" | "writes", userId: string): string {
+function headerHtml(current: "usage" | "live" | "writes", userId: string, names: Names): string {
   const usage =
     current === "usage" ? "<strong>Usage</strong>" : `<a href="${ADMIN_ROUTES.page}">Usage</a>`;
   const live = current === "live" ? "<strong>Live</strong>" : `<a href="${LIVE_TAB}">Live</a>`;
   const writes =
     current === "writes" ? "<strong>Writes</strong>" : `<a href="${WRITES_TAB}">Writes</a>`;
-  return `<nav>${usage}${live}${writes}</nav><div class="who"><p>Signed in as <code>${escapeHtml(userId)}</code></p>${signOutForm()}</div>`;
+  return `<nav>${usage}${live}${writes}</nav><div class="who"><p>Signed in as ${idHtml(userId, names)}</p>${signOutForm()}</div>`;
 }
 
 /**
@@ -332,11 +375,11 @@ function noticeHtml(done: string | null, paused: boolean): string {
 }
 
 /** The kill switch's state and the one button that flips it. */
-function switchHtml(paused: PauseState | undefined): string {
+function switchHtml(paused: PauseState | undefined, names: Names): string {
   if (paused === undefined) {
     return `<section class="panel"><div><h2>Answering</h2><p class="quiet">Pausing the coworker stops every new turn, everywhere, until an admin resumes it.</p></div><form method="post" action="${ADMIN_ROUTES.pause}"><button type="submit">Pause the coworker</button></form></section>`;
   }
-  return `<section class="panel is-warn"><div><h2>Paused</h2><p class="quiet">Paused by <code>${escapeHtml(paused.pausedBy)}</code> at ${escapeHtml(paused.pausedAt.toISOString())}. Anyone who asks is told it is paused.</p></div><form method="post" action="${ADMIN_ROUTES.resume}"><button class="main" type="submit">Resume the coworker</button></form></section>`;
+  return `<section class="panel is-warn"><div><h2>Paused</h2><p class="quiet">Paused by ${idHtml(paused.pausedBy, names)} at ${escapeHtml(paused.pausedAt.toISOString())}. Anyone who asks is told it is paused.</p></div><form method="post" action="${ADMIN_ROUTES.resume}"><button class="main" type="submit">Resume the coworker</button></form></section>`;
 }
 
 async function setPaused(

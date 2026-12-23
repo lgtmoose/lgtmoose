@@ -74,6 +74,9 @@ thead th{border-top:0;background:var(--raised);color:var(--muted);font-size:13px
 .n{text-align:right;white-space:nowrap}
 .t,td>code{white-space:nowrap}
 .title{min-width:180px}
+td[data-l="Tool"]{min-width:150px}
+bdi{overflow-wrap:anywhere}
+td>bdi+code{color:var(--muted);font-size:12px}
 .stack td>code,.stack .title{white-space:normal;overflow-wrap:anywhere}
 .calls td{border-top:0;padding-top:0}
 .calls ul{list-style:none;padding:0;margin:0;max-width:none;display:flex;flex-wrap:wrap;gap:6px}
@@ -155,4 +158,17 @@ export function pageHtml({ title, body, header, head = "" }: PageParts): string 
 /** The top of a tab: its name, and what it covers. HTML in `asideHtml`, not text. */
 export function headingHtml(title: string, asideHtml = ""): string {
   return `<div class="head"><h1>${escapeHtml(title)}</h1>${asideHtml}</div>`;
+}
+
+/** The names of the Slack ids a page shows (`createSlackNames`). An id with no name isn't in it. */
+export type Names = ReadonlyMap<string, string>;
+
+/**
+ * A Slack id, after its name when there is one. The id always shows: anyone can set their own
+ * name, to someone else's too. `<bdi>` keeps a name's text direction from reordering what follows.
+ */
+export function idHtml(id: string, names: Names): string {
+  const name = names.get(id);
+  const code = `<code>${escapeHtml(id)}</code>`;
+  return name === undefined ? code : `<bdi>${escapeHtml(name)}</bdi> ${code}`;
 }

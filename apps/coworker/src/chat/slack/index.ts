@@ -66,6 +66,7 @@ export { createSlackResponder, type SlackResponderOptions } from "./respond.js";
 export { slackChannel, type SlackChannel } from "./channels.js";
 export { createSlackUpload, sendFileByDm, type DirectFile, type SlackUpload } from "./files.js";
 export { createSlackThreadReader, type SlackThreadOptions } from "./thread.js";
+export { createSlackNames, type SlackNames } from "./names.js";
 export {
   createSlackUsers,
   slackAsker,

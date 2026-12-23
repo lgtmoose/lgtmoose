@@ -1,0 +1,93 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import {
+  createSlackNames,
+  NAME_LOOKUPS_PER_MINUTE,
+  NAME_MAX_AGE_MS,
+  NAME_RETRY_MS,
+} from "./names.js";
+import { SlackApiError, type SlackCall } from "./web.js";
+
+const ANSWERS: Readonly<Record<string, unknown>> = {
+  U0ANA: { user: { name: "ana", profile: { display_name: "Ana &amp; co", real_name: "Ana B" } } },
+  U0BEN: { user: { name: "ben", profile: { display_name: "", real_name: "Ben C" } } },
+  C0GENERAL: { channel: { name: "general", is_channel: true, is_private: false } },
+  C0SECRET: { channel: { name: "layoffs", is_channel: true, is_private: true } },
+  C0UNSAID: { channel: { name: "unsaid", is_channel: true } },
+  C0GROUP: { channel: { name: "mpdm-ana--ben", is_group: true, is_mpim: true, is_private: true } },
+};
+
+function slack(answer: (id: string) => unknown = (id) => ANSWERS[id] ?? {}) {
+  const asked: string[] = [];
+  const call = (async (_method: string, body: { user?: string; channel?: string }) => {
+    const id = body.user ?? body.channel ?? "";
+    asked.push(id);
+    return answer(id);
+  }) as unknown as SlackCall;
+  return { asked, call };
+}
+
+afterEach(() => vi.restoreAllMocks());
+
+describe("createSlackNames (NIC-2221)", () => {
+  it("names people and public channels, and no private channel or group DM", async () => {
+    const { call } = slack();
+    const names = await createSlackNames(call)(Object.keys(ANSWERS));
+    expect(Object.fromEntries(names)).toEqual({
+      U0ANA: "Ana & co",
+      U0BEN: "Ben C",
+      C0GENERAL: "#general",
+    });
+  });
+
+  it("asks Slack once for an id until its name is old, and never for a DM", async () => {
+    let now = 0;
+    const { asked, call } = slack();
+    const names = createSlackNames(call, { now: () => now });
+    await names(["U0ANA", "U0ANA", "D0DM", "C0SECRET"]);
+    await names(["U0ANA", "C0SECRET"]);
+    expect(asked).toEqual(["U0ANA", "C0SECRET"]);
+    now = NAME_MAX_AGE_MS;
+    await names(["U0ANA"]);
+    expect(asked).toEqual(["U0ANA", "C0SECRET", "U0ANA"]);
+  });
+
+  it("starts a limited number of lookups a minute, and the rest later", async () => {
+    let now = 0;
+    const { asked, call } = slack();
+    const names = createSlackNames(call, { now: () => now });
+    const ids = Array.from({ length: NAME_LOOKUPS_PER_MINUTE + 5 }, (_, i) => `U0P${i}`);
+    await names(ids);
+    await names(ids);
+    expect(asked).toHaveLength(NAME_LOOKUPS_PER_MINUTE);
+    now = 60_000;
+    await names(ids);
+    expect(asked).toHaveLength(ids.length);
+  });
+
+  it("leaves out an id Slack refused, logs no id, and asks again after a while", async () => {
+    let now = 0;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { asked, call } = slack(() => {
+      throw new SlackApiError("users.info", "ratelimited");
+    });
+    const names = createSlackNames(call, { now: () => now });
+    expect((await names(["U0ANA"])).size).toBe(0);
+    await names(["U0ANA"]);
+    expect(asked).toHaveLength(1);
+    expect(JSON.stringify(warn.mock.calls)).toContain("ratelimited");
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("U0ANA");
+    now = NAME_RETRY_MS;
+    await names(["U0ANA"]);
+    expect(asked).toHaveLength(2);
+  });
+
+  it("doesn't hold the page for a slow Slack, and has the name for a later page", async () => {
+    let answer: (value: unknown) => void = () => undefined;
+    const { call } = slack(() => new Promise((resolve) => (answer = resolve)));
+    const names = createSlackNames(call, { waitMs: 1 });
+    expect((await names(["U0ANA"])).size).toBe(0);
+    answer(ANSWERS["U0ANA"]);
+    await vi.waitFor(async () => expect((await names(["U0ANA"])).get("U0ANA")).toBe("Ana & co"));
+  });
+});
