@@ -60,8 +60,11 @@ export interface WorkerRuntime {
 
 /** What the deployed worker needs beyond the shared deps. */
 export interface WorkerDeployedDeps extends DeployedDeps {
-  /** Sends one message to the turn queue at `queueUrl`, which wakes a worker. */
-  sendWake(queueUrl: string): Promise<void>;
+  /**
+   * Sends one message to the turn queue at `queueUrl`, which wakes a worker, after `delaySeconds`
+   * when given.
+   */
+  sendWake(queueUrl: string, delaySeconds?: number): Promise<void>;
 }
 
 /**
@@ -102,6 +105,9 @@ export function deployedWakeDeps(
     metrics: stdoutMetrics(loaded.functionName),
   });
   const remainingMs = () => invocation.getRemainingTimeInMillis();
+  // The queue's longest backoff, before the last attempt, and a second more so the retry is due.
+  const { retryAfterSeconds, maxAttempts } = loaded.settings.queue;
+  const retrySeconds = retryAfterSeconds * 2 ** Math.max(maxAttempts - 2, 0) + 1;
   return {
     ...composed,
     remainingMs,
@@ -112,6 +118,7 @@ export function deployedWakeDeps(
     },
     minRemainingMs: loaded.settings.caps.maxMs + FINISH_MS,
     wakeAgain: () => deps.sendWake(loaded.queueUrl),
+    wakeForRetry: () => deps.sendWake(loaded.queueUrl, retrySeconds),
   };
 }
 
@@ -149,7 +156,13 @@ async function loadRuntime(deps: DeployedDeps): Promise<WorkerRuntime> {
 const sqs = new SQSClient({});
 export const handler = createDeployedHandler({
   ...awsDeps(),
-  sendWake: async (queueUrl) => {
-    await sqs.send(new SendMessageCommand({ QueueUrl: queueUrl, MessageBody: "wake" }));
+  sendWake: async (queueUrl, delaySeconds) => {
+    await sqs.send(
+      new SendMessageCommand({
+        QueueUrl: queueUrl,
+        MessageBody: "wake",
+        DelaySeconds: delaySeconds,
+      }),
+    );
   },
 });

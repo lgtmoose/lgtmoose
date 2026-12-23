@@ -21,6 +21,12 @@ export interface WakeDeps {
    */
   readonly wakeAgain?: () => Promise<void>;
   /**
+   * Sends a wake-up that arrives once a retried turn is due (NIC-2183). Called when the queue took a
+   * failed turn back, which is also so when it is out of attempts; that wake-up finds nothing.
+   * Without it, or when it fails, the retry waits for the waking message to come back.
+   */
+  readonly wakeForRetry?: () => Promise<void>;
+  /**
    * How much a new worker could start now (NIC-1680): due turns, turns whose worker crashed and
    * whose lease has run out, and approved writes that wait (NIC-2130). When it reads 0, no
    * fresh wake-up is sent. When it can't be read, the wake-up is sent anyway.
@@ -54,7 +60,8 @@ export type WakeResult = "done" | "again";
  * worker could start something (`startableWork`). Each finished turn may free its thread
  * or its workspace's cap for a turn that waited, so the worker looks again rather than wait for
  * another message. While other turns of the drain still run, it asks for a fresh wake-up instead,
- * so another worker starts the turn that waited.
+ * so another worker starts the turn that waited. A turn to retry gets a wake-up for when it is due
+ * (`wakeForRetry`, NIC-2183); the waking message still comes back later, in case that one is lost.
  *
  * It throws when the queue can't be read; the caller reports the message failed, so SQS retries.
  *
@@ -76,9 +83,15 @@ export async function wakeWorker(deps: WakeDeps): Promise<WakeResult> {
       return (await wakeAnother(deps)) ? result : "again";
     }
     drained = true;
-    const outcomes = await drainTurns(deps.leases, deps.run, deps.drive, async () => {
-      await wakeAnother(deps);
-    });
+    const outcomes = await drainTurns(
+      deps.leases,
+      deps.run,
+      deps.drive,
+      async () => {
+        await wakeAnother(deps);
+      },
+      () => wakeForRetry(deps),
+    );
     if (outcomes.some((outcome) => outcome !== "finished")) result = "again";
     if (outcomes.length === 0) {
       // The queue starts nothing more, so the approved writes take the time left, never a turn's.
@@ -97,6 +110,15 @@ async function wakeAnother(deps: WakeDeps): Promise<boolean> {
   } catch (error) {
     console.error("coworker: the worker couldn't send a fresh wake-up", error);
     return false;
+  }
+}
+
+/** Sends the wake-up for a retried turn; a failure is logged, and the waking message comes back anyway. */
+async function wakeForRetry(deps: WakeDeps): Promise<void> {
+  try {
+    await deps.wakeForRetry?.();
+  } catch (error) {
+    console.error("coworker: the worker couldn't send a retry's wake-up", error);
   }
 }
 

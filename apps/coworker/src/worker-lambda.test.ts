@@ -229,7 +229,7 @@ describe("createDeployedHandler", () => {
   });
 
   it("sends its fresh wake-up to the turn queue's URL (NIC-1676)", async () => {
-    const wakes: string[] = [];
+    const wakes: [string, number | undefined][] = [];
     const wake = deployedWakeDeps(
       {
         pool: { on: () => {} } as unknown as pg.Pool,
@@ -238,8 +238,8 @@ describe("createDeployedHandler", () => {
         queueUrl: "https://sqs.test/turns",
       },
       {
-        sendWake: async (queueUrl) => {
-          wakes.push(queueUrl);
+        sendWake: async (queueUrl, delaySeconds) => {
+          wakes.push([queueUrl, delaySeconds]);
         },
       },
       context,
@@ -247,7 +247,12 @@ describe("createDeployedHandler", () => {
     expect(wake.minRemainingMs).toBe(165_000);
     expect(wake.remainingMs()).toBe(900_000);
     await wake.wakeAgain?.();
-    expect(wakes).toEqual(["https://sqs.test/turns"]);
+    // A retry's wake-up arrives just past the queue's longest backoff, 10 seconds (NIC-2183).
+    await wake.wakeForRetry?.();
+    expect(wakes).toEqual([
+      ["https://sqs.test/turns", undefined],
+      ["https://sqs.test/turns", 11],
+    ]);
     // It counts the startable turns before it sends one (NIC-1680).
     expect(wake.startableWork).toBeTypeOf("function");
     // It runs the approved writes on each wake-up (NIC-1899).

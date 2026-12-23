@@ -92,6 +92,39 @@ describe("wakeWorker", () => {
     error.mockRestore();
   });
 
+  it.each([
+    ["wakes a worker for a retry at once, while a slow turn still runs (NIC-2183)", false],
+    ["keeps the slow turn when that wake-up can't be sent", true],
+  ])("%s", async (_, fails) => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const { leases, log } = queue([["slow", "bad"]]);
+    let end = () => {};
+    const slow = new Promise<void>((resolve) => (end = resolve));
+    const wakeForRetry = vi.fn(async () => {
+      if (fails) throw new Error("SQS is down");
+    });
+    const result = wakeWorker({
+      leases,
+      run: async (job) => {
+        if (job.messageId === "bad.0") throw new Error("Slack timed out");
+        await slow;
+        return answered;
+      },
+      drive: DRIVE,
+      remainingMs: () => 60_000,
+      minRemainingMs: 1000,
+      wakeForRetry,
+    });
+    await vi.waitFor(() => expect(wakeForRetry).toHaveBeenCalledOnce());
+    expect(log).not.toContain("finish slow");
+    end();
+    // The waking message still comes back, in case the retry's wake-up is lost.
+    await expect(result).resolves.toBe("again");
+    expect(log).toContain("finish slow");
+    expect(wakeForRetry).toHaveBeenCalledOnce();
+    error.mockRestore();
+  });
+
   it("runs the approved writes once, after a drain that starts nothing (NIC-1899)", async () => {
     const { leases, run, log } = queue([["a"]]);
     const actions = async () => {
