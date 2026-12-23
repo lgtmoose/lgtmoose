@@ -63,7 +63,7 @@ const sourceUrl = z
   .string()
   .url()
   .refine((value) => value.startsWith("https://"), "use an https:// URL")
-  .describe("The source's MCP endpoint.");
+  .describe("The source's MCP endpoint. On AWS it must be on port 443.");
 
 /** The sources the coworker reads with the team's own token, from the chat secret. */
 const TEAM_SOURCES = ["github", "linear", "sentry"] as const;
@@ -122,7 +122,9 @@ const coworkerWritesSchema = z
       .array(
         z
           .object({
-            tool: gatewayToolName.describe("The write tool, as in allowedTools."),
+            tool: gatewayToolName.describe(
+              "The write tool, as in allowedTools. Only a GitHub, Linear or Sentry tool: a custom source has no write token.",
+            ),
             people: z
               .array(slackUserId)
               .min(1)
@@ -312,6 +314,13 @@ export const coworkerSchema = z
           code: "custom",
           path: ["writes", "allow", index, "tool"],
           message: `list "${tool}" in allowedTools too`,
+        });
+      } else if (!TEAM_SOURCES.some((source) => tool.startsWith(`${source}__`))) {
+        // A write runs with a source's team write token, and a custom source has none (NIC-2057).
+        ctx.addIssue({
+          code: "custom",
+          path: ["writes", "allow", index, "tool"],
+          message: `"${tool}" can't be a write: only tools of ${TEAM_SOURCES.join(", ")} can`,
         });
       }
     });

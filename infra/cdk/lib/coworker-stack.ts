@@ -292,6 +292,14 @@ export class CoworkerStack extends Stack {
       Port.tcp(443),
       "HTTPS to chat, tools and AWS",
     );
+    // That rule is why a source on another port can never be read here (NIC-2057). A warning, not an
+    // error, so it never blocks the redeploys of `lgtmoose destroy --purge`.
+    for (const { name, url } of props.config.sources) {
+      if (new URL(url).port === "") continue;
+      Annotations.of(this).addWarning(
+        `coworker.sources: the coworker can't reach "${name}" (${url}). On AWS it can only reach port 443.`,
+      );
+    }
     const databaseSecurityGroup = new SecurityGroup(this, "DatabaseSg", {
       vpc: this.vpc,
       description: "LGTMoose coworker: Postgres",

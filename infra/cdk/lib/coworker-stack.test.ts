@@ -47,6 +47,18 @@ describe("the coworker stack", () => {
     expect(parseDeployConfig(EXAMPLE_CONFIG).coworker).toMatchObject({ enabled: false });
   });
 
+  it("warns of a source on a port the worker's security group doesn't open (NIC-2057)", () => {
+    const warnings = (url: string) => {
+      const sources = [{ name: "linear", url }];
+      const stack = build({ enabled: true, model: MODEL, sources }).coworker!;
+      return Annotations.fromStack(stack).findWarning("*", Match.anyValue());
+    };
+    expect(warnings("https://mcp.example.com:443/mcp")).toEqual([]);
+    expect(JSON.stringify(warnings("https://mcp.example.com:8443/mcp"))).toContain(
+      "can only reach port 443",
+    );
+  }, 60_000);
+
   it("refuses to deploy a config too long for a function's environment, naming the settings (NIC-2058)", () => {
     const errors = (tools: number, purge = false) => {
       const allowedTools = Array.from({ length: tools }, (_, i) => `linear__read_tool_number_${i}`);

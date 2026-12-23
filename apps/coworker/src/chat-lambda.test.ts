@@ -59,15 +59,15 @@ const notionClient = sealValue(grantKey, "client\nnotion\nhttps://mcp.notion.tes
 const actionId = "0b0c8d5e-6f0a-4c1b-9d2e-3f4a5b6c7d8e";
 const undoId = "2b0c8d5e-6f0a-4c1b-9d2e-3f4a5b6c7d8e";
 
-/** A config whose write `crm__update_deal` is undone by `crm__reopen_deal` (NIC-1909). */
+/** A config whose write `linear__update_deal` is undone by `linear__reopen_deal` (NIC-1909). */
 const undoConfig = JSON.stringify({
   monthlyCapUsd: 50,
   admins: ["U0ADMIN"],
-  allowedTools: ["crm__update_deal", "crm__reopen_deal"],
+  allowedTools: ["linear__update_deal", "linear__reopen_deal"],
   writes: {
     allow: [
-      { tool: "crm__update_deal", people: ["U0ANA"], undo: "crm__reopen_deal" },
-      { tool: "crm__reopen_deal", people: ["U0ANA"] },
+      { tool: "linear__update_deal", people: ["U0ANA"], undo: "linear__reopen_deal" },
+      { tool: "linear__reopen_deal", people: ["U0ANA"] },
     ],
     undoMinutes: 10,
   },
@@ -99,7 +99,7 @@ function heldAction(state: "approved" | "denied") {
     platform: "slack",
     workspace_id: "T1",
     user_id: "U1",
-    tool: "crm__update_deal",
+    tool: "linear__update_deal",
     args: { id: "D1" },
     summary: { title: "Update deal D1", rows: [], consequences: [], destructive: false },
     revision: 1,
@@ -209,7 +209,7 @@ function deps(
           }
           if (text.includes("insert into coworker_pending_actions")) {
             return {
-              rows: [{ ...heldAction("approved"), id: undoId, tool: "crm__reopen_deal" }],
+              rows: [{ ...heldAction("approved"), id: undoId, tool: "linear__reopen_deal" }],
               rowCount: 1,
             };
           }
