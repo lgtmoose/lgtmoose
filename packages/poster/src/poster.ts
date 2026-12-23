@@ -114,11 +114,18 @@ export interface Poster {
    * the caller logs it. In shadow mode, recorded, never sent: none are dismissed.
    */
   dismissChangesRequested(pull: PullRef, supersededBy: number | undefined): Promise<number[]>;
+  /**
+   * Dismisses our standing approvals (NIC-2000), for a run that leaves the approval to a person
+   * (`gate.human_approval`): every review of the App's own in APPROVED state posted before
+   * `supersededBy`, our review that says so. Otherwise as `dismissChangesRequested`.
+   */
+  dismissApprovals(pull: PullRef, supersededBy: number | undefined): Promise<number[]>;
 }
 
 /**
- * Dismissing one of our reviews failed (see `Poster.dismissChangesRequested`): `dismissed` holds
- * the IDs already dismissed, `failed` the one whose request failed. The message is the cause's own.
+ * Dismissing one of our reviews failed (see `Poster.dismissChangesRequested` and
+ * `Poster.dismissApprovals`): `dismissed` holds the IDs already dismissed, `failed` the one whose
+ * request failed. The message is the cause's own.
  */
 export class DismissalError extends Error {
   constructor(
@@ -312,6 +319,32 @@ export function changesRequestedBefore(
   return found.reverse();
 }
 
+/** The message on our dismissed approval (NIC-2000). */
+export const APPROVAL_DISMISSAL_MESSAGE =
+  "LGTMoose no longer approves this pull request: a person needs to approve it (`gate.human_approval`).";
+
+/**
+ * The IDs of our approvals to dismiss for `supersededBy` (see `Poster.dismissApprovals`), from the
+ * PR's reviews oldest first: every one by `bot` before it that's still APPROVED, newest first, so
+ * the one GitHub goes by is dismissed even if a later request fails. None when `supersededBy`
+ * isn't listed, as in `changesRequestedBefore`.
+ */
+export function approvalsBefore(
+  reviews: readonly ListedReview[],
+  bot: string,
+  supersededBy: number,
+): number[] {
+  const at = reviews.findIndex((review) => review.id === supersededBy);
+  return reviews
+    .slice(0, Math.max(at, 0))
+    .flatMap(({ id, state, user }) =>
+      user?.type === "Bot" && user.login === bot && state === "APPROVED" && id !== undefined
+        ? [id]
+        : [],
+    )
+    .reverse();
+}
+
 /** A review comment as `GET /pulls/{n}/comments` lists it (the fields read here). */
 export interface ListedReviewComment {
   id: number;
@@ -423,9 +456,20 @@ export class GitHubPoster implements Poster {
     return markers;
   }
 
-  async dismissChangesRequested(
+  dismissChangesRequested(pull: PullRef, supersededBy: number | undefined): Promise<number[]> {
+    return this.dismiss(pull, supersededBy, changesRequestedBefore, dismissalMessage);
+  }
+
+  dismissApprovals(pull: PullRef, supersededBy: number | undefined): Promise<number[]> {
+    return this.dismiss(pull, supersededBy, approvalsBefore, () => APPROVAL_DISMISSAL_MESSAGE);
+  }
+
+  /** Dismisses those of our reviews `pick` gives, with `message` (given `supersededBy`'s link). */
+  private async dismiss(
     pull: PullRef,
     supersededBy: number | undefined,
+    pick: typeof changesRequestedBefore,
+    message: typeof dismissalMessage,
   ): Promise<number[]> {
     if (supersededBy === undefined) return [];
     // Only the App's own bot: without its slug, another bot's review can't be told from ours.
@@ -437,10 +481,10 @@ export class GitHubPoster implements Poster {
     const reviews = await this.github.list<ListedReview>(path);
     const url = reviews.find((review) => review.id === supersededBy)?.html_url ?? undefined;
     const dismissed: number[] = [];
-    for (const id of changesRequestedBefore(reviews, bot, supersededBy)) {
+    for (const id of pick(reviews, bot, supersededBy)) {
       try {
         await this.github.request("PUT", `${path}/${id}/dismissals`, {
-          message: dismissalMessage(url),
+          message: message(url),
           event: "DISMISS",
         });
       } catch (error) {

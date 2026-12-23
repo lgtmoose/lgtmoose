@@ -990,6 +990,76 @@ describe("GitHubPoster", () => {
     });
   });
 
+  describe("dismissing our earlier approvals (NIC-2000)", () => {
+    const ours = { login: "lgtmoose[bot]", type: "Bot" };
+    const reviewsOf = () => [
+      { id: 1, state: "APPROVED", user: ours },
+      { id: 2, state: "APPROVED", user: { login: "dev", type: "User" } },
+      { id: 3, state: "APPROVED", user: { login: "other[bot]", type: "Bot" } },
+      // GitHub no longer names its author.
+      { id: 4, state: "APPROVED", user: null },
+      { id: 5, state: "DISMISSED", user: ours },
+      { id: 6, state: "CHANGES_REQUESTED", user: ours },
+      { id: 8, state: "APPROVED", user: { ...ours, type: "User" } },
+      { id: 7, state: "APPROVED", user: ours },
+      { id: 9, state: "COMMENTED", user: ours },
+      // A newer run's, posted after ours: it stands.
+      { id: 10, state: "APPROVED", user: ours },
+    ];
+    const posterWith = (replies: Parameters<typeof fakeFetch>[0]) => {
+      const fake = fakeFetch(replies);
+      const github = new GitHubClient({ token: async () => TOKEN, fetch: fake.fetch });
+      return { fake, p: new GitHubPoster(github, { appSlug: async () => "lgtmoose" }) };
+    };
+
+    it("dismisses only the App's own standing approvals before the review, newest first", async () => {
+      const done = { status: 200, body: {} };
+      const { fake, p } = posterWith([{ status: 200, body: reviewsOf() }, done, done]);
+      expect(await p.dismissApprovals(PULL, 9)).toEqual([7, 1]);
+      expect(fake.calls.slice(1).map((call) => [call.method, call.url, call.body])).toEqual(
+        [7, 1].map((id) => [
+          "PUT",
+          `https://api.github.com/repos/acme/app/pulls/7/reviews/${id}/dismissals`,
+          {
+            message:
+              "LGTMoose no longer approves this pull request: a person needs to approve it (`gate.human_approval`).",
+            event: "DISMISS",
+          },
+        ]),
+      );
+    });
+
+    it("sends nothing for approvals already dismissed, or a review that isn't listed", async () => {
+      const gone = reviewsOf().map((review) =>
+        review.id === 1 || review.id === 7 ? { ...review, state: "DISMISSED" } : review,
+      );
+      const again = posterWith([{ status: 200, body: gone }]);
+      expect(await again.p.dismissApprovals(PULL, 9)).toEqual([]);
+      expect(again.fake.calls).toHaveLength(1);
+      const unlisted = posterWith([{ status: 200, body: reviewsOf() }]);
+      expect(await unlisted.p.dismissApprovals(PULL, 99)).toEqual([]);
+      expect(unlisted.fake.calls).toHaveLength(1);
+    });
+
+    it("stops when GitHub refuses one, and says which were dismissed", async () => {
+      const { p } = posterWith([
+        { status: 200, body: reviewsOf() },
+        { status: 200, body: {} },
+        { status: 403, body: { message: "Resource not accessible by integration" } },
+      ]);
+      const error = await p.dismissApprovals(PULL, 9).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(DismissalError);
+      expect(error).toMatchObject({ dismissed: [7], failed: 1 });
+    });
+
+    it("dismisses nothing without the review's ID or the App's slug", async () => {
+      const { poster: p, calls } = poster([]);
+      expect(await p.dismissApprovals(PULL, undefined)).toEqual([]);
+      await expect(p.dismissApprovals(PULL, 9)).rejects.toThrow("slug");
+      expect(calls).toEqual([]);
+    });
+  });
+
   it("leaves room in the summary for the longest marker", async () => {
     const longest = "m".repeat(MAX_MARKER_LENGTH);
     const { poster: p, calls } = poster([{ status: 200, body: { id: 1 } }]);
@@ -1120,7 +1190,11 @@ describe("ShadowPoster", () => {
       runId: "run-1",
     });
     expect(await shadow.dismissChangesRequested(PULL, undefined)).toEqual([]);
-    expect([...puts.keys()]).toEqual(["shadow/acme/app/7/run-1/001-review-dismissal.json"]);
+    expect(await shadow.dismissApprovals(PULL, 9)).toEqual([]);
+    expect([...puts.keys()]).toEqual([
+      "shadow/acme/app/7/run-1/001-review-dismissal.json",
+      "shadow/acme/app/7/run-1/002-approval-dismissal.json",
+    ]);
   });
 });
 

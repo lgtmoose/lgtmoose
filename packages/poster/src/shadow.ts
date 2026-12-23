@@ -152,6 +152,12 @@ export class ShadowPoster implements Poster {
     return [];
   }
 
+  /** Recorded, never sent, as `dismissChangesRequested`. */
+  async dismissApprovals(pull: PullRef, _supersededBy: number | undefined): Promise<[]> {
+    await this.record(pull, "approval-dismissal", {});
+    return [];
+  }
+
   async checkRunsOn(_pull: PullRef, _headSha: string): Promise<OurCheckRun[]> {
     return [];
   }
