@@ -1594,6 +1594,150 @@ describe("dismissing our earlier request for changes (NIC-1744)", () => {
     },
   );
 
+  // NIC-1858: the post step dies between its review and the dismissal.
+  describe("when an earlier attempt posted the review and died before dismissing", () => {
+    const NEWER_HEAD = "f".repeat(40);
+    /**
+     * A run whose first attempt dies as it dismisses, its COMMENT review (ID 77) on GitHub, and
+     * `retry`, its next attempt. `asked` holds each dismissal's `supersededBy`.
+     */
+    async function died() {
+      const setup: Setup = {};
+      const h = harness(setup);
+      await prepare(h.deps, JOB, EXECUTION, SETTINGS);
+      const findings = [finding({ severity: "should_fix" })];
+      h.objects.set(runKeys(RUN_ID).batchOutput(0), JSON.stringify(output({ findings })));
+      const asked: (number | undefined)[] = [];
+      let submitted = 0;
+      const crash = { on: true, reached: () => {} };
+      const reached = new Promise<void>((resolve) => {
+        crash.reached = resolve;
+      });
+      const github = h.deps.github.bind(h.deps);
+      h.deps.github = async (installationId) => {
+        const real = await github(installationId);
+        return {
+          ...real,
+          poster: (runId, pull) => {
+            const poster = real.poster(runId, pull);
+            const submit = poster.submitReview.bind(poster);
+            poster.submitReview = async (ref, commitId, payload) => {
+              submitted += 1;
+              const state = payload.event === "COMMENT" ? "COMMENTED" : "CHANGES_REQUESTED";
+              h.addReview(commitId, markerIn(payload.body), state, false);
+              return { ...(await submit(ref, commitId, payload)), id: 77 };
+            };
+            poster.dismissChangesRequested = async (_ref, supersededBy) => {
+              // The task is killed here: nothing after it runs or is saved.
+              if (crash.on) {
+                crash.reached();
+                return new Promise<never>(() => undefined);
+              }
+              asked.push(supersededBy);
+              return [5];
+            };
+            return poster;
+          },
+        };
+      };
+      void post(h.deps, RUN_ID, { attempt: { id: "a1", taskArn: undefined } });
+      await reached;
+      crash.on = false;
+      let attempts = 1;
+      const retry = async () => {
+        attempts += 1;
+        return post(h.deps, RUN_ID, { attempt: { id: `a${attempts}`, taskArn: undefined } });
+      };
+      const progress = () =>
+        JSON.parse(h.objects.get(runKeys(RUN_ID).posted) ?? "{}") as Record<string, unknown>;
+      return { h, setup, asked, retry, progress, submitted: () => submitted };
+    }
+
+    it("the retry dismisses it, once, and posts no second review", async () => {
+      const { asked, retry, progress, submitted } = await died();
+      expect(progress()).toMatchObject({ review: true, reviewId: 77, owesDismissal: true });
+      expect(await retry()).toMatchObject({ posted: true, event: "COMMENT" });
+      expect(asked).toEqual([77]);
+      expect(progress()).toMatchObject({ owesDismissal: false });
+      await retry();
+      expect(asked).toEqual([77]);
+      expect(submitted()).toBe(1);
+    });
+
+    it("resumes progress saved before what it owes was kept", async () => {
+      const { h, asked, retry, progress } = await died();
+      const before = progress();
+      delete before.owesDismissal;
+      h.objects.set(runKeys(RUN_ID).posted, JSON.stringify(before));
+      await retry();
+      expect(asked).toEqual([77]);
+    });
+
+    it("still dismisses it when the head moved and nothing newer was posted", async () => {
+      const { setup, asked, retry } = await died();
+      setup.head = NEWER_HEAD;
+      await retry();
+      expect(asked).toEqual([77]);
+    });
+
+    it.each<[string, (from: Awaited<ReturnType<typeof died>>) => void]>([
+      [
+        "at the new head",
+        ({ h, setup }) => {
+          setup.head = NEWER_HEAD;
+          h.addReview(NEWER_HEAD, reviewMarker("newer", true), "CHANGES_REQUESTED");
+        },
+      ],
+      [
+        "at the same head",
+        ({ h }) => h.addReview(headSha, reviewMarker("newer", true), "CHANGES_REQUESTED"),
+      ],
+      [
+        "by the PR's record: a newer run that let it stand posted no review",
+        ({ h }) => {
+          h.runs.newer.posted = true;
+          h.runs.pr.lastReviewEvent = "REQUEST_CHANGES";
+        },
+      ],
+    ])("leaves it when a newer review requests changes %s", async (_where, newer) => {
+      const from = await died();
+      newer(from);
+      expect(await from.retry()).toMatchObject({ posted: true });
+      expect(from.asked).toEqual([]);
+      expect(from.h.logFields).toContainEqual({
+        message: "our earlier request for changes left as it is",
+        runId: RUN_ID,
+        reason: "a newer review requests changes",
+      });
+    });
+
+    // Not covered: the review's ID went with the attempt.
+    it("leaves it, and says so, when the first attempt died before saving its review", async () => {
+      const { h, asked, retry, submitted } = await died();
+      h.objects.delete(runKeys(RUN_ID).posted);
+      expect(await retry()).toMatchObject({ posted: true });
+      expect(submitted()).toBe(1);
+      expect(asked).toEqual([]);
+      expect(h.logFields).toContainEqual({
+        message: "our earlier request for changes left as it is",
+        runId: RUN_ID,
+        reason: "this run's review ID isn't known",
+      });
+    });
+
+    it("leaves it when the review it posted requested changes itself", async () => {
+      const { h, asked, retry, progress } = await died();
+      // As the version before this saved it, for a review that requested changes.
+      const before = progress();
+      delete before.owesDismissal;
+      h.objects.set(runKeys(RUN_ID).posted, JSON.stringify(before));
+      const [own] = h.reviewsOnGitHub.get(headSha) ?? [];
+      if (own !== undefined) own.state = "CHANGES_REQUESTED";
+      await retry();
+      expect(asked).toEqual([]);
+    });
+  });
+
   it("clears it only for a COMMENT decision that counts no blocking finding", () => {
     const decision = (
       outcome: ReviewDecision["outcome"],
@@ -1652,7 +1796,10 @@ describe("post", () => {
     expect(reason).toBeTruthy();
   });
 
-  /** Counts the poster's calls, and fails the first `fail` calls of the named one. */
+  /**
+   * Counts the poster's calls, and fails the first `fail` calls of the named one. The poster
+   * itself is changed, not spread: a spread would lose its class's other methods.
+   */
   function countingPoster(
     h: ReturnType<typeof harness>,
     fail?: { what: keyof Poster; times: number },
@@ -1665,27 +1812,30 @@ describe("post", () => {
         ...real,
         poster: (runId, pull) => {
           const poster = real.poster(runId, pull);
-          const wrap =
-            <K extends keyof Poster>(what: K) =>
-            async (...args: Parameters<Poster[K]>) => {
+          const wrap = <K extends keyof Poster>(what: K) => {
+            const original = (poster[what] as (...a: Parameters<Poster[K]>) => unknown).bind(
+              poster,
+            );
+            return async (...args: Parameters<Poster[K]>) => {
               calls.push(what);
               if (fail?.what === what && fail.times > 0) {
                 fail.times -= 1;
                 throw new Error("GitHub 502");
               }
-              return (poster[what] as (...a: Parameters<Poster[K]>) => unknown)(...args);
+              return original(...args);
             };
-          return {
-            ...poster,
+          };
+          const labels = poster.labels.bind(poster);
+          return Object.assign(poster, {
             submitReview: wrap("submitReview"),
             completeCheckRun: wrap("completeCheckRun"),
             upsertSummaryComment: wrap("upsertSummaryComment"),
             startCheckRun: wrap("startCheckRun"),
-            labels: (ref) => {
+            labels: (ref: Parameters<Poster["labels"]>[0]) => {
               calls.push("labels");
-              return poster.labels(ref);
+              return labels(ref);
             },
-          } as Poster;
+          });
         },
       };
     };
@@ -9333,6 +9483,119 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       expect(await post(h.deps, after.runId)).toMatchObject({
         posted: false,
         coveredBy: reviewMarker(held.prepared.runId, true),
+      });
+    });
+
+    // NIC-1738: someone asked for a full review while the gate's own was queued.
+    describe("the gate's full review after a requested one posted at the head", () => {
+      const gated: WorkflowJob = { ...JOB, kind: "pr_updated", fullForApproval: true };
+      const STATES = {
+        APPROVE: "APPROVED",
+        COMMENT: "COMMENTED",
+        REQUEST_CHANGES: "CHANGES_REQUESTED",
+      };
+      /** A held run, then a requested full review that finds `found`, both on GitHub. */
+      async function requested(found: Finding[] = [], state?: string) {
+        const { h } = rechecking({ changedLines: LARGE });
+        await run(h, 1, [finding()]);
+        // A new commit each time: a test may set this up more than once.
+        headSha = await commit(
+          { "src/checkout.ts": `export const from = ${JSON.stringify(headSha)};\n` },
+          "fix in the caller",
+        );
+        const held = await run(h, 2, [], FIXED);
+        h.addReview(headSha, reviewMarker(held.prepared.runId, true));
+        const full = await run(h, 3, found, undefined, FULL_REVIEW);
+        const marker = reviewMarker(full.prepared.runId, full.posted.complete);
+        h.addReview(headSha, marker, state ?? STATES[full.posted.event]);
+        return { h, full, marker };
+      }
+      const labelsOf = (h: ReturnType<typeof harness>) =>
+        JSON.parse(
+          [...h.objects].filter(([key]) => key.endsWith("/posted.json")).at(-1)?.[1] ?? "{}",
+        ) as { labelTarget?: string };
+
+      it("posts no second review: the approval, check run and label stay the first one's", async () => {
+        const { h, full, marker } = await requested();
+        expect(full.posted).toMatchObject({ event: "APPROVE" });
+        const label = h.runs.runs.get(full.prepared.runId)?.result?.statusLabel;
+        const reviews = shadowRecords(h.objects, "review").length;
+        const checks = shadowRecords(h.objects, "check-run").length;
+        const { prepared, manifest, posted } = await run(h, 4, [], undefined, gated);
+        expect(manifest).toMatchObject({ fullForApproval: true, review: { kind: "full" } });
+        expect(posted).toMatchObject({ posted: false, coveredBy: marker, event: "APPROVE" });
+        expect(shadowRecords(h.objects, "review")).toHaveLength(reviews);
+        // The head's decision stays the full review's: its check run passed, its label is set.
+        expect(shadowRecords(h.objects, "check-run")).toHaveLength(checks);
+        expect(checkRun(h)).toMatchObject({ conclusion: "success" });
+        expect(label).toBeDefined();
+        expect(labelsOf(h).labelTarget).toBe(label);
+        expect(h.runs.runs.get(prepared.runId)?.status).toBe("covered");
+        // Nothing waits on the gate any more: a later run at the head may approve.
+        expect(await h.runs.fullReviewAt?.("pr-1", headSha)).toBe(true);
+        // Its own check run, shown in progress, is closed.
+        expect(shadowRecords(h.objects, "check-run-close").at(-1)).toMatchObject({
+          external_id: prepared.runId,
+        });
+      });
+
+      it("posts when the full review isn't what the gate would leave on GitHub", async () => {
+        // Its approval was dismissed: the gate's run approves again.
+        const dismissed = await requested([], "DISMISSED");
+        const again = await run(dismissed.h, 4, [], undefined, gated);
+        expect(again.posted).toMatchObject({ posted: true, event: "APPROVE" });
+
+        // The gate's run finds something new, though the decision is the same.
+        const { h } = await requested([finding()]);
+        const found = await run(
+          h,
+          4,
+          [
+            finding({
+              title: "Lines are counted twice",
+              rule_category: "maintainability",
+              line: 1,
+            }),
+          ],
+          undefined,
+          gated,
+        );
+        expect(found.posted).toMatchObject({ posted: true, event: "REQUEST_CHANGES" });
+      });
+
+      it("posts when the newest review's run didn't read the head in full", async () => {
+        for (const change of [
+          (manifest: RunManifest) => Object.assign(manifest.review, { kind: "incremental" }),
+          (manifest: RunManifest) =>
+            Object.assign(manifest, { spendCap: { batches: 1, reason: "pr_runs" } }),
+        ]) {
+          const { h, full } = await requested();
+          const key = runKeys(full.prepared.runId).prepared;
+          const manifest = JSON.parse(h.objects.get(key) ?? "") as RunManifest;
+          change(manifest);
+          h.objects.set(key, JSON.stringify(manifest));
+          expect((await run(h, 4, [], undefined, gated)).posted).toMatchObject({ posted: true });
+        }
+        // Gone (it expires), it can't be told: posts.
+        const { h, full } = await requested();
+        h.objects.delete(runKeys(full.prepared.runId).prepared);
+        expect((await run(h, 4, [], undefined, gated)).posted).toMatchObject({ posted: true });
+      });
+
+      it("posts when the full review left files unread, or never finished the head", async () => {
+        const { h, full } = await requested();
+        const on = h.reviewsOnGitHub.get(headSha) ?? [];
+        const last = on.at(-1);
+        if (last !== undefined) last.marker = reviewMarker(full.prepared.runId, false);
+        expect((await run(h, 4, [], undefined, gated)).posted).toMatchObject({ posted: true });
+
+        const died = await requested();
+        const theirs = runKeys(died.full.prepared.runId).posted;
+        died.h.objects.set(theirs, JSON.stringify({ review: true }));
+        expect((await run(died.h, 4, [], undefined, gated)).posted).toMatchObject({
+          posted: true,
+          event: "APPROVE",
+        });
       });
     });
 
