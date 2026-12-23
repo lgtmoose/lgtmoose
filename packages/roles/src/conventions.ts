@@ -214,21 +214,22 @@ export async function readConventionFiles(
   const root = await realpath(checkoutDir);
   const paths = new Set<string>();
   for (const pattern of globs.filter(isSafeGlob)) {
-    for await (const match of glob(pattern, { cwd: root })) paths.add(match.split(sep).join("/"));
+    for await (const match of glob(pattern, { cwd: root })) {
+      const full = join(root, match);
+      if (!(await lstat(full)).isFile()) continue;
+      // Catches a symlinked parent folder, which lstat on the file itself doesn't see.
+      if (!isInside(root, await realpath(full))) continue;
+      paths.add(match.split(sep).join("/"));
+    }
   }
 
   const sorter = conventionSorter(maxFiles, maxTotalBytes);
-  for (const path of [...paths].sort(byReadOrder)) {
-    const full = join(root, path);
-    const stat = await lstat(full);
-    if (!stat.isFile()) continue;
-    // Catches a symlinked parent folder, which lstat on the file itself doesn't see.
-    if (!isInside(root, await realpath(full))) continue;
+  for (const path of [...paths].sort(byReadOrder(paths.size > maxFiles))) {
     if (!sorter.wantsMore()) {
       sorter.omit(path);
       continue;
     }
-    const { text, truncated } = await readCapped(full, maxBytes);
+    const { text, truncated } = await readCapped(join(root, path), maxBytes);
     sorter.add(path, text, truncated);
   }
   return sorter.result();
@@ -245,6 +246,9 @@ export function byCodeUnit(a: string, b: string): number {
 /** The convention file written for reviews alone. */
 const REVIEW_FILE = "REVIEW.md";
 
+/** The default files at a path of their own rather than a glob, such as `AGENTS.md`. */
+const NAMED_FILES = new Set<string>(DEFAULT_CONVENTIONS.filter((glob) => !glob.includes("*")));
+
 /** Folders that can hold many rule files. */
 const RULE_FOLDERS = /^\.(?:claude\/rules|github\/instructions)\//;
 
@@ -253,13 +257,20 @@ const RULE_FOLDERS = /^\.(?:claude\/rules|github\/instructions)\//;
  * files in `RULE_FOLDERS` last. The limits drop the last files first, and by path alone
  * `REVIEW.md` would be last of the defaults, and `.claude/rules/` files would come before
  * `AGENTS.md` and `CLAUDE.md`.
+ *
+ * With `overLimit`, when more files match the globs than the file limit allows, the other
+ * `NAMED_FILES` come right after `REVIEW.md`, so many `.cursor/rules/` files can't push them out.
+ * Every match counts, before front matter or copies are looked at. Otherwise the order stays by
+ * path: no file is left out for the count, and an earlier `AGENTS.md` could hide a near copy in
+ * `.cursor/rules/` that has lines of its own.
  */
-function byReadOrder(a: string, b: string): number {
-  return (
-    Number(b === REVIEW_FILE) - Number(a === REVIEW_FILE) ||
-    Number(RULE_FOLDERS.test(a)) - Number(RULE_FOLDERS.test(b)) ||
-    byCodeUnit(a, b)
-  );
+function byReadOrder(overLimit: boolean): (a: string, b: string) => number {
+  const rank = (path: string): number => {
+    if (path === REVIEW_FILE) return 0;
+    if (RULE_FOLDERS.test(path)) return 3;
+    return overLimit && NAMED_FILES.has(path) ? 1 : 2;
+  };
+  return (a, b) => rank(a) - rank(b) || byCodeUnit(a, b);
 }
 
 /**
@@ -331,7 +342,8 @@ async function readGlobMatches(
     if (blob === undefined || path === undefined) continue;
     if (patterns.some((pattern) => matchesGlob(path, pattern))) matches.push({ path, blob });
   }
-  matches.sort((a, b) => byReadOrder(a.path, b.path));
+  const order = byReadOrder(matches.length > maxFiles);
+  matches.sort((a, b) => order(a.path, b.path));
   await readMatches(repo, matches, sorter, maxFiles, maxBytes);
 }
 

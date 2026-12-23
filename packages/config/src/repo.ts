@@ -103,7 +103,7 @@ export const repoConfigSchema = z
       .array(glob)
       .default([...DEFAULT_CONVENTIONS])
       .describe(
-        "Files of team conventions the reviewer reads, as globs. A REVIEW.md at the root is read first and files in .claude/rules/ and .github/instructions/ last, so the limits on convention files cut those before the others. With the default list, reviews also read REVIEW.md, AGENTS.md and CLAUDE.md in the directories above the changed files; set any other list and only its globs are read. A file whose front matter names globs (globs, paths or applyTo) goes only to the batches with a matching file.",
+        "Files of team conventions the reviewer reads, as globs. A REVIEW.md at the root is read first and files in .claude/rules/ and .github/instructions/ last, so the limits on convention files cut those before the others. When more than 20 files match, the root AGENTS.md, CLAUDE.md and .github/copilot-instructions.md are read right after REVIEW.md. With the default list, reviews also read REVIEW.md, AGENTS.md and CLAUDE.md in the directories above the changed files; set any other list and only its globs are read. A file whose front matter names globs (globs, paths or applyTo) goes only to the batches with a matching file.",
       ),
     /** Risk tiers, most important first. Keys are tier numbers 1–7; tests always go last. */
     tiers: z
