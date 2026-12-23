@@ -1,6 +1,7 @@
 import pg from "pg";
 import { afterAll, describe, expect, it, vi } from "vitest";
 
+import { teamSources, teamWriters } from "../gateway/index.js";
 import { grantKeyFrom } from "../grants/index.js";
 import { composeWorker, readWorkerSettings, SYSTEM_PROMPT } from "./index.js";
 
@@ -100,13 +101,16 @@ describe("readWorkerSettings", () => {
     );
   });
 
-  it("leaves out a source with no token, says which, and keeps the others (NIC-2238)", () => {
+  it("doesn't read a source with no token, says which, and keeps the others (NIC-2238)", () => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const linear = { name: "linear", url: "https://mcp.example.com/linear" };
     const two = { ...config, sources: [...config.sources, linear] };
-    expect(read(two).sources.map((source) => source.name)).toEqual(["github"]);
+    const { sources } = read(two, { ...secret, writeSources: { linear: "lin-write" } });
+    expect(teamSources(sources).map((source) => source.name)).toEqual(["github"]);
+    // An approved write needs only the write token.
+    expect([...teamWriters(sources).keys()]).toEqual(["linear"]);
     expect(logged.mock.calls).toEqual([
-      ["coworker: left out the source linear: the chat secret has no token for it in sources"],
+      ["coworker: can't read the source linear: the chat secret has no token for it in sources"],
     ]);
     logged.mockRestore();
   });
