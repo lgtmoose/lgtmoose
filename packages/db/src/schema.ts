@@ -921,6 +921,8 @@ export const dispatchedExecutions = pgTable(
     index("dispatched_executions_active_idx")
       .on(t.tenantId, t.repo, t.number)
       .where(sql`${t.stoppedAt} is null`),
+    // The queue pass asks whether a commit ever had an execution, stopped ones too (NIC-2097).
+    index("dispatched_executions_head_idx").on(t.tenantId, t.repo, t.headSha),
   ],
 );
 
