@@ -1,5 +1,5 @@
 import { createHmac } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { SpendReport } from "../../model/index.js";
 import {
@@ -469,6 +469,7 @@ describe("handleSlackCommands (NIC-1633)", () => {
       };
       return {
         calls,
+        off,
         deps: {
           ...d,
           writes: {
@@ -518,6 +519,14 @@ describe("handleSlackCommands (NIC-1633)", () => {
       expect(await say(d, "writes")).toContain("Writes to linear are off");
       expect(await say(d, "writes on linear")).toBe(writesSwitchedText("on", true, "linear"));
       expect(calls).toEqual(["off linear U-admin", "on linear"]);
+    });
+
+    it("turns writes back on for a source that left the config while off (NIC-2169)", async () => {
+      const { deps: d, off } = writesDeps();
+      off.set("notion", { by: "U-admin", at: now });
+      expect(await say(d, "writes on notion")).toBe(writesSwitchedText("on", true, "notion"));
+      expect(await say(d, "writes")).toBe("Writes are on everywhere.");
+      expect(await say(d, "writes on notion")).toBe(writesUsageText(["linear", "github"]));
     });
 
     it("answers a source it doesn't know, or another form, with how to use it", async () => {
@@ -830,6 +839,19 @@ describe("/coworker connect and disconnect (NIC-1871)", () => {
     expect(await none("U-ana", "disconnect jira")).toBe(disconnectedText("jira", true, false));
     expect([...stored]).toEqual(["U-ben github"]);
     expect(calls).toEqual([]);
+  });
+
+  it("logs a disconnect that deleted a sign-in, and no other (NIC-2159)", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const say = sayer(connections(new Set(["linear"]), []), new Set(["U-ana github"]));
+    for (const source of ["linear", "linear", "github", "github"]) {
+      await say("U-ana", `disconnect ${source}`);
+    }
+    expect(warn.mock.calls).toEqual([
+      ["coworker: a person disconnected a source", { by: "U-ana", source: "linear" }],
+      ["coworker: a person disconnected a source", { by: "U-ana", source: "github" }],
+    ]);
+    warn.mockRestore();
   });
 
   it("says there's nothing to connect when no custom source is set up", async () => {

@@ -33,7 +33,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { tarArchive } from "./aws.js";
 import type { WorkflowJob } from "./job.js";
-import { added, asksFor, carrying } from "./job.js";
+import { added, asksFor, carrying, parseJob } from "./job.js";
 import { GraphQlError, type ReviewThread } from "./threads.js";
 import type {
   ArtifactStore,
@@ -270,6 +270,8 @@ function memoryRuns(): RunStore & {
         headSha: input.headSha,
         status: "running",
         executionArn: input.executionArn,
+        createdAt: new Date().toISOString(),
+        ...(input.eventAt === undefined ? {} : { eventAt: input.eventAt.toISOString() }),
         files: [],
       });
       runs.set(run.runId, run);
@@ -1861,6 +1863,26 @@ describe("post", () => {
     expect(h.runs.runs.get(RUN_ID)).not.toHaveProperty("result");
     expect(h.logs).toContain("not posted");
     expect(reason).toBeTruthy();
+  });
+
+  it.each([
+    ["the request, when someone asked for it", { requested: "full_review" }, 1],
+    ["the push, for any other", {}, 60],
+  ])("counts the time to the first comment from %s (NIC-2156)", async (_name, asked, minutes) => {
+    const ago = (count: number) => new Date(Date.now() - count * 60_000).toISOString();
+    const h = harness();
+    h.deps.multiTenant = true;
+    // Nothing of ours is on the PR yet.
+    h.runs.pr.summaryCommentId = undefined;
+    // As the execution's input has it: the last push an hour ago, the delivery a minute ago.
+    const queued = { ...JOB, ...asked, eventAt: ago(60), receivedAt: ago(1) };
+    await prepare(h.deps, parseJob(JSON.stringify(queued)), EXECUTION, SETTINGS);
+    h.objects.set(runKeys(RUN_ID).batchOutput(0), JSON.stringify(output()));
+    await post(h.deps, RUN_ID);
+    const timing = h.logFields.find((entry) => entry.message === "scheduler run timing metric");
+    const counted = Number(timing?.TimeToFirstCommentMs) - minutes * 60_000;
+    expect(counted).toBeGreaterThanOrEqual(0);
+    expect(counted).toBeLessThan(60_000);
   });
 
   /**

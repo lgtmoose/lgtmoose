@@ -1,5 +1,5 @@
 import type Anthropic from "@anthropic-ai/sdk";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { AudienceSource, ChannelMember } from "../audience/index.js";
 import type { ChatAccount, Label, RunToken, ToolGateway, TurnJob } from "../contracts/index.js";
@@ -670,6 +670,79 @@ describe("runChatTurn", () => {
       ]);
     },
   );
+
+  it.each([
+    ["after its first part, keeps the thread notice and says part may be missing", true, true],
+    ["after its first part, and the notice too, says it in the thread", true, false],
+    ["before its first part, fails the turn", false, false],
+  ])("when a DM answer fails %s (NIC-2167)", async (_, landed, noticed) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { p, log } = poster();
+    let sends = 0;
+    const flaky: ChatPoster = {
+      ...p,
+      dm: async (account, messages, onBegun) => {
+        sends += 1;
+        if (sends > 1 && noticed) return p.dm(account, messages);
+        if (landed) onBegun?.();
+        throw new Error("http_503");
+      },
+    };
+    const result = await runChatTurn(
+      job,
+      deps({
+        poster: flaky,
+        gateway: gateway(anaOnly),
+        model: model([
+          message([{ type: "tool_use", id: "t1", name: "partake__sales", input: {} }], "tool_use"),
+          say("Your sales are 12."),
+        ]),
+      }),
+      live(),
+    );
+    if (landed) {
+      expect(result).toEqual({ kind: "answered", status: { kind: "done" }, delivery: "dm" });
+      expect(log.slice(-2)).toMatchObject(
+        noticed
+          ? [
+              { kind: "update", text: DM_NOTICE },
+              { kind: "dm", to: "U1", texts: [REST_LOST_NOTICE] },
+            ]
+          : [
+              { kind: "update", text: DM_NOTICE },
+              { kind: "update", text: `${DM_NOTICE}\n\n${REST_LOST_NOTICE}` },
+            ],
+      );
+      expect(warn).toHaveBeenCalledTimes(noticed ? 0 : 1);
+    } else {
+      expect(result).toEqual({ kind: "failed", stage: "deliver" });
+      expect(sends).toBe(1);
+    }
+    warn.mockRestore();
+  });
+
+  it.each([
+    ["adds the notice to the first part", 2000, `${"a".repeat(2000)}\n\n${REST_LOST_NOTICE}`],
+    ["leaves a first part with no room as it is", 2990, "a".repeat(2990)],
+  ])("when Slack refuses that notice too, it %s (NIC-2153)", async (_, length, shown) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { p, log } = poster();
+    let posts = 0;
+    const limited: ChatPoster = {
+      ...p,
+      post: async (thread, posted) => {
+        posts += 1;
+        if (posts > 1) throw new Error("ratelimited");
+        return p.post(thread, posted);
+      },
+    };
+    const answer = say(["a", "b"].map((letter) => letter.repeat(length)).join("\n\n"));
+    await runChatTurn(job, deps({ poster: limited, model: model([answer]) }), live());
+
+    expect(log.at(-1)).toEqual({ kind: "update", id: "m1", text: shown, stop: false });
+    expect(warn).toHaveBeenCalledOnce();
+    warn.mockRestore();
+  });
 
   it("says a stopped turn stopped, after the text it wrote", async () => {
     const { p, log } = poster();

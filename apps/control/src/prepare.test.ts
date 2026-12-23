@@ -1581,6 +1581,42 @@ describe("the access gate in the prepare step", () => {
   });
 });
 
+describe("a requested review queued for an older head (NIC-2154)", () => {
+  const OLD = "a".repeat(40);
+  const shared = settings(accessConfig({ providers: [bedrock] }));
+
+  async function run(overrides: Partial<WorkflowJob>, draft: boolean) {
+    const h = harness({ pr: { draft } });
+    const started: string[] = [];
+    const startRun = h.deps.runs.startRun.bind(h.deps.runs);
+    h.deps.runs.startRun = async (input) => {
+      started.push(input.headSha);
+      return startRun(input);
+    };
+    const queued = job({ headSha: OLD, actor: "lead", ...overrides });
+    return { output: await prepare(h.deps, queued, EXECUTION, shared), started };
+  }
+
+  it.each(["review", "full_review"] as const)("runs a %s on a draft's head", async (requested) => {
+    const { output, started } = await run({ requested }, true);
+    expect(output.superseded).toBe(false);
+    expect(output.batches.length).toBeGreaterThan(0);
+    expect(started).toEqual([headSha]);
+  });
+
+  it.each([
+    ["on a ready PR, whose push has its own run", { requested: "full_review" }, false],
+    ["for a job nobody asked for", {}, true],
+    ["once it waited for CI", { requested: "review", kind: "pr_checks" }, true],
+    ["for an override's new decision", { requested: "review", claimsOnly: true }, true],
+    ["for a verify run's decision", { requested: "review", verifySettled: true }, true],
+  ] as const)("still ends the run %s", async (_name, overrides, draft) => {
+    const { output, started } = await run(overrides, draft);
+    expect(output).toEqual({ runId: runId(1), superseded: true, batches: [] });
+    expect(started).toEqual([OLD]);
+  });
+});
+
 describe("provider tuning in the batch inputs (NIC-1469)", () => {
   it("puts the providers' tuning, runtime settings included, in every batch input", async () => {
     const providers = {

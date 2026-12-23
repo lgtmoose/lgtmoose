@@ -20,6 +20,8 @@ export const workflowJobSchema = z.object({
     .optional(),
   /** When the job's event happened (see `ReviewJob.eventAt`): orders a PR's runs. */
   eventAt: z.iso.datetime().optional(),
+  /** When the job's delivery came in (see `ReviewJob.receivedAt`). */
+  receivedAt: z.iso.datetime().optional(),
   /** Set when a person asked for the review (`ReviewJob.requested`). */
   requested: z.enum(REVIEW_REQUESTS).optional(),
   /** Only the claimed findings are rechecked, on a reviewed head (`ReviewJob.claimsOnly`). */

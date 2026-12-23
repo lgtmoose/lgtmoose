@@ -35,12 +35,12 @@ export function liveHtml(view: LiveView, paused: PauseState | undefined): string
       ? "<p>No turn is queued or running.</p>"
       : turnTable(view.open, view, true),
     ...view.open.map(callsHtml),
-    "<h2>Finished today</h2>",
+    "<h2>Queued today and finished</h2>",
     view.finished.length === 0
-      ? "<p>No turn has finished today.</p>"
+      ? "<p>No turn queued today has finished.</p>"
       : turnTable(view.finished, view, false),
     view.finishedCount > view.finished.length
-      ? `<p>The newest ${view.finished.length} of ${view.finishedCount} turns that finished today.</p>`
+      ? `<p>The newest ${view.finished.length} of ${view.finishedCount} finished turns that were queued today.</p>`
       : "",
     ...view.finished.map(callsHtml),
     "<h2>About these figures</h2>",

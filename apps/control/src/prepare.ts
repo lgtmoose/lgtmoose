@@ -308,6 +308,11 @@ export interface RunManifest {
   /** Why the run was asked for, when it was (`WorkflowJob.requested`). */
   requested?: WorkflowJob["requested"];
   /**
+   * With `requested`, when the request came in (`WorkflowJob.receivedAt`): the time to its first
+   * comment counts from here. Its event time can be the PR's last push, days before (NIC-2156).
+   */
+  requestedAt?: string;
+  /**
    * The full review the approval gate waits for, which the reconciler queues
    * (`WorkflowJob.fullForApproval`, NIC-1659). Like a requested full review, its post isn't
    * covered by the head's review (NIC-1712).
@@ -1776,6 +1781,19 @@ async function prepareRun(
   const target = jobTarget(job);
   const github = await deps.github(job.installationId);
   const pr = await github.reader.pull(target);
+  // A push to a draft starts nothing, so no other execution reviews a head newer than the job's: a
+  // review someone asked for takes it (NIC-2154). Not one resumed after its wait for CI, which was
+  // for its own head, nor one that only decides again on a reviewed head: an `override` or a verify
+  // run never starts a review of commits nobody asked about.
+  if (
+    pr.draft === true &&
+    (job.requested === "review" || job.requested === "full_review") &&
+    job.kind !== "pr_checks" &&
+    job.claimsOnly !== true &&
+    job.verifySettled !== true
+  ) {
+    job = { ...job, headSha: pr.headSha };
+  }
   const run = await deps.runs.startRun({
     installationId: job.installationId,
     repo: job.repo,
@@ -2903,6 +2921,9 @@ async function prepareRun(
       review: prepared,
       firstShared: deps.firstShared ?? firstSharedFor(settings.chain),
       ...(job.requested === undefined ? {} : { requested: job.requested }),
+      ...(job.requested === undefined || job.receivedAt === undefined
+        ? {}
+        : { requestedAt: job.receivedAt }),
       ...(job.fullForApproval === true ? { fullForApproval: true } : {}),
       ...(liftPr ? { liftPrCaps: true } : {}),
       ...(keptJudges.length === 0

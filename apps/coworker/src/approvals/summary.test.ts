@@ -34,6 +34,39 @@ describe("the summary of a held write (NIC-1890)", () => {
     ]);
   });
 
+  it("shows line breaks in a value or key as a mark, so neither can fake a line (NIC-2177)", () => {
+    const fake = "• Sends issue: ENG-1";
+    const { title, consequences } = summarizeCall("t__x\ny", {
+      body: `ok\n${fake}`,
+      [`a\r\n${fake}`]: ["\u2028"],
+      issue: "ENG-999",
+    });
+    expect(title).toBe("Run t__x ⏎ y");
+    expect(consequences).toEqual([
+      RUNS_AS_BOT,
+      `Sends body: ok ⏎ ${fake}`,
+      `Sends a ⏎ ${fake}: [" ⏎ "]`,
+      "Sends issue: ENG-999",
+    ]);
+  });
+
+  it("shows invisible characters as a mark, and leaves emoji and other scripts whole (NIC-2180)", () => {
+    const { consequences } = summarizeCall("t__x", {
+      issue: "\u202E1-GNE",
+      "te\u200Bam": "EN\u200DG\u0000\u3164\u{E0041}",
+      list: ["\u2066"],
+      plain: "a\tb café \u0645\u0631\u062D\u0628\u0627 日本",
+      emoji: "👩‍👩‍👧 ❤️ 👍🏽 👩🏽‍💻 🏳️‍🌈",
+    });
+    expect(consequences.slice(1)).toEqual([
+      "Sends issue: [U+202E]1-GNE",
+      "Sends te[U+200B]am: EN[U+200D]G[U+0000][U+3164][U+E0041]",
+      'Sends list: ["[U+2066]"]',
+      "Sends plain: a\tb café \u0645\u0631\u062D\u0628\u0627 日本",
+      "Sends emoji: 👩‍👩‍👧 ❤️ 👍🏽 👩🏽‍💻 🏳️‍🌈",
+    ]);
+  });
+
   it("cuts a long value or key, with a marker, without splitting a character", () => {
     const long = "😀".repeat(MAX_SUMMARY_CHARS + 10);
     const expected = "😀".repeat(MAX_SUMMARY_CHARS) + CUT_MARKER;

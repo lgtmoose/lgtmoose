@@ -799,12 +799,16 @@ async function connectSettings(
         const target = { personId: found.personId, slackUserId: userId, source };
         return { ok: true, url: connectLink(origin, key, target, deps.now()) };
       },
+      // Also the sign-in this Slack account connected as an earlier person entry, or before it was
+      // refused: a changed email or a guest account must not strand it (NIC-2166).
       async disconnect(userId, source) {
         const found = await person(userId);
-        if (!found.ok) return found;
-        const taken = await grants.take(found.personId, source);
-        if (!taken.removed) return { ok: true, removed: false, revoked: false };
-        return { ok: true, removed: true, revoked: await revoked(source, taken.grant) };
+        const taken = await grants.take(source, userId, found.ok ? found.personId : undefined);
+        if (taken.length === 0) {
+          return found.ok ? { ok: true, removed: false, revoked: false } : found;
+        }
+        const results = await Promise.all(taken.map((grant) => revoked(source, grant)));
+        return { ok: true, removed: true, revoked: results.every(Boolean) };
       },
     }),
     // The App Home's sources (NIC-1887): this Slack user's own grants only, read by the person

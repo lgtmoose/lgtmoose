@@ -19,6 +19,7 @@ import type { Admission, RefusalReason } from "../chat/index.js";
 import { turnIdFor } from "../gateway/index.js";
 import { resolvePrincipal, type IdentitySource } from "../identity/index.js";
 import {
+  MAX_REPLY_CHARS,
   runTurn,
   statusNotice,
   type ModelPort,
@@ -28,12 +29,14 @@ import {
   type TurnStatus,
 } from "../loop/index.js";
 import {
+  DM_NOTICE,
   noticeReply,
   planReply,
   ReplyStream,
   workingMessage,
   type ReplyPlan,
   type WorkingMessage,
+  wrap,
 } from "../reply/index.js";
 
 /** A turn, or a scheduled routine's run, which runs the same way (NIC-1959). */
@@ -67,8 +70,8 @@ export interface ChatPoster {
     message: SlackReply | WorkingMessage,
     kind?: "draft",
   ): Promise<void>;
-  /** Sends messages to the account by DM, in order. */
-  dm(account: ChatAccount, messages: readonly SlackReply[]): Promise<void>;
+  /** Sends messages to the account by DM, in order. Calls `onBegun` once the first has landed. */
+  dm(account: ChatAccount, messages: readonly SlackReply[], onBegun?: () => void): Promise<void>;
 }
 
 /**
@@ -453,22 +456,51 @@ async function answer(
 
   let plan: ReplyPlan;
   /** The thread holds the reply's first part, which a later failure must not overwrite. */
-  let begun = false;
+  let begun: SlackReply | undefined;
+  /** The asker's DM holds the reply's first part, and the thread says so (NIC-2167). */
+  let dmBegun = false;
   try {
     const notice = statusNotice(outcome.status);
     const text = [outcome.text, notice]
       .filter((part) => part !== undefined && part !== "")
       .join("\n\n");
     plan = planReply({ ...context, text, labels: outcome.labels, audience });
-    await deliver(plan, deps.poster, job, workingId, account, () => {
-      begun = true;
+    await deliver(plan, deps.poster, job, workingId, account, {
+      thread: (first) => {
+        begun = first;
+      },
+      dm: () => {
+        dmBegun = true;
+      },
     });
   } catch {
-    if (begun) {
-      // Why the turn stopped was at the end of the reply, so it is said again.
-      const why = statusNotice(outcome.status);
-      const lost = why === undefined ? REST_LOST_NOTICE : `${REST_LOST_NOTICE}\n\n${why}`;
-      await deps.poster.post(where, noticeReply(lost)).catch(() => undefined);
+    // Why the turn stopped was at the end of the reply, so it is said again.
+    const why = statusNotice(outcome.status);
+    const lost = why === undefined ? REST_LOST_NOTICE : `${REST_LOST_NOTICE}\n\n${why}`;
+    if (dmBegun) {
+      try {
+        await deps.poster.dm(account, [noticeReply(lost)]);
+      } catch {
+        // Slack limits new posts apart from updates, so the thread's notice says it instead.
+        console.warn("coworker: couldn't send by DM that part of an answer may be missing");
+        const both = noticeReply(`${DM_NOTICE}\n\n${REST_LOST_NOTICE}`);
+        await deps.poster.update(job.channelId, workingId, both).catch(() => undefined);
+      }
+      return { kind: "answered", status: outcome.status, delivery: "dm" };
+    }
+    if (begun !== undefined) {
+      try {
+        await deps.poster.post(where, noticeReply(lost));
+      } catch {
+        // Slack limits new posts apart from updates, so the first part says it when it has room
+        // (NIC-2153).
+        console.warn("coworker: couldn't post that part of an answer may be missing");
+        const text = `${begun.text}\n\n${lost}`;
+        if (text.length <= MAX_REPLY_CHARS) {
+          const first = wrap(text, { ...context, audience }, "thread-reply");
+          await deps.poster.update(job.channelId, workingId, first).catch(() => undefined);
+        }
+      }
       return { kind: "answered", status: outcome.status, delivery: "thread" };
     }
     return fail("deliver");
@@ -486,13 +518,15 @@ async function deliver(
   job: TurnRequest,
   workingId: string,
   account: ChatAccount,
-  onBegun: () => void,
+  onBegun: { readonly thread: (first: SlackReply) => void; readonly dm: () => void },
 ): Promise<void> {
   switch (plan.kind) {
     case "thread": {
       const [first, ...rest] = plan.messages;
-      if (first !== undefined) await poster.update(job.channelId, workingId, first);
-      onBegun();
+      if (first !== undefined) {
+        await poster.update(job.channelId, workingId, first);
+        onBegun.thread(first);
+      }
       for (const message of rest) {
         await poster.post({ channelId: job.channelId, threadId: job.threadId }, message);
       }
@@ -501,7 +535,7 @@ async function deliver(
     case "dm":
       // The notice goes first, so the thread never keeps a preview once the reply has moved.
       await poster.update(job.channelId, workingId, plan.threadNotice);
-      await poster.dm(account, plan.messages);
+      await poster.dm(account, plan.messages, onBegun.dm);
       return;
     case "refused":
       await poster.update(job.channelId, workingId, plan.threadNotice);
