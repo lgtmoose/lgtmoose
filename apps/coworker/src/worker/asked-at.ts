@@ -3,14 +3,21 @@ import type { ThreadReader } from "../turn/index.js";
 
 type TurnJob = Parameters<ThreadReader["read"]>[0];
 
+/** Longer than Slack retries an event it couldn't deliver: at once, after a minute, after five. */
+const MAX_LATE_MS = 60 * 60 * 1000;
+
 /**
  * When the job was asked: a Slack question by its message's own timestamp, since Slack may deliver
- * it late (NIC-2234). Any other job, a routine's run included, by when it was received.
+ * it late (NIC-2234). A message much older than its event had its mention added by an edit, so it
+ * goes by when it was received, as any other job does, a routine's run included.
  */
 function askedAt(job: TurnJob): Date {
+  const received = new Date(job.receivedAt);
   const sent = job.kind === "turn" && job.platform === "slack" ? job.messageId : "";
   const seconds = /^(\d{1,11})\.\d+$/.exec(sent)?.[1];
-  return new Date(seconds === undefined ? job.receivedAt : Number(seconds) * 1000);
+  if (seconds === undefined) return received;
+  const at = new Date(Number(seconds) * 1000);
+  return received.getTime() - at.getTime() <= MAX_LATE_MS ? at : received;
 }
 
 /**
