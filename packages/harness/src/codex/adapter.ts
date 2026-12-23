@@ -400,7 +400,10 @@ function isAuthError(line: string): boolean {
   return typeof message === "string" && classifyFailure(message)?.kind === "auth";
 }
 
-/** Throws the right HarnessError when a run didn't complete a turn. */
+/**
+ * Throws the right HarnessError when a run didn't complete a turn, or completed one without its
+ * command sandbox: Codex reads files only through commands, so it answered from the prompt alone.
+ */
 function failIfUnusable(
   proc: ProcessResult,
   run: CodexRun,
@@ -412,7 +415,7 @@ function failIfUnusable(
   const fail = (
     kind: HarnessError["kind"],
     message: string,
-    extra: { retryAfterSeconds?: number; resetsAt?: string } = {},
+    extra: { retryAfterSeconds?: number; resetsAt?: string; usage?: HarnessUsage } = {},
   ): HarnessError =>
     new HarnessError(kind, truncate(redact(message, secrets)), { transcriptKeys: keys, ...extra });
   if (proc.spawnError) throw fail("process", `Could not start codex: ${proc.spawnError.message}`);
@@ -423,7 +426,14 @@ function failIfUnusable(
   if (proc.stopped === "requested") throw fail("auth", "The model API rejected the credential.");
   if (proc.stopped === "output_limit")
     throw fail("process", "codex wrote more output than allowed.");
-  if (run.completed && run.failure === undefined) return;
+  if (run.completed && run.failure === undefined) {
+    if (run.sandboxFailure === undefined) return;
+    throw fail(
+      "shallow",
+      `Codex couldn't start its command sandbox, so it read no files: ${run.sandboxFailure}`,
+      { usage: run.usage },
+    );
+  }
   const detail = run.failure || proc.stderr.trim() || "no output";
   // Wording only in Codex's own failure event; stderr for machine signals, without a failure
   // event or behind a generic one, as for Cursor.
@@ -462,6 +472,7 @@ function withHandBackError(error: unknown, handBackError: unknown): HarnessError
         ? {}
         : { retryAfterSeconds: error.retryAfterSeconds }),
       ...(error.resetsAt === undefined ? {} : { resetsAt: error.resetsAt }),
+      ...(error.usage === undefined ? {} : { usage: error.usage }),
       authHandBackError: handBackError,
     });
   }

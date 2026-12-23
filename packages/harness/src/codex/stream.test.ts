@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { classifyFailure } from "../limits.js";
+import { BWRAP_REFUSED, codexCommand } from "../testing/fake-codex.js";
 import { parseCodexEvents } from "./stream.js";
 
 const jsonl = (...events: unknown[]) => events.map((event) => JSON.stringify(event)).join("\n");
@@ -82,6 +83,42 @@ describe("parseCodexEvents", () => {
       `not json\n${jsonl({ type: "error", message: "unexpected status 401 Unauthorized" }, [1, 2])}`,
     );
     expect(run.failure).toBe("unexpected status 401 Unauthorized");
+  });
+});
+
+describe("parseCodexEvents on a sandbox that can't start (NIC-2151)", () => {
+  const sandboxFailure = (...events: unknown[]) =>
+    parseCodexEvents(jsonl(...events)).sandboxFailure;
+
+  it("reports bwrap's error when every command failed on it", () => {
+    expect(
+      sandboxFailure(
+        codexCommand("cat a.ts", BWRAP_REFUSED, 1),
+        codexCommand("grep x a.ts", BWRAP_REFUSED, 1),
+      ),
+    ).toBe(BWRAP_REFUSED.trim());
+  });
+
+  it("reports bwrap's other start failures", () => {
+    const error = "bwrap: setting up uid map: Permission denied";
+    expect(sandboxFailure(codexCommand("cat a.ts", `${error}\n`, 1))).toBe(error);
+  });
+
+  it.each([
+    ["no command", []],
+    ["a grep with no match", [codexCommand("grep nope a.ts", "", 1)]],
+    ["a missing file", [codexCommand("cat b.ts", "cat: b.ts: No such file or directory\n", 1)]],
+    ["a file that holds the text", [codexCommand("cat notes.md", BWRAP_REFUSED, 0)]],
+    [
+      "a failing command that prints the text while another works",
+      [codexCommand("cat a.ts", "a\n", 0), codexCommand("cat notes.md b.ts", BWRAP_REFUSED, 1)],
+    ],
+    [
+      "a failing search that finds the text in a file",
+      [codexCommand("grep -rn bwrap . b", `notes.md:1:${BWRAP_REFUSED}`, 2)],
+    ],
+  ])("reports nothing for %s", (_name, events) => {
+    expect(sandboxFailure(...events)).toBeUndefined();
   });
 });
 

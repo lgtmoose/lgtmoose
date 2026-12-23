@@ -760,7 +760,8 @@ export type BatchOutput = z.infer<typeof batchOutputSchema>;
 /**
  * Harness failures that move a batch on to the next provider, as `FallbackHarness` does: limits
  * and auth (the provider can't be used now), a prompt too large for it (another may take it), and
- * a `shallow` review answer that touched none of the batch's files (another may read them).
+ * a `shallow` answer: a review that touched none of the batch's files, or a Codex run whose
+ * command sandbox couldn't start (another may read them).
  * Other failures (a timeout, invalid output) would fail the same way elsewhere.
  */
 export const FALLBACK_ERROR_KINDS = [

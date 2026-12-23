@@ -120,6 +120,25 @@ process.stdin.on("end", () => {
   }
 }
 
+/** A finished command's event, as Codex 0.166 prints it: any other exit than 0 is "failed". */
+export function codexCommand(command: string, output: string, exitCode: number): unknown {
+  return {
+    type: "item.completed",
+    item: {
+      id: "item_1",
+      type: "command_execution",
+      command: `/bin/bash -lc '${command}'`,
+      aggregated_output: output,
+      exit_code: exitCode,
+      status: exitCode === 0 ? "completed" : "failed",
+    },
+  };
+}
+
+/** All a command prints where the kernel refuses user namespaces, recorded from Codex 0.166. */
+export const BWRAP_REFUSED =
+  "bwrap: No permissions to create a new namespace, likely because the kernel does not allow non-privileged user namespaces. On e.g. debian this can be enabled with 'sysctl kernel.unprivileged_userns_clone=1'.\n";
+
 /** The turn's own usage in `codexTurn`'s `turn.completed`. */
 const CODEX_TURN_USAGE = { input_tokens: 100, cached_input_tokens: 40, output_tokens: 20 };
 
