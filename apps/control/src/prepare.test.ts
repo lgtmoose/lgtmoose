@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import { PGlite } from "@electric-sql/pglite";
+import { vector } from "@electric-sql/pglite-pgvector";
 import {
   PERSON_EVENT_BUDGET,
   VERIFY_RUNS_ENV,
@@ -15,9 +17,12 @@ import {
   personWaitEvents,
   type ChainConfig,
 } from "@lgtmoose/config";
+import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
 import { cloneAtSha } from "@lgtmoose/git";
 import { runKeys, type PullReader, type PullRequest } from "@lgtmoose/pipeline";
 import type { CheckRunInput, Poster } from "@lgtmoose/poster";
+import { drizzle } from "drizzle-orm/pglite";
+import { migrate } from "drizzle-orm/pglite/migrator";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   CREDENTIALS_CHECK_TITLE,
@@ -26,7 +31,7 @@ import {
   noteCredentialsAdded,
 } from "./access-gate.js";
 import type { AuthorCredentialLookup } from "./author-credentials.js";
-import { tarArchive } from "./aws.js";
+import { drizzleRunStore, tarArchive } from "./aws.js";
 import { readReviewSettings } from "./env.js";
 import type { WorkflowJob } from "./job.js";
 import type { ControlDeps, FindingRecord, FindingStore, RunStore } from "./ports.js";
@@ -1781,6 +1786,52 @@ describe("pre-call tenant daily & monthly review budgets (NIC-1552)", () => {
     expect([...h.comments.values()]).toHaveLength(1);
     expect([...h.comments.values()][0]?.body).toContain("monthly review budget (100 review units)");
   });
+});
+
+describe("a verify run's decision on a repository named with capitals (NIC-2132)", () => {
+  it("finds the head reviewed, though its job has the name in lowercase", async () => {
+    const client = new PGlite({ extensions: { vector } });
+    const db = drizzle(client);
+    await migrate(db, { migrationsFolder: MIGRATIONS_FOLDER });
+    const runs = drizzleRunStore(db);
+    const reviewed = await runs.startRun({
+      installationId: 7,
+      repo: "Acme/App",
+      number: 12,
+      author: "dev",
+      headSha,
+      baseSha,
+      executionArn: `${EXECUTION}-push`,
+    });
+    await runs.setPlan(reviewed.runId, { filesTotal: 1, kind: "first", fromSha: undefined });
+    await runs.succeedRun(reviewed.runId, {
+      filesDone: 1,
+      costUsd: undefined,
+      headSha,
+      statusLabel: undefined,
+      summaryCommentId: 10,
+      review: { event: "APPROVE", id: 1 },
+    });
+
+    const h = harness({ stored: ["codex"] });
+    h.deps.runs = runs;
+    // What a verify run's finish queues (`decideAfterVerifyRun`).
+    const decision = job({
+      repo: "acme/app",
+      headSha,
+      requested: "review",
+      claimsOnly: true,
+      verifySettled: true,
+      actor: "dev",
+    });
+    const output = await prepare(h.deps, decision, EXECUTION, settings());
+
+    expect(h.logs.map((log) => log.message)).not.toContain(
+      "verify decision not made: the head isn't reviewed",
+    );
+    expect(output).toMatchObject({ superseded: false, batches: [] });
+    await client.close();
+  }, 60_000);
 });
 
 describe("activeContributors manifest attribution in prepare (NIC-1553)", () => {

@@ -26,6 +26,7 @@ import { decidesCredentialsWait, reviewWaitsOnCredentials } from "./dashboard-wa
 import type { Db } from "./database.js";
 import { executionName } from "./dispatch.js";
 import { carriedSchema } from "./job.js";
+import { recordFirst } from "./pull-record.js";
 import { fullForApprovalDeliveryId } from "./reconcile.js";
 import { repoConfigAt } from "./repo-config.js";
 
@@ -74,9 +75,11 @@ export function drizzleReconcileStore(
               sql`lower(${pullRequests.repo}) = ${repo.toLowerCase()}`,
               numbers === undefined ? undefined : inArray(pullRequests.number, [...numbers]),
             ),
-          );
+          )
+          .orderBy(...recordFirst);
+        // The record goes in last, over any other row the PR has.
         return new Map(
-          rows.map((row) => [
+          rows.toReversed().map((row) => [
             row.number,
             {
               id: row.id,

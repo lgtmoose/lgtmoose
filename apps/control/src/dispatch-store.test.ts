@@ -239,6 +239,8 @@ describe("drizzleDispatchStore", () => {
     expect(await status(running)).toBe("superseded");
     expect(await status(done)).toBe("succeeded");
     expect(await store.reviewed("Acme/Shop", 6, "h2")).toBe(true);
+    // Whatever the job's spelling (NIC-2132).
+    expect(await store.reviewed("acme/shop", 6, "h2")).toBe(true);
     expect(await store.reviewed("Acme/Shop", 5, "h1")).toBe(false);
     expect(await store.reviewed("Acme/Shop", 6, "other")).toBe(false);
   });

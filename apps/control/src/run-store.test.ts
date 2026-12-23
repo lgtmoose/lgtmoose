@@ -58,6 +58,63 @@ async function runRow(runId: string) {
 }
 
 describe("drizzleRunStore", () => {
+  it("keeps one record per PR, however a job spells the repo (NIC-2132)", async () => {
+    const as = (repo: string, number: number, executionArn: string) =>
+      store.startRun({
+        installationId: 5,
+        repo,
+        number,
+        author: "dev",
+        headSha: "a".repeat(40),
+        baseSha: "b".repeat(40),
+        executionArn,
+      });
+    const first = await as("Acme/Case", 1, "arn:case-1");
+    const lower = await as("acme/case", 1, "arn:case-2");
+    expect(lower.pullRequestId).toBe(first.pullRequestId);
+    const rows = await db
+      .select({ repo: pullRequests.repo, number: pullRequests.number })
+      .from(pullRequests)
+      .where(sql`lower(${pullRequests.repo}) = 'acme/case'`);
+    // It keeps the spelling it was made with.
+    expect(rows).toEqual([{ repo: "Acme/Case", number: 1 }]);
+  });
+
+  it("takes the reviewed record of a PR with two, the last updated of several (NIC-2132)", async () => {
+    const row = (repo: string, number: number, day: number, lastReviewedSha?: string) => ({
+      installationId: 5,
+      repo,
+      number,
+      author: "dev",
+      headSha: "a".repeat(40),
+      baseSha: "b".repeat(40),
+      updatedAt: new Date(Date.UTC(2026, 10, day)),
+      ...(lastReviewedSha === undefined ? {} : { lastReviewedSha }),
+    });
+    await db
+      .insert(pullRequests)
+      .values([
+        row("Acme/Two", 1, 1, "older"),
+        row("acme/two", 1, 2),
+        row("Acme/Two", 2, 1, "older"),
+        row("acme/two", 2, 2, "newer"),
+      ]);
+    const seen = async (number: number) => {
+      const run = await store.startRun({
+        installationId: 5,
+        repo: "ACME/two",
+        number,
+        author: "dev",
+        headSha: "c".repeat(40),
+        baseSha: "b".repeat(40),
+        executionArn: `arn:two-${number}`,
+      });
+      return run.lastReviewedSha;
+    };
+    expect(await seen(1)).toBe("older");
+    expect(await seen(2)).toBe("newer");
+  });
+
   it("reads a run for replies' duty carried onto an execution (NIC-1209)", async () => {
     expect(await store.carriesConversation?.("arn:carried")).toBe(false);
     const row = {

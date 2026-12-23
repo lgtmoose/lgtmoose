@@ -43,6 +43,20 @@ async function startRun(number: number, headSha: string, executionArn: string, e
 }
 
 describe("drizzleReconcileStore", () => {
+  it("reads the reviewed record of a PR that has two, whichever was made last (NIC-2132)", async () => {
+    const row = { installationId: 5, author: "dev", baseSha: "b".repeat(40) };
+    const record = { ...row, repo: "Acme/Twice", headSha: Y, lastReviewedSha: Y };
+    const stray = { ...row, repo: "acme/twice", headSha: X };
+    await db.insert(pullRequests).values([
+      { ...record, number: 1 },
+      { ...stray, number: 1 },
+      { ...stray, number: 2 },
+      { ...record, number: 2 },
+    ]);
+    const read = await store.pullRequests("Acme/Twice");
+    expect([1, 2].map((number) => read.get(number)?.lastReviewedSha)).toEqual([Y, Y]);
+  });
+
   it("restores a PR's record to the run posted at a head it went back to", async () => {
     const x = await startRun(1, X, "arn:x", new Date("2026-11-14T10:00:00Z"));
     // X was reviewed live, Y in shadow mode (NIC-1141).

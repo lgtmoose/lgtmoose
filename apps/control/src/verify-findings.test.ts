@@ -674,4 +674,16 @@ describe("verify findings in Postgres", () => {
     });
     expect(await store.openVerifyFindings("acme/web", 5)).toBeUndefined();
   });
+
+  it("reads the reviewed record of a PR that has two (NIC-2132)", async () => {
+    const row = { installationId: 7, number: 6, author: "dev", headSha: HEAD, baseSha: HEAD };
+    const [, record] = await db
+      .insert(pullRequests)
+      .values([
+        { ...row, repo: "Acme/Web" },
+        { ...row, repo: "acme/web", lastReviewedSha: HEAD },
+      ])
+      .returning({ id: pullRequests.id });
+    expect((await store.openVerifyFindings("acme/web", 6))?.pullRequestId).toBe(record?.id);
+  });
 });
