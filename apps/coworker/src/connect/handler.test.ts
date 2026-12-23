@@ -309,6 +309,35 @@ describe("handleConnect", () => {
     expect(stored).toHaveLength(1);
   });
 
+  it("uses the registration another connect stored while this one registered (NIC-2246)", async () => {
+    // None yet, or a refused one to replace.
+    for (const before of [undefined, { ...client("client-1"), refused: true as const }]) {
+      const clients = clientStore(before);
+      let registrations = 0;
+      const register = vi.fn(async () => {
+        registrations += 1;
+        const mine = client(`new-${registrations}`);
+        // The first to register is the last to hear back.
+        if (registrations === 1) await second;
+        return mine;
+      });
+      const { deps: connect, stored } = deps({ clients, register });
+      let start: (value: unknown) => void = () => undefined;
+      const second = new Promise((resolve) => (start = resolve)).then(() => toSource(connect));
+      const first = toSource(connect);
+      await vi.waitFor(() => expect(register).toHaveBeenCalledTimes(1));
+      start(undefined);
+      for (const { location, state, cookies } of await Promise.all([first, second])) {
+        expect(location.searchParams.get("client_id")).toBe("new-2");
+        const query = `state=${state}&code=c`;
+        const done = await handleConnect(request(CONNECT_ROUTES.callback, query, cookies), connect);
+        expect(done.status).toBe(200);
+      }
+      expect(clients.put).toHaveBeenCalledTimes(1);
+      expect(stored).toHaveLength(2);
+    }
+  });
+
   it("shows a fixed message when the source can't be registered", async () => {
     const { deps: connect } = deps({
       clients: clientStore(),
