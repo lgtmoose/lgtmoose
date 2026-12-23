@@ -81,6 +81,13 @@ describe("splitReply", () => {
     const long = splitReply(`${fence}\n${"x".repeat(100)}\n${fence}`, 23);
     expect(long.join("").replace(/[^x]/g, "")).toHaveLength(100);
     for (const part of long) expect(part).toMatch(/^```\nx+\n```$/);
+    // Nor does such a line lose its indentation.
+    expect(splitReply(`${fence}\nfoo:\n    ${"x".repeat(30)}\n${fence}`, 23)).toEqual([
+      `${fence}\nfoo:\n${fence}`,
+      `${fence}\n    ${"x".repeat(11)}\n${fence}`,
+      `${fence}\n${"x".repeat(15)}\n${fence}`,
+      `${fence}\n${"x".repeat(4)}\n${fence}`,
+    ]);
   });
 
   it("refuses a limit below one", () => {

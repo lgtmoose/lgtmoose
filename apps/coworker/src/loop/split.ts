@@ -73,9 +73,11 @@ function cutPoint(text: string, max: number): number {
   const tokens = tokenSpans(text);
   const inToken = (index: number): boolean =>
     tokens.some(([start, end]) => index > start && index < end);
+  // A break inside the indentation would leave an empty part and lose the indentation.
+  const start = text.length - text.trimStart().length;
   for (const separator of ["\n\n", "\n", " "]) {
     let index = text.lastIndexOf(separator, max - separator.length);
-    while (index > 0) {
+    while (index > 0 && index >= start) {
       if (!inToken(index)) {
         return index;
       }
