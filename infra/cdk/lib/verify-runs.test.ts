@@ -1,4 +1,5 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -31,6 +32,8 @@ import {
   VERIFY_RUNNER_DEADLINE,
   VERIFY_SETUP_DEADLINE,
 } from "./verify-workflow.js";
+import { VERIFY_APP_COMMAND } from "./verify-run-tasks.js";
+import { VERIFY_SETUP_COMMAND } from "./verify-setup-tasks.js";
 import { PROXY_PORT } from "./network-stack.js";
 import {
   PROXY_SERVICE_NAME,
@@ -2922,6 +2925,51 @@ const groupId = (templates: Templates, prefix: string) => {
   return found[0];
 };
 
+describe("the PATH of the setup and start commands (NIC-2107)", () => {
+  let dir: string;
+  beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), "verify-path-"));
+    const programs = { image: ["both"], "work/home/.local/bin": ["both", "installed"] };
+    for (const [bin, names] of Object.entries(programs)) {
+      mkdirSync(join(dir, bin), { recursive: true });
+      for (const name of names) {
+        writeFileSync(join(dir, bin, name), `#!/bin/sh\necho ${name} from ${bin}\n`, {
+          mode: 0o755,
+        });
+      }
+    }
+    mkdirSync(join(dir, "work/run"));
+  });
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  /** What `script` prints as the container's command runs it, with /work under `dir`. */
+  const output = (command: string, file: string, script: string) => {
+    writeFileSync(join(dir, "work/run", file), script);
+    const ran = spawnSync("/bin/sh", ["-c", command.replaceAll("/work/", `${dir}/work/`)], {
+      encoding: "utf8",
+      env: { PATH: join(dir, "image") },
+    });
+    if (command === VERIFY_SETUP_COMMAND) return ran.stdout;
+    return readFileSync(join(dir, "work/run/app.log"), "utf8");
+  };
+
+  it.each([
+    ["setup", VERIFY_SETUP_COMMAND, "setup.sh"],
+    ["start", VERIFY_APP_COMMAND, "start.sh"],
+  ])("%s finds what setup installed, after the image's own programs", (_, command, file) => {
+    expect(output(command, file, "both\ninstalled\n")).toBe(
+      "both from image\ninstalled from work/home/.local/bin\n",
+    );
+  });
+
+  it("a PATH in the run's environment replaces it all for start", () => {
+    // As the start script sets the environment (`startScript` in apps/verify-runner).
+    expect(output(VERIFY_APP_COMMAND, "start.sh", `export PATH='/only'\necho "$PATH"\n`)).toBe(
+      "/only\n",
+    );
+  });
+});
+
 describe("the verify runner (NIC-1321)", () => {
   let noHosts: Templates;
   beforeAll(() => {
@@ -2994,7 +3042,7 @@ describe("the verify runner (NIC-1321)", () => {
     expect(app?.LinuxParameters?.Capabilities?.Drop).toEqual(["ALL"]);
     expect(app?.EntryPoint).toEqual(["/bin/sh", "-c"]);
     expect(app?.Command).toEqual([
-      "/bin/sh /work/run/start.sh > /work/run/app.log 2>&1; echo $? > /work/run/app.exit",
+      'PATH="$PATH:/work/home/.local/bin" /bin/sh /work/run/start.sh > /work/run/app.log 2>&1; echo $? > /work/run/app.exit',
     ]);
     // No URL, secret, proxy setting or log driver: its output goes through the executor. Its home
     // and caches are where the setup task left them (NIC-1382).
@@ -3008,6 +3056,8 @@ describe("the verify runner (NIC-1321)", () => {
     });
     expect(app?.Secrets).toBeUndefined();
     expect(app?.LogConfiguration).toBeUndefined();
+    // The runner's own containers never look for programs where the app can write (NIC-2107).
+    expect(JSON.stringify([fetch, executor])).not.toContain(".local/bin");
     // Only fetch and the executor get the proxy settings, and which part each is.
     expect(envOf(fetch)).toEqual({
       HTTPS_PROXY: VERIFY_PROXY_URL,
@@ -3251,7 +3301,7 @@ describe("the verify setup tasks (NIC-1382)", () => {
     expect(setup?.LinuxParameters?.InitProcessEnabled).toBe(true);
     expect(setup?.EntryPoint).toEqual(["/bin/sh", "-c"]);
     expect(setup?.Command).toEqual([
-      "/bin/sh /work/run/setup.sh 2>&1; echo $? > /work/run/setup.exit",
+      'PATH="$PATH:/work/home/.local/bin" /bin/sh /work/run/setup.sh 2>&1; echo $? > /work/run/setup.exit',
     ]);
     expect(setup?.LogConfiguration).toBeDefined();
     // Its home and caches under /work, and the setup proxy: nothing else.
@@ -3266,12 +3316,15 @@ describe("the verify setup tasks (NIC-1382)", () => {
       https_proxy: VERIFY_SETUP_PROXY_URL,
       // Yarn Berry reads no other (NIC-1870).
       YARN_HTTPS_PROXY: VERIFY_SETUP_PROXY_URL,
+      // Node's own fetch, and so corepack, reads HTTPS_PROXY only with it (NIC-2107).
+      NODE_USE_ENV_PROXY: "1",
       JAVA_TOOL_OPTIONS: `-Dhttps.proxyHost=${VERIFY_SETUP_PROXY_SERVICE_NAME}.lgtmoose.internal -Dhttps.proxyPort=${PROXY_PORT}`,
     });
     expect(VERIFY_SETUP_PROXY_URL).not.toBe(VERIFY_PROXY_URL);
     // setup-fetch and the carrier: which part each is, and no proxy.
     expect(envOf(fetch)).toEqual({ LGTMOOSE_VERIFY_PART: "setup-fetch" });
     expect(envOf(carrier)).toEqual({ LGTMOOSE_VERIFY_PART: "carrier" });
+    expect(JSON.stringify([fetch, carrier])).not.toContain(".local/bin");
     for (const container of [fetch, setup, carrier]) {
       expect(container?.ReadonlyRootFilesystem).toBe(true);
       expect(container?.Secrets).toBeUndefined();

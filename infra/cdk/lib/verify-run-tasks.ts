@@ -27,19 +27,27 @@ export const VERIFY_CONTAINERS = { fetch: "fetch", app: "app", executor: "execut
  */
 export const VERIFY_IMAGE_CACHE_PREFIX = "lgtmoose-verify";
 
+/** The home of the app and of the setup commands (NIC-1382): on /work, which setup's carrier packs. */
+const HOME = "/work/home";
+
+/**
+ * Put before the script the setup and app containers run, so its commands also find what `pip`
+ * installed without root (NIC-2107). After the image's own PATH: a file setup wrote never takes
+ * the place of one of the image's programs. In the command, because a task definition's
+ * environment can't refer to the image's PATH.
+ */
+export const VERIFY_SCRIPT_PATH = `PATH="$PATH:${HOME}/.local/bin"`;
+
 /**
  * The app container's command, under `/bin/sh -c`: the start script fetch wrote, its output in a
  * log the executor reads, then its exit status (`APP_DIR` and `APP_FILES` in
- * apps/verify-runner/src/app-container.ts).
+ * apps/verify-runner/src/app-container.ts). The script sets the run's environment, so a PATH there
+ * replaces this one.
  */
-export const VERIFY_APP_COMMAND =
-  "/bin/sh /work/run/start.sh > /work/run/app.log 2>&1; echo $? > /work/run/app.exit";
+export const VERIFY_APP_COMMAND = `${VERIFY_SCRIPT_PATH} /bin/sh /work/run/start.sh > /work/run/app.log 2>&1; echo $? > /work/run/app.exit`;
 
 /** The app's user: not root, and the same uid as the runner's, which owns the checkout. */
 export const VERIFY_APP_USER = "10001:10001";
-
-/** The home of the app and of the setup commands (NIC-1382): on /work, which setup's carrier packs. */
-const HOME = "/work/home";
 
 /**
  * The home and the caches that base images otherwise keep on their read-only root filesystem
@@ -232,7 +240,7 @@ export class VerifyRunTasks extends Construct {
       linuxParameters: appLinux,
       entryPoint: ["/bin/sh", "-c"],
       command: [VERIFY_APP_COMMAND],
-      // The image's PATH; the home and caches setup filled, which fetch makes when there was none.
+      // The home and caches setup filled, which fetch makes when there was none.
       environment: { ...VERIFY_CACHE_ENV },
     });
     mount(app, [

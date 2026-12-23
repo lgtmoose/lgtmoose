@@ -19,6 +19,7 @@ import {
   VERIFY_APP_USER,
   VERIFY_CACHE_ENV,
   VERIFY_IMAGE_CACHE_PREFIX,
+  VERIFY_SCRIPT_PATH,
   pullThroughUri,
   runnerLinuxParameters,
 } from "./verify-run-tasks.js";
@@ -35,12 +36,12 @@ export const VERIFY_SETUP_CONTAINERS = {
  * output in the task's log, then its exit status, which the carrier reads (`SETUP_PATHS` in
  * apps/verify-runner/src/setup-container.ts).
  */
-export const VERIFY_SETUP_COMMAND =
-  "/bin/sh /work/run/setup.sh 2>&1; echo $? > /work/run/setup.exit";
+export const VERIFY_SETUP_COMMAND = `${VERIFY_SCRIPT_PATH} /bin/sh /work/run/setup.sh 2>&1; echo $? > /work/run/setup.exit`;
 
 /**
  * The setup container's proxy settings: the variables most package managers read, Yarn Berry's,
- * which reads no other (NIC-1870), and the JVM's.
+ * which reads no other (NIC-1870), and the JVM's. Node's own `fetch` and `https`, and so corepack,
+ * read `HTTPS_PROXY` only with `NODE_USE_ENV_PROXY` (NIC-2107).
  */
 export function setupProxyEnv(proxyUrl: string): Record<string, string> {
   const { hostname, port } = new URL(proxyUrl);
@@ -48,6 +49,7 @@ export function setupProxyEnv(proxyUrl: string): Record<string, string> {
     HTTPS_PROXY: proxyUrl,
     https_proxy: proxyUrl,
     YARN_HTTPS_PROXY: proxyUrl,
+    NODE_USE_ENV_PROXY: "1",
     JAVA_TOOL_OPTIONS: `-Dhttps.proxyHost=${hostname} -Dhttps.proxyPort=${port}`,
   };
 }
@@ -192,7 +194,7 @@ export class VerifySetupTasks extends Construct {
       linuxParameters: setupLinux,
       entryPoint: ["/bin/sh", "-c"],
       command: [VERIFY_SETUP_COMMAND],
-      // The image's PATH, its caches under /work, and the setup proxy. No environment value.
+      // Its home and caches under /work, and the setup proxy. No environment value.
       environment: { ...VERIFY_CACHE_ENV, ...setupProxyEnv(props.proxyUrl) },
       // No secrets in it: the operator reads why a setup failed here, and the PR only a reason.
       logging: LogDrivers.awsLogs({ streamPrefix: `${name}-setup`, logGroup: logs }),
