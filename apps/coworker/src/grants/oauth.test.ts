@@ -277,6 +277,9 @@ describe("signing a person in", () => {
     for (const tokenStatus of [429, 503]) {
       expect(await finish({ tokenStatus, tokens: {} })).toBeInstanceOf(SourceUnansweredError);
     }
+    // A registration the server forgot must be replaced, whatever the status it says so with.
+    const forgotten = await finish({ tokenStatus: 500, tokens: { error: "invalid_client" } });
+    expect(forgotten).toBeInstanceOf(SourceClientError);
     const down = async () => Promise.reject(new TypeError("fetch failed"));
     expect(await finish({}, down)).toBeInstanceOf(SourceUnansweredError);
     const refused = await finish({ tokenStatus: 400, tokens: { error: "invalid_grant" } });

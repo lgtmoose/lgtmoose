@@ -256,8 +256,9 @@ export async function finishSignIn(
       fetchFn,
     });
   } catch (error) {
-    if (couldNotAnswer(status(), error)) throw new SourceUnansweredError();
+    // First, whatever the status: only a new registration gets past it.
     if (error instanceof InvalidClientError) throw new SourceClientError();
+    if (couldNotAnswer(status(), error)) throw new SourceUnansweredError();
     throw new SourceAuthError("The source refused the sign-in.");
   }
   return grantFrom(source, tokens, now);
