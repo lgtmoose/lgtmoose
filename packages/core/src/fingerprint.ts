@@ -188,6 +188,29 @@ export function titleNouns(title: string, code: readonly string[] = []): string[
   return [...new Set(words)].sort();
 }
 
+/** A commit's SHA, short or full, as people quote it: "Done in `9ea4187`". */
+const COMMIT_SHA = /^[0-9a-f]{7,40}$/;
+
+/**
+ * Whether a comment's title names neither a problem nor code: "Why?", "It does.", "Done in 9ea4187".
+ * It has no key nouns, and nothing `titleNouns` left out of them is a code name: text in
+ * backticks, a camelCase or snake_case word, one like `user2`, or a name in the code. A commit SHA, an `@mention`,
+ * a stopword or a word under three letters is never one, even when the code has the same word.
+ * "Yes" isn't a stopword, so it counts as a noun.
+ */
+export function namesNothing(title: string, code: readonly string[] = []): boolean {
+  if (titleNouns(title, code).length > 0) return false;
+  const quoted = (title.match(/`[^`]*`/g) ?? []).map((text) => text.slice(1, -1).trim());
+  if (quoted.some((text) => text !== "" && !COMMIT_SHA.test(text))) return false;
+  const names = identifiersIn(code);
+  return !title
+    .replace(/`[^`]*`|@[\w-]+/g, " ")
+    .split(/[^\p{L}\p{N}_]+/u)
+    .filter((word) => word.length >= 3 && !STOPWORDS.has(word.toLowerCase()))
+    .filter((word) => !COMMIT_SHA.test(word))
+    .some((word) => /\p{Ll}\p{Lu}|_|^\p{L}.*\d/u.test(word) || names.has(word.toLowerCase()));
+}
+
 export function fingerprintParts(subject: FingerprintSubject): FingerprintParts {
   return {
     ruleCategory: subject.ruleCategory ?? "",
@@ -329,9 +352,10 @@ export const FUZZY_NOUN_SIMILARITY = 0.5;
 
 /**
  * Whether two findings are about the same problem though their fingerprints differ: same path,
- * the same category when both have one, very similar code and overlapping title nouns. A
- * comment with no key nouns only matches on identical code, and identical code at a different
- * occurrence in the file is a different site.
+ * the same category when both have one, very similar code and overlapping title nouns. When
+ * either title has no key nouns, they match on identical code alone, so the pipeline leaves out
+ * comments that name nothing at all (`namesNothing`) before it gets here. Identical code at a
+ * different occurrence in the file is a different site.
  */
 export function isSimilar(a: FingerprintParts, b: FingerprintParts): boolean {
   if (a.path !== b.path) return false;
