@@ -761,7 +761,7 @@ export interface BatchJob {
   learningIds?: string[];
   /**
    * The files the reviewer must touch with a tool call, or its run fails as `shallow`
-   * (`mustReadOf`). Undefined: no check.
+   * (`mustReadOf`, or `generatedMustRead` for the batch with no files). Undefined: no check.
    */
   mustRead?: string[];
   skipped?: true;
@@ -775,7 +775,8 @@ export interface BatchJob {
  * (`hasTextAtHead`: not deleted, binary or a submodule) and at least one hunk in the diff (not a
  * mode-only change or an empty new file). Empty when none are: such a batch has no check.
  * Symlinks are left out in the sandbox, which removes them from the checkout (`dropSymlinks`).
- * Files the planner skips (lockfiles, generated, vendored and the like) are in no batch.
+ * Files the planner skips (lockfiles, generated, vendored and the like) are in no batch; a PR that
+ * changes only those has its own list (`generatedMustRead`).
  */
 export function mustReadOf(files: readonly Pick<PlannedFile, "file" | "depth">[]): string[] {
   return files
@@ -1301,6 +1302,21 @@ function generatedUsesBatch(index: number): Batch {
   return { index, files: [], changedLines: 0 };
 }
 
+/** Most files a must-read list names: `batchInputSchema` takes no more. */
+const MAX_MUST_READ = 1000;
+
+/**
+ * The files the reviewer of `generatedUsesBatch` must touch one of (NIC-1802): the changed
+ * generated files with text at head. That shows it opened what the PR changed, not that it looked
+ * for the code using it. Empty, so no check, when all are deleted or binary: none can be opened.
+ */
+function generatedMustRead(plan: Plan): string[] {
+  return plan.skipped
+    .filter((entry) => entry.reason === "generated" && hasTextAtHead(entry.file))
+    .slice(0, MAX_MUST_READ)
+    .map((entry) => entry.file.path);
+}
+
 /** Bytes looked at for a NUL, as git does, to tell a binary file. */
 const BINARY_PROBE_BYTES = 8000;
 
@@ -1657,7 +1673,13 @@ export async function prepareReview(
     });
     reviewerSystem = system;
     reviewerShared = shared;
-    jobs.push({ index: 0, files: [], prompt });
+    const mustRead = generatedMustRead(plan);
+    jobs.push({
+      index: 0,
+      files: [],
+      prompt,
+      ...(mustRead.length === 0 ? {} : { mustRead }),
+    });
     deps.progress(
       `Only skipped files changed: one batch checks the code that uses ${count(generated.length, "generated file")}.`,
     );

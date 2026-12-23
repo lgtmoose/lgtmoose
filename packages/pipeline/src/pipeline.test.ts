@@ -3224,6 +3224,52 @@ describe("generated files (NIC-1201)", () => {
     expect(report.body).toEqual([broken]);
   });
 
+  it("must open a generated file with text at head when the PR changes only skipped files (NIC-1802)", async () => {
+    const gen = (type: string) => `${TYPES_HEADER}export type ${type};\n`;
+    await git(work, "checkout", "--quiet", "main");
+    baseSha = await commit(
+      {
+        ".gitattributes": "a-gone.d.ts linguist-generated\n",
+        "a-gone.d.ts": gen("Gone = { id: string }"),
+        "types.d.ts": gen("Kept = { id: string }"),
+        "schema.bin": "\0one",
+        "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+      },
+      "generated base",
+    );
+    await git(work, "checkout", "--quiet", "-b", "regenerate");
+    await git(work, "rm", "--quiet", "a-gone.d.ts");
+    const others = { "schema.bin": "\0two", "pnpm-lock.yaml": "lockfileVersion: '9.1'\n" };
+    headSha = await commit(others, "delete one");
+    // Nothing the reviewer could open: no check, so the review isn't failed for it.
+    const none = deps();
+    expect((await runReview(none.deps, OPTIONS)).complete).toBe(true);
+    expect(none.mustTouch).toEqual([undefined]);
+
+    headSha = await commit({ "types.d.ts": gen("Kept = { key: string }") }, "regenerate");
+    const some = deps();
+    await runReview(some.deps, OPTIONS);
+    expect(some.mustTouch).toEqual([["types.d.ts"]]);
+
+    // An answer that opened none of them, after its retry, can't approve the PR.
+    const report = await runReview(deps({ fail: "shallow" }).deps, OPTIONS);
+    expect(report).toMatchObject({ complete: false, decision: { event: "COMMENT" } });
+  });
+
+  it("caps the generated files to open at what a batch's input takes (NIC-1802)", async () => {
+    await git(work, "checkout", "--quiet", "main");
+    baseSha = await commit({ ".gitattributes": "gen/** linguist-generated\n" }, "base");
+    await git(work, "checkout", "--quiet", "-b", "regenerate");
+    const many = Array.from({ length: 1001 }, (_, i) => [
+      `gen/f${i}.ts`,
+      `export const v${i} = 1;\n`,
+    ]);
+    headSha = await commit(Object.fromEntries(many) as Record<string, string>, "regenerate");
+    const { deps: d, mustTouch } = deps();
+    await runReview(d, OPTIONS);
+    expect(mustTouch.map((paths) => paths?.length)).toEqual([1000]);
+  });
+
   it("runs no file-less batch on an incremental run when the PR also changes a reviewed file (NIC-1768)", async () => {
     const GENERATED = "packages/api-types/src/generated.d.ts";
     const PAGE = "packages/web/src/page.ts";
