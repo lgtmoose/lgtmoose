@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import {
   PERSON_EVENT_BUDGET,
   VERIFY_RUNS_ENV,
+  budgetsSchema,
   chainConfigEnv,
   parseDeployConfig,
   personChainEvents,
@@ -39,7 +40,7 @@ import {
 } from "./runtime-settings.js";
 import { verifierPerson } from "./verify.js";
 import type { PendingReply, ReplyStore } from "./replies.js";
-import type { SpendStore } from "./spend.js";
+import { settleStaleSpend, type DispatchedBatch, type SpendStore } from "./spend.js";
 
 const exec = promisify(execFile);
 const HOOK_TIMEOUT = 30_000;
@@ -988,6 +989,69 @@ describe("the access gate in the prepare step", () => {
     expect(waits.logs.map((log) => log.message)).not.toContain(
       "walkthrough left out: no room on the author's credentials",
     );
+  });
+
+  it("doesn't settle a plan and walkthrough reserved, then dropped for the author's budget (NIC-1671)", async () => {
+    await git(work, "checkout", "--quiet", "main");
+    baseSha = await commit(
+      { ".lgtmoose.yaml": "verify_plan:\n  enabled: true\nwalkthrough:\n  enabled: true\n" },
+      "turn both on",
+    );
+    await git(work, "checkout", "--quiet", "feature");
+    await git(work, "rebase", "--quiet", "main");
+    // Three batches' worth of changes: the verifier may then spend all the review leaves.
+    const lines = Array.from({ length: 1500 }, (_, n) => `export const value${n} = ${n} * 2;`);
+    headSha = await commit(
+      Object.fromEntries(
+        ["a", "b", "c", "d"].map((name) => [`src/${name}/big.ts`, `${lines.join("\n")}\n`]),
+      ),
+      "big",
+    );
+    const h = harness({ stored: ["codex"] });
+    const row = { costUsd: 0, batches: 0, dispatched: [] as DispatchedBatch[] };
+    const settled: number[] = [];
+    const snapshot = {
+      prDayRuns: 0,
+      prDayUsd: 0,
+      repoMonthUsd: 0,
+      monthUsd: 0,
+      averageBatchUsd: undefined,
+    };
+    const store = {
+      snapshot: async () => snapshot,
+      reserve: async (_run, _target, _now, decide) => {
+        const decision = decide(snapshot);
+        Object.assign(row, decision);
+        return { snapshot, decision };
+      },
+      unsettled: async () => [{ runId: runId(1), ...row }],
+      settle: async (_run, costUsd) => void settled.push(costUsd),
+    } as Partial<SpendStore> as SpendStore;
+    const budgets = budgetsSchema.parse({});
+    const output = await prepare(
+      { ...h.deps, spend: { store, budgets } },
+      job(),
+      EXECUTION,
+      settings(),
+    );
+    const manifest = JSON.parse(h.objects.get(runKeys(runId(1)).prepared) ?? "{}") as RunManifest;
+    expect(manifest.verifyPlanSkipped).toBe("author_budget");
+    expect(manifest.walkthrough).toBeUndefined();
+    // The spend plan kept both, so the reservation lists them, after the batches that run.
+    const ran = output.batches.map((batch) => batch.index);
+    const leftOut = row.dispatched.map((batch) => batch.index).filter((i) => !ran.includes(i));
+    expect(leftOut).toHaveLength(2);
+    expect(manifest.authorBudgetLeftOut).toEqual(leftOut);
+
+    // Post never ran. The author's plan paid for every batch that did, so there's nothing to count.
+    await settleStaleSpend(
+      { store, budgets },
+      { getText: async (key) => h.objects.get(key) },
+      new Date(),
+      () => undefined,
+      0,
+    );
+    expect(settled).toEqual([0]);
   });
 
   it("asks the planner for scenarios only when the deployment lets the repository run verify runs (NIC-1356)", async () => {

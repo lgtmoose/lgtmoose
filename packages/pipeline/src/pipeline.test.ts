@@ -233,15 +233,17 @@ describe("runReview", () => {
       summary: "Fixes the loop bound.",
       groups: [{ area: "Math", files: ["src/total.ts"], change: "Changes the bound." }],
     };
-    const run = async (answer: unknown, options: { walkthrough?: true }) => {
+    const run = async (answer: unknown, options: { walkthrough?: { model: string } }) => {
       const { deps: d, prompts } = deps({ findings: [finding()] });
       const review = d.harness;
       const tiers: (string | undefined)[] = [];
+      const models: (string | undefined)[] = [];
       d.harness = {
         id: "fake",
         run: async <T>(run: HarnessRunOptions<T>) => {
           tiers.push(run.tier);
           if (run.tier !== "fast") return review.run(run);
+          models.push(run.model);
           prompts.push(run.prompt);
           return {
             output: run.schema.parse(answer),
@@ -250,19 +252,26 @@ describe("runReview", () => {
           };
         },
       };
-      return { report: await runReview(d, { ...OPTIONS, ...options }), prompts, tiers };
+      return { report: await runReview(d, { ...OPTIONS, ...options }), prompts, tiers, models };
     };
 
-    const asked = await run(walkthrough, { walkthrough: true });
+    const asked = await run(walkthrough, { walkthrough: { model: "haiku" } });
     expect(asked.tiers.filter((tier) => tier === "fast")).toHaveLength(1);
     const prompt = asked.prompts.find((text) => text.includes("# The pull request")) ?? "";
     expect(prompt).toContain("Fix totals");
     expect(prompt).toContain('modified +1 -1 "src/total.ts"');
     expect(asked.report.summary).toContain("Fixes the loop bound.");
     expect(asked.report.complete).toBe(true);
+    // On its own model, not the reviewer's, with its usage apart from the batches' (NIC-1671).
+    expect(asked.models).toEqual(["haiku"]);
+    expect(asked.report.walkthroughUsage).toEqual({
+      inputTokens: 100,
+      outputTokens: 10,
+      costUsd: 0.01,
+    });
 
     // Output that doesn't validate: no walkthrough, and the review is the same.
-    const invalid = await run({ summary: "", groups: [] }, { walkthrough: true });
+    const invalid = await run({ summary: "", groups: [] }, { walkthrough: { model: "haiku" } });
     expect(invalid.report.summary).not.toContain("Walkthrough");
     expect(invalid.report.complete).toBe(true);
     expect(invalid.report.inline).toEqual([finding()]);
@@ -271,6 +280,31 @@ describe("runReview", () => {
     const unasked = await run(walkthrough, {});
     expect(unasked.tiers).not.toContain("fast");
     expect(unasked.report.summary).not.toContain("Walkthrough");
+    expect(unasked.report.walkthroughUsage).toBeUndefined();
+    expect(asked.report.batches).toEqual(unasked.report.batches);
+  });
+
+  it("reports the walkthrough's usage when no reviewer batch ran (NIC-1671)", async () => {
+    await git(work, "checkout", "--quiet", "-B", "moves", baseSha);
+    await git(work, "mv", "src/total.ts", "src/sum.ts");
+    headSha = await commit({}, "move only");
+    const { deps: d } = deps();
+    const usage = { inputTokens: 100, outputTokens: 10, costUsd: 0.01 };
+    const models: (string | undefined)[] = [];
+    d.harness = {
+      id: "fake",
+      run: async <T>(run: HarnessRunOptions<T>) => {
+        models.push(run.model);
+        const output = run.schema.parse({
+          summary: "Renames the module.",
+          groups: [{ area: "Math", files: ["src/sum.ts"], change: "Moves the file." }],
+        });
+        return { output, transcriptKey: "transcripts/x/1.jsonl", usage };
+      },
+    };
+    const report = await runReview(d, { ...OPTIONS, walkthrough: { model: "haiku" } });
+    expect(models).toEqual(["haiku"]);
+    expect(report.walkthroughUsage).toEqual(usage);
   });
 
   it("links a finding to the failing check it explains, and redacts the check's text (NIC-1240)", async () => {
