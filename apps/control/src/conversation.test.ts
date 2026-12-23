@@ -2594,6 +2594,43 @@ describe("our threads with no finding linked (NIC-1816)", () => {
     }
   });
 
+  it("leaves a trivial reply alone, however often it comes, and answers a later real one (NIC-1830)", async () => {
+    for (const body of ["thanks", "Ok.", "👍"]) {
+      const f = ourThread(body);
+      const claimed: string[] = [];
+      f.deps.store.claimCommentReply = async (_repo, _number, key) => {
+        if (claimed.includes(key)) return false;
+        claimed.push(key);
+        return true;
+      };
+      // A retry or a redelivery of the comment does the same.
+      for (let delivery = 0; delivery < 2; delivery += 1) {
+        expect(await handleConversation(f.deps, inThread)).toEqual({
+          action: "ignored",
+          reason: "nothing to answer",
+        });
+      }
+      expect(claimed).toEqual([]);
+      expect(f.replies).toEqual([]);
+      expect(f.reactions).toEqual([]);
+      expect(f.added).toEqual([]);
+      expect(f.queued).toEqual([]);
+      // The thread still has no finding linked, which the alarm is about.
+      expect(f.warnings()).toHaveLength(2);
+
+      // The next reply in the thread, against the same store.
+      const later = ourThread("Is this still a problem?");
+      later.deps.store = f.deps.store;
+      const next = job({ kind: "review_comment", commentId: 902 });
+      expect(await handleConversation(later.deps, next)).toEqual({
+        action: "unlinked",
+        replied: true,
+      });
+      expect(later.replies.map((entry) => entry.commentId)).toEqual([902]);
+      expect(claimed).toEqual(["review_comment:902"]);
+    }
+  });
+
   it("says where to find the finding's ID and how to decline it", () => {
     expect(answer).toBe(
       "I can't link this thread to one of my findings, so I can't act on replies here. " +

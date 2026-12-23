@@ -4247,6 +4247,42 @@ describe("later runs", { timeout: 30_000 }, () => {
       expect(r.events).toEqual([`${h.findings.rows[0]?.id} replied`]);
     });
 
+    // `automaticReviews` tells an answers-only run by this plan (run-store.test.ts).
+    it("plans no files since the head itself when it only answers on a reviewed head (NIC-1621)", async () => {
+      for (const requested of ["replies", "explain"] as const) {
+        const h = harness({ commentIds: true });
+        await review(h, 1, [finding()]);
+        withReplies(h, { body: "Why is this a problem?", author: "dev" });
+        const { runId } = await prepare(h.deps, { ...JOB, requested }, exec(2), {
+          ...SETTINGS,
+          maxReplyJudgements: 10,
+        });
+        expect(h.runs.runs.get(runId)).toMatchObject({
+          kind: "incremental",
+          headSha,
+          fromSha: headSha,
+          filesTotal: 0,
+          reviewsCode: true,
+        });
+      }
+    });
+
+    it("plans the files a failed batch left when it answers on that head (NIC-1621)", async () => {
+      const h = harness({ commentIds: true });
+      await review(h, 1, [finding()]);
+      await addOther();
+      // The next push's batch fails, so its file isn't reviewed.
+      const failed = await prepare(h.deps, JOB, exec(2), SETTINGS);
+      await post(h.deps, failed.runId);
+      expect(h.runs.pr.lastReviewedSha).toBe(headSha);
+      withReplies(h, { body: "Why is this a problem?", author: "dev" });
+      const { runId } = await prepare(h.deps, { ...JOB, requested: "replies" }, exec(3), {
+        ...SETTINGS,
+        maxReplyJudgements: 10,
+      });
+      expect(h.runs.runs.get(runId)).toMatchObject({ fromSha: headSha, filesTotal: 1 });
+    });
+
     it("counts a failed judge as an attempt and leaves the finding as it is", async () => {
       const h = harness({ commentIds: true });
       await review(h, 1, [finding()]);
