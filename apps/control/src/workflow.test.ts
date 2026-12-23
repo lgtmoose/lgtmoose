@@ -10049,6 +10049,24 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
         expect(posted).toMatchObject({ event: "REQUEST_CHANGES" });
       });
 
+      it("still counts another reviewer's open Critical comment", async () => {
+        const theirs: PullComment[] = [];
+        const { h } = await approved({ comments: () => theirs });
+        await updateBranch({ "docs/new.md": "Unrelated.\n" });
+        theirs.push({
+          id: 9,
+          author: "other[bot]",
+          authorType: "bot",
+          body: "Critical: the total is wrong.",
+          path: "src/total.ts",
+          line: 2,
+        });
+        expect((await run(h, 2)).posted).toMatchObject({ event: "REQUEST_CHANGES" });
+        theirs.pop();
+        await updateBranch({ "docs/newer.md": "Unrelated.\n" });
+        expect((await run(h, 3)).posted).toMatchObject({ event: "APPROVE" });
+      });
+
       describe("when a finding of its own stopped counting since", () => {
         /** A large PR whose first review, a full one, raised `raised`; in shadow mode, unposted. */
         async function requested(raised = finding(), commentIds = true) {
