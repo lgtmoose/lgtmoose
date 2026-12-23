@@ -34,7 +34,9 @@ export interface SlackUsers {
 export interface SlackDirectory extends SlackUsers {
   /**
    * Reads the workspace's accounts in bulk when `userIds` are many, so `members` then answers from
-   * memory. A user the list doesn't hold is left for `members` to ask Slack about.
+   * memory. A user the list doesn't hold is left for `members` to ask Slack about. Throws when
+   * those are more than `MAX_UNLISTED_READS` (NIC-2085): reading them would use up `users.info`,
+   * which the check of who asked needs too.
    */
   prefetch(userIds: readonly string[]): Promise<void>;
   /**
@@ -45,8 +47,13 @@ export interface SlackDirectory extends SlackUsers {
   readonly members: SlackUsers;
 }
 
-/** Up to this many users are read one at a time with `users.info`. */
+/** Up to this many users are read one at a time with `users.info`, without the bulk list. */
 export const MAX_SINGLE_READS = 50;
+/**
+ * The most members the bulk list leaves out that are read with `users.info`. Slack allows about
+ * 100 calls a minute, so this leaves some for the check of who asked.
+ */
+export const MAX_UNLISTED_READS = 80;
 /** Users in one page of `users.list`. Slack takes fewer than 1000 and advises 200. */
 const LIST_PAGE = 500;
 /** The most `users.list` pages one listing reads. Slack allows about 20 a minute. */
@@ -81,6 +88,8 @@ export function createSlackUsers(call: SlackCall, options: SlackUsersOptions): S
         ? { at, ...read }
         : { at: listed.at, users: new Map([...listed.users, ...read.users]), complete: false };
   };
+  const inList = (userId: string) =>
+    listed !== undefined && isFresh(listed.at) ? listed.users.get(userId) : undefined;
   const fresh = (userId: string) => {
     const entry = kept.get(userId);
     return entry !== undefined && isFresh(entry.at) ? entry.user : undefined;
@@ -100,8 +109,7 @@ export function createSlackUsers(call: SlackCall, options: SlackUsersOptions): S
     get,
     members: {
       get: (userId) => {
-        const user =
-          listed !== undefined && isFresh(listed.at) ? listed.users.get(userId) : undefined;
+        const user = inList(userId);
         return user === undefined ? get(userId) : Promise.resolve(user);
       },
     },
@@ -109,11 +117,16 @@ export function createSlackUsers(call: SlackCall, options: SlackUsersOptions): S
     async prefetch(userIds) {
       if (userIds.length <= MAX_SINGLE_READS) return;
       // Read again at half its age: one audience read, or a listing that fails, must not outlast it.
-      if (listed?.complete === true && isFresh(listed.at - options.maxAgeMs / 2)) return;
-      listing ??= list().finally(() => {
-        listing = undefined;
-      });
-      await listing;
+      if (listed?.complete !== true || !isFresh(listed.at - options.maxAgeMs / 2)) {
+        listing ??= list().finally(() => {
+          listing = undefined;
+        });
+        await listing;
+      }
+      const left = userIds.filter((id) => !inList(id) && fresh(id) === undefined);
+      if (left.length > MAX_UNLISTED_READS) {
+        throw new Error(`${left.length} of the channel's members aren't in Slack's account list`);
+      }
     },
   };
 }
