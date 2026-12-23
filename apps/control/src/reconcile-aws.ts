@@ -22,7 +22,11 @@ import {
 import { syncStatusLabel } from "@lgtmoose/summary";
 import { and, asc, desc, eq, inArray, isNotNull, lt, notInArray, sql } from "drizzle-orm";
 import { z } from "zod";
-import { decidesCredentialsWait, reviewWaitsOnCredentials } from "./dashboard-waiting.js";
+import {
+  decidesCredentialsWait,
+  newestRunFirst,
+  reviewWaitsOnCredentials,
+} from "./dashboard-waiting.js";
 import type { Db } from "./database.js";
 import { executionName } from "./dispatch.js";
 import { readRequest } from "./dispatch-aws.js";
@@ -216,7 +220,7 @@ export function drizzleReconcileStore(
                 ...(deciding ? [decidesCredentialsWait] : []),
               ),
             )
-            .orderBy(reviewRuns.pullRequestId, desc(runOrder));
+            .orderBy(reviewRuns.pullRequestId, ...newestRunFirst);
         const decided = await newest(true);
         const latest = await newest(false);
         const turnedAway = (row: { status: string; turnedAway: string | null }, reason: string) =>
@@ -225,7 +229,7 @@ export function drizzleReconcileStore(
           runId: row.runId,
           headSha: row.headSha,
           authorId: row.authorId ?? undefined,
-          // The run's own time, as the runs are ordered (`runOrder`).
+          // The run's own time, as the runs are ordered (`newestRunFirst`).
           since: row.eventAt ?? row.createdAt,
           waitsFor,
           ...(row.kind === null ? {} : { kind: row.kind }),
@@ -289,7 +293,7 @@ export function drizzleReconcileStore(
               decidesCredentialsWait,
             ),
           )
-          .orderBy(reviewRuns.pullRequestId, desc(runOrder));
+          .orderBy(reviewRuns.pullRequestId, ...newestRunFirst);
         const skipped = new Map<number, string>();
         for (const row of rows) {
           if (row.status === "turned_away" && row.turnedAway === "bot_or_fork") {

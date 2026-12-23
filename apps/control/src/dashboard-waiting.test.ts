@@ -1,7 +1,8 @@
 import { PGlite } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
-import { pullRequestDispatches } from "@lgtmoose/db";
+import { pullRequestDispatches, reviewRuns } from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
+import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -158,5 +159,61 @@ describe("waiting on credentials", () => {
       (await listWaiting({ waiting: store }, session({ ownerOrgs: [] }))).body,
     ) as { scope: string; pulls: unknown[] };
     expect(member).toEqual({ scope: "self", available: true, pulls: [] });
+  });
+});
+
+describe("runs that share an event time (NIC-2155)", () => {
+  const AT = "2026-11-14T10:00:00Z";
+  const reconciler = drizzleReconcileStore(db);
+  const recordedAt = (run: { runId: string }, at: string) =>
+    db
+      .update(reviewRuns)
+      .set({ createdAt: new Date(at) })
+      .where(eq(reviewRuns.id, run.runId));
+
+  it("doesn't list a PR reviewed, or skipped, by the run recorded last", async () => {
+    for (const number of [1, 2]) {
+      const waits = await turnedAway("Acme/Done", number, X, AT);
+      await recordedAt(waits, "2026-11-14T10:00:05Z");
+    }
+    const reviewed = await runs.startRun({
+      installationId: 5,
+      repo: "Acme/Done",
+      number: 1,
+      author: "dev1",
+      authorId: 1001,
+      headSha: X,
+      baseSha: "b".repeat(40),
+      executionArn: "arn:waiting-reviewed",
+      eventAt: new Date(AT),
+    });
+    await runs.succeedRun(reviewed.runId, {
+      filesDone: 1,
+      costUsd: undefined,
+      headSha: X,
+      statusLabel: "LGTM",
+      summaryCommentId: 10,
+      review: { event: "APPROVE", id: 100 },
+    });
+    await recordedAt(reviewed, "2026-11-14T10:20:00Z");
+    const skipped = await turnedAway("Acme/Done", 2, X, AT, "bot_or_fork");
+    await recordedAt(skipped, "2026-11-14T10:20:00Z");
+
+    expect(await store.waitingOnCredentials(["acme/done"], 10)).toEqual([]);
+    expect(await reconciler.waitingOnCredentials?.("acme/done", [1, 2])).toEqual(new Map());
+    expect(await reconciler.skippedHeads?.("acme/done", [1, 2])).toEqual(new Map([[2, X]]));
+  });
+
+  it("still lists a PR the run recorded last leaves waiting, since that run", async () => {
+    await turnedAway("Acme/Waits", 1, X, "2026-11-14T08:00:00Z");
+    const checks = await turnedAway("Acme/Waits", 1, X, AT, "checks");
+    await recordedAt(checks, "2026-11-14T10:00:05Z");
+    const waits = await turnedAway("Acme/Waits", 1, X, AT);
+    await recordedAt(waits, "2026-11-14T10:20:00Z");
+
+    const pulls = await store.waitingOnCredentials(["acme/waits"], 10);
+    expect(pulls).toMatchObject([{ number: 1, since: new Date(AT) }]);
+    const queued = await reconciler.waitingOnCredentials?.("acme/waits", [1]);
+    expect(queued?.get(1)).toMatchObject({ runId: waits.runId, waitsFor: "review" });
   });
 });

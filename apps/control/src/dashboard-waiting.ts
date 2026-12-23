@@ -69,6 +69,17 @@ export function reviewWaitsOnCredentials(run: {
   );
 }
 
+/**
+ * A PR's newest run first: by its event time (else when its row was made), and among runs that
+ * share an event time (a review queued again, or a sample review), the one recorded last. The
+ * reconciler's credentials queries and this list both order by it.
+ */
+export const newestRunFirst = [
+  desc(sql`coalesce(${reviewRuns.eventAt}, ${reviewRuns.createdAt})`),
+  desc(reviewRuns.createdAt),
+  desc(reviewRuns.id),
+];
+
 /** The most pull requests the list shows, longest waiting first. */
 export const WAITING_LIMIT = 200;
 
@@ -95,7 +106,6 @@ export interface WaitingStore {
 /** The store on the database: each PR's newest run, and when its wait began. */
 export function drizzleWaitingStore(db: Db, tenantId: string = DEFAULT_TENANT_ID): WaitingStore {
   assertTenantId(tenantId);
-  const runOrder = sql`coalesce(${reviewRuns.eventAt}, ${reviewRuns.createdAt})`;
   return {
     async waitingOnCredentials(repos, limit) {
       if (repos.length === 0) return [];
@@ -134,7 +144,7 @@ export function drizzleWaitingStore(db: Db, tenantId: string = DEFAULT_TENANT_ID
               decidesCredentialsWait,
             ),
           )
-          .orderBy(reviewRuns.pullRequestId, desc(runOrder));
+          .orderBy(reviewRuns.pullRequestId, ...newestRunFirst);
         const waiting = newest.filter(reviewWaitsOnCredentials);
         if (waiting.length === 0) return [];
         // Since the first of the PR's turned-away runs after its last run that wasn't one.
@@ -157,7 +167,7 @@ export function drizzleWaitingStore(db: Db, tenantId: string = DEFAULT_TENANT_ID
               decidesCredentialsWait,
             ),
           )
-          .orderBy(reviewRuns.pullRequestId, desc(runOrder));
+          .orderBy(reviewRuns.pullRequestId, ...newestRunFirst);
         const since = new Map<string, Date>();
         const done = new Set<string>();
         for (const run of runs) {
@@ -166,7 +176,7 @@ export function drizzleWaitingStore(db: Db, tenantId: string = DEFAULT_TENANT_ID
             done.add(run.pullRequestId);
             continue;
           }
-          // The run's own time, as the runs are ordered (`runOrder`).
+          // The run's own time, as the runs are ordered (`newestRunFirst`).
           since.set(run.pullRequestId, run.eventAt ?? run.createdAt);
         }
         return waiting
