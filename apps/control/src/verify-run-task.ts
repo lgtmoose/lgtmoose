@@ -25,6 +25,7 @@ import {
 } from "@lgtmoose/verify-scenarios";
 import { checkVerifyVariables } from "@lgtmoose/verify-environments";
 import { z } from "zod";
+import { BEFORE_ANY_EVENT } from "./job.js";
 import type { ControlDeps, RunStore, VerifyVariableSources } from "./ports.js";
 import { postVerifyRunComment, reasonCode, type VerifyRunEnd } from "./verify-comment.js";
 import { computeCostUsd, taskCostUsd, type VerifyCompute } from "./verify-compute.js";
@@ -695,9 +696,6 @@ async function settleCompleted(
   await postVerifyRunComment(deps, row, end);
 }
 
-/** The event time of the job a verify run queues (NIC-1396): before any of the PR's events. */
-export const VERIFY_DECISION_EVENT_AT = new Date(0).toISOString();
-
 /** The gateway's FIFO job queue, where a verify run asks for the PR's decision again. */
 export interface ReviewQueue {
   send(job: ReviewJob): Promise<void>;
@@ -761,7 +759,7 @@ export async function decideAfterVerifyRun(
       // Older than any event of the PR's: the dispatcher takes it as a late command, which runs
       // only on the PR's newest recorded head when that's this head, and never moves the PR's
       // event clock on or stops another head's run.
-      eventAt: VERIFY_DECISION_EVENT_AT,
+      eventAt: BEFORE_ANY_EVENT,
     });
     deps.log("verify decision asked", { verifyRunId: row.id });
   } catch (error) {

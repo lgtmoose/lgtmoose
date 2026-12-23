@@ -12,7 +12,7 @@ import {
   sqsConversationQueue,
   sqsDeadLetter,
 } from "./dispatch-aws.js";
-import { added, asksFor, type Carried } from "./job.js";
+import { BEFORE_ANY_EVENT, added, asksFor, type Carried } from "./job.js";
 import {
   PUSH_DEBOUNCE_SECONDS,
   dispatch,
@@ -26,7 +26,6 @@ import {
   type DispatchedExecution,
   type WorkflowInput,
 } from "./dispatch.js";
-import { VERIFY_DECISION_EVENT_AT } from "./verify-run-task.js";
 
 const SM = "arn:aws:states:eu-west-1:123456789012:stateMachine:Review";
 const OLD = "a".repeat(40);
@@ -690,7 +689,7 @@ describe("dispatch: pause and requested reviews", () => {
       claimsOnly: true,
       verifySettled: true,
       deliveryId: "verify-1",
-      eventAt: VERIFY_DECISION_EVENT_AT,
+      eventAt: BEFORE_ANY_EVENT,
       ...overrides,
     });
 
@@ -941,6 +940,63 @@ describe("dispatch: pause and requested reviews", () => {
       name: nameOf(NEW, "p-late"),
       stopped: [],
     });
+  });
+
+  /** The job onboarding's sample review queues, for the head the dashboard last saw. */
+  const sample = (overrides: Partial<DispatchJob> = {}) =>
+    job({
+      requested: "full_review",
+      actor: "owner",
+      deliveryId: "onboarding-1",
+      eventAt: BEFORE_ANY_EVENT,
+      ...overrides,
+    });
+
+  it("runs a sample review on a newer push's head, not over it (NIC-2150)", async () => {
+    const f = fakeDeps();
+    await dispatch(f.deps, job({ headSha: OLD, deliveryId: "d-old", eventAt: T1 }));
+    must(f.executions.get(nameOf(OLD))).status = "SUCCEEDED";
+    // The push to NEW waits out its debounce when someone clicks, on a page that shows OLD.
+    await dispatch(f.deps, job());
+    expect(await dispatch(f.deps, sample({ headSha: OLD }))).toMatchObject({ action: "retried" });
+    // NEW gets the full review asked for, in place of the push's own; OLD gets none.
+    expect(f.executions.get(nameOf(NEW, "onboarding-1"))).toMatchObject({
+      status: "RUNNING",
+      input: { headSha: NEW, requested: "full_review" },
+    });
+    expect(f.executions.has(nameOf(OLD, "onboarding-1"))).toBe(false);
+
+    // A push after it still replaces it.
+    await dispatch(f.deps, job({ headSha: "c".repeat(40), deliveryId: "d-next", eventAt: T3 }));
+    expect(f.status(nameOf(NEW, "onboarding-1"))).toBe("ABORTED");
+  });
+
+  it("leaves a sample review to the push's review once that's reviewing the head (NIC-2150)", async () => {
+    const f = fakeDeps();
+    await dispatch(f.deps, job());
+    f.runs.set(arn(nameOf(NEW)), "running");
+    expect(await dispatch(f.deps, sample({ headSha: OLD }))).toMatchObject({ action: "duplicate" });
+    expect(f.status(nameOf(NEW))).toBe("RUNNING");
+  });
+
+  it("starts one sample review for two clicks, and another once it ended (NIC-2150)", async () => {
+    const f = fakeDeps();
+    await dispatch(f.deps, job());
+    must(f.executions.get(nameOf(NEW))).status = "SUCCEEDED";
+    f.reviewedHeads.add(NEW);
+    expect(await dispatch(f.deps, sample())).toMatchObject({ action: "retried" });
+    const second = sample({ deliveryId: "onboarding-2" });
+    expect(await dispatch(f.deps, second)).toMatchObject({ action: "duplicate", stopped: [] });
+    expect(f.status(nameOf(NEW, "onboarding-1"))).toBe("RUNNING");
+    must(f.executions.get(nameOf(NEW, "onboarding-1"))).status = "SUCCEEDED";
+    const third = sample({ deliveryId: "onboarding-3" });
+    expect(await dispatch(f.deps, third)).toMatchObject({ action: "retried" });
+  });
+
+  it("starts a sample review of a PR the dispatcher has no record of (NIC-2150)", async () => {
+    const f = fakeDeps();
+    expect(await dispatch(f.deps, sample())).toMatchObject({ action: "retried" });
+    expect(f.executions.get(nameOf(NEW, "onboarding-1"))?.input).toMatchObject({ headSha: NEW });
   });
 
   it("starts a plan run beside a review of the head, whatever it does (NIC-1291)", async () => {

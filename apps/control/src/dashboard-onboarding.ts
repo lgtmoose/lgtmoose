@@ -21,6 +21,7 @@ import type { Bootstrap, BootstrapStore } from "./bootstrap-store.js";
 import { json, randomToken, type DashboardResponse } from "./dashboard-http.js";
 import { INTERNAL_SETTING_PREFIX, type SettingsStore } from "./dashboard-settings.js";
 import type { DashboardSession } from "./dashboard-store.js";
+import { BEFORE_ANY_EVENT } from "./job.js";
 
 /**
  * Self-serve onboarding wizard API (`NIC-1557`):
@@ -572,7 +573,8 @@ export function drizzleOnboardingService(deps: DrizzleOnboardingServiceDeps): On
         requested: "full_review",
         actor: context.session.login,
         receivedAt: at.toISOString(),
-        eventAt: at.toISOString(),
+        // The head above can be behind a push still waiting to start, which this must not stop.
+        eventAt: BEFORE_ANY_EVENT,
         deliveryId,
       };
       await deps.enqueueSampleReview(job);
