@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BootstrapSource } from "@lgtmoose/db";
 import { memoryLearningStore } from "@lgtmoose/learnings";
-import { GitHubError } from "@lgtmoose/poster";
+import { GitHubError, formatComment } from "@lgtmoose/poster";
 import { batchInputSchema, runKeys } from "@lgtmoose/pipeline";
 import { describe, expect, it } from "vitest";
 import {
@@ -4080,6 +4080,31 @@ describe("review round 21 (NIC-1236)", () => {
       expect(context).not.toContain("Analysis chain");
       expect(context).not.toContain("Prompt for AI Agents");
       expect(context.length).toBeLessThanOrEqual(MAX_CONTEXT);
+    });
+
+    it("leave none of our own prompt behind when the finding says `</details>` (NIC-1655)", async () => {
+      const own = formatComment({
+        rule_category: "correctness",
+        severity: "should_fix",
+        path: "src/pricing.ts",
+        line: 4,
+        side: "RIGHT",
+        title: "The panel never closes",
+        body: "The template leaves out `</details>`.\n\nThe next panel nests in it.",
+        evidence: "<details>",
+      });
+      const context = async (author: string) => {
+        const { kept } = await selectComments(
+          [at(1, author, own), at(2, "dana-dev", REBUT, 1)],
+          permission,
+          { ownLogin: "moose-bot[bot]" },
+        );
+        return kept.find((c) => c.commentId === 1)?.text ?? "";
+      };
+      const text = await context("Moose-Bot[bot]");
+      expect(text).toBe(own.slice(0, own.indexOf("\n\n<details>\n")));
+      // Another bot's comment that looks like ours is read as any bot's.
+      expect(await context("coderabbitai[bot]")).not.toBe(text);
     });
 
     it("stay in a writer's comment", async () => {

@@ -114,6 +114,7 @@ import {
   renderGuardedHeld,
   renderHeld,
   renderSummary,
+  trimOwnComment,
   type HumanApprovalMatch,
   type MoneyReason,
   type ProviderUsage,
@@ -655,6 +656,8 @@ export interface PreparedReview {
   target: PullTarget;
   pr: PullRequest;
   comments: PullComment[];
+  /** The App's bot login (`PrepareOptions.ownLogin`), when prepare knew it. */
+  ownLogin?: string;
   config: RepoConfig;
   /** The PR's merge base, from `reviewDiff`. */
   mergeBase: string;
@@ -828,6 +831,11 @@ export interface PrepareOptions {
   hiddenThreads?: ReadonlySet<number>;
   /** Org-level default rule pack IDs applied when `.lgtmoose.yaml` omits `rulepacks`. */
   defaultRulepacks?: readonly string[];
+  /**
+   * The App's bot login, `<slug>[bot]`: its comments are ours, and are trimmed as such
+   * (`trimOwnComment`). Left out, ours are trimmed as any bot's.
+   */
+  ownLogin?: string;
 }
 
 /** What one batch's reviewer run returned. Findings are placed and checked in `finishReview`. */
@@ -1070,11 +1078,21 @@ function lineReader(
 const OWN_AGENT_PROMPT = "<details>\n<summary>🤖 Prompt for AI agents</summary>";
 
 /**
+ * A comment's body, trimmed as LGTMoose's own when its author is `ownLogin`: GitHub lets nobody
+ * else post under an App's `<slug>[bot]`. Undefined when it isn't ours, or that isn't known.
+ */
+function ownCommentBody(comment: PullComment, ownLogin: string | undefined): string | undefined {
+  const ours = ownLogin !== undefined && comment.author.toLowerCase() === ownLogin.toLowerCase();
+  return ours ? trimOwnComment(comment.body) : undefined;
+}
+
+/**
  * A bot comment's finding is the sentence before its collapsible detail. The `<details>` block
  * and HTML comments are the same text on every batch and are most of a busy PR's prompt, so
- * they are dropped before the length cut. A person's comment is left as they wrote it. Our own
- * prompt for AI agents is always last in its comment and quotes the finding's text, which can
- * hold a `</details>` of its own, so everything from its opening line on is dropped first.
+ * they are dropped before the length cut. A person's comment is left as they wrote it. The
+ * prompt for AI agents of another LGTMoose, or of ours when `ownLogin` isn't known, is always
+ * last in its comment and quotes the finding's text, which can hold a `</details>` of its own,
+ * so everything from its opening line on is dropped first.
  */
 function trimBotCommentBody(author: string, body: string): string {
   if (!author.endsWith("[bot]")) return body;
@@ -1085,10 +1103,15 @@ function trimBotCommentBody(author: string, body: string): string {
     .trim();
 }
 
-function contextComments(comments: readonly PullComment[]): PullRequestComment[] {
+function contextComments(
+  comments: readonly PullComment[],
+  ownLogin: string | undefined,
+): PullRequestComment[] {
   const kept: PullRequestComment[] = [];
   for (const comment of comments) {
-    const body = trimBotCommentBody(comment.author, comment.body).slice(0, COMMENT_BODY_LIMIT);
+    const body = (
+      ownCommentBody(comment, ownLogin) ?? trimBotCommentBody(comment.author, comment.body)
+    ).slice(0, COMMENT_BODY_LIMIT);
     if (body.trim() === "") continue;
     kept.push({
       author: comment.author,
@@ -1098,6 +1121,22 @@ function contextComments(comments: readonly PullComment[]): PullRequestComment[]
     });
   }
   return kept;
+}
+
+/**
+ * The PR's comments as the verifier gets them: the first 40, each cut to 2,000 characters. Our own
+ * lose their prompt for AI agents and the rest `trimOwnComment` drops first (NIC-1654); anyone
+ * else's, a bot's included, is as they wrote it, since it may answer a finding.
+ */
+export function verifierComments(
+  prepared: Pick<PreparedReview, "comments" | "ownLogin">,
+): PullRequestComment[] {
+  return prepared.comments.slice(0, 40).map((comment) => ({
+    author: comment.author,
+    body: (ownCommentBody(comment, prepared.ownLogin) ?? comment.body).slice(0, 2000),
+    ...(comment.path === undefined ? {} : { path: comment.path }),
+    ...(comment.line === undefined ? {} : { line: comment.line }),
+  }));
 }
 
 /** General comments, plus inline comments on one of the batch's paths (its name or its old one). */
@@ -1479,6 +1518,7 @@ export async function prepareReview(
       const root = comment.inReplyTo ?? comment.id;
       return root === undefined || !hidden.has(root);
     }),
+    options.ownLogin,
   );
   const generalComments = visible.filter((comment) => comment.path === undefined);
   const inlineComments = visible.filter((comment) => comment.path !== undefined);
@@ -1616,6 +1656,7 @@ export async function prepareReview(
     target,
     pr,
     comments,
+    ...(options.ownLogin === undefined ? {} : { ownLogin: options.ownLogin }),
     config,
     mergeBase: diff.mergeBase,
     files,
@@ -3053,12 +3094,7 @@ async function verifyPrepared(
     repo,
     baseSha: prepared.pr.baseSha,
   });
-  const comments = prepared.comments.slice(0, 40).map((comment) => ({
-    author: comment.author,
-    body: comment.body.slice(0, 2000),
-    ...(comment.path === undefined ? {} : { path: comment.path }),
-    ...(comment.line === undefined ? {} : { line: comment.line }),
-  }));
+  const comments = verifierComments(prepared);
   const files = prepared.plan.files.map((planned) => ({
     file: planned.file,
     depth: planned.depth,

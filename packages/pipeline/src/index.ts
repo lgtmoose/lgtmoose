@@ -21,6 +21,7 @@ export {
   runTicketCheck,
   runVerifier,
   runVerifyPlan,
+  verifierComments,
   keepExistingTests,
   type VerifyPlanOutcome,
   WALKTHROUGH_TIMEOUT_MS,

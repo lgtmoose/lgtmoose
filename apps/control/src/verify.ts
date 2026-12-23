@@ -12,6 +12,7 @@ import {
   batchInputSchema,
   outsideDiffCandidate,
   runKeys,
+  verifierComments,
   type BatchInput,
   type BatchOutcome,
   type PreparedReview,
@@ -372,12 +373,7 @@ export async function planVerification(
     baseRef: prepared.pr.baseRef,
     headRef: prepared.pr.headRef,
   };
-  const comments = prepared.comments.slice(0, 40).map((comment) => ({
-    author: comment.author,
-    body: comment.body.slice(0, 2000),
-    ...(comment.path === undefined ? {} : { path: comment.path }),
-    ...(comment.line === undefined ? {} : { line: comment.line }),
-  }));
+  const comments = verifierComments(prepared);
   const files = prepared.plan.files.map((planned) => ({
     file: planned.file,
     depth: planned.depth,

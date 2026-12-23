@@ -979,6 +979,15 @@ function promptsFrom(from: PreparedReview, into: PreparedReview): PreparedReview
 
 type RunGitHub = Awaited<ReturnType<ControlDeps["github"]>>;
 
+/** The App's slug, or undefined when it can't be read. */
+async function slugOf(github: { slug?: () => Promise<string> }): Promise<string | undefined> {
+  try {
+    return await github.slug?.();
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * The handle a check run or the summary names when it says how to use a command (NIC-1119): the
  * App's slug, or the deployment's first alias when the slug can't be read. Undefined when there's
@@ -988,13 +997,7 @@ export async function commandHandle(
   deps: Pick<ControlDeps, "commandAliases">,
   github: { slug?: () => Promise<string> },
 ): Promise<string | undefined> {
-  try {
-    const slug = await github.slug?.();
-    if (slug !== undefined) return slug;
-  } catch {
-    // Falls back below.
-  }
-  return deps.commandAliases?.[0];
+  return (await slugOf(github)) ?? deps.commandAliases?.[0];
 }
 
 /**
@@ -2142,6 +2145,7 @@ async function prepareRun(
         target.githubCommentId === undefined ? [] : [target.githubCommentId],
       ) ?? [];
     let recheckIds = commentsOf(rechecking);
+    const slug = await slugOf(github);
     const review = (hidden: readonly number[]) =>
       prepareReview(
         {
@@ -2170,6 +2174,7 @@ async function prepareRun(
           ...(deps.defaultRulepacks === undefined
             ? {}
             : { defaultRulepacks: deps.defaultRulepacks }),
+          ...(slug === undefined ? {} : { ownLogin: `${slug}[bot]` }),
         },
       );
     const planned = await review(recheckIds);
