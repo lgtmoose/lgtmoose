@@ -171,8 +171,8 @@ export type TurnResult =
 type Stage = "pause" | "admission" | "budget" | "thread" | "start" | "run" | "deliver";
 
 const FAILED_NOTICE = "_Something went wrong, so I stopped. Try again in a moment._";
-/** Posted after a reply whose later parts couldn't be (NIC-2146). */
-export const REST_LOST_NOTICE = "_I couldn't post the rest of this answer. Ask again to get it._";
+/** Posted after a reply when a later part failed (NIC-2146). Slack may still have taken that part. */
+export const REST_LOST_NOTICE = "_Part of this answer may be missing: I couldn't post all of it._";
 export const GAVE_UP_NOTICE =
   "_I lost my hold on this question, so I stopped. If no answer follows, ask again._";
 
@@ -465,7 +465,10 @@ async function answer(
     });
   } catch {
     if (begun) {
-      await deps.poster.post(where, noticeReply(REST_LOST_NOTICE)).catch(() => undefined);
+      // Why the turn stopped was at the end of the reply, so it is said again.
+      const why = statusNotice(outcome.status);
+      const lost = why === undefined ? REST_LOST_NOTICE : `${REST_LOST_NOTICE}\n\n${why}`;
+      await deps.poster.post(where, noticeReply(lost)).catch(() => undefined);
       return { kind: "answered", status: outcome.status, delivery: "thread" };
     }
     return fail("deliver");
