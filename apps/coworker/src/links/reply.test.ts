@@ -75,17 +75,28 @@ describe("buildReply", () => {
     );
   });
 
-  it("never keeps a link whose URL holds whitespace, even to an allowed host (NIC-2152)", () => {
-    const { reply, removedHosts } = build(
-      "<https://evil.example/a b|x> <https://github.com/a\tb|y> <https://git\nhub.com/a> <https://evil example|z>",
-    );
-    expect(reply.text).toBe(
-      "x (link to `evil.example` removed) y (link to `github.com` removed) (link to `github.com` removed) z (link removed)",
-    );
-    expect(removedHosts).toEqual(["evil.example", "github.com", "github.com", "other"]);
-    expect(build("if a <b: c> and <T: A | B>").reply.text).toBe(
-      "if a &lt;b: c&gt; and &lt;T: A | B&gt;",
-    );
+  it.each([
+    ["<https://evil.example/a b|x>", "&lt;https://evil.example/a b|x>"],
+    ["<https://github.com/a\tb>", "&lt;https://github.com/a\tb>"],
+    ["<ht\ntps://evil.example/a|x>", "&lt;ht\ntps://evil.example/a|x>"],
+    ["< https://evil.example/a|x>", "&lt; https://evil.example/a|x>"],
+    ["if a <b: c> then", "if a &lt;b: c> then"],
+    [
+      "See <https://github.com/a for it.\nRun foo.\n> quoted",
+      "See &lt;https://github.com/a for it.\nRun foo.\n> quoted",
+    ],
+    // The inner link goes first, which completes the outer one.
+    [
+      "<https://evil.example/a b|<https://evil.example/c>>",
+      "&lt;https://evil.example/a b|(link to `evil.example` removed)>",
+    ],
+  ])("breaks a link with whitespace in it, keeping the text: %j (NIC-2152)", (text, shown) => {
+    expect(build(text).reply.text).toBe(shown);
+  });
+
+  it("keeps a link to an allowed host whose label has a space", () => {
+    const text = "<https://github.com/a|the PR: one>";
+    expect(build(text).reply.text).toBe(text);
   });
 
   it("writes mentions of people as plain text in a thread reply that carries untrusted text (NIC-1981)", () => {
