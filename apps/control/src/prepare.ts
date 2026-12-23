@@ -1102,6 +1102,7 @@ async function gateOnCredentials(
       reviewedOnShared,
       ...(reviewedHead ? { reviewedHead: true } : {}),
       ...(!pushReviews && !reviewedOnShared && !reviewedHead ? { queuedOnceAdded: true } : {}),
+      ...(pr.draft === true ? { draft: true } : {}),
     });
     // Found by its marker and edited, so a PR has one, however many pushes it gets.
     const { id } = await github
@@ -1151,7 +1152,13 @@ async function gateOnCredentials(
     // Posted first, so a run turned away has said why, as far as GitHub let it.
     const check =
       posts === "all"
-        ? credentialsCheckRun(repoGate, pr.author, await commandHandle(deps, github), !pushReviews)
+        ? credentialsCheckRun(
+            repoGate,
+            pr.author,
+            await commandHandle(deps, github),
+            !pushReviews,
+            pr.draft === true,
+          )
         : undefined;
     if (check !== undefined) {
       await bestEffort("check run", () =>

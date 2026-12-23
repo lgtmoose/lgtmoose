@@ -218,6 +218,8 @@ export function credentialsNotice(input: {
    * is queued once they add a credential (the reconciler queues the turned-away run again).
    */
   queuedOnceAdded?: boolean;
+  /** The PR is a draft (NIC-2113): neither a push nor a stored credential starts a review. */
+  draft?: boolean;
 }): string {
   const who = `@${input.author}`;
   const own = `This deployment reviews each person's PRs on their own credentials, and ${who} hasn't added any.`;
@@ -236,12 +238,16 @@ export function credentialsNotice(input: {
     const add = contributors === undefined ? cli : `${contributors}, or ${cli}`;
     return `| \`${provider.id}\` | ${accepts(provider)} | ${add} |`;
   });
+  let next = `Add one of these, then push or comment ${reviewCommand(input.handle)}:`;
+  if (input.draft === true) {
+    next = `Add one of these, then comment ${reviewCommand(input.handle)}:`;
+  } else if (input.queuedOnceAdded === true) {
+    next = "Add one of these, and LGTMoose queues a review once you have:";
+  }
   return [
     lead,
     "",
-    input.queuedOnceAdded === true
-      ? "Add one of these, and LGTMoose queues a review once you have:"
-      : `Add one of these, then push or comment ${reviewCommand(input.handle)}:`,
+    next,
     "",
     "| Provider | Accepts | Add it |",
     "| --- | --- | --- |",
@@ -267,11 +273,13 @@ export function credentialsCheckRun(
   handle: string | undefined,
   /** A push wouldn't start a review here: as `credentialsNotice`'s `queuedOnceAdded`. */
   queuedOnceAdded = false,
+  /** As `credentialsNotice`'s. */
+  draft = false,
 ): { conclusion: CheckConclusion; title: string; summary: string } | undefined {
   if (gate.check_run === "off") return undefined;
-  const then = queuedOnceAdded
-    ? "A review is queued once they have."
-    : `Then push, or comment ${reviewCommand(handle)}.`;
+  let then = `Then push, or comment ${reviewCommand(handle)}.`;
+  if (draft) then = `Then comment ${reviewCommand(handle)}.`;
+  else if (queuedOnceAdded) then = "A review is queued once they have.";
   return {
     // As a waiting PR's: a required check mustn't pass on code nobody reviewed.
     conclusion: gate.check_run === "required" ? "action_required" : "neutral",

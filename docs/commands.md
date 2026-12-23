@@ -172,7 +172,7 @@ A large pull request that also matches `gate.human_approval` waits for its full 
 
 Opening a draft, pushing to it, labelling it or its CI finishing starts nothing. Comments do: every command and reply works as on any other PR, with the same access checks, so `@lgtmoose review` reviews a draft. A review that waits for CI starts once CI passes. A push during a review or its wait isn't reviewed: ask again.
 
-LGTMoose never approves a draft. A clean review is a COMMENT, and the check waits. When the PR is marked ready, a commit that was already reviewed has its decision made again, without a new review and also while the PR is paused; any other gets its normal review. If GitHub's webhook is lost, or the PR is marked ready just as a review posts, the reconciler does it on its next run. An approval given before a PR was turned into a draft isn't withdrawn.
+LGTMoose never approves a draft. A clean review is a COMMENT, and the check waits. When the PR is marked ready, a commit that was already reviewed has its decision made again, without a new review and also while the PR is paused; any other gets its normal review. If GitHub's webhook is lost, or the PR is marked ready just as a review posts, the reconciler does it on its next run, and also when a bot marks the PR ready, since LGTMoose ignores a bot's events. After a force-push back to an earlier commit it reviewed, comment `@lgtmoose full review` instead. An approval given before a PR was turned into a draft isn't withdrawn.
 
 ### Our request for changes after a comment
 
@@ -357,14 +357,15 @@ The output and exit codes are the dry run's: 0 when the review is complete, what
 
 What a pull request would give the review is handled like this:
 
-| From the pull request                                 | In a local review                                                                               |
-| ----------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| Title and description                                 | A single commit's message. With several, the branch's name, and the newest 50 commits' subjects |
-| Author                                                | The newest commit's author name                                                                 |
-| Comments and earlier findings                         | None, so nothing is left out as already raised                                                  |
-| CI results                                            | None                                                                                            |
-| Size, for `gate.human_approval.over_lines`            | Counted by git from the merge base. A match holds approval, as on a pull request                |
-| Labels, draft state, tickets, learnings, named checks | Not read, as in the dry run                                                                     |
+| From the pull request                      | In a local review                                                                               |
+| ------------------------------------------ | ----------------------------------------------------------------------------------------------- |
+| Title and description                      | A single commit's message. With several, the branch's name, and the newest 50 commits' subjects |
+| Author                                     | The newest commit's author name                                                                 |
+| Comments and earlier findings              | None, so nothing is left out as already raised                                                  |
+| CI results                                 | None                                                                                            |
+| Size, for `gate.human_approval.over_lines` | Counted by git from the merge base. A match holds approval, as on a pull request                |
+| Draft state                                | None: a clean local review isn't held as a draft's is. The dry run reads it                     |
+| Labels, tickets, learnings, named checks   | Not read, as in the dry run                                                                     |
 
 A shallow clone needs the merge base: when it's missing, run `git fetch --unshallow` first. In a partial clone (`git clone --filter`), git may download the files it lacks from the remote, or fail, depending on its version.
 

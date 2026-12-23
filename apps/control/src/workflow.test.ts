@@ -5686,6 +5686,20 @@ describe("later runs", { timeout: 30_000 }, () => {
       }
     });
 
+    it("gets a decision from a full review after a force-push back to an earlier commit", async () => {
+      const { h, state } = await drafted();
+      const first = headSha;
+      await runJob(h, 1, ASKED);
+      await addOther();
+      await runJob(h, 2, ASKED);
+      headSha = first;
+      state.draft = false;
+      // Marked ready there, its decision isn't made again: the last review was of the other head.
+      expect((await prepare(h.deps, READY, exec(3), SETTINGS)).superseded).toBe(true);
+      const full = { ...ASKED, requested: "full_review" as const };
+      expect((await runJob(h, 4, full)).posted).toMatchObject({ event: "APPROVE", reviewed: true });
+    });
+
     it("answers a reply on an unreviewed head without reviewing it", async () => {
       const { h } = await drafted();
       const reply = { ...ASKED, requested: "replies" as const };
