@@ -29,10 +29,16 @@ import type { Grant } from "./seal.js";
  * authorization server, its metadata and the client the coworker registered there. Kept per
  * source and reused for every person's sign-in and refresh.
  */
-export interface SourceClient {
+export interface SourceClient extends SignInSettings {
+  readonly client: OAuthClientInformationFull;
+  /** Set once the source no longer knew this registration (NIC-2068): the next connect replaces it. */
+  readonly refused?: true | undefined;
+}
+
+/** What a source publishes about signing in to it. */
+export interface SignInSettings {
   readonly authorizationServerUrl: string;
   readonly metadata: AuthorizationServerMetadata;
-  readonly client: OAuthClientInformationFull;
   /** The RFC 8707 resource to ask for, when the server publishes protected resource metadata. */
   readonly resource?: string | undefined;
   /**
@@ -40,8 +46,6 @@ export interface SourceClient {
    * lists none; the authorization server's own list is never used.
    */
   readonly scope?: string | undefined;
-  /** Set once the source no longer knew this registration (NIC-2068): the next connect replaces it. */
-  readonly refused?: true | undefined;
 }
 
 /** Why the coworker can't sign people in to a source, or a sign-in failed. */
@@ -126,20 +130,11 @@ function isHttps(value: string | undefined): boolean {
 }
 
 /**
- * Finds the source's authorization server and registers the coworker there as a client
- * (OAuth 2.0 Dynamic Client Registration), for this redirect URI. A source whose server publishes
- * no OAuth metadata, no registration endpoint, or an endpoint that isn't https can't be used: there
- * is no other way for a person to sign in.
- *
- * The coworker registers as a public client with PKCE when the server allows it, so it keeps no
- * client secret; otherwise it takes the credentials the server issues.
+ * Finds the source's authorization server, and the resource and scopes to ask it for. A source
+ * whose server publishes no OAuth metadata, no registration endpoint, or an endpoint that isn't
+ * https can't be used: there is no other way for a person to sign in.
  */
-export async function registerSource(
-  serverUrl: URL,
-  redirectUri: string,
-  doFetch: Fetch = fetch,
-): Promise<SourceClient> {
-  const fetchFn = timed(doFetch);
+async function readSettings(serverUrl: URL, fetchFn: Fetch): Promise<SignInSettings> {
   let info;
   try {
     info = await discoverOAuthServerInfo(serverUrl, { fetchFn });
@@ -179,11 +174,67 @@ export async function registerSource(
   // and admin scopes for other APIs that a read-only coworker must not be given.
   const scopes = info.resourceMetadata?.scopes_supported ?? [];
   const scope = scopes.length === 0 ? undefined : scopes.join(" ");
+  return {
+    authorizationServerUrl: info.authorizationServerUrl,
+    metadata,
+    ...(resource === undefined ? {} : { resource }),
+    ...(scope === undefined ? {} : { scope }),
+  };
+}
 
+/** How long reading a source's settings again may take in all, while a person waits for a page. */
+export const SETTINGS_TIMEOUT_MS = 5_000;
+
+/**
+ * Whether the source now publishes other sign-in settings than its registration was made with
+ * (NIC-2241): another authorization server, sign-in or token endpoint, resource or scopes. False
+ * when they can't be read. So it is when a source that published resource metadata now seems not
+ * to: the SDK reports metadata that failed to load the same way.
+ */
+export async function settingsChanged(
+  serverUrl: URL,
+  source: SourceClient,
+  doFetch: Fetch = fetch,
+): Promise<boolean> {
+  const signal = AbortSignal.timeout(SETTINGS_TIMEOUT_MS);
+  let now: SignInSettings;
+  try {
+    now = await readSettings(serverUrl, (input, init) => doFetch(input, { ...init, signal }));
+  } catch {
+    return false;
+  }
+  if (source.resource !== undefined && now.resource === undefined) return false;
+  const parts = (settings: SignInSettings) =>
+    JSON.stringify([
+      settings.authorizationServerUrl,
+      settings.metadata.authorization_endpoint,
+      settings.metadata.token_endpoint,
+      settings.resource,
+      // A source may list the same scopes in another order.
+      (settings.scope ?? "").split(" ").toSorted((a, b) => a.localeCompare(b)),
+    ]);
+  return parts(source) !== parts(now);
+}
+
+/**
+ * Registers the coworker at the source's authorization server as a client (OAuth 2.0 Dynamic
+ * Client Registration), for this redirect URI, with the settings the source publishes now.
+ *
+ * The coworker registers as a public client with PKCE when the server allows it, so it keeps no
+ * client secret; otherwise it takes the credentials the server issues.
+ */
+export async function registerSource(
+  serverUrl: URL,
+  redirectUri: string,
+  doFetch: Fetch = fetch,
+): Promise<SourceClient> {
+  const fetchFn = timed(doFetch);
+  const settings = await readSettings(serverUrl, fetchFn);
+  const { metadata, scope } = settings;
   const methods = metadata.token_endpoint_auth_methods_supported;
   let client: OAuthClientInformationFull;
   try {
-    client = await registerClient(info.authorizationServerUrl, {
+    client = await registerClient(settings.authorizationServerUrl, {
       metadata,
       clientMetadata: {
         client_name: "LGTMoose coworker",
@@ -198,13 +249,7 @@ export async function registerSource(
   } catch {
     throw new SourceAuthError("The source didn't register the coworker as a client.");
   }
-  return {
-    authorizationServerUrl: info.authorizationServerUrl,
-    metadata,
-    client,
-    ...(resource === undefined ? {} : { resource }),
-    ...(scope === undefined ? {} : { scope }),
-  };
+  return { ...settings, client };
 }
 
 /**

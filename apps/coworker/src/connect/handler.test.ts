@@ -82,6 +82,7 @@ function deps(overrides: Partial<ConnectDeps> = {}) {
       }),
     },
     register: vi.fn(async () => client("client-2")),
+    changed: vi.fn(async () => false),
     finish: vi.fn(async () => GRANT),
   };
   return { deps: { ...base, ...overrides }, clients, stored };
@@ -258,6 +259,16 @@ describe("handleConnect", () => {
     const { deps: connect } = deps({ clients });
     const { location } = await toSource(connect);
     expect(connect.register).toHaveBeenCalledTimes(1);
+    expect(location.searchParams.get("client_id")).toBe("client-2");
+  });
+
+  it("registers again when the source's sign-in settings changed (NIC-2241)", async () => {
+    const changed = vi.fn(async () => true);
+    const { deps: connect, clients } = deps({ changed });
+    const { location } = await toSource(connect);
+    expect(changed).toHaveBeenCalledWith(SERVER, client("client-1"));
+    expect(connect.register).toHaveBeenCalledTimes(1);
+    expect(clients.rows.get("acme")?.client.client.client_id).toBe("client-2");
     expect(location.searchParams.get("client_id")).toBe("client-2");
   });
 

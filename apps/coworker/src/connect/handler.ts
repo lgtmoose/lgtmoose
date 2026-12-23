@@ -101,6 +101,8 @@ export interface ConnectDeps {
   readonly grants: Pick<GrantStore, "put">;
   /** Registers the coworker at a source (`registerSource`). */
   readonly register: (serverUrl: URL, redirectUri: string) => Promise<SourceClient>;
+  /** Whether the source now publishes other settings than it registered with (`settingsChanged`). */
+  readonly changed: (serverUrl: URL, source: SourceClient) => Promise<boolean>;
   /** Trades the source's code for the person's grant (`finishSignIn`). */
   readonly finish: (
     source: SourceClient,
@@ -376,7 +378,8 @@ async function afterSource(request: AdminRequest, deps: ConnectDeps): Promise<Ad
 /**
  * The source's registration, made once and reused. A registration for another redirect URI, from
  * before the coworker moved, is replaced, or the source would refuse every sign-in. So is one the
- * source refused (`refused`), or whose client secret has expired (NIC-2068). People who signed in
+ * source refused (`refused`), or whose client secret has expired (NIC-2068), or made with other
+ * sign-in settings than the source publishes now (`changed`, NIC-2241). People who signed in
  * with the replaced registration connect again once their access runs out.
  */
 async function sourceClient(
@@ -389,7 +392,8 @@ async function sourceClient(
   if (
     stored?.client.redirect_uris.includes(redirectUri) === true &&
     stored.refused !== true &&
-    !clientSecretExpired(stored, deps.now())
+    !clientSecretExpired(stored, deps.now()) &&
+    !(await deps.changed(serverUrl, stored))
   ) {
     return stored;
   }

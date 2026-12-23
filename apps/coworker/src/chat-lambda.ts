@@ -73,6 +73,7 @@ import {
   grantKeyFrom,
   hasLapsed,
   registerSource,
+  settingsChanged,
   revokeGrant,
   type Grant,
 } from "./grants/index.js";
@@ -801,6 +802,7 @@ async function connectSettings(
       clients,
       grants,
       register: (serverUrl, redirectUri) => registerSource(serverUrl, redirectUri, deps.fetch),
+      changed: (serverUrl, source) => settingsChanged(serverUrl, source, deps.fetch),
       finish: (source, code, verifier, redirectUri, now) =>
         finishSignIn(source, code, verifier, redirectUri, now, deps.fetch),
     },

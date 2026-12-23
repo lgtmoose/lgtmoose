@@ -10,6 +10,7 @@ import {
   refreshGrant,
   registerSource,
   revokeGrant,
+  settingsChanged,
   SourceAuthError,
   SourceClientError,
   SourceUnansweredError,
@@ -284,6 +285,34 @@ describe("signing a person in", () => {
     expect(await finish({}, down)).toBeInstanceOf(SourceUnansweredError);
     const refused = await finish({ tokenStatus: 400, tokens: { error: "invalid_grant" } });
     expect(refused).not.toBeInstanceOf(SourceUnansweredError);
+  });
+});
+
+describe("a source's sign-in settings (NIC-2241)", () => {
+  const changedTo = async (before: FakeOptions, after: FakeOptions) => {
+    const source = await registerSource(serverUrl, redirectUri, fakeServers(before).doFetch);
+    return settingsChanged(serverUrl, source, fakeServers(after).doFetch);
+  };
+  const read = { resourceScopes: ["read", "offline_access"] };
+
+  it("have changed when the source lists other scopes, a resource or other endpoints", async () => {
+    expect(await changedTo(read, { resourceScopes: ["read", "invoices"] })).toBe(true);
+    // As after a first connect while the resource metadata couldn't be read.
+    expect(await changedTo({ resource: null }, read)).toBe(true);
+    for (const endpoint of ["authorization_endpoint", "token_endpoint"]) {
+      const metadata = { ...authMetadata, [endpoint]: "https://login.example.test/x" };
+      expect(await changedTo(read, { ...read, metadata })).toBe(true);
+    }
+  });
+
+  it("haven't when they are the same, in any order, or can't be read", async () => {
+    expect(await changedTo(read, read)).toBe(false);
+    expect(await changedTo(read, { resourceScopes: ["offline_access", "read"] })).toBe(false);
+    expect(await changedTo(read, { ...read, metadata: null })).toBe(false);
+    expect(await changedTo(read, { resource: null })).toBe(false);
+    const source = await registerSource(serverUrl, redirectUri, fakeServers(read).doFetch);
+    const down = async () => Promise.reject(new TypeError("fetch failed"));
+    expect(await settingsChanged(serverUrl, source, down)).toBe(false);
   });
 });
 

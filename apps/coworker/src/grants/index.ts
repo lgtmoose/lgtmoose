@@ -9,6 +9,7 @@ export {
   REFRESH_AHEAD_MS,
   refreshGrant,
   registerSource,
+  settingsChanged,
   REVOKE_TIMEOUT_MS,
   revokeGrant,
   SourceAuthError,
