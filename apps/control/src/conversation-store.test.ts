@@ -557,10 +557,17 @@ describe("drizzleConversationStore", () => {
       if (store.claimCommentReply === undefined) throw new Error("no claimCommentReply");
       return store.claimCommentReply("Acme/Shop", 94, key);
     };
+    const claimed = (number: number, key: string) =>
+      store.commentReplyClaimed?.("acme/shop", number, key);
+    expect(await claimed(94, "comment:500")).toBe(false);
     expect(await claim("comment:500")).toBe(true);
     expect(await claim("comment:501")).toBe(true);
+    expect(await claimed(94, "comment:500")).toBe(true);
+    expect(await claimed(94, "review_comment:500")).toBe(false);
+    expect(await claimed(95, "comment:500")).toBe(false);
     // The post of 500 failed: its retry may claim it again; 501's claim holds.
     await store.releaseCommentReply?.("acme/shop", 94, "comment:500");
+    expect(await claimed(94, "comment:500")).toBe(false);
     expect(await claim("comment:501")).toBe(false);
     expect(await claim("comment:500")).toBe(true);
     expect(await claim("comment:500")).toBe(false);

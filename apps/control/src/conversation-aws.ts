@@ -716,6 +716,24 @@ export function drizzleConversationStore(
         return rows.length > 0;
       });
     },
+    async commentReplyClaimed(repo, number, key) {
+      const d = pullRequestDispatches;
+      return withTenant(db, tenantId, async (tx) => {
+        const [claimed] = await tx
+          .select({ number: d.number })
+          .from(d)
+          .where(
+            and(
+              eq(d.tenantId, tenantId),
+              eq(d.repo, lower(repo)),
+              eq(d.number, number),
+              sql`${key}::text = any(${d.repliedComments})`,
+            ),
+          )
+          .limit(1);
+        return claimed !== undefined;
+      });
+    },
     async releaseCommentReply(repo, number, key) {
       // Only this comment's key: no other job holds it while this one's claim stands.
       await withTenant(db, tenantId, async (tx) => {
