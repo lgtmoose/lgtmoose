@@ -638,6 +638,10 @@ const INHERITS: ReadonlySet<ReviewJob["kind"]> = new Set(["pr_updated", "pr_open
  * with its request), each with what its duplicates asked for, oldest first, and a wait for CI on
  * another head last. And its queued jobs (NIC-2123), which starting or queuing this one cancels.
  *
+ * One of this job's own second counts as older (NIC-2198): GitHub's times are in whole seconds. It
+ * isn't stopped, as either may be for the newer commit: prepare ends the other's run. So one that
+ * already reviews keeps its request.
+ *
  * One for `lastHead` that ended isn't done with its request when its run found this push's commit
  * on GitHub before the push got here (NIC-2193). As in `queuedJobs`, only the first push off that
  * head takes it on.
@@ -663,14 +667,25 @@ async function inherited(
       (execution) =>
         (execution.request !== undefined || execution.merged !== undefined) &&
         execution.headSha !== job.headSha &&
-        execution.eventAt.getTime() < eventAt.getTime(),
+        execution.eventAt.getTime() <= eventAt.getTime(),
     )
     .sort((a, b) => a.eventAt.getTime() - b.eventAt.getTime());
+  const superseded = ({ executionArn }: DispatchedExecution) =>
+    deps.store.supersededUnplanned(executionArn);
   const unfinished = await Promise.all(
-    older.map(async ({ executionArn, headSha }) => {
-      if ((await deps.executions.status(executionArn)) === "RUNNING") return true;
+    older.map(async (execution) => {
+      const { executionArn, headSha } = execution;
+      if ((await deps.executions.status(executionArn)) === "RUNNING") {
+        const before = execution.eventAt.getTime() < eventAt.getTime();
+        return before || (await deps.store.runState(executionArn)) !== "reviewing";
+      }
       // Read after the status: a run is marked superseded before its execution ends.
-      return headSha === lastHead && (await deps.store.supersededUnplanned(executionArn));
+      if (headSha !== lastHead || !(await superseded(execution))) return false;
+      // Another head's left here is of the same second, and may have done the same request.
+      const others = unstopped.filter(
+        (other) => (other.request ?? other.merged) !== undefined && other.headSha !== headSha,
+      );
+      return (await Promise.all(others.map(superseded))).every(Boolean);
     }),
   );
   const running = older.filter((_, index) => unfinished[index]).reverse();

@@ -81,7 +81,7 @@ describe("a command whose run finds a newer commit before its push is handled (N
   const next = () => job("next", { headSha: C, eventAt: second(4) });
 
   const run = async (headSha: string) => {
-    const { arn } = started.find(({ input }) => input.headSha === headSha)!;
+    const { arn, input } = started.findLast((one) => one.input.headSha === headSha)!;
     const { runId } = await runs.startRun({
       installationId: 1,
       repo: REPO,
@@ -90,6 +90,7 @@ describe("a command whose run finds a newer commit before its push is handled (N
       headSha,
       baseSha: "0".repeat(40),
       executionArn: arn,
+      eventAt: new Date(input.eventAt!),
     });
     return { arn, runId, end: () => statuses.set(arn, "SUCCEEDED") };
   };
@@ -271,5 +272,123 @@ describe("a command whose run finds a newer commit before its push is handled (N
     await dispatch(deps, next());
     expect(started).toHaveLength(2);
     expect(fulls()).toEqual([A]);
+  });
+
+  describe("in the same second as a push (NIC-2198)", () => {
+    const tied = (more: Partial<DispatchJob> = {}) => push({ eventAt: second(1), ...more });
+    const heads = () => started.map(({ input }) => input.headSha);
+    /** A review is paid for only on GitHub's head: a run for any other ends in prepare. */
+    const settle = async (head: string) => {
+      for (const { arn, input } of [...started]) {
+        if (statuses.get(arn) !== "RUNNING") continue;
+        await (input.headSha === head ? review(head) : supersede(input.headSha!));
+      }
+    };
+
+    it.each([
+      ["is still going", async () => undefined],
+      ["ended as superseded", () => supersede(A)],
+    ])("carries on the command handled first, once, when its run %s", async (_, before) => {
+      await dispatch(deps, full());
+      await before();
+      await dispatch(deps, tied());
+      expect(started[1]?.input).toMatchObject({ headSha: B, requested: "full_review" });
+      await dispatch(deps, full());
+      await dispatch(deps, tied());
+      await settle(B);
+      await dispatch(deps, full());
+      await dispatch(deps, tied());
+      await dispatch(deps, next());
+      expect(fulls()).toEqual([A, B]);
+      expect(heads()).toEqual([A, B, C]);
+    });
+
+    it("leaves a command for the old commit, handled after the push, for the next push", async () => {
+      await dispatch(deps, tied());
+      await dispatch(deps, full());
+      expect(heads()).toEqual([B, A]);
+      expect([...statuses.values()]).toEqual(["RUNNING", "RUNNING"]);
+      await settle(B);
+      await dispatch(deps, next());
+      expect(fulls()).toEqual([A, C]);
+    });
+
+    it("never goes back to the older commit for a command for the newer, handled before its push", async () => {
+      await dispatch(deps, job("old", { headSha: A }));
+      await dispatch(deps, full({ headSha: B }));
+      expect(heads()).toEqual([A, B]);
+      await dispatch(deps, tied());
+      expect(fulls()).toEqual([B]);
+    });
+
+    it.each([
+      ["before", [full, tied]],
+      ["after", [tied, full]],
+    ])("runs a command for the push's own commit once, handled %s it", async (_, jobs) => {
+      for (const one of [...jobs, ...jobs]) await dispatch(deps, one({ headSha: B }));
+      expect(fulls()).toEqual([B]);
+      expect([...statuses.values()].filter((status) => status === "RUNNING")).toHaveLength(1);
+    });
+
+    it.each([
+      ["in order", [B, C]],
+      ["out of order", [C, B]],
+    ])("reviews the newest of two pushes as asked, once, %s", async (_, order) => {
+      await dispatch(deps, full({ eventAt: second(0) }));
+      const pushes = order.map((headSha, n) =>
+        push({ headSha, eventAt: second(2), deliveryId: `push-${n}-${prNumber}` }),
+      );
+      for (const one of pushes) await dispatch(deps, one);
+      expect(statuses.get(started[0]!.arn)).toBe("ABORTED");
+      // The newest commit's run isn't stopped for the older one's.
+      const newest = started.find(({ input }) => input.headSha === C)!;
+      expect(newest.input).toMatchObject({ requested: "full_review", actor: "bob" });
+      expect(statuses.get(newest.arn)).toBe("RUNNING");
+      await settle(C);
+      const paid = fulls().filter((head) => head === C);
+      // Both pushes again, in either order, then a later one: nothing asks for it again.
+      for (const one of [...pushes, ...pushes.toReversed()]) await dispatch(deps, one);
+      await dispatch(deps, push({ headSha: "d".repeat(40), eventAt: second(4) }));
+      expect(fulls().filter((head) => head === C)).toEqual(paid);
+      expect(paid).toEqual([C]);
+      expect(fulls()).not.toContain("d".repeat(40));
+    });
+
+    it("carries on a command whose own commit had another run in that second", async () => {
+      await dispatch(deps, job("label", { kind: "pr_labeled", label: "ship", headSha: A }));
+      await review(A);
+      await dispatch(deps, full());
+      await supersede(A);
+      await dispatch(deps, tied());
+      expect(fulls()).toEqual([A, B]);
+    });
+
+    it("still takes over a review under way from an earlier second", async () => {
+      await dispatch(deps, full());
+      const { runId } = await run(A);
+      await db.update(reviewRuns).set({ reviewsCode: true }).where(eq(reviewRuns.id, runId));
+      await dispatch(deps, push());
+      expect(fulls()).toEqual([A, B]);
+      expect(statuses.get(started[0]!.arn)).toBe("ABORTED");
+    });
+
+    it("carries nothing on from a run that already reviews its commit", async () => {
+      await dispatch(deps, full());
+      const { runId } = await run(A);
+      await db.update(reviewRuns).set({ reviewsCode: true }).where(eq(reviewRuns.id, runId));
+      await dispatch(deps, tied());
+      expect(fulls()).toEqual([A]);
+    });
+
+    it("carries nothing on from an older push's copy while the newest commit's run reviews", async () => {
+      await dispatch(deps, full({ headSha: C }));
+      await dispatch(deps, tied());
+      await supersede(B);
+      const { runId } = await run(C);
+      await db.update(reviewRuns).set({ reviewsCode: true }).where(eq(reviewRuns.id, runId));
+      const other = "d".repeat(40);
+      await dispatch(deps, tied({ headSha: other, deliveryId: `other-${prNumber}` }));
+      expect(fulls()).toEqual([C, B]);
+    });
   });
 });

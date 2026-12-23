@@ -948,6 +948,19 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
       });
     });
 
+    describe("a command and a push in the same second (NIC-2198)", () => {
+      it("queues one review, of the push's commit, as asked", async () => {
+        const at = { eventAt: "2026-12-11T15:00:02Z" };
+        for (const one of [fullReview, push, fullReview, push]) {
+          await dispatch(deps, { ...one(), ...at });
+        }
+        expect(await rows()).toMatchObject([{ headSha: next(), actor: "bob" }]);
+        await capacity(10);
+        await drain();
+        expect(inputs()).toMatchObject([{ headSha: next(), requested: "full_review" }]);
+      });
+    });
+
     describe("what a job for the same head does to a queued one (NIC-2124)", () => {
       it.each([
         ["starts at once", 10],
