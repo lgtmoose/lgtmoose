@@ -29,6 +29,7 @@ interface SlackMessage {
   readonly text?: unknown;
   readonly subtype?: unknown;
   readonly files?: unknown;
+  readonly attachments?: unknown;
 }
 
 /**
@@ -43,7 +44,8 @@ interface SlackMessage {
  *   throws: the message is gone or was edited away.
  * - Only the latest `maxMessages` are kept, and each is cut at `maxMessageChars`. A first line says
  *   how many earlier messages, and how many from other apps, were left out (NIC-2215).
- * - A person's message with a file says so: the file itself isn't read (NIC-2214).
+ * - A person's message with a file says so: the file itself isn't read (NIC-2214). So does one that
+ *   forwards another message (NIC-2232).
  * - A thread the coworker started, such as a routine's header, starts with the message
  *   `threadStart` gives for it, in place of its first message, so the coworker's answer to it is
  *   kept (NIC-1960). Without one, a line says that the coworker wrote first, so a reply under an
@@ -128,7 +130,9 @@ export function createSlackThreadReader(
           options.maxMessageChars,
         );
         const line =
-          side === "user" ? `<@${String(message.user)}>: ${text}${fileNote(message)}` : text;
+          side === "user"
+            ? `<@${String(message.user)}>: ${text}${fileNote(message)}${forwardNote(message)}`
+            : text;
         const previous = turns.at(-1);
         if (previous?.role === side && typeof previous.content === "string") {
           turns[turns.length - 1] = { role: side, content: `${previous.content}\n\n${line}` };
@@ -175,6 +179,14 @@ function leftOutNote(earlier: number, otherApps: number): string[] {
 function fileNote(message: SlackMessage): string {
   return Array.isArray(message.files) && message.files.length > 0
     ? "\n[This message has a file, which you can't read.]"
+    : "";
+}
+
+/** Slack puts a forwarded message in `attachments`, marked `is_share`. A link's preview isn't. */
+function forwardNote(message: SlackMessage): string {
+  const attachments: unknown[] = Array.isArray(message.attachments) ? message.attachments : [];
+  return attachments.some((one) => (one as { is_share?: unknown } | null)?.is_share === true)
+    ? "\n[This message forwards another message, which you can't read.]"
     : "";
 }
 

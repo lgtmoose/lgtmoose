@@ -91,6 +91,29 @@ describe("createSlackThreadReader", () => {
     ]);
   });
 
+  it("says that a message forwards another, and not that one has a link's preview (NIC-2232)", async () => {
+    const { read } = reader([
+      {
+        messages: [
+          { ts: "100.000100", user: "U2", text: "See this", attachments: [{ title: "A page" }] },
+          {
+            ts: "100.000500",
+            user: "U1",
+            text: "Is this known?",
+            attachments: [{ is_share: true, text: "Checkout returns 500" }],
+          },
+        ],
+      },
+    ]);
+    await expect(read.read(job)).resolves.toEqual([
+      {
+        role: "user",
+        content:
+          "<@U2>: See this\n\n<@U1>: Is this known?\n[This message forwards another message, which you can't read.]",
+      },
+    ]);
+  });
+
   it("says when the first message was deleted, not that the coworker wrote it (NIC-2213)", async () => {
     const { read } = reader([
       {
