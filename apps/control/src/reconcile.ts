@@ -128,6 +128,8 @@ export interface PostedRun {
   statusLabel: string | undefined;
   reviewEvent: string | undefined;
   reviewId: number | undefined;
+  /** Its review's held sentence (NIC-1800); undefined with none, or when it wasn't kept. */
+  reviewHeld?: string | undefined;
   /**
    * Whether that run was in shadow mode, so its review and label were never on GitHub
    * (NIC-1141). Undefined (a store that doesn't keep it) counts as shadow.
