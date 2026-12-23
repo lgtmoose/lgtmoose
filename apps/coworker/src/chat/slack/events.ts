@@ -70,9 +70,10 @@ export type SlackEventAction =
  * becomes a turn. Everything else is ignored: other event types, messages from bots (the coworker's
  * own replies included), and every DM with a subtype but `thread_broadcast`, a thread reply also
  * sent to the DM (NIC-2164): edits, and also a DM sent with a file (`file_share`, or a
- * `thread_broadcast` with `files`), which the coworker can't read yet. A `user_change` for an account Slack marks
- * `deleted` says it was deactivated; any other account change is ignored. An `app_home_opened` for
- * the Home tab asks for the opener's App Home; one for the Messages tab is ignored.
+ * `thread_broadcast` with `files`), which the coworker can't read yet. A `user_change` for an
+ * account Slack marks `deleted` says it was deactivated; any other account change is ignored. An
+ * `app_home_opened` for the Home tab asks for the opener's App Home; one for the Messages tab is
+ * ignored.
  */
 export function readSlackEvent(rawBody: string, receivedAt: Date): SlackEventAction {
   let json: unknown;
