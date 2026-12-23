@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { CoworkerConfig, DeployConfig } from "@lgtmoose/config";
+import { coworkerToolWarnings, type CoworkerConfig, type DeployConfig } from "@lgtmoose/config";
 import {
   Annotations,
   CfnOutput,
@@ -299,6 +299,9 @@ export class CoworkerStack extends Stack {
       Annotations.of(this).addWarning(
         `coworker.sources: the coworker can't reach "${name}" (${url}). On AWS it can only reach port 443.`,
       );
+    }
+    for (const warning of coworkerToolWarnings(props.config)) {
+      Annotations.of(this).addWarning(warning);
     }
     const databaseSecurityGroup = new SecurityGroup(this, "DatabaseSg", {
       vpc: this.vpc,

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { coworkerSchema } from "./coworker.js";
+import { coworkerSchema, coworkerToolWarnings } from "./coworker.js";
 
 const model = {
   id: "test-model",
@@ -280,6 +280,25 @@ describe("coworkerSchema", () => {
     ]);
     expect(message("coworker-restore-")).toEqual([
       expect.stringMatching(/^use an RDS DB snapshot/),
+    ]);
+  });
+});
+
+describe("coworkerToolWarnings", () => {
+  const warnings = (sources: string[], allowedTools: string[]) =>
+    coworkerToolWarnings(
+      coworkerSchema.parse({
+        sources: sources.map((name) => ({ name, url: "https://mcp.example.com/mcp" })),
+        allowedTools,
+      }),
+    );
+
+  it("names a tool with no source and a source with no tool, and nothing else (NIC-2216)", () => {
+    expect(warnings([], [])).toEqual([]);
+    expect(warnings(["linear"], ["linear__list_issues"])).toEqual([]);
+    expect(warnings(["linear"], ["linaer__list_issues"])).toEqual([
+      'coworker.allowedTools: "linaer__list_issues" does nothing: coworker.sources has no "linaer".',
+      'coworker.sources: the coworker can\'t use "linear": coworker.allowedTools lists no "linear__" tool.',
     ]);
   });
 });

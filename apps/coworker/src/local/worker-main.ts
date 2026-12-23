@@ -1,3 +1,4 @@
+import { coworkerSchema, coworkerToolWarnings } from "@lgtmoose/config";
 import pg from "pg";
 
 import { createSlackCall } from "../chat/slack/index.js";
@@ -83,6 +84,11 @@ export async function startWorkerService(
   const settings = readWorkerSettings(config, chatValue, region, grantValue);
   if (settings.model.provider.kind === "bedrock" && region === "") {
     throw new Error("a config whose model runs on Bedrock needs AWS_REGION set");
+  }
+
+  // On AWS the deploy gives these warnings.
+  for (const warning of coworkerToolWarnings(coworkerSchema.parse(JSON.parse(config)))) {
+    console.warn(`coworker: ${warning}`);
   }
 
   const connection = databaseConnection(env, databaseValue, database);
