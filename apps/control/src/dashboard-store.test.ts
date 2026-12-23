@@ -454,17 +454,36 @@ describe("drizzleDashboardStore", () => {
       });
       await postRun("acme/bedrock", [
         { attempts: [reviewed(1)], usage: { inputTokens: 1000, outputTokens: 200, costUsd: 0.01 } },
-        { attempts: [reviewed(1)], usage: { inputTokens: 500, outputTokens: 100 } },
+        {
+          attempts: [reviewed(1)],
+          usage: {
+            inputTokens: 500,
+            outputTokens: 100,
+            cacheReadTokens: 40_000,
+            cacheWriteTokens: 4000,
+          },
+        },
+        // Every token cached: the harness reported no plain input.
+        { attempts: [reviewed(1)], usage: { outputTokens: 0, cacheReadTokens: 7 } },
       ]);
       const prices = tierPrices(budgets).standard;
       const expected =
         estimateCost({ inputTokens: 1000, outputTokens: 200 }, prices) +
-        estimateCost({ inputTokens: 500, outputTokens: 100 }, prices);
+        estimateCost(
+          {
+            inputTokens: 500,
+            outputTokens: 100,
+            cacheReadTokens: 40_000,
+            cacheWriteTokens: 4000,
+          },
+          prices,
+        );
       const [use] = await store.providerUse(["acme/bedrock"], new Date("2000-01-01T00:00:00Z"));
       expect(use).toMatchObject({
         providerId: "bedrock",
-        batches: 2,
-        inputTokens: 1500,
+        batches: 3,
+        // Cache reads and writes count as input, as in the summary (NIC-1539).
+        inputTokens: 45_507,
         outputTokens: 300,
         limitHits: 0,
         fallbacks: 0,
