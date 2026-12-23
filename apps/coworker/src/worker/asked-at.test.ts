@@ -11,9 +11,9 @@ const job = {
   channelId: "C1",
   threadId: "100.1",
   userId: "U1",
-  messageId: "100.5",
-  // Already the 24th in Auckland.
-  receivedAt: "2026-12-23T14:00:00.000Z",
+  // 2026-12-23T14:00:00Z, already the 24th in Auckland. Slack delivered it six minutes late.
+  messageId: "1798034400.000500",
+  receivedAt: "2026-12-23T14:06:00.000Z",
 } as const;
 
 const thread: ThreadReader = {
@@ -33,6 +33,18 @@ describe("withAskedAt (NIC-2229)", () => {
       content:
         "<@U1>: What merged today?\n\n[Asked Thu, 24 Dec 2026, 03:00 Pacific/Auckland (2026-12-23T14:00:00.000Z).]",
     });
+  });
+
+  it("dates a routine's run by when it started, not by its header message (NIC-2234)", async () => {
+    const run = { ...job, kind: "routine", routineId: "7" } as const;
+    const messages = await withAskedAt(thread, async () => "UTC").read(run);
+    expect(messages.at(-1)?.content).toContain("(2026-12-23T14:06:00.000Z).]");
+  });
+
+  it("dates an old message edited to mention the coworker by the edit (NIC-2234)", async () => {
+    const edited = { ...job, receivedAt: "2026-12-25T09:00:00.000Z" };
+    const messages = await withAskedAt(thread, async () => "UTC").read(edited);
+    expect(messages.at(-1)?.content).toContain("(2026-12-25T09:00:00.000Z).]");
   });
 
   it.each([undefined, "Not/AZone"])("says UTC for the zone %s", async (zone) => {
