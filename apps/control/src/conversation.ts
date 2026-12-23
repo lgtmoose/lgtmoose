@@ -20,7 +20,7 @@ import {
 } from "@lgtmoose/learnings";
 import { headKeys } from "@lgtmoose/pipeline";
 import type { ListedReviewComment } from "@lgtmoose/poster";
-import { inline } from "@lgtmoose/summary";
+import { midLine } from "@lgtmoose/summary";
 import {
   addressesDocsHandle,
   handleHint,
@@ -1129,7 +1129,7 @@ async function rememberCommand(context: Context): Promise<Outcome> {
     { patternKey: patternKey(finding.ruleCategory, finding.title) },
   );
   if (result.outcome === "refused") {
-    return { ok: false, reply: `Not remembered: ${inline(result.reason)}.` };
+    return { ok: false, reply: `Not remembered: ${midLine(result.reason)}.` };
   }
   const state =
     result.outcome === "active"
@@ -1166,7 +1166,7 @@ async function learnCommand(context: Context, text: string): Promise<Outcome> {
     author: context.comment.author,
   });
   if (result.outcome === "refused") {
-    return { ok: false, reply: `Not learned: ${inline(result.reason)}.` };
+    return { ok: false, reply: `Not learned: ${midLine(result.reason)}.` };
   }
   const { learning } = result;
   const redacted =
@@ -1178,16 +1178,18 @@ async function learnCommand(context: Context, text: string): Promise<Outcome> {
   const open = result.outcome === "active" ? await openFindingsNote(context, learning) : "";
   return {
     ok: true,
-    reply: `Learning \`${learning.id}\` (${learning.kind}, ${inline(summarizeLearning(learning).scope)}) ${state}.${redacted}${open}`,
+    reply: `Learning \`${learning.id}\` (${learning.kind}, ${midLine(summarizeLearning(learning).scope)}) ${state}.${redacted}${open}`,
   };
 }
 
 /**
- * What an active `learn:` adds when the PR has open findings on paths the learning covers
+ * What the reply to a `learn:` that's active at once, or to an `approve` on the PR the learning
+ * came from (NIC-1832), adds when the PR has open findings on paths the learning covers
  * (`appliesTo`), NIC-1817: a learning never closes an open finding (the recheck reads no
  * learnings), so each still holds approval until it's fixed or someone declines it. In
- * the thread of a finding it covers, that finding; otherwise how many. Empty when none is covered,
- * or the store can't list them; a failed read is logged, as the learning is already stored.
+ * the thread of a finding it covers, that finding; otherwise how many. Then what the PR's author
+ * can't decline (`authorDeclineNote`). Empty when none is covered, or the store can't list them;
+ * a failed read is logged, as the learning is already stored.
  */
 async function openFindingsNote(context: Context, learning: Learning): Promise<string> {
   const { store } = context.deps;
@@ -1208,16 +1210,15 @@ async function openFindingsNote(context: Context, learning: Learning): Promise<s
     if (context.kind === "review_comment" && root !== undefined) {
       const thread = await store.findingByComment(repo, prNumber, root);
       if (thread !== undefined && covers(thread)) {
-        return ` This learning doesn't close this finding: decline it here with ${ignore}, ${byId(thread.id)}`;
+        return ` This learning doesn't close this finding: decline it here with ${ignore}, ${byId(thread.id)}${await authorDeclineNote(context, [thread])}`;
       }
     }
-    const count = (await store.openFindings(repo, prNumber, context.deps.shadow)).filter(
-      covers,
-    ).length;
+    const covered = (await store.openFindings(repo, prNumber, context.deps.shadow)).filter(covers);
+    const count = covered.length;
     if (count === 0) return "";
     const [open, each] =
       count === 1 ? ["the open finding", "it"] : [`the ${count} open findings`, "each"];
-    return ` This learning doesn't close ${open} on paths it covers here: decline ${each} in its thread with ${ignore}, ${byId("<id>")}`;
+    return ` This learning doesn't close ${open} on paths it covers here: decline ${each} in its thread with ${ignore}, ${byId("<id>")}${await authorDeclineNote(context, covered)}`;
   } catch (error) {
     context.deps.log("open findings not listed for a learning", {
       repo,
@@ -1226,6 +1227,55 @@ async function openFindingsNote(context: Context, learning: Learning): Promise<s
     });
     return "";
   }
+}
+
+/**
+ * What `openFindingsNote` adds when the PR's author may not decline some of these findings
+ * (NIC-1833), by the rule `ignore` follows (`resolutionHeld`). It doesn't read
+ * `decline.blocking_by`, so where that decides, it says "may not". Empty for anyone else: whoever
+ * gets the note has write access, as the learning needed it. When the PR can't be read, it says
+ * the same of "the pull request's author", whoever asked.
+ */
+async function authorDeclineNote(
+  context: Context,
+  findings: readonly StoredFinding[],
+): Promise<string> {
+  const login = context.comment.author;
+  let never = false;
+  let unlessListed = false;
+  for (const finding of findings) {
+    let listDecides = false;
+    const held = await resolutionHeld(
+      finding,
+      login,
+      login,
+      async () => "write",
+      async () => {
+        listDecides = true;
+        return false;
+      },
+    );
+    if (held === undefined) continue;
+    if (listDecides) unlessListed = true;
+    else never = true;
+  }
+  if (!never && !unlessListed) return "";
+  let who = "As the pull request's author, you";
+  try {
+    if (!sameLogin(login, (await context.pull()).author)) return "";
+  } catch (error) {
+    context.deps.log("pull request's author not read for a learning", {
+      repo: context.job.repo,
+      prNumber: context.job.prNumber,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    who = "The pull request's author";
+  }
+  const limits = [
+    ...(never ? ["can't decline a protected finding"] : []),
+    ...(unlessListed ? ["may not be able to decline a blocking finding"] : []),
+  ];
+  return ` ${who} ${limits.join(" and ")}; someone else with write access can.`;
 }
 
 async function forgetCommand(context: Context, id: string): Promise<Outcome> {
@@ -1239,7 +1289,7 @@ async function forgetCommand(context: Context, id: string): Promise<Outcome> {
     ...(context.commentId === undefined ? {} : { commentId: context.commentId }),
   });
   if (result.outcome === "refused")
-    return { ok: false, reply: `Not forgotten: ${inline(result.reason)}.` };
+    return { ok: false, reply: `Not forgotten: ${midLine(result.reason)}.` };
   if (result.outcome === "unchanged")
     return { ok: true, reply: "That learning is already retired." };
   return { ok: true };
@@ -1256,7 +1306,7 @@ async function approveCommand(context: Context, id: string): Promise<Outcome> {
     ...(context.commentId === undefined ? {} : { commentId: context.commentId }),
   });
   if (result.outcome === "refused") {
-    return { ok: false, reply: `Not approved: ${inline(result.reason)}.` };
+    return { ok: false, reply: `Not approved: ${midLine(result.reason)}.` };
   }
   if (result.outcome === "unchanged") {
     return {
@@ -1267,7 +1317,14 @@ async function approveCommand(context: Context, id: string): Promise<Outcome> {
           : "Only a pending learning can be approved.",
     };
   }
-  return { ok: true, reply: `Learning \`${result.learning.id}\` is active.` };
+  const { sourceRepo, sourcePr } = result.learning;
+  const { repo, prNumber } = context.job;
+  // Only on the PR it came from (NIC-1832), as when its `learn:` applies at once.
+  const open =
+    sourcePr === prNumber && sourceRepo.toLowerCase() === repo.toLowerCase()
+      ? await openFindingsNote(context, result.learning)
+      : "";
+  return { ok: true, reply: `Learning \`${result.learning.id}\` is active.${open}` };
 }
 
 async function learningsCommand(context: Context): Promise<Outcome> {
@@ -1283,7 +1340,7 @@ async function learningsCommand(context: Context): Promise<Outcome> {
   const rows = found.slice(0, MAX_LISTED_LEARNINGS).map((learning) => {
     const summary = summarizeLearning(learning);
     const text = summary.text.length > 200 ? `${summary.text.slice(0, 199)}…` : summary.text;
-    return `| \`${summary.id}\` | ${summary.kind} | ${inline(summary.scope)} | ${inline(text)} |`;
+    return `| \`${summary.id}\` | ${summary.kind} | ${midLine(summary.scope)} | ${midLine(text)} |`;
   });
   const more =
     found.length > MAX_LISTED_LEARNINGS

@@ -692,6 +692,7 @@ export class WorkflowStack extends Stack {
           }),
         );
       }
+      dependOnTaskRole(definition);
       sandboxes.set(provider.id, definition);
       sandboxContainers.set(provider.id, sandboxContainer);
     }
@@ -756,6 +757,7 @@ export class WorkflowStack extends Stack {
           conditions: handoffContextCondition(provider.id, multiTenant),
         }),
       );
+      dependOnTaskRole(definition);
       personalDefinitions.set(provider.id, definition);
       personalSandboxes.push({
         providerId: provider.id,
@@ -1995,6 +1997,15 @@ export class WorkflowStack extends Stack {
     }
     return container;
   }
+}
+
+/**
+ * Registers the definition's new revision only after its task role's policy is updated (NIC-1510).
+ * The state machine starts a task by its family, so a revision is used as soon as it exists. The
+ * dependency is on the resource: the role is a child of `definition`, so one on that is a cycle.
+ */
+function dependOnTaskRole(definition: FargateTaskDefinition): void {
+  definition.node.defaultChild!.node.addDependency(definition.taskRole);
 }
 
 /**

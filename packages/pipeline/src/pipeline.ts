@@ -103,6 +103,7 @@ import {
   type GeneratedChange,
   type PromptLearning,
   type PullRequestComment,
+  type RelatedCode,
   type RulePack,
 } from "@lgtmoose/roles";
 import { screenPlannedScenarios, type PlannedScenarios } from "@lgtmoose/verify-scenarios";
@@ -830,6 +831,8 @@ export interface PrepareOptions {
    * still count for duplicate checks.
    */
   hiddenThreads?: ReadonlySet<number>;
+  /** False for a run that drops the review batches: finds no related code for their prompts. */
+  relatedCode?: boolean;
   /** Org-level default rule pack IDs applied when `.lgtmoose.yaml` omits `rulepacks`. */
   defaultRulepacks?: readonly string[];
   /**
@@ -1539,11 +1542,14 @@ export async function prepareReview(
     ...(ci.length === 0 ? {} : { ci }),
     ...(generated.length === 0 ? {} : { generated }),
   };
-  const related = await relatedCodeByBatch(
-    repo,
-    { kind: diff.kind, config, plan, done: new Set(done.keys()) },
-    (line) => deps.progress(line),
-  );
+  const related =
+    options.relatedCode === false
+      ? new Map<number, RelatedCode[]>()
+      : await relatedCodeByBatch(
+          repo,
+          { kind: diff.kind, config, plan, done: new Set(done.keys()) },
+          (line) => deps.progress(line),
+        );
   if (related.size > 0) {
     const fns = [...related.values()].reduce((sum, list) => sum + list.length, 0);
     deps.progress(`Related code to re-read: ${count(fns, "function")}.`);

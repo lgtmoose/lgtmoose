@@ -951,6 +951,137 @@ describe("handleConversation", () => {
     });
   });
 
+  describe("who may decline the findings a learning covers (NIC-1833)", () => {
+    const NEVER =
+      " As the pull request's author, you can't decline a protected finding; someone else with write access can.";
+    const MAYBE =
+      " As the pull request's author, you may not be able to decline a blocking finding; someone else with write access can.";
+    const learn = (login: string, findings: Partial<StoredFinding>[], threadRootId?: number) =>
+      fakeDeps(
+        from(
+          login,
+          "@lgtmoose learn: Off by one is fine.",
+          threadRootId === undefined ? {} : { threadRootId },
+        ),
+        {
+          permissions: { author: "write", Author: "write", maint: "write" },
+          declineBlockingBy: { [MAIN_TIP]: ["author"] },
+          findings: new Map(
+            findings.map((row, index) => [900 + index, finding({ id: `f-${index}`, ...row })]),
+          ),
+        },
+      );
+    const reply = async (f: ReturnType<typeof fakeDeps>, threadRootId?: number) => {
+      const kind = threadRootId === undefined ? "comment" : "review_comment";
+      await handleConversation(f.deps, job({ kind, commentId: 950 }));
+      return f.replies[0]?.body ?? "";
+    };
+
+    it.each([
+      ["blocking", { severity: "blocking" }, MAYBE],
+      ["a protected category", { ruleCategory: "money" }, NEVER],
+      [
+        "blocking prompt_injection",
+        { severity: "blocking", ruleCategory: "prompt_injection" },
+        NEVER,
+      ],
+    ] as const)("tells the PR's author about a finding that's %s", async (_name, row, note) => {
+      expect(await reply(learn("Author", [row]))).toContain(`declined --reason "…"\`.${note}\n`);
+      const thread = learn("author", [row], 900);
+      expect(await reply(thread, 900)).toContain(`f-0 declined --reason "…"\`.${note}\n`);
+      // The config isn't read for it.
+      expect(thread.asked.filter((read) => /^(tip|decline)@/.test(read))).toEqual([]);
+    });
+
+    it("says both when the learning covers both", async () => {
+      const f = learn("author", [{ severity: "blocking" }, { ruleCategory: "authz" }, {}]);
+      expect(await reply(f)).toContain(
+        " As the pull request's author, you can't decline a protected finding and may not be able to decline a blocking finding; someone else with write access can.",
+      );
+    });
+
+    it("says nothing of it to someone else, or where the author may decline", async () => {
+      const other = await reply(learn("maint", [{ severity: "blocking" }]));
+      expect(other).toContain("doesn't close the open finding");
+      expect(other).not.toContain("pull request's author");
+      // As `ignore` has it: the detector's finding holds only when it's blocking.
+      const free = await reply(learn("author", [{}, { ruleCategory: "prompt_injection" }]));
+      expect(free).toContain("doesn't close the 2 open findings");
+      expect(free).not.toContain("pull request's author");
+    });
+
+    it("speaks of the PR's author when it can't tell who that is", async () => {
+      const f = learn("maint", [{ severity: "blocking" }]);
+      const github = await f.deps.github(1);
+      f.deps.github = async () => ({
+        ...github,
+        pull: async () => {
+          throw new Error("GitHub answered 502");
+        },
+      });
+      expect(await reply(f)).toContain(
+        " The pull request's author may not be able to decline a blocking finding; someone else with write access can.",
+      );
+      expect(f.logs.map((log) => log.message)).toContain(
+        "pull request's author not read for a learning",
+      );
+    });
+  });
+
+  describe("approving a learning on the PR it came from (NIC-1832)", () => {
+    const approve = async (
+      learnOn: Partial<ReviewJob> = {},
+      path = "src/**",
+      change: (f: ReturnType<typeof fakeDeps>) => void = () => {},
+    ) => {
+      const learned = fakeDeps(from("visitor", `@lgtmoose learn: [path ${path}] Fine.`));
+      await handleConversation(learned.deps, job(learnOn));
+      const id = learned.learnings.all()[0]?.id ?? "";
+      const f = fakeDeps(from("maint", `@lgtmoose approve ${id}`), {
+        permissions: { maint: "write" },
+        findings: new Map([
+          [900, finding({ severity: "blocking" })],
+          [901, finding({ id: "f-2", path: "docs/b.md" })],
+        ]),
+        pullAuthor: "maint",
+      });
+      f.deps.learnings = learned.learnings;
+      change(f);
+      const result = await handleConversation(f.deps, job({ commentId: 501 }));
+      expect(result).toMatchObject({ ok: true });
+      expect(learned.learnings.all()[0]?.status).toBe("active");
+      return { f, id, body: f.replies[0]?.body ?? "" };
+    };
+
+    it("says it doesn't close the open findings it covers, and who may decline", async () => {
+      const { f, id, body } = await approve();
+      expect(body).toContain(
+        `Learning \`${id}\` is active. This learning doesn't close the open finding on paths it covers here: decline it in its thread with \`@lgtmoose ignore\`, or by ID with Decline on the dashboard or \`lgtmoose findings ack <id> declined --reason "…"\`. As the pull request's author, you may not be able to decline a blocking finding; someone else with write access can.\n`,
+      );
+      expect(f.declined).toEqual([]);
+    });
+
+    it("adds nothing for another PR's or repository's, or when it covers none", async () => {
+      for (const { id, body } of [
+        await approve({ prNumber: 13 }),
+        await approve({ repo: "acme/other" }),
+        await approve({}, "lib/**"),
+      ]) {
+        expect(body).toMatch(new RegExp(`^Learning \`${id}\` is active\\.\\n`));
+      }
+    });
+
+    it("approves without the note, logged, when the open findings can't be read", async () => {
+      const { f, body } = await approve({}, "src/**", (fake) => {
+        fake.deps.store.openFindings = async () => {
+          throw new Error("connection reset");
+        };
+      });
+      expect(body).toMatch(/is active\.\n/);
+      expect(f.logs.map((log) => log.message)).toContain("open findings not listed for a learning");
+    });
+  });
+
   it("needs an org owner for an org-wide learning", async () => {
     const admin = fakeDeps(from("repoadmin", "@lgtmoose learn: [org] Use pnpm."), {
       permissions: { repoadmin: "admin" },

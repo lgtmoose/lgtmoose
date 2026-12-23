@@ -118,6 +118,15 @@ describe("waitingForChecksRun", () => {
     expect(check?.summary).toContain("`@moose review`");
   });
 
+  it("adds no backslash to a check name that starts like a list (NIC-1649)", () => {
+    const check = waitingForChecksRun({ wait_timeout_minutes: 60 }, gate, "moose", {
+      state: "failed",
+      failed: ["- lint", "1. build"],
+      pending: [],
+    });
+    expect(check?.summary).toContain("checks to pass: - lint, 1. build failed.");
+  });
+
   it("is neutral when optional, and absent when off", () => {
     const pending = { state: "pending" as const, failed: [], pending: ["test"] };
     const optional = parseRepoConfig({ gate: { check_run: "optional" } }).gate;

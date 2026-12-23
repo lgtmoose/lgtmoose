@@ -8,7 +8,7 @@ import {
   type InjectionKind,
 } from "@lgtmoose/pipeline";
 import { buildExplainPrompt, codeExcerpt } from "@lgtmoose/roles";
-import { codeSpan, inline, paragraphs, proseWithCode } from "@lgtmoose/summary";
+import { codeSpan, midLine, paragraphs, proseWithCode } from "@lgtmoose/summary";
 import { z } from "zod";
 import type { ArtifactStore, ControlDeps, FindingRecord } from "./ports.js";
 import {
@@ -71,7 +71,7 @@ export function describeFinding(finding: ExplainedFinding): string {
   return [
     `**${proseWithCode(finding.title)}**`,
     "",
-    `Severity: ${finding.severity}. Category: ${inline(finding.ruleCategory)}. Where: ${where(finding)}. Status: ${finding.status}. Raised at ${short(finding.raisedAtSha)}.`,
+    `Severity: ${finding.severity}. Category: ${midLine(finding.ruleCategory)}. Where: ${where(finding)}. Status: ${finding.status}. Raised at ${short(finding.raisedAtSha)}.`,
     "",
     paragraphs(finding.body),
   ].join("\n");
