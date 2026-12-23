@@ -281,6 +281,31 @@ describe("driveTurn", () => {
     expect(log).toEqual(["finish a#1"]);
   });
 
+  it.each([
+    ["finishes when one try fails", 1, 10_000, "finished", 2],
+    ["is lost once three tries fail", 5, 10_000, "lost", 3],
+    ["doesn't try again when the lease would be over", 1, 1000, "lost", 1],
+  ])("%s (NIC-2185)", async (_, failures, leaseMs, expected, tries) => {
+    const { fake } = leases();
+    let calls = 0;
+    const outcome = driveTurn(
+      turn("a"),
+      {
+        ...fake,
+        finish: async () => {
+          calls += 1;
+          if (calls <= failures) throw new Error("db down");
+          return true;
+        },
+      },
+      async () => answered,
+      { ...OPTS, leaseMs },
+    );
+    await vi.advanceTimersByTimeAsync(5000);
+    await expect(outcome).resolves.toBe(expected);
+    expect(calls).toBe(tries);
+  });
+
   it("reports lost when the queue can't be told", async () => {
     const { fake } = leases();
     const outcome = driveTurn(
