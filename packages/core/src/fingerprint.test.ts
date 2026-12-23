@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   FINGERPRINT_VERSION,
   citedCode,
+  codeNames,
   codeOccurrence,
   commentTitle,
   dedupeFindings,
@@ -68,6 +69,19 @@ describe("normalizeCode", () => {
 
   it("drops line breaks, so re-wrapped code matches", () => {
     expect(normalizeCode(["call(a,", "  b)"])).toEqual(normalizeCode(["call(a, b)"]));
+  });
+});
+
+describe("codeNames", () => {
+  it("lists the code a title names, in backticks or not, lowercased", () => {
+    const names = (title: string) => [...codeNames(title, ["if (user.id === total) return;"])];
+    expect(names("`userId` is wrong")).toEqual(["userid"]);
+    expect(names("userId can be undefined")).toEqual(["userid"]);
+    expect(names("Total is wrong")).toEqual(["total"]);
+    // Quoted text counts whole, with each name in it: a short one only as part of the whole.
+    expect(names("`user.id` is wrong")).toEqual(["user.id", "user"]);
+    expect(names("`id` isn't `===`")).toEqual(["id", "==="]);
+    expect(names("Done in `9ea4187`, @octoCat")).toEqual([]);
   });
 });
 

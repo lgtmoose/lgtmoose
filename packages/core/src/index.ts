@@ -48,6 +48,7 @@ export {
   PROTECTED_CATEGORIES,
   PROTECTED_TOPIC_WORDS,
   citedCode,
+  codeNames,
   codeOccurrence,
   commentTitle,
   dedupeFindings,
