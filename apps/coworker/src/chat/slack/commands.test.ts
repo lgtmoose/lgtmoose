@@ -469,6 +469,7 @@ describe("handleSlackCommands (NIC-1633)", () => {
       };
       return {
         calls,
+        off,
         deps: {
           ...d,
           writes: {
@@ -518,6 +519,14 @@ describe("handleSlackCommands (NIC-1633)", () => {
       expect(await say(d, "writes")).toContain("Writes to linear are off");
       expect(await say(d, "writes on linear")).toBe(writesSwitchedText("on", true, "linear"));
       expect(calls).toEqual(["off linear U-admin", "on linear"]);
+    });
+
+    it("turns writes back on for a source that left the config while off (NIC-2169)", async () => {
+      const { deps: d, off } = writesDeps();
+      off.set("notion", { by: "U-admin", at: now });
+      expect(await say(d, "writes on notion")).toBe(writesSwitchedText("on", true, "notion"));
+      expect(await say(d, "writes")).toBe("Writes are on everywhere.");
+      expect(await say(d, "writes on notion")).toBe(writesUsageText(["linear", "github"]));
     });
 
     it("answers a source it doesn't know, or another form, with how to use it", async () => {

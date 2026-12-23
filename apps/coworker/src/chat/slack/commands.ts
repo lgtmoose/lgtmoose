@@ -357,11 +357,12 @@ export async function handleSlackCommands(
     const turned = words[1]?.toLowerCase();
     const source = words[2]?.toLowerCase();
     if (words.length === 1) return ephemeral(writesStateText(await writes.switch.state()));
-    if (
-      (turned !== "off" && turned !== "on") ||
-      words.length > 3 ||
-      (source !== undefined && !writes.sources.includes(source))
-    ) {
+    // `on` also takes a source that left the config while its writes were off (NIC-2169).
+    const known =
+      source === undefined ||
+      writes.sources.includes(source) ||
+      (turned === "on" && (await writes.switch.state()).sources.has(source));
+    if ((turned !== "off" && turned !== "on") || words.length > 3 || !known) {
       return ephemeral(writesUsageText(writes.sources));
     }
     const changed =
