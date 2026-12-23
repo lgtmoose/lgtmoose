@@ -60,6 +60,14 @@ export class SourceClientError extends SourceAuthError {
   }
 }
 
+/** The source couldn't answer as a sign-in finished (NIC-2244): nothing was refused. */
+export class SourceUnansweredError extends SourceAuthError {
+  constructor() {
+    super("The source's sign-in server couldn't finish the sign-in now.");
+    this.name = "SourceUnansweredError";
+  }
+}
+
 /** Whether the client secret the coworker authenticates with has expired. A 0 means it never does. */
 export function clientSecretExpired({ client, metadata }: SourceClient, now: Date): boolean {
   const expires = client.client_secret_expires_at ?? 0;
@@ -86,6 +94,26 @@ type Fetch = typeof fetch;
 function timed(doFetch: Fetch): Fetch {
   return (input, init) =>
     doFetch(input, { ...init, signal: init?.signal ?? AbortSignal.timeout(OAUTH_TIMEOUT_MS) });
+}
+
+/** `timed`, which also keeps the status of the last whole answer: undefined when there was none. */
+function watched(doFetch: Fetch): {
+  readonly fetchFn: Fetch;
+  readonly status: () => number | undefined;
+} {
+  const send = timed(doFetch);
+  let status: number | undefined;
+  return {
+    status: () => status,
+    fetchFn: async (url, init) => {
+      status = undefined;
+      const response = await send(url, init);
+      // An answer cut off part-way is no answer.
+      await response.clone().arrayBuffer();
+      status = response.status;
+      return response;
+    },
+  };
 }
 
 function isHttps(value: string | undefined): boolean {
@@ -168,7 +196,7 @@ export async function registerSource(
       fetchFn,
     });
   } catch {
-    throw new SourceAuthError("The source refused to register the coworker as a client.");
+    throw new SourceAuthError("The source didn't register the coworker as a client.");
   }
   return {
     authorizationServerUrl: info.authorizationServerUrl,
@@ -203,7 +231,10 @@ export async function beginSignIn(
   }
 }
 
-/** Trades the code the source sent back for the person's grant. */
+/**
+ * Trades the code the source sent back for the person's grant. Throws `SourceUnansweredError` when
+ * the server couldn't answer now, as `refreshGrant` tells it (NIC-2244).
+ */
 export async function finishSignIn(
   source: SourceClient,
   code: string,
@@ -212,6 +243,7 @@ export async function finishSignIn(
   now: Date,
   doFetch: Fetch = fetch,
 ): Promise<Grant> {
+  const { fetchFn, status } = watched(doFetch);
   let tokens: OAuthTokens;
   try {
     tokens = await exchangeAuthorization(source.authorizationServerUrl, {
@@ -221,9 +253,10 @@ export async function finishSignIn(
       codeVerifier,
       redirectUri,
       ...(source.resource === undefined ? {} : { resource: new URL(source.resource) }),
-      fetchFn: timed(doFetch),
+      fetchFn,
     });
   } catch (error) {
+    if (couldNotAnswer(status(), error)) throw new SourceUnansweredError();
     if (error instanceof InvalidClientError) throw new SourceClientError();
     throw new SourceAuthError("The source refused the sign-in.");
   }
@@ -288,8 +321,7 @@ export async function refreshGrant(
     throw new SourceAuthError("The grant can't be refreshed.");
   }
   assertMadeWith(source, grant);
-  const send = timed(doFetch);
-  let status: number | undefined;
+  const { fetchFn, status } = watched(doFetch);
   let tokens: OAuthTokens;
   try {
     tokens = await refreshAuthorization(source.authorizationServerUrl, {
@@ -297,17 +329,10 @@ export async function refreshGrant(
       clientInformation: source.client,
       refreshToken: grant.refreshToken,
       ...(source.resource === undefined ? {} : { resource: new URL(source.resource) }),
-      fetchFn: async (url, init) => {
-        status = undefined;
-        const response = await send(url, init);
-        // An answer cut off part-way is no answer.
-        await response.clone().arrayBuffer();
-        status = response.status;
-        return response;
-      },
+      fetchFn,
     });
   } catch (error) {
-    if (couldNotAnswer(status, error)) {
+    if (couldNotAnswer(status(), error)) {
       throw new Error("The source's sign-in server couldn't refresh the sign-in now.");
     }
     if (error instanceof InvalidClientError) throw new SourceClientError();

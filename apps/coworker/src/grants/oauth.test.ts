@@ -12,6 +12,7 @@ import {
   revokeGrant,
   SourceAuthError,
   SourceClientError,
+  SourceUnansweredError,
   type SourceClient,
   unconnectedSources,
 } from "./index.js";
@@ -264,6 +265,22 @@ describe("signing a person in", () => {
     await expect(finishSignIn(source, "c", "v", redirectUri, now, servers.doFetch)).rejects.toThrow(
       SourceAuthError,
     );
+  });
+
+  it("tells a server that couldn't answer from one that refused the code (NIC-2244)", async () => {
+    const finish = async (options: FakeOptions, doFetch?: typeof fetch) => {
+      const { servers, source } = await registered(options);
+      return finishSignIn(source, "c", "v", redirectUri, now, doFetch ?? servers.doFetch).catch(
+        (error: unknown) => error,
+      );
+    };
+    for (const tokenStatus of [429, 503]) {
+      expect(await finish({ tokenStatus, tokens: {} })).toBeInstanceOf(SourceUnansweredError);
+    }
+    const down = async () => Promise.reject(new TypeError("fetch failed"));
+    expect(await finish({}, down)).toBeInstanceOf(SourceUnansweredError);
+    const refused = await finish({ tokenStatus: 400, tokens: { error: "invalid_grant" } });
+    expect(refused).not.toBeInstanceOf(SourceUnansweredError);
   });
 });
 

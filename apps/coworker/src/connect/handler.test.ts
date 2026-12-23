@@ -7,6 +7,7 @@ import {
   GRANT_KEY_BYTES,
   SourceAuthError,
   SourceClientError,
+  SourceUnansweredError,
   type Grant,
   type SourceClient,
 } from "../grants/index.js";
@@ -399,6 +400,43 @@ describe("handleConnect", () => {
     );
     expect(response.status).toBe(400);
     expect(connect.finish).not.toHaveBeenCalled();
+    expect(stored).toEqual([]);
+  });
+
+  it("logs a source's other known errors, and doesn't call them a refusal (NIC-2244)", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    for (const [error, name] of [
+      ["invalid_scope", "invalid_scope"],
+      ["made%0Aup", "an error it doesn't know"],
+    ]) {
+      const { deps: connect, stored } = deps();
+      const { state, cookies } = await toSource(connect);
+      const response = await handleConnect(
+        request(CONNECT_ROUTES.callback, `state=${state}&error=${error}`, cookies),
+        connect,
+      );
+      expect(response.body).toContain("couldn't finish the sign-in, so nothing was connected.");
+      expect(response.body).toContain("Try again later");
+      expect(logged).toHaveBeenLastCalledWith("coworker: acme ended a sign-in with:", name);
+      expect(stored).toEqual([]);
+    }
+    logged.mockRestore();
+  });
+
+  it("says the source didn't answer when it couldn't finish the sign-in (NIC-2244)", async () => {
+    const { deps: connect, stored } = deps({
+      finish: vi.fn(async () => {
+        throw new SourceUnansweredError();
+      }),
+    });
+    const { state, cookies } = await toSource(connect);
+    const response = await handleConnect(
+      request(CONNECT_ROUTES.callback, `state=${state}&code=c`, cookies),
+      connect,
+    );
+    expect(response.body).toContain(
+      "acme didn't answer, so nothing was connected. Try again later",
+    );
     expect(stored).toEqual([]);
   });
 

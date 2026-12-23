@@ -27,6 +27,7 @@ import {
   sealValue,
   SourceAuthError,
   SourceClientError,
+  SourceUnansweredError,
   type Grant,
   type GrantStore,
   type SourceClient,
@@ -132,6 +133,19 @@ const SourceStepSchema = TargetSchema.extend({
 });
 
 const START_AGAIN = "Run <code>/coworker connect</code> in Slack again for a new link.";
+/** What to do about a failure that isn't the person's and a new link may not get past. */
+const LATER = "Try again later, or ask an admin to check the source.";
+/** The errors a source may send the browser back with (OAuth 2.0 and RFC 8707). No other is logged. */
+const CALLBACK_ERRORS: readonly string[] = [
+  "access_denied",
+  "invalid_request",
+  "invalid_scope",
+  "invalid_target",
+  "server_error",
+  "temporarily_unavailable",
+  "unauthorized_client",
+  "unsupported_response_type",
+];
 const EXPIRED = "This sign-in expired or was started in another browser.";
 
 /**
@@ -209,14 +223,15 @@ async function afterSlack(request: AdminRequest, deps: ConnectDeps): Promise<Adm
     return failed(`${EXPIRED} ${START_AGAIN}`, clear);
   }
   const code = request.query.get("code");
-  if (code === null || code === "") return failed("Slack didn't sign you in.", clear);
+  if (code === null || code === "")
+    return failed(`Slack didn't sign you in. ${START_AGAIN}`, clear);
   let person: SignedInPerson;
   try {
     person = await deps.exchange(code, url(request, CONNECT_ROUTES.slack), step.data.nonce);
   } catch (error) {
     if (!(error instanceof SignInError)) throw error;
     console.error("coworker: a connect sign-in with Slack failed:", error.message);
-    return failed("Slack didn't confirm who you are.", clear);
+    return failed(`Slack didn't confirm who you are. ${START_AGAIN}`, clear);
   }
   const target = step.data.target;
   if (!safeEqual(person.userId, target.slackUserId)) {
@@ -245,7 +260,7 @@ async function afterSlack(request: AdminRequest, deps: ConnectDeps): Promise<Adm
     return page(
       502,
       "Couldn't connect",
-      `<p>The coworker couldn't start a sign-in to ${escapeHtml(target.source)}. Try again later, or ask an admin to check the source.</p>`,
+      `<p>The coworker couldn't start a sign-in to ${escapeHtml(target.source)}. ${LATER}</p>`,
       clear,
     );
   }
@@ -281,11 +296,24 @@ async function afterSource(request: AdminRequest, deps: ConnectDeps): Promise<Ad
   }
   const target = step.data;
   const label = escapeHtml(target.source);
-  if (request.query.has("error")) {
-    return failed(`${label} didn't give the coworker access, so nothing was connected.`, clear);
+  const refusal = request.query.get("error");
+  if (refusal === "access_denied") {
+    return failed(
+      `${label} didn't give the coworker access, so nothing was connected. ${START_AGAIN}`,
+      clear,
+    );
+  }
+  if (refusal !== null) {
+    const known = CALLBACK_ERRORS.includes(refusal) ? refusal : "an error it doesn't know";
+    console.error(`coworker: ${target.source} ended a sign-in with:`, known);
+    return failed(
+      `${label} couldn't finish the sign-in, so nothing was connected. ${LATER}`,
+      clear,
+    );
   }
   const code = request.query.get("code");
-  if (code === null || code === "") return failed(`${label} didn't sign you in.`, clear);
+  if (code === null || code === "")
+    return failed(`${label} didn't sign you in. ${START_AGAIN}`, clear);
   const serverUrl = deps.sources.get(target.source);
   if (serverUrl === undefined) {
     return failed("That source isn't set up for the coworker any more.", clear);
@@ -321,7 +349,10 @@ async function afterSource(request: AdminRequest, deps: ConnectDeps): Promise<Ad
       }
       return failed(`${label} didn't recognise the coworker any more. ${START_AGAIN}`, clear);
     }
-    return failed(`${label} refused the sign-in, so nothing was connected.`, clear);
+    if (error instanceof SourceUnansweredError) {
+      return failed(`${label} didn't answer, so nothing was connected. ${LATER}`, clear);
+    }
+    return failed(`${label} refused the sign-in, so nothing was connected. ${START_AGAIN}`, clear);
   }
   try {
     await deps.grants.put(target.personId, target.source, target.slackUserId, grant);
