@@ -259,6 +259,18 @@ decline:
 - The dashboard's Decline has no GitHub token to check with, so it refuses the PR's author on a blocking finding and points to the CLI command or `@lgtmoose ignore`.
 - A refusal mentions `decline.blocking_by` only where it could help: not on a protected or `prompt_injection` finding. On a PR based elsewhere, it says the setting only applies to PRs based on the default branch.
 
+## Nits in one collapsed block
+
+A review posts its nits as inline comments, at most `gate.nit_cap` of them. With `gate.nits: collapsed` in `.lgtmoose.yaml`, it lists them in one collapsed block in the review's body instead, under the same cap. Blocking and should-fix findings are posted as before, and the decision, the check run, the summary and the counts don't change. The check run's annotations still mark nits on the diff.
+
+A collapsed nit has no thread, like any finding in a review's body:
+
+- **Declining one:** use the dashboard's Decline or `lgtmoose findings ack <id> declined` ([below](#findings-outside-github-lgtmoose-findings)), which list it with its ID. `ignore`, `remember` and a reply need a thread. `explain path:line` works.
+- **Closing one:** as for an inline nit, a later review marks it `outdated` once its line is edited or deleted, and fixed when its check finds the problem gone. There's no thread to reply in or resolve.
+- **Later reviews:** one that's still open isn't posted again. Nits posted inline before you changed the setting keep their threads.
+
+Not covered: when a later review raises an open collapsed nit again as should-fix or blocking, it counts at that severity and the summary, the dashboard and `lgtmoose findings` show it, but it gets no inline comment. A nit's suggested change isn't shown in the block, as for any finding in the body.
+
 ## When LGTMoose's threads are resolved
 
 LGTMoose resolves the thread of one of its own findings, with a reply saying "This looks fixed at `<sha>`" and why, when a review checks the finding again and the code at head shows the problem is gone. That happens on:

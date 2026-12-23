@@ -295,7 +295,7 @@ describe("countFindings", () => {
 describe("DEFAULT_DECISION_CONFIG", () => {
   it("is what an empty .lgtmoose.yaml gives", () => {
     expect(DEFAULT_DECISION_CONFIG).toEqual({
-      gate: { check_run: "required", approve: true, nit_cap: 10 },
+      gate: { check_run: "required", approve: true, nit_cap: 10, nits: "inline" },
       labels: { pending: "Ready for Review", changes: "Requires Changes", approved: "Approved" },
     });
   });

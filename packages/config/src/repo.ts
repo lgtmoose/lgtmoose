@@ -167,6 +167,12 @@ export const repoConfigSchema = z
           .max(100)
           .default(10)
           .describe("Most nits posted in one review. The rest are counted in the summary."),
+        nits: z
+          .enum(["inline", "collapsed"])
+          .default("inline")
+          .describe(
+            "How a review posts its nits, up to nit_cap. inline: as inline comments, like other findings. collapsed: in one collapsed block in the review body, with no thread to reply in.",
+          ),
         // NIC-1983: see packages/pipeline/src/human-approval.ts.
         human_approval: z
           .object({

@@ -100,6 +100,15 @@
           "minimum": 0,
           "maximum": 100
         },
+        "nits": {
+          "default": "inline",
+          "description": "How a review posts its nits, up to nit_cap. inline: as inline comments, like other findings. collapsed: in one collapsed block in the review body, with no thread to reply in.",
+          "type": "string",
+          "enum": [
+            "inline",
+            "collapsed"
+          ]
+        },
         "human_approval": {
           "description": "PRs that LGTMoose never approves itself. When either key matches, a clean review posts COMMENT with the pending label, a neutral check, and says that a person needs to approve. The check doesn't hold the merge: the branch's required approvals do. Unset: off.",
           "type": "object",

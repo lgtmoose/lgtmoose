@@ -10266,6 +10266,101 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     expect(second.posted).toMatchObject({ event: "APPROVE" });
   });
 
+  // NIC-2115: a collapsed nit is a finding with no inline comment, like any other in the body.
+  describe("nits in one collapsed block (`gate.nits: collapsed`)", () => {
+    const nit = finding({ severity: "nit", title: "Name the bound" });
+    const sum = finding({
+      severity: "should_fix",
+      line: 4,
+      title: "Missing price adds NaN",
+      body: "An item without a price makes the sum NaN.",
+      evidence: "sum += items[i].price;",
+    });
+    const reviews = (h: ReturnType<typeof harness>) =>
+      shadowRecords(h.objects, "review") as unknown as {
+        event: string;
+        body: string;
+        comments: { line: number }[];
+      }[];
+    /** A push that has the nit's file reviewed again and leaves its line (`from`) as it is. */
+    const push = async (name: string, from = HEAD_TOTAL) => {
+      const text = from.replace("return sum;", `return sum; // ${name}`);
+      headSha = await commit({ "src/total.ts": text }, name);
+    };
+    /** Sets `gate.nits` at the base, with the PR's change on top of it. */
+    const setNits = async (nits: "inline" | "collapsed") => {
+      await git(work, "checkout", "--quiet", "main");
+      baseSha = await commit(
+        { ".lgtmoose.yaml": `${WALKTHROUGH_OFF}gate: { nits: ${nits} }\n` },
+        nits,
+      );
+      await git(work, "checkout", "--quiet", "feature");
+      await git(work, "rebase", "--quiet", "main");
+      await push(`${nits} total`);
+    };
+
+    it("posts the nit in the body and the rest inline, with the same decision and check run", async () => {
+      await setNits("inline");
+      const inline = rechecking().h;
+      const before = await run(inline, 1, [nit, sum]);
+      await setNits("collapsed");
+      const { h } = rechecking();
+      const { posted } = await run(h, 1, [nit, sum]);
+      expect(reviews(inline)[0]?.comments.map((comment) => comment.line)).toEqual([3, 4]);
+      expect(reviews(inline)[0]?.body).not.toContain("<summary>🔵");
+      expect(reviews(h)[0]?.comments.map((comment) => comment.line)).toEqual([4]);
+      expect(reviews(h)[0]?.body).toContain("<summary>🔵 1 nit</summary>");
+      expect(posted.event).toBe(before.posted.event);
+      const check = (from: ReturnType<typeof harness>) => {
+        const { conclusion, title, annotations } =
+          shadowRecords(from.objects, "check-run")[0] ?? {};
+        return { conclusion, title, annotations };
+      };
+      expect(check(h)).toEqual(check(inline));
+      // Stored like a finding outside the diff: open, with no comment.
+      expect(h.findings.rows).toMatchObject([
+        { severity: "nit", status: "open", githubCommentId: undefined },
+        { severity: "should_fix", status: "open", githubCommentId: 1000 },
+      ]);
+    });
+
+    it("isn't repeated on the next push, and closes once its line is fixed", async () => {
+      await setNits("collapsed");
+      const { h, writes } = rechecking();
+      expect((await run(h, 1, [nit])).posted).toMatchObject({ event: "APPROVE" });
+      await push("second");
+      await run(h, 2, [nit]);
+      expect(h.findings.rows).toMatchObject([{ severity: "nit", status: "open" }]);
+      expect(reviews(h).filter((review) => review.body.includes("<summary>🔵"))).toHaveLength(1);
+      await push("fix", TOTAL);
+      await run(h, 3, [], [{ id: "F1", confirmed: false, reason: "The loop counts every item." }]);
+      expect(h.findings.rows).toMatchObject([{ status: "fixed" }]);
+      // No thread, so nothing to reply in or resolve.
+      expect(writes).toEqual([]);
+    });
+
+    it("leaves a nit posted inline before the setting as it is", async () => {
+      await setNits("inline");
+      const { h } = rechecking();
+      await run(h, 1, [nit]);
+      await setNits("collapsed");
+      await run(h, 2, [nit]);
+      expect(h.findings.rows).toMatchObject([{ status: "open", githubCommentId: 1000 }]);
+      expect(reviews(h).some((review) => review.body.includes("<summary>🔵"))).toBe(false);
+    });
+
+    it("counts a nit raised again as blocking at that severity, without posting it again", async () => {
+      await setNits("collapsed");
+      const { h } = rechecking();
+      await run(h, 1, [nit]);
+      await push("second");
+      const { posted } = await run(h, 2, [{ ...nit, severity: "blocking" }]);
+      expect(posted).toMatchObject({ event: "REQUEST_CHANGES" });
+      expect(h.findings.rows).toMatchObject([{ severity: "blocking", githubCommentId: undefined }]);
+      expect(reviews(h).at(-1)?.comments).toEqual([]);
+    });
+  });
+
   describe("a finding on a file outside the diff (NIC-1774)", () => {
     const TYPES = "src/api/types.generated.ts";
     const CLIENT = "src/api/client.ts";

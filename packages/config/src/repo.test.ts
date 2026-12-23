@@ -16,7 +16,7 @@ describe("parseRepoConfigYaml", () => {
       skip: [],
       include: [],
       registries: [],
-      gate: { check_run: "required", approve: true, nit_cap: 10 },
+      gate: { check_run: "required", approve: true, nit_cap: 10, nits: "inline" },
       injection: { allow: [] },
       secrets: { allow: [] },
       review: {
@@ -115,6 +115,11 @@ labels: { pending: "Ready for Review", changes: "Requires Changes", approved: "A
     expect(config.gate.nit_cap).toBe(10);
   });
 
+  it("takes inline or collapsed for gate.nits (NIC-2115)", () => {
+    expect(parseRepoConfigYaml("gate: { nits: collapsed }\n").gate.nits).toBe("collapsed");
+    expect(() => parseRepoConfigYaml("gate: { nits: hidden }\n")).toThrow(ConfigError);
+  });
+
   it("parses include globs and rejects empty ones", () => {
     expect(parseRepoConfigYaml('include: ["src/build/**"]\n').include).toEqual(["src/build/**"]);
     expect(() => parseRepoConfigYaml('include: [""]\n')).toThrow(ConfigError);
@@ -122,7 +127,12 @@ labels: { pending: "Ready for Review", changes: "Requires Changes", approved: "A
 
   it("fills missing nested defaults when a section is partly set", () => {
     const config = parseRepoConfigYaml("gate:\n  approve: false\nlabels:\n  approved: LGTM\n");
-    expect(config.gate).toEqual({ check_run: "required", approve: false, nit_cap: 10 });
+    expect(config.gate).toEqual({
+      check_run: "required",
+      approve: false,
+      nit_cap: 10,
+      nits: "inline",
+    });
     expect(statusLabels(config)).toEqual(["Ready for Review", "Requires Changes", "LGTM"]);
   });
 
