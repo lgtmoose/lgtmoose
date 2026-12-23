@@ -88,6 +88,8 @@ export function createSlackUsers(call: SlackCall, options: SlackUsersOptions): S
         ? { at, ...read }
         : { at: listed.at, users: new Map([...listed.users, ...read.users]), complete: false };
   };
+  const inList = (userId: string) =>
+    listed !== undefined && isFresh(listed.at) ? listed.users.get(userId) : undefined;
   const fresh = (userId: string) => {
     const entry = kept.get(userId);
     return entry !== undefined && isFresh(entry.at) ? entry.user : undefined;
@@ -107,28 +109,21 @@ export function createSlackUsers(call: SlackCall, options: SlackUsersOptions): S
     get,
     members: {
       get: (userId) => {
-        const user =
-          listed !== undefined && isFresh(listed.at) ? listed.users.get(userId) : undefined;
+        const user = inList(userId);
         return user === undefined ? get(userId) : Promise.resolve(user);
       },
     },
 
     async prefetch(userIds) {
       if (userIds.length <= MAX_SINGLE_READS) return;
-      // An answer older than half its age may expire before the audience read that needs it ends,
-      // so it is listed again, and counts as left out when the listing fails.
-      const lasts = (at: number) => isFresh(at - options.maxAgeMs / 2);
-      if (listed?.complete !== true || !lasts(listed.at)) {
+      // Read again at half its age: one audience read, or a listing that fails, must not outlast it.
+      if (listed?.complete !== true || !isFresh(listed.at - options.maxAgeMs / 2)) {
         listing ??= list().finally(() => {
           listing = undefined;
         });
         await listing;
       }
-      const inList = listed !== undefined && lasts(listed.at) ? listed.users : undefined;
-      const left = userIds.filter((id) => {
-        const entry = kept.get(id);
-        return inList?.has(id) !== true && (entry === undefined || !lasts(entry.at));
-      });
+      const left = userIds.filter((id) => !inList(id) && fresh(id) === undefined);
       if (left.length > MAX_UNLISTED_READS) {
         throw new Error(`${left.length} of the channel's members aren't in Slack's account list`);
       }

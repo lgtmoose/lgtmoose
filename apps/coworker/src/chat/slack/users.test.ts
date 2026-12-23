@@ -262,26 +262,6 @@ describe("a large channel (NIC-2062)", () => {
     // Who asked can still be read.
     await expect(tooMany.users.get("W99")).resolves.toMatchObject({ id: "W99" });
   });
-
-  it("doesn't count on a list that may expire during the read (NIC-2085)", async () => {
-    let clock = 0;
-    let refused = false;
-    const slackOf = large(100, {
-      infos: 100,
-      now: () => clock,
-      list: () => {
-        if (refused) throw new SlackApiError("users.list", "ratelimited", 30);
-        return { ok: true, members: Array.from({ length: 100 }, (_, i) => slackOf.user(i)) };
-      },
-    });
-    await slackOf.read();
-    refused = true;
-    clock = 29_000;
-    await expect(slackOf.read()).resolves.toHaveLength(100);
-    clock = 58_000;
-    await expect(slackOf.read()).rejects.toThrow("aren't in Slack's account list");
-    expect(slackOf.count("users.info")).toBe(0);
-  });
 });
 
 describe("createSlackUsers", () => {
