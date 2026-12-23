@@ -187,7 +187,7 @@ export const coworkerSchema = z
       .positive()
       .default(100)
       .describe(
-        "The most the coworker's model calls may cost in a calendar month (UTC), in US dollars. Past it, new turns are refused with a notice.",
+        "The most the coworker's model calls may cost in a calendar month (UTC), in US dollars. A new turn is refused with a notice when what the month has cost, plus caps.maxCostUsd for it and for each turn still running, would pass this. So keep caps.maxCostUsd well under a tenth of it: otherwise questions can be refused before the 90% alert, and above a quarter before the 75% one.",
       ),
     routineMonthlyCapUsd: z
       .number()
@@ -202,7 +202,7 @@ export const coworkerSchema = z
       .regex(/^[CG][A-Z0-9]{2,}$/, "use a Slack channel id, such as C0123456789")
       .optional()
       .describe(
-        "The Slack channel id the coworker posts its spend alerts to, when the month's spend reaches 75% and 90% of monthlyCapUsd, its weekly spend summary, each Monday at 09:00 UTC, and each time an admin pauses or resumes it. The summary is skipped while a deploy's `restore:` pause holds (docs/coworker-restore.md says when a deploy sets one), and only the skip is logged; one skipped on a month's first Monday doesn't give the month before's final figures, and no later run does (NIC-1847). A person's pause doesn't stop it. The summary names the top channels and people, so pick a channel only admins are in. Invite the coworker's bot to the channel. Unset, the alerts, the summary (unless skipped) and the pauses are only logged.",
+        "The Slack channel id the coworker posts its spend alerts to, when the month's spend reaches 75% and 90% of monthlyCapUsd (see monthlyCapUsd for when questions are refused first), its weekly spend summary, each Monday at 09:00 UTC, and each time an admin pauses or resumes it. The summary is skipped while a deploy's `restore:` pause holds (docs/coworker-restore.md says when a deploy sets one), and only the skip is logged; one skipped on a month's first Monday doesn't give the month before's final figures, and no later run does (NIC-1847). A person's pause doesn't stop it. The summary names the top channels and people, so pick a channel only admins are in. Invite the coworker's bot to the channel. Unset, the alerts, the summary (unless skipped) and the pauses are only logged.",
       ),
     admins: z
       .array(slackUserId)
