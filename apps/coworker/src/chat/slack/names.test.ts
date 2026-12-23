@@ -1,12 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  CHANNELS_PER_MINUTE,
   createSlackNames,
-  NAME_LOOKUPS_PER_MINUTE,
   NAME_MAX_AGE_MS,
   NAME_RETRY_MS,
-  NAME_TIMEOUT_MS,
-  NAME_WAIT_MS,
+  PEOPLE_PER_MINUTE,
 } from "./names.js";
 import { SlackApiError, type SlackCall } from "./web.js";
 
@@ -45,7 +44,7 @@ describe("createSlackNames (NIC-2221)", () => {
   it("asks Slack once for an id until its name is old, and never for a DM", async () => {
     let now = 0;
     const { asked, call } = slack();
-    const names = createSlackNames(call, { now: () => now });
+    const names = createSlackNames(call, () => now);
     await names(["U0ANA", "U0ANA", "D0DM", "C0SECRET"]);
     await names(["U0ANA", "C0SECRET"]);
     expect(asked).toEqual(["U0ANA", "C0SECRET"]);
@@ -54,17 +53,20 @@ describe("createSlackNames (NIC-2221)", () => {
     expect(asked).toEqual(["U0ANA", "C0SECRET", "U0ANA"]);
   });
 
-  it("starts a limited number of lookups a minute, and the rest later", async () => {
+  it("starts a limited number of lookups a minute, fewer for channels, and the rest later", async () => {
     let now = 0;
     const { asked, call } = slack();
-    const names = createSlackNames(call, { now: () => now });
-    const ids = Array.from({ length: NAME_LOOKUPS_PER_MINUTE + 5 }, (_, i) => `U0P${i}`);
+    const names = createSlackNames(call, () => now);
+    const ids = ["U", "C"].flatMap((kind) =>
+      Array.from({ length: PEOPLE_PER_MINUTE + 5 }, (_, i) => `${kind}0P${i}`),
+    );
+    const started = (kind: string) => asked.filter((id) => id.startsWith(kind)).length;
     await names(ids);
     await names(ids);
-    expect(asked).toHaveLength(NAME_LOOKUPS_PER_MINUTE);
+    expect([started("U"), started("C")]).toEqual([PEOPLE_PER_MINUTE, CHANNELS_PER_MINUTE]);
     now = 60_000;
     await names(ids);
-    expect(asked).toHaveLength(ids.length);
+    expect([started("U"), started("C")]).toEqual([PEOPLE_PER_MINUTE + 5, 2 * CHANNELS_PER_MINUTE]);
   });
 
   it("leaves out an id Slack refused, logs no id, and asks again after a while", async () => {
@@ -73,7 +75,7 @@ describe("createSlackNames (NIC-2221)", () => {
     const { asked, call } = slack(() => {
       throw new SlackApiError("users.info", "ratelimited");
     });
-    const names = createSlackNames(call, { now: () => now });
+    const names = createSlackNames(call, () => now);
     expect((await names(["U0ANA"])).size).toBe(0);
     await names(["U0ANA"]);
     expect(asked).toHaveLength(1);
@@ -87,27 +89,24 @@ describe("createSlackNames (NIC-2221)", () => {
   it("doesn't let ids Slack won't show use up the lookups each minute", async () => {
     let now = 0;
     const { asked, call } = slack((id) => {
-      if (id.startsWith("C")) throw new SlackApiError("conversations.info", "channel_not_found");
+      if (id !== "C0GENERAL") throw new SlackApiError("conversations.info", "channel_not_found");
       return ANSWERS[id];
     });
-    const names = createSlackNames(call, { now: () => now });
-    const ids = Array.from({ length: NAME_LOOKUPS_PER_MINUTE }, (_, i) => `C0GONE${i}`);
-    expect((await names([...ids, "U0ANA"])).size).toBe(0);
+    const names = createSlackNames(call, () => now);
+    const ids = Array.from({ length: CHANNELS_PER_MINUTE }, (_, i) => `C0GONE${i}`);
+    expect((await names([...ids, "C0GENERAL"])).size).toBe(0);
     now = 60_000;
-    expect((await names([...ids, "U0ANA"])).get("U0ANA")).toBe("Ana & co");
+    expect((await names([...ids, "C0GENERAL"])).get("C0GENERAL")).toBe("#general");
     expect(asked).toHaveLength(ids.length + 1);
   });
 
-  it("gives a lookup longer than a page waits", () => {
-    expect(NAME_TIMEOUT_MS).toBeGreaterThan(NAME_WAIT_MS);
-  });
-
-  it("doesn't hold the page for a slow Slack, and has the name for a later page", async () => {
+  it("gives a name still being read to every page that waits for it", async () => {
     let answer: (value: unknown) => void = () => undefined;
-    const { call } = slack(() => new Promise((resolve) => (answer = resolve)));
-    const names = createSlackNames(call, { waitMs: 1 });
-    expect((await names(["U0ANA"])).size).toBe(0);
+    const { asked, call } = slack(() => new Promise((resolve) => (answer = resolve)));
+    const names = createSlackNames(call);
+    const pages = [names(["U0ANA"]), names(["U0ANA"])];
     answer(ANSWERS["U0ANA"]);
-    await vi.waitFor(async () => expect((await names(["U0ANA"])).get("U0ANA")).toBe("Ana & co"));
+    for (const page of await Promise.all(pages)) expect(page.get("U0ANA")).toBe("Ana & co");
+    expect(asked).toEqual(["U0ANA"]);
   });
 });

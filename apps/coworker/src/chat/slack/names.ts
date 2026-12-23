@@ -8,82 +8,85 @@ export const NAME_MAX_AGE_MS = 10 * 60_000;
 /** How long after a lookup failed before the id is asked for again. */
 export const NAME_RETRY_MS = 60_000;
 /**
- * The most lookups started in a minute. Slack allows about 100 `users.info` calls a minute, and the
- * check of who asked a question needs them too.
+ * The most lookups started in a minute. Answering a question uses the same two methods, and Slack
+ * allows about 100 `users.info` calls a minute and 50 `conversations.info` calls.
  */
-export const NAME_LOOKUPS_PER_MINUTE = 30;
-/** The longest a page waits. A lookup still running then can give its name to a later page. */
-export const NAME_WAIT_MS = 1_000;
-/** How long one lookup may take: longer than a page waits, so a slow answer isn't thrown away. */
-export const NAME_TIMEOUT_MS = 5_000;
+export const PEOPLE_PER_MINUTE = 30;
+export const CHANNELS_PER_MINUTE = 10;
+/** How long one lookup may take, and so the longest a page waits: a page runs its lookups at once. */
+export const NAME_TIMEOUT_MS = 2_000;
 /**
  * Slack's answers for an id it won't show the app. They are kept as long as a name is: asked again
  * every minute, such ids could use up the lookups and leave none for the ids after them.
  */
 const NOT_SHOWN = new Set(["channel_not_found", "user_not_found", "user_not_visible"]);
 
-interface NamesOptions {
-  readonly now?: () => number;
-  readonly waitMs?: number;
-}
-
 /**
  * Reads people's and public channels' names for the admin page (NIC-2221) with `users.info` and
  * `conversations.info`. A private channel or a group DM gets no name: its name can say what it is
  * about, and the page doesn't know whether the admin may see it.
  */
-export function createSlackNames(call: SlackCall, options: NamesOptions = {}): SlackNames {
-  const now = options.now ?? Date.now;
-  /** What each lookup found. A lookup still running has no name yet. */
-  const kept = new Map<string, { name: string | undefined; until: number }>();
-  let started: readonly number[] = [];
+export function createSlackNames(call: SlackCall, now: () => number = Date.now): SlackNames {
+  const kept = new Map<string, Lookup>();
+  const people = perMinute(PEOPLE_PER_MINUTE, now);
+  const channels = perMinute(CHANNELS_PER_MINUTE, now);
 
-  const lookUp = async (id: string) => {
-    const entry: { name: string | undefined; until: number } = {
-      name: undefined,
+  const lookUp = (id: string): Lookup => {
+    const lookup: Lookup = {
       until: now() + NAME_MAX_AGE_MS,
+      name: readName(call, id).catch((error: unknown) => {
+        if (error instanceof SlackApiError && NOT_SHOWN.has(error.code)) return undefined;
+        lookup.until = now() + NAME_RETRY_MS;
+        console.warn(
+          "coworker: couldn't read a name from Slack for the admin page",
+          error instanceof SlackApiError ? error.code : "failed",
+        );
+        return undefined;
+      }),
     };
-    kept.set(id, entry);
-    try {
-      entry.name = await readName(call, id);
-    } catch (error) {
-      if (error instanceof SlackApiError && NOT_SHOWN.has(error.code)) return;
-      entry.until = now() + NAME_RETRY_MS;
-      console.warn(
-        "coworker: couldn't read a name from Slack for the admin page",
-        error instanceof SlackApiError ? error.code : "failed",
-      );
-    }
+    return lookup;
   };
 
   return async (ids) => {
-    const at = now();
-    for (const [id, entry] of kept) if (entry.until <= at) kept.delete(id);
-    started = started.filter((time) => time > at - 60_000);
+    for (const [id, lookup] of kept) if (lookup.until <= now()) kept.delete(id);
     const wanted = [...new Set(ids)].filter((id) => /^[CGUW][A-Z0-9]+$/.test(id));
-    const missing = wanted
-      .filter((id) => !kept.has(id))
-      .slice(0, Math.max(0, NAME_LOOKUPS_PER_MINUTE - started.length));
-    started = [...started, ...missing.map(() => at)];
-    if (missing.length > 0) {
-      let timer: NodeJS.Timeout | undefined;
-      const waited = new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, options.waitMs ?? NAME_WAIT_MS);
-      });
-      await Promise.race([Promise.all(missing.map(lookUp)), waited]);
-      clearTimeout(timer);
+    for (const id of wanted) {
+      if (!kept.has(id) && (isChannel(id) ? channels() : people())) kept.set(id, lookUp(id));
     }
-    return new Map(
-      wanted.flatMap((id) => {
-        const name = kept.get(id)?.name;
-        return name === undefined ? [] : [[id, name] as const];
-      }),
-    );
+    const names = new Map<string, string>();
+    for (const id of wanted) {
+      // Also one another page started, which may still be running.
+      const name = await kept.get(id)?.name;
+      if (name !== undefined) names.set(id, name);
+    }
+    return names;
   };
 }
 
+interface Lookup {
+  /** When the id is asked for again. */
+  until: number;
+  /** Never rejects. */
+  readonly name: Promise<string | undefined>;
+}
+
+/** Whether one more may start, for at most `limit` in any minute. */
+function perMinute(limit: number, now: () => number): () => boolean {
+  let started: number[] = [];
+  return () => {
+    started = started.filter((at) => at > now() - 60_000);
+    if (started.length >= limit) return false;
+    started.push(now());
+    return true;
+  };
+}
+
+function isChannel(id: string): boolean {
+  return /^[CG]/.test(id);
+}
+
 async function readName(call: SlackCall, id: string): Promise<string | undefined> {
-  if (/^[CG]/.test(id)) {
+  if (isChannel(id)) {
     const { channel } = await call<{
       channel?: { name?: unknown; is_channel?: unknown; is_private?: unknown; is_mpim?: unknown };
     }>("conversations.info", { channel: id });
