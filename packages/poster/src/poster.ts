@@ -513,13 +513,16 @@ export class GitHubPoster implements Poster {
     const queueId = queuedCheckExternalId(input.headSha);
     const closes = [input.externalId, ...(input.queued === true ? [queueId] : [])];
     const open = runs.filter((run) => isOpen(run) && closes.includes(run.external_id ?? ""));
-    // Another run's decision on the head, the newest; never a queued run the queue closed, nor a
+    const own = runs.find((run) => run.external_id === input.externalId);
+    // Another run's decision on the head, the newest (for a run whose review is out, only one from
+    // a run newer than it); never a queued run the queue closed, nor a
     // run closed here: it holds no decision, and `gate.check_run` may have changed since.
     const earlier = runs
       .filter(
         (run) =>
           !isOpen(run) &&
           !closedWithoutDecision(run) &&
+          (input.posted !== true || (own !== undefined && run.id > own.id)) &&
           SHOWN_AGAIN.has(run.conclusion ?? "") &&
           typeof run.external_id === "string" &&
           !run.external_id.startsWith(QUEUED_CHECK_EXTERNAL_ID_PREFIX),
@@ -527,7 +530,7 @@ export class GitHubPoster implements Poster {
       .sort((a, b) => b.id - a.id)[0];
     const marker = input.posted === true ? CLOSED_AS_POSTED_MARKER : CLOSED_CHECK_MARKER;
     const fields =
-      earlier === undefined || input.posted === true
+      earlier === undefined
         ? {
             status: "completed",
             conclusion: input.conclusion,

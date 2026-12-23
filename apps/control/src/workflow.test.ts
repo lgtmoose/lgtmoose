@@ -11050,6 +11050,22 @@ describe("the check run while a review runs (NIC-1755)", () => {
         { command: "fail", executionArn: exec(n), error: "Lgtmoose.PostFailed" },
         { ...SETTINGS, shadow: false },
       );
+    /** One more attempt of run `n`'s post, which fails after its execution was stopped. */
+    async function stoppedPost(h: ReturnType<typeof harness>, n: number, runId: string) {
+      h.execution.status = "ABORTED";
+      h.deps.tokens.fail = async () => {
+        throw Object.assign(new Error("Task Timed Out"), { name: "TaskTimedOut" });
+      };
+      h.deps.taskArn = async () => {
+        throw new Error("The task metadata endpoint answered 500.");
+      };
+      await runCommand(
+        h.deps,
+        { command: "post", executionArn: exec(n), runId, taskToken: "p" },
+        { ...SETTINGS, shadow: false },
+      );
+      expect(h.logs).toContain("execution stopped during the step");
+    }
 
     async function prepared(h: ReturnType<typeof harness>, n: number, findings: Finding[]) {
       // The head's claim, which a failed run left: its task has stopped.
@@ -11126,6 +11142,47 @@ describe("the check run while a review runs (NIC-1755)", () => {
       // Another review of the commit gives it a result of its own.
       await post(h.deps, await prepared(h, 4, [finding()]));
       expect(runs[3]).toMatchObject({ status: "completed", conclusion });
+    });
+
+    it("ends the same way on an execution that was already stopped (NIC-2108)", async () => {
+      const { h, runs, runId } = await failedPost();
+      await stoppedPost(h, 2, runId);
+      expect(runs).toMatchObject([
+        { conclusion: "success" },
+        {
+          status: "completed",
+          conclusion: "failure",
+          external_id: runId,
+          output: { title: "Changes requested: 1 blocking finding" },
+        },
+      ]);
+    });
+
+    it("shows the earlier result for a stopped run that posted no review (NIC-2108)", async () => {
+      const { h, runs, runId } = await failedPost();
+      h.objects.delete(runKeys(runId).posted);
+      await stoppedPost(h, 2, runId);
+      expect(runs[1]).toMatchObject({ status: "completed", conclusion: "success" });
+      expect(runs[1]?.output.text).toContain("it was stopped");
+    });
+
+    it("never puts a stopped run's result over a newer run's (NIC-2108)", async () => {
+      const { h, runs, runId } = await failedPost({
+        first: [finding({ severity: "nit" })],
+        second: [],
+      });
+      await post(h.deps, await prepared(h, 3, [finding()]));
+      const newer = structuredClone(runs[2]);
+      expect(newer).toMatchObject({ status: "completed", conclusion: "failure" });
+      await stoppedPost(h, 2, runId);
+      expect(runs[2]).toEqual(newer);
+      // Its own, an approval, shows the newer result too, whichever of the two GitHub goes by.
+      expect(runs[1]).toMatchObject({
+        status: "completed",
+        conclusion: "failure",
+        output: { title: newer?.output.title },
+      });
+      expect(runs[1]?.output.text).toContain("A newer run");
     });
 
     it("ends an approval as it was decided", async () => {

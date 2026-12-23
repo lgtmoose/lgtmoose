@@ -6,7 +6,7 @@ import type { ControlCommand, ReviewSettings } from "./env.js";
 import { fail } from "./fail.js";
 import { parseJob } from "./job.js";
 import type { ControlDeps } from "./ports.js";
-import { countAttempt, post } from "./post.js";
+import { countAttempt, post, postedResult } from "./post.js";
 import { prepare, resolveTenantBatchConcurrency } from "./prepare.js";
 import { isDeadToken } from "./sfn.js";
 import { planVerification } from "./verify.js";
@@ -358,7 +358,10 @@ export async function runCommand(
         async () => {
           if (failure === undefined) return;
           const stopped = await deps.runs.failRun(executionArn, POST_FAILED);
-          if (stopped !== undefined) await endCheckRun(deps, { runId: stopped }, "stopped");
+          if (stopped === undefined) return;
+          // Its review may be out: then never the head's earlier result (NIC-2108).
+          const posted = await postedResult(deps, stopped);
+          await endCheckRun(deps, { runId: stopped }, "stopped", posted);
         },
       );
       return;
