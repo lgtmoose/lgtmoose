@@ -70,6 +70,11 @@ describe("readWorkerSettings", () => {
     );
   });
 
+  it("tells the model how Slack formats text, and that a tool's answer keeps no links (NIC-2227)", () => {
+    expect(read().system).toContain("Write Slack's own formatting, not Markdown: `*bold*`");
+    expect(read().system).toContain("Links are taken out of any answer that used a tool");
+  });
+
   it("reads Slack accounts again after a minute, so a deactivation or a guest counts within it", () => {
     expect(read().slack.usersMaxAgeMs).toBe(60_000);
   });

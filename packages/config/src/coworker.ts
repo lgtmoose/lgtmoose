@@ -244,7 +244,9 @@ export const coworkerSchema = z
     linkHosts: z
       .array(hostname)
       .default([])
-      .describe("Hosts a reply may link to, such as `github.com`. Other links go out as text."),
+      .describe(
+        "Hosts a reply may link to, such as `github.com`. Other links go out as their label and host. So does every link in an answer to a question that used a tool or came with a webhook request, whatever the host: text from outside could have planted it.",
+      ),
     databaseMaxStorageGiB: z
       .number()
       .int()
