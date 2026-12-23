@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { EFFORT_LEVELS, type EffortLevel } from "@lgtmoose/config";
 import { FileTranscriptStore } from "@lgtmoose/pipeline";
 import { loadFixtures, type Fixture } from "./fixture.js";
 import { learningTotals, loadScenarios, runScenarios, type Scenario } from "./learning.js";
@@ -25,6 +26,7 @@ import {
   type VerifyPlanScore,
 } from "./verify-plan.js";
 import {
+  codexEffortFrom,
   matrixAssignments,
   matrixRan,
   modelsFrom,
@@ -103,6 +105,9 @@ Provider matrix (instead of the single Claude Code run and its baseline gate):
                        claude,chatgpt,grok-build. Providers: ${Object.keys(EVAL_PROVIDERS).join(", ")}
   --roles <spec>       One configuration with a provider per role, such as reviewer=claude
                        (repeatable). Only roles the pipeline runs today can be set: reviewer
+  --codex-effort <level>
+                       Codex's reasoning effort for every role it runs: ${EFFORT_LEVELS.join(", ")}
+                       (xhigh and max run as high). Unset keeps its defaults per tier
   --results <dir>      Also keep a timestamped copy of matrix.json here, to compare runs later
 
 A matrix run leaves out the learning, recheck and plan scenarios. It writes matrix.md (the side-by-side table) and
@@ -151,6 +156,7 @@ async function main(argv: readonly string[]): Promise<number> {
       "grok-build": { type: "string" },
       providers: { type: "string" },
       roles: { type: "string", multiple: true },
+      "codex-effort": { type: "string" },
       results: { type: "string" },
       help: { type: "boolean", short: "h" },
     },
@@ -187,6 +193,7 @@ async function main(argv: readonly string[]): Promise<number> {
   const assignments = matrix
     ? matrixAssignments({ providers: values.providers, roles: values.roles }, EVAL_PROVIDERS)
     : [];
+  const codexEffort = codexEffortFrom(values["codex-effort"], assignments);
   const binaries: Record<string, string | undefined> = {
     claude: values.claude,
     "agent-sdk": values.claude,
@@ -253,6 +260,7 @@ async function main(argv: readonly string[]): Promise<number> {
         binaries,
         batchTimeoutMs: Math.round(minutes * 60_000),
         ...(repeat === 1 ? {} : { repeat }),
+        ...(codexEffort === undefined ? {} : { codexEffort }),
         results: values.results === undefined ? undefined : resolve(values.results),
       });
     }
@@ -426,7 +434,13 @@ async function main(argv: readonly string[]): Promise<number> {
     if (values["update-baseline"] && learningGate?.ok !== false && extrasOk) {
       const next = baselineFrom(report, baseline);
       await writeFile(baselinePath, `${JSON.stringify(next, null, 2)}\n`);
-      if (learning !== undefined && tooFewRepeatChances(learning)) {
+      if (learning === undefined) {
+        if (next.learningRepeatRate !== undefined) {
+          process.stderr.write(
+            "Kept the baseline's learningRepeatRate: this run had no learning scenarios.\n",
+          );
+        }
+      } else if (tooFewRepeatChances(learning)) {
         const chances = `${learning.totals.repeatChances} repeat chance${learning.totals.repeatChances === 1 ? "" : "s"}, fewer than ${MIN_LEARNING_REPEAT_CHANCES}`;
         process.stderr.write(
           next.learningRepeatRate === undefined
@@ -457,9 +471,11 @@ async function runMatrixMode(
     binaries: Record<string, string | undefined>;
     batchTimeoutMs: number;
     repeat?: number;
+    codexEffort?: EffortLevel;
     results: string | undefined;
   },
 ): Promise<number> {
+  const effort = run.codexEffort === undefined ? {} : { codexEffort: run.codexEffort };
   const results = await runMatrix(fixtures, assignments, {
     providers: EVAL_PROVIDERS,
     env: process.env,
@@ -469,9 +485,11 @@ async function runMatrixMode(
         transcripts: new FileTranscriptStore(join(run.out, folderOf(assignment), "transcripts")),
         env: process.env,
         ...(binaryPath === undefined ? {} : { binaryPath }),
+        ...effort,
       });
     },
     models: run.models,
+    ...effort,
     batchTimeoutMs: run.batchTimeoutMs,
     workRoot: run.workRoot,
     ...(run.repeat === undefined ? {} : { repeat: run.repeat }),

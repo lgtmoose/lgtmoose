@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import type { EffortLevel } from "@lgtmoose/config";
 import { codeSpan, inline } from "@lgtmoose/summary";
 import { z } from "zod";
 import {
@@ -51,6 +52,8 @@ export interface EvalReport {
   startedAt: string;
   totals: EvalTotals;
   fixtures: FixtureScore[];
+  /** `--codex-effort`, when it was set and a role ran on Codex. */
+  codexEffort?: EffortLevel;
   /** The learning-speed family's run (NIC-1082), when it ran. */
   learning?: LearningReport;
 }
@@ -133,24 +136,25 @@ export function checkBaseline(report: EvalReport, baseline: Baseline | undefined
 export const MIN_LEARNING_REPEAT_CHANCES = 5;
 
 /** Whether a run had too few repeat chances to replace the baseline's repeat rate. */
-export function tooFewRepeatChances(learning: LearningReport | undefined): boolean {
-  return learning !== undefined && learning.totals.repeatChances < MIN_LEARNING_REPEAT_CHANCES;
+export function tooFewRepeatChances(learning: LearningReport): boolean {
+  return learning.totals.repeatChances < MIN_LEARNING_REPEAT_CHANCES;
 }
 
 /**
  * A new baseline from a run, to commit when a change is meant to move the numbers. When the run
- * had too few repeat chances, the learning fields are `previous`'s, or left out without them.
+ * had no learning report or too few repeat chances, the learning fields are `previous`'s, or left
+ * out without them.
  */
 export function baselineFrom(report: EvalReport, previous?: Baseline): Baseline {
   let learning: Pick<Baseline, "learningRepeatRate" | "learningModel"> = {};
-  if (tooFewRepeatChances(report.learning)) {
+  if (report.learning === undefined || tooFewRepeatChances(report.learning)) {
     if (previous?.learningRepeatRate !== undefined) {
       learning = {
         learningRepeatRate: previous.learningRepeatRate,
         ...(previous.learningModel === undefined ? {} : { learningModel: previous.learningModel }),
       };
     }
-  } else if (report.learning !== undefined) {
+  } else {
     learning = {
       learningRepeatRate: report.learning.totals.repeatRate,
       learningModel: report.learning.model,
@@ -211,7 +215,7 @@ export function renderMarkdown(
     "| --- | --- | --- | --- | --- |",
     `| ${percent(t.recall)}${delta(t.recall, baseline?.recall)} | ${percent(t.falsePositiveRate)}${delta(t.falsePositiveRate, baseline?.falsePositiveRate)} | ${matchedAny ? percent(t.severityAccuracy) : "n/a"} | ${money(t.costUsd)} | ${seconds(t.durationMs)} |`,
     "",
-    `${t.found} of ${t.expected} seeded problems found, ${t.falsePositives} false positives, ${report.fixtures.length} fixtures, model ${inline(report.model)}.`,
+    `${t.found} of ${t.expected} seeded problems found, ${t.falsePositives} false positives, ${report.fixtures.length} fixtures, model ${inline(report.model)}${report.codexEffort === undefined ? "" : `, Codex effort ${report.codexEffort}`}.`,
   ];
   const hitRates = report.fixtures.flatMap((score) =>
     (score.hitRates ?? []).map((rate) => ({ name: score.name, ...rate })),

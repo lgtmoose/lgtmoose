@@ -1,4 +1,10 @@
-import { ROLES, type Role } from "@lgtmoose/config";
+import {
+  EFFORT_LEVELS,
+  ROLES,
+  providerEffortSchema,
+  type EffortLevel,
+  type Role,
+} from "@lgtmoose/config";
 import type { Harness } from "@lgtmoose/harness";
 import { inline } from "@lgtmoose/summary";
 import { z } from "zod";
@@ -120,6 +126,34 @@ export function modelsFrom(values: readonly string[] | undefined): Record<string
   return models;
 }
 
+/** Whether a role in this configuration runs on Codex, the provider `--codex-effort` sets. */
+function runsCodex(assignment: Assignment): boolean {
+  return Object.values(assignment.roles).includes("chatgpt");
+}
+
+/**
+ * `--codex-effort`, checked against the levels a provider's `effort` takes. Refused when no
+ * configuration runs Codex, since it would change nothing.
+ */
+export function codexEffortFrom(
+  value: string | undefined,
+  assignments: readonly Assignment[],
+): EffortLevel | undefined {
+  if (value === undefined) return undefined;
+  const level = providerEffortSchema.safeParse({ standard: value }).data?.standard;
+  if (level === undefined) {
+    throw new Error(
+      `--codex-effort is one of ${EFFORT_LEVELS.join(", ")}: got ${JSON.stringify(value)}.`,
+    );
+  }
+  if (!assignments.some(runsCodex)) {
+    throw new Error(
+      "--codex-effort needs a matrix run with Codex: add --providers chatgpt, or chatgpt in --roles.",
+    );
+  }
+  return level;
+}
+
 /** Failures that are a provider's limit (`HarnessError` kinds), as batch errors carry them. */
 const LIMIT_ERROR = /\b(?:rate_limit|plan_limit):/;
 
@@ -140,6 +174,8 @@ const configurationSchema = z
     roles: z.partialRecord(z.enum(ROLES), z.string()),
     /** The model each role's provider ran ("" is the harness's default). */
     models: z.partialRecord(z.enum(ROLES), z.string()),
+    /** `--codex-effort`. Absent when it wasn't set or no role is on Codex. */
+    codexEffort: z.enum(EFFORT_LEVELS).optional(),
     status: z.enum(["ran", "skipped"]),
     /** Why it didn't run: a provider without a credential. */
     skipped: z.string().optional(),
@@ -205,6 +241,8 @@ export interface MatrixOptions {
   harnessFor(provider: EvalProvider, assignment: Assignment): Harness;
   /** `--model` per provider (see `modelsFrom`); a provider left out runs its default. */
   models: Readonly<Record<string, string>>;
+  /** `--codex-effort`, for the reports: `harnessFor` gives it to the harness. */
+  codexEffort?: EffortLevel;
   batchTimeoutMs: number;
   /** How many times to run each fixture. Unset runs each once. */
   repeat?: number;
@@ -240,7 +278,11 @@ export async function runMatrix(
       const problem = provider.unavailable(options.env);
       if (problem !== undefined && skipped === undefined) skipped = `${id}: ${problem}`;
     }
-    const base = { label: assignment.label, roles: assignment.roles, models };
+    const effort =
+      options.codexEffort === undefined || !runsCodex(assignment)
+        ? {}
+        : { codexEffort: options.codexEffort };
+    const base = { label: assignment.label, roles: assignment.roles, models, ...effort };
     if (skipped !== undefined) {
       options.progress?.(`Skipping ${assignment.label}: ${skipped}`);
       configurations.push({ ...base, status: "skipped", skipped });
@@ -268,7 +310,7 @@ export async function runMatrix(
             },
           }),
     });
-    const report = buildReport(scores, model, startedAt);
+    const report: EvalReport = { ...buildReport(scores, model, startedAt), ...effort };
     await options.onReport?.(assignment, report);
     configurations.push({
       ...base,
@@ -324,9 +366,12 @@ export function renderMatrixMarkdown(results: MatrixResults): string {
     "| --- | --- | --- | --- | --- | --- | --- | --- |",
   ];
   for (const entry of results.configurations) {
-    const models = Object.entries(entry.models)
-      .map(([role, model]) => `${role} ${inline(model === "" ? "default" : model)}`)
-      .join(", ");
+    const models = [
+      ...Object.entries(entry.models).map(
+        ([role, model]) => `${role} ${inline(model === "" ? "default" : model)}`,
+      ),
+      ...(entry.codexEffort === undefined ? [] : [`Codex effort ${entry.codexEffort}`]),
+    ].join(", ");
     const t = entry.totals;
     if (t === undefined) {
       lines.push(
