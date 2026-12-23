@@ -604,6 +604,20 @@ describe("GitHubPoster", () => {
       expect(await p.checkRunsOn(PULL, sha)).toEqual([{ externalId: "run-0", annotations: 1 }]);
     });
 
+    it("closes with its own result, over an earlier one, a run whose review is out (NIC-2106)", async () => {
+      const { api, poster: p } = live();
+      await p.startCheckRun(PULL, { ...start, externalId: "run-0" });
+      await p.completeCheckRun(PULL, { ...decided, externalId: "run-0", conclusion: "success" });
+      await p.startCheckRun(PULL, start);
+      await p.closeCheckRun(PULL, { ...close, conclusion: "failure", posted: true });
+      expect(api.runs[1]).toMatchObject({ status: "completed", conclusion: "failure" });
+      // Its run didn't finish the head, but a later close shows its result.
+      expect(await p.checkRunsOn(PULL, sha)).toEqual([{ externalId: "run-0", annotations: 1 }]);
+      await p.startCheckRun(PULL, { ...start, externalId: "run-2" });
+      await p.closeCheckRun(PULL, { ...close, externalId: "run-2" });
+      expect(api.runs[2]).toMatchObject({ conclusion: "failure", output: { title: close.title } });
+    });
+
     it("closes the queue's open run too, only when asked, and frees its ID", async () => {
       const { api, poster: p } = live();
       const queue = { headSha: sha, title: "Queued", summary: "…" };

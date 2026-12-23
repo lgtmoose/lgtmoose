@@ -78,6 +78,12 @@ export interface QueuedCheckRunInput {
  */
 export const CLOSED_CHECK_MARKER = "<!-- lgtmoose:closed-without-decision -->";
 
+/**
+ * Ends the text of a check run `closeCheckRun` completed with its run's own result (NIC-2106): a
+ * later close may show it again, but `checkRunsOn` never lists it, since its run didn't finish.
+ */
+export const CLOSED_AS_POSTED_MARKER = "<!-- lgtmoose:closed-as-posted -->";
+
 /** The in-progress check run a review run shows while it runs (NIC-1755). */
 export interface StartCheckRunInput {
   headSha: string;
@@ -98,6 +104,11 @@ export interface CloseCheckRunInput {
   summary: string;
   /** Why the run ended without a decision, shown under the earlier result it shows again. */
   note: string;
+  /**
+   * The run's review is out, and `conclusion` is its result (NIC-2106): used whatever the head's
+   * earlier result, and shown again by later closes.
+   */
+  posted?: boolean;
   /** Also closes the queue's check run on the head when it's still open: no run took it over. */
   queued?: boolean;
 }
