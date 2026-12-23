@@ -67,6 +67,14 @@ describe("the approval card (NIC-1891)", () => {
     expect(shown).toContain("• Sends title: <@U0BOB>");
   });
 
+  it("lists every argument, over more sections when one can't hold them (NIC-2177)", () => {
+    const consequences = Array.from({ length: 9 }, (_, i) => `Sends a${i}: ${"x".repeat(900)}`);
+    const { blocks } = approvalCard({ ...action, summary: { ...action.summary, consequences } });
+    const all = texts(blocks).map((text) => text.text);
+    expect(all.every((text) => text.length <= 3000)).toBe(true);
+    expect(all.join("\n")).toContain(consequences.map((line) => `• ${line}`).join("\n"));
+  });
+
   it("puts only the action's id and revision on its buttons", () => {
     const actions = approvalCard(action).blocks.find((block) => block.type === "actions") as {
       elements: { action_id: string; value: string; style?: string }[];
