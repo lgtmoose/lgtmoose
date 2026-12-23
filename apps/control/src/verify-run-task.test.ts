@@ -13,6 +13,7 @@ import type { VerifyFindingStore } from "./verify-findings.js";
 import {
   RESULT_UNVERIFIED,
   RUNNER_POLL_SECONDS,
+  SETUP_COMMAND_FAILED,
   SETUP_DEADLINE_MS,
   VERIFY_BUDGET_REACHED,
   finishVerifyRun,
@@ -606,6 +607,58 @@ describe("prepareVerifyRun: the run's runner compute against its repository's ve
     ]);
   });
 
+  it("with setup: auto, picks the head's command, or blocks and gives the reservation back (NIC-1384)", async () => {
+    const prepare = async (...lockfiles: string[]) => {
+      const objects = new Map([[headKeys("acme/web", 12, HEAD).verifyPlan, PLAN]]);
+      const f = fakeDeps(objects);
+      const ledger = fakeSpend(true, 5);
+      const runs = fakeStore({ ...ROW, setup: { ...SETUP, setup: { commands: "auto" } } });
+      const clone = async (options: { dir: string }) => {
+        await mkdir(options.dir, { recursive: true });
+        for (const name of lockfiles) await writeFile(join(options.dir, name), "");
+      };
+      const prepared = await prepareVerifyRun(
+        {
+          ...f.deps,
+          clone: clone as never,
+          log: (message, fields) => f.logged.push(`${message} ${JSON.stringify(fields)}`),
+          spend: ledger.spend,
+          verifyCompute: compute(0.6),
+          verifyRuns: runs.store,
+        },
+        { verifyRunId: ID, installationId: 7 },
+      );
+      await rm(join(work, "checkout"), { recursive: true, force: true });
+      return { ...f, objects, prepared, runs, calls: ledger.calls };
+    };
+    // Reserved with the setup task's 30 minutes, before the clone says which command.
+    const reserve = ["reserve", ID, { repo: "acme/web", prNumber: 12 }, expect.closeTo(0.6, 6), 5];
+
+    const one = await prepare("package-lock.json");
+    expect(one.prepared).toMatchObject({ run: true, setup: true, setupPolls: 60 });
+    expect(JSON.parse(one.objects.get(verifyRunKeys(ID).setup) ?? "")).toEqual({
+      version: 1,
+      commands: ["npm ci"],
+    });
+    expect(one.logged.join("\n")).toContain('"command":"npm ci"');
+    expect(one.calls).toEqual([reserve]);
+
+    for (const lockfiles of [[], ["package-lock.json", "go.sum"]]) {
+      const none = await prepare(...lockfiles);
+      expect(none.prepared).toEqual({ run: false });
+      expect(none.runs.settled).toEqual([
+        { status: "blocked", reason: expect.stringContaining("write the") },
+      ]);
+      expect(none.comments).toEqual([
+        expect.objectContaining({ body: expect.stringContaining("Why: `setup: auto` found") }),
+      ]);
+      // No finish runs, so prepare settles the reservation. Nothing is stored.
+      expect(none.calls).toEqual([reserve, ["settle", ID, 0]]);
+      expect(none.files).toEqual([]);
+      expect(none.objects.has(verifyRunKeys(ID).input)).toBe(false);
+    }
+  });
+
   it("blocks a run that would pass the cap, says so on the PR, and clones nothing", async () => {
     const objects = new Map([[headKeys("acme/web", 12, HEAD).verifyPlan, PLAN]]);
     const f = fakeDeps(objects);
@@ -1004,9 +1057,12 @@ describe("finishVerifyRun: settles the run from its result", () => {
     row: VerifyRunRow,
     result: string | undefined,
     error?: string,
-    options: { nonce?: string } = { nonce: NONCE },
+    options: { nonce?: string; setupInput?: string } = { nonce: NONCE },
   ) => {
     const objects = new Map<string, string>();
+    if (options.setupInput !== undefined) {
+      objects.set(verifyRunKeys(ID).setup, options.setupInput);
+    }
     if (result !== undefined) objects.set(verifyRunKeys(ID).result, result);
     objects.set(verifyRunKeys(ID).input, "{}");
     const runs = fakeStore({
@@ -1083,6 +1139,54 @@ describe("finishVerifyRun: settles the run from its result", () => {
       const { deleted } = await finishWith({ ...ROW, status: "running" }, result);
       expect(deleted).toEqual(RUN_OBJECTS);
     }
+  });
+
+  it("says what setup: auto ran when it failed, and only then (NIC-1384)", async () => {
+    // `SETUP_FAILURES.failed` in the CDK app, which a test there checks.
+    expect(SETUP_COMMAND_FAILED).toBe("a setup command failed");
+    const reasonOf = async (commands: string[] | "auto", error: string, setupInput?: string) => {
+      const row: VerifyRunRow = {
+        ...ROW,
+        status: "running",
+        setup: { ...SETUP, setup: { commands } },
+      };
+      const options = { nonce: NONCE, ...(setupInput === undefined ? {} : { setupInput }) };
+      const { settled, deleted } = await finishWith(row, undefined, error, options);
+      expect(deleted).toEqual(RUN_OBJECTS);
+      return settled[0]?.reason;
+    };
+    const input = JSON.stringify({ version: 1, commands: ["npm ci"] });
+    const plain = "the run failed (a setup command failed) and left no result";
+    expect(await reasonOf("auto", SETUP_COMMAND_FAILED, input)).toBe(
+      `${plain}: \`setup: auto\` ran \`npm ci\`, and the setup task's log says why it failed; if \`npm\` wasn't found, use a base image that has it`,
+    );
+    expect(await reasonOf(["npm ci"], SETUP_COMMAND_FAILED, input)).toBe(plain);
+    // A repeated finish has deleted the setup input already.
+    expect(await reasonOf("auto", SETUP_COMMAND_FAILED)).toBe(plain);
+    expect(await reasonOf("auto", "the setup task didn't start", input)).toBe(
+      "the run failed (the setup task didn't start) and left no result",
+    );
+  });
+
+  it("deletes the run's input when the setup input can't be read (NIC-1384)", async () => {
+    const f = fakeDeps(new Map([[verifyRunKeys(ID).input, "{}"]]));
+    const runs = fakeStore({
+      ...ROW,
+      status: "running",
+      setup: { ...SETUP, setup: { commands: "auto" } },
+    });
+    // The setup input is read before the deletes; the result, which isn't there, after them.
+    f.deps.store.getText = async (key) => {
+      if (key === verifyRunKeys(ID).setup) throw new Error("denied");
+      return undefined;
+    };
+    await finishVerifyRun(
+      { ...f.deps, verifyRuns: runs.store, verifyFindings: {} as VerifyFindingStore },
+      ID,
+      SETUP_COMMAND_FAILED,
+    );
+    expect(f.deleted).toEqual(RUN_OBJECTS);
+    expect(runs.settled).toHaveLength(1);
   });
 
   it("blocks a result with a wrong or missing nonce, and touches no findings", async () => {

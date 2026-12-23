@@ -67,17 +67,17 @@ verify:
   blocking: false
 ```
 
-| Key               | What it is                                                                                                                                            |
-| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `image`           | The base image the app starts in: a name from the deployment's `verify.images`.                                                                       |
-| `setup`           | Install commands that run before the app, in their own task with only the package registries ([Setup tasks](#setup-tasks)). 1 to 20; none by default. |
-| `start`           | Commands that build and start the app in that image, in order.                                                                                        |
-| `ready`           | How the runner knows the app is up: `{ url: <health URL> }` or `{ port: <number> }`. A URL's host is `localhost`, `127.0.0.1`, `[::1]` or in `hosts`. |
-| `timeout_minutes` | How long the app may take to start and pass its ready check, the earlier `start` commands included. 1 to 60; 10 by default.                           |
-| `environment`     | The named environment the run gets. A name, never a value.                                                                                            |
-| `hosts`           | Egress hosts the app needs. Each must also be in the deployment's `verify.hosts`. GitHub's hosts are refused.                                         |
-| `branches`        | Base branches whose pull requests may start a run.                                                                                                    |
-| `blocking`        | `true`: a failed run blocks the merge ([Results](#results)). `false` by default: results are advice.                                                  |
+| Key               | What it is                                                                                                                                                                      |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `image`           | The base image the app starts in: a name from the deployment's `verify.images`.                                                                                                 |
+| `setup`           | Install commands that run before the app, in their own task with only the package registries ([Setup tasks](#setup-tasks)). 1 to 20, or [`auto`](#setup-auto); none by default. |
+| `start`           | Commands that build and start the app in that image, in order.                                                                                                                  |
+| `ready`           | How the runner knows the app is up: `{ url: <health URL> }` or `{ port: <number> }`. A URL's host is `localhost`, `127.0.0.1`, `[::1]` or in `hosts`.                           |
+| `timeout_minutes` | How long the app may take to start and pass its ready check, the earlier `start` commands included. 1 to 60; 10 by default.                                                     |
+| `environment`     | The named environment the run gets. A name, never a value.                                                                                                                      |
+| `hosts`           | Egress hosts the app needs. Each must also be in the deployment's `verify.hosts`. GitHub's hosts are refused.                                                                   |
+| `branches`        | Base branches whose pull requests may start a run.                                                                                                                              |
+| `blocking`        | `true`: a failed run blocks the merge ([Results](#results)). `false` by default: results are advice.                                                                            |
 
 The block is read from the **tip of the pull request's base branch**, never from the pull request. A pull request that adds or edits `verify:` on its own branch doesn't turn verify runs on, and doesn't change how its own run works: the run uses the base branch's block, and the reply says so. An invalid block never fails a review; `@lgtmoose verify` names its bad keys (the first five, and how many more), or says the file isn't valid YAML, or isn't a file it can read (a directory, a submodule, a symlink out of the repository, or over 1 MB).
 
@@ -329,6 +329,36 @@ Not covered:
 - **Registry egress is a way out.** A malicious dependency can send what setup holds, the checkout, to a registry it can publish to. Setup holds no environment value, URL of the run or AWS credential.
 
 Under docker compose, `docker compose --profile verify up -d` starts the verify egress proxy on its own internal network, `lgtmoose-verify`, with `LGTMOOSE_VERIFY_HOSTS` as its allowlist, and `docker compose --profile verify-build build` builds the runner's image. Neither starts without its profile. Nothing checks `LGTMOOSE_VERIFY_HOSTS` against `verify.hosts`, so keep the two the same yourself; the config's refusal of GitHub's hosts doesn't apply to it.
+
+#### `setup: auto`
+
+Instead of a list, `setup: auto` takes one install command from the file it finds at the root of the pull request's checkout:
+
+| File                | Command                           | Needs in the base image | Registry hosts                       |
+| ------------------- | --------------------------------- | ----------------------- | ------------------------------------ |
+| `pnpm-lock.yaml`    | `pnpm install --frozen-lockfile`  | `pnpm`                  | `registry.npmjs.org`                 |
+| `package-lock.json` | `npm ci`                          | `npm`                   | `registry.npmjs.org`                 |
+| `uv.lock`           | `uv sync --locked`                | `uv`, Python            | `pypi.org`, `files.pythonhosted.org` |
+| `requirements.txt`  | `pip install -r requirements.txt` | `pip`                   | `pypi.org`, `files.pythonhosted.org` |
+| `go.sum`            | `go mod download`                 | `go`                    | `proxy.golang.org`, `sum.golang.org` |
+
+It runs as the same command would in a `setup` list: in the same setup task, with the same limits. The hosts in the table are the ones each command uses by default; the setup proxy allows every command the same list ([Setup tasks](#setup-tasks)).
+
+- **More than one of these files, or none,** blocks the run before its setup task or app starts. Its comment names what was found and gives a `setup` line to write instead.
+- **Only names at the root count.** LGTMoose never opens the files. The name must match exactly, letter case included, and be a regular file, not a symlink or a directory.
+- **The pull request decides which files are there.** The setting comes from the base branch, but a pull request that adds, removes or renames one of these files changes which of the five commands runs, or blocks its own run. It can't choose any other command, but the command runs what the pull request's own files tell it to, such as install scripts, as a `setup` list's commands do. To always run the same command, write a `setup` list.
+- **The command is logged.** The control task's log has it (`verify run setup: auto`), and so does the run's comment when the command fails.
+- **Leaving `setup` out** still means no setup, and a list still runs as written. In `verify.apps`, an app's own `setup`, a list or `auto`, replaces the top level's.
+
+**When the tool isn't in the image,** the command fails, the setup task's log says it wasn't found, and the run is blocked with a comment that says what to do. The official Node images have `npm` but no `pnpm`, and the official Python images have `pip` but no `uv`. Use a base image that has the tool, or write the list yourself: `setup: [npx --yes pnpm@10 install --frozen-lockfile]`, with your pnpm version, or `setup: [pip install uv, uv sync --locked]`.
+
+Update LGTMoose before a repository sets `setup: auto`: an older version refuses the `verify:` block, and `@lgtmoose verify` says so instead of starting a run.
+
+Not covered:
+
+- **Folders below the root.** In a monorepo whose lockfiles are in its apps' folders, write a list, such as `setup: [npm ci --prefix apps/web]`. `auto` on an app in `verify.apps` looks at the root too.
+- **Other lockfiles,** such as Yarn's and Bun's. They aren't looked for, so they don't count as a second file either.
+- **Python versions for uv.** The hosts uv downloads Python from aren't allowed, so the image needs a version the project accepts.
 
 #### Programs on the `PATH`
 
