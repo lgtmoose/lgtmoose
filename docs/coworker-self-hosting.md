@@ -144,6 +144,7 @@ The worker can call the model on Amazon Bedrock with an AWS access key instead o
    ```
 
 4. Run `docker compose up -d --build`.
+5. If the coworker ran on an Anthropic API key before, check that it still answers, then take `anthropicApiKey` out of `secrets/coworker-chat`, as in [step 5](#5-create-the-slack-app), and run `docker compose restart chat worker`. Then disable the key, unless something else uses it.
 
 Only the worker gets the key. To replace it, write the new one to the same file, run `docker compose restart worker`, then delete the old one in IAM. If the key leaked, delete it in IAM first.
 
