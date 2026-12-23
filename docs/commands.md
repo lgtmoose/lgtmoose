@@ -191,7 +191,7 @@ A large pull request that also matches `gate.human_approval` waits for its full 
 
 ### Drafts
 
-Opening a draft, pushing to it, labelling it or its CI finishing starts nothing. Comments do: every command and reply works as on any other PR, with the same access checks, so `@lgtmoose review` reviews a draft. It reviews the newest commit when it starts. A review that waits for CI starts once CI passes. A push during a review or its wait isn't reviewed: ask again.
+Opening a draft, pushing to it, labelling it or its CI finishing starts nothing. Comments do: every command and reply works as on any other PR, with the same access checks, so `@lgtmoose review` reviews a draft. It reviews the newest commit when it starts, unless it only rechecks a commit that was already reviewed. A review that waits for CI starts once CI passes. A push during a review or its wait isn't reviewed: ask again.
 
 LGTMoose never approves a draft. A clean review is a COMMENT, and the check waits. When the PR is marked ready, a commit that was already reviewed has its decision made again, without a new review and also while the PR is paused; any other gets its normal review. If GitHub's webhook is lost, or the PR is marked ready just as a review posts, the reconciler does it on its next run, and also when a bot marks the PR ready, since LGTMoose ignores a bot's events. After a force-push back to an earlier commit it reviewed, comment `@lgtmoose full review` instead. An approval given before a PR was turned into a draft isn't withdrawn.
 

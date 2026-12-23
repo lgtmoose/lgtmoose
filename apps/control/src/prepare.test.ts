@@ -1608,6 +1608,7 @@ describe("a requested review queued for an older head (NIC-2154)", () => {
     ["on a ready PR, whose push has its own run", { requested: "full_review" }, false],
     ["for a job nobody asked for", {}, true],
     ["once it waited for CI", { requested: "review", kind: "pr_checks" }, true],
+    ["for an override's new decision", { requested: "review", claimsOnly: true }, true],
     ["for a verify run's decision", { requested: "review", verifySettled: true }, true],
   ] as const)("still ends the run %s", async (_name, overrides, draft) => {
     const { output, started } = await run(overrides, draft);
