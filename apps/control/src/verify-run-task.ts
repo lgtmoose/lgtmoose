@@ -30,6 +30,7 @@ import type { ControlDeps, RunStore, VerifyVariableSources } from "./ports.js";
 import { postVerifyRunComment, reasonCode, type VerifyRunEnd } from "./verify-comment.js";
 import { computeCostUsd, taskCostUsd, type VerifyCompute } from "./verify-compute.js";
 import { recordVerifyFindings, verifyOutcome, type VerifyFindingStore } from "./verify-findings.js";
+import { autoSetup, autoSetupHint, setupInput } from "./verify-setup-auto.js";
 
 /**
  * A verify run in the verify workflow (NIC-1357). The conversation Lambda records an accepted
@@ -48,6 +49,8 @@ import { recordVerifyFindings, verifyOutcome, type VerifyFindingStore } from "./
  *    in the spend ledger. It tells the workflow the run's base image, by name. With `verify.setup`
  *    (NIC-1382) it also writes the setup input (the commands, no environment value), reserves the
  *    setup task's longest time (`SETUP_DEADLINE_MS`) too, and tells the workflow to run it first.
+ *    With `setup: auto` (NIC-1384) it picks the command from the names at the checkout's root
+ *    (`autoSetup`), or blocks the run and settles its reservation at 0.
  *    The setup task gets its own GETs for the checkout and the setup input and a PUT for its
  *    packed /work (`verifySetupUrls`), and the run task's fetch then restores that /work in place
  *    of the checkout.
@@ -385,8 +388,8 @@ export async function prepareVerifyRun(
       `the environment's secret couldn't be read (env_unreadable): ${environment.unreadable}`,
     );
   }
-  const setupCommands = row.setup.setup?.commands ?? [];
-  const setup = setupCommands.length > 0;
+  let setupCommands = row.setup.setup?.commands ?? [];
+  const setup = setupCommands === "auto" || setupCommands.length > 0;
   // The setup task, the same size as the run task, is reserved at its longest too (NIC-1382).
   const deadlineMs =
     made.totalTimeoutMs + RUNNER_START_ALLOWANCE_MS + (setup ? SETUP_DEADLINE_MS : 0);
@@ -415,6 +418,16 @@ export async function prepareVerifyRun(
       token: await github.token(),
       partial: false,
     });
+    if (setupCommands === "auto") {
+      const auto = await autoSetup(checkout);
+      if ("blocked" in auto) {
+        // Reserved above, and no finish runs for a run that never starts.
+        await deps.spend?.store.settle(row.id, 0);
+        return await blocked(auto.blocked);
+      }
+      setupCommands = [auto.command];
+      deps.log("verify run setup: auto", { verifyRunId: row.id, command: auto.command });
+    }
     // The app gets its files, not the repository: nothing for it to fetch with.
     await rm(join(checkout, ".git"), { recursive: true, force: true });
     const archive = join(work.dir, "checkout.tar.gz");
@@ -423,10 +436,7 @@ export async function prepareVerifyRun(
   } finally {
     await work.remove();
   }
-  // The setup task's input: the commands only, never an environment value (NIC-1382).
-  if (setup) {
-    await deps.store.putText(keys.setup, JSON.stringify({ version: 1, commands: setupCommands }));
-  }
+  if (setupCommands.length > 0) await deps.store.putText(keys.setup, setupInput(setupCommands));
   // Recorded before the input holds it, so finish knows it by the time any result can carry it.
   const nonce = randomBytes(32).toString("hex");
   await deps.verifyRuns.begin(row.id, nonce);
@@ -537,6 +547,9 @@ export function completedStatus(result: VerifyRunResult): {
   return { status: "passed" };
 }
 
+/** The workflow's error when a setup command failed (`SETUP_FAILURES.failed` in the CDK app). */
+export const SETUP_COMMAND_FAILED = "a setup command failed";
+
 /** The reason a run is blocked when its result doesn't carry the run's nonce. */
 export const RESULT_UNVERIFIED = "the result doesn't carry this run's nonce (result_unverified)";
 
@@ -577,6 +590,26 @@ async function settleCompute(
 }
 
 /**
+ * What finish adds to the reason when a `setup: auto` command failed (NIC-1384): the command, and
+ * what to do when its tool isn't in the base image. "" for a written `setup`, and when the row or
+ * the setup input can't be read: finish still has the run's input to delete.
+ */
+async function failedAutoSetup(
+  deps: Pick<ControlDeps, "store" | "log"> & { verifyRuns: VerifyRunStore },
+  verifyRunId: string,
+): Promise<string> {
+  try {
+    const row = await deps.verifyRuns.get(verifyRunId);
+    if (row?.setup.setup?.commands !== "auto") return "";
+    const hint = autoSetupHint(await deps.store.getText(verifyRunKeys(verifyRunId).setup));
+    return hint === undefined ? "" : `: ${hint}`;
+  } catch (error) {
+    deps.log("verify run setup: auto command unread", { verifyRunId, error: errorNameOf(error) });
+    return "";
+  }
+}
+
+/**
  * Records how a run ended, once its task is stopped. `error` is the workflow's error name when a
  * step failed. `taskArn` is the run task's, when one started, and `setupTaskArn` the setup
  * task's (NIC-1382). First it deletes the run's input, which holds the environment's values, and
@@ -605,6 +638,8 @@ export async function finishVerifyRun(
   setupTaskArn?: string,
 ): Promise<void> {
   const keys = verifyRunKeys(verifyRunId);
+  // Read before the setup input is deleted.
+  const hint = error === SETUP_COMMAND_FAILED ? await failedAutoSetup(deps, verifyRunId) : "";
   for (const [name, key] of [
     ["input", keys.input],
     ["setup input", keys.setup],
@@ -628,7 +663,7 @@ export async function finishVerifyRun(
     reason =
       error === undefined
         ? "the runner left no result"
-        : `the run failed (${error.slice(0, 100)}) and left no result`;
+        : `the run failed (${error.slice(0, 100)}) and left no result${hint}`;
   } else {
     const parsed = readVerifyResult(text);
     const nonce = (await deps.verifyRuns.get(verifyRunId))?.nonce;

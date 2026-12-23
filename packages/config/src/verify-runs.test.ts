@@ -20,6 +20,7 @@ import {
   VERIFY_SETUP_REGISTRY_HOSTS,
   readVerifyRunsEnv,
   unapprovedVerifyHosts,
+  verifyAppsBlockSchema,
   verifyRunSetup,
   verifyRunsAllowBranch,
   verifyRunsAllowRepo,
@@ -600,6 +601,40 @@ describe("verify: in .lgtmoose.yaml", () => {
     expect(issuesOf(JSON.stringify(Array.from({ length: 21 }, () => "a")))).toEqual([
       "verify.setup",
     ]);
+  });
+
+  it("takes setup: auto, for one app, the top level of apps and an app of its own (NIC-1384)", () => {
+    const single = (setup: string) =>
+      `verify:\n  image: node24\n  setup: ${setup}\n  start: [pnpm dev]\n  ready: { port: 3000 }\n  environment: qa\n  branches: [main]\n`;
+    expect(verifyRunSetup(singleBlock(single("auto"))).setup).toEqual({ commands: "auto" });
+    // A list is never read as the keyword, and no other word is.
+    expect(verifyRunSetup(singleBlock(single("[auto]"))).setup).toEqual({ commands: ["auto"] });
+    for (const setup of ["Auto", "npm ci", "true", '""']) {
+      expect(
+        blockIssues(single(setup)).map((issue) => issue.path),
+        setup,
+      ).toEqual(["verify.setup"]);
+    }
+
+    const app = (setup?: string[] | "auto") => ({
+      name: `app-${JSON.stringify(setup)?.length ?? 0}`,
+      paths: ["**"],
+      start: ["run"],
+      ready: { port: 3000 },
+      environment: "qa",
+      ...(setup === undefined ? {} : { setup }),
+    });
+    const setups = (top: string[] | "auto", ...apps: (string[] | "auto" | undefined)[]) =>
+      verifyApps(
+        verifyAppsBlockSchema.parse({
+          image: "node24",
+          branches: ["main"],
+          setup: top,
+          apps: apps.map(app),
+        }),
+      ).map((each) => each.setup);
+    expect(setups("auto", undefined, ["npm ci"])).toEqual(["auto", ["npm ci"]]);
+    expect(setups(["npm ci"], undefined, "auto")).toEqual([["npm ci"], "auto"]);
   });
 
   it("refuses a blank start command", () => {
