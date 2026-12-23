@@ -515,8 +515,8 @@ export class GitHubPoster implements Poster {
     const open = runs.filter((run) => isOpen(run) && closes.includes(run.external_id ?? ""));
     const own = runs.find((run) => run.external_id === input.externalId);
     // Another run's decision on the head, the newest (for a run whose review is out, only one from
-    // a run newer than it); never a queued run the queue closed, nor a
-    // run closed here: it holds no decision, and `gate.check_run` may have changed since.
+    // a run newer than it); never a queued run the queue closed, nor a run closed here: it holds no
+    // decision, and `gate.check_run` may have changed since.
     const earlier = runs
       .filter(
         (run) =>
