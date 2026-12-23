@@ -394,6 +394,7 @@ function authenticate(
 /**
  * How long an access token is taken to last when the source sent a refresh token and no usable
  * `expires_in`, which OAuth only recommends (NIC-2184). Without a guess it would never be refreshed.
+ * Not covered: a token that lasts longer is refreshed too, and isn't used if that refresh fails.
  */
 export const ASSUMED_EXPIRES_IN_SECONDS = 3600;
 
