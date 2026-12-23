@@ -1,8 +1,16 @@
-import { parse as parseYaml, YAMLParseError } from "yaml";
+import {
+  isMap,
+  isScalar,
+  isSeq,
+  LineCounter,
+  parse as parseYaml,
+  parseDocument,
+  YAMLParseError,
+} from "yaml";
 import { z } from "zod";
 import { repoBudgetsSchema } from "./budgets.js";
 import { GITHUB_LOGIN } from "./deploy.js";
-import { ConfigError, formatPath, toConfigError } from "./errors.js";
+import { ConfigError, formatPath } from "./errors.js";
 import {
   VERIFY_APPS_PER_APP_KEYS,
   verifyAppsBlockSchema,
@@ -475,7 +483,17 @@ export type RepoConfig = z.output<typeof repoConfigSchema>;
 /** Validates an already-parsed repo config object and fills defaults. */
 export function parseRepoConfig(input: unknown, source = ".lgtmoose.yaml"): RepoConfig {
   const result = repoConfigSchema.safeParse(input ?? {});
-  if (!result.success) throw toConfigError(source, result.error);
+  if (!result.success) {
+    throw new ConfigError(
+      source,
+      result.error.issues.map((issue) => ({
+        path: formatPath(issue.path),
+        message: issue.message,
+        keys: issue.path,
+        ...(issue.code === "unrecognized_keys" ? { unknownKeys: issue.keys } : {}),
+      })),
+    );
+  }
   return result.data;
 }
 
@@ -487,11 +505,39 @@ function readYaml(text: string | undefined, source: string): unknown {
     if (error instanceof YAMLParseError) {
       const line = error.linePos?.[0]?.line;
       throw new ConfigError(source, [
-        { path: "", message: `not valid YAML${line ? ` (line ${line})` : ""}: ${error.message}` },
+        {
+          path: "",
+          message: `not valid YAML${line ? ` (line ${line})` : ""}: ${error.message}`,
+          ...(line ? { line } : {}),
+        },
       ]);
     }
     throw error;
   }
+}
+
+/**
+ * The line, from 1, of the key at `path` in the YAML `text`, or of the deepest part of the path
+ * that's there: a missing key has none of its own. Undefined when none is. Aliases aren't followed.
+ */
+export function yamlKeyLine(text: string, path: readonly PropertyKey[]): number | undefined {
+  const lineCounter = new LineCounter();
+  let node: unknown = parseDocument(text, { lineCounter }).contents;
+  let offset: number | undefined;
+  for (const part of path) {
+    if (isMap(node)) {
+      const pair = node.items.find(
+        ({ key }) => isScalar(key) && String(key.value) === String(part),
+      );
+      if (pair === undefined || !isScalar(pair.key)) break;
+      offset = pair.key.range?.[0] ?? offset;
+      node = pair.value;
+    } else if (isSeq(node)) {
+      node = node.items[Number(part)];
+      offset = (node as { range?: readonly number[] | null } | undefined)?.range?.[0] ?? offset;
+    } else break;
+  }
+  return offset === undefined ? undefined : lineCounter.linePos(offset).line;
 }
 
 /** Parses the text of a .lgtmoose.yaml file. A missing or empty file gives the defaults. */

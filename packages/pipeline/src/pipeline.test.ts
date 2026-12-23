@@ -1857,6 +1857,119 @@ describe("prepareReview and finishReview with earlier runs", () => {
     expect(quiet.inline).toEqual([]);
   });
 
+  describe("when the PR changes .lgtmoose.yaml (NIC-2112)", () => {
+    const outcomes = [{ index: 0, findings: [], transcriptKeys: [] }];
+
+    async function review(yaml: string, options: Parameters<typeof finishReview>[4] = {}) {
+      headSha = await commit({ ".lgtmoose.yaml": yaml }, "config");
+      const { repo, prepare } = await setUp();
+      const prepared = await prepare({});
+      return { prepared, report: await finishReview(repo, prepared, outcomes, headSha, options) };
+    }
+
+    it("raises one should-fix finding on an invalid copy, and applies none of it", async () => {
+      const { prepared, report } = await review(
+        "labels:\n  changes: needs-work\ngaet:\n  approve: false\nreview:\n  trigger: 7\n",
+      );
+      expect(report.inline).toMatchObject([
+        {
+          severity: "should_fix",
+          path: ".lgtmoose.yaml",
+          side: "RIGHT",
+          title: "This `.lgtmoose.yaml` is invalid: `review.trigger`",
+          line: 6,
+        },
+      ]);
+      expect(report.inline[0]?.body).toContain("`gaet`: unknown key");
+      expect(prepared.config.labels.changes).toBe("needs-work");
+      expect(report.decision.counts.should_fix).toBe(1);
+
+      // Raised again by the next run, it's the same finding, and one a person closed stays closed.
+      const [posted] = report.posted;
+      if (posted === undefined) throw new Error("expected a posted finding");
+      const { repo } = await setUp();
+      const again = await finishReview(repo, prepared, outcomes, headSha, { earlier: [posted] });
+      expect(again.posted).toEqual([]);
+      expect(again.decision.counts.should_fix).toBe(1);
+      const declined = await finishReview(repo, prepared, outcomes, headSha, { closed: [posted] });
+      expect(declined.posted).toEqual([]);
+      expect(declined.decision.counts.should_fix).toBe(0);
+
+      const fixed = await review("labels:\n  changes: needs-work\n# fixed\n");
+      expect(fixed.report.inline).toEqual([]);
+    });
+
+    it("raises another bad key after one was closed, and never the same one again", async () => {
+      const pairs = [
+        ["gate:\n  aprove: false\n", "review:\n  relatd_code: false\n"],
+        ["gate:\n  aprove: false\n", "gate:\n  aproved: false\n"],
+        ["labels:\n  aproved: x\n", "labels:\n  pendng: x\n"],
+      ] as const;
+      for (const [first, second] of pairs) {
+        const [closed] = (await review(first)).report.posted;
+        if (closed === undefined) throw new Error("expected a posted finding");
+        const other = await review(second, { closed: [closed] });
+        expect(other.report.posted, second).toHaveLength(1);
+        expect(other.report.decision.counts.should_fix).toBe(1);
+        // Closed too, stored with the line it was on: both stay closed on a later push.
+        const [next] = other.report.posted;
+        if (next === undefined) throw new Error("expected a posted finding");
+        for (const [text, entry] of [
+          [first, closed],
+          [second, next],
+        ] as const) {
+          for (const followed of [true, false]) {
+            const later = await review(`# moved ${followed}\nskip: []\n${text}`, {
+              closed: [{ ...entry, followed }],
+            });
+            expect(later.report.posted).toEqual([]);
+            expect(later.report.decision.counts.should_fix).toBe(0);
+          }
+        }
+        // Beside the closed one, a new bad key is raised.
+        if (first.split("\n")[0] === second.split("\n")[0]) continue;
+        const both = await review(first + second, { closed: [closed] });
+        expect(both.report.posted).toHaveLength(1);
+      }
+    }, 60_000);
+
+    it("raises another syntax error after one was closed", async () => {
+      const top = "labels:\n  changes: needs-work\nskip:\n";
+      const [closed] = (await review(`${top}  - "a/**\n`)).report.posted;
+      if (closed === undefined) throw new Error("expected a posted finding");
+      const second = `${top}  - "a/**"\n  - "b/**\n`;
+      const { report } = await review(second, { closed: [closed] });
+      expect(report.posted).toHaveLength(1);
+      expect(report.decision.event).not.toBe("APPROVE");
+      // The same one stays closed while the parser gives it the same line.
+      const again = await review(second.replace("work", "changed"), { closed: report.posted });
+      expect(again.report.posted).toEqual([]);
+    });
+
+    it("is on a line the PR adds when the bad key isn't on one", async () => {
+      const check = (n: number, name = `rule-${n}`) =>
+        `  - name: ${name}\n    instruction: Is rule ${n} met?\n    mode: warning\n`;
+      const checks = `checks:\n${[1, 2, 3, 4].map((n) => check(n)).join("")}`;
+      await git(work, "checkout", "--quiet", "main");
+      baseSha = await commit({ ".lgtmoose.yaml": checks }, "base config");
+      await git(work, "checkout", "--quiet", "-B", "feature");
+      const { report } = await review(checks + check(5, "rule-1"));
+      expect(report.inline).toMatchObject([
+        { line: 14, title: "This `.lgtmoose.yaml` is invalid: `checks`" },
+      ]);
+      expect(report.inline[0]?.body).toContain("check names are unique");
+    });
+
+    it("raises nothing on a deleted or renamed file", async () => {
+      await git(work, "mv", ".lgtmoose.yaml", "old.yaml");
+      headSha = await commit({ "old.yaml": "gaet: 1\n" }, "rename");
+      const { repo, prepare } = await setUp();
+      const report = await finishReview(repo, await prepare({}), outcomes, headSha);
+      expect(report.inline).toEqual([]);
+      expect(report.body).toEqual([]);
+    });
+  });
+
   describe("when the reviewer reports a secret where the credential detector does (NIC-1984)", () => {
     const password = ["Vq8", "zR2m", "Lw9"].join("");
     const LINE = 8;

@@ -85,6 +85,8 @@ const startedSchema = z.object({
   headSha: z.string(),
   /** The conclusion for a run that ends without a decision, on a head with no earlier result. */
   standIn: z.enum(["action_required", "neutral"]),
+  /** Why the run is about to fail, when it's known: the base's config is invalid (NIC-2112). */
+  invalidConfig: z.string().optional(),
 });
 
 /**
@@ -99,7 +101,8 @@ export async function startCheckRun(
   installationId: number,
   pull: PullRef,
   headSha: string,
-  gate: RepoConfig["gate"],
+  gate: Pick<RepoConfig["gate"], "check_run">,
+  invalidConfig?: string,
 ): Promise<void> {
   if (gate.check_run === "off") return;
   // As a wait's check run: a required check mustn't pass on code nobody reviewed.
@@ -111,6 +114,7 @@ export async function startCheckRun(
     pull: pull.pull,
     headSha,
     standIn,
+    ...(invalidConfig === undefined ? {} : { invalidConfig }),
   };
   try {
     await deps.store.putText(runKeys(runId).checkRun, JSON.stringify(started));
@@ -193,7 +197,14 @@ export async function endCheckRun(
     );
     const pull = { owner: started.owner, repo: started.repo, pull: started.pull };
     const github = await deps.github(started.installationId);
-    const { title, summary, reason } = ENDS[end];
+    const { title, summary, reason } =
+      end === "failed" && started.invalidConfig !== undefined
+        ? {
+            title: "Review failed: invalid config",
+            summary: started.invalidConfig,
+            reason: "the config on the base branch is invalid",
+          }
+        : ENDS[end];
     const gate = text === undefined ? await checkRunGate(github.reader, pull) : undefined;
     const conclusion: CheckConclusion =
       gate === undefined || gate === "required" ? started.standIn : "neutral";

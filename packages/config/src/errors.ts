@@ -4,6 +4,12 @@ export interface ConfigIssue {
   /** Dotted path to the bad key, e.g. `providers[1].auth`. Empty for the root. */
   path: string;
   message: string;
+  /** In `.lgtmoose.yaml`: the same path as its parts, for an issue the schema raised. */
+  keys?: readonly PropertyKey[];
+  /** In `.lgtmoose.yaml`: the keys under `path` the schema doesn't know, when that's the issue. */
+  unknownKeys?: readonly string[];
+  /** In `.lgtmoose.yaml`: the line, from 1, where the file stops being YAML. */
+  line?: number;
 }
 
 /** Thrown when a config file fails validation. The message names every bad key. */

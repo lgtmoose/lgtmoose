@@ -4,6 +4,7 @@ import {
   DEFAULT_CONVENTIONS,
   parseDeclineList,
   parseRepoConfigYaml,
+  yamlKeyLine,
   statusLabels,
 } from "./repo.js";
 
@@ -235,5 +236,16 @@ labels: { pending: "Ready for Review", changes: "Requires Changes", approved: "A
         defaultRulepacks: ["generic", "security", "react"],
       }).rulepacks,
     ).toEqual(["generic", "ci-cd"]);
+  });
+});
+
+describe("yamlKeyLine", () => {
+  it("finds a key's line, or its deepest parent's when the key isn't there", () => {
+    const text =
+      "# top\ngate:\n  approve: true\ntiers:\n  1: [a]\nchecks:\n  - name: x\n  - mode: off\n";
+    expect(yamlKeyLine(text, ["gate", "approve"])).toBe(3);
+    expect(yamlKeyLine(text, ["tiers", "1"])).toBe(5);
+    expect(yamlKeyLine(text, ["checks", 1, "name"])).toBe(8);
+    expect(yamlKeyLine(text, ["gone"])).toBeUndefined();
   });
 });

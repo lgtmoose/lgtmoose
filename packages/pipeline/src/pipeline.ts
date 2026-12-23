@@ -140,6 +140,7 @@ import { humanApprovalMatch } from "./human-approval.js";
 import type { PullComment, PullReader, PullRequest, PullTarget } from "./pull.js";
 import { reviewerMisses, type OtherReviewerFinding, type ReviewerMiss } from "./other-reviewers.js";
 import { relatedCodeByBatch } from "./related-code.js";
+import { REPO_CONFIG_PATH, checkChangedConfig, configFindingProblems } from "./config-check.js";
 import {
   detectSecrets,
   isDetectorFinding,
@@ -2507,6 +2508,16 @@ export async function finishReview(
       (options.closed ?? []).filter((e) => e.finding.rule_category === SECRETS_CATEGORY).length,
   });
   inline.push(...secrets);
+  // The PR's own `.lgtmoose.yaml`, only checked: `config` is the base's (NIC-2112). Read as the
+  // base's is, so a symlink isn't followed.
+  const ownConfig = prepared.files.find((file) => file.path === REPO_CONFIG_PATH);
+  const ownBlob =
+    ownConfig === undefined ? undefined : await blobAt(repo, pr.headSha, REPO_CONFIG_PATH);
+  if (ownConfig !== undefined && ownBlob !== undefined) {
+    const text = (await repo.readBlobs([ownBlob])).get(ownBlob)?.toString("utf8") ?? "";
+    const invalid = checkChangedConfig(ownConfig, text);
+    if (invalid !== undefined) (invalid.inline ? inline : body).push(invalid.finding);
+  }
 
   const statuses = batchFileStatuses(prepared, batches);
 
@@ -2540,6 +2551,11 @@ export async function finishReview(
         .filter((text) => alone(text).join(" ") === same).length;
       const own = [maskUrlPasswords(cited)];
       return { ...fingerprintParts({ ruleCategory, path, title, code: own }), code, occurrence };
+    }
+    // The config check's finding is told apart by the bad keys it lists, wherever they are.
+    const problems = configFindingProblems(finding);
+    if (problems !== undefined) {
+      return { ...fingerprintParts({ ruleCategory, path, title, code: [] }), code: [problems] };
     }
     return fingerprintParts({
       ruleCategory,

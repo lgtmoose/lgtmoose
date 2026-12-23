@@ -35,7 +35,9 @@ import {
 import type { Repo } from "@lgtmoose/git";
 import {
   batchInputSchema,
+  invalidBaseConfigSummary,
   prepareReview,
+  REPO_CONFIG_PATH,
   runKeys,
   WALKTHROUGH_TIMEOUT_MS,
   walkthroughPrompt,
@@ -1322,7 +1324,10 @@ async function triggered(
    * Shows the run's check run in progress, once its trigger and the wait for CI let it review
    * (NIC-1755).
    */
-  showInProgress?: (gate: RepoConfig["gate"]) => Promise<void>,
+  showInProgress?: (
+    gate: Pick<RepoConfig["gate"], "check_run">,
+    invalidConfig?: string,
+  ) => Promise<void>,
 ): Promise<{
   mode: "review" | "conversation" | "skip";
   notices?: string[];
@@ -1343,9 +1348,20 @@ async function triggered(
 }> {
   const { runId, executionArn } = run;
   let job = queued;
-  const config = parseRepoConfigYaml(
-    await github.reader.fileAt?.(target, pr.baseSha, ".lgtmoose.yaml"),
-  );
+  const configAt = async (sha: string) => github.reader.fileAt?.(target, sha, REPO_CONFIG_PATH);
+  const configText = await configAt(pr.baseSha);
+  let config: RepoConfig;
+  try {
+    config = parseRepoConfigYaml(configText);
+  } catch (error) {
+    // The run fails, and its check run says why (NIC-2112), so it has to have one: `required`, as
+    // when `gate.check_run` can't be read. Not beside another run, which has the head's.
+    if (showInProgress !== undefined && job.conversationOnly !== true) {
+      const why = await invalidBaseConfigSummary(configText, () => configAt(pr.headSha));
+      await showInProgress({ check_run: "required" }, why);
+    }
+    throw error;
+  }
   const { gate: repoGate } = config;
   // Beside another run on the head (NIC-1209): it only answers, so it neither reviews nor waits
   // for CI, and leaves the head's check run to that run.
@@ -1827,8 +1843,17 @@ async function prepareRun(
   const showInProgress =
     planAsked || answersReviewedHead
       ? undefined
-      : (gate: RepoConfig["gate"]) =>
-          startCheckRun(deps, github, run.runId, job.installationId, checkPull, pr.headSha, gate);
+      : (gate: Pick<RepoConfig["gate"], "check_run">, invalidConfig?: string) =>
+          startCheckRun(
+            deps,
+            github,
+            run.runId,
+            job.installationId,
+            checkPull,
+            pr.headSha,
+            gate,
+            invalidConfig,
+          );
   const {
     mode,
     notices,
