@@ -11,6 +11,7 @@ const grant: Grant = {
   accessToken: "at-ana",
   refreshToken: "rt-ana",
   expiresAt: "2026-12-16T16:00:00.000Z",
+  client: { id: "cid-1", server: "https://auth.example.test" },
 };
 
 describe("sealed grants", () => {
