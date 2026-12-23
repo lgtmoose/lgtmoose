@@ -398,10 +398,21 @@ const startField = z
     "Commands that build and start the app, in order, each not blank. They run with /bin/sh in the base image that image names.",
   );
 
+const MAX_SETUP_COMMANDS = 20;
+
+/** What's wrong with a `setup`: a union's error replaces the list's own, so it says which command. */
+function setupError(setup: unknown): string {
+  if (!Array.isArray(setup)) return "use auto, or a list of commands";
+  const notText = setup.findIndex((command) => typeof command !== "string");
+  return notText === -1
+    ? `use at most ${MAX_SETUP_COMMANDS} commands`
+    : `command ${notText + 1} isn't text: put quotes around it, as YAML needs for one with ": " in it`;
+}
+
 /** `setup: auto` (NIC-1384), which prepare turns into one fixed command, or a list of commands. */
 const setupField = z
-  .union([z.literal("auto"), z.array(commandSchema).min(1).max(20)], {
-    error: "use auto, or a list of commands",
+  .union([z.literal("auto"), z.array(commandSchema).min(1).max(MAX_SETUP_COMMANDS)], {
+    error: ({ input }) => setupError(input),
   })
   .optional()
   .describe(

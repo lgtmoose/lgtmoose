@@ -603,6 +603,25 @@ describe("verify: in .lgtmoose.yaml", () => {
     ]);
   });
 
+  it("says what's wrong with a setup list, though auto is allowed too (NIC-1384)", () => {
+    const issues = (setup: string) =>
+      blockIssues(
+        `verify:\n  image: node24\n  setup: ${setup}\n  start: [pnpm dev]\n  ready: { port: 3000 }\n  environment: qa\n  branches: [main]\n`,
+      );
+    expect(issues("\n    - npm ci\n    - echo a: b")).toEqual([
+      {
+        path: "verify.setup",
+        message: `command 2 isn't text: put quotes around it, as YAML needs for one with ": " in it`,
+      },
+    ]);
+    expect(issues(`[${Array(21).fill("a").join(", ")}]`)).toEqual([
+      { path: "verify.setup", message: "use at most 20 commands" },
+    ]);
+    expect(issues("npm ci")).toEqual([
+      { path: "verify.setup", message: "use auto, or a list of commands" },
+    ]);
+  });
+
   it("takes setup: auto, for one app, the top level of apps and an app of its own (NIC-1384)", () => {
     const single = (setup: string) =>
       `verify:\n  image: node24\n  setup: ${setup}\n  start: [pnpm dev]\n  ready: { port: 3000 }\n  environment: qa\n  branches: [main]\n`;
