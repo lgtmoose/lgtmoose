@@ -30,6 +30,9 @@ export interface LinkFilterResult {
  */
 const SLACK_LINK = /<([a-z][a-z0-9+.-]*:[^<>|\s]*)(?:\|([^<>]*))?>/gi;
 
+/** How a URL starts that was meant as a link: a scheme and `//`, or an http(s) or mail one. */
+const LINK_START = /^(?:[^:]*:\/\/|https?:|mailto:)/i;
+
 /**
  * A Slack special token: `<!here>`, `<!channel>`, `<!everyone>`, `<!subteam^S1|@team>`, and
  * `<!date^1700000000^{date}^https://example.com|fallback>`, whose optional URL makes the date a
@@ -53,6 +56,8 @@ const BROADCASTS = new Set(["here", "channel", "everyone"]);
  * - Each explicit link is kept only if `decide` runs it for the link sink. Otherwise it goes out as
  *   its label and its host, in code style so Slack can't link it. The path is dropped, because a
  *   path or query can carry data.
+ * - Text in angle brackets that only looks like a link, such as `<image:tag>`, has no label and no
+ *   `//`: it is shown as written, escaped so Slack doesn't read it as one (NIC-2147).
  * - A link nested in another's label is filtered too: it filters until nothing changes, so no link
  *   is left that `decide` didn't run.
  * - Slack's special tokens go out as plain text: a broadcast (`@here`, `@channel`, `@everyone`)
@@ -94,6 +99,8 @@ export function buildReply(
         ) {
           return match;
         }
+        // Code such as `<image:tag>` or `<std::string>` (NIC-2147). Escaped, it can't be a link.
+        if (linkLabel === undefined && !LINK_START.test(url)) return `&lt;${url}&gt;`;
         const words = linkLabel?.trim() ? `${linkLabel.trim()} ` : "";
         if (host === undefined) {
           removedHosts.push(url.toLowerCase().startsWith("mailto:") ? "mailto" : "other");
