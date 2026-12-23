@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, isNotNull } from "drizzle-orm";
+import { and, asc, desc, eq, isNotNull, sql } from "drizzle-orm";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 import {
   DEFAULT_TENANT_ID,
@@ -318,7 +318,11 @@ export interface TenantDataExportPayload {
     runId: string;
     providerId: string;
     role: string;
+    /** Without cache reads and writes. */
     inputTokens: number | null;
+    /** From `details` (NIC-2143). Null when the harness reported no count, like the others. */
+    cacheReadTokens: number | null;
+    cacheWriteTokens: number | null;
     outputTokens: number | null;
     costUsd: string | null;
     limitHit: boolean;
@@ -484,6 +488,8 @@ export async function buildTenantDataExport<
           providerId: providerUsage.providerId,
           role: providerUsage.role,
           inputTokens: providerUsage.inputTokens,
+          cacheReadTokens: sql<number | null>`${providerUsage.details}->'cacheReadTokens'`,
+          cacheWriteTokens: sql<number | null>`${providerUsage.details}->'cacheWriteTokens'`,
           outputTokens: providerUsage.outputTokens,
           costUsd: providerUsage.costUsd,
           limitHit: providerUsage.limitHit,

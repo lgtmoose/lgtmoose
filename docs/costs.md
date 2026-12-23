@@ -73,6 +73,8 @@ Who pays for model usage depends on the provider's `auth`:
 
 Every attempt is recorded in the `provider_usage` table (tokens, cost where the CLI reports it, limit hits and fallbacks).
 
+The `tenant_data` export (`POST /api/exports`) has one `providerUsage` entry per attempt. Its `inputTokens` leaves out cached input, which is in `cacheReadTokens` and `cacheWriteTokens`. A count the harness didn't report is `null`. The Usage page's input tokens are the three added together, with `null` as 0; the page adds up only shared providers' attempts from the last 30 days, in your repositories, while the export has every attempt.
+
 **Every dollar figure LGTMoose shows is an estimate**: the tokens times the configured tier prices (`budgets.prices`, Claude's list prices by default), for every harness, Codex and Grok Build included ([How the cost is estimated](#how-the-cost-is-estimated)). It is never a bill. For a person's plan, it is what the same tokens would cost at those prices, not what the plan charges. LGTMoose doesn't read your AWS, Google Cloud or vendor bill. These places say who pays:
 
 - the dashboard's Usage page has a "Paid by" column for each shared provider, from the provider's current `auth` in the deploy config. It labels the whole 30-day row, so a provider whose `auth` changed within that window shows its new payer for all of it. A provider the config no longer has shows "Unknown";
