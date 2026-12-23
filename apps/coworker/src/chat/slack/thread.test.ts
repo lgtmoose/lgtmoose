@@ -57,7 +57,11 @@ describe("createSlackThreadReader", () => {
     ]);
 
     await expect(read.read(job)).resolves.toEqual([
-      { role: "user", content: "<@U2>: Sales look odd\n\n<@U1>: Agreed" },
+      {
+        role: "user",
+        content:
+          "[Left out of this thread, messages from other apps: 1.]\n\n<@U2>: Sales look odd\n\n<@U1>: Agreed",
+      },
       { role: "assistant", content: "Here is what I found." },
       { role: "user", content: "<@U1>: <@UBOT> why?" },
     ]);
@@ -70,7 +74,7 @@ describe("createSlackThreadReader", () => {
     expect(bodies[1]).toMatchObject({ cursor: "c2" });
   });
 
-  it("drops the coworker's messages before anyone spoke, and cuts long messages", async () => {
+  it("keeps the coworker's first message when someone replies under it, and cuts long messages (NIC-2213)", async () => {
     const { read } = reader([
       {
         messages: [
@@ -81,6 +85,8 @@ describe("createSlackThreadReader", () => {
     ]);
 
     await expect(read.read(job)).resolves.toEqual([
+      { role: "user", content: "[You wrote the first message in this thread.]" },
+      { role: "assistant", content: "Morning digest" },
       { role: "user", content: `<@U1>: ${"x".repeat(40)}\n[cut: the message was longer]` },
     ]);
   });
@@ -95,20 +101,27 @@ describe("createSlackThreadReader", () => {
     expect(content.isWellFormed()).toBe(true);
   });
 
-  it("keeps the asker's message when it carries a file, and still skips others' system messages", async () => {
+  it("says when a message carries a file (NIC-2214), and still skips others' system messages", async () => {
     const { read } = reader([
       {
         messages: [
           { ts: "100.000100", user: "U2", text: "Old question" },
           { ts: "100.000200", subtype: "channel_join", user: "U3", text: "joined" },
-          { ts: "100.000300", user: "U2", subtype: "file_share", text: "chart" },
-          { ts: "100.000500", user: "U1", subtype: "file_share", text: "What about this?" },
+          { ts: "100.000300", user: "U2", subtype: "file_share", text: "", files: [{}] },
+          { ts: "100.000500", user: "U1", text: "What about this?", files: [{}] },
         ],
       },
     ]);
 
     await expect(read.read(job)).resolves.toEqual([
-      { role: "user", content: "<@U2>: Old question\n\n<@U2>: chart\n\n<@U1>: What about this?" },
+      {
+        role: "user",
+        content: [
+          "<@U2>: Old question",
+          "<@U2>: \n[This message has a file, which you can't read.]",
+          "<@U1>: What about this?\n[This message has a file, which you can't read.]",
+        ].join("\n\n"),
+      },
     ]);
   });
 
@@ -129,7 +142,28 @@ describe("createSlackThreadReader", () => {
     });
 
     await expect(read.read(job)).resolves.toEqual([
-      { role: "user", content: "<@U2>: first\n\n<@U1>: second" },
+      {
+        role: "user",
+        content:
+          "[Left out of this thread, messages from other apps: 1.]\n\n<@U2>: first\n\n<@U1>: second",
+      },
+    ]);
+  });
+
+  it("says how many earlier messages it left out, also before the coworker's own (NIC-2215)", async () => {
+    const messages = Array.from({ length: 60 }, (_, index) => ({
+      ts: `100.0001${String(index).padStart(2, "0")}`,
+      user: index % 2 === 0 ? "U2" : "UBOT",
+      text: `m${String(index)}`,
+    }));
+    const { read } = reader([
+      { messages: [...messages, { ts: "100.000500", user: "U1", text: "Sum up" }] },
+    ]);
+    const turns = await read.read(job);
+    expect(turns.slice(0, 3)).toEqual([
+      { role: "user", content: "[Left out of this thread, earlier messages: 11.]" },
+      { role: "assistant", content: "m11" },
+      { role: "user", content: "<@U2>: m12" },
     ]);
   });
 
@@ -173,9 +207,11 @@ describe("createSlackThreadReader", () => {
       expect(seen).toEqual(["*Routine 7*: header 100.000500"]);
     });
 
-    it("reads as before when threadStart gives nothing", async () => {
+    it("says the coworker wrote first when threadStart gives nothing (NIC-2213)", async () => {
       const { read } = reader([{ messages }], async () => undefined);
       await expect(read.read(job)).resolves.toEqual([
+        { role: "user", content: "[You wrote the first message in this thread.]" },
+        { role: "assistant", content: "*Routine 7*: header\n\nTwo PRs merged." },
         { role: "user", content: "<@U1>: Which two?" },
       ]);
     });

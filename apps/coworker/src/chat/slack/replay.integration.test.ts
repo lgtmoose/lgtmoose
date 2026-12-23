@@ -173,12 +173,18 @@ describe.skipIf(adminUrl === undefined)("Slack requests replayed through the cha
     expect(wakes).toHaveLength(2);
   });
 
-  it("acknowledges an edit, a file share, its own reply and another click, and queues nothing", async () => {
-    for (const name of ["dm-edit", "dm-file-share", "bot-reply", "other-click"]) {
+  it("acknowledges an edit, its own reply and another click, and queues nothing", async () => {
+    for (const name of ["dm-edit", "bot-reply", "other-click"]) {
       expect(await handle(signed(name)), name).toMatchObject(acknowledged);
     }
     expect(await jobs()).toEqual([]);
     expect(wakes).toEqual([]);
+  });
+
+  it("queues a DM with a file as a turn (NIC-2214)", async () => {
+    expect(await handle(signed("dm-file-share"))).toMatchObject(acknowledged);
+    expect(await jobs()).toMatchObject([{ kind: "turn", channelId: "D0ASKER" }]);
+    expect(wakes).toHaveLength(1);
   });
 
   it("queues a stop click as a stop for the turn its button names", async () => {

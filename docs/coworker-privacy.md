@@ -11,7 +11,7 @@ The coworker reads when someone asks it, with a mention in a channel or a DM, an
 
 It reads these before it checks whether an admin turned it on in the channel. So a mention in a channel where it is off is read this far, then refused. When it may answer, it also reads:
 
-- the question and its thread, from Slack, by the message's id;
+- the question and its thread, from Slack, by the message's id: the latest 50 messages, without files or other apps' messages, which it only counts or notes;
 - everyone in the channel, and each member's profile (email, guest or not, workspace), to check that everyone who can see the thread may see the answer. In a channel with more than 50 members it reads these profiles from the workspace's account list, so it also receives those of people outside the channel, up to 5,000 accounts.
 
 It reuses a profile it read for up to a minute, only in memory while the worker runs, and never stores it in its database.
