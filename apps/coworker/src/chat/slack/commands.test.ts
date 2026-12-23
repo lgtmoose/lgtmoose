@@ -792,7 +792,7 @@ describe("/coworker connect and disconnect (NIC-1871)", () => {
   it("says whether the source confirmed it ended the sign-in", async () => {
     const say = sayer(connections(new Set(["linear", "notion"]), []));
     expect(await say("U-ana", "disconnect notion")).toBe(
-      "Disconnected notion. I no longer read it as you, and notion has ended my sign-in.",
+      "Disconnected notion. I no longer read it as you, and notion has ended my latest sign-in. If you connected it more than once, an earlier one may still work: to be sure, remove my access in your notion account's settings.",
     );
     expect(await say("U-ana", "disconnect linear")).toBe(
       "Disconnected linear. I no longer read it as you. linear didn't confirm it ended my sign-in, so to be sure, remove my access in your linear account's settings.",
