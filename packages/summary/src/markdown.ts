@@ -23,10 +23,19 @@ const BIDI_CONTROLS = /[\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]/g;
 const JOINER = "\u2060";
 
 /**
- * What can start a block at the start of a line, on top of `SYNTAX` and `#`: a list marker
- * (`-`, `+`, `1.`, `1)`), a setext heading underline (`=`, `-`) or a thematic break (`-`).
+ * What can start a block at the start of a line, on top of `SYNTAX` and `#`:
+ *
+ * - a list marker (`-`, `+`, `1.`, `1)`), which needs a space or the end of the line after it, so
+ *   `-1 vote` and `1.5 seconds` aren't lists;
+ * - a line of only `-`, `:` and spaces: a thematic break (`---`, `-- -`), a setext heading
+ *   underline (`--`) or a table's delimiter row (`-:`), none of which needs a space;
+ * - `=`, a setext heading underline (`===`).
+ *
+ * An invisible character (`\p{C}`) counts as a space, in case it's dropped before the Markdown is
+ * read.
  */
-const LINE_START = /^(?:[-+=]|\d{1,9}[.)])/;
+const LINE_START =
+  /^(?:-(?=[\s\p{C}]|[-:\s\p{C}]*$)|\+(?=[\s\p{C}]|$)|=|\d{1,9}[.)](?=[\s\p{C}]|$))/u;
 
 /** Text on one line: line breaks become spaces, bidi controls go, and the ends are trimmed. */
 function oneLine(text: string): string {
@@ -64,6 +73,16 @@ function escapeText(text: string, lineStart: boolean): string {
  */
 export function inline(text: string): string {
   return escapeText(oneLine(text), true);
+}
+
+/**
+ * Like `inline`, for text that never starts a line: a list marker, heading underline or thematic
+ * break at its start is left alone, since it's only one there. Use it only when something fixed
+ * always comes before the text on the same line, such as `Category: ` or a table cell's `| `. A
+ * list item's own marker doesn't count: what follows it can start a block (`- - x`).
+ */
+export function midLine(text: string): string {
+  return escapeText(oneLine(text), false);
 }
 
 /**

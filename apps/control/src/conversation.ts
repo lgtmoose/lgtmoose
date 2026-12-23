@@ -20,7 +20,7 @@ import {
 } from "@lgtmoose/learnings";
 import { headKeys } from "@lgtmoose/pipeline";
 import type { ListedReviewComment } from "@lgtmoose/poster";
-import { inline } from "@lgtmoose/summary";
+import { midLine } from "@lgtmoose/summary";
 import {
   addressesDocsHandle,
   handleHint,
@@ -1129,7 +1129,7 @@ async function rememberCommand(context: Context): Promise<Outcome> {
     { patternKey: patternKey(finding.ruleCategory, finding.title) },
   );
   if (result.outcome === "refused") {
-    return { ok: false, reply: `Not remembered: ${inline(result.reason)}.` };
+    return { ok: false, reply: `Not remembered: ${midLine(result.reason)}.` };
   }
   const state =
     result.outcome === "active"
@@ -1166,7 +1166,7 @@ async function learnCommand(context: Context, text: string): Promise<Outcome> {
     author: context.comment.author,
   });
   if (result.outcome === "refused") {
-    return { ok: false, reply: `Not learned: ${inline(result.reason)}.` };
+    return { ok: false, reply: `Not learned: ${midLine(result.reason)}.` };
   }
   const { learning } = result;
   const redacted =
@@ -1178,7 +1178,7 @@ async function learnCommand(context: Context, text: string): Promise<Outcome> {
   const open = result.outcome === "active" ? await openFindingsNote(context, learning) : "";
   return {
     ok: true,
-    reply: `Learning \`${learning.id}\` (${learning.kind}, ${inline(summarizeLearning(learning).scope)}) ${state}.${redacted}${open}`,
+    reply: `Learning \`${learning.id}\` (${learning.kind}, ${midLine(summarizeLearning(learning).scope)}) ${state}.${redacted}${open}`,
   };
 }
 
@@ -1239,7 +1239,7 @@ async function forgetCommand(context: Context, id: string): Promise<Outcome> {
     ...(context.commentId === undefined ? {} : { commentId: context.commentId }),
   });
   if (result.outcome === "refused")
-    return { ok: false, reply: `Not forgotten: ${inline(result.reason)}.` };
+    return { ok: false, reply: `Not forgotten: ${midLine(result.reason)}.` };
   if (result.outcome === "unchanged")
     return { ok: true, reply: "That learning is already retired." };
   return { ok: true };
@@ -1256,7 +1256,7 @@ async function approveCommand(context: Context, id: string): Promise<Outcome> {
     ...(context.commentId === undefined ? {} : { commentId: context.commentId }),
   });
   if (result.outcome === "refused") {
-    return { ok: false, reply: `Not approved: ${inline(result.reason)}.` };
+    return { ok: false, reply: `Not approved: ${midLine(result.reason)}.` };
   }
   if (result.outcome === "unchanged") {
     return {
@@ -1283,7 +1283,7 @@ async function learningsCommand(context: Context): Promise<Outcome> {
   const rows = found.slice(0, MAX_LISTED_LEARNINGS).map((learning) => {
     const summary = summarizeLearning(learning);
     const text = summary.text.length > 200 ? `${summary.text.slice(0, 199)}…` : summary.text;
-    return `| \`${summary.id}\` | ${summary.kind} | ${inline(summary.scope)} | ${inline(text)} |`;
+    return `| \`${summary.id}\` | ${summary.kind} | ${midLine(summary.scope)} | ${midLine(text)} |`;
   });
   const more =
     found.length > MAX_LISTED_LEARNINGS

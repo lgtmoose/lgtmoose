@@ -40,6 +40,7 @@ export {
   codeText,
   htmlText,
   inline,
+  midLine,
   inlineWithCode,
   link,
   paragraphs,
