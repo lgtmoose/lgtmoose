@@ -9649,6 +9649,155 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       });
     });
 
+    // NIC-1738: someone's `full review` posted at the head before the gate's own started.
+    describe("the gate's full review once the head has one", () => {
+      const gated: WorkflowJob = { ...JOB, kind: "pr_updated", fullForApproval: true };
+      const REVIEW_ID = 900;
+
+      /** A held head whose requested full review approved it, on GitHub in `state`. */
+      async function approved(setup: Setup = {}, state = "APPROVED") {
+        const { h, writes } = rechecking({
+          changedLines: LARGE,
+          config: "",
+          review: () => ({ state, commitId: headSha }),
+          ...setup,
+        });
+        const { runs: live } = liveCheckRuns(h);
+        await run(h, 1, [finding()]);
+        await fixElsewhere();
+        expect((await run(h, 2, [], FIXED)).posted).toMatchObject({ event: "COMMENT" });
+        expect((await run(h, 3, [], undefined, FULL_REVIEW)).posted).toMatchObject({
+          event: "APPROVE",
+        });
+        h.runs.pr.lastReviewId = REVIEW_ID;
+        const headCheck = () => live.filter((check) => check.head_sha === headSha).at(-1);
+        return { h, writes, headCheck };
+      }
+
+      const reviews = (h: ReturnType<typeof harness>) => shadowRecords(h.objects, "review").length;
+
+      it("ends before it reviews: no clone, spend, review or new check run", async () => {
+        const { h, headCheck } = await approved();
+        const spend = memorySpend();
+        h.deps.spend = { store: spend.store, budgets: budgetsSchema.parse({ monthlyUsd: 10 }) };
+        const before = { clones: h.clones.count, reviews: reviews(h), check: { ...headCheck() } };
+
+        const ended = await prepare(h.deps, gated, exec(4), SETTINGS);
+        expect(ended).toMatchObject({ superseded: true, batches: [] });
+        expect(h.runs.runs.get(ended.runId)).toMatchObject({
+          status: "turned_away",
+          turnedAway: "full_review_done",
+        });
+        expect(h.clones.count).toBe(before.clones);
+        expect(reviews(h)).toBe(before.reviews);
+        expect(h.objects.has(runKeys(ended.runId).prepared)).toBe(false);
+        expect(spend.reserved.size).toBe(0);
+        expect(headCheck()).toEqual(before.check);
+        expect(headCheck()).toMatchObject({ conclusion: "success" });
+      });
+
+      it("ends when the full review requested changes: its check still fails", async () => {
+        const { h } = rechecking({ changedLines: LARGE, config: "" });
+        const { runs: live } = liveCheckRuns(h);
+        const full = await run(h, 1, [finding()], undefined, FULL_REVIEW);
+        expect(full.posted).toMatchObject({ event: "REQUEST_CHANGES" });
+        const ended = await prepare(h.deps, gated, exec(2), SETTINGS);
+        expect(h.runs.runs.get(ended.runId)).toMatchObject({ turnedAway: "full_review_done" });
+        expect(live).toHaveLength(1);
+        expect(live[0]).toMatchObject({ status: "completed", conclusion: "failure" });
+      });
+
+      it("reviews when the approval was dismissed since, and approves again", async () => {
+        const { h } = await approved({}, "DISMISSED");
+        const { manifest, posted } = await run(h, 4, [], undefined, gated);
+        expect(h.reviewReads).toContain(REVIEW_ID);
+        expect(manifest.review.kind).toBe("full");
+        expect(posted).toMatchObject({ event: "APPROVE", posted: true });
+      });
+
+      it("reviews when it can't tell that the approval stands or was on GitHub", async () => {
+        const { h } = await approved();
+        const known = { ...h.runs.pr };
+        for (const [n, unknown] of [
+          { lastReviewId: undefined },
+          { reviewLive: undefined },
+          { lastReviewedSha: "e".repeat(40) },
+        ].entries()) {
+          Object.assign(h.runs.pr, known, unknown);
+          const again = await prepare(h.deps, gated, exec(4 + n), SETTINGS);
+          expect(again.superseded).toBe(false);
+        }
+        Object.assign(h.runs.pr, known);
+        const ended = await prepare(h.deps, gated, exec(7), SETTINGS);
+        expect(ended.superseded).toBe(true);
+      });
+
+      it("reviews when the head's full review was incomplete", async () => {
+        const { h } = rechecking({ changedLines: LARGE, config: "" });
+        // No batch output: every batch failed.
+        const failed = await prepare(h.deps, FULL_REVIEW, exec(1), SETTINGS);
+        expect(await post(h.deps, failed.runId)).toMatchObject({ complete: false });
+        expect((await prepare(h.deps, gated, exec(2), SETTINGS)).superseded).toBe(false);
+      });
+
+      it("reviews when it carries a command or a label someone added", async () => {
+        const { h } = await approved();
+        for (const [n, asked] of [
+          { requested: "full_review" as const, actor: "dev" },
+          { carriedLabels: [{ label: "review-me", actor: "dev" }] },
+        ].entries()) {
+          const again = await prepare(h.deps, { ...gated, ...asked }, exec(4 + n), SETTINGS);
+          expect(again.superseded).toBe(false);
+        }
+      });
+
+      it("only answers when it has a duty to answer replies", async () => {
+        const { h, headCheck } = await approved();
+        const before = { reviews: reviews(h), check: { ...headCheck() } };
+        const taken: string[] = [];
+        h.deps.replies = {
+          add: async () => true,
+          take: async ({ runId }) => {
+            taken.push(runId);
+            return [];
+          },
+          finish: async () => {},
+          failed: async () => {},
+        };
+        // Its own duty, then one a duplicate put on its execution.
+        for (const n of [4, 5]) {
+          if (n === 5) h.deps.runs.carriesConversation = async (arn) => arn === exec(5);
+          const job = n === 4 ? { ...gated, answersConversation: true as const } : gated;
+          const prepared = await prepare(h.deps, job, exec(n), {
+            ...SETTINGS,
+            maxReplyJudgements: 10,
+          });
+          expect(prepared).toMatchObject({ superseded: false, batches: [] });
+          expect(taken).toContain(prepared.runId);
+          const manifest = readManifest(h.objects.get(runKeys(prepared.runId).prepared) ?? "");
+          expect(manifest.conversationOnly).toBe(true);
+          await post(h.deps, prepared.runId);
+        }
+        expect(reviews(h)).toBe(before.reviews);
+        expect(headCheck()).toEqual(before.check);
+      });
+
+      it("ends its own wait for CI, and keeps one that holds someone's request", async () => {
+        const { h } = await approved();
+        const waits = memoryChecksWaits();
+        h.deps.checksWaits = waits.store;
+        const wait = { headSha, since: new Date(), state: "pending" };
+        waits.row = { ...wait, request: { labels: [], fullForApproval: true } };
+        await prepare(h.deps, { ...gated, kind: "pr_checks" }, exec(4), SETTINGS);
+        expect(waits.row).toBeUndefined();
+
+        const command = { kind: "full_review" as const, actor: "dev" };
+        waits.row = { ...wait, request: { command, labels: [], fullForApproval: true } };
+        await prepare(h.deps, gated, exec(5), SETTINGS);
+        expect(waits.row).toMatchObject({ request: { command } });
+      });
+    });
+
     // NIC-1684: a full review that waits for CI on the held head is the run once CI passes.
     describe("a full review that waits for CI at the held head", () => {
       const BUILD = "review:\n  wait_for_checks: [build]\n";

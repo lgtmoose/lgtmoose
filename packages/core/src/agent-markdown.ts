@@ -124,6 +124,8 @@ export function outcomeLabel(decision: RunOutcome, shadow: boolean): string {
  * `credentials_reviewed_head`: a `review` or `full review` command on a head that was reviewed,
  * turned away by the gate with the comment only. `nothing_to_recheck` is a claims-only recheck
  * (NIC-1206) that found no fix claim it could check: nothing is posted for it either.
+ * `full_review_done` is the approval gate's own full review of a head that got one since it was
+ * queued (NIC-1738): nothing is posted for it either.
  */
 export const TURNED_AWAY_REASONS = [
   "trigger",
@@ -136,6 +138,7 @@ export const TURNED_AWAY_REASONS = [
   "conversation_credentials",
   "credentials_reviewed_head",
   "nothing_to_recheck",
+  "full_review_done",
 ] as const;
 export type TurnedAwayReason = (typeof TURNED_AWAY_REASONS)[number];
 
@@ -150,6 +153,7 @@ const TURNED_AWAY_WORDS: Record<TurnedAwayReason, string> = {
   conversation_credentials: "no credentials to answer replies",
   credentials_reviewed_head: "no credentials to review again",
   nothing_to_recheck: "no fix claim to recheck",
+  full_review_done: "full review already done",
 };
 
 const isTurnedAwayReason = (value: string | undefined): value is TurnedAwayReason =>

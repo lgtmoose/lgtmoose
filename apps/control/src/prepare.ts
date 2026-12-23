@@ -113,7 +113,8 @@ import {
 import { z } from "zod";
 import { readOutcome } from "./outcomes.js";
 import { firstSharedFor } from "./env.js";
-import type { ControlDeps, FindingRecord } from "./ports.js";
+import type { ControlDeps, FindingRecord, RunRecord } from "./ports.js";
+import { gateReviewDone } from "./full-before-approval.js";
 import { endCheckRun, startCheckRun } from "./check-run-lifecycle.js";
 import { inline } from "@lgtmoose/summary";
 import { JUDGE_REPLY_MARKER, type PendingReply } from "./replies.js";
@@ -1304,6 +1305,9 @@ async function dashboardOrigin(deps: ControlDeps, runId: string): Promise<string
  *   beside another run on the head (`conversationOnly`, NIC-1209) is one too, without a check
  *   run: the other run has the head's.
  *
+ * The approval gate's own full review is turned away too when its head was fully reviewed since it
+ * was queued (`gateReviewDone`, NIC-1738), or only answers when it has that duty.
+ *
  * Without a way to read the config (the CLI), every run reviews.
  */
 async function triggered(
@@ -1312,7 +1316,7 @@ async function triggered(
   queued: WorkflowJob,
   target: ReturnType<typeof jobTarget>,
   pr: PullRequest,
-  run: { runId: string; executionArn: string },
+  run: RunRecord & { executionArn: string },
   reviewedBefore: boolean,
   /**
    * Shows the run's check run in progress, once its trigger and the wait for CI let it review
@@ -1365,6 +1369,23 @@ async function triggered(
     await deps.runs.turnAwayRun(runId, "not_a_trigger");
     deps.log("not triggered", { runId, reason: "the PR isn't one to review" });
     return { mode: "skip", gate: repoGate };
+  }
+  // Before its trigger and the wait for CI, whose check runs would replace the full review's.
+  if (await gateReviewDone(deps, github.reader, target, job, run, pr.headSha)) {
+    // Its own wait for CI is over, or each check that finishes would start it again. One that
+    // also holds a review someone asked for stays, for that review's run.
+    const wait = await deps.checksWaits?.get(job.repo, job.prNumber);
+    if (
+      wait?.headSha === pr.headSha &&
+      wait.request?.command === undefined &&
+      (wait.request?.labels ?? []).length === 0
+    ) {
+      await deps.checksWaits?.clear(job.repo, job.prNumber);
+    }
+    const answers = await answersInstead(deps, job, executionArn);
+    if (!answers) await deps.runs.turnAwayRun(runId, "full_review_done");
+    deps.log("not triggered", { runId, reason: "the head has its full review", answers });
+    return { mode: answers ? "conversation" : "skip", gate: repoGate };
   }
   // A review someone asked for starts the automatic-review count over, including when it then
   // waits for CI. The head is remembered so the run CI releases can be left out of the count
@@ -1820,7 +1841,7 @@ async function prepareRun(
     job,
     target,
     pr,
-    { runId: run.runId, executionArn },
+    { ...run, executionArn },
     lastReviewed !== undefined,
     showInProgress,
   );

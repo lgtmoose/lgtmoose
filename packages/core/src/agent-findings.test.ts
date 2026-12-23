@@ -558,6 +558,9 @@ describe("a turned-away run's status (NIC-1221)", () => {
     expect(runStatusLabel({ status: "turned_away", turnedAway: "not_a_trigger" })).toBe(
       "turned away: not a review trigger",
     );
+    expect(runStatusLabel({ status: "turned_away", turnedAway: "full_review_done" })).toBe(
+      "turned away: full review already done",
+    );
     expect(runStatusLabel({ status: "turned_away" })).toBe("turned away");
     expect(runStatusLabel({ status: "superseded" })).toBe("superseded");
   });
