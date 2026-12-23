@@ -5,7 +5,7 @@ import {
   DescribeStacksCommand,
   ListStackResourcesCommand,
 } from "@aws-sdk/client-cloudformation";
-import { awsError } from "../aws-errors.js";
+import { awsError } from "@lgtmoose/config";
 
 /** A stack's status and outputs. */
 export interface StackInfo {

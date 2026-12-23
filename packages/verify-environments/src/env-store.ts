@@ -11,25 +11,23 @@ import {
   TagResourceCommand,
 } from "@aws-sdk/client-secrets-manager";
 import {
+  CLI_CREDENTIALS_HINT,
+  DEFINITE_CLIENT_ERRORS,
   SECRET_NAMES,
   VERIFY_ENVIRONMENT_KIND,
   VERIFY_ENVIRONMENT_NAME,
   VERIFY_ENVIRONMENT_TAGS,
   VERIFY_LOGIN_PREFIX,
   VERIFY_RECOVERY_DAYS,
-  parseVerifyEnvironmentValue,
-  verifyEnvironmentPrefix,
-  verifySecretFile,
-} from "@lgtmoose/config";
-import {
-  CLI_CREDENTIALS_HINT,
-  DEFINITE_CLIENT_ERRORS,
   awsError,
   awsMessage,
   awsReason,
   errorName,
   isScheduledForDeletion,
-} from "./aws-errors.js";
+  parseVerifyEnvironmentValue,
+  verifyEnvironmentPrefix,
+  verifySecretFile,
+} from "@lgtmoose/config";
 
 /**
  * Where verify environments (NIC-1319) are stored: Secrets Manager in the deployment's region,

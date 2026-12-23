@@ -1,5 +1,5 @@
 import { PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
-import { awsError } from "../aws-errors.js";
+import { awsError } from "@lgtmoose/config";
 import { createStackLookup } from "../deploy/aws-cloudformation.js";
 import { configPath, loadDeployConfig, nodeFiles } from "../paths.js";
 import type { LearningsDeps } from "./learnings.js";

@@ -1,6 +1,8 @@
 /**
- * The AWS error helpers the stores use: the same as the CLI's `apps/cli/src/aws-errors.ts`, so
- * the CLI's messages stay as they were. AWS error messages never contain secret values.
+ * Reading AWS SDK errors, and the messages people see for them. Placed in `@lgtmoose/config` so
+ * the CLI, `@lgtmoose/person-credentials` and `@lgtmoose/verify-environments` share one
+ * definition without adding workspace dependency edges. It imports no AWS SDK. AWS error messages
+ * never contain secret values.
  */
 
 export function errorName(error: unknown): string | undefined {

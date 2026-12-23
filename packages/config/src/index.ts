@@ -16,6 +16,15 @@ export {
   type TierPrice,
   type TokenUsage,
 } from "./budgets.js";
+export {
+  CLI_CREDENTIALS_HINT,
+  DEFINITE_CLIENT_ERRORS,
+  awsError,
+  awsMessage,
+  awsReason,
+  errorName,
+  isScheduledForDeletion,
+} from "./aws-errors.js";
 export { ConfigError, type ConfigIssue } from "./errors.js";
 export { PAYERS, payerOf, type Payer, type PayerKey } from "./payer.js";
 export {

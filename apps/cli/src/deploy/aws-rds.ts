@@ -1,4 +1,3 @@
-import { awsError, errorName } from "../aws-errors.js";
 import {
   DescribeDBClustersCommand,
   DescribeDBInstancesCommand,
@@ -10,6 +9,7 @@ import {
   StopDBClusterCommand,
   StopDBInstanceCommand,
 } from "@aws-sdk/client-rds";
+import { awsError, errorName } from "@lgtmoose/config";
 
 /**
  * Both profiles run an RDS instance. A cluster is still handled for a deployment made when
