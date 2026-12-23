@@ -10441,15 +10441,146 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       expect(reviews(h).some((review) => review.body.includes("<summary>🔵"))).toBe(false);
     });
 
-    it("counts a nit raised again as blocking at that severity, without posting it again", async () => {
+    it("posts a nit raised again as blocking inline, once, and then replies there", async () => {
       await setNits("collapsed");
-      const { h } = rechecking();
+      const { h, writes } = rechecking();
       await run(h, 1, [nit]);
       await push("second");
-      const { posted } = await run(h, 2, [{ ...nit, severity: "blocking" }]);
-      expect(posted).toMatchObject({ event: "REQUEST_CHANGES" });
-      expect(h.findings.rows).toMatchObject([{ severity: "blocking", githubCommentId: undefined }]);
+      const { posted } = await run(h, 2, [{ ...nit, severity: "should_fix" }]);
+      // Not a new finding, and already told apart from one by its comment.
+      expect(posted).toMatchObject({ findings: 0, reviewed: true });
+      expect(h.findings.rows).toMatchObject([{ severity: "should_fix", githubCommentId: 1000 }]);
+      expect(reviews(h).at(-1)?.comments).toMatchObject([
+        { line: 3, body: expect.stringMatching(/\*\*Should fix\*\*[^]*Name the bound/) },
+      ]);
+      expect(writes).toEqual([]);
+
+      await push("third");
+      await run(h, 3, [{ ...nit, severity: "blocking" }]);
       expect(reviews(h).at(-1)?.comments).toEqual([]);
+      expect(writes).toEqual([expect.stringMatching(/^reply 1000: This now counts as/)]);
+    });
+  });
+
+  describe("a finding raised again as more severe (NIC-2120)", () => {
+    const loop = finding({ severity: "nit" });
+    const sum = finding({
+      severity: "nit",
+      line: 4,
+      title: "Missing price adds NaN",
+      body: "An item without a price makes the sum NaN.",
+      evidence: "sum += items[i].price;",
+    });
+    const as = (raised: Finding, severity: Finding["severity"]) => ({ ...raised, severity });
+    const comments = (h: ReturnType<typeof harness>) =>
+      shadowRecords(h.objects, "review").map((review) => (review.comments as unknown[]).length);
+    const push = async (name: string) => {
+      const text = HEAD_TOTAL.replace("return sum;", `return sum; // ${name}`);
+      headSha = await commit({ "src/total.ts": text }, name);
+    };
+
+    it("replies in its thread at each higher severity, and not at the same or a lower one", async () => {
+      const { h, writes } = rechecking();
+      await run(h, 1, [loop]);
+      for (const [i, severity] of (
+        ["should_fix", "blocking", "blocking", "nit"] as const
+      ).entries()) {
+        await push(severity + i);
+        await run(h, i + 2, [as(loop, severity)]);
+        if (i === 0) {
+          expect(writes).toEqual([
+            `reply 1000: This now counts as **should-fix**, up from nit: the review of ${headSha.slice(0, 7)} raised it again at that severity.\n\n<!-- lgtmoose:reply -->`,
+          ]);
+        }
+      }
+      expect(writes).toHaveLength(2);
+      expect(writes[1]).toContain("as **blocking**, up from should-fix");
+      expect(h.findings.rows).toMatchObject([{ severity: "blocking", status: "open" }]);
+      // Only the first review has a comment.
+      expect(comments(h).reduce((total, count) => total + count, 0)).toBe(1);
+    });
+
+    it("replies once per thread and comments once when the post fails half way", async () => {
+      const setup: Setup = {};
+      const { h, writes } = rechecking(setup);
+      const third = finding({
+        severity: "nit",
+        line: 2,
+        title: "Name the sum",
+        evidence: "let sum",
+      });
+      setup.commentIds = false;
+      await run(h, 1, [third]);
+      setup.commentIds = true;
+      await push("more");
+      await run(h, 2, [loop, sum]);
+      expect(h.findings.rows.map((row) => row.githubCommentId)).toEqual([undefined, 1000, 1001]);
+
+      await push("again");
+      const before = comments(h).length;
+      // The attempt dies saving its progress after the first reply went out.
+      const replace = h.deps.store.replaceText.bind(h.deps.store);
+      h.deps.store.replaceText = async (...args) => {
+        if (writes.length === 1) throw new Error("S3 is down");
+        return replace(...args);
+      };
+      const raised = [third, loop, sum].map((raisedNow) => as(raisedNow, "blocking"));
+      await expect(run(h, 3, raised)).rejects.toThrow("S3 is down");
+      h.deps.store.replaceText = replace;
+      const runId = [...h.runs.runs.keys()].at(-1) ?? "";
+      h.tasks.clear();
+      await post(h.deps, runId);
+      expect(writes.map((write) => write.slice(0, 11))).toEqual(["reply 1000:", "reply 1001:"]);
+      expect(comments(h).slice(before)).toEqual([1]);
+      expect(h.findings.rows.map((row) => row.githubCommentId)).toEqual([1002, 1000, 1001]);
+    });
+
+    it("doesn't fail the post when the reply does", async () => {
+      const { h, writes, fail } = rechecking();
+      await run(h, 1, [loop]);
+      await push("again");
+      fail.replies = [new Error("GitHub 502")];
+      const { posted } = await run(h, 2, [as(loop, "blocking")]);
+      expect(posted).toMatchObject({ event: "REQUEST_CHANGES" });
+      expect(writes).toEqual([]);
+      expect(h.logs).toContain("higher severity not said in the finding's thread");
+    });
+
+    it("lists one whose line isn't in the diff in the review body", async () => {
+      const text = (first: string) =>
+        [first, ...Array.from({ length: 30 }, (_, i) => `f(${i});`)].join("\n");
+      baseSha = await commit({ "src/long.ts": text("a();") }, "base");
+      headSha = await commit({ "src/long.ts": text("b();") }, "change");
+      const far = finding({ severity: "nit", path: "src/long.ts", line: 25, evidence: "f(23);" });
+      const { h } = rechecking();
+      await run(h, 1, [far]);
+      headSha = await commit({ "src/long.ts": text("c();") }, "again");
+      await run(h, 2, [as(far, "should_fix")]);
+      const review = shadowRecords(h.objects, "review").at(-1);
+      expect(review).toMatchObject({ comments: [] });
+      expect(review?.body).toMatch(/src\/long\.ts`:25: 🟠 \*\*Should fix/);
+    });
+
+    it("posts nothing for one a person resolved, or in shadow mode", async () => {
+      const setup: Setup = {};
+      const { h, writes } = rechecking(setup);
+      await run(h, 1, [loop, sum]);
+      setup.threads = () => [{ resolved: true, firstCommentId: 1000, resolvedBy: "lead" }];
+      await push("again");
+      await run(h, 2, [as(loop, "blocking")]);
+      h.deps.shadow = true;
+      await push("shadow");
+      await run(h, 3, [as(sum, "blocking")]);
+      expect(h.findings.rows).toMatchObject([
+        { severity: "nit", status: "resolved_by_human" },
+        { severity: "blocking", status: "open", githubCommentId: 1001 },
+      ]);
+      expect(writes).toEqual([]);
+      expect(
+        comments(h)
+          .slice(1)
+          .every((count) => count === 0),
+      ).toBe(true);
     });
   });
 

@@ -293,9 +293,18 @@ A collapsed nit has no thread, like any finding in a review's body:
 
 - **Declining one:** use the dashboard's Decline or `lgtmoose findings ack <id> declined` ([below](#findings-outside-github-lgtmoose-findings)), which list it with its ID. `ignore`, `remember` and a reply need a thread. `explain path:line` works.
 - **Closing one:** as for an inline nit, a later review marks it `outdated` once its line is edited or deleted, and fixed when its check finds the problem gone. There's no thread to reply in or resolve.
-- **Later reviews:** one that's still open isn't posted again. Nits posted inline before you changed the setting keep their threads.
+- **Later reviews:** one that's still open isn't posted again, unless a review raises it again as should-fix or blocking ([below](#a-finding-raised-again-as-more-severe)). Nits posted inline before you changed the setting keep their threads.
 
-Not covered: when a later review raises an open collapsed nit again as should-fix or blocking, it counts at that severity and the summary, the dashboard and `lgtmoose findings` show it, but it gets no inline comment. A nit's suggested change isn't shown in the block, as for any finding in the body.
+Not covered: a nit's suggested change isn't shown in the block, as for any finding in the body.
+
+## A finding raised again as more severe
+
+When a later review raises an open finding again as should-fix or blocking, and it was less severe before, it counts at the higher severity from then on. LGTMoose says so once each time:
+
+- **It has an inline comment:** one reply in its thread, "This now counts as **blocking**, up from nit", with the commit whose review raised it again. The comment itself keeps its old label. The reply doesn't resolve or reopen the thread, and isn't read as an answer to the finding.
+- **It has none** (a collapsed nit, one past `gate.nit_cap`, or one in the review's body): the review posts it inline at its current line. If that line isn't in the diff, the review's body lists it.
+
+Nothing is posted when it's raised at the same or a lower severity, when someone resolved or declined it, or in shadow mode. A reply GitHub fails to take isn't sent again; the summary, the dashboard and `lgtmoose findings` always show the current severity.
 
 ## When LGTMoose's threads are resolved
 
