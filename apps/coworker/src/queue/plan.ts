@@ -16,6 +16,8 @@ export function isRunJob(job: TurnJob): job is RunJob {
 export interface QueuedJob {
   readonly id: string;
   readonly job: TurnJob;
+  /** Waiting out a retry's backoff, so it can't start yet. */
+  readonly notDue?: boolean;
 }
 
 /** A turn, or a routine's run, that is running now. */
@@ -36,7 +38,7 @@ export type Step =
     }
   /** Remove this queued job without running it. */
   | { readonly kind: "drop"; readonly id: string; readonly reason: DropReason }
-  /** Leave this queued turn for later: its workspace is at its cap. */
+  /** Leave this queued turn for later: its workspace is at its cap, or it isn't due yet. */
   | { readonly kind: "wait"; readonly id: string };
 
 export type InterruptReason = "stop-pressed" | "newer-message";
@@ -67,6 +69,8 @@ export interface PlanLimits {
  *   turn is interrupted. A queued turn older than the running one is dropped and never starts.
  * - A turn that would start in a workspace at its cap waits. Replacing a thread's running turn
  *   takes no new place.
+ * - A turn waiting out a retry's backoff waits and takes no place, so it can't hold up another
+ *   thread (NIC-2207).
  */
 export function plan(
   queued: readonly QueuedJob[],
@@ -141,6 +145,11 @@ export function plan(
     }
     if (current !== undefined && !newer(newest.job, current.job)) {
       steps.push({ kind: "drop", id: newest.id, reason: "superseded" });
+      continue;
+    }
+
+    if (newest.notDue === true) {
+      steps.push({ kind: "wait", id: newest.id });
       continue;
     }
 

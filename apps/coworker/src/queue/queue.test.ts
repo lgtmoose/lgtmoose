@@ -200,6 +200,26 @@ describe("plan", () => {
     expect(steps).toContainEqual({ kind: "wait", id: "c" });
   });
 
+  it("gives no place to a turn waiting out a retry, so a due one behind it starts (NIC-2207)", () => {
+    const failed = ["1", "2"].map((threadId) => ({
+      ...q(`f${threadId}`, turn(`m${threadId}`, 1, { threadId })),
+      notDue: true,
+    }));
+    expect(plan([...failed, q("a", turn("m3", 3, { threadId: "3" }))], [], limits)).toEqual([
+      { kind: "wait", id: "f1" },
+      { kind: "wait", id: "f2" },
+      { kind: "start", id: "a" },
+    ]);
+  });
+
+  it("still replaces a turn waiting out a retry with a newer message in its thread (NIC-2207)", () => {
+    const failed = { ...q("a", turn("m1", 1)), notDue: true };
+    expect(plan([failed, q("b", turn("m2", 2))], [], limits)).toEqual([
+      { kind: "drop", id: "a", reason: "superseded" },
+      { kind: "start", id: "b" },
+    ]);
+  });
+
   it("lets a newer message replace its thread's turn at the cap", () => {
     const busy = [run(turn("x", 1)), run(turn("y", 1, { threadId: "2" }))];
     expect(plan([q("a", turn("m1", 2))], busy, limits)).toEqual([

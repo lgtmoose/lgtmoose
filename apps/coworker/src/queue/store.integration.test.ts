@@ -143,6 +143,18 @@ describe.skipIf(adminUrl === undefined)("the turn queue on Postgres", () => {
     expect((await slow.schedule()).started).toEqual([]);
   });
 
+  it("starts another thread's turn while failed ones wait out their retry (NIC-2207)", async () => {
+    const slow = createTurnQueue(pool, { ...options, retryAfterSeconds: 3600 });
+    for (const thread of ["1", "2"]) {
+      await slow.enqueue(turn(`m${thread}`, 1, { threadId: thread }), `Ev${thread}`);
+    }
+    for (const failed of (await slow.schedule()).started)
+      expect(await slow.fail(failed)).toBe(true);
+    await slow.enqueue(turn("m3", 3, { threadId: "3" }), "Ev3");
+    const { started } = await slow.schedule();
+    expect(started.map(({ job }) => job.messageId)).toEqual(["m3"]);
+  });
+
   it("starts a crashed turn again at once, without the retry delay", async () => {
     const slow = createTurnQueue(pool, { ...options, retryAfterSeconds: 3600 });
     await slow.enqueue(turn("m1", 1), "Ev1");
