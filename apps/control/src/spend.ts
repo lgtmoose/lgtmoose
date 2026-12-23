@@ -644,13 +644,14 @@ export async function liftsPrCaps(
     requested?: string | undefined;
     actor?: string | undefined;
     verifySettled?: true | undefined;
+    overrideDecision?: true | undefined;
   },
   permission: ((login: string) => Promise<string>) | undefined,
   log: (message: string, fields?: Record<string, unknown>) => void,
 ): Promise<boolean> {
   if (job.requested !== "review" && job.requested !== "full_review") return false;
-  // A verify run's decision (NIC-1396) is nobody's command: it never lifts them.
-  if (job.verifySettled === true) return false;
+  // A verify run's decision (NIC-1396) is nobody's command, nor an override's (NIC-2197).
+  if (job.verifySettled === true || job.overrideDecision === true) return false;
   if (job.actor === undefined || permission === undefined) return false;
   try {
     return LIFTS_PR_CAPS.has(await permission(job.actor));

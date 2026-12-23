@@ -69,7 +69,7 @@ import {
 import { presignBatch } from "./presign.js";
 import { s3ArtifactStore } from "./s3-store.js";
 import { CHECK_SPEND_CAP_NOTE, memoryNamedCheckStore } from "./named-checks.js";
-import { settleStaleSpend, type SpendSnapshot, type SpendStore } from "./spend.js";
+import { SPEND_CAP_TITLE, settleStaleSpend, type SpendSnapshot, type SpendStore } from "./spend.js";
 import { POST_FAILED, PREPARE_FAILED, runCommand, type StepDeps } from "./run.js";
 import { planVerification } from "./verify.js";
 
@@ -7894,6 +7894,88 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
         expect.objectContaining({ reason: "spend_cap", note: CHECK_SPEND_CAP_NOTE }),
       ]);
       expect(spend.reserved.has(prepared.runId)).toBe(false);
+    });
+
+    describe("an override's own run (NIC-2197)", () => {
+      const override: WorkflowJob = { ...claimsOnlyJob, actor: "lead", overrideDecision: true };
+      const PR_CAP = { perPullRequest: { runsPerDay: 1 } };
+      /** A head whose decision the check blocks, then overridden, on a PR past `budgets`. */
+      const overridden = async (budgets: object, lastCapped?: string, checksFinish = true) => {
+        await withCheck();
+        const { h } = rechecking({ config: "review:\n  auto_pause_after: 3\n" });
+        const checks = memoryNamedCheckStore();
+        h.deps.namedChecks = checks;
+        const github = h.deps.github.bind(h.deps);
+        h.deps.github = async (installationId) => ({
+          ...(await github(installationId)),
+          permission: async () => "write",
+        });
+        const first = await checked(h, 1, JOB, checksFinish);
+        expect(first.posted).toMatchObject({ event: "REQUEST_CHANGES" });
+        await checks.saveOverride("acme/shop", 7, { ...CHECK, login: "lead" }, [CHECK]);
+        const spend = memorySpend({ prDayRuns: 1, monthUsd: 100 }, lastCapped);
+        h.deps.spend = { store: spend.store, budgets: budgetsSchema.parse(budgets) };
+        return { h, checks, spend };
+      };
+
+      it("runs once automatic reviews paused, and doesn't start their count over as a `review` does", async () => {
+        const { h } = await overridden({});
+        h.runs.pause.reviews = 3;
+        expect((await checked(h, 2, override)).posted).toMatchObject({ event: "APPROVE" });
+        expect(h.runs.pause).toMatchObject({ arms: [], noted: [], reviews: 3 });
+        const review = await checked(h, 3, claimsOnlyJob);
+        expect(h.runs.pause).toMatchObject({ arms: [headSha], noted: [review.prepared.runId] });
+      });
+
+      it.each([
+        ["the PR's cap", PR_CAP, undefined],
+        ["the PR's cap, which stopped the last run too", PR_CAP, "pr_runs"],
+        ["a monthly cap, which stopped the last run too", { monthlyUsd: 100 }, "monthly"],
+      ])("decides again past %s, with no model", async (_, budgets, lastCapped) => {
+        const { h, spend } = await overridden(budgets, lastCapped);
+        const { prepared, manifest, posted } = await checked(h, 2, override);
+        expect(prepared.batches).toEqual([]);
+        expect(manifest).not.toHaveProperty("liftPrCaps");
+        expect(posted).toMatchObject({ event: "APPROVE" });
+        expect(spend.reserved.size).toBe(0);
+      });
+
+      it.each([undefined, "pr_runs"])(
+        "decides from the last decision's results when the cap leaves its checks batch out (last cap: %s)",
+        async (lastCapped) => {
+          // The head's checks batch didn't finish, so no result is kept: inconclusive.
+          const { h, checks, spend } = await overridden(PR_CAP, lastCapped, false);
+          const { prepared, posted } = await checked(h, 2, override);
+          expect(prepared.batches).toEqual([]);
+          expect(spend.reserved.size).toBe(0);
+          expect(spend.capped.size).toBe(0);
+          expect(posted).toMatchObject({ event: "APPROVE" });
+          expect(await checks.decided("acme/shop", 7)).toEqual([
+            expect.objectContaining({ headSha, result: "inconclusive", overridden: true }),
+          ]);
+        },
+      );
+
+      it("is a capped review past the PR's cap on a commit that isn't the last one reviewed", async () => {
+        const { h, spend } = await overridden(PR_CAP);
+        await fixElsewhere();
+        const { prepared, posted } = await checked(h, 2, override);
+        expect(prepared.batches).toEqual([]);
+        expect(posted).toMatchObject({ event: "COMMENT" });
+        expect(spend.capped.get(prepared.runId)).toBe("pr_runs");
+        const check = shadowRecords(h.objects, "check-run").at(-1);
+        expect(check).toMatchObject({ title: SPEND_CAP_TITLE });
+      });
+
+      it("keeps a command's rights once it takes one over", async () => {
+        const { h, spend } = await overridden(PR_CAP);
+        const command = { kind: "full_review", actor: "bob" } as const;
+        const taken = carrying(override, { command, labels: [] });
+        const { prepared, manifest } = await checked(h, 2, taken);
+        expect(manifest).toMatchObject({ liftPrCaps: true });
+        expect(spend.reserved.has(prepared.runId)).toBe(true);
+        expect(h.runs.pause).toMatchObject({ arms: [headSha], noted: [prepared.runId] });
+      });
     });
 
     it("keeps an approved head approved when a claims-only run's checks batch fails", async () => {
