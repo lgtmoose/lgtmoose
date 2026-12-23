@@ -14,6 +14,13 @@ export const NAME_RETRY_MS = 60_000;
 export const NAME_LOOKUPS_PER_MINUTE = 30;
 /** The longest a page waits. A lookup still running then can give its name to a later page. */
 export const NAME_WAIT_MS = 1_000;
+/** How long one lookup may take: longer than a page waits, so a slow answer isn't thrown away. */
+export const NAME_TIMEOUT_MS = 5_000;
+/**
+ * Slack's answers for an id it won't show the app. They are kept as long as a name is: asked again
+ * every minute, such ids could use up the lookups and leave none for the ids after them.
+ */
+const NOT_SHOWN = new Set(["channel_not_found", "user_not_found", "user_not_visible"]);
 
 interface NamesOptions {
   readonly now?: () => number;
@@ -40,6 +47,7 @@ export function createSlackNames(call: SlackCall, options: NamesOptions = {}): S
     try {
       entry.name = await readName(call, id);
     } catch (error) {
+      if (error instanceof SlackApiError && NOT_SHOWN.has(error.code)) return;
       entry.until = now() + NAME_RETRY_MS;
       console.warn(
         "coworker: couldn't read a name from Slack for the admin page",

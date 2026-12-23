@@ -5,6 +5,8 @@ import {
   NAME_LOOKUPS_PER_MINUTE,
   NAME_MAX_AGE_MS,
   NAME_RETRY_MS,
+  NAME_TIMEOUT_MS,
+  NAME_WAIT_MS,
 } from "./names.js";
 import { SlackApiError, type SlackCall } from "./web.js";
 
@@ -80,6 +82,24 @@ describe("createSlackNames (NIC-2221)", () => {
     now = NAME_RETRY_MS;
     await names(["U0ANA"]);
     expect(asked).toHaveLength(2);
+  });
+
+  it("doesn't let ids Slack won't show use up the lookups each minute", async () => {
+    let now = 0;
+    const { asked, call } = slack((id) => {
+      if (id.startsWith("C")) throw new SlackApiError("conversations.info", "channel_not_found");
+      return ANSWERS[id];
+    });
+    const names = createSlackNames(call, { now: () => now });
+    const ids = Array.from({ length: NAME_LOOKUPS_PER_MINUTE }, (_, i) => `C0GONE${i}`);
+    expect((await names([...ids, "U0ANA"])).size).toBe(0);
+    now = 60_000;
+    expect((await names([...ids, "U0ANA"])).get("U0ANA")).toBe("Ana & co");
+    expect(asked).toHaveLength(ids.length + 1);
+  });
+
+  it("gives a lookup longer than a page waits", () => {
+    expect(NAME_TIMEOUT_MS).toBeGreaterThan(NAME_WAIT_MS);
   });
 
   it("doesn't hold the page for a slow Slack, and has the name for a later page", async () => {
