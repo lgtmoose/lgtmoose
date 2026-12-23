@@ -164,7 +164,9 @@ export function sessionUser(request: AdminRequest, deps: AdminDeps): string | un
 
 async function showPage(request: AdminRequest, deps: AdminDeps): Promise<AdminResponse> {
   const userId = sessionUser(request, deps);
-  if (userId === undefined) return redirect(ADMIN_ROUTES.signIn);
+  if (userId === undefined) {
+    return isWritesFilter(request) ? filterNeedsSignIn() : redirect(ADMIN_ROUTES.signIn);
+  }
   if (!deps.admins.has(userId)) return refused(userId, [clearCookie(SESSION_COOKIE)]);
   if (request.query.get("tab") === "live") return showLive(request, deps, userId);
   if (request.query.get("tab") === "writes") return showWrites(request, deps, userId);
@@ -441,6 +443,20 @@ function sessionEnded(): AdminResponse {
     401,
     "Not changed",
     `<p>Your session has ended, so nothing was changed. Sign in, then try again.</p>${signInLink()}`,
+  );
+}
+
+/** Whether the request is the Writes tab's filter form, which always sends `source`. */
+function isWritesFilter({ query }: AdminRequest): boolean {
+  return query.get("tab") === "writes" && query.has("source");
+}
+
+/** The filter form's answer with no valid session: a page, for the reason above (NIC-2200). */
+function filterNeedsSignIn(): AdminResponse {
+  return page(
+    401,
+    "Session ended",
+    `<p>Your session has ended. Sign in, then filter the writes again.</p>${signInLink()}`,
   );
 }
 

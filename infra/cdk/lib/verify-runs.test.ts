@@ -3763,6 +3763,9 @@ describe("the verify workflow (NIC-1357)", () => {
       SetupTooLarge: SETUP_FAILURES.tooLarge,
       SetupCarrierFailed: SETUP_FAILURES.other,
     };
+    // Finish knows a failed setup command by this text (`SETUP_COMMAND_FAILED` in
+    // @lgtmoose/control), to say what `setup: auto` ran (NIC-1384).
+    expect(SETUP_FAILURES.failed).toBe("a setup command failed");
     for (const [name, reason] of Object.entries(reasons)) {
       expect(states[name], name).toEqual({
         Type: "Pass",

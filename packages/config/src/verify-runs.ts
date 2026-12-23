@@ -398,13 +398,25 @@ const startField = z
     "Commands that build and start the app, in order, each not blank. They run with /bin/sh in the base image that image names.",
   );
 
+const MAX_SETUP_COMMANDS = 20;
+
+/** What's wrong with a `setup`: a union's error replaces the list's own, so it says which command. */
+function setupError(setup: unknown): string {
+  if (!Array.isArray(setup)) return "use auto, or a list of commands";
+  const notText = setup.findIndex((command) => typeof command !== "string");
+  return notText === -1
+    ? `use at most ${MAX_SETUP_COMMANDS} commands`
+    : `command ${notText + 1} isn't text: put quotes around it, as YAML needs for one with ": " in it`;
+}
+
+/** `setup: auto` (NIC-1384), which prepare turns into one fixed command, or a list of commands. */
 const setupField = z
-  .array(commandSchema)
-  .min(1)
-  .max(20)
+  .union([z.literal("auto"), z.array(commandSchema).min(1).max(MAX_SETUP_COMMANDS)], {
+    error: ({ input }) => setupError(input),
+  })
   .optional()
   .describe(
-    "Commands that install the app's dependencies, in order, each not blank: at most 20. Before every run they run with /bin/sh in the base image, in a setup task of their own that reaches only the package registries and has no environment value. What they write to the checkout or the home directory reaches the run.",
+    "Commands that install the app's dependencies, in order, each not blank: at most 20. Or auto: one fixed install command, picked by the one lockfile at the repository's root (pnpm-lock.yaml, package-lock.json, uv.lock, requirements.txt or go.sum). Before every run they run with /bin/sh in the base image, in a setup task of their own that reaches only the package registries and has no environment value. What they write to the checkout or the home directory reaches the run.",
   );
 
 const imageField = imageNameSchema.describe(
@@ -535,7 +547,7 @@ const verifyAppSchema = z
       ),
     start: startField,
     setup: setupField.describe(
-      "This app's setup commands, in place of the top level's setup: 1 to 20, each not blank.",
+      "This app's setup commands, in place of the top level's setup: 1 to 20, each not blank, or auto. auto looks at the repository's root, not the app's folder.",
     ),
     image: imageNameSchema
       .optional()
@@ -631,8 +643,11 @@ export function usesVerifyApps(block: VerifyRunsBlock): block is VerifyAppsBlock
 export interface VerifyRunSetup {
   /** The name of the base image the commands run in (one of `verify.images`). */
   image: string;
-  /** `verify.setup`: commands the setup task runs before the run (NIC-1382). Left out: none. */
-  setup?: { commands: string[] };
+  /**
+   * `verify.setup`: commands the setup task runs before the run (NIC-1382), or `auto`, which
+   * prepare turns into one from the head's lockfile (NIC-1384). Left out: none.
+   */
+  setup?: { commands: string[] | "auto" };
   start: { commands: string[] };
   ready: { url: string } | { port: number };
   readyTimeoutMinutes: number;
@@ -685,11 +700,15 @@ export function verifyApps(block: VerifyRunsBlock): VerifyApp[] {
   });
 }
 
+function copySetup(setup: readonly string[] | "auto"): string[] | "auto" {
+  return setup === "auto" ? setup : [...setup];
+}
+
 /** An app's keys, with lists and the ready check copied. */
 function copyApp(app: VerifyAppConfig): VerifyAppConfig {
   return {
     image: app.image,
-    ...(app.setup === undefined ? {} : { setup: [...app.setup] }),
+    ...(app.setup === undefined ? {} : { setup: copySetup(app.setup) }),
     start: [...app.start],
     ready: "url" in app.ready ? { url: app.ready.url } : { port: app.ready.port },
     timeout_minutes: app.timeout_minutes,
@@ -702,7 +721,7 @@ function copyApp(app: VerifyAppConfig): VerifyAppConfig {
 export function verifyRunSetup(block: VerifyAppConfig): VerifyRunSetup {
   return {
     image: block.image,
-    ...(block.setup === undefined ? {} : { setup: { commands: [...block.setup] } }),
+    ...(block.setup === undefined ? {} : { setup: { commands: copySetup(block.setup) } }),
     start: { commands: [...block.start] },
     ready: "url" in block.ready ? { url: block.ready.url } : { port: block.ready.port },
     readyTimeoutMinutes: block.timeout_minutes,

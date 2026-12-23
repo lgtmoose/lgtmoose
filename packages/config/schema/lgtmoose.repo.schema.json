@@ -390,16 +390,24 @@
               "description": "Commands that build and start the app, in order, each not blank. They run with /bin/sh in the base image that image names."
             },
             "setup": {
-              "description": "Commands that install the app's dependencies, in order, each not blank: at most 20. Before every run they run with /bin/sh in the base image, in a setup task of their own that reaches only the package registries and has no environment value. What they write to the checkout or the home directory reaches the run.",
-              "minItems": 1,
-              "maxItems": 20,
-              "type": "array",
-              "items": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 2000,
-                "pattern": "\\S"
-              }
+              "description": "Commands that install the app's dependencies, in order, each not blank: at most 20. Or auto: one fixed install command, picked by the one lockfile at the repository's root (pnpm-lock.yaml, package-lock.json, uv.lock, requirements.txt or go.sum). Before every run they run with /bin/sh in the base image, in a setup task of their own that reaches only the package registries and has no environment value. What they write to the checkout or the home directory reaches the run.",
+              "anyOf": [
+                {
+                  "type": "string",
+                  "const": "auto"
+                },
+                {
+                  "minItems": 1,
+                  "maxItems": 20,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2000,
+                    "pattern": "\\S"
+                  }
+                }
+              ]
             },
             "image": {
               "type": "string",
@@ -530,16 +538,24 @@
                     "description": "Commands that build and start the app, in order, each not blank. They run with /bin/sh in the base image that image names."
                   },
                   "setup": {
-                    "description": "This app's setup commands, in place of the top level's setup: 1 to 20, each not blank.",
-                    "minItems": 1,
-                    "maxItems": 20,
-                    "type": "array",
-                    "items": {
-                      "type": "string",
-                      "minLength": 1,
-                      "maxLength": 2000,
-                      "pattern": "\\S"
-                    }
+                    "description": "This app's setup commands, in place of the top level's setup: 1 to 20, each not blank, or auto. auto looks at the repository's root, not the app's folder.",
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "const": "auto"
+                      },
+                      {
+                        "minItems": 1,
+                        "maxItems": 20,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 2000,
+                          "pattern": "\\S"
+                        }
+                      }
+                    ]
                   },
                   "image": {
                     "description": "This app's base image, in place of the top level's image.",
@@ -624,16 +640,24 @@
               "description": "The base image the start commands run in: the name of one of the deployment's verify.images, such as node24."
             },
             "setup": {
-              "description": "Commands that install the app's dependencies, in order, each not blank: at most 20. Before every run they run with /bin/sh in the base image, in a setup task of their own that reaches only the package registries and has no environment value. What they write to the checkout or the home directory reaches the run.",
-              "minItems": 1,
-              "maxItems": 20,
-              "type": "array",
-              "items": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 2000,
-                "pattern": "\\S"
-              }
+              "description": "Commands that install the app's dependencies, in order, each not blank: at most 20. Or auto: one fixed install command, picked by the one lockfile at the repository's root (pnpm-lock.yaml, package-lock.json, uv.lock, requirements.txt or go.sum). Before every run they run with /bin/sh in the base image, in a setup task of their own that reaches only the package registries and has no environment value. What they write to the checkout or the home directory reaches the run.",
+              "anyOf": [
+                {
+                  "type": "string",
+                  "const": "auto"
+                },
+                {
+                  "minItems": 1,
+                  "maxItems": 20,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2000,
+                    "pattern": "\\S"
+                  }
+                }
+              ]
             },
             "timeout_minutes": {
               "default": 10,

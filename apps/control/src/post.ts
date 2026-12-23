@@ -535,6 +535,8 @@ interface PostProgress {
    * before it was kept.
    */
   owesDismissal?: boolean;
+  /** Dismissing our earlier approvals was tried, for a run that leaves it to a person (NIC-2000). */
+  approvalsDismissed?: boolean;
   /**
    * What it decided, saved with its review: a retry once the PR's head has moved can't decide
    * again, and still owes the commit its result (NIC-2099). Missing in progress saved before it
@@ -582,6 +584,7 @@ const postProgressSchema = z.object({
   reviewId: z.number().int().positive().optional(),
   quiet: z.boolean().optional(),
   owesDismissal: z.boolean().optional(),
+  approvalsDismissed: z.boolean().optional(),
   // Unreadable (another version's), it counts as missing: the check run then never passes.
   decided: decidedSchema.optional().catch(undefined),
   escalations: z.array(escalationReplySchema).optional(),
@@ -3677,6 +3680,36 @@ async function postRun(
       });
     }
   };
+  /**
+   * Our earlier approvals, dismissed once this run's review leaves the approval to a person
+   * (NIC-2000). A quiet run goes by the PR's last review, which said the same. Best effort, as
+   * `dismissStaleRequest`: a retry dismisses what's left. Not once a newer run approves: at the
+   * same head, it may count on an approval from before.
+   */
+  const dismissApprovals = async () => {
+    try {
+      if (
+        (await deps.runs.newerRunPosted(run)) &&
+        (await deps.runs.getRun(runId))?.lastReviewEvent === "APPROVE"
+      ) {
+        deps.log("our earlier approval left as it is: a newer run approves", { runId });
+        return;
+      }
+      const leftToPerson = quiet ? run.lastReviewId : progress.reviewId;
+      const dismissed = await poster.dismissApprovals(pull, leftToPerson);
+      if (dismissed.length > 0) {
+        deps.log("dismissed our earlier approval", { runId, reviews: dismissed });
+      }
+    } catch (error) {
+      deps.log("our earlier approval not dismissed", {
+        runId,
+        ...(error instanceof DismissalError
+          ? { dismissed: error.dismissed, failed: error.failed }
+          : {}),
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
   try {
     // The fixes the review counted stay open: should this attempt die too, the failure path
     // mustn't pass the commit on what the review said (NIC-2106).
@@ -3714,7 +3747,11 @@ async function postRun(
         manifest.requested === undefined && manifest.fullForApproval !== true
           ? coveringReviews(await headReviews(), report.complete)
           : [];
+      const leavesToPerson = decision.holds.includes("human_approval_required");
       for (const review of coverable) {
+        // Nor is a run that leaves the approval to a person by our approval of the head, standing
+        // or dismissed (NIC-2000): its summary and label say LGTMoose approved.
+        if (leavesToPerson && ["APPROVED", "DISMISSED"].includes(review.state)) continue;
         if (await finishedHead(review.marker)) {
           coveredBy = review.marker;
           break;
@@ -3780,6 +3817,16 @@ async function postRun(
     ) {
       await dismissStaleRequest();
       progress.owesDismissal = false;
+      await save();
+    }
+    // By what the review said: a retry once the head has moved can't decide again.
+    if (
+      progress.coveredBy === undefined &&
+      progress.approvalsDismissed !== true &&
+      (progress.decided ?? decision).holds.includes("human_approval_required")
+    ) {
+      await dismissApprovals();
+      progress.approvalsDismissed = true;
       await save();
     }
     // The recheck's fixes, closed now that this attempt holds the claims (and the run counts,
