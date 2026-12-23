@@ -130,7 +130,8 @@ export interface TurnOutcome {
   readonly usage: TurnUsage;
   /**
    * The most a request the turn cut short, or that failed, can have cost (NIC-2087): its usage never
-   * arrived. 0 when every request was answered.
+   * arrived. 0 when every request was answered. A request the client sent again after a lost
+   * connection counts once.
    */
   readonly unansweredUsd: number;
   /** The conversation as the model saw it, with its replies appended unchanged. */
