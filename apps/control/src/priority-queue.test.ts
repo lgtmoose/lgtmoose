@@ -791,6 +791,11 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
         started
           .map(({ input }) => input as DispatchJob & { carriedLabels?: unknown })
           .filter(({ headSha }) => headSha !== head);
+      const stopAllAsEnded = async () => {
+        for (const { name } of started) {
+          await deps.executions.stop(deps.executions.arnOf(name), "ended");
+        }
+      };
       const finish = async () => {
         const runs = drizzleRunStore(db, now, TENANT_K);
         for (const { name, input } of started) {
@@ -857,6 +862,29 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
         expect(started).toHaveLength(2);
         expect(reviewed()).toMatchObject([{ headSha: next(), actor: "carol" }]);
         expect(reviewed()[0]).not.toHaveProperty("requested");
+      });
+
+      it("leaves it with that push when the entry's run then ends as superseded (NIC-2193)", async () => {
+        await dispatch(deps, fullReview());
+        await capacity(10);
+        await beforeRecord(() => dispatch(deps, push()));
+        const old = started.find(({ input }) => (input as DispatchJob).headSha === head)!;
+        const executionArn = deps.executions.arnOf(old.name);
+        const runs = drizzleRunStore(db, now, TENANT_K);
+        const { runId } = await runs.startRun({
+          installationId: 990,
+          repo: "acme/app",
+          number: prNumber,
+          author: "alice",
+          headSha: head,
+          baseSha: "0".repeat(40),
+          executionArn,
+        });
+        await runs.supersedeRun(runId);
+        await stopAllAsEnded();
+        expect(await store(TENANT_K).supersededUnplanned(executionArn)).toBe(true);
+        await dispatch(deps, later());
+        expect(reviewed().map(({ requested }) => requested)).toEqual(["full_review", undefined]);
       });
 
       it("hands it to the next push while the first one's review runs", async () => {
