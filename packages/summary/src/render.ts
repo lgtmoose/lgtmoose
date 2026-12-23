@@ -637,6 +637,11 @@ function countsOf(findings: readonly Finding[]): FindingCounts {
   return counts;
 }
 
+/** What follows a decision's one reason when the summary gives others: " (and 2 more reasons)". */
+export function moreReasonsText(others: number): string {
+  return others === 0 ? "" : ` (and ${count(others, "more reason")})`;
+}
+
 /** "2 of 42 files" when the PR's total is known, else "2 files". */
 function filesOf(read: number, total: number | undefined): string {
   return total === undefined ? count(read, "file") : `${read} of ${count(total, "file")}`;
@@ -668,14 +673,20 @@ function coverageText(
  * The one line that leads the summary and the review body (NIC-1639): the decision, the open
  * findings by severity, and what the run covered, such as
  * "**Approved** · no open findings · reviewed the changes since `abc1234` (2 of 42 files)".
+ *
+ * With `reason` (NIC-2089), for the review body only, that comes before the counts, or instead
+ * of "no open findings", escaped as the summary's list of reasons is.
  */
 export function renderHeadline(
   input: Pick<SummaryInput, "decision" | "findings" | "files" | "coverage" | "notReviewed">,
+  reason?: { text: string | MoneyReason; others: number },
 ): string {
-  const parts = [
-    `**${EVENT_TEXT[input.decision.event]}**`,
-    openFindingsText(countsOf(input.findings)),
-  ];
+  const parts = [`**${EVENT_TEXT[input.decision.event]}**`];
+  if (reason !== undefined)
+    parts.push(`${reasonText(reason.text)}${moreReasonsText(reason.others)}`);
+  if (reason === undefined || input.findings.length > 0) {
+    parts.push(openFindingsText(countsOf(input.findings)));
+  }
   const notReviewed = notReviewedOf(input).size;
   if (input.coverage !== undefined) {
     parts.push(coverageText(input.coverage, input.files, notReviewed));
