@@ -1928,7 +1928,7 @@ async function prepareRun(
   // post records what it found and makes the decision again.
   let claimsOnly = job.claimsOnly === true && !conversationOnly;
   // An override's decision (NIC-2197) lifts no spend cap, but needs no batch: past one, it's still
-  // made. Only a tenant's budget stops it.
+  // made. A tenant's budget turns it away when that's the cap found below, before the clone.
   const overrideOnly = claimsOnly && job.overrideDecision === true;
   let posts: "all" | "comment" | "none" = "all";
   if (answersOnly) posts = "none";

@@ -69,7 +69,7 @@ import {
 import { presignBatch } from "./presign.js";
 import { s3ArtifactStore } from "./s3-store.js";
 import { CHECK_SPEND_CAP_NOTE, memoryNamedCheckStore } from "./named-checks.js";
-import { settleStaleSpend, type SpendSnapshot, type SpendStore } from "./spend.js";
+import { SPEND_CAP_TITLE, settleStaleSpend, type SpendSnapshot, type SpendStore } from "./spend.js";
 import { POST_FAILED, PREPARE_FAILED, runCommand, type StepDeps } from "./run.js";
 import { planVerification } from "./verify.js";
 
@@ -7955,6 +7955,17 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
           ]);
         },
       );
+
+      it("is a capped review past the PR's cap on a commit that isn't the last one reviewed", async () => {
+        const { h, spend } = await overridden(PR_CAP);
+        await fixElsewhere();
+        const { prepared, posted } = await checked(h, 2, override);
+        expect(prepared.batches).toEqual([]);
+        expect(posted).toMatchObject({ event: "COMMENT" });
+        expect(spend.capped.get(prepared.runId)).toBe("pr_runs");
+        const check = shadowRecords(h.objects, "check-run").at(-1);
+        expect(check).toMatchObject({ title: SPEND_CAP_TITLE });
+      });
 
       it("keeps a command's rights once it takes one over", async () => {
         const { h, spend } = await overridden(PR_CAP);
