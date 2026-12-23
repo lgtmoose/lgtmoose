@@ -275,6 +275,15 @@ export function carrying<T extends WorkflowJob>(job: T, carried: Carried): T {
   if (carried.fullForApproval === true) next.fullForApproval = true;
   return next;
 }
+
+/**
+ * The event time of a job no webhook sent: older than any of the PR's events. The dispatcher takes
+ * a review asked for then as a late command: it runs on the PR's newest recorded head, and never
+ * stops or outdates a push's review. For a verify run's decision (NIC-1396) and onboarding's
+ * sample review (NIC-2150).
+ */
+export const BEFORE_ANY_EVENT = new Date(0).toISOString();
+
 export function parseJob(text: string | undefined): WorkflowJob {
   if (text === undefined || text.trim() === "") throw new Error("LGTMOOSE_JOB is not set.");
   return workflowJobSchema.parse(JSON.parse(text));

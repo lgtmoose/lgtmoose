@@ -396,6 +396,8 @@ describe("Cloud onboarding wizard API & OAuth continuity (NIC-1557)", () => {
       kind: "pr_updated",
       requested: "full_review",
       actor: "alice",
+      // Older than any push, so it stops none (NIC-2150).
+      eventAt: "1970-01-01T00:00:00.000Z",
     });
   });
 
