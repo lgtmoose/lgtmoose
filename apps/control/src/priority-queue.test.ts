@@ -7,6 +7,7 @@ import {
   priorityReviewQueue,
   pullRequests,
   tenantPoolAllowances,
+  tenantPoolSubUsage,
   tenants,
   tryAcquirePoolDispatchSlot,
   upsertTenantPoolAllowance,
@@ -809,6 +810,212 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
         await capacity(10);
         await drain();
         expect(inputs()).toEqual([expect.objectContaining({ ...runs, ...bug })]);
+      });
+    });
+
+    describe("a command whose asker is at their daily limit (NIC-2126)", () => {
+      const at = () => ({ headSha: next(), eventAt: "2026-12-11T15:00:03Z" });
+      const label = () =>
+        job("label", { kind: "pr_labeled", label: "bug", actor: "dave", ...at() });
+      const zoe = () => job("zoe", { requested: "review", actor: "zoe", ...at() });
+      const full = () => ({ ...fullReview(), headSha: next(), eventAt: "2026-12-11T15:00:01Z" });
+      const review = () => ({ ...full(), requested: "review" as const });
+      const daily = (perPersonDailyLimit: number | null, burstBucketAvailable = 10) =>
+        upsertTenantPoolAllowance(db as unknown as Database, {
+          tenantId: TENANT_K,
+          now: now(),
+          monthlyUnitsLimit: 100,
+          burstBucketCapacity: 50,
+          burstBucketAvailable,
+          maxConcurrentRuns: 50,
+          perPersonDailyLimit,
+        });
+      const spend = (actor: string) =>
+        withTenant(db as unknown as Database, TENANT_K, (tx) =>
+          tx.insert(tenantPoolSubUsage).values({
+            tenantId: TENANT_K,
+            usageDay: "2026-12-11",
+            scopeKind: "person",
+            scopeKey: actor,
+            unitsUsed: "5.0000",
+          }),
+        );
+      const clear = () =>
+        withTenant(db as unknown as Database, TENANT_K, (tx) =>
+          tx.delete(tenantPoolSubUsage).where(eq(tenantPoolSubUsage.tenantId, TENANT_K)),
+        );
+      // Bob has spent the day's units; everyone else has some left.
+      beforeEach(async () => {
+        await clear();
+        await spend("bob");
+        await daily(5, 0);
+      });
+      afterEach(async () => {
+        await clear();
+        await daily(null);
+      });
+
+      const others: [string, () => DispatchJob, () => DispatchJob, object][] = [
+        ["a push after a full review", fullReview, push, { actor: "carol" }],
+        [
+          "a push after a review",
+          () => job("full", { requested: "review", actor: "bob" }),
+          push,
+          { actor: "carol" },
+        ],
+        ["a review after a full review", full, zoe, { actor: "zoe", requested: "review" }],
+        ["a full review after a queued push", push, full, { actor: "carol" }],
+        ["a review after a queued push", push, review, { actor: "carol" }],
+      ];
+      it.each(others.flatMap((row) => [5, 0].map((units) => [...row, units] as const)))(
+        "runs the other person's job alone, as theirs: %s",
+        async (_, first, second, theirs, units) => {
+          await dispatch(deps, first());
+          await daily(5, units);
+          await dispatch(deps, second());
+          await dispatch(deps, second());
+          await daily(5);
+          await drain();
+          // The limit resets: nothing is left of the command.
+          await daily(null);
+          await dispatch(deps, first());
+          await dispatch(deps, second());
+          await drain();
+          expect(inputs()).toEqual([expect.objectContaining({ headSha: next(), ...theirs })]);
+          if (theirs === others[0]![3]) expect(inputs()[0]).not.toHaveProperty("requested");
+        },
+      );
+
+      it.each([
+        ["full review", full, 5],
+        ["full review", full, 0],
+        ["review", review, 5],
+        ["review", review, 0],
+      ])(
+        "runs a label as its own, and keeps the %s for when the limit resets",
+        async (_, command, units) => {
+          for (const after of [false, true]) {
+            started.length = 0;
+            const suffix = String(after);
+            const asked = { ...command(), deliveryId: `asked-${suffix}` };
+            const added = { ...label(), deliveryId: `added-${suffix}` };
+            await daily(5, 0);
+            await dispatch(deps, after ? added : asked);
+            await daily(5, units);
+            await dispatch(deps, after ? { ...asked, eventAt: added.eventAt } : added);
+            await dispatch(deps, after ? { ...asked, eventAt: added.eventAt } : added);
+            await daily(5);
+            await drain();
+            expect(ran()).toEqual([added.deliveryId]);
+            expect(await rows()).toMatchObject([{ actor: "bob", lane: 1 }]);
+            await daily(null);
+            await drain();
+            await dispatch(deps, added);
+            await drain();
+            expect(ran()).toEqual([added.deliveryId, asked.deliveryId]);
+            for (const { name } of started)
+              await deps.executions.stop(deps.executions.arnOf(name), "done");
+            await withTenant(db as unknown as Database, TENANT_K, (tx) =>
+              tx.delete(dispatchedExecutions).where(eq(dispatchedExecutions.tenantId, TENANT_K)),
+            );
+          }
+        },
+      );
+
+      const third = () =>
+        push({
+          headSha: head.replace(/^b/, "d"),
+          deliveryId: `third-${prNumber}`,
+          eventAt: "2026-12-11T15:00:04Z",
+        });
+
+      it("runs the newest of several queued pushes as itself", async () => {
+        await dispatch(deps, fullReview());
+        await dispatch(deps, push());
+        await dispatch(deps, third());
+        await daily(5);
+        await drain();
+        await daily(null);
+        await drain();
+        expect(ran()).toEqual([`third-${prNumber}`]);
+        expect(inputs()).toMatchObject([{ actor: "carol" }]);
+      });
+
+      it("runs the command on the newest commit when the limit resets between two pushes", async () => {
+        await dispatch(deps, fullReview());
+        await dispatch(deps, push());
+        await daily(null);
+        await dispatch(deps, third());
+        await drain();
+        expect(inputs()).toEqual([
+          expect.objectContaining({
+            headSha: third().headSha,
+            requested: "full_review",
+            actor: "bob",
+          }),
+        ]);
+      });
+
+      it("doesn't carry the command on once a push started without it", async () => {
+        await dispatch(deps, fullReview());
+        await daily(5);
+        await dispatch(deps, push());
+        await daily(null);
+        await dispatch(deps, third());
+        await drain();
+        expect(ran()).toEqual([`next-${prNumber}`, `third-${prNumber}`]);
+        expect(inputs()[1]).not.toHaveProperty("requested");
+      });
+
+      it("starts a push that stops the asker's running review", async () => {
+        await daily(null);
+        await dispatch(deps, fullReview());
+        await daily(5);
+        await dispatch(deps, push());
+        expect(ran()).toEqual([`full-${prNumber}`, `next-${prNumber}`]);
+        expect(inputs()[1]).toMatchObject({ actor: "carol" });
+        expect(inputs()[1]).not.toHaveProperty("requested");
+      });
+
+      it.each([full, review])("leaves another person's push running", async (command) => {
+        await daily(5);
+        await dispatch(deps, push());
+        await dispatch(deps, { ...command(), eventAt: at().eventAt });
+        expect(await deps.executions.status(deps.executions.arnOf(started[0]!.name))).toBe(
+          "RUNNING",
+        );
+        expect(await rows()).toMatchObject([{ actor: "bob" }]);
+      });
+
+      it("keeps the asker's own push and the PR's wait for their limit", async () => {
+        await dispatch(deps, fullReview());
+        await daily(5);
+        await dispatch(deps, push({ actor: "Bob" }));
+        await drain();
+        expect(ran()).toEqual([]);
+        await daily(null);
+        await drain();
+        expect(inputs()).toMatchObject([{ requested: "full_review", headSha: next() }]);
+      });
+
+      it("answers replies queued before, and keeps the command", async () => {
+        await dispatch(deps, job("replies", { requested: "replies", actor: "zoe" }));
+        await dispatch(deps, fullReview());
+        await daily(5);
+        await drain();
+        expect(ran()).toEqual([`replies-${prNumber}`]);
+        await daily(null);
+        await drain();
+        expect(ran()).toEqual([`replies-${prNumber}`, `full-${prNumber}`]);
+      });
+
+      it("counts the other person's job toward their own limit", async () => {
+        await spend("carol");
+        await dispatch(deps, fullReview());
+        await daily(5);
+        await dispatch(deps, push());
+        await drain();
+        expect(ran()).toEqual([]);
       });
     });
   });

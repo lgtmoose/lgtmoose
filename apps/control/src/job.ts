@@ -275,6 +275,15 @@ export function carrying<T extends WorkflowJob>(job: T, carried: Carried): T {
   if (carried.fullForApproval === true) next.fullForApproval = true;
   return next;
 }
+
+/**
+ * Whether a command stays queued when `own`, someone else's job, starts in its place while its
+ * asker is at their daily limit (NIC-2126): a run for a label, replies or `explain` may review
+ * nothing.
+ */
+export const keepsCommand = ({ job }: { job: Pick<WorkflowJob, "kind" | "requested"> }): boolean =>
+  job.requested === "replies" || job.requested === "explain" || job.kind === "pr_labeled";
+
 export function parseJob(text: string | undefined): WorkflowJob {
   if (text === undefined || text.trim() === "") throw new Error("LGTMOOSE_JOB is not set.");
   return workflowJobSchema.parse(JSON.parse(text));

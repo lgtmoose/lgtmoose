@@ -1483,6 +1483,18 @@ export async function enqueuePriorityReview(
 }
 
 /**
+ * What an entry's payload may hold under `__own` (NIC-2126): someone else's job that the entry
+ * stands for too, started in its place, as theirs, while the entry's actor is at the daily limit per
+ * person. The entry ends then, unless `keep`: it's queued again, without this.
+ */
+export interface OwnQueuedJob {
+  actor: string;
+  units: number;
+  keep: boolean;
+  payload: Record<string, unknown>;
+}
+
+/**
  * Drains queued items for a tenant in strict 4-lane / FIFO order (`lane ASC, seq ASC`).
  * Repo/person daily sub-limits skip only the blocked scope so unrelated PRs/authors keep moving.
  */
@@ -1534,18 +1546,26 @@ export async function drainPriorityQueue(
       const units = roundUnits(Number(candidate.estimatedUnits));
       const currentGlobalActive =
         globalActiveRuns === undefined ? undefined : globalActiveRuns + dispatched.length;
-      const slot = await acquirePoolDispatchSlotInTx(tx, {
-        tenantId,
-        repo: candidate.repo,
-        actor: candidate.actor,
-        units,
-        now,
-        ...(activeCountOverride === undefined ? {} : { activeRunsOverride: activeCountOverride }),
-        ...(currentGlobalActive === undefined ? {} : { globalActiveRuns: currentGlobalActive }),
-        ...(input.maxGlobalConcurrentRuns === undefined
-          ? {}
-          : { maxGlobalConcurrentRuns: input.maxGlobalConcurrentRuns }),
-      });
+      const acquire = (actor: string, units: number) =>
+        acquirePoolDispatchSlotInTx(tx, {
+          tenantId,
+          repo: candidate.repo,
+          actor,
+          units,
+          now,
+          ...(activeCountOverride === undefined ? {} : { activeRunsOverride: activeCountOverride }),
+          ...(currentGlobalActive === undefined ? {} : { globalActiveRuns: currentGlobalActive }),
+          ...(input.maxGlobalConcurrentRuns === undefined
+            ? {}
+            : { maxGlobalConcurrentRuns: input.maxGlobalConcurrentRuns }),
+        });
+      const { __own, ...payload } = candidate.jobPayload;
+      let own: OwnQueuedJob | undefined;
+      let slot = await acquire(candidate.actor, units);
+      if (!slot.acquired && slot.reason === "person_daily_limit" && __own !== undefined) {
+        own = __own as OwnQueuedJob;
+        slot = await acquire(own.actor, own.units);
+      }
 
       if (!slot.acquired) {
         blockedReason ??= slot.reason;
@@ -1567,8 +1587,18 @@ export async function drainPriorityQueue(
         })
         .where(eq(priorityReviewQueue.id, candidate.id))
         .returning();
+      if (own?.keep === true) {
+        const again: typeof priorityReviewQueue.$inferInsert = {
+          ...candidate,
+          jobPayload: payload,
+        };
+        delete again.id;
+        delete again.seq;
+        await tx.insert(priorityReviewQueue).values(again);
+      }
+      const entry = marked ?? candidate;
       dispatched.push({
-        entry: marked ?? candidate,
+        entry: own === undefined ? entry : { ...entry, actor: own.actor, jobPayload: own.payload },
         reservedUnits: slot.reservedUnits,
         overageReservedUnits: slot.overageReservedUnits,
       });

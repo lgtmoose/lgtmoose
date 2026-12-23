@@ -233,6 +233,7 @@ export {
   type AcquirePoolSlotResult,
   type PoolAllowanceConfig,
   type PoolAllowanceSnapshot,
+  type OwnQueuedJob,
   type PoolDeferralReason,
   type PriorityLane,
   type PriorityLaneLabel,
