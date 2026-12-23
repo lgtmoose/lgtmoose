@@ -42,7 +42,7 @@ main{max-width:1120px;margin:0 auto;padding:32px 20px 64px}
 .panel.is-warn{border-color:var(--warn)}
 .panel.is-warn h2::before{background:var(--warn)}
 .note{padding:12px 16px;border:1px solid var(--line-strong);border-radius:8px;margin:0 0 16px;max-width:none}
-button,.button{display:inline-block;min-height:40px;padding:8px 16px;border:1px solid var(--line-strong);border-radius:8px;background:var(--surface);color:var(--ink);font:600 14px/22px inherit;font-family:inherit;text-decoration:none;cursor:pointer}
+button,.button{display:inline-block;min-height:40px;padding:8px 16px;border:1px solid var(--line-strong);border-radius:8px;background:var(--surface);color:var(--ink);font-family:inherit;font-size:14px;font-weight:600;line-height:22px;text-decoration:none;cursor:pointer}
 button:hover,.button:hover{border-color:var(--ink)}
 .main{background:var(--brand);border-color:var(--brand);color:var(--on-brand)}
 .who button{min-height:32px;padding:4px 12px;font-size:13px}
@@ -85,9 +85,10 @@ thead th{border-top:0;background:var(--raised);color:var(--muted);font-size:13px
 .pill.bad{color:var(--bad)}
 .filters{display:flex;flex-wrap:wrap;align-items:flex-end;gap:12px;margin:0 0 16px}
 label{color:var(--muted);font-size:13px}
-input,select{display:block;margin-top:4px;min-height:40px;width:220px;max-width:100%;padding:8px 10px;border:1px solid var(--line-strong);border-radius:8px;background:var(--surface);color:var(--ink);font:16px inherit;font-family:inherit}
+input,select{display:block;margin-top:4px;min-height:40px;width:220px;max-width:100%;padding:8px 10px;border:1px solid var(--line-strong);border-radius:8px;background:var(--surface);color:var(--ink);font-family:inherit;font-size:16px}
 details{margin:24px 0 16px;color:var(--muted);font-size:14px}
 summary{cursor:pointer;color:var(--ink);font-weight:600;padding:8px 0}
+@media (max-width:1080px){.stack thead{display:none}.stack tr{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px 16px;padding:12px 14px;border-top:1px solid var(--line)}.stack tr:first-child{border-top:0}.stack tr.calls{border-top:0;padding-top:0}.stack td{border:0;padding:0;text-align:left;white-space:normal;min-width:0}.stack td::before{content:attr(data-l);display:block;color:var(--muted);font-size:12px}.stack td:empty{display:none}.stack .title,.stack .calls td{grid-column:1/-1}}
 `;
 
 /** A tone a pill, or the monthly meter, takes. The words beside it always say the same. */
@@ -113,9 +114,18 @@ export function tiles(
   return `<dl class="tiles">${items.join("")}</dl>`;
 }
 
-/** A table in its own box, which scrolls sideways when the page is too narrow. HTML in, not text. */
-export function table(label: string, headHtml: string, rowsHtml: readonly string[]): string {
-  return `<div class="scroll" role="region" aria-label="${escapeHtml(label)}" tabindex="0"><table><thead><tr>${headHtml}</tr></thead><tbody>${rowsHtml.join("")}</tbody></table></div>`;
+/**
+ * A table in its own box, which scrolls sideways when the page is too narrow. With `stack`, a narrow
+ * page shows each row as a block of cells instead, each under its `data-l`, so there is nothing to
+ * scroll: a reload of the Live tab would scroll the box back. HTML in, not text.
+ */
+export function table(
+  label: string,
+  headHtml: string,
+  rowsHtml: readonly string[],
+  stack = false,
+): string {
+  return `<div class="${stack ? "scroll stack" : "scroll"}" role="region" aria-label="${escapeHtml(label)}" tabindex="0"><table><thead><tr>${headHtml}</tr></thead><tbody>${rowsHtml.join("")}</tbody></table></div>`;
 }
 
 export interface PageParts {

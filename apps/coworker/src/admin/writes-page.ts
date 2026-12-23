@@ -152,12 +152,13 @@ function filterForm(view: WritesView): string {
 function rowsTable(rows: readonly WriteRow[]): string {
   const body = rows.map(
     (row) =>
-      `<tr><td class="t">${time(row.heldAt)}</td><td>${row.askerId === null ? `<em>${FORGOTTEN_ASKER}</em>` : `<code>${escapeHtml(row.askerId)}</code>`}</td><td><code>${escapeHtml(row.tool)}</code></td><td class="title">${escapeHtml(row.title)}</td><td>${pill(row.outcome, OUTCOME_TONE[row.outcome])}${row.failure === null ? "" : ` (<code>${escapeHtml(row.failure)}</code>)`}</td><td>${row.decidedBy === null ? "" : `<code>${escapeHtml(row.decidedBy)}</code>`}${row.decidedAt === null ? "" : ` at <span class="t">${time(row.decidedAt)}</span>`}</td><td>${row.finishedAt === null ? "" : time(row.finishedAt)}</td></tr>`,
+      `<tr><td data-l="Held (UTC)" class="t">${time(row.heldAt)}</td><td data-l="Asked by">${row.askerId === null ? `<em>${FORGOTTEN_ASKER}</em>` : `<code>${escapeHtml(row.askerId)}</code>`}</td><td data-l="Tool"><code>${escapeHtml(row.tool)}</code></td><td data-l="Title" class="title">${escapeHtml(row.title)}</td><td data-l="Outcome">${pill(row.outcome, OUTCOME_TONE[row.outcome])}${row.failure === null ? "" : ` (<code>${escapeHtml(row.failure)}</code>)`}</td><td data-l="Decided (UTC)">${row.decidedBy === null ? "" : `<code>${escapeHtml(row.decidedBy)}</code>`}${row.decidedAt === null ? "" : ` at <span class="t">${time(row.decidedAt)}</span>`}</td><td data-l="Finished (UTC)">${row.finishedAt === null ? "" : time(row.finishedAt)}</td></tr>`,
   );
   return table(
     "Writes",
     "<th>Held (UTC)</th><th>Asked by</th><th>Tool</th><th>Title</th><th>Outcome</th><th>Decided (UTC)</th><th>Finished (UTC)</th>",
     body,
+    true,
   );
 }
 

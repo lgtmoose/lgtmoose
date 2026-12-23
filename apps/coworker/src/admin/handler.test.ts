@@ -634,7 +634,7 @@ describe("handleAdmin", () => {
       };
       const w = writes({ read: vi.fn(async () => ({ rows: [row], truncated: false })) });
       const page = await handleAdmin(tab(session("U0ADMIN")), deps({ writes: w }));
-      expect(page.body).toContain("<td><em>a forgotten person</em></td>");
+      expect(page.body).toContain('<td data-l="Asked by"><em>a forgotten person</em></td>');
       expect(page.body).toContain("forgotten</span> the asker was forgotten before it ended");
       const csv = await handleAdmin(
         tab(session("U0ADMIN"), "tab=writes&format=csv"),

@@ -120,15 +120,15 @@ function turnTable(turns: readonly LiveTurn[], view: LiveView, open: boolean): s
         : usd(turn.costUsd);
     return [
       "<tr>",
-      `<td>${escapeHtml(turn.id)}</td>`,
-      `<td><code>${escapeHtml(turn.channelId)}</code></td>`,
-      `<td><code>${escapeHtml(turn.userId)}</code></td>`,
-      `<td>${stateText(turn, view.maxAttempts)}</td>`,
-      `<td class="t">${time(turn.enqueuedAt)}</td>`,
-      `<td class="n">${secs(turn.waitedSeconds)}</td>`,
-      `<td class="n">${open && ran !== "" ? `${ran} / ${caps.maxSeconds}s` : ran}</td>`,
-      `<td class="n">${open ? `${turn.latestCalls} / ${caps.maxToolCalls}` : turn.calls.length}</td>`,
-      `<td class="n">${spend}${open ? "" : ` / ${usd(caps.maxCostUsd)}`}</td>`,
+      `<td data-l="Turn">${escapeHtml(turn.id)}</td>`,
+      `<td data-l="Channel"><code>${escapeHtml(turn.channelId)}</code></td>`,
+      `<td data-l="Asker"><code>${escapeHtml(turn.userId)}</code></td>`,
+      `<td data-l="State">${stateText(turn, view.maxAttempts)}</td>`,
+      `<td data-l="Queued (UTC)" class="t">${time(turn.enqueuedAt)}</td>`,
+      `<td data-l="Waited" class="n">${secs(turn.waitedSeconds)}</td>`,
+      `<td data-l="Ran" class="n">${open && ran !== "" ? `${ran} / ${caps.maxSeconds}s` : ran}</td>`,
+      `<td data-l="Tool calls" class="n">${open ? `${turn.latestCalls} / ${caps.maxToolCalls}` : turn.calls.length}</td>`,
+      `<td data-l="Spend" class="n">${spend}${open ? "" : ` / ${usd(caps.maxCostUsd)}`}</td>`,
       "</tr>",
       callsHtml(turn),
     ].join("");
@@ -137,6 +137,7 @@ function turnTable(turns: readonly LiveTurn[], view: LiveView, open: boolean): s
     open ? "Turns queued and running" : "Turns finished",
     `<th>Turn</th><th>Channel</th><th>Asker</th><th>State</th><th>Queued (UTC)</th><th class="n">Waited</th><th class="n">Ran</th><th class="n">Tool calls</th><th class="n">Spend</th>`,
     rows,
+    true,
   );
 }
 
