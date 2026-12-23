@@ -20,9 +20,10 @@ import {
   type SignedInPerson,
   type SlackClient,
 } from "./slack-sign-in.js";
+import { headingHtml, pageHtml } from "./layout.js";
 import { liveHtml } from "./live-page.js";
 import type { LiveView } from "./live.js";
-import { USAGE_STYLES, usageHtml } from "./usage-page.js";
+import { usageHtml } from "./usage-page.js";
 import { WRITES_TAB, writesCsv, writesHtml } from "./writes-page.js";
 import { WRITES_TAB_DAYS, writesFilter, type WriteRow, type WritesFilter } from "./writes.js";
 
@@ -179,7 +180,7 @@ async function showPage(request: AdminRequest, deps: AdminDeps): Promise<AdminRe
     console.error("coworker: the admin page couldn't read the switch", errorText(state.reason));
     return page(
       500,
-      "Coworker usage",
+      "Usage",
       "<p>The switch couldn't be read. Try again shortly, or use <code>/coworker pause</code> in Slack.</p>",
     );
   }
@@ -195,8 +196,10 @@ async function showPage(request: AdminRequest, deps: AdminDeps): Promise<AdminRe
   const notice = noticeHtml(request.query.get("done"), paused !== undefined);
   return page(
     200,
-    "Coworker usage",
-    `${tabsHtml("usage")}<p>Signed in as <code>${escapeHtml(userId)}</code>.</p>${notice}${switchHtml(paused)}${usage}${signOutForm()}`,
+    "Usage",
+    `${headingHtml("Usage")}${notice}${switchHtml(paused)}${usage}`,
+    [],
+    headerHtml("usage", userId),
   );
 }
 
@@ -215,8 +218,8 @@ async function showLive(
   const [view, state] = await Promise.allSettled([deps.live(now), deps.pauseSwitch.state()]);
   const refresh = request.query.get("refresh") !== "off";
   const controls = refresh
-    ? `<p>Reloads every ${LIVE_REFRESH_SECONDS} seconds. <a href="${LIVE_TAB}">Reload now</a> · <a href="${LIVE_TAB}&amp;refresh=off">Stop reloading</a></p>`
-    : `<p><a href="${LIVE_TAB}&amp;refresh=off">Reload now</a> · <a href="${LIVE_TAB}">Reload every ${LIVE_REFRESH_SECONDS} seconds</a></p>`;
+    ? `<p class="quiet">Reloads every ${LIVE_REFRESH_SECONDS} seconds. <a href="${LIVE_TAB}">Reload now</a> · <a href="${LIVE_TAB}&amp;refresh=off">Stop reloading</a></p>`
+    : `<p class="quiet"><a href="${LIVE_TAB}&amp;refresh=off">Reload now</a> · <a href="${LIVE_TAB}">Reload every ${LIVE_REFRESH_SECONDS} seconds</a></p>`;
   let body: string;
   if (view.status === "fulfilled" && state.status === "fulfilled") {
     body = liveHtml(view.value, state.value);
@@ -233,9 +236,10 @@ async function showLive(
   }
   return page(
     200,
-    "Coworker live",
-    `${tabsHtml("live")}<p>Signed in as <code>${escapeHtml(userId)}</code>.</p>${controls}${body}${signOutForm()}`,
+    "Live",
+    `${headingHtml("Live", controls)}${body}`,
     [],
+    headerHtml("live", userId),
     refresh ? `<meta http-equiv="refresh" content="${LIVE_REFRESH_SECONDS}; url=${LIVE_TAB}">` : "",
   );
 }
@@ -264,7 +268,7 @@ async function showWrites(
     }
   }
   if (read.status === "rejected" || off.status === "rejected") {
-    return page(500, "Coworker writes", "<p>The writes couldn't be read. Try again shortly.</p>");
+    return page(500, "Writes", "<p>The writes couldn't be read. Try again shortly.</p>");
   }
   if (csv) {
     return {
@@ -288,21 +292,17 @@ async function showWrites(
     filter,
     refused,
   });
-  return page(
-    200,
-    "Coworker writes",
-    `${tabsHtml("writes")}<p>Signed in as <code>${escapeHtml(userId)}</code>.</p>${body}${signOutForm()}`,
-  );
+  return page(200, "Writes", `${headingHtml("Writes")}${body}`, [], headerHtml("writes", userId));
 }
 
-/** The links between the page's tabs. */
-function tabsHtml(current: "usage" | "live" | "writes"): string {
+/** The top of every tab: the links between them, who is signed in, and signing out. */
+function headerHtml(current: "usage" | "live" | "writes", userId: string): string {
   const usage =
     current === "usage" ? "<strong>Usage</strong>" : `<a href="${ADMIN_ROUTES.page}">Usage</a>`;
   const live = current === "live" ? "<strong>Live</strong>" : `<a href="${LIVE_TAB}">Live</a>`;
   const writes =
     current === "writes" ? "<strong>Writes</strong>" : `<a href="${WRITES_TAB}">Writes</a>`;
-  return `<nav><p>${usage} · ${live} · ${writes}</p></nav>`;
+  return `<nav>${usage}${live}${writes}</nav><div class="who"><p>Signed in as <code>${escapeHtml(userId)}</code></p>${signOutForm()}</div>`;
 }
 
 /**
@@ -328,15 +328,15 @@ function noticeHtml(done: string | null, paused: boolean): string {
   const notice = done === null ? undefined : NOTICES.get(done);
   if (notice === undefined) return "";
   if (notice.whilePaused !== undefined && notice.whilePaused !== paused) return "";
-  return `<p><strong>${escapeHtml(notice.text)}</strong></p>`;
+  return `<p class="note" role="status">${escapeHtml(notice.text)}</p>`;
 }
 
 /** The kill switch's state and the one button that flips it. */
 function switchHtml(paused: PauseState | undefined): string {
   if (paused === undefined) {
-    return `<h2>Answering</h2><p>The coworker is answering. Pausing it stops every new turn, everywhere, until an admin resumes it.</p><form method="post" action="${ADMIN_ROUTES.pause}"><button type="submit">Pause the coworker</button></form>`;
+    return `<section class="panel"><div><h2>Answering</h2><p class="quiet">Pausing the coworker stops every new turn, everywhere, until an admin resumes it.</p></div><form method="post" action="${ADMIN_ROUTES.pause}"><button type="submit">Pause the coworker</button></form></section>`;
   }
-  return `<h2>Paused</h2><p>Paused by <code>${escapeHtml(paused.pausedBy)}</code> at ${escapeHtml(paused.pausedAt.toISOString())}. Anyone who asks is told it is paused.</p><form method="post" action="${ADMIN_ROUTES.resume}"><button type="submit">Resume the coworker</button></form>`;
+  return `<section class="panel is-warn"><div><h2>Paused</h2><p class="quiet">Paused by <code>${escapeHtml(paused.pausedBy)}</code> at ${escapeHtml(paused.pausedAt.toISOString())}. Anyone who asks is told it is paused.</p></div><form method="post" action="${ADMIN_ROUTES.resume}"><button class="main" type="submit">Resume the coworker</button></form></section>`;
 }
 
 async function setPaused(
@@ -356,7 +356,7 @@ async function setPaused(
     }
   } catch (error) {
     console.error("coworker: the admin page couldn't change the kill switch", errorText(error));
-    return page(500, "Coworker usage", "<p>The switch couldn't be changed. Try again shortly.</p>");
+    return page(500, "Usage", "<p>The switch couldn't be changed. Try again shortly.</p>");
   }
   return redirect(`${ADMIN_ROUTES.page}?done=${done}`, [], 303);
 }
@@ -369,7 +369,7 @@ async function exportCsv(request: AdminRequest, deps: AdminDeps): Promise<AdminR
     await deps.requestSpendExport(userId);
   } catch (error) {
     console.error("coworker: the admin page couldn't queue a spend export", errorText(error));
-    return page(500, "Coworker usage", "<p>The CSV couldn't be requested. Try again shortly.</p>");
+    return page(500, "Usage", "<p>The CSV couldn't be requested. Try again shortly.</p>");
   }
   return redirect(`${ADMIN_ROUTES.page}?done=export`, [], 303);
 }
@@ -465,7 +465,7 @@ function failed(message: string, cookies: string[]): AdminResponse {
 }
 
 function signInLink(): string {
-  return `<p><a href="${ADMIN_ROUTES.signIn}">Sign in with Slack</a></p>`;
+  return `<p><a class="button main" href="${ADMIN_ROUTES.signIn}">Sign in with Slack</a></p>`;
 }
 
 function exportForm(): string {
@@ -492,14 +492,14 @@ function page(
   title: string,
   body: string,
   cookies: string[] = [],
-  head = "",
+  header?: string,
+  head?: string,
 ): AdminResponse {
-  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">${head}<title>${escapeHtml(title)}</title><style>body{font:16px/1.5 system-ui,sans-serif;max-width:48rem;margin:2rem auto;padding:0 1rem}${USAGE_STYLES}</style></head><body><h1>${escapeHtml(title)}</h1>${body}</body></html>`;
   return {
     status,
     headers: { ...PAGE_HEADERS, "content-type": "text/html; charset=utf-8" },
     cookies,
-    body: html,
+    body: pageHtml({ title, body, header, head }),
   };
 }
 

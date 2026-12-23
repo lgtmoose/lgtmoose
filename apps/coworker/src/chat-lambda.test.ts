@@ -879,7 +879,7 @@ describe("createChatHandler", () => {
       );
       expect(shown.statusCode).toBe(200);
       expect(shown.body).toContain("U0ADMIN");
-      expect(shown.body).toContain("$10.00</strong> of the $50.00 monthly limit");
+      expect(shown.body).toContain("$10.00</p><p>of the $50.00 monthly limit");
 
       const post = {
         ...page(ADMIN_ROUTES.exportCsv, "", [cookie(back.cookies, SESSION_COOKIE)]),
