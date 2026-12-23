@@ -899,11 +899,11 @@
             "id": {
               "type": "string",
               "pattern": "^[\\w.:@/-]{1,128}$",
-              "description": "The model id, as the provider names it. On Bedrock, the coworker calls Claude in Amazon Bedrock (the `bedrock-mantle` endpoint), whose ids carry an `anthropic.` prefix."
+              "description": "The model id, as the provider names it. On Bedrock, the coworker calls Claude in Amazon Bedrock (the `bedrock-mantle` endpoint), whose ids carry an `anthropic.` prefix. Every request uses adaptive thinking and `effort`, so pick a model that supports both: Claude Haiku 4.5, for one, supports neither, and every question would fail."
             },
             "effort": {
               "default": "medium",
-              "description": "How hard the model thinks on each request.",
+              "description": "How hard the model thinks on each request. The model must have the level: `xhigh`, for one, isn't on every model.",
               "type": "string",
               "enum": [
                 "low",

@@ -20,12 +20,14 @@ const coworkerModelSchema = z
       .string()
       .regex(/^[\w.:@/-]{1,128}$/, "use a model id, without spaces or quotes")
       .describe(
-        "The model id, as the provider names it. On Bedrock, the coworker calls Claude in Amazon Bedrock (the `bedrock-mantle` endpoint), whose ids carry an `anthropic.` prefix.",
+        "The model id, as the provider names it. On Bedrock, the coworker calls Claude in Amazon Bedrock (the `bedrock-mantle` endpoint), whose ids carry an `anthropic.` prefix. Every request uses adaptive thinking and `effort`, so pick a model that supports both: Claude Haiku 4.5, for one, supports neither, and every question would fail.",
       ),
     effort: z
       .enum(["low", "medium", "high", "xhigh", "max"])
       .default("medium")
-      .describe("How hard the model thinks on each request."),
+      .describe(
+        "How hard the model thinks on each request. The model must have the level: `xhigh`, for one, isn't on every model.",
+      ),
     maxTokens: z
       .number()
       .int()
