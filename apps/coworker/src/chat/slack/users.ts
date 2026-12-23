@@ -85,17 +85,21 @@ export function createSlackUsers(call: SlackCall, options: SlackUsersOptions): S
   /** The accounts listings read, each with when Slack was asked for it. */
   const listed = new Map<string, ListedUser>();
   let listing: Promise<void> | undefined;
-  /** No listing starts before this: Slack said when to come back (`Retry-After`). */
+  /**
+   * No listing starts before this. One that ran its course isn't repeated within half `maxAgeMs`,
+   * since it would leave out the same members, and after a rate limit Slack says when to come back.
+   */
   let listAgainAt = 0;
   const isFresh = (at: number) => now() - at < options.maxAgeMs;
   /** Lists the accounts. One that fails keeps the accounts it read before. */
   const list = async () => {
+    listAgainAt = now() + options.maxAgeMs / 2;
     try {
       for await (const entry of listUsers(call, now)) listed.set(entry.user.id, entry);
     } catch (error) {
-      if (error instanceof SlackApiError && error.code === "ratelimited") {
-        listAgainAt = now() + (error.retryAfter ?? DEFAULT_RETRY_AFTER_S) * 1000;
-      }
+      if (!(error instanceof SlackApiError) || error.code === "timeout") return;
+      const wait = error.code === "ratelimited" ? (error.retryAfter ?? DEFAULT_RETRY_AFTER_S) : 0;
+      listAgainAt = now() + wait * 1000;
     }
   };
   const fresh = (userId: string) => {
@@ -129,7 +133,8 @@ export function createSlackUsers(call: SlackCall, options: SlackUsersOptions): S
       const lasts = (entry: { readonly at: number } | undefined) =>
         entry !== undefined && isFresh(entry.at - options.maxAgeMs / 2);
       const leftOut = () => userIds.filter((id) => !lasts(listed.get(id)) && !lasts(kept.get(id)));
-      if (leftOut().length > MAX_SINGLE_READS && now() >= listAgainAt) {
+      const mayList = listing !== undefined || now() >= listAgainAt;
+      if (mayList && leftOut().length > MAX_SINGLE_READS) {
         listing ??= list().finally(() => {
           listing = undefined;
         });

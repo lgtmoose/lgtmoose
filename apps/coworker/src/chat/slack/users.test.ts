@@ -216,6 +216,21 @@ describe("a large channel (NIC-2062)", () => {
     expect(slackOf.count("users.info")).toBe(0);
   });
 
+  it("doesn't repeat a listing that left out too many (NIC-2086)", async () => {
+    let clock = 0;
+    const slackOf = large(100, {
+      now: () => clock,
+      list: () => ({ ok: true, members: [slackOf.user(0)] }),
+    });
+    for (clock of [0, 29_999]) {
+      await expect(slackOf.read()).rejects.toThrow("aren't in Slack's account list");
+      expect(slackOf.count("users.list")).toBe(1);
+    }
+    clock = 30_000;
+    await expect(slackOf.read()).rejects.toThrow("aren't in Slack's account list");
+    expect(slackOf.count("users.list")).toBe(2);
+  });
+
   it("stops a slow listing, keeping what it read (NIC-2086)", async () => {
     let clock = 0;
     const slackOf = large(60, {
