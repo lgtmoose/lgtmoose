@@ -25,6 +25,8 @@ export interface SchedulerDeps {
   ) => Promise<{ readonly period: string; readonly spentUsd: number }>;
   /** The monthly spend at which a routine stops (`routineCapUsd`). */
   readonly capUsd: number;
+  /** Whether the coworker's own monthly cap would refuse a turn now (NIC-2138). */
+  readonly monthSpent: () => Promise<boolean>;
   /** Whether the kill switch is on (`PauseSwitch.state`, NIC-1661). */
   readonly paused: () => Promise<boolean>;
   /**
@@ -105,6 +107,8 @@ export function nextRunOf(routine: Routine, now: Date): Date | undefined {
  *   DM is always on), it skips the run and logs it.
  * - Once the routine's finished runs this month have cost its cap (`routineCapUsd`, NIC-1978), it
  *   skips the run, and the first time in a month tells its creator in the channel.
+ * - While the coworker's own monthly cap would refuse the run's turn (NIC-2138), it skips the run
+ *   and logs it.
  * - Otherwise it posts the routine's header in its channel, and queues a `routine` job that
  *   answers in the header's thread, as the routine's creator. The job is deduped on the routine
  *   and the time it was due.
@@ -164,12 +168,7 @@ export async function startDueRoutines(deps: SchedulerDeps): Promise<SchedulerRe
       const outcome = await startOne(deps, routine, now);
       if (outcome !== "started") {
         skipped += 1;
-        console.log(
-          outcome === "capped"
-            ? "coworker: skipped a routine: it reached its monthly cap"
-            : "coworker: skipped a routine: I'm off or paused in its channel",
-          { routine: routine.id, channel: routine.channelId },
-        );
+        console.log(SKIPPED_LOG[outcome], { routine: routine.id, channel: routine.channelId });
         continue;
       }
       started += 1;
@@ -205,11 +204,18 @@ async function pauseGone(deps: SchedulerDeps, routine: DueRoutine): Promise<bool
   return true;
 }
 
+/** What the log says of a run that was skipped, by why. */
+const SKIPPED_LOG = {
+  capped: "coworker: skipped a routine: it reached its monthly cap",
+  "month-spent": "coworker: skipped a routine: the coworker reached its monthly cap",
+  off: "coworker: skipped a routine: I'm off or paused in its channel",
+};
+
 async function startOne(
   deps: SchedulerDeps,
   routine: DueRoutine,
   now: Date,
-): Promise<"started" | "off" | "capped"> {
+): Promise<"started" | keyof typeof SKIPPED_LOG> {
   const direct = routine.channelId.startsWith("D");
   if (!direct && !(await deps.channelOn(routine.channelId))) return "off";
   const { period, spentUsd } = await deps.spend(routine.id);
@@ -220,6 +226,7 @@ async function startOne(
     }
     return "capped";
   }
+  if (await deps.monthSpent()) return "month-spent";
   const header = await postHeader(deps, routine.channelId, routineHeaderText(routine));
   // Before the job is queued, so the run finds the request's body (NIC-1980).
   if (routine.requestId !== undefined) {

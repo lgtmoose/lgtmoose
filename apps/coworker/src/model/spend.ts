@@ -100,6 +100,15 @@ export interface RoutineMonthSpend {
   readonly spentUsd: number;
 }
 
+/** The month's spend so far as `reserve` counts it: open turns at their reservation. */
+export async function readMonthSpend(pool: pg.Pool): Promise<number> {
+  const { rows } = await pool.query<{ spent: number | null }>(
+    `select sum(coalesce(cost_usd, reserved_usd))::double precision as spent
+     from coworker_spend where period = ${PERIOD}`,
+  );
+  return rows[0]?.spent ?? 0;
+}
+
 /**
  * What this routine's finished runs have cost this month, as recorded: a run that failed or was cut
  * short counts at its full reservation (`costOf`). A run still going isn't counted.

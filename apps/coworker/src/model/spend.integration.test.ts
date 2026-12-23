@@ -7,6 +7,7 @@ import {
   createSpendBudget,
   forgetOldSpendAskers,
   readRoutinesSpend,
+  readMonthSpend,
   readRoutineSpend,
 } from "./spend.js";
 import { dropTestDatabase } from "../testing/database.js";
@@ -48,8 +49,10 @@ describe.skipIf(adminUrl === undefined)("the spend budget on Postgres", () => {
 
   it("declines a turn whose reservation would pass the cap, counting open reservations in full", async () => {
     const budget = createSpendBudget(pool, { capUsd: 1 });
+    expect(await readMonthSpend(pool)).toBe(0);
     const first = await budget.reserve(general, 0.6);
     expect(first.ok).toBe(true);
+    expect(await readMonthSpend(pool)).toBe(0.6);
     expect(await budget.reserve(random, 0.5)).toEqual({ ok: false, spentUsd: 0.6, capUsd: 1 });
     expect((await budget.reserve(random, 0.4)).ok).toBe(true);
   });

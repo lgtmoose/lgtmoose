@@ -7,6 +7,7 @@ export {
   type ModelSettings,
 } from "./model.js";
 export {
+  readMonthSpend,
   readRoutineSpend,
   readRoutinesSpend,
   type RoutineMonthSpend,

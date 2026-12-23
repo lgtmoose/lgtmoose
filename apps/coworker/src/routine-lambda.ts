@@ -18,7 +18,7 @@ import {
   type DeployedDeps,
 } from "./deployed.js";
 import { createFollowUpStore, sendFollowUps, type ChannelMessage } from "./followups/index.js";
-import { readRoutineSpend } from "./model/index.js";
+import { readMonthSpend, readRoutineSpend } from "./model/index.js";
 import { createChannelPauses, createPauseSwitch } from "./pause/index.js";
 import { createTurnQueue } from "./queue/index.js";
 import {
@@ -103,6 +103,8 @@ export function createRoutineHandler(deps: RoutineDeps) {
         store: createRoutineStore(pool),
         spend: (routineId) => readRoutineSpend(pool, routineId),
         capUsd: routineCapUsd(config),
+        monthSpent: async () =>
+          (await readMonthSpend(pool)) + config.caps.maxCostUsd > config.monthlyCapUsd,
         paused: async () => (await pause.state()) !== undefined,
         // A group DM has no row, as a DM has none: like admission, Slack says whether a channel
         // with no row is direct. A failed lookup throws, so the run counts as failed.

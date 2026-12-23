@@ -46,6 +46,8 @@ function deps(
     slack?: Record<string, unknown>;
     /** What the routine has spent this month (NIC-1978). */
     spentUsd?: number;
+    /** What the coworker has spent this month (NIC-2138). */
+    monthUsd?: number;
     /** A channel that is due for follow-ups (NIC-1982), told of them two hours and a bit ago. */
     followUps?: boolean;
     /** The follow-ups channel was seen private before and is public now (NIC-1996). */
@@ -72,6 +74,9 @@ function deps(
     }
     if (text.includes("routine_id = $1")) {
       return { rows: [{ period: "2027-01", spent: options.spentUsd ?? null }], rowCount: 1 };
+    }
+    if (text.includes("sum(coalesce(cost_usd, reserved_usd))")) {
+      return { rows: [{ spent: options.monthUsd ?? null }], rowCount: 1 };
     }
     if (text.includes("from coworker_routines")) {
       // The routine is claimed once; the pass's next claim finds nothing due.
@@ -357,6 +362,14 @@ describe("the routine scheduler Lambda (NIC-1961)", () => {
     const under = deps({ spentUsd: 9.99 });
     expect(await createRoutineHandler(under.deps)()).toMatchObject({ started: 1, skipped: 0 });
     expect(under.queries.some((q) => q.includes("insert into coworker_turn"))).toBe(true);
+  });
+
+  it("posts and queues nothing once a run could pass the month's cap (NIC-2138)", async () => {
+    const d = deps({ monthUsd: 39.01 });
+    expect(await createRoutineHandler(d.deps)()).toMatchObject({ started: 0, skipped: 1 });
+    expect(d.posts).toEqual([]);
+    const under = deps({ monthUsd: 39 });
+    expect(await createRoutineHandler(under.deps)()).toMatchObject({ started: 1, skipped: 0 });
   });
 
   it("throws after the pass when a run couldn't start, so the error alarm fires", async () => {

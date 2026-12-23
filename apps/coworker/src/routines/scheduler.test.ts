@@ -41,6 +41,8 @@ function deps(
     failPause?: boolean;
     /** What each routine has spent this month (NIC-1978). */
     spentUsd?: Record<number, number>;
+    /** The coworker's own monthly cap is reached (NIC-2138). */
+    monthSpent?: boolean;
     /** The claim that throws, counting from 1. */
     failClaim?: number;
     /** Posts Slack rate-limits before one goes through, and the wait it asks for. */
@@ -82,6 +84,7 @@ function deps(
       spentUsd: options.spentUsd?.[routineId] ?? 0,
     }),
     capUsd: 5,
+    monthSpent: async () => options.monthSpent ?? false,
     channelGone: (error) => error instanceof Error && error.message === "channel_not_found",
     paused: async () => {
       if (options.paused === "fail") throw new Error("connection terminated");
@@ -146,6 +149,13 @@ describe("the routine scheduler (NIC-1961)", () => {
     const failed = deps([due(7)], { spentUsd, failPost: true });
     expect(await startDueRoutines(failed.deps)).toMatchObject({ skipped: 0, failed: 1 });
     expect(failed.log.some((line) => line.startsWith("told"))).toBe(false);
+  });
+
+  it("posts and queues nothing while the coworker's own cap would refuse the run (NIC-2138)", async () => {
+    const { deps: d, log, jobs } = deps([due(7), due(8)], { monthSpent: true });
+    expect(await startDueRoutines(d)).toEqual({ started: 0, skipped: 2, failed: 0, paused: 0 });
+    expect(log.filter((line) => !line.startsWith("claim"))).toEqual([]);
+    expect(jobs).toEqual([]);
   });
 
   it("caps a routine at the setting, else a quarter of the month's cap (NIC-1978)", () => {
