@@ -72,7 +72,6 @@ import {
   finishSignIn,
   grantKeyFrom,
   hasLapsed,
-  changedSettings,
   registerSource,
   revokeGrant,
   type Grant,
@@ -801,9 +800,7 @@ async function connectSettings(
       sources: settings.customSources,
       clients,
       grants,
-      register: (serverUrl, redirectUri, settings) =>
-        registerSource(serverUrl, redirectUri, deps.fetch, settings),
-      changed: (serverUrl, source) => changedSettings(serverUrl, source, deps.fetch),
+      register: (serverUrl, redirectUri) => registerSource(serverUrl, redirectUri, deps.fetch),
       finish: (source, code, verifier, redirectUri, now) =>
         finishSignIn(source, code, verifier, redirectUri, now, deps.fetch),
     },

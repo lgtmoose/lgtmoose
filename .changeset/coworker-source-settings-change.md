@@ -2,4 +2,4 @@
 "lgtmoose": patch
 ---
 
-When a custom source changes its scopes, resource or sign-in address, the next `/coworker connect` uses the new ones. People who connected before then connect again once their access runs out.
+The custom sources guide says what to do when a source changes its scopes or sign-in address: add a query to its `url`, such as `?v=2`, and deploy.

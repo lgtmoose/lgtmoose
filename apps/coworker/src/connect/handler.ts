@@ -30,7 +30,6 @@ import {
   SourceUnansweredError,
   type Grant,
   type GrantStore,
-  type SignInSettings,
   type SourceClient,
   type SourceClientStore,
 } from "../grants/index.js";
@@ -100,14 +99,8 @@ export interface ConnectDeps {
   readonly clients: Pick<SourceClientStore, "get" | "put">;
   /** Where a person's grant is kept. */
   readonly grants: Pick<GrantStore, "put">;
-  /** Registers the coworker at a source (`registerSource`), with these settings if given. */
-  readonly register: (
-    serverUrl: URL,
-    redirectUri: string,
-    settings?: SignInSettings,
-  ) => Promise<SourceClient>;
-  /** The source's settings now, if they aren't those it was registered with (`changedSettings`). */
-  readonly changed: (serverUrl: URL, source: SourceClient) => Promise<SignInSettings | undefined>;
+  /** Registers the coworker at a source (`registerSource`). */
+  readonly register: (serverUrl: URL, redirectUri: string) => Promise<SourceClient>;
   /** Trades the source's code for the person's grant (`finishSignIn`). */
   readonly finish: (
     source: SourceClient,
@@ -383,10 +376,8 @@ async function afterSource(request: AdminRequest, deps: ConnectDeps): Promise<Ad
 /**
  * The source's registration, made once and reused. A registration for another redirect URI, from
  * before the coworker moved, is replaced, or the source would refuse every sign-in. So is one the
- * source refused (`refused`), or whose client secret has expired (NIC-2068), or made with other
- * sign-in settings than the source publishes now (`changed`, NIC-2241), though that one stays
- * in use when the source won't register the coworker again. People who signed in with the replaced
- * registration connect again once their access runs out.
+ * source refused (`refused`), or whose client secret has expired (NIC-2068). People who signed in
+ * with the replaced registration connect again once their access runs out.
  */
 async function sourceClient(
   deps: ConnectDeps,
@@ -400,18 +391,7 @@ async function sourceClient(
     stored.refused !== true &&
     !clientSecretExpired(stored, deps.now())
   ) {
-    const settings = await deps.changed(serverUrl, stored);
-    if (settings === undefined) return stored;
-    let updated: SourceClient;
-    try {
-      updated = await deps.register(serverUrl, redirectUri, settings);
-    } catch (error) {
-      if (!(error instanceof SourceAuthError)) throw error;
-      console.warn(`coworker: ${name}'s sign-in settings changed; keeping the old:`, error.message);
-      return stored;
-    }
-    await deps.clients.put(name, serverUrl.href, updated);
-    return updated;
+    return stored;
   }
   const registered = await deps.register(serverUrl, redirectUri);
   await deps.clients.put(name, serverUrl.href, registered);
