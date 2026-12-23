@@ -20,7 +20,7 @@ ul{margin:0 0 12px;padding-left:20px;max-width:75ch}
 li{margin:4px 0}
 :focus-visible{outline:2px solid var(--link);outline-offset:2px}
 .top{border-bottom:1px solid var(--line);background:var(--raised)}
-.top>div{max-width:1120px;margin:0 auto;padding:0 20px;display:flex;flex-wrap:wrap;align-items:center;gap:4px 24px}
+.top>div{max-width:1280px;margin:0 auto;padding:0 20px;display:flex;flex-wrap:wrap;align-items:center;gap:4px 24px}
 .name{font-weight:700;padding:14px 0}
 .name::before{content:"";display:inline-block;width:12px;height:12px;border-radius:3px;background:#c6f432;border:1px solid #0b0d10;margin-right:8px}
 nav{display:flex;gap:4px;margin-right:auto}
@@ -29,7 +29,7 @@ nav a:hover{color:var(--ink)}
 nav strong{color:var(--ink);border-color:var(--brand);font-weight:600}
 .who{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;color:var(--muted);font-size:13px;padding:8px 0}
 .who p,form{margin:0}
-main{max-width:1120px;margin:0 auto;padding:32px 20px 64px}
+main{max-width:1280px;margin:0 auto;padding:32px 20px 64px}
 .head{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:8px 24px;margin-bottom:20px}
 .head p,.panel p:last-child{margin:0}
 .quiet{color:var(--muted);font-size:14px}
@@ -73,7 +73,8 @@ th,td{text-align:left;vertical-align:top;padding:10px 14px;border-top:1px solid 
 thead th{border-top:0;background:var(--raised);color:var(--muted);font-size:13px;font-weight:500;white-space:nowrap}
 .n{text-align:right;white-space:nowrap}
 .t,td>code{white-space:nowrap}
-.title{min-width:220px}
+.title{min-width:180px}
+.stack td>code,.stack .title{white-space:normal;overflow-wrap:anywhere}
 .calls td{border-top:0;padding-top:0}
 .calls ul{list-style:none;padding:0;margin:0;max-width:none;display:flex;flex-wrap:wrap;gap:6px}
 .calls li{margin:0;padding:2px 10px;border:1px solid var(--line);border-radius:6px;color:var(--muted);font-size:13px}
@@ -89,7 +90,9 @@ input,select{display:block;margin-top:4px;min-height:40px;width:220px;max-width:
 details{margin:24px 0 16px;color:var(--muted);font-size:14px}
 summary{cursor:pointer;color:var(--ink);font-weight:600;padding:8px 0}
 .stack .n{white-space:normal}
-@media (max-width:1080px){.stack thead{display:none}.stack tr{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px 16px;padding:12px 14px;border-top:1px solid var(--line)}.stack tr:first-child{border-top:0}.stack tr.calls{border-top:0;padding-top:0}.stack td{overflow-wrap:anywhere;border:0;padding:0;text-align:left;white-space:normal;min-width:0}.stack td::before{content:attr(data-l);display:block;color:var(--muted);font-size:12px}.stack .t,.stack td>code{white-space:normal}.stack td:empty{display:none}.stack .title,.stack .calls td{grid-column:1/-1}}
+.track span,.cols i{print-color-adjust:exact;-webkit-print-color-adjust:exact}
+@media (forced-colors:active){.track span,.cols i{forced-color-adjust:none;background:CanvasText}}
+@media (max-width:1080px){.stack thead{display:none}.stack tr{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px 16px;padding:12px 14px;border-top:1px solid var(--line)}.stack tr:first-child{border-top:0}.stack tr.calls{border-top:0;padding-top:0}.stack td{overflow-wrap:anywhere;border:0;padding:0;text-align:left;white-space:normal;min-width:0}.stack td::before{content:attr(data-l);display:block;color:var(--muted);font-size:12px}.stack .t{white-space:normal}.stack td:empty{display:none}.stack .title,.stack .calls td{grid-column:1/-1}}
 `;
 
 /** A tone a pill, or the monthly meter, takes. The words beside it always say the same. */
