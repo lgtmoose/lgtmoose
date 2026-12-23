@@ -1,5 +1,5 @@
 import { createHmac } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { SpendReport } from "../../model/index.js";
 import {
@@ -830,6 +830,19 @@ describe("/coworker connect and disconnect (NIC-1871)", () => {
     expect(await none("U-ana", "disconnect jira")).toBe(disconnectedText("jira", true, false));
     expect([...stored]).toEqual(["U-ben github"]);
     expect(calls).toEqual([]);
+  });
+
+  it("logs a disconnect that deleted a sign-in, and no other (NIC-2159)", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const say = sayer(connections(new Set(["linear"]), []), new Set(["U-ana github"]));
+    for (const source of ["linear", "linear", "github", "github"]) {
+      await say("U-ana", `disconnect ${source}`);
+    }
+    expect(warn.mock.calls).toEqual([
+      ["coworker: a person disconnected a source", { by: "U-ana", source: "linear" }],
+      ["coworker: a person disconnected a source", { by: "U-ana", source: "github" }],
+    ]);
+    warn.mockRestore();
   });
 
   it("says there's nothing to connect when no custom source is set up", async () => {

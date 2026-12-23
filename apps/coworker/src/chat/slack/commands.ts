@@ -107,6 +107,11 @@ export interface SourceConnections {
 export const NO_SOURCES_TEXT =
   "I can't connect any source yet. An admin adds a custom source to `coworker.sources`, and my chat secret needs the Slack app's OAuth client and my bot user id.";
 
+/** Logged so an operator who restores an older database knows who to tell (NIC-2159). */
+function logDisconnect(userId: string, source: string): void {
+  console.warn("coworker: a person disconnected a source", { by: userId, source });
+}
+
 /** The reply that names the sources a person can connect. */
 export function sourceUsageText(
   verb: "connect" | "disconnect",
@@ -380,6 +385,7 @@ export async function handleSlackCommands(
       connections?.sources.includes(source) !== true &&
       (await deps.forgetSignIn(userId, source))
     ) {
+      logDisconnect(userId, source);
       return ephemeral(disconnectedText(source, true, false));
     }
     if (connections === undefined || connections.sources.length === 0) {
@@ -393,6 +399,7 @@ export async function handleSlackCommands(
       return ephemeral(link.ok ? connectLinkText(source, link.url, LINK_MINUTES) : link.reply);
     }
     const result = await connections.disconnect(userId, source);
+    if (result.ok && result.removed) logDisconnect(userId, source);
     return ephemeral(
       result.ok ? disconnectedText(source, result.removed, result.revoked) : result.reply,
     );
