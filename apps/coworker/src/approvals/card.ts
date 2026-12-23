@@ -161,7 +161,7 @@ function summaryBlocks(action: PendingAction): Record<string, unknown>[] {
     );
   }
   if (summary.consequences.length > 0) {
-    blocks.push(section(summary.consequences.map((line) => `• ${line}`).join("\n")));
+    blocks.push(...listSections(summary.consequences.map((line) => `• ${line}`)));
   }
   blocks.push({
     type: "context",
@@ -170,8 +170,22 @@ function summaryBlocks(action: PendingAction): Record<string, unknown>[] {
   return blocks;
 }
 
+/** The lines in as few sections as hold them all, so none is cut off (NIC-2177). */
+function listSections(lines: readonly string[]): Record<string, unknown>[] {
+  const texts: string[] = [];
+  for (const line of lines) {
+    const last = texts.at(-1);
+    const joined = last === undefined ? line : `${last}\n${line}`;
+    if (last === undefined || Array.from(joined).length > MAX_SECTION_CHARS) texts.push(line);
+    else texts[texts.length - 1] = joined;
+  }
+  return texts.map(section);
+}
+
+/** `expand` stops Slack from folding long text behind "See more", which an approver may not open. */
 function section(text: string): Record<string, unknown> {
-  return { type: "section", text: { type: "plain_text", text: plain(text), emoji: false } };
+  const shown = { type: "plain_text", text: plain(text), emoji: false };
+  return { type: "section", text: shown, expand: true };
 }
 
 /** Cut to what a section takes. `plain_text` draws no mentions, links or formatting. */

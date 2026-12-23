@@ -13,7 +13,8 @@ export const RUNS_AS_BOT = "Once approved, it runs as the coworker's bot account
  * The summary of a held write (NIC-1890), built from the stored call alone: "Run <tool>", no
  * rows, and as consequences the fixed line that it runs as the coworker's bot account, then one
  * line per top-level argument, "Sends <key>: <value>" (a string as it is, any other value as
- * JSON). The arguments aren't rows: a row's `before` is the field's current value, which this
+ * JSON), with its line breaks shown as `⏎`, so no value can draw a line that looks like another
+ * argument's (NIC-2177). The arguments aren't rows: a row's `before` is the field's current value, which this
  * version doesn't read, and a row without one would show an overwrite as a new field. Every
  * write counts as destructive, because no contract carries the source's hint.
  *
@@ -39,11 +40,15 @@ function asText(value: unknown): string {
   return JSON.stringify(value) ?? String(value);
 }
 
-/** Cut by code points, so a cut never splits a surrogate pair. */
+/** Every character or pair that starts a new line. */
+const LINE_BREAK = /\r\n|[\n\v\f\r\u0085\u2028\u2029]/g;
+
+/** One line of text. Cut by code points, so a cut never splits a surrogate pair. */
 function cut(text: string): string {
-  const chars = Array.from(text);
+  const line = text.replace(LINE_BREAK, " ⏎ ");
+  const chars = Array.from(line);
   return chars.length <= MAX_SUMMARY_CHARS
-    ? text
+    ? line
     : chars.slice(0, MAX_SUMMARY_CHARS).join("") + CUT_MARKER;
 }
 
