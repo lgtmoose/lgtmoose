@@ -491,6 +491,28 @@ describe("handleAdmin", () => {
       expect(response.headers["cache-control"]).toBe("no-store");
     });
 
+    it("answers the filter form with a page when the session has ended, not a redirect the browser blocks (NIC-2200)", async () => {
+      const shown = await handleAdmin(tab(session("U0ADMIN")), deps({ writes: writes() }));
+      // The form always sends both fields, empty for no filter.
+      expect(shown.body).toContain('<input name="person"');
+      expect(shown.body).toContain('<select name="source">');
+      const w = writes();
+      for (const query of ["tab=writes&person=&source=", "tab=writes&person=U0ANA&source=crm"]) {
+        const response = await handleAdmin(
+          tab(session("U0ADMIN", NOW.getTime()), query),
+          deps({ writes: w }),
+        );
+        expect(response.status).toBe(401);
+        expect(response.headers.location).toBeUndefined();
+        expect(response.body).toContain("Your session has ended.");
+        expect(response.body).toContain(`href="${ADMIN_ROUTES.signIn}"`);
+      }
+      expect(w.read).not.toHaveBeenCalled();
+      // A link to the tab isn't a form, so it still goes straight to sign-in.
+      const link = await handleAdmin(tab({}), deps({ writes: w }));
+      expect(link.headers.location).toBe(ADMIN_ROUTES.signIn);
+    });
+
     it("shows which writes are off, everywhere and for each source", async () => {
       const at = new Date("2026-12-01T11:00:00Z");
       const response = await handleAdmin(
