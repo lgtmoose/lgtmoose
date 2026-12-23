@@ -154,13 +154,11 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
         );
         const queued: QueuedJob[] = [];
         const running: RunningTurn[] = [];
-        const notDue = new Set<string>();
         for (const row of open.rows) {
           if (row.state === "running" && isRunJob(row.job)) {
             running.push({ id: row.id, job: row.job });
           } else if (row.state === "queued") {
-            queued.push({ id: row.id, job: row.job });
-            if (!row.due) notDue.add(row.id);
+            queued.push({ id: row.id, job: row.job, notDue: !row.due });
           }
         }
 
@@ -180,7 +178,7 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
             );
           } else if (step.kind === "wait") {
             waiting.push(step.id);
-          } else if (!notDue.has(step.id)) {
+          } else {
             const row = await client.query<{ job: TurnJob; attempts: number }>(
               `update coworker_turn_jobs set state = 'running', attempts = attempts + 1,
                  lease_until = now() + make_interval(secs => $2::double precision)
