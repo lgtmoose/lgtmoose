@@ -55,9 +55,9 @@ import { recordVerifyFindings, verifyOutcome, type VerifyFindingStore } from "./
  *    PR's code runs in that task. Then it records a run that was blocked. A result without the
  *    run's nonce is blocked (`result_unverified`). For a run the runner completed, it records the
  *    findings and settles the run as passed, failed or blocked (NIC-1386). Its result JSON is
- *    kept with its artifacts either way. A completed run with `verify.blocking` then asks for the
- *    PR's decision again, when its head is still the PR's and was reviewed
- *    (`decideAfterVerifyRun`, NIC-1396).
+ *    kept with its artifacts either way. A completed run with `verify.blocking`, or one that
+ *    closed a blocking finding (NIC-1616), also asks for the PR's decision again, when its head is
+ *    still the PR's and was reviewed (`decideAfterVerifyRun`, NIC-1396).
  *
  * A run that ends, at prepare or at finish, posts its own comment on the PR (NIC-1380,
  * `postVerifyRunComment`), once: only the call that settled it posts.
@@ -656,6 +656,15 @@ async function settleCompleted(
   // Settled already (a repeated finish): its findings were recorded then.
   if (row.status !== "queued" && row.status !== "running") return;
   const pullRequestId = await recordVerifyFindings(deps, row, result);
+  // Asked before the run is settled (NIC-1616): a retry of a finish that died before asking finds
+  // the run unsettled and asks. One that died after asking asks twice, with the same delivery ID,
+  // which the job queue and the dispatcher take once.
+  if (
+    pullRequestId !== undefined &&
+    (row.blocking || (await deps.verifyFindings.closedBlocking(pullRequestId, row.id)))
+  ) {
+    await decideAfterVerifyRun(deps, row, pullRequestId, tenantId);
+  }
   const settled = completedStatus(result);
   const failedStep =
     error === undefined ? undefined : `a workflow step failed (${error.slice(0, 100)})`;
@@ -677,9 +686,6 @@ async function settleCompleted(
   };
   if (!changed) return;
   await postVerifyRunComment(deps, row, end);
-  if (row.blocking && pullRequestId !== undefined) {
-    await decideAfterVerifyRun(deps, row, pullRequestId, tenantId);
-  }
 }
 
 /** The event time of the job a verify run queues (NIC-1396): before any of the PR's events. */
@@ -692,7 +698,7 @@ export interface ReviewQueue {
 
 /**
  * Asks for the PR's decision again after a run with `verify.blocking` recorded its findings
- * (NIC-1396), so the LGTMoose check run and label follow its open blocking verify findings
+ * (NIC-1396), or any run closed a blocking one (NIC-1616), so the LGTMoose check run and label follow its open blocking verify findings
  * without waiting for the next review. It queues a claims-only run, as `@lgtmoose override`
  * does, marked `verifySettled`: no review batches, and post makes the decision again from the
  * head's own findings, its named checks and the PR's open blocking verify findings, then updates

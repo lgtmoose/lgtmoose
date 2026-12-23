@@ -96,7 +96,8 @@ export interface ReviewJob {
   claimsOnly?: true;
   /**
    * Set with `claimsOnly` by a verify run's finish step (NIC-1396): a verify run with
-   * `verify.blocking` settled for this head, which was reviewed, so its decision is made again
+   * `verify.blocking`, or one that closed a blocking verify finding (NIC-1616), completed for this
+   * head, which was reviewed, so its decision is made again
    * with the PR's open blocking verify findings. Only for this head: on any other, nothing runs.
    * It carries no command: it isn't anyone asking for a review.
    */

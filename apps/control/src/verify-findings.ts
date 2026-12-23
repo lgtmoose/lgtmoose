@@ -19,7 +19,8 @@ import type { VerifyRunResult, VerifyRunRow } from "./verify-run-task.js";
  *
  * Its severity is `should_fix`, which no decision counts; a run with `verify.blocking` raises it
  * `blocking` (NIC-1380), and only those count (`openVerifyBlocking`): at the PR's next review, or
- * when such a run settles for a reviewed head, at once (NIC-1396, `decideAfterVerifyRun`).
+ * when such a run, or one that closed a blocking finding (NIC-1616), completes for a reviewed head,
+ * at once (NIC-1396, `decideAfterVerifyRun`).
  */
 
 /**
@@ -72,8 +73,16 @@ export interface VerifyFindingStore {
     raised: readonly VerifyFinding[],
     severity: VerifySeverity,
   ): Promise<void>;
-  /** Closes these as fixed, those still open, with an event at `headSha`. */
-  closeVerifyFindings(ids: readonly string[], headSha: string): Promise<void>;
+  /**
+   * Closes these as fixed, those still open, with an event at `headSha`, and records
+   * `verifyRunId` on them as the run that closed them.
+   */
+  closeVerifyFindings(ids: readonly string[], headSha: string, verifyRunId: string): Promise<void>;
+  /**
+   * Whether this run closed a blocking finding of the PR (NIC-1616). Read from the findings, so a
+   * retried Finish step still sees what an earlier attempt closed.
+   */
+  closedBlocking(pullRequestId: string, verifyRunId: string): Promise<boolean>;
 }
 
 const MAX_TITLE = 200;
@@ -190,7 +199,7 @@ export async function recordVerifyFindings(
     failed,
     run.blocking ? "blocking" : "should_fix",
   );
-  await deps.verifyFindings.closeVerifyFindings(closing, run.headSha);
+  await deps.verifyFindings.closeVerifyFindings(closing, run.headSha, run.id);
   deps.log("verify findings recorded", {
     verifyRunId: run.id,
     raised: failed.length,

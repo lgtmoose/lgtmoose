@@ -1027,6 +1027,7 @@ describe("finishVerifyRun: settles the run from its result", () => {
       closeVerifyFindings: async (ids) => {
         recorded.push({ failed: [], passed: [...ids] });
       },
+      closedBlocking: async () => false,
     };
     const f = fakeDeps(objects);
     await finishVerifyRun(
@@ -1243,6 +1244,7 @@ describe("finishVerifyRun: asks for the PR's decision again after a blocking run
     openVerifyFindings: async () => ({ pullRequestId: "pull", findings: [] }),
     raiseVerifyFindings: async () => undefined,
     closeVerifyFindings: async () => undefined,
+    closedBlocking: async () => false,
   };
 
   /** Finishes a run whose result failed a scenario, on a PR at `pr`'s head. */
@@ -1253,6 +1255,9 @@ describe("finishVerifyRun: asks for the PR's decision again after a blocking run
       reviewed?: boolean;
       queue?: boolean;
       send?: () => Promise<void>;
+      /** Whether the run closed a blocking finding, in this attempt or an earlier one. */
+      closedBlocking?: boolean;
+      order?: string[];
     } = {},
   ) {
     const objects = new Map([[verifyRunKeys(ID).result, failing]]);
@@ -1268,8 +1273,14 @@ describe("finishVerifyRun: asks for the PR's decision again after a blocking run
         ...(await github(installationId)),
         reader: { pull: async () => ({ ...pr, author: "dev" }) },
       }),
-      verifyRuns: runs.store,
-      verifyFindings: findings,
+      verifyRuns: {
+        ...runs.store,
+        settle: async (...args: Parameters<typeof runs.store.settle>) => {
+          options.order?.push("settle");
+          return runs.store.settle(...args);
+        },
+      },
+      verifyFindings: { ...findings, closedBlocking: async () => options.closedBlocking === true },
       runs: {
         headReview: async (pullRequestId: string, headSha: string) => {
           reviewedAt.push([pullRequestId, headSha]);
@@ -1282,6 +1293,7 @@ describe("finishVerifyRun: asks for the PR's decision again after a blocking run
             reviewQueue: {
               send: async (job: unknown) => {
                 await options.send?.();
+                options.order?.push("send");
                 sent.push(job);
               },
             },
@@ -1292,7 +1304,7 @@ describe("finishVerifyRun: asks for the PR's decision again after a blocking run
   }
   const BLOCKING: VerifyRunRow = { ...ROW, status: "running", blocking: true };
 
-  it("queues a claims-only decision for the reviewed head, after the run's comment", async () => {
+  it("queues a claims-only decision for the reviewed head", async () => {
     const before = Date.now();
     const { sent, reviewedAt, comments } = await finishOn(BLOCKING);
     expect(comments).toHaveLength(1);
@@ -1321,6 +1333,17 @@ describe("finishVerifyRun: asks for the PR's decision again after a blocking run
     const { sent, comments } = await finishOn({ ...BLOCKING, blocking: false });
     expect(comments).toHaveLength(1);
     expect(sent).toEqual([]);
+  });
+
+  it("asks for a run without verify.blocking that closed a blocking finding (NIC-1616)", async () => {
+    const { sent } = await finishOn({ ...BLOCKING, blocking: false }, { closedBlocking: true });
+    expect(sent).toMatchObject([{ verifySettled: true, deliveryId: `verify-${ID}` }]);
+  });
+
+  it("asks before it settles the run, so a finish that died before asking is retried (NIC-1616)", async () => {
+    const order: string[] = [];
+    await finishOn(BLOCKING, { order });
+    expect(order).toEqual(["send", "settle"]);
   });
 
   it("asks nothing when the PR moved on from the run's head, or is closed", async () => {

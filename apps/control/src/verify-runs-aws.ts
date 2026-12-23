@@ -182,12 +182,12 @@ export function drizzleVerifyFindingStore(
         );
       });
     },
-    async closeVerifyFindings(ids, headSha) {
+    async closeVerifyFindings(ids, headSha, verifyRunId) {
       if (ids.length === 0) return;
       await withTenant(db, tenantId, async (tx) => {
         const rows = await tx
           .update(findings)
-          .set({ status: "fixed", updatedAt: now() })
+          .set({ status: "fixed", verifyRunId, updatedAt: now() })
           .where(
             and(
               eq(findings.tenantId, tenantId),
@@ -207,6 +207,25 @@ export function drizzleVerifyFindingStore(
             sha: headSha,
           })),
         );
+      });
+    },
+    async closedBlocking(pullRequestId, verifyRunId) {
+      return withTenant(db, tenantId, async (tx) => {
+        const rows = await tx
+          .select({ id: findings.id })
+          .from(findings)
+          .where(
+            and(
+              eq(findings.tenantId, tenantId),
+              eq(findings.pullRequestId, pullRequestId),
+              eq(findings.source, "verify"),
+              eq(findings.verifyRunId, verifyRunId),
+              eq(findings.status, "fixed"),
+              eq(findings.severity, "blocking"),
+            ),
+          )
+          .limit(1);
+        return rows.length > 0;
       });
     },
   };

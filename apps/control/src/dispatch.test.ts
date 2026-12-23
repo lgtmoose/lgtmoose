@@ -681,6 +681,9 @@ describe("dispatch: pause and requested reviews", () => {
       claimsOnly: true,
       verifySettled: true,
     });
+    // Asked twice (a retried finish, NIC-1616): the same delivery ID, so it runs once.
+    must(f.executions.get(nameOf(NEW, "verify-1"))).status = "SUCCEEDED";
+    expect(await dispatch(f.deps, decide())).toMatchObject({ action: "stale" });
     // For a head the PR moved on from: stale, never the review a command would be.
     const older = decide({ headSha: OLD, deliveryId: "verify-2" });
     expect(await dispatch(f.deps, older)).toMatchObject({ action: "stale" });
