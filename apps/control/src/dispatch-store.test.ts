@@ -460,6 +460,10 @@ describe("the wait for CI (NIC-1078)", () => {
     const gated: Carried = { labels: [], fullForApproval: true };
     await waits.wait("acme/shop", 176, A, "pending", T1, gated);
     expect((await waits.get("acme/shop", 176))?.request).toEqual(gated);
+    // The reconciler sees a full review waits, which nobody asked for (NIC-1746).
+    const seen = async () => (await drizzleReconcileStore(db).checksWaits?.("acme/shop"))?.get(176);
+    const row = { headSha: A, since: T1, state: "pending" };
+    expect(await seen()).toEqual({ ...row, full: true });
     // A `review` from the author waits on the same head: the flag stays beside it.
     const review: Carried = { command: { kind: "review", actor: "dev" }, labels: [] };
     await waits.wait("acme/shop", 176, A, "pending", T2, review);
@@ -468,6 +472,12 @@ describe("the wait for CI (NIC-1078)", () => {
       labels: [],
       fullForApproval: true,
     });
+    await waits.clear("acme/shop", 176);
+    await waits.wait("acme/shop", 176, A, "pending", T1, review);
+    expect(await seen()).toEqual({ ...row, asked: true });
+    const full: Carried = { command: { kind: "full_review", actor: "dev" }, labels: [] };
+    await waits.wait("acme/shop", 176, A, "pending", T1, full);
+    expect(await seen()).toEqual({ ...row, asked: true, full: true });
     await waits.clear("acme/shop", 176);
   });
 

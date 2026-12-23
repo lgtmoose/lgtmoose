@@ -39,9 +39,10 @@ import { startBootstraps, type BootstrapStarter } from "./bootstrap-start.js";
  *   most `MAX_FULL_REVIEWS_QUEUED` per reconcile, and only for a PR updated within the lookback
  *   window. Not on a paused PR. It
  *   isn't anyone asking: it lifts no spend cap and doesn't start the automatic-review count
- *   over. One that waits for CI runs when a check suite or commit status webhook says CI passed
- *   (NIC-1684); the reconciler doesn't check that wait again. One turned away or failed isn't
- *   queued again for that head: a person comments `full review`.
+ *   over. One turned away or failed isn't queued again for that head: a person comments
+ *   `full review`.
+ * - Its head was reviewed, and a full review of it waits for CI (NIC-1684): a check job is queued,
+ *   as for a head not reviewed yet (`queueChecks`, NIC-1746).
  * - It isn't a draft, but its head's newest decision is held because it was one (`draft`, NIC-2113):
  *   it was marked ready as that decision was made, or the webhook was lost. A `pr_ready` job is
  *   queued, once an hour at most, and the dispatcher has the decision made again.
@@ -285,6 +286,8 @@ export interface ChecksWaitRow {
   state: string | undefined;
   /** It holds a `review` or `full review` someone asked for: resumed on a draft too (NIC-2113). */
   asked?: boolean;
+  /** It holds a full review (`waitsForFullReview`): resumed on a reviewed head too (NIC-1746). */
+  full?: boolean;
 }
 
 /** Where jobs go: the gateway's FIFO queue, one message group per PR. */
@@ -733,6 +736,11 @@ async function reconcilePull(
     if (record.statusLabel !== undefined && record.reviewLive === true) {
       await resyncLabel(context, pull, record.statusLabel);
     }
+    if (checksWait?.full === true && checksWait.headSha === pull.headSha) {
+      if (await queueChecks(context, pull, checksWait, MAX_WAIT_TIMEOUT_MS + deps.lookbackMs)) {
+        deps.log("reconcile: queued a check of a full review waiting for CI", fields);
+      }
+    }
   } else {
     const posted = await deps.store.postedRunAt(record.id, pull.headSha);
     if (posted !== undefined) {
@@ -940,9 +948,8 @@ async function queueReview(
  * newest run held approval for that alone (`heldForFullReview`). A full review of the head is
  * queued (`fullForApproval`), as a push by the PR's author: it isn't anyone asking, so it lifts no
  * spend cap, doesn't start the automatic-review count over and doesn't run on a paused PR. It
- * waits for CI as a push does, and the run a check suite or commit status webhook starts once CI
- * passes is this full review (its wait keeps `fullForApproval`, NIC-1684). Like one turned away
- * or failed, it isn't queued again. Its
+ * waits for CI as a push does, and the run started once CI passes is this full review (its wait
+ * keeps `fullForApproval`, NIC-1684). One turned away or failed isn't queued again. Its
  * delivery ID names the head, so the queue drops a copy within its window and the dispatcher
  * names its execution after it: one full review per head, whatever becomes of it. Once
  * the dispatcher records its execution, the head isn't queued one again, even when its run ends
@@ -1218,6 +1225,9 @@ function asTurnedAway(wait: Pick<CredentialsWaitRow, "kind" | "requested">): {
 /** How often a wait for CI is checked again, at most: the reconcile interval is usually longer. */
 const CHECKS_RECHECK_MS = 5 * 60_000;
 
+/** The longest `review.wait_timeout_minutes` a repo can set. */
+const MAX_WAIT_TIMEOUT_MS = 24 * 3_600_000;
+
 /**
  * A PR whose review waits for CI on its head (NIC-1078): a check job is queued, as the gateway
  * queues one when a check finishes, so the prepare step reads the checks again. That catches a
@@ -1225,17 +1235,19 @@ const CHECKS_RECHECK_MS = 5 * 60_000;
  * statuses, and a wait that timed out. One per head per five minutes: the delivery ID, and the
  * dispatcher's execution name made from it, repeat within that time. A wait on a failed check is
  * checked again only within the lookback window: its re-run's webhook is what ends it, and an
- * old failing PR isn't read every interval.
+ * old failing PR isn't read every interval. A pending one is checked again for `pendingMs`, when
+ * given: past its timeout, only runs that end before they read the checks leave it (a label that
+ * came off, say), and a reviewed head doesn't get one of those every interval for good.
  */
 async function queueChecks(
   context: RepoContext,
   pull: OpenPull,
   waiting: ChecksWaitRow,
+  pendingMs = Infinity,
 ): Promise<boolean> {
   const now = (context.deps.now?.() ?? new Date()).getTime();
-  if (waiting.state !== "pending" && now - waiting.since.getTime() > context.deps.lookbackMs) {
-    return false;
-  }
+  const within = waiting.state === "pending" ? pendingMs : context.deps.lookbackMs;
+  if (now - waiting.since.getTime() > within) return false;
   const { repo } = context;
   const deliveryId = reconcileDeliveryId(
     `${repo.toLowerCase()}#${pull.number}@${pull.headSha}:checks:${Math.floor(now / CHECKS_RECHECK_MS)}`,

@@ -1,6 +1,6 @@
 import type { Label } from "../contracts/index.js";
 import type { SlackReply } from "../links/index.js";
-import { MAX_REPLY_CHARS } from "../loop/index.js";
+import { MAX_REPLY_CHARS, whole } from "../loop/index.js";
 import { filterLinks, threadMayRead, wrap, type ReplyContext } from "./plan.js";
 
 export interface ReplyStreamInput extends ReplyContext {
@@ -126,13 +126,4 @@ export class ReplyStream {
         this.#flush();
       });
   }
-}
-
-/** A `<` then nothing, or a scheme or the start of one: a link still streaming. */
-const OPEN_LINK = /<([a-z][a-z0-9+.-]*(:[^<>]*)?)?$/i;
-
-/** The text up to a link that is still streaming. */
-function whole(text: string): string {
-  const open = OPEN_LINK.exec(text);
-  return open === null ? text : text.slice(0, open.index);
 }

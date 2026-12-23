@@ -577,6 +577,42 @@ describe("runTurn", () => {
     );
   });
 
+  describe("a request that ends before its reply does", () => {
+    /** A turn whose one request writes `text`, then throws what `fail` returns. */
+    const cutShort = async (text: string, fail: (stop: AbortController) => Error) => {
+      const stop = new AbortController();
+      const model: ModelPort = {
+        send: async (_request, { onText }) => {
+          onText(text);
+          throw fail(stop);
+        },
+      };
+      return runTurn(turn({ model, gateway: gateway().gw, interrupt: stop.signal }));
+    };
+    const busy = (status?: number) => () => new ModelBusyError("busy", status);
+    const stopped = (stop: AbortController) => {
+      stop.abort();
+      return new Error("aborted");
+    };
+
+    it("keeps the text it had written, without a link it hadn't finished (NIC-2144)", async () => {
+      const outcome = await cutShort("Sales were 12. See <https://exam", stopped);
+      expect(outcome.status).toEqual({ kind: "interrupted" });
+      expect(outcome.text).toBe("Sales were 12. See");
+      expect((await cutShort("Sales were 12.", busy())).text).toBe("Sales were 12.");
+    });
+
+    it("costs nothing when the provider refused it, and its bound when a stream broke (NIC-2145)", async () => {
+      expect((await cutShort("", busy(429))).unansweredUsd).toBe(0);
+      const revoked = () => Object.assign(new Error("invalid x-api-key"), { status: 401 });
+      expect((await cutShort("", revoked)).unansweredUsd).toBe(0);
+      expect((await cutShort("Sales", busy())).unansweredUsd).toBeGreaterThan(0);
+      expect((await cutShort("", () => new Error("socket hang up"))).unansweredUsd).toBeGreaterThan(
+        0,
+      );
+    });
+  });
+
   it("fails the turn when the tool list can't be read, before calling the model", async () => {
     const { model, requests } = scripted([say("never")]);
     const gw: ToolGateway = {

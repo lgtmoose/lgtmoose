@@ -60,6 +60,11 @@ export interface SlackCommandDeps extends SlackHandlerDeps {
    */
   readonly connections?: SourceConnections | undefined;
   /**
+   * Deletes this Slack user's sign-in to a source `connections` doesn't list, such as one no longer
+   * in the config (NIC-2149), and returns whether there was one.
+   */
+  readonly forgetSignIn: (userId: string, source: string) => Promise<boolean>;
+  /**
    * The routines (NIC-1943), which `/coworker routine add`, `list` and `delete` change and read.
    * Undefined, the command says routines aren't set up here.
    */
@@ -368,10 +373,18 @@ export async function handleSlackCommands(
   }
   if (verb === "connect" || verb === "disconnect") {
     const connections = deps.connections;
+    const source = words[1]?.toLowerCase() ?? "";
+    if (
+      verb === "disconnect" &&
+      words.length === 2 &&
+      connections?.sources.includes(source) !== true &&
+      (await deps.forgetSignIn(userId, source))
+    ) {
+      return ephemeral(disconnectedText(source, true, false));
+    }
     if (connections === undefined || connections.sources.length === 0) {
       return ephemeral(NO_SOURCES_TEXT);
     }
-    const source = words[1]?.toLowerCase() ?? "";
     if (words.length !== 2 || !connections.sources.includes(source)) {
       return ephemeral(sourceUsageText(verb, connections.sources));
     }

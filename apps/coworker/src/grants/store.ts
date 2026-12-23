@@ -146,6 +146,24 @@ export async function deleteSlackUserGrants(pool: pg.Pool, slackUserId: string):
   return result.rowCount ?? 0;
 }
 
+/**
+ * Deletes the sign-in this Slack account connected to one source, and returns whether there was
+ * one: for a source no longer in the config (NIC-2149). Like `deleteSlackUserGrants`, it opens
+ * nothing and doesn't tell the source.
+ */
+export async function deleteSlackUserGrant(
+  pool: pg.Pool,
+  slackUserId: string,
+  source: string,
+): Promise<boolean> {
+  if (slackUserId === "") return false;
+  const result = await pool.query(
+    "delete from coworker_source_grants where slack_user_id = $1 and source = $2",
+    [slackUserId, source],
+  );
+  return (result.rowCount ?? 0) > 0;
+}
+
 function sameGrant(a: Grant, b: Grant): boolean {
   return (
     a.accessToken === b.accessToken &&

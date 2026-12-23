@@ -351,6 +351,19 @@ describe("refreshing a grant", () => {
     );
   });
 
+  it("tells a source that forgot the registration from a refused refresh (NIC-2148)", async () => {
+    const grant = { accessToken: "a", refreshToken: "r" };
+    const refresh = (status: number, error: string) =>
+      refreshGrant(
+        source,
+        grant,
+        now,
+        fakeServers({ tokenStatus: status, tokens: { error } }).doFetch,
+      );
+    await expect(refresh(401, "invalid_client")).rejects.toThrow(SourceClientError);
+    await expect(refresh(400, "invalid_grant")).rejects.not.toThrow(SourceClientError);
+  });
+
   it("takes a timeout, a busy server and an outage for no refusal, so the person stays connected (NIC-2069)", async () => {
     const answer = (status: number, body: string) => async () => new Response(body, { status });
     const cutOff = (status: number) => async () =>
@@ -385,7 +398,7 @@ describe("refreshing a grant", () => {
       unconnectedSources(
         freshGrants({
           grants: { get: async () => old, replace: async () => true },
-          clients: { get: async () => source },
+          clients: { get: async () => source, put: async () => undefined },
           servers: new Map([["crm", serverUrl]]),
           refresh: (client, grant, at) => refreshGrant(client, grant, at, doFetch),
           now: () => now,

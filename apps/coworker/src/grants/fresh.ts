@@ -1,12 +1,18 @@
 import type { SourceClientStore } from "./clients.js";
-import { hasLapsed, needsRefresh, SourceAuthError, type SourceClient } from "./oauth.js";
+import {
+  hasLapsed,
+  needsRefresh,
+  SourceAuthError,
+  SourceClientError,
+  type SourceClient,
+} from "./oauth.js";
 import type { Grant } from "./seal.js";
 import type { GrantLookup, GrantStore } from "./store.js";
 
 export interface FreshGrantDeps {
   readonly grants: Pick<GrantStore, "get" | "replace">;
   /** The source's OAuth client, as the connect pages registered it. */
-  readonly clients: Pick<SourceClientStore, "get">;
+  readonly clients: Pick<SourceClientStore, "get" | "put">;
   /** Each custom source's MCP server URL, by name: the key its client is stored under. */
   readonly servers: ReadonlyMap<string, URL>;
   /** Trades a grant's refresh token for a new grant (`refreshGrant`). */
@@ -26,6 +32,10 @@ export interface FreshGrantDeps {
  * (`hasLapsed`, NIC-1879): the gateway offers them none of the source's tools until they connect again,
  * which replaces the grant. Nothing falls back to anyone else's grant. A refused refresh deletes
  * nothing, so a grant another worker refreshed meanwhile is read again and used.
+ *
+ * A source that no longer knows the coworker's registration (`SourceClientError`) refuses every
+ * refresh with it, so the registration is marked refused, and the next connect registers again
+ * (NIC-2148).
  *
  * Not covered: two workers that refresh the same grant at the same moment each send its refresh
  * token. A server that rotates refresh tokens refuses the second one; a server that also revokes
@@ -58,7 +68,7 @@ async function refreshed(
 ): Promise<Grant | undefined> {
   const server = deps.servers.get(source);
   const client = server === undefined ? undefined : await deps.clients.get(source, server.href);
-  if (client === undefined) {
+  if (server === undefined || client === undefined) {
     console.warn("coworker: a grant needs refreshing and its source has no client", { source });
     return undefined;
   }
@@ -66,6 +76,7 @@ async function refreshed(
   try {
     fresh = await deps.refresh(client, grant, deps.now());
   } catch (error) {
+    if (error instanceof SourceClientError) await markRefused(deps, source, server, client);
     // Another worker may have refreshed it first, which spends the refresh token this one sent.
     const current = await usableReplacement(deps, personId, source, grant);
     if (current === undefined) {
@@ -79,6 +90,28 @@ async function refreshed(
   if (await deps.grants.replace(personId, source, grant, fresh)) return fresh;
   // Deleted or replaced while this refresh ran: use only what is stored now.
   return usableReplacement(deps, personId, source, grant);
+}
+
+/**
+ * Marks the registration refused, unless a connect has replaced it meanwhile. Never throws: a
+ * failure is logged, and the next refused refresh tries again.
+ */
+async function markRefused(
+  deps: FreshGrantDeps,
+  source: string,
+  server: URL,
+  used: SourceClient,
+): Promise<void> {
+  try {
+    const stored = await deps.clients.get(source, server.href);
+    if (stored?.client.client_id !== used.client.client_id || stored.refused === true) return;
+    await deps.clients.put(source, server.href, { ...stored, refused: true });
+  } catch (error) {
+    console.warn("coworker: couldn't mark a source's registration as refused", {
+      source,
+      error: error instanceof Error ? error.name : typeof error,
+    });
+  }
 }
 
 /**

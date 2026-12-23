@@ -7,6 +7,7 @@ import { runMigrations } from "../queue/index.js";
 import { dropTestDatabase } from "../testing/database.js";
 import {
   createGrantStore,
+  deleteSlackUserGrant,
   deleteSlackUserGrants,
   createSourceClientStore,
   freshGrants,
@@ -127,6 +128,20 @@ describe.skipIf(adminUrl === undefined)("the grant store on Postgres", () => {
     await moved.put(ana.id, "crm", "U0ANA", { accessToken: "at-new" });
     expect(await moved.get(ana.id, "crm")).toEqual({ accessToken: "at-new" });
     expect(await grants.get(ana.id, "crm")).toBeUndefined();
+  });
+
+  it("deletes one Slack account's sign-in to a source no longer set up (NIC-2149)", async () => {
+    const ana = await people.add({ email: "ana@example.com" });
+    const ben = await people.add({ email: "ben@example.com" });
+    await grants.put(ana.id, "crm", "U0ANA", { accessToken: "at-ana" });
+    await grants.put(ana.id, "billing", "U0ANA", { accessToken: "at-ana-billing" });
+    await grants.put(ben.id, "crm", "U0BEN", { accessToken: "at-ben" });
+    expect(await deleteSlackUserGrant(pool, "U0ANA", "crm")).toBe(true);
+    expect(await deleteSlackUserGrant(pool, "U0ANA", "crm")).toBe(false);
+    expect(await deleteSlackUserGrant(pool, "", "crm")).toBe(false);
+    expect(await grants.get(ana.id, "crm")).toBeUndefined();
+    expect(await grants.get(ana.id, "billing")).toEqual({ accessToken: "at-ana-billing" });
+    expect(await grants.get(ben.id, "crm")).toEqual({ accessToken: "at-ben" });
   });
 
   it("deletes every sign-in a deactivated Slack account connected, and no one else's (NIC-1871)", async () => {

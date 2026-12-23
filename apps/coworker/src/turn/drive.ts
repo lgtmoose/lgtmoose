@@ -141,17 +141,27 @@ export async function driveTurn(
 
 /**
  * One worker wake-up (NIC-1419): starts what the queue allows and runs those turns side by side
- * until each has ended. Turns that wait for their workspace's cap start on a later wake-up.
+ * until each has ended. Turns that wait for their workspace's cap start on a later wake-up, so it
+ * calls `freed` each time a turn ends while others still run (NIC-2137). `freed` must not throw.
  */
 export async function drainTurns(
   leases: TurnLeases,
   run: RunTurn,
   options: DriveOptions,
+  freed: () => Promise<void>,
 ): Promise<DriveOutcome[]> {
   checkOptions(options);
   const leasedAt = (options.now ?? Date.now)();
   const { started } = await leases.schedule();
-  return Promise.all(started.map((turn) => driveTurn(turn, leases, run, { ...options, leasedAt })));
+  let running = started.length;
+  return Promise.all(
+    started.map(async (turn) => {
+      const outcome = await driveTurn(turn, leases, run, { ...options, leasedAt });
+      running -= 1;
+      if (running > 0) await freed();
+      return outcome;
+    }),
+  );
 }
 
 function checkOptions(options: DriveOptions): void {

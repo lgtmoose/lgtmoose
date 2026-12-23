@@ -53,7 +53,8 @@ export function createClient(provider: ModelProvider, maxRetries = 2): MessagesC
  * - A failed call, other than one stopped by `signal`, is logged with its status and error type.
  * - A request the provider still rate-limits (429) or finds overloaded (529, or an
  *   `overloaded_error` in the stream) after the client's retries throws `ModelBusyError`; other
- *   errors are thrown as they are.
+ *   errors are thrown as they are. Either has a numeric `status` only when the provider answered
+ *   the request with that HTTP status and no stream.
  */
 export function createModel(
   client: MessagesClient,
@@ -83,8 +84,10 @@ export function createModel(
         // Logged with its status and type, never its message, so a revoked key or a refused
         // request can be told apart in the worker's log (NIC-1678). A stop or time cap isn't.
         if (!signal.aborted) log("coworker: the model call failed", errorKind(error));
-        if (isBusy(error))
-          throw new ModelBusyError("The model provider is busy.", { cause: error });
+        if (isBusy(error)) {
+          const { status } = error as { status?: number };
+          throw new ModelBusyError("The model provider is busy.", status, { cause: error });
+        }
         throw error;
       }
     },

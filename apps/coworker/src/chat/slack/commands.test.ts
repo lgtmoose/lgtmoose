@@ -110,6 +110,7 @@ function deps(options: { admins?: string[]; fail?: boolean } = {}) {
       deactivated: async () => {
         throw new Error("a command never deletes sign-ins");
       },
+      forgetSignIn: async () => false,
       spendReport: async () => {
         reads += 1;
         if (options.fail) throw new Error("no database in this test");
@@ -749,13 +750,14 @@ describe("/coworker connect and disconnect (NIC-1871)", () => {
     };
   }
 
-  function sayer(connected: SourceConnections | undefined) {
+  function sayer(connected: SourceConnections | undefined, stored = new Set<string>()) {
     const { deps: d } = deps();
     return async (user: string, text: string) =>
       replyText(
         await handleSlackCommands(signed({ command: "/coworker", text, user_id: user }), {
           ...d,
           connections: connected,
+          forgetSignIn: async (userId, source) => stored.delete(`${userId} ${source}`),
         }),
       );
   }
@@ -812,6 +814,21 @@ describe("/coworker connect and disconnect (NIC-1871)", () => {
     expect(sourceUsageText("connect", ["notion", "linear"])).toBe(
       "Name a source: `/coworker connect <source>`. The sources are `notion`, `linear`.",
     );
+    expect(calls).toEqual([]);
+  });
+
+  it("deletes the person's own sign-in to a source no longer in the config (NIC-2149)", async () => {
+    const calls: string[] = [];
+    const stored = new Set(["U-ana github", "U-ana jira", "U-ben github"]);
+    const some = sayer(connections(new Set(), calls), stored);
+    const none = sayer(undefined, stored);
+    expect(await some("U-ana", "disconnect GitHub")).toBe(disconnectedText("github", true, false));
+    expect(await some("U-ana", "disconnect github")).toBe(
+      sourceUsageText("disconnect", ["notion", "linear"]),
+    );
+    expect(await none("U-ana", "connect jira")).toBe(NO_SOURCES_TEXT);
+    expect(await none("U-ana", "disconnect jira")).toBe(disconnectedText("jira", true, false));
+    expect([...stored]).toEqual(["U-ben github"]);
     expect(calls).toEqual([]);
   });
 

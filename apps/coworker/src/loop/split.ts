@@ -60,3 +60,12 @@ function tokenSpans(text: string): Array<[number, number]> {
     match.index + match[0].length,
   ]);
 }
+
+/** A `<` then nothing, or a scheme or the start of one: a link still streaming. */
+const OPEN_LINK = /<([a-z][a-z0-9+.-]*(:[^<>]*)?)?$/i;
+
+/** The text up to a link that is still streaming. */
+export function whole(text: string): string {
+  const open = OPEN_LINK.exec(text);
+  return open === null ? text : text.slice(0, open.index);
+}
