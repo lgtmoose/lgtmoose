@@ -3089,7 +3089,8 @@ describe("a re-run of our check (NIC-2114)", () => {
         prNumber: 12,
         headSha: HEAD,
         actor: "author",
-        receivedAt: "2026-11-15T00:00:05.000Z",
+        // When it was pressed, not when it's queued (NIC-2156).
+        receivedAt: "2026-11-15T00:00:04.000Z",
         eventAt: UPDATED,
       },
     ]);

@@ -819,7 +819,8 @@ async function queueRequestedReview(
     headSha,
     actor,
     ...(options.commentId === undefined ? {} : { commentId: options.commentId }),
-    receivedAt: now.toISOString(),
+    // The command's own, so its wait in the conversation queue counts (NIC-2156).
+    receivedAt: job.receivedAt,
     eventAt: job.eventAt ?? now.toISOString(),
   });
 }
