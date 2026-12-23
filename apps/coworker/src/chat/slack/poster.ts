@@ -1,7 +1,7 @@
 import type { ChatAccount } from "../../contracts/index.js";
 import type { SlackReply } from "../../links/index.js";
 import type { WorkingMessage } from "../../reply/index.js";
-import type { ChatPoster, ThreadRef } from "../../turn/index.js";
+import { MessageGoneError, type ChatPoster, type ThreadRef } from "../../turn/index.js";
 import { SlackApiError, type SlackCall } from "./web.js";
 
 /**
@@ -28,7 +28,7 @@ export interface SlackPosterOptions {
  *   were called: each waits for the earlier ones to that message to settle, failed or not, and its
  *   time limit (the client's) starts when it is sent. So a slow preview lands before the finished
  *   reply. A request that timed out may still be applied by Slack later; the port's doc says what
- *   that can show.
+ *   that can show. A message Slack no longer finds throws `MessageGoneError` (NIC-2182).
  * - `dm` opens the DM with `conversations.open` and posts each message in order.
  *
  * When Slack answers 429 it did nothing with the request, so it is sent again after the wait Slack
@@ -107,7 +107,12 @@ export function createSlackPoster(call: SlackCall, options: SlackPosterOptions =
       const sent = previous
         .catch(() => undefined)
         .then(async () => {
-          await (kind === "draft" ? sendDraft(body) : send("chat.update", body));
+          try {
+            await (kind === "draft" ? sendDraft(body) : send("chat.update", body));
+          } catch (error) {
+            const gone = error instanceof SlackApiError && error.code === "message_not_found";
+            throw gone ? new MessageGoneError() : error;
+          }
         });
       queues.set(key, sent);
       // Forget the message once its last update settles, so the map doesn't grow.

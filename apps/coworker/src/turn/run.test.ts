@@ -12,6 +12,7 @@ import {
   GAVE_UP_NOTICE,
   REST_LOST_NOTICE,
   LeaseGivenUp,
+  MessageGoneError,
   OVER_BUDGET_NOTICE,
   PAUSED_NOTICE,
   runChatTurn,
@@ -719,6 +720,74 @@ describe("runChatTurn", () => {
       expect(sends).toBe(1);
     }
     warn.mockRestore();
+  });
+
+  describe("when someone deleted the working message (NIC-2182)", () => {
+    /** A poster whose first message, `m1`, was deleted, so updating it throws `error`. */
+    function deleted(error: Error = new MessageGoneError()) {
+      const { p, log } = poster();
+      const gone: ChatPoster = {
+        ...p,
+        update: async (channel, id, posted, kind) => {
+          if (id === "m1") throw error;
+          return p.update(channel, id, posted, kind);
+        },
+      };
+      return { gone, log };
+    }
+
+    it("posts the answer in the thread, once", async () => {
+      const { gone, log } = deleted();
+      const text = ["a", "b"].map((letter) => letter.repeat(2000)).join("\n\n");
+      const result = await runChatTurn(
+        job,
+        deps({ poster: gone, model: model([say(text)]) }),
+        live(),
+      );
+      expect(result).toEqual({
+        kind: "answered",
+        status: { kind: "done" },
+        delivery: "thread",
+      });
+      expect(log.slice(1)).toEqual([
+        { kind: "post", text: "a".repeat(2000), stop: false },
+        { kind: "post", text: "b".repeat(2000), stop: false },
+      ]);
+    });
+
+    it("posts the thread's notice and still sends the DM", async () => {
+      const { gone, log } = deleted();
+      const result = await runChatTurn(
+        job,
+        deps({
+          poster: gone,
+          gateway: gateway(anaOnly),
+          model: model([callTool("partake__sales"), say("Your sales are 12.")]),
+        }),
+        live(),
+      );
+      expect(result).toMatchObject({ kind: "answered", delivery: "dm" });
+      expect(log.slice(1)).toEqual([
+        { kind: "post", text: DM_NOTICE, stop: false },
+        { kind: "dm", to: "U1", texts: ["Your sales are 12."] },
+      ]);
+    });
+
+    it("posts the failure notice in the thread", async () => {
+      const { gone, log } = deleted();
+      const read = async () => Promise.reject(new Error("Slack is down"));
+      const result = await runChatTurn(job, deps({ poster: gone, thread: { read } }), live());
+      expect(result).toEqual({ kind: "failed", stage: "thread" });
+      expect(log).toHaveLength(2);
+      expect(log[1]).toMatchObject({ kind: "post", stop: false });
+    });
+
+    it("posts nothing new when the update failed for another reason", async () => {
+      const { gone, log } = deleted(new Error("http_503"));
+      const result = await runChatTurn(job, deps({ poster: gone }), live());
+      expect(result).toEqual({ kind: "failed", stage: "deliver" });
+      expect(log).toHaveLength(1);
+    });
   });
 
   it.each([

@@ -49,6 +49,14 @@ export interface ThreadRef {
 }
 
 /** What a turn posts, behind the chat adapter (Slack's `chat.postMessage` and `chat.update`). */
+/** Thrown by `ChatPoster.update` when the message no longer exists, as when someone deleted it. */
+export class MessageGoneError extends Error {
+  constructor() {
+    super("The message no longer exists.");
+    this.name = "MessageGoneError";
+  }
+}
+
 export interface ChatPoster {
   /** Posts in the thread and resolves with the new message's id. */
   post(thread: ThreadRef, message: SlackReply | WorkingMessage): Promise<string>;
@@ -63,6 +71,8 @@ export interface ChatPoster {
    *
    * A `draft` is a preview a later update replaces, so the adapter may drop it when the chat limits
    * how often it may call; any other update waits for the limit to pass, within the adapter's bound.
+   *
+   * Throws `MessageGoneError` when the message no longer exists.
    */
   update(
     channelId: string,
@@ -345,17 +355,22 @@ async function answer(
   { principal, account, where, now, startedAt, spent }: Started,
 ): Promise<TurnResult> {
   const workspace = { platform: job.platform, workspaceId: job.workspaceId };
-  const workingId = await deps.poster.post(where, workingMessage(job.messageId));
+  let workingId = await deps.poster.post(where, workingMessage(job.messageId));
+  /** Shows the outcome in place of the working message, or as a new one if that was deleted (NIC-2182). */
+  const replaceWorking = async (message: SlackReply): Promise<void> => {
+    try {
+      await deps.poster.update(job.channelId, workingId, message);
+    } catch (error) {
+      if (!(error instanceof MessageGoneError)) throw error;
+      workingId = await deps.poster.post(where, message);
+    }
+  };
   const fail = async (stage: Stage): Promise<TurnResult> => {
-    await deps.poster
-      .update(job.channelId, workingId, noticeReply(FAILED_NOTICE))
-      .catch(() => undefined);
+    await replaceWorking(noticeReply(FAILED_NOTICE)).catch(() => undefined);
     return { kind: "failed", stage };
   };
   const giveUp = async (): Promise<TurnResult> => {
-    await deps.poster
-      .update(job.channelId, workingId, noticeReply(GAVE_UP_NOTICE))
-      .catch(() => undefined);
+    await replaceWorking(noticeReply(GAVE_UP_NOTICE)).catch(() => undefined);
     return { kind: "gave-up" };
   };
 
@@ -465,7 +480,7 @@ async function answer(
       .filter((part) => part !== undefined && part !== "")
       .join("\n\n");
     plan = planReply({ ...context, text, labels: outcome.labels, audience });
-    await deliver(plan, deps.poster, job, workingId, account, {
+    await deliver(plan, deps.poster, replaceWorking, where, account, {
       thread: (first) => {
         begun = first;
       },
@@ -515,8 +530,8 @@ function gaveUp(interrupt: AbortSignal): boolean {
 async function deliver(
   plan: ReplyPlan,
   poster: ChatPoster,
-  job: TurnRequest,
-  workingId: string,
+  replaceWorking: (message: SlackReply) => Promise<void>,
+  where: ThreadRef,
   account: ChatAccount,
   onBegun: { readonly thread: (first: SlackReply) => void; readonly dm: () => void },
 ): Promise<void> {
@@ -524,21 +539,21 @@ async function deliver(
     case "thread": {
       const [first, ...rest] = plan.messages;
       if (first !== undefined) {
-        await poster.update(job.channelId, workingId, first);
+        await replaceWorking(first);
         onBegun.thread(first);
       }
       for (const message of rest) {
-        await poster.post({ channelId: job.channelId, threadId: job.threadId }, message);
+        await poster.post(where, message);
       }
       return;
     }
     case "dm":
       // The notice goes first, so the thread never keeps a preview once the reply has moved.
-      await poster.update(job.channelId, workingId, plan.threadNotice);
+      await replaceWorking(plan.threadNotice);
       await poster.dm(account, plan.messages, onBegun.dm);
       return;
     case "refused":
-      await poster.update(job.channelId, workingId, plan.threadNotice);
+      await replaceWorking(plan.threadNotice);
       return;
   }
 }

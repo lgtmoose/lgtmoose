@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { noticeReply } from "../../reply/index.js";
+import { MessageGoneError } from "../../turn/index.js";
 import { createSlackPoster, SlackApiError, type SlackCall } from "./index.js";
 import { RATE_LIMIT_RESET_MS, RATE_LIMIT_WAIT_MS } from "./poster.js";
 
@@ -191,6 +192,22 @@ describe("createSlackPoster", () => {
       expect(begun).toHaveBeenCalledTimes(times);
     },
   );
+
+  it("says when the message to update is gone, and not for another failure (NIC-2182)", async () => {
+    for (const [code, gone] of [
+      ["message_not_found", true],
+      ["channel_not_found", false],
+    ] as const) {
+      const { call } = recorder(async (method) => {
+        throw new SlackApiError(method, code);
+      });
+      const error: unknown = await createSlackPoster(call)
+        .update("C1", "5.0", noticeReply("answer"))
+        .catch((thrown: unknown) => thrown);
+      expect(error instanceof MessageGoneError).toBe(gone);
+      expect(error instanceof SlackApiError).toBe(!gone);
+    }
+  });
 
   it("opens the DM and posts each message in order", async () => {
     const { call, log } = recorder(async (method) =>
