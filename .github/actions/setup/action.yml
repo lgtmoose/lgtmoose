@@ -20,3 +20,7 @@ runs:
     # Entries never change, and GitHub evicts unused ones, so nothing needs pruning. Pinned by
     # commit because it runs with the job's token.
     - uses: rharkor/caching-for-turbo@74fd4fd6e8e7771af315fea79708a924fa9107f5 # v2.5.4
+      with:
+        # Below 32768: Linux gives higher ports, such as the action's default 41230, to outgoing
+        # connections, and then the server can't start (EADDRINUSE).
+        server-port: 21230
