@@ -636,6 +636,35 @@ describe("lgtmoose deploy", () => {
     expect(result.all).toContain("installations/new");
   });
 
+  it("turns deletion protection on for the coworker's database too (NIC-2237)", async () => {
+    const on = { ...bedrockConfig, coworker: { enabled: true, model: coworkerModel } };
+    const h = harness({ config: on });
+    expect((await run(runDeploy, [], h)).exitCode).toBe(0);
+    expect(h.protection).toEqual(["lgtmoose-db-1:true", "coworker-db-1:true"]);
+
+    const off = harness({ config: bedrockConfig });
+    expect((await run(runDeploy, [], off)).exitCode).toBe(0);
+    expect(off.protection).toEqual(["lgtmoose-db-1:true"]);
+  });
+
+  it("only warns when it can't protect or find the coworker's database", async () => {
+    const on = { ...bedrockConfig, coworker: { enabled: true, model: coworkerModel } };
+    const failing = await run(runDeploy, [], harness({ config: on, failProtect: true }));
+    expect(failing.exitCode).toBe(0);
+    expect(failing.all).toContain("couldn't check deletion protection on coworker-db-1");
+
+    const h = harness({ config: on });
+    const { stacks } = h.deps;
+    h.deps.stacks = (region) => ({
+      ...stacks(region),
+      physicalIds: () => Promise.reject(new Error("AccessDenied")),
+    });
+    const lost = await run(runDeploy, [], h);
+    expect(lost.exitCode).toBe(0);
+    expect(lost.all).toContain("Warning: couldn't find the coworker's database");
+    expect(h.protection).toEqual(["lgtmoose-db-1:true"]);
+  });
+
   it("tells owners of Apps from an earlier setup to switch the webhook on", async () => {
     const old = JSON.parse(goodSecrets[SECRET_NAMES.githubApp] ?? "") as Record<string, unknown>;
     delete old.webhookCreatedActive;
@@ -799,6 +828,7 @@ describe("lgtmoose deploy", () => {
           "deploy",
           "webhook",
           "protect",
+          "protect",
         ]);
         expect(result.all).toContain(
           "Checking that this deploy keeps the coworker's restored database",
@@ -853,7 +883,8 @@ describe("lgtmoose deploy", () => {
       for (const h of cases) {
         const result = await run(runDeploy, ["--yes"], h);
         expect(result.stderr).toBe("");
-        expect(h.calls).toEqual(["bootstrap:123456789012", "deploy", "webhook", "protect"]);
+        const calls = h.calls.filter((call) => call !== "protect");
+        expect(calls).toEqual(["bootstrap:123456789012", "deploy", "webhook"]);
       }
     });
 

@@ -420,8 +420,26 @@ async function deploy(flags: { yes: boolean }, deps: DeployDeps): Promise<string
   // destroy turns protection off outside CloudFormation, so an interrupted destroy would leave
   // it off with a template that still says on. CloudFormation won't notice; put it back here.
   // Everything is live by now, so a failure here is a warning, not a failed deploy.
+  const databaseIds: string[] = [];
   const databaseId = outputs[STACK_NAMES.data]?.[STACK_OUTPUTS.data.databaseIdentifier];
-  if (databaseId !== undefined) {
+  if (databaseId !== undefined) databaseIds.push(databaseId);
+  if (config.coworker.enabled) {
+    // The coworker's stack has no output for its database (NIC-2237).
+    try {
+      databaseIds.push(
+        ...(await deps
+          .stacks(config.region)
+          .physicalIds(STACK_NAMES.coworker, "AWS::RDS::DBInstance")),
+      );
+    } catch (error) {
+      deps.out(
+        `Warning: couldn't find the coworker's database to check its deletion protection ` +
+          `(${errorMessage(error)}). Turn it on in the RDS console if an earlier destroy was ` +
+          "interrupted.\n",
+      );
+    }
+  }
+  for (const databaseId of databaseIds) {
     try {
       await deps.database(config.region).setDeletionProtection(databaseId, true);
     } catch (error) {
