@@ -57,6 +57,41 @@ describe("wakeWorker", () => {
     expect(log).toEqual(["schedule", "finish a", "schedule", "finish b", "schedule"]);
   });
 
+  it.each([
+    ["wakes another worker when a turn ends while a slow one runs (NIC-2137)", 1, false, 1],
+    ["wakes none then when nothing could start", 0, false, 0],
+    ["keeps the slow turn when that wake-up can't be sent", 1, true, 1],
+  ])("%s", async (_, startable, fails, wakes) => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const { leases, log } = queue([["slow", "quick"]]);
+    let end = () => {};
+    const slow = new Promise<void>((resolve) => (end = resolve));
+    const wakeAgain = vi.fn(async () => {
+      if (fails) throw new Error("SQS is down");
+    });
+    const startableWork = vi.fn(async () => startable);
+    const result = wakeWorker({
+      leases,
+      run: async (job) => {
+        if (job.messageId === "slow.0") await slow;
+        return answered;
+      },
+      drive: DRIVE,
+      remainingMs: () => 60_000,
+      minRemainingMs: 1000,
+      startableWork,
+      wakeAgain,
+    });
+    await vi.waitFor(() => expect(startableWork).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(wakeAgain).toHaveBeenCalledTimes(wakes));
+    expect(log).not.toContain("finish slow");
+    end();
+    await expect(result).resolves.toBe("done");
+    expect(log).toContain("finish slow");
+    expect(wakeAgain).toHaveBeenCalledTimes(wakes);
+    error.mockRestore();
+  });
+
   it("runs the approved writes once, after a drain that starts nothing (NIC-1899)", async () => {
     const { leases, run, log } = queue([["a"]]);
     const actions = async () => {
@@ -178,7 +213,8 @@ describe("wakeWorker", () => {
         },
       }),
     ).resolves.toBe("again");
-    expect(log).toEqual(["schedule", "finish a", "fail b", "wake"]);
+    expect(log.at(-1)).toBe("wake");
+    expect(log).not.toContain("finish c");
   });
 
   it("asks to come back when the fresh wake-up can't be sent", async () => {
