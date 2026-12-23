@@ -57,6 +57,8 @@ What the deploy sets up for a Bedrock provider:
   - `bedrock:ListInferenceProfiles` and `bedrock:GetInferenceProfile`, which Claude Code uses to find the profile for a model.
 - **Egress.** The proxy lets sandbox tasks reach `bedrock-runtime.<region>.amazonaws.com` (model calls) and `bedrock.<region>.amazonaws.com` (profile lookups).
 
+Change a pinned model when no reviews are running. The deploy takes the old model's permission away before new batches use the new one, so a batch already running on the old model, or started on it during the deploy, can get `AccessDenied` from Bedrock. When Claude Code reports that as HTTP 403, it counts as a refused credential: the batch isn't tried again on the same provider, but goes to the next one in `providers`. With none left it fails, and the review is incomplete: comment `@lgtmoose full review` once the deploy is done.
+
 ## Vertex AI
 
 For Claude on Google Cloud Vertex AI, add a provider with `auth: "vertex"` and the `claude-code` or `agent-sdk` harness:
