@@ -4,7 +4,7 @@ import { SlackApiError, type SlackCall } from "./web.js";
 export type SlackNames = (ids: Iterable<string>) => Promise<ReadonlyMap<string, string>>;
 
 /** How long a name is kept, in memory only. */
-export const NAME_MAX_AGE_MS = 10 * 60_000;
+export const NAME_MAX_AGE_MS = 60 * 60_000;
 /** How long after a lookup failed before the id is asked for again. */
 export const NAME_RETRY_MS = 60_000;
 /**
@@ -48,15 +48,20 @@ export function createSlackNames(call: SlackCall, now: () => number = Date.now):
   };
 
   return async (ids) => {
-    for (const [id, lookup] of kept) if (lookup.until <= now()) kept.delete(id);
     const wanted = [...new Set(ids)].filter((id) => /^[CGUW][A-Z0-9]+$/.test(id));
-    for (const id of wanted) {
-      if (!kept.has(id) && (isChannel(id) ? channels() : people())) kept.set(id, lookUp(id));
+    // Ids never asked for first, then the longest expired, so the limits leave none out for good.
+    const due = wanted
+      .map((id) => ({ id, until: kept.get(id)?.until ?? 0 }))
+      .filter(({ until }) => until <= now())
+      .sort((a, b) => a.until - b.until);
+    for (const { id } of due) {
+      if (isChannel(id) ? channels() : people()) kept.set(id, lookUp(id));
     }
     const names = new Map<string, string>();
     for (const id of wanted) {
       // Also one another page started, which may still be running.
-      const name = await kept.get(id)?.name;
+      const lookup = kept.get(id);
+      const name = lookup !== undefined && lookup.until > now() ? await lookup.name : undefined;
       if (name !== undefined) names.set(id, name);
     }
     return names;
