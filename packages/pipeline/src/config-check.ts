@@ -68,7 +68,9 @@ function configProblems(text: string | undefined): ConfigProblem[] {
 function problemList(problems: readonly ConfigProblem[], escape = (text: string) => text): string {
   const lines = problems.slice(0, MAX_PROBLEMS).map(({ path, rule }) => {
     const said = escape(redactSensitive(rule).text.slice(0, MAX_RULE).replace(/\s+/g, " "));
-    return path === undefined ? `- ${said}` : `- \`${safeKey(path)}\`: ${said}`;
+    // The root itself has no key to show: a file that's a list, say.
+    const key = safeKey(path ?? []);
+    return key === "" ? `- ${said}` : `- \`${key}\`: ${said}`;
   });
   if (problems.length > MAX_PROBLEMS) lines.push(`- and ${problems.length - MAX_PROBLEMS} more`);
   return lines.join("\n");
@@ -83,16 +85,17 @@ const CONFIG_CATEGORY = "repo_config";
 const TITLE_START = `This \`${REPO_CONFIG_PATH}\` is invalid: `;
 
 /**
- * The bad keys and rules the check's finding lists, for its fingerprint: its cited line can't tell
- * two bad keys apart, since a fingerprint ignores names. Read from the body, which is stored, so a
- * new finding and a stored one give the same. Undefined for any other finding, and for one about
- * the file as a whole (`not valid YAML`), which has no key: its line stands for it.
+ * The problems the check's finding lists, for its fingerprint: its cited line can't tell two bad
+ * keys apart, since a fingerprint ignores names. Read from the body, which is stored, so a new
+ * finding and a stored one give the same. Two problems that read the same still match, such as
+ * `can't be read as YAML` twice, and a syntax error whose line number changes is a new one.
+ * Undefined for any other finding.
  */
 export function configFindingProblems(finding: Finding): string | undefined {
   if (finding.rule_category !== CONFIG_CATEGORY || !finding.title.startsWith(TITLE_START)) {
     return undefined;
   }
-  const list = finding.body.split("\n\n").find((part) => part.startsWith("- `"));
+  const list = finding.body.split("\n\n").find((part) => part.startsWith("- "));
   return list?.split("\n").sort().join("\n");
 }
 
@@ -135,7 +138,7 @@ export function checkChangedConfig(
       path: file.path,
       line: line ?? named?.line ?? 1,
       side: "RIGHT",
-      title: `${TITLE_START}${named?.key ? `\`${named.key}\`` : "it can't be read as YAML"}`,
+      title: `${TITLE_START}${named?.key ? `\`${named.key}\`` : "the file as a whole"}`,
       body: `LGTMoose can't use this copy of \`${REPO_CONFIG_PATH}\`:\n\n${problemList(problems)}\n\nThis review used the base branch's config, so nothing here was applied. Once this copy is on the base branch, every review of a pull request into it fails until it's fixed. ${VERSION_NOTE}`,
       evidence: "(not shown: values in the config aren't repeated)",
     },

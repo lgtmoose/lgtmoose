@@ -55,6 +55,16 @@ describe("checkChangedConfig", () => {
     });
   });
 
+  it("shows no empty key for a file that isn't a set of keys", async () => {
+    for (const text of ["- a\n- b\n", "just text\n"]) {
+      const finding = check(text)?.finding;
+      expect(finding?.title).toBe("This `.lgtmoose.yaml` is invalid: the file as a whole");
+      expect(finding?.body).toContain("\n- Invalid input: expected object");
+      const summary = await invalidBaseConfigSummary(text, async () => text);
+      expect(summary).toContain("\n- Invalid input: expected object");
+    }
+  });
+
   it("is outside the diff when the change adds no line", () => {
     expect(check("a: 1\n", [])).toMatchObject({ inline: false, finding: { line: 1 } });
   });

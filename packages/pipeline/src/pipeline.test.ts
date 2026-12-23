@@ -1933,6 +1933,19 @@ describe("prepareReview and finishReview with earlier runs", () => {
       }
     }, 60_000);
 
+    it("raises another syntax error after one was closed", async () => {
+      const top = "labels:\n  changes: needs-work\nskip:\n";
+      const [closed] = (await review(`${top}  - "a/**\n`)).report.posted;
+      if (closed === undefined) throw new Error("expected a posted finding");
+      const second = `${top}  - "a/**"\n  - "b/**\n`;
+      const { report } = await review(second, { closed: [closed] });
+      expect(report.posted).toHaveLength(1);
+      expect(report.decision.event).not.toBe("APPROVE");
+      // The same one stays closed while the parser gives it the same line.
+      const again = await review(second.replace("work", "changed"), { closed: report.posted });
+      expect(again.report.posted).toEqual([]);
+    });
+
     it("is on a line the PR adds when the bad key isn't on one", async () => {
       const check = (n: number, name = `rule-${n}`) =>
         `  - name: ${name}\n    instruction: Is rule ${n} met?\n    mode: warning\n`;
