@@ -97,6 +97,7 @@ export function drizzleReconcileStore(
             statusLabel: reviewRuns.statusLabel,
             reviewEvent: reviewRuns.reviewEvent,
             reviewId: reviewRuns.reviewId,
+            reviewHeld: reviewRuns.reviewHeld,
             shadow: reviewRuns.shadow,
           })
           .from(reviewRuns)
@@ -118,6 +119,7 @@ export function drizzleReconcileStore(
               statusLabel: row.statusLabel ?? undefined,
               reviewEvent: row.reviewEvent ?? undefined,
               reviewId: row.reviewId ?? undefined,
+              reviewHeld: row.reviewHeld ?? undefined,
               shadow: row.shadow,
             };
       });
@@ -134,8 +136,8 @@ export function drizzleReconcileStore(
             // run then posts one rather than trust a review of another head.
             lastReviewEvent: run.reviewEvent ?? null,
             lastReviewId: run.reviewId ?? null,
-            // Its held sentence isn't kept per run (NIC-1771): counted as none.
-            lastReviewHeld: null,
+            // None for a run from before it was kept per run (NIC-1800), as for one without.
+            lastReviewHeld: run.reviewHeld ?? null,
             // Whether that record was on GitHub (NIC-1141): not known, not trusted.
             reviewShadow: run.shadow ?? null,
             updatedAt: now(),

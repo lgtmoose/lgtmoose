@@ -610,7 +610,11 @@ export function drizzleRunStore(
             ...(result.statusLabel === undefined ? {} : { statusLabel: result.statusLabel }),
             ...(result.review === undefined
               ? {}
-              : { reviewEvent: result.review.event, reviewId: result.review.id ?? null }),
+              : {
+                  reviewEvent: result.review.event,
+                  reviewId: result.review.id ?? null,
+                  reviewHeld: result.review.held ?? null,
+                }),
             filesDone: result.filesDone,
             costUsd: result.costUsd === undefined ? null : result.costUsd.toFixed(4),
             ...(result.complete === undefined ? {} : { complete: result.complete }),

@@ -265,6 +265,11 @@ export const reviewRuns = pgTable(
     reviewEvent: text("review_event"),
     reviewId: bigint("review_id", { mode: "number" }),
     /**
+     * That review's held sentence, as `last_review_held` (NIC-1800). Null with none, for a run
+     * that posted no review, and for runs from before it was kept: restored as none.
+     */
+    reviewHeld: text("review_held"),
+    /**
      * The spend cap that kept batches of this run from running (NIC-1079): `pr_runs`, `pr_cost`,
      * `repo_monthly` or `monthly`. A run with one doesn't count as having reviewed its head, so
      * `@lgtmoose review` or the next push reviews it.
@@ -340,7 +345,11 @@ export const reviewRuns = pgTable(
     finishedAt: timestamp("finished_at", { withTimezone: true }),
     createdAt: createdAt(),
   },
-  (t) => [index("review_runs_pull_request_idx").on(t.tenantId, t.pullRequestId, t.createdAt)],
+  (t) => [
+    index("review_runs_pull_request_idx").on(t.tenantId, t.pullRequestId, t.createdAt),
+    // An execution's run, looked up by its ARN and joined from its dispatch (NIC-2100).
+    index("review_runs_execution_idx").on(t.tenantId, t.executionArn),
+  ],
 );
 
 export const filesReviewed = pgTable(
