@@ -1,4 +1,6 @@
 import type Anthropic from "@anthropic-ai/sdk";
+
+import { whole } from "./split.js";
 import type {
   Label,
   LabelledField,
@@ -119,7 +121,10 @@ export interface TurnUsage {
 
 export interface TurnOutcome {
   readonly status: TurnStatus;
-  /** The reply text the model wrote in the turn, every text block in order. */
+  /**
+   * The reply text the model wrote in the turn, every text block in order. A request cut short adds
+   * what it had written, without a link it hadn't finished (NIC-2144).
+   */
   readonly text: string;
   /**
    * The label of every field a tool returned to the model in the turn, or that the turn read
@@ -130,7 +135,8 @@ export interface TurnOutcome {
   readonly usage: TurnUsage;
   /**
    * The most a request the turn cut short, or that failed, can have cost (NIC-2087): its usage never
-   * arrived. 0 when every request was answered. A request the client sent again after a lost
+   * arrived. 0 when every request was answered, or the provider refused the last one with an HTTP
+   * status, which it doesn't bill (NIC-2145). A request the client sent again after a lost
    * connection counts once.
    */
   readonly unansweredUsd: number;
@@ -202,6 +208,7 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
 
     const timeout = AbortSignal.timeout(timerMs(timeLeft()));
     let firstDelta = true;
+    let written = "";
     let response: Anthropic.Message;
     const request = { system: input.system, tools, messages };
     unansweredUsd = mostUsd(request, input.maxReplyTokens, input.pricing);
@@ -209,11 +216,15 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
       response = await input.model.send(request, {
         signal: AbortSignal.any([input.interrupt, timeout]),
         onText: (delta) => {
+          written += delta;
           stream(delta, firstDelta);
           if (delta !== "") firstDelta = false;
         },
       });
     } catch (error) {
+      const partial = whole(written).trim();
+      if (partial !== "") texts.push(partial);
+      if (hasStatus(error)) unansweredUsd = 0;
       if (input.interrupt.aborted) return outcome({ kind: "interrupted" });
       if (timeout.aborted) return outcome({ kind: "capped", cap: "time" });
       if (error instanceof ModelBusyError) {
@@ -297,6 +308,11 @@ function mostUsd(request: ModelRequest, maxReplyTokens: number, pricing: Pricing
   );
   const inputTokens = Buffer.byteLength(JSON.stringify(request));
   return (inputTokens * inputPrice + maxReplyTokens * pricing.outputPerMTok) / 1_000_000;
+}
+
+/** Whether a `ModelPort` error is the provider's HTTP answer. One in a stream has no status. */
+function hasStatus(error: unknown): boolean {
+  return error instanceof Error && "status" in error && typeof error.status === "number";
 }
 
 /** A timer delay for `AbortSignal.timeout`, which takes only a whole number of milliseconds. */
@@ -465,6 +481,15 @@ class UsageMeter {
  */
 export class ModelBusyError extends Error {
   override readonly name = "ModelBusyError";
+
+  constructor(
+    message: string,
+    /** The HTTP status the provider answered with, or undefined when it said so in a stream. */
+    readonly status?: number,
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
+  }
 }
 
 /** The sentence the reply ends with when the turn stopped early, or undefined when it finished. */

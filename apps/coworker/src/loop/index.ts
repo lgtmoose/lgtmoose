@@ -12,4 +12,4 @@ export {
   type TurnStatus,
   type TurnUsage,
 } from "./loop.js";
-export { MAX_REPLY_CHARS, splitReply } from "./split.js";
+export { MAX_REPLY_CHARS, splitReply, whole } from "./split.js";

@@ -115,6 +115,7 @@ describe("createModel when the provider is busy", () => {
 
   it("reports a rate limit or an overload as busy", async () => {
     await expect(send(apiError(429, "rate_limit_error"))).rejects.toBeInstanceOf(ModelBusyError);
+    await expect(send(apiError(429, "rate_limit_error"))).rejects.toHaveProperty("status", 429);
     await expect(send(apiError(529, "overloaded_error"))).rejects.toBeInstanceOf(ModelBusyError);
   });
 
@@ -128,6 +129,7 @@ describe("createModel when the provider is busy", () => {
       "overloaded_error",
     );
     await expect(send(inStream)).rejects.toBeInstanceOf(ModelBusyError);
+    await expect(send(inStream)).rejects.toHaveProperty("status", undefined);
   });
 
   it("logs a failed call's status and type, never its message (NIC-1678)", async () => {
