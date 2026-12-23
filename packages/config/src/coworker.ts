@@ -234,7 +234,7 @@ export const coworkerSchema = z
       .array(gatewayToolName)
       .default([])
       .describe(
-        "The tools a turn may call, as `<source>__<tool>`, such as `github__issue_read`. The name after `__` is the one the source's MCP server gives the tool; the worker's log names any listed tool it can't use, with the ones it could. Only read-only tools run, whatever is listed, unless `writes` also lists the tool for the asker.",
+        "The tools a turn may call, as `<source>__<tool>`, such as `github__issue_read`. The name after `__` is the one the source's MCP server gives the tool; the worker's log names any listed tool the server didn't list for the person asking, or doesn't mark read-only, with the ones it could use. Only read-only tools run, whatever is listed, unless `writes` also lists the tool for the asker.",
       ),
     writes: coworkerWritesSchema
       .default({ allow: [], approvalMinutes: 60, undoMinutes: 10, perPersonPerSourcePerHour: 30 })

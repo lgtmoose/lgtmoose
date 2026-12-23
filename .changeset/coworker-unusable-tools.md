@@ -2,4 +2,4 @@
 "lgtmoose": patch
 ---
 
-The coworker's log now names each tool in `coworker.allowedTools` that it can't use, because the source doesn't list it or doesn't mark it read-only, with the names that would work.
+The coworker's log now names each tool in `coworker.allowedTools` that a source didn't list for the person asking, or doesn't mark read-only, with the names that would work.

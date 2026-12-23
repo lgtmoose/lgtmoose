@@ -111,7 +111,7 @@ export interface GatewayConfig {
   readonly now?: () => Date;
   /**
    * Where a source that fails to list its tools is logged (NIC-1678), and tools a run lists that
-   * the source can't offer (NIC-2225).
+   * the source doesn't offer its asker (NIC-2225).
    */
   readonly log?: (message: string, detail: Readonly<Record<string, unknown>>) => void;
   /** Writes held for approval (NIC-1890). Unset, the gateway offers and calls read-only tools only. */
@@ -182,10 +182,11 @@ export function createGateway(config: GatewayConfig): ToolGateway {
     );
 
   /**
-   * Logs the source's tools that the run lists but nobody can be offered (NIC-2225): the source
-   * doesn't list them, as when it renamed one, or doesn't mark them read-only and `writes` names
-   * them for no one. The line gives the names that would work. An empty list says nothing: a
-   * custom source lists no tools for a person who hasn't connected it.
+   * Logs the source's tools that the run lists but the asker can't be offered (NIC-2225): the
+   * source doesn't list them, as when it renamed one, or doesn't mark them read-only and `writes`
+   * names them for no one. The line gives the names that would work. A custom source may list
+   * different tools for each person, so the line speaks of this asker only. An empty list says
+   * nothing: a custom source lists no tools for a person who hasn't connected it.
    */
   function reportUnusable(source: ToolSource, tools: readonly ToolDescriptor[], run: RunToken) {
     if (tools.length === 0) return;
@@ -198,9 +199,9 @@ export function createGateway(config: GatewayConfig): ToolGateway {
         !(readOnly.has(name) && config.writes?.allow.some((entry) => entry.tool === name)),
     );
     if (unusable.length === 0) return;
-    log("coworker: allowedTools lists tools the coworker can't use", {
+    log("coworker: tools in allowedTools weren't offered for a question", {
       source: source.name,
-      notListedBySource: unusable.filter((name) => !readOnly.has(name)),
+      notListedForAsker: unusable.filter((name) => !readOnly.has(name)),
       notMarkedReadOnly: unusable.filter((name) => readOnly.has(name)),
       readOnlyTools: tools
         .filter((tool) => tool.readOnly && !excluded.has(tool.name))

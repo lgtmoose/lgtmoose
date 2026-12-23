@@ -116,7 +116,7 @@ describe("the tool gateway", () => {
   });
 
   describe("tools the run lists that the source can't offer (NIC-2225)", () => {
-    const message = "coworker: allowedTools lists tools the coworker can't use";
+    const message = "coworker: tools in allowedTools weren't offered for a question";
 
     function logging(tools: ToolDescriptor[], options: Partial<GatewayConfig> = {}) {
       const logs: { message: string; detail: Readonly<Record<string, unknown>> }[] = [];
@@ -158,7 +158,7 @@ describe("the tool gateway", () => {
           message,
           detail: {
             source: "github",
-            notListedBySource: ["github__get_issue"],
+            notListedForAsker: ["github__get_issue"],
             notMarkedReadOnly: ["github__add_star"],
             readOnlyTools: ["github__issue_read", "github__list_issues"],
           },
