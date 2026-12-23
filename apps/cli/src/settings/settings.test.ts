@@ -80,6 +80,29 @@ describe("lgtmoose settings", () => {
     expect(JSON.parse(json.stdout)).toEqual(LISTED);
   });
 
+  it("lists overrides the deployment ignores, with control characters out (NIC-1474)", async () => {
+    const ignored = [
+      {
+        key: "providers.codex.models.standard",
+        value: "gpt\u001b[2J\u202e-5",
+        reason: "provider not in deploy file",
+        updatedBy: "ol\u0007ga",
+        updatedAt: "2026-12-09T10:00:00.000Z",
+      },
+      { key: "providers.codex.effort.\u001b]0;x\u0007deep", value: { a: 1 }, reason: "old\nnews" },
+    ];
+    const body = { ...LISTED, ignored };
+    const { stdout } = await settings(["list"], deps({ body }));
+    expect(stdout.split("\n").slice(2)).toEqual([
+      'providers.codex.models.standard = "gpt\\u001b[2J -5" (ignored: provider not in deploy file; set by ol ga)',
+      'providers.codex.effort. ]0;x deep = {"a":1} (ignored: old news)',
+      "",
+    ]);
+    const json = await settings(["list", "--format", "json"], deps({ body }));
+    for (const raw of ["\u001b", "\u0007", "\u202e"]) expect(json.stdout).not.toContain(raw);
+    expect(JSON.parse(json.stdout)).toEqual(body);
+  });
+
   it("gets one setting with its default and description", async () => {
     const result = await settings(["get", "budgets.monthlyUsd"], deps({ body: LISTED }));
     expect(result.stdout).toBe(
