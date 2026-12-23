@@ -121,7 +121,7 @@ services:
     command: ["node", "/app/dist/local/start-worker.js"]
     environment:
       <<: *coworker-env
-    # A stop lets the turn under way finish: longer than a turn's time cap plus 30 s to post its
+    # A stop lets the turn under way finish: longer than a turn's time cap plus 45 s to post its
     # reply. Raise it with coworker.caps.maxSeconds.
     stop_grace_period: ${COWORKER_STOP_GRACE_PERIOD:-3m}
 
