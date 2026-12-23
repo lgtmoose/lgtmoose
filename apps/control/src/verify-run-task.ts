@@ -1,7 +1,12 @@
 import { randomBytes } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import { parseVerifyEnvironmentValue, SECRET_NAMES, type VerifyRunSetup } from "@lgtmoose/config";
+import {
+  isScheduledForDeletion,
+  parseVerifyEnvironmentValue,
+  SECRET_NAMES,
+  type VerifyRunSetup,
+} from "@lgtmoose/config";
 import type { ReviewJob } from "@lgtmoose/core";
 import {
   RUN_PREFIX,
@@ -18,7 +23,7 @@ import {
   ScenarioSchema,
   type ScenarioDocument,
 } from "@lgtmoose/verify-scenarios";
-import { checkVerifyVariables, isScheduledForDeletion } from "@lgtmoose/verify-environments";
+import { checkVerifyVariables } from "@lgtmoose/verify-environments";
 import { z } from "zod";
 import type { ControlDeps, RunStore, VerifyVariableSources } from "./ports.js";
 import { postVerifyRunComment, reasonCode, type VerifyRunEnd } from "./verify-comment.js";

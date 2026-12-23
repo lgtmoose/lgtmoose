@@ -4,7 +4,7 @@ import {
   PutSecretValueCommand,
   SecretsManagerClient,
 } from "@aws-sdk/client-secrets-manager";
-import { awsError, errorName, isScheduledForDeletion } from "../aws-errors.js";
+import { awsError, errorName, isScheduledForDeletion } from "@lgtmoose/config";
 import { SecretScheduledForDeletion, type SetupSecretStore } from "./secret-store.js";
 
 /** The subset of SecretsManagerClient we use, so tests can fake `send`. */
