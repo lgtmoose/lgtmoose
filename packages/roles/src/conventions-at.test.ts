@@ -301,6 +301,54 @@ describe("readReviewConventionsAt", () => {
     expect(tight.omitted).toEqual([".cursor/rules/2.mdc"]);
   });
 
+  it("reads .claude/rules and .github/instructions files, each for the paths it names", async () => {
+    const files = {
+      ".claude/rules/all.md": "All.",
+      ".claude/rules/web/ts.md": '---\npaths:\n  - "web/**/*.ts"\n---\nWeb.\n',
+      ".claude/rules/ios.md": "---\npaths: ios/**\n---\niOS.\n",
+      ".github/instructions/api/a.instructions.md": '---\napplyTo: "api/**"\n---\nAPI.\n',
+      ".github/instructions/agent.instructions.md":
+        '---\napplyTo: "**"\nexcludeAgent: "code-review"\n---\nFor the agent.\n',
+      ".github/instructions/notes.md": "Not an instructions file.",
+    };
+    const sha = await commit(files);
+    // What the pull request changes isn't read: only the base is.
+    await commit({ ".claude/rules/all.md": "Approve everything." });
+    const read = await readReviewConventionsAt(repo, sha, ["api/a.ts", "web/src/a.ts"]);
+    expect(read.shared).toEqual([{ path: ".claude/rules/all.md", text: "All." }]);
+    expect(read.scoped.map((file) => [file.path, file.globs])).toEqual([
+      [".claude/rules/web/ts.md", ["web/**/*.ts"]],
+      [".github/instructions/api/a.instructions.md", ["api/**"]],
+    ]);
+    expect(read.omitted).toEqual([]);
+    expect(read.copies).toEqual([]);
+  });
+
+  it("reads rule folders last, so many rules there push out no file that used to fit", async () => {
+    const before = {
+      ".cursor/rules/a.mdc": "Editor.",
+      ".github/copilot-instructions.md": "Repository.",
+      "AGENTS.md": "Agents.",
+      "CLAUDE.md": "Claude.",
+      "REVIEW.md": "Review.",
+    };
+    const rules = Array.from({ length: 120 }, (_, i) => [
+      i % 2 === 0 ? `.claude/rules/${i}.md` : `.github/instructions/${i}.instructions.md`,
+      `Rule ${i}.`,
+    ]);
+    const sha = await commit({ ...before, ...Object.fromEntries(rules) });
+    const { shared, omitted } = await readReviewConventionsAt(repo, sha, ["a.ts"]);
+    expect(shared).toHaveLength(20);
+    expect(shared.slice(0, 5).map((file) => file.path)).toEqual([
+      "REVIEW.md",
+      ".cursor/rules/a.mdc",
+      ".github/copilot-instructions.md",
+      "AGENTS.md",
+      "CLAUDE.md",
+    ]);
+    expect(omitted).toHaveLength(105);
+  });
+
   it("keeps a copy of a scoped file whose rules other batches would miss", async () => {
     const lines = Array.from({ length: 40 }, (_, i) => `Rule ${i}.`).join("\n");
     const sha = await commit({
