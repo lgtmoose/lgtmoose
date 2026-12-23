@@ -881,8 +881,9 @@ export const pullRequestDispatches = pgTable(
     /**
      * The newest 50 comments the App claimed to answer (NIC-1829), as `<kind>:<id>`: a command's
      * reply, or the answer on a thread with no finding linked. Claimed before the reply is posted,
-     * so a retried job or a second job for the same comment posts none. The 50 are the dedupe
-     * horizon, as `commandDeliveries`' are.
+     * so a retried job or a second job for the same comment posts none. A comment whose commands
+     * ran with nothing to say is claimed too, and a claimed comment's commands don't run again
+     * (NIC-1869). The 50 are the dedupe horizon, as `commandDeliveries`' are.
      */
     repliedComments: text("replied_comments").array(),
     updatedAt: updatedAt(),

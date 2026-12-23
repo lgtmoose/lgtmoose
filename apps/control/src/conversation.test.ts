@@ -2856,8 +2856,11 @@ describe("each comment's reply posted once (NIC-1829)", () => {
       claimed.push(at);
       return true;
     };
+    f.deps.store.commentReplyClaimed = async (repo, number, key) =>
+      claimed.includes(`${repo}#${number}#${key}`);
     return claimed;
   }
+  const ALREADY_RUN = { action: "ignored", reason: "an earlier job ran the comment's commands" };
   const help = () => fakeDeps(from("dev", "@lgtmoose help", { createdAt: "2026-11-15T00:00:03Z" }));
 
   it("posts no second reply when a job is retried after its reply was posted", async () => {
@@ -2870,16 +2873,59 @@ describe("each comment's reply posted once (NIC-1829)", () => {
       if (writes === 1) throw new Error("connection reset");
     };
     await expect(handleConversation(f.deps, job())).rejects.toThrow("connection reset");
-    expect(await handleConversation(f.deps, job())).toEqual({
-      action: "commands",
-      commands: ["help"],
-      ok: true,
-      replied: false,
-    });
+    expect(await handleConversation(f.deps, job())).toEqual(ALREADY_RUN);
     expect(f.replies).toHaveLength(1);
     expect(claimed).toEqual(["acme/shop#12#comment:500"]);
     expect(writes).toBe(2);
-    expect(f.logs.map((entry) => entry.message)).toContain("comment reply already claimed");
+    expect(f.logs.map((entry) => entry.message)).toContain("comment's commands already run");
+  });
+
+  it("runs a comment's commands once when a second job follows (NIC-1869)", async () => {
+    const thread = { threadRootId: 100, createdAt: "2026-11-15T00:00:03Z" };
+    const ignore = fakeDeps(from("dev", "@lgtmoose ignore", thread), {
+      permissions: { dev: "write" },
+      findings: new Map([[100, finding()]]),
+    });
+    const pause = fakeDeps(from("dev", "@lgtmoose pause"), { permissions: { dev: "write" } });
+    const review = fakeDeps(from("author", "@lgtmoose full review"));
+    for (const f of [ignore, pause, review]) {
+      claiming(f);
+      const kind = f === ignore ? "review_comment" : "comment";
+      expect(await handleConversation(f.deps, job({ kind }))).toMatchObject({ ok: true });
+      // Someone resumes the PR before the reconciler's job for the `pause`.
+      f.paused.set("acme/shop#12", undefined);
+      const through = vi.fn(async () => {});
+      f.deps.store.commentsThrough = through;
+      expect(await handleConversation(f.deps, job({ kind, deliveryId: "reconcile-1" }))).toEqual(
+        ALREADY_RUN,
+      );
+      expect(through).toHaveBeenCalledTimes(f === ignore ? 1 : 0);
+      expect(f.reactions).toEqual(["500:+1"]);
+      // Not "This finding is already declined."
+      expect(f.replies).toEqual([]);
+      expect(f.paused.get("acme/shop#12")).toBeUndefined();
+    }
+    expect(ignore.declined).toEqual(["f-1"]);
+    expect(review.queued).toHaveLength(1);
+  });
+
+  it("runs the commands again when the job before stopped before they all ran", async () => {
+    const f = fakeDeps(from("dev", "@lgtmoose pause\n@lgtmoose full review"), {
+      permissions: { dev: "write" },
+    });
+    const claimed = claiming(f);
+    const { queue } = f.deps;
+    f.deps.queue = {
+      send: async () => {
+        throw new Error("throttled");
+      },
+    };
+    await expect(handleConversation(f.deps, job())).rejects.toThrow("throttled");
+    expect(claimed).toEqual([]);
+    f.deps.queue = queue;
+    expect(await handleConversation(f.deps, job())).toMatchObject({ action: "commands", ok: true });
+    expect(f.queued).toHaveLength(1);
+    expect(claimed).toEqual(["acme/shop#12#comment:500"]);
   });
 
   it("posts one reply when the webhook's job and the reconciler's run together", async () => {
@@ -2928,7 +2974,7 @@ describe("each comment's reply posted once (NIC-1829)", () => {
     await expect(handleConversation(f.deps, job())).rejects.toThrow("GitHub answered 502");
     expect(claimed).toEqual([]);
     expect(await handleConversation(f.deps, job())).toMatchObject({ replied: true });
-    expect(await handleConversation(f.deps, job())).toMatchObject({ replied: false });
+    expect(await handleConversation(f.deps, job())).toEqual(ALREADY_RUN);
     expect(posts).toBe(2);
     expect(f.replies).toHaveLength(1);
   });
@@ -2952,15 +2998,12 @@ describe("each comment's reply posted once (NIC-1829)", () => {
     ).toEqual({ repo: "acme/shop", prNumber: 12, commentId: 500, error: "connection reset" });
   });
 
-  it("claims nothing in shadow mode or when a command has nothing to say", async () => {
-    const shadow = fakeDeps(from("dev", "@lgtmoose help"), { shadow: true });
-    const quiet = fakeDeps(from("author", "@lgtmoose review"));
-    for (const f of [shadow, quiet]) {
-      const claimed = claiming(f);
-      await handleConversation(f.deps, job());
-      expect(claimed).toEqual([]);
-      expect(f.replies).toEqual([]);
-    }
+  it("claims nothing in shadow mode", async () => {
+    const f = fakeDeps(from("dev", "@lgtmoose help"), { shadow: true });
+    const claimed = claiming(f);
+    await handleConversation(f.deps, job());
+    expect(claimed).toEqual([]);
+    expect(f.replies).toEqual([]);
   });
 
   it("answers a reply on our thread with no finding linked once", async () => {

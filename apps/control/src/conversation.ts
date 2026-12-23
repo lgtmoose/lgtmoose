@@ -328,6 +328,11 @@ export interface ConversationStore {
    */
   claimCommentReply?(repo: string, number: number, key: string): Promise<boolean>;
   /**
+   * Whether `key` is claimed: a job has run the comment's commands already (NIC-1869). Optional:
+   * without it, every job for a comment runs them.
+   */
+  commentReplyClaimed?(repo: string, number: number, key: string): Promise<boolean>;
+  /**
    * Gives the claim on `key` back after its post failed, so the job's retry can post the reply.
    * Optional: without it, a claim whose post failed holds, and that reply isn't posted.
    */
@@ -619,7 +624,7 @@ async function replyOnce(
     return true;
   }
   const where = { repo: job.repo, prNumber: job.prNumber, commentId: job.commentId };
-  const key = `${kind}:${job.commentId}`;
+  const key = claimKeyOf(kind, job.commentId);
   if (!(await store.claimCommentReply(job.repo, job.prNumber, key))) {
     deps.log("comment reply already claimed", where);
     return false;
@@ -639,6 +644,9 @@ async function replyOnce(
   }
   return true;
 }
+
+/** What a comment's claim is stored under: issue and review comments may share an ID. */
+const claimKeyOf = (kind: CommentKind, commentId: number) => `${kind}:${commentId}`;
 
 interface Context {
   deps: ConversationDeps;
@@ -1786,6 +1794,19 @@ export async function handleConversation(
     return result;
   }
 
+  // An earlier job ran these commands (NIC-1869): the webhook's, or this one before a retry.
+  // Claimed only once they've all run, so a job that died before that leaves them to its retry.
+  // A PR's jobs run one at a time (its queue group), so nothing runs them in between.
+  const key = claimKeyOf(kind, commentId);
+  if ((await deps.store.commentReplyClaimed?.(job.repo, job.prNumber, key)) === true) {
+    deps.log("comment's commands already run", {
+      repo: job.repo,
+      prNumber: job.prNumber,
+      commentId,
+    });
+    await handled();
+    return { action: "ignored", reason: "an earlier job ran the comment's commands" };
+  }
   const { ok, names, body } = await runCommands(deps, github, job, comment, slug, commands, {
     kind,
     commentId,
@@ -1805,8 +1826,12 @@ export async function handleConversation(
     });
   } else {
     await github.react(kind, job.repo, commentId, reaction);
-    if (body !== undefined)
+    if (body !== undefined) {
       replied = await replyOnce(deps, github, { ...job, commentId }, kind, body);
+    } else {
+      // Nothing to say: claimed all the same, so a second job doesn't run them and answer.
+      await deps.store.claimCommentReply?.(job.repo, job.prNumber, key);
+    }
   }
   await handled();
   return { action: "commands", commands: names, ok, replied };
