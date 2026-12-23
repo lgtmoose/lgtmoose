@@ -109,13 +109,19 @@ export interface GatewayConfig {
   /** Gateway names (`<source>__<tool>`) never offered or called, whatever the token lists. */
   readonly excluded: readonly string[];
   readonly now?: () => Date;
-  /** Where a source that fails to list its tools is logged (NIC-1678). */
+  /**
+   * Where a source that fails to list its tools is logged (NIC-1678), and tools a run lists that
+   * the source can't offer (NIC-2225).
+   */
   readonly log?: (message: string, detail: Readonly<Record<string, unknown>>) => void;
   /** Writes held for approval (NIC-1890). Unset, the gateway offers and calls read-only tools only. */
   readonly writes?: WriteHold;
 }
 
 const SEPARATOR = "__";
+
+/** The most tool names one log line gives. */
+const MAX_LOGGED_TOOLS = 100;
 
 /**
  * The tool gateway (NIC-1425). Every call:
@@ -175,16 +181,52 @@ export function createGateway(config: GatewayConfig): ToolGateway {
       (entry) => entry.tool === name && entry.people.includes(principal.chat.userId),
     );
 
-  async function readTools(source: ToolSource, run: RunToken) {
-    const tools = await source.listTools(run.principal);
-    return tools
-      .map((tool) => ({ ...tool, name: `${source.name}${SEPARATOR}${tool.name}`, own: tool.name }))
-      .filter(
-        (tool) =>
-          !excluded.has(tool.name) &&
-          run.allowedTools.includes(tool.name) &&
-          (tool.readOnly || mayAskToWrite(tool.name, run.principal)),
-      );
+  /**
+   * Logs the source's tools that the run lists but nobody can be offered (NIC-2225): the source
+   * doesn't list them, as when it renamed one, or doesn't mark them read-only and `writes` names
+   * them for no one. The line gives the names that would work. An empty list says nothing: a
+   * custom source lists no tools for a person who hasn't connected it.
+   */
+  function reportUnusable(source: ToolSource, tools: readonly ToolDescriptor[], run: RunToken) {
+    if (tools.length === 0) return;
+    const readOnly = new Map(tools.map((tool) => [tool.name, tool.readOnly]));
+    const unusable = run.allowedTools.filter(
+      (name) =>
+        name.startsWith(`${source.name}${SEPARATOR}`) &&
+        !excluded.has(name) &&
+        readOnly.get(name) !== true &&
+        !(readOnly.has(name) && config.writes?.allow.some((entry) => entry.tool === name)),
+    );
+    if (unusable.length === 0) return;
+    log("coworker: allowedTools lists tools the coworker can't use", {
+      source: source.name,
+      notListedBySource: unusable.filter((name) => !readOnly.has(name)),
+      notMarkedReadOnly: unusable.filter((name) => readOnly.has(name)),
+      readOnlyTools: tools
+        .filter((tool) => tool.readOnly && !excluded.has(tool.name))
+        .map((tool) => tool.name)
+        .slice(0, MAX_LOGGED_TOOLS),
+    });
+  }
+
+  /** The source's tools the run may call. `listed` gets every tool the source has. */
+  async function readTools(
+    source: ToolSource,
+    run: RunToken,
+    listed?: (tools: readonly ToolDescriptor[]) => void,
+  ) {
+    const tools = (await source.listTools(run.principal)).map((tool) => ({
+      ...tool,
+      name: `${source.name}${SEPARATOR}${tool.name}`,
+      own: tool.name,
+    }));
+    listed?.(tools);
+    return tools.filter(
+      (tool) =>
+        !excluded.has(tool.name) &&
+        run.allowedTools.includes(tool.name) &&
+        (tool.readOnly || mayAskToWrite(tool.name, run.principal)),
+    );
   }
 
   return {
@@ -197,7 +239,9 @@ export function createGateway(config: GatewayConfig): ToolGateway {
       // failure is logged with the source's name and the error's kind, never its message, which
       // could quote the source's answer (NIC-1678).
       const lists = await Promise.allSettled(
-        config.sources.map((source) => readTools(source, run)),
+        config.sources.map((source) =>
+          readTools(source, run, (tools) => reportUnusable(source, tools, run)),
+        ),
       );
       lists.forEach((list, index) => {
         if (list.status === "rejected") {
