@@ -1339,6 +1339,8 @@ export async function enqueuePriorityReview(
     deliveryId: string;
     lane: PriorityLane;
     conversationOnly?: boolean;
+    /** Queued also beside an entry in a lane before its own (NIC-2126). */
+    beside?: boolean;
     estimatedUnits: number;
     jobPayload: Record<string, unknown>;
     reason?: PoolDeferralReason | undefined;
@@ -1395,7 +1397,7 @@ export async function enqueuePriorityReview(
           eq(priorityReviewQueue.prNumber, input.prNumber),
           eq(priorityReviewQueue.headSha, input.headSha),
           eq(priorityReviewQueue.status, "queued"),
-          input.conversationOnly === true
+          input.conversationOnly === true || input.beside === true
             ? stronger
             : or(lt(priorityReviewQueue.lane, input.lane), stronger),
         ),
@@ -1629,6 +1631,35 @@ export async function listQueuedPriorityEntries(
   });
 }
 
+/** Whether the daily limit per person keeps `actor` from starting a run of `units` today. */
+export async function personAtDailyLimit(
+  db: Database,
+  input: { tenantId: string; actor: string; units: number; now: Date },
+): Promise<boolean> {
+  const { tenantId, now } = input;
+  assertTenantId(tenantId);
+  const [allowance, usage, byo] = [tenantPoolAllowances, tenantPoolSubUsage, tenantByoCredentials];
+  const rows = await withTenant(db, tenantId, (tx) =>
+    tx
+      .select({ id: usage.id })
+      .from(usage)
+      .innerJoin(allowance, eq(allowance.tenantId, usage.tenantId))
+      .where(
+        and(
+          eq(usage.tenantId, tenantId),
+          eq(usage.usageDay, utcDateString(now)),
+          eq(usage.scopeKind, "person"),
+          eq(usage.scopeKey, normalizeContributorLogin(input.actor)),
+          eq(allowance.billingPeriod, getBillingPeriodKey(now)),
+          sql`${usage.unitsUsed} + ${input.units}::numeric > ${allowance.perPersonDailyLimit}`,
+          // A tenant's own key has no daily limits.
+          sql`not exists (select 1 from ${byo} where ${byo.tenantId} = ${tenantId} and ${byo.status} = 'active')`,
+        ),
+      ),
+  );
+  return rows.length > 0;
+}
+
 /** A PR's queued entries, in the order they'd start. */
 export async function listQueuedForPr(
   db: Database,
@@ -1803,6 +1834,8 @@ export async function cancelQueuedReviewsForPr(
     reason: string;
     keepHeadSha?: string;
     keepStronger?: { headSha: string; job: Record<string, unknown> };
+    /** Only these entries. */
+    ids?: readonly string[];
     now?: Date;
   },
 ): Promise<PriorityQueueRow[]> {
@@ -1825,6 +1858,7 @@ export async function cancelQueuedReviewsForPr(
           sql`lower(${priorityReviewQueue.repo}) = ${repoLower}`,
           eq(priorityReviewQueue.prNumber, input.prNumber),
           eq(priorityReviewQueue.status, "queued"),
+          ...(input.ids === undefined ? [] : [inArray(priorityReviewQueue.id, [...input.ids])]),
           ...(input.keepHeadSha === undefined
             ? []
             : [ne(priorityReviewQueue.headSha, input.keepHeadSha)]),

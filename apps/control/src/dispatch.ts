@@ -513,7 +513,8 @@ async function stopOlder(
 
 /**
  * Records and starts the named execution, with the request its job is (NIC-1204). `debounced`
- * is the job its wait is reckoned from: a push carrying a request still waits like a push.
+ * is the job its wait is reckoned from: a push carrying a request still waits like a push. It's
+ * queued `beside` a command that waits for its asker's daily limit, not left to it (NIC-2126).
  */
 async function startExecution(
   deps: DispatchDeps,
@@ -521,6 +522,7 @@ async function startExecution(
   name: string,
   eventAt: Date,
   debounced: Pick<ReviewJob, "kind" | "requested"> = job,
+  beside = false,
 ): Promise<{ started: boolean; executionArn: string; queued?: QueuedAdmission }> {
   const executionArn = deps.executions.arnOf(name);
   const request = carriedOf(job);
@@ -552,6 +554,7 @@ async function startExecution(
       name,
       eventAt,
       carried: request,
+      beside,
     });
     if (!admission.admitted) {
       return { started: false, executionArn, queued: admission };
@@ -677,10 +680,35 @@ async function inherited(
   return { carried, waitElsewhere };
 }
 
-async function queuedJobs(deps: DispatchDeps, job: StartJob): Promise<QueuedJob[]> {
-  const { tenantId, repo, prNumber } = job;
-  if (tenantId === undefined || deps.priorityQueue?.queuedForPr === undefined) return [];
-  return deps.priorityQueue.queuedForPr({ tenantId, repo, prNumber });
+/**
+ * The PR's queued jobs that `job` can take on, and whether it runs `beside` one it can't: a command
+ * whose asker is at their daily limit (NIC-2126), which `job` would wait with. Someone else's push,
+ * `review` or `full review` ends that command, and takes on what else its entry holds. A label, which may review nothing, leaves it queued.
+ */
+async function queuedJobs(
+  deps: DispatchDeps,
+  job: StartJob,
+): Promise<{ entries: QueuedJob[]; beside: boolean }> {
+  const { tenantId, repo, prNumber, actor, requested } = job;
+  if (tenantId === undefined || deps.priorityQueue?.queuedForPr === undefined) {
+    return { entries: [], beside: false };
+  }
+  const { jobs, held } = await deps.priorityQueue.queuedForPr({ tenantId, repo, prNumber, actor });
+  if (job.kind === "pr_labeled" && requested === undefined) {
+    return { entries: jobs, beside: held.some((entry) => entry.job.headSha === job.headSha) };
+  }
+  const reviews = requested !== "replies" && requested !== "explain" && job.claimsOnly !== true;
+  if (held.length > 0 && reviews) {
+    const reason = "its asker is at their daily limit, and someone else's review goes ahead";
+    const ids = held.map(({ id }) => id);
+    await deps.priorityQueue.cancelForPr?.({ tenantId, repo, prNumber, reason, ids });
+  }
+  const rest = held.map((entry) => {
+    const without = { ...entry.job };
+    delete without.requested;
+    return without;
+  });
+  return { entries: [...jobs, ...rest], beside: false };
 }
 
 /**
@@ -813,12 +841,12 @@ async function review(deps: DispatchDeps, job: StartJob, eventAt: Date): Promise
   if (job.labelGone === true && (await deps.store.paused(job.repo, job.prNumber))) {
     job = { ...job, pausedPr: true };
   }
-  const entries = await queuedJobs(deps, job);
   const { repo, prNumber, deliveryId } = job;
   // Delivered again: noted below, it's part of a job that has another name.
   if (job.requested === undefined && (await deps.store.startedFor(repo, prNumber, deliveryId))) {
     return { action: "ignored", reason: "handled with a queued job" };
   }
+  const { entries, beside } = await queuedJobs(deps, job);
   const queuedJob = job.kind === "pr_labeled" ? labelled(deps, job, entries) : undefined;
   // On a paused PR a label runs, and a push queued before doesn't.
   if (
@@ -858,8 +886,21 @@ async function review(deps: DispatchDeps, job: StartJob, eventAt: Date): Promise
       labels: inherit.carried.labels.length,
     });
   }
-  let name = executionName(job.repo, job.prNumber, job.headSha);
-  let { started, executionArn, queued } = await startExecution(deps, run, name, eventAt, job);
+  // The command it runs beside may have the head's name.
+  let name = executionName(job.repo, job.prNumber, job.headSha, beside ? deliveryId : undefined);
+  // That name is new, so it doesn't tell that the head was reviewed.
+  if (beside && (await deps.store.reviewed(repo, prNumber, job.headSha))) {
+    return { action: "duplicate", name, stopped: [] };
+  }
+  let { started, executionArn, queued } = await startExecution(
+    deps,
+    run,
+    name,
+    eventAt,
+    job,
+    beside,
+  );
+  if (beside) await deps.store.noteDelivery(repo, prNumber, deliveryId);
   let action: "started" | "retried" = "started";
   let startedConversationOnly = false;
   // A job for a head that was reviewed, or is being, is a duplicate.

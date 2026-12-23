@@ -7,6 +7,7 @@ import {
   priorityReviewQueue,
   pullRequests,
   tenantPoolAllowances,
+  tenantPoolSubUsage,
   tenants,
   tryAcquirePoolDispatchSlot,
   upsertTenantPoolAllowance,
@@ -42,25 +43,28 @@ const TENANT_ID = "11111111-1111-4111-8111-111111111111";
 function makeExecutions() {
   const started: { name: string; input: unknown }[] = [];
   const running = new Set<string>();
+  // As Step Functions does, an ended execution keeps its name.
+  const ended = new Set<string>();
   const arnOf = (name: string) => `arn:aws:states:us-east-1:123:execution:review:${name}`;
   return {
     started,
     executions: {
       arnOf,
       async start(name: string, input: unknown) {
-        if (running.has(arnOf(name))) return { started: false };
+        if (running.has(arnOf(name)) || ended.has(arnOf(name))) return { started: false };
         running.add(arnOf(name));
         started.push({ name, input });
         return { started: true };
       },
       async status(arn: string) {
-        return running.has(arn) ? "RUNNING" : undefined;
+        if (running.has(arn)) return "RUNNING";
+        return ended.has(arn) ? "SUCCEEDED" : undefined;
       },
       async deliveryOf() {
         return undefined;
       },
       async stop(arn: string) {
-        running.delete(arn);
+        if (running.delete(arn)) ended.add(arn);
       },
     },
   };
@@ -809,6 +813,144 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
         await capacity(10);
         await drain();
         expect(inputs()).toEqual([expect.objectContaining({ ...runs, ...bug })]);
+      });
+    });
+
+    describe("a command whose asker is at their daily limit (NIC-2126)", () => {
+      const at = () => ({ headSha: next(), eventAt: "2026-12-11T15:00:03Z" });
+      const label = () =>
+        job("label", { kind: "pr_labeled", label: "bug", actor: "dave", ...at() });
+      const zoe = (more: Partial<DispatchJob> = {}) =>
+        job("zoe", { requested: "review", actor: "zoe", ...at(), ...more });
+      const full = () => ({ ...fullReview(), headSha: next(), eventAt: "2026-12-11T15:00:01Z" });
+      const review = () => ({ ...full(), requested: "review" as const });
+      const daily = (perPersonDailyLimit: number | null, burstBucketAvailable = 10) =>
+        upsertTenantPoolAllowance(db as unknown as Database, {
+          tenantId: TENANT_K,
+          now: now(),
+          monthlyUnitsLimit: 100,
+          burstBucketCapacity: 50,
+          burstBucketAvailable,
+          maxConcurrentRuns: 50,
+          perPersonDailyLimit,
+        });
+      const spend = (actor: string) =>
+        withTenant(db as unknown as Database, TENANT_K, (tx) =>
+          tx.insert(tenantPoolSubUsage).values({
+            tenantId: TENANT_K,
+            usageDay: "2026-12-11",
+            scopeKind: "person",
+            scopeKey: actor,
+            unitsUsed: "5.0000",
+          }),
+        );
+      const clear = () =>
+        withTenant(db as unknown as Database, TENANT_K, (tx) =>
+          tx.delete(tenantPoolSubUsage).where(eq(tenantPoolSubUsage.tenantId, TENANT_K)),
+        );
+      // Bob has spent the day's units; everyone else has some left.
+      beforeEach(async () => {
+        await clear();
+        await spend("bob");
+        await daily(5, 0);
+      });
+      afterEach(async () => {
+        await clear();
+        await daily(null);
+      });
+
+      it.each(
+        [
+          ["push", fullReview, push, { actor: "carol" }] as const,
+          ["review of the same commit", full, zoe, { actor: "zoe", requested: "review" }] as const,
+        ].flatMap((row) => [5, 0].map((units) => [...row, units] as const)),
+      )(
+        "runs someone else's %s as theirs, and ends the command",
+        async (_, command, other, theirs, units) => {
+          await dispatch(deps, command());
+          await daily(5, units);
+          await dispatch(deps, other());
+          await dispatch(deps, other());
+          await daily(5);
+          await drain();
+          await daily(null);
+          await dispatch(deps, command());
+          await dispatch(deps, other());
+          await drain();
+          expect(inputs()).toEqual([expect.objectContaining({ headSha: next(), ...theirs })]);
+          expect(inputs()[0]).not.toMatchObject({ requested: "full_review" });
+        },
+      );
+
+      it.each([
+        ["full review", full, 5],
+        ["full review", full, 0],
+        ["review", review, 5],
+        ["review", review, 0],
+      ])("runs someone else's label, and leaves the %s queued", async (_, command, units) => {
+        await dispatch(deps, command());
+        await daily(5, units);
+        await dispatch(deps, label());
+        await dispatch(deps, label());
+        await daily(5);
+        await drain();
+        expect(ran()).toEqual([`label-${prNumber}`]);
+        await daily(null);
+        await drain();
+        await dispatch(deps, label());
+        await drain();
+        expect(ran()).toEqual([`label-${prNumber}`, `full-${prNumber}`]);
+      });
+
+      it.each([
+        ["push", 5, push],
+        ["push", 0, push],
+        ["review", 5, zoe],
+        ["review", 0, zoe],
+      ])("gives a %s the ended command's labels and replies' duty", async (_, units, other) => {
+        await daily(null, 0);
+        await dispatch(deps, job("replies", { requested: "replies", ...at() }));
+        await dispatch(deps, { ...review(), eventAt: at().eventAt });
+        await dispatch(deps, label());
+        await daily(5, units);
+        await dispatch(deps, other({ eventAt: at().eventAt }));
+        await daily(5);
+        await drain();
+        expect(inputs()).toEqual([
+          expect.objectContaining({
+            actor: other().actor,
+            carriedLabels: [{ label: "bug", actor: "dave" }],
+            answersConversation: true,
+          }),
+        ]);
+      });
+
+      it.each([5, 0])("starts nothing for a label on a reviewed commit", async (units) => {
+        await dispatch(deps, fullReview());
+        await daily(5, units);
+        const added = { ...label(), headSha: head };
+        expect(await dispatch(deps, added)).toMatchObject({ action: "duplicate" });
+        await daily(5);
+        await drain();
+        expect(ran()).toEqual([]);
+        await daily(null);
+        await drain();
+        expect(ran()).toEqual([`full-${prNumber}`]);
+      });
+
+      it("lets the next push go ahead when the asker reaches the limit after one took it on", async () => {
+        await daily(null, 0);
+        await dispatch(deps, fullReview());
+        await dispatch(deps, push());
+        await daily(5);
+        await drain();
+        expect(ran()).toEqual([]);
+        const third = { headSha: head.replace(/^b/, "d"), eventAt: "2026-12-11T15:00:04Z" };
+        await dispatch(deps, { ...push(third), deliveryId: "third" });
+        await drain();
+        expect(ran()).toEqual(["third"]);
+        expect(inputs()).toMatchObject([{ actor: "carol", headSha: third.headSha }]);
+        expect(inputs()[0]).not.toHaveProperty("requested");
       });
     });
   });

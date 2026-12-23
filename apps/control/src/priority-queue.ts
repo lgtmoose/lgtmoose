@@ -17,6 +17,7 @@ import {
   listCanceledToClose,
   listQueuedForPr,
   listQueuedPriorityEntries,
+  personAtDailyLimit,
   prHasInitialCompletedReview,
   priorityReviewQueue,
   releasePoolUnits,
@@ -78,6 +79,8 @@ export interface PriorityQueueAdmissionInput {
   name: string;
   eventAt: Date;
   carried?: Carried | undefined;
+  /** Queued beside a command it doesn't take on (NIC-2126), not left to it. */
+  beside?: boolean;
 }
 
 export type PriorityQueueAdmissionResult =
@@ -116,9 +119,19 @@ export interface PriorityQueuePort {
     keepHeadSha?: string;
     /** Leaves what does more for this head than this job (NIC-2122, NIC-2124). */
     keepStronger?: { headSha: string; job: ReviewJob };
+    /** Only these entries. */
+    ids?: readonly string[];
   }): Promise<PriorityQueueRow[]>;
-  /** The PR's queued jobs (NIC-2123), the first to start first. */
-  queuedForPr?(input: { tenantId: string; repo: string; prNumber: number }): Promise<QueuedJob[]>;
+  /**
+   * The PR's queued jobs (NIC-2123), the first to start first. Those that carry a command whose
+   * asker isn't `actor`, and is at their daily limit now, are `held` (NIC-2126).
+   */
+  queuedForPr?(input: {
+    tenantId: string;
+    repo: string;
+    prNumber: number;
+    actor: string;
+  }): Promise<{ jobs: QueuedJob[]; held: { id: string; job: QueuedJob }[] }>;
 }
 
 /** A queued job, as it will start. */
@@ -387,6 +400,7 @@ export function drizzlePriorityQueuePort(
         deliveryId: job.deliveryId,
         lane,
         conversationOnly: job.conversationOnly === true,
+        beside: input.beside === true,
         estimatedUnits: units,
         jobPayload: {
           ...job,
@@ -475,6 +489,7 @@ export function drizzlePriorityQueuePort(
         prNumber: input.prNumber,
         reason: input.reason,
         ...(input.keepHeadSha === undefined ? {} : { keepHeadSha: input.keepHeadSha }),
+        ...(input.ids === undefined ? {} : { ids: input.ids }),
         ...(input.keepStronger === undefined
           ? {}
           : { keepStronger: { ...input.keepStronger, job: { ...input.keepStronger.job } } }),
@@ -487,11 +502,24 @@ export function drizzlePriorityQueuePort(
     },
 
     async queuedForPr(input) {
-      const rows = await listQueuedForPr(db, input);
-      return rows.map(({ headSha, jobPayload }) => ({
-        ...parseStoredPayload(jobPayload).workflowInput,
-        headSha,
-      }));
+      const jobs: QueuedJob[] = [];
+      const held: { id: string; job: QueuedJob }[] = [];
+      for (const { id, headSha, actor, jobPayload } of await listQueuedForPr(db, input)) {
+        const job = { ...parseStoredPayload(jobPayload).workflowInput, headSha };
+        const others =
+          carriedOf(job).command !== undefined &&
+          job.claimsOnly !== true &&
+          actor.toLowerCase() !== input.actor.toLowerCase();
+        const asker = {
+          tenantId: input.tenantId,
+          actor,
+          units: estimatedUnitsForJob(job),
+          now: clock(),
+        };
+        if (others && (await personAtDailyLimit(db, asker))) held.push({ id, job });
+        else jobs.push(job);
+      }
+      return { jobs, held };
     },
   };
 }

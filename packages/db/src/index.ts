@@ -214,6 +214,7 @@ export {
   listQueuedPriorityEntries,
   nextBillingPeriodStartUtc,
   nextWorkingDayStartUtc,
+  personAtDailyLimit,
   prHasInitialCompletedReview,
   releasePoolUnits,
   resolvePoolAllowanceConfig,
