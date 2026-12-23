@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { frontMatterGlobs, matchesAnyGlob } from "./front-matter.js";
+import { frontMatterGlobs, isExcludedFromReview, matchesAnyGlob } from "./front-matter.js";
 
 const globsOf = (front: string, path = ".cursor/rules/a.mdc") =>
   frontMatterGlobs(path, `---\n${front}\n---\nUse cents.\n`);
@@ -20,6 +20,12 @@ describe("frontMatterGlobs", () => {
     ["a flow list", 'globs: ["a/**", "b/**"]', ["a/**", "b/**"]],
     ["a block list", 'globs:\n  - **/*.ts\n  - "b/**"', ["**/*.ts", "b/**"]],
     ["a leading !", "globs: !docs/**", ["!docs/**"]],
+    ["a list under paths", 'paths:\n  - "src/**/*.ts"\n  - lib/**', ["src/**/*.ts", "lib/**"]],
+    ["a comma-separated paths", "paths: **/*.ts, lib/**", ["**/*.ts", "lib/**"]],
+    ["paths with no slash, at any depth", 'paths: ["*.md", "!*.ts"]', ["**/*.md", "!*.ts"]],
+    ["applyTo", 'applyTo: "**/*.ts,*.tsx"', ["**/*.ts", "*.tsx"]],
+    ["an applyTo YAML can't hold unquoted", "applyTo: **/*.rb", ["**/*.rb"]],
+    ["the globs of every key", "globs: a/**\npaths: b/**\napplyTo: c/**", ["a/**", "b/**", "c/**"]],
     ["a description too", "description: Money.\nglobs: a/**", ["a/**"]],
   ])("reads %s", (_name, front, globs) => {
     expect(globsOf(front)).toEqual(globs);
@@ -31,6 +37,12 @@ describe("frontMatterGlobs", () => {
     ["only a description", "description: Money rules.\nalwaysApply: false"],
     ["empty globs", "globs:\nalwaysApply: false"],
     ["an empty list", "globs: []"],
+    ["an empty alwaysApply", "globs: a/**\nalwaysApply:"],
+    ["empty paths", "paths:"],
+    ["paths from the root with a leading /", "paths: [/*.md, src/**]"],
+    ["an unusable applyTo", "applyTo: src/api"],
+    ["one unusable key among others", "globs: a/**\npaths: src/api"],
+    ["a key that is almost right", "applyto: a/**\npath: a/**"],
     ["a glob that isn't text", "globs: [a/**, 5]"],
     ["invalid YAML", "description: a: b\nglobs: a/**"],
     ["YAML nested too deep", `x: ${"[".repeat(4000)}\nglobs: a/**`],
@@ -71,6 +83,24 @@ describe("frontMatterGlobs", () => {
 
   it("applies one package's rule file everywhere: its globs may be relative to the package", () => {
     expect(globsOf("globs: src/**", "packages/a/.cursor/rules/a.mdc")).toBeUndefined();
+  });
+});
+
+describe("isExcludedFromReview", () => {
+  const excluded = (front: string, path = ".github/instructions/a.instructions.md") =>
+    isExcludedFromReview(path, `---\n${front}\n---\nUse cents.\n`);
+
+  it("excludes an instructions file that says code-review, with or without quotes", () => {
+    expect(excluded('applyTo: "**"\nexcludeAgent: "code-review"')).toBe(true);
+    expect(excluded("applyTo: **/*.ts\nexcludeAgent: code-review")).toBe(true);
+  });
+
+  it("keeps any other file", () => {
+    expect(excluded('excludeAgent: "cloud-agent"')).toBe(false);
+    expect(excluded('applyTo: "**"')).toBe(false);
+    expect(excluded("a: b: c\nexcludeAgent: code-review")).toBe(false);
+    expect(excluded("excludeAgent: code-review", "CLAUDE.md")).toBe(false);
+    expect(isExcludedFromReview("a.instructions.md", "excludeAgent: code-review")).toBe(false);
   });
 });
 

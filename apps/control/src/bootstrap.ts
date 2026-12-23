@@ -1420,10 +1420,11 @@ type Log = (message: string, fields?: Record<string, unknown>) => void;
 /**
  * The repository's guideline files on its default branch: the convention files its reviews read
  * (`conventions` in `.lgtmoose.yaml`, by default `CLAUDE.md`, `AGENTS.md`, `REVIEW.md`,
- * `.github/copilot-instructions.md` and `.cursor/rules/*.mdc`).
+ * `.github/copilot-instructions.md` and `.cursor/rules/*.mdc`; the other defaults have a wildcard
+ * in a folder).
  *
- * - A glob is read only with its wildcards (`*`, `?`) in its last path segment, which is how the
- *   defaults use one; one with a wildcard in a folder (`docs/**\/*.md`) isn't read.
+ * - A glob is read only with its wildcards (`*`, `?`) in its last path segment; one with a
+ *   wildcard in a folder (`docs/**\/*.md`, `.claude/rules/**\/*.md`) isn't read.
  * - A glob that could leave the repository (`..`, a leading `/`, `%`, a backslash) is skipped
  *   and logged.
  * - At most `MAX_GUIDELINE_GLOBS` globs, `MAX_GUIDELINE_LISTINGS` listings and
