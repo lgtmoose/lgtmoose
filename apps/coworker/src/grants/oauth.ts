@@ -310,6 +310,7 @@ export async function refreshGrant(
     if (couldNotAnswer(status, error)) {
       throw new Error("The source's sign-in server couldn't refresh the sign-in now.");
     }
+    if (error instanceof InvalidClientError) throw new SourceClientError();
     throw new SourceAuthError("The source refused to refresh the sign-in.");
   }
   const refreshed = { ...tokens, refresh_token: tokens.refresh_token ?? grant.refreshToken };

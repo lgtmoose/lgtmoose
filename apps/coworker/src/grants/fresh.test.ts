@@ -4,12 +4,15 @@ import type { Principal } from "../contracts/index.js";
 import type { HttpConnectionOptions } from "../gateway/index.js";
 import { personalSources } from "../gateway/index.js";
 import { freshGrants, unconnectedSources, type FreshGrantDeps } from "./fresh.js";
-import { SourceAuthError, type SourceClient } from "./oauth.js";
+import { SourceAuthError, SourceClientError, type SourceClient } from "./oauth.js";
 import type { Grant } from "./seal.js";
 
 const now = new Date("2026-12-16T12:00:00.000Z");
 const url = new URL("https://crm.example.test/mcp");
-const client = { authorizationServerUrl: "https://auth.crm.example.test" } as SourceClient;
+const client = {
+  authorizationServerUrl: "https://auth.crm.example.test",
+  client: { client_id: "c-1" },
+} as SourceClient;
 
 /** Ana's grant, which expires in `minutes`. */
 function grant(token: string, minutes: number, refreshToken = `rt-${token}`): Grant {
@@ -24,6 +27,7 @@ function setup(held: Grant | undefined, refresh: FreshGrantDeps["refresh"]) {
   const store = new Map<string, Grant>(held === undefined ? [] : [["p-ana/crm", held]]);
   const puts: string[] = [];
   const refreshes: string[] = [];
+  const registration = { stored: client, fails: false };
   const deps: FreshGrantDeps = {
     grants: {
       get: async (personId, source) => store.get(`${personId}/${source}`),
@@ -36,7 +40,12 @@ function setup(held: Grant | undefined, refresh: FreshGrantDeps["refresh"]) {
       },
     },
     clients: {
-      get: async (source, server) => (source === "crm" && server === url.href ? client : undefined),
+      get: async (source, server) =>
+        source === "crm" && server === url.href ? registration.stored : undefined,
+      put: async (_source, _server, value) => {
+        if (registration.fails) throw new Error("database down");
+        registration.stored = value;
+      },
     },
     servers: new Map([["crm", url]]),
     refresh: async (source, value, at) => {
@@ -45,7 +54,7 @@ function setup(held: Grant | undefined, refresh: FreshGrantDeps["refresh"]) {
     },
     now: () => now,
   };
-  return { store, puts, refreshes, grants: freshGrants(deps) };
+  return { store, puts, refreshes, registration, grants: freshGrants(deps) };
 }
 
 describe("freshGrants (NIC-1871)", () => {
@@ -92,6 +101,39 @@ describe("freshGrants (NIC-1871)", () => {
     await expect(grants.get("p-ana", "crm")).resolves.toBeUndefined();
     expect(puts).toEqual([]);
     expect(store.get("p-ana/crm")?.accessToken).toBe("at-1");
+  });
+
+  it("marks a registration the source no longer knows, so the next connect registers again (NIC-2148)", async () => {
+    const forgotten = setup(grant("at-1", -5), async () => {
+      throw new SourceClientError();
+    });
+    await expect(forgotten.grants.get("p-ana", "crm")).resolves.toBeUndefined();
+    expect(forgotten.registration.stored).toEqual({ ...client, refused: true });
+
+    const refused = setup(grant("at-1", -5), async () => {
+      throw new SourceAuthError("refused");
+    });
+    await refused.grants.get("p-ana", "crm");
+    expect(refused.registration.stored).toBe(client);
+
+    const next = { ...client, client: { client_id: "c-2" } } as SourceClient;
+    const replaced = setup(grant("at-1", -5), async () => {
+      replaced.registration.stored = next;
+      throw new SourceClientError();
+    });
+    await replaced.grants.get("p-ana", "crm");
+    expect(replaced.registration.stored).toBe(next);
+  });
+
+  it("still counts the person as not connected when the mark can't be saved", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const forgotten = setup(grant("at-1", -5), async () => {
+      forgotten.registration.fails = true;
+      throw new SourceClientError();
+    });
+    await expect(forgotten.grants.get("p-ana", "crm")).resolves.toBeUndefined();
+    expect(forgotten.registration.stored).toBe(client);
+    warn.mockRestore();
   });
 
   it("uses the grant another worker refreshed meanwhile", async () => {
