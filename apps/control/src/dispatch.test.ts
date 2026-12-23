@@ -1055,7 +1055,13 @@ describe("dispatch: a review someone asked for, carried across pushes (NIC-1204)
 
   it("gives a push the command its push stopped: its kind and asker, and one review", async () => {
     const f = fakeDeps();
-    const command = job({ requested: "review", actor: "lead", headSha: OLD, eventAt: T1 });
+    const command = job({
+      requested: "review",
+      actor: "lead",
+      headSha: OLD,
+      eventAt: T1,
+      deliveryId: "c-1",
+    });
     await dispatch(f.deps, command);
     expect(await dispatch(f.deps, job())).toMatchObject({ action: "started" });
     expect(f.calls).toContain(`stop ${arn(nameOf(OLD))}`);

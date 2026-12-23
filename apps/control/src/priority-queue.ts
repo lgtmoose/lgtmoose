@@ -34,7 +34,7 @@ import type { Poster, PullRef } from "@lgtmoose/poster";
 import { and, eq } from "drizzle-orm";
 import { endCheckRun, type CheckRunEnd } from "./check-run-lifecycle.js";
 import type { DispatchStore, Executions, WorkflowInput } from "./dispatch.js";
-import { carriedOf, asksFor, withoutCommand, type Carried } from "./job.js";
+import { carriedOf, asksFor, type Carried } from "./job.js";
 import type { Db } from "./database.js";
 import type { EndedRun, RunStore } from "./ports.js";
 import { emitQueueWaitMetric, emitSchedulerTickMetrics } from "./scheduler-metrics.js";
@@ -117,16 +117,12 @@ export interface PriorityQueuePort {
     /** Leaves what does more for this head than this job (NIC-2122, NIC-2124). */
     keepStronger?: { headSha: string; job: ReviewJob };
   }): Promise<PriorityQueueRow[]>;
-  /**
-   * What the PR's queued jobs ask for (NIC-2123), the first to start first. One that only decides
-   * again is for its own head: its command isn't asked for.
-   */
-  requestsForPr?(input: {
-    tenantId: string;
-    repo: string;
-    prNumber: number;
-  }): Promise<{ headSha: string; carried: Carried }[]>;
+  /** The PR's queued jobs (NIC-2123), the first to start first. */
+  queuedForPr?(input: { tenantId: string; repo: string; prNumber: number }): Promise<QueuedJob[]>;
 }
+
+/** A queued job, as it will start. */
+export type QueuedJob = WorkflowInput & { headSha: string };
 
 /**
  * Pure deterministic cross-tenant round-robin allocator with a priority tier (Business / Enterprise)
@@ -490,13 +486,12 @@ export function drizzlePriorityQueuePort(
       return canceled;
     },
 
-    async requestsForPr(input) {
+    async queuedForPr(input) {
       const rows = await listQueuedForPr(db, input);
-      return rows.map(({ headSha, jobPayload }) => {
-        const job = parseStoredPayload(jobPayload).workflowInput;
-        const carried = carriedOf(job);
-        return { headSha, carried: job.claimsOnly === true ? withoutCommand(carried) : carried };
-      });
+      return rows.map(({ headSha, jobPayload }) => ({
+        ...parseStoredPayload(jobPayload).workflowInput,
+        headSha,
+      }));
     },
   };
 }

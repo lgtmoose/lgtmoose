@@ -631,8 +631,8 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
         ]);
         expect(started[0]?.input).toMatchObject({
           carriedLabels: [
-            { label: "bug", actor: "dave" },
             { label: "ship", actor: "alice" },
+            { label: "bug", actor: "dave" },
           ],
         });
         expect(started[0]?.input).not.toHaveProperty("requested");
@@ -740,13 +740,75 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
         expect(ran()).toEqual([`replies-${prNumber}`, `decision-${prNumber}`]);
       });
 
-      it("keeps a queued command when a label's run starts at once", async () => {
-        const at = { headSha: next(), eventAt: "2026-12-11T15:00:02Z" };
-        await dispatch(deps, { ...fullReview(), ...at });
+      const at = () => ({ headSha: next(), eventAt: "2026-12-11T15:00:02Z" });
+      const label = (more: Partial<DispatchJob> = {}) =>
+        job("label", { kind: "pr_labeled", label: "bug", actor: "dave", ...at(), ...more });
+      const review = () => job("review", { requested: "review", ...at() });
+      const bug = { carriedLabels: [{ label: "bug", actor: "dave" }] };
+      const queuedBefore: [string, () => DispatchJob[], object][] = [
+        ["a push", () => [push()], { kind: "pr_updated", actor: "carol" }],
+        ["an opened PR", () => [push({ kind: "pr_opened" })], { kind: "pr_opened" }],
+        ["a review", () => [review()], { requested: "review" }],
+        ["a full review", () => [{ ...fullReview(), ...at() }], { requested: "full_review" }],
+        [
+          "a push that carries a full review",
+          () => [fullReview(), push()],
+          { requested: "full_review", actor: "bob" },
+        ],
+        [
+          "replies",
+          () => [job("replies", { requested: "replies", ...at() })],
+          { requested: "replies" },
+        ],
+      ];
+
+      it.each(queuedBefore.flatMap((row) => [10, 0].map((units) => [...row, units] as const)))(
+        "adds a label to %s queued for the head, and runs that once",
+        async (_, before, runs, units) => {
+          for (const earlier of before()) await dispatch(deps, earlier);
+          await capacity(units);
+          await dispatch(deps, label());
+          await dispatch(deps, label());
+          await capacity(10);
+          await drain();
+          await dispatch(deps, label());
+          await dispatch(deps, before().at(-1)!);
+          await drain();
+          expect(inputs()).toEqual([expect.objectContaining({ ...runs, ...bug })]);
+        },
+      );
+
+      it("runs a label on a paused PR in place of a push queued before", async () => {
+        await dispatch(deps, push());
+        await setPaused("bob");
         await capacity(10);
-        await dispatch(deps, job("label", { kind: "pr_labeled", label: "bug", ...at }));
+        await dispatch(deps, label());
         await drain();
-        expect(ran()).toEqual([`label-${prNumber}`, `full-${prNumber}`]);
+        expect(ran()).toEqual([`label-${prNumber}`]);
+      });
+
+      it("leaves a queued push alone when a bot adds a label", async () => {
+        await dispatch(deps, push());
+        await dispatch(deps, label({ actor: "some[bot]", botActor: true }));
+        await capacity(10);
+        await dispatch(deps, label({ actor: "some[bot]", botActor: true }));
+        await drain();
+        expect(inputs()).toEqual([expect.objectContaining({ kind: "pr_updated", actor: "carol" })]);
+      });
+
+      it.each([
+        ["a push", () => push(), { kind: "pr_updated" }],
+        [
+          "replies",
+          () => job("replies", { requested: "replies", ...at() }),
+          { requested: "replies" },
+        ],
+      ])("adds a queued label to %s", async (_, later, runs) => {
+        await dispatch(deps, label());
+        await dispatch(deps, later());
+        await capacity(10);
+        await drain();
+        expect(inputs()).toEqual([expect.objectContaining({ ...runs, ...bug })]);
       });
     });
   });
