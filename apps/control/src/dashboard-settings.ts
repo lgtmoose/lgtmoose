@@ -26,15 +26,16 @@ import { budgetsWithOverrides } from "./spend.js";
  * - `GET /api/settings`: every runtime setting's effective value, whether it comes from the
  *   deploy file or the database, its default and its description. Any member of an allowed org.
  *   If a stored override is invalid, a 409 with zod's message (`error`) and the stored keys
- *   of current settings (`stored`). An owner also gets `ignored` (NIC-1474): the stored overrides
- *   for a provider the deploy file no longer has, which apply to nothing, so each can be unset.
+ *   of current settings (`stored`). An owner also gets `ignored` (NIC-1474, NIC-2102): the
+ *   stored overrides that apply to nothing, each with why, so each can be unset.
  * - `PUT /api/settings/{key}` with `{"value": …}` sets an override; `DELETE` removes it, so the
  *   file's value applies again. Only an owner of an allowed org, and with a token, only a token
  *   GitHub shows can administer orgs (NIC-1414). A `PUT` is checked against the merged config
  *   before it's stored, and refused with zod's message if it's invalid, or with why the
  *   deployment has no such setting (`runtimeSettingRefusal`: a provider setting for a provider the
  *   deploy file doesn't have, say). A `DELETE` isn't, so an override a later release made invalid,
- *   or one for a provider since removed, can always be removed.
+ *   or one for a provider since removed, can always be removed. So can a stored override of a
+ *   setting a later release dropped (NIC-2102); any other key that isn't a setting is a 404.
  * - Both answer with `priceWarnings` (NIC-1501, `tierPriceWarnings`): each billed provider's tier
  *   that runs a model its tier's default price isn't for, with no price of its own. A change's
  *   answer marks the ones it caused `created`, for the CLI to print.
@@ -57,12 +58,30 @@ export interface SettingsStore {
     key: string,
     value: unknown,
     who: { login: string; source: "session" | "token" },
-    check: (overrides: Record<string, unknown>) => string | undefined,
+    check: (overrides: Record<string, unknown>, stored: boolean) => string | undefined,
   ): Promise<{ refused: string } | { before: { value: unknown } | undefined }>;
 }
 
 /** A key such as `budgets.monthlyUsd`, or `providers.claude-api.models.standard` (NIC-1469). */
 const SETTING_PATH = /^\/api\/settings\/([A-Za-z0-9.-]{1,200})$/;
+/**
+ * The keys in the `settings` table that aren't runtime settings: the onboarding wizard's own
+ * state. They're never listed or removed here.
+ */
+export const INTERNAL_SETTING_PREFIX = "onboarding.";
+
+/**
+ * Whether a stored key is an override of a setting a later release dropped (NIC-2102): no current
+ * setting's shape, not one of our own keys, and one `DELETE` can name in its path.
+ */
+function isDroppedSettingKey(key: string): boolean {
+  return (
+    !isRuntimeSettingKey(key) &&
+    !key.startsWith(INTERNAL_SETTING_PREFIX) &&
+    SETTING_PATH.test(`/api/settings/${key}`)
+  );
+}
+
 /** The longest PUT body: a setting is one small JSON value. */
 const MAX_BODY = 4 * 1024;
 
@@ -160,29 +179,42 @@ async function fileConfigForTenant(deps: DashboardDeps) {
 }
 
 /**
- * The stored overrides for a provider the deploy file doesn't have (NIC-1474), which
- * `applyRuntimeSettings` ignores. Only keys with a current setting's shape, as `DELETE` refuses
- * any other. The values are as stored, never checked. None when the dashboard wasn't given the
- * file's providers, since it can't tell then.
+ * Why a stored override applies to nothing (NIC-1474, NIC-2102), or undefined when it applies.
+ * `active` has the overrides left after `filterTicketOverridesWhenInactive`. Nothing is said of a
+ * provider's override when the dashboard wasn't given the file's providers: it can't tell then.
  */
+function ignoredReason(
+  file: Readonly<Record<string, unknown>>,
+  key: string,
+  active: Readonly<Record<string, unknown>>,
+): string | undefined {
+  if (isDroppedSettingKey(key)) return "no longer a setting";
+  if (!isRuntimeSettingKey(key)) return undefined;
+  if (!Object.hasOwn(active, key)) return "Linear isn't connected";
+  const setting = providerSettingOf(key);
+  const { providers } = file;
+  if (setting === undefined || typeof providers !== "object" || providers === null) {
+    return undefined;
+  }
+  if (!Object.hasOwn(providers, setting.providerId)) return "provider not in deploy file";
+  // The only settings a provider in the file can lack: a Bedrock or Vertex one's models.
+  return runtimeSettingKeys(file).includes(key)
+    ? undefined
+    : "a Bedrock or Vertex provider's models are set in the deploy file";
+}
+
+/** The stored overrides that apply to nothing, each with why. The values are as stored. */
 function ignoredOverrides(
   file: Readonly<Record<string, unknown>>,
   rows: Awaited<ReturnType<SettingsStore["list"]>>,
+  active: Readonly<Record<string, unknown>>,
 ) {
-  const { providers } = file;
-  if (typeof providers !== "object" || providers === null) return [];
-  return rows
-    .filter(({ key }) => {
-      const setting = providerSettingOf(key);
-      return setting !== undefined && !Object.hasOwn(providers, setting.providerId);
-    })
-    .map(({ key, value, updatedBy, updatedAt }) => ({
-      key,
-      value,
-      reason: "provider not in deploy file",
-      updatedBy,
-      updatedAt: updatedAt.toISOString(),
-    }));
+  return rows.flatMap(({ key, value, updatedBy, updatedAt }) => {
+    const reason = ignoredReason(file, key, active);
+    return reason === undefined
+      ? []
+      : [{ key, value, reason, updatedBy, updatedAt: updatedAt.toISOString() }];
+  });
 }
 
 async function listSettings(
@@ -198,7 +230,7 @@ async function listSettings(
   if (!applied.success) {
     // An override a later release's schema refuses: zod's message names it, so an owner can
     // remove it, which is never refused. `stored` lists the overrides of current settings, for
-    // the page's Reset buttons: a key a later release dropped is ignored, and can't be unset here.
+    // the page's Reset buttons: a key a later release dropped is ignored, so it isn't the invalid one.
     const keys = rows.map((row) => row.key);
     return json(409, {
       error: `the stored settings are invalid, so none can be shown: ${applied.message} (overrides stored: ${keys.join(", ")}). Unset the invalid one, and the deploy config's value applies again`,
@@ -208,7 +240,8 @@ async function listSettings(
   return json(200, {
     priceWarnings: tierPriceWarnings(applied.config),
     settings: runtimeSettingKeys(file, { cloud }).map((key) => {
-      const row = rows.find((stored) => stored.key === key);
+      // An override left over from a removed Linear connection is in `ignored`, not here.
+      const row = rows.find((stored) => stored.key === key && Object.hasOwn(overrides, key));
       const info = runtimeSettingInfo(key, file, { cloud });
       return {
         key,
@@ -221,7 +254,7 @@ async function listSettings(
           : { updatedBy: row.updatedBy, updatedAt: row.updatedAt.toISOString() }),
       };
     }),
-    ...(owner ? { ignored: ignoredOverrides(file, rows) } : {}),
+    ...(owner ? { ignored: ignoredOverrides(file, rows, overrides) } : {}),
   });
 }
 
@@ -246,7 +279,10 @@ async function changeSetting(
         "this token can't change settings: it needs the admin:org or write:org scope, on a classic or OAuth token (`gh auth refresh --scopes write:org` adds it to `gh auth token`). GitHub doesn't report a fine-grained token's permissions, so one can read settings, never change them",
     });
   }
-  if (!isRuntimeSettingKey(key)) return json(404, { error: `no runtime setting ${key}` });
+  const notFound = () => json(404, { error: `no runtime setting ${key}` });
+  // One a later release dropped can only be removed, and only while it's stored.
+  const dropped = isDroppedSettingKey(key);
+  if (!isRuntimeSettingKey(key) && (body !== undefined || !dropped)) return notFound();
   let value: unknown;
   if (body !== undefined) {
     if (body.length > MAX_BODY) return json(400, { error: "bad body" });
@@ -266,18 +302,19 @@ async function changeSetting(
   let after = fileValue;
   let afterOverrides: Record<string, unknown> = {};
   const who = { login: asker.login, source };
-  const changed = await store.change(key, value, who, (overrides) => {
+  const changed = await store.change(key, value, who, (overrides, stored) => {
     const activeOverrides = filterTicketOverridesWhenInactive(deps, file, overrides);
     afterOverrides = activeOverrides;
     // A removal is never refused: it only brings back the file's value, and checking the other
-    // overrides would keep one a later release made invalid from ever being removed.
-    if (value === undefined) return undefined;
+    // overrides would keep one a later release made invalid from ever being removed. A dropped
+    // setting's must be stored, or there's nothing to remove or record.
+    if (value === undefined) return dropped && !stored ? "not stored" : undefined;
     const applied = applyRuntimeSettings(file, activeOverrides, { cloud });
     if (!applied.success) return applied.message;
     after = settingAt(applied.config, key);
     return undefined;
   });
-  if ("refused" in changed) return json(400, { error: changed.refused });
+  if ("refused" in changed) return dropped ? notFound() : json(400, { error: changed.refused });
   // With no override before, the value was the file's.
   const before = changed.before === undefined ? fileValue : changed.before.value;
   deps.log("dashboard setting changed", {

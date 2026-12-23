@@ -1339,7 +1339,10 @@ export const settings = pgTable(
   "settings",
   {
     tenantId: tenantId(),
-    /** A dotted path into the deploy config, one of `RUNTIME_SETTING_KEYS`. */
+    /**
+     * A dotted path into the deploy config, a runtime setting's; or `onboarding.*`, the onboarding
+     * wizard's own state, which the settings API never shows (`INTERNAL_SETTING_PREFIX`).
+     */
     key: text("key").notNull(),
     value: jsonb("value").notNull(),
     /** The GitHub login that set it. */

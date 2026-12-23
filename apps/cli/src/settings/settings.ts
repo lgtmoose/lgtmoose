@@ -29,7 +29,7 @@ stagger, the next review); work already running doesn't.
 
   list          Every runtime setting: its value, and whether it comes from the deploy config
                 (file) or was set here (database). For an owner, then each override that's
-                ignored because its provider isn't in the deploy config: unset removes it.
+                ignored, with why (its provider left the deploy config, say): unset removes it.
   get <key>     One setting, with its default and what it does.
   set <k> <v>   Override a setting. <value> is JSON: 250, 0.5, false, a quoted string such
                 as '"opus"', or a list such as '["lgtmoose"]'. It's checked against the deploy

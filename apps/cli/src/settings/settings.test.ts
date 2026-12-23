@@ -153,6 +153,19 @@ describe("lgtmoose settings", () => {
     expect(given.calls).toEqual([]);
   });
 
+  it("unsets an ignored override of a setting a later release dropped (NIC-2102)", async () => {
+    const key = "budgets.retiredUsd";
+    const given = deps({ body: { key, value: null, source: "file", priceWarnings: [] } });
+    expect(await settings(["unset", key], given)).toMatchObject({
+      exitCode: 0,
+      stdout: `${key} = unset (file)\n`,
+    });
+    expect(given.calls[0]).toMatchObject({
+      method: "DELETE",
+      url: `${DASHBOARD}/api/settings/${key}`,
+    });
+  });
+
   it("sets and unsets a provider's model per tier, whose id may have a hyphen (NIC-1469)", async () => {
     const key = "providers.claude-api.models.standard";
     const set = deps({ body: { key, value: "claude-sonnet-5", source: "database" } });
