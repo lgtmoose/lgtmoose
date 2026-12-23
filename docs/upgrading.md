@@ -32,6 +32,8 @@ The stacks deploy in dependency order:
 4. `Lgtmoose-Workflow`: the review state machine, the dispatcher, the conversation Lambda, the reconciler, the credential broker and the task definitions.
 5. Finally, `deploy` points the GitHub App's webhook at the gateway's URL.
 
+**A deploy can replace a NAT instance.** The `lean` profile's NAT and the coworker's are EC2 instances that start from Amazon's latest Amazon Linux 2023 image, looked up at each deploy. When Amazon has published a newer one, the deploy replaces the instance, and what sits behind it can't reach the internet until the new one has started and run its setup. Reviews and the coworker's answers can fail meanwhile, and their alarms can go off. Deploy outside busy hours. The `standard` profile's NAT gateways aren't affected.
+
 Migrations only add to the schema, so a review that's running while the Data stack updates keeps working; it finishes on the old code. A failed migration fails the Data stack's update, and CloudFormation rolls it back before anything that depends on it changes.
 
 ## Notes for specific changes
