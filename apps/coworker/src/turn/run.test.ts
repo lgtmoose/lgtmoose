@@ -186,6 +186,7 @@ function deps(overrides: Partial<TurnDeps> = {}): TurnDeps {
     system: "You are the coworker.",
     caps: { maxToolCalls: 5, maxTokens: 100_000, maxMs: 60_000, maxCostUsd: 1 },
     pricing: { inputPerMTok: 1, outputPerMTok: 1, cacheWritePerMTok: 1, cacheReadPerMTok: 1 },
+    maxReplyTokens: 1000,
     maxToolResultChars: 10_000,
     previewIntervalMs: 0,
     previewSettleMs: 1000,
@@ -904,7 +905,7 @@ describe("runChatTurn", () => {
     expect(broken.settled).toHaveLength(1);
   });
 
-  it("records all of the reservation when a turn is stopped during a model request", async () => {
+  it("records the most a request that was stopped can have cost (NIC-2087)", async () => {
     const { gate, settled } = spendGate();
     const stop = new AbortController();
     // A model that streams, is stopped, and throws as the SDK does on abort.
@@ -918,7 +919,28 @@ describe("runChatTurn", () => {
     };
     const result = await runChatTurn(job, deps({ spend: gate, model: streaming }), stop.signal);
     expect(result).toMatchObject({ kind: "answered", status: { kind: "interrupted" } });
-    expect(settled).toEqual([{ id: 7, usd: 1 }]);
+    // 1,000 reply tokens at $1 per million, and at most a token for each byte sent.
+    expect(settled).toHaveLength(1);
+    expect(settled[0]?.usd).toBeGreaterThan(0.001);
+    expect(settled[0]?.usd).toBeLessThan(0.002);
+
+    // Never more than the turn reserved.
+    const dear = spendGate();
+    const pricing = {
+      inputPerMTok: 1,
+      outputPerMTok: 5000,
+      cacheWritePerMTok: 1,
+      cacheReadPerMTok: 1,
+    };
+    const again = new AbortController();
+    const stopped: ModelPort = {
+      send: async () => {
+        again.abort();
+        throw new Error("stopped");
+      },
+    };
+    await runChatTurn(job, deps({ spend: dear.gate, model: stopped, pricing }), again.signal);
+    expect(dear.settled).toEqual([{ id: 7, usd: 1 }]);
   });
 
   it("records what a turn that ended on its own spent", async () => {

@@ -358,6 +358,7 @@ export function composeWorker(
         }),
     caps: settings.caps,
     pricing: settings.model.pricing,
+    maxReplyTokens: settings.model.settings.maxTokens,
     maxToolResultChars: settings.maxToolResultChars,
     previewIntervalMs: settings.previewIntervalMs,
     previewSettleMs: settings.previewSettleMs,

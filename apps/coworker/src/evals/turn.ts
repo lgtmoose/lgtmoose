@@ -126,6 +126,7 @@ function deps(t: EvalTurn, sent: Sent[], reads: { count: number }): TurnDeps {
     system: "You are the coworker.",
     caps: { maxToolCalls: 5, maxTokens: 100_000, maxMs: 60_000, maxCostUsd: 1 },
     pricing: { inputPerMTok: 1, outputPerMTok: 1, cacheWritePerMTok: 1, cacheReadPerMTok: 1 },
+    maxReplyTokens: 1000,
     maxToolResultChars: 10_000,
     previewIntervalMs: 0,
     previewSettleMs: 1000,

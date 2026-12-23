@@ -126,6 +126,7 @@ function turn(overrides: Partial<TurnInput> & Pick<TurnInput, "model" | "gateway
     messages: [{ role: "user", content: "What is LIN-1 about?" }],
     caps: CAPS,
     pricing: PRICING,
+    maxReplyTokens: 1000,
     interrupt: new AbortController().signal,
     maxToolResultChars: 10_000,
     ...overrides,
