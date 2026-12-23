@@ -39,6 +39,50 @@ describe("splitReply", () => {
     expect(splitReply("abcdefghij", 4)).toEqual(["abcd", "efgh", "ij"]);
   });
 
+  it("keeps a link whole when its label has a line break (NIC-2176)", () => {
+    const link = "<https://x.io/a|two\nlines>";
+    expect(splitReply(`See it at ${link} now`, 34)).toEqual(["See it at", `${link} now`]);
+  });
+
+  it("makes each part of a split code block a whole block, and keeps indentation (NIC-2176)", () => {
+    const code = Array.from({ length: 300 }, (_, i) => `    line_${i} = "*args*"`);
+    const parts = splitReply(`Here:\n\n\`\`\`\n${code.join("\n")}\n\`\`\`\n\nDone.`);
+    expect(parts.length).toBeGreaterThan(2);
+    const lines: string[] = [];
+    for (const part of parts) {
+      expect(part.length).toBeLessThanOrEqual(MAX_REPLY_CHARS);
+      const pieces = part.split("```");
+      expect(pieces.length % 2).toBe(1);
+      for (const piece of pieces.filter((_, i) => i % 2 === 1)) {
+        lines.push(...piece.split("\n").filter((line) => line !== ""));
+      }
+    }
+    expect(lines).toEqual(code);
+    expect(parts[0]?.startsWith("Here:")).toBe(true);
+    expect(parts.at(-1)?.endsWith("Done.")).toBe(true);
+  });
+
+  it("leaves no empty block where a break falls next to a fence (NIC-2176)", () => {
+    const fence = "```";
+    // The block opens right before the break.
+    expect(splitReply(`aaaa bbbb\n${fence}\ncccccccccc\n${fence}`, 23)).toEqual([
+      "aaaa bbbb",
+      `${fence}\ncccccccccc\n${fence}`,
+    ]);
+    // The block ends right after it.
+    expect(splitReply(`${fence}\naaaaaaaaaa\n${fence}\nbbbbbbbb`, 23)).toEqual([
+      `${fence}\naaaaaaaaaa\n${fence}`,
+      "bbbbbbbb",
+    ]);
+    // A block ends and another opens in the part after a split one.
+    const twice = `${fence}\naaaaaaaaaa\nbb\n${fence}\n${fence}\ncccccccccc\n${fence}`;
+    for (const part of splitReply(twice, 23)) expect(part).not.toMatch(/```\s*```$/);
+    // A long line with no break still ends.
+    const long = splitReply(`${fence}\n${"x".repeat(100)}\n${fence}`, 23);
+    expect(long.join("").replace(/[^x]/g, "")).toHaveLength(100);
+    for (const part of long) expect(part).toMatch(/^```\nx+\n```$/);
+  });
+
   it("refuses a limit below one", () => {
     expect(() => splitReply("a", 0)).toThrow(RangeError);
   });

@@ -1,18 +1,27 @@
 /** Slack refuses a section block longer than this. */
 export const MAX_REPLY_CHARS = 3000;
 
-/** A Slack token in angle brackets: a link, a mention or a broadcast. Never split inside one. */
-const SLACK_TOKEN = /<[^<>\n]*>/g;
+/**
+ * Never split inside one of these: a Slack token in angle brackets (a link, whose label may have a
+ * line break, a mention or a broadcast), or a code fence.
+ */
+const TOKEN = /<[^<>]*>|```/g;
+
+const FENCE = "```";
+/** What reopens a code block at the start of a part, and closes it at the end of one. */
+const REOPEN = `${FENCE}\n`;
+const CLOSE = `\n${FENCE}`;
 
 /**
  * Splits a reply into parts of at most `max` characters, so each fits one Slack message
  * (NIC-1423). It breaks at the last paragraph break that fits, else the last line break, else the
  * last space, and never inside a `<...>` token, so a `<url|label>` link stays whole.
  *
- * A part ends where it breaks; the break itself is dropped and the next part starts at the next
- * non-space character. Text with no break at all is cut at `max`, outside any token where it can
- * be; a single token longer than `max` is cut. Formatting that spans a break (bold, a code block)
- * is not carried over to the next part.
+ * A part ends where it breaks; the break itself is dropped. After a line break the next part keeps
+ * its first line's indentation. Text with no break at all is cut at `max`, outside any token where
+ * it can be; a single token longer than `max` is cut. A code block that spans a break is closed at
+ * the end of the part and opened again in the next (NIC-2176); other formatting, such as bold, is
+ * not carried over.
  */
 export function splitReply(text: string, max: number = MAX_REPLY_CHARS): string[] {
   if (max < 1) {
@@ -20,18 +29,43 @@ export function splitReply(text: string, max: number = MAX_REPLY_CHARS): string[
   }
   const parts: string[] = [];
   let rest = text.trim();
-  while (rest.length > max) {
-    const cut = cutPoint(rest, max);
-    const part = rest.slice(0, cut).trimEnd();
-    if (part.length > 0) {
-      parts.push(part);
+  // A part of a text with code may need room to reopen a block and to close one.
+  const spare = REOPEN.length + CLOSE.length;
+  const carries = max > spare && rest.includes(FENCE);
+  const room = carries ? max - spare : max;
+  /** Whether `rest` starts inside a code block. */
+  let inside = false;
+  while (rest.length + (inside ? REOPEN.length : 0) > max) {
+    const cut = cutPoint(rest, room);
+    let part = rest.slice(0, cut).trimEnd();
+    rest = afterBreak(rest.slice(cut));
+    const opened = inside;
+    if (carries && part.split(FENCE).length % 2 === 0) inside = !inside;
+    let close = inside;
+    if (inside && part.endsWith(FENCE)) {
+      // The block opens at the very end: the next part opens it.
+      part = part.slice(0, -FENCE.length).trimEnd();
+      close = false;
+    } else if (inside && rest.trimStart().startsWith(FENCE)) {
+      // The block ends right after the break, so this part closes it.
+      rest = afterBreak(rest.trimStart().slice(FENCE.length));
+      inside = false;
     }
-    rest = rest.slice(cut).trimStart();
+    if (part.length > 0) {
+      parts.push(`${opened ? REOPEN : ""}${part}${close ? CLOSE : ""}`);
+    }
   }
   if (rest.length > 0) {
-    parts.push(rest);
+    parts.push(`${inside ? REOPEN : ""}${rest}`);
   }
   return parts;
+}
+
+/** `text` without the break it starts with: its blank lines, or else its spaces. */
+function afterBreak(text: string): string {
+  const line = text.length - text.trimStart().length;
+  const lastBreak = text.slice(0, line).lastIndexOf("\n");
+  return text.slice(lastBreak === -1 ? line : lastBreak + 1);
 }
 
 /** Where to cut `text`, which is longer than `max`: an index in 1..max. */
@@ -53,12 +87,9 @@ function cutPoint(text: string, max: number): number {
   return covering !== undefined && covering[0] > 0 ? covering[0] : max;
 }
 
-/** The [start, end) of each `<...>` token in `text`. */
+/** The [start, end) of each token in `text`. */
 function tokenSpans(text: string): Array<[number, number]> {
-  return [...text.matchAll(SLACK_TOKEN)].map((match) => [
-    match.index,
-    match.index + match[0].length,
-  ]);
+  return [...text.matchAll(TOKEN)].map((match) => [match.index, match.index + match[0].length]);
 }
 
 /** A `<` then nothing, or a scheme or the start of one: a link still streaming. */
