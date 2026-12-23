@@ -24,6 +24,7 @@ describe("parseCodexEvents", () => {
       threadId: "t-1",
       lastMessage: '{"ok":true}',
       completed: true,
+      items: expect.any(Array),
       usage: { inputTokens: 6, outputTokens: 3, cacheReadTokens: 4 },
     });
   });
@@ -120,6 +121,19 @@ describe("parseCodexEvents on a sandbox that can't start (NIC-2151)", () => {
   ])("reports nothing for %s", (_name, events) => {
     expect(sandboxFailure(...events)).toBeUndefined();
   });
+});
+
+it("keeps each item once, a command still running when the turn ends included (NIC-2141)", () => {
+  const first = { id: "0", type: "command_execution", command: "cat a.ts" };
+  const second = { id: "1", type: "command_execution", command: "cat b.ts" };
+  const { items } = parseCodexEvents(
+    jsonl(
+      { type: "item.started", item: first },
+      { type: "item.completed", item: { ...first, exit_code: 0 } },
+      { type: "item.started", item: second },
+    ),
+  );
+  expect(items).toEqual([{ ...first, exit_code: 0 }, second]);
 });
 
 describe("classifyFailure", () => {

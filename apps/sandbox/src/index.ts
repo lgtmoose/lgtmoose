@@ -112,6 +112,7 @@ async function main(): Promise<void> {
           transcripts,
           onAuthRefreshed,
           TMP,
+          log,
         );
       },
       workDir: WORK,

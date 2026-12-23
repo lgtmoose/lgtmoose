@@ -20,6 +20,8 @@ export interface CodexRun {
    * when the run had commands and none succeeded.
    */
   sandboxFailure?: string;
+  /** Each item as last printed: a command still running at the end is there too. */
+  items: Record<string, unknown>[];
   usage: HarnessUsage;
 }
 
@@ -48,7 +50,8 @@ function text(value: unknown): string | undefined {
 
 /** Parses the JSONL a run printed. Lines that aren't JSON events are skipped. */
 export function parseCodexEvents(stdout: string): CodexRun {
-  const run: CodexRun = { completed: false, usage: {} };
+  const run: CodexRun = { completed: false, items: [], usage: {} };
+  const items = new Map<string, Record<string, unknown>>();
   let lastError: string | undefined;
   let commandSucceeded = false;
   let bwrapError: string | undefined;
@@ -61,6 +64,8 @@ export function parseCodexEvents(stdout: string): CodexRun {
       continue;
     }
     if (event === undefined) continue;
+    const printed = record(event.item);
+    if (printed !== undefined) items.set(text(printed.id) ?? line, printed);
     switch (event.type) {
       case "thread.started": {
         const id = text(event.thread_id);
@@ -100,6 +105,7 @@ export function parseCodexEvents(stdout: string): CodexRun {
   if (!run.completed && run.failure === undefined && lastError !== undefined) {
     run.failure = lastError;
   }
+  run.items = [...items.values()];
   if (!commandSucceeded && bwrapError !== undefined) run.sandboxFailure = bwrapError;
   return run;
 }

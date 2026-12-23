@@ -41,6 +41,11 @@ function touchTexts(message: unknown): string[] {
   return texts;
 }
 
+/** The path rule: whether any of the texts contains any of the paths. */
+export function namesAny(texts: readonly string[], paths: readonly string[]): boolean {
+  return texts.some((text) => paths.some((path) => text.includes(path)));
+}
+
 /**
  * Whether a stream-json transcript (Claude Code's stdout, or the Agent SDK's messages as JSON
  * lines) has a Read, Grep, Glob or Bash call that touches any of `paths` (see `TOUCH_FIELDS`).
@@ -55,8 +60,7 @@ export function touchesAny(stdout: string, paths: readonly string[]): boolean {
     } catch {
       continue;
     }
-    const texts = touchTexts(message);
-    if (texts.some((text) => paths.some((path) => text.includes(path)))) return true;
+    if (namesAny(touchTexts(message), paths)) return true;
   }
   return false;
 }

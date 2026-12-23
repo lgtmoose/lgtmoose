@@ -120,12 +120,14 @@ process.stdin.on("end", () => {
   }
 }
 
+let commandId = 0;
+
 /** A finished command's event, as Codex 0.166 prints it: any other exit than 0 is "failed". */
 export function codexCommand(command: string, output: string, exitCode: number): unknown {
   return {
     type: "item.completed",
     item: {
-      id: "item_1",
+      id: `command_${++commandId}`,
       type: "command_execution",
       command: `/bin/bash -lc '${command}'`,
       aggregated_output: output,
