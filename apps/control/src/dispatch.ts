@@ -83,7 +83,8 @@ import type {
  *   one, the new job carries it: the strongest command's kind and asker, and every label (a few)
  *   to fall back on. So does a check job, for the request waiting for CI on its head. Nothing is
  *   kept on the PR: the new job is the request now, and if a push stops it in turn, that push
- *   carries it on. A run that finishes is the end of it, whatever it did.
+ *   carries it on. A run that finishes is the end of it, whatever it did, except one that found
+ *   the push's commit on GitHub before the push got here (NIC-2193, `inherited`).
  * - A command for a head whose only running execution is a plain push's (waiting out its
  *   debounce) starts its own execution and stops the push's.
  * - Comment and review-comment jobs are forwarded to the conversation queue, whose handler
