@@ -13,6 +13,7 @@ import {
   metricsLine,
   reconcile,
   reconcileDeliveryId,
+  type ChecksWaitRow,
   type CredentialsWaitRow,
   type HumanComment,
   type InstallationGitHub,
@@ -247,6 +248,53 @@ describe("reconcile", () => {
         expect(await reconcile(deps)).toMatchObject({ checksRechecked: 0 });
         expect(sent).toEqual([]);
       }
+    });
+
+    // Its head was reviewed already: only a full review runs there again (NIC-1684).
+    describe("a full review waiting on a reviewed head (NIC-1746)", () => {
+      const wait = { headSha: HEAD, since: at("2026-11-14T11:00:00Z"), state: "pending" };
+      const sweep = async (row: ChecksWaitRow, overrides: Partial<OpenPull> = {}) => {
+        const { deps, sent } = setup({
+          pulls: [pull(overrides)],
+          records: new Map([[7, recorded()]]),
+        });
+        deps.store.checksWaits = async () => new Map([[7, row]]);
+        const counts = await reconcile(deps);
+        expect(counts.errors).toBe(0);
+        expect(counts.checksRechecked).toBe(sent.length);
+        return sent.map(({ job }) => job);
+      };
+
+      it("queues a check job that carries no request of its own", async () => {
+        const jobs = await sweep({ ...wait, full: true });
+        expect(jobs).toMatchObject([{ kind: "pr_checks", headSha: HEAD, prNumber: 7 }]);
+        expect(jobs[0]?.requested).toBeUndefined();
+      });
+
+      it("leaves a plain review or a push, and a wait on another head, alone", async () => {
+        expect(await sweep(wait)).toEqual([]);
+        expect(await sweep({ ...wait, asked: true })).toEqual([]);
+        expect(await sweep({ ...wait, headSha: OLD, full: true })).toEqual([]);
+      });
+
+      it("leaves a skip-labelled PR alone, and a draft whose full review nobody asked for", async () => {
+        const full = { ...wait, full: true };
+        expect(await sweep(full, { labels: ["skip-lgtmoose"] })).toEqual([]);
+        expect(await sweep(full, { draft: true })).toEqual([]);
+      });
+
+      it("ends: a failed check's after the lookback, a pending one's a day later", async () => {
+        // Now is 2026-11-14T12:00Z; the lookback is 24 hours, as is the longest wait timeout.
+        for (const [state, since, queued] of [
+          ["failed:test", "2026-11-13T12:00:00Z", 1],
+          ["failed:test", "2026-11-13T11:59:00Z", 0],
+          ["pending", "2026-11-12T12:00:00Z", 1],
+          ["pending", "2026-11-12T11:59:00Z", 0],
+        ] as const) {
+          const jobs = await sweep({ ...wait, state, since: at(since), full: true });
+          expect(jobs, `${state} since ${since}`).toHaveLength(queued);
+        }
+      });
     });
   });
 

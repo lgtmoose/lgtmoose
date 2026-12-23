@@ -25,7 +25,7 @@ import { z } from "zod";
 import { decidesCredentialsWait, reviewWaitsOnCredentials } from "./dashboard-waiting.js";
 import type { Db } from "./database.js";
 import { executionName } from "./dispatch.js";
-import { carriedSchema } from "./job.js";
+import { carriedSchema, waitsForFullReview } from "./job.js";
 import { fullForApprovalDeliveryId } from "./reconcile.js";
 import { repoConfigAt } from "./repo-config.js";
 
@@ -504,13 +504,13 @@ export function drizzleReconcileStore(
         const waits = new Map<number, ChecksWaitRow>();
         for (const row of rows) {
           if (row.headSha === null || row.since === null) continue;
+          const request = carriedSchema.safeParse(row.request).data;
           waits.set(row.number, {
             headSha: row.headSha,
             since: row.since,
             state: row.state ?? undefined,
-            ...(carriedSchema.safeParse(row.request).data?.command === undefined
-              ? {}
-              : { asked: true }),
+            ...(request?.command === undefined ? {} : { asked: true }),
+            ...(waitsForFullReview(request) ? { full: true } : {}),
           });
         }
         return waits;
