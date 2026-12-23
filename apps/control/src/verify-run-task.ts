@@ -56,8 +56,8 @@ import { recordVerifyFindings, verifyOutcome, type VerifyFindingStore } from "./
  *    run's nonce is blocked (`result_unverified`). For a run the runner completed, it records the
  *    findings and settles the run as passed, failed or blocked (NIC-1386). Its result JSON is
  *    kept with its artifacts either way. A completed run with `verify.blocking`, or one that
- *    closed a blocking finding (NIC-1616), also asks for the PR's decision again, when its head is
- *    still the PR's and was reviewed (`decideAfterVerifyRun`, NIC-1396).
+ *    closed or lowered a blocking finding (NIC-1616, NIC-2105), also asks for the PR's decision
+ *    again, when its head is still the PR's and was reviewed (`decideAfterVerifyRun`, NIC-1396).
  *
  * A run that ends, at prepare or at finish, posts its own comment on the PR (NIC-1380,
  * `postVerifyRunComment`), once: only the call that settled it posts.
@@ -659,10 +659,11 @@ async function settleCompleted(
   // Asked before the run is settled (NIC-1616): a retry of a finish that died before asking finds
   // the run unsettled and asks. One that died after asking asks twice, with the same delivery ID,
   // which the job queue and the dispatcher take once.
-  if (
+  const releasedBlocking =
     pullRequestId !== undefined &&
-    (row.blocking || (await deps.verifyFindings.closedBlocking(pullRequestId, row.id)))
-  ) {
+    !row.blocking &&
+    (await deps.verifyFindings.releasedBlocking(pullRequestId, row.id));
+  if (pullRequestId !== undefined && (row.blocking || releasedBlocking)) {
     await decideAfterVerifyRun(deps, row, pullRequestId, tenantId);
   }
   const settled = completedStatus(result);
@@ -682,6 +683,7 @@ async function settleCompleted(
   const end: VerifyRunEnd = {
     status: settled.status,
     result,
+    releasedBlocking,
     ...(reason === "" ? {} : { reason }),
   };
   if (!changed) return;
@@ -698,8 +700,9 @@ export interface ReviewQueue {
 
 /**
  * Asks for the PR's decision again after a run with `verify.blocking` recorded its findings
- * (NIC-1396), or any run closed a blocking one (NIC-1616), so the LGTMoose check run and label follow its open blocking verify findings
- * without waiting for the next review. It queues a claims-only run, as `@lgtmoose override`
+ * (NIC-1396), or any run closed a blocking one (NIC-1616) or raised it again as should-fix
+ * (NIC-2105), so the LGTMoose check run and label follow its open blocking verify findings without
+ * waiting for the next review. It queues a claims-only run, as `@lgtmoose override`
  * does, marked `verifySettled`: no review batches, and post makes the decision again from the
  * head's own findings, its named checks and the PR's open blocking verify findings, then updates
  * the check run, the label and the summary. It posts a review only when its decision's event isn't

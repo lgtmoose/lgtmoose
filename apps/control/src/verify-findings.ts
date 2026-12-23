@@ -19,8 +19,9 @@ import type { VerifyRunResult, VerifyRunRow } from "./verify-run-task.js";
  *
  * Its severity is `should_fix`, which no decision counts; a run with `verify.blocking` raises it
  * `blocking` (NIC-1380), and only those count (`openVerifyBlocking`): at the PR's next review, or
- * when such a run, or one that closed a blocking finding (NIC-1616), completes for a reviewed head,
- * at once (NIC-1396, `decideAfterVerifyRun`).
+ * when such a run, or one that closed a blocking finding (NIC-1616) or raised it again as
+ * `should_fix` (NIC-2105), completes for a reviewed head, at once (NIC-1396,
+ * `decideAfterVerifyRun`).
  */
 
 /**
@@ -64,7 +65,8 @@ export interface VerifyFindingStore {
    * Raises each as an open finding of `verifyRunId` at `severity`, keyed by its fingerprint: one
    * already there and fixed, or open from another run, is raised again, at this run's severity;
    * one this run already left open (a retried Finish step) is skipped, with no second `raised`
-   * event; one a person declined or resolved stays as it is.
+   * event; one a person declined or resolved stays as it is. An open blocking one it raises again
+   * as `should_fix` says so on its `raised` event, for `releasedBlocking`.
    */
   raiseVerifyFindings(
     pullRequestId: string,
@@ -79,10 +81,11 @@ export interface VerifyFindingStore {
    */
   closeVerifyFindings(ids: readonly string[], headSha: string, verifyRunId: string): Promise<void>;
   /**
-   * Whether this run closed a blocking finding of the PR (NIC-1616). Read from the findings, so a
-   * retried Finish step still sees what an earlier attempt closed.
+   * Whether this run closed a blocking finding of the PR (NIC-1616), or raised an open one again
+   * as `should_fix` (NIC-2105): either way, the decision no longer counts it. Read from the
+   * findings and their events, so a retried Finish step still sees what an earlier attempt did.
    */
-  closedBlocking(pullRequestId: string, verifyRunId: string): Promise<boolean>;
+  releasedBlocking(pullRequestId: string, verifyRunId: string): Promise<boolean>;
 }
 
 const MAX_TITLE = 200;

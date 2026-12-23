@@ -86,6 +86,12 @@ export function drizzleVerifyRunStore(
   };
 }
 
+/**
+ * The `reason` on the `raised` event of a run that raised an open blocking finding again as
+ * `should_fix` (NIC-2105): the finding's row no longer says it was blocking.
+ */
+const loweredBy = (verifyRunId: string) => `lowered from blocking by verify run ${verifyRunId}`;
+
 /** Verify findings (NIC-1323) in `findings`, with a `finding_events` row for each change. */
 export function drizzleVerifyFindingStore(
   db: Db,
@@ -134,6 +140,28 @@ export function drizzleVerifyFindingStore(
     async raiseVerifyFindings(pullRequestId, verifyRunId, headSha, raised, severity) {
       if (raised.length === 0) return;
       await withTenant(db, tenantId, async (tx) => {
+        // Read before the upsert overwrites the severity, and locked so no other run changes it.
+        const blocking =
+          severity === "blocking"
+            ? []
+            : await tx
+                .select({ id: findings.id })
+                .from(findings)
+                .where(
+                  and(
+                    eq(findings.tenantId, tenantId),
+                    eq(findings.pullRequestId, pullRequestId),
+                    eq(findings.source, "verify"),
+                    eq(findings.status, "open"),
+                    eq(findings.severity, "blocking"),
+                    inArray(
+                      findings.fingerprint,
+                      raised.map((finding) => finding.fingerprint),
+                    ),
+                  ),
+                )
+                .for("update");
+        const lowered = new Set(blocking.map((row) => row.id));
         const rows = await tx
           .insert(findings)
           .values(
@@ -178,6 +206,7 @@ export function drizzleVerifyFindingStore(
             type: "raised" as const,
             actor: "self",
             sha: headSha,
+            reason: lowered.has(row.id) ? loweredBy(verifyRunId) : null,
           })),
         );
       });
@@ -209,9 +238,9 @@ export function drizzleVerifyFindingStore(
         );
       });
     },
-    async closedBlocking(pullRequestId, verifyRunId) {
+    async releasedBlocking(pullRequestId, verifyRunId) {
       return withTenant(db, tenantId, async (tx) => {
-        const rows = await tx
+        const closed = await tx
           .select({ id: findings.id })
           .from(findings)
           .where(
@@ -225,7 +254,23 @@ export function drizzleVerifyFindingStore(
             ),
           )
           .limit(1);
-        return rows.length > 0;
+        if (closed.length > 0) return true;
+        const lowered = await tx
+          .select({ id: findingEvents.id })
+          .from(findingEvents)
+          .innerJoin(findings, eq(findings.id, findingEvents.findingId))
+          .where(
+            and(
+              eq(findingEvents.tenantId, tenantId),
+              eq(findings.tenantId, tenantId),
+              eq(findings.pullRequestId, pullRequestId),
+              eq(findings.source, "verify"),
+              eq(findingEvents.type, "raised"),
+              eq(findingEvents.reason, loweredBy(verifyRunId)),
+            ),
+          )
+          .limit(1);
+        return lowered.length > 0;
       });
     },
   };
