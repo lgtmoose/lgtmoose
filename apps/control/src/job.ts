@@ -28,6 +28,8 @@ export const workflowJobSchema = z.object({
   claimsOnly: z.literal(true).optional(),
   /** A verify run settled for this reviewed head: decide again (`ReviewJob.verifySettled`). */
   verifySettled: z.literal(true).optional(),
+  /** An `override` has this reviewed head's decision made again (`ReviewJob.overrideDecision`). */
+  overrideDecision: z.literal(true).optional(),
   /**
    * What the job is (`ReviewJob.kind`), who caused it and, for a label, which one: whether it
    * starts a review is decided against the repo's `review` config (`reviewGate`). Left out by
@@ -152,11 +154,13 @@ export function withoutCommand(carried: Carried): Carried {
 
 /** What a job asks for: its own command or label, and the labels it carries. */
 export function carriedOf(job: WorkflowJob): Carried {
-  // A verify run's decision (NIC-1396) isn't a command: a push that stops it doesn't carry it.
+  // A verify run's decision (NIC-1396) or an override's (NIC-2196) isn't a command: a push that
+  // stops it doesn't carry it.
   const command =
     (job.requested === "review" || job.requested === "full_review") &&
     job.actor !== undefined &&
-    job.verifySettled !== true
+    job.verifySettled !== true &&
+    job.overrideDecision !== true
       ? { kind: job.requested, actor: job.actor }
       : undefined;
   const own =
@@ -270,6 +274,8 @@ export function carrying<T extends WorkflowJob>(job: T, carried: Carried): T {
   if (carried.command !== undefined) {
     next.requested = carried.command.kind;
     next.actor = carried.command.actor;
+    // An override's decision that takes on a command is that command (NIC-2196).
+    delete next.overrideDecision;
   }
   if (carried.labels.length > 0) next.carriedLabels = carried.labels;
   else delete next.carriedLabels;

@@ -112,6 +112,13 @@ export interface ReviewJob {
    */
   verifySettled?: true;
   /**
+   * Set with `claimsOnly` by `@lgtmoose override` (NIC-2196): the reviewed head's decision is made
+   * again with the override. It carries no command: it isn't anyone asking for a review, so a push
+   * that stops it doesn't review for it. Only for this head: on any other, nothing runs. A
+   * `review` that only decides again doesn't set it.
+   */
+  overrideDecision?: true;
+  /**
    * Queued by the reconciler for a run the access gate turned away (`credentials_required`)
    * once the author stored a credential. That run had already passed its trigger, so this one
    * isn't gated again by `review.trigger`, `on_push` or `auto_pause_after`. It carries that run's

@@ -1302,15 +1302,17 @@ export async function prHasInitialCompletedReview(
 }
 
 /**
- * How much a queued job does for its head (NIC-2122, NIC-2124): 3 a full review, 2 a `review`
- * command, 1 only the decision again (`claimsOnly`: a verify result, an `override`), 0 the rest (a
- * plain push or label, or replies). A job never replaces or cancels one for its head that does more.
+ * How much a queued job does for its head (NIC-2122, NIC-2124): 4 a full review, 3 a `review`
+ * command, 2 only the decision again (`claimsOnly`: a `review` of a reviewed head, a verify
+ * result), 1 an `override`'s (NIC-2196: any of those decides with it), 0 the rest (a plain push or
+ * label, or replies). A job never replaces or cancels one for its head that does more.
  */
 function jobRank(payload: SQL | typeof priorityReviewQueue.jobPayload): SQL<number> {
   return sql<number>`(case
-    when ${payload}->>'requested' = 'full_review' or ${payload}->'fullForApproval' is not null then 3
-    when ${payload}->>'requested' = 'review' and ${payload}->'claimsOnly' is null then 2
-    when ${payload}->>'requested' = 'review' then 1
+    when ${payload}->>'requested' = 'full_review' or ${payload}->'fullForApproval' is not null then 4
+    when ${payload}->>'requested' = 'review' and ${payload}->'claimsOnly' is null then 3
+    when ${payload}->'overrideDecision' is not null then 1
+    when ${payload}->>'requested' = 'review' then 2
     else 0 end)`;
 }
 
