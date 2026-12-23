@@ -3,7 +3,7 @@ import type Anthropic from "@anthropic-ai/sdk";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { createPendingActionStore } from "../approvals/index.js";
+import { createPendingActionStore, summarizeCall } from "../approvals/index.js";
 import type { SlackCall } from "../chat/slack/index.js";
 import type { TurnJob } from "../contracts/index.js";
 import { createPersonStore } from "../identity/index.js";
@@ -220,7 +220,7 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
       },
       tool: "linear__save_issue",
       args: {},
-      summary: { title: "", fields: [], truncated: false },
+      summary: summarizeCall("linear__save_issue", {}),
       approvers: [],
       createdAt: new Date(),
       expiresAt: new Date(Date.now() + 60_000),
