@@ -36,7 +36,9 @@ The tool gateway's run tokens live in the coworker's database. Each expires with
 
 In Slack, an admin runs `/coworker pause`, or uses the admin page's pause switch. No new turn starts until an admin runs `/coworker resume`. Turns already running finish.
 
-Before you revoke anything, wait the turn worker's timeout, the larger of `coworker.caps.maxSeconds` and 120 seconds, plus a minute, so no turn or approved write is still running: a turn still running when the bot token is revoked loses its reply without an error, and an approved write loses its message to the asker.
+If a credential may have leaked, revoke it now: go on to the next steps at once, and accept that running turns can lose their replies.
+
+Otherwise, before you revoke anything, wait the turn worker's timeout, the larger of `coworker.caps.maxSeconds` and 120 seconds, plus a minute, so no turn or approved write is still running: a turn still running when the bot token is revoked loses its reply without an error, and an approved write loses its message to the asker.
 
 The pause is stored in the database, so it holds while the credentials change. Slash commands stop working from the moment the signing secret is regenerated until the chat endpoint reads the new one (step 4).
 
