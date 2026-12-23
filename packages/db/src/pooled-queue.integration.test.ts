@@ -7,6 +7,7 @@ import { MIGRATIONS_FOLDER, runMigrations } from "./migrate.js";
 import {
   cancelQueuedReviewsForPr,
   classifyPriorityLane,
+  countGlobalActiveRuns,
   drainPriorityQueue,
   enqueuePriorityReview,
   hasPendingPriorityQueueWork,
@@ -21,6 +22,8 @@ import {
 } from "./pooled-queue.js";
 import {
   dispatchedExecutions,
+  pullRequests,
+  reviewRuns,
   tenantByoCredentials,
   tenantPoolAllowances,
   tenants,
@@ -541,6 +544,91 @@ describe.skipIf(adminUrl === undefined)(
       expect(await hasPendingPriorityQueueWork(db, TENANT_1)).toBe(true);
       const queuedList = await listQueuedPriorityEntries(db, TENANT_1, now);
       expect(queuedList.map((q) => `${q.entry.lane}:${q.entry.deliveryId}`)).toEqual(["1:d-lane1"]);
+    });
+
+    it("frees the slot of an execution that settled without a run, once, and counts a run that starts after (NIC-2092)", async () => {
+      const now = new Date("2026-12-11T17:30:00Z");
+      const limits = {
+        now,
+        monthlyUnitsLimit: 50,
+        burstBucketCapacity: 10,
+        burstBucketAvailable: 10,
+        maxConcurrentRuns: 1,
+      };
+      const tenantIds = [
+        "44444444-4444-4444-8444-444444444444",
+        "55555555-5555-4555-8555-555555555555",
+      ];
+      const [mine, other] = tenantIds as [string, string];
+      await db.insert(tenants).values(
+        tenantIds.map((id, i) => ({
+          id,
+          githubInstallationId: 1010 + i,
+          login: `acme-early-${i}`,
+          accountType: "Organization" as const,
+          plan: "pro" as const,
+        })),
+      );
+      const take = (tenantId: string) =>
+        tryAcquirePoolDispatchSlot(db, { tenantId, repo: "acme/a", actor: "alice", units: 1, now });
+      for (const tenantId of tenantIds) {
+        await upsertTenantPoolAllowance(db, { tenantId, ...limits });
+        expect((await take(tenantId)).acquired).toBe(true);
+        await withTenant(db, tenantId, (tx) =>
+          tx.insert(dispatchedExecutions).values({
+            tenantId,
+            executionArn: `arn:early:${tenantId}`,
+            repo: "acme/a",
+            number: 1,
+            headSha: "1".repeat(40),
+            eventAt: now,
+            createdAt: now,
+            poolReservedUnits: "1.0000",
+            poolBillingPeriod: "2026-12",
+          }),
+        );
+        expect(await take(tenantId)).toMatchObject({ reason: "concurrency_full" });
+      }
+
+      const executionArn = `arn:early:${mine}`;
+      const settled = await Promise.all(
+        Array.from({ length: 8 }, () =>
+          settleExecutionPoolReservation(db, { tenantId: mine, executionArn, actualUnits: 0, now }),
+        ),
+      );
+      expect(settled.filter(Boolean)).toHaveLength(1);
+      expect(await countGlobalActiveRuns(db, now, [mine])).toBe(0);
+      expect(await countGlobalActiveRuns(db, now, [other])).toBe(1);
+      expect(await take(mine)).toMatchObject({
+        acquired: true,
+        snapshot: { monthlyUnitsReserved: 1, burstBucketAvailable: 9 },
+      });
+      expect(await take(other)).toMatchObject({ reason: "concurrency_full" });
+
+      // A run recorded after all counts by its status.
+      await withTenant(db, mine, async (tx) => {
+        const [pull] = await tx
+          .insert(pullRequests)
+          .values({
+            tenantId: mine,
+            installationId: 1010,
+            repo: "acme/a",
+            number: 1,
+            author: "alice",
+            headSha: "1".repeat(40),
+            baseSha: "0".repeat(40),
+          })
+          .returning({ id: pullRequests.id });
+        await tx.insert(reviewRuns).values({
+          tenantId: mine,
+          pullRequestId: pull!.id,
+          headSha: "1".repeat(40),
+          kind: "first",
+          status: "running",
+          executionArn,
+        });
+      });
+      expect(await countGlobalActiveRuns(db, now, [mine])).toBe(1);
     });
 
     it("enforces opt-in overage metering with hard monthly caps under concurrency, refunds once, and bypasses pool limits for active BYO tenants (NIC-1571, NIC-1083)", async () => {

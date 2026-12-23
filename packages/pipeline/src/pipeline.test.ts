@@ -1196,6 +1196,60 @@ describe("prepareReview and finishReview with earlier runs", () => {
     expect((await reasonOf({}, []))?.text).toMatch(/^1 batch failed/);
   });
 
+  it("says in the review body's first line what blocks when no open finding does (NIC-2089)", async () => {
+    const { repo, prepare } = await setUp();
+    const prepared = await prepare({});
+    const clean = [{ index: 0, findings: [], transcriptKeys: [] }];
+    const check = (effect: "blocking" | "should_fix") => ({
+      name: "api <!-- x --> *a* @octo-org",
+      instruction: "A migration has a rollback.",
+      mode: effect === "blocking" ? ("error" as const) : ("warning" as const),
+      result: "fail" as const,
+      reason: "No down migration.",
+      overridden: false,
+      effect,
+    });
+    const open = (severity: "blocking" | "nit") => ({
+      earlier: [{ fingerprint: "f1", finding: finding({ severity }) }],
+    });
+    const report = async (options: Parameters<typeof finishReview>[4], batches = clean) => {
+      const { headline, summary, decision, held } = await finishReview(
+        repo,
+        prepared,
+        batches,
+        headSha,
+        options,
+      );
+      return { headline, summary, event: decision.event, held };
+    };
+    const name = "api \\<\\!-- x --\\> \\*a\\* \\@\u2060octo-org";
+    const blocks = `check ${name} failed, which blocks the merge (see Checks)`;
+
+    const blocked = await report({ checks: [check("blocking")] });
+    expect(blocked.event).toBe("REQUEST_CHANGES");
+    expect(blocked.headline).toMatch(/^\*\*Changes requested\*\* · check /);
+    expect(blocked.headline).toContain(`· ${blocks} · reviewed the whole PR`);
+    // The summary lists it under its first line, once.
+    expect(blocked.summary).toContain("**Changes requested** · no open findings · ");
+    expect(blocked.summary.split(blocks)).toHaveLength(2);
+
+    // An open nit doesn't block, so the check is still named, before the count.
+    const nit = await report({ checks: [check("blocking")], ...open("nit") });
+    expect(nit.headline).toContain(`· ${blocks} · 1 nit · reviewed`);
+    // An open blocking finding does: today's line.
+    const both = await report({ checks: [check("blocking")], ...open("blocking") });
+    expect(both.headline).toMatch(/^\*\*Changes requested\*\* · 1 blocking finding · reviewed/);
+
+    // A comment with nothing open and no hold says what it's about.
+    const warned = await report({ checks: [check("should_fix")] });
+    expect(warned).toMatchObject({ event: "COMMENT", held: undefined });
+    expect(warned.headline).toContain("failed, which is a should-fix (see Checks) · reviewed");
+    // A hold is said by the body's next sentence, so the first line doesn't repeat it.
+    const held = await report({}, []);
+    expect(held.held).toContain("the review of this commit is incomplete");
+    expect(held.headline).toMatch(/^\*\*Commented, no approval\*\* · no open findings · /);
+  });
+
   it("shows only keys, levels and counts of a public repository's tickets", async () => {
     const { repo, blobs, baseBlobs, prepare } = await setUp();
     const reviewed = ALL.map((path) => ({

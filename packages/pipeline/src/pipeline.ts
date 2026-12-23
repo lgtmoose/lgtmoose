@@ -248,7 +248,8 @@ export interface ReviewReport {
   summary: string;
   /**
    * The summary's first line (NIC-1639): the decision, the open findings and what the run
-   * covered, for the top of the review body.
+   * covered, for the top of the review body. When no open finding explains the decision and
+   * `held` doesn't either, it also gives `decisionReason`, as Markdown (NIC-2089).
    */
   headline: string;
   /**
@@ -262,9 +263,9 @@ export interface ReviewReport {
   /** The open findings `summary` lists, by severity, for the check run's title. */
   openCounts: FindingCounts;
   /**
-   * Why the run decided as it did, for the check run's title when no finding is open (NIC-1647):
-   * one of the summary's reasons, in plain text, and how many others the summary gives. On a
-   * request for changes, it's what blocks. Undefined when the summary gives none.
+   * Why the run decided as it did, for the check run's title when no open finding explains it
+   * (NIC-1647, NIC-2089): one of the summary's reasons, in plain text, and how many others the
+   * summary gives. On a request for changes, it's what blocks. Undefined when it gives none.
    */
   decisionReason?: { text: string; others: number };
   /** Whether the run reviewed only what changed since the last review. */
@@ -2817,6 +2818,7 @@ export async function finishReview(
   const blockingReason =
     decision.event === "REQUEST_CHANGES" ? (checks.blockingReason ?? verifyReason) : undefined;
   const mainReason = blockingReason ?? reasons[0];
+  const openCounts = countFindings(open);
   const coverage = runCoverage(prepared, options);
   const summaryInput: SummaryInput = {
     headSha: pr.headSha,
@@ -2873,6 +2875,21 @@ export async function finishReview(
     maxLength: GITHUB_COMMENT_LIMIT - SUMMARY_MARKER_ROOM,
   });
 
+  const held = heldOf(
+    decision,
+    options.commandHandle,
+    prepared.ci,
+    ownOpen,
+    new Set(outdatedHeld),
+    humanApproval,
+  );
+  // The review body gives the reason itself when no open finding is what blocks or holds
+  // approval (NIC-2089). Not in `held`: post compares that to decide whether to post a review.
+  const unexplained =
+    decision.event === "REQUEST_CHANGES"
+      ? openCounts.blocking === 0
+      : decision.event === "COMMENT" && open.length === 0 && held.held === undefined;
+
   return {
     target: prepared.target,
     pr: {
@@ -2900,16 +2917,14 @@ export async function finishReview(
     batches,
     plan: { reviewed: plan.files.length, skipped: plan.skipped.length },
     summary,
-    headline: renderHeadline(summaryInput),
-    ...heldOf(
-      decision,
-      options.commandHandle,
-      prepared.ci,
-      ownOpen,
-      new Set(outdatedHeld),
-      humanApproval,
+    headline: renderHeadline(
+      summaryInput,
+      unexplained && mainReason !== undefined
+        ? { text: mainReason, others: reasons.length - 1 }
+        : undefined,
     ),
-    openCounts: countFindings(open),
+    ...held,
+    openCounts,
     ...(mainReason === undefined
       ? {}
       : {
