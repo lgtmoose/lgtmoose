@@ -537,7 +537,14 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
             eventAt: "1970-01-01T00:00:00Z",
           }),
       ],
-      ["an override", () => job("decision", { requested: "review", claimsOnly: true })],
+      [
+        "an override",
+        () => job("decision", { requested: "review", claimsOnly: true, overrideDecision: true }),
+      ],
+      [
+        "a review that only decides again",
+        () => job("decision", { requested: "review", claimsOnly: true }),
+      ],
       ["replies", () => job("decision", { requested: "replies" })],
     ];
 
@@ -574,6 +581,41 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
         await deps.executions.stop(deps.executions.arnOf(started[0]!.name), "done");
       }
     });
+
+    it("keeps a review that only decides again when an override follows, not the other way (NIC-2196)", async () => {
+      const again = { requested: "review", claimsOnly: true } as const;
+      const review = () => job("review", { ...again, actor: "bob" });
+      const override = () => job("override", { ...again, overrideDecision: true });
+      for (const order of [
+        [review, override],
+        [override, review],
+      ]) {
+        for (const one of order) await dispatch(deps, one());
+        await capacity(10);
+        await drain();
+        expect(ran()).toEqual([`review-${prNumber}`]);
+        // Started from the queue, a push that stops it carries it on.
+        await dispatch(deps, push());
+        expect(started[1]?.input).toMatchObject({ requested: "review", actor: "bob" });
+        await deps.executions.stop(deps.executions.arnOf(started[1]!.name), "done");
+        prNumber += 1000;
+        started.length = 0;
+        await capacity(0);
+      }
+    });
+
+    it.each(["queued", "started from the queue"])(
+      "carries nothing on from an override %s when a push comes (NIC-2196)",
+      async (state) => {
+        const more = { requested: "review", claimsOnly: true, overrideDecision: true } as const;
+        await dispatch(deps, job("override", more));
+        await capacity(10);
+        if (state !== "queued") await drain();
+        await dispatch(deps, push());
+        expect(started.at(-1)?.input).toMatchObject({ headSha: next(), actor: "carol" });
+        expect(started.at(-1)?.input).not.toHaveProperty("requested");
+      },
+    );
 
     const next = () => head.replace(/^b/, "c");
     const push = (more: Partial<DispatchJob> = {}) =>

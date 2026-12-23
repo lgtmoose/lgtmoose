@@ -2149,6 +2149,7 @@ describe("override (NIC-1241)", () => {
         kind: "pr_updated",
         requested: "review",
         claimsOnly: true,
+        overrideDecision: true,
         repo: "acme/shop",
         prNumber: 12,
         actor: "maintainer",
@@ -2192,6 +2193,21 @@ describe("override (NIC-1241)", () => {
     f.deps.namedChecks = store;
     await handleConversation(f.deps, job());
     expect(f.queued).toEqual([expect.objectContaining({ requested: "review", claimsOnly: true })]);
+    // Someone asked: not marked as an override's own decision (NIC-2196).
+    expect(f.queued[0]).not.toHaveProperty("overrideDecision");
+  });
+
+  it("queues a `review` in the same comment as an override as a request of its own (NIC-2196)", async () => {
+    const store = memoryNamedCheckStore();
+    await store.recordDecision("acme/shop", 12, [decided("fail")]);
+    const f = fakeDeps(
+      from("maintainer", "@lgtmoose override migration-rollback\n@lgtmoose review"),
+      { permissions: { maintainer: "write" }, reviewed: true, pendingFixClaims: false, checks },
+    );
+    f.deps.namedChecks = store;
+    await handleConversation(f.deps, job());
+    expect(f.queued.map((queued) => queued.overrideDecision)).toEqual([true, undefined]);
+    expect(new Set(f.queued.map((queued) => queued.deliveryId)).size).toBe(2);
   });
 
   it("decides again when the head's decision wasn't recorded and an earlier head's passed", async () => {
