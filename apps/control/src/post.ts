@@ -3907,7 +3907,7 @@ async function postRun(
       const runDurationMs = Number.isFinite(startMs)
         ? Math.max(0, occurredAt.getTime() - startMs)
         : 0;
-      const firstCommentRef = run.eventAt ?? startRef;
+      const firstCommentRef = manifest.requestedAt ?? run.eventAt ?? startRef;
       const firstCommentStartMs = Date.parse(firstCommentRef);
       const isFirstCommentOnPr =
         !quiet &&
