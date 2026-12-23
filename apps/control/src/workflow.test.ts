@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -316,6 +316,15 @@ function memoryRuns(): RunStore & {
           (run.kind === "first" || run.kind === "full"),
       );
     },
+    async lastFullReview() {
+      return [...runs.values()].findLast(
+        (run) =>
+          run.status === "succeeded" &&
+          run.reviewsCode !== false &&
+          run.result?.complete === true &&
+          (run.kind === "first" || run.kind === "full"),
+      )?.runId;
+    },
     async reviewedFiles() {
       // The latest posted run's record of each path, with that run's head.
       const latest = new Map<string, FileRecord & { reviewedAt: string }>();
@@ -426,6 +435,8 @@ type StoredFinding = Omit<FindingRecord, "status" | "unpostedShadow"> & {
   shadowRun?: boolean;
   /** When it was retired from shadow mode, on the test's clock (`tick`). */
   retiredAt?: number;
+  /** When it was closed as fixed or outdated, on the same clock. */
+  closedAt?: number;
 };
 
 /** The test's clock: retirements and finished runs, in order. */
@@ -448,6 +459,7 @@ function unposted(row: StoredFinding): boolean {
 function memoryFindings(
   shadowRun: (runId: string) => boolean = () => false,
   lastFullReview: () => number = () => 0,
+  finishedAt: (runId: string) => number = () => 0,
 ): FindingStore & { rows: StoredFinding[] } {
   const rows: StoredFinding[] = [];
   return {
@@ -519,9 +531,20 @@ function memoryFindings(
         .filter((row) => row.status === "shadow" && (row.retiredAt ?? 0) > lastFullReview())
         .map((row) => row.fingerprint);
     },
+    async closedSinceFullReview(_pr, runId) {
+      // `drizzleFindingStore`'s own rules are tested with the database.
+      return rows.some(
+        (row) =>
+          row.severity !== "nit" &&
+          ["fixed", "outdated", "shadow"].includes(row.status) &&
+          (row.closedAt ?? row.retiredAt ?? 0) > finishedAt(runId),
+      );
+    },
     async markOutdated(ids) {
       for (const row of rows)
-        if (ids.includes(row.id) && row.status === "open") row.status = "outdated";
+        if (ids.includes(row.id) && row.status === "open") {
+          Object.assign(row, { status: "outdated", closedAt: tick() });
+        }
     },
     async reopen(ids) {
       for (const row of rows)
@@ -723,6 +746,7 @@ function harness(setup: Setup = {}) {
           )
           .map((run) => run.finishedAt ?? 0),
       ),
+    (id) => runs.runs.get(id)?.finishedAt ?? 0,
   );
   /** The review IDs read from GitHub. */
   const reviewReads: number[] = [];
@@ -7218,7 +7242,7 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       if (row.status !== "open" && row.status !== "outdated") {
         return row.status === "fixed" && closedBy.get(id) === sha ? "ours" : "theirs";
       }
-      row.status = "fixed";
+      Object.assign(row, { status: "fixed", closedAt: tick() });
       closedBy.set(id, sha);
       return "closed";
     };
@@ -9824,6 +9848,9 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       // Now a full review read the head: a claims-only decision there may approve.
       const again = await prepare(h.deps, settled, exec(5), SETTINGS);
       expect(await post(h.deps, again.runId)).toMatchObject({ event: "APPROVE" });
+      // The head's own full review: no earlier one is named, or compared with by another.
+      expect(summary(h)).not.toContain("still counts");
+      expect((await run(h, 6, [], undefined, FULL_REVIEW)).manifest.fullReviewOf).toBeUndefined();
     });
 
     // NIC-1659: the reconciler queues that full review itself.
@@ -9846,6 +9873,301 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       expect(checkRun(h)).toMatchObject({ conclusion: "success" });
       expect(h.runs.pause.arms).toEqual([]);
       expect(h.runs.pause.noted).toEqual([]);
+    });
+
+    // NIC-2116: "Update branch" or a clean rebase leaves the PR's change as the full review read it.
+    describe("an earlier full review of the same change", () => {
+      const COUNTS = /_The full review of [0-9a-f]{7} still counts: this pull request's change/;
+
+      /** Commits to the base branch, then merges it into the PR's ("Update branch") or rebases. */
+      async function updateBranch(files: Record<string, string>, how = ["merge", "--no-edit"]) {
+        await git(work, "checkout", "--quiet", "main");
+        baseSha = await commit(files, "on the base");
+        await git(work, "checkout", "--quiet", "feature");
+        await git(work, ...how, "--quiet", "main");
+        headSha = await git(work, "rev-parse", "HEAD");
+        await git(work, "push", "--quiet", "--force", "--all", "origin");
+      }
+
+      /** A large PR whose first review, a full one, approved its head. */
+      async function approved(setup: Setup = {}) {
+        const { h } = rechecking({ changedLines: LARGE, ...setup });
+        h.deps.shadow = true;
+        const first = await run(h, 1);
+        expect(first.posted).toMatchObject({ event: "APPROVE" });
+        return { h, first, reviewed: headSha };
+      }
+
+      /** Runs the next review, which must wait for a full one. */
+      async function waits(h: ReturnType<typeof harness>, n = 2) {
+        const next = await run(h, n);
+        expect(next.manifest.review.kind).toBe("incremental");
+        expect(next.manifest.fullReviewOf).toBeUndefined();
+        expect(next.posted).toMatchObject({ event: "COMMENT" });
+        expect(h.runs.runs.get(next.prepared.runId)?.result?.decision?.holds).toEqual([
+          "full_review_required",
+        ]);
+        expect(summary(h)).not.toMatch(COUNTS);
+      }
+
+      it("approves after Update branch, time after time, and says why", async () => {
+        const { h, reviewed } = await approved();
+        for (const n of [2, 3]) {
+          await updateBranch({ [`docs/${n}.md`]: "Unrelated.\n" });
+          const { manifest, posted, prepared } = await run(h, n);
+          expect(manifest.review.kind).toBe("incremental");
+          // The full review itself, not the run before this one.
+          expect(manifest.fullReviewOf?.headSha).toBe(reviewed);
+          expect(posted).toMatchObject({ event: "APPROVE" });
+          expect(h.runs.runs.get(prepared.runId)?.result?.decision?.holds).toEqual([]);
+          expect(summary(h)).toContain(
+            `_The full review of ${reviewed.slice(0, 7)} still counts: this pull request's change is the same._`,
+          );
+        }
+        // A decision with no review of its own compares as well.
+        const decided = await prepare(h.deps, settled, exec(4), SETTINGS);
+        expect(await post(h.deps, decided.runId)).toMatchObject({ event: "APPROVE" });
+      });
+
+      it("approves after a clean rebase", async () => {
+        const { h, reviewed } = await approved();
+        await updateBranch({ "docs/new.md": "Unrelated.\n" }, ["rebase"]);
+        const { manifest, posted } = await run(h, 2);
+        expect(manifest.fullReviewOf?.headSha).toBe(reviewed);
+        expect(posted).toMatchObject({ event: "APPROVE" });
+      });
+
+      it.each<[string, () => Promise<unknown>]>([
+        ["a file is added", () => writeFile(join(work, "src/new.ts"), "export const a = 1;\n")],
+        ["a file is edited", () => writeFile(join(work, "src/total.ts"), `${HEAD_TOTAL}\n`)],
+        ["a skipped file is added", () => writeFile(join(work, "pnpm-lock.yaml"), "a: 1\n")],
+        ["a binary file is added", () => writeFile(join(work, "logo.bin"), "\0\u0001")],
+        ["a file is renamed", () => git(work, "mv", "src/total.ts", "src/sum.ts")],
+        ["a file is deleted", () => rm(join(work, "src/total.ts"))],
+        ["only a file's mode changes", () => chmod(join(work, "src/total.ts"), 0o755)],
+      ])("waits for a full review when %s", async (_name, change) => {
+        const { h } = await approved();
+        await change();
+        headSha = await commit({}, "change");
+        await waits(h);
+      });
+
+      it("waits for a full review when only the base's side of a file the PR changes moves", async () => {
+        const { h } = await approved();
+        const base = { "src/total.ts": `${TOTAL}\nexport const more = 1;\n` };
+        await updateBranch(base, ["merge", "--no-edit", "-sours"]);
+        await waits(h);
+      });
+
+      it("waits for a full review when a submodule .gitmodules ignores moves", async () => {
+        const pointTo = async (sha: string) => {
+          await git(work, "update-index", "--add", "--cacheinfo", `160000,${sha},lib`);
+          await git(work, "commit", "--quiet", "-m", "submodule");
+          await git(work, "push", "--quiet", "--force", "--all", "origin");
+          headSha = await git(work, "rev-parse", "HEAD");
+        };
+        await commit(
+          { ".gitmodules": '[submodule "lib"]\n\tpath = lib\n\turl = ./lib\n\tignore = all\n' },
+          "modules",
+        );
+        await pointTo(baseSha);
+        const { h } = await approved();
+        await pointTo(headSha);
+        await waits(h);
+      });
+
+      it("reads a file the full review skipped once the base no longer marks it generated", async () => {
+        await updateBranch({
+          ".gitattributes": "src/gen.ts linguist-generated\n",
+          "src/gen.ts": "export const a = 0;\n",
+        });
+        headSha = await commit({ "src/gen.ts": "export const a = 1;\n" }, "generated");
+        const { h, first, reviewed } = await approved();
+        const planned = (manifest: RunManifest) =>
+          manifest.review.plan.files.map((entry) => entry.file.path);
+        expect(planned(first.manifest)).toEqual(["src/total.ts"]);
+        await updateBranch({ ".gitattributes": "" });
+        // Its batch writes no output: the review is incomplete, so nothing approves.
+        const { runId: id } = await prepare(h.deps, JOB, exec(2), SETTINGS);
+        const manifest = readManifest(h.objects.get(runKeys(id).prepared) ?? "");
+        expect(manifest.fullReviewOf?.headSha).toBe(reviewed);
+        expect(planned(manifest)).toEqual(["src/gen.ts"]);
+        expect(await post(h.deps, id)).toMatchObject({ event: "COMMENT", complete: false });
+      });
+
+      it("compares with the full review, not with the run before", async () => {
+        const { h } = await approved();
+        await commit({ "src/new.ts": "export const a = 1;\n" }, "add");
+        headSha = await git(work, "rev-parse", "HEAD");
+        await waits(h);
+        // Unchanged since the run before, but not since the full review.
+        await updateBranch({ "docs/new.md": "Unrelated.\n" });
+        await waits(h, 3);
+      });
+
+      it.each([
+        ["the config", ".lgtmoose.yaml", `${WALKTHROUGH_OFF}skip: ["docs/**"]\n`],
+        ["a convention file", ".cursor/rules/money.mdc", "Money is in cents.\n"],
+        ["a folder's AGENTS.md", "src/AGENTS.md", "Money is in cents.\n"],
+        ["a folder's CLAUDE.md", "src/CLAUDE.md", "Money is in cents.\n"],
+        ["a folder's REVIEW.md", "src/REVIEW.md", "Money is in cents.\n"],
+        ["a repository rule pack", "rules/money.md", "Money is in cents.\n"],
+      ])("waits for a full review when the base changed %s", async (_name, path, text) => {
+        const { h } = await approved();
+        await updateBranch({ [path]: text });
+        await waits(h);
+      });
+
+      it("waits for a full review when the last one can't be read or was of another base", async () => {
+        const { h, first } = await approved();
+        await updateBranch({ "docs/new.md": "Unrelated.\n" });
+        const key = runKeys(first.prepared.runId).prepared;
+        const goneHead = structuredClone(first.manifest);
+        goneHead.review.pr.headSha = "d".repeat(40);
+        const retargeted = structuredClone(first.manifest);
+        retargeted.review.pr.baseRef = "release";
+        for (const [i, earlier] of [goneHead, retargeted, {}].entries()) {
+          h.objects.set(key, JSON.stringify(earlier));
+          await waits(h, 2 + i);
+        }
+        h.objects.delete(key);
+        await waits(h, 5);
+      });
+
+      it("doesn't count one that failed, and holds for open findings as before", async () => {
+        const { h } = rechecking({ changedLines: LARGE });
+        h.deps.shadow = true;
+        const failed = await prepare(h.deps, JOB, exec(1), SETTINGS);
+        expect(await post(h.deps, failed.runId)).toMatchObject({ complete: false });
+        expect((await run(h, 2, [finding()], undefined, FULL_REVIEW)).posted).toMatchObject({
+          event: "REQUEST_CHANGES",
+        });
+        const reviewed = headSha;
+        await updateBranch({ "docs/new.md": "Unrelated.\n" });
+        const { manifest, posted } = await run(h, 3);
+        expect(manifest.fullReviewOf?.headSha).toBe(reviewed);
+        expect(posted).toMatchObject({ event: "REQUEST_CHANGES" });
+      });
+
+      it("still counts another reviewer's open Critical comment", async () => {
+        const theirs: PullComment[] = [];
+        const { h } = await approved({ comments: () => theirs });
+        await updateBranch({ "docs/new.md": "Unrelated.\n" });
+        theirs.push({
+          id: 9,
+          author: "other[bot]",
+          authorType: "bot",
+          body: "Critical: the total is wrong.",
+          path: "src/total.ts",
+          line: 2,
+        });
+        expect((await run(h, 2)).posted).toMatchObject({ event: "REQUEST_CHANGES" });
+        theirs.pop();
+        await updateBranch({ "docs/newer.md": "Unrelated.\n" });
+        expect((await run(h, 3)).posted).toMatchObject({ event: "APPROVE" });
+      });
+
+      describe("when a finding of its own stopped counting since", () => {
+        /** A large PR whose first review, a full one, raised `raised`; in shadow mode, unposted. */
+        async function requested(raised = finding(), commentIds = true) {
+          const setup: Setup = { changedLines: LARGE };
+          const { h } = rechecking(setup);
+          setup.commentIds = commentIds;
+          h.deps.shadow = true;
+          await run(h, 1, [raised]);
+          expect(h.findings.rows).toMatchObject([{ status: "open" }]);
+          return h;
+        }
+
+        /** Runs the next review: the PR's change is the same, and it approves only if `counts`. */
+        async function decides(
+          h: ReturnType<typeof harness>,
+          n: number,
+          counts: boolean,
+          verdicts?: typeof FIXED,
+        ) {
+          const { manifest, posted, prepared } = await run(h, n, [], verdicts);
+          expect(manifest.fullReviewOf).toBeDefined();
+          expect(posted).toMatchObject({ event: counts ? "APPROVE" : "COMMENT" });
+          const holds = h.runs.runs.get(prepared.runId)?.result?.decision?.holds;
+          expect(holds).toEqual(counts ? [] : ["full_review_required"]);
+          expect(COUNTS.test(summary(h))).toBe(counts);
+        }
+
+        it("waits after a fix is reverted, until a new full review", async () => {
+          const h = await requested();
+          await fixElsewhere();
+          await run(h, 2, [], FIXED);
+          expect(h.findings.rows).toMatchObject([{ status: "fixed" }]);
+          await git(work, "revert", "--no-edit", "HEAD");
+          headSha = await git(work, "rev-parse", "HEAD");
+          await git(work, "push", "--quiet", "--force", "--all", "origin");
+          await decides(h, 3, false);
+          // Closed before the new one, which read the code again.
+          expect((await run(h, 4, [], undefined, FULL_REVIEW)).posted.event).toBe("APPROVE");
+          await updateBranch({ "docs/new.md": "Unrelated.\n" });
+          await decides(h, 5, true);
+        });
+
+        it("waits when this run's recheck closes it, after a change on the base", async () => {
+          const h = await requested();
+          await updateBranch({ "src/checkout.ts": "export const items = [];\n" });
+          await decides(h, 2, false, FIXED);
+          expect(h.findings.rows).toMatchObject([{ status: "fixed" }]);
+        });
+
+        it("waits when the first live run retires it from shadow mode", async () => {
+          const h = await requested(finding(), false);
+          h.deps.shadow = false;
+          await updateBranch({ "docs/new.md": "Unrelated.\n" });
+          await decides(h, 2, false);
+          expect(h.findings.rows).toMatchObject([{ status: "shadow" }]);
+        });
+
+        it.each(["blocking", "should_fix", "nit"] as const)(
+          "goes by severity when the base edits its line outside the diff: %s",
+          async (severity) => {
+            const types = "src/types.generated.ts";
+            const client = "src/client.ts";
+            await updateBranch({
+              [types]: "export type Price = number;\n",
+              [client]: "export const zero: Price = 0;\n",
+            });
+            headSha = await commit({ [types]: "export type Cost = number;\n" }, "regenerate");
+            const h = await requested(
+              finding({
+                severity,
+                path: client,
+                line: 1,
+                body: `\`${types}\` no longer exports \`Price\`.`,
+                evidence: "export const zero: Price = 0;",
+              }),
+            );
+            await updateBranch({ [client]: "export const none: Price = 1;\n" });
+            // A nit never held approval, so it costs no full review.
+            await decides(h, 2, severity === "nit");
+            expect(h.findings.rows).toMatchObject([{ status: "outdated" }]);
+          },
+        );
+
+        it("still counts when a person declined it, unless the store can't tell", async () => {
+          const h = await requested();
+          Object.assign(h.findings.rows[0] ?? {}, { status: "declined" });
+          await updateBranch({ "docs/new.md": "Unrelated.\n" });
+          await decides(h, 2, true);
+          delete h.findings.closedSinceFullReview;
+          await decides(h, 3, false);
+        });
+      });
+
+      it("compares nothing on a small PR", async () => {
+        const { h } = await approved({ changedLines: 10 });
+        await updateBranch({ "docs/new.md": "Unrelated.\n" });
+        const { manifest, posted } = await run(h, 2);
+        expect(manifest.fullReviewOf).toBeUndefined();
+        expect(posted).toMatchObject({ event: "APPROVE" });
+        expect(summary(h)).not.toMatch(COUNTS);
+      });
     });
 
     // NIC-1733: a first review whose batches all failed read nothing.

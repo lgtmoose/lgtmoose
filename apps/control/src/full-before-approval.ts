@@ -1,12 +1,17 @@
-import type { PullReader, PullTarget } from "@lgtmoose/pipeline";
+import { matchesGlob } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import type { Repo } from "@lgtmoose/git";
+import { runKeys, type PreparedReview, type PullReader, type PullTarget } from "@lgtmoose/pipeline";
 import type { WorkflowJob } from "./job.js";
 import type { ControlDeps, RunRecord } from "./ports.js";
+import { readManifest, type RunManifest } from "./prepare.js";
 
 /**
  * A large PR is approved only after a full review of its head (NIC-1643). An incremental run
  * reads only what moved since the last review, so after a run of fixes on a large PR the rest
  * was last read before them. A run that would approve such a head comments instead, and says to
- * ask for `full review`; that review, or a later full one at the head, decides.
+ * ask for `full review`; that review, or a later full one at the head, decides. An earlier full
+ * review still counts while the PR's change is the same (NIC-2116, `earlierFullReview`).
  */
 
 /** A PR changing at least `largeLines` lines is large; 0 turns it off, and unknown isn't. */
@@ -38,6 +43,73 @@ export interface FullReviewInput {
 export function fullReviewRequired(input: FullReviewInput): boolean {
   if (!isLargePr(input.changedLines, input.largeLines) || input.fullRun) return false;
   return input.readBefore === false;
+}
+
+/** `git diff-tree` with modes and whole IDs, whatever a `.gitmodules` in the checkout ignores. */
+const TREE_DIFF = ["diff-tree", "-r", "-z", "--no-renames", "--ignore-submodules=none"] as const;
+
+/** Files that can hold rules for reviewers, besides the config's `conventions`. */
+const RULE_FILES = /(?:^|\/)(?:REVIEW|AGENTS|CLAUDE)\.md$|^rules\/[^/]+\.md$/;
+
+/**
+ * The PR's last complete full review, while it still counts at this run's head (NIC-2116), such as
+ * after "Update branch": every file the PR changes has the same mode and content now as then, at
+ * the head and at the merge base. It's always compared with that review itself, never with a run
+ * between the two. Undefined, so the approval waits for a full review as before, when anything
+ * differs or can't be told:
+ *
+ * - the review's manifest expired, or its commits are gone;
+ * - the PR has another base branch: it's a change to other code;
+ * - the repository's config at the base changed (named checks, skipped paths, tiers, rule packs),
+ *   or a file there that can hold rules for reviewers: that review went by the old ones.
+ *
+ * Other base changes don't count: a problem only they cause, in files the PR doesn't change, is
+ * missed. A file the review skipped and this run wouldn't has no record as read: this run reads it.
+ *
+ * Whether a finding stopped counting since is left to the post step, which can close one itself
+ * (`FindingStore.closedSinceFullReview`).
+ */
+export async function earlierFullReview(
+  deps: Pick<ControlDeps, "runs" | "store" | "log">,
+  repo: Repo,
+  run: Pick<RunRecord, "runId" | "pullRequestId">,
+  { pr, config, mergeBase }: PreparedReview,
+): Promise<RunManifest["fullReviewOf"]> {
+  if (!isLargePr(pr.changedLines, config.review.full_before_approval_lines)) return undefined;
+  const differs = (reason: string) => {
+    deps.log("the last full review doesn't count at this head", { runId: run.runId, reason });
+    return undefined;
+  };
+  try {
+    const fullRun = await deps.runs.lastFullReview?.(run.pullRequestId);
+    if (fullRun === undefined) return undefined;
+    const text = await deps.store.getText(runKeys(fullRun).prepared);
+    if (text === undefined) return differs("its manifest is gone");
+    const then = readManifest(text).review;
+    if (then.pr.baseRef !== pr.baseRef) return differs("another base branch");
+    // As the manifest keeps it: without keys that are undefined.
+    if (!isDeepStrictEqual(then.config, JSON.parse(JSON.stringify(config)))) {
+      return differs("the repository's config changed");
+    }
+    // One the remote no longer has is skipped, and comparing with it throws.
+    await repo.fetchCommits([then.pr.headSha, then.mergeBase, then.pr.baseSha]);
+    const change = (from: string, to: string) =>
+      repo.git([...TREE_DIFF, "--raw", "--no-abbrev", from, to]);
+    if ((await change(then.mergeBase, then.pr.headSha)) !== (await change(mergeBase, pr.headSha))) {
+      return differs("the PR's change isn't the same");
+    }
+    const onBase = await repo.git([...TREE_DIFF, "--name-only", then.pr.baseSha, pr.baseSha]);
+    const rules = onBase
+      .split("\0")
+      .some(
+        (path) =>
+          RULE_FILES.test(path) || config.conventions.some((glob) => matchesGlob(path, glob)),
+      );
+    if (rules) return differs("rules for reviewers changed on the base");
+    return { runId: fullRun, headSha: then.pr.headSha };
+  } catch (error) {
+    return differs(error instanceof Error ? error.message : String(error));
+  }
 }
 
 /**

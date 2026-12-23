@@ -327,6 +327,20 @@ export function drizzleRunStore(
         });
     });
 
+  /** A posted run of the PR that read all of it, and so counts as a full review of its head. */
+  const completeFullReview = (pullRequestId: string) =>
+    and(
+      eq(reviewRuns.tenantId, tenantId),
+      eq(reviewRuns.pullRequestId, pullRequestId),
+      eq(reviewRuns.status, "succeeded"),
+      inArray(reviewRuns.kind, ["first", "full"]),
+      // A claims-only run reviewed no code; one a spend cap stopped didn't read it all.
+      sql`coalesce(${reviewRuns.reviewsCode}, true)`,
+      isNull(reviewRuns.spendCap),
+      // Only a complete one (NIC-1733): every planned file was read and nothing left the
+      // review incomplete. One that recorded nothing doesn't count.
+      eq(reviewRuns.complete, true),
+    );
   return {
     async startRun(input) {
       return withTenant(db, tenantId, async (tx) => {
@@ -424,23 +438,20 @@ export function drizzleRunStore(
         const [row] = await tx
           .select({ id: reviewRuns.id })
           .from(reviewRuns)
-          .where(
-            and(
-              eq(reviewRuns.tenantId, tenantId),
-              eq(reviewRuns.pullRequestId, pullRequestId),
-              eq(reviewRuns.headSha, headSha),
-              eq(reviewRuns.status, "succeeded"),
-              inArray(reviewRuns.kind, ["first", "full"]),
-              // A claims-only run reviewed no code; one a spend cap stopped didn't read it all.
-              sql`coalesce(${reviewRuns.reviewsCode}, true)`,
-              isNull(reviewRuns.spendCap),
-              // Only a complete one (NIC-1733): every planned file was read and nothing left the
-              // review incomplete. One that recorded nothing doesn't count.
-              eq(reviewRuns.complete, true),
-            ),
-          )
+          .where(and(completeFullReview(pullRequestId), eq(reviewRuns.headSha, headSha)))
           .limit(1);
         return row !== undefined;
+      });
+    },
+    async lastFullReview(pullRequestId) {
+      return withTenant(db, tenantId, async (tx) => {
+        const [row] = await tx
+          .select({ id: reviewRuns.id })
+          .from(reviewRuns)
+          .where(completeFullReview(pullRequestId))
+          .orderBy(desc(reviewRuns.createdAt))
+          .limit(1);
+        return row?.id;
       });
     },
     async takingReplies(runId) {
@@ -1244,6 +1255,41 @@ export function drizzleFindingStore(
             ),
           );
         return rows.map((row) => row.fingerprint);
+      });
+    },
+    async closedSinceFullReview(pullRequestId, runId) {
+      return withTenant(db, tenantId, async (tx) => {
+        const [row] = await tx
+          .select({ id: findings.id })
+          .from(findings)
+          .innerJoin(findingEvents, eq(findingEvents.findingId, findings.id))
+          .innerJoin(reviewRuns, eq(reviewRuns.id, runId))
+          .where(
+            and(
+              eq(findings.tenantId, tenantId),
+              eq(findingEvents.tenantId, tenantId),
+              eq(reviewRuns.tenantId, tenantId),
+              eq(findings.pullRequestId, pullRequestId),
+              // Not a verify finding: a full review runs no scenario, so it couldn't raise one.
+              eq(findings.source, "self"),
+              // The event that gave it the status it has. A severity is only ever raised, but for
+              // one retired from shadow mode and raised again: its earlier one isn't kept, so it
+              // counts whatever it is now, unless a person settled it.
+              sql`(
+                (${findings.severity} <> 'nit' and (${findings.status}::text, ${findingEvents.type}::text) in
+                  (('fixed', 'fixed'), ('outdated', 'outdated'), ('disputed', 'dispute_answered'), ('shadow', 'shadow_retired')))
+                or (${findingEvents.type} = 'shadow_retired' and ${findings.status} not in ('shadow', 'declined', 'resolved_by_human'))
+              )`,
+              // When its row was made, on the database's clock as the events are: before it read a line.
+              gt(findingEvents.createdAt, reviewRuns.createdAt),
+              sql`(
+                ${findingEvents.sha} is distinct from ${reviewRuns.headSha}
+                or (${findingEvents.type} <> 'dispute_answered' and ${findingEvents.createdAt} > ${reviewRuns.finishedAt})
+              )`,
+            ),
+          )
+          .limit(1);
+        return row !== undefined;
       });
     },
     unlinkedFindings: (pullRequestId) => unlinkedFindings(db, tenantId, { id: pullRequestId }),

@@ -116,7 +116,7 @@ import { z } from "zod";
 import { readOutcome } from "./outcomes.js";
 import { firstSharedFor } from "./env.js";
 import type { ControlDeps, FindingRecord, RunRecord } from "./ports.js";
-import { gateReviewDone } from "./full-before-approval.js";
+import { earlierFullReview, gateReviewDone } from "./full-before-approval.js";
 import { endCheckRun, startCheckRun } from "./check-run-lifecycle.js";
 import { inline } from "@lgtmoose/summary";
 import { JUDGE_REPLY_MARKER, type PendingReply } from "./replies.js";
@@ -318,6 +318,12 @@ export interface RunManifest {
    * covered by the head's review (NIC-1712).
    */
   fullForApproval?: true;
+  /**
+   * The earlier head whose full review still counts at this one, on a large PR, since the PR's
+   * change is the same (`earlierFullReview`, NIC-2116). Left out when none does. The post step
+   * still checks that no finding stopped counting since.
+   */
+  fullReviewOf?: { runId: string; headSha: string };
   /** The replies the reply judge reads in this run (their batches follow the review's). */
   judgements?: JudgeJob[];
   /** The PR's linked tickets (NIC-839); their checker batches follow the judges'. */
@@ -2675,6 +2681,12 @@ async function prepareRun(
       }
     }
 
+    // A full review of this head needs no earlier one, and a run that only answers decides nothing.
+    const fullReviewOf =
+      conversationOnly || (prepared.kind === "full" && !claimsOnly)
+        ? undefined
+        : await earlierFullReview(deps, repo, run, prepared);
+
     // A checks batch or a ticket checker that runs, after the spend cap, reads the whole PR with
     // `git diff <merge base> HEAD` (NIC-1241, NIC-1307).
     const ticketsRun = tickets.batches.some((ticket) => spent.runs(ticket.index));
@@ -2934,6 +2946,7 @@ async function prepareRun(
         ? {}
         : { requestedAt: job.receivedAt }),
       ...(job.fullForApproval === true ? { fullForApproval: true } : {}),
+      ...(fullReviewOf === undefined ? {} : { fullReviewOf }),
       ...(liftPr ? { liftPrCaps: true } : {}),
       ...(keptJudges.length === 0
         ? {}

@@ -324,7 +324,7 @@ export const repoConfigSchema = z
           .max(1_000_000)
           .default(400)
           .describe(
-            "A PR that changes at least this many lines (additions plus deletions, as GitHub counts them) is large: it is approved only after a full review of its head (its first review, a full review, or a push's review that became a full one). A run that would otherwise approve it comments instead and says to comment @lgtmoose full review. 0 turns this off.",
+            "A PR that changes at least this many lines (additions plus deletions, as GitHub counts them) is large: it is approved only after a full review of its head (its first review, a full review, or a push's review that became a full one), or of an earlier commit while the PR's change is the same. A run that would otherwise approve it comments instead and says to comment @lgtmoose full review. 0 turns this off.",
           ),
         // NIC-1657: see packages/pipeline/src/related-code.ts.
         related_code: z
@@ -378,7 +378,7 @@ export const repoConfigSchema = z
           .min(1)
           .default("Ready for Review")
           .describe(
-            "Set when no blocking finding is open but the review doesn't approve: should-fix findings are open, it was incomplete, it flagged a prompt-injection attempt, the PR is a draft, it's a large PR (review.full_before_approval_lines) whose head no full review has read, or it needs a person's approval (gate.human_approval).",
+            "Set when no blocking finding is open but the review doesn't approve: should-fix findings are open, it was incomplete, it flagged a prompt-injection attempt, the PR is a draft, it's a large PR (review.full_before_approval_lines) that waits for a full review, or it needs a person's approval (gate.human_approval).",
           ),
         changes: z
           .string()
@@ -390,7 +390,7 @@ export const repoConfigSchema = z
           .min(1)
           .default("Approved")
           .describe(
-            "Set when no blocking or should-fix finding is open, also with gate.approve: false. On a draft, a large PR (review.full_before_approval_lines) whose head no full review has read, or one that needs a person's approval (gate.human_approval), the pending label is set instead, with gate.approve: false too.",
+            "Set when no blocking or should-fix finding is open, also with gate.approve: false. On a draft, a large PR (review.full_before_approval_lines) that waits for a full review, or one that needs a person's approval (gate.human_approval), the pending label is set instead, with gate.approve: false too.",
           ),
       })
       .strict()
