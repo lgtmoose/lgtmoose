@@ -687,7 +687,8 @@ async function inherited(
  *
  * A push also takes on what a pass took from the queue for `lastHead`, the head of the PR's event
  * before it, and hasn't started (NIC-2125): that run ends as superseded once it does. Only the
- * first push off that head does, so what it takes on never runs again for a later one.
+ * first push off that head does, so a later push doesn't run it again, unless a force-push went
+ * back to that head in between.
  */
 async function queuedJobs(
   deps: DispatchDeps,

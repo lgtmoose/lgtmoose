@@ -806,6 +806,17 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
         expect(started).toHaveLength(1 + old);
       });
 
+      it("takes nothing on from an entry whose review has ended", async () => {
+        await dispatch(deps, fullReview());
+        await capacity(10);
+        await drain();
+        await finish();
+        await dispatch(deps, push());
+        expect(started).toHaveLength(2);
+        expect(reviewed()).toMatchObject([{ headSha: next(), actor: "carol" }]);
+        expect(reviewed()[0]).not.toHaveProperty("requested");
+      });
+
       it("hands it to the next push while the first one's review runs", async () => {
         await dispatch(deps, fullReview());
         await capacity(10);
