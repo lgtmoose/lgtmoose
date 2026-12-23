@@ -75,6 +75,19 @@ describe("buildReply", () => {
     );
   });
 
+  it("never keeps a link whose URL holds whitespace, even to an allowed host (NIC-2152)", () => {
+    const { reply, removedHosts } = build(
+      "<https://evil.example/a b|x> <https://github.com/a\tb|y> <https://git\nhub.com/a> <https://evil example|z>",
+    );
+    expect(reply.text).toBe(
+      "x (link to `evil.example` removed) y (link to `github.com` removed) (link to `github.com` removed) z (link removed)",
+    );
+    expect(removedHosts).toEqual(["evil.example", "github.com", "github.com", "other"]);
+    expect(build("if a <b: c> and <T: A | B>").reply.text).toBe(
+      "if a &lt;b: c&gt; and &lt;T: A | B&gt;",
+    );
+  });
+
   it("writes mentions of people as plain text in a thread reply that carries untrusted text (NIC-1981)", () => {
     const text = "Ask <@U2>, <@U3|ana> and <@U4|a<@U5>b>, in <#C3>";
     expect(build(text, untrusted).reply.text).toBe("Ask `@U2`, `@ana` and `@a@U5`b>, in <#C3>");
