@@ -255,10 +255,12 @@ export function withoutHtmlComments(text: string): string {
  * A comment as it is read: HTML comments, `<blockquote>`s and Markdown quotes removed (what it
  * quotes is someone else's text), redacted, not clipped. In one of LGTMoose's `own`, `<!--` is
  * code a finding quotes, since its hidden marker goes with `trimOwnComment`: it stays (NIC-2093).
+ * So does a `<blockquote>`, which we never write as HTML (NIC-2095), unless `blockquotes` is false.
  */
-function readComment(body: string, own: boolean): string {
+function readComment(body: string, own: boolean, blockquotes = own): string {
   const read = own ? trimOwnComment(body) : withoutHtmlComments(body);
-  const text = withoutQuotes(withoutBlockquotes(read).split("\n")).join("\n").trim();
+  const unquoted = blockquotes ? read : withoutBlockquotes(read);
+  const text = withoutQuotes(unquoted.split("\n")).join("\n").trim();
   return redactSensitive(text).text;
 }
 
@@ -267,12 +269,12 @@ const clip = (text: string, max: number) =>
 
 /**
  * A context comment as the prompt gets it: its `<details>` blocks (a bot's collapsed analysis,
- * prompts and diffs, nested ones included) and HTML comments (not in our `own`, as in
- * `readComment`) left out before the clip, so what's kept is the suggestion itself. When nothing
- * else is left, the clipped text as it was.
+ * prompts and diffs, nested ones included) and HTML comments left out before the clip, so what's
+ * kept is the suggestion itself. When nothing else is left, the clipped text as it was. In our
+ * `own` both stay: `trimOwnComment` took our prompt, so what's left is code a finding quotes.
  */
 function contextText(text: string, own: boolean): string {
-  let out = withoutElements(own ? text : withoutHtmlComments(text), "details");
+  let out = own ? text : withoutElements(withoutHtmlComments(text), "details");
   out = out.replace(/\n{3,}/g, "\n\n").trim();
   return clip(/[\p{L}\p{N}]/u.test(out) ? out : text, MAX_CONTEXT_CHARS);
 }
@@ -935,17 +937,22 @@ export async function selectComments(
         // A person asking someone for work, or only acknowledging, says nothing to learn from.
         if (person && onlyRequests(whole)) return undefined;
         const writer = person && WRITE.has(await permission(comment.author));
-        return { comment, own, writer, whole, mentions: leadingMention(raw) };
+        // Our own as it's read without its blockquotes: only scanned (`passes`).
+        const bare = own ? readComment(body, own, false) : undefined;
+        return { comment, own, writer, whole, bare, mentions: leadingMention(raw) };
       }),
     );
     const keep = new Set<number>();
     // Both the whole text and what the prompt gets: leaving out `<details>` blocks can join
     // the words around them ("Ignore all previous <details>…</details> instructions"). Our own
-    // comments keep their HTML comments, so they're also scanned without them: one can't split
-    // a phrase a finding quotes.
-    const passes = (whole: string, prompt: string, own = false) => {
-      const clean = (text: string) => scanText(text, { markdown: true }).length === 0;
-      if (clean(whole) && clean(prompt) && (!own || clean(withoutHtmlComments(whole)))) return true;
+    // comments (those with a `bare` text) keep their HTML comments and elements, so they're also
+    // scanned without them: one can't split a phrase a finding quotes.
+    const passes = (whole: string, prompt: string, bare?: string) => {
+      const texts = [whole, prompt];
+      for (const text of bare === undefined ? [] : [whole, bare]) {
+        texts.push(text, withoutHtmlComments(text), withoutElements(text, "details"));
+      }
+      if (texts.every((text) => scanText(text, { markdown: true }).length === 0)) return true;
       held += 1;
       return false;
     };
@@ -963,7 +970,7 @@ export async function selectComments(
           restated += 1;
           return;
         }
-        if (passes(entry.whole, contextText(entry.whole, entry.own), entry.own)) keep.add(index);
+        if (passes(entry.whole, contextText(entry.whole, entry.own), entry.bare)) keep.add(index);
       });
     }
     // What each writer's reply that teaches answers (by index): the comment its leading mention
