@@ -136,6 +136,8 @@ export interface TurnDeps {
   readonly unconnected?: (personId: string) => Promise<readonly string[]>;
   readonly caps: TurnCaps;
   readonly pricing: Pricing;
+  /** The longest reply one model request may write, in tokens, thinking included. */
+  readonly maxReplyTokens: number;
   readonly maxToolResultChars: number;
   /** The least time between two streamed previews, in milliseconds. */
   readonly previewIntervalMs: number;
@@ -196,9 +198,9 @@ export const OVER_BUDGET_NOTICE =
  *    nothing is read.
  * 3. Reserves the turn's cost cap (`caps.maxCostUsd`) from the month's spend cap. When that would
  *    pass the cap, or the cap can't be read, the thread gets a notice and nothing is read. Once
- *    the turn has ended, after its reply, its cost is recorded: what the loop spent, all of the
- *    reservation when the loop threw or ended interrupted, out of time or failed for any reason
- *    (`costOf`), or nothing when the turn stopped before the loop.
+ *    the turn has ended, after its reply, its cost is recorded: what the loop spent, with the
+ *    most a request it cut short can have cost (`costOf`), all of the reservation when the loop
+ *    threw, or nothing when the turn stopped before the loop.
  * 4. Posts the working message with its stop button.
  * 5. Reads the thread, issues the run token and runs the loop, streaming the reply into the
  *    working message while `ReplyStream` allows it.
@@ -413,6 +415,7 @@ async function answer(
       attached,
       caps: deps.caps,
       pricing: deps.pricing,
+      maxReplyTokens: deps.maxReplyTokens,
       interrupt,
       onText: (delta, labels) => stream.push(delta, labels),
       maxToolResultChars: deps.maxToolResultChars,
@@ -491,19 +494,11 @@ async function deliver(
 }
 
 /**
- * What a finished loop spent. The loop counts a model request only once it has answered, so a turn
- * that ended interrupted, out of time or failed may not have counted a request it cut short. Such
- * a turn counts all of its reservation, at least, as a loop that threw does. That counts high when
- * no request was cut short, such as a stop between requests. A turn that never asked the model, as
- * when a slow start used its time (NIC-2065), cost nothing.
+ * What a finished loop spent. The usage of a request it cut short never arrived, so the most that
+ * request can have cost counts (`unansweredUsd`, NIC-2087), up to the turn's reservation.
  */
-function costOf({ status, asked, usage }: TurnOutcome, reservedUsd: number): number {
-  if (!asked) return 0;
-  const cutShort =
-    status.kind === "interrupted" ||
-    status.kind === "failed" ||
-    (status.kind === "capped" && status.cap === "time");
-  return cutShort ? Math.max(usage.costUsd, reservedUsd) : usage.costUsd;
+function costOf({ usage, unansweredUsd }: TurnOutcome, reservedUsd: number): number {
+  return Math.max(usage.costUsd, Math.min(usage.costUsd + unansweredUsd, reservedUsd));
 }
 
 /** The resources that source-access labels name, once each. */

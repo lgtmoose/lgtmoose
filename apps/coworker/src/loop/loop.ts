@@ -72,6 +72,8 @@ export interface TurnInput {
   readonly attached?: LabelledField | undefined;
   readonly caps: TurnCaps;
   readonly pricing: Pricing;
+  /** The longest reply one request may write, in tokens, thinking included. */
+  readonly maxReplyTokens: number;
   /** Aborts when a new message or the stop button interrupts the turn. */
   readonly interrupt: AbortSignal;
   /**
@@ -126,8 +128,12 @@ export interface TurnOutcome {
    */
   readonly labels: readonly Label[];
   readonly usage: TurnUsage;
-  /** Whether the turn sent the model any request, answered or not. */
-  readonly asked: boolean;
+  /**
+   * The most a request the turn cut short, or that failed, can have cost (NIC-2087): its usage never
+   * arrived. 0 when every request was answered. A request the client sent again after a lost
+   * connection counts once.
+   */
+  readonly unansweredUsd: number;
   /** The conversation as the model saw it, with its replies appended unchanged. */
   readonly messages: readonly Anthropic.MessageParam[];
 }
@@ -157,7 +163,7 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
   const texts: string[] = [];
   const usage = new UsageMeter(input.pricing);
 
-  let asked = false;
+  let unansweredUsd = 0;
   let streamed = false;
   const stream = (delta: string, first: boolean): void => {
     if (input.onText === undefined || delta === "") return;
@@ -171,7 +177,7 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
     text: texts.join("\n\n"),
     labels,
     usage: usage.total(),
-    asked,
+    unansweredUsd,
     messages,
   });
   const capReached = (): CapKind | undefined => {
@@ -197,18 +203,16 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
     const timeout = AbortSignal.timeout(timerMs(timeLeft()));
     let firstDelta = true;
     let response: Anthropic.Message;
-    asked = true;
+    const request = { system: input.system, tools, messages };
+    unansweredUsd = mostUsd(request, input.maxReplyTokens, input.pricing);
     try {
-      response = await input.model.send(
-        { system: input.system, tools, messages },
-        {
-          signal: AbortSignal.any([input.interrupt, timeout]),
-          onText: (delta) => {
-            stream(delta, firstDelta);
-            if (delta !== "") firstDelta = false;
-          },
+      response = await input.model.send(request, {
+        signal: AbortSignal.any([input.interrupt, timeout]),
+        onText: (delta) => {
+          stream(delta, firstDelta);
+          if (delta !== "") firstDelta = false;
         },
-      );
+      });
     } catch (error) {
       if (input.interrupt.aborted) return outcome({ kind: "interrupted" });
       if (timeout.aborted) return outcome({ kind: "capped", cap: "time" });
@@ -219,6 +223,7 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
     }
 
     usage.add(response.usage);
+    unansweredUsd = 0;
     messages.push({ role: "assistant", content: response.content });
     const text = textOf(response);
     if (text.length > 0) texts.push(text);
@@ -278,6 +283,20 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
       ),
     });
   }
+}
+
+/**
+ * The most one request can cost: a token is at least a byte, so its input is at most its size as
+ * JSON, all at the dearest input price, and its reply is as long as it may be.
+ */
+function mostUsd(request: ModelRequest, maxReplyTokens: number, pricing: Pricing): number {
+  const inputPrice = Math.max(
+    pricing.inputPerMTok,
+    pricing.cacheWritePerMTok,
+    pricing.cacheReadPerMTok,
+  );
+  const inputTokens = Buffer.byteLength(JSON.stringify(request));
+  return (inputTokens * inputPrice + maxReplyTokens * pricing.outputPerMTok) / 1_000_000;
 }
 
 /** A timer delay for `AbortSignal.timeout`, which takes only a whole number of milliseconds. */
