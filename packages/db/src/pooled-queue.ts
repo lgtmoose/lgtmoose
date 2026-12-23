@@ -297,6 +297,19 @@ async function readAllowanceConfigInTx(
   return resolvePoolAllowanceConfig(tenantRow.plan, tenantRow.limits);
 }
 
+/**
+ * Whether an execution, left-joined to its run, may still have work: its run is queued or running,
+ * or it has no run and still holds its pool reservation. Without a run, only what ends an
+ * execution settles that: its failure path once prepare's retries are over, or its stop
+ * (NIC-2092). A run's status decides alone: post settles before the run ends.
+ */
+export function executionActive(): SQL | undefined {
+  return or(
+    and(isNull(reviewRuns.id), isNull(dispatchedExecutions.poolSettledAt)),
+    inArray(reviewRuns.status, ["queued", "running"]),
+  );
+}
+
 async function countActiveTenantRunsInTx(
   tx: Database,
   tenantId: string,
@@ -321,7 +334,7 @@ async function countActiveTenantRunsInTx(
         eq(dispatchedExecutions.tenantId, tenantId),
         isNull(dispatchedExecutions.stoppedAt),
         sql`${dispatchedExecutions.createdAt} >= ${cutoff}::timestamptz`,
-        sql`(${reviewRuns.id} is null or ${reviewRuns.status} in ('queued', 'running'))`,
+        executionActive(),
         only,
       ),
     );
