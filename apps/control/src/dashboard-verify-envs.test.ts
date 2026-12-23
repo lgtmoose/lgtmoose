@@ -472,6 +472,46 @@ describe("who may", () => {
   });
 });
 
+describe("the repositories to offer (NIC-1884)", () => {
+  /** `verify.repos` as the Lambda has it; the pattern can't be deployed, and names no repository. */
+  const REPOS = ["acme/web", "acme/hidden", "other/app", "acme/*"];
+  const offered = async (options: Parameters<typeof signedIn>[0] = {}) =>
+    (await signedIn(options))("GET", LIST);
+
+  beforeEach(() => {
+    deps = baseDeps({ verifyEnvironments: verifyDeps({ repos: REPOS }) });
+  });
+
+  it("lists the verify.repos the session may manage, reviewed or not, and reads no store", async () => {
+    // Not acme/api, which verify.repos doesn't list, nor acme/hidden, which it can't see.
+    const list = await offered({ repos: ["acme/api", "acme/web", "other/app"] });
+    expect(list).toMatchObject({ status: 200, body: { repos: ["acme/web"] } });
+    expect(list.text).toBe(JSON.stringify({ repos: ["acme/web"] }));
+    expect(memory.calls).toEqual([]);
+  });
+
+  it("names none to a session that can't see them, or doesn't own their org", async () => {
+    expect((await offered({ repos: [] })).body).toEqual({ repos: [] });
+    expect((await offered({ repos: ["acme/api"] })).body).toEqual({ repos: [] });
+    expect((await offered({ ownerOrgs: [] })).body).toEqual({ repos: [] });
+    // An owner of another org, allowed or not, who sees its repository.
+    const other = { repos: ["other/app"], ownerOrgs: ["other"] };
+    expect((await offered(other)).body).toEqual({ repos: [] });
+    deps = { ...deps, allowedOrgs: ["acme", "other"] };
+    expect((await offered(other)).body).toEqual({ repos: ["other/app"] });
+  });
+
+  it("names none without a session, or on a multi-tenant deployment", async () => {
+    const anonymous = await handleDashboardRequest(deps, request("GET", LIST));
+    expect(anonymous.status).toBe(401);
+    expect(anonymous.body).not.toContain("acme/");
+    deps = { ...deps, multiTenant: true };
+    const tenant = await offered();
+    expect(tenant.status).toBe(404);
+    expect(tenant.text).not.toContain("acme/");
+  });
+});
+
 describe("what a change may hold", () => {
   it("refuses an environment's name the CLI refuses, and a repository that isn't one", async () => {
     const owner = await signedIn();

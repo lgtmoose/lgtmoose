@@ -57,8 +57,33 @@ describe("verify environments", () => {
     expect(within(table).getByRole("button", { name: "Remove staging" })).toBeTruthy();
   });
 
-  it("loads the repositories in orgs the person owns, and the first one's environments", async () => {
+  it("offers the verify.repos the API lists, reviewed or not, and loads the first one's", async () => {
     const sent = stubApi({
+      "GET /api/verify/environments": { body: { repos: ["acme/web", "acme/new"] } },
+      "GET /api/verify/environments?repo=acme%2Fnew": {
+        body: { repo: "acme/new", environments: [] },
+      },
+    });
+    const data = await loadVerifyEnvironments(["Acme"]);
+    expect(data).toEqual({
+      repos: ["acme/new", "acme/web"],
+      view: { repo: "acme/new", environments: [] },
+    });
+    expect(sent.map((request) => request.path)).toEqual([
+      "/api/verify/environments",
+      "/api/verify/environments?repo=acme%2Fnew",
+    ]);
+    renderPage(<VerifyEnvironmentsSection {...data} />);
+    const options = [...document.querySelectorAll("#verify-env-repos option")];
+    expect(options.map((option) => option.getAttribute("value"))).toEqual(["acme/new", "acme/web"]);
+  });
+
+  it.each([
+    ["an older API refuses to list", { status: 400, body: { error: "Name the repository" } }],
+    ["the API lists none", { body: { repos: [] } }],
+  ])("offers the reviewed repositories in orgs the person owns when %s", async (_, answer) => {
+    const sent = stubApi({
+      "GET /api/verify/environments": answer,
       "GET /api/repos": {
         body: {
           repos: [
@@ -77,6 +102,7 @@ describe("verify environments", () => {
       view: { repo: "acme/api", environments: [] },
     });
     expect(sent.map((request) => request.path)).toEqual([
+      "/api/verify/environments",
       "/api/repos",
       "/api/verify/environments?repo=acme%2Fapi",
     ]);
