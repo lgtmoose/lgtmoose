@@ -487,8 +487,9 @@ export function composeWorker(
 }
 
 /**
- * Pauses a routine whose run refused its creator as an asker, so it doesn't post the refusal at
- * every due time (NIC-1962). The refusal is already in the run's thread; an admin sees the reason
+ * Pauses a routine whose run refused its creator, as an asker or as a guest or an account not in
+ * the workspace (NIC-2168), so it doesn't post the refusal at every due time (NIC-1962). A refusal
+ * about the channel isn't about the creator, so it pauses nothing. The refusal is already in the run's thread; an admin sees the reason
  * in `/coworker routine list`. A pause that fails is logged. Any other job or result is left alone.
  */
 export async function pauseRefusedRoutine(
@@ -496,7 +497,11 @@ export async function pauseRefusedRoutine(
   result: TurnResult,
   store: Pick<RoutineStore, "pause">,
 ): Promise<void> {
-  if (job.kind !== "routine" || result.kind !== "refused-asker") return;
+  const refused =
+    result.kind === "refused-asker" ||
+    (result.kind === "refused-admission" &&
+      (result.reason === "guest" || result.reason === "other-workspace"));
+  if (job.kind !== "routine" || !refused) return;
   try {
     await store.pause(Number(job.routineId), CREATOR_REFUSED_REASON);
   } catch (error) {

@@ -157,6 +157,15 @@ describe("pauseRefusedRoutine (NIC-1962)", () => {
     expect(s.paused).toEqual([[7, CREATOR_REFUSED_REASON]]);
   });
 
+  it.each(["guest", "other-workspace"] as const)(
+    "pauses the routine whose creator isn't admitted: %s (NIC-2168)",
+    async (reason) => {
+      const s = store();
+      await pauseRefusedRoutine(routine, { kind: "refused-admission", reason }, s);
+      expect(s.paused).toEqual([[7, CREATOR_REFUSED_REASON]]);
+    },
+  );
+
   it("leaves a person's turn, and a routine run with any other result, alone", async () => {
     const s = store();
     await pauseRefusedRoutine(
@@ -166,6 +175,14 @@ describe("pauseRefusedRoutine (NIC-1962)", () => {
     );
     await pauseRefusedRoutine(routine, { kind: "over-budget" }, s);
     await pauseRefusedRoutine(routine, { kind: "paused" }, s);
+    for (const reason of ["shared-channel", "channel-off", "paused-channel"] as const) {
+      await pauseRefusedRoutine(routine, { kind: "refused-admission", reason }, s);
+    }
+    await pauseRefusedRoutine(
+      { ...chat, kind: "turn" },
+      { kind: "refused-admission", reason: "guest" },
+      s,
+    );
     expect(s.paused).toEqual([]);
   });
 
