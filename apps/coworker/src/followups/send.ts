@@ -18,6 +18,8 @@ export interface FollowUpDeps {
    * its Grid org or not, and not one a question would pause because it was made public (NIC-1673).
    */
   mayRead(channelId: string): Promise<boolean>;
+  /** Whether the month's spend leaves no room for a turn, so an answer to an offer is refused. */
+  monthSpent(): Promise<boolean>;
   /** Whether the error says the bot can't post in the channel: not in it, or archived or deleted. */
   channelGone(error: unknown): boolean;
   /** The channel's latest messages since `since`. */
@@ -40,10 +42,12 @@ export interface FollowUpResult {
  * hour, it reads the messages since, and offers on at most one unanswered question, in its thread.
  * An offer is fixed text and calls no model. An offer is recorded before it is posted, so a failed
  * post is never tried again. A channel that fails is logged, without any text, and read again at
- * its next turn. In one the bot can't post in, follow-ups are turned off (NIC-1996).
+ * its next turn. In one the bot can't post in, follow-ups are turned off (NIC-1996). Once the
+ * month's spend leaves no room for a turn, a pass does nothing (NIC-2211).
  */
 export async function sendFollowUps(deps: FollowUpDeps): Promise<FollowUpResult> {
   const result = { checked: 0, offered: 0, failed: 0 };
+  if (await deps.monthSpent()) return result;
   while (result.checked < CHANNELS_PER_PASS && deps.timeLeft() >= CHANNEL_BUDGET_MS) {
     const now = deps.now();
     const channel = await deps.store.claim(now);

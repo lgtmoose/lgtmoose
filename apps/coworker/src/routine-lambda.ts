@@ -98,13 +98,15 @@ export function createRoutineHandler(deps: RoutineDeps) {
       const pause = createPauseSwitch(pool);
       const channels = createChannelPauses(pool);
       const queue = createTurnQueue(pool, TURN_QUEUE_OPTIONS);
+      // Whether a turn's largest cost no longer fits under the month's cap, so it would be refused.
+      const monthSpent = async () =>
+        (await readMonthSpend(pool)) + config.caps.maxCostUsd > config.monthlyCapUsd;
       await wakeForStalledActions(pool, deps);
       const result = await startDueRoutines({
         store: createRoutineStore(pool),
         spend: (routineId) => readRoutineSpend(pool, routineId),
         capUsd: routineCapUsd(config),
-        monthSpent: async () =>
-          (await readMonthSpend(pool)) + config.caps.maxCostUsd > config.monthlyCapUsd,
+        monthSpent,
         paused: async () => (await pause.state()) !== undefined,
         // A group DM has no row, as a DM has none: like admission, Slack says whether a channel
         // with no row is direct. A failed lookup throws, so the run counts as failed.
@@ -135,6 +137,7 @@ export function createRoutineHandler(deps: RoutineDeps) {
       try {
         const followUps = await sendFollowUps({
           store: createFollowUpStore(pool),
+          monthSpent,
           mayRead: async (channelId) => {
             const { shared, orgShared, archived, visibility } = await channelOf(channelId);
             // Slack still lets the bot read an archived channel, but not post there.

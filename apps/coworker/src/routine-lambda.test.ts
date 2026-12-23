@@ -180,6 +180,15 @@ describe("the routine scheduler Lambda (NIC-1961)", () => {
     },
   );
 
+  it("reads no channel and offers nothing once an answer could pass the month's cap (NIC-2211)", async () => {
+    const spent = deps({ due: false, followUps: true, monthUsd: 39.01 });
+    await createRoutineHandler(spent.deps)();
+    expect(spent.posts).toEqual([]);
+    const under = deps({ due: false, followUps: true, monthUsd: 39 });
+    await createRoutineHandler(under.deps)();
+    expect(under.posts.map(({ body }) => body.text)).toContain(FOLLOWUP_OFFER);
+  });
+
   it("reads no follow-up channel that was made public (NIC-1996)", async () => {
     const d = deps({ due: false, followUps: true, madePublic: true });
     await createRoutineHandler(d.deps)();

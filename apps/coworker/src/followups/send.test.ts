@@ -49,6 +49,7 @@ function setup(
         return true;
       },
     },
+    monthSpent: async () => false,
     mayRead: async () => options.unreadable !== true,
     channelGone: () => options.gone === true,
     history: async (channelId, since) => {
