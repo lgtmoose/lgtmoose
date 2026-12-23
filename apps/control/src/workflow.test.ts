@@ -4188,6 +4188,36 @@ describe("later runs", { timeout: 30_000 }, () => {
       expect(reviews(h)).toBe(1);
     });
 
+    it("looks for related code only in a run that reviews (NIC-1670)", async () => {
+      const receipt = [
+        "export function receipt(items: Item[]): string {",
+        "  return String(total(items));",
+        "}",
+        "",
+      ].join("\n");
+      headSha = await commit({ "src/total.ts": HEAD_TOTAL + receipt }, "receipt");
+      const h = harness({
+        commentIds: true,
+        threads: () => [{ resolved: false, firstCommentId: 1000, id: "PRRT_1" }],
+      });
+      await review(h, 1, [finding()]);
+      withReplies(h, { body: "Fixed now.", author: "dev" });
+      const edited = HEAD_TOTAL.replace("sum += items[i].price;", "sum += items[i].price!;");
+      headSha = await commit({ "src/total.ts": edited + receipt }, "touch");
+      const found = () => h.logs.filter((line) => line.startsWith("Related code to re-read"));
+
+      const { manifest } = await judgedRun(h, 2, { kind: "fixed", fixed_at_head: true }, [], {
+        ...JOB,
+        requested: "replies",
+        conversationOnly: true,
+      });
+      expect(manifest.conversationOnly).toBe(true);
+      expect(found()).toEqual([]);
+      // The run that reviews the same push finds the caller.
+      await prepare(h.deps, JOB, exec(3), SETTINGS);
+      expect(found()).toEqual(["Related code to re-read: 1 function."]);
+    });
+
     it("keeps a fix open when the same run's reviewer finds it again", async () => {
       const { h, first } = withOurComment();
       await first();

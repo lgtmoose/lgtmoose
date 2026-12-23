@@ -202,10 +202,12 @@ export function relatedFunctions(
           spot.body ? def.start < line && line < def.end : def.start <= line && line <= def.end,
         ),
       );
-      for (const def of holders) holdsChange.add(def);
-      // The innermost function holding the line is the one it changed.
-      const innermost = holders.at(-1);
-      if (innermost !== undefined) changedNames.add(innermost.name);
+      // Every function holding the line changed: the innermost may be a call that takes a
+      // closure (Kotlin's `withContext(…) {`), read as a function (NIC-1670).
+      for (const def of holders) {
+        holdsChange.add(def);
+        changedNames.add(def.name);
+      }
     }
     for (const line of source.changed) {
       for (const word of words(source.lines[line - 1] ?? "")) changedWords.add(word);
