@@ -1,7 +1,8 @@
 import type Anthropic from "@anthropic-ai/sdk";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { AudienceSource, ChannelMember } from "../audience/index.js";
+import { SlackApiError } from "../chat/slack/index.js";
 import type { ChatAccount, Label, RunToken, ToolGateway, TurnJob } from "../contracts/index.js";
 import type { IdentitySource } from "../identity/index.js";
 import type { SlackReply } from "../links/index.js";
@@ -199,6 +200,49 @@ function deps(overrides: Partial<TurnDeps> = {}): TurnDeps {
 const live = () => new AbortController().signal;
 
 describe("runChatTurn", () => {
+  describe("logs why it failed, without the error's message (NIC-2226)", () => {
+    const boom = async () => {
+      throw new SlackApiError("conversations.replies", "missing_scope");
+    };
+    const detail = {
+      error: "SlackApiError",
+      method: "conversations.replies",
+      code: "missing_scope",
+    };
+    afterEach(() => vi.restoreAllMocks());
+
+    it.each<[string, Partial<TurnDeps>]>([
+      ["pause", { paused: boom }],
+      ["admission", { admission: boom }],
+      ["budget", { spend: spendGate({ reserve: boom }).gate }],
+      ["thread", { thread: { read: boom } }],
+      ["start", { runs: { issue: boom } }],
+      ["deliver", { poster: { ...poster().p, update: boom } }],
+    ])("at the %s stage", async (stage, overrides) => {
+      const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const result = await runChatTurn(job, deps(overrides), live());
+      expect(result).toEqual({ kind: "failed", stage });
+      expect(logged.mock.calls).toEqual([["coworker: a turn failed", { stage, ...detail }]]);
+    });
+
+    it("at the run stage, by the error's class", async () => {
+      const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const broken: ModelPort = { send: async () => undefined as unknown as Anthropic.Message };
+      await runChatTurn(job, deps({ model: broken }), live());
+      const line = ["coworker: a turn failed", { stage: "run", error: "TypeError" }];
+      expect(logged.mock.calls).toEqual([line]);
+    });
+
+    it("when it can't read who sees the thread, and still answers", async () => {
+      const logged = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const audience = { ...audienceSource(), members: boom };
+      const result = await runChatTurn(job, deps({ audience }), live());
+      expect(result).toMatchObject({ kind: "answered" });
+      const line = ["coworker: couldn't read who can see a thread", detail];
+      expect(logged.mock.calls).toEqual([line, line]);
+    });
+  });
+
   it("says it is paused and looks up, reads and spends nothing while the kill switch is on (NIC-1661)", async () => {
     const { p, log } = poster();
     const { gate, reserved } = spendGate();
