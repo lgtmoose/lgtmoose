@@ -47,7 +47,7 @@ Turn on the coworker first (`coworker.enabled`) and deploy. The coworker's stack
         "command": "/coworker",
         "url": "https://API_ID.execute-api.REGION.amazonaws.com/slack/commands",
         "description": "Spend, pause and resume, turning the coworker on in a channel, privacy requests, and turning writes off",
-        "usage_hint": "spend | spend csv | pause | resume | on | off | allow | export @person | forget @person | people [add | remove] @person | people list | connect <source> | disconnect <source> | writes [off | on] [source]",
+        "usage_hint": "spend | spend csv | pause | resume | on | off | allow | export @person | forget @person | people [add | remove] @person | people list | connect <source> | disconnect <source> | writes [off | on] [source] | followups [on | off] | routine [add | list | delete | webhook]",
         "should_escape": true
       }
     ]
