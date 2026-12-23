@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import type { Principal } from "../contracts/index.js";
@@ -311,6 +311,46 @@ describe("connecting over Streamable HTTP", () => {
     const connection = await connectHttp({ url, headers: {}, timeoutMs: 5000 });
     await connection.close();
     expect(seen.map(({ method }) => method)).toContain("DELETE");
+  });
+
+  it("gives up on a server that hangs after initialize, and aborts that request (NIC-2181)", async () => {
+    let aborted = false;
+    const hanging = createServer((req, res) => {
+      void (async () => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(chunk as Buffer);
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+          id?: number;
+          method: string;
+        };
+        if (body.method !== "initialize") {
+          res.on("close", () => (aborted = true));
+          return;
+        }
+        const result = {
+          protocolVersion: "2025-06-18",
+          capabilities: { tools: {} },
+          serverInfo: { name: "test", version: "1.0.0" },
+        };
+        res
+          .writeHead(200, { "content-type": "application/json" })
+          .end(JSON.stringify({ jsonrpc: "2.0", id: body.id, result }));
+      })();
+    });
+    await new Promise<void>((done) => hanging.listen(0, "127.0.0.1", done));
+    try {
+      const { port } = hanging.address() as AddressInfo;
+      const url = new URL(`http://127.0.0.1:${port}/mcp`);
+      await expect(connectHttp({ url, headers: {}, timeoutMs: 300 })).rejects.toThrow(
+        "Connecting timed out",
+      );
+      await vi.waitFor(() => expect(aborted).toBe(true));
+    } finally {
+      await new Promise<void>((done) => {
+        hanging.close(() => done());
+        hanging.closeAllConnections();
+      });
+    }
   });
 
   it("gives up on ending the session after one request's time", async () => {
