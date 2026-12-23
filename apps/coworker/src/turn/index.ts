@@ -5,6 +5,7 @@ export {
   LeaseGivenUp,
   OVER_BUDGET_NOTICE,
   PAUSED_NOTICE,
+  REST_LOST_NOTICE,
   type RunIssuer,
   type SpendGate,
   type ThreadReader,

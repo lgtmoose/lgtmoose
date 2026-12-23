@@ -10,6 +10,7 @@ import { createDecide } from "../policy/index.js";
 import { DM_NOTICE, type WorkingMessage } from "../reply/index.js";
 import {
   GAVE_UP_NOTICE,
+  REST_LOST_NOTICE,
   LeaseGivenUp,
   OVER_BUDGET_NOTICE,
   PAUSED_NOTICE,
@@ -631,6 +632,44 @@ describe("runChatTurn", () => {
     const inThread = log.flatMap((entry) => (entry.kind === "dm" ? [] : [entry.text]));
     expect(inThread.join(" ")).not.toContain("Done.");
   });
+
+  it.each([
+    ["end_turn", { kind: "done" }, REST_LOST_NOTICE],
+    [
+      "max_tokens",
+      { kind: "capped", cap: "reply-length" },
+      `${REST_LOST_NOTICE}\n\n_I stopped: the reply grew longer than one turn allows._`,
+    ],
+  ] as const)(
+    "keeps the parts of a long answer Slack took, and says some may be missing: %s (NIC-2146)",
+    async (stop, status, notice) => {
+      const { p, log } = poster();
+      let posts = 0;
+      const flaky: ChatPoster = {
+        ...p,
+        post: async (thread, posted) => {
+          posts += 1;
+          // The working message goes through, the second part doesn't, and the notice does.
+          if (posts === 2) throw new Error("http_503");
+          return p.post(thread, posted);
+        },
+      };
+      const text = ["a", "b", "c"].map((letter) => letter.repeat(2000)).join("\n\n");
+      const answer = message([{ type: "text", text, citations: null }], stop);
+      const result = await runChatTurn(
+        job,
+        deps({ poster: flaky, model: model([answer]) }),
+        live(),
+      );
+
+      // An outcome was posted, so the worker still sends a new person the privacy notice.
+      expect(result).toEqual({ kind: "answered", status, delivery: "thread" });
+      expect(log.slice(-2)).toEqual([
+        { kind: "update", id: "m1", text: "a".repeat(2000), stop: false },
+        { kind: "post", text: notice, stop: false },
+      ]);
+    },
+  );
 
   it("says a stopped turn stopped, after the text it wrote", async () => {
     const { p, log } = poster();

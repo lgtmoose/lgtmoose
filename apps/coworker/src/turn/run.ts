@@ -153,6 +153,7 @@ export type TurnResult =
   | { readonly kind: "refused-asker"; readonly reason: string }
   /** The month's spend cap would be passed, so the turn didn't start: the thread says so. */
   | { readonly kind: "over-budget" }
+  /** The outcome is posted. A thread reply may be only its first parts, if Slack refused the rest. */
   | { readonly kind: "answered"; readonly status: TurnStatus; readonly delivery: ReplyPlan["kind"] }
   /**
    * The worker gave up the turn's lease by the time the loop had ended (the loop may have stopped
@@ -170,6 +171,8 @@ export type TurnResult =
 type Stage = "pause" | "admission" | "budget" | "thread" | "start" | "run" | "deliver";
 
 const FAILED_NOTICE = "_Something went wrong, so I stopped. Try again in a moment._";
+/** Posted after a reply when a later part failed (NIC-2146). Slack may still have taken that part. */
+export const REST_LOST_NOTICE = "_Part of this answer may be missing: I couldn't post all of it._";
 export const GAVE_UP_NOTICE =
   "_I lost my hold on this question, so I stopped. If no answer follows, ask again._";
 
@@ -449,14 +452,25 @@ async function answer(
   }
 
   let plan: ReplyPlan;
+  /** The thread holds the reply's first part, which a later failure must not overwrite. */
+  let begun = false;
   try {
     const notice = statusNotice(outcome.status);
     const text = [outcome.text, notice]
       .filter((part) => part !== undefined && part !== "")
       .join("\n\n");
     plan = planReply({ ...context, text, labels: outcome.labels, audience });
-    await deliver(plan, deps.poster, job, workingId, account);
+    await deliver(plan, deps.poster, job, workingId, account, () => {
+      begun = true;
+    });
   } catch {
+    if (begun) {
+      // Why the turn stopped was at the end of the reply, so it is said again.
+      const why = statusNotice(outcome.status);
+      const lost = why === undefined ? REST_LOST_NOTICE : `${REST_LOST_NOTICE}\n\n${why}`;
+      await deps.poster.post(where, noticeReply(lost)).catch(() => undefined);
+      return { kind: "answered", status: outcome.status, delivery: "thread" };
+    }
     return fail("deliver");
   }
   return { kind: "answered", status: outcome.status, delivery: plan.kind };
@@ -472,11 +486,13 @@ async function deliver(
   job: TurnRequest,
   workingId: string,
   account: ChatAccount,
+  onBegun: () => void,
 ): Promise<void> {
   switch (plan.kind) {
     case "thread": {
       const [first, ...rest] = plan.messages;
       if (first !== undefined) await poster.update(job.channelId, workingId, first);
+      onBegun();
       for (const message of rest) {
         await poster.post({ channelId: job.channelId, threadId: job.threadId }, message);
       }
