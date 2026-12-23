@@ -2685,8 +2685,7 @@ async function postRun(
           : await deps.runs.fullReviewAt?.(run.pullRequestId, prepared.pr.headSha),
     });
     // The last full review counts while the PR's change is the same (NIC-2116, prepare compared)
-    // and no finding stopped counting since. Read here, after `records`, so that one closed before
-    // is seen closed by one of the two; those this run closes itself are left to `finish`.
+    // and no finding stopped counting since: read after `records`; `finish` adds what this run closes.
     const earlierFull = needsFull ? manifest.fullReviewOf : undefined;
     const closedSince =
       earlierFull !== undefined &&

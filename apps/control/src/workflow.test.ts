@@ -9952,9 +9952,10 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
         await waits(h);
       });
 
-      it("waits for a full review when the base changes a file the PR changes", async () => {
+      it("waits for a full review when only the base's side of a file the PR changes moves", async () => {
         const { h } = await approved();
-        await updateBranch({ "src/total.ts": `${TOTAL}\nexport const more = 1;\n` });
+        const base = { "src/total.ts": `${TOTAL}\nexport const more = 1;\n` };
+        await updateBranch(base, ["merge", "--no-edit", "-sours"]);
         await waits(h);
       });
 

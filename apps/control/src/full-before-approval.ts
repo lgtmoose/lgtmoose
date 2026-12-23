@@ -52,11 +52,11 @@ const TREE_DIFF = ["diff-tree", "-r", "-z", "--no-renames", "--ignore-submodules
 const RULE_FILES = /(?:^|\/)(?:REVIEW|AGENTS|CLAUDE)\.md$|^rules\/[^/]+\.md$/;
 
 /**
- * The PR's last complete full review, while it still counts at this run's head
- * (NIC-2116), such as after "Update branch": every file the PR changes has the same mode and
- * content now as then, at the head and at the merge base. It's always compared with that review
- * itself, never with a run between the two. Undefined, so the approval waits for a full review as
- * before, when anything differs or can't be told:
+ * The PR's last complete full review, while it still counts at this run's head (NIC-2116), such as
+ * after "Update branch": every file the PR changes has the same mode and content now as then, at
+ * the head and at the merge base. It's always compared with that review itself, never with a run
+ * between the two. Undefined, so the approval waits for a full review as before, when anything
+ * differs or can't be told:
  *
  * - the review's manifest expired, or its commits are gone;
  * - the PR has another base branch: it's a change to other code;
