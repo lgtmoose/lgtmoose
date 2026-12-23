@@ -25,7 +25,7 @@ The coworker uses no Slack app-level token (`xapp-`) and holds no plan credentia
 
 Four credentials are not in the chat secret:
 
-- **Bedrock.** With `coworker.model.provider` set to `bedrock`, the worker calls the model through its IAM role. There is no key to revoke. To cut it off, set the provider to `anthropic` or turn the coworker off. Under docker compose the worker has an AWS access key instead, if you [set it up](coworker-self-hosting.md#using-bedrock). Delete a leaked one in IAM first, which cuts it off at once.
+- **Bedrock.** With `coworker.model.provider` set to `bedrock`, the worker calls the model through its IAM role. There is no key to revoke. To cut it off, set the provider to `anthropic` or turn the coworker off. Under docker compose the worker has an AWS access key instead, if you [set it up](coworker-self-hosting.md#using-bedrock). Delete a leaked one in IAM first. AWS may still accept it for a few moments.
 - **The database password.** Secrets Manager generated it when the stack created the database, and keeps it in the database's own secret. The coworker's functions read it, and so can anyone in the account allowed `secretsmanager:GetSecretValue` on it. The database has no public address. Replace it when such a person leaves: see [The database password](#the-database-password).
 - **People's sign-ins to custom sources.** They live in the coworker's database, each encrypted with the grant key: a secret the stack generates, described "LGTMoose coworker: the key that seals people's sign-ins to custom sources". The coworker's registration at each source is stored the same way. To stop the coworker using every stored sign-in at once, put a new value of 64 random letters and digits in the grant key secret in step 3, as you do for the chat secret. Every stored sign-in and registration then fails to open: the coworker registers again, and each person connects again with `/coworker connect`. A new key doesn't end the tokens at the sources, and the coworker can't revoke them afterwards: a leaked token works until it expires or the person removes the coworker's access in the source's own settings.
 - **Routine webhooks' secrets.** They live in the coworker's database, encrypted with the grant key. A leaked one lets its holder start that one routine, at most every five minutes, and write the text its run reads, if the routine reads its requests. To replace it, an admin runs `/coworker routine webhook <number>` again, with `body` if its runs should keep reading requests, or adds `off` to end it. A new grant key ends them all: see [Starting a coworker routine from a webhook](coworker-routine-webhooks.md).
@@ -132,7 +132,7 @@ When the coworker runs with docker compose ([Running the coworker with docker co
    docker compose stop worker
    ```
 
-2. Revoke each credential at its source and collect the new values, as in [step 3](#3-revoke-and-replace-each-credential).
+2. Revoke each credential at its source and collect the new values, as in [step 3](#3-revoke-and-replace-each-credential). If the worker uses Bedrock, also delete its AWS key in IAM and create a new one for the same user.
 3. Write the new chat secret over the old one, with every key it had. `sudo tee` keeps the file's owner and mode; `sudo -v` first, so sudo doesn't ask for a password while you paste. Paste the JSON, then press Ctrl-D:
 
    ```bash
