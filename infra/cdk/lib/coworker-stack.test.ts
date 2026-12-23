@@ -246,6 +246,11 @@ describe("the coworker stack", () => {
     );
     // The longest turn plus a minute to post the reply and finish.
     expect(worker.Properties.Timeout).toBe(180);
+    // Its own wake-ups go on for as long as a backlog does (NIC-2208).
+    template.hasResourceProperties("AWS::Lambda::Function", {
+      Timeout: 180,
+      RecursiveLoop: "Allow",
+    });
     // A message comes back only after the worker's timeout and a turn's 60-second lease.
     const queues = template.findResources("AWS::SQS::Queue", {
       Properties: { RedrivePolicy: Match.anyValue() },
@@ -273,6 +278,17 @@ describe("the coworker stack", () => {
       GenerateSecretString: { PasswordLength: 64, ExcludePunctuation: true, IncludeSpace: false },
     });
     expect(JSON.stringify(template.toJSON())).not.toContain("bedrock-mantle");
+  });
+
+  it("gives every function more than Lambda's default 128 MB, but the small restore guard (NIC-2210)", () => {
+    const functions = Template.fromStack(on.coworker!).findResources("AWS::Lambda::Function");
+    const small = Object.entries(functions)
+      .filter(([, fn]) => (fn as { Properties: { VpcConfig?: unknown } }).Properties.VpcConfig)
+      .filter(
+        ([, fn]) =>
+          ((fn as { Properties: { MemorySize?: number } }).Properties.MemorySize ?? 128) < 256,
+      );
+    expect(small.map(([id]) => id)).toEqual([]);
   });
 
   it("puts Slack's endpoint behind a throttled HTTP API that queues and wakes the worker", () => {
@@ -312,7 +328,7 @@ describe("the coworker stack", () => {
     template.hasOutput("SlackInteractionsUrl", Match.anyValue());
     template.hasOutput("SlackCommandsUrl", Match.anyValue());
     template.hasResourceProperties("AWS::Lambda::Function", {
-      Timeout: 10,
+      Timeout: 29,
       VpcConfig: Match.objectLike({ SubnetIds: Match.anyValue() }),
       Environment: {
         Variables: Match.objectLike({
@@ -330,7 +346,7 @@ describe("the coworker stack", () => {
     const policies = JSON.stringify(template.findResources("AWS::IAM::Policy"));
     expect(policies).toContain("sqs:SendMessage");
     const endpoint = Object.values(
-      template.findResources("AWS::Lambda::Function", { Properties: { Timeout: 10 } }),
+      template.findResources("AWS::Lambda::Function", { Properties: { Timeout: 29 } }),
     ) as { Properties: { Role: { "Fn::GetAtt": [string, string] } } }[];
     expect(endpoint).toHaveLength(1);
     const endpointPolicies = template.findResources("AWS::IAM::Policy", {

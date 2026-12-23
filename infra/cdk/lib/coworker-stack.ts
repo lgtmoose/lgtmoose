@@ -49,7 +49,7 @@ import {
 import { Schedule, ScheduleExpression } from "aws-cdk-lib/aws-scheduler";
 import { LambdaInvoke } from "aws-cdk-lib/aws-scheduler-targets";
 import { CfnSecret, Secret } from "aws-cdk-lib/aws-secretsmanager";
-import type { IFunction } from "aws-cdk-lib/aws-lambda";
+import { RecursiveLoop, type IFunction } from "aws-cdk-lib/aws-lambda";
 import { Topic, type ITopic } from "aws-cdk-lib/aws-sns";
 import { EmailSubscription } from "aws-cdk-lib/aws-sns-subscriptions";
 import { Queue, QueueEncryption } from "aws-cdk-lib/aws-sqs";
@@ -528,6 +528,9 @@ export class CoworkerStack extends Stack {
       entry: WORKER_HANDLER,
       memorySize: 256,
       timeout: workerTimeout,
+      // A worker short of time wakes the next one through its own queue (NIC-1676). Lambda would
+      // take a long backlog for a runaway loop and drop the wake-up after about 16 (NIC-2208).
+      recursiveLoop: RecursiveLoop.ALLOW,
       vpc: this.vpc,
       vpcSubnets: { subnetGroupName: "app" },
       securityGroups: [workerSecurityGroup],
@@ -572,6 +575,8 @@ export class CoworkerStack extends Stack {
     });
     const exporter = lgtmooseFunction(this, "ExportFunction", {
       entry: EXPORT_HANDLER,
+      // It holds the whole CSV: 198 MB at 50,000 turns, measured locally (NIC-2210).
+      memorySize: 512,
       timeout: exportTimeout,
       vpc: this.vpc,
       vpcSubnets: { subnetGroupName: "app" },
@@ -601,7 +606,9 @@ export class CoworkerStack extends Stack {
     const chatEndpoint = lgtmooseFunction(this, "ChatEndpoint", {
       entry: CHAT_HANDLER,
       memorySize: 512,
-      timeout: Duration.seconds(10),
+      // Just under API Gateway's 30 seconds, so a slow source's sign-in ends in the connect page's
+      // own error, not a bare 503 (NIC-2209).
+      timeout: Duration.seconds(29),
       vpc: this.vpc,
       vpcSubnets: { subnetGroupName: "app" },
       securityGroups: [workerSecurityGroup],
@@ -631,6 +638,7 @@ export class CoworkerStack extends Stack {
     // can run while turns do.
     const prune = lgtmooseFunction(this, "PruneFunction", {
       entry: PRUNE_HANDLER,
+      memorySize: 256,
       timeout: Duration.minutes(5),
       vpc: this.vpc,
       vpcSubnets: { subnetGroupName: "app" },
@@ -660,6 +668,7 @@ export class CoworkerStack extends Stack {
     // worker, which reaches Slack through the NAT. A run that throws is retried by Lambda.
     const summary = lgtmooseFunction(this, "SummaryFunction", {
       entry: SUMMARY_HANDLER,
+      memorySize: 256,
       timeout: Duration.minutes(1),
       vpc: this.vpc,
       vpcSubnets: { subnetGroupName: "app" },
@@ -689,6 +698,7 @@ export class CoworkerStack extends Stack {
     // twice, so Lambda's retry of a run that throws only starts what is still due.
     const routines = lgtmooseFunction(this, "RoutineFunction", {
       entry: ROUTINE_HANDLER,
+      memorySize: 256,
       timeout: Duration.minutes(1),
       vpc: this.vpc,
       vpcSubnets: { subnetGroupName: "app" },
