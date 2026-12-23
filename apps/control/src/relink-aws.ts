@@ -1,5 +1,5 @@
 import { findings, pullRequests, reviewRuns, withTenant } from "@lgtmoose/db";
-import { and, eq, inArray, isNotNull, isNull, notExists, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, lt, notExists, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { Db } from "./database.js";
 import type { CommentLink, UnlinkedFinding } from "./relink.js";
@@ -21,6 +21,7 @@ export async function unlinkedFindings(
       .select({
         id: findings.id,
         status: findings.status,
+        triedReviewId: findings.relinkTriedReviewId,
         reviewId: reviewRuns.reviewId,
         path: findings.path,
         side: findings.side,
@@ -58,7 +59,9 @@ export async function unlinkedFindings(
         : [
             {
               id: row.id,
-              tracked: row.status === "open" || row.status === "outdated",
+              tracked:
+                (row.status === "open" || row.status === "outdated") &&
+                row.triedReviewId !== row.reviewId,
               reviewId: row.reviewId,
               path: row.path,
               side: row.side,
@@ -72,13 +75,16 @@ export async function unlinkedFindings(
 /**
  * Stores each finding's review comment ID (NIC-1815): only on an open or outdated finding that
  * still has none, and only when no finding on its PR has that comment. Returns how many it stored.
+ * Marks the `tried` ones left without as tried for their run's review (NIC-1821), unless the run
+ * finished in the last 10 minutes: GitHub may list its comments late.
  */
 export async function linkFindingComments(
   db: Db,
   tenantId: string,
   links: readonly CommentLink[],
+  tried: readonly string[],
 ): Promise<number> {
-  if (links.length === 0) return 0;
+  if (tried.length === 0) return 0;
   const holder = alias(findings, "holder");
   return withTenant(db, tenantId, async (tx) => {
     let linked = 0;
@@ -109,6 +115,20 @@ export async function linkFindingComments(
         .returning({ id: findings.id });
       linked += rows.length;
     }
+    await tx
+      .update(findings)
+      .set({ relinkTriedReviewId: sql`${reviewRuns.reviewId}` })
+      .from(reviewRuns)
+      .where(
+        and(
+          eq(findings.tenantId, tenantId),
+          inArray(findings.id, [...tried]),
+          isNull(findings.githubCommentId),
+          eq(reviewRuns.tenantId, findings.tenantId),
+          eq(reviewRuns.id, findings.runId),
+          lt(reviewRuns.finishedAt, sql`now() - interval '10 minutes'`),
+        ),
+      );
     return linked;
   });
 }

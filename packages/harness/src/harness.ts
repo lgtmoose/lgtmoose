@@ -110,7 +110,8 @@ export interface Harness {
  *   another provider may.
  * - `shallow`: a review batch answered without a tool call that touches any of its changed
  *   files (`HarnessRunOptions.mustTouch`), and the read retry (`withReadRetry`) didn't end in a
- *   valid answer from a run that touched one; another provider may read them.
+ *   valid answer from a run that touched one; another provider may read them. Also any Codex
+ *   run whose commands all failed because its command sandbox couldn't start.
  *
  * The fallback chain moves to the next provider on `auth`, `rate_limit`, `plan_limit`,
  * `input_too_large` and `shallow`, and cools a provider down for the first three only.
@@ -144,7 +145,8 @@ export class HarnessError extends Error {
   /**
    * For `shallow`: the tokens and cost of the rejected answer, so the paid attempt is still
    * recorded. Summed over the run's turns that answered: the shared-context, repair and read-retry
-   * turns, or, when the read-retry turn itself failed, only the turns before it.
+   * turns, or, when the read-retry turn itself failed, only the turns before it. For Codex, the
+   * thread's.
    */
   readonly usage: HarnessUsage | undefined;
 

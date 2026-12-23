@@ -55,8 +55,6 @@ export function drizzleReconcileStore(
   tenantId: string = DEFAULT_TENANT_ID,
 ): ReconcileStore {
   assertTenantId(tenantId);
-  // A run's place among its PR's runs: its event time, else when its row was made.
-  const runOrder = sql`coalesce(${reviewRuns.eventAt}, ${reviewRuns.createdAt})`;
   return {
     async pullRequests(repo, numbers) {
       if (numbers !== undefined && numbers.length === 0) return new Map();
@@ -120,7 +118,7 @@ export function drizzleReconcileStore(
               eq(reviewRuns.wrotePr, true),
             ),
           )
-          .orderBy(desc(runOrder))
+          .orderBy(...newestRunFirst)
           .limit(1);
         return row === undefined
           ? undefined
@@ -335,7 +333,7 @@ export function drizzleReconcileStore(
               inArray(pullRequests.number, [...numbers]),
             ),
           )
-          .orderBy(reviewRuns.pullRequestId, desc(runOrder));
+          .orderBy(reviewRuns.pullRequestId, ...newestRunFirst);
         // `approve_disabled` (`gate.approve: false`) comes with every decision there: it isn't
         // another hold on the approval.
         const holdsOf = (holds: string[]) => holds.filter((hold) => hold !== "approve_disabled");
@@ -425,7 +423,7 @@ export function drizzleReconcileStore(
               isNotNull(reviewRuns.decisionHolds),
             ),
           )
-          .orderBy(reviewRuns.pullRequestId, desc(runOrder));
+          .orderBy(reviewRuns.pullRequestId, ...newestRunFirst);
         const held = decisions.filter((row) => row.holds?.includes("draft"));
         return new Map(held.map((row) => [row.number, row.headSha]));
       });

@@ -17,7 +17,7 @@ import {
   withTenant,
   type Database,
 } from "@lgtmoose/db";
-import { and, asc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { added, asksFor, carriedSchema, type Carried } from "./job.js";
 import type { Db } from "./database.js";
 import { log } from "./log.js";
@@ -130,6 +130,9 @@ export function readRequest(stored: unknown): Carried | undefined {
   };
   return asksFor(carried) ? carried : undefined;
 }
+
+/** How long after its run was superseded a command still goes on: a late push, or a reconciled one. */
+const SUPERSEDED_MS = 60 * 60_000;
 
 /** The dispatcher's tables, and `review_runs` for the runs of the executions it stops. */
 export function drizzleDispatchStore(
@@ -337,6 +340,24 @@ export function drizzleDispatchStore(
           };
         });
       });
+    },
+    async supersededUnplanned(executionArn) {
+      const rows = await withTenant(db, tenantId, (tx) =>
+        tx
+          .select({ id: reviewRuns.id })
+          .from(reviewRuns)
+          .where(
+            and(
+              eq(reviewRuns.tenantId, tenantId),
+              eq(reviewRuns.executionArn, executionArn),
+              eq(reviewRuns.status, "superseded"),
+              isNull(reviewRuns.reviewsCode),
+              gte(reviewRuns.finishedAt, new Date(now().getTime() - SUPERSEDED_MS)),
+            ),
+          )
+          .limit(1),
+      );
+      return rows.length > 0;
     },
     async supersedeRun(executionArn) {
       await withTenant(db, tenantId, async (tx) => {

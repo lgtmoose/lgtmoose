@@ -56,8 +56,9 @@ export class MemoryCooldownStore implements CooldownStore {
  * - `rate_limit`, `plan_limit`, `auth`: it failed that way, so the run moved on (fell back).
  * - `input_too_large`: it can't take a prompt that big, so the run moved on without cooling it
  *   down (the next, smaller batch may fit).
- * - `shallow`: a review batch answered without touching any of its changed files, so the run
- *   moved on without cooling it down (another provider may read them).
+ * - `shallow`: a review batch answered without touching any of its changed files, or Codex's
+ *   command sandbox couldn't start, so the run moved on without cooling it down (another
+ *   provider may read them).
  * - `cooling_down`: skipped without a call, because an earlier limit hit hasn't reset yet.
  * - `failed`: any other failure, which ends the run (no fallback for timeouts or bad output).
  */

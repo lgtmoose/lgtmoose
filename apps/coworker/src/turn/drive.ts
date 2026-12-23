@@ -19,6 +19,11 @@ export interface DriveOptions {
   readonly now?: () => number;
 }
 
+/** How often a worker tells the queue that a turn is finished before it gives up (NIC-2185). */
+const FINISH_TRIES = 3;
+/** The wait between those tries. */
+const FINISH_RETRY_MS = 1000;
+
 /**
  * How a started turn ended for the queue:
  * - `finished`: the run returned, and the queue marked it done (or dropped, when it was stopped).
@@ -50,6 +55,9 @@ export type DriveOutcome = "finished" | "retry" | "lost";
  * Either is finished instead when a heartbeat said it was stopped, which drops it. A stop this
  * worker didn't hear of (its heartbeats were failing) makes the retry fail, so the outcome is
  * `lost`, and the queue drops the stopped turn once its lease runs out.
+ * A turn whose finish the queue couldn't be told would run again and answer twice, so that call is
+ * tried up to `FINISH_TRIES` times while the lease lasts (NIC-2185). When a try took effect and only its
+ * answer was lost, the next one reads `lost`, which is harmless: the queue has the turn as done.
  * Every call to the queue names this start (`attempt`), so it can't end a later start of the turn.
  *
  * Aborting is all a worker can do: a run that already posted keeps what it posted. A lease given
@@ -132,10 +140,27 @@ export async function driveTurn(
     if ((threw || gaveUp) && !stopped) {
       return (await leases.fail(turn)) ? "retry" : "lost";
     }
-    return (await leases.finish(turn)) ? "finished" : "lost";
+    return (await finish(turn, leases, now, extendedAt + options.leaseMs)) ? "finished" : "lost";
   } catch {
     // The queue couldn't be told. The lease runs out, and the queue's recovery takes it from there.
     return "lost";
+  }
+}
+
+/** Marks the turn finished, trying again after a failure while another try fits before `leaseEnds`. */
+async function finish(
+  turn: StartedTurn,
+  leases: Pick<TurnLeases, "finish">,
+  now: () => number,
+  leaseEnds: number,
+): Promise<boolean> {
+  for (let tries = 1; ; tries += 1) {
+    try {
+      return await leases.finish(turn);
+    } catch (error) {
+      if (tries >= FINISH_TRIES || now() + FINISH_RETRY_MS >= leaseEnds) throw error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, FINISH_RETRY_MS));
   }
 }
 

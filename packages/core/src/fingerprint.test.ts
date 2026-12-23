@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   FINGERPRINT_VERSION,
   citedCode,
+  codeNames,
   codeOccurrence,
   commentTitle,
   dedupeFindings,
@@ -11,6 +12,7 @@ import {
   isSimilar,
   matchesExactlyOnly,
   mentionsProtectedTopic,
+  namesNothing,
   normalizeCode,
   titleNouns,
   type FingerprintSubject,
@@ -67,6 +69,55 @@ describe("normalizeCode", () => {
 
   it("drops line breaks, so re-wrapped code matches", () => {
     expect(normalizeCode(["call(a,", "  b)"])).toEqual(normalizeCode(["call(a, b)"]));
+  });
+});
+
+describe("codeNames", () => {
+  it("lists the code a title names, in backticks or not, lowercased", () => {
+    const names = (title: string) => [...codeNames(title, ["if (user.id === total) return;"])];
+    expect(names("`userId` is wrong")).toEqual(["userid"]);
+    expect(names("userId can be undefined")).toEqual(["userid"]);
+    expect(names("Total is wrong")).toEqual(["total"]);
+    // Quoted text counts whole, with each name in it: a short one only as part of the whole.
+    expect(names("`user.id` is wrong")).toEqual(["user.id", "user"]);
+    expect(names("`id` isn't `===`")).toEqual(["id", "==="]);
+    expect(names("Done in `9ea4187`, @octoCat")).toEqual([]);
+  });
+});
+
+describe("namesNothing", () => {
+  const code = ["if (!res.ok || isDone(it, done)) return total;"];
+
+  it("is true for a remark with no problem and no code name in it", () => {
+    for (const title of [
+      "",
+      "No.",
+      "Why?",
+      "It does.",
+      // Words the code has too, but no more than a stopword or two letters here.
+      "Done",
+      "OK",
+      "Done in 9ea4187",
+      "Done in a1b2c3d",
+      "Done in `9ea4187`.",
+      "@octoCat why?",
+    ]) {
+      expect(namesNothing(title, code), title).toBe(true);
+    }
+  });
+
+  it("is false when the title names a problem or code", () => {
+    for (const title of [
+      "Loop skips the last item",
+      "`userId` is wrong",
+      "`id` is wrong",
+      "orderTotal is wrong",
+      "order_total is wrong",
+      "user2 is wrong",
+      "Total is wrong",
+    ]) {
+      expect(namesNothing(title, code), title).toBe(false);
+    }
   });
 });
 

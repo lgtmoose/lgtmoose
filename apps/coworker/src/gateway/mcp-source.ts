@@ -3,7 +3,7 @@ import {
   StreamableHTTPClientTransport,
   StreamableHTTPError,
 } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { ListToolsResultSchema } from "@modelcontextprotocol/sdk/types.js";
+import { ErrorCode, ListToolsResultSchema, McpError } from "@modelcontextprotocol/sdk/types.js";
 
 import type { LabelledField, Principal, ToolDescriptor } from "../contracts/index.js";
 import type { ToolSource } from "./gateway.js";
@@ -133,7 +133,7 @@ export interface HttpConnectionOptions {
   readonly url: URL;
   /** Request headers, such as `Authorization`, for this person's credential. */
   readonly headers: Readonly<Record<string, string>>;
-  /** How long one request may take. */
+  /** How long connecting may take in all, and then each request. */
   readonly timeoutMs: number;
   /** How a 429 is waited out (`retryOn429`); tests pass their own clock. */
   readonly rateLimit?: RetryOn429Options;
@@ -143,8 +143,8 @@ export interface HttpConnectionOptions {
  * Opens a connection over Streamable HTTP with the MCP SDK. Redirects are followed only within the
  * server's origin (the SDK's default), so the credential isn't sent to another host. Closing it ends
  * the server's session, waiting at most `timeoutMs` for the server. A connect that fails leaves its
- * session to the server's own expiry. `timeoutMs` bounds each request; it doesn't bound the
- * notification the SDK sends after `initialize`. A request the server answers 429 is sent again after
+ * session to the server's own expiry. `timeoutMs` bounds connecting as a whole, since the SDK sends
+ * a notification after `initialize` with no time limit of its own (NIC-2181), and then each request. A request the server answers 429 is sent again after
  * a short wait, at most twice (`retryOn429`, NIC-1906). A wait that would end past `timeoutMs` isn't
  * made, so a request isn't sent again after its call has failed, and closing the connection ends a
  * wait without sending again.
@@ -157,7 +157,24 @@ export async function connectHttp(options: HttpConnectionOptions): Promise<McpCo
   });
   const client = new Client({ name: "lgtmoose-coworker", version: "0.0.0" });
   const request = { timeout: options.timeoutMs };
-  await client.connect(transport, request);
+  let connecting: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([
+      client.connect(transport, request),
+      new Promise<never>((_resolve, reject) => {
+        connecting = setTimeout(
+          () => reject(new McpError(ErrorCode.RequestTimeout, "Connecting timed out")),
+          options.timeoutMs,
+        );
+      }),
+    ]);
+  } catch (error) {
+    // Aborts a request still under way.
+    await client.close().catch(() => undefined);
+    throw error;
+  } finally {
+    clearTimeout(connecting);
+  }
   return {
     async listTools(cursor) {
       // Sent as a plain request: the SDK's `listTools` also compiles each tool's `outputSchema`,

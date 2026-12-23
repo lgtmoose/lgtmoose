@@ -3,6 +3,7 @@ export {
   type ChatPoster,
   GAVE_UP_NOTICE,
   LeaseGivenUp,
+  MessageGoneError,
   OVER_BUDGET_NOTICE,
   PAUSED_NOTICE,
   REST_LOST_NOTICE,

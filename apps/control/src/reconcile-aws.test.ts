@@ -29,6 +29,17 @@ afterAll(async () => {
 const X = "1".repeat(40);
 const Y = "2".repeat(40);
 
+/** Gives `tied` one event time, after the other runs', recorded a minute apart in the order given. */
+async function shareEventTime(...tied: { runId: string }[]) {
+  const at = Date.parse("2026-11-15T10:00:00Z");
+  for (const [i, run] of tied.entries()) {
+    await db
+      .update(reviewRuns)
+      .set({ eventAt: new Date(at), createdAt: new Date(at + (i + 1) * 60_000) })
+      .where(eq(reviewRuns.id, run.runId));
+  }
+}
+
 async function startRun(number: number, headSha: string, executionArn: string, eventAt: Date) {
   return runs.startRun({
     installationId: 5,
@@ -154,6 +165,30 @@ describe("drizzleReconcileStore", () => {
     await post(Z, "arn:3z", "2026-11-14T12:00:00Z");
     expect(await goBackTo(X, Z)).toBe(HELD_X);
     expect(await goBackTo(Z, X)).toBeUndefined();
+  });
+
+  it("restores the run recorded last of two that share an event time (NIC-2162)", async () => {
+    // A review of X, then a full review of it asked for: ordered with the PR's newest event.
+    const post = async (arn: string, statusLabel: string, event: "APPROVE" | "REQUEST_CHANGES") => {
+      const run = await startRun(4, X, arn, new Date("2026-11-14T10:00:00Z"));
+      await runs.succeedRun(run.runId, {
+        filesDone: 1,
+        costUsd: undefined,
+        headSha: X,
+        statusLabel,
+        summaryCommentId: 10,
+        review: { event, id: event === "APPROVE" ? 400 : 401 },
+      });
+      return run;
+    };
+    const first = await post("arn:4a", "LGTM", "APPROVE");
+    const full = await post("arn:4b", "Requires Changes", "REQUEST_CHANGES");
+    await shareEventTime(first, full);
+    expect(await store.postedRunAt(first.pullRequestId, X)).toMatchObject({
+      runId: full.runId,
+      statusLabel: "Requires Changes",
+      reviewId: 401,
+    });
   });
 
   it("finds no posted run for a head whose runs didn't post", async () => {
@@ -470,6 +505,25 @@ describe("drizzleReconcileStore.heldForFullReview", () => {
     await succeed(51, X, []);
     const held = await drizzleReconcileStore(db).heldAsDraft?.("acme/held", [50, 51]);
     expect(held).toEqual(new Map([[50, X]]));
+  });
+
+  it("goes by the run recorded last of those that share an event time (NIC-2162)", async () => {
+    const { start, succeed } = runsOf(runs);
+    // PR 60: first reviewed at Y. X waited for CI, then was reviewed with that event's time, and
+    // held.
+    await succeed(60, Y, [], "first");
+    const waited = await start(60, X);
+    await runs.turnAwayRun(waited.runId, "checks");
+    await shareEventTime(waited, await succeed(60, X, HOLD));
+    // PR 61: held, then decided again without the hold.
+    await shareEventTime(await succeed(61, X, HOLD), await succeed(61, X, []));
+    const store = drizzleReconcileStore(db);
+    expect(await store.heldForFullReview?.("acme/held", [60, 61])).toEqual(new Map([[60, X]]));
+
+    // PR 62: held as a draft, then decided once ready. PR 63: the other way round.
+    await shareEventTime(await succeed(62, X, ["draft"]), await succeed(62, X, []));
+    await shareEventTime(await succeed(63, X, []), await succeed(63, X, ["draft"]));
+    expect(await store.heldAsDraft?.("acme/held", [62, 63])).toEqual(new Map([[63, X]]));
   });
 
   // NIC-1685: its run is `incremental` until it plans, so the execution says it was queued.

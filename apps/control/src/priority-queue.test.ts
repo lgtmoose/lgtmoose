@@ -35,6 +35,7 @@ import {
   formatQueueCheckRun,
   refreshAndDrainAllTenants,
   refreshAndDrainTenantQueue,
+  type RefreshQueueDeps,
 } from "./priority-queue.js";
 import type { Db } from "./database.js";
 import type { Carried } from "./job.js";
@@ -433,7 +434,7 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
         burstBucketAvailable: units,
         maxConcurrentRuns: 50,
       });
-    const drain = () =>
+    const drain = (more: Partial<RefreshQueueDeps> = {}) =>
       refreshAndDrainTenantQueue(
         {
           db,
@@ -442,6 +443,7 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
           posterForInstallation: async () => makeFakePoster().poster,
           now,
           log: () => undefined,
+          ...more,
         },
         TENANT_K,
       );
@@ -535,7 +537,14 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
             eventAt: "1970-01-01T00:00:00Z",
           }),
       ],
-      ["an override", () => job("decision", { requested: "review", claimsOnly: true })],
+      [
+        "an override",
+        () => job("decision", { requested: "review", claimsOnly: true, overrideDecision: true }),
+      ],
+      [
+        "a review that only decides again",
+        () => job("decision", { requested: "review", claimsOnly: true }),
+      ],
       ["replies", () => job("decision", { requested: "replies" })],
     ];
 
@@ -572,6 +581,41 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
         await deps.executions.stop(deps.executions.arnOf(started[0]!.name), "done");
       }
     });
+
+    it("keeps a review that only decides again when an override follows, not the other way (NIC-2196)", async () => {
+      const again = { requested: "review", claimsOnly: true } as const;
+      const review = () => job("review", { ...again, actor: "bob" });
+      const override = () => job("override", { ...again, overrideDecision: true });
+      for (const order of [
+        [review, override],
+        [override, review],
+      ]) {
+        for (const one of order) await dispatch(deps, one());
+        await capacity(10);
+        await drain();
+        expect(ran()).toEqual([`review-${prNumber}`]);
+        // Started from the queue, a push that stops it carries it on.
+        await dispatch(deps, push());
+        expect(started[1]?.input).toMatchObject({ requested: "review", actor: "bob" });
+        await deps.executions.stop(deps.executions.arnOf(started[1]!.name), "done");
+        prNumber += 1000;
+        started.length = 0;
+        await capacity(0);
+      }
+    });
+
+    it.each(["queued", "started from the queue"])(
+      "carries nothing on from an override %s when a push comes (NIC-2196)",
+      async (state) => {
+        const more = { requested: "review", claimsOnly: true, overrideDecision: true } as const;
+        await dispatch(deps, job("override", more));
+        await capacity(10);
+        if (state !== "queued") await drain();
+        await dispatch(deps, push());
+        expect(started.at(-1)?.input).toMatchObject({ headSha: next(), actor: "carol" });
+        expect(started.at(-1)?.input).not.toHaveProperty("requested");
+      },
+    );
 
     const next = () => head.replace(/^b/, "c");
     const push = (more: Partial<DispatchJob> = {}) =>
@@ -701,6 +745,206 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
         expect(started).toHaveLength(1);
         expect(started[0]?.input).not.toHaveProperty("requested");
         expect(await rows()).toMatchObject([{ headSha: head, actor: "bob" }]);
+      });
+    });
+
+    describe("a push while the queue starts the entry it took (NIC-2125)", () => {
+      type Meanwhile = () => Promise<unknown>;
+      const store = (tenantId: string) => drizzleDispatchStore(db, now, tenantId);
+      /** A pass during which `meanwhile` happens once an entry is taken, before it's recorded. */
+      const beforeRecord = (meanwhile: Meanwhile) =>
+        drain({
+          storeForTenant: (tenantId) => ({
+            ...store(tenantId),
+            async record(...args) {
+              await meanwhile();
+              await store(tenantId).record(...args);
+            },
+          }),
+        });
+      /** As it's recorded, before its execution starts. */
+      const beforeStart = (meanwhile: Meanwhile) =>
+        drain({
+          async posterForInstallation() {
+            await meanwhile();
+            return makeFakePoster().poster;
+          },
+        });
+      /** A pass that dies there: the entry stays taken, and no later pass takes it again. */
+      const crashed = async (meanwhile: Meanwhile) => {
+        await drain({
+          storeForTenant: (tenantId) => ({
+            ...store(tenantId),
+            record: () => Promise.reject(new Error("the pass died")),
+          }),
+        });
+        await meanwhile();
+        await drain();
+      };
+      const third = () => head.replace(/^b/, "d");
+      const later = (more: Partial<DispatchJob> = {}) => ({
+        ...push({ headSha: third(), eventAt: "2026-12-11T15:00:04Z", ...more }),
+        deliveryId: `third-${prNumber}`,
+      });
+      // A run for a head the PR moved on from ends as superseded in prepare, before any model call.
+      const reviewed = () =>
+        started
+          .map(({ input }) => input as DispatchJob & { carriedLabels?: unknown })
+          .filter(({ headSha }) => headSha !== head);
+      const stopAllAsEnded = async () => {
+        for (const { name } of started) {
+          await deps.executions.stop(deps.executions.arnOf(name), "ended");
+        }
+      };
+      const finish = async () => {
+        const runs = drizzleRunStore(db, now, TENANT_K);
+        for (const { name, input } of started) {
+          const executionArn = deps.executions.arnOf(name);
+          const { runId } = await runs.startRun({
+            installationId: 990,
+            repo: "acme/app",
+            number: prNumber,
+            author: "alice",
+            headSha: (input as DispatchJob).headSha!,
+            baseSha: "0".repeat(40),
+            executionArn,
+          });
+          await runs.succeedRun(runId, {
+            filesDone: 1,
+            costUsd: undefined,
+            headSha: (input as DispatchJob).headSha!,
+            statusLabel: undefined,
+            summaryCommentId: undefined,
+          });
+          await deps.executions.stop(executionArn, "ended");
+        }
+      };
+
+      it.each([
+        ["before it's recorded", beforeRecord, 1],
+        ["before it's started", beforeStart, 1],
+        ["after its pass crashed", crashed, 0],
+      ])("carries its command on, once: %s", async (_, pass, old) => {
+        await dispatch(deps, fullReview());
+        await capacity(10);
+        await pass(() => dispatch(deps, push()));
+        expect(reviewed()).toMatchObject([
+          { headSha: next(), requested: "full_review", actor: "bob" },
+        ]);
+        expect(started).toHaveLength(1 + old);
+        // The push delivered again, and the next one once that review ended.
+        await finish();
+        await dispatch(deps, push());
+        await dispatch(deps, later());
+        await drain();
+        expect(reviewed()).toHaveLength(2);
+        expect(reviewed()[1]).toMatchObject({ headSha: third(), actor: "carol" });
+        expect(reviewed()[1]).not.toHaveProperty("requested");
+      });
+
+      it.each([
+        ["before the take", (at: Meanwhile) => at().then(() => drain()), 0],
+        ["after the start", (at: Meanwhile) => drain().then(at), 1],
+      ])("carries it once for a push %s, as before", async (_, pass, old) => {
+        await dispatch(deps, fullReview());
+        await capacity(10);
+        await pass(() => dispatch(deps, push()));
+        expect(reviewed()).toMatchObject([{ headSha: next(), requested: "full_review" }]);
+        expect(started).toHaveLength(1 + old);
+      });
+
+      it("takes nothing on from an entry whose review has ended", async () => {
+        await dispatch(deps, fullReview());
+        await capacity(10);
+        await drain();
+        await finish();
+        await dispatch(deps, push());
+        expect(started).toHaveLength(2);
+        expect(reviewed()).toMatchObject([{ headSha: next(), actor: "carol" }]);
+        expect(reviewed()[0]).not.toHaveProperty("requested");
+      });
+
+      it("leaves it with that push when the entry's run then ends as superseded (NIC-2193)", async () => {
+        await dispatch(deps, fullReview());
+        await capacity(10);
+        await beforeRecord(() => dispatch(deps, push()));
+        const old = started.find(({ input }) => (input as DispatchJob).headSha === head)!;
+        const executionArn = deps.executions.arnOf(old.name);
+        const runs = drizzleRunStore(db, now, TENANT_K);
+        const { runId } = await runs.startRun({
+          installationId: 990,
+          repo: "acme/app",
+          number: prNumber,
+          author: "alice",
+          headSha: head,
+          baseSha: "0".repeat(40),
+          executionArn,
+        });
+        await runs.supersedeRun(runId);
+        await stopAllAsEnded();
+        expect(await store(TENANT_K).supersededUnplanned(executionArn)).toBe(true);
+        await dispatch(deps, later());
+        expect(reviewed().map(({ requested }) => requested)).toEqual(["full_review", undefined]);
+      });
+
+      it("hands it to the next push while the first one's review runs", async () => {
+        await dispatch(deps, fullReview());
+        await capacity(10);
+        await beforeRecord(async () => {
+          await dispatch(deps, push());
+          await dispatch(deps, later());
+        });
+        expect(reviewed().map(({ headSha }) => headSha)).toEqual([next(), third()]);
+        expect(reviewed()[1]).toMatchObject({ requested: "full_review", actor: "bob" });
+        const first = deps.executions.arnOf(started[0]!.name);
+        expect(await deps.executions.status(first)).toBe("SUCCEEDED");
+      });
+
+      it("carries on a label too", async () => {
+        const label = {
+          kind: "pr_labeled",
+          label: "ship",
+          actor: "dave",
+          headSha: next(),
+        } as const;
+        await dispatch(deps, job("label", { ...label, eventAt: "2026-12-11T15:00:02Z" }));
+        await capacity(10);
+        await beforeRecord(() => dispatch(deps, later()));
+        expect(reviewed().find(({ headSha }) => headSha === third())).toMatchObject({
+          carriedLabels: [{ label: "ship", actor: "dave" }],
+        });
+      });
+
+      it("takes nothing on for the entry's own commit, whose run reviews it", async () => {
+        const at = { headSha: next(), eventAt: "2026-12-11T15:00:02Z" };
+        await dispatch(deps, { ...fullReview(), ...at });
+        await capacity(10);
+        await beforeRecord(() => dispatch(deps, push({ kind: "pr_ready" })));
+        const asked = reviewed().filter(({ requested }) => requested === "full_review");
+        expect(asked).toMatchObject([{ deliveryId: `full-${prNumber}` }]);
+      });
+
+      it("takes nothing on once the PR was closed and opened again", async () => {
+        await dispatch(deps, fullReview());
+        await capacity(10);
+        await crashed(async () => {
+          await dispatch(deps, push({ kind: "pr_closed" }));
+          await dispatch(deps, later({ kind: "pr_opened" }));
+        });
+        expect(reviewed()).toHaveLength(1);
+        expect(reviewed()[0]).not.toHaveProperty("requested");
+      });
+
+      it("takes nothing on from an entry taken more than 5 minutes ago", async () => {
+        await dispatch(deps, fullReview());
+        await capacity(10);
+        await crashed(async () => {
+          const at = () => new Date(now().getTime() + 5 * 60_000 + 1);
+          const priorityQueue = drizzlePriorityQueuePort(db, { now: at, log: () => undefined });
+          await dispatch({ ...deps, priorityQueue }, push());
+        });
+        expect(reviewed()).toHaveLength(1);
+        expect(reviewed()[0]).not.toHaveProperty("requested");
       });
     });
 
@@ -1026,6 +1270,22 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
         await daily(null);
         await drain();
         expect(ran()).toEqual([`full-${prNumber}`]);
+      });
+
+      it("runs someone else's push as theirs when the queue has just taken the command", async () => {
+        await clear();
+        await daily(1, 0);
+        await dispatch(deps, fullReview());
+        await daily(1);
+        // Its start takes the day's last unit.
+        await drain({
+          async posterForInstallation() {
+            await dispatch(deps, push());
+            return makeFakePoster().poster;
+          },
+        });
+        expect(inputs()).toMatchObject([{ actor: "carol", headSha: next() }, { headSha: head }]);
+        expect(inputs()[0]).not.toHaveProperty("requested");
       });
 
       it("lets the next push go ahead when the asker reaches the limit after one took it on", async () => {

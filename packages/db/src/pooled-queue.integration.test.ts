@@ -23,6 +23,7 @@ import {
 } from "./pooled-queue.js";
 import {
   dispatchedExecutions,
+  priorityReviewQueue,
   pullRequests,
   reviewRuns,
   tenantByoCredentials,
@@ -825,7 +826,8 @@ describe.skipIf(adminUrl === undefined)(
       const headSha = "9".repeat(40);
       const full = { requested: "full_review" };
       const verify = { requested: "review", claimsOnly: true, verifySettled: true };
-      const override = { requested: "review", claimsOnly: true };
+      const again = { requested: "review", claimsOnly: true };
+      const override = { ...again, overrideDecision: true };
       let prNumber = 500;
       beforeEach(() => {
         prNumber += 1;
@@ -854,6 +856,7 @@ describe.skipIf(adminUrl === undefined)(
       it.each([
         ["a verify result", verify],
         ["an override", override],
+        ["a review that only decides again", again],
         ["replies", { requested: "replies" }],
         ["replies beside a run", { requested: "replies", conversationOnly: true }],
       ])("keeps the full review when %s arrives", async (_, payload) => {
@@ -868,8 +871,8 @@ describe.skipIf(adminUrl === undefined)(
 
       it("still lets a command replace a decision, a decision another, and a new head a command", async () => {
         await enqueue("verify", verify);
-        await enqueue("override", override);
-        expect(await queued()).toEqual([["override", "override"]]);
+        await enqueue("again", again);
+        expect(await queued()).toEqual([["again", "again"]]);
         await enqueue("full", full);
         expect(await queued()).toEqual([["full", "full"]]);
         await enqueue("full-2", full);
@@ -881,6 +884,7 @@ describe.skipIf(adminUrl === undefined)(
       // What does least first (NIC-2124).
       const ranked = [
         ["replies", { requested: "replies" }],
+        ["override", override],
         ["decision", verify],
         ["review", { requested: "review" }],
         ["full", full],
@@ -924,6 +928,23 @@ describe.skipIf(adminUrl === undefined)(
         expect(await listQueuedForPr(db, { tenantId: TENANT_2, ...at })).toEqual([]);
       });
 
+      it("lists entries taken since, for the head asked about only", async () => {
+        const at = { tenantId: TENANT_2, repo: "ACME/app", prNumber };
+        const { queued: entry } = await enqueue("full", full);
+        await withTenant(db, TENANT_2, (tx) =>
+          tx
+            .update(priorityReviewQueue)
+            .set({ status: "dispatched", dispatchedAt: now })
+            .where(eq(priorityReviewQueue.id, entry.entry.id)),
+        );
+        const listed = async (taken?: { headSha: string; since: Date }) =>
+          (await listQueuedForPr(db, { ...at, taken })).map((row) => row.deliveryId);
+        expect(await listed()).toEqual([]);
+        expect(await listed({ headSha, since: now })).toEqual(["full"]);
+        expect(await listed({ headSha, since: new Date(now.getTime() + 1) })).toEqual([]);
+        expect(await listed({ headSha: "a".repeat(40), since: now })).toEqual([]);
+      });
+
       it("cancels all but what does more for the head with keepStronger", async () => {
         const cancel = (head: string) =>
           cancelQueuedReviewsForPr(db, {
@@ -934,8 +955,10 @@ describe.skipIf(adminUrl === undefined)(
             keepStronger: { headSha: head, job: override },
             now,
           });
-        await enqueue("verify", verify);
-        expect((await cancel(headSha)).map((row) => row.deliveryId)).toEqual(["verify"]);
+        await enqueue("override", override);
+        expect((await cancel(headSha)).map((row) => row.deliveryId)).toEqual(["override"]);
+        await enqueue("again", again);
+        expect(await cancel(headSha)).toEqual([]);
         await enqueue("full", full);
         expect(await cancel(headSha)).toEqual([]);
         expect((await cancel("a".repeat(40))).map((row) => row.deliveryId)).toEqual(["full"]);

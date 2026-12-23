@@ -60,6 +60,8 @@ The earlier announced change to Agent SDK billing was paused on 2026-06-15 ("for
 
 ## OpenAI (Codex)
 
+**Codex can't review on AWS Fargate today.** Codex reads files only by running shell commands, and it starts each one in its own `bwrap` sandbox, which needs a user namespace. Fargate refuses those, so every command fails. A Codex batch where that happens fails as `shallow` instead of returning findings: the next provider in `providers` takes it, and with none left the review is incomplete and can't approve. Each such batch still pays for its Codex attempt, so on Fargate give reviews another provider. A Codex run that never tries a command isn't caught. See [Troubleshooting](troubleshooting.md#model-credentials).
+
 **API keys.** OpenAI's Codex docs make API keys the default for automation. The [Authentication](https://developers.openai.com/codex/auth) page says API keys are the right default for automation because they are simpler to provision and rotate (excerpt).
 
 **Codex access tokens.** From [Access tokens](https://developers.openai.com/codex/enterprise/access-tokens) (excerpts):

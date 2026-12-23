@@ -401,6 +401,11 @@ export const findings = pgTable(
     sourceLogin: text("source_login"),
     status: findingStatus("status").notNull().default("open"),
     githubCommentId: bigint("github_comment_id", { mode: "number" }),
+    /**
+     * The review whose comments the re-link looked through without finding this one's (NIC-1821).
+     * It isn't tried again until a later run posts it in another review.
+     */
+    relinkTriedReviewId: bigint("relink_tried_review_id", { mode: "number" }),
     githubThreadId: text("github_thread_id"),
     /**
      * When the reactions on this finding's inline comment were last read into `feedback`

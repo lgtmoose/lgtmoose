@@ -3,9 +3,9 @@ import type { HarnessUsage } from "../harness.js";
 /**
  * What a `codex exec --json` run printed, from its JSONL events (checked against Codex 0.166):
  * `thread.started` (with `thread_id`), `turn.started`, `item.*` (an `agent_message` item holds
- * the answer text), `turn.completed` (with `usage`, the thread's running total), `turn.failed`
- * (with `error.message`) and `error` (with `message`; "Reconnecting…" ones are retries, not
- * failures).
+ * the answer text, a `command_execution` item a command), `turn.completed` (with `usage`, the
+ * thread's running total), `turn.failed` (with `error.message`) and `error` (with `message`;
+ * "Reconnecting…" ones are retries, not failures).
  */
 export interface CodexRun {
   threadId?: string;
@@ -15,8 +15,19 @@ export interface CodexRun {
   completed: boolean;
   /** `turn.failed`'s message, or the last `error` event's when the run ended without a turn. */
   failure?: string;
+  /**
+   * What bwrap said when it couldn't start Codex's command sandbox, so no command ran. Set only
+   * when the run had commands and none succeeded.
+   */
+  sandboxFailure?: string;
   usage: HarnessUsage;
 }
+
+/**
+ * bwrap's own error, which is all a command prints when its sandbox can't start: the command
+ * never runs, and its item has `exit_code` 1 and `status` "failed", as an ordinary failure has.
+ */
+const BWRAP_ERROR = /^bwrap: .*/;
 
 interface CodexUsage {
   input_tokens?: number;
@@ -39,6 +50,8 @@ function text(value: unknown): string | undefined {
 export function parseCodexEvents(stdout: string): CodexRun {
   const run: CodexRun = { completed: false, usage: {} };
   let lastError: string | undefined;
+  let commandSucceeded = false;
+  let bwrapError: string | undefined;
   for (const line of stdout.split("\n")) {
     if (line.trim() === "") continue;
     let event: Record<string, unknown> | undefined;
@@ -58,6 +71,10 @@ export function parseCodexEvents(stdout: string): CodexRun {
         const item = record(event.item);
         const message = text(item?.text);
         if (item?.type === "agent_message" && message !== undefined) run.lastMessage = message;
+        if (item?.type === "command_execution") {
+          if (item.exit_code === 0) commandSucceeded = true;
+          else bwrapError ??= BWRAP_ERROR.exec(text(item.aggregated_output) ?? "")?.[0];
+        }
         break;
       }
       case "turn.completed": {
@@ -83,6 +100,7 @@ export function parseCodexEvents(stdout: string): CodexRun {
   if (!run.completed && run.failure === undefined && lastError !== undefined) {
     run.failure = lastError;
   }
+  if (!commandSucceeded && bwrapError !== undefined) run.sandboxFailure = bwrapError;
   return run;
 }
 

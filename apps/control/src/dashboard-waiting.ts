@@ -72,7 +72,7 @@ export function reviewWaitsOnCredentials(run: {
 /**
  * A PR's newest run first: by its event time (else when its row was made), and among runs that
  * share an event time (a review queued again, or a sample review), the one recorded last. The
- * reconciler's credentials queries and this list both order by it.
+ * reconciler's queries and this list both order by it.
  */
 export const newestRunFirst = [
   desc(sql`coalesce(${reviewRuns.eventAt}, ${reviewRuns.createdAt})`),

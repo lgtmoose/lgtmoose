@@ -6,10 +6,17 @@ import { join } from "node:path";
 import { HARNESS_SETUP_TIMEOUT_MS } from "@lgtmoose/config";
 import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { z } from "zod";
+import { FallbackHarness } from "../fallback.js";
 import { HarnessError } from "../harness.js";
 import type * as Process from "../process.js";
 import { runProcess } from "../process.js";
-import { codexTurn, FakeCodex, type FakeCodexResponse } from "../testing/fake-codex.js";
+import {
+  BWRAP_REFUSED,
+  codexCommand,
+  codexTurn,
+  FakeCodex,
+  type FakeCodexResponse,
+} from "../testing/fake-codex.js";
 import { MemoryTranscriptStore } from "../transcript.js";
 import {
   CODEX_DISABLED_FEATURES,
@@ -141,6 +148,48 @@ describe("CodexHarness", () => {
     const harness = await harnessFor([{ lines: codexTurn(ANSWER), lastMessage: ANSWER }]);
     const result = await run(harness, { mustTouch: ["src/a.ts"] });
     expect(result.output).toEqual({ findings: [{ title: "Off by one" }] });
+  });
+
+  describe("when the command sandbox can't start (NIC-2151)", () => {
+    const blocked = {
+      lines: [codexCommand("cat a.ts", BWRAP_REFUSED, 1), ...codexTurn(ANSWER)],
+      lastMessage: ANSWER,
+    };
+
+    it("fails a valid answer, once, with bwrap's error and the usage", async () => {
+      const harness = await harnessFor([blocked]);
+      const error = await failure(run(harness));
+      expect(error.kind).toBe("shallow");
+      expect(error.message).toContain("couldn't start its command sandbox");
+      expect(error.message).toContain("bwrap: No permissions to create a new namespace");
+      expect(error.usage).toEqual({ inputTokens: 60, outputTokens: 20, cacheReadTokens: 40 });
+      expect(error.transcriptKeys).toEqual(["transcripts/run-1/1.jsonl"]);
+      expect(await fake?.calls()).toHaveLength(1);
+    });
+
+    it("moves the batch to the next provider", async () => {
+      const codex = await harnessFor([blocked]);
+      const next = { output: { findings: [] }, transcriptKey: "next" };
+      const chain = new FallbackHarness({
+        providers: [
+          { providerId: "codex", harness: codex },
+          { providerId: "next", harness: { id: "next", run: async () => next as never } },
+        ],
+      });
+      const result = await chain.run({ prompt: "x", cwd, schema, model: "", timeoutMs: 10_000 });
+      expect(result.providerId).toBe("next");
+      expect(result.attempts.map((a) => a.outcome)).toEqual(["shallow", "ok"]);
+    });
+
+    it("keeps the answer when commands only fail in ordinary ways", async () => {
+      const harness = await harnessFor([
+        {
+          lines: [codexCommand("grep nope a.ts", "", 1), ...codexTurn(ANSWER)],
+          lastMessage: ANSWER,
+        },
+      ]);
+      expect((await run(harness)).output.findings).toHaveLength(1);
+    });
   });
 
   it("returns the validated answer, usage and transcript, with optional nulls dropped", async () => {
@@ -460,6 +509,19 @@ describe("CodexHarness", () => {
       const error = await failure(run(harness));
       expect(error.kind).toBe("invalid_output");
       expect(error.authHandBackError).toEqual(new Error("broker unavailable"));
+    });
+
+    it("keeps a blocked sandbox's usage when a refreshed token couldn't be handed back", async () => {
+      const lines = [codexCommand("cat a.ts", BWRAP_REFUSED, 1), ...codexTurn(ANSWER)];
+      const harness = await harnessFor([{ lines, lastMessage: ANSWER, writeAuth: REFRESHED }], {
+        env: { PATH: process.env.PATH, CODEX_AUTH_JSON: AUTH },
+        onAuthRefreshed: () => {
+          throw new Error("broker unavailable");
+        },
+      });
+      const error = await failure(run(harness));
+      expect(error.kind).toBe("shallow");
+      expect(error.usage).toEqual({ inputTokens: 60, outputTokens: 20, cacheReadTokens: 40 });
     });
   });
 });

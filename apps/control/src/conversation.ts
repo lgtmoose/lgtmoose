@@ -272,8 +272,8 @@ export interface ConversationStore {
    * `relinkFindings`. Optional, with `linkComments`: without them, none are linked again.
    */
   unlinkedFindings?(repo: string, number: number): Promise<UnlinkedFinding[]>;
-  /** Stores findings' review comment IDs, as `RelinkPorts.link` says. */
-  linkComments?(links: readonly CommentLink[]): Promise<number>;
+  /** Stores findings' review comment IDs and marks the tried ones, as `RelinkPorts.link` says. */
+  linkComments?(links: readonly CommentLink[], tried: readonly string[]): Promise<number>;
   /**
    * Our open or outdated findings on the PR (NIC-1817), for the `learn:` reply. Out of shadow mode
    * (`shadow` false), an unposted shadow finding isn't one: nobody can see it. Optional: without
@@ -803,15 +803,18 @@ async function queueRequestedReview(
   headSha: string,
   actor: string,
   sourceKey: string,
-  options: { full: boolean; claimsOnly?: boolean; commentId?: number },
+  options: { full: boolean; claimsOnly?: boolean; override?: true; commentId?: number },
 ): Promise<void> {
   const now = deps.now?.() ?? new Date();
+  // Its own ID: a `review` in the same comment as an `override` is a request of its own.
+  const command = options.override === true ? "override" : "review";
   await deps.queue.send({
     kind: "pr_updated",
     requested: options.full ? "full_review" : "review",
     ...(options.claimsOnly === true ? { claimsOnly: true as const } : {}),
+    ...(options.override === true ? { overrideDecision: true as const } : {}),
     // A redelivery dedupes on the queue and in the dispatcher.
-    deliveryId: `command-${sourceKey}-${options.full ? "full" : "review"}`,
+    deliveryId: `command-${sourceKey}-${options.full ? "full" : command}`,
     installationId: job.installationId,
     ...(job.tenantId === undefined ? {} : { tenantId: job.tenantId }),
     repo: job.repo,
@@ -1631,6 +1634,7 @@ async function overrideCommand(context: Context, checkName: string): Promise<Out
       {
         full: false,
         claimsOnly: true,
+        override: true,
         ...(context.commentId === undefined ? {} : { commentId: context.commentId }),
       },
     );
@@ -1717,7 +1721,7 @@ function relinkingStore(
         unlinked: async () => unlinked,
         comments: async () => (await github.reviewComments?.(repo, number)) ?? [],
         bot: async () => bot,
-        link: async (links) => (await store.linkComments?.(links)) ?? 0,
+        link: async (links, tried) => (await store.linkComments?.(links, tried)) ?? 0,
       });
       if (linked === 0) return undefined;
       deps.log("findings linked to their review comments", { repo, prNumber: number, linked });

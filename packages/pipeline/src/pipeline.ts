@@ -27,9 +27,11 @@ import {
   verifierOutputSchema,
   severityRank,
   MAX_TICKET_GAPS,
+  codeNames,
   coverageLevel,
   missingCore,
   namedChecksOutputSchema,
+  namesNothing,
   ticketCoverageSchema,
   keepPrFiles,
   walkthroughSchema,
@@ -1175,12 +1177,17 @@ function commentsForBatch(
   ];
 }
 
+/** A comment as a known finding, with the code its title names unless it's ours on a finding. */
+type KnownComment = KnownFinding & { names?: ReadonlySet<string> };
+
 /**
  * Fingerprints for the comments already on the PR's diff, from anyone, so a finding someone
  * already raised isn't raised again. Comments on lines no longer in the diff are left out:
  * their code may have changed. So are our own replies: we only ever raise a finding in a
  * thread's first comment, and a reply that answers someone can be worded like another problem on
- * its line. Anyone else's reply stays, since a person can raise a second problem in one.
+ * its line. Anyone else's reply stays, since a person can raise a second problem in one. A
+ * comment that names nothing ("Why?", "Done.") is left out too, unless it's ours on an earlier
+ * finding: it raises no problem, and would match any finding on the same code.
  */
 async function knownFindings(
   comments: readonly PullComment[],
@@ -1188,8 +1195,8 @@ async function knownFindings(
   readLines: (blob: string | undefined) => Promise<string[]>,
   ours: readonly EarlierFinding[],
   ownLogin: string | undefined,
-): Promise<KnownFinding[]> {
-  const known: KnownFinding[] = [];
+): Promise<KnownComment[]> {
+  const known: KnownComment[] = [];
   for (const comment of comments) {
     if (comment.inReplyTo !== undefined && isOwnComment(comment, ownLogin)) continue;
     if (comment.path === undefined || comment.line === undefined) continue;
@@ -1197,16 +1204,20 @@ async function knownFindings(
     if (file === undefined) continue;
     const lines = await readLines(comment.side === "LEFT" ? file.oldBlob : file.newBlob);
     const start = comment.startLine ?? comment.line;
+    const title = commentTitle(comment.body);
+    const code = citedCode(lines, comment.line, start);
     const parts = fingerprintParts({
       path: comment.path,
-      title: commentTitle(comment.body),
-      code: citedCode(lines, comment.line, start),
+      title,
+      code,
       occurrence: codeOccurrence(lines, comment.line, start),
     });
     // Our comment on an earlier finding (by its GitHub ID) stands for it.
     const own =
       comment.id === undefined ? undefined : ours.find((entry) => entry.commentId === comment.id);
-    known.push({ fingerprint: own?.fingerprint ?? fingerprint(parts), parts });
+    if (own === undefined && namesNothing(title, code)) continue;
+    if (own !== undefined) known.push({ fingerprint: own.fingerprint, parts });
+    else known.push({ fingerprint: fingerprint(parts), parts, names: codeNames(title, code) });
   }
   return known;
 }
@@ -2618,7 +2629,15 @@ export async function finishReview(
     [...ours, ...closed],
     prepared.ownLogin,
   );
-  const known = [...oursKnown, ...closedKnown, ...comments];
+  // A title with no key nouns ("`userId` is wrong") would match any comment on identical code, so
+  // someone else's comment must name the same code to stand for it.
+  const knownTo = ({ title }: Finding, { nouns }: FingerprintParts) => {
+    const said = comments.filter(({ names }) => {
+      if (nouns.length > 0 || names === undefined) return true;
+      return [...codeNames(commentTitle(title), [...names])].some((name) => names.has(name));
+    });
+    return [...oursKnown, ...closedKnown, ...said];
+  };
   // NIC-1220: each place is checked against what's already on the PR before anything is merged,
   // so a known match drops that place only: the same issue's new places are still posted, merged
   // among themselves, at the most specific of them.
@@ -2635,7 +2654,8 @@ export async function finishReview(
   const knownDropped: DroppedFinding<Finding>[] = [];
   const fresh = new Set<Finding>();
   for (const finding of raisedHere) {
-    const [match] = dedupeFindings([{ finding, parts: partsFor(finding) }], known).dropped;
+    const parts = partsFor(finding);
+    const [match] = dedupeFindings([{ finding, parts }], knownTo(finding, parts)).dropped;
     if (match === undefined) fresh.add(finding);
     else knownDropped.push(match);
   }
@@ -2688,7 +2708,8 @@ export async function finishReview(
       ...(entry.merged.length === 0 ? {} : { others: entry.merged.map(partsFor) }),
     };
   });
-  const dedupedHere = dedupeFindings(candidates, known);
+  // Every place was checked against what's on the PR above: only against each other now.
+  const dedupedHere = dedupeFindings(candidates, []);
   const deduped = { ...dedupedHere, dropped: [...knownDropped, ...dedupedHere.dropped] };
   // Earlier findings stay open until their lines go (outdated) or a person resolves or declines
   // them: the reviewer is told not to repeat our comments, so its silence doesn't clear one.
