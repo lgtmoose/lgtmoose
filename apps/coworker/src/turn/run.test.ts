@@ -10,6 +10,7 @@ import { createDecide } from "../policy/index.js";
 import { DM_NOTICE, type WorkingMessage } from "../reply/index.js";
 import {
   GAVE_UP_NOTICE,
+  REST_LOST_NOTICE,
   LeaseGivenUp,
   OVER_BUDGET_NOTICE,
   PAUSED_NOTICE,
@@ -630,6 +631,32 @@ describe("runChatTurn", () => {
     expect(log.at(-1)).toEqual({ kind: "dm", to: "U1", texts: ["Done."] });
     const inThread = log.flatMap((entry) => (entry.kind === "dm" ? [] : [entry.text]));
     expect(inThread.join(" ")).not.toContain("Done.");
+  });
+
+  it("keeps the parts of a long answer Slack took, and says the rest is missing (NIC-2146)", async () => {
+    const { p, log } = poster();
+    let posts = 0;
+    const flaky: ChatPoster = {
+      ...p,
+      post: async (thread, message) => {
+        posts += 1;
+        // The working message goes through, the second part doesn't, and the notice does.
+        if (posts === 2) throw new Error("http_503");
+        return p.post(thread, message);
+      },
+    };
+    const answer = ["a", "b", "c"].map((letter) => letter.repeat(2000)).join("\n\n");
+    const result = await runChatTurn(
+      job,
+      deps({ poster: flaky, model: model([say(answer)]) }),
+      live(),
+    );
+
+    expect(result).toEqual({ kind: "failed", stage: "deliver" });
+    expect(log.slice(-2)).toEqual([
+      { kind: "update", id: "m1", text: "a".repeat(2000), stop: false },
+      { kind: "post", text: REST_LOST_NOTICE, stop: false },
+    ]);
   });
 
   it("says a stopped turn stopped, after the text it wrote", async () => {

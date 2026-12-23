@@ -170,6 +170,8 @@ export type TurnResult =
 type Stage = "pause" | "admission" | "budget" | "thread" | "start" | "run" | "deliver";
 
 const FAILED_NOTICE = "_Something went wrong, so I stopped. Try again in a moment._";
+/** Posted after a reply whose later parts couldn't be (NIC-2146). */
+export const REST_LOST_NOTICE = "_I couldn't post the rest of this answer. Ask again to get it._";
 export const GAVE_UP_NOTICE =
   "_I lost my hold on this question, so I stopped. If no answer follows, ask again._";
 
@@ -449,14 +451,22 @@ async function answer(
   }
 
   let plan: ReplyPlan;
+  /** The thread holds the reply's first part, which a later failure must not overwrite. */
+  let begun = false;
   try {
     const notice = statusNotice(outcome.status);
     const text = [outcome.text, notice]
       .filter((part) => part !== undefined && part !== "")
       .join("\n\n");
     plan = planReply({ ...context, text, labels: outcome.labels, audience });
-    await deliver(plan, deps.poster, job, workingId, account);
+    await deliver(plan, deps.poster, job, workingId, account, () => {
+      begun = true;
+    });
   } catch {
+    if (begun) {
+      await deps.poster.post(where, noticeReply(REST_LOST_NOTICE)).catch(() => undefined);
+      return { kind: "failed", stage: "deliver" };
+    }
     return fail("deliver");
   }
   return { kind: "answered", status: outcome.status, delivery: plan.kind };
@@ -472,11 +482,13 @@ async function deliver(
   job: TurnRequest,
   workingId: string,
   account: ChatAccount,
+  onBegun: () => void,
 ): Promise<void> {
   switch (plan.kind) {
     case "thread": {
       const [first, ...rest] = plan.messages;
       if (first !== undefined) await poster.update(job.channelId, workingId, first);
+      onBegun();
       for (const message of rest) {
         await poster.post({ channelId: job.channelId, threadId: job.threadId }, message);
       }
