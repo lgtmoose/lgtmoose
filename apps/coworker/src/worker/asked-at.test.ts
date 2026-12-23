@@ -39,4 +39,9 @@ describe("withAskedAt (NIC-2229)", () => {
     const messages = await withAskedAt(thread, async () => zone).read(job);
     expect(messages.at(-1)?.content).toContain("[Asked Wed, 23 Dec 2026, 14:00 UTC (");
   });
+
+  it("says UTC when the zone can't be read, so the question is still answered", async () => {
+    const failing = withAskedAt(thread, () => Promise.reject(new Error("ratelimited")));
+    expect((await failing.read(job)).at(-1)?.content).toContain("14:00 UTC (");
+  });
 });
