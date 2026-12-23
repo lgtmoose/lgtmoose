@@ -342,6 +342,7 @@ async function main(): Promise<void> {
           new GitHubClient({ token, timeoutMs: GITHUB_TIMEOUT_MS }),
           slug,
           log,
+          app.appId,
         );
       },
       store: drizzleConversationStore(db),

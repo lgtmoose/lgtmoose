@@ -2,7 +2,9 @@ import express, { Router, type RequestHandler } from "express";
 import {
   commitStatusGroupId,
   installationGroupId,
+  isCheckRerun,
   reviewJobGroupId,
+  toCheckRerun,
   toCommitStatus,
   toInstallationJob,
   toReviewJob,
@@ -213,15 +215,20 @@ export function githubWebhookHandler(deps: WebhookDeps): RequestHandler {
       return;
     }
 
-    if (event === "status") {
-      const status = toCommitStatus(parsed.payload, {
+    // Both name a commit, not a pull request.
+    const rerun = isCheckRerun(event, parsed.payload);
+    if (event === "status" || rerun) {
+      const options = {
         deliveryId,
         allowedOrgs: deps.allowedOrgs,
         ...(deps.cloudInstallations === undefined
           ? {}
           : { cloudInstallations: deps.cloudInstallations }),
         receivedAt: now(),
-      });
+      };
+      const status = rerun
+        ? toCheckRerun(event, parsed.payload, options)
+        : toCommitStatus(parsed.payload, options);
       if ("ignored" in status) {
         logIgnored(event, deliveryId, status.ignored);
         res.status(200).json({ ignored: status.ignored });

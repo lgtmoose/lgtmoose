@@ -22,8 +22,15 @@ export const PULL_REQUEST_JOB_KINDS = [
   "thread_unresolved",
 ] as const;
 
-/** A commit status names a commit, not a pull request, so it is not one of the kinds above. */
-export const REVIEW_JOB_KINDS = [...PULL_REQUEST_JOB_KINDS, "commit_status"] as const;
+/**
+ * A commit status, and a check someone asked to run again, name a commit, not a pull request, so
+ * they aren't among the kinds above.
+ */
+export const REVIEW_JOB_KINDS = [
+  ...PULL_REQUEST_JOB_KINDS,
+  "commit_status",
+  "check_rerun",
+] as const;
 
 export type PullRequestJobKind = (typeof PULL_REQUEST_JOB_KINDS)[number];
 
@@ -165,6 +172,29 @@ export interface CommitStatusJob {
   receivedAt: string;
 }
 
+/**
+ * Someone pressed "Re-run" on GitHub (NIC-2114): `rerequested` on a check run or a check suite.
+ * Like a status it names a commit, and its `pull_requests` is empty for a fork's PR. The
+ * conversation handler finds the commit's pull requests, checks that the check is LGTMoose's, and
+ * runs the review command for whoever pressed it.
+ */
+export interface CheckRerunJob {
+  kind: "check_rerun";
+  deliveryId: string;
+  installationId: number;
+  tenantId?: string;
+  /** "owner/name", as GitHub spells it. */
+  repo: string;
+  sha: string;
+  /** Which check or suite was asked for: exactly one is set. */
+  checkRunId?: number;
+  checkSuiteId?: number;
+  /** Login of who pressed it. */
+  actor: string;
+  botActor?: true;
+  receivedAt: string;
+}
+
 export interface Ignored {
   ignored: string;
 }
@@ -229,8 +259,8 @@ export function reviewJobGroupId(job: Pick<ReviewJob, "repo" | "prNumber">): str
 }
 
 /**
- * FIFO message group for a commit status: one SHA, not a pull request. Several PRs can wait on
- * that SHA; the dispatcher runs each of them from this one job.
+ * FIFO message group for a commit status or a check's re-run: one SHA, not a pull request. Several
+ * PRs can be at that SHA; one job covers each of them.
  */
 export function commitStatusGroupId(repo: string, sha: string): string {
   return `${repo}#${sha}`;
@@ -489,6 +519,61 @@ export function toCommitStatus(
     installationId,
     repo,
     sha,
+    receivedAt: options.receivedAt.toISOString(),
+  };
+}
+
+/**
+ * Whether a delivery is a "Re-run" (NIC-2114). GitHub sends `rerequested` only to the App whose
+ * check or suite it is.
+ */
+export function isCheckRerun(event: string, payload: unknown): boolean {
+  return (
+    (event === "check_run" || event === "check_suite") && record(payload)?.action === "rerequested"
+  );
+}
+
+/** A verified `check_run` or `check_suite` delivery with the action `rerequested`. */
+export function toCheckRerun(
+  event: string,
+  payload: unknown,
+  options: ToReviewJobOptions,
+): CheckRerunJob | Ignored {
+  const body = record(payload);
+  const check = record(body?.[event]);
+  const repository = record(body?.repository);
+  const repo = str(repository?.full_name);
+  const owner = str(record(repository?.owner)?.login);
+  const installationId = positiveInt(record(body?.installation)?.id);
+  const sha = str(check?.head_sha)?.toLowerCase();
+  const id = positiveInt(check?.id);
+  const sender = record(body?.sender);
+  const actor = str(sender?.login);
+  if (
+    repo === undefined ||
+    owner === undefined ||
+    installationId === undefined ||
+    sha === undefined ||
+    id === undefined ||
+    sender === undefined ||
+    actor === undefined
+  ) {
+    return { ignored: "payload is missing the repository, installation, check or sender" };
+  }
+  if (!COMMIT_SHA.test(sha)) return { ignored: "check SHA is not a commit" };
+  if (options.cloudInstallations !== true) {
+    const allowed = options.allowedOrgs.some((org) => org.toLowerCase() === owner.toLowerCase());
+    if (!allowed) return { ignored: `owner not allowed: ${owner}` };
+  }
+  return {
+    kind: "check_rerun",
+    deliveryId: options.deliveryId,
+    installationId,
+    repo,
+    sha,
+    ...(event === "check_run" ? { checkRunId: id } : { checkSuiteId: id }),
+    actor,
+    ...(isBot(sender) ? { botActor: true as const } : {}),
     receivedAt: options.receivedAt.toISOString(),
   };
 }

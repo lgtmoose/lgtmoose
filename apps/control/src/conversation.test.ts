@@ -1,17 +1,20 @@
 import { ConfigError } from "@lgtmoose/config";
-import type { FindingBlocker, ReviewJob } from "@lgtmoose/core";
+import type { CheckRerunJob, FindingBlocker, ReviewJob } from "@lgtmoose/core";
 import { memoryLearningStore, type OrgRole, type Permission } from "@lgtmoose/learnings";
 import { describe, expect, it, vi } from "vitest";
 import {
+  handleCheckRerun,
   handleConversation,
   REPLY_MARKER,
   unlinkedThreadReply,
   type CommentInfo,
   type ConversationDeps,
+  type PullInfo,
   type StoredFinding,
 } from "./conversation.js";
 import { memoryNamedCheckStore } from "./named-checks.js";
-import type { ListedReviewComment } from "@lgtmoose/poster";
+import { GitHubClient, type ListedReviewComment } from "@lgtmoose/poster";
+import { githubConversation } from "./conversation-aws.js";
 
 const HEAD = "c".repeat(40);
 /** Where the fake resolves the default branch, `main`, as a branch (NIC-1203). */
@@ -2986,5 +2989,176 @@ describe("each comment's reply posted once (NIC-1829)", () => {
       replied: false,
     });
     expect(f.replies).toHaveLength(1);
+  });
+});
+
+describe("a re-run of our check (NIC-2114)", () => {
+  const rerun = (over: Partial<CheckRerunJob> = {}): CheckRerunJob => ({
+    kind: "check_rerun",
+    deliveryId: "d-9",
+    installationId: 7,
+    repo: "acme/shop",
+    sha: HEAD,
+    checkRunId: 5,
+    actor: "author",
+    receivedAt: "2026-11-15T00:00:04.000Z",
+    ...over,
+  });
+  const UPDATED = "2026-11-15T00:00:01Z";
+
+  /** `pulls`: what GitHub says of each PR the database has at the commit. */
+  async function setup(
+    options: Parameters<typeof fakeDeps>[1] & { incomplete?: boolean; ours?: boolean } = {},
+    pulls: Record<number, Partial<PullInfo>> = { 12: {} },
+  ) {
+    const f = fakeDeps(from("nobody", ""), options);
+    const github = await f.deps.github(7);
+    const base = await github.pull("acme/shop", 12);
+    const restored: (string | undefined)[] = [];
+    f.deps.github = async () => ({
+      ...github,
+      pull: async (_repo, number) => ({ ...base, updatedAt: UPDATED, ...pulls[number] }),
+      isOurCheck: async (_repo, sha, asked) =>
+        (options.ours ?? true) && sha === HEAD && asked.checkRunId === 5,
+      restoreCheck: async (_repo, _sha, note) => void restored.push(note),
+    });
+    f.deps.store.pullsAtHead = async (_repo, sha) =>
+      sha === HEAD ? Object.keys(pulls).map(Number) : [];
+    f.deps.store.incompleteReview = async () => options.incomplete ?? false;
+    return { ...f, restored };
+  }
+
+  it("asks for the review the comment would, from whoever pressed it", async () => {
+    const f = await setup();
+    expect(await handleCheckRerun(f.deps, rerun({ tenantId: "t-1" }))).toEqual({
+      action: "rerun",
+      started: [12],
+      notes: [],
+    });
+    expect(f.queued).toEqual([
+      {
+        kind: "pr_updated",
+        requested: "review",
+        deliveryId: "command-rerun-d-9-12-review",
+        installationId: 7,
+        tenantId: "t-1",
+        repo: "acme/shop",
+        prNumber: 12,
+        headSha: HEAD,
+        actor: "author",
+        receivedAt: "2026-11-15T00:00:05.000Z",
+        eventAt: UPDATED,
+      },
+    ]);
+    expect(f.restored).toEqual([undefined]);
+    // Nothing is posted on the PR.
+    expect([f.reactions, f.replies]).toEqual([[], []]);
+  });
+
+  it("starts nothing on a reviewed commit, and says so on the check", async () => {
+    const f = await setup({ reviewed: true });
+    await handleCheckRerun(f.deps, rerun());
+    expect(f.queued).toEqual([]);
+    expect(f.restored).toEqual([
+      "ccccccc is already reviewed. `@lgtmoose full review` reviews the whole PR again.",
+    ]);
+  });
+
+  it("asks for a full review where the commit's review was incomplete", async () => {
+    const f = await setup({ reviewed: true, incomplete: true });
+    await handleCheckRerun(f.deps, rerun());
+    expect(f.queued).toMatchObject([{ requested: "full_review", actor: "author" }]);
+    // One a spend cap cut short doesn't count as reviewed: `review` picks it up.
+    const capped = await setup({ reviewed: false, incomplete: true });
+    await handleCheckRerun(capped.deps, rerun());
+    expect(capped.queued).toMatchObject([{ requested: "review" }]);
+  });
+
+  it("refuses who and what the comment would, and still restores the check", async () => {
+    const reader = await setup();
+    await handleCheckRerun(reader.deps, rerun({ actor: "reader" }));
+    const labelled = await setup({}, { 12: { labels: ["skip-lgtmoose"] } });
+    await handleCheckRerun(labelled.deps, rerun());
+    const bot = await setup({ permissions: { "ci[bot]": "write" } });
+    await handleCheckRerun(bot.deps, rerun({ actor: "ci[bot]", botActor: true }));
+    expect([reader.queued, labelled.queued, bot.queued]).toEqual([[], [], []]);
+    expect(reader.restored).toEqual([
+      "Only the pull request's author or someone with write access can ask for a review.",
+    ]);
+    expect(labelled.restored).toEqual(["The pull request is labelled `skip-lgtmoose`."]);
+    expect(bot.restored).toEqual(["Bots can't start a review this way."]);
+  });
+
+  it("never reviews a commit that isn't an open pull request's head now", async () => {
+    const f = await setup({}, { 12: { open: false }, 13: { headSha: "e".repeat(40) } });
+    expect(await handleCheckRerun(f.deps, rerun())).toMatchObject({ started: [] });
+    expect(f.queued).toEqual([]);
+    expect(f.restored).toEqual([
+      "No open pull request has this commit as its head, so it isn't reviewed.",
+    ]);
+  });
+
+  it("asks on each of two pull requests at the commit, by each one's own rules", async () => {
+    const f = await setup({}, { 12: {}, 13: { author: "someone" }, 14: {} });
+    expect(await handleCheckRerun(f.deps, rerun())).toEqual({
+      action: "rerun",
+      started: [12, 14],
+      notes: [
+        "#13: Only the pull request's author or someone with write access can ask for a review.",
+      ],
+    });
+    expect(f.queued.map((queued) => queued.deliveryId)).toEqual([
+      "command-rerun-d-9-12-review",
+      "command-rerun-d-9-14-review",
+    ]);
+  });
+
+  it("leaves a check that isn't ours alone", async () => {
+    const f = await setup({ ours: false });
+    expect(await handleCheckRerun(f.deps, rerun())).toEqual({
+      action: "ignored",
+      reason: "not our check",
+    });
+    expect([f.queued, f.restored]).toEqual([[], []]);
+  });
+
+  it("reads the PR's labels and time, and tells our check by the App's ID", async () => {
+    const run = (id: number, app: number) => ({ id, status: "completed", app: { id: app } });
+    const client = new GitHubClient({
+      token: async () => "t",
+      fetch: async (url) =>
+        Response.json(
+          (url as string).includes("/check-runs")
+            ? { check_runs: [run(5, 1), run(6, 2)] }
+            : {
+                state: "open",
+                head: { sha: HEAD },
+                base: { sha: HEAD },
+                user: { login: "author" },
+                labels: [{ name: "skip-lgtmoose" }],
+                updated_at: UPDATED,
+              },
+        ),
+    });
+    const github = githubConversation(
+      client,
+      async () => "lgtmoose",
+      () => undefined,
+      1,
+    );
+    expect(await github.pull("acme/shop", 12)).toMatchObject({
+      labels: ["skip-lgtmoose"],
+      updatedAt: UPDATED,
+    });
+    expect(await github.isOurCheck?.("acme/shop", HEAD, { checkRunId: 5 })).toBe(true);
+    expect(await github.isOurCheck?.("acme/shop", HEAD, { checkRunId: 6 })).toBe(false);
+  });
+
+  it("reaches the handler from the conversation queue", async () => {
+    const { conversationBatch } = await import("./conversation-lambda.js");
+    const f = await setup();
+    const records = [{ messageId: "m-1", body: JSON.stringify(rerun()) }];
+    expect(await conversationBatch(f.deps, records)).toEqual({ batchItemFailures: [] });
+    expect(f.queued).toHaveLength(1);
   });
 });

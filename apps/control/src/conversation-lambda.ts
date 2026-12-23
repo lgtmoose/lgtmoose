@@ -9,7 +9,7 @@ import {
   verifyRunsProp,
   type RuntimeConfig,
 } from "@lgtmoose/config";
-import { isInstallationLifecycleJob } from "@lgtmoose/core";
+import { isInstallationLifecycleJob, type CheckRerunJob } from "@lgtmoose/core";
 import {
   DEFAULT_TENANT_ID,
   readSettingOverrides,
@@ -23,7 +23,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { z } from "zod";
 import { drizzleConversationStore, githubConversation, sqsJobQueue } from "./conversation-aws.js";
 import { drizzleNamedCheckStore } from "./named-checks-aws.js";
-import { handleConversation, type ConversationDeps } from "./conversation.js";
+import { handleCheckRerun, handleConversation, type ConversationDeps } from "./conversation.js";
 import { drizzleReplyStore } from "./replies-aws.js";
 import { databasePool, parseSecret, readSecret } from "./database.js";
 import { parseQueuedJob, type DispatchJob, type QueueRecord } from "./dispatch.js";
@@ -158,7 +158,7 @@ function conversationDeps(): Promise<ConversationParts> {
         timeoutMs: GITHUB_TIMEOUT_MS,
       });
       const client = new GitHubClient({ token, timeoutMs: GITHUB_TIMEOUT_MS });
-      return githubConversation(client, slug, log);
+      return githubConversation(client, slug, log, app.appId);
     };
     return {
       db,
@@ -283,7 +283,7 @@ export async function conversationBatch(
       failures.push({ itemIdentifier: record.messageId });
       continue;
     }
-    let job: DispatchJob;
+    let job: DispatchJob | CheckRerunJob;
     try {
       const parsed = parseQueuedJob(record.body);
       if (parsed.kind === "commit_status" || isInstallationLifecycleJob(parsed)) {
@@ -318,13 +318,16 @@ export async function conversationBatch(
       } else {
         deps = depsOrGate;
       }
-      const result = await handleConversation(deps, job);
+      const result =
+        job.kind === "check_rerun"
+          ? await handleCheckRerun(deps, job)
+          : await handleConversation(deps, job);
       deps.log("conversation", {
         messageId: record.messageId,
         deliveryId: job.deliveryId,
         ...(job.tenantId === undefined ? {} : { tenantId: job.tenantId }),
         repo: job.repo,
-        prNumber: job.prNumber,
+        ...(job.kind === "check_rerun" ? { sha: job.sha } : { prNumber: job.prNumber }),
         kind: job.kind,
         ...result,
       });

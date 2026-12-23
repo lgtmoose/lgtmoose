@@ -1,4 +1,9 @@
-import type { CommitStatusJob, InstallationLifecycleJob, ReviewJob } from "@lgtmoose/core";
+import type {
+  CheckRerunJob,
+  CommitStatusJob,
+  InstallationLifecycleJob,
+  ReviewJob,
+} from "@lgtmoose/core";
 
 /**
  * What the gateway needs from its host, kept free of any cloud SDK so the same webhook code runs
@@ -27,7 +32,7 @@ export interface SendOptions {
 /** Where verified, normalised jobs go for the dispatcher. */
 export interface JobQueue {
   send(
-    job: ReviewJob | CommitStatusJob | InstallationLifecycleJob,
+    job: ReviewJob | CommitStatusJob | CheckRerunJob | InstallationLifecycleJob,
     options: SendOptions,
   ): Promise<void>;
 }

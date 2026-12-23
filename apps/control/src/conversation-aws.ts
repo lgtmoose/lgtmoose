@@ -9,10 +9,17 @@ import {
   pendingReplies,
   pullRequestDispatches,
   pullRequests,
+  reviewRuns,
   verifyRuns,
   withTenant,
 } from "@lgtmoose/db";
-import { GitHubError, pullReviewComments, repoPath, type GitHubClient } from "@lgtmoose/poster";
+import {
+  GitHubError,
+  GitHubPoster,
+  pullReviewComments,
+  repoPath,
+  type GitHubClient,
+} from "@lgtmoose/poster";
 import {
   and,
   desc,
@@ -72,6 +79,8 @@ const pullReply = z.object({
     repo: z.object({ default_branch: z.string().optional() }).nullish(),
   }),
   user: userSchema,
+  labels: z.array(z.object({ name: z.string() })).optional(),
+  updated_at: z.string().optional(),
 });
 const fileReply = z.array(
   z.object({ filename: z.string(), previous_filename: z.string().optional() }),
@@ -97,10 +106,13 @@ const refReply = z.object({ object: z.object({ sha: z.string() }) });
 
 /** GitHub for one installation, as the conversation handler uses it. */
 export function githubConversation(
-  client: Pick<GitHubClient, "request" | "list">,
+  client: GitHubClient,
   slug: () => Promise<string>,
   log: Log,
+  /** The App's ID, which tells its check runs from others with its name. */
+  appId?: number,
 ): ConversationGitHub {
+  const poster = new GitHubPoster(client, appId === undefined ? {} : { appId });
   return {
     slug,
     async comment(kind, repo, commentId) {
@@ -154,6 +166,8 @@ export function githubConversation(
         author: reply.user?.login ?? "ghost",
         open: reply.state === "open",
         headRepo: reply.head.repo?.full_name ?? null,
+        ...(reply.labels === undefined ? {} : { labels: reply.labels.map(({ name }) => name) }),
+        ...(reply.updated_at === undefined ? {} : { updatedAt: reply.updated_at }),
       };
     },
     async trustedBots(repo, baseSha) {
@@ -198,6 +212,10 @@ export function githubConversation(
     orgRole: (org, login) => orgRole(client, org, login, log),
     async react(kind, repo, commentId, content) {
       await client.request("POST", `${commentPath(kind, repo, commentId)}/reactions`, { content });
+    },
+    isOurCheck: (repo, sha, asked) => poster.isOurCheck(split(repo), sha, asked),
+    async restoreCheck(repo, sha, note) {
+      await poster.restoreCheckRun(split(repo), sha, note);
     },
     async reply(kind, repo, number, commentId, body) {
       const base = repoPath(split(repo));
@@ -305,6 +323,42 @@ export function drizzleConversationStore(
       });
     },
     reviewedHead: (repo, number, headSha) => dispatch.reviewed(repo, number, headSha),
+    async pullsAtHead(repo, sha) {
+      return withTenant(db, tenantId, async (tx) => {
+        const rows = await tx
+          .select({ number: pullRequestDispatches.number })
+          .from(pullRequestDispatches)
+          .where(
+            and(
+              eq(pullRequestDispatches.tenantId, tenantId),
+              eq(pullRequestDispatches.repo, lower(repo)),
+              eq(pullRequestDispatches.lastEventHead, sha),
+            ),
+          )
+          .orderBy(pullRequestDispatches.number);
+        return rows.map((row) => row.number);
+      });
+    },
+    async incompleteReview(repo, number, headSha) {
+      return withTenant(db, tenantId, async (tx) => {
+        const [newest] = await tx
+          .select({ holds: reviewRuns.decisionHolds })
+          .from(reviewRuns)
+          .innerJoin(pullRequests, eq(reviewRuns.pullRequestId, pullRequests.id))
+          .where(
+            and(
+              eq(reviewRuns.tenantId, tenantId),
+              ofPull(repo, number),
+              eq(reviewRuns.headSha, headSha),
+              eq(reviewRuns.status, "succeeded"),
+              isNotNull(reviewRuns.decisionHolds),
+            ),
+          )
+          .orderBy(desc(reviewRuns.finishedAt))
+          .limit(1);
+        return newest?.holds?.includes("incomplete") === true;
+      });
+    },
     async pendingFixClaims(repo, number, headSha, shadow) {
       return withTenant(db, tenantId, async (tx) => {
         const [row] = await tx

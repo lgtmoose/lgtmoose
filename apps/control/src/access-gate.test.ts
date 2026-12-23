@@ -10,6 +10,7 @@ import {
 } from "@lgtmoose/config";
 import { describe, expect, it } from "vitest";
 import {
+  UNCHECKED_CREDENTIALS_NOTICE,
   accessDecision,
   authMethodName,
   credentialsCheckRun,
@@ -310,4 +311,8 @@ describe("composeAuthorCredentials", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+});
+
+it("doesn't tell an author to push, which does nothing on a draft", () => {
+  expect(UNCHECKED_CREDENTIALS_NOTICE).toMatch(/they can add one, then ask for a review\.$/);
 });

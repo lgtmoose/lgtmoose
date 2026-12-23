@@ -58,6 +58,7 @@ export {
   type MarkedReview,
   type OurCheckRun,
   type PostedReview,
+  type RerequestedCheck,
   type Poster,
   type ReviewCommentPlace,
   type SummaryCommentResult,

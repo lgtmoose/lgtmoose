@@ -4,7 +4,13 @@ import {
   type VerifyRunsBlock,
   type VerifyRunsPolicy,
 } from "@lgtmoose/config";
-import type { FindingBlocker, ReviewJob, Severity } from "@lgtmoose/core";
+import {
+  SKIP_LABEL,
+  type CheckRerunJob,
+  type FindingBlocker,
+  type ReviewJob,
+  type Severity,
+} from "@lgtmoose/core";
 import {
   appliesTo,
   approveLearning,
@@ -19,7 +25,7 @@ import {
   type Permission,
 } from "@lgtmoose/learnings";
 import { headKeys } from "@lgtmoose/pipeline";
-import type { ListedReviewComment } from "@lgtmoose/poster";
+import type { ListedReviewComment, RerequestedCheck } from "@lgtmoose/poster";
 import { midLine } from "@lgtmoose/summary";
 import {
   addressesDocsHandle,
@@ -117,6 +123,9 @@ export interface PullInfo {
    * fork, so `verify` never runs one.
    */
   headRepo?: string | null;
+  /** Its labels, and when GitHub last changed it (NIC-2114). Left out by older fakes. */
+  labels?: readonly string[];
+  updatedAt?: string;
 }
 
 export type Reaction = "+1" | "confused";
@@ -180,6 +189,13 @@ export interface ConversationGitHub {
   orgRole(org: string, login: string): Promise<OrgRole>;
   react(kind: ReactableKind, repo: string, commentId: number, content: Reaction): Promise<void>;
   /**
+   * Whether the check run or suite someone asked to run again on `sha` is ours (NIC-2114).
+   * Optional, with `restoreCheck`: without them, a "Re-run" does nothing.
+   */
+  isOurCheck?(repo: string, sha: string, asked: RerequestedCheck): Promise<boolean>;
+  /** Writes our check's result on `sha` again, with a note (`GitHubPoster.restoreCheckRun`). */
+  restoreCheck?(repo: string, sha: string, note?: string): Promise<void>;
+  /**
    * A reply: in the thread for a review comment, on the PR for an issue comment or a submitted
    * review (whose `commentId` is then the review's ID).
    */
@@ -222,6 +238,16 @@ export interface ConversationStore {
   setPaused(repo: string, number: number, by: string | undefined): Promise<void>;
   /** Whether a run posted for the PR at this head (it was reviewed). */
   reviewedHead(repo: string, number: number, headSha: string): Promise<boolean>;
+  /**
+   * The PRs whose newest event had `sha` as their head (NIC-2114), forks' too. GitHub says
+   * whether it still is. Optional: without it, a "Re-run" finds none.
+   */
+  pullsAtHead?(repo: string, sha: string): Promise<number[]>;
+  /**
+   * Whether the PR's newest decision at `headSha` was held because its review was incomplete
+   * (NIC-2114): `review` counts that head as reviewed. Optional: without it, never.
+   */
+  incompleteReview?(repo: string, number: number, headSha: string): Promise<boolean>;
   /**
    * Whether one of our open or outdated findings on the PR is marked fixed and no recheck has
    * checked that claim at `headSha` (NIC-1206): a `review` of a reviewed head rechecks those.
@@ -396,6 +422,8 @@ export type ConversationResult =
    * how to decline the finding by its ID (`replied`: false in shadow mode, where it's logged).
    */
   | { action: "unlinked"; replied: boolean }
+  /** A "Re-run" (NIC-2114): the PRs a run was asked for, and why the others got none. */
+  | { action: "rerun"; started: number[]; notes: string[] }
   | { action: "deferred"; reason: string }
   | { action: "ignored"; reason: string };
 
@@ -1894,6 +1922,82 @@ async function handleReview(deps: ConversationDeps, job: ReviewJob): Promise<Con
     await github.reply("review", job.repo, job.prNumber, reviewId, body);
   }
   return { action: "commands", commands: names, ok, replied: true };
+}
+
+/**
+ * GitHub's "Re-run" on our check (NIC-2114): the `review` command from whoever pressed it, on each
+ * open PR whose head is the check's commit, with that command's own rules. Where the head's review
+ * was incomplete it's `full review`, since `review` counts that head as reviewed. A comment there
+ * would do nothing on a PR labelled `skip-lgtmoose` or from a bot, so neither does this. GitHub
+ * may show the check as queued from the press, so its result is written again whatever came of it,
+ * saying why when no review started.
+ */
+export async function handleCheckRerun(
+  deps: ConversationDeps,
+  job: CheckRerunJob,
+): Promise<ConversationResult> {
+  const { repo, sha } = job;
+  const github = await deps.github(job.installationId);
+  if (github.isOurCheck === undefined || github.restoreCheck === undefined) {
+    return { action: "ignored", reason: "checks can't be read here" };
+  }
+  if (!(await github.isOurCheck(repo, sha, job))) {
+    return { action: "ignored", reason: "not our check" };
+  }
+  const started: number[] = [];
+  const refused: { prNumber: number; note: string }[] = [];
+  const slug = await github.slug();
+  const pulls = job.botActor === true ? [] : ((await deps.store.pullsAtHead?.(repo, sha)) ?? []);
+  for (const prNumber of pulls) {
+    const pull = await github.pull(repo, prNumber);
+    if (!pull.open || pull.headSha !== sha) continue;
+    if (pull.labels?.includes(SKIP_LABEL) === true) {
+      refused.push({ prNumber, note: `The pull request is labelled \`${SKIP_LABEL}\`.` });
+      continue;
+    }
+    // One a spend cap cut short isn't counted as reviewed: `review` picks it up where it stopped.
+    const full =
+      (await deps.store.reviewedHead(repo, prNumber, sha)) &&
+      (await deps.store.incompleteReview?.(repo, prNumber, sha)) === true;
+    const { ok, replies } = await runCommands(
+      deps,
+      // The PR as it was checked above: a push since is the next event's.
+      { ...github, pull: async () => pull },
+      {
+        kind: "comment",
+        deliveryId: job.deliveryId,
+        installationId: job.installationId,
+        ...(job.tenantId === undefined ? {} : { tenantId: job.tenantId }),
+        repo,
+        prNumber,
+        actor: job.actor,
+        receivedAt: job.receivedAt,
+        // As a comment's: the PR's own time, so a push GitHub sends late still counts as newer.
+        eventAt: pull.updatedAt ?? job.receivedAt,
+      },
+      { body: "", author: job.actor, authorIsBot: false },
+      slug,
+      [{ name: "review", full }],
+      // One press asks once for each PR, however often GitHub delivers it.
+      { kind: "comment", commentId: undefined, sourceKey: `rerun-${job.deliveryId}-${prNumber}` },
+    );
+    if (ok && replies.length === 0) started.push(prNumber);
+    else refused.push({ prNumber, note: replies.join(" ") });
+  }
+  const notes = refused.map(({ prNumber, note }) =>
+    refused.length + started.length > 1 ? `#${prNumber}: ${note}` : note,
+  );
+  if (started.length === 0 && notes.length === 0) {
+    notes.push(
+      job.botActor === true
+        ? "Bots can't start a review this way."
+        : "No open pull request has this commit as its head, so it isn't reviewed.",
+    );
+  }
+  const note = started.length === 0 ? notes.join(" ") : undefined;
+  if (deps.shadow) deps.log("shadow: check not restored", { repo, sha, note });
+  else await github.restoreCheck(repo, sha, note);
+  return { action: "rerun", started, notes };
 }
 
 /**

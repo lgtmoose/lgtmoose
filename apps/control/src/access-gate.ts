@@ -53,7 +53,7 @@ export const WAITING_ON_AUTHOR_TITLE = "Waiting on the author's credentials";
  * stored none.
  */
 export const UNCHECKED_CREDENTIALS_NOTICE =
-  "LGTMoose couldn't check which credentials the author has stored, so it tried each one. If they've added none, they can add one, then push or ask for a review.";
+  "LGTMoose couldn't check which credentials the author has stored, so it tried each one. If they've added none, they can add one, then ask for a review.";
 
 /**
  * Whether the access gate skips this PR as a bot's or a fork's (`access.bots: "skip"`), which

@@ -1,5 +1,5 @@
 import type { QueuedMessage } from "@lgtmoose/db";
-import type { ReviewJob } from "@lgtmoose/core";
+import type { CheckRerunJob, ReviewJob } from "@lgtmoose/core";
 import type { DispatchJob, QueueRecord } from "../dispatch.js";
 
 /**
@@ -25,9 +25,9 @@ function groupOf(job: Pick<ReviewJob, "repo" | "prNumber">): string {
 export function queueSender(queue: Pick<ServiceQueue, "send">) {
   return {
     /** The dispatcher's and conversation handler's `{ send(job) }`. */
-    async send(job: DispatchJob | ReviewJob): Promise<void> {
+    async send(job: DispatchJob | ReviewJob | CheckRerunJob): Promise<void> {
       await queue.send({
-        groupId: groupOf(job),
+        groupId: job.kind === "check_rerun" ? job.sha : groupOf(job),
         dedupeId: job.deliveryId,
         body: JSON.stringify(job),
       });
