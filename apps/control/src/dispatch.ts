@@ -6,6 +6,7 @@ import {
   INSTALLATION_REPOSITORY_ACTIONS,
   PULL_REQUEST_JOB_KINDS,
   isInstallationLifecycleJob,
+  type CheckRerunJob,
   type CommitStatusJob,
   type InstallationLifecycleJob,
   type InstallationRepositoryRef,
@@ -135,6 +136,15 @@ const commitStatusSchema = z.object({
   repo: workflowJobSchema.shape.repo,
   sha: z.string().regex(COMMIT_SHA),
   receivedAt: z.iso.datetime(),
+});
+
+/** A `rerequested` check run or suite (NIC-2114), for the conversation handler. */
+const checkRerunSchema = commitStatusSchema.extend({
+  kind: z.literal("check_rerun"),
+  checkRunId: z.number().int().positive().optional(),
+  checkSuiteId: z.number().int().positive().optional(),
+  actor: z.string().min(1),
+  botActor: z.literal(true).optional(),
 });
 
 const installationRepoSchema = z.object({
@@ -397,10 +407,10 @@ export interface DispatchDeps {
   /** Puts a message that isn't a valid job on the dead-letter queue, for someone to look at. */
   deadLetter(record: QueueRecord, reason: string): Promise<void>;
   /**
-   * The conversation queue, for comment jobs. Unset, they're acknowledged and dropped, as
-   * before commands.
+   * The conversation queue, for comment jobs and checks to run again. Unset, they're
+   * acknowledged and dropped, as before commands.
    */
-  conversation?: { send(job: DispatchJob): Promise<void> };
+  conversation?: { send(job: DispatchJob | CheckRerunJob): Promise<void> };
   /** How long a push's review waits (`reviewDebounceSeconds`). Left out: `PUSH_DEBOUNCE_SECONDS`. */
   pushDebounceSeconds?: number;
   /**
@@ -1365,11 +1375,14 @@ async function statusJob(deps: DispatchDeps, job: CommitStatusJob): Promise<Disp
  * A review is forwarded under a delivery ID made from its review ID, so the conversation queue
  * dedupes it by review: a review is submitted once, however often GitHub delivers the event.
  */
-async function conversation(deps: DispatchDeps, job: DispatchJob): Promise<DispatchResult> {
+async function conversation(
+  deps: DispatchDeps,
+  job: DispatchJob | CheckRerunJob,
+): Promise<DispatchResult> {
   if (deps.conversation === undefined) {
     return { action: "deferred", reason: `${job.kind} jobs arrive with M5` };
   }
-  if (job.kind === "comment" || job.kind === "review_comment") {
+  if (job.kind === "comment" || job.kind === "review_comment" || job.kind === "check_rerun") {
     await deps.conversation.send(job);
     return { action: "forwarded" };
   }
@@ -1472,7 +1485,7 @@ async function installationJob(
 /** Handles one job. Throws when it should be retried (and, in the end, dead-lettered). */
 export async function dispatch(
   deps: DispatchDeps,
-  job: DispatchJob | CommitStatusJob | InstallationLifecycleJob,
+  job: DispatchJob | CommitStatusJob | CheckRerunJob | InstallationLifecycleJob,
 ): Promise<DispatchResult> {
   if (isInstallationLifecycleJob(job)) return installationJob(deps, job);
   if (deps.multiTenant === true) {
@@ -1504,6 +1517,7 @@ export async function dispatch(
     job = { ...job, tenantId };
   }
   if (job.kind === "commit_status") return statusJob(deps, job);
+  if (job.kind === "check_rerun") return conversation(deps, job);
   switch (job.kind) {
     case "comment":
     case "review":
@@ -1619,7 +1633,7 @@ async function settled(
 /** A queue message's job. Errors name the bad fields, never their values. */
 export function parseQueuedJob(
   body: string,
-): DispatchJob | CommitStatusJob | InstallationLifecycleJob {
+): DispatchJob | CommitStatusJob | CheckRerunJob | InstallationLifecycleJob {
   let value: unknown;
   try {
     value = JSON.parse(body);
@@ -1631,6 +1645,8 @@ export function parseQueuedJob(
   let parsed;
   if (kind === "commit_status") {
     parsed = commitStatusSchema.safeParse(value);
+  } else if (kind === "check_rerun") {
+    parsed = checkRerunSchema.safeParse(value);
   } else if (kind === "installation" || kind === "installation_repositories") {
     parsed = installationJobSchema.safeParse(value);
   } else {
@@ -1642,7 +1658,7 @@ export function parseQueuedJob(
   }
   // JSON has no undefined, so an optional field is absent rather than set to undefined, as
   // ReviewJob's exact optional properties want.
-  return parsed.data as DispatchJob | CommitStatusJob | InstallationLifecycleJob;
+  return parsed.data as DispatchJob | CommitStatusJob | CheckRerunJob | InstallationLifecycleJob;
 }
 
 /** One SQS record, as Lambda delivers it. */
@@ -1653,7 +1669,7 @@ export interface QueueRecord {
 }
 
 function dispatchedLogFields(
-  job: DispatchJob | CommitStatusJob | InstallationLifecycleJob,
+  job: DispatchJob | CommitStatusJob | CheckRerunJob | InstallationLifecycleJob,
 ): Record<string, unknown> {
   if (isInstallationLifecycleJob(job)) {
     return {
@@ -1663,7 +1679,7 @@ function dispatchedLogFields(
     };
   }
   const tenant = job.tenantId === undefined ? {} : { tenantId: job.tenantId };
-  if (job.kind === "commit_status") {
+  if (job.kind === "commit_status" || job.kind === "check_rerun") {
     return { ...tenant, repo: job.repo, sha: job.sha };
   }
   return { ...tenant, repo: job.repo, prNumber: job.prNumber };
@@ -1692,7 +1708,7 @@ export async function dispatchBatch(
       failures.push({ itemIdentifier: record.messageId });
       continue;
     }
-    let job: DispatchJob | CommitStatusJob | InstallationLifecycleJob | undefined;
+    let job: DispatchJob | CommitStatusJob | CheckRerunJob | InstallationLifecycleJob | undefined;
     try {
       try {
         job = parseQueuedJob(record.body);

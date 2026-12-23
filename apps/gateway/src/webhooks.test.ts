@@ -1,5 +1,10 @@
 import { readFileSync } from "node:fs";
-import type { CommitStatusJob, InstallationLifecycleJob, ReviewJob } from "@lgtmoose/core";
+import type {
+  CheckRerunJob,
+  CommitStatusJob,
+  InstallationLifecycleJob,
+  ReviewJob,
+} from "@lgtmoose/core";
 import request from "supertest";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "./app.js";
@@ -54,13 +59,13 @@ function setup(
   } = {},
 ) {
   const sent: {
-    job: ReviewJob | CommitStatusJob | InstallationLifecycleJob;
+    job: ReviewJob | CommitStatusJob | CheckRerunJob | InstallationLifecycleJob;
     options: SendOptions;
   }[] = [];
   const send = vi.fn(
     options.send ??
       (async (
-        job: ReviewJob | CommitStatusJob | InstallationLifecycleJob,
+        job: ReviewJob | CommitStatusJob | CheckRerunJob | InstallationLifecycleJob,
         sendOptions: SendOptions,
       ) => {
         sent.push({ job, options: sendOptions });
@@ -514,6 +519,41 @@ describe("POST /webhooks/github: commit statuses", () => {
       },
     ]);
   });
+
+  it.each([
+    ["check_run", "checkRunId"],
+    ["check_suite", "checkSuiteId"],
+  ])(
+    "queues a re-run of a %s by its commit, with no pull request (NIC-2114)",
+    async (event, id) => {
+      const { app, sent } = setup();
+      const sha = "a".repeat(40);
+      const body = JSON.stringify({
+        action: "rerequested",
+        [event]: { id: 91, head_sha: sha, pull_requests: [] },
+        repository: { full_name: "acme-corp/widgets", owner: { login: "acme-corp" } },
+        installation: { id: 55667788 },
+        sender: { login: "dev", type: "User" },
+      });
+      const response = await deliver(app, body, { event });
+      expect(response.status).toBe(202);
+      expect(sent).toEqual([
+        {
+          job: {
+            kind: "check_rerun",
+            deliveryId: DELIVERY,
+            installationId: 55667788,
+            repo: "acme-corp/widgets",
+            sha,
+            [id]: 91,
+            actor: "dev",
+            receivedAt: NOW.toISOString(),
+          },
+          options: { groupId: `acme-corp/widgets#${sha}`, dedupeId: DELIVERY },
+        },
+      ]);
+    },
+  );
 
   it("ignores a check run instead of queueing one job per check", async () => {
     const { app, sent } = setup();

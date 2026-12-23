@@ -108,6 +108,37 @@ describe("drizzleConversationStore", () => {
     expect(await dispatch.latest("acme/shop", 40)).toEqual({ eventAt: T1, closed: false });
   });
 
+  it("finds the PRs at a commit, and whether its newest decision was incomplete (NIC-2114)", async () => {
+    const sha = "9".repeat(40);
+    await dispatch.advance("acme/shop", 61, T1, false, sha);
+    await dispatch.advance("acme/shop", 60, T1, false, sha);
+    await dispatch.advance("acme/shop", 62, T1, false, "8".repeat(40));
+    await dispatch.advance("acme/other", 63, T1, false, sha);
+    expect(await store.pullsAtHead?.("Acme/Shop", sha)).toEqual([60, 61]);
+
+    const pullRequestId = await pull(60);
+    const run = async (minute: number, holds: string[] | null, headSha = sha) => {
+      await db.insert(reviewRuns).values({
+        pullRequestId,
+        headSha,
+        kind: "first",
+        status: "succeeded",
+        decisionHolds: holds,
+        finishedAt: new Date(T1.getTime() + minute * 60_000),
+      });
+    };
+    const incomplete = () => store.incompleteReview?.("acme/shop", 60, sha);
+    expect(await incomplete()).toBe(false);
+    await run(1, ["incomplete"]);
+    expect(await incomplete()).toBe(true);
+    // A run with no decision recorded, or on another commit, says nothing about it.
+    await run(2, null);
+    await run(3, [], "8".repeat(40));
+    expect(await incomplete()).toBe(true);
+    await run(4, []);
+    expect(await incomplete()).toBe(false);
+  });
+
   it("finds our finding by its comment, or by place within its span", async () => {
     const id = await pull(41);
     const single = await finding(id, 801, { line: 10 });

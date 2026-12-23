@@ -13,6 +13,27 @@ import { consumeConversations, queueSender, sweep } from "./services.js";
 import { checkEgressHosts, localSettings } from "./settings.js";
 
 describe("the runner's services", () => {
+  it("sends a check's re-run in its commit's group (NIC-2114)", async () => {
+    const groups: string[] = [];
+    const sender = queueSender({
+      send: async (message) => {
+        groups.push(message.groupId);
+        return true;
+      },
+    });
+    await sender.send({
+      kind: "check_rerun",
+      deliveryId: "d1",
+      installationId: 1,
+      repo: "acme/shop",
+      sha: "a".repeat(40),
+      checkRunId: 5,
+      actor: "dev",
+      receivedAt: "2026-11-15T00:00:00.000Z",
+    });
+    expect(groups).toEqual(["a".repeat(40)]);
+  });
+
   it("sends jobs in their PR's group, deduplicated by delivery", async () => {
     const sent: unknown[] = [];
     const sender = queueSender({

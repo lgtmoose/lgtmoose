@@ -1,7 +1,12 @@
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
-import type { CommitStatusJob, InstallationLifecycleJob, ReviewJob } from "@lgtmoose/core";
+import type {
+  CheckRerunJob,
+  CommitStatusJob,
+  InstallationLifecycleJob,
+  ReviewJob,
+} from "@lgtmoose/core";
 import { afterEach, describe, expect, it } from "vitest";
 import { createApp } from "./app.js";
 import { ROUTES } from "./paths.js";
@@ -17,10 +22,11 @@ afterEach(async () => {
 });
 
 /** The real gateway app on a local port, with a queue that records jobs. */
-async function gateway(
-  secret = SECRET,
-): Promise<{ url: string; jobs: (ReviewJob | CommitStatusJob | InstallationLifecycleJob)[] }> {
-  const jobs: (ReviewJob | CommitStatusJob | InstallationLifecycleJob)[] = [];
+async function gateway(secret = SECRET): Promise<{
+  url: string;
+  jobs: (ReviewJob | CommitStatusJob | CheckRerunJob | InstallationLifecycleJob)[];
+}> {
+  const jobs: (ReviewJob | CommitStatusJob | CheckRerunJob | InstallationLifecycleJob)[] = [];
   const app = createApp(
     { version: "test", trustProxyHops: 0 },
     {

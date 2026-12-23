@@ -506,6 +506,63 @@ describe("GitHubPoster", () => {
       externalId: "run-1",
     };
 
+    describe("a re-run (NIC-2114)", () => {
+      const repo = { owner: "acme", repo: "app" };
+
+      it("knows our check run and its suite from another app's", async () => {
+        const { api, poster: p } = live();
+        await p.completeCheckRun(PULL, decided);
+        Object.assign(api.runs[0] ?? {}, { check_suite: { id: 40 }, app: { id: 9 } });
+        expect(await p.isOurCheck(repo, sha, { checkRunId: 1 })).toBe(true);
+        expect(await p.isOurCheck(repo, sha, { checkSuiteId: 40 })).toBe(true);
+        expect(await p.isOurCheck(repo, sha, { checkRunId: 2 })).toBe(false);
+        expect(await p.isOurCheck(repo, sha, { checkSuiteId: 41 })).toBe(false);
+        // A workflow's check run with our name isn't ours.
+        const github = new GitHubClient({ token: async () => TOKEN, fetch: api.fetch });
+        const other = new GitHubPoster(github, { appId: 8 });
+        expect(await other.isOurCheck(repo, sha, { checkRunId: 1 })).toBe(false);
+      });
+
+      it("writes only the newest result again, as it was, with one note", async () => {
+        const { api, poster: p } = live();
+        await p.completeCheckRun(PULL, decided);
+        await p.startCheckRun(PULL, { ...start, externalId: "run-2" });
+        await p.closeCheckRun(PULL, { ...close, externalId: "run-2" });
+        const [older, newest] = api.runs;
+        if (older === undefined || newest === undefined) throw new Error("no check runs");
+        older.completed_at = "2026-12-01T00:00:00Z";
+        newest.completed_at = "2026-12-02T00:00:00Z";
+        const before = structuredClone(api.runs);
+        const text = newest.output.text ?? "";
+        expect(text).toContain(CLOSED_CHECK_MARKER);
+
+        expect(await p.restoreCheckRun(repo, sha)).toBe(newest.id);
+        expect(api.runs).toEqual(before);
+        await p.restoreCheckRun(repo, sha, "First.");
+        await p.restoreCheckRun(repo, sha, "Second.");
+        expect(api.runs[0]).toEqual(before[0]);
+        expect(newest).toMatchObject({
+          status: "completed",
+          conclusion: "failure",
+          completed_at: "2026-12-02T00:00:00Z",
+          output: { title: decided.title, summary: decided.summary },
+        });
+        expect(newest.output.text).toContain("**Re-run:** Second.");
+        expect(newest.output.text).not.toContain("First.");
+        expect(newest.output.text?.endsWith(text)).toBe(true);
+      });
+
+      it("leaves the check alone while a review is queued or running on the commit", async () => {
+        const { api, poster: p } = live();
+        // Also one that started before the newest result.
+        await p.startCheckRun(PULL, start);
+        await p.completeCheckRun(PULL, { ...decided, externalId: "run-2" });
+        const before = structuredClone(api.runs);
+        expect(await p.restoreCheckRun(repo, sha, "Note.")).toBeUndefined();
+        expect(api.runs).toEqual(before);
+      });
+    });
+
     it("starts the run's check run in progress, and its decision completes that same run", async () => {
       const { api, poster: p } = live();
       await p.startCheckRun(PULL, start);

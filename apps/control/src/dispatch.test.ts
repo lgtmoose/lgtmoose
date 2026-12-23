@@ -6,7 +6,12 @@ import {
 import type { SendMessageCommand } from "@aws-sdk/client-sqs";
 import type { InstallationLifecycleJob } from "@lgtmoose/core";
 import { describe, expect, it, vi } from "vitest";
-import { executionArnOf, sfnExecutions, sqsDeadLetter } from "./dispatch-aws.js";
+import {
+  executionArnOf,
+  sfnExecutions,
+  sqsConversationQueue,
+  sqsDeadLetter,
+} from "./dispatch-aws.js";
 import { added, asksFor, type Carried } from "./job.js";
 import {
   PUSH_DEBOUNCE_SECONDS,
@@ -2506,6 +2511,66 @@ describe("dispatch: a full review waiting for CI on a reviewed head (NIC-1684)",
     must(f.executions.get(nameOf(NEW, "d-ci-1"))).status = "SUCCEEDED";
     expect(await dispatch(f.deps, checks("d-ci-3"))).toMatchObject({ action: "ignored" });
     expect(f.executions.has(nameOf(NEW, "d-ci-3"))).toBe(false);
+  });
+});
+
+describe("dispatch: a check's re-run (NIC-2114)", () => {
+  it("forwards it to the conversation queue, and starts nothing itself", async () => {
+    const f = fakeDeps();
+    const rerun = {
+      kind: "check_rerun" as const,
+      deliveryId: "d-rerun",
+      installationId: 7,
+      repo: "acme/shop",
+      sha: NEW,
+      checkRunId: 5,
+      actor: "dev",
+      receivedAt: T3,
+    };
+    const sent: unknown[] = [];
+    f.deps.conversation = { send: async (forwarded) => void sent.push(forwarded) };
+    const parsed = parseQueuedJob(JSON.stringify(rerun));
+    expect(await dispatch(f.deps, parsed)).toEqual({ action: "forwarded" });
+    expect(sent).toEqual([rerun]);
+    expect(f.executions.size).toBe(0);
+  });
+
+  it.each(["review", "full_review"] as const)(
+    "runs one %s for a press GitHub sends twice, or as a check run and a suite",
+    async (requested) => {
+      const f = fakeDeps();
+      await dispatch(f.deps, job());
+      must(f.executions.get(executionName("acme/shop", 12, NEW))).status = "FAILED";
+      const asked = (deliveryId: string) =>
+        dispatch(f.deps, job({ kind: "pr_updated", requested, deliveryId }));
+      expect(await asked("command-rerun-a-12")).toMatchObject({ action: "retried" });
+      const running = f.executions.size;
+      await asked("command-rerun-a-12");
+      expect(await asked("command-rerun-b-12")).toMatchObject({ action: "duplicate" });
+      expect(f.executions.size).toBe(running);
+    },
+  );
+
+  it("goes on the conversation queue in its commit's group", async () => {
+    const groups: unknown[] = [];
+    const client = {
+      send: async (command: { input: { MessageGroupId?: string } }) =>
+        groups.push(command.input.MessageGroupId),
+    };
+    const queue = sqsConversationQueue(
+      client as unknown as Parameters<typeof sqsConversationQueue>[0],
+      "q",
+    );
+    await queue.send({
+      kind: "check_rerun",
+      deliveryId: "d-rerun",
+      installationId: 7,
+      repo: "acme/shop",
+      sha: NEW,
+      actor: "dev",
+      receivedAt: T3,
+    });
+    expect(groups).toEqual([NEW]);
   });
 });
 

@@ -3,6 +3,7 @@ import type { LabelClient } from "@lgtmoose/summary";
 import {
   ANNOTATIONS_PER_REQUEST,
   CHECK_NAME,
+  TEXT_LIMIT,
   CLOSED_AS_POSTED_MARKER,
   CLOSED_CHECK_MARKER,
   annotationPages,
@@ -195,6 +196,8 @@ interface ListedCheckRun {
   external_id?: string | null;
   status?: string | null;
   conclusion?: string | null;
+  completed_at?: string | null;
+  check_suite?: { id?: number } | null;
   /** The App that created it. */
   app?: { id?: number } | null;
   output?: {
@@ -215,6 +218,25 @@ const SHOWN_AGAIN: ReadonlySet<string> = new Set<CheckConclusion>([
   "neutral",
   "action_required",
 ]);
+
+/** The conclusions an App may write: not `stale` or `startup_failure`, which only GitHub sets. */
+const WRITABLE: ReadonlySet<string> = new Set([
+  ...SHOWN_AGAIN,
+  "cancelled",
+  "skipped",
+  "timed_out",
+]);
+
+type RepoRef = Pick<PullRef, "owner" | "repo">;
+
+/** A check run or a check suite someone asked GitHub to run again (NIC-2114). */
+export interface RerequestedCheck {
+  checkRunId?: number;
+  checkSuiteId?: number;
+}
+
+/** Around the note `restoreCheckRun` adds, so the next one replaces it. */
+const RERUN_NOTE = /<!-- lgtmoose:rerun -->[\s\S]*?<!-- \/lgtmoose:rerun -->\n*/g;
 
 /** Whether `closeCheckRun` completed a listed check run: it holds no decision. */
 function closedWithoutDecision(run: ListedCheckRun): boolean {
@@ -560,7 +582,7 @@ export class GitHubPoster implements Poster {
   }
 
   private async updateCheckRun(
-    pull: PullRef,
+    pull: RepoRef,
     id: number,
     fields: Record<string, unknown>,
   ): Promise<number> {
@@ -570,6 +592,54 @@ export class GitHubPoster implements Poster {
       fields,
     );
     return updated.id;
+  }
+
+  /** Whether the check run or suite someone asked to run again on the commit is ours (NIC-2114). */
+  async isOurCheck(repo: RepoRef, headSha: string, asked: RerequestedCheck): Promise<boolean> {
+    return (await this.checkRuns(repo, headSha)).some(
+      (run) =>
+        (asked.checkRunId !== undefined && run.id === asked.checkRunId) ||
+        (asked.checkSuiteId !== undefined && run.check_suite?.id === asked.checkSuiteId),
+    );
+  }
+
+  /**
+   * Writes the commit's LGTMoose result again after a "Re-run" (NIC-2114): GitHub sets the check
+   * suite back to queued and leaves it to the App to update its check run. Only the newest of our
+   * check runs, with its own conclusion and completion time, so an older one never becomes the
+   * commit's latest result. Nothing while one is queued or in progress: its run completes it.
+   * `note` says why no review started, above the text the check run has. Returns the ID of the
+   * check run it wrote, if any.
+   */
+  async restoreCheckRun(
+    repo: RepoRef,
+    headSha: string,
+    note?: string,
+  ): Promise<number | undefined> {
+    const runs = await this.checkRuns(repo, headSha);
+    if (runs.some(isOpen)) return undefined;
+    const newest = runs.sort((a, b) => b.id - a.id)[0];
+    if (newest === undefined || !WRITABLE.has(newest.conclusion ?? "")) return undefined;
+    const text = (newest.output?.text ?? "").replace(RERUN_NOTE, "");
+    const noted = `<!-- lgtmoose:rerun -->\n**Re-run:** ${note}\n<!-- /lgtmoose:rerun -->\n\n${text}`;
+    return this.updateCheckRun(repo, newest.id, {
+      status: "completed",
+      conclusion: newest.conclusion,
+      ...(typeof newest.completed_at === "string" ? { completed_at: newest.completed_at } : {}),
+      // Never cut the text it has: a marker at its end says what the check run holds.
+      ...(note === undefined || noted.length > TEXT_LIMIT
+        ? {}
+        : {
+            output: checkOutput(
+              {
+                title: newest.output?.title ?? CHECK_NAME,
+                summary: newest.output?.summary ?? "",
+                text: noted,
+              },
+              [],
+            ),
+          }),
+    });
   }
 
   async upsertQueuedCheckRun(pull: PullRef, input: QueuedCheckRunInput): Promise<number> {
@@ -691,7 +761,7 @@ export class GitHubPoster implements Poster {
    * create a check run with our name and any external ID (its token has `checks: write`), so
    * neither says the run is ours. Without the App's ID (tests, local runs) the name decides.
    */
-  private async checkRuns(pull: PullRef, headSha: string): Promise<ListedCheckRun[]> {
+  private async checkRuns(pull: RepoRef, headSha: string): Promise<ListedCheckRun[]> {
     // `filter=all`: by default GitHub lists only the latest run of each name.
     const name = encodeURIComponent(CHECK_NAME);
     const runs = await this.github.list<ListedCheckRun>(

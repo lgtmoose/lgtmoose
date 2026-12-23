@@ -9,7 +9,7 @@ export const ANNOTATIONS_PER_REQUEST = 50;
 
 /** GitHub's limits on check-run output fields. */
 const SUMMARY_LIMIT = 65_535;
-const TEXT_LIMIT = 65_535;
+export const TEXT_LIMIT = 65_535;
 const ANNOTATION_TITLE_LIMIT = 255;
 const ANNOTATION_MESSAGE_LIMIT = 64 * 1024 - 1;
 

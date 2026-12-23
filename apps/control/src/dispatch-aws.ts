@@ -93,7 +93,8 @@ export function sqsDeadLetter(
 
 /**
  * Forwards comment jobs to the conversation queue (FIFO): in the PR's message group, so a PR's
- * comments are handled in order, and deduplicated on the delivery ID.
+ * comments are handled in order, and deduplicated on the delivery ID. A check's re-run names no
+ * PR: its group is its commit.
  */
 export function sqsConversationQueue(
   client: Pick<SQSClient, "send">,
@@ -105,7 +106,7 @@ export function sqsConversationQueue(
         new SendMessageCommand({
           QueueUrl: queueUrl,
           MessageBody: JSON.stringify(job),
-          MessageGroupId: reviewJobGroupId(job),
+          MessageGroupId: job.kind === "check_rerun" ? job.sha : reviewJobGroupId(job),
           MessageDeduplicationId: job.deliveryId,
         }),
       );

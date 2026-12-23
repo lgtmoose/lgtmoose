@@ -5,10 +5,12 @@ import {
   commitStatusGroupId,
   installationGroupId,
   isInstallationLifecycleJob,
+  isCheckRerun,
   isReviewJobKind,
   reviewJobGroupId,
   toCommitStatus,
   toInstallationJob,
+  toCheckRerun,
   toReviewJob,
   type ReviewJob,
 } from "./review-job.js";
@@ -752,5 +754,44 @@ describe("toInstallationJob", () => {
         { ...options, allowedOrgs: [], cloudInstallations: true },
       ),
     ).toEqual({ ignored: "payload is missing the repository, installation, PR or sender" });
+  });
+});
+
+describe("toCheckRerun (NIC-2114)", () => {
+  const event = (over: Record<string, unknown> = {}) => ({
+    action: "rerequested",
+    check_run: { id: 5, head_sha: head, pull_requests: [] },
+    repository,
+    installation,
+    sender: { login: "dev", type: "User" },
+    ...over,
+  });
+
+  it("is only the rerequested action of a check run or suite", () => {
+    expect(isCheckRerun("check_run", event())).toBe(true);
+    expect(isCheckRerun("check_suite", event())).toBe(true);
+    expect(isCheckRerun("check_run", event({ action: "completed" }))).toBe(false);
+    expect(isCheckRerun("pull_request", event())).toBe(false);
+  });
+
+  it("marks a bot, and refuses an owner that isn't allowed or a payload without its check", () => {
+    const bot = event({ sender: { login: "ci[bot]", type: "Bot" } });
+    expect(toCheckRerun("check_run", bot, options)).toMatchObject({
+      kind: "check_rerun",
+      sha: head,
+      checkRunId: 5,
+      actor: "ci[bot]",
+      botActor: true,
+    });
+    expect(toCheckRerun("check_run", event(), { ...options, allowedOrgs: ["other"] })).toEqual({
+      ignored: `owner not allowed: ${repository.owner.login}`,
+    });
+    expect(toCheckRerun("check_suite", event(), options)).toMatchObject({
+      ignored: expect.stringContaining("missing"),
+    });
+    const short = event({ check_run: { id: 5, head_sha: "abc" } });
+    expect(toCheckRerun("check_run", short, options)).toEqual({
+      ignored: "check SHA is not a commit",
+    });
   });
 });

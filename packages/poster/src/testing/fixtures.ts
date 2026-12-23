@@ -80,6 +80,8 @@ export interface FakeCheckRun {
   external_id: string | null;
   status: string;
   conclusion: string | null;
+  completed_at?: string;
+  check_suite?: { id: number };
   output: { title?: string; summary?: string; text?: string; annotations_count: number };
 }
 
@@ -102,6 +104,7 @@ export function fakeCheckRunsApi(): { fetch: typeof fetch; runs: FakeCheckRun[] 
       run.conclusion = body.conclusion;
       run.status = "completed";
     }
+    if (typeof body.completed_at === "string") run.completed_at = body.completed_at;
     if (run.status !== "completed") run.conclusion = null;
     if (typeof body.external_id === "string") run.external_id = body.external_id;
     if (output !== undefined) {
