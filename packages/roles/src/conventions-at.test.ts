@@ -349,7 +349,7 @@ describe("readReviewConventionsAt", () => {
     expect(omitted).toHaveLength(105);
   });
 
-  it("reads .cursor/rules after the root files when more files match than the limit", async () => {
+  it("reads the root files before .cursor/rules when more files match than the limit", async () => {
     const rules = Array.from({ length: 21 }, (_, i) => `.cursor/rules/${10 + i}.mdc`);
     const sha = await commit({
       ...Object.fromEntries(rules.map((path, i) => [path, `Rule ${i}.`])),
@@ -365,6 +365,17 @@ describe("readReviewConventionsAt", () => {
     ]);
     expect(copies).toEqual(["AGENTS.md"]);
     expect(omitted).toEqual(rules.slice(18));
+  });
+
+  it("keeps .cursor/rules before a repository's own globs when more files match than the limit", async () => {
+    const docs = Array.from({ length: 21 }, (_, i) => `docs/${10 + i}.md`);
+    const rules = [".cursor/rules/a.mdc", ".cursor/rules/b.mdc"];
+    const paths = [...docs, ...rules, "AGENTS.md"];
+    const sha = await commit(Object.fromEntries(paths.map((path) => [path, `Only ${path}.`])));
+    const globs = [".cursor/rules/*.mdc", "AGENTS.md", "docs/**/*.md"];
+    const { shared, omitted } = await readReviewConventionsAt(repo, sha, ["a.ts"], globs);
+    expect(shared.map((file) => file.path)).toEqual(["AGENTS.md", ...rules, ...docs.slice(0, 17)]);
+    expect(omitted).toEqual(docs.slice(17));
   });
 
   it("keeps the order by path at the limit, and one file more changes it", async () => {

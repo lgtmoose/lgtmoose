@@ -40,7 +40,7 @@ describe("readConventionFiles", () => {
     ]);
   });
 
-  it("reads .cursor/rules after the root files only when more files match than the limit", async () => {
+  it("reads the root files before .cursor/rules only when more files match than the limit", async () => {
     await writeFile(join(checkout, "AGENTS.md"), "Agents.");
     await writeFile(join(checkout, "CLAUDE.md"), "Claude.");
     for (const name of ["a", "b"]) {

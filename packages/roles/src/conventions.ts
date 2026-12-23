@@ -246,9 +246,11 @@ export function byCodeUnit(a: string, b: string): number {
 /** The convention file written for reviews alone. */
 const REVIEW_FILE = "REVIEW.md";
 
+/** The default files at a path of their own rather than a glob, such as `AGENTS.md`. */
+const NAMED_FILES = new Set<string>(DEFAULT_CONVENTIONS.filter((glob) => !glob.includes("*")));
+
 /** Folders that can hold many rule files. */
 const RULE_FOLDERS = /^\.(?:claude\/rules|github\/instructions)\//;
-const CURSOR_RULES = /^\.cursor\/rules\//;
 
 /**
  * The order convention files are read in: a root `REVIEW.md`, then the rest by path, with the
@@ -256,17 +258,17 @@ const CURSOR_RULES = /^\.cursor\/rules\//;
  * `REVIEW.md` would be last of the defaults, and `.claude/rules/` files would come before
  * `AGENTS.md` and `CLAUDE.md`.
  *
- * With `overLimit`, when more files match the globs than the file limit allows, `.cursor/rules/`
- * files come after the rest too, just before `RULE_FOLDERS`, so they can't push out `AGENTS.md`
- * and `CLAUDE.md`. Every match counts, before front matter or copies are looked at. Otherwise the
- * order stays by path: no file is left out for the count, and an earlier `AGENTS.md` could hide
- * a near copy in `.cursor/rules/` that has lines of its own.
+ * With `overLimit`, when more files match the globs than the file limit allows, the other
+ * `NAMED_FILES` come right after `REVIEW.md`, so many `.cursor/rules/` files can't push them out.
+ * Every match counts, before front matter or copies are looked at. Otherwise the order stays by
+ * path: no file is left out for the count, and an earlier `AGENTS.md` could hide a near copy in
+ * `.cursor/rules/` that has lines of its own.
  */
 function byReadOrder(overLimit: boolean): (a: string, b: string) => number {
   const rank = (path: string): number => {
     if (path === REVIEW_FILE) return 0;
     if (RULE_FOLDERS.test(path)) return 3;
-    return overLimit && CURSOR_RULES.test(path) ? 2 : 1;
+    return overLimit && NAMED_FILES.has(path) ? 1 : 2;
   };
   return (a, b) => rank(a) - rank(b) || byCodeUnit(a, b);
 }

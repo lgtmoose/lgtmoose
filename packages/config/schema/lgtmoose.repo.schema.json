@@ -23,7 +23,7 @@
         ".claude/rules/**/*.md",
         ".github/instructions/**/*.instructions.md"
       ],
-      "description": "Files of team conventions the reviewer reads, as globs. A REVIEW.md at the root is read first and files in .claude/rules/ and .github/instructions/ last, so the limits on convention files cut those before the others. When more than 20 files match, those in .cursor/rules/ come after the others too, just before those two folders. With the default list, reviews also read REVIEW.md, AGENTS.md and CLAUDE.md in the directories above the changed files; set any other list and only its globs are read. A file whose front matter names globs (globs, paths or applyTo) goes only to the batches with a matching file.",
+      "description": "Files of team conventions the reviewer reads, as globs. A REVIEW.md at the root is read first and files in .claude/rules/ and .github/instructions/ last, so the limits on convention files cut those before the others. When more than 20 files match, the root AGENTS.md, CLAUDE.md and .github/copilot-instructions.md are read right after REVIEW.md. With the default list, reviews also read REVIEW.md, AGENTS.md and CLAUDE.md in the directories above the changed files; set any other list and only its globs are read. A file whose front matter names globs (globs, paths or applyTo) goes only to the batches with a matching file.",
       "type": "array",
       "items": {
         "type": "string",
