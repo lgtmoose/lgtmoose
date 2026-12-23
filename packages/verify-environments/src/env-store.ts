@@ -277,7 +277,9 @@ export async function storeSecret(
     try {
       await client.send(new TagResourceCommand({ SecretId: name, Tags: tags }));
     } catch (tagError) {
-      // The values are stored: only `list` reads the tags.
+      // The values are stored, but the tags are the old ones until this is run again: `list`
+      // shows the old names, and `loginNames` gives the planner the old sign-in names, so a
+      // scenario can fill from a variable that's gone (`env_missing`).
       throw failed(`tagging ${name} (its values are stored; run this again)`, tagError);
     }
     return { outcome };
