@@ -1,0 +1,1 @@
+CREATE INDEX "dispatched_executions_head_idx" ON "dispatched_executions" USING btree ("tenant_id","repo","head_sha");
