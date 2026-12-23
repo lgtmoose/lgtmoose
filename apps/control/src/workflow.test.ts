@@ -10840,6 +10840,68 @@ function liveCheckRuns(h: ReturnType<typeof harness>) {
   return { runs, live, calls };
 }
 
+describe("an invalid repo config on the base (NIC-2112)", () => {
+  const BASE = "gaet:\n  approve: false\n";
+
+  async function failedReview(
+    config: string,
+    headConfig = config,
+    job: Parameters<typeof prepare>[1] = JOB,
+  ) {
+    const h = harness({ config });
+    const github = h.deps.github.bind(h.deps);
+    h.deps.github = async (installationId) => {
+      const real = await github(installationId);
+      const fileAt = async (_target: unknown, sha: string) =>
+        sha === headSha ? headConfig : config;
+      return { ...real, reader: { ...real.reader, fileAt } };
+    };
+    const { runs } = liveCheckRuns(h);
+    // Prepare's first attempt and its retry.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await expect(prepare(h.deps, job, EXECUTION, SETTINGS)).rejects.toThrow();
+    }
+    await runCommand(
+      h.deps,
+      { command: "fail", executionArn: EXECUTION, error: "Lgtmoose.PrepareFailed" },
+      { ...SETTINGS, shadow: false },
+    );
+    return runs;
+  }
+
+  it("names the config error in the failed check", async () => {
+    const runs = await failedReview(BASE);
+    expect(runs).toMatchObject([
+      { conclusion: "action_required", output: { title: "Review failed: invalid config" } },
+    ]);
+    const summary = runs[0]?.output.summary ?? "";
+    expect(summary).toContain("`gaet`: unknown key");
+    expect(summary).toContain("base branch");
+    // The pull request has the same copy: nothing more to say about it.
+    expect(summary).not.toContain("this pull request's branch");
+  });
+
+  it("names one the YAML parser gives up on without a parse error", async () => {
+    const runs = await failedReview("skip: *nowhere\n");
+    expect(runs[0]?.output.summary).toContain("can't be read as YAML");
+    expect(runs[0]?.output.summary).not.toContain("nowhere");
+  });
+
+  it("says whether the copy on a pull request that changes it is valid", async () => {
+    const fixes = await failedReview(BASE, "gate:\n  approve: false\n");
+    expect(fixes[0]?.output.summary).toContain("The copy on this pull request's branch is valid");
+    expect(fixes[0]?.conclusion).toBe("action_required");
+
+    const still = await failedReview(BASE, "gate:\n  aprove: false\n");
+    expect(still[0]?.output.summary).toContain("is invalid too");
+    expect(still[0]?.output.summary).toContain("`gate.aprove`: unknown key");
+  });
+
+  it("starts no check run for a run beside another one on the head", async () => {
+    expect(await failedReview(BASE, BASE, { ...JOB, conversationOnly: true })).toEqual([]);
+  });
+});
+
 describe("the check run while a review runs (NIC-1755)", () => {
   const PULL = { owner: "acme", repo: "shop", pull: 7 };
   const exec = (n: number) => `${EXECUTION}-${n}`;

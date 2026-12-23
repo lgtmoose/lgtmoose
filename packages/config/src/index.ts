@@ -25,7 +25,7 @@ export {
   errorName,
   isScheduledForDeletion,
 } from "./aws-errors.js";
-export { ConfigError, type ConfigIssue } from "./errors.js";
+export { ConfigError, formatPath, type ConfigIssue } from "./errors.js";
 export { PAYERS, payerOf, type Payer, type PayerKey } from "./payer.js";
 export {
   TIER_PRICE_FAMILIES,
@@ -163,6 +163,7 @@ export {
   parseRepoConfig,
   parseDeclineList,
   parseRepoConfigYaml,
+  yamlKeyLine,
   parseVerifyRunsBlock,
   repoConfigSchema,
   statusLabels,

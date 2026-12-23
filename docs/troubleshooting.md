@@ -20,7 +20,8 @@ Check these in order:
 2. **The PR is one LGTMoose ignores.** The gateway drops drafts, PRs opened by bots, PRs labelled `skip-lgtmoose`, and repositories whose owner isn't in `allowedOrgs`.
 3. **The PR is paused.** Someone ran `@lgtmoose pause`. `@lgtmoose resume` (write access) starts automatic reviews again; `@lgtmoose review` runs one anyway.
 4. **The webhook didn't arrive.** In the GitHub App's settings, under Advanced, check recent deliveries. `deploy` points the webhook at the gateway; run it again if the URL is wrong. The reconciler queues reviews that a missed webhook lost, for PRs updated within `reconcileLookbackHours` (24 by default).
-5. **A job failed.** Jobs that fail for good go to a dead-letter queue, which raises the `DeadLetterAlarm` in `Lgtmoose-Api` (webhook jobs) or the `ConversationDeadLetterAlarm` in `Lgtmoose-Workflow` (comments). The Step Functions console shows each review's execution and the step that failed.
+5. **The repo config is invalid.** An invalid `.lgtmoose.yaml` on the base branch fails every review of a PR into it. The `LGTMoose` check names the bad keys. Fix the file on the base branch: LGTMoose can't review the PR that fixes it, so a person has to merge that one. See the [configuration reference](configuration.md#lgtmooseyaml-per-repository).
+6. **A job failed.** Jobs that fail for good go to a dead-letter queue, which raises the `DeadLetterAlarm` in `Lgtmoose-Api` (webhook jobs) or the `ConversationDeadLetterAlarm` in `Lgtmoose-Workflow` (comments). The Step Functions console shows each review's execution and the step that failed.
 
 ## A review that doesn't approve
 
