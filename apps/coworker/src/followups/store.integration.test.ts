@@ -92,6 +92,7 @@ describe.skipIf(adminUrl === undefined)("the follow-ups store on Postgres (NIC-1
     const store = createFollowUpStore(pool);
     await createChannelPauses(pool).turnOn("C1", "U-admin");
     await store.turnOn("C1");
+    await store.announced("C1", now);
     expect(await store.offer("C1", "1.0", now)).toBe(true);
     expect(await store.offer("C1", "1.0", now)).toBe(false);
     for (let i = 1; i < OFFERS_PER_DAY; i += 1) {
@@ -99,6 +100,15 @@ describe.skipIf(adminUrl === undefined)("the follow-ups store on Postgres (NIC-1
       expect(await store.offer("C1", `2.${String(i)}`, now)).toBe(true);
     }
     expect(await store.claim(later(10 * CHECK_EVERY_MS))).toBeUndefined();
+    // Turned off and on, it is claimed to be told so, then waits for the day as before (NIC-2139).
+    await store.turnOff("C1");
+    await store.turnOn("C1");
+    expect(await store.claim(later(11 * CHECK_EVERY_MS))).toEqual({
+      channelId: "C1",
+      announcedAt: undefined,
+    });
+    await store.announced("C1", now);
+    expect(await store.claim(later(12 * CHECK_EVERY_MS))).toBeUndefined();
     expect(await store.claim(later(24 * 60 * 60_000))).toBeDefined();
 
     expect(await pruneFollowUpOffers(pool, { now: later(OFFER_RETENTION_MS) })).toBe(0);

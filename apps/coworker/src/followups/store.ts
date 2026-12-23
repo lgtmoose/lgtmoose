@@ -31,7 +31,7 @@ export interface FollowUpStore {
   /**
    * Claims one channel to read: the kill switch is off, follow-ups are on, the coworker is on and not paused there, no pass
    * claimed it in the last `CHECK_EVERY_MS`, and it has had fewer than `OFFERS_PER_DAY` offers in
-   * the last day. Two passes never claim the same channel at once.
+   * the last day or hasn't been told that they are on. Two passes never claim the same channel at once.
    */
   claim(now: Date): Promise<FollowUpChannel | undefined>;
   /** Records when the channel was told follow-ups are on: the time of that message. */
@@ -75,8 +75,9 @@ export function createFollowUpStore(pool: pg.Pool): FollowUpStore {
            join coworker_channel_states s on s.channel_id = f.channel_id
            where ${NOT_PAUSED} and s.enabled_at is not null and s.paused_at is null
              and (f.checked_at is null or f.checked_at <= $2)
-             and (select count(*) from coworker_followup_offers o
-                  where o.channel_id = f.channel_id and o.offered_at > $3) < $4
+             and (f.announced_at is null
+                  or (select count(*) from coworker_followup_offers o
+                      where o.channel_id = f.channel_id and o.offered_at > $3) < $4)
            order by f.checked_at nulls first, f.channel_id
            limit 1 for update of f skip locked
          )
