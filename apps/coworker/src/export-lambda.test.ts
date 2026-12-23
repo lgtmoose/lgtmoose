@@ -628,7 +628,7 @@ describe("a person's export and forget (NIC-1698)", () => {
     expect(unknown).toContain("I've forgotten user id U0GONE:");
     expect(unknown).toContain("• deleted their sign-ins to 1 custom source.");
     expect(forgetText("U0GONE", nothing, "unknown")).toContain(
-      "I found no tool calls, spend rows, privacy notice, source sign-ins or routines under it, so nothing changed",
+      "I found no tool calls, spend rows, privacy notice, source sign-ins, held writes or routines under it, so nothing changed",
     );
   });
 

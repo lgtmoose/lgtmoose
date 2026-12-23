@@ -526,7 +526,7 @@ function turnView(
  * The outcomes the gateway records only after it matched the name to a tool offered to the run.
  * Every other outcome can be recorded before that, with the name the model sent.
  */
-const MATCHED_TOOL_OUTCOMES = new Set(["ok", "invalid-arguments"]);
+const MATCHED_TOOL_OUTCOMES = new Set(["ok", "invalid-arguments", "held-for-approval"]);
 
 /** The label for a call whose tool the gateway didn't match: its name is the model's own text. */
 export const UNOFFERED_TOOL = "(name not shown: not matched to an offered tool)";

@@ -351,6 +351,13 @@ describe("review round 1 fixes (NIC-1867)", () => {
           resultBytes: null,
         },
         { runId: "r1", tool: "github__search", outcome: "ok", at: at("11:59:06"), resultBytes: 10 },
+        {
+          runId: "r1",
+          tool: "linear__save_issue",
+          outcome: "held-for-approval",
+          at: at("11:59:07"),
+          resultBytes: null,
+        },
       ],
     };
     const view = assembleLive(rows, NOW, OPTIONS);
@@ -359,6 +366,7 @@ describe("review round 1 fixes (NIC-1867)", () => {
       UNOFFERED_TOOL,
       UNOFFERED_TOOL,
       "github__search",
+      "linear__save_issue",
     ]);
     expect(liveHtml(view, undefined)).not.toContain("the customer list");
     expect(liveHtml(view, undefined)).not.toContain("made up");
