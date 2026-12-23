@@ -113,6 +113,8 @@ export interface PriorityQueuePort {
     prNumber: number;
     reason: string;
     keepHeadSha?: string;
+    /** Leaves what a command queued for this head (NIC-2122). */
+    keepCommandsAt?: string;
   }): Promise<PriorityQueueRow[]>;
 }
 
@@ -467,6 +469,7 @@ export function drizzlePriorityQueuePort(
         prNumber: input.prNumber,
         reason: input.reason,
         ...(input.keepHeadSha === undefined ? {} : { keepHeadSha: input.keepHeadSha }),
+        ...(input.keepCommandsAt === undefined ? {} : { keepCommandsAt: input.keepCommandsAt }),
         now: clock(),
       });
       if (canceled.length > 0 && options.onCanceled !== undefined) {
