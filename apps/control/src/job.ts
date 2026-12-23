@@ -278,9 +278,9 @@ export function carrying<T extends WorkflowJob>(job: T, carried: Carried): T {
 
 /**
  * The event time of a job no webhook sent: older than any of the PR's events. The dispatcher takes
- * a review asked for then as a late command: it runs on the PR's newest recorded head, and never
- * stops or outdates a push's review. For a verify run's decision (NIC-1396) and onboarding's
- * sample review (NIC-2150).
+ * a review asked for then as a late command: it runs on the PR's newest recorded head and never
+ * stops the review of a newer one. A full review may take the place of a push's run still waiting
+ * on that head. For a verify run's decision (NIC-1396) and onboarding's sample review (NIC-2150).
  */
 export const BEFORE_ANY_EVENT = new Date(0).toISOString();
 
