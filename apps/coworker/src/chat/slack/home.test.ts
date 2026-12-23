@@ -41,7 +41,7 @@ describe("the App Home view (NIC-1887)", () => {
     expect(all[0]).toContain("How to ask me");
     expect(all).toContain(base.privacyText);
     expect(all).toContain(
-      "*acme*: connected. I read it as you when you ask me something. To disconnect, run `/coworker disconnect acme`.",
+      "*acme*: signed in. When you ask me something, I try to read it as you. If I've told you to connect again, use the button here. To disconnect, run `/coworker disconnect acme`.",
     );
     // A name is escaped, so it can't become a mention or a link.
     expect(all).toContain(

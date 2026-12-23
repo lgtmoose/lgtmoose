@@ -69,7 +69,7 @@ export function homeView(content: HomeContent): Record<string, unknown> {
         text: {
           type: "mrkdwn",
           text: source.connected
-            ? `*${name}*: connected. I read it as you when you ask me something. To disconnect, run \`/coworker disconnect ${name}\`.`
+            ? `*${name}*: signed in. When you ask me something, I try to read it as you. If I've told you to connect again, use the button here. To disconnect, run \`/coworker disconnect ${name}\`.`
             : `*${name}*: not connected. I can't read it for you until you connect it.`,
         },
         accessory: {
