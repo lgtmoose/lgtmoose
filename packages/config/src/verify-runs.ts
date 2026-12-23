@@ -461,7 +461,8 @@ function checkReadyHost(
       ctx.addIssue({
         code: "custom",
         path: [...path, "ready", "url"],
-        message: `the ready URL's host must be localhost or listed in hosts, not ${host}`,
+        // Never the host: these messages are shown on a pull request's own copy (NIC-2121).
+        message: "the ready URL's host must be localhost or listed in hosts",
       });
     }
   }
@@ -578,7 +579,7 @@ export const verifyAppsBlockSchema = z
         ctx.addIssue({
           code: "custom",
           path: ["apps", index, "name"],
-          message: `app names are unique: ${app.name} is listed twice`,
+          message: "app names are unique",
         });
       }
       seen.add(app.name);

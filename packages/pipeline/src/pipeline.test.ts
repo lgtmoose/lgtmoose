@@ -1933,6 +1933,33 @@ describe("prepareReview and finishReview with earlier runs", () => {
       }
     }, 60_000);
 
+    it("keeps an ignored block's finding apart from the file's (NIC-2121)", async () => {
+      const file = "gaet: 1\n";
+      const decline = "decline:\n  blocking: []\n";
+      const verify = "verify:\n  port: 1\n";
+      const { report } = await review(file + decline);
+      // Findings of one category could be merged when they're this close.
+      expect(report.inline).toMatchObject([
+        { line: 1, rule_category: "repo_config" },
+        { line: 3, rule_category: "repo_config_blocks" },
+      ]);
+      expect(report.decision.counts.should_fix).toBe(2);
+      const [ofFile, ofBlock] = report.posted;
+      if (ofFile === undefined || ofBlock === undefined) throw new Error("expected two findings");
+      // As stored before NIC-2121.
+      expect(ofFile.fingerprint).toBe("fp1:a08d452cc46867de1a50b69076e69181");
+
+      const printsWith = async (yaml: string, closed: typeof report.posted) =>
+        (await review(yaml, { closed })).report.posted.map(({ fingerprint }) => fingerprint);
+      expect(await printsWith(`# a\n${file}${decline}`, [ofFile])).toEqual([ofBlock.fingerprint]);
+      expect(await printsWith(`# b\n${file}${decline}`, [ofBlock])).toEqual([ofFile.fingerprint]);
+      expect(await printsWith(`# c\n${file}${decline}`, [ofFile, ofBlock])).toEqual([]);
+      // A problem in the other block is a new finding.
+      const both = await printsWith(file + decline + verify, [ofFile, ofBlock]);
+      expect(both).toHaveLength(1);
+      expect(both).not.toContain(ofBlock.fingerprint);
+    });
+
     it("raises another syntax error after one was closed", async () => {
       const top = "labels:\n  changes: needs-work\nskip:\n";
       const [closed] = (await review(`${top}  - "a/**\n`)).report.posted;

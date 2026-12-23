@@ -1,4 +1,11 @@
-import { ConfigError, formatPath, parseRepoConfigYaml, yamlKeyLine } from "@lgtmoose/config";
+import {
+  ConfigError,
+  formatPath,
+  parseDeclineList,
+  parseRepoConfigYaml,
+  parseVerifyRunsBlock,
+  yamlKeyLine,
+} from "@lgtmoose/config";
 import type { Finding } from "@lgtmoose/core";
 import { hasTextAtHead, type FileDiff } from "@lgtmoose/git";
 import { redactSensitive } from "@lgtmoose/learnings";
@@ -38,10 +45,13 @@ function safeKey(path: readonly PropertyKey[]): string {
   return codeText(redactSensitive(formatPath(path)).text.slice(0, MAX_KEY));
 }
 
-/** Why `parseRepoConfigYaml` refuses this text; empty when it doesn't. */
-function configProblems(text: string | undefined): ConfigProblem[] {
+/** Why `parse` refuses this text; empty when it doesn't. */
+function configProblems(
+  text: string | undefined,
+  parse: (text: string | undefined) => unknown = parseRepoConfigYaml,
+): ConfigProblem[] {
   try {
-    parseRepoConfigYaml(text);
+    parse(text);
     return [];
   } catch (error) {
     // Too many aliases, an unknown one or too much nesting: thrown as other errors.
@@ -62,6 +72,16 @@ function configProblems(text: string | undefined): ConfigProblem[] {
 }
 
 /**
+ * The problems in the `verify` and `decline` blocks, which `parseRepoConfigYaml` ignores (NIC-2121).
+ * A file that can't be read at all is left to `configProblems`, which says so.
+ */
+function blockProblems(text: string): ConfigProblem[] {
+  return [parseVerifyRunsBlock, parseDeclineList]
+    .flatMap((parse) => configProblems(text, parse))
+    .filter(({ path }) => path !== undefined);
+}
+
+/**
  * The first problems, as a list. `escape` is for text that goes to GitHub as it is: a finding's
  * body is escaped when its comment is written.
  */
@@ -77,24 +97,32 @@ function problemList(problems: readonly ConfigProblem[], escape = (text: string)
 }
 
 /**
- * The finding's own category: the reviewer's findings are never merged into it, or it into them,
- * which would lose the problems its fingerprint is made of.
+ * The check's two findings: `file` when every review would fail, `blocks` when only the `verify` or
+ * `decline` block is ignored. Each has its own category: the reviewer's findings and the other
+ * one are never merged into it, or it into them, which would lose the problems its fingerprint is
+ * made of. Stored findings are recognised by the category and how the title opens, so don't
+ * change either.
  */
-const CONFIG_CATEGORY = "repo_config";
-/** How its title opens. Stored findings are recognised by it, so don't change it. */
-const TITLE_START = `This \`${REPO_CONFIG_PATH}\` is invalid: `;
+const KINDS = {
+  file: { category: "repo_config", title: `This \`${REPO_CONFIG_PATH}\` is invalid: ` },
+  blocks: {
+    category: "repo_config_blocks",
+    title: `This \`${REPO_CONFIG_PATH}\` has a block that's ignored: `,
+  },
+} as const;
 
 /**
- * The problems the check's finding lists, for its fingerprint: its cited line can't tell two bad
- * keys apart, since a fingerprint ignores names. Read from the body, which is stored, so a new
- * finding and a stored one give the same. Two problems that read the same still match, such as
+ * The problems one of the check's findings lists, for its fingerprint: its cited line can't tell
+ * two bad keys apart, since a fingerprint ignores names. Read from the body, which is stored, so a
+ * new finding and a stored one give the same. Two problems that read the same still match, such as
  * `can't be read as YAML` twice, and a syntax error whose line number changes is a new one.
  * Undefined for any other finding.
  */
 export function configFindingProblems(finding: Finding): string | undefined {
-  if (finding.rule_category !== CONFIG_CATEGORY || !finding.title.startsWith(TITLE_START)) {
-    return undefined;
-  }
+  const ours = Object.values(KINDS).some(
+    ({ category, title }) => finding.rule_category === category && finding.title.startsWith(title),
+  );
+  if (!ours) return undefined;
   const list = finding.body.split("\n\n").find((part) => part.startsWith("- "));
   return list?.split("\n").sort().join("\n");
 }
@@ -103,20 +131,66 @@ export function configFindingProblems(finding: Finding): string | undefined {
 const VERSION_NOTE =
   "This is what the version of LGTMoose running here accepts: if a newer version added a key, upgrade LGTMoose before using it.";
 
+/** What an invalid block's finding says is lost, by the block's key. */
+const IGNORED_BLOCKS: Record<string, string> = {
+  verify: "With this copy on the base branch, no verify run starts.",
+  decline:
+    "With this copy on the default branch, nobody can decline a blocking finding on their own pull request.",
+};
+
+interface CheckedConfig {
+  finding: Finding;
+  inline: boolean;
+}
+
 /**
- * The finding on the pull request's own copy, when it changes the file and `text`, its text at
- * head, is invalid. It's on an added line, as the credential detector's are: the first listed bad
- * key's that was added, else the first added line. A fix that doesn't touch that line, such as
- * adding a missing key, leaves it to the recheck to close. A change that only deletes lines has no
- * added line: it's then on the bad key's line, outside the diff.
+ * The findings on the pull request's own copy, when it changes the file and `text`, its text at
+ * head, is invalid: at most one of each kind, so closing one never hides the other. An invalid
+ * block is raised whether or not this change broke it: nothing else mentions it unasked. It's
+ * should-fix too, though reviews still work: merged, the block does nothing, and a nit can be
+ * dropped by `gate.nit_cap` and doesn't hold approval.
  */
-export function checkChangedConfig(
+export function checkChangedConfig(file: FileDiff, text: string): CheckedConfig[] {
+  if (!hasTextAtHead(file) || text.length > MAX_CHECKED_CONFIG) return [];
+  const checked: CheckedConfig[] = [];
+  const problems = configProblems(text);
+  if (problems.length > 0) {
+    checked.push(
+      configFinding(file, text, problems, "file", {
+        before: `LGTMoose can't use this copy of \`${REPO_CONFIG_PATH}\`:`,
+        after:
+          "This review used the base branch's config, so nothing here was applied. Once this copy is on the base branch, every review of a pull request into it fails until it's fixed.",
+      }),
+    );
+  }
+  const ignored = blockProblems(text);
+  if (ignored.length > 0) {
+    const names = Object.keys(IGNORED_BLOCKS).filter((name) =>
+      ignored.some(({ path }) => path?.[0] === name),
+    );
+    checked.push(
+      configFinding(file, text, ignored, "blocks", {
+        before: `LGTMoose can't use the ${names.map((name) => `\`${name}\``).join(" and ")} ${names.length === 1 ? "block" : "blocks"} in this copy of \`${REPO_CONFIG_PATH}\`:`,
+        after: `This review used the base branch's config, so nothing here was applied. An invalid \`verify\` or \`decline\` block doesn't fail reviews: all of it is ignored, its valid keys too, until it's fixed. ${names.map((name) => IGNORED_BLOCKS[name]).join(" ")}`,
+      }),
+    );
+  }
+  return checked;
+}
+
+/**
+ * The finding that lists `problems`. It's on an added line, as the credential detector's are: the
+ * first listed bad key's that was added, else the first added line. A fix that doesn't touch that
+ * line, such as adding a missing key, leaves it to the recheck to close. A change that only deletes
+ * lines has no added line: it's then on the bad key's line, outside the diff.
+ */
+function configFinding(
   file: FileDiff,
   text: string,
-): { finding: Finding; inline: boolean } | undefined {
-  if (!hasTextAtHead(file) || text.length > MAX_CHECKED_CONFIG) return undefined;
-  const problems = configProblems(text);
-  if (problems.length === 0) return undefined;
+  problems: readonly ConfigProblem[],
+  kind: keyof typeof KINDS,
+  says: { before: string; after: string },
+): CheckedConfig {
   const added = file.hunks.flatMap((hunk) =>
     hunk.lines.flatMap((line) =>
       line.kind === "add" && line.newLine !== undefined ? [line.newLine] : [],
@@ -133,13 +207,13 @@ export function checkChangedConfig(
   return {
     inline: line !== undefined,
     finding: {
-      rule_category: CONFIG_CATEGORY,
+      rule_category: KINDS[kind].category,
       severity: "should_fix",
       path: file.path,
       line: line ?? named?.line ?? 1,
       side: "RIGHT",
-      title: `${TITLE_START}${named?.key ? `\`${named.key}\`` : "the file as a whole"}`,
-      body: `LGTMoose can't use this copy of \`${REPO_CONFIG_PATH}\`:\n\n${problemList(problems)}\n\nThis review used the base branch's config, so nothing here was applied. Once this copy is on the base branch, every review of a pull request into it fails until it's fixed. ${VERSION_NOTE}`,
+      title: `${KINDS[kind].title}${named?.key ? `\`${named.key}\`` : "the file as a whole"}`,
+      body: `${says.before}\n\n${problemList(problems)}\n\n${says.after} ${VERSION_NOTE}`,
       evidence: "(not shown: values in the config aren't repeated)",
     },
   };
