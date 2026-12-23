@@ -1781,6 +1781,19 @@ async function prepareRun(
   const target = jobTarget(job);
   const github = await deps.github(job.installationId);
   const pr = await github.reader.pull(target);
+  // A push to a draft starts nothing, so no other execution reviews a head newer than the job's: a
+  // review someone asked for takes it (NIC-2154). Not one resumed after its wait for CI, which was
+  // for its own head, nor one that only decides again on a reviewed head: an `override` or a verify
+  // run never starts a review of commits nobody asked about.
+  if (
+    pr.draft === true &&
+    (job.requested === "review" || job.requested === "full_review") &&
+    job.kind !== "pr_checks" &&
+    job.claimsOnly !== true &&
+    job.verifySettled !== true
+  ) {
+    job = { ...job, headSha: pr.headSha };
+  }
   const run = await deps.runs.startRun({
     installationId: job.installationId,
     repo: job.repo,
