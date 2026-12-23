@@ -494,7 +494,10 @@ async function answer(
     const text = [outcome.text, notice]
       .filter((part) => part !== undefined && part !== "")
       .join("\n\n");
-    plan = planReply({ ...context, text, labels: outcome.labels, audience });
+    // A turn that wrote nothing has only the notice or the empty reply, both fixed text that holds
+    // nothing the turn read, so the thread gets it, not a DM called an answer (NIC-2230).
+    const labels = outcome.text === "" ? [] : outcome.labels;
+    plan = planReply({ ...context, text, labels, audience });
     await deliver(plan, deps.poster, replaceWorking, where, account, {
       thread: (first) => {
         begun = first;
