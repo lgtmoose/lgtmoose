@@ -11,7 +11,7 @@ import {
  */
 export interface UnlinkedFinding {
   id: string;
-  /** Open or outdated: only those are linked. Closed ones only keep a place from being linked. */
+  /** Open or outdated, and not yet tried: only those are linked. The rest only keep a place. */
   tracked: boolean;
   /** The review its run posted (`review_runs.review_id`). */
   reviewId: number;
@@ -39,9 +39,10 @@ export interface RelinkPorts {
   bot(): Promise<string | undefined>;
   /**
    * Stores each link on a finding that still has no comment ID, when no finding on the PR has
-   * that comment already. Returns how many it stored.
+   * that comment already. Returns how many it stored. The `tried` findings still without one
+   * aren't tried again for that review (NIC-1821), unless it's so new its comments may be late.
    */
-  link(links: readonly CommentLink[]): Promise<number>;
+  link(links: readonly CommentLink[], tried: readonly string[]): Promise<number>;
 }
 
 const placeKey = (place: { reviewId: number; path: string; side: string; line: number }) =>
@@ -53,7 +54,7 @@ const placeKey = (place: { reviewId: number; path: string; side: string; line: n
  * finding's path, side and line, matched as the poster matches them (`matchReviewComments`). A
  * place is left alone when it isn't one finding's and one comment's: two findings saved there
  * (one went in the review's body, say), or two comments. Returns how many it linked. A failed
- * read throws before anything is stored.
+ * read throws before anything is stored, so the next call tries again.
  */
 export async function relinkFindings(ports: RelinkPorts): Promise<number> {
   const unlinked = await ports.unlinked();
@@ -73,11 +74,11 @@ export async function relinkFindings(ports: RelinkPorts): Promise<number> {
       findingsAt.get(placeKey(finding))?.length === 1 &&
       commentsAt.get(placeKey(finding))?.length === 1,
   );
-  if (wanted.length === 0) return 0;
   const ids = matchReviewComments(ours, wanted);
   const links = wanted.flatMap((finding, i) => {
     const commentId = ids[i];
     return commentId === undefined ? [] : [{ findingId: finding.id, commentId }];
   });
-  return links.length === 0 ? 0 : ports.link(links);
+  const tried = unlinked.filter((finding) => finding.tracked).map((finding) => finding.id);
+  return ports.link(links, tried);
 }

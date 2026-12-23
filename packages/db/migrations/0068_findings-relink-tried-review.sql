@@ -1,0 +1,1 @@
+ALTER TABLE "findings" ADD COLUMN "relink_tried_review_id" bigint;

@@ -1247,7 +1247,7 @@ export function drizzleFindingStore(
       });
     },
     unlinkedFindings: (pullRequestId) => unlinkedFindings(db, tenantId, { id: pullRequestId }),
-    linkComments: (links) => linkFindingComments(db, tenantId, links),
+    linkComments: (links, tried) => linkFindingComments(db, tenantId, links, tried),
     markOutdated: (ids, sha) => moveStatus(ids, "open", "outdated", "outdated", sha),
     reopen: (ids, sha) => moveStatus(ids, "outdated", "open", "raised", sha),
     async syncThreads(pullRequestId, threads, sha) {

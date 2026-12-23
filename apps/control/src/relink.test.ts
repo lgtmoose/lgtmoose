@@ -35,6 +35,7 @@ function relink(
   bot: string | undefined = BOT,
 ) {
   const links: CommentLink[] = [];
+  const tried: string[] = [];
   const reads: string[] = [];
   const run = relinkFindings({
     unlinked: async () => findings,
@@ -44,12 +45,13 @@ function relink(
       return comments;
     },
     bot: async () => bot,
-    link: async (linked) => {
+    link: async (linked, looked) => {
       links.push(...linked);
+      tried.push(...looked);
       return linked.length;
     },
   });
-  return { run, links, reads };
+  return { run, links, tried, reads };
 }
 
 describe("relinkFindings", () => {
@@ -119,5 +121,23 @@ describe("relinkFindings", () => {
     const r = relink([unlinked()], "fail");
     await expect(r.run).rejects.toThrow("502");
     expect(r.links).toEqual([]);
+    expect(r.tried).toEqual([]);
+  });
+
+  // NIC-1821
+  it("hands over the open findings it tried, with or without a comment, once the list is read", async () => {
+    const r = relink(
+      [
+        unlinked(),
+        unlinked({ id: "in-body", line: 40 }),
+        unlinked({ id: "closed", line: 50, tracked: false }),
+      ],
+      [comment(900)],
+    );
+    expect(await r.run).toBe(1);
+    expect(r.tried).toEqual(["f-1", "in-body"]);
+    const none = relink([unlinked({ id: "in-body" })], []);
+    expect(await none.run).toBe(0);
+    expect(none.tried).toEqual(["in-body"]);
   });
 });
