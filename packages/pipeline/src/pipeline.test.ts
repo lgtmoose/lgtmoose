@@ -2762,6 +2762,79 @@ describe("prepareReview and finishReview with earlier runs", () => {
     expect(report.decision.counts).toMatchObject({ blocking: 0, nit: 1 });
   });
 
+  describe("with a reply on the finding's line", () => {
+    const OWN = "moose-bot[bot]";
+    const root: PullComment = {
+      id: 4242,
+      author: OWN,
+      body: "🔵 **Nit** · `correctness`\n\n**Loop skips the last item**\n\nThe bound drops the last item from the total.",
+      path: "src/total.ts",
+      line: 3,
+      side: "RIGHT",
+    };
+    const reply = (
+      author: string,
+      body = "Price can be undefined here. Nothing sets a default.",
+    ) => ({
+      ...root,
+      id: 4243,
+      inReplyTo: 4242,
+      author,
+      body,
+    });
+    /** Another problem than the root's, worded as the reply is. */
+    const other = finding({ title: "Price can be undefined", body: "No default for price." });
+
+    /** A review through prepare and post's finish, with these comments read from GitHub. */
+    async function review(comments: PullComment[], raised: Finding, ownLogin?: string) {
+      const { repo } = await setUp();
+      const prepared = await prepareReview(
+        { github: { pull: async () => pull(), comments: async () => comments }, progress() {} },
+        OPTIONS.target,
+        repo,
+        pull(),
+        ownLogin === undefined ? {} : { ownLogin },
+      );
+      return finishReview(
+        repo,
+        prepared,
+        [{ index: 0, findings: [raised], transcriptKeys: [] }],
+        headSha,
+      );
+    }
+
+    it("posts a new finding worded like our own reply", async () => {
+      const report = await review([root, reply(OWN)], other, OWN);
+      expect(report.dropped).toEqual([]);
+      expect(report.inline).toEqual([other]);
+      expect(report.decision.event).toBe("REQUEST_CHANGES");
+    });
+
+    it("posts a new finding when our own reply names nothing", async () => {
+      // No key nouns, so as a known finding it would match any problem on the same code.
+      const report = await review([root, reply(OWN, "It does.")], other, OWN);
+      expect(report.inline).toEqual([other]);
+    });
+
+    it("still drops what our own finding comment raised", async () => {
+      const report = await review([root, reply(OWN)], finding(), OWN);
+      expect(report.dropped).toEqual([{ finding: finding(), reason: "duplicate" }]);
+      expect(report.inline).toEqual([]);
+    });
+
+    it("still drops a problem a person or another bot raised in a reply", async () => {
+      for (const author of ["alice", "other[bot]"]) {
+        const report = await review([root, reply(author)], other, OWN);
+        expect(report.dropped).toEqual([{ finding: other, reason: "duplicate" }]);
+      }
+    });
+
+    it("keeps every reply known when our login isn't", async () => {
+      const report = await review([root, reply(OWN)], other);
+      expect(report.dropped).toEqual([{ finding: other, reason: "duplicate" }]);
+    });
+  });
+
   it("matches a re-raise to an earlier finding through our own comment on it, by its ID", async () => {
     const { repo, prepare } = await setUp();
     // Over lines 1-3; our comment on it (ID 4242) sits at line 3 alone.
