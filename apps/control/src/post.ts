@@ -479,6 +479,11 @@ interface PostProgress {
   labelTarget?: string;
   /** The label its decision calls for, saved before its first write to GitHub. */
   decisionLabel?: string;
+  /**
+   * What its decision leaves on the PR (`decidedNow` in `postRun`), saved before its review: a
+   * full review the approval gate waits for is covered only by one that decided the same.
+   */
+  decided?: string;
   /** How many annotations its check run is to have, saved before creating it. */
   checkRunAnnotations?: number;
   /** The review it posted, by GitHub ID (none in shadow mode). */
@@ -522,6 +527,7 @@ const postProgressSchema = z.object({
   labelTarget: z.string().optional(),
   /** The label its decision calls for, saved before its first write to GitHub. */
   decisionLabel: z.string().optional(),
+  decided: z.string().optional(),
   checkRunAnnotations: z.number().int().nonnegative().optional(),
   reviewId: z.number().int().positive().optional(),
   quiet: z.boolean().optional(),
@@ -601,6 +607,16 @@ export function coveringReviews(
   const incomplete = reviews.filter((review) => review.marker.endsWith(":incomplete"));
   return [...done, ...(complete ? [] : incomplete)];
 }
+
+/** Reasons that only say a finding is still open: it's there, or nothing decided otherwise. */
+const STILL_OPEN_REASONS: ReadonlySet<FindingBlocker["reason"]> = new Set([
+  "new",
+  "still_present",
+  "no_related_change",
+  "recheck_limit",
+  "recheck_failed",
+  "not_rechecked",
+] as const);
 
 /** The state GitHub gives a review posted with each event. */
 const REVIEW_STATES: Record<ReviewDecision["event"], string> = {
@@ -3189,6 +3205,19 @@ async function postRun(
     progress.labelTarget = target;
     await save();
   };
+  /**
+   * All that this run's decision shows: GitHub's review state alone is the same for a COMMENT
+   * that passes the check, one that's neutral and one that asks a person to look.
+   */
+  const decidedNow = JSON.stringify([
+    decision.event,
+    decision.label ?? null,
+    decision.conclusion ?? null,
+    report.held ?? null,
+    decision.holds,
+    decision.counts,
+    (settledChecks ?? []).map((check) => [check.name, check.result, check.effect]),
+  ]);
   /** The head's check run. This run holds the head, so it's this run's to write. */
   const annotations = annotationsFor([...report.inline, ...report.body]);
   /**
@@ -3201,10 +3230,12 @@ async function postRun(
     const checkRunAnnotations = decision.conclusion === undefined ? undefined : annotations.length;
     if (
       progress.decisionLabel === decision.label &&
+      progress.decided === decidedNow &&
       progress.checkRunAnnotations === checkRunAnnotations
     ) {
       return;
     }
+    progress.decided = decidedNow;
     if (decision.label === undefined) delete progress.decisionLabel;
     else progress.decisionLabel = decision.label;
     if (checkRunAnnotations === undefined) delete progress.checkRunAnnotations;
@@ -3281,19 +3312,45 @@ async function postRun(
     return listed !== undefined && (expected === undefined || listed.annotations === expected);
   };
   /**
+   * Whether this run has something to write that a covered run doesn't: a new, escalated,
+   * outdated or reopened finding, an answer to a reply, what the recheck closes or settles, or
+   * a new reason a finding stays open (`STILL_OPEN_REASONS` aside).
+   */
+  const hasNews = () => {
+    const { fixed = [], settledClaims = [], checkedClaims = [] } = recheckPlan?.writes ?? {};
+    const reasons = new Map(records.map((record) => [record.fingerprint, record.blocker]));
+    return (
+      fresh > 0 ||
+      report.escalated.length > 0 ||
+      outdated.length + reopened.length > 0 ||
+      (manifest.judgements ?? []).length > 0 ||
+      fixed.length + settledClaims.length + checkedClaims.length > 0 ||
+      blockers.some(({ fingerprint, blocker, carried }) => {
+        const known = reasons.get(fingerprint);
+        return (
+          carried !== true &&
+          !STILL_OPEN_REASONS.has(blocker.reason) &&
+          (blocker.reason !== known?.reason || blocker.detail !== known.detail)
+        );
+      })
+    );
+  };
+  /**
    * The review that covers the full review the approval gate waits for (NIC-1738), if any: our
-   * newest on the head, from a run that read it in full, in the state this run's decision would
-   * give (so the gate's outcome is on GitHub already), when this run raised nothing new. The
-   * gated review never does (NIC-1712): its run wasn't a full one.
+   * newest on the head, from a run that read it in full and decided the same (its review, check
+   * and label are what this run's would be), when this run has nothing to add. The gated review
+   * never does (NIC-1712): its run wasn't a full one.
    */
   const sameFullReview = async (): Promise<MarkedReview[]> => {
     const newest = (await headReviews()).at(-1);
-    return newest !== undefined &&
-      fresh === 0 &&
-      report.escalated.length === 0 &&
-      newest.marker.endsWith(":complete") &&
+    if (newest === undefined || hasNews()) return [];
+    const theirRun = markerRun(newest.marker);
+    return newest.marker.endsWith(":complete") &&
+      // Dismissed since, it no longer says it. Nor when a later run changed the label.
       newest.state === REVIEW_STATES[decision.event] &&
-      (await wasFullReview(deps.store, markerRun(newest.marker)))
+      run.statusLabel === decision.label &&
+      (await theirProgress(theirRun))?.decided === decidedNow &&
+      (await wasFullReview(deps.store, theirRun))
       ? [newest]
       : [];
   };
