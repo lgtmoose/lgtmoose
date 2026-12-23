@@ -4,13 +4,13 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   beginSignIn,
+  changedSettings,
   finishSignIn,
   freshGrants,
   needsRefresh,
   refreshGrant,
   registerSource,
   revokeGrant,
-  settingsChanged,
   SourceAuthError,
   SourceClientError,
   SourceUnansweredError,
@@ -291,28 +291,36 @@ describe("signing a person in", () => {
 describe("a source's sign-in settings (NIC-2241)", () => {
   const changedTo = async (before: FakeOptions, after: FakeOptions) => {
     const source = await registerSource(serverUrl, redirectUri, fakeServers(before).doFetch);
-    return settingsChanged(serverUrl, source, fakeServers(after).doFetch);
+    return changedSettings(serverUrl, source, fakeServers(after).doFetch);
   };
   const read = { resourceScopes: ["read", "offline_access"] };
 
   it("have changed when the source lists other scopes, a resource or other endpoints", async () => {
-    expect(await changedTo(read, { resourceScopes: ["read", "invoices"] })).toBe(true);
+    expect(await changedTo(read, { resourceScopes: ["read", "invoices"] })).toMatchObject({
+      scope: "read invoices",
+    });
+    const { doFetch, requests } = fakeServers(read);
+    const settings = { ...(await registerSource(serverUrl, redirectUri, doFetch)), scope: "x" };
+    requests.length = 0;
+    const again = await registerSource(serverUrl, redirectUri, doFetch, settings);
+    expect(again.scope).toBe("x");
+    expect(requests.map((r) => new URL(r.url).pathname)).toEqual(["/register"]);
     // As after a first connect while the resource metadata couldn't be read.
-    expect(await changedTo({ resource: null }, read)).toBe(true);
+    expect(await changedTo({ resource: null }, read)).toBeDefined();
     for (const endpoint of ["authorization_endpoint", "token_endpoint"]) {
       const metadata = { ...authMetadata, [endpoint]: "https://login.example.test/x" };
-      expect(await changedTo(read, { ...read, metadata })).toBe(true);
+      expect(await changedTo(read, { ...read, metadata })).toBeDefined();
     }
   });
 
   it("haven't when they are the same, in any order, or can't be read", async () => {
-    expect(await changedTo(read, read)).toBe(false);
-    expect(await changedTo(read, { resourceScopes: ["offline_access", "read"] })).toBe(false);
-    expect(await changedTo(read, { ...read, metadata: null })).toBe(false);
-    expect(await changedTo(read, { resource: null })).toBe(false);
+    expect(await changedTo(read, read)).toBeUndefined();
+    expect(await changedTo(read, { resourceScopes: ["offline_access", "read"] })).toBeUndefined();
+    expect(await changedTo(read, { ...read, metadata: null })).toBeUndefined();
+    expect(await changedTo(read, { resource: null })).toBeUndefined();
     const source = await registerSource(serverUrl, redirectUri, fakeServers(read).doFetch);
     const down = async () => Promise.reject(new TypeError("fetch failed"));
-    expect(await settingsChanged(serverUrl, source, down)).toBe(false);
+    expect(await changedSettings(serverUrl, source, down)).toBeUndefined();
   });
 });
 

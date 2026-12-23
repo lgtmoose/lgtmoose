@@ -186,24 +186,24 @@ async function readSettings(serverUrl: URL, fetchFn: Fetch): Promise<SignInSetti
 export const SETTINGS_TIMEOUT_MS = 5_000;
 
 /**
- * Whether the source now publishes other sign-in settings than its registration was made with
- * (NIC-2241): another authorization server, sign-in or token endpoint, resource or scopes. False
- * when they can't be read. So it is when a source that published resource metadata now seems not
- * to: the SDK reports metadata that failed to load the same way.
+ * The sign-in settings the source publishes now, when they differ from those its registration was
+ * made with (NIC-2241): another authorization server, sign-in or token endpoint, resource or
+ * scopes. Undefined when they are the same or can't be read. So it is when a source that published
+ * resource metadata now seems not to: the SDK reports metadata that failed to load the same way.
  */
-export async function settingsChanged(
+export async function changedSettings(
   serverUrl: URL,
   source: SourceClient,
   doFetch: Fetch = fetch,
-): Promise<boolean> {
+): Promise<SignInSettings | undefined> {
   const signal = AbortSignal.timeout(SETTINGS_TIMEOUT_MS);
   let now: SignInSettings;
   try {
     now = await readSettings(serverUrl, (input, init) => doFetch(input, { ...init, signal }));
   } catch {
-    return false;
+    return undefined;
   }
-  if (source.resource !== undefined && now.resource === undefined) return false;
+  if (source.resource !== undefined && now.resource === undefined) return undefined;
   const parts = (settings: SignInSettings) =>
     JSON.stringify([
       settings.authorizationServerUrl,
@@ -213,12 +213,12 @@ export async function settingsChanged(
       // A source may list the same scopes in another order.
       (settings.scope ?? "").split(" ").toSorted((a, b) => a.localeCompare(b)),
     ]);
-  return parts(source) !== parts(now);
+  return parts(source) === parts(now) ? undefined : now;
 }
 
 /**
  * Registers the coworker at the source's authorization server as a client (OAuth 2.0 Dynamic
- * Client Registration), for this redirect URI, with the settings the source publishes now.
+ * Client Registration), for this redirect URI, with `known` settings or those it publishes now.
  *
  * The coworker registers as a public client with PKCE when the server allows it, so it keeps no
  * client secret; otherwise it takes the credentials the server issues.
@@ -227,9 +227,10 @@ export async function registerSource(
   serverUrl: URL,
   redirectUri: string,
   doFetch: Fetch = fetch,
+  known?: SignInSettings,
 ): Promise<SourceClient> {
   const fetchFn = timed(doFetch);
-  const settings = await readSettings(serverUrl, fetchFn);
+  const settings = known ?? (await readSettings(serverUrl, fetchFn));
   const { metadata, scope } = settings;
   const methods = metadata.token_endpoint_auth_methods_supported;
   let client: OAuthClientInformationFull;

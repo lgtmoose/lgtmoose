@@ -8,13 +8,14 @@ export {
   OAUTH_TIMEOUT_MS,
   REFRESH_AHEAD_MS,
   refreshGrant,
+  changedSettings,
   registerSource,
-  settingsChanged,
   REVOKE_TIMEOUT_MS,
   revokeGrant,
   SourceAuthError,
   SourceClientError,
   SourceUnansweredError,
+  type SignInSettings,
   type SourceClient,
 } from "./oauth.js";
 export { grantKeyFrom, MIN_GRANT_SECRET_CHARS } from "./key.js";

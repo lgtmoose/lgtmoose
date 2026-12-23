@@ -82,7 +82,7 @@ function deps(overrides: Partial<ConnectDeps> = {}) {
       }),
     },
     register: vi.fn(async () => client("client-2")),
-    changed: vi.fn(async () => false),
+    changed: vi.fn(async () => undefined),
     finish: vi.fn(async () => GRANT),
   };
   return { deps: { ...base, ...overrides }, clients, stored };
@@ -263,13 +263,25 @@ describe("handleConnect", () => {
   });
 
   it("registers again when the source's sign-in settings changed (NIC-2241)", async () => {
-    const changed = vi.fn(async () => true);
+    const { authorizationServerUrl, metadata } = client("client-1");
+    const settings = { authorizationServerUrl, metadata, scope: "read invoices" };
+    const changed = vi.fn(async () => settings);
     const { deps: connect, clients } = deps({ changed });
     const { location } = await toSource(connect);
     expect(changed).toHaveBeenCalledWith(SERVER, client("client-1"));
-    expect(connect.register).toHaveBeenCalledTimes(1);
+    // With the settings just read: reading them again could fail.
+    expect(connect.register).toHaveBeenCalledExactlyOnceWith(SERVER, CALLBACK, settings);
     expect(clients.rows.get("acme")?.client.client.client_id).toBe("client-2");
     expect(location.searchParams.get("client_id")).toBe("client-2");
+
+    // A source that won't register it again still gets the sign-in that worked before.
+    const register = vi.fn(async () => {
+      throw new SourceAuthError("The source didn't register the coworker as a client.");
+    });
+    const refusing = deps({ changed, register });
+    const before = await toSource(refusing.deps);
+    expect(before.location.searchParams.get("client_id")).toBe("client-1");
+    expect(refusing.clients.put).not.toHaveBeenCalled();
   });
 
   it("registers again once the stored registration's client secret has expired (NIC-2068)", async () => {
