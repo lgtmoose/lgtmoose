@@ -764,6 +764,8 @@ export interface ControlDeps {
    * would have had (NIC-1125), since shadow findings have no thread to write it in.
    */
   shadow?: boolean;
+  /** The wait before a dismissal that failed for now is tried again (NIC-2203); 2 s by default. */
+  dismissalRetryMs?: number;
   /** Org-level default rule pack IDs persisted during onboarding (`NIC-1557`). */
   defaultRulepacks?: readonly string[];
   /** Tenant UUID scoping this control run (`DEFAULT_TENANT_ID` when self-hosted). */

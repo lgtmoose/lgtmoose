@@ -791,6 +791,7 @@ function harness(setup: Setup = {}) {
   const execution = { status: "RUNNING" as string | undefined };
   const heartbeats = { count: 0 };
   const deps: StepDeps = {
+    dismissalRetryMs: 1,
     executionStatus: async () => execution.status,
     taskArn: async () => undefined,
     taskStatus: async (arn) => tasks.get(arn) ?? "MISSING",
@@ -1609,6 +1610,46 @@ describe("dismissing our earlier request for changes (NIC-1744)", () => {
       expect(h.runs.runs.get(RUN_ID)?.status).toBe("succeeded");
     },
   );
+
+  // NIC-2203: a brief failure at GitHub would leave the old review until another run.
+  it("tries again after a brief failure, three times at most, and not after a refusal", async () => {
+    const attempts = async (...failures: Error[]) => {
+      let tries = 0;
+      const { h } = await postWith([finding({ severity: "should_fix" })], async () => {
+        const failure = failures[tries];
+        tries += 1;
+        if (failure !== undefined) throw failure;
+        return [5];
+      });
+      expect(h.runs.runs.get(RUN_ID)?.status).toBe("succeeded");
+      return { tries, logs: h.logs.filter((message) => message.includes("dismissed")) };
+    };
+    const answer = (status: number, rateLimited = false) =>
+      new GitHubError(status, undefined, "PUT", "/dismissals", rateLimited);
+    const refused = "our earlier request for changes not dismissed";
+    const again = `${refused}; trying again`;
+    const done = "dismissed our earlier request for changes";
+
+    // The list failed, then one dismissal did, timed out or rate limited; then it worked.
+    expect(await attempts(answer(502), new DismissalError([], 5, answer(403, true)))).toEqual({
+      tries: 3,
+      logs: [again, again, done],
+    });
+    expect(
+      await attempts(new DismissalError([], 5, new DOMException("timed out", "TimeoutError"))),
+    ).toEqual({ tries: 2, logs: [again, done] });
+    const down = new DismissalError([], 5, answer(503));
+    expect(await attempts(down, down, down, down)).toEqual({
+      tries: 3,
+      logs: [again, again, refused],
+    });
+    for (const status of [403, 404, 422]) {
+      expect(await attempts(new DismissalError([], 5, answer(status)))).toEqual({
+        tries: 1,
+        logs: [refused],
+      });
+    }
+  });
 
   // NIC-1858: the post step dies between its review and the dismissal.
   describe("when an earlier attempt posted the review and died before dismissing", () => {
@@ -10250,11 +10291,17 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
         });
         expect(h.runs.runs.get(held.prepared.runId)?.status).toBe("succeeded");
 
-        // Refused then, so it still stands: the next run posts no review, and tries again.
-        github.dismiss = async () => [101];
+        // Refused then, so it still stands: the next run posts no review, and tries again, twice
+        // when GitHub fails for now (NIC-2203).
+        const answers = [new GitHubError(502, undefined, "PUT", "/dismissals")];
+        github.dismiss = async () => {
+          const failure = answers.pop();
+          if (failure !== undefined) throw new DismissalError([], 101, failure);
+          return [101];
+        };
         await fixElsewhere();
         expect((await run(h, 3)).posted).toMatchObject({ event: "COMMENT", reviewed: false });
-        expect(calls.slice(3)).toEqual(["dismiss before 102"]);
+        expect(calls.slice(3)).toEqual(["dismiss before 102", "dismiss before 102"]);
         expect(h.logs).toContain("dismissed our earlier approval");
       });
 
