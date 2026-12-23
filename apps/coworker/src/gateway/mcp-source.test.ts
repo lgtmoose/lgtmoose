@@ -140,7 +140,7 @@ describe("connecting over Streamable HTTP", () => {
   /** Stateless by default; with a session id generator, one session at a time. */
   async function serve(
     sessionIds?: () => string,
-    { hangOnDelete = false, badOutputSchema = false, busyCalls = 0 } = {},
+    { hangOnDelete = false, badOutputSchema = false, busyCalls = 0, oddTools = [] as never[] } = {},
   ): Promise<{ url: URL; seen: { method: string; headers: IncomingHttpHeaders }[] }> {
     const seen: { method: string; headers: IncomingHttpHeaders }[] = [];
     let session: StreamableHTTPServerTransport | undefined;
@@ -193,6 +193,7 @@ describe("connecting over Streamable HTTP", () => {
                 inputSchema: { type: "object" },
                 outputSchema: { type: "object", properties: { a: { $ref: "#/definitions/A" } } },
               },
+              ...oddTools,
             ],
           }));
         }
@@ -304,6 +305,33 @@ describe("connecting over Streamable HTTP", () => {
       ["get_issue", true],
       ["broken", false],
     ]);
+  });
+
+  it("leaves out only the tools it can't read, and logs each name once (NIC-2240)", async () => {
+    const inputSchema = { type: "object" };
+    const oddTools = [
+      { name: "any_output", inputSchema, outputSchema: { anyOf: [inputSchema] } },
+      { name: "bad_input", inputSchema: { type: "object", properties: { a: true } } },
+      { name: "null_text", description: null, inputSchema },
+      { name: "a\nforged line", inputSchema: {} },
+      "not a tool",
+    ] as never[];
+    const { url } = await serve(undefined, { badOutputSchema: true, oddTools });
+    const source = createMcpSource({
+      name: "acme",
+      connect: () => connectHttp({ url, headers: {}, timeoutMs: 5000 }),
+      label: () => [],
+    });
+    const warned = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const names = async () => (await source.listTools(principal)).map((t) => t.name);
+    await expect(names()).resolves.toEqual(["get_issue", "broken", "any_output"]);
+    await expect(names()).resolves.toEqual(["get_issue", "broken", "any_output"]);
+    expect(warned.mock.calls.map(([, detail]) => detail as unknown)).toEqual([
+      { source: "acme", tool: "bad_input" },
+      { source: "acme", tool: "null_text" },
+      { source: "acme", tool: "(no name)" },
+    ]);
+    warned.mockRestore();
   });
 
   it("ends the server's session when it closes", async () => {

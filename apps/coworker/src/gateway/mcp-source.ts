@@ -3,7 +3,8 @@ import {
   StreamableHTTPClientTransport,
   StreamableHTTPError,
 } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { ErrorCode, ListToolsResultSchema, McpError } from "@modelcontextprotocol/sdk/types.js";
+import { ErrorCode, McpError, ToolSchema } from "@modelcontextprotocol/sdk/types.js";
+import { z } from "zod";
 
 import type { LabelledField, Principal, ToolDescriptor } from "../contracts/index.js";
 import type { ToolSource } from "./gateway.js";
@@ -33,6 +34,8 @@ export interface McpCallResult {
 export interface McpConnection {
   listTools(cursor: string | undefined): Promise<{
     readonly tools: readonly McpTool[];
+    /** The names of the page's tools that can't be read, "(no name)" for one without a usable name. */
+    readonly unreadable?: readonly string[] | undefined;
     readonly nextCursor?: string | undefined;
   }>;
   /**
@@ -67,8 +70,12 @@ export const MAX_TOOL_PAGES = 20;
  * the gateway refuses. A call the server answers with `isError` throws, so the gateway reports it
  * as `tool-failed`. A result is the server's `structuredContent` when it sends one, else its
  * `content` blocks, as `{ content }`.
+ *
+ * A tool that doesn't fit MCP's schema is left out, and its name logged once, so it doesn't hide
+ * the source's other tools (NIC-2240).
  */
 export function createMcpSource(config: McpSourceConfig): ToolSource {
+  const reported = new Set<string>();
   return {
     name: config.name,
 
@@ -79,6 +86,14 @@ export function createMcpSource(config: McpSourceConfig): ToolSource {
         for (let page = 0; page < MAX_TOOL_PAGES; page++) {
           const listed = await connection.listTools(cursor);
           tools.push(...listed.tools.map(describeTool));
+          for (const tool of listed.unreadable ?? []) {
+            if (reported.has(tool)) continue;
+            reported.add(tool);
+            console.warn("coworker: left out a tool whose description doesn't fit MCP's schema", {
+              source: config.name,
+              tool,
+            });
+          }
           cursor = listed.nextCursor;
           if (cursor === undefined || cursor === "") break;
         }
@@ -127,6 +142,19 @@ function describeTool(tool: McpTool): ToolDescriptor {
 export function isUnauthorized(error: unknown): boolean {
   return error instanceof StreamableHTTPError && error.code === 401;
 }
+
+/** The parts of a listed tool the gateway reads. What else the server sends isn't checked. */
+const ListedToolSchema = ToolSchema.pick({
+  name: true,
+  description: true,
+  inputSchema: true,
+  annotations: true,
+});
+const ListedPageSchema = z.object({
+  tools: z.array(z.unknown()),
+  nextCursor: z.string().optional(),
+});
+const ToolNameSchema = z.object({ name: z.string().regex(/^[\w.-]{1,128}$/) });
 
 export interface HttpConnectionOptions {
   /** The server's Streamable HTTP endpoint. */
@@ -177,13 +205,22 @@ export async function connectHttp(options: HttpConnectionOptions): Promise<McpCo
   }
   return {
     async listTools(cursor) {
-      // Sent as a plain request: the SDK's `listTools` also compiles each tool's `outputSchema`,
-      // which the gateway doesn't use, and one schema it can't compile would hide every tool.
-      return client.request(
+      // Sent as a plain request, and each tool checked alone: the SDK's `listTools` refuses the
+      // whole page for one tool that doesn't fit, or whose `outputSchema`, which the gateway
+      // doesn't use, it can't compile.
+      const page = await client.request(
         { method: "tools/list", params: cursor === undefined ? {} : { cursor } },
-        ListToolsResultSchema,
+        ListedPageSchema,
         request,
       );
+      const tools: McpTool[] = [];
+      const unreadable: string[] = [];
+      for (const listed of page.tools) {
+        const tool = ListedToolSchema.safeParse(listed);
+        if (tool.success) tools.push(tool.data);
+        else unreadable.push(ToolNameSchema.safeParse(listed).data?.name ?? "(no name)");
+      }
+      return { tools, unreadable, nextCursor: page.nextCursor };
     },
     async callTool(name, args, meta) {
       return (await client.callTool(
