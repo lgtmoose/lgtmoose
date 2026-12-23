@@ -637,6 +637,16 @@ describe("GitHubPoster", () => {
       expect(api.runs[4]).toMatchObject({ status: "completed", conclusion: "failure" });
     });
 
+    it("never shows a close that held no decision again: it's no review's result", async () => {
+      const { api, poster: p } = live();
+      const queue = { headSha: sha, title: "Queued", summary: "…" };
+      for (const conclusion of ["neutral", "action_required", "neutral"] as const) {
+        await p.upsertQueuedCheckRun(PULL, queue);
+        await p.closeCheckRun(PULL, { ...close, conclusion, queued: true });
+        expect(api.runs.at(-1)).toMatchObject({ status: "completed", conclusion });
+      }
+    });
+
     it("never shows a skipped run's result again: it says nothing about the head", async () => {
       const { api, poster: p } = live();
       await p.startCheckRun(PULL, { ...start, externalId: "run-0" });

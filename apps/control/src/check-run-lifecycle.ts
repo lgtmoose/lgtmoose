@@ -109,7 +109,7 @@ export async function startCheckRun(
 
 /**
  * What `gate.check_run` says at the PR's base, for a run that never started its own check run:
- * the PR can't change it. `required` when it can't be read.
+ * the PR's own changes can't alter it. `required` when it can't be read.
  */
 async function checkRunGate(
   reader: Pick<PullReader, "pull" | "fileAt"> | undefined,
