@@ -7,6 +7,7 @@ import {
   pullRequests,
   tenantPoolAllowances,
   tenants,
+  tryAcquirePoolDispatchSlot,
   upsertTenantPoolAllowance,
   withTenant,
   type Database,
@@ -590,6 +591,151 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
       });
       await enqueue(58, 3, "queued", sha);
       expect(await asked()).toBeUndefined();
+    });
+  });
+
+  describe("an execution that fails before it has a run (NIC-2092)", () => {
+    const TENANT_E = "66666666-6666-4666-8666-666666666666";
+    const TENANT_F = "77777777-7777-4777-8777-777777777777";
+    const now = () => new Date("2026-12-11T18:00:00Z");
+    const database = () => db as unknown as Database;
+    const head = "e".repeat(40);
+
+    beforeAll(async () => {
+      for (const [id, githubInstallationId, login] of [
+        [TENANT_E, 666, "echo"],
+        [TENANT_F, 667, "foxtrot"],
+      ] as const) {
+        await database()
+          .insert(tenants)
+          .values({ id, githubInstallationId, login, accountType: "Organization", plan: "pro" });
+        await upsertTenantPoolAllowance(database(), {
+          tenantId: id,
+          now: now(),
+          monthlyUnitsLimit: 20,
+          burstBucketCapacity: 10,
+          burstBucketAvailable: 10,
+          maxConcurrentRuns: 1,
+        });
+      }
+    });
+
+    /** Takes the tenant's slot and records the execution, or says why there's none. */
+    const take = async (tenantId: string, executionArn: string, bypassPoolAllowance = false) => {
+      const slot = await tryAcquirePoolDispatchSlot(database(), {
+        tenantId,
+        repo: "acme/app",
+        actor: "alice",
+        units: 1,
+        now: now(),
+        bypassPoolAllowance,
+      });
+      if (!slot.acquired) return slot.reason;
+      await drizzleDispatchStore(db, now, tenantId).record("acme/app", 60, {
+        executionArn,
+        headSha: head,
+        eventAt: now(),
+        poolReservedUnits: slot.reservedUnits,
+        poolOverageUnits: slot.overageReservedUnits,
+        poolBillingPeriod: slot.snapshot.billingPeriod,
+      });
+      return "taken";
+    };
+    const allowance = (tenantId: string) =>
+      withTenant(database(), tenantId, async (tx) => {
+        const [row] = await tx
+          .select()
+          .from(tenantPoolAllowances)
+          .where(eq(tenantPoolAllowances.tenantId, tenantId));
+        return {
+          reserved: Number(row?.monthlyUnitsReserved),
+          burst: Number(row?.burstBucketAvailable),
+        };
+      });
+    const startRun = (runs: ReturnType<typeof drizzleRunStore>, executionArn: string) =>
+      runs.startRun({
+        installationId: 666,
+        repo: "acme/app",
+        number: 60,
+        author: "alice",
+        headSha: head,
+        baseSha: "0".repeat(40),
+        executionArn,
+      });
+
+    it("frees its slot and its units once, however often it fails, in its tenant only", async () => {
+      const runs = drizzleRunStore(db, now, TENANT_E);
+      expect(await take(TENANT_E, "arn:early:1")).toBe("taken");
+      expect(await take(TENANT_F, "arn:other:1")).toBe("taken");
+      // Still preparing: it holds the only slot.
+      expect(await take(TENANT_E, "arn:early:2")).toBe("concurrency_full");
+
+      // Another tenant's failure path doesn't reach it.
+      await drizzleRunStore(db, now, TENANT_F).failRun("arn:early:1", "States.TaskFailed");
+      expect(await take(TENANT_E, "arn:early:2")).toBe("concurrency_full");
+
+      await Promise.all([
+        runs.failRun("arn:early:1", "States.TaskFailed"),
+        runs.failRun("arn:early:1", "States.TaskFailed"),
+      ]);
+      expect(await allowance(TENANT_E)).toEqual({ reserved: 0, burst: 10 });
+      expect(await take(TENANT_E, "arn:early:2")).toBe("taken");
+      expect(await take(TENANT_F, "arn:other:2")).toBe("concurrency_full");
+
+      // Late, once the next review has the slot: that one's units and slot stay its own.
+      await runs.failRun("arn:early:1", "States.TaskFailed");
+      expect(await allowance(TENANT_E)).toEqual({ reserved: 1, burst: 9 });
+      expect(await take(TENANT_E, "arn:early:3")).toBe("concurrency_full");
+
+      // The dispatcher still finds it until its execution ends, to take over what it was asked.
+      const unstopped = await drizzleDispatchStore(db, now, TENANT_E).unstopped("acme/app", 60);
+      expect(unstopped.map(({ executionArn }) => executionArn)).toContain("arn:early:1");
+      await runs.failRun("arn:early:2", "States.TaskFailed");
+    });
+
+    it("keeps the slot of a run that settled its units and hasn't ended", async () => {
+      const runs = drizzleRunStore(db, now, TENANT_E);
+      expect(await take(TENANT_E, "arn:posting")).toBe("taken");
+      const { runId } = await startRun(runs, "arn:posting");
+      await runs.recordBatchCredentials!(runId, []);
+      expect(await allowance(TENANT_E)).toMatchObject({ reserved: 0 });
+      expect(await take(TENANT_E, "arn:next")).toBe("concurrency_full");
+      await runs.failRun("arn:posting", "States.TaskFailed");
+      expect(await take(TENANT_E, "arn:next")).toBe("taken");
+      await runs.failRun("arn:next", "States.TaskFailed");
+    });
+
+    it("frees the slot of a review on the tenant's own keys, which reserves no units", async () => {
+      const runs = drizzleRunStore(db, now, TENANT_E);
+      expect(await take(TENANT_E, "arn:byo:1", true)).toBe("taken");
+      expect(await take(TENANT_E, "arn:byo:2", true)).toBe("concurrency_full");
+      await runs.failRun("arn:byo:1", "States.TaskFailed");
+      expect(await take(TENANT_E, "arn:byo:2", true)).toBe("taken");
+      await runs.failRun("arn:byo:2", "States.TaskFailed");
+    });
+
+    it("lets a later run on the head close the queue's check run", async () => {
+      const runs = drizzleRunStore(db, now, TENANT_E);
+      await withTenant(database(), TENANT_E, (tx) =>
+        tx.insert(priorityReviewQueue).values({
+          tenantId: TENANT_E,
+          lane: 3,
+          status: "dispatched",
+          installationId: 666,
+          repo: "acme/app",
+          prNumber: 60,
+          headSha: head,
+          actor: "alice",
+          deliveryId: "e-60",
+          jobPayload: {},
+        }),
+      );
+      expect(await take(TENANT_E, "arn:gone")).toBe("taken");
+      await runs.failRun("arn:gone", "States.TaskFailed");
+      expect(await take(TENANT_E, "arn:later")).toBe("taken");
+      const { runId } = await startRun(runs, "arn:later");
+      await runs.turnAwayRun(runId, "checks");
+      expect(await runs.headLeftByQueue?.({ runId })).toMatchObject({ pull: 60, headSha: head });
     });
   });
 

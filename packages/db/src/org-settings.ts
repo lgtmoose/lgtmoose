@@ -1,11 +1,12 @@
 import { getBillingPeriodKey } from "@lgtmoose/config";
-import { and, asc, eq, gt, isNull, or, sql } from "drizzle-orm";
+import { and, asc, eq, gt, isNull, sql } from "drizzle-orm";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 import { countActiveContributors } from "./contributors.js";
 import {
   DEFAULT_POOL_ALLOWANCES,
   PRIORITY_LANE_LABELS,
   computeQueueEtas,
+  executionActive,
   isWorkingDayUtc,
   nextBillingPeriodStartUtc,
   nextWorkingDayStartUtc,
@@ -645,7 +646,7 @@ export async function getTenantUsageHeadroomSnapshot<
               eq(dispatchedExecutions.tenantId, tenantId),
               isNull(dispatchedExecutions.stoppedAt),
               gt(dispatchedExecutions.createdAt, new Date(cutoff)),
-              or(isNull(reviewRuns.status), sql`${reviewRuns.status} in ('queued', 'running')`),
+              executionActive(),
             ),
           );
         activeRuns = activeRow?.count ?? 0;
