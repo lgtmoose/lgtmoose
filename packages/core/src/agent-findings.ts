@@ -133,6 +133,7 @@ export const runDecisionSchema = z.object({
         "incomplete",
         "prompt_injection",
         "approve_disabled",
+        "draft",
         "full_review_required",
         "human_approval_required",
       ]),

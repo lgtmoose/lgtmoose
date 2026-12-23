@@ -355,6 +355,7 @@ describe("drizzleReconcileStore.heldForFullReview", () => {
     | "prompt_injection"
     | "incomplete"
     | "approve_disabled"
+    | "draft"
     | "human_approval_required"
   )[];
 
@@ -444,6 +445,17 @@ describe("drizzleReconcileStore.heldForFullReview", () => {
       ]),
     );
     expect(await store.heldForFullReview?.("acme/held", [])).toEqual(new Map());
+  });
+
+  it("lists a PR whose newest decision is held as a draft, with its head (NIC-2113)", async () => {
+    const { start, succeed } = runsOf(runs);
+    await succeed(50, X, ["draft"]);
+    // A run still going has decided nothing.
+    await start(50, X);
+    await succeed(51, X, ["draft"]);
+    await succeed(51, X, []);
+    const held = await drizzleReconcileStore(db).heldAsDraft?.("acme/held", [50, 51]);
+    expect(held).toEqual(new Map([[50, X]]));
   });
 
   // NIC-1685: its run is `incremental` until it plans, so the execution says it was queued.

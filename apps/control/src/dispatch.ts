@@ -51,6 +51,9 @@ import type { PriorityQueueAdmissionResult, PriorityQueuePort } from "./priority
  * - A label added (`pr_labeled`) is handled like a push without the wait, also on a paused PR.
  *   Whether it starts a review is the repo's `review` config, which the prepare step reads (the
  *   dispatcher can't read GitHub): a head already reviewed, or being reviewed, is a duplicate.
+ * - A PR marked ready (`pr_ready`) whose head was reviewed, as a draft or before it became one, has
+ *   its decision made again, with no review batches (`verifySettled`), also on a paused PR: a draft's
+ *   approval is held until then (NIC-2113).
  * - Closing a PR stops the executions of jobs up to the close. A reopen with the same time as
  *   the close is taken as older: the PR stays closed.
  * - A paused PR (`@lgtmoose pause`) starts no review for a push, open or ready job; its event
@@ -728,6 +731,13 @@ async function review(
     (await deps.store.reviewed(job.repo, job.prNumber, job.headSha))
   ) {
     return { action: "ignored", reason: "a bot's label on a reviewed head" };
+  }
+  if (
+    job.kind === "pr_ready" &&
+    job.requested === undefined &&
+    (await deps.store.reviewed(job.repo, job.prNumber, job.headSha))
+  ) {
+    job = { ...job, requested: "review", claimsOnly: true, verifySettled: true };
   }
   await deps.store.advance(job.repo, job.prNumber, eventAt, false, job.headSha);
   if (!runsWhenPaused(job) && (await deps.store.paused(job.repo, job.prNumber))) {

@@ -365,6 +365,7 @@ const HELD_TEXT: Record<HoldReason, string> = {
   incomplete: "the review of this commit is incomplete",
   prompt_injection: "a prompt-injection attempt was flagged",
   approve_disabled: "approvals are turned off (`gate.approve: false`)",
+  draft: "LGTMoose never approves a draft, and decides again once it's marked ready for review",
   full_review_required: "a large PR is approved only after a full review of its head",
   human_approval_required: "LGTMoose leaves the approval to a person",
 };

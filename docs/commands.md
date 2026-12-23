@@ -71,7 +71,7 @@ Commands also work in the body of a submitted review (Comment, Approve or Reques
 
 ## When reviews run
 
-By default a PR is reviewed when it's opened, marked ready, or pushed to (each push waits `reviewDebounceSeconds`, a minute by default, so a burst of pushes is reviewed once). Drafts and PRs labelled `skip-lgtmoose` are never reviewed. A team whose PRs go through many work-in-progress pushes, or whose PRs are written by coding agents, can review only when a PR is ready instead, in `.lgtmoose.yaml`:
+By default a PR is reviewed when it's opened, marked ready, or pushed to (each push waits `reviewDebounceSeconds`, a minute by default, so a burst of pushes is reviewed once). PRs labelled `skip-lgtmoose` are never reviewed, and a draft only when someone asks ([Drafts](#drafts)). A team whose PRs go through many work-in-progress pushes, or whose PRs are written by coding agents, can review only when a PR is ready instead, in `.lgtmoose.yaml`:
 
 ```yaml
 review:
@@ -160,12 +160,19 @@ It applies to every run that decides: a first, incremental or full review, a fix
 | An open blocking finding                                        | REQUEST_CHANGES | `failure`                          |
 | An incomplete review or a flagged prompt injection              | COMMENT         | `action_required`                  |
 | An open should-fix finding                                      | COMMENT         | `neutral`                          |
+| A draft                                                         | COMMENT         | `action_required`                  |
 | A large pull request whose head no full review has read         | COMMENT         | `action_required`                  |
 | `gate.human_approval`                                           | COMMENT         | `neutral`                          |
 | `gate.approve: false` (the approved label, not the pending one) | COMMENT         | `success`                          |
 | None of these                                                   | APPROVE         | `success`                          |
 
 A large pull request that also matches `gate.human_approval` waits for its full review first; when that comes out clean, a person approves. The summary names `gate.human_approval` only when it's what kept the run from approving.
+
+### Drafts
+
+Opening a draft, pushing to it, labelling it or its CI finishing starts nothing. Comments do: every command and reply works as on any other PR, with the same access checks, so `@lgtmoose review` reviews a draft. A review that waits for CI starts once CI passes. A push during a review or its wait isn't reviewed: ask again.
+
+LGTMoose never approves a draft. A clean review is a COMMENT, and the check waits. When the PR is marked ready, a commit that was already reviewed has its decision made again, without a new review and also while the PR is paused; any other gets its normal review. If GitHub's webhook is lost, or the PR is marked ready just as a review posts, the reconciler does it on its next run. An approval given before a PR was turned into a draft isn't withdrawn.
 
 ### Our request for changes after a comment
 
@@ -321,11 +328,11 @@ pnpm lgtmoose findings ack <id> declined --reason "The note is kept by the calle
 pnpm lgtmoose findings acme/shop#42 --gate
 ```
 
-| Exit | When                                                                                                                                                                                                                                                                                                                                                    |
-| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 0    | The latest decision approves, at the pull request's head.                                                                                                                                                                                                                                                                                               |
-| 2    | At the head, blocking or should-fix findings hold it: fix or answer them, push, and wait for the next review.                                                                                                                                                                                                                                           |
-| 1    | Anything else: no decision yet, a decision on an older commit (the review of the latest push hasn't decided yet), a review that didn't finish with no finding to fix, one in shadow mode, or one that doesn't approve with no finding to fix (a possible prompt injection, or `gate.human_approval`, needs a person). A command that fails exits 1 too. |
+| Exit | When                                                                                                                                                                                                                                                                                                                                                                                      |
+| ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0    | The latest decision approves, at the pull request's head.                                                                                                                                                                                                                                                                                                                                 |
+| 2    | At the head, blocking or should-fix findings hold it: fix or answer them, push, and wait for the next review.                                                                                                                                                                                                                                                                             |
+| 1    | Anything else: no decision yet, a decision on an older commit (the review of the latest push hasn't decided yet), a review that didn't finish with no finding to fix, one in shadow mode, or one that doesn't approve with no finding to fix (a possible prompt injection, or `gate.human_approval`, needs a person; a draft waits to be marked ready). A command that fails exits 1 too. |
 
 No decision, and a decision on an old commit, never give 0. The dashboard API reads the pull request's head from GitHub with your token, and gives it as `headSha` next to the decision. When GitHub can't give it, or the dashboard is from before it did, the gate gives 1, never 0. A review that didn't finish but counted blocking or should-fix findings gives 2: fix those first. So does a run from before counts were kept that didn't approve. The counts are the review's, and include what the listing never shows, such as ticket gaps and other reviewers' findings; when none of them is listed as open, the stderr line says a new review is needed to clear it. Declining a finding doesn't make a new decision: the gate stays at 2 until a review runs again, for example after a push or `@lgtmoose review`. An approval with approving turned off for the repository (`gate.approve: false`) still gives 0.
 

@@ -234,14 +234,19 @@ describe("toReviewJob: comments, reviews and threads", () => {
     }
   });
 
-  it("applies the skip label and draft rules to comments via the issue", () => {
+  it("applies the skip label to comments via the issue, but takes comments on a draft", () => {
     const labelled = { ...issue, labels: [{ name: SKIP_LABEL }] };
     const payload = { action: "created", issue: labelled, repository, installation, sender: human };
     expect(toReviewJob("issue_comment", payload, options)).toEqual({
       ignored: `labelled ${SKIP_LABEL}`,
     });
     const draft = { ...payload, issue: { ...issue, draft: true } };
-    expect(toReviewJob("issue_comment", draft, options)).toEqual({ ignored: "draft pull request" });
+    expect(toReviewJob("issue_comment", draft, options)).toMatchObject({ kind: "comment" });
+    // NIC-2113: reviews on a draft too.
+    const review = { review: { id: 77, state: "commented", body: "@lgtmoose review" } };
+    expect(
+      toReviewJob("pull_request_review", prEvent("submitted", { draft: true }, review), options),
+    ).toMatchObject({ kind: "review", reviewId: 77 });
   });
 
   it("maps a submitted review", () => {

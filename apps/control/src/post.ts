@@ -448,6 +448,9 @@ export function reasonTitle(
   return counted.length <= TITLE_LENGTH ? counted : title;
 }
 
+/** The check run's title for a draft that would otherwise be approved (NIC-2113). */
+const WAITING_FOR_READY_TITLE = "Approval waits until this is ready for review";
+
 /** The check run's title for a large PR's run that waits for a full review (NIC-1643). */
 const WAITING_FOR_FULL_REVIEW_TITLE = "Approval waits for a full review";
 
@@ -475,6 +478,7 @@ const decidedSchema = z.object({
       "incomplete",
       "prompt_injection",
       "approve_disabled",
+      "draft",
       "full_review_required",
       "human_approval_required",
     ]),
@@ -2673,9 +2677,16 @@ async function postRun(
           ? undefined
           : await deps.runs.fullReviewAt?.(run.pullRequestId, prepared.pr.headSha),
     });
+    // Read just now, not from the event: it may have been marked ready, or turned back into a
+    // draft, while the run was going (NIC-2113). A retry keeps the hold an earlier attempt's review
+    // was posted with: what it records must match that review, for the decision after it.
+    const isDraft =
+      latest.draft === true ||
+      readProgress(await deps.store.getText(keys.posted)).decided?.holds.includes("draft") === true;
     // `closing`: those this run closes, outdated ones among them, left out of the decision.
     const finish = (open: typeof earlier.open, closing: ReadonlySet<string> = new Set()) =>
       finishReview(repo, reviewed, outcomes, latest.headSha, {
+        ...(isDraft ? { draft: true } : {}),
         ...(waitsForFull ? { fullReviewRequired: true } : {}),
         ...(tickets === undefined ? {} : { tickets }),
         ...(checks === undefined ? {} : { checks }),
@@ -3276,6 +3287,7 @@ async function postRun(
     const { blocking, should_fix, nit } = report.openCounts;
     const reason = report.decisionReason;
     const waits =
+      decision.holds.includes("draft") ||
       decision.holds.includes("full_review_required") ||
       decision.holds.includes("human_approval_required");
     const noneOpen = blocking + should_fix + nit === 0 && decision.event !== "APPROVE" && !waits;
@@ -3284,6 +3296,7 @@ async function postRun(
       return reasonTitle(CHECK_TITLE[decision.event], reason, report.openCounts);
     }
     let title = CHECK_TITLE[decision.event];
+    if (decision.holds.includes("draft")) title = WAITING_FOR_READY_TITLE;
     if (decision.holds.includes("full_review_required")) title = WAITING_FOR_FULL_REVIEW_TITLE;
     if (decision.holds.includes("human_approval_required")) title = WAITING_FOR_PERSON_TITLE;
     return `${title}: ${openFindingsText(report.openCounts)}`;

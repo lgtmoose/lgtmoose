@@ -24,12 +24,14 @@ import { z } from "zod";
 import { decidesCredentialsWait, reviewWaitsOnCredentials } from "./dashboard-waiting.js";
 import type { Db } from "./database.js";
 import { executionName } from "./dispatch.js";
+import { carriedSchema } from "./job.js";
 import { fullForApprovalDeliveryId } from "./reconcile.js";
 import { repoConfigAt } from "./repo-config.js";
 
 /** How long a recorded reply is left to the run its comment asked for before the reconciler asks again. */
 export const PENDING_REPLY_GRACE_MS = 30 * 60_000;
 import type {
+  ChecksWaitRow,
   CredentialsWaitRow,
   HumanComment,
   InstallationGitHub,
@@ -392,6 +394,33 @@ export function drizzleReconcileStore(
         );
       });
     },
+    async heldAsDraft(repo, numbers) {
+      if (numbers.length === 0) return new Map();
+      return withTenant(db, tenantId, async (tx) => {
+        // Not a run that recorded no decision: turned away, running or failed.
+        const decisions = await tx
+          .selectDistinctOn([reviewRuns.pullRequestId], {
+            number: pullRequests.number,
+            headSha: reviewRuns.headSha,
+            holds: reviewRuns.decisionHolds,
+          })
+          .from(reviewRuns)
+          .innerJoin(pullRequests, eq(reviewRuns.pullRequestId, pullRequests.id))
+          .where(
+            and(
+              eq(reviewRuns.tenantId, tenantId),
+              eq(pullRequests.tenantId, tenantId),
+              sql`lower(${pullRequests.repo}) = ${repo.toLowerCase()}`,
+              inArray(pullRequests.number, [...numbers]),
+              eq(reviewRuns.status, "succeeded"),
+              isNotNull(reviewRuns.decisionHolds),
+            ),
+          )
+          .orderBy(reviewRuns.pullRequestId, desc(runOrder));
+        const held = decisions.filter((row) => row.holds?.includes("draft"));
+        return new Map(held.map((row) => [row.number, row.headSha]));
+      });
+    },
     async markOutOfReview(pullRequestId, outOfReview) {
       await withTenant(db, tenantId, async (tx) => {
         await tx
@@ -461,6 +490,7 @@ export function drizzleReconcileStore(
             headSha: pullRequestDispatches.checksWaitSha,
             since: pullRequestDispatches.checksWaitSince,
             state: pullRequestDispatches.checksWaitState,
+            request: pullRequestDispatches.checksWaitRequest,
           })
           .from(pullRequestDispatches)
           .where(
@@ -470,16 +500,16 @@ export function drizzleReconcileStore(
               isNotNull(pullRequestDispatches.checksWaitSha),
             ),
           );
-        const waits = new Map<
-          number,
-          { headSha: string; since: Date; state: string | undefined }
-        >();
+        const waits = new Map<number, ChecksWaitRow>();
         for (const row of rows) {
           if (row.headSha === null || row.since === null) continue;
           waits.set(row.number, {
             headSha: row.headSha,
             since: row.since,
             state: row.state ?? undefined,
+            ...(carriedSchema.safeParse(row.request).data?.command === undefined
+              ? {}
+              : { asked: true }),
           });
         }
         return waits;

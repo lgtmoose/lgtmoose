@@ -1356,10 +1356,12 @@ async function triggered(
   const conversation = job.requested === "replies" || job.requested === "explain";
   const pull = { owner: target.owner, repo: target.repo, pull: target.number };
   // A finished check is about the head, not a PR event: on a PR that isn't open, is a draft or
-  // carries the skip label, it starts nothing (the gateway checks those for PR events).
+  // carries the skip label, it starts nothing (the gateway checks those for PR events). On a draft,
+  // it still resumes a review someone asked for, which waited for these checks (NIC-2113).
+  const asked = job.requested === "review" || job.requested === "full_review";
   if (
     job.kind === "pr_checks" &&
-    (pr.state !== "open" || pr.draft === true || (pr.labels ?? []).includes(SKIP_LABEL))
+    (pr.state !== "open" || (pr.draft === true && !asked) || (pr.labels ?? []).includes(SKIP_LABEL))
   ) {
     // Turned away, not superseded: nothing newer stopped it (NIC-1221).
     await deps.runs.turnAwayRun(runId, "not_a_trigger");
@@ -1784,6 +1786,15 @@ async function prepareRun(
   // It takes no replies or explains: those are left to the runs that answer them.
   const planAsked = job.requested === "verify_plan";
   if (planAsked && job.conversationOnly !== true) job = { ...job, conversationOnly: true };
+  // On a draft, a reply or an `explain` never reviews commits nobody asked about (NIC-2113): on a
+  // ready PR it's gated as a push, but a draft's pushes start nothing.
+  if (
+    pr.draft === true &&
+    (job.requested === "replies" || job.requested === "explain") &&
+    lastReviewed !== pr.headSha
+  ) {
+    job = { ...job, conversationOnly: true };
+  }
   const noPlan = (why: string) =>
     planAsked ? planNotMade(deps, github, target, pr.headSha, run.runId, why) : Promise.resolve();
   // A bot's or a fork's PR the access gate skips: before its trigger, which could post a check

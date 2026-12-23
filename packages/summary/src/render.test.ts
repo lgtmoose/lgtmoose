@@ -1281,6 +1281,12 @@ describe("renderHeld (NIC-1715)", () => {
     );
   });
 
+  it("says a draft is decided again once it's ready (NIC-2113)", () => {
+    expect(renderHeld(["draft"], "lgtmoose")).toBe(
+      "Approval is held: LGTMoose never approves a draft, and decides again once it's marked ready for review.",
+    );
+  });
+
   it("gives the full review command for a full-review hold, with the handle when it's valid", () => {
     expect(renderHeld(["full_review_required"], "lgtmoose")).toBe(
       "Approval is held: a large PR is approved only after a full review of its head. LGTMoose queues one automatically unless reviews are paused; if none starts, comment `@lgtmoose full review`.",
