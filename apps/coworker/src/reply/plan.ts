@@ -101,8 +101,9 @@ function messagesFor(input: ReplyInput, within: "thread-reply" | "dm"): SlackRep
     input,
     within,
   );
-  // A part is a slice of the text, so every link in it is a link of the whole, which passed:
-  // building each part again changes nothing and only wraps it as a message.
+  // A part is a slice of the text, plus at most the fences of a code block it splits, so every link
+  // in it is a link of the whole, which passed: building each part again changes nothing and only
+  // wraps it as a message.
   return splitReply(text).map((part) => wrap(part, input, within));
 }
 
