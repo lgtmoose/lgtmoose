@@ -115,7 +115,7 @@ import { namedCheckReview, recordNamedCheckDecision } from "./named-checks.js";
 import { ticketReview } from "./tickets.js";
 import { verifyPlanFor, verifyPlanReply } from "./verify-plan.js";
 import type { ControlDeps, FindingRecord, RunRecord } from "./ports.js";
-import { endCheckRun, type CheckRunEnd } from "./check-run-lifecycle.js";
+import { endCheckRun, type CheckRunEnd, type PostedResult } from "./check-run-lifecycle.js";
 import {
   commandHandle,
   readManifest,
@@ -594,6 +594,43 @@ function readProgress(text: string | undefined): PostProgress {
   const parsed = postProgressSchema.safeParse(json);
   if (!parsed.success) throw new Error("The post step's saved progress doesn't match its schema.");
   return withoutUndefined(parsed.data);
+}
+
+/**
+ * What the check run of a run that failed for good is to say, when its review is out (NIC-2106):
+ * what the review was posted with. Undefined when it posted none, also when another run's review
+ * covered it. A run that stayed quiet counts as posted: GitHub's review already said the same.
+ * Empty when what it decided, or whether it posted, can't be told. Never throws.
+ */
+export async function postedResult(
+  deps: Pick<ControlDeps, "github" | "log" | "store">,
+  runId: string,
+): Promise<PostedResult | undefined> {
+  try {
+    const keys = runKeys(runId);
+    const text = await deps.store.getText(keys.posted);
+    if (text === undefined) return undefined;
+    const progress = readProgress(text);
+    if (progress.coveredBy !== undefined) return undefined;
+    if (progress.review !== true) {
+      // It may have died between posting its review and saving that: GitHub says.
+      const manifest = readManifest((await deps.store.getText(keys.prepared)) ?? "");
+      const { target, pr } = manifest.review;
+      const pull: PullRef = { owner: target.owner, repo: target.repo, pull: target.number };
+      const github = await deps.github(manifest.installationId);
+      const marker = `${REVIEW_MARKER_PREFIX}${runId}:`;
+      const ours = await github.poster(runId, pull).markersAt(pull, pr.headSha, marker);
+      if (ours.length === 0) return undefined;
+    }
+    const { conclusion, title, summary } = progress.decided ?? {};
+    return withoutUndefined({ conclusion, title, summary });
+  } catch (error) {
+    deps.log("what the failed run posted isn't known", {
+      runId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return {};
+  }
 }
 
 function parseJson(text: string | undefined): unknown {
@@ -3580,6 +3617,14 @@ async function postRun(
     }
   };
   try {
+    // The fixes the review counted stay open: should this attempt die too, the failure path
+    // mustn't pass the commit on what the review said (NIC-2106).
+    if (fixesDropped && progress.decided !== undefined && decision.conclusion !== undefined) {
+      const { conclusion } = decision;
+      const { summary } = report;
+      progress.decided = { ...progress.decided, conclusion, title: checkTitle(), summary };
+      await save();
+    }
     if (!progress.review) {
       // The mode this post runs in decides whether its findings reach GitHub (NIC-1141):
       // recorded holding the claims, before the review is written and the findings saved. Once

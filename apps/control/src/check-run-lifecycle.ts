@@ -64,6 +64,18 @@ const ENDS: Record<CheckRunEnd, { title: string; summary: string; reason: string
   },
 };
 
+/** What a failed run's review was posted with, for its check run (NIC-2106); empty when unknown. */
+export type PostedResult = Partial<Record<"title" | "summary", string>> & {
+  conclusion?: CheckConclusion;
+};
+
+/** For a run that failed with its review out, when what it decided isn't known. */
+const POSTED_UNKNOWN = {
+  title: "Review result not known",
+  summary:
+    "The run posted its review, or may have, and then failed before it wrote its result here. The pull request shows the review, if there is one. A push or a `full review` command starts another review.",
+};
+
 /** What a run that started its check run saved, for whichever step ends the run. */
 const startedSchema = z.object({
   installationId: z.number(),
@@ -147,11 +159,12 @@ const CHECK_OFF = {
  * Completes the run's check run if it's still in progress: for a run that ends any way but by
  * writing its decision. It shows the head's earlier result again when there is one (see
  * `Poster.closeCheckRun`); otherwise a result that doesn't pass a required check, whether or not
- * the PR's head moved on. The queue's check run, when no run took it over, is
- * closed with it once no other review of the head is queued or running (NIC-1758): so call this
- * after the run's status says it ended. Nothing for a run with neither. Best
- * effort: a failure is logged, never thrown, so it can't fail the step that ends the run. Says
- * whether it went through, for a caller that tries again.
+ * the PR's head moved on. A failed run whose review is out (`posted`) never shows the earlier
+ * result: its own, or one that doesn't pass when its own isn't known (NIC-2106). The queue's check
+ * run, when no run took it over, is closed with it once no other review of the head is queued or
+ * running (NIC-1758): so call this after the run's status says it ended. Nothing for a run with
+ * neither. Best effort: a failure is logged, never thrown, so it can't fail the step that ends the
+ * run. Says whether it went through, for a caller that tries again.
  */
 export async function endCheckRun(
   deps: Pick<ControlDeps, "log"> & {
@@ -164,6 +177,7 @@ export async function endCheckRun(
   },
   ended: EndedRun,
   end: CheckRunEnd,
+  posted?: PostedResult,
 ): Promise<boolean> {
   const runId = "runId" in ended ? ended.runId : ended.executionArn;
   try {
@@ -190,6 +204,10 @@ export async function endCheckRun(
       summary,
       note: `A later run on this commit ended without a new decision: ${reason}. This is the commit's earlier result.`,
       ...(gate === "off" ? CHECK_OFF : {}),
+      // Only for a run that started its check run: `gate.check_run` was on for it.
+      ...(posted === undefined || text === undefined
+        ? {}
+        : { ...(posted.conclusion === undefined ? POSTED_UNKNOWN : posted), posted: true }),
       queued: left !== undefined,
     });
     return true;

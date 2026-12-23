@@ -53,6 +53,7 @@ import {
   coveringReviews,
   markerRun,
   post,
+  postedResult,
   reasonTitle,
   reviewMarker,
   type PostAttempt,
@@ -8697,12 +8698,17 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     await expect(post(h.deps, prepared.runId, offEcs("a1"))).rejects.toThrow("went away");
     expect(h.objects.has(runKeys(prepared.runId).rechecks)).toBe(false);
     failing = false;
+    expect(await postedResult(h.deps, prepared.runId)).toMatchObject({ conclusion: "success" });
     // The PR moves on before the retry: the review stays recorded, nothing is closed.
     setup.head = "f".repeat(40);
     await post(h.deps, prepared.runId, offEcs("a2"));
     expect(h.findings.rows.map((row) => row.status)).toEqual(["open", "open"]);
     expect(replies(writes)).toEqual([]);
     expect(h.logs).toContain("recheck's fixes not closed: the run no longer counts");
+    // Should the run fail from here, its check run doesn't pass either (NIC-2106).
+    expect(await postedResult(h.deps, prepared.runId)).toMatchObject({
+      conclusion: "action_required",
+    });
     // What it writes from here counts them open, as the store has them: changes requested.
     const progress = JSON.parse(h.objects.get(runKeys(prepared.runId).posted) ?? "{}") as {
       summaryBody?: string;
@@ -11030,6 +11036,196 @@ describe("the check run while a review runs (NIC-1755)", () => {
         expect(from.runs).toMatchObject([{ status: "completed", conclusion }]);
       },
     );
+  });
+
+  describe("failed for good after its review was posted (NIC-2106)", () => {
+    const again: WorkflowJob = { ...push, requested: "full_review" };
+    const saved = (h: ReturnType<typeof harness>, runId: string) =>
+      JSON.parse(h.objects.get(runKeys(runId).posted) ?? "{}") as Record<string, unknown>;
+    const resave = (h: ReturnType<typeof harness>, runId: string, progress: object) =>
+      h.objects.set(runKeys(runId).posted, JSON.stringify(progress));
+    const markFailed = (h: ReturnType<typeof harness>, n: number) =>
+      runCommand(
+        h.deps,
+        { command: "fail", executionArn: exec(n), error: "Lgtmoose.PostFailed" },
+        { ...SETTINGS, shadow: false },
+      );
+
+    async function prepared(h: ReturnType<typeof harness>, n: number, findings: Finding[]) {
+      // The head's claim, which a failed run left: its task has stopped.
+      h.objects.delete(headKeys("acme/shop", 7, headSha).reviewClaim);
+      const { runId, batches } = await prepare(h.deps, again, exec(n), SETTINGS);
+      for (const { index } of batches) {
+        h.objects.set(
+          runKeys(runId).batchOutput(index),
+          JSON.stringify(output({ index, findings })),
+        );
+      }
+      return runId;
+    }
+
+    /**
+     * A head whose first run ended `first`, and a second run there whose every post attempt fails
+     * on its check run, once its review is out.
+     */
+    async function failedPost({
+      gate = "required",
+      first = [],
+      second = [finding()],
+    }: {
+      gate?: string;
+      first?: Finding[];
+      second?: Finding[];
+    } = {}) {
+      const yaml = `${WALKTHROUGH_OFF}gate:\n  check_run: ${gate}\n`;
+      baseSha = await commit({ ".lgtmoose.yaml": yaml, "src/total.ts": TOTAL }, "gate");
+      headSha = await commit({ "src/total.ts": HEAD_TOTAL }, "change");
+      const h = harness({ config: yaml });
+      const github = liveCheckRuns(h);
+      await post(h.deps, await prepared(h, 1, first));
+      const runId = await prepared(h, 2, second);
+      const complete = github.live.completeCheckRun.bind(github.live);
+      github.live.completeCheckRun = async () => {
+        throw new Error("GitHub 502");
+      };
+      for (const id of ["a1", "a2"]) {
+        await expect(post(h.deps, runId, { attempt: { id, taskArn: undefined } })).rejects.toThrow(
+          "GitHub 502",
+        );
+      }
+      github.live.completeCheckRun = complete;
+      expect(saved(h, runId)).toMatchObject({ review: true });
+      return { h, ...github, runId };
+    }
+
+    it.each([
+      ["required", "failure"],
+      ["optional", "neutral"],
+    ])("with gate.check_run: %s it ends %s, over an earlier success", async (gate, conclusion) => {
+      const { h, runs, live, runId } = await failedPost({ gate });
+      await markFailed(h, 2);
+      expect(runs).toMatchObject([
+        { conclusion: "success" },
+        {
+          status: "completed",
+          conclusion,
+          external_id: runId,
+          output: { title: "Changes requested: 1 blocking finding" },
+        },
+      ]);
+      // The run didn't finish the head: a later run there isn't covered by it.
+      const finished = await live.checkRunsOn(PULL, headSha);
+      expect(finished.map((run) => run.externalId)).toEqual([runs[0]?.external_id]);
+      // A later run that decides nothing shows this result, not the success before it.
+      await prepared(h, 3, []);
+      await markFailed(h, 3);
+      expect(runs[2]).toMatchObject({
+        conclusion,
+        output: { title: "Changes requested: 1 blocking finding" },
+      });
+      // Another review of the commit gives it a result of its own.
+      await post(h.deps, await prepared(h, 4, [finding()]));
+      expect(runs[3]).toMatchObject({ status: "completed", conclusion });
+    });
+
+    it("ends an approval as it was decided", async () => {
+      const { h, runs } = await failedPost({ first: [finding({ severity: "nit" })], second: [] });
+      await markFailed(h, 2);
+      expect(saved(h, runs[1]?.external_id ?? "")).toMatchObject({ decided: { event: "APPROVE" } });
+      expect(runs[1]).toMatchObject({ status: "completed", conclusion: "success" });
+    });
+
+    it.each([
+      ["required", "action_required"],
+      ["optional", "neutral"],
+    ])(
+      "with gate.check_run: %s it ends %s when the decision isn't known",
+      async (gate, conclusion) => {
+        const from = await failedPost({ gate });
+        // An earlier version's progress.
+        const before = saved(from.h, from.runId);
+        delete before.decided;
+        resave(from.h, from.runId, before);
+        await markFailed(from.h, 2);
+        expect(from.runs[1]).toMatchObject({
+          status: "completed",
+          conclusion,
+          output: { title: "Review result not known" },
+        });
+        // A review clears it.
+        await post(from.h.deps, await prepared(from.h, 3, [finding()]));
+        expect(from.runs[2]).toMatchObject({
+          conclusion: gate === "optional" ? "neutral" : "failure",
+        });
+      },
+    );
+
+    it("never passes when its progress can't be read", async () => {
+      const { h, runs, runId } = await failedPost();
+      h.objects.set(runKeys(runId).posted, "{");
+      await markFailed(h, 2);
+      expect(runs[1]).toMatchObject({ status: "completed", conclusion: "action_required" });
+      expect(h.logs).toContain("what the failed run posted isn't known");
+    });
+
+    it("finds a review it died before saving, and shows the earlier result without one", async () => {
+      for (const onGitHub of [true, false]) {
+        const { h, runs, runId } = await failedPost();
+        const before = saved(h, runId);
+        delete before.review;
+        resave(h, runId, before);
+        h.reviewsOnGitHub.set(
+          headSha,
+          onGitHub ? [{ marker: reviewMarker(runId, true), state: "CHANGES_REQUESTED" }] : [],
+        );
+        await markFailed(h, 2);
+        expect(runs[1]).toMatchObject({
+          status: "completed",
+          conclusion: onGitHub ? "failure" : "success",
+        });
+      }
+    });
+
+    it("goes by the decision of a run that stayed quiet", async () => {
+      const { h, runs, runId } = await failedPost();
+      resave(h, runId, { ...saved(h, runId), quiet: true });
+      await markFailed(h, 2);
+      expect(runs[1]).toMatchObject({ status: "completed", conclusion: "failure" });
+    });
+
+    it("shows the earlier result for a run another run's review covers", async () => {
+      const { h, runs, runId } = await failedPost();
+      resave(h, runId, { ...saved(h, runId), coveredBy: "lgtmoose-run:run-0:complete" });
+      await markFailed(h, 2);
+      expect(runs[1]).toMatchObject({ status: "completed", conclusion: "success" });
+    });
+
+    it("leaves a check run that was written before the failure", async () => {
+      const { h, runs, runId, live } = await failedPost();
+      await live.completeCheckRun(PULL, {
+        headSha,
+        conclusion: "neutral",
+        title: "Written",
+        summary: "Written.",
+        annotations: [],
+        externalId: runId,
+      });
+      const before = structuredClone(runs);
+      await markFailed(h, 2);
+      expect(runs).toEqual(before);
+    });
+
+    it("only records it in shadow mode", async () => {
+      const h = harness();
+      h.deps.shadow = true;
+      const runId = await prepared(h, 1, [finding()]);
+      await post(h.deps, runId);
+      await markFailed(h, 1);
+      expect(shadowRecords(h.objects, "check-run-close").at(-1)).toMatchObject({
+        external_id: runId,
+        conclusion: "failure",
+      });
+    });
   });
 
   it("leaves no path's check run in progress", async () => {
