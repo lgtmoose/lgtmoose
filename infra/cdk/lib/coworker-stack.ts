@@ -452,8 +452,7 @@ export class CoworkerStack extends Stack {
     // unlocks it, by the secret's own ARN (the attachment's would make a dependency cycle).
     Tags.of(databaseResource).add("lgtmoose:credentials-secret", generatedSecret.ref);
     new Alarm(this, "DatabaseStorageAlarm", {
-      alarmDescription:
-        "The coworker's database has under 2 GiB of free storage. Storage grows on its own up to 50 GiB; past that, raise maxAllocatedStorage.",
+      alarmDescription: `The coworker's database has under 2 GiB of free storage. Storage grows on its own up to ${String(props.config.databaseMaxStorageGiB)} GiB; past that, raise coworker.databaseMaxStorageGiB.`,
       metric: this.database.metricFreeStorageSpace({ period: Duration.minutes(5) }),
       threshold: FREE_STORAGE_ALARM_BYTES,
       comparisonOperator: ComparisonOperator.LESS_THAN_THRESHOLD,
