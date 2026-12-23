@@ -137,6 +137,7 @@ describe("readSlackEvent", () => {
     for (const other of [
       { ...reply, bot_id: "B1" },
       { ...reply, channel_type: "channel" },
+      { ...reply, files: [{ id: "F1" }] },
     ]) {
       expect(readSlackEvent(JSON.stringify(callback(other)), now)).toEqual({ kind: "ignore" });
     }
