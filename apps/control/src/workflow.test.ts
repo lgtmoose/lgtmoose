@@ -5737,6 +5737,25 @@ describe("later runs", { timeout: 30_000 }, () => {
       expect(checks(h)).toEqual(["success", "success"]);
     });
 
+    it("posts a review after shadow mode, though a shadow run recorded the same event (NIC-1745)", async () => {
+      const h = harness();
+      h.deps.shadow = true;
+      h.deps.findings.openVerifyBlocking = async () => 0;
+      await review(h, 1);
+      // In shadow mode, the record is all there is: the same event posts nothing more.
+      const shadow = await prepare(h.deps, decide(), exec(2), SETTINGS);
+      expect(await post(h.deps, shadow.runId)).toMatchObject({ event: "APPROVE", reviewed: false });
+      expect(h.runs.pr.lastReviewEvent).toBe("APPROVE");
+
+      h.deps.shadow = false;
+      const live = await prepare(h.deps, decide(), exec(3), SETTINGS);
+      expect(await post(h.deps, live.runId)).toMatchObject({ event: "APPROVE", reviewed: true });
+      expect(h.runs.pr.reviewLive).toBe(true);
+      // That one is on GitHub: from then on the same event posts nothing.
+      const again = await prepare(h.deps, decide(), exec(4), SETTINGS);
+      expect(await post(h.deps, again.runId)).toMatchObject({ event: "APPROVE", reviewed: false });
+    });
+
     it("in shadow mode, decides as a shadow run: recorded, never posted", async () => {
       const h = harness();
       h.deps.shadow = true;

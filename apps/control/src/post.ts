@@ -3065,13 +3065,13 @@ async function postRun(
     (decision.event !== "APPROVE" ||
       (await approvalStands(github.reader, target, run, pr.headSha)));
   const alreadySaid = async () => {
+    // A shadow run's review and label were never on GitHub (NIC-1141, NIC-1745): a live run posts
+    // its own. In shadow mode, nothing is posted either way, so the record is all there is.
+    if (deps.shadow !== true && run.reviewLive !== true) return false;
     if (manifest.verifySettled === true) return sameEvent();
     return (
       report.kind === "incremental" &&
       fresh === 0 &&
-      // A shadow run's review and label were never on GitHub (NIC-1141): a live run posts its
-      // own. In shadow mode, nothing is posted either way, so the record is all there is.
-      (deps.shadow === true || run.reviewLive === true) &&
       decision.label !== undefined &&
       decision.label === run.statusLabel &&
       (await sameEvent())
