@@ -1216,7 +1216,7 @@ describe("lgtmoose destroy", () => {
           "coworker.restoreFromSnapshot is still set, so the next deploy with the coworker on rebuilds the coworker's database from snapshot coworker-before-incident, back to the time the snapshot's data is from: rows written after that time aren't in it, and the rows of people forgotten since then are back, as are people removed from the people list since then.",
         );
         expect(result.all).toContain(
-          "The coworker's function logs are deleted whenever its stack is, so the forget and channel lines needed to redo the changes made since that time are gone unless someone saved them, and people list changes were never logged.",
+          "The coworker's function logs are deleted whenever its stack is, so the log lines needed to redo the changes made since that time, such as forgets and people list changes, are gone unless someone saved them.",
         );
         expect(result.all).toContain(
           "It pauses the coworker until an admin runs /coworker resume.",
@@ -1377,7 +1377,7 @@ describe("lgtmoose destroy", () => {
         });
         await run(runDestroy, args, h);
         expect(before(shown)).toContain(
-          "Deleting the coworker's stack deletes its function logs and its commands: if the next deploy will restore from coworker.restoreFromSnapshot, first do step 1 of docs/coworker-restore.md, which includes: pause the coworker, save the forget and channel lines from its function logs, note the people list's changes, and keep the month's spend from /coworker spend.",
+          "Deleting the coworker's stack deletes its function logs and its commands: if the next deploy will restore from coworker.restoreFromSnapshot, first do step 1 of docs/coworker-restore.md, which includes: pause the coworker, save the log lines it lists from the function logs, and keep the replies of /coworker people list and /coworker spend.",
         );
       }
       // With --yes there is no pause to save them in, so it says they are gone unless saved.
@@ -1629,7 +1629,7 @@ describe("lgtmoose destroy", () => {
       expect(result.exitCode).toBe(1);
       expect(h.calls).toEqual([]);
       expect(result.stderr).toContain(
-        "Deleting the coworker's stack deletes its function logs and its commands: if the next deploy with the coworker on will restore from coworker.restoreFromSnapshot, first do step 1 of docs/coworker-restore.md, which includes: pause the coworker, save the forget and channel lines from its function logs, note the people list's changes, and keep the month's spend from /coworker spend. Turn coworker.enabled back on and run pnpm lgtmoose destroy again. Or, instead of turning it back on, delete ",
+        "Deleting the coworker's stack deletes its function logs and its commands: if the next deploy with the coworker on will restore from coworker.restoreFromSnapshot, first do step 1 of docs/coworker-restore.md, which includes: pause the coworker, save the log lines it lists from the function logs, and keep the replies of /coworker people list and /coworker spend. Turn coworker.enabled back on and run pnpm lgtmoose destroy again. Or, instead of turning it back on, delete ",
       );
       // What that deploy does, for a stack deleted by hand, which never reaches destroy's end (NIC-1848).
       expect(result.stderr).toContain(

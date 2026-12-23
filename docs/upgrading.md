@@ -125,7 +125,7 @@ Turning the coworker back on and running `pnpm lgtmoose destroy` is safer, since
 
    `Snapshot` means the delete keeps a final snapshot of the database and its secret. `Delete` means an earlier `pnpm lgtmoose destroy --purge` that failed left the stack set to delete them with no snapshot: unless you mean to delete the coworker's data, don't delete the stack by hand. Turn the coworker back on and run `pnpm lgtmoose deploy`, which sets the stack to keep them again, then `pnpm lgtmoose destroy`; if the deploy can't update the stack, stop and get help.
 
-2. **Save what a restore needs.** Deleting the stack deletes the coworker's function logs. If a later deploy may restore the coworker's database (`coworker.restoreFromSnapshot` is set, or you may set it), first do [step 1 of the restore runbook](coworker-restore.md#1-pause-the-coworker): save the forget and channel lines from its function logs, note the people list's changes, and keep the month's spend. Reading the logs needs `logs:DescribeLogGroups` and `logs:FilterLogEvents`.
+2. **Save what a restore needs.** Deleting the stack deletes the coworker's function logs. If a later deploy may restore the coworker's database (`coworker.restoreFromSnapshot` is set, or you may set it), first do [step 1 of the restore runbook](coworker-restore.md#1-pause-the-coworker): save the log lines it lists from the function logs, and keep the replies of `/coworker people list` and `/coworker spend`. Reading the logs needs `logs:DescribeLogGroups` and `logs:FilterLogEvents`.
 
 3. **Turn off the database's deletion protection.** Find the instance the stack holds:
 
