@@ -11,7 +11,7 @@ import {
   slackProfile,
   type SlackCall,
 } from "./index.js";
-import { MAX_LIST_PAGES, MAX_SINGLE_READS, MAX_UNLISTED_READS } from "./users.js";
+import { MAX_LIST_MS, MAX_LIST_PAGES, MAX_SINGLE_READS, MAX_UNLISTED_READS } from "./users.js";
 
 const workspace = { platform: "slack" as const, workspaceId: "T1" };
 
@@ -189,9 +189,11 @@ describe("a large channel (NIC-2062)", () => {
     await expect(users.get("W1")).resolves.toMatchObject({ emailConfirmed: true });
   });
 
-  it("keeps what a listing read when it, and the one after it, are cut short", async () => {
+  it("keeps what a listing read when it is cut short, and lists again only once Slack allows (NIC-2086)", async () => {
+    let clock = 0;
     let calls = 0;
     const slackOf = large(60, {
+      now: () => clock,
       list: () => {
         calls += 1;
         if (calls > 1) throw new SlackApiError("users.list", "ratelimited", 30);
@@ -204,7 +206,64 @@ describe("a large channel (NIC-2062)", () => {
     });
     await slackOf.read();
     await expect(slackOf.read()).resolves.toHaveLength(60);
+    expect(calls).toBe(2);
+    clock = 29_999;
+    await slackOf.read();
+    expect(calls).toBe(2);
+    clock = 30_000;
+    await expect(slackOf.read()).resolves.toHaveLength(60);
     expect(calls).toBe(3);
+    expect(slackOf.count("users.info")).toBe(0);
+  });
+
+  it("doesn't repeat a listing that left out too many (NIC-2086)", async () => {
+    let clock = 0;
+    const slackOf = large(100, {
+      now: () => clock,
+      list: () => ({ ok: true, members: [slackOf.user(0)] }),
+    });
+    for (clock of [0, 29_999]) {
+      await expect(slackOf.read()).rejects.toThrow("aren't in Slack's account list");
+      expect(slackOf.count("users.list")).toBe(1);
+    }
+    clock = 30_000;
+    await expect(slackOf.read()).rejects.toThrow("aren't in Slack's account list");
+    expect(slackOf.count("users.list")).toBe(2);
+  });
+
+  it("lists again at once after a request that timed out (NIC-2086)", async () => {
+    let calls = 0;
+    const slackOf = large(100, {
+      list: () => {
+        calls += 1;
+        if (calls === 1) throw new SlackApiError("users.list", "timeout");
+        return { ok: true, members: Array.from({ length: 100 }, (_, i) => slackOf.user(i)) };
+      },
+    });
+    await expect(slackOf.read()).rejects.toThrow("aren't in Slack's account list");
+    await expect(slackOf.read()).resolves.toHaveLength(100);
+  });
+
+  it("stops a slow listing, keeping what it read (NIC-2086)", async () => {
+    let clock = 0;
+    const slackOf = large(60, {
+      now: () => clock,
+      list: (page) => {
+        clock += 6000;
+        return {
+          ok: true,
+          members: page === 0 ? Array.from({ length: 60 }, (_, index) => slackOf.user(index)) : [],
+          response_metadata: { next_cursor: `${page + 1}` },
+        };
+      },
+    });
+    await expect(slackOf.read()).resolves.toHaveLength(60);
+    const pages = Math.ceil(MAX_LIST_MS / 6000);
+    expect(slackOf.count("users.list")).toBe(pages);
+    // Everyone in the channel is known, so nothing is listed again.
+    await slackOf.read();
+    expect(slackOf.count("users.list")).toBe(pages);
+    expect(slackOf.count("users.info")).toBe(0);
   });
 
   it("asks users.info for those the list leaves out, and fails when Slack refuses", async () => {
@@ -261,6 +320,48 @@ describe("a large channel (NIC-2062)", () => {
     expect(tooMany.count("users.info")).toBe(0);
     // Who asked can still be read.
     await expect(tooMany.users.get("W99")).resolves.toMatchObject({ id: "W99" });
+  });
+
+  it("counts on what a listing just read, though it was cut short (NIC-2086)", async () => {
+    let clock = 0;
+    let more = false;
+    const slackOf = large(100, {
+      infos: 100,
+      now: () => clock,
+      list: (page) => {
+        if (page > 0) throw new SlackApiError("users.list", "ratelimited", 30);
+        return {
+          ok: true,
+          members: Array.from({ length: 100 }, (_, index) => slackOf.user(index)),
+          response_metadata: { next_cursor: more ? "1" : "" },
+        };
+      },
+    });
+    await slackOf.read();
+    more = true;
+    clock = 35_000;
+    await expect(slackOf.read()).resolves.toHaveLength(100);
+    expect(slackOf.count("users.info")).toBe(0);
+  });
+
+  it("doesn't count on a list that may expire during the read (NIC-2086)", async () => {
+    let clock = 0;
+    let refused = false;
+    const slackOf = large(100, {
+      infos: 100,
+      now: () => clock,
+      list: () => {
+        if (refused) throw new SlackApiError("users.list", "ratelimited", 30);
+        return { ok: true, members: Array.from({ length: 100 }, (_, i) => slackOf.user(i)) };
+      },
+    });
+    await slackOf.read();
+    refused = true;
+    clock = 29_000;
+    await expect(slackOf.read()).resolves.toHaveLength(100);
+    clock = 58_000;
+    await expect(slackOf.read()).rejects.toThrow("aren't in Slack's account list");
+    expect(slackOf.count("users.info")).toBe(0);
   });
 });
 

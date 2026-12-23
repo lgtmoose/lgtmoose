@@ -58,6 +58,15 @@ export const MAX_UNLISTED_READS = 80;
 const LIST_PAGE = 500;
 /** The most `users.list` pages one listing reads. Slack allows about 20 a minute. */
 export const MAX_LIST_PAGES = 10;
+/**
+ * A listing starts no page after this long, to leave time to post the reply. When the
+ * whole list takes longer, the accounts on its later pages are never listed.
+ */
+export const MAX_LIST_MS = 15_000;
+/** The code of a listing stopped at `MAX_LIST_MS`. A request that timed out has `timeout`. */
+const LIST_TOO_LONG = "list_too_long";
+/** How long to wait after a rate limit that didn't say. */
+const DEFAULT_RETRY_AFTER_S = 30;
 
 /**
  * Reads users with `users.info` (NIC-1504), keeping each answer for `maxAgeMs`. A lookup that
@@ -75,21 +84,26 @@ export function createSlackUsers(call: SlackCall, options: SlackUsersOptions): S
     string,
     { readonly at: number; readonly user: Promise<SlackUser | undefined> }
   >();
-  /** The last finished listing, and the one being read. */
-  let listed: (Listing & { readonly at: number }) | undefined;
+  /** The accounts listings read, each with when Slack was asked for it. */
+  const listed = new Map<string, ListedUser>();
   let listing: Promise<void> | undefined;
+  /**
+   * No listing starts before this. One that ran its course isn't repeated within half `maxAgeMs`,
+   * since it would leave out the same members, and after a rate limit Slack says when to come back.
+   */
+  let listAgainAt = 0;
   const isFresh = (at: number) => now() - at < options.maxAgeMs;
+  /** Lists the accounts. One that fails keeps the accounts it read before. */
   const list = async () => {
-    const at = now();
-    const read = await listUsers(call);
-    // One cut short adds to what an earlier one read, at the earlier one's age.
-    listed =
-      read.complete || listed === undefined || !isFresh(listed.at)
-        ? { at, ...read }
-        : { at: listed.at, users: new Map([...listed.users, ...read.users]), complete: false };
+    listAgainAt = now() + options.maxAgeMs / 2;
+    try {
+      for await (const entry of listUsers(call, now)) listed.set(entry.user.id, entry);
+    } catch (error) {
+      if (!(error instanceof SlackApiError) || error.code === LIST_TOO_LONG) return;
+      const wait = error.code === "ratelimited" ? (error.retryAfter ?? DEFAULT_RETRY_AFTER_S) : 0;
+      listAgainAt = now() + wait * 1000;
+    }
   };
-  const inList = (userId: string) =>
-    listed !== undefined && isFresh(listed.at) ? listed.users.get(userId) : undefined;
   const fresh = (userId: string) => {
     const entry = kept.get(userId);
     return entry !== undefined && isFresh(entry.at) ? entry.user : undefined;
@@ -109,21 +123,26 @@ export function createSlackUsers(call: SlackCall, options: SlackUsersOptions): S
     get,
     members: {
       get: (userId) => {
-        const user = inList(userId);
-        return user === undefined ? get(userId) : Promise.resolve(user);
+        const entry = listed.get(userId);
+        return entry !== undefined && isFresh(entry.at) ? Promise.resolve(entry.user) : get(userId);
       },
     },
 
     async prefetch(userIds) {
       if (userIds.length <= MAX_SINGLE_READS) return;
-      // Read again at half its age: one audience read, or a listing that fails, must not outlast it.
-      if (listed?.complete !== true || !isFresh(listed.at - options.maxAgeMs / 2)) {
+      // An answer older than half its age may expire before the audience read that needs it ends,
+      // so it counts as left out, and is listed again.
+      const lasts = (entry: { readonly at: number } | undefined) =>
+        entry !== undefined && isFresh(entry.at - options.maxAgeMs / 2);
+      const leftOut = () => userIds.filter((id) => !lasts(listed.get(id)) && !lasts(kept.get(id)));
+      const mayList = listing !== undefined || now() >= listAgainAt;
+      if (mayList && leftOut().length > MAX_SINGLE_READS) {
         listing ??= list().finally(() => {
           listing = undefined;
         });
         await listing;
       }
-      const left = userIds.filter((id) => !inList(id) && fresh(id) === undefined);
+      const left = leftOut();
       if (left.length > MAX_UNLISTED_READS) {
         throw new Error(`${left.length} of the channel's members aren't in Slack's account list`);
       }
@@ -131,35 +150,33 @@ export function createSlackUsers(call: SlackCall, options: SlackUsersOptions): S
   };
 }
 
-interface Listing {
-  readonly users: ReadonlyMap<string, SlackUser>;
-  /** False when a page failed: what was read is used, and the next prefetch lists again. */
-  readonly complete: boolean;
+interface ListedUser {
+  readonly at: number;
+  readonly user: SlackUser;
 }
 
-/** The accounts `users.list` holds, up to `MAX_LIST_PAGES`. It never throws. */
-async function listUsers(call: SlackCall): Promise<Listing> {
-  const users = new Map<string, SlackUser>();
+/**
+ * The accounts `users.list` holds, up to `MAX_LIST_PAGES`, as each page is read. Throws when a page
+ * fails, or when `MAX_LIST_MS` has passed before one.
+ */
+async function* listUsers(call: SlackCall, now: () => number): AsyncGenerator<ListedUser> {
+  const started = now();
   let cursor: string | undefined;
   for (let page = 0; page < MAX_LIST_PAGES; page += 1) {
-    let answer: { members?: unknown; response_metadata?: { next_cursor?: unknown } };
-    try {
-      answer = await call("users.list", {
-        limit: LIST_PAGE,
-        ...(cursor === undefined ? {} : { cursor }),
-      });
-    } catch {
-      return { users, complete: false };
-    }
-    if (!Array.isArray(answer.members)) return { users, complete: false };
+    const at = now();
+    if (at - started >= MAX_LIST_MS) throw new SlackApiError("users.list", LIST_TOO_LONG);
+    const answer: { members?: unknown; response_metadata?: { next_cursor?: unknown } } = await call(
+      "users.list",
+      { limit: LIST_PAGE, ...(cursor === undefined ? {} : { cursor }) },
+    );
+    if (!Array.isArray(answer.members)) throw new SlackApiError("users.list", "invalid_response");
     for (const json of answer.members as readonly SlackUserJson[]) {
-      if (typeof json.id === "string") users.set(json.id, toSlackUser(json, json.id));
+      if (typeof json.id === "string") yield { at, user: toSlackUser(json, json.id) };
     }
     const next = answer.response_metadata?.next_cursor;
-    if (typeof next !== "string" || next === "") break;
+    if (typeof next !== "string" || next === "") return;
     cursor = next;
   }
-  return { users, complete: true };
 }
 
 async function lookUp(call: SlackCall, userId: string): Promise<SlackUser | undefined> {
