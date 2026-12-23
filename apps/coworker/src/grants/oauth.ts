@@ -391,16 +391,25 @@ function authenticate(
   if (method === "client_secret_post" && secret !== undefined) params.set("client_secret", secret);
 }
 
+/**
+ * How long an access token is taken to last when the source sent a refresh token and no usable
+ * `expires_in`, which OAuth only recommends (NIC-2184). Without a guess it would never be refreshed.
+ * Not covered: a token that lasts longer is refreshed too, and isn't used if that refresh fails.
+ */
+export const ASSUMED_EXPIRES_IN_SECONDS = 3600;
+
 function grantFrom(source: SourceClient, tokens: OAuthTokens, now: Date): Grant {
   if (tokens.access_token === "") throw new SourceAuthError("The source sent no access token.");
-  const expiresIn = tokens.expires_in;
+  const refreshable = tokens.refresh_token !== undefined && tokens.refresh_token !== "";
+  const sent = tokens.expires_in;
+  const usable = sent !== undefined && Number.isFinite(sent) && sent > 0;
+  const assumed = refreshable ? ASSUMED_EXPIRES_IN_SECONDS : undefined;
+  const expiresIn = usable ? sent : assumed;
   return {
     accessToken: tokens.access_token,
     client: { id: source.client.client_id, server: source.authorizationServerUrl },
-    ...(tokens.refresh_token === undefined || tokens.refresh_token === ""
-      ? {}
-      : { refreshToken: tokens.refresh_token }),
-    ...(expiresIn === undefined || !Number.isFinite(expiresIn) || expiresIn <= 0
+    ...(refreshable ? { refreshToken: tokens.refresh_token } : {}),
+    ...(expiresIn === undefined
       ? {}
       : { expiresAt: new Date(now.getTime() + expiresIn * 1000).toISOString() }),
   };

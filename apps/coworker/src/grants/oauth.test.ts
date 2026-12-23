@@ -287,6 +287,27 @@ describe("refreshing a grant", () => {
     expect(needsRefresh({ accessToken: "a", refreshToken: "r" }, now)).toBe(false);
   });
 
+  it.each([
+    ["an hour when the source sends no expiry", { refresh_token: "r" }, "2026-12-16T13:00:00.000Z"],
+    ["an hour when it sends 0", { refresh_token: "r", expires_in: 0 }, "2026-12-16T13:00:00.000Z"],
+    ["no known time without a refresh token", {}, undefined],
+  ])("takes an access token to last %s (NIC-2184)", async (_, extra, expiresAt) => {
+    const servers = fakeServers({
+      tokens: { access_token: "at-1", token_type: "Bearer", ...extra },
+    });
+    const grant = await finishSignIn(
+      source,
+      "code-1",
+      "verifier-1",
+      redirectUri,
+      now,
+      servers.doFetch,
+    );
+    expect(grant.expiresAt).toBe(expiresAt);
+    const later = new Date("2026-12-16T12:59:30.000Z");
+    expect(needsRefresh(grant, later)).toBe(expiresAt !== undefined);
+  });
+
   it("keeps the old refresh token when the server sends no new one", async () => {
     const servers = fakeServers({
       tokens: { access_token: "at-new", token_type: "Bearer", expires_in: 60 },
