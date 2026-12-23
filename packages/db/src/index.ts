@@ -209,6 +209,7 @@ export {
   headLeftByQueue,
   isPriorityTierPlan,
   isWorkingDayUtc,
+  listCanceledToClose,
   listQueuedPriorityEntries,
   nextBillingPeriodStartUtc,
   nextWorkingDayStartUtc,

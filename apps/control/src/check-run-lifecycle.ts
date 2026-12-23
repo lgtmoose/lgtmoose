@@ -22,7 +22,8 @@ const IN_PROGRESS_SUMMARY =
  * whose head moved on, may end it `skipped`: a run stopped on a head that's still the PR's, or on
  * a PR closed there (`stopped`), never passes a required check.
  */
-export type CheckRunEnd = "superseded" | "stopped" | "not_reviewed" | "no_decision" | "failed";
+export type CheckRunEnd =
+  "superseded" | "stopped" | "not_reviewed" | "no_decision" | "failed" | "canceled";
 
 const ENDS: Record<CheckRunEnd, { title: string; summary: string; reason: string }> = {
   superseded: {
@@ -52,6 +53,13 @@ const ENDS: Record<CheckRunEnd, { title: string; summary: string; reason: string
     summary:
       "The review run failed before it posted its decision. A push or a review command starts another review.",
     reason: "it failed",
+  },
+  // A queued review the priority queue dropped before it started (NIC-2090): it never had a run.
+  canceled: {
+    title: "Removed from priority queue",
+    summary:
+      "This queued review was canceled before it started. A push or a review command starts another review.",
+    reason: "it was canceled while queued",
   },
 };
 
@@ -141,7 +149,8 @@ const CHECK_OFF = {
  * result that doesn't pass a required check. The queue's check run, when no run took it over, is
  * closed with it once no other review of the head is queued or running (NIC-1758): so call this
  * after the run's status says it ended. Nothing for a run with neither. Best
- * effort: a failure is logged, never thrown, so it can't fail the step that ends the run.
+ * effort: a failure is logged, never thrown, so it can't fail the step that ends the run. Says
+ * whether it went through, for a caller that tries again.
  */
 export async function endCheckRun(
   deps: Pick<ControlDeps, "log"> & {
@@ -154,13 +163,13 @@ export async function endCheckRun(
   },
   ended: EndedRun,
   end: CheckRunEnd,
-): Promise<void> {
+): Promise<boolean> {
   const runId = "runId" in ended ? ended.runId : ended.executionArn;
   try {
     // Unread, the run's own check run is still closed.
     const left = await deps.runs.headLeftByQueue?.(ended).catch(() => undefined);
     const text = "runId" in ended ? await deps.store.getText(runKeys(runId).checkRun) : undefined;
-    if (text === undefined && left === undefined) return;
+    if (text === undefined && left === undefined) return true;
     const [owner, repo] = left?.repo.split("/") ?? [];
     const started = startedSchema.parse(
       // Not started: `checkRunGate` says below whether it may be neutral.
@@ -183,11 +192,13 @@ export async function endCheckRun(
       ...(gate === "off" ? CHECK_OFF : {}),
       queued: left !== undefined,
     });
+    return true;
   } catch (error) {
     deps.log("check run not closed", {
       runId,
       end,
       error: error instanceof Error ? error.message : String(error),
     });
+    return false;
   }
 }
