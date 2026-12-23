@@ -1269,7 +1269,7 @@ describe("createChatHandler", () => {
       expect(text).toContain("for 30 days");
       const lines = sourceLines(view);
       expect(lines.map((line) => line.text.split(":")[0])).toEqual(["*notion*", "*acme*"]);
-      expect(lines[0]!.text).toContain("connected. I read it as you");
+      expect(lines[0]!.text).toContain("signed in. I read it as you");
       expect(lines[1]!.text).toContain("not connected");
       for (const line of lines) {
         expect(line.url.origin + line.url.pathname).toBe(
