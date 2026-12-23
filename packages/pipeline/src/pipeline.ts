@@ -846,7 +846,8 @@ export interface PrepareOptions {
   defaultRulepacks?: readonly string[];
   /**
    * The App's bot login, `<slug>[bot]`: its comments are ours, and are trimmed as such
-   * (`trimOwnComment`). Left out, ours are trimmed as any bot's.
+   * (`trimOwnComment`), and its replies aren't known findings. Left out, ours are treated as any
+   * bot's.
    */
   ownLogin?: string;
 }
@@ -1092,12 +1093,16 @@ function lineReader(
 const OWN_AGENT_PROMPT = "<details>\n<summary>🤖 Prompt for AI agents</summary>";
 
 /**
- * A comment's body, trimmed as LGTMoose's own when its author is `ownLogin`: GitHub lets nobody
- * else post under an App's `<slug>[bot]`. Undefined when it isn't ours, or that isn't known.
+ * Whether LGTMoose wrote a comment: its author is `ownLogin`. GitHub lets nobody else post under
+ * an App's `<slug>[bot]`. False when `ownLogin` isn't known.
  */
+function isOwnComment(comment: PullComment, ownLogin: string | undefined): boolean {
+  return ownLogin !== undefined && comment.author.toLowerCase() === ownLogin.toLowerCase();
+}
+
+/** A comment's body, trimmed as LGTMoose's own. Undefined when it isn't ours (`isOwnComment`). */
 function ownCommentBody(comment: PullComment, ownLogin: string | undefined): string | undefined {
-  const ours = ownLogin !== undefined && comment.author.toLowerCase() === ownLogin.toLowerCase();
-  return ours ? trimOwnComment(comment.body) : undefined;
+  return isOwnComment(comment, ownLogin) ? trimOwnComment(comment.body) : undefined;
 }
 
 /**
@@ -1173,16 +1178,20 @@ function commentsForBatch(
 /**
  * Fingerprints for the comments already on the PR's diff, from anyone, so a finding someone
  * already raised isn't raised again. Comments on lines no longer in the diff are left out:
- * their code may have changed.
+ * their code may have changed. So are our own replies: we only ever raise a finding in a
+ * thread's first comment, and a reply that answers someone can be worded like another problem on
+ * its line. Anyone else's reply stays, since a person can raise a second problem in one.
  */
 async function knownFindings(
   comments: readonly PullComment[],
   files: ReadonlyMap<string, FileDiff>,
   readLines: (blob: string | undefined) => Promise<string[]>,
   ours: readonly EarlierFinding[],
+  ownLogin: string | undefined,
 ): Promise<KnownFinding[]> {
   const known: KnownFinding[] = [];
   for (const comment of comments) {
+    if (comment.inReplyTo !== undefined && isOwnComment(comment, ownLogin)) continue;
     if (comment.path === undefined || comment.line === undefined) continue;
     const file = files.get(comment.path);
     if (file === undefined) continue;
@@ -2602,7 +2611,13 @@ export async function finishReview(
   const storedOf = new Map<string, string>();
   const oursKnown = await recordedKnown(ours, recordedParts, storedOf);
   const closedKnown = await recordedKnown(closed, recordedParts, storedOf);
-  const comments = await knownFindings(prepared.comments, byPath, readLines, [...ours, ...closed]);
+  const comments = await knownFindings(
+    prepared.comments,
+    byPath,
+    readLines,
+    [...ours, ...closed],
+    prepared.ownLogin,
+  );
   const known = [...oursKnown, ...closedKnown, ...comments];
   // NIC-1220: each place is checked against what's already on the PR before anything is merged,
   // so a known match drops that place only: the same issue's new places are still posted, merged

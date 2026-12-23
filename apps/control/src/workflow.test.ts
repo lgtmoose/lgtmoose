@@ -9220,6 +9220,24 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     expect(h.findings.rows).toMatchObject([{ status: "open" }]);
   });
 
+  it("posts a finding worded like our own reply on its line", async () => {
+    const at = { path: "src/total.ts", line: 3, side: "RIGHT" as const };
+    const answer = "Price can be undefined here. Nothing sets a default.";
+    const h = harness({
+      comments: () => [
+        { ...at, id: 2000, author: "alice", body: "Is every item priced?" },
+        { ...at, id: 2001, inReplyTo: 2000, author: "moose-bot[bot]", body: answer },
+      ],
+    });
+    const github = h.deps.github.bind(h.deps);
+    h.deps.github = async (installationId) => ({
+      ...(await github(installationId)),
+      slug: async () => "moose-bot",
+    });
+    await run(h, 1, [finding({ title: "Price can be undefined" })]);
+    expect(h.findings.rows).toMatchObject([{ title: "Price can be undefined", status: "open" }]);
+  });
+
   it("doesn't show the reviewer our comment on a finding it rechecks", async () => {
     const { h } = rechecking({
       comments: () => [
