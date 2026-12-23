@@ -88,7 +88,8 @@ label{color:var(--muted);font-size:13px}
 input,select{display:block;margin-top:4px;min-height:40px;width:220px;max-width:100%;padding:8px 10px;border:1px solid var(--line-strong);border-radius:8px;background:var(--surface);color:var(--ink);font-family:inherit;font-size:16px}
 details{margin:24px 0 16px;color:var(--muted);font-size:14px}
 summary{cursor:pointer;color:var(--ink);font-weight:600;padding:8px 0}
-@media (max-width:1080px){.stack thead{display:none}.stack tr{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px 16px;padding:12px 14px;border-top:1px solid var(--line)}.stack tr:first-child{border-top:0}.stack tr.calls{border-top:0;padding-top:0}.stack td{border:0;padding:0;text-align:left;white-space:normal;min-width:0}.stack td::before{content:attr(data-l);display:block;color:var(--muted);font-size:12px}.stack td:empty{display:none}.stack .title,.stack .calls td{grid-column:1/-1}}
+.stack .n{white-space:normal}
+@media (max-width:1080px){.stack thead{display:none}.stack tr{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px 16px;padding:12px 14px;border-top:1px solid var(--line)}.stack tr:first-child{border-top:0}.stack tr.calls{border-top:0;padding-top:0}.stack td{border:0;padding:0;text-align:left;white-space:normal;min-width:0}.stack td::before{content:attr(data-l);display:block;color:var(--muted);font-size:12px}.stack .t,.stack td>code{white-space:normal}.stack td:empty{display:none}.stack .title,.stack .calls td{grid-column:1/-1}}
 `;
 
 /** A tone a pill, or the monthly meter, takes. The words beside it always say the same. */
