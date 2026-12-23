@@ -1,8 +1,9 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import type Anthropic from "@anthropic-ai/sdk";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { createPendingActionStore } from "../approvals/index.js";
 import type { SlackCall } from "../chat/slack/index.js";
 import type { TurnJob } from "../contracts/index.js";
 import { createPersonStore } from "../identity/index.js";
@@ -203,12 +204,31 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
       metrics: (written) => metrics.push({ ...written }),
     });
     // Whether a fresh wake-up is worth sending counts the startable turns (NIC-1680).
-    await expect(worker.startableTurns()).resolves.toBe(1);
+    await expect(worker.startableWork()).resolves.toBe(1);
 
     await expect(
       wakeWorker({ ...worker, remainingMs: () => 60_000, minRemainingMs: 1000 }),
     ).resolves.toBe("done");
-    await expect(worker.startableTurns()).resolves.toBe(0);
+    await expect(worker.startableWork()).resolves.toBe(0);
+
+    // An approved write that waits is worth a wake-up too (NIC-2130).
+    await createPendingActionStore(pool).hold({
+      runId: randomUUID(),
+      principal: {
+        personId: randomUUID(),
+        chat: { platform: "slack", workspaceId: "T1", userId: "U1" },
+      },
+      tool: "linear__save_issue",
+      args: {},
+      summary: { title: "", fields: [], truncated: false },
+      approvers: [],
+      createdAt: new Date(),
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+    await expect(worker.startableWork()).resolves.toBe(0);
+    await pool.query("update coworker_pending_actions set state = 'approved'");
+    await expect(worker.startableWork()).resolves.toBe(1);
+    await pool.query("delete from coworker_pending_actions");
 
     // Its reply time and length (NIC-1669): the job arrived before the turn started.
     const replies = metrics.filter((m) => "ReplySeconds" in m);

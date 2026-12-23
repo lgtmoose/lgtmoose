@@ -162,10 +162,10 @@ export interface ComposedWorker {
   readonly drive: DriveOptions;
   readonly turnDeps: TurnDeps;
   /**
-   * How many turns a look for turns could act on now, for whether a fresh wake-up is worth sending
-   * (NIC-1680): due turns, and crashed turns whose lease has run out (`startable`).
+   * What a fresh wake-up could act on now, for whether it is worth sending (NIC-1680): due turns,
+   * crashed turns whose lease has run out (`startable`), and 1 when approved writes wait (NIC-2130).
    */
-  readonly startableTurns: () => Promise<number>;
+  readonly startableWork: () => Promise<number>;
   /**
    * Runs the approved writes waiting to run, while `remainingMs` leaves time for one more
    * (`runApprovedActions`, NIC-1899), and returns how many it ran. `wakeAgain` sends a fresh
@@ -477,7 +477,10 @@ export function composeWorker(
     },
     drive,
     turnDeps,
-    startableTurns: () => queue.startable(),
+    startableWork: async () => {
+      const [turns, writes] = await Promise.all([queue.startable(), actionRuns.waiting()]);
+      return turns + (writes ? 1 : 0);
+    },
     approvedActions,
   };
 }
