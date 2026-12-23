@@ -1,4 +1,4 @@
-import { SendMessageCommand, SQSClient } from "@aws-sdk/client-sqs";
+import { ChangeMessageVisibilityCommand, SendMessageCommand, SQSClient } from "@aws-sdk/client-sqs";
 import type { Context, SQSBatchResponse, SQSEvent } from "aws-lambda";
 import type pg from "pg";
 
@@ -22,14 +22,28 @@ export type WakeDepsFor = (context: Pick<Context, "getRemainingTimeInMillis">) =
  * failed, so SQS delivers it again later, when the wake-up throws or says to come back (a retry, a
  * lost lease, or too little time when no fresh wake-up was sent). After the queue's last attempt it
  * goes to the dead-letter queue.
+ *
+ * When only a failed turn is left to retry, `comeBackSoon` first asks SQS to deliver the message
+ * again within seconds (NIC-2183). That is on the message's first delivery only: the turn's last
+ * try then comes after the queue's usual wait, so it can outlast a short Slack outage. The message
+ * still counts each delivery toward the dead-letter queue. When that request fails, the message
+ * comes back after the usual wait.
  */
-export function createWorkerHandler(depsFor: WakeDepsFor) {
+export function createWorkerHandler(
+  depsFor: WakeDepsFor,
+  comeBackSoon: (receiptHandle: string) => Promise<void> = async () => undefined,
+) {
   return async (event: SQSEvent, context: Context): Promise<SQSBatchResponse> => {
     const failures: SQSBatchResponse["batchItemFailures"] = [];
     for (const record of event.Records) {
       try {
-        if ((await wakeWorker(depsFor(context))) === "again") {
-          failures.push({ itemIdentifier: record.messageId });
+        const result = await wakeWorker(depsFor(context));
+        if (result === "done") continue;
+        failures.push({ itemIdentifier: record.messageId });
+        if (result === "retry" && record.attributes.ApproximateReceiveCount === "1") {
+          await comeBackSoon(record.receiptHandle).catch((error: unknown) => {
+            console.error("coworker: couldn't bring a retry's message back sooner", error);
+          });
         }
       } catch (error) {
         console.error("coworker: a wake-up failed", error);
@@ -60,11 +74,10 @@ export interface WorkerRuntime {
 
 /** What the deployed worker needs beyond the shared deps. */
 export interface WorkerDeployedDeps extends DeployedDeps {
-  /**
-   * Sends one message to the turn queue at `queueUrl`, which wakes a worker, after `delaySeconds`
-   * when given.
-   */
-  sendWake(queueUrl: string, delaySeconds?: number): Promise<void>;
+  /** Sends one message to the turn queue at `queueUrl`, which wakes a worker. */
+  sendWake(queueUrl: string): Promise<void>;
+  /** Makes a received message visible again on the queue at `queueUrl` after `seconds`. */
+  showAgain(queueUrl: string, receiptHandle: string, seconds: number): Promise<void>;
 }
 
 /**
@@ -90,9 +103,21 @@ export function createDeployedHandler(deps: WorkerDeployedDeps) {
         batchItemFailures: event.Records.map((record) => ({ itemIdentifier: record.messageId })),
       };
     }
-    const handle = createWorkerHandler((invocation) => deployedWakeDeps(loaded, deps, invocation));
+    const handle = createWorkerHandler(
+      (invocation) => deployedWakeDeps(loaded, deps, invocation),
+      (receiptHandle) =>
+        deps.showAgain(loaded.queueUrl, receiptHandle, retryDueSeconds(loaded.settings.queue)),
+    );
     return handle(event, context);
   };
+}
+
+/**
+ * When any retry is sure to be due: the queue's longest backoff, before a turn's last attempt, and
+ * a second more. A message back sooner could find the retry not due yet, and be deleted.
+ */
+export function retryDueSeconds(queue: WorkerSettings["queue"]): number {
+  return queue.retryAfterSeconds * 2 ** Math.max(queue.maxAttempts - 2, 0) + 1;
 }
 
 /** One invocation's wake-up deps for the deployed worker, from what its container loaded. */
@@ -105,9 +130,6 @@ export function deployedWakeDeps(
     metrics: stdoutMetrics(loaded.functionName),
   });
   const remainingMs = () => invocation.getRemainingTimeInMillis();
-  // The queue's longest backoff, before the last attempt, and a second more so the retry is due.
-  const { retryAfterSeconds, maxAttempts } = loaded.settings.queue;
-  const retrySeconds = retryAfterSeconds * 2 ** Math.max(maxAttempts - 2, 0) + 1;
   return {
     ...composed,
     remainingMs,
@@ -118,7 +140,6 @@ export function deployedWakeDeps(
     },
     minRemainingMs: loaded.settings.caps.maxMs + FINISH_MS,
     wakeAgain: () => deps.sendWake(loaded.queueUrl),
-    wakeForRetry: () => deps.sendWake(loaded.queueUrl, retrySeconds),
   };
 }
 
@@ -156,12 +177,15 @@ async function loadRuntime(deps: DeployedDeps): Promise<WorkerRuntime> {
 const sqs = new SQSClient({});
 export const handler = createDeployedHandler({
   ...awsDeps(),
-  sendWake: async (queueUrl, delaySeconds) => {
+  sendWake: async (queueUrl) => {
+    await sqs.send(new SendMessageCommand({ QueueUrl: queueUrl, MessageBody: "wake" }));
+  },
+  showAgain: async (queueUrl, receiptHandle, seconds) => {
     await sqs.send(
-      new SendMessageCommand({
+      new ChangeMessageVisibilityCommand({
         QueueUrl: queueUrl,
-        MessageBody: "wake",
-        DelaySeconds: delaySeconds,
+        ReceiptHandle: receiptHandle,
+        VisibilityTimeout: seconds,
       }),
     );
   },

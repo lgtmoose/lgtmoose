@@ -58,23 +58,26 @@ describe("the Compose worker's wake-ups (NIC-1927)", () => {
     expect(wake).toHaveBeenCalledTimes(2);
   });
 
-  it("runs again after againMs when a wake-up says again or throws", async () => {
-    const wake = vi
-      .fn<() => Promise<WakeResult>>()
-      .mockResolvedValueOnce("again")
-      .mockRejectedValueOnce(new Error("the queue can't be read"))
-      .mockResolvedValue("done");
-    loop = startWorkerLoop({ wake, pollMs: 60_000, againMs: 5_000 });
-    loop.kick();
-    await vi.advanceTimersByTimeAsync(4_999);
-    expect(wake).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(wake).toHaveBeenCalledTimes(2);
-    await vi.advanceTimersByTimeAsync(5_000);
-    expect(wake).toHaveBeenCalledTimes(3);
-    await vi.advanceTimersByTimeAsync(20_000);
-    expect(wake).toHaveBeenCalledTimes(3);
-  });
+  it.each(["again", "retry"] as const)(
+    "runs again after againMs when a wake-up says %s or throws",
+    async (result) => {
+      const wake = vi
+        .fn<() => Promise<WakeResult>>()
+        .mockResolvedValueOnce(result)
+        .mockRejectedValueOnce(new Error("the queue can't be read"))
+        .mockResolvedValue("done");
+      loop = startWorkerLoop({ wake, pollMs: 60_000, againMs: 5_000 });
+      loop.kick();
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(wake).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(wake).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(wake).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(wake).toHaveBeenCalledTimes(3);
+    },
+  );
 
   it("keeps running wake-ups after one throws before it awaits", async () => {
     let calls = 0;

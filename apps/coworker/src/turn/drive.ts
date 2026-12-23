@@ -167,15 +167,13 @@ async function finish(
 /**
  * One worker wake-up (NIC-1419): starts what the queue allows and runs those turns side by side
  * until each has ended. Turns that wait for their workspace's cap start on a later wake-up, so it
- * calls `freed` each time a turn ends while others still run (NIC-2137). It calls `retried` as soon
- * as a turn ends as `retry` (NIC-2183). Neither may throw.
+ * calls `freed` each time a turn ends while others still run (NIC-2137). `freed` must not throw.
  */
 export async function drainTurns(
   leases: TurnLeases,
   run: RunTurn,
   options: DriveOptions,
   freed: () => Promise<void>,
-  retried: () => Promise<void> = async () => undefined,
 ): Promise<DriveOutcome[]> {
   checkOptions(options);
   const leasedAt = (options.now ?? Date.now)();
@@ -185,7 +183,6 @@ export async function drainTurns(
     started.map(async (turn) => {
       const outcome = await driveTurn(turn, leases, run, { ...options, leasedAt });
       running -= 1;
-      if (outcome === "retry") await retried();
       if (running > 0) await freed();
       return outcome;
     }),

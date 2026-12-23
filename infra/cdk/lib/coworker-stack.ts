@@ -229,6 +229,7 @@ export class CoworkerStack extends Stack {
       enforceSSL: true,
       // Past the worker's timeout and a lease, so a lost turn is recoverable when its message
       // comes back, and short enough that it comes back within minutes.
+      // A failed turn's first retry comes back sooner (`createWorkerHandler`, NIC-2183).
       visibilityTimeout: workerTimeout.plus(Duration.seconds(TURN_LEASE_SECONDS * 2)),
       retentionPeriod: Duration.days(4),
       deadLetterQueue: { queue: this.deadLetterQueue, maxReceiveCount: MAX_TURN_ATTEMPTS },

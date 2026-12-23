@@ -40,7 +40,7 @@ export interface WorkerLoop {
  * (NIC-1928), so a turn queued while a long one runs starts at once, as on AWS. Past that, a kick
  * starts one more when one ends, so a notification is never lost to a busy worker. The turn
  * queue's leases keep two wake-ups from running one turn, and an approved write's claim keeps two
- * from running one write, as between Lambdas. A wake-up that says `again`, or throws, runs again
+ * from running one write, as between Lambdas. A wake-up that says `again` or `retry`, or throws, runs again
  * after `againMs`, as SQS would deliver its message again; the poll runs one every `pollMs`.
  */
 export function startWorkerLoop(options: WorkerLoopOptions): WorkerLoop {
@@ -62,7 +62,7 @@ export function startWorkerLoop(options: WorkerLoopOptions): WorkerLoop {
   const wakeOnce = async () => {
     try {
       // Through a promise, so a wake-up that throws before it awaits is caught here too.
-      if ((await Promise.resolve().then(options.wake)) === "again") runAgainLater();
+      if ((await Promise.resolve().then(options.wake)) !== "done") runAgainLater();
     } catch (error) {
       console.error("coworker: a wake-up failed", error);
       runAgainLater();

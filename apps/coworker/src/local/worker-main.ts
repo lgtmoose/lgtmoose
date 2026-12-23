@@ -106,11 +106,7 @@ export async function startWorkerService(
       // A wake-up short of time asks for another here, not on a queue.
       const deps = deployedWakeDeps(
         runtime,
-        {
-          sendWake: async (_queueUrl, delaySeconds = 0) => {
-            setTimeout(() => loop.kick(), delaySeconds * 1000).unref();
-          },
-        },
+        { sendWake: async () => loop.kick() },
         { getRemainingTimeInMillis: () => (stopping ? 0 : deadline - Date.now()) },
       );
       return wakeWorker(deps);

@@ -1,17 +1,24 @@
 import type { Context, SQSRecord } from "aws-lambda";
 import type pg from "pg";
 import { describe, expect, it, vi } from "vitest";
+import type { StartedTurn } from "./queue/index.js";
 import type { TurnLeases } from "./turn/index.js";
-import { readWorkerSettings } from "./worker/index.js";
+import { readWorkerSettings, TURN_QUEUE_OPTIONS } from "./worker/index.js";
 import {
   createDeployedHandler,
   createWorkerHandler,
   deployedWakeDeps,
+  retryDueSeconds,
   type WorkerDeployedDeps,
 } from "./worker-lambda.js";
 
-function record(messageId: string): SQSRecord {
-  return { messageId, body: "{}" } as SQSRecord;
+function record(messageId: string, receives = 1): SQSRecord {
+  return {
+    messageId,
+    receiptHandle: `handle-${messageId}`,
+    attributes: { ApproximateReceiveCount: `${receives}` },
+    body: "{}",
+  } as SQSRecord;
 }
 
 describe("createWorkerHandler", () => {
@@ -54,6 +61,41 @@ describe("createWorkerHandler", () => {
     });
     expect(error).toHaveBeenCalledOnce();
     error.mockRestore();
+  });
+
+  it.each([
+    ["brings the message back soon after a first try that failed", 1, true, false, 1],
+    ["and only reports it failed when that request fails", 1, true, true, 1],
+    [
+      "waits as usual after a later try, so the last one outlasts a short outage",
+      2,
+      true,
+      false,
+      0,
+    ],
+    ["waits as usual when the turn's lease was lost", 1, false, false, 0],
+  ])("%s (NIC-2183)", async (_, receives, held, refused, asked) => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const started = [[{ id: "t1", attempt: 1, job: {} } as StartedTurn]];
+    const base = depsFor(async () => ({ started: started.shift() ?? [] }));
+    const comeBackSoon = vi.fn(async () => {
+      if (refused) throw new Error("SQS is down");
+    });
+    // The run throws, so the queue is asked to retry the turn.
+    const run = createWorkerHandler((given) => {
+      const deps = base(given);
+      return { ...deps, leases: { ...deps.leases, fail: async () => held } };
+    }, comeBackSoon);
+    await expect(run({ Records: [record("a", receives)] }, context)).resolves.toEqual({
+      batchItemFailures: [{ itemIdentifier: "a" }],
+    });
+    expect(comeBackSoon.mock.calls).toEqual(Array.from({ length: asked }, () => ["handle-a"]));
+    error.mockRestore();
+  });
+
+  it("waits past the longest backoff, so a message back soon finds its retry due (NIC-2183)", () => {
+    // A turn waits 5 seconds after its first try and 10 after its second; the third is its last.
+    expect(retryDueSeconds(TURN_QUEUE_OPTIONS)).toBe(11);
   });
 
   it("reports a message failed when there is too little time to drain", async () => {
@@ -102,6 +144,7 @@ describe("createDeployedHandler", () => {
       sendWake: async (queueUrl) => {
         wakes.push(queueUrl);
       },
+      showAgain: async () => undefined,
       readSecret: async (arn) => {
         reads.push(arn);
         return secrets[arn];
@@ -229,7 +272,7 @@ describe("createDeployedHandler", () => {
   });
 
   it("sends its fresh wake-up to the turn queue's URL (NIC-1676)", async () => {
-    const wakes: [string, number | undefined][] = [];
+    const wakes: string[] = [];
     const wake = deployedWakeDeps(
       {
         pool: { on: () => {} } as unknown as pg.Pool,
@@ -238,8 +281,8 @@ describe("createDeployedHandler", () => {
         queueUrl: "https://sqs.test/turns",
       },
       {
-        sendWake: async (queueUrl, delaySeconds) => {
-          wakes.push([queueUrl, delaySeconds]);
+        sendWake: async (queueUrl) => {
+          wakes.push(queueUrl);
         },
       },
       context,
@@ -247,12 +290,7 @@ describe("createDeployedHandler", () => {
     expect(wake.minRemainingMs).toBe(165_000);
     expect(wake.remainingMs()).toBe(900_000);
     await wake.wakeAgain?.();
-    // A retry's wake-up arrives just past the queue's longest backoff, 10 seconds (NIC-2183).
-    await wake.wakeForRetry?.();
-    expect(wakes).toEqual([
-      ["https://sqs.test/turns", undefined],
-      ["https://sqs.test/turns", 11],
-    ]);
+    expect(wakes).toEqual(["https://sqs.test/turns"]);
     // It counts the startable turns before it sends one (NIC-1680).
     expect(wake.startableWork).toBeTypeOf("function");
     // It runs the approved writes on each wake-up (NIC-1899).

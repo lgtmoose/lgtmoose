@@ -21,12 +21,6 @@ export interface WakeDeps {
    */
   readonly wakeAgain?: () => Promise<void>;
   /**
-   * Sends a wake-up that arrives once a retried turn is due (NIC-2183). Called when the queue took a
-   * failed turn back, which is also so when it is out of attempts; that wake-up finds nothing.
-   * Without it, or when it fails, the retry waits for the waking message to come back.
-   */
-  readonly wakeForRetry?: () => Promise<void>;
-  /**
    * How much a new worker could start now (NIC-1680): due turns, turns whose worker crashed and
    * whose lease has run out, and approved writes that wait (NIC-2130). When it reads 0, no
    * fresh wake-up is sent. When it can't be read, the wake-up is sent anyway.
@@ -45,13 +39,15 @@ export interface WakeDeps {
  * - `done`: every turn this wake-up ran is finished, and either the queue started nothing more or
  *   time ran short, and then either nothing was startable or a fresh wake-up was sent
  *   (`wakeAgain`).
- * - `again`: a turn failed (the queue retries it, or marks it failed when it is out of attempts),
- *   a turn's lease was lost, or time ran short with something maybe startable and no fresh wake-up
+ * - `retry`: the only reason to come back is a turn that failed: the queue retries it after its
+ *   backoff, or marked it failed when it was out of attempts. The waking message may come back as
+ *   soon as the queue's longest backoff has passed (NIC-2183).
+ * - `again`: a turn's lease was lost, the approved writes couldn't run, or time ran short with something maybe startable and no fresh wake-up
  *   was sent. The waking message should come back later (SQS redelivers it), so the retry or the
  *   queue's recovery gets a wake-up of its own. A turn whose lease ran out is due again as soon as
  *   the queue recovers it.
  */
-export type WakeResult = "done" | "again";
+export type WakeResult = "done" | "retry" | "again";
 
 /**
  * One worker wake-up (NIC-1419): drains the turn queue until a drain starts nothing, then runs the
@@ -60,8 +56,7 @@ export type WakeResult = "done" | "again";
  * worker could start something (`startableWork`). Each finished turn may free its thread
  * or its workspace's cap for a turn that waited, so the worker looks again rather than wait for
  * another message. While other turns of the drain still run, it asks for a fresh wake-up instead,
- * so another worker starts the turn that waited. A turn to retry gets a wake-up for when it is due
- * (`wakeForRetry`, NIC-2183); the waking message still comes back later, in case that one is lost.
+ * so another worker starts the turn that waited.
  *
  * It throws when the queue can't be read; the caller reports the message failed, so SQS retries.
  *
@@ -83,16 +78,11 @@ export async function wakeWorker(deps: WakeDeps): Promise<WakeResult> {
       return (await wakeAnother(deps)) ? result : "again";
     }
     drained = true;
-    const outcomes = await drainTurns(
-      deps.leases,
-      deps.run,
-      deps.drive,
-      async () => {
-        await wakeAnother(deps);
-      },
-      () => wakeForRetry(deps),
-    );
-    if (outcomes.some((outcome) => outcome !== "finished")) result = "again";
+    const outcomes = await drainTurns(deps.leases, deps.run, deps.drive, async () => {
+      await wakeAnother(deps);
+    });
+    if (outcomes.includes("lost")) result = "again";
+    else if (outcomes.includes("retry") && result === "done") result = "retry";
     if (outcomes.length === 0) {
       // The queue starts nothing more, so the approved writes take the time left, never a turn's.
       if (!(await runActions(deps))) result = "again";
@@ -110,15 +100,6 @@ async function wakeAnother(deps: WakeDeps): Promise<boolean> {
   } catch (error) {
     console.error("coworker: the worker couldn't send a fresh wake-up", error);
     return false;
-  }
-}
-
-/** Sends the wake-up for a retried turn; a failure is logged, and the waking message comes back anyway. */
-async function wakeForRetry(deps: WakeDeps): Promise<void> {
-  try {
-    await deps.wakeForRetry?.();
-  } catch (error) {
-    console.error("coworker: the worker couldn't send a retry's wake-up", error);
   }
 }
 
