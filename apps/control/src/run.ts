@@ -56,8 +56,8 @@ export interface StepDeps extends ControlDeps {
    */
   verifyCompute?: VerifyCompute;
   /**
-   * The gateway's job queue, where a verify run with `verify.blocking` asks for the PR's decision
-   * again (NIC-1396). Left out, it doesn't: the next review counts its findings.
+   * The gateway's job queue, where a verify run with `verify.blocking`, or one that closed a
+   * blocking finding, asks for the PR's decision again (NIC-1396, NIC-1616). Left out, it doesn't: the next review counts its findings.
    */
   reviewQueue?: ReviewQueue;
 }

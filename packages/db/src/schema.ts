@@ -434,8 +434,8 @@ export const findings = pgTable(
         { path: string; line: number; start_line?: number | undefined; side: "LEFT" | "RIGHT" }[]
       >(),
     /**
-     * For a `verify` finding (NIC-1323): the verify run that last raised it, and its scenario's
-     * ID. A later verify run on the PR that passes the same scenario ID closes it. Null otherwise.
+     * For a `verify` finding (NIC-1323): the verify run that last raised or closed it, and its
+     * scenario's ID. A later verify run on the PR that passes the same scenario ID closes it. Null otherwise.
      */
     verifyRunId: uuid("verify_run_id").references(() => verifyRuns.id, { onDelete: "set null" }),
     scenarioId: text("scenario_id"),
