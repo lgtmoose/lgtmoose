@@ -148,6 +148,12 @@ export interface TurnDeps {
    * connect, so it can say so when the question needs one. Without it, the model isn't told.
    */
   readonly unconnected?: (personId: string) => Promise<readonly string[]>;
+  /**
+   * The sources that failed to list their tools for this run (NIC-2243), read after the turn's
+   * tools are listed. The turn tells the model the names of those that aren't in `unconnected`.
+   * Without it, the model isn't told.
+   */
+  readonly unanswered?: (token: RunToken) => readonly string[];
   readonly caps: TurnCaps;
   readonly pricing: Pricing;
   /** The longest reply one model request may write, in tokens, thinking included. */
@@ -414,7 +420,11 @@ async function answer(
     // The tools are listed before the note, so a source that refused the asker's sign-in while
     // listing (a 401) is named in it too (NIC-1881).
     tools = await deps.gateway.listTools(token);
-    system = withConnectNote(deps.system, (await deps.unconnected?.(principal.personId)) ?? []);
+    const unconnected = (await deps.unconnected?.(principal.personId)) ?? [];
+    const unanswered = (deps.unanswered?.(token) ?? []).filter(
+      (name) => !unconnected.includes(name),
+    );
+    system = withUnansweredNote(withConnectNote(deps.system, unconnected), unanswered);
   } catch (error) {
     return fail("start", error);
   }
@@ -613,4 +623,14 @@ export function withConnectNote(system: string, unconnected: readonly string[]):
   if (unconnected.length === 0) return system;
   const names = unconnected.map((name) => `\`${name}\``).join(", ");
   return `${system}\nThe asker hasn't connected these sources, so you have none of their tools: ${names}. If answering needs one of them, say so, and tell them to run \`/coworker connect <source>\`, which sends them a link only they see.`;
+}
+
+/**
+ * The system prompt with a note naming the sources that failed to list their tools for this turn
+ * (NIC-2243), so an answer that needs one says so. The names come from the deploy config.
+ */
+export function withUnansweredNote(system: string, unanswered: readonly string[]): string {
+  if (unanswered.length === 0) return system;
+  const names = unanswered.map((name) => `\`${name}\``).join(", ");
+  return `${system}\nThese sources couldn't be reached just now, so you have none of their tools: ${names}. If answering needs one of them, say that you couldn't reach it, and suggest trying again later.`;
 }

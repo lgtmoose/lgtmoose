@@ -54,7 +54,7 @@ If the chat endpoint's log says "custom sources are set up, but no one can conne
 
 The app's Home tab in Slack lists each custom source and whether the person opening it is signed in to it (a sign-in whose token expired with no refresh token counts as not connected; one the source would refuse to refresh still shows until a question tries it), with a link to connect it that works for 10 minutes. Opening the tab again gives a new link. It reads only that person's own sign-ins; someone the coworker wouldn't answer sees the reply a question would get instead. An app created from an older manifest has no Home tab: update the app's manifest ([the Slack app](coworker-slack-app.md)).
 
-When someone asks a question that needs a source they haven't connected, the coworker has none of that source's tools for them. It says so and tells them to run `/coworker connect <name>`. Nothing falls back to anyone else's sign-in.
+When someone asks a question that needs a source they haven't connected, the coworker has none of that source's tools for them. It says so and tells them to run `/coworker connect <name>`. When a source can't be reached, the coworker has none of its tools for that answer either, and is told so it can say it. Nothing falls back to anyone else's sign-in.
 
 A custom source's answers are for the asker alone. When someone else in the thread may not read them, as in a channel with other members or any public channel, the coworker answers by DM and leaves a notice in the thread.
 

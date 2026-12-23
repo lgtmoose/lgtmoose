@@ -355,6 +355,7 @@ export function composeWorker(
       metrics: overrides.metrics,
     }),
     system: settings.system,
+    unanswered: (token) => gateway.unanswered(token),
     // The model is told which custom sources the asker can't read, so it can say how to connect.
     ...(grants === undefined
       ? {}
