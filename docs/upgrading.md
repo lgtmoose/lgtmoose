@@ -18,6 +18,8 @@ pnpm lgtmoose deploy
 
 `deploy` rebuilds the container images and updates every stack in place. Your `lgtmoose.config.ts`, the GitHub App, its secrets and the provider credentials are left as they are. If you've forked the repository, merge upstream into your fork first, and keep your own changes (private rule packs in `packages/roles/rulepacks/private/`, say) in their own files.
 
+CDK keeps the availability zones it looked up in `infra/cdk/cdk.context.json`, with your AWS account ID, so git ignores that file. To commit it in a private fork, so that every checkout deploys with the same zones, use `git add -f infra/cdk/cdk.context.json`.
+
 Instead of a fork, you can keep only your config in a small private repository and deploy a release from it with GitHub Actions: see [Deploying from GitHub Actions](deploy-from-github-actions.md), and [The deployment repository template](deployment-repo.md) for one that opens a pull request for each newer release. Private rule packs need images built from a checkout that has them (`images: { source: "build" }`): a release's images don't have them.
 
 ## What happens during a deploy
