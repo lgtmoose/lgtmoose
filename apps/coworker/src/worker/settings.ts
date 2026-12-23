@@ -72,8 +72,11 @@ const FIXED = {
  * sign-ins to custom sources (NIC-1871).
  *
  * Throws when the config is invalid or has no model, when the secret is invalid, when the model
- * runs on the team's key and the secret has none, when a team source has no token in the secret,
- * or when there is a custom source and no grant key secret. Nothing secret is put in an error.
+ * runs on the team's key and the secret has none, or when there is a custom source and no grant
+ * key secret. Nothing secret is put in an error.
+ *
+ * A team source with no token in the secret is left out and logged by name, so that it doesn't
+ * stop the answers that don't need it (NIC-2238).
  */
 export function readWorkerSettings(
   configJson: string,
@@ -113,7 +116,10 @@ export function readWorkerSettings(
     }
     const token = secret.sources[source.name];
     if (token === undefined) {
-      throw new Error(`the coworker's chat secret has no token for the source ${source.name}`);
+      console.error(
+        `coworker: left out the source ${source.name}: the chat secret has no token for it in sources`,
+      );
+      continue;
     }
     const writeToken = secret.writeSources[source.name];
     sources.push({

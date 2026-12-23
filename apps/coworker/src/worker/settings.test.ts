@@ -1,5 +1,5 @@
 import pg from "pg";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 
 import { grantKeyFrom } from "../grants/index.js";
 import { composeWorker, readWorkerSettings, SYSTEM_PROMPT } from "./index.js";
@@ -100,10 +100,15 @@ describe("readWorkerSettings", () => {
     );
   });
 
-  it("refuses a source with no token in the secret", () => {
-    expect(() => read(config, { ...secret, sources: {} })).toThrow(
-      "no token for the source github",
-    );
+  it("leaves out a source with no token, says which, and keeps the others (NIC-2238)", () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const linear = { name: "linear", url: "https://mcp.example.com/linear" };
+    const two = { ...config, sources: [...config.sources, linear] };
+    expect(read(two).sources.map((source) => source.name)).toEqual(["github"]);
+    expect(logged.mock.calls).toEqual([
+      ["coworker: left out the source linear: the chat secret has no token for it in sources"],
+    ]);
+    logged.mockRestore();
   });
 
   it("takes a team source's write token from writeSources, and none by default (NIC-1898)", () => {
