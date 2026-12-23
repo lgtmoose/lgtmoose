@@ -84,7 +84,7 @@ import {
   batchUsage,
   deploymentReplacedUsage,
   pricedUsage,
-  runCost,
+  settledCost,
   spendAlerts,
   type BatchUsage,
   type DispatchedBatch,
@@ -1667,20 +1667,14 @@ async function settleAttempted(
       if (personal.size > 0) await spend.store.settle(runId, 0, { costUsd: 0, batches: 0 });
       return;
     }
-    // The review batches' share apart (NIC-1672): a review batch's estimate is averaged from it,
-    // so the cheap fast-tier batches don't pull it down. The caps count the whole.
-    const reviewIndices = new Set(manifest.review.jobs.map((job) => job.index));
-    const reviewed = dispatched.filter((batch) => reviewIndices.has(batch.index));
-    const others = dispatched.filter((batch) => !reviewIndices.has(batch.index));
-    const [reviewUsd, othersUsd] = await Promise.all([
-      runCost(deps.store, runId, reviewed, spend.budgets),
-      runCost(deps.store, runId, others, spend.budgets),
-    ]);
-    const costUsd = reviewUsd + othersUsd;
-    const settled = await spend.store.settle(runId, costUsd, {
-      costUsd: reviewUsd,
-      batches: reviewed.length,
-    });
+    const { costUsd, review } = await settledCost(
+      deps.store,
+      runId,
+      dispatched,
+      new Set(manifest.review.jobs.map((job) => job.index)),
+      spend.budgets,
+    );
+    const settled = await spend.store.settle(runId, costUsd, review);
     if (settled === undefined) return;
     deps.log("spend settled", {
       runId,

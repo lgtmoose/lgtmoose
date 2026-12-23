@@ -30,7 +30,7 @@ import {
   type MarkedReview,
   type Poster,
 } from "@lgtmoose/poster";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { tarArchive } from "./aws.js";
 import type { WorkflowJob } from "./job.js";
 import { added, asksFor, carrying } from "./job.js";
@@ -6774,6 +6774,7 @@ describe("spend caps (NIC-1079)", () => {
       runKeys(RUN_ID).batchOutput(0),
       JSON.stringify(output({ usage: { inputTokens: 200_000, outputTokens: 20_000 } })),
     );
+    const settle = vi.spyOn(spend.store, "settle");
     const logs: string[] = [];
     const settled = await settleStaleSpend(
       { store: spend.store, budgets: caps },
@@ -6785,6 +6786,8 @@ describe("spend caps (NIC-1079)", () => {
     expect(settled).toBe(1);
     // 200k input and 20k output at $3 and $15 a million, not the $1 estimate.
     expect(spend.reserved.get(RUN_ID)?.settled).toBeCloseTo(0.9, 6);
+    // Its share for the average, by the manifest prepare wrote (NIC-2109).
+    expect(settle.mock.calls[0]?.[2]).toEqual({ costUsd: expect.closeTo(0.9, 6), batches: 1 });
     expect(logs).toContain("spend settled without a post");
     // Settled once: the next reconcile has nothing to do.
     expect(
