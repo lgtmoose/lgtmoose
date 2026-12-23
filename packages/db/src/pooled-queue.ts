@@ -1302,18 +1302,29 @@ export async function prHasInitialCompletedReview(
 }
 
 /**
- * Whether a queued job's payload is a review someone asked for with a command. One that only decides
- * again (`claimsOnly`: a verify result, an `override`) or answers replies isn't (NIC-2122).
+ * How much a queued job does for its head (NIC-2122, NIC-2124): 3 a full review, 2 a `review`
+ * command, 1 only the decision again (`claimsOnly`: a verify result, an `override`), 0 the rest (a
+ * plain push or label, or replies). A job never replaces or cancels one for its head that does more.
  */
-function carriesCommand(payload: SQL | typeof priorityReviewQueue.jobPayload): SQL {
-  return sql`(coalesce(${payload}->>'requested', '') in ('review', 'full_review') and ${payload}->'claimsOnly' is null)`;
+function jobRank(payload: SQL | typeof priorityReviewQueue.jobPayload): SQL<number> {
+  return sql<number>`(case
+    when ${payload}->>'requested' = 'full_review' or ${payload}->'fullForApproval' is not null then 3
+    when ${payload}->>'requested' = 'review' and ${payload}->'claimsOnly' is null then 2
+    when ${payload}->>'requested' = 'review' then 1
+    else 0 end)`;
+}
+
+/** Whether a queued entry does more for its head than `job` (`jobRank`). */
+function doesMoreThan(job: Record<string, unknown>): SQL {
+  const rank = jobRank(sql`${JSON.stringify(job)}::jsonb`);
+  return sql`${jobRank(priorityReviewQueue.jobPayload)} > ${rank}`;
 }
 
 /**
  * Enqueues a review job into the 4-lane priority queue when pool capacity/burst/allowance is full,
  * canceling any older queued SHA entries for the same PR and returning the item's live position and ETA.
- * A job that carries no command leaves one queued for its head in place, and isn't queued itself
- * (NIC-2122): that review makes the decision and answers the replies, from what's stored by then.
+ * An entry in the job's lane that does more for its head (`jobRank`) stays, and the job isn't queued
+ * itself: that run makes the decision and answers the replies, from what's stored by then.
  */
 export async function enqueuePriorityReview(
   db: Database,
@@ -1352,6 +1363,7 @@ export async function enqueuePriorityReview(
             and(
               eq(priorityReviewQueue.headSha, input.headSha),
               gt(priorityReviewQueue.lane, input.lane),
+              not(doesMoreThan(input.jobPayload)),
             ),
           );
     const superseded = await tx
@@ -1372,11 +1384,7 @@ export async function enqueuePriorityReview(
       )
       .returning();
 
-    const command = and(
-      eq(priorityReviewQueue.lane, input.lane),
-      carriesCommand(priorityReviewQueue.jobPayload),
-      not(carriesCommand(sql`${JSON.stringify(input.jobPayload)}::jsonb`)),
-    );
+    const stronger = and(eq(priorityReviewQueue.lane, input.lane), doesMoreThan(input.jobPayload));
     const [kept] = await tx
       .select()
       .from(priorityReviewQueue)
@@ -1388,8 +1396,8 @@ export async function enqueuePriorityReview(
           eq(priorityReviewQueue.headSha, input.headSha),
           eq(priorityReviewQueue.status, "queued"),
           input.conversationOnly === true
-            ? command
-            : or(lt(priorityReviewQueue.lane, input.lane), command),
+            ? stronger
+            : or(lt(priorityReviewQueue.lane, input.lane), stronger),
         ),
       )
       .orderBy(asc(priorityReviewQueue.lane), asc(priorityReviewQueue.seq))
@@ -1425,6 +1433,8 @@ export async function enqueuePriorityReview(
             ],
             targetWhere: sql`${priorityReviewQueue.status} = 'queued'`,
             set: {
+              actor: input.actor,
+              botActor: input.botActor === true,
               deliveryId: input.deliveryId,
               jobPayload: input.jobPayload,
               estimatedUnits: roundUnits(input.estimatedUnits).toFixed(4),
@@ -1619,6 +1629,28 @@ export async function listQueuedPriorityEntries(
   });
 }
 
+/** A PR's queued entries, in the order they'd start. */
+export async function listQueuedForPr(
+  db: Database,
+  input: { tenantId: string; repo: string; prNumber: number },
+): Promise<PriorityQueueRow[]> {
+  assertTenantId(input.tenantId);
+  return withTenant(db, input.tenantId, (tx) =>
+    tx
+      .select()
+      .from(priorityReviewQueue)
+      .where(
+        and(
+          eq(priorityReviewQueue.tenantId, input.tenantId),
+          eq(priorityReviewQueue.repo, input.repo.trim().toLowerCase()),
+          eq(priorityReviewQueue.prNumber, input.prNumber),
+          eq(priorityReviewQueue.status, "queued"),
+        ),
+      )
+      .orderBy(asc(priorityReviewQueue.lane), asc(priorityReviewQueue.seq)),
+  );
+}
+
 /** Updates a queued entry's GitHub check-run ID, displayed title, and refreshed ETA timestamp. */
 export async function updateQueuedCheckRunMetadata(
   db: Database,
@@ -1760,7 +1792,7 @@ export async function headLeftByQueue(
 
 /**
  * Cancels queued entries for a closed or superseded PR and returns the canceled rows. Leaves those
- * for `keepHeadSha`, and a command's for `keepCommandsAt` (NIC-2122).
+ * for `keepHeadSha`, and those that do more for the head than `keepStronger`'s job (`jobRank`).
  */
 export async function cancelQueuedReviewsForPr(
   db: Database,
@@ -1770,7 +1802,7 @@ export async function cancelQueuedReviewsForPr(
     prNumber: number;
     reason: string;
     keepHeadSha?: string;
-    keepCommandsAt?: string;
+    keepStronger?: { headSha: string; job: Record<string, unknown> };
     now?: Date;
   },
 ): Promise<PriorityQueueRow[]> {
@@ -1796,12 +1828,12 @@ export async function cancelQueuedReviewsForPr(
           ...(input.keepHeadSha === undefined
             ? []
             : [ne(priorityReviewQueue.headSha, input.keepHeadSha)]),
-          ...(input.keepCommandsAt === undefined
+          ...(input.keepStronger === undefined
             ? []
             : [
                 or(
-                  ne(priorityReviewQueue.headSha, input.keepCommandsAt),
-                  not(carriesCommand(priorityReviewQueue.jobPayload)),
+                  ne(priorityReviewQueue.headSha, input.keepStronger.headSha),
+                  not(doesMoreThan(input.keepStronger.job)),
                 ),
               ]),
         ),

@@ -12,6 +12,7 @@ import {
   enqueuePriorityReview,
   hasPendingPriorityQueueWork,
   isWorkingDayUtc,
+  listQueuedForPr,
   listQueuedPriorityEntries,
   releasePoolUnits,
   settleExecutionPoolReservation,
@@ -877,14 +878,60 @@ describe.skipIf(adminUrl === undefined)(
         expect(await queued()).toEqual([["push", "push"]]);
       });
 
-      it("cancels all but the head's command with keepCommandsAt", async () => {
-        const cancel = (keepCommandsAt: string) =>
+      // What does least first (NIC-2124).
+      const ranked = [
+        ["replies", { requested: "replies" }],
+        ["decision", verify],
+        ["review", { requested: "review" }],
+        ["full", full],
+      ] as const;
+      it("keeps the entry that does more, and replaces one that does less, actor and all", async () => {
+        for (const [index, [stronger, payload]] of ranked.entries()) {
+          for (const [weaker, less] of ranked.slice(0, index)) {
+            prNumber += 1;
+            await enqueue(stronger, payload);
+            await enqueue(weaker, less);
+            expect(await queued()).toEqual([[stronger, stronger]]);
+            prNumber += 1;
+            await enqueue(weaker, less, { actor: "some[bot]", botActor: true });
+            const { queued: last } = await enqueue(stronger, payload, { actor: "bob" });
+            expect(last.entry).toMatchObject({
+              actor: "bob",
+              botActor: false,
+              deliveryId: stronger,
+            });
+          }
+        }
+      });
+
+      it("leaves a decision in a lower lane, a bot's PR's say, when replies arrive", async () => {
+        await enqueue("decision", verify, { lane: 4, actor: "some[bot]" });
+        await enqueue("replies", { requested: "replies" });
+        expect(await queued()).toEqual([
+          ["replies", "replies"],
+          ["decision", "decision"],
+        ]);
+      });
+
+      it("lists one PR's queued entries, in its tenant only", async () => {
+        const at = { repo: "ACME/app", prNumber };
+        await enqueue("full", full);
+        const other = await listQueuedForPr(db, { tenantId: TENANT_1, ...at });
+        expect(other).toEqual([]);
+        const mine = await listQueuedForPr(db, { tenantId: TENANT_2, ...at });
+        expect(mine.map((row) => row.deliveryId)).toEqual(["full"]);
+        await cancelQueuedReviewsForPr(db, { tenantId: TENANT_2, ...at, reason: "closed", now });
+        expect(await listQueuedForPr(db, { tenantId: TENANT_2, ...at })).toEqual([]);
+      });
+
+      it("cancels all but what does more for the head with keepStronger", async () => {
+        const cancel = (head: string) =>
           cancelQueuedReviewsForPr(db, {
             tenantId: TENANT_2,
             repo: "acme/app",
             prNumber,
             reason: "superseded",
-            keepCommandsAt,
+            keepStronger: { headSha: head, job: override },
             now,
           });
         await enqueue("verify", verify);
