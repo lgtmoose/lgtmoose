@@ -308,7 +308,7 @@ export const repoConfigSchema = z
           .max(1_000_000)
           .default(400)
           .describe(
-            "A PR that changes at least this many lines (additions plus deletions, as GitHub counts them) is large: it is approved only after a full review (its first review, or full review) of its head. A run that would otherwise approve it comments instead and says to comment @lgtmoose full review. 0 turns this off.",
+            "A PR that changes at least this many lines (additions plus deletions, as GitHub counts them) is large: it is approved only after a full review of its head (its first review, a full review, or a push's review that became a full one). A run that would otherwise approve it comments instead and says to comment @lgtmoose full review. 0 turns this off.",
           ),
         // NIC-1657: see packages/pipeline/src/related-code.ts.
         related_code: z
