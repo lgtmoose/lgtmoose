@@ -135,15 +135,22 @@ describe.skipIf(adminUrl === undefined)("the turn queue on Postgres", () => {
     expect((await queue.schedule()).crashed).toEqual([]);
   });
 
-  it("leaves out a crashed turn whose asker already asked again or stopped it (NIC-2186)", async () => {
-    for (const next of [turn("m2", 2), { ...turn("m1", 2), kind: "stop" } as TurnJob]) {
+  it("leaves out a crashed turn only when its asker asked again or stopped it (NIC-2186)", async () => {
+    const stop = { ...turn("m1", 2), kind: "stop" } as TurnJob;
+    const cases: [TurnJob, TurnJob[]][] = [
+      [turn("m2", 2), []],
+      [stop, []],
+      [{ ...stop, userId: "U-ben" }, [turn("m1", 1)]],
+      [turn("m0", 0), [turn("m1", 1)]],
+    ];
+    for (const [next, told] of cases) {
       await pool.query("truncate coworker_turn_jobs, coworker_turn_job_keys");
       await queue.enqueue(turn("m1", 1), "Ev1");
       for (let attempt = 1; attempt <= options.maxAttempts; attempt += 1) {
         await crash((await queue.schedule()).started[0]?.id ?? "");
       }
       await queue.enqueue(next, "Ev2");
-      expect((await queue.schedule()).crashed).toEqual([]);
+      expect((await queue.schedule()).crashed).toEqual(told);
     }
   });
 

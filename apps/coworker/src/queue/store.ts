@@ -4,6 +4,7 @@ import { TurnJobSchema, type TurnJob } from "../contracts/index.js";
 import { dedupeKeys, threadKey } from "./keys.js";
 import {
   isRunJob,
+  newer,
   plan,
   type PlanLimits,
   type RunJob,
@@ -46,8 +47,8 @@ export interface ScheduleResult {
   readonly started: readonly StartedTurn[];
   /**
    * Turns this look marked failed, because their worker crashed on their last attempt (NIC-2186).
-   * Each is returned once, and nobody else tells the asker. One whose thread already has a newer
-   * message or a stop is left out: its asker has moved on.
+   * Each is returned once, and nobody else tells the asker. One with a newer message in its
+   * thread, or its asker's stop, is left out: its asker has moved on.
    */
   readonly crashed: readonly RunJob[];
   /** Turns left queued: their workspace is at its cap, or they wait out a retry's backoff. */
@@ -158,8 +159,9 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
           `select id::text, state, job, run_after <= now() as due from coworker_turn_jobs
            where state in ('queued', 'running') order by id`,
         );
-        const openThreads = new Set(open.rows.map((row) => threadKey(row.job)));
-        const crashed = outOfAttempts.filter((job) => !openThreads.has(threadKey(job)));
+        const crashed = outOfAttempts.filter(
+          (job) => !open.rows.some((row) => movedOn(job, row.job)),
+        );
         const queued: QueuedJob[] = [];
         const running: RunningTurn[] = [];
         for (const row of open.rows) {
@@ -300,6 +302,14 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
       .map((row) => row.job)
       .filter(isRunJob);
   }
+}
+
+/** Whether the open job says the turn's asker no longer waits: a newer message in the thread, or their stop. */
+function movedOn(turn: RunJob, open: TurnJob): boolean {
+  if (threadKey(open) !== threadKey(turn)) return false;
+  return isRunJob(open)
+    ? newer(open, turn)
+    : open.messageId === turn.messageId && open.userId === turn.userId;
 }
 
 /** The update for a turn that crashed or failed. Takes the parameters for max attempts and the first wait. */
