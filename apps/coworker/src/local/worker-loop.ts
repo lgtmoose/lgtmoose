@@ -1,4 +1,5 @@
 import type { WakeResult } from "../turn/index.js";
+import { TURN_QUEUE_OPTIONS } from "../worker/index.js";
 
 /**
  * How often the worker looks at the queue with no notification (NIC-1927): a notification sent
@@ -11,10 +12,11 @@ export const POLL_MS = 30_000;
 export const AGAIN_MS = 5_000;
 
 /**
- * The most wake-ups the worker runs at once (NIC-1928), as several Lambdas would run on AWS. Each
- * workspace runs at most four turns at once anyway (`TURN_QUEUE_OPTIONS.maxRunningPerWorkspace`).
+ * The most wake-ups the worker runs at once (NIC-1928), as several Lambdas would run on AWS: one for
+ * each turn a workspace may run at once, and two more. A stop, or a newer message in a thread, only
+ * takes effect once a wake-up reads it, so one has to be free while every turn runs (NIC-2231).
  */
-export const MAX_WAKES = 4;
+export const MAX_WAKES = TURN_QUEUE_OPTIONS.maxRunningPerWorkspace + 2;
 
 export interface WorkerLoopOptions {
   /** One wake-up: drains the turn queue and runs the approved writes (`wakeWorker`). */
