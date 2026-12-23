@@ -485,6 +485,12 @@ interface PostProgress {
   reviewId?: number;
   /** It posted no review: GitHub's already says what its decision does (see `post`). */
   quiet?: boolean;
+  /**
+   * Whether our earlier request for changes is still to be dismissed (NIC-1858): true when the
+   * review about to be posted clears it, false once that was tried. Missing in progress saved
+   * before it was kept.
+   */
+  owesDismissal?: boolean;
   /** Its findings are recorded: outdated, reopened, escalated and new ones. */
   findings?: boolean;
   /** What the reply judge led to is written: replies and resolved threads (`writeReplies`). */
@@ -519,6 +525,7 @@ const postProgressSchema = z.object({
   checkRunAnnotations: z.number().int().nonnegative().optional(),
   reviewId: z.number().int().positive().optional(),
   quiet: z.boolean().optional(),
+  owesDismissal: z.boolean().optional(),
   findings: z.boolean().optional(),
   replies: z.boolean().optional(),
   explanations: z.boolean().optional(),
@@ -2867,14 +2874,19 @@ async function postRun(
   const headReviews = once(() => poster.markersAt(pull, pr.headSha, REVIEW_MARKER_PREFIX));
   const ownMarker = `${REVIEW_MARKER_PREFIX}${runId}:`;
   const ownReview = async () =>
-    (await headReviews()).some((review) => review.marker.startsWith(ownMarker));
+    (await headReviews()).find((review) => review.marker.startsWith(ownMarker));
 
   // An earlier attempt may have posted this run's review and stopped before saving that. Then
   // it's posted, whatever has happened to the PR since: record it, never supersede.
-  if (!progress.review && (await ownReview())) {
+  const adopted = progress.review ? undefined : await ownReview();
+  if (adopted !== undefined) {
     progress.review = true;
+    if (adopted.id !== undefined) progress.reviewId = adopted.id;
     await save();
   }
+
+  // An earlier attempt posted it: what's left to do goes by the PR as it is now.
+  const postedEarlier = progress.review === true;
 
   // What the run's batches cost, settled in the spend ledger whether it posts or not: they ran.
   await settleRun(deps, runId, manifest, `${target.owner}/${target.repo}`, attempted);
@@ -3453,17 +3465,51 @@ async function postRun(
     delete progress.recheckAttempts;
     await save();
   };
+  /** Why a retry must leave our earlier request for changes, by the PR as it is now. */
+  const dismissalBlocked = async (): Promise<string | undefined> => {
+    if (decision.counts.blocking > 0) return "a blocking finding is open";
+    // The head's claim is held: no other run posts at this head meanwhile.
+    const ours = await headReviews();
+    const at = ours.findIndex((review) => review.marker.startsWith(ownMarker));
+    if (ours[at]?.state !== "COMMENTED") return "this run's review isn't a standing comment";
+    // Missing when an earlier version found the review by its marker.
+    const reviewId = progress.reviewId ?? ours[at].id;
+    if (reviewId === undefined) return "this run's review ID isn't known";
+    progress.reviewId = reviewId;
+    const { headSha } = await github.reader.pull(target);
+    const later = [
+      ...ours.slice(at + 1),
+      ...(headSha === pr.headSha
+        ? []
+        : await poster.markersAt(pull, headSha, REVIEW_MARKER_PREFIX)),
+    ];
+    // A newer run that posted no review goes by the PR's last one, so that one counts too.
+    const newer = (await deps.runs.newerRunPosted(run))
+      ? (await deps.runs.getRun(runId))?.lastReviewEvent
+      : undefined;
+    return newer === "REQUEST_CHANGES" ||
+      later.some((review) => review.state === "CHANGES_REQUESTED")
+      ? "a newer review requests changes"
+      : undefined;
+  };
   /**
    * Our earlier request for changes, dismissed once this run's review is out (NIC-1744): a
    * COMMENT review never replaces it on GitHub, so it would show LGTMoose requesting changes
    * until an approval, which `gate.approve: false` never posts. Only for a decision that
    * requests none (`clearsChangesRequested`). Best effort: a dismissal GitHub refuses (a repo
    * that restricts who may dismiss, a review gone) is logged, and neither fails the run nor is
-   * tried again. An attempt that dies between the review and this leaves it standing.
+   * tried again. An attempt that dies before this leaves it to the retry (NIC-1858), which may
+   * come after a newer run's review: it dismisses only while none of ours requests changes since.
    */
   const dismissStaleRequest = async () => {
-    if (!clearsChangesRequested(decision)) return;
     try {
+      if (postedEarlier) {
+        const reason = await dismissalBlocked();
+        if (reason !== undefined) {
+          deps.log("our earlier request for changes left as it is", { runId, reason });
+          return;
+        }
+      }
       const dismissed = await poster.dismissChangesRequested(pull, progress.reviewId);
       if (dismissed.length > 0) {
         deps.log("dismissed our earlier request for changes", { runId, reviews: dismissed });
@@ -3506,6 +3552,8 @@ async function postRun(
         deps.log("the PR's review already says this; not posting another", { runId });
         progress.quiet = true;
       } else if (coveredBy === undefined) {
+        // Saved with it, for a retry that finds the review by its marker.
+        progress.owesDismissal = clearsChangesRequested(decision);
         await saveIntent();
         try {
           const review = await poster.submitReview(pull, pr.headSha, payload);
@@ -3524,11 +3572,13 @@ async function postRun(
           }
           throw error;
         }
-        await dismissStaleRequest();
       } else {
         deps.log("the head already has our review; not posting another", { runId, coveredBy });
         progress.coveredBy = coveredBy;
       }
+      // Saved before anything else is tried, so a retry knows the review and what it still owes.
+      progress.review = true;
+      await save();
       // What a full review's recheck left open (NIC-1123), once the close list is settled (the
       // saved one, if another attempt saved it) and the run counts: once per run, with the review.
       // Log only: a failed read here must never fail the post after its review is out.
@@ -3547,7 +3597,15 @@ async function postRun(
           });
         });
       }
-      progress.review = true;
+    }
+    // Progress saved before `owesDismissal` was kept doesn't say: by this attempt's decision then.
+    if (
+      progress.coveredBy === undefined &&
+      progress.quiet !== true &&
+      (progress.owesDismissal ?? clearsChangesRequested(decision))
+    ) {
+      await dismissStaleRequest();
+      progress.owesDismissal = false;
       await save();
     }
     // The recheck's fixes, closed now that this attempt holds the claims (and the run counts,

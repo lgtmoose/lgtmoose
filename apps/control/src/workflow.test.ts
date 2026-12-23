@@ -905,8 +905,15 @@ function harness(setup: Setup = {}) {
      * Puts a review of ours with this marker on the commit, and, `finished`, its run's check
      * run too: that run finished the head.
      */
-    addReview: (commitId: string, marker: string, state = "COMMENTED", finished = true) => {
-      reviewsOnGitHub.set(commitId, [...(reviewsOnGitHub.get(commitId) ?? []), { marker, state }]);
+    addReview: (
+      commitId: string,
+      marker: string,
+      state = "COMMENTED",
+      finished = true,
+      id?: number,
+    ) => {
+      const review = { marker, state, ...(id === undefined ? {} : { id }) };
+      reviewsOnGitHub.set(commitId, [...(reviewsOnGitHub.get(commitId) ?? []), review]);
       if (finished) checkRunsOnGitHub.add(markerRun(marker));
     },
     tasks,
@@ -1594,6 +1601,203 @@ describe("dismissing our earlier request for changes (NIC-1744)", () => {
     },
   );
 
+  // NIC-1858: the post step dies between its review and the dismissal.
+  describe("when an earlier attempt posted the review and died before dismissing", () => {
+    const NEWER_HEAD = "f".repeat(40);
+    /**
+     * A run whose first attempt dies as it dismisses, or as GitHub has just accepted its review
+     * (`accepted`), its COMMENT review (ID 77) on GitHub, and `retry`, its next attempt. `asked`
+     * holds each dismissal's `supersededBy`.
+     */
+    async function died(when: "dismissing" | "accepted" = "dismissing") {
+      const setup: Setup = {};
+      const h = harness(setup);
+      await prepare(h.deps, JOB, EXECUTION, SETTINGS);
+      const findings = [finding({ severity: "should_fix" })];
+      h.objects.set(runKeys(RUN_ID).batchOutput(0), JSON.stringify(output({ findings })));
+      const asked: (number | undefined)[] = [];
+      let submitted = 0;
+      const crash = { on: true, reached: () => {} };
+      const reached = new Promise<void>((resolve) => {
+        crash.reached = resolve;
+      });
+      const github = h.deps.github.bind(h.deps);
+      h.deps.github = async (installationId) => {
+        const real = await github(installationId);
+        return {
+          ...real,
+          poster: (runId, pull) => {
+            const poster = real.poster(runId, pull);
+            const submit = poster.submitReview.bind(poster);
+            poster.submitReview = async (ref, commitId, payload) => {
+              submitted += 1;
+              const state = payload.event === "COMMENT" ? "COMMENTED" : "CHANGES_REQUESTED";
+              h.addReview(commitId, markerIn(payload.body), state, false, 77);
+              if (when === "accepted") {
+                crash.reached();
+                return new Promise<never>(() => undefined);
+              }
+              return { ...(await submit(ref, commitId, payload)), id: 77 };
+            };
+            poster.dismissChangesRequested = async (_ref, supersededBy) => {
+              // The task is killed here: nothing after it runs or is saved.
+              if (crash.on) {
+                crash.reached();
+                return new Promise<never>(() => undefined);
+              }
+              asked.push(supersededBy);
+              return [5];
+            };
+            return poster;
+          },
+        };
+      };
+      void post(h.deps, RUN_ID, { attempt: { id: "a1", taskArn: undefined } });
+      await reached;
+      crash.on = false;
+      let attempts = 1;
+      const retry = async () => {
+        attempts += 1;
+        return post(h.deps, RUN_ID, { attempt: { id: `a${attempts}`, taskArn: undefined } });
+      };
+      const progress = () =>
+        JSON.parse(h.objects.get(runKeys(RUN_ID).posted) ?? "{}") as Record<string, unknown>;
+      return { h, setup, asked, retry, progress, submitted: () => submitted };
+    }
+
+    it("the retry dismisses it, once, and posts no second review", async () => {
+      const { asked, retry, progress, submitted } = await died();
+      expect(progress()).toMatchObject({ review: true, reviewId: 77, owesDismissal: true });
+      expect(await retry()).toMatchObject({ posted: true, event: "COMMENT" });
+      expect(asked).toEqual([77]);
+      expect(progress()).toMatchObject({ owesDismissal: false });
+      await retry();
+      expect(asked).toEqual([77]);
+      expect(submitted()).toBe(1);
+    });
+
+    it("resumes progress saved before what it owes was kept", async () => {
+      const { h, asked, retry, progress } = await died();
+      const before = progress();
+      delete before.owesDismissal;
+      h.objects.set(runKeys(RUN_ID).posted, JSON.stringify(before));
+      await retry();
+      expect(asked).toEqual([77]);
+    });
+
+    it("still dismisses it when the head moved and nothing newer was posted", async () => {
+      const { setup, asked, retry } = await died();
+      setup.head = NEWER_HEAD;
+      await retry();
+      expect(asked).toEqual([77]);
+    });
+
+    it("dismisses it when the first attempt died before saving its review's ID", async () => {
+      const { h, asked, retry, progress, submitted } = await died("accepted");
+      expect(progress().review).toBeUndefined();
+      expect(await retry()).toMatchObject({ posted: true, event: "COMMENT" });
+      expect(asked).toEqual([77]);
+      expect(submitted()).toBe(1);
+      // The PR's record has the review it found too.
+      expect(h.runs.runs.get(RUN_ID)?.result?.review).toMatchObject({ event: "COMMENT", id: 77 });
+      await retry();
+      expect(asked).toEqual([77]);
+    });
+
+    it("does so when the head moved too, or an earlier version saved no ID", async () => {
+      const moved = await died("accepted");
+      moved.setup.head = NEWER_HEAD;
+      await moved.retry();
+      expect(moved.asked).toEqual([77]);
+
+      const older = await died("accepted");
+      older.h.objects.set(runKeys(RUN_ID).posted, JSON.stringify({ review: true }));
+      await older.retry();
+      expect(older.asked).toEqual([77]);
+    });
+
+    it.each<["dismissing" | "accepted"]>([["dismissing"], ["accepted"]])(
+      "leaves it when its own review was dismissed since (died %s)",
+      async (when) => {
+        const { h, asked, retry } = await died(when);
+        const [own] = h.reviewsOnGitHub.get(headSha) ?? [];
+        if (own !== undefined) own.state = "DISMISSED";
+        await retry();
+        expect(asked).toEqual([]);
+        expect(h.logFields).toContainEqual({
+          message: "our earlier request for changes left as it is",
+          runId: RUN_ID,
+          reason: "this run's review isn't a standing comment",
+        });
+      },
+    );
+
+    it("leaves it when a blocking finding is open by the retry", async () => {
+      const { h, asked, retry } = await died("accepted");
+      h.deps.findings.openVerifyBlocking = async () => 1;
+      await retry();
+      expect(asked).toEqual([]);
+    });
+
+    it.each<[string, (from: Awaited<ReturnType<typeof died>>) => void]>([
+      [
+        "at the new head",
+        ({ h, setup }) => {
+          setup.head = NEWER_HEAD;
+          h.addReview(NEWER_HEAD, reviewMarker("newer", true), "CHANGES_REQUESTED");
+        },
+      ],
+      [
+        "at the same head",
+        ({ h }) => h.addReview(headSha, reviewMarker("newer", true), "CHANGES_REQUESTED"),
+      ],
+      [
+        "by the PR's record: a newer run that let it stand posted no review",
+        ({ h }) => {
+          h.runs.newer.posted = true;
+          h.runs.pr.lastReviewEvent = "REQUEST_CHANGES";
+        },
+      ],
+    ])("leaves it when a newer review requests changes %s", async (_where, newer) => {
+      for (const when of ["dismissing", "accepted"] as const) {
+        const from = await died(when);
+        newer(from);
+        expect(await from.retry()).toMatchObject({ posted: true });
+        expect(from.asked).toEqual([]);
+        expect(from.h.logFields).toContainEqual({
+          message: "our earlier request for changes left as it is",
+          runId: RUN_ID,
+          reason: "a newer review requests changes",
+        });
+      }
+    });
+
+    it("leaves it, and says so, when the review it finds has no ID", async () => {
+      const { h, asked, retry, submitted } = await died("accepted");
+      delete h.reviewsOnGitHub.get(headSha)?.[0]?.id;
+      expect(await retry()).toMatchObject({ posted: true });
+      expect(submitted()).toBe(1);
+      expect(asked).toEqual([]);
+      expect(h.logFields).toContainEqual({
+        message: "our earlier request for changes left as it is",
+        runId: RUN_ID,
+        reason: "this run's review ID isn't known",
+      });
+    });
+
+    it("leaves it when the review it posted requested changes itself", async () => {
+      const { h, asked, retry, progress } = await died();
+      // As the version before this saved it, for a review that requested changes.
+      const before = progress();
+      delete before.owesDismissal;
+      h.objects.set(runKeys(RUN_ID).posted, JSON.stringify(before));
+      const [own] = h.reviewsOnGitHub.get(headSha) ?? [];
+      if (own !== undefined) own.state = "CHANGES_REQUESTED";
+      await retry();
+      expect(asked).toEqual([]);
+    });
+  });
+
   it("clears it only for a COMMENT decision that counts no blocking finding", () => {
     const decision = (
       outcome: ReviewDecision["outcome"],
@@ -1652,7 +1856,10 @@ describe("post", () => {
     expect(reason).toBeTruthy();
   });
 
-  /** Counts the poster's calls, and fails the first `fail` calls of the named one. */
+  /**
+   * Counts the poster's calls, and fails the first `fail` calls of the named one. The poster
+   * itself is changed, not spread: a spread would lose its class's other methods.
+   */
   function countingPoster(
     h: ReturnType<typeof harness>,
     fail?: { what: keyof Poster; times: number },
@@ -1665,27 +1872,30 @@ describe("post", () => {
         ...real,
         poster: (runId, pull) => {
           const poster = real.poster(runId, pull);
-          const wrap =
-            <K extends keyof Poster>(what: K) =>
-            async (...args: Parameters<Poster[K]>) => {
+          const wrap = <K extends keyof Poster>(what: K) => {
+            const original = (poster[what] as (...a: Parameters<Poster[K]>) => unknown).bind(
+              poster,
+            );
+            return async (...args: Parameters<Poster[K]>) => {
               calls.push(what);
               if (fail?.what === what && fail.times > 0) {
                 fail.times -= 1;
                 throw new Error("GitHub 502");
               }
-              return (poster[what] as (...a: Parameters<Poster[K]>) => unknown)(...args);
+              return original(...args);
             };
-          return {
-            ...poster,
+          };
+          const labels = poster.labels.bind(poster);
+          return Object.assign(poster, {
             submitReview: wrap("submitReview"),
             completeCheckRun: wrap("completeCheckRun"),
             upsertSummaryComment: wrap("upsertSummaryComment"),
             startCheckRun: wrap("startCheckRun"),
-            labels: (ref) => {
+            labels: (ref: Parameters<Poster["labels"]>[0]) => {
               calls.push("labels");
-              return poster.labels(ref);
+              return labels(ref);
             },
-          } as Poster;
+          });
         },
       };
     };
