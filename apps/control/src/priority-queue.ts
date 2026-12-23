@@ -1,5 +1,5 @@
 import { getBillingPeriodKey } from "@lgtmoose/config";
-import { LIGHTWEIGHT_REVIEW_UNITS } from "@lgtmoose/core";
+import { LIGHTWEIGHT_REVIEW_UNITS, type ReviewJob } from "@lgtmoose/core";
 import {
   CLOUD_MAX_GLOBAL_CONCURRENT_RUNS,
   DEFAULT_AVERAGE_RUN_SECONDS,
@@ -15,6 +15,7 @@ import {
   isPriorityTierPlan,
   listActiveInstallationTenants,
   listCanceledToClose,
+  listQueuedForPr,
   listQueuedPriorityEntries,
   prHasInitialCompletedReview,
   priorityReviewQueue,
@@ -113,10 +114,15 @@ export interface PriorityQueuePort {
     prNumber: number;
     reason: string;
     keepHeadSha?: string;
-    /** Leaves what a command queued for this head (NIC-2122). */
-    keepCommandsAt?: string;
+    /** Leaves what does more for this head than this job (NIC-2122, NIC-2124). */
+    keepStronger?: { headSha: string; job: ReviewJob };
   }): Promise<PriorityQueueRow[]>;
+  /** The PR's queued jobs (NIC-2123), the first to start first. */
+  queuedForPr?(input: { tenantId: string; repo: string; prNumber: number }): Promise<QueuedJob[]>;
 }
+
+/** A queued job, as it will start. */
+export type QueuedJob = WorkflowInput & { headSha: string };
 
 /**
  * Pure deterministic cross-tenant round-robin allocator with a priority tier (Business / Enterprise)
@@ -469,13 +475,23 @@ export function drizzlePriorityQueuePort(
         prNumber: input.prNumber,
         reason: input.reason,
         ...(input.keepHeadSha === undefined ? {} : { keepHeadSha: input.keepHeadSha }),
-        ...(input.keepCommandsAt === undefined ? {} : { keepCommandsAt: input.keepCommandsAt }),
+        ...(input.keepStronger === undefined
+          ? {}
+          : { keepStronger: { ...input.keepStronger, job: { ...input.keepStronger.job } } }),
         now: clock(),
       });
       if (canceled.length > 0 && options.onCanceled !== undefined) {
         await options.onCanceled(canceled, input.reason).catch(() => undefined);
       }
       return canceled;
+    },
+
+    async queuedForPr(input) {
+      const rows = await listQueuedForPr(db, input);
+      return rows.map(({ headSha, jobPayload }) => ({
+        ...parseStoredPayload(jobPayload).workflowInput,
+        headSha,
+      }));
     },
   };
 }
