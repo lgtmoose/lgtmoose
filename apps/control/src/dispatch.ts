@@ -21,8 +21,10 @@ import {
   NOTHING_CARRIED,
   workflowJobSchema,
   type Carried,
+  type Sourced,
   type WorkflowJob,
   waitsForFullReview,
+  withoutCommand,
   withoutConversation,
 } from "./job.js";
 import { logTenantGateDrop } from "./log.js";
@@ -69,8 +71,8 @@ import type { PriorityQueueAdmissionResult, PriorityQueuePort } from "./priority
  *   request while the head's plan run is running starts nothing.
  * - A review someone asked for isn't lost to a push (NIC-1204). When a push, open or ready job
  *   stops a running execution whose job was a request (`review` or `full review` from a person,
- *   or a label a person added), or supersedes a wait for CI that holds one, the new job carries
- *   it: the strongest command's kind and asker, and every label (a few) to fall back on. So does
+ *   or a label a person added), or supersedes a wait for CI or a queued job (NIC-2123) that holds
+ *   one, the new job carries it: the strongest command's kind and asker, and every label (a few) to fall back on. So does
  *   a check job, for the request waiting for CI on its head. Nothing is kept on the PR: the new
  *   job is the request now, and if a push stops it in turn, that push carries it on. A run that
  *   finishes is the end of it, whatever it did.
@@ -608,7 +610,7 @@ const INHERITS: ReadonlySet<ReviewJob["kind"]> = new Set(["pr_updated", "pr_open
  * What a push, open or ready job takes on (NIC-1204): the requests of those it's about to
  * supersede, merged. Running executions of older jobs for other heads (one that ended is done
  * with its request), each with what its duplicates asked for, oldest first, and a wait for CI on
- * another head last.
+ * another head last. And its queued jobs (NIC-2123), which starting or queuing this one cancels.
  */
 async function inherited(
   deps: DispatchDeps,
@@ -616,8 +618,13 @@ async function inherited(
   eventAt: Date,
   unstopped: readonly DispatchedExecution[],
 ): Promise<{ carried: Carried; waitElsewhere: boolean }> {
+  const queued = await queuedRequests(deps, job);
   if (!INHERITS.has(job.kind) || job.requested !== undefined) {
-    return { carried: NOTHING_CARRIED, waitElsewhere: false };
+    // A command or a label takes on only what's queued for its own head.
+    if (queued.length === 0) return { carried: NOTHING_CARRIED, waitElsewhere: false };
+    const { carried, dropped } = combine([{ carried: carriedOf(job), source: "own" }, ...queued]);
+    droppedLabels(deps, job, dropped);
+    return { carried, waitElsewhere: false };
   }
   // Oldest first, as `unstopped` lists them on a tie (by when each was recorded): the sort is
   // stable.
@@ -638,6 +645,7 @@ async function inherited(
   // Newest first. What each run's own job asked for is never pushed out by what duplicates of it
   // added (`combine`); the wait's request (it passed its gate) comes before those.
   const { carried, dropped } = combine([
+    ...queued,
     ...running.map((execution) => ({
       carried: execution.request ?? NOTHING_CARRIED,
       source: `own ${execution.executionArn}`,
@@ -650,6 +658,24 @@ async function inherited(
   ]);
   droppedLabels(deps, job, dropped);
   return { carried, waitElsewhere };
+}
+
+/**
+ * What the PR's queued jobs ask for that `job` takes on (NIC-2123): all of them for a push, else
+ * only those for its head. A label's job leaves a command to its own entry, which stays queued.
+ */
+async function queuedRequests(deps: DispatchDeps, job: StartJob): Promise<Sourced[]> {
+  const { tenantId, repo, prNumber, headSha } = job;
+  if (tenantId === undefined || deps.priorityQueue?.requestsForPr === undefined) return [];
+  const all = await deps.priorityQueue.requestsForPr({ tenantId, repo, prNumber });
+  const push = INHERITS.has(job.kind) && job.requested === undefined;
+  const label = !INHERITS.has(job.kind);
+  return all
+    .filter((entry) => push || entry.headSha === headSha)
+    .map(({ carried }) => ({
+      carried: label ? withoutCommand(carried) : carried,
+      source: "queued",
+    }));
 }
 
 /** What names a head's plan runs (`planExecutionName`): never a delivery's ID. */
@@ -862,6 +888,7 @@ async function review(
       prNumber: job.prNumber,
       reason: `superseded by ${job.headSha}`,
       ...(keepHead === undefined ? {} : { keepHeadSha: keepHead }),
+      keepStronger: { headSha: job.headSha, job: run },
     });
   }
   const stopped = await stopOlder(deps, unstopped, `Superseded by ${job.headSha}.`, eventAt, {
@@ -947,15 +974,13 @@ async function fullReview(
   ) {
     const keepHead =
       queued !== undefined || taking.conversationOnly === true ? job.headSha : undefined;
-    // A run that only decides again or answers isn't the review a queued command asked for (NIC-2122).
-    const full = job.requested === "full_review" || job.fullForApproval === true;
     await deps.priorityQueue.cancelForPr({
       tenantId: job.tenantId,
       repo: job.repo,
       prNumber: job.prNumber,
       reason: `superseded by ${job.headSha}`,
       ...(keepHead === undefined ? {} : { keepHeadSha: keepHead }),
-      ...(full ? {} : { keepCommandsAt: job.headSha }),
+      keepStronger: { headSha: job.headSha, job: taking },
     });
   }
   if (queued !== undefined) return queuedDispatchResult(queued, stopped);
