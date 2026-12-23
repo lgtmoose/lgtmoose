@@ -50,6 +50,8 @@ export const LIGHTWEIGHT_ESTIMATED_UNITS = LIGHTWEIGHT_REVIEW_UNITS.command;
 export const DEFAULT_ETA_REFRESH_INTERVAL_MS = 45_000;
 /** How long a dequeued review's start waits for its check run, and a pass for canceled ones'. */
 const DEQUEUE_UPDATE_MS = 5_000;
+/** How long an entry a pass took may not have started: longer than a pass may run (45 seconds). */
+const TAKEN_MS = 5 * 60_000;
 /** Minimum share of open global slots reserved per tick for Business & Enterprise priority tenants (`NIC-1060`). */
 export const DEFAULT_PRIORITY_TIER_SHARE = 0.4;
 
@@ -125,13 +127,15 @@ export interface PriorityQueuePort {
   /**
    * The PR's queued jobs (NIC-2123), the first to start first. Those that carry a command whose
    * asker isn't `actor`, and is at their daily limit now, are `held` (NIC-2126). `checks` are the
-   * check jobs among `jobs`, with their entries' IDs (NIC-2140).
+   * check jobs among `jobs`, with their entries' IDs (NIC-2140). With `taken`, a job for that head
+   * a pass just took counts as queued until the execution it names starts (NIC-2125).
    */
   queuedForPr?(input: {
     tenantId: string;
     repo: string;
     prNumber: number;
     actor: string;
+    taken?: { headSha: string; started: (name: string) => Promise<boolean> } | undefined;
   }): Promise<{ jobs: QueuedJob[]; held: QueuedEntry[]; checks: QueuedEntry[] }>;
 }
 
@@ -511,8 +515,13 @@ export function drizzlePriorityQueuePort(
       const jobs: QueuedJob[] = [];
       const held: QueuedEntry[] = [];
       const checks: QueuedEntry[] = [];
-      for (const { id, headSha, actor, jobPayload } of await listQueuedForPr(db, input)) {
-        const job = { ...parseStoredPayload(jobPayload).workflowInput, headSha };
+      const since = new Date(clock().getTime() - TAKEN_MS);
+      const taken = input.taken && { headSha: input.taken.headSha, since };
+      const rows = await listQueuedForPr(db, { ...input, taken });
+      for (const { id, headSha, actor, jobPayload, status } of rows) {
+        const { workflowInput, executionName } = parseStoredPayload(jobPayload);
+        if (status === "dispatched" && (await input.taken?.started(executionName))) continue;
+        const job = { ...workflowInput, headSha };
         const others =
           carriedOf(job).command !== undefined &&
           job.claimsOnly !== true &&

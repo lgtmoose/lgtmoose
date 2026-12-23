@@ -23,6 +23,7 @@ import {
 } from "./pooled-queue.js";
 import {
   dispatchedExecutions,
+  priorityReviewQueue,
   pullRequests,
   reviewRuns,
   tenantByoCredentials,
@@ -922,6 +923,23 @@ describe.skipIf(adminUrl === undefined)(
         expect(mine.map((row) => row.deliveryId)).toEqual(["full"]);
         await cancelQueuedReviewsForPr(db, { tenantId: TENANT_2, ...at, reason: "closed", now });
         expect(await listQueuedForPr(db, { tenantId: TENANT_2, ...at })).toEqual([]);
+      });
+
+      it("lists entries taken since, for the head asked about only", async () => {
+        const at = { tenantId: TENANT_2, repo: "ACME/app", prNumber };
+        const { queued: entry } = await enqueue("full", full);
+        await withTenant(db, TENANT_2, (tx) =>
+          tx
+            .update(priorityReviewQueue)
+            .set({ status: "dispatched", dispatchedAt: now })
+            .where(eq(priorityReviewQueue.id, entry.entry.id)),
+        );
+        const listed = async (taken?: { headSha: string; since: Date }) =>
+          (await listQueuedForPr(db, { ...at, taken })).map((row) => row.deliveryId);
+        expect(await listed()).toEqual([]);
+        expect(await listed({ headSha, since: now })).toEqual(["full"]);
+        expect(await listed({ headSha, since: new Date(now.getTime() + 1) })).toEqual([]);
+        expect(await listed({ headSha: "a".repeat(40), since: now })).toEqual([]);
       });
 
       it("cancels all but what does more for the head with keepStronger", async () => {
