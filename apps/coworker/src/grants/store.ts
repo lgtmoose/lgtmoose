@@ -102,16 +102,18 @@ export function createGrantStore(pool: pg.Pool, key: Buffer, servers: ReadonlyMa
      * Deletes every sign-in this Slack account connected, as when Slack says it was deactivated
      * (NIC-1919), and returns each with its source, so it can be revoked there. `grant` is
      * undefined for one that doesn't open, as for a source whose URL has changed or that is no
-     * longer configured: it is only deleted, as `deleteSlackUserGrants` deletes it.
+     * longer configured: it is only deleted, as `deleteSlackUserGrants` deletes it. With `source`,
+     * only its sign-in to that source (NIC-2166).
      */
     async takeSlackUser(
       slackUserId: string,
+      source?: string,
     ): Promise<{ readonly source: string; readonly grant: Grant | undefined }[]> {
       if (slackUserId === "") return [];
       const result = await pool.query<{ person_id: string; source: string; sealed: Buffer }>(
-        `delete from coworker_source_grants where slack_user_id = $1
+        `delete from coworker_source_grants where slack_user_id = $1${source === undefined ? "" : " and source = $2"}
          returning person_id, source, sealed`,
-        [slackUserId],
+        source === undefined ? [slackUserId] : [slackUserId, source],
       );
       return result.rows.map((row) => ({
         source: row.source,

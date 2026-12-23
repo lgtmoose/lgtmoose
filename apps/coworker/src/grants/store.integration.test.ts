@@ -182,6 +182,21 @@ describe.skipIf(adminUrl === undefined)("the grant store on Postgres", () => {
     expect(await grants.get(ben.id, "crm")).toEqual({ accessToken: "at-ben" });
   });
 
+  it("takes one Slack account's sign-in to one source, under any person entry (NIC-2166)", async () => {
+    const before = await people.add({ email: "ana@old.example.com" });
+    const after = await people.add({ email: "ana@example.com" });
+    const ben = await people.add({ email: "ben@example.com" });
+    await grants.put(before.id, "crm", "U0ANA", { accessToken: "at-old" });
+    await grants.put(after.id, "billing", "U0ANA", { accessToken: "at-billing" });
+    await grants.put(ben.id, "crm", "U0BEN", { accessToken: "at-ben" });
+    expect(await grants.takeSlackUser("U0ANA", "crm")).toEqual([
+      { source: "crm", grant: { accessToken: "at-old" } },
+    ]);
+    expect(await grants.takeSlackUser("U0ANA", "crm")).toEqual([]);
+    expect(await grants.get(after.id, "billing")).toEqual({ accessToken: "at-billing" });
+    expect(await grants.get(ben.id, "crm")).toEqual({ accessToken: "at-ben" });
+  });
+
   it("names the Slack account that connected a grant, and the latest one when it is replaced", async () => {
     const ana = await people.add({ email: "ana@example.com" });
     await grants.put(ana.id, "crm", "U0OLD", { accessToken: "old" });

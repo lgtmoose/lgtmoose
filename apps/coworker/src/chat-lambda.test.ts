@@ -166,6 +166,8 @@ function deps(
     grants?: (personId: string, source: string) => Buffer | undefined;
     /** How a held write's approval click is stored: the action's state once decided. */
     decided?: "approved" | "denied";
+    /** Ana's sign-in is stored under an earlier person entry (NIC-2166). */
+    strayGrant?: boolean;
     /** A write that ran this many minutes ago, for an Undo click (NIC-1912). */
     ranMinutesAgo?: number;
   } = {},
@@ -176,6 +178,8 @@ function deps(
   const queries: string[] = [];
   /** Statements run on the pool itself, outside the queue's transaction. */
   const statements: string[] = [];
+  /** Ana's sign-in to notion, until something deletes it. */
+  let signedIn = true;
   const all: ChatEndpointDeps = {
     env,
     readSecret: async (arn) => {
@@ -224,6 +228,9 @@ function deps(
           // `/coworker disconnect` and a deactivation (NIC-1919): Ana's sign-in, and the client
           // that revokes it.
           if (text.includes("delete from coworker_source_grants")) {
+            const byPerson = text.includes("where person_id");
+            if (!signedIn || (byPerson && pool.strayGrant)) return { rows: [], rowCount: 0 };
+            signedIn = false;
             return {
               rows: [{ person_id: anaPersonId, source: "notion", sealed: anaNotionGrant }],
               rowCount: 1,
@@ -1020,6 +1027,38 @@ describe("createChatHandler", () => {
             : "Disconnected notion. I no longer read it as you. notion didn't confirm it ended my sign-in, so to be sure, remove my access in your notion account's settings.",
         );
       }
+    });
+
+    it.each([
+      ["whose email changed and was added again", {}],
+      ["who became a guest", { is_restricted: true }],
+    ])("disconnects someone %s, by their Slack account (NIC-2166)", async (_, changes) => {
+      const revokes: string[] = [];
+      const { all, statements } = deps(ready.secrets, { strayGrant: true });
+      const handle = createChatHandler({
+        ...all,
+        env: ready.env,
+        fetch: async (url, init) => {
+          const body = init?.body instanceof URLSearchParams ? init.body : undefined;
+          if (
+            (url instanceof Request ? url.url : url.toString()) ===
+            "https://auth.notion.test/revoke"
+          ) {
+            revokes.push(`${body?.get("token_type_hint")} ${body?.get("token")}`);
+            return new Response(null, { status: 200 });
+          }
+          const answer = (await (await slackUsers(url, init)).json()) as { user: object };
+          const asked = body?.get("user") === "UBOT" ? {} : changes;
+          return new Response(JSON.stringify({ ok: true, user: { ...answer.user, ...asked } }));
+        },
+      });
+      expect(text(await handle(command("disconnect notion")))).toContain("Disconnected notion.");
+      expect(revokes.sort()).toEqual(["access_token at-ana", "refresh_token rt-ana"]);
+      expect(statements).toContain(
+        "delete from coworker_source_grants where slack_user_id = $1 and source = $2 returning person_id, source, sealed",
+      );
+      // Nothing is left: a second disconnect says so, or gives the refusal.
+      expect(text(await handle(command("disconnect notion")))).not.toContain("Disconnected");
     });
 
     it("revokes a deactivated account's sign-ins at their sources, and still acknowledges a revoke that fails (NIC-1919)", async () => {
