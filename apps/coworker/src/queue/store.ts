@@ -44,7 +44,12 @@ export interface QueueDepth {
 
 export interface ScheduleResult {
   readonly started: readonly StartedTurn[];
-  /** Turns left queued because their workspace is at its cap. */
+  /**
+   * Turns this look marked failed, because their worker crashed on their last attempt (NIC-2186).
+   * Each is returned once, and nobody else tells the asker.
+   */
+  readonly crashed: readonly RunJob[];
+  /** Turns left queued: their workspace is at its cap, or they wait out a retry's backoff. */
   readonly waiting: readonly string[];
 }
 
@@ -141,7 +146,7 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
     async schedule(): Promise<ScheduleResult> {
       return inTransaction(async (client) => {
         await client.query("select pg_advisory_xact_lock($1)", [SCHEDULE_LOCK]);
-        await recoverExpired(client);
+        const crashed = await recoverExpired(client);
 
         const open = await client.query<{
           id: string;
@@ -191,7 +196,7 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
             }
           }
         }
-        return { started, waiting };
+        return { started, crashed, waiting };
       });
     },
 
@@ -276,16 +281,21 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
     },
   };
 
-  async function recoverExpired(client: pg.PoolClient): Promise<void> {
+  /** Ends or requeues the turns whose lease ran out, and returns those out of attempts. */
+  async function recoverExpired(client: pg.PoolClient): Promise<RunJob[]> {
     await client.query(
       `update coworker_turn_jobs set state = 'dropped', drop_reason = 'interrupted'
        where state = 'interrupted' and lease_until <= now()`,
     );
-    await client.query(
+    const recovered = await client.query<{ state: string; job: TurnJob }>(
       `update coworker_turn_jobs set ${retryOrFail("$1", "$2")}
-       where state = 'running' and lease_until <= now()`,
+       where state = 'running' and lease_until <= now() returning state, job`,
       [options.maxAttempts, 0],
     );
+    return recovered.rows
+      .filter((row) => row.state === "failed")
+      .map((row) => row.job)
+      .filter(isRunJob);
   }
 }
 

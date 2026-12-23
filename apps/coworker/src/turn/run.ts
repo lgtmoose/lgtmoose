@@ -189,6 +189,10 @@ export const REST_LOST_NOTICE = "_Part of this answer may be missing: I couldn't
 export const GAVE_UP_NOTICE =
   "_I lost my hold on this question, so I stopped. If no answer follows, ask again._";
 
+/** Posted when a turn's worker crashed on its last attempt, maybe after it had answered (NIC-2186). */
+export const CRASHED_NOTICE =
+  "_Something went wrong while I worked on this question, so I stopped. If there's no answer above, ask again._";
+
 /**
  * The reason `interrupt` aborts with when the worker gave up the turn's lease (`driveTurn`). The
  * queue may already have started the turn again, so the run posts no reply of its own.

@@ -1,6 +1,7 @@
 export {
   runChatTurn,
   type ChatPoster,
+  CRASHED_NOTICE,
   GAVE_UP_NOTICE,
   LeaseGivenUp,
   MessageGoneError,

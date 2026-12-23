@@ -124,6 +124,17 @@ describe.skipIf(adminUrl === undefined)("the turn queue on Postgres", () => {
     expect(rows).toEqual([{ state: "failed" }]);
   });
 
+  it("returns a turn whose worker crashed on its last attempt, once (NIC-2186)", async () => {
+    await queue.enqueue(turn("m1", 1), "Ev1");
+    for (let attempt = 1; attempt <= options.maxAttempts; attempt += 1) {
+      const { started, crashed } = await queue.schedule();
+      expect(crashed).toEqual([]);
+      await crash(started[0]?.id ?? "");
+    }
+    expect((await queue.schedule()).crashed).toEqual([turn("m1", 1)]);
+    expect((await queue.schedule()).crashed).toEqual([]);
+  });
+
   it("leaves a turn whose lease ran out to recovery when its worker fails it", async () => {
     await queue.enqueue(turn("m1", 1), "Ev1");
     const [first] = (await queue.schedule()).started;
