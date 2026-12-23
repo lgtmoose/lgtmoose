@@ -1,5 +1,5 @@
 import { SendMessageCommand, type SQSClient } from "@aws-sdk/client-sqs";
-import { reviewJobGroupId } from "@lgtmoose/core";
+import { fifoId, reviewJobGroupId } from "@lgtmoose/core";
 import { StartExecutionCommand, StopExecutionCommand, type SFNClient } from "@aws-sdk/client-sfn";
 import {
   DEFAULT_TENANT_ID,
@@ -106,8 +106,8 @@ export function sqsConversationQueue(
         new SendMessageCommand({
           QueueUrl: queueUrl,
           MessageBody: JSON.stringify(job),
-          MessageGroupId: job.kind === "check_rerun" ? job.sha : reviewJobGroupId(job),
-          MessageDeduplicationId: job.deliveryId,
+          MessageGroupId: fifoId(job.kind === "check_rerun" ? job.sha : reviewJobGroupId(job)),
+          MessageDeduplicationId: fifoId(job.deliveryId),
         }),
       );
     },

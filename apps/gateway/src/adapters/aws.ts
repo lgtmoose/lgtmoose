@@ -1,9 +1,9 @@
-import { createHash } from "node:crypto";
 import {
   GetSecretValueCommand,
   type GetSecretValueCommandOutput,
 } from "@aws-sdk/client-secrets-manager";
 import { SendMessageCommand } from "@aws-sdk/client-sqs";
+import { fifoId } from "@lgtmoose/core";
 import type { JobQueue, WebhookSecretSource } from "../ports.js";
 
 /** The one call each store makes; the real SDK clients satisfy these, tests pass fakes. */
@@ -69,18 +69,6 @@ export function secretsManagerWebhookSecret(
       return cached.value;
     },
   };
-}
-
-/** SQS caps group and deduplication IDs at 128 characters from this set. */
-const FIFO_ID = /^[\w!"#$%&'()*+,\-./:;<=>?@[\\\]^`{|}~]{1,128}$/;
-
-/**
- * A FIFO-safe ID. Real values fit (`owner/repo#123`, a delivery GUID), but an owner and repo
- * name can together pass 128 characters, so anything that doesn't fit is hashed. Hashing is
- * deterministic, so ordering per PR and dedupe per delivery still hold.
- */
-export function fifoId(id: string): string {
-  return FIFO_ID.test(id) ? id : `sha256-${createHash("sha256").update(id).digest("hex")}`;
 }
 
 /**

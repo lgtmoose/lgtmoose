@@ -3,6 +3,7 @@ import {
   REVIEW_JOB_KINDS,
   SKIP_LABEL,
   commitStatusGroupId,
+  fifoId,
   installationGroupId,
   isInstallationLifecycleJob,
   isCheckRerun,
@@ -431,6 +432,22 @@ describe("toReviewJob: ignore rules", () => {
     expect(
       toReviewJob("pull_request", { ...prEvent("closed"), repository: other }, options),
     ).toEqual({ ignored: "owner not allowed: evil" });
+  });
+});
+
+describe("fifoId", () => {
+  it("keeps IDs SQS accepts as they are", () => {
+    for (const id of ["acme-corp/widgets#42", "72d3162e-cc78-11e3-81ab-4c9367dc0958", "a.b_c"]) {
+      expect(fifoId(id)).toBe(id);
+    }
+  });
+
+  it("hashes IDs that are too long or use other characters, deterministically", () => {
+    const long = `${"o".repeat(39)}/${"r".repeat(100)}#123456`;
+    const hashed = fifoId(long);
+    expect(hashed).toMatch(/^sha256-[0-9a-f]{64}$/);
+    expect(fifoId(long)).toBe(hashed);
+    expect(fifoId("acme/ünïcode#1")).toMatch(/^sha256-/);
   });
 });
 

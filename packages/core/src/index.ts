@@ -101,6 +101,7 @@ export {
   installationGroupId,
   reviewJobGroupId,
   commitStatusGroupId,
+  fifoId,
   toCheckRerun,
   toCommitStatus,
   toInstallationJob,

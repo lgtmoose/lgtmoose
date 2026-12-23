@@ -1,5 +1,6 @@
 import { SendMessageCommand, type SQSClient } from "@aws-sdk/client-sqs";
 import { statusLabels, type RepoConfig } from "@lgtmoose/config";
+import { fifoId } from "@lgtmoose/core";
 import {
   DEFAULT_TENANT_ID,
   assertTenantId,
@@ -529,8 +530,8 @@ export function sqsReconcileQueue(
         new SendMessageCommand({
           QueueUrl: queueUrl,
           MessageBody: JSON.stringify(job),
-          MessageGroupId: options.groupId,
-          MessageDeduplicationId: options.dedupeId,
+          MessageGroupId: fifoId(options.groupId),
+          MessageDeduplicationId: fifoId(options.dedupeId),
         }),
       );
     },
