@@ -8701,6 +8701,15 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       statusLabel: progress.labelTarget,
     });
     expect(h.runs.runs.get(prepared.runId)?.result).not.toMatchObject({ statusLabel: "Approved" });
+    // So the commit's check run doesn't pass, though the review approved (NIC-2099), and the
+    // recorded review is the one on GitHub.
+    expect(shadowRecords(h.objects, "check-run").at(-1)).toMatchObject({
+      conclusion: "action_required",
+    });
+    expect(h.runs.runs.get(prepared.runId)?.result).toMatchObject({
+      review: { event: "APPROVE" },
+      decision: { outcome: "skipped" },
+    });
   });
 
   it("gives up a reply that keeps failing after three attempts, and finishes the post", async () => {
@@ -10904,6 +10913,104 @@ describe("the check run while a review runs (NIC-1755)", () => {
       expect(await post(h.deps, again.runId)).toMatchObject({ posted: true });
       expect(runs.map((run) => run.conclusion)).toEqual(["action_required", "failure"]);
     });
+  });
+
+  describe("retried after its review was posted, once the head has moved (NIC-2099)", () => {
+    const attempt = (id: string) => ({ attempt: { id, taskArn: undefined } });
+    const progressOf = (h: ReturnType<typeof harness>, runId: string) =>
+      JSON.parse(h.objects.get(runKeys(runId).posted) ?? "{}") as Record<string, unknown>;
+
+    /** A run that posts its review, then fails on its check run; the PR's head then moves. */
+    async function failedAtCheckRun(setup: Setup = {}, n = 1, on = harness(setup)) {
+      const { runs, live } = liveCheckRuns(on);
+      const prepared = await prepare(on.deps, push, exec(n), SETTINGS);
+      const { runId } = prepared;
+      for (const { index } of prepared.batches) {
+        on.objects.set(runKeys(runId).batchOutput(index), JSON.stringify(output({ index })));
+      }
+      const complete = live.completeCheckRun.bind(live);
+      live.completeCheckRun = async () => {
+        throw new Error("GitHub 502");
+      };
+      await expect(post(on.deps, runId, attempt("a1"))).rejects.toThrow("GitHub 502");
+      live.completeCheckRun = complete;
+      setup.head = "f".repeat(40);
+      return { h: on, runs, runId, retry: () => post(on.deps, runId, attempt("a2")) };
+    }
+    /** The same, with this `gate.check_run` at the PR's base. */
+    async function gated(gate: string) {
+      const yaml = `${WALKTHROUGH_OFF}gate:\n  check_run: ${gate}\n`;
+      baseSha = await commit({ ".lgtmoose.yaml": yaml, "src/total.ts": TOTAL }, "gate");
+      headSha = await commit({ "src/total.ts": HEAD_TOTAL }, "change");
+      return failedAtCheckRun();
+    }
+
+    it.each([
+      ["required", "failure"],
+      ["optional", "neutral"],
+    ])("with gate.check_run: %s it ends %s, as reviewed", async (gate, conclusion) => {
+      const from = await gated(gate);
+      const { h, runs, runId, retry } = from;
+      const { decisionLabel } = progressOf(h, runId);
+      expect(decisionLabel).toBeDefined();
+      expect(await retry()).toMatchObject({ posted: true, event: "REQUEST_CHANGES" });
+      expect(runs).toMatchObject([
+        {
+          status: "completed",
+          conclusion,
+          external_id: runId,
+          output: { title: "Changes requested: 1 blocking finding" },
+        },
+      ]);
+      expect(runs[0]?.output.summary).not.toContain("head moved");
+      // Recorded as decided, with the review that's on GitHub.
+      expect(h.runs.runs.get(runId)?.result).toMatchObject({
+        review: { event: "REQUEST_CHANGES" },
+        decision: { outcome: "request_changes", counts: { blocking: 1 } },
+      });
+      // The label is the newer head's: neither written nor recorded.
+      expect(progressOf(h, runId)).not.toHaveProperty("labelTarget");
+      expect(h.runs.runs.get(runId)?.result?.statusLabel).toBeUndefined();
+      expect(progressOf(h, runId)).toMatchObject({ decisionLabel });
+    });
+
+    it("goes by the review, not by what's open since", async () => {
+      const { h, runs, retry } = await failedAtCheckRun();
+      // Someone declined the finding at the new head.
+      for (const row of h.findings.rows) row.status = "declined";
+      await retry();
+      expect(runs).toMatchObject([{ conclusion: "failure" }]);
+    });
+
+    it("does so for a run that posted no review, since GitHub's already said the same", async () => {
+      const setup: Setup = {};
+      const h = harness(setup);
+      const first = await prepare(h.deps, push, exec(1), SETTINGS);
+      h.objects.set(runKeys(first.runId).batchOutput(0), JSON.stringify(output()));
+      await post(h.deps, first.runId);
+      headSha = await commit({ "src/other.ts": "export const rate = 5;\n" }, "unrelated");
+      const from = await failedAtCheckRun(setup, 2, h);
+      expect(progressOf(h, from.runId)).toMatchObject({ quiet: true });
+      await from.retry();
+      expect(from.runs).toMatchObject([
+        { conclusion: "failure", output: { title: "Changes requested: 1 blocking finding" } },
+      ]);
+    });
+
+    it.each([
+      ["required", "action_required"],
+      ["optional", "neutral"],
+    ])(
+      "with gate.check_run: %s it ends %s when an earlier version saved the progress",
+      async (gate, conclusion) => {
+        const from = await gated(gate);
+        const before = progressOf(from.h, from.runId);
+        delete before.decided;
+        from.h.objects.set(runKeys(from.runId).posted, JSON.stringify(before));
+        await from.retry();
+        expect(from.runs).toMatchObject([{ status: "completed", conclusion }]);
+      },
+    );
   });
 
   it("leaves no path's check run in progress", async () => {

@@ -462,6 +462,29 @@ function withoutUndefined<T extends object>(
   };
 }
 
+/**
+ * What a run's review was posted with (or would have been, when GitHub's already said it): its
+ * decision, held sentence, and its check run's title and summary. The label is `decisionLabel`.
+ */
+const decidedSchema = z.object({
+  outcome: z.enum(["approve", "request_changes", "comment", "skipped"]),
+  event: z.enum(["APPROVE", "REQUEST_CHANGES", "COMMENT"]),
+  conclusion: z.enum(["success", "failure", "neutral", "action_required", "skipped"]).optional(),
+  holds: z.array(
+    z.enum([
+      "incomplete",
+      "prompt_injection",
+      "approve_disabled",
+      "full_review_required",
+      "human_approval_required",
+    ]),
+  ),
+  counts: z.object({ blocking: z.number(), should_fix: z.number(), nit: z.number() }),
+  held: z.string().optional(),
+  title: z.string(),
+  summary: z.string(),
+});
+
 /** What the post step has posted for a run, so far. */
 interface PostProgress {
   /** Set when another run's review covered the head, so this run posted nothing. */
@@ -491,6 +514,12 @@ interface PostProgress {
    * before it was kept.
    */
   owesDismissal?: boolean;
+  /**
+   * What it decided, saved with its review: a retry once the PR's head has moved can't decide
+   * again, and still owes the commit its result (NIC-2099). Missing in progress saved before it
+   * was kept.
+   */
+  decided?: z.infer<typeof decidedSchema>;
   /** Its findings are recorded: outdated, reopened, escalated and new ones. */
   findings?: boolean;
   /** What the reply judge led to is written: replies and resolved threads (`writeReplies`). */
@@ -526,6 +555,8 @@ const postProgressSchema = z.object({
   reviewId: z.number().int().positive().optional(),
   quiet: z.boolean().optional(),
   owesDismissal: z.boolean().optional(),
+  // Unreadable (another version's), it counts as missing: the check run then never passes.
+  decided: decidedSchema.optional().catch(undefined),
   findings: z.boolean().optional(),
   replies: z.boolean().optional(),
   explanations: z.boolean().optional(),
@@ -2990,6 +3021,7 @@ async function postRun(
   // posted skipped the stale check above, and the PR may have moved on since. Its summary,
   // check run, label and record then count those findings open, as the store still has them.
   // One already saved is finished whatever: its findings may be closed, and are owed notes.
+  let fixesDropped = false;
   const recheckStale = staleReason(latest, pr.headSha);
   if (
     recheckPlan !== undefined &&
@@ -3002,6 +3034,7 @@ async function postRun(
       reason: recheckStale,
     });
     recheckPlan = undefined;
+    fixesDropped = true;
     // Their fixes weren't applied (NIC-1202): the reasons the summary and the store get say so.
     if (reportOpen !== undefined) {
       blockers = blockersFor(new Set());
@@ -3009,6 +3042,13 @@ async function postRun(
     }
   }
   const { decision } = report;
+  // The PR's head moved since this run's review: what the review said goes on the record, and its
+  // result on the commit's check run (NIC-2099), whatever has changed since. Not its result when
+  // the fixes it counted weren't closed, just above: the check run then says `action_required`.
+  const reviewSaid = decision.outcome === "skipped" ? progress.decided : undefined;
+  const decidedThen = fixesDropped ? undefined : reviewSaid;
+  const { outcome, counts: decidedCounts, holds } = decidedThen ?? decision;
+  const { event, held } = reviewSaid ?? { event: decision.event, held: report.held };
   const fresh = report.inline.length + report.body.length;
   // Nothing to say when the review on GitHub already says it: same event, same label, the same
   // reason approval is held (NIC-1771), and for an approval, one that still stands (a push can
@@ -3067,16 +3107,16 @@ async function postRun(
       review: quiet
         ? undefined
         : {
-            event: decision.event,
+            event,
             id: progress.reviewId,
-            ...(report.held === undefined ? {} : { held: report.held }),
+            ...(held === undefined ? {} : { held }),
           },
       // Whether it reviewed everything (NIC-1141): a complete full review clears the summary's
       // note on findings retired from shadow mode, by the same test `finishReview` uses.
       complete: report.complete && manifest.spendCap === undefined,
       // What it decided (NIC-1145), recorded even when quiet: the dashboard and the CLI show it.
       // A skipped decision is recorded as `skipped`, which they never show as one.
-      decision: { outcome: decision.outcome, counts: decision.counts, holds: decision.holds },
+      decision: { outcome, counts: decidedCounts, holds },
     });
   /**
    * Records the run's findings once its review is out (or skipped as quiet): outdated first (a
@@ -3168,18 +3208,21 @@ async function postRun(
    * What a run this one's review covers needs from it, saved before the first write to GitHub:
    * the label its decision calls for, to set should this run not, and how many annotations its
    * check run is to have, to tell from GitHub's count that it was sent in full, should this
-   * run die before saving that it was. A retry whose report came out differently saves its own.
+   * run die before saving that it was. A retry whose report came out differently saves its own,
+   * but keeps the label when it goes by what the review said (`decidedThen`).
    */
-  const saveIntent = async () => {
+  const saveIntent = async (always = false) => {
     const checkRunAnnotations = decision.conclusion === undefined ? undefined : annotations.length;
+    const label = decidedThen === undefined ? decision.label : progress.decisionLabel;
     if (
-      progress.decisionLabel === decision.label &&
+      !always &&
+      progress.decisionLabel === label &&
       progress.checkRunAnnotations === checkRunAnnotations
     ) {
       return;
     }
-    if (decision.label === undefined) delete progress.decisionLabel;
-    else progress.decisionLabel = decision.label;
+    if (label === undefined) delete progress.decisionLabel;
+    else progress.decisionLabel = label;
     if (checkRunAnnotations === undefined) delete progress.checkRunAnnotations;
     else progress.checkRunAnnotations = checkRunAnnotations;
     await save();
@@ -3214,14 +3257,26 @@ async function postRun(
     if (decision.holds.includes("human_approval_required")) title = WAITING_FOR_PERSON_TITLE;
     return `${title}: ${openFindingsText(report.openCounts)}`;
   };
+  /** What this attempt decided, for a retry once the head has moved. */
+  const decidedNow = (): NonNullable<PostProgress["decided"]> => ({
+    outcome: decision.outcome,
+    event: decision.event,
+    ...(decision.conclusion === undefined ? {} : { conclusion: decision.conclusion }),
+    holds: decision.holds,
+    counts: decision.counts,
+    ...(report.held === undefined ? {} : { held: report.held }),
+    title: checkTitle(),
+    summary: report.summary,
+  });
   const writeCheckRun = async () => {
-    if (decision.conclusion === undefined || progress.checkRun) return;
+    const { conclusion } = decidedThen ?? decision;
+    if (conclusion === undefined || progress.checkRun) return;
     await saveIntent();
     await poster.completeCheckRun(pull, {
       headSha: pr.headSha,
-      conclusion: decision.conclusion,
-      title: checkTitle(),
-      summary: report.summary,
+      conclusion,
+      title: decidedThen?.title ?? checkTitle(),
+      summary: decidedThen?.summary ?? report.summary,
       annotations,
       // A retry finds the run an earlier attempt created, instead of adding another.
       externalId: runId,
@@ -3551,10 +3606,12 @@ async function postRun(
       if (coveredBy === undefined && quiet) {
         deps.log("the PR's review already says this; not posting another", { runId });
         progress.quiet = true;
+        progress.decided = decidedNow();
       } else if (coveredBy === undefined) {
         // Saved with it, for a retry that finds the review by its marker.
         progress.owesDismissal = clearsChangesRequested(decision);
-        await saveIntent();
+        progress.decided = decidedNow();
+        await saveIntent(true);
         try {
           const review = await poster.submitReview(pull, pr.headSha, payload);
           if (review.id !== undefined) progress.reviewId = review.id;
@@ -3809,7 +3866,7 @@ async function postRun(
   ]);
   deps.log("posted", {
     runId,
-    event: decision.event,
+    event,
     complete: report.complete,
     reviewed: !quiet,
     outdated: outdated.length,
@@ -3819,7 +3876,7 @@ async function postRun(
   return {
     runId,
     posted: true,
-    event: decision.event,
+    event,
     complete: report.complete,
     findings: fresh,
     reviewed: !quiet,
