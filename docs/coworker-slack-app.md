@@ -18,6 +18,8 @@ Turn on the coworker first (`coworker.enabled`) and deploy. The coworker's stack
 
    The bot token is on **OAuth & Permissions** after the install. The bot user id is the `user_id` that Slack's `auth.test` returns for that token, and starts with `U`; it isn't the app id (`A…`) or the bot id (`B…`). The signing secret, client id and client secret are on **Basic Information**. [Revoking the coworker's credentials](coworker-revoke.md#what-the-coworker-holds) says where each value comes from, and its steps 2 and 3 show how to find the secret and store the file.
 
+   When you later add a GitHub, Linear or Sentry source, or switch the model's provider to `anthropic`, put its token or key in the secret before you deploy. The coworker leaves out a source with no token, and the worker's log names it; with no key for its model, it answers nobody. If you deployed first, add the value, then [make every function read the new secret](coworker-revoke.md#4-make-every-function-read-the-new-secret).
+
    Until the secret holds this JSON, the routine scheduler fails each minute, so `RoutineErrorAlarm` is raised. It clears within about ten minutes after you fill the secret in.
 
 6. Slack checks the events request URL when you create the app, and that check fails until the chat secret holds the signing secret. The chat endpoint reads it again within five minutes; then open **Event Subscriptions**, choose **Retry**, then **Save Changes**.

@@ -51,8 +51,8 @@ export interface TeamSourceConfig {
   readonly name: Extract<Source, "github" | "linear" | "sentry">;
   /** The server's Streamable HTTP endpoint. */
   readonly url: URL;
-  /** The team's read-only token, sent as a bearer token. */
-  readonly token: string;
+  /** The team's read-only token, sent as a bearer token. Undefined, the source isn't read. */
+  readonly token?: string;
   /**
    * The team's token for writes (NIC-1898), sent as a bearer token only when an approved write
    * runs (`teamWriters`), never on a read. Undefined, the source's writes can't run.
@@ -70,15 +70,17 @@ export const SOURCE_TIMEOUT_MS = 30_000;
  */
 export function teamSources(configs: readonly TeamSourceConfig[]): ToolSource[] {
   const names = new Set<string>();
-  return configs.map((config) => {
+  return configs.flatMap((config) => {
     if (names.has(config.name)) throw new Error(`The source ${config.name} is configured twice.`);
     names.add(config.name);
+    const { token } = config;
+    if (token === undefined) return [];
     return createMcpSource({
       name: config.name,
       connect: () =>
         connectHttp({
           url: config.url,
-          headers: { authorization: `Bearer ${config.token}` },
+          headers: { authorization: `Bearer ${token}` },
           timeoutMs: SOURCE_TIMEOUT_MS,
         }),
       label: askerOnly(config.name),

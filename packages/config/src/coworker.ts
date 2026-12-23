@@ -14,7 +14,7 @@ const coworkerModelSchema = z
       .enum(["anthropic", "bedrock"])
       .default("anthropic")
       .describe(
-        "anthropic: the team's Anthropic API key, from the coworker's chat secret (`anthropicApiKey`). bedrock: Amazon Bedrock in this account and region, through the worker's role; no key.",
+        "anthropic: the team's Anthropic API key, from the coworker's chat secret (`anthropicApiKey`); put it there before you deploy a switch to `anthropic`, or nobody gets an answer. bedrock: Amazon Bedrock in this account and region, through the worker's role; no key.",
       ),
     id: z
       .string()
@@ -228,7 +228,7 @@ export const coworkerSchema = z
       .array(coworkerSourceSchema)
       .default([])
       .describe(
-        "The team's tool sources, each an MCP server. GitHub, Linear and Sentry (`name` alone) are read with the team's token, which goes in the coworker's chat secret, under `sources.<name>`. Any other MCP server is a custom source: `name`, 2 to 32 lower-case letters the team picks, `url`, its https MCP endpoint, and `auth: \"per-person\"`. The server must support MCP's OAuth sign-in with dynamic client registration; each person connects their own account with `/coworker connect <name>`, and the coworker never reads it for someone who hasn't. Pointing a custom source's `url` at another server makes everyone connect it again: a sign-in is never sent to a server other than the one it was made for. Connecting needs the Slack app's `slack.clientId`, `slack.clientSecret` and `slack.botUserId` in the chat secret, and the stack's ConnectRedirectUrl added to the app's OAuth redirect URLs.",
+        "The team's tool sources, each an MCP server. GitHub, Linear and Sentry (`name` alone) are read with the team's token, which goes in the coworker's chat secret, under `sources.<name>`; put it there before you deploy a new source, because the coworker leaves out a source with no token and logs its name. Any other MCP server is a custom source: `name`, 2 to 32 lower-case letters the team picks, `url`, its https MCP endpoint, and `auth: \"per-person\"`. The server must support MCP's OAuth sign-in with dynamic client registration; each person connects their own account with `/coworker connect <name>`, and the coworker never reads it for someone who hasn't. Pointing a custom source's `url` at another server makes everyone connect it again: a sign-in is never sent to a server other than the one it was made for. Connecting needs the Slack app's `slack.clientId`, `slack.clientSecret` and `slack.botUserId` in the chat secret, and the stack's ConnectRedirectUrl added to the app's OAuth redirect URLs.",
       ),
     allowedTools: z
       .array(gatewayToolName)
