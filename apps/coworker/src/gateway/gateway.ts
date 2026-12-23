@@ -122,6 +122,8 @@ const SEPARATOR = "__";
 
 /** The most tool names one log line gives. */
 const MAX_LOGGED_TOOLS = 100;
+/** What `allowedTools` accepts: a source's other names can't be listed, so they aren't logged. */
+const LISTABLE_TOOL = /^[a-z]+__[\w.-]{1,128}$/;
 
 /**
  * The tool gateway (NIC-1425). Every call:
@@ -204,7 +206,9 @@ export function createGateway(config: GatewayConfig): ToolGateway {
       notListedForAsker: unusable.filter((name) => !readOnly.has(name)),
       notMarkedReadOnly: unusable.filter((name) => readOnly.has(name)),
       readOnlyTools: tools
-        .filter((tool) => tool.readOnly && !excluded.has(tool.name))
+        .filter(
+          (tool) => tool.readOnly && !excluded.has(tool.name) && LISTABLE_TOOL.test(tool.name),
+        )
         .map((tool) => tool.name)
         .slice(0, MAX_LOGGED_TOOLS),
     });

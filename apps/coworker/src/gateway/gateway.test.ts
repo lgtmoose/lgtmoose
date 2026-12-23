@@ -143,6 +143,7 @@ describe("the tool gateway", () => {
     }
     const listed = [
       tool("issue_read"),
+      tool("x".repeat(129)),
       tool("list_issues"),
       tool("add_star", false),
       tool("delete_file", false),
