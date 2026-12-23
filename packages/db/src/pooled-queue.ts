@@ -1660,12 +1660,29 @@ export async function personAtDailyLimit(
   return rows.length > 0;
 }
 
-/** A PR's queued entries, in the order they'd start. */
+/**
+ * A PR's queued entries, in the order they'd start. With `taken`, also those for that head a pass
+ * took since then, whether or not their executions started (NIC-2125).
+ */
 export async function listQueuedForPr(
   db: Database,
-  input: { tenantId: string; repo: string; prNumber: number },
+  input: {
+    tenantId: string;
+    repo: string;
+    prNumber: number;
+    taken?: { headSha: string; since: Date } | undefined;
+  },
 ): Promise<PriorityQueueRow[]> {
   assertTenantId(input.tenantId);
+  const { status, headSha, dispatchedAt } = priorityReviewQueue;
+  const taken =
+    input.taken === undefined
+      ? undefined
+      : and(
+          eq(status, "dispatched"),
+          eq(headSha, input.taken.headSha),
+          gte(dispatchedAt, input.taken.since),
+        );
   return withTenant(db, input.tenantId, (tx) =>
     tx
       .select()
@@ -1675,7 +1692,7 @@ export async function listQueuedForPr(
           eq(priorityReviewQueue.tenantId, input.tenantId),
           eq(priorityReviewQueue.repo, input.repo.trim().toLowerCase()),
           eq(priorityReviewQueue.prNumber, input.prNumber),
-          eq(priorityReviewQueue.status, "queued"),
+          or(eq(status, "queued"), taken),
         ),
       )
       .orderBy(asc(priorityReviewQueue.lane), asc(priorityReviewQueue.seq)),

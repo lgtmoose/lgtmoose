@@ -684,16 +684,32 @@ async function inherited(
  * The PR's queued jobs that `job` can take on, and whether it runs `beside` one it can't: a command
  * whose asker is at their daily limit (NIC-2126), which `job` would wait with. Someone else's push,
  * `review` or `full review` ends that command, and takes on what else its entry holds. A label, which may review nothing, leaves it queued.
+ *
+ * A push also takes on what a pass took from the queue for `lastHead`, the head of the PR's event
+ * before it, and hasn't started (NIC-2125): that run ends as superseded once it does. Only the
+ * first push off that head does, so a later push doesn't run it again, unless a force-push went
+ * back to that head in between.
  */
 async function queuedJobs(
   deps: DispatchDeps,
   job: StartJob,
+  lastHead: string | undefined,
 ): Promise<{ entries: QueuedJob[]; beside: boolean }> {
   const { tenantId, repo, prNumber, actor, requested } = job;
   if (tenantId === undefined || deps.priorityQueue?.queuedForPr === undefined) {
     return { entries: [], beside: false };
   }
-  const { jobs, held } = await deps.priorityQueue.queuedForPr({ tenantId, repo, prNumber, actor });
+  const pushed = INHERITS.has(job.kind) && requested === undefined && lastHead !== job.headSha;
+  const taken =
+    pushed && lastHead !== undefined
+      ? {
+          headSha: lastHead,
+          started: async (name: string) =>
+            (await deps.executions.status(deps.executions.arnOf(name))) !== undefined,
+        }
+      : undefined;
+  const pull = { tenantId, repo, prNumber, actor };
+  const { jobs, held } = await deps.priorityQueue.queuedForPr({ ...pull, taken });
   if (job.kind === "pr_labeled" && requested === undefined) {
     return { entries: jobs, beside: held.some((entry) => entry.job.headSha === job.headSha) };
   }
@@ -813,7 +829,13 @@ async function planRun(
   return { action: "duplicate", name: retry, stopped: [] };
 }
 
-async function review(deps: DispatchDeps, job: StartJob, eventAt: Date): Promise<DispatchResult> {
+/** `lastHead` is the head of the PR's event before this one, unless that closed the PR. */
+async function review(
+  deps: DispatchDeps,
+  job: StartJob,
+  eventAt: Date,
+  lastHead?: string,
+): Promise<DispatchResult> {
   if (job.requested === "verify_plan") return planRun(deps, job);
   // Most bots' labels are LGTMoose's own status labels, set as it posts a review: on a head
   // that's reviewed, a bot's label starts nothing, so nothing is recorded or started for it.
@@ -846,7 +868,7 @@ async function review(deps: DispatchDeps, job: StartJob, eventAt: Date): Promise
   if (job.requested === undefined && (await deps.store.startedFor(repo, prNumber, deliveryId))) {
     return { action: "ignored", reason: "handled with a queued job" };
   }
-  const { entries, beside } = await queuedJobs(deps, job);
+  const { entries, beside } = await queuedJobs(deps, job, lastHead);
   const queuedJob = job.kind === "pr_labeled" ? labelled(deps, job, entries) : undefined;
   // On a paused PR a label runs, and a push queued before doesn't.
   if (
@@ -1668,7 +1690,9 @@ export async function dispatch(
     return { action: "stopped", stopped };
   }
   if (job.headSha === undefined) return { action: "ignored", reason: "no head SHA" };
-  return settled(deps, job, await review(deps, { ...job, headSha: job.headSha }, eventAt));
+  const lastHead = latest?.closed === true ? undefined : latest?.headSha;
+  const result = await review(deps, { ...job, headSha: job.headSha }, eventAt, lastHead);
+  return settled(deps, job, result);
 }
 
 /**
