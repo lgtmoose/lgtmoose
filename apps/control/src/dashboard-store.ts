@@ -73,6 +73,7 @@ export interface ProviderUse {
   providerId: string;
   /** Batches (attempts) recorded. */
   batches: number;
+  /** Cache reads and writes included, as in the summary's usage line (NIC-1539). */
   inputTokens: number;
   outputTokens: number;
   costUsd: number;
@@ -435,6 +436,12 @@ export function isOurs(source: string): boolean {
 const SEVERITY_ORDER = sql`case ${findings.severity} when 'blocking' then 0 when 'should_fix' then 1 else 2 end`;
 
 const iso = (value: Date | null): string | undefined => value?.toISOString();
+
+/**
+ * A `provider_usage` row's input tokens with its cache reads and writes, as `summaryUsage` counts
+ * them (NIC-1539). `inputTokens` leaves them out: `usageOf` takes them off Codex's own figure.
+ */
+const INPUT_WITH_CACHE = sql`coalesce(${providerUsage.inputTokens}, 0) + coalesce((${providerUsage.details}->>'cacheReadTokens')::bigint, 0) + coalesce((${providerUsage.details}->>'cacheWriteTokens')::bigint, 0)`;
 
 /**
  * A `provider_usage` row for the attempt that produced its batch's output: `reviewed` for the
@@ -851,7 +858,7 @@ export function drizzleDashboardStore(
             providerId: providerUsage.providerId,
             // A batch counts once, under the attempt that produced its output.
             batches: sql<number>`count(*) filter (where ${PRODUCED_OUTPUT})`,
-            inputTokens: sql<number>`coalesce(sum(${providerUsage.inputTokens}), 0)`,
+            inputTokens: sql<number>`coalesce(sum(${INPUT_WITH_CACHE}), 0)`,
             outputTokens: sql<number>`coalesce(sum(${providerUsage.outputTokens}), 0)`,
             costUsd: sql<string>`coalesce(sum(${providerUsage.costUsd}), 0)`,
             limitHits: sql<number>`count(*) filter (where ${providerUsage.limitHit})`,
