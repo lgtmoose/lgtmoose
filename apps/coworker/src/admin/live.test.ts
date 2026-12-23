@@ -198,7 +198,7 @@ describe("assembleLive (NIC-1867)", () => {
     expect(view.finished[0]!.id).toBe(String(LIVE_FINISHED_SHOWN + 4));
     expect(view.finishedCount).toBe(LIVE_FINISHED_SHOWN + 5);
     expect(liveHtml(view, undefined)).toContain(
-      `The newest ${LIVE_FINISHED_SHOWN} of ${LIVE_FINISHED_SHOWN + 5} turns that finished today.`,
+      `The newest ${LIVE_FINISHED_SHOWN} of ${LIVE_FINISHED_SHOWN + 5} finished turns that were queued today.`,
     );
   });
 
@@ -214,6 +214,7 @@ describe("liveHtml (NIC-1867)", () => {
       pausedAt: at("11:00:00"),
     });
     expect(html).toContain("<code>retrying</code>");
+    expect(html).toContain("<h2>Queued today and finished</h2>");
     expect(html).toContain("58s / 120s");
     expect(html).toContain("2 / 20");
     expect(html).toContain("$0.00 + $1.00 held");
@@ -221,7 +222,7 @@ describe("liveHtml (NIC-1867)", () => {
     expect(html).toContain("Paused everywhere</strong> by <code>U0ADMIN</code>");
     expect(html).toContain("7 turns: 2 done, 3 queued or running, 1 dropped, 1 failed.");
     expect(html).toContain("1 done with no start matched");
-    expect(html).not.toContain("turns that finished today.</p>");
+    expect(html).not.toContain("finished turns that were queued today.</p>");
     expect(html).toContain("$1.25 spent by finished turns, $1.00 held");
   });
 

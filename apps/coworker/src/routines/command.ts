@@ -62,7 +62,11 @@ export function readRoutineAdd(text: string, now: Date): RoutineAdd {
         reason: `I don't know the time zone \`${zone[1]}\`. Use an IANA name, such as \`Europe/London\` or \`America/New_York\`.`,
       };
     }
-    timeZone = new Intl.DateTimeFormat("en-US", { timeZone: zone[1] }).resolvedOptions().timeZone;
+    // The name in its usual case, but never swapped for an older one: Node calls Asia/Kolkata
+    // Asia/Calcutta (NIC-2179).
+    const known = new Intl.DateTimeFormat("en-US", { timeZone: zone[1] }).resolvedOptions()
+      .timeZone;
+    timeZone = known.toLowerCase() === zone[1].toLowerCase() ? known : zone[1];
     when = when.slice(0, zone.index).trim();
   }
   const parsed = parseSchedule(when);

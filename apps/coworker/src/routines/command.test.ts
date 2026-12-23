@@ -92,6 +92,14 @@ describe("routine commands (NIC-1943)", () => {
       });
     }
     expect(readRoutineAdd("daily at 08:00 in utc | hi", now)).toMatchObject({ timeZone: "UTC" });
+    // A zone keeps the name the admin typed, not the older one Node may know it by (NIC-2179).
+    for (const [typed, timeZone] of [
+      ["Asia/Kolkata", "Asia/Kolkata"],
+      ["Europe/Kyiv", "Europe/Kyiv"],
+      ["europe/london", "Europe/London"],
+    ]) {
+      expect(readRoutineAdd(`daily at 08:00 in ${typed} | hi`, now)).toMatchObject({ timeZone });
+    }
   });
 
   it("adds, lists and deletes a routine in the workspace it was added in", async () => {

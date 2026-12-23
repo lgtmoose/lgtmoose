@@ -86,7 +86,7 @@ export function slackAppManifest(apiUrl: string, name = "Coworker"): Record<stri
           description:
             "Spend, pause and resume, turning the coworker on in a channel, privacy requests, and turning writes off",
           usage_hint:
-            "spend | spend csv | pause | resume | on | off | allow | export @person | forget @person | people [add | remove] @person | people list | connect <source> | disconnect <source> | writes [off | on] [source]",
+            "spend | spend csv | pause | resume | on | off | allow | export @person | forget @person | people [add | remove] @person | people list | connect <source> | disconnect <source> | writes [off | on] [source] | followups [on | off] | routine [add | list | delete | webhook]",
           // Escaped, a mention reaches `/coworker export`, `forget` and `people` as `<@U123|name>` (NIC-1698).
           should_escape: true,
         },

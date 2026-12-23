@@ -1,8 +1,8 @@
 import type pg from "pg";
 
 /**
- * What the admin page's Live tab shows (NIC-1867): the turns queued and running, today's finished
- * turns, their tool calls and spend, the pauses and today's totals. It is read from the tables the
+ * What the admin page's Live tab shows (NIC-1867): the turns queued and running, the
+ * finished ones queued today, their tool calls and spend, the pauses and today's totals. It is read from the tables the
  * coworker already keeps, and holds no message text: the queue keeps none (`TurnJobSchema`), the
  * audit log keeps tool and argument names but no values, and the reader selects only ids, states,
  * times and amounts.
@@ -172,9 +172,9 @@ export interface LiveView {
   readonly maxAttempts: number;
   /** Queued, retrying, running and stopping turns, oldest first. */
   readonly open: readonly LiveTurn[];
-  /** Today's finished turns, newest first. */
+  /** The finished turns that were queued today, newest first. */
   readonly finished: readonly LiveTurn[];
-  /** How many turns finished today; `finished` holds the newest `LIVE_FINISHED_SHOWN` of them. */
+  /** How many turns queued today finished; `finished` holds the newest `LIVE_FINISHED_SHOWN` of them. */
   readonly finishedCount: number;
   readonly today: LiveTotals;
   readonly pausedChannels: readonly { readonly channelId: string; readonly pausedAt: Date }[];
