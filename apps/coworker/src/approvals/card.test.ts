@@ -72,6 +72,8 @@ describe("the approval card (NIC-1891)", () => {
     const { blocks } = approvalCard({ ...action, summary: { ...action.summary, consequences } });
     const all = texts(blocks).map((text) => text.text);
     expect(all.every((text) => text.length <= 3000)).toBe(true);
+    const sections = blocks.filter((block) => block.type === "section");
+    expect(sections.every((block) => block.expand === true)).toBe(true);
     expect(all.join("\n")).toContain(consequences.map((line) => `• ${line}`).join("\n"));
   });
 

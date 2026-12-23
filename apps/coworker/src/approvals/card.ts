@@ -182,8 +182,10 @@ function listSections(lines: readonly string[]): Record<string, unknown>[] {
   return texts.map(section);
 }
 
+/** `expand` stops Slack from folding long text behind "See more", which an approver may not open. */
 function section(text: string): Record<string, unknown> {
-  return { type: "section", text: { type: "plain_text", text: plain(text), emoji: false } };
+  const shown = { type: "plain_text", text: plain(text), emoji: false };
+  return { type: "section", text: shown, expand: true };
 }
 
 /** Cut to what a section takes. `plain_text` draws no mentions, links or formatting. */
