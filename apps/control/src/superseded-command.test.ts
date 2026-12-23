@@ -279,7 +279,7 @@ describe("a command whose run finds a newer commit before its push is handled (N
     const heads = () => started.map(({ input }) => input.headSha);
     /** A review is paid for only on GitHub's head: a run for any other ends in prepare. */
     const settle = async (head: string) => {
-      for (const { arn, input } of [...started]) {
+      for (const { arn, input } of started) {
         if (statuses.get(arn) !== "RUNNING") continue;
         await (input.headSha === head ? review(head) : supersede(input.headSha!));
       }
