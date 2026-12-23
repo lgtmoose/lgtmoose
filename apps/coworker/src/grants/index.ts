@@ -18,6 +18,7 @@ export {
 export { grantKeyFrom, MIN_GRANT_SECRET_CHARS } from "./key.js";
 export {
   createGrantStore,
+  deleteSlackUserGrant,
   deleteSlackUserGrants,
   type GrantLookup,
   type GrantStore,
