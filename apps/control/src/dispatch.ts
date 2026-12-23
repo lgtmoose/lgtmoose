@@ -673,7 +673,7 @@ async function inherited(
 /**
  * The PR's queued jobs that `job` can take on, and whether it runs `beside` one it can't: a command
  * whose asker is at their daily limit (NIC-2126), which `job` would wait with. Someone else's push,
- * `review` or `full review` ends that command. A label, which may review nothing, leaves it queued.
+ * `review` or `full review` ends that command, and takes on what else its entry holds. A label, which may review nothing, leaves it queued.
  */
 async function queuedJobs(
   deps: DispatchDeps,
@@ -685,7 +685,7 @@ async function queuedJobs(
   }
   const { jobs, held } = await deps.priorityQueue.queuedForPr({ tenantId, repo, prNumber, actor });
   if (job.kind === "pr_labeled" && requested === undefined) {
-    return { entries: jobs, beside: held.some((entry) => entry.headSha === job.headSha) };
+    return { entries: jobs, beside: held.some((entry) => entry.job.headSha === job.headSha) };
   }
   const reviews = requested !== "replies" && requested !== "explain" && job.claimsOnly !== true;
   if (held.length > 0 && reviews) {
@@ -693,7 +693,12 @@ async function queuedJobs(
     const ids = held.map(({ id }) => id);
     await deps.priorityQueue.cancelForPr?.({ tenantId, repo, prNumber, reason, ids });
   }
-  return { entries: jobs, beside: false };
+  const rest = held.map((entry) => {
+    const without = { ...entry.job };
+    delete without.requested;
+    return without;
+  });
+  return { entries: [...jobs, ...rest], beside: false };
 }
 
 /**
@@ -873,6 +878,10 @@ async function review(deps: DispatchDeps, job: StartJob, eventAt: Date): Promise
   }
   // The command it runs beside may have the head's name.
   let name = executionName(job.repo, job.prNumber, job.headSha, beside ? deliveryId : undefined);
+  // That name is new, so it doesn't tell that the head was reviewed.
+  if (beside && (await deps.store.reviewed(repo, prNumber, job.headSha))) {
+    return { action: "duplicate", name, stopped: [] };
+  }
   let { started, executionArn, queued } = await startExecution(
     deps,
     run,

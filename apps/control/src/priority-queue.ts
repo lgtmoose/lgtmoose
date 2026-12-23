@@ -131,7 +131,7 @@ export interface PriorityQueuePort {
     repo: string;
     prNumber: number;
     actor: string;
-  }): Promise<{ jobs: QueuedJob[]; held: { id: string; headSha: string }[] }>;
+  }): Promise<{ jobs: QueuedJob[]; held: { id: string; job: QueuedJob }[] }>;
 }
 
 /** A queued job, as it will start. */
@@ -503,7 +503,7 @@ export function drizzlePriorityQueuePort(
 
     async queuedForPr(input) {
       const jobs: QueuedJob[] = [];
-      const held: { id: string; headSha: string }[] = [];
+      const held: { id: string; job: QueuedJob }[] = [];
       for (const { id, headSha, actor, jobPayload } of await listQueuedForPr(db, input)) {
         const job = { ...parseStoredPayload(jobPayload).workflowInput, headSha };
         const others =
@@ -516,7 +516,7 @@ export function drizzlePriorityQueuePort(
           units: estimatedUnitsForJob(job),
           now: clock(),
         };
-        if (others && (await personAtDailyLimit(db, asker))) held.push({ id, headSha });
+        if (others && (await personAtDailyLimit(db, asker))) held.push({ id, job });
         else jobs.push(job);
       }
       return { jobs, held };

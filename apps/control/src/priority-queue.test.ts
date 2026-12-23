@@ -43,25 +43,28 @@ const TENANT_ID = "11111111-1111-4111-8111-111111111111";
 function makeExecutions() {
   const started: { name: string; input: unknown }[] = [];
   const running = new Set<string>();
+  // As Step Functions does, an ended execution keeps its name.
+  const ended = new Set<string>();
   const arnOf = (name: string) => `arn:aws:states:us-east-1:123:execution:review:${name}`;
   return {
     started,
     executions: {
       arnOf,
       async start(name: string, input: unknown) {
-        if (running.has(arnOf(name))) return { started: false };
+        if (running.has(arnOf(name)) || ended.has(arnOf(name))) return { started: false };
         running.add(arnOf(name));
         started.push({ name, input });
         return { started: true };
       },
       async status(arn: string) {
-        return running.has(arn) ? "RUNNING" : undefined;
+        if (running.has(arn)) return "RUNNING";
+        return ended.has(arn) ? "SUCCEEDED" : undefined;
       },
       async deliveryOf() {
         return undefined;
       },
       async stop(arn: string) {
-        running.delete(arn);
+        if (running.delete(arn)) ended.add(arn);
       },
     },
   };
@@ -817,7 +820,8 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
       const at = () => ({ headSha: next(), eventAt: "2026-12-11T15:00:03Z" });
       const label = () =>
         job("label", { kind: "pr_labeled", label: "bug", actor: "dave", ...at() });
-      const zoe = () => job("zoe", { requested: "review", actor: "zoe", ...at() });
+      const zoe = (more: Partial<DispatchJob> = {}) =>
+        job("zoe", { requested: "review", actor: "zoe", ...at(), ...more });
       const full = () => ({ ...fullReview(), headSha: next(), eventAt: "2026-12-11T15:00:01Z" });
       const review = () => ({ ...full(), requested: "review" as const });
       const daily = (perPersonDailyLimit: number | null, burstBucketAvailable = 10) =>
@@ -896,6 +900,42 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
         await dispatch(deps, label());
         await drain();
         expect(ran()).toEqual([`label-${prNumber}`, `full-${prNumber}`]);
+      });
+
+      it.each([
+        ["push", 5, push],
+        ["push", 0, push],
+        ["review", 5, zoe],
+        ["review", 0, zoe],
+      ])("gives a %s the ended command's labels and replies' duty", async (_, units, other) => {
+        await daily(null, 0);
+        await dispatch(deps, job("replies", { requested: "replies", ...at() }));
+        await dispatch(deps, { ...review(), eventAt: at().eventAt });
+        await dispatch(deps, label());
+        await daily(5, units);
+        await dispatch(deps, other({ eventAt: at().eventAt }));
+        await daily(5);
+        await drain();
+        expect(inputs()).toEqual([
+          expect.objectContaining({
+            actor: other().actor,
+            carriedLabels: [{ label: "bug", actor: "dave" }],
+            answersConversation: true,
+          }),
+        ]);
+      });
+
+      it.each([5, 0])("starts nothing for a label on a reviewed commit", async (units) => {
+        await dispatch(deps, fullReview());
+        await daily(5, units);
+        const added = { ...label(), headSha: head };
+        expect(await dispatch(deps, added)).toMatchObject({ action: "duplicate" });
+        await daily(5);
+        await drain();
+        expect(ran()).toEqual([]);
+        await daily(null);
+        await drain();
+        expect(ran()).toEqual([`full-${prNumber}`]);
       });
 
       it("lets the next push go ahead when the asker reaches the limit after one took it on", async () => {
