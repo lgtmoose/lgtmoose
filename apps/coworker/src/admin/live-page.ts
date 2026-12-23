@@ -91,22 +91,28 @@ function pausesHtml(view: LiveView, paused: PauseState | undefined): string {
       ? "<p>The coworker is answering.</p>"
       : `<p><strong>Paused everywhere</strong> by <code>${escapeHtml(paused.pausedBy)}</code> at ${time(paused.pausedAt)} UTC.</p>`;
   const pausedRows = view.pausedChannels.map(
-    (c) => `<tr><td><code>${escapeHtml(c.channelId)}</code></td><td>${time(c.pausedAt)}</td></tr>`,
+    (c) =>
+      `<tr><td data-l="Channel"><code>${escapeHtml(c.channelId)}</code></td><td data-l="Paused (UTC)">${time(c.pausedAt)}</td></tr>`,
   );
   const onRows = view.enabledChannels.map(
     (c) =>
-      `<tr><td><code>${escapeHtml(c.channelId)}</code></td><td>${time(c.enabledAt)}</td><td>${c.enabledBy === null ? "" : `<code>${escapeHtml(c.enabledBy)}</code>`}</td></tr>`,
+      `<tr><td data-l="Channel"><code>${escapeHtml(c.channelId)}</code></td><td data-l="On since (UTC)">${time(c.enabledAt)}</td><td data-l="By">${c.enabledBy === null ? "" : `<code>${escapeHtml(c.enabledBy)}</code>`}</td></tr>`,
   );
   return [
     global,
     "<h3>Channels paused after being made public</h3>",
     pausedRows.length === 0
       ? "<p>None.</p>"
-      : table("Paused channels", "<th>Channel</th><th>Paused (UTC)</th>", pausedRows),
+      : table("Paused channels", "<th>Channel</th><th>Paused (UTC)</th>", pausedRows, true),
     "<h3>Channels turned on with <code>/coworker on</code></h3>",
     onRows.length === 0
       ? "<p>None. The coworker answers only in DMs.</p>"
-      : table("Channels turned on", "<th>Channel</th><th>On since (UTC)</th><th>By</th>", onRows),
+      : table(
+          "Channels turned on",
+          "<th>Channel</th><th>On since (UTC)</th><th>By</th>",
+          onRows,
+          true,
+        ),
   ].join("");
 }
 
