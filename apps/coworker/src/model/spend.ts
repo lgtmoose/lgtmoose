@@ -229,7 +229,7 @@ export function createSpendBudget(pool: pg.Pool, options: SpendOptions) {
 
     /**
      * Records what the turn cost. Settling twice changes nothing. Returns the alert percents the
-     * month's settled spend reached for the first time, which the caller sends.
+     * month's settled spend reached for the first time under this cap, which the caller sends.
      */
     async settle(id: number, costUsd: number): Promise<{ readonly alerts: readonly number[] }> {
       if (!(Number.isFinite(costUsd) && costUsd >= 0)) {
@@ -247,9 +247,9 @@ export function createSpendBudget(pool: pg.Pool, options: SpendOptions) {
         const reached = alertPercentsReached(settled, options.capUsd);
         if (reached.length === 0) return { alerts: [] };
         const inserted = await client.query<{ percent: number }>(
-          `insert into coworker_spend_alerts (period, percent)
-           select $1, unnest($2::integer[]) on conflict do nothing returning percent`,
-          [period, reached],
+          `insert into coworker_spend_alerts (period, percent, cap_usd)
+           select $1, unnest($2::integer[]), $3 on conflict do nothing returning percent`,
+          [period, reached, options.capUsd],
         );
         return { alerts: inserted.rows.map((row) => row.percent).sort((a, b) => a - b) };
       });
