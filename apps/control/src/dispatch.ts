@@ -1304,6 +1304,10 @@ async function needsRetry(
  * checks, and the reconciler catches a check that finished just after the read. A run that only
  * answers replies and explains (NIC-1209), or is ending turned away, superseded or failed,
  * doesn't count: it won't read them.
+ *
+ * A check job queued at capacity for the head resumes the same review. This one takes on what it
+ * holds (a label added since, say) and cancels it once started, so the head is reviewed once
+ * (NIC-2140). Any other queued job is left as it is.
  */
 async function checksJob(deps: DispatchDeps, job: DispatchJob): Promise<DispatchResult> {
   const headSha = job.headSha;
@@ -1347,15 +1351,27 @@ async function checksJob(deps: DispatchDeps, job: DispatchJob): Promise<Dispatch
   if (reads.includes(true)) return { action: "duplicate", name, stopped: [] };
   // The review someone asked for that waited for CI on this head is this run's (NIC-1204).
   const base = { ...job, headSha, eventAt: latest.eventAt.toISOString() };
-  const ordered = asksFor(wait.request) ? carrying(base, wait.request) : base;
-  const { started, executionArn, queued } = await startExecution(
-    deps,
-    ordered,
-    name,
-    latest.eventAt,
-    job,
-  );
-  if (queued !== undefined) return queuedDispatchResult(queued, []);
+  const waiting = asksFor(wait.request) ? carrying(base, wait.request) : base;
+  const { tenantId, repo, prNumber } = job;
+  const queued =
+    tenantId === undefined
+      ? undefined
+      : await deps.priorityQueue?.queuedForPr?.({ tenantId, repo, prNumber, actor: waiting.actor });
+  const same = (queued?.checks ?? []).filter((entry) => entry.job.headSha === headSha);
+  const jobs = same.map((entry) => entry.job);
+  const ordered = same.length === 0 ? waiting : carrying(waiting, withQueued(deps, waiting, jobs));
+  const start = await startExecution(deps, ordered, name, latest.eventAt, job);
+  const { started, executionArn } = start;
+  if (start.queued !== undefined) return queuedDispatchResult(start.queued, []);
+  if (started && tenantId !== undefined && same.length > 0) {
+    await deps.priorityQueue?.cancelForPr?.({
+      tenantId,
+      repo,
+      prNumber,
+      reason: `a check job for ${headSha} started`,
+      ids: same.map((entry) => entry.id),
+    });
+  }
   return started
     ? { action: "retried", executionArn, stopped: [] }
     : { action: "duplicate", name, stopped: [] };

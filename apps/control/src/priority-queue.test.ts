@@ -28,7 +28,7 @@ import { migrate } from "drizzle-orm/pglite/migrator";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { drizzleRunStore } from "./aws.js";
 import { drizzleConversationStore } from "./conversation-aws.js";
-import { drizzleDispatchStore } from "./dispatch-aws.js";
+import { drizzleChecksWaits, drizzleDispatchStore } from "./dispatch-aws.js";
 import { dispatch, type DispatchDeps, type DispatchJob } from "./dispatch.js";
 import {
   drizzlePriorityQueuePort,
@@ -37,6 +37,7 @@ import {
   refreshAndDrainTenantQueue,
 } from "./priority-queue.js";
 import type { Db } from "./database.js";
+import type { Carried } from "./job.js";
 
 const TENANT_ID = "11111111-1111-4111-8111-111111111111";
 
@@ -813,6 +814,95 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
         await capacity(10);
         await drain();
         expect(inputs()).toEqual([expect.objectContaining({ ...runs, ...bug })]);
+      });
+    });
+
+    describe("a check job that starts while one for its head is queued (NIC-2140)", () => {
+      const bob = { command: { kind: "full_review" as const, actor: "bob" }, labels: [] };
+      const waits = () => drizzleChecksWaits(db, TENANT_K);
+      const wait = (request?: Carried) =>
+        waits().wait("acme/app", prNumber, head, "pending", now(), request);
+      const check = (n: number) => job(`check-${n}`, { kind: "pr_checks", actor: "ci[bot]" });
+      const label = () => job("label", { kind: "pr_labeled", label: "bug", actor: "dave" });
+      beforeEach(() => {
+        deps.checksWaitsForTenant = (tenantId) => drizzleChecksWaits(db, tenantId);
+      });
+      /** The started run read the passing checks (which clears the wait), and ended. */
+      const finish = async () => {
+        await waits().clear("acme/app", prNumber);
+        await deps.executions.stop(deps.executions.arnOf(started.at(-1)!.name), "done");
+      };
+
+      it.each([
+        ["someone asked for", bob, { requested: "full_review", actor: "bob" }],
+        ["the approval gate waits for", { labels: [], fullForApproval: true }, {}],
+      ] as const)("runs the full review %s once", async (_, request, runs) => {
+        await wait({ ...request, labels: [] });
+        expect(await dispatch(deps, check(1))).toMatchObject({ action: "queued" });
+        await capacity(10);
+        expect(await dispatch(deps, check(2))).toMatchObject({ action: "retried" });
+        await finish();
+        await drain();
+        expect(ran()).toEqual([`check-2-${prNumber}`]);
+        expect(inputs()).toMatchObject([runs]);
+      });
+
+      it.each([10, 0])("keeps a label added to the queued one", async (units) => {
+        await wait(bob);
+        await dispatch(deps, check(1));
+        await dispatch(deps, label());
+        await capacity(units);
+        await dispatch(deps, check(2));
+        await capacity(10);
+        await drain();
+        expect(inputs()).toEqual([
+          expect.objectContaining({
+            requested: "full_review",
+            actor: "bob",
+            carriedLabels: [{ label: "bug", actor: "dave" }],
+          }),
+        ]);
+      });
+
+      it("takes on a full review only the queued one still holds", async () => {
+        await wait(bob);
+        await dispatch(deps, check(1));
+        await waits().clear("acme/app", prNumber);
+        await wait({ labels: [], fullForApproval: true });
+        await capacity(10);
+        await dispatch(deps, check(2));
+        await finish();
+        await drain();
+        expect(inputs()).toEqual([
+          expect.objectContaining({ requested: "full_review", actor: "bob" }),
+        ]);
+      });
+
+      it("resumes again when the run that started ended before it read the checks", async () => {
+        await wait(bob);
+        await dispatch(deps, check(1));
+        await capacity(10);
+        await dispatch(deps, check(2));
+        await deps.executions.stop(deps.executions.arnOf(started[0]!.name), "failed");
+        await dispatch(deps, check(3));
+        expect(ran()).toEqual([`check-2-${prNumber}`, `check-3-${prNumber}`]);
+        expect(inputs()[1]).toMatchObject({ requested: "full_review", actor: "bob" });
+      });
+
+      it("leaves a job queued for the head that isn't a check job, and another head's", async () => {
+        for (const queued of [fullReview(), push()]) {
+          await capacity(0);
+          await dispatch(deps, queued);
+          await wait({ labels: [], fullForApproval: true });
+          const before = await rows();
+          expect(before).toHaveLength(1);
+          await capacity(10);
+          const sent = { ...check(1), deliveryId: `beside-${queued.deliveryId}` };
+          expect(await dispatch(deps, sent)).toMatchObject({ action: "retried" });
+          expect(started.at(-1)?.input).not.toHaveProperty("requested");
+          expect(await rows()).toEqual(before);
+          await finish();
+        }
       });
     });
 

@@ -124,18 +124,24 @@ export interface PriorityQueuePort {
   }): Promise<PriorityQueueRow[]>;
   /**
    * The PR's queued jobs (NIC-2123), the first to start first. Those that carry a command whose
-   * asker isn't `actor`, and is at their daily limit now, are `held` (NIC-2126).
+   * asker isn't `actor`, and is at their daily limit now, are `held` (NIC-2126). `checks` are the
+   * check jobs among `jobs`, with their entries' IDs (NIC-2140).
    */
   queuedForPr?(input: {
     tenantId: string;
     repo: string;
     prNumber: number;
     actor: string;
-  }): Promise<{ jobs: QueuedJob[]; held: { id: string; job: QueuedJob }[] }>;
+  }): Promise<{ jobs: QueuedJob[]; held: QueuedEntry[]; checks: QueuedEntry[] }>;
 }
 
 /** A queued job, as it will start. */
 export type QueuedJob = WorkflowInput & { headSha: string };
+
+interface QueuedEntry {
+  id: string;
+  job: QueuedJob;
+}
 
 /**
  * Pure deterministic cross-tenant round-robin allocator with a priority tier (Business / Enterprise)
@@ -503,7 +509,8 @@ export function drizzlePriorityQueuePort(
 
     async queuedForPr(input) {
       const jobs: QueuedJob[] = [];
-      const held: { id: string; job: QueuedJob }[] = [];
+      const held: QueuedEntry[] = [];
+      const checks: QueuedEntry[] = [];
       for (const { id, headSha, actor, jobPayload } of await listQueuedForPr(db, input)) {
         const job = { ...parseStoredPayload(jobPayload).workflowInput, headSha };
         const others =
@@ -517,9 +524,12 @@ export function drizzlePriorityQueuePort(
           now: clock(),
         };
         if (others && (await personAtDailyLimit(db, asker))) held.push({ id, job });
-        else jobs.push(job);
+        else {
+          jobs.push(job);
+          if (job.kind === "pr_checks") checks.push({ id, job });
+        }
       }
-      return { jobs, held };
+      return { jobs, held, checks };
     },
   };
 }
