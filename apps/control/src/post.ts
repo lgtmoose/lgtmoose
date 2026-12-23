@@ -50,7 +50,6 @@ import {
   type BatchOutcome,
   type EarlierFinding,
   type PreparedReview,
-  type PullReader,
   type PullTarget,
   type ReviewReport,
 } from "@lgtmoose/pipeline";
@@ -132,7 +131,7 @@ import { authorDeclineDetail, resolutionHeld, type Permission } from "./thread-p
 import { runBlockers, type RunBlocker } from "./finding-blockers.js";
 import { GraphQlError } from "./threads.js";
 import { assignReviewUnits } from "./review-units.js";
-import { fullReviewRequired, isLargePr } from "./full-before-approval.js";
+import { approvalStands, fullReviewRequired, isLargePr } from "./full-before-approval.js";
 import { emitRunTimingMetrics } from "./scheduler-metrics.js";
 import { relinkFindings } from "./relink.js";
 
@@ -2182,30 +2181,6 @@ async function standing(
 
 function withoutId({ id: _id, ...entry }: EarlierFinding & { id: string }): EarlierFinding {
   return entry;
-}
-
-/**
- * Whether the approval we posted last still stands for this head: GitHub still has it as
- * APPROVED (it can be dismissed without a push) and it was submitted on this very commit, so a
- * repo that wants the latest push approved has it. Without a review ID (shadow mode) or a way
- * to read it, only a run at the same head counts; a failed read counts as not standing.
- */
-async function approvalStands(
-  reader: PullReader,
-  target: PullTarget,
-  run: RunRecord,
-  headSha: string,
-): Promise<boolean> {
-  if (run.lastReviewEvent !== "APPROVE") return false;
-  if (run.lastReviewId === undefined || reader.review === undefined) {
-    return run.lastReviewedSha === headSha;
-  }
-  try {
-    const review = await reader.review(target, run.lastReviewId);
-    return review.state === "APPROVED" && review.commitId === headSha;
-  } catch {
-    return false;
-  }
 }
 
 /**
