@@ -409,6 +409,158 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
     expect(started.at(-1)?.input).toMatchObject({ fullForApproval: true, headSha: head });
   });
 
+  describe("a full review and a decision-only job at capacity (NIC-2122)", () => {
+    const TENANT_K = "99999999-9999-4999-8999-999999999999";
+    const now = () => new Date("2026-12-11T18:00:00Z");
+    let prNumber = 400;
+    let head = "";
+    let deps: DispatchDeps;
+    let started: { name: string; input: unknown }[];
+
+    const capacity = (units: number) =>
+      upsertTenantPoolAllowance(db as unknown as Database, {
+        tenantId: TENANT_K,
+        now: now(),
+        monthlyUnitsLimit: 100,
+        burstBucketCapacity: 50,
+        burstBucketAvailable: units,
+        maxConcurrentRuns: 50,
+      });
+    const drain = () =>
+      refreshAndDrainTenantQueue(
+        {
+          db,
+          executions: deps.executions,
+          storeForTenant: (tenantId) => drizzleDispatchStore(db, now, tenantId),
+          posterForInstallation: async () => makeFakePoster().poster,
+          now,
+          log: () => undefined,
+        },
+        TENANT_K,
+      );
+    const ran = () => started.map(({ input }) => (input as DispatchJob).deliveryId);
+
+    beforeAll(async () => {
+      await (db as unknown as Database).insert(tenants).values({
+        id: TENANT_K,
+        githubInstallationId: 990,
+        login: "kilo",
+        accountType: "Organization",
+        plan: "pro",
+      });
+    });
+
+    // Executions left running count toward the other tests' global cap.
+    afterAll(() =>
+      withTenant(db as unknown as Database, TENANT_K, (tx) =>
+        tx.delete(dispatchedExecutions).where(eq(dispatchedExecutions.tenantId, TENANT_K)),
+      ),
+    );
+
+    // A PR whose head was reviewed, on a tenant with no capacity left.
+    beforeEach(async () => {
+      prNumber += 1;
+      head = String(prNumber).padStart(40, "b");
+      const made = makeExecutions();
+      started = made.started;
+      deps = {
+        multiTenant: true,
+        resolveTenant: async () => ({ allowed: true, tenantId: TENANT_K, status: "active" }),
+        executions: made.executions,
+        store: drizzleDispatchStore(db, now),
+        storeForTenant: (tenantId) => drizzleDispatchStore(db, now, tenantId),
+        priorityQueue: drizzlePriorityQueuePort(db, { now, log: () => undefined }),
+        deadLetter: async () => undefined,
+        now,
+        log: () => undefined,
+      };
+      await capacity(10);
+      const first = await dispatch(deps, job("push", {}));
+      if (first.action !== "started") throw new Error("expected started");
+      const runs = drizzleRunStore(db, now, TENANT_K);
+      const run = await runs.startRun({
+        installationId: 990,
+        repo: "acme/app",
+        number: prNumber,
+        author: "alice",
+        headSha: head,
+        baseSha: "0".repeat(40),
+        executionArn: first.executionArn,
+      });
+      await runs.succeedRun(run.runId, {
+        filesDone: 1,
+        costUsd: undefined,
+        headSha: head,
+        statusLabel: undefined,
+        summaryCommentId: undefined,
+      });
+      await made.executions.stop(first.executionArn);
+      started.length = 0;
+      await capacity(0);
+    });
+
+    const job = (deliveryId: string, more: Partial<DispatchJob>) =>
+      makeJob({
+        kind: "pr_updated",
+        prNumber,
+        installationId: 990,
+        headSha: head,
+        eventAt: "2026-12-11T15:00:01Z",
+        deliveryId: `${deliveryId}-${prNumber}`,
+        ...more,
+      });
+    const fullReview = () => job("full", { requested: "full_review", actor: "bob" });
+    const decisions: [string, () => DispatchJob][] = [
+      [
+        "a verify result",
+        () =>
+          job("decision", {
+            requested: "review",
+            claimsOnly: true,
+            verifySettled: true,
+            // As `decideAfterVerifyRun` queues it.
+            eventAt: "1970-01-01T00:00:00Z",
+          }),
+      ],
+      ["an override", () => job("decision", { requested: "review", claimsOnly: true })],
+      ["replies", () => job("decision", { requested: "replies" })],
+    ];
+
+    it.each(decisions)("runs the full review when %s is queued after it", async (_, decision) => {
+      expect(await dispatch(deps, fullReview())).toMatchObject({ action: "queued" });
+      expect(await dispatch(deps, decision())).toMatchObject({ action: "queued" });
+      await capacity(10);
+      await drain();
+      expect(ran()).toEqual([`full-${prNumber}`]);
+      expect(started[0]?.input).toMatchObject({ requested: "full_review", actor: "bob" });
+    });
+
+    it.each(decisions)("runs the full review when %s starts at once", async (_, decision) => {
+      expect(await dispatch(deps, fullReview())).toMatchObject({ action: "queued" });
+      await capacity(10);
+      expect(await dispatch(deps, decision())).toMatchObject({ action: "retried" });
+      await drain();
+      expect(ran()).toEqual([`decision-${prNumber}`, `full-${prNumber}`]);
+    });
+
+    it.each(decisions)("runs only the full review when it follows %s", async (_, decision) => {
+      for (const units of [0, 10]) {
+        await capacity(0);
+        started.length = 0;
+        const full = { ...fullReview(), deliveryId: `full-${units}-${prNumber}` };
+        const earlier = decision();
+        const queuedFirst = { ...earlier, deliveryId: `decision-${units}-${prNumber}` };
+        expect(await dispatch(deps, queuedFirst)).toMatchObject({ action: "queued" });
+        await capacity(units);
+        await dispatch(deps, full);
+        await capacity(10);
+        await drain();
+        expect(ran()).toEqual([full.deliveryId]);
+        await deps.executions.stop(deps.executions.arnOf(started[0]!.name), "done");
+      }
+    });
+  });
+
   describe("a dequeued review's check run (NIC-1758, NIC-1760)", () => {
     const TENANT_D = "55555555-5555-4555-8555-555555555555";
     const now = () => new Date("2026-12-11T18:00:00Z");

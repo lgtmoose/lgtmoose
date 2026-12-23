@@ -16,7 +16,9 @@ import {
   inArray,
   isNotNull,
   isNull,
+  lt,
   ne,
+  not,
   notLike,
   or,
   sql,
@@ -1300,8 +1302,18 @@ export async function prHasInitialCompletedReview(
 }
 
 /**
+ * Whether a queued job's payload is a review someone asked for with a command. One that only decides
+ * again (`claimsOnly`: a verify result, an `override`) or answers replies isn't (NIC-2122).
+ */
+function carriesCommand(payload: SQL | typeof priorityReviewQueue.jobPayload): SQL {
+  return sql`(coalesce(${payload}->>'requested', '') in ('review', 'full_review') and ${payload}->'claimsOnly' is null)`;
+}
+
+/**
  * Enqueues a review job into the 4-lane priority queue when pool capacity/burst/allowance is full,
  * canceling any older queued SHA entries for the same PR and returning the item's live position and ETA.
+ * A job that carries no command leaves one queued for its head in place, and isn't queued itself
+ * (NIC-2122): that review makes the decision and answers the replies, from what's stored by then.
  */
 export async function enqueuePriorityReview(
   db: Database,
@@ -1360,28 +1372,31 @@ export async function enqueuePriorityReview(
       )
       .returning();
 
-    let existingHigher: PriorityQueueRow | undefined;
-    if (input.conversationOnly !== true) {
-      const [higher] = await tx
-        .select()
-        .from(priorityReviewQueue)
-        .where(
-          and(
-            eq(priorityReviewQueue.tenantId, tenantId),
-            sql`lower(${priorityReviewQueue.repo}) = ${repoLower}`,
-            eq(priorityReviewQueue.prNumber, input.prNumber),
-            eq(priorityReviewQueue.headSha, input.headSha),
-            eq(priorityReviewQueue.status, "queued"),
-            sql`${priorityReviewQueue.lane} < ${input.lane}`,
-          ),
-        )
-        .orderBy(asc(priorityReviewQueue.lane), asc(priorityReviewQueue.seq))
-        .limit(1);
-      existingHigher = higher;
-    }
+    const command = and(
+      eq(priorityReviewQueue.lane, input.lane),
+      carriesCommand(priorityReviewQueue.jobPayload),
+      not(carriesCommand(sql`${JSON.stringify(input.jobPayload)}::jsonb`)),
+    );
+    const [kept] = await tx
+      .select()
+      .from(priorityReviewQueue)
+      .where(
+        and(
+          eq(priorityReviewQueue.tenantId, tenantId),
+          sql`lower(${priorityReviewQueue.repo}) = ${repoLower}`,
+          eq(priorityReviewQueue.prNumber, input.prNumber),
+          eq(priorityReviewQueue.headSha, input.headSha),
+          eq(priorityReviewQueue.status, "queued"),
+          input.conversationOnly === true
+            ? command
+            : or(lt(priorityReviewQueue.lane, input.lane), command),
+        ),
+      )
+      .orderBy(asc(priorityReviewQueue.lane), asc(priorityReviewQueue.seq))
+      .limit(1);
 
     const inserted =
-      existingHigher ??
+      kept ??
       (
         await tx
           .insert(priorityReviewQueue)
@@ -1743,7 +1758,10 @@ export async function headLeftByQueue(
   });
 }
 
-/** Cancels queued entries for a closed or superseded PR and returns the canceled rows. */
+/**
+ * Cancels queued entries for a closed or superseded PR and returns the canceled rows. Leaves those
+ * for `keepHeadSha`, and a command's for `keepCommandsAt` (NIC-2122).
+ */
 export async function cancelQueuedReviewsForPr(
   db: Database,
   input: {
@@ -1752,6 +1770,7 @@ export async function cancelQueuedReviewsForPr(
     prNumber: number;
     reason: string;
     keepHeadSha?: string;
+    keepCommandsAt?: string;
     now?: Date;
   },
 ): Promise<PriorityQueueRow[]> {
@@ -1777,6 +1796,14 @@ export async function cancelQueuedReviewsForPr(
           ...(input.keepHeadSha === undefined
             ? []
             : [ne(priorityReviewQueue.headSha, input.keepHeadSha)]),
+          ...(input.keepCommandsAt === undefined
+            ? []
+            : [
+                or(
+                  ne(priorityReviewQueue.headSha, input.keepCommandsAt),
+                  not(carriesCommand(priorityReviewQueue.jobPayload)),
+                ),
+              ]),
         ),
       )
       .returning(),

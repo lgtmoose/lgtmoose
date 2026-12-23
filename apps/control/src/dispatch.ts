@@ -947,12 +947,15 @@ async function fullReview(
   ) {
     const keepHead =
       queued !== undefined || taking.conversationOnly === true ? job.headSha : undefined;
+    // A run that only decides again or answers isn't the review a queued command asked for (NIC-2122).
+    const full = job.requested === "full_review" || job.fullForApproval === true;
     await deps.priorityQueue.cancelForPr({
       tenantId: job.tenantId,
       repo: job.repo,
       prNumber: job.prNumber,
       reason: `superseded by ${job.headSha}`,
       ...(keepHead === undefined ? {} : { keepHeadSha: keepHead }),
+      ...(full ? {} : { keepCommandsAt: job.headSha }),
     });
   }
   if (queued !== undefined) return queuedDispatchResult(queued, stopped);

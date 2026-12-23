@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { MIGRATIONS_FOLDER, runMigrations } from "./migrate.js";
 import {
   cancelQueuedReviewsForPr,
@@ -816,6 +816,82 @@ describe.skipIf(adminUrl === undefined)(
       expect(byoConcurrencyFull).toMatchObject({
         acquired: false,
         reason: "concurrency_full",
+      });
+    });
+
+    describe("a queued command and a job that carries none (NIC-2122)", () => {
+      const now = new Date("2026-12-11T19:00:00Z");
+      const headSha = "9".repeat(40);
+      const full = { requested: "full_review" };
+      const verify = { requested: "review", claimsOnly: true, verifySettled: true };
+      const override = { requested: "review", claimsOnly: true };
+      let prNumber = 500;
+      beforeEach(() => {
+        prNumber += 1;
+      });
+
+      const enqueue = (deliveryId: string, payload: Record<string, unknown>, more = {}) =>
+        enqueuePriorityReview(db, {
+          tenantId: TENANT_2,
+          installationId: 1002,
+          repo: "Acme/App",
+          prNumber,
+          headSha,
+          actor: "alice",
+          deliveryId,
+          lane: 1,
+          estimatedUnits: 1,
+          jobPayload: { ...payload, deliveryId },
+          now,
+          ...more,
+        });
+      const queued = async () =>
+        (await listQueuedPriorityEntries(db, TENANT_2, now))
+          .filter(({ entry }) => entry.prNumber === prNumber)
+          .map(({ entry }) => [entry.deliveryId, entry.jobPayload.deliveryId]);
+
+      it.each([
+        ["a verify result", verify],
+        ["an override", override],
+        ["replies", { requested: "replies" }],
+        ["replies beside a run", { requested: "replies", conversationOnly: true }],
+      ])("keeps the full review when %s arrives", async (_, payload) => {
+        const first = await enqueue("full", full);
+        const second = await enqueue("later", payload, {
+          conversationOnly: "conversationOnly" in payload,
+        });
+        expect(second.queued.entry.id).toBe(first.queued.entry.id);
+        expect(second.superseded).toEqual([]);
+        expect(await queued()).toEqual([["full", "full"]]);
+      });
+
+      it("still lets a command replace a decision, a decision another, and a new head a command", async () => {
+        await enqueue("verify", verify);
+        await enqueue("override", override);
+        expect(await queued()).toEqual([["override", "override"]]);
+        await enqueue("full", full);
+        expect(await queued()).toEqual([["full", "full"]]);
+        await enqueue("full-2", full);
+        expect(await queued()).toEqual([["full-2", "full-2"]]);
+        await enqueue("push", {}, { headSha: "a".repeat(40), lane: 3 });
+        expect(await queued()).toEqual([["push", "push"]]);
+      });
+
+      it("cancels all but the head's command with keepCommandsAt", async () => {
+        const cancel = (keepCommandsAt: string) =>
+          cancelQueuedReviewsForPr(db, {
+            tenantId: TENANT_2,
+            repo: "acme/app",
+            prNumber,
+            reason: "superseded",
+            keepCommandsAt,
+            now,
+          });
+        await enqueue("verify", verify);
+        expect((await cancel(headSha)).map((row) => row.deliveryId)).toEqual(["verify"]);
+        await enqueue("full", full);
+        expect(await cancel(headSha)).toEqual([]);
+        expect((await cancel("a".repeat(40))).map((row) => row.deliveryId)).toEqual(["full"]);
       });
     });
   },
