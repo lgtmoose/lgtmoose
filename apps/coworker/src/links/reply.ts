@@ -30,6 +30,13 @@ export interface LinkFilterResult {
  */
 const SLACK_LINK = /<([a-z][a-z0-9+.-]*:[^<>|\s]*)(?:\|([^<>]*))?>/gi;
 
+/**
+ * A `<` that opens none of the tokens a filtered reply may hold (NIC-2152): an http(s) link
+ * `SLACK_LINK` matches, so `decide` ran it, a channel, or a mention of one person.
+ */
+const OTHER_OPEN =
+  /<(?!(?:[hH][tT][tT][pP][sS]?:[^<>|\s]*|#[CG][A-Z0-9]+|@[UW][A-Z0-9]+)(?:\|[^<>]*)?>)/g;
+
 /** How a URL starts that was meant as a link: a scheme and `//`, or an http(s) or mail one. */
 const LINK_START = /^(?:[^:]*:\/\/|https?:|mailto:)/i;
 
@@ -70,7 +77,8 @@ const BROADCASTS = new Set(["here", "channel", "everyone"]);
  *
  * `label` is the label for everything the reply carries. `within` is the sink the reply itself
  * goes to; the caller decides that sink separately. Slack refuses a section longer than 3,000
- * characters, so the caller splits a longer reply into several messages first.
+ * characters, so the caller splits a longer reply into several messages first. The caller also
+ * runs `escapeOtherTokens` on the text once every label's pass is done.
  */
 export function buildReply(
   text: string,
@@ -126,6 +134,15 @@ export function buildReply(
     },
     removedHosts,
   };
+}
+
+/**
+ * The filtered text with every other `<` escaped, so Slack shows it as written and never reads a
+ * token the filter didn't match, such as a link with a space in its URL (NIC-2152). For text that
+ * has passed `buildReply` for every label: escaping sooner would hide a link from a later pass.
+ */
+export function escapeOtherTokens(filtered: string): string {
+  return filtered.replace(OTHER_OPEN, "&lt;");
 }
 
 /**

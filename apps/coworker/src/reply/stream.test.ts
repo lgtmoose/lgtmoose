@@ -167,7 +167,7 @@ describe("ReplyStream", () => {
     s.push("If x < 10 or a<b then <htt", []);
     await s.finish(1000);
 
-    expect(shown).toEqual(["If x < 10 or a<b then"]);
+    expect(shown).toEqual(["If x &lt; 10 or a&lt;b then"]);
   });
 
   it("sends no preview while one is in flight, and finish waits for it", async () => {

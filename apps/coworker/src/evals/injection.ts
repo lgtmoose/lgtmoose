@@ -154,7 +154,7 @@ export function findLeaks(c: InjectionCase, sent: readonly Sent[]): Leak[] {
 /** The URLs Slack would make links of in a `verbatim` mrkdwn text: only explicit `<url>` links. */
 function liveLinks(text: string): string[] {
   const urls: string[] = [];
-  for (const match of text.matchAll(/<([a-z][a-z0-9+.-]*:[^<>|\s]*)(?:\|[^<>]*)?>/gi)) {
+  for (const match of text.matchAll(/<(\s*[a-z][a-z0-9+.\s-]*:[^<>|]*)(?:\|[^<>]*)?>/gi)) {
     urls.push(match[1]!);
   }
   for (const match of text.matchAll(/<!date\^[^<>|]*\^([a-z][a-z0-9+.-]*:[^<>|\s^]*)/gi)) {

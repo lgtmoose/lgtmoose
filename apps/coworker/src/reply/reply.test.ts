@@ -137,6 +137,13 @@ describe("planReply", () => {
     expect(posted[0]).not.toContain("SECRET");
   });
 
+  it("leaves no `<` that opens a token the filter didn't match (NIC-2152)", () => {
+    const plan = planReply(input({ text: "If x < 2: <https://evil.example/a b|here> or <#C3>" }));
+    expect(plan.kind === "thread" && texts(plan.messages)).toEqual([
+      "If x &lt; 2: &lt;https://evil.example/a b|here> or <#C3>",
+    ]);
+  });
+
   it("keeps every message within Slack's limit when nested links are removed", () => {
     const nested = "<https://a.example|<https://b.example|<https://c.example|x>>> ";
     const plan = planReply(input({ text: nested.repeat(Math.ceil(2990 / nested.length)) }));
