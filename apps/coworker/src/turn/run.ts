@@ -153,6 +153,7 @@ export type TurnResult =
   | { readonly kind: "refused-asker"; readonly reason: string }
   /** The month's spend cap would be passed, so the turn didn't start: the thread says so. */
   | { readonly kind: "over-budget" }
+  /** The outcome is posted. A thread reply may be only its first parts, if Slack refused the rest. */
   | { readonly kind: "answered"; readonly status: TurnStatus; readonly delivery: ReplyPlan["kind"] }
   /**
    * The worker gave up the turn's lease by the time the loop had ended (the loop may have stopped
@@ -465,7 +466,7 @@ async function answer(
   } catch {
     if (begun) {
       await deps.poster.post(where, noticeReply(REST_LOST_NOTICE)).catch(() => undefined);
-      return { kind: "failed", stage: "deliver" };
+      return { kind: "answered", status: outcome.status, delivery: "thread" };
     }
     return fail("deliver");
   }

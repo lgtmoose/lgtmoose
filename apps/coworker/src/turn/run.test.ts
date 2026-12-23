@@ -652,7 +652,8 @@ describe("runChatTurn", () => {
       live(),
     );
 
-    expect(result).toEqual({ kind: "failed", stage: "deliver" });
+    // An outcome was posted, so the worker still sends a new person the privacy notice.
+    expect(result).toEqual({ kind: "answered", status: { kind: "done" }, delivery: "thread" });
     expect(log.slice(-2)).toEqual([
       { kind: "update", id: "m1", text: "a".repeat(2000), stop: false },
       { kind: "post", text: REST_LOST_NOTICE, stop: false },
