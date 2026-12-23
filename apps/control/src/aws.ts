@@ -24,6 +24,7 @@ import {
   filesReviewed,
   findingEvents,
   findings,
+  headLeftByQueue,
   DbCooldownStore,
   batchUsageRows,
   dispatchedExecutions,
@@ -609,7 +610,11 @@ export function drizzleRunStore(
             ...(result.statusLabel === undefined ? {} : { statusLabel: result.statusLabel }),
             ...(result.review === undefined
               ? {}
-              : { reviewEvent: result.review.event, reviewId: result.review.id ?? null }),
+              : {
+                  reviewEvent: result.review.event,
+                  reviewId: result.review.id ?? null,
+                  reviewHeld: result.review.held ?? null,
+                }),
             filesDone: result.filesDone,
             costUsd: result.costUsd === undefined ? null : result.costUsd.toFixed(4),
             ...(result.complete === undefined ? {} : { complete: result.complete }),
@@ -701,6 +706,10 @@ export function drizzleRunStore(
         return ended?.runId;
       });
     },
+    async headLeftByQueue(ended) {
+      if (tenantId === DEFAULT_TENANT_ID) return undefined;
+      return headLeftByQueue(db as unknown as Database, tenantId, ended, now());
+    },
     async recordShadow(runId, shadow) {
       await withTenant(db, tenantId, async (tx) => {
         await tx
@@ -787,6 +796,10 @@ export function drizzleRunStore(
               inArray(reviewRuns.kind, ["first", "incremental"]),
               // A run that reviewed no code (a claims-only run, NIC-1206, NIC-1396) isn't a review.
               sql`coalesce(${reviewRuns.reviewsCode}, true)`,
+              // Nor is one on a head already reviewed that planned no files (NIC-1621): it only
+              // answered a reply or an `explain`, say. Read from its plan, not `reviewsCode`: it
+              // stands as its head's review (`headReview`). A push that planned none still counts.
+              sql`not (${reviewRuns.fromSha} is not distinct from ${reviewRuns.headSha} and ${reviewRuns.filesTotal} is not distinct from 0)`,
               isNull(reviewRuns.spendCap),
               ...(dispatch?.resetAt == null ? [] : [gt(reviewRuns.startedAt, dispatch.resetAt)]),
               ...(dispatch?.excludedRunId == null
@@ -1963,6 +1976,11 @@ export function controlDepsFor(parts: ControlParts): ControlDeps {
         )),
         ...(parts.commandAliases ?? []),
       ],
+      ownLogin: () =>
+        slug().then(
+          (name) => `${name}[bot]`,
+          () => undefined,
+        ),
     },
     spend: {
       store: postgresSpend(db as unknown as Parameters<typeof postgresSpend>[0], tenantId),

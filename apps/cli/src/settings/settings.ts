@@ -28,7 +28,8 @@ review step, comment, push or reconcile run; for a provider setting, the next ba
 stagger, the next review); work already running doesn't.
 
   list          Every runtime setting: its value, and whether it comes from the deploy config
-                (file) or was set here (database).
+                (file) or was set here (database). For an owner, then each override that's
+                ignored, with why (its provider left the deploy config, say): unset removes it.
   get <key>     One setting, with its default and what it does.
   set <k> <v>   Override a setting. <value> is JSON: 250, 0.5, false, a quoted string such
                 as '"opus"', or a list such as '["lgtmoose"]'. It's checked against the deploy
@@ -84,7 +85,20 @@ const settingSchema = z.object({
   updatedBy: z.string().optional(),
   updatedAt: z.string().optional(),
 });
-const listReply = z.object({ settings: z.array(settingSchema) });
+/** A stored override that applies to nothing (NIC-1474), and why. */
+const ignoredSchema = z.object({
+  key: z.string(),
+  value: z.unknown(),
+  reason: z.string(),
+  updatedBy: z.string().optional(),
+  updatedAt: z.string().optional(),
+});
+
+/** `ignored` only for an owner; an older dashboard sends none. */
+const listReply = z.object({
+  settings: z.array(settingSchema),
+  ignored: z.array(ignoredSchema).optional(),
+});
 
 /**
  * A change's answer: the setting, and the billed tiers priced for another model (NIC-1501),
@@ -115,10 +129,15 @@ function line(setting: Setting): string {
   return `${plainLine(setting.key)} = ${shown(setting.value)} (${setting.source}${by})`;
 }
 
-async function listAll(deps: FindingsDeps, base: string): Promise<Setting[]> {
+function ignoredLine(override: z.infer<typeof ignoredSchema>): string {
+  const by = override.updatedBy === undefined ? "" : `; set by ${plainLine(override.updatedBy)}`;
+  return `${plainLine(override.key)} = ${shown(override.value)} (ignored: ${plainLine(override.reason)}${by})`;
+}
+
+async function listAll(deps: FindingsDeps, base: string): Promise<z.infer<typeof listReply>> {
   const reply = listReply.safeParse(await call(deps, base, "/api/settings", { method: "GET" }));
   if (!reply.success) throw new Error("The dashboard's settings reply wasn't understood.");
-  return reply.data.settings;
+  return reply.data;
 }
 
 function keyPath(key: string): string {
@@ -146,15 +165,16 @@ async function settings(
       if (format === "json") {
         return {
           exitCode: 0,
-          stdout: `${terminalSafeJson(JSON.stringify({ settings: all }, null, 2))}\n`,
+          stdout: `${terminalSafeJson(JSON.stringify(all, null, 2))}\n`,
           stderr: "",
         };
       }
-      return { exitCode: 0, stdout: `${all.map(line).join("\n")}\n`, stderr: "" };
+      const lines = [...all.settings.map(line), ...(all.ignored ?? []).map(ignoredLine)];
+      return { exitCode: 0, stdout: `${lines.join("\n")}\n`, stderr: "" };
     }
     case "get": {
       want(1);
-      const found = (await listAll(deps, base)).find((setting) => setting.key === key);
+      const found = (await listAll(deps, base)).settings.find((setting) => setting.key === key);
       if (found === undefined) throw new UsageError(`No runtime setting ${key}.`);
       const lines = [
         line(found),

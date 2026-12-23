@@ -17,6 +17,7 @@ import {
 import type {
   ByoAlert,
   ByoCredentialsState,
+  IgnoredOverride,
   OrgSettingsState,
   PriceWarning,
   Setting,
@@ -57,6 +58,8 @@ export interface SettingsData {
    * setting, or by the prices when the model is in the deploy file only (Bedrock, Vertex).
    */
   priceWarnings?: PriceWarning[];
+  /** For an owner, stored overrides that apply to nothing (NIC-1474); an older API sends none. */
+  ignored?: IgnoredOverride[];
   /**
    * Why the API couldn't list them (its `error`), and the stored overrides' keys when one is
    * invalid (its 409's `stored`; NIC-1452).
@@ -794,15 +797,25 @@ function placed(
 /**
  * Reset to file for a stored override while the settings can't be listed: it removes the
  * override after a confirm (`DELETE`, which the API doesn't check against the other
- * overrides), then loads the page again.
+ * overrides), then loads the page again. For an `ignored` override (NIC-1474) it says Unset,
+ * since no value of the deploy file's applies again.
  */
-function ResetStored({ settingKey }: { settingKey: string }): ReactNode {
+function ResetStored({
+  settingKey,
+  ignored = false,
+}: {
+  settingKey: string;
+  ignored?: boolean;
+}): ReactNode {
   const { reload } = usePage();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
 
   const reset = async (): Promise<void> => {
-    if (!window.confirm(`Reset ${settingKey} to the deploy file's value?`)) return;
+    const question = ignored
+      ? `Unset ${settingKey}? The deployment already ignores it.`
+      : `Reset ${settingKey} to the deploy file's value?`;
+    if (!window.confirm(question)) return;
     setBusy(true);
     setMessage("");
     try {
@@ -826,11 +839,41 @@ function ResetStored({ settingKey }: { settingKey: string }): ReactNode {
 
   return (
     <>
-      <Button size="sm" variant="danger" disabled={busy} onClick={() => void reset()}>
-        Reset to file
+      <Button
+        size="sm"
+        variant="danger"
+        aria-label={ignored ? `Unset ${settingKey}` : undefined}
+        disabled={busy}
+        onClick={() => void reset()}
+      >
+        {ignored ? "Unset" : "Reset to file"}
       </Button>
       <Problem message={message} />
     </>
+  );
+}
+
+/** A stored override that applies to nothing (NIC-1474): its key, value, why, who, and Unset. */
+function IgnoredRow({ override }: { override: IgnoredOverride }): ReactNode {
+  return (
+    <div className="setting" data-ignored={override.key}>
+      <div className="setting__info">
+        <code className="setting__key">{override.key}</code>
+        <p className="setting__description">Ignored: {override.reason}</p>
+        <dl className="setting__meta">
+          <div>
+            <dt>Stored</dt>
+            <dd data-current>{settingValue(override.value)}</dd>
+          </div>
+          <div>
+            <dd data-source>{settingSource({ ...override, source: "database" })}</dd>
+          </div>
+        </dl>
+      </div>
+      <div className="setting__editor">
+        <ResetStored settingKey={override.key} ignored />
+      </div>
+    </div>
   );
 }
 
@@ -847,6 +890,7 @@ const OWNERS_ONLY = (
 export function SettingsPage({
   settings: initial,
   priceWarnings: initialWarnings,
+  ignored = [],
   failed,
   byo,
   byoError,
@@ -870,6 +914,7 @@ export function SettingsPage({
   const showByo = owner && (byo !== undefined || byoError !== undefined);
   const showOrg = owner && (org !== undefined || orgError !== undefined);
   const showVerify = owner && verify !== undefined;
+  const showIgnored = owner && ignored.length > 0;
   const refreshRuntimeSettings = async (): Promise<void> => {
     try {
       const fresh = await api<SettingsData>("/api/settings");
@@ -963,6 +1008,19 @@ export function SettingsPage({
                 {section.title}
               </button>
             ))}
+            {showIgnored ? (
+              <button
+                type="button"
+                className="settings-toc__link"
+                onClick={() =>
+                  document
+                    .getElementById("settings-ignored")
+                    ?.scrollIntoView({ behavior: "smooth", block: "start" })
+                }
+              >
+                Ignored overrides
+              </button>
+            ) : undefined}
             {showVerify ? (
               <button
                 type="button"
@@ -1014,6 +1072,19 @@ export function SettingsPage({
                 />
               </Card>
             ))}
+            {showIgnored ? (
+              <Card
+                id="settings-ignored"
+                title="Ignored overrides"
+                description="Stored overrides that apply to nothing. Unset the ones you no longer need."
+              >
+                <div className="setting-group">
+                  {ignored.map((override) => (
+                    <IgnoredRow key={override.key} override={override} />
+                  ))}
+                </div>
+              </Card>
+            ) : undefined}
             {showVerify ? <VerifyEnvironmentsSection {...verify} /> : undefined}
             {showByo ? (
               <ByoKeysSection initial={byo} loadError={byoError} onAlertsChanged={onByoAlerts} />

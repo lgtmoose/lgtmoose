@@ -1,8 +1,16 @@
-import { parse as parseYaml, YAMLParseError } from "yaml";
+import {
+  isMap,
+  isScalar,
+  isSeq,
+  LineCounter,
+  parse as parseYaml,
+  parseDocument,
+  YAMLParseError,
+} from "yaml";
 import { z } from "zod";
 import { repoBudgetsSchema } from "./budgets.js";
 import { GITHUB_LOGIN } from "./deploy.js";
-import { ConfigError, formatPath, toConfigError } from "./errors.js";
+import { ConfigError, formatPath } from "./errors.js";
 import {
   VERIFY_APPS_PER_APP_KEYS,
   verifyAppsBlockSchema,
@@ -58,6 +66,8 @@ export const DEFAULT_CONVENTIONS = [
   "REVIEW.md",
   ".github/copilot-instructions.md",
   ".cursor/rules/*.mdc",
+  ".claude/rules/**/*.md",
+  ".github/instructions/**/*.instructions.md",
 ] as const;
 
 const glob = z.string().min(1, "globs can't be empty");
@@ -101,7 +111,7 @@ export const repoConfigSchema = z
       .array(glob)
       .default([...DEFAULT_CONVENTIONS])
       .describe(
-        "Files of team conventions the reviewer reads, as globs. A REVIEW.md at the root is read first, so the limits on convention files cut other files before it. With the default list, reviews also read REVIEW.md, AGENTS.md and CLAUDE.md in the directories above the changed files; set any other list and only its globs are read.",
+        "Files of team conventions the reviewer reads, as globs. A REVIEW.md at the root is read first and files in .claude/rules/ and .github/instructions/ last, so the limits on convention files cut those before the others. When more than 20 files match, the root AGENTS.md, CLAUDE.md and .github/copilot-instructions.md are read right after REVIEW.md. With the default list, reviews also read REVIEW.md, AGENTS.md and CLAUDE.md in the directories above the changed files; set any other list and only its globs are read. A file whose front matter names globs (globs, paths or applyTo) goes only to the batches with a matching file.",
       ),
     /** Risk tiers, most important first. Keys are tier numbers 1–7; tests always go last. */
     tiers: z
@@ -165,6 +175,12 @@ export const repoConfigSchema = z
           .max(100)
           .default(10)
           .describe("Most nits posted in one review. The rest are counted in the summary."),
+        nits: z
+          .enum(["inline", "collapsed"])
+          .default("inline")
+          .describe(
+            "How a review posts its nits, up to nit_cap. inline: as inline comments, like other findings. collapsed: in one collapsed block in the review body, with no thread to reply in.",
+          ),
         // NIC-1983: see packages/pipeline/src/human-approval.ts.
         human_approval: z
           .object({
@@ -298,7 +314,7 @@ export const repoConfigSchema = z
           .max(50)
           .optional()
           .describe(
-            "After this many automatic reviews of a pull request, later pushes wait. Unset never pauses. @lgtmoose review, full review and resume start the count over.",
+            "After this many automatic reviews of a pull request, later pushes wait. A run that only answers a reply or an explain isn't one. Unset never pauses. @lgtmoose review, full review and resume start the count over.",
           ),
         // NIC-1643: see apps/control/src/full-before-approval.ts.
         full_before_approval_lines: z
@@ -308,14 +324,14 @@ export const repoConfigSchema = z
           .max(1_000_000)
           .default(400)
           .describe(
-            "A PR that changes at least this many lines (additions plus deletions, as GitHub counts them) is large: it is approved only after a full review (its first review, or full review) of its head. A run that would otherwise approve it comments instead and says to comment @lgtmoose full review. 0 turns this off.",
+            "A PR that changes at least this many lines (additions plus deletions, as GitHub counts them) is large: it is approved only after a full review of its head (its first review, a full review, or a push's review that became a full one). A run that would otherwise approve it comments instead and says to comment @lgtmoose full review. 0 turns this off.",
           ),
         // NIC-1657: see packages/pipeline/src/related-code.ts.
         related_code: z
           .boolean()
           .default(true)
           .describe(
-            "On an incremental review, also re-read the functions in the reviewed files that the changed lines call or that call the changed functions, found by name. At most 20 functions and 400 lines a run. false: only the changed lines, as before.",
+            "On an incremental review, also re-read, in the files read in full, the functions that the changed lines call or that call the changed functions, found by name. At most 20 functions and 400 lines a run. false: only the changed lines, as before.",
           ),
       })
       .strict()
@@ -362,7 +378,7 @@ export const repoConfigSchema = z
           .min(1)
           .default("Ready for Review")
           .describe(
-            "Set when no blocking finding is open but the review doesn't approve: should-fix findings are open, it was incomplete, it flagged a prompt-injection attempt, it's a large PR (review.full_before_approval_lines) whose head no full review has read, or it needs a person's approval (gate.human_approval).",
+            "Set when no blocking finding is open but the review doesn't approve: should-fix findings are open, it was incomplete, it flagged a prompt-injection attempt, the PR is a draft, it's a large PR (review.full_before_approval_lines) whose head no full review has read, or it needs a person's approval (gate.human_approval).",
           ),
         changes: z
           .string()
@@ -374,7 +390,7 @@ export const repoConfigSchema = z
           .min(1)
           .default("Approved")
           .describe(
-            "Set when no blocking or should-fix finding is open, also with gate.approve: false. On a large PR (review.full_before_approval_lines) whose head no full review has read, or one that needs a person's approval (gate.human_approval), the pending label is set instead, with gate.approve: false too.",
+            "Set when no blocking or should-fix finding is open, also with gate.approve: false. On a draft, a large PR (review.full_before_approval_lines) whose head no full review has read, or one that needs a person's approval (gate.human_approval), the pending label is set instead, with gate.approve: false too.",
           ),
       })
       .strict()
@@ -467,7 +483,17 @@ export type RepoConfig = z.output<typeof repoConfigSchema>;
 /** Validates an already-parsed repo config object and fills defaults. */
 export function parseRepoConfig(input: unknown, source = ".lgtmoose.yaml"): RepoConfig {
   const result = repoConfigSchema.safeParse(input ?? {});
-  if (!result.success) throw toConfigError(source, result.error);
+  if (!result.success) {
+    throw new ConfigError(
+      source,
+      result.error.issues.map((issue) => ({
+        path: formatPath(issue.path),
+        message: issue.message,
+        keys: issue.path,
+        ...(issue.code === "unrecognized_keys" ? { unknownKeys: issue.keys } : {}),
+      })),
+    );
+  }
   return result.data;
 }
 
@@ -479,11 +505,39 @@ function readYaml(text: string | undefined, source: string): unknown {
     if (error instanceof YAMLParseError) {
       const line = error.linePos?.[0]?.line;
       throw new ConfigError(source, [
-        { path: "", message: `not valid YAML${line ? ` (line ${line})` : ""}: ${error.message}` },
+        {
+          path: "",
+          message: `not valid YAML${line ? ` (line ${line})` : ""}: ${error.message}`,
+          ...(line ? { line } : {}),
+        },
       ]);
     }
     throw error;
   }
+}
+
+/**
+ * The line, from 1, of the key at `path` in the YAML `text`, or of the deepest part of the path
+ * that's there: a missing key has none of its own. Undefined when none is. Aliases aren't followed.
+ */
+export function yamlKeyLine(text: string, path: readonly PropertyKey[]): number | undefined {
+  const lineCounter = new LineCounter();
+  let node: unknown = parseDocument(text, { lineCounter }).contents;
+  let offset: number | undefined;
+  for (const part of path) {
+    if (isMap(node)) {
+      const pair = node.items.find(
+        ({ key }) => isScalar(key) && String(key.value) === String(part),
+      );
+      if (pair === undefined || !isScalar(pair.key)) break;
+      offset = pair.key.range?.[0] ?? offset;
+      node = pair.value;
+    } else if (isSeq(node)) {
+      node = node.items[Number(part)];
+      offset = (node as { range?: readonly number[] | null } | undefined)?.range?.[0] ?? offset;
+    } else break;
+  }
+  return offset === undefined ? undefined : lineCounter.linePos(offset).line;
 }
 
 /** Parses the text of a .lgtmoose.yaml file. A missing or empty file gives the defaults. */
@@ -531,6 +585,8 @@ export function parseDeclineList(text: string | undefined, source = ".lgtmoose.y
       result.error.issues.map((issue) => ({
         path: formatPath(["decline", ...issue.path]),
         message: issue.message,
+        keys: ["decline", ...issue.path],
+        ...(issue.code === "unrecognized_keys" ? { unknownKeys: issue.keys } : {}),
       })),
     );
   }
@@ -564,7 +620,8 @@ export function parseVerifyRunsBlock(
   const result = schema.safeParse(raw);
   if (!result.success) {
     // With apps, a top-level key that goes on each app gets its own message in this error, not
-    // "unknown key". The `@lgtmoose verify` reply names only the key's path, not the message.
+    // "unknown key". The `@lgtmoose verify` reply names only the key's path, not the message; the
+    // finding on a pull request's own copy shows both.
     const perApp = (path: readonly PropertyKey[], key: string) =>
       schema === verifyAppsBlockSchema &&
       path.length === 0 &&
@@ -577,8 +634,15 @@ export function parseVerifyRunsBlock(
           ? issue.keys.map((key) => ({
               path: formatPath(["verify", ...issue.path, key]),
               message: perApp(issue.path, key) ? verifyAppsTopLevelIssue(key) : "unknown key",
+              keys: ["verify", ...issue.path, key],
             }))
-          : [{ path: formatPath(["verify", ...issue.path]), message: issue.message }],
+          : [
+              {
+                path: formatPath(["verify", ...issue.path]),
+                message: issue.message,
+                keys: ["verify", ...issue.path],
+              },
+            ],
       ),
     );
   }

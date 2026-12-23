@@ -48,15 +48,15 @@ export function postgresSettings(db: Database, tenantId: string = DEFAULT_TENANT
     },
     /**
      * Sets (`value` given) or removes (`value` undefined) the override for `key`, if `check`,
-     * given every override as it would be after the change, returns no refusal, and records the
-     * change in `setting_events`. Returns the override before the change, or the refusal, and
+     * given every override as it would be after the change and whether `key` has one before it,
+     * returns no refusal, and records the change in `setting_events`. Returns the override before the change, or the refusal, and
      * stores nothing then.
      */
     async change(
       key: string,
       value: unknown,
       who: SettingChanger,
-      check: (overrides: Record<string, unknown>) => string | undefined,
+      check: (overrides: Record<string, unknown>, stored: boolean) => string | undefined,
     ): Promise<{ refused: string } | { before: StoredSetting | undefined }> {
       return withTenant(db, tenantId, async (tx) => {
         await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`);
@@ -73,7 +73,8 @@ export function postgresSettings(db: Database, tenantId: string = DEFAULT_TENANT
           rows.filter((row) => row.key !== key).map((row) => [row.key, row.value]),
         );
         if (value !== undefined) overrides[key] = value;
-        const refused = check(overrides);
+        const before = rows.find((row) => row.key === key);
+        const refused = check(overrides, before !== undefined);
         if (refused !== undefined) return { refused };
         const login = who.login;
         if (value === undefined) {
@@ -89,7 +90,6 @@ export function postgresSettings(db: Database, tenantId: string = DEFAULT_TENANT
               set: { value, updatedBy: login, updatedAt: new Date() },
             });
         }
-        const before = rows.find((row) => row.key === key);
         await tx.insert(settingEvents).values({
           tenantId,
           key,

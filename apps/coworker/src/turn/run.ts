@@ -23,6 +23,7 @@ import {
   type ModelPort,
   type Pricing,
   type TurnCaps,
+  type TurnOutcome,
   type TurnStatus,
 } from "../loop/index.js";
 import {
@@ -217,6 +218,7 @@ export async function runChatTurn(
   interrupt: AbortSignal,
 ): Promise<TurnResult> {
   const now = deps.now ?? Date.now;
+  const startedAt = now();
   const account: ChatAccount = {
     platform: job.platform,
     workspaceId: job.workspaceId,
@@ -278,7 +280,14 @@ export async function runChatTurn(
   // What the turn spent, recorded once it has answered, so a slow database can't hold the reply.
   const spent = { usd: 0 };
   try {
-    return await answer(job, deps, interrupt, { principal, account, where, now, spent });
+    return await answer(job, deps, interrupt, {
+      principal,
+      account,
+      where,
+      now,
+      startedAt,
+      spent,
+    });
   } finally {
     await settle(deps, reservation.id, spent.usd);
   }
@@ -306,6 +315,8 @@ interface Started {
   readonly account: ChatAccount;
   readonly where: ThreadRef;
   readonly now: () => number;
+  /** When the turn started: its time cap and its run token both count from here (NIC-2065). */
+  readonly startedAt: number;
   /** What the turn spent, which `runChatTurn` records against its reservation at the end. */
   readonly spent: { usd: number };
 }
@@ -314,7 +325,7 @@ async function answer(
   job: TurnRequest,
   deps: TurnDeps,
   interrupt: AbortSignal,
-  { principal, account, where, now, spent }: Started,
+  { principal, account, where, now, startedAt, spent }: Started,
 ): Promise<TurnResult> {
   const workspace = { platform: job.platform, workspaceId: job.workspaceId };
   const workingId = await deps.poster.post(where, workingMessage(job.messageId));
@@ -333,7 +344,7 @@ async function answer(
 
   let messages: readonly Anthropic.MessageParam[];
   let attached: LabelledField | undefined;
-  let startAudience: AudienceMember[];
+  let startAudience: AudienceMember[] = [];
   let token: RunToken;
   let tools: readonly ToolDescriptor[];
   let system: string;
@@ -347,7 +358,12 @@ async function answer(
     // Resources aren't known yet: a field labelled for one stops the stream, and the finished
     // reply reads the audience again with its resources.
     startAudience = await resolveAudience(deps.audience, workspace, job.channelId, []);
-    token = await deps.runs.issue(principal, new Date(now() + deps.caps.maxMs), {
+  } catch {
+    // Unknown, as after the turn: with an empty audience the stream stops at the first label, and
+    // the audience is read again for the finished reply (NIC-2062).
+  }
+  try {
+    token = await deps.runs.issue(principal, new Date(startedAt + deps.caps.maxMs), {
       channelId: job.channelId,
       threadId: job.threadId,
     });
@@ -390,6 +406,7 @@ async function answer(
       onText: (delta, labels) => stream.push(delta, labels),
       maxToolResultChars: deps.maxToolResultChars,
       now,
+      startedAt,
     });
   } catch {
     // What the loop spent before it threw is unknown, so all of the reservation counts.
@@ -398,7 +415,7 @@ async function answer(
     if (gaveUp(interrupt)) return giveUp();
     return fail("run");
   }
-  spent.usd = costOf(outcome.status, outcome.usage.costUsd, deps.caps.maxCostUsd);
+  spent.usd = costOf(outcome, deps.caps.maxCostUsd);
   await stream.finish(deps.previewSettleMs);
   if (gaveUp(interrupt)) return giveUp();
 
@@ -466,14 +483,16 @@ async function deliver(
  * What a finished loop spent. The loop counts a model request only once it has answered, so a turn
  * that ended interrupted, out of time or failed may not have counted a request it cut short. Such
  * a turn counts all of its reservation, at least, as a loop that threw does. That counts high when
- * no request was cut short: a stop between requests, or a failure such as an unreadable tool list.
+ * no request was cut short, such as a stop between requests. A turn that never asked the model, as
+ * when a slow start used its time (NIC-2065), cost nothing.
  */
-function costOf(status: TurnStatus, countedUsd: number, reservedUsd: number): number {
+function costOf({ status, asked, usage }: TurnOutcome, reservedUsd: number): number {
+  if (!asked) return 0;
   const cutShort =
     status.kind === "interrupted" ||
     status.kind === "failed" ||
     (status.kind === "capped" && status.cap === "time");
-  return cutShort ? Math.max(countedUsd, reservedUsd) : countedUsd;
+  return cutShort ? Math.max(usage.costUsd, reservedUsd) : usage.costUsd;
 }
 
 /** The resources that source-access labels name, once each. */

@@ -6,6 +6,7 @@ import {
 } from "@lgtmoose/config";
 import type { Finding, Verdict } from "@lgtmoose/core";
 import { runKeys, type BatchOutcome } from "@lgtmoose/pipeline";
+import { formatComment } from "@lgtmoose/poster";
 import { describe, expect, it } from "vitest";
 import type { ControlDeps } from "./ports.js";
 import type { RunManifest } from "./prepare.js";
@@ -305,6 +306,29 @@ describe("planVerification", () => {
     expect(planned.batches).toHaveLength(1);
   });
 
+  it("gives the verifier our comments without their prompt for AI agents, and others' whole", async () => {
+    const snapshot: SpendSnapshot = {
+      prDayRuns: 1,
+      prDayUsd: 0.2,
+      repoMonthUsd: 0.2,
+      monthUsd: 0.2,
+      averageBatchUsd: undefined,
+    };
+    const body = formatComment(finding({ body: "Half cents round away from even." }));
+    expect(body).toContain("Prompt for AI agents");
+    const review = {
+      ...JSON.parse(prepared).review,
+      ownLogin: "moose-bot[bot]",
+      comments: ["moose-bot[bot]", "ada", "other[bot]"].map((author) => ({ author, body })),
+    };
+    const d = deps(ledger(snapshot, row), {}, { review });
+    const planned = await planVerification(d, RUN, { model: "sonnet", batchTimeoutMs: 1000 });
+    const input = await d.store.getText(runKeys(RUN).batchInput(planned.batches[0]?.index ?? -1));
+    const { prompt } = JSON.parse(input ?? "{}") as { prompt: string };
+    expect(prompt.split("**Rounds the wrong way**")).toHaveLength(4);
+    expect(prompt.split("Prompt for AI agents")).toHaveLength(3);
+  });
+
   it("does not start a verifier when other runs already filled the cap", async () => {
     const snapshot: SpendSnapshot = {
       prDayRuns: 1,
@@ -319,6 +343,34 @@ describe("planVerification", () => {
       { model: "sonnet", batchTimeoutMs: 1000 },
     );
     expect(planned).toEqual({ run: false, batches: [] });
+  });
+
+  it("reserves the verifier under an index of its own when prepare left out a reserved batch (NIC-1671)", async () => {
+    const snapshot: SpendSnapshot = {
+      prDayRuns: 1,
+      prDayUsd: 0.2,
+      repoMonthUsd: 0.2,
+      monthUsd: 0.2,
+      averageBatchUsd: undefined,
+    };
+    // Batch 1, the walkthrough, was reserved and then dropped for the author's budget.
+    const reserved = {
+      ...row,
+      batches: 2,
+      dispatched: [...row.dispatched, { index: 1, tier: "fast" }],
+    };
+    const added: unknown[] = [];
+    const extend: SpendStore["extend"] = async (...args) => {
+      const result = await ledger(snapshot, reserved)(...args);
+      added.push(result.added?.dispatched);
+      return result;
+    };
+    const planned = await planVerification(deps(extend, {}, { authorBudgetLeftOut: [1] }), RUN, {
+      model: "sonnet",
+      batchTimeoutMs: 1000,
+    });
+    expect(planned.batches).toEqual([{ index: 2 }]);
+    expect(added).toEqual([[{ index: 2, tier: "deep" }]]);
   });
 
   it("names the author on each verifier batch when the run waits on their credentials", async () => {

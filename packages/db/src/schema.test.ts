@@ -668,6 +668,44 @@ describe("schema", () => {
     expect(active).toBe(DEFAULT_TENANT_ID);
   });
 
+  it("finds a commit's executions, stopped ones too, by index under RLS (NIC-2097)", async () => {
+    await client.transaction(async (tx) => {
+      // The test's own login is a superuser, which RLS doesn't apply to.
+      await tx.exec(`create role head_reader nosuperuser nobypassrls;
+        grant select on dispatched_executions to head_reader;
+        select set_config('app.tenant_id', '${DEFAULT_TENANT_ID}', true);
+        set local enable_seqscan = off;
+        set local role head_reader;`);
+      const plan = await tx.query<{ "QUERY PLAN": string }>(
+        `explain select execution_arn from dispatched_executions
+         where tenant_id = '${DEFAULT_TENANT_ID}' and repo = 'acme/app' and head_sha = 'aaa' limit 1`,
+      );
+      const lines = plan.rows.map((row) => row["QUERY PLAN"]).join("\n");
+      expect(lines).toContain("dispatched_executions_head_idx");
+      expect(lines).toMatch(/Index Cond: .*tenant_id = .*repo = .*head_sha = /);
+      await tx.rollback();
+    });
+  });
+
+  it("finds an execution's run by index under RLS (NIC-2100)", async () => {
+    await client.transaction(async (tx) => {
+      // The test's own login is a superuser, which RLS doesn't apply to.
+      await tx.exec(`create role run_reader nosuperuser nobypassrls;
+        grant select on review_runs to run_reader;
+        select set_config('app.tenant_id', '${DEFAULT_TENANT_ID}', true);
+        set local enable_seqscan = off;
+        set local role run_reader;`);
+      const plan = await tx.query<{ "QUERY PLAN": string }>(
+        `explain select id from review_runs
+         where tenant_id = '${DEFAULT_TENANT_ID}' and execution_arn = 'arn:a' limit 1`,
+      );
+      const lines = plan.rows.map((row) => row["QUERY PLAN"]).join("\n");
+      expect(lines).toContain("review_runs_execution_idx");
+      expect(lines).toMatch(/Index Cond: .*tenant_id = .*execution_arn = /);
+      await tx.rollback();
+    });
+  });
+
   it("enforces NOSUPERUSER and NOBYPASSRLS across role helpers", async () => {
     const queries: string[] = [];
     let rowCount = 0;

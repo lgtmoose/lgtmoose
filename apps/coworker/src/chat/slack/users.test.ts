@@ -11,6 +11,7 @@ import {
   slackProfile,
   type SlackCall,
 } from "./index.js";
+import { MAX_LIST_PAGES, MAX_SINGLE_READS } from "./users.js";
 
 const workspace = { platform: "slack" as const, workspaceId: "T1" };
 
@@ -68,6 +69,179 @@ function slack(pages: unknown[][] = [], options: { public?: boolean; orgShared?:
   }) as SlackCall;
   return { call, log };
 }
+
+/** A Slack with a channel of `size` members, which refuses `users.info` after `infos` calls. */
+function large(
+  size: number,
+  options: { infos?: number; list?: (page: number) => unknown; now?: () => number } = {},
+) {
+  const log: string[] = [];
+  const user = (index: number, extra: Record<string, unknown> = {}) => ({
+    id: `W${index}`,
+    team_id: "T1",
+    is_email_confirmed: true,
+    profile: { email: `w${index}@example.com` },
+    ...extra,
+  });
+  const ids = Array.from({ length: size }, (_, index) => `W${index}`);
+  let infos = 0;
+  const call = (async (method: string, body: Record<string, unknown>) => {
+    log.push(method);
+    if (method === "conversations.info") return { ok: true, channel: { is_private: true } };
+    if (method === "conversations.members") return { ok: true, members: ids };
+    if (method === "users.info") {
+      infos += 1;
+      if (infos > (options.infos ?? 0)) throw new SlackApiError(method, "ratelimited", 30);
+      return { ok: true, user: user(Number(String(body.user).slice(1))) };
+    }
+    const page = body.cursor === undefined ? 0 : Number(body.cursor);
+    if (options.list !== undefined) return options.list(page);
+    const from = page * 200;
+    const members = ids.slice(from, from + 200).map((_, index) => user(from + index));
+    return {
+      ok: true,
+      members,
+      response_metadata: { next_cursor: from + 200 < size ? String(page + 1) : "" },
+    };
+  }) as SlackCall;
+  const users = createSlackUsers(call, {
+    maxAgeMs: 60_000,
+    ...(options.now === undefined ? {} : { now: options.now }),
+  });
+  const members = slackMembers(call, users, { botUserId: "UBOT" });
+  const count = (method: string) => log.filter((entry) => entry === method).length;
+  return { read: () => members(workspace, "C1"), users, count, user };
+}
+
+describe("a large channel (NIC-2062)", () => {
+  it("types 300 members with users.list while Slack refuses users.info, and keeps them", async () => {
+    const { read, count } = large(300);
+    const members = await read();
+    expect(members).toHaveLength(300);
+    expect(members.every((member) => member.kind === "person")).toBe(true);
+    await read();
+    expect(count("users.list")).toBe(2);
+    expect(count("users.info")).toBe(0);
+  });
+
+  it("shares one listing between turns, and reads it again before it can expire", async () => {
+    let clock = 0;
+    const { read, users, count } = large(300, { infos: 1, now: () => clock });
+    await users.get("W0");
+    clock = 3000;
+    await Promise.all([read(), read()]);
+    clock = 32_000;
+    await expect(read()).resolves.toHaveLength(300);
+    expect(count("users.list")).toBe(2);
+    expect(count("users.info")).toBe(1);
+    clock = 33_000;
+    await read();
+    expect(count("users.list")).toBe(4);
+  });
+
+  it("reads a smaller channel's members one at a time", async () => {
+    const { read, count } = large(MAX_SINGLE_READS, { infos: MAX_SINGLE_READS });
+    await expect(read()).resolves.toHaveLength(MAX_SINGLE_READS);
+    expect(count("users.list")).toBe(0);
+  });
+
+  it("types guests, other workspaces' people, bots and deactivated accounts from the list", async () => {
+    const extras = [
+      { is_restricted: true },
+      { team_id: "T9" },
+      { is_bot: true },
+      { deleted: true },
+      { is_stranger: true },
+    ];
+    const { read, user } = large(60, {
+      list: () => ({
+        ok: true,
+        members: Array.from({ length: 60 }, (_, index) =>
+          index === 3 ? { id: "W3", deleted: true } : user(index, extras[index]),
+        ),
+      }),
+    });
+    const kinds = (await read()).slice(0, 5).map((member) => [member.account.userId, member.kind]);
+    expect(kinds).toEqual([
+      ["W0", "guest"],
+      ["W1", "guest"],
+      ["W2", "bot"],
+      ["W4", "guest"],
+      ["W5", "person"],
+    ]);
+  });
+
+  it("never reads who asked from the list, which may not say their email is confirmed", async () => {
+    const { read, users, count, user } = large(60, {
+      infos: 1,
+      list: () => ({
+        ok: true,
+        members: Array.from({ length: 60 }, (_, index) =>
+          user(index, { is_email_confirmed: undefined }),
+        ),
+      }),
+    });
+    await expect(read()).resolves.toHaveLength(60);
+    await expect(users.members.get("W1")).resolves.toMatchObject({ emailConfirmed: false });
+    expect(count("users.info")).toBe(0);
+    await expect(users.get("W1")).resolves.toMatchObject({ emailConfirmed: true });
+  });
+
+  it("keeps what a listing read when it, and the one after it, are cut short", async () => {
+    let calls = 0;
+    const slackOf = large(60, {
+      list: () => {
+        calls += 1;
+        if (calls > 1) throw new SlackApiError("users.list", "ratelimited", 30);
+        return {
+          ok: true,
+          members: Array.from({ length: 60 }, (_, index) => slackOf.user(index)),
+          response_metadata: { next_cursor: "1" },
+        };
+      },
+    });
+    await slackOf.read();
+    await expect(slackOf.read()).resolves.toHaveLength(60);
+    expect(calls).toBe(3);
+  });
+
+  it("asks users.info for those the list leaves out, and fails when Slack refuses", async () => {
+    const partial = (infos: number) => {
+      const slackOf = large(60, {
+        infos,
+        list: () => ({
+          ok: true,
+          members: Array.from({ length: 58 }, (_, index) => slackOf.user(index)),
+        }),
+      });
+      return slackOf;
+    };
+    const answered = partial(2);
+    await expect(answered.read()).resolves.toHaveLength(60);
+    expect(answered.count("users.info")).toBe(2);
+    await expect(partial(1).read()).rejects.toMatchObject({ code: "ratelimited" });
+  });
+
+  it("falls back to users.info when the list fails or never ends", async () => {
+    const failing = large(60, {
+      infos: 60,
+      list: () => {
+        throw new SlackApiError("users.list", "ratelimited", 30);
+      },
+    });
+    await expect(failing.read()).resolves.toHaveLength(60);
+    const endless = large(60, {
+      infos: 60,
+      list: (page) => ({
+        ok: true,
+        members: [],
+        response_metadata: { next_cursor: `${page + 1}` },
+      }),
+    });
+    await expect(endless.read()).resolves.toHaveLength(60);
+    expect(endless.count("users.list")).toBe(MAX_LIST_PAGES);
+  });
+});
 
 describe("createSlackUsers", () => {
   it("reuses a user for maxAgeMs, then reads it again", async () => {

@@ -108,7 +108,7 @@ export interface PullRequest {
   state: string;
   /** The PR's label names as GitHub has them now, when it gave them. */
   labels?: string[];
-  /** Whether the PR is a draft, when GitHub said. */
+  /** Whether the PR is a draft. GitHub's reader gives true when GitHub didn't say. */
   draft?: boolean;
   /**
    * The lines the PR changes, additions plus deletions as GitHub counts them, when it said: how

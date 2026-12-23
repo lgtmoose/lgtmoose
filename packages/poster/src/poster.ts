@@ -3,10 +3,12 @@ import type { LabelClient } from "@lgtmoose/summary";
 import {
   ANNOTATIONS_PER_REQUEST,
   CHECK_NAME,
+  CLOSED_AS_POSTED_MARKER,
   CLOSED_CHECK_MARKER,
   annotationPages,
   checkOutput,
   QUEUED_CHECK_EXTERNAL_ID_PREFIX,
+  closedCheckExternalId,
   queuedCheckExternalId,
   type CheckRunInput,
   type CloseCheckRunInput,
@@ -60,8 +62,10 @@ export interface Poster {
    * Completes the run's check run that `startCheckRun` left in progress, for a run that ended
    * without writing its decision. It shows the result of our newest other completed check run on
    * the head again, with the note, so a run that decided nothing never changes what the head's
-   * check says; on a head with none, the input's conclusion. Nothing when the run's check run
-   * isn't in progress (never started, or already completed).
+   * check says; on a head with none, or with `posted`, the input's conclusion. Nothing when the run's
+   * check run isn't in progress (never started, or already completed). With `queued`, the queue's
+   * check run on the head is completed the same way when it's still open, whether or not the run
+   * had one.
    */
   closeCheckRun(pull: PullRef, input: CloseCheckRunInput): Promise<number | undefined>;
   /**
@@ -96,7 +100,7 @@ export interface Poster {
   /**
    * Our App's completed check runs on the head that carry an external ID (see
    * `CheckRunInput.externalId`), with how many annotations each has. One still queued or in
-   * progress isn't listed, nor one `closeCheckRun` completed: neither holds its run's decision.
+   * progress isn't listed, nor one `closeCheckRun` completed: neither's run finished the head.
    * Always none in shadow mode.
    */
   checkRunsOn(pull: PullRef, headSha: string): Promise<OurCheckRun[]>;
@@ -235,6 +239,8 @@ export interface GitHubPosterOptions {
 
 /** A marker found in one of our reviews, and that review's state. */
 export interface MarkedReview {
+  /** The review's GitHub ID; left out when the App's slug isn't known, so it may not be ours. */
+  id?: number;
   marker: string;
   state: string;
 }
@@ -384,7 +390,11 @@ export class GitHubPoster implements Poster {
       for (let at = body.indexOf(opening); at >= 0; at = body.indexOf(opening, at + 1)) {
         const end = body.indexOf(" -->", at);
         if (end > at) {
-          markers.push({ marker: body.slice(at + "<!-- ".length, end), state: review.state ?? "" });
+          markers.push({
+            ...(bot !== undefined && typeof review.id === "number" ? { id: review.id } : {}),
+            marker: body.slice(at + "<!-- ".length, end),
+            state: review.state ?? "",
+          });
         }
       }
     }
@@ -500,25 +510,31 @@ export class GitHubPoster implements Poster {
 
   async closeCheckRun(pull: PullRef, input: CloseCheckRunInput): Promise<number | undefined> {
     const runs = await this.checkRuns(pull, input.headSha);
+    const queueId = queuedCheckExternalId(input.headSha);
+    const closes = [input.externalId, ...(input.queued === true ? [queueId] : [])];
+    const open = runs.filter((run) => isOpen(run) && closes.includes(run.external_id ?? ""));
     const own = runs.find((run) => run.external_id === input.externalId);
-    if (own === undefined || !isOpen(own)) return undefined;
-    // Another run's result on the head, the newest; never a queued run the queue closed.
+    // Another run's decision on the head, the newest (for a run whose review is out, only one from
+    // a run newer than it); never a queued run the queue closed, nor a run closed here: it holds no
+    // decision, and `gate.check_run` may have changed since.
     const earlier = runs
       .filter(
         (run) =>
-          run.id !== own.id &&
           !isOpen(run) &&
+          !closedWithoutDecision(run) &&
+          (input.posted !== true || (own !== undefined && run.id > own.id)) &&
           SHOWN_AGAIN.has(run.conclusion ?? "") &&
           typeof run.external_id === "string" &&
           !run.external_id.startsWith(QUEUED_CHECK_EXTERNAL_ID_PREFIX),
       )
       .sort((a, b) => b.id - a.id)[0];
+    const marker = input.posted === true ? CLOSED_AS_POSTED_MARKER : CLOSED_CHECK_MARKER;
     const fields =
       earlier === undefined
         ? {
             status: "completed",
             conclusion: input.conclusion,
-            output: checkOutput({ ...input, text: CLOSED_CHECK_MARKER }, []),
+            output: checkOutput({ ...input, text: marker }, []),
           }
         : {
             status: "completed",
@@ -532,7 +548,15 @@ export class GitHubPoster implements Poster {
               [],
             ),
           };
-    return this.updateCheckRun(pull, own.id, fields);
+    let closed: number | undefined;
+    for (const run of open) {
+      // The queue's ID is freed: the head's next queued review gets a new check run, so the
+      // newest one keeps showing the newest result.
+      const freed =
+        run.external_id === queueId ? { external_id: closedCheckExternalId(input.headSha) } : {};
+      closed = await this.updateCheckRun(pull, run.id, { ...fields, ...freed });
+    }
+    return closed;
   }
 
   private async updateCheckRun(
@@ -644,7 +668,10 @@ export class GitHubPoster implements Poster {
 
   async checkRunsOn(pull: PullRef, headSha: string): Promise<OurCheckRun[]> {
     return (await this.checkRuns(pull, headSha)).flatMap((run) =>
-      typeof run.external_id === "string" && !isOpen(run) && !closedWithoutDecision(run)
+      typeof run.external_id === "string" &&
+      !isOpen(run) &&
+      !closedWithoutDecision(run) &&
+      run.output?.text?.includes(CLOSED_AS_POSTED_MARKER) !== true
         ? [{ externalId: run.external_id, annotations: run.output?.annotations_count ?? 0 }]
         : [],
     );

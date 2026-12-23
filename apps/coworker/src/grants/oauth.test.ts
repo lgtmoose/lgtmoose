@@ -1,14 +1,17 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   beginSignIn,
   finishSignIn,
+  freshGrants,
   needsRefresh,
   refreshGrant,
   registerSource,
   revokeGrant,
   SourceAuthError,
+  SourceClientError,
   type SourceClient,
+  unconnectedSources,
 } from "./index.js";
 
 const serverUrl = new URL("https://crm.example.test/mcp");
@@ -297,6 +300,20 @@ describe("refreshing a grant", () => {
     expect(new URLSearchParams(token?.body).get("refresh_token")).toBe("rt-old");
   });
 
+  it("tells a source that forgot the coworker's registration from a refused sign-in (NIC-2068)", async () => {
+    const finish = (status: number, error: string) =>
+      finishSignIn(
+        source,
+        "code",
+        "verifier",
+        redirectUri,
+        now,
+        fakeServers({ tokenStatus: status, tokens: { error } }).doFetch,
+      );
+    await expect(finish(401, "invalid_client")).rejects.toThrow(SourceClientError);
+    await expect(finish(400, "invalid_grant")).rejects.not.toThrow(SourceClientError);
+  });
+
   it("reports a refused refresh, and a grant without a refresh token, as SourceAuthError", async () => {
     const servers = fakeServers({ tokenStatus: 400, tokens: { error: "invalid_grant" } });
     await expect(
@@ -305,6 +322,54 @@ describe("refreshing a grant", () => {
     await expect(refreshGrant(source, { accessToken: "a" }, now, servers.doFetch)).rejects.toThrow(
       SourceAuthError,
     );
+  });
+
+  it("takes a timeout, a busy server and an outage for no refusal, so the person stays connected (NIC-2069)", async () => {
+    const answer = (status: number, body: string) => async () => new Response(body, { status });
+    const cutOff = (status: number) => async () =>
+      new Response(
+        new ReadableStream({
+          start: (body) => body.error(new DOMException("timed out", "TimeoutError")),
+        }),
+        { status },
+      );
+    const refusals = [
+      answer(400, '{"error":"invalid_grant"}'),
+      answer(401, '{"error":"invalid_client"}'),
+      answer(400, "<html>Bad request</html>"),
+      answer(500, '{"error":"invalid_grant"}'),
+    ];
+    const outages = [
+      async () => Promise.reject(new DOMException("timed out", "TimeoutError")),
+      cutOff(200),
+      cutOff(400),
+      answer(408, ""),
+      answer(429, "slow down"),
+      answer(429, '{"error":"invalid_request"}'),
+      answer(503, "<html>Unavailable</html>"),
+      answer(400, '{"error":"temporarily_unavailable"}'),
+    ];
+    const old = {
+      accessToken: "at-old",
+      refreshToken: "rt-old",
+      expiresAt: "2026-12-16T12:00:30.000Z",
+    };
+    const unconnected = (doFetch: typeof fetch) =>
+      unconnectedSources(
+        freshGrants({
+          grants: { get: async () => old, replace: async () => true },
+          clients: { get: async () => source },
+          servers: new Map([["crm", serverUrl]]),
+          refresh: (client, grant, at) => refreshGrant(client, grant, at, doFetch),
+          now: () => now,
+        }),
+        "p-ana",
+        ["crm"],
+      );
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    for (const refusal of refusals) expect(await unconnected(refusal)).toEqual(["crm"]);
+    for (const outage of outages) expect(await unconnected(outage)).toEqual([]);
+    warn.mockRestore();
   });
 });
 

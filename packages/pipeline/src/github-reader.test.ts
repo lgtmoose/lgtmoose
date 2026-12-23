@@ -38,6 +38,8 @@ describe("githubPullReader", () => {
       baseSha: SHA_B,
       baseRef: "main",
       state: "open",
+      // GitHub left it out: never approved (NIC-2113).
+      draft: true,
     });
   });
 

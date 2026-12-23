@@ -84,8 +84,12 @@ const MAX_BODY = 16 * 1024;
 const ANSWER_PATH =
   /^\/api\/findings\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/ack$/;
 const REPO_PARAM = /^[a-z0-9_.-]+\/[a-z0-9_.-]+$/;
-/** What a GitHub token looks like: no spaces, nothing a header can't carry, a sane length. */
-const TOKEN_SHAPE = /^[A-Za-z0-9_.-]{20,255}$/;
+/**
+ * What a GitHub token looks like: no spaces, nothing a header can't carry, a sane length. GitHub's
+ * newer installation tokens (`ghs_<app id>_<JWT>`) are about 520 characters and vary, so the limit
+ * leaves room; it stays well under API Gateway's 10,240 bytes for a request's headers.
+ */
+const TOKEN_SHAPE = /^[A-Za-z0-9_.-]{20,2048}$/;
 /** What the cache keeps for a token GitHub refused. */
 const REFUSED = "\u0000refused";
 

@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import type { Finding } from "@lgtmoose/core";
-import { cloneAtSha, type FileDiff } from "@lgtmoose/git";
+import { citedCode, codeOccurrence, fingerprint, type Finding } from "@lgtmoose/core";
+import { cloneAtSha, trackLines, type FileDiff } from "@lgtmoose/git";
 import { HarnessError, type Harness, type HarnessRunOptions } from "@lgtmoose/harness";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { CiSignal } from "./ci.js";
@@ -233,15 +233,17 @@ describe("runReview", () => {
       summary: "Fixes the loop bound.",
       groups: [{ area: "Math", files: ["src/total.ts"], change: "Changes the bound." }],
     };
-    const run = async (answer: unknown, options: { walkthrough?: true }) => {
+    const run = async (answer: unknown, options: { walkthrough?: { model: string } }) => {
       const { deps: d, prompts } = deps({ findings: [finding()] });
       const review = d.harness;
       const tiers: (string | undefined)[] = [];
+      const models: (string | undefined)[] = [];
       d.harness = {
         id: "fake",
         run: async <T>(run: HarnessRunOptions<T>) => {
           tiers.push(run.tier);
           if (run.tier !== "fast") return review.run(run);
+          models.push(run.model);
           prompts.push(run.prompt);
           return {
             output: run.schema.parse(answer),
@@ -250,19 +252,26 @@ describe("runReview", () => {
           };
         },
       };
-      return { report: await runReview(d, { ...OPTIONS, ...options }), prompts, tiers };
+      return { report: await runReview(d, { ...OPTIONS, ...options }), prompts, tiers, models };
     };
 
-    const asked = await run(walkthrough, { walkthrough: true });
+    const asked = await run(walkthrough, { walkthrough: { model: "haiku" } });
     expect(asked.tiers.filter((tier) => tier === "fast")).toHaveLength(1);
     const prompt = asked.prompts.find((text) => text.includes("# The pull request")) ?? "";
     expect(prompt).toContain("Fix totals");
     expect(prompt).toContain('modified +1 -1 "src/total.ts"');
     expect(asked.report.summary).toContain("Fixes the loop bound.");
     expect(asked.report.complete).toBe(true);
+    // On its own model, not the reviewer's, with its usage apart from the batches' (NIC-1671).
+    expect(asked.models).toEqual(["haiku"]);
+    expect(asked.report.walkthroughUsage).toEqual({
+      inputTokens: 100,
+      outputTokens: 10,
+      costUsd: 0.01,
+    });
 
     // Output that doesn't validate: no walkthrough, and the review is the same.
-    const invalid = await run({ summary: "", groups: [] }, { walkthrough: true });
+    const invalid = await run({ summary: "", groups: [] }, { walkthrough: { model: "haiku" } });
     expect(invalid.report.summary).not.toContain("Walkthrough");
     expect(invalid.report.complete).toBe(true);
     expect(invalid.report.inline).toEqual([finding()]);
@@ -271,6 +280,31 @@ describe("runReview", () => {
     const unasked = await run(walkthrough, {});
     expect(unasked.tiers).not.toContain("fast");
     expect(unasked.report.summary).not.toContain("Walkthrough");
+    expect(unasked.report.walkthroughUsage).toBeUndefined();
+    expect(asked.report.batches).toEqual(unasked.report.batches);
+  });
+
+  it("reports the walkthrough's usage when no reviewer batch ran (NIC-1671)", async () => {
+    await git(work, "checkout", "--quiet", "-B", "moves", baseSha);
+    await git(work, "mv", "src/total.ts", "src/sum.ts");
+    headSha = await commit({}, "move only");
+    const { deps: d } = deps();
+    const usage = { inputTokens: 100, outputTokens: 10, costUsd: 0.01 };
+    const models: (string | undefined)[] = [];
+    d.harness = {
+      id: "fake",
+      run: async <T>(run: HarnessRunOptions<T>) => {
+        models.push(run.model);
+        const output = run.schema.parse({
+          summary: "Renames the module.",
+          groups: [{ area: "Math", files: ["src/sum.ts"], change: "Moves the file." }],
+        });
+        return { output, transcriptKey: "transcripts/x/1.jsonl", usage };
+      },
+    };
+    const report = await runReview(d, { ...OPTIONS, walkthrough: { model: "haiku" } });
+    expect(models).toEqual(["haiku"]);
+    expect(report.walkthroughUsage).toEqual(usage);
   });
 
   it("links a finding to the failing check it explains, and redacts the check's text (NIC-1240)", async () => {
@@ -560,10 +594,39 @@ describe("runReview", () => {
       expect(prompts.join()).not.toContain("# Directory conventions");
     });
 
+    it("sends a file that names globs only to the batches with a match, after the shared part", async () => {
+      const everywhere = { ".cursor/rules/d.mdc": "---\nglobs: a: b: c\n---\nBroken.\n" };
+      await twoPackages(everywhere);
+      const plain = deps();
+      await runReview(plain.deps, OPTIONS);
+      await git(work, "checkout", "--quiet", "main");
+      await git(work, "branch", "--quiet", "-D", "packages");
+      await twoPackages({
+        ...everywhere,
+        ".cursor/rules/a.mdc": "---\nglobs: packages/a/**/*.ts\n---\nPackage a uses cents.\n",
+        ".cursor/rules/c.mdc": "---\nglobs: packages/c/**\n---\nNot touched.\n",
+      });
+      const { deps: d, prompts, shared } = deps();
+      const report = await runReview(d, OPTIONS);
+      expect(prompts).toHaveLength(2);
+      expect(shared[0]).toContain("Broken.");
+      expect(shared).toEqual(plain.shared);
+      expect(prompts[0]).toBe(
+        `${prompts[0]?.slice(0, prompts[0].indexOf(plain.prompts[0] ?? "missing"))}${plain.prompts[0]}`,
+      );
+      expect(prompts[0]).toContain("Package a uses cents.");
+      expect(prompts[1]).toBe(plain.prompts[1]);
+      // It matched no file: nothing was cut.
+      expect(report.summary).not.toContain("c.mdc");
+      expect(report.summary).not.toContain("Convention files left out");
+    });
+
     it("gives the verifier the files above a finding, and survives a made-up path", async () => {
       await twoPackages({
         "packages/a/AGENTS.md": "Package a uses cents.\n",
         "packages/b/AGENTS.md": "Package b uses dollars.\n",
+        ".cursor/rules/a.mdc": "---\nglobs: packages/a/**\n---\nScoped to a.\n",
+        ".cursor/rules/b.mdc": "---\nglobs: packages/b/**\n---\nScoped to b.\n",
       });
       const at = { line: 1, evidence: "export const a0 = 0;" };
       const { deps: d } = deps({
@@ -589,6 +652,8 @@ describe("runReview", () => {
       for (const prompt of first) {
         expect(prompt).toContain("Package a uses cents.");
         expect(prompt).not.toContain("Package b uses dollars.");
+        expect(prompt).toContain("Scoped to a.");
+        expect(prompt).not.toContain("Scoped to b.");
       }
       expect(seen.some((prompt) => prompt.includes("/../../etc/x.ts"))).toBe(true);
     });
@@ -906,7 +971,8 @@ describe("prepareReview and finishReview with earlier runs", () => {
     const { repo, prepare } = await setUp();
     const prepared = await prepare({});
     const index = prepared.jobs[0]?.index ?? 0;
-    const said = "the review of this commit was incomplete";
+    // Whatever the run did (a fix-claim recheck, an override, a verify result: NIC-1648).
+    const said = "the review of this commit was incomplete, and this run only decided again";
     const ran = [{ index, findings: [], transcriptKeys: [] }];
     const before = await finishReview(repo, prepared, ran, headSha, {
       reviewedBefore: { complete: false },
@@ -1125,6 +1191,97 @@ describe("prepareReview and finishReview with earlier runs", () => {
       ],
     });
     expect(unfinished.decision.event).toBe("REQUEST_CHANGES");
+  });
+
+  it("gives the reason behind the decision, and how many others there are (NIC-1647)", async () => {
+    const { repo, prepare } = await setUp();
+    const prepared = await prepare({});
+    const clean = [{ index: 0, findings: [], transcriptKeys: [] }];
+    const check = (name: string, effect: "blocking" | "should_fix") => ({
+      name,
+      instruction: "A migration has a rollback.",
+      mode: effect === "blocking" ? ("error" as const) : ("warning" as const),
+      result: "fail" as const,
+      reason: "No down migration.",
+      overridden: false,
+      effect,
+    });
+    const warning = check("changelog", "should_fix");
+    const error = check("api-contract", "blocking");
+    const reasonOf = async (options: Parameters<typeof finishReview>[4], batches = clean) =>
+      (await finishReview(repo, prepared, batches, headSha, options)).decisionReason;
+
+    expect(await reasonOf({})).toBeUndefined();
+    expect(await reasonOf({ checks: [warning] })).toEqual({
+      text: "check changelog failed, which is a should-fix (see Checks)",
+      others: 0,
+    });
+    // What requests changes comes before a failed batch and a warning, which only hold approval.
+    const failed = await finishReview(repo, prepared, [], headSha, { checks: [warning, error] });
+    expect(failed.decision).toMatchObject({ event: "REQUEST_CHANGES", conclusion: "failure" });
+    expect(failed.summary).toMatch(/1 batch failed[^]*check changelog[^]*check api-contract/);
+    expect(failed.decisionReason).toEqual({
+      text: "check api-contract failed, which blocks the merge (see Checks)",
+      others: 2,
+    });
+    expect((await reasonOf({ checks: [warning], verifyBlocking: 1 }))?.text).toMatch(
+      /^a failed verify scenario blocks the merge/,
+    );
+    expect((await reasonOf({}, []))?.text).toMatch(/^1 batch failed/);
+  });
+
+  it("says in the review body's first line what blocks when no open finding does (NIC-2089)", async () => {
+    const { repo, prepare } = await setUp();
+    const prepared = await prepare({});
+    const clean = [{ index: 0, findings: [], transcriptKeys: [] }];
+    const check = (effect: "blocking" | "should_fix") => ({
+      name: "api <!-- x --> *a* @octo-org",
+      instruction: "A migration has a rollback.",
+      mode: effect === "blocking" ? ("error" as const) : ("warning" as const),
+      result: "fail" as const,
+      reason: "No down migration.",
+      overridden: false,
+      effect,
+    });
+    const open = (severity: "blocking" | "nit") => ({
+      earlier: [{ fingerprint: "f1", finding: finding({ severity }) }],
+    });
+    const report = async (options: Parameters<typeof finishReview>[4], batches = clean) => {
+      const { headline, summary, decision, held } = await finishReview(
+        repo,
+        prepared,
+        batches,
+        headSha,
+        options,
+      );
+      return { headline, summary, event: decision.event, held };
+    };
+    const name = "api \\<\\!-- x --\\> \\*a\\* \\@\u2060octo-org";
+    const blocks = `check ${name} failed, which blocks the merge (see Checks)`;
+
+    const blocked = await report({ checks: [check("blocking")] });
+    expect(blocked.event).toBe("REQUEST_CHANGES");
+    expect(blocked.headline).toMatch(/^\*\*Changes requested\*\* · check /);
+    expect(blocked.headline).toContain(`· ${blocks} · reviewed the whole PR`);
+    // The summary lists it under its first line, once.
+    expect(blocked.summary).toContain("**Changes requested** · no open findings · ");
+    expect(blocked.summary.split(blocks)).toHaveLength(2);
+
+    // An open nit doesn't block, so the check is still named, before the count.
+    const nit = await report({ checks: [check("blocking")], ...open("nit") });
+    expect(nit.headline).toContain(`· ${blocks} · 1 nit · reviewed`);
+    // An open blocking finding does: today's line.
+    const both = await report({ checks: [check("blocking")], ...open("blocking") });
+    expect(both.headline).toMatch(/^\*\*Changes requested\*\* · 1 blocking finding · reviewed/);
+
+    // A comment with nothing open and no hold says what it's about.
+    const warned = await report({ checks: [check("should_fix")] });
+    expect(warned).toMatchObject({ event: "COMMENT", held: undefined });
+    expect(warned.headline).toContain("failed, which is a should-fix (see Checks) · reviewed");
+    // A hold is said by the body's next sentence, so the first line doesn't repeat it.
+    const held = await report({}, []);
+    expect(held.held).toContain("the review of this commit is incomplete");
+    expect(held.headline).toMatch(/^\*\*Commented, no approval\*\* · no open findings · /);
   });
 
   it("shows only keys, levels and counts of a public repository's tickets", async () => {
@@ -1700,6 +1857,146 @@ describe("prepareReview and finishReview with earlier runs", () => {
     expect(quiet.inline).toEqual([]);
   });
 
+  describe("when the PR changes .lgtmoose.yaml (NIC-2112)", () => {
+    const outcomes = [{ index: 0, findings: [], transcriptKeys: [] }];
+
+    async function review(yaml: string, options: Parameters<typeof finishReview>[4] = {}) {
+      headSha = await commit({ ".lgtmoose.yaml": yaml }, "config");
+      const { repo, prepare } = await setUp();
+      const prepared = await prepare({});
+      return { prepared, report: await finishReview(repo, prepared, outcomes, headSha, options) };
+    }
+
+    it("raises one should-fix finding on an invalid copy, and applies none of it", async () => {
+      const { prepared, report } = await review(
+        "labels:\n  changes: needs-work\ngaet:\n  approve: false\nreview:\n  trigger: 7\n",
+      );
+      expect(report.inline).toMatchObject([
+        {
+          severity: "should_fix",
+          path: ".lgtmoose.yaml",
+          side: "RIGHT",
+          title: "This `.lgtmoose.yaml` is invalid: `review.trigger`",
+          line: 6,
+        },
+      ]);
+      expect(report.inline[0]?.body).toContain("`gaet`: unknown key");
+      expect(prepared.config.labels.changes).toBe("needs-work");
+      expect(report.decision.counts.should_fix).toBe(1);
+
+      // Raised again by the next run, it's the same finding, and one a person closed stays closed.
+      const [posted] = report.posted;
+      if (posted === undefined) throw new Error("expected a posted finding");
+      const { repo } = await setUp();
+      const again = await finishReview(repo, prepared, outcomes, headSha, { earlier: [posted] });
+      expect(again.posted).toEqual([]);
+      expect(again.decision.counts.should_fix).toBe(1);
+      const declined = await finishReview(repo, prepared, outcomes, headSha, { closed: [posted] });
+      expect(declined.posted).toEqual([]);
+      expect(declined.decision.counts.should_fix).toBe(0);
+
+      const fixed = await review("labels:\n  changes: needs-work\n# fixed\n");
+      expect(fixed.report.inline).toEqual([]);
+    });
+
+    it("raises another bad key after one was closed, and never the same one again", async () => {
+      const pairs = [
+        ["gate:\n  aprove: false\n", "review:\n  relatd_code: false\n"],
+        ["gate:\n  aprove: false\n", "gate:\n  aproved: false\n"],
+        ["labels:\n  aproved: x\n", "labels:\n  pendng: x\n"],
+      ] as const;
+      for (const [first, second] of pairs) {
+        const [closed] = (await review(first)).report.posted;
+        if (closed === undefined) throw new Error("expected a posted finding");
+        const other = await review(second, { closed: [closed] });
+        expect(other.report.posted, second).toHaveLength(1);
+        expect(other.report.decision.counts.should_fix).toBe(1);
+        // Closed too, stored with the line it was on: both stay closed on a later push.
+        const [next] = other.report.posted;
+        if (next === undefined) throw new Error("expected a posted finding");
+        for (const [text, entry] of [
+          [first, closed],
+          [second, next],
+        ] as const) {
+          for (const followed of [true, false]) {
+            const later = await review(`# moved ${followed}\nskip: []\n${text}`, {
+              closed: [{ ...entry, followed }],
+            });
+            expect(later.report.posted).toEqual([]);
+            expect(later.report.decision.counts.should_fix).toBe(0);
+          }
+        }
+        // Beside the closed one, a new bad key is raised.
+        if (first.split("\n")[0] === second.split("\n")[0]) continue;
+        const both = await review(first + second, { closed: [closed] });
+        expect(both.report.posted).toHaveLength(1);
+      }
+    }, 60_000);
+
+    it("keeps an ignored block's finding apart from the file's (NIC-2121)", async () => {
+      const file = "gaet: 1\n";
+      const decline = "decline:\n  blocking: []\n";
+      const verify = "verify:\n  port: 1\n";
+      const { report } = await review(file + decline);
+      // Findings of one category could be merged when they're this close.
+      expect(report.inline).toMatchObject([
+        { line: 1, rule_category: "repo_config" },
+        { line: 3, rule_category: "repo_config_blocks" },
+      ]);
+      expect(report.decision.counts.should_fix).toBe(2);
+      const [ofFile, ofBlock] = report.posted;
+      if (ofFile === undefined || ofBlock === undefined) throw new Error("expected two findings");
+      // As stored before NIC-2121.
+      expect(ofFile.fingerprint).toBe("fp1:a08d452cc46867de1a50b69076e69181");
+
+      const printsWith = async (yaml: string, closed: typeof report.posted) =>
+        (await review(yaml, { closed })).report.posted.map(({ fingerprint }) => fingerprint);
+      expect(await printsWith(`# a\n${file}${decline}`, [ofFile])).toEqual([ofBlock.fingerprint]);
+      expect(await printsWith(`# b\n${file}${decline}`, [ofBlock])).toEqual([ofFile.fingerprint]);
+      expect(await printsWith(`# c\n${file}${decline}`, [ofFile, ofBlock])).toEqual([]);
+      // A problem in the other block is a new finding.
+      const both = await printsWith(file + decline + verify, [ofFile, ofBlock]);
+      expect(both).toHaveLength(1);
+      expect(both).not.toContain(ofBlock.fingerprint);
+    });
+
+    it("raises another syntax error after one was closed", async () => {
+      const top = "labels:\n  changes: needs-work\nskip:\n";
+      const [closed] = (await review(`${top}  - "a/**\n`)).report.posted;
+      if (closed === undefined) throw new Error("expected a posted finding");
+      const second = `${top}  - "a/**"\n  - "b/**\n`;
+      const { report } = await review(second, { closed: [closed] });
+      expect(report.posted).toHaveLength(1);
+      expect(report.decision.event).not.toBe("APPROVE");
+      // The same one stays closed while the parser gives it the same line.
+      const again = await review(second.replace("work", "changed"), { closed: report.posted });
+      expect(again.report.posted).toEqual([]);
+    });
+
+    it("is on a line the PR adds when the bad key isn't on one", async () => {
+      const check = (n: number, name = `rule-${n}`) =>
+        `  - name: ${name}\n    instruction: Is rule ${n} met?\n    mode: warning\n`;
+      const checks = `checks:\n${[1, 2, 3, 4].map((n) => check(n)).join("")}`;
+      await git(work, "checkout", "--quiet", "main");
+      baseSha = await commit({ ".lgtmoose.yaml": checks }, "base config");
+      await git(work, "checkout", "--quiet", "-B", "feature");
+      const { report } = await review(checks + check(5, "rule-1"));
+      expect(report.inline).toMatchObject([
+        { line: 14, title: "This `.lgtmoose.yaml` is invalid: `checks`" },
+      ]);
+      expect(report.inline[0]?.body).toContain("check names are unique");
+    });
+
+    it("raises nothing on a deleted or renamed file", async () => {
+      await git(work, "mv", ".lgtmoose.yaml", "old.yaml");
+      headSha = await commit({ "old.yaml": "gaet: 1\n" }, "rename");
+      const { repo, prepare } = await setUp();
+      const report = await finishReview(repo, await prepare({}), outcomes, headSha);
+      expect(report.inline).toEqual([]);
+      expect(report.body).toEqual([]);
+    });
+  });
+
   describe("when the reviewer reports a secret where the credential detector does (NIC-1984)", () => {
     const password = ["Vq8", "zR2m", "Lw9"].join("");
     const LINE = 8;
@@ -1830,6 +2127,240 @@ describe("prepareReview and finishReview with earlier runs", () => {
     });
   });
 
+  describe("when another credential takes a closed one's place (NIC-1995)", () => {
+    // Made up, and joined from parts so this file holds none.
+    const token = (seed: number) => {
+      const letters = "q7Rw2TzK9mBv4XcN8sLd3FgH6jPy5Ua";
+      const pick = (_: unknown, i: number) => letters[(i * i * 7 + i * seed + 5) % letters.length];
+      return ["gh", "p_", ...Array.from({ length: 36 }, pick)].join("");
+    };
+    const [FIRST, SECOND] = [token(3), token(4)];
+    const PATH = "deploy/app.env";
+    let runs = 0;
+    type Options = Parameters<typeof finishReview>[4];
+    type Known = NonNullable<NonNullable<Options>["closed"]>[number];
+
+    /** A review of a head whose env file has `lines`, with the reviewer's own `findings`. */
+    async function review(lines: string[], options: Options = {}, findings: Finding[] = []) {
+      // Another file changes each time, so the same lines can be reviewed again.
+      const files = { [PATH]: `${lines.join("\n")}\n`, "docs/run.md": `Run ${++runs}\n` };
+      headSha = await commit(files, "env");
+      const { repo, prepare } = await setUp();
+      const outcomes = [{ index: 0, findings, transcriptKeys: [] }];
+      return finishReview(repo, await prepare({}), outcomes, headSha, options);
+    }
+    /** Reviews `lines` with `entries` followed from the last review's head, as post does. */
+    async function reviewAfter(lines: string[], as: "closed" | "earlier", entries: Known[]) {
+      const from = headSha;
+      headSha = await commit({ [PATH]: `${lines.join("\n")}\n` }, "moved");
+      const { repo, prepare } = await setUp();
+      await repo.fetchCommits([from]);
+      const refs = entries.map((entry) => ({ path: PATH, line: entry.finding.line }));
+      const places = await trackLines(repo, from, headSha, refs);
+      const followed = entries.map((entry, i) => {
+        const line = places[i]?.line;
+        return line === undefined ? gone(entry) : at(entry, line);
+      });
+      const outcomes = [{ index: 0, findings: [], transcriptKeys: [] }];
+      return finishReview(repo, await prepare({}), outcomes, headSha, { [as]: followed });
+    }
+    const linesOf = (report: Awaited<ReturnType<typeof review>>) =>
+      report.posted.map((entry) => entry.finding.line);
+    /** The first review's finding, as recorded: only its title says what raised it. */
+    async function first(lines: string[]): Promise<Known> {
+      const [entry] = (await review(lines)).posted;
+      if (entry === undefined) throw new Error("nothing raised");
+      return { ...entry, finding: { ...entry.finding, evidence: entry.finding.title } };
+    }
+    /** The fingerprint without an unquoted token in it. */
+    const plainPrint = (lines: string[], { finding: { line, title } }: Known) =>
+      fingerprint({
+        ruleCategory: "secrets",
+        path: PATH,
+        title,
+        code: citedCode(lines, line),
+        occurrence: codeOccurrence(lines, line),
+      });
+    const at = (entry: Known, line: number): Known => ({
+      ...entry,
+      finding: { ...entry.finding, line },
+    });
+    const gone = (entry: Known): Known => ({ ...entry, followed: false });
+
+    it.each([
+      ["an env file", (value: string) => ["MODE=live", `API_TOKEN=${value}`, "PORT=80"], 2],
+      ["YAML", (value: string) => ["env:", `  api_token: ${value}`, "  port: 80"], 2],
+      ["a comment", (value: string) => ["MODE=live", `PORT=80 # ${value}`, "HOST=a"], 2],
+    ])("raises a different token on the same line of %s", async (_name, file, line) => {
+      const closed = await first(file(FIRST));
+      const replaced = await review(file(SECOND), { closed: [gone(closed)] });
+      expect(linesOf(replaced)).toEqual([line]);
+      expect(JSON.stringify(replaced)).not.toContain(SECOND);
+
+      // The same one, moved and re-indented so its line can't be followed.
+      const [before = "", cited = "", after = ""] = file(FIRST);
+      const moved = ["", "", before, `    ${cited}`, after];
+      expect(linesOf(await review(moved, { closed: [gone(closed)] }))).toEqual([]);
+    });
+
+    it("raises a different token on a similar line added above", async () => {
+      const lines = ["MODE=live", `API_TOKEN=${FIRST}`, "PORT=80"];
+      const closed = await first(lines);
+      const added = ["MODE=live", `OLD_TOKEN=${SECOND}`, "PORT=80", ...lines];
+      expect(linesOf(await review(added, { closed: [at(closed, 5)] }))).toEqual([2]);
+    });
+
+    const [A, B] = [`export A_TOKEN=${FIRST}`, `export B_TOKEN=${SECOND}`];
+    const MODE = "export MODE=live";
+    it.each([
+      ["two swapped", [A, B], [B, A]],
+      ["one re-indented where the other was removed", [A, B], ["if true; then", `  ${B}`, "fi"]],
+      ["one moved below a new similar line", [A, "", "PORT=80"], ["", "PORT=80", MODE, A]],
+      ["one re-indented under a new similar line", [A], ["if true; then", `  ${MODE}`, `  ${A}`]],
+    ])("doesn't raise closed ones again: %s", async (_name, before, after) => {
+      const closed = (await review(before)).posted;
+      expect(closed).toHaveLength(before.filter((line) => [A, B].includes(line)).length);
+      expect(linesOf(await reviewAfter(after, "closed", closed))).toEqual([]);
+    });
+
+    // NIC-2081: lines this short used to be fingerprinted with their neighbours.
+    describe.each([
+      ["unquoted", (value: string) => `API_KEY=${value}`],
+      ["quoted", (value: string) => `API_KEY="${value}"`],
+      ["YAML", (value: string) => `api_key: ${value}`],
+    ])("on a short line, %s", (_kind, line) => {
+      it.each([
+        ["moved", [line(FIRST), "HOST=a", "PORT=80"], ["HOST=a", "PORT=80", line(FIRST)]],
+        [
+          "re-indented",
+          ["HOST=a", line(FIRST), "PORT=80"],
+          ["if true; then", `  ${line(FIRST)}`, "fi"],
+        ],
+        // A neighbour's name that's in the title too: names in the cited code aren't key nouns.
+        [
+          "moved beside a name in its title",
+          [line(FIRST), "HOST=a", "PORT=80"],
+          ["HOST=a", "PORT=80", "commits=5", line(FIRST), "token=no"],
+        ],
+      ])("doesn't raise a closed one again: %s", async (_name, before, after) => {
+        const closed = (await review(before)).posted;
+        expect(closed).toHaveLength(1);
+        expect(linesOf(await reviewAfter(after, "closed", closed))).toEqual([]);
+      });
+
+      it("keeps two on neighbouring lines apart, and still raises a different one", async () => {
+        const report = await review([line(FIRST), line(SECOND)]);
+        expect(linesOf(report)).toEqual([1, 2]);
+        const one = report.posted[0] as Known;
+        // The first is closed: the second is still raised, wherever both move.
+        const swapped = await reviewAfter(["", line(SECOND), line(FIRST)], "closed", [one]);
+        expect(linesOf(swapped)).toEqual([2]);
+        const alone = await review([`  ${line(SECOND)}`], { closed: [gone(one)] });
+        expect(linesOf(alone)).toEqual([1]);
+      });
+
+      it("raises the same token on two similar lines twice", async () => {
+        const report = await review([line(FIRST), "HOST=a", line(FIRST)]);
+        expect(linesOf(report)).toEqual([1, 3]);
+        expect(new Set(report.posted.map((entry) => entry.fingerprint)).size).toBe(2);
+      });
+    });
+
+    it("still fingerprints a short line with no token with its neighbours", async () => {
+      const password = ["Vq8", "zR2m", "Lw9"].join("");
+      const url = `postgres://app:${password}@db.corp.net/app`;
+      const start = await first(["HOST=a", url, "PORT=80"]);
+      const masked = ["HOST=a", url.replace(password, ""), "PORT=80"];
+      expect(citedCode(masked, 2)).toHaveLength(3);
+      expect(start.fingerprint).toBe(plainPrint(masked, start));
+    });
+
+    it("raises an outdated one under its own fingerprint below a new similar line", async () => {
+      const entry = await first([A]);
+      const back = await review([MODE, "", `  ${A}`], { outdated: [gone(entry)] });
+      expect(back.posted.map((posted) => posted.fingerprint)).toEqual([entry.fingerprint]);
+      expect(back.decision.counts).toMatchObject({ blocking: 1 });
+    });
+
+    it("raises the same token on two similar lines twice", async () => {
+      const report = await review([A, B, `export C_TOKEN=${FIRST}`]);
+      expect(linesOf(report)).toEqual([1, 2, 3]);
+      expect(new Set(report.posted.map((entry) => entry.fingerprint)).size).toBe(3);
+    });
+
+    it("matches a reviewer's finding that has a range and the detector's opening words", async () => {
+      const own = (line: number) =>
+        finding({
+          rule_category: "secrets",
+          path: PATH,
+          line,
+          start_line: line - 1,
+          title: "This line commits a live login",
+          evidence: MODE,
+        });
+      const start = await review([MODE, A], {}, [own(2)]);
+      const entry = start.posted.find((posted) => posted.finding.title === own(2).title) as Known;
+      const earlier = [at({ ...entry, finding: own(4) }, 4)];
+      const report = await review([MODE, B, MODE, A], { earlier }, [own(4)]);
+      expect(report.posted.map((posted) => posted.finding.title)).not.toContain(own(4).title);
+    });
+
+    it("raises an outdated one again under its own fingerprint when its line comes back", async () => {
+      const lines = ["MODE=live", `API_TOKEN=${FIRST}`, "PORT=80"];
+      const entry = await first(lines);
+      const outdated = [gone(entry)];
+      const removed = await review(["MODE=live", "PORT=80"], { outdated });
+      expect(removed.posted).toEqual([]);
+      expect(removed.decision.counts).toMatchObject({ blocking: 1 });
+
+      // Its line can't be followed: the same fingerprint, which the store reopens, counted once.
+      const back = await review(["", ...lines.map((line) => `  ${line}`)], { outdated });
+      expect(back.posted.map((posted) => posted.fingerprint)).toEqual([entry.fingerprint]);
+      expect(back.decision.counts).toMatchObject({ blocking: 1 });
+
+      // Its line is followed: it's open again, so nothing is posted.
+      const followed = await review(lines, { earlier: [entry] });
+      expect(followed.posted).toEqual([]);
+      expect(followed.reraised).toEqual([entry.fingerprint]);
+    });
+
+    it("leaves the fingerprints of quoted tokens and URL passwords as they were", async () => {
+      const url = (password: string) => `URL=postgres://app:${password}@db.corp.net/app`;
+      for (const line of [
+        `export API_TOKEN="${FIRST}"`,
+        url(["Vq8", "zR2m", "Lw9"].join("")),
+        url(FIRST),
+      ]) {
+        const lines = ["MODE=live", line, "PORT=80"];
+        const [masked, start] = [line.replace(/(:\/\/app:).*@/, "$1@"), await first(lines)];
+        expect(start.fingerprint).toBe(plainPrint(["MODE=live", masked, "PORT=80"], start));
+      }
+    });
+
+    it("leaves the reviewer's own fingerprints as they were", async () => {
+      const lines = ["MODE=live", `API_TOKEN=${FIRST}`, "PORT=80"];
+      const own = finding({
+        rule_category: "secrets",
+        path: PATH,
+        line: 2,
+        start_line: 1,
+        title: "Token in the env file",
+        evidence: "MODE=live",
+      });
+      const report = await review(lines, {}, [own]);
+      const entry = report.posted.find((posted) => posted.finding.title === own.title);
+      expect(entry?.fingerprint).toBe(
+        fingerprint({
+          ruleCategory: "secrets",
+          path: PATH,
+          title: own.title,
+          code: citedCode(lines, 2, 1),
+          occurrence: 0,
+        }),
+      );
+    });
+  });
+
   it("says in the summary when a resolved thread still counts", async () => {
     const { repo, prepare } = await setUp();
     const prepared = await prepare({});
@@ -1884,6 +2415,54 @@ describe("prepareReview and finishReview with earlier runs", () => {
     expect(prompt).not.toContain("WALKTHROUGH");
     expect(prompt).not.toContain("Fixes it");
     expect(prompt).not.toContain("Math");
+  });
+
+  // NIC-1658: a title's code spans are raw in the summary, so they can look like our own HTML.
+  it("keeps the rest of our summary when a finding's title names an HTML comment", async () => {
+    const { repo, prepare } = await setUp();
+    const prepared = await prepare({});
+    const titles = ["Strips from `<!--` on", "Ends at `</details>`", "Loop skips the last item"];
+    const outcome = {
+      index: 0,
+      findings: titles.map((title, i) =>
+        finding({
+          title,
+          line: i + 2,
+          evidence: ["let sum = 0;", LOOP, "sum += items[i].price;"][i] ?? "",
+        }),
+      ),
+      transcriptKeys: [],
+    };
+    const { summary } = await finishReview(repo, prepared, [outcome], headSha, {
+      walkthrough: {
+        summary: "WALKTHROUGH-MARKER",
+        groups: [{ area: "Math", files: ["src/total.ts"], change: "Fixes it." }],
+      },
+    });
+    for (const title of titles) expect(summary).toContain(title);
+    const comment: PullComment = {
+      author: "moose-bot[bot]",
+      body: `${summary}\n\n<!-- lgtmoose:summary:1 -->`,
+    };
+    const promptFor = async (own: PrepareOptions) => {
+      const later = await prepareReview(
+        { github: { pull: async () => pull(), comments: async () => [comment] }, progress() {} },
+        OPTIONS.target,
+        repo,
+        pull(),
+        own,
+      );
+      expect(later.comments).toEqual([comment]);
+      return later.jobs[0]?.prompt ?? "";
+    };
+    const prompt = await promptFor({ ownLogin: "moose-bot[bot]" });
+    for (const title of titles) expect(prompt).toContain(title);
+    expect(prompt).not.toContain("WALKTHROUGH-MARKER");
+    expect(prompt).not.toContain("lgtmoose:summary");
+    // Another bot's comment, or one whose App isn't known, is trimmed as any bot's.
+    for (const own of [{}, { ownLogin: "other[bot]" }]) {
+      expect(await promptFor(own)).not.toContain(titles[2]);
+    }
   });
 
   it("counts open blocking verify findings as blocking, and says why (NIC-1380)", async () => {

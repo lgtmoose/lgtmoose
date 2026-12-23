@@ -80,7 +80,8 @@ jobs:
 
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # About 7 minutes with most tasks cached, and over 10 with a cold cache.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
         with:

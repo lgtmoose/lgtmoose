@@ -8,7 +8,6 @@
  * are in `@lgtmoose/verify-environments/testing`.
  */
 export { DotEnvError, parseDotEnv } from "./dotenv.js";
-export { CLI_CREDENTIALS_HINT, isScheduledForDeletion } from "./aws-errors.js";
 export {
   VERIFY_RECOVERY_DAYS,
   awsVerifyEnvStore,

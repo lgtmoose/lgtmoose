@@ -12,6 +12,7 @@ import {
   batchInputSchema,
   outsideDiffCandidate,
   runKeys,
+  verifierComments,
   type BatchInput,
   type BatchOutcome,
   type PreparedReview,
@@ -21,6 +22,8 @@ import {
   VERIFIER_TIER,
   buildVerifierPrompt,
   codeExcerpt,
+  directoryConventionsFor,
+  scopedConventionsFor,
   hunkExcerpt,
   type CodeExcerpt,
   selectRulePacks,
@@ -162,7 +165,10 @@ export function applyVerification(
   };
 }
 
-/** The highest batch index already used, so verifier batches follow the others. */
+/**
+ * The index after the highest one already used, so verifier batches follow the others. One
+ * reserved for a batch prepare then left out counts too: the spend row still lists it.
+ */
 function nextIndex(manifest: RunManifest): number {
   const used = [
     ...manifest.review.jobs.map((job) => job.index),
@@ -177,6 +183,7 @@ function nextIndex(manifest: RunManifest): number {
     ...(manifest.recheck === undefined ? [] : [manifest.recheck.index]),
     ...(manifest.verifyPlan?.index === undefined ? [] : [manifest.verifyPlan.index]),
     ...(manifest.walkthrough === undefined ? [] : [manifest.walkthrough.index]),
+    ...(manifest.authorBudgetLeftOut ?? []),
   ];
   return Math.max(-1, ...used) + 1;
 }
@@ -359,6 +366,10 @@ export async function planVerification(
   const byPath = new Map(prepared.plan.files.map((planned) => [planned.file.path, planned.file]));
   const outside = await outsideDiffExcerpts(deps, manifest, findings);
   const selected = await selectRulePacks(prepared.config.rulepacks);
+  // This step has no checkout, so the repository's own rules are the ones prepare read at the
+  // PR's base. Undefined on a run prepared before they were stored.
+  const { repoRules } = prepared;
+  const rulePacks = [...selected.packs, ...(repoRules?.rulePacks ?? [])];
   const pr = {
     title: prepared.pr.title,
     body: prepared.pr.body,
@@ -366,12 +377,7 @@ export async function planVerification(
     baseRef: prepared.pr.baseRef,
     headRef: prepared.pr.headRef,
   };
-  const comments = prepared.comments.slice(0, 40).map((comment) => ({
-    author: comment.author,
-    body: comment.body.slice(0, 2000),
-    ...(comment.path === undefined ? {} : { path: comment.path }),
-    ...(comment.line === undefined ? {} : { line: comment.line }),
-  }));
+  const comments = verifierComments(prepared);
   const files = prepared.plan.files.map((planned) => ({
     file: planned.file,
     depth: planned.depth,
@@ -383,11 +389,24 @@ export async function planVerification(
       verification.skipped += 1;
       continue;
     }
+    // The path is the model's, so only a file under review is looked up.
+    const cited = targets.map((target) => target.finding.path).filter((path) => byPath.has(path));
     const prompt = buildVerifierPrompt({
       pr,
       comments,
-      conventions: [],
-      rulePacks: selected.packs,
+      conventions: repoRules?.conventions,
+      ...(repoRules === undefined
+        ? {}
+        : {
+            directoryConventions: directoryConventionsFor(
+              repoRules.directoryConventions,
+              cited,
+              repoRules.conventions,
+            ),
+            scopedConventions: scopedConventionsFor(repoRules.scopedConventions ?? [], cited),
+            someScoped: (repoRules.scopedConventions ?? []).length > 0,
+          }),
+      rulePacks,
       files,
       targets: targets.map((target) => {
         const file = byPath.get(target.finding.path);

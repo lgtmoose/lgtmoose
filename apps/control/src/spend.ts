@@ -547,6 +547,32 @@ export async function runCost(
   return costs.reduce((sum, cost) => sum + cost, 0);
 }
 
+/**
+ * What a run settles at: the whole cost, and its review batches' share apart (NIC-1672). A review
+ * batch's estimate is averaged from the share, so the cheap fast-tier batches don't pull it down;
+ * the caps count the whole. `batches` are the ones the deployment paid for, so a run on its PR
+ * author's own credentials adds nothing to either.
+ */
+export async function settledCost(
+  store: Pick<ArtifactStore, "getText">,
+  runId: string,
+  batches: readonly DispatchedBatch[],
+  reviewIndices: ReadonlySet<unknown>,
+  budgets: Budgets,
+  missingUsd?: number,
+): Promise<{ costUsd: number; review: { costUsd: number; batches: number } }> {
+  const reviewed = batches.filter((batch) => reviewIndices.has(batch.index));
+  const others = batches.filter((batch) => !reviewIndices.has(batch.index));
+  const [reviewUsd, othersUsd] = await Promise.all([
+    runCost(store, runId, reviewed, budgets, missingUsd),
+    runCost(store, runId, others, budgets, missingUsd),
+  ]);
+  return {
+    costUsd: reviewUsd + othersUsd,
+    review: { costUsd: reviewUsd, batches: reviewed.length },
+  };
+}
+
 /** The thresholds that alert, as a share of a monthly cap. */
 export const ALERT_THRESHOLDS = [0.5, 0.8, 1] as const;
 
@@ -770,11 +796,35 @@ export function authorOnlyBatches(manifest: unknown): Set<number> {
 }
 
 /**
+ * The batches prepare reserved and then left out for the author's budget
+ * (`RunManifest.authorBudgetLeftOut`, NIC-1671). Read as stored: malformed counts as none.
+ */
+function leftOutBatches(manifest: Record<string, unknown> | undefined): ReadonlySet<unknown> {
+  const indices = manifest?.authorBudgetLeftOut;
+  return new Set<unknown>(Array.isArray(indices) ? indices : []);
+}
+
+/**
+ * The run's review batches (`RunManifest.review.jobs`). Read as stored: undefined when the
+ * manifest is missing or malformed, and nothing says which batches were the review's.
+ */
+function reviewBatches(
+  manifest: Record<string, unknown> | undefined,
+): ReadonlySet<unknown> | undefined {
+  const jobs = (manifest?.review as { jobs?: unknown } | null | undefined)?.jobs;
+  if (!Array.isArray(jobs)) return undefined;
+  return new Set((jobs as ({ index?: unknown } | null)[]).map((job) => job?.index));
+}
+
+/**
  * Settles reservations the post step never did (NIC-1079): runs a newer push stopped, and runs
  * that failed after their batches ran. Each is priced from its batches' outputs as post would,
  * with a batch that left no output kept at the run's estimate, so the ledger comes to what was
- * spent. Until then a reservation counts at its estimate. Runs from the reconciler; a failure
- * is logged, never thrown, and the rest wait for the next run. Returns how many it settled.
+ * spent. A batch prepare left out after reserving it (`leftOutBatches`) never ran: it's nothing.
+ * Until then a reservation counts at its estimate. The review batches' share is settled apart, as
+ * post does (`settledCost`), unless the manifest can't say which they were. Runs from the
+ * reconciler; a failure is logged, never thrown, and the rest wait for the next run. Returns how
+ * many it settled.
  */
 export async function settleStaleSpend(
   spend: {
@@ -799,7 +849,9 @@ export async function settleStaleSpend(
         const manifest = await recordedManifest(artifacts, run.runId);
         const firstShared = firstSharedOf(manifest) ?? spend.firstShared;
         const authorOnly = authorOnlyBatches(manifest);
-        for (const batch of run.dispatched) {
+        const leftOut = leftOutBatches(manifest);
+        const dispatched = run.dispatched.filter((batch) => !leftOut.has(batch.index));
+        for (const batch of dispatched) {
           const attempts = await readAttempts(
             (key) => artifacts.getText(key),
             run.runId,
@@ -810,12 +862,24 @@ export async function settleStaleSpend(
           const replaced = deploymentReplacedUsage(attempts);
           ours.push(replaced.length === 0 ? batch : { ...batch, replaced });
         }
-        const personal = run.dispatched.length - ours.length;
-        let costUsd: number;
-        if (run.dispatched.length === 0) costUsd = run.costUsd;
-        else if (ours.length === 0) costUsd = 0;
-        else costUsd = await runCost(artifacts, run.runId, ours, spend.budgets, perBatch);
-        await spend.store.settle(run.runId, costUsd);
+        const personal = dispatched.length - ours.length;
+        const reviews = reviewBatches(manifest);
+        let { costUsd } = run;
+        let review: { costUsd: number; batches: number } | undefined;
+        if (run.dispatched.length > 0) {
+          const cost = await settledCost(
+            artifacts,
+            run.runId,
+            ours,
+            reviews ?? new Set(),
+            spend.budgets,
+            perBatch,
+          );
+          costUsd = cost.costUsd;
+          // With nothing the deployment paid for, no review batch was its own either.
+          if (reviews !== undefined || ours.length === 0) review = cost.review;
+        }
+        await spend.store.settle(run.runId, costUsd, review);
         settled += 1;
         log("spend settled without a post", {
           runId: run.runId,

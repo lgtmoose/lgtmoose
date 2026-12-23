@@ -20,6 +20,7 @@ import {
   isMoneyOrSecurity,
   judgementSchema,
   mergeSameIssue,
+  normalizeCode,
   placeText,
   recheckOutputSchema,
   reviewerOutputSchema,
@@ -94,12 +95,16 @@ import {
   verificationNotice,
   placeFindings,
   relatedCodeIn,
-  readConventionFilesAt,
   readDirectoryConventionsAt,
+  readReviewConventionsAt,
+  scopedConventionsFor,
   verifyPlanAnswerSchema,
+  type ConventionFile,
   type GeneratedChange,
   type PromptLearning,
   type PullRequestComment,
+  type RelatedCode,
+  type RulePack,
 } from "@lgtmoose/roles";
 import { screenPlannedScenarios, type PlannedScenarios } from "@lgtmoose/verify-scenarios";
 import {
@@ -110,6 +115,7 @@ import {
   renderGuardedHeld,
   renderHeld,
   renderSummary,
+  trimOwnComment,
   type HumanApprovalMatch,
   type MoneyReason,
   type ProviderUsage,
@@ -134,11 +140,14 @@ import { humanApprovalMatch } from "./human-approval.js";
 import type { PullComment, PullReader, PullRequest, PullTarget } from "./pull.js";
 import { reviewerMisses, type OtherReviewerFinding, type ReviewerMiss } from "./other-reviewers.js";
 import { relatedCodeByBatch } from "./related-code.js";
+import { REPO_CONFIG_PATH, checkChangedConfig, configFindingProblems } from "./config-check.js";
 import {
   detectSecrets,
+  isDetectorFinding,
   MAX_SECRET_FINDINGS,
   maskUrlPasswords,
   SECRETS_CATEGORY,
+  unquotedTokens,
 } from "./secrets.js";
 
 /** Everything a dry run touches outside its own process. Tests pass fakes. */
@@ -178,10 +187,10 @@ export interface ReviewOptions {
   verifier?: { harness: Harness; model: string; thinkingTokens?: number; timeoutMs?: number };
   /**
    * Set, a full review also writes the walkthrough (NIC-1641, `wantsWalkthrough`), as the
-   * workflow does. The dry run sets it; the evals don't, so their findings and cost are the
-   * review's alone.
+   * workflow does, on this `model`: a harness ignores a run's tier, so name a fast one. The dry
+   * run sets it; the evals don't, so their findings and cost are the review's alone.
    */
-  walkthrough?: true;
+  walkthrough?: { model: string };
 }
 
 export interface BatchReport {
@@ -236,12 +245,18 @@ export interface ReviewReport {
    */
   complete: boolean;
   batches: BatchReport[];
+  /**
+   * What the walkthrough's run used (`runReview` with `ReviewOptions.walkthrough`), apart from the
+   * batches'. Undefined when it didn't run, failed or reported none.
+   */
+  walkthroughUsage?: HarnessUsage;
   plan: { reviewed: number; skipped: number };
   /** The summary comment that would be posted. */
   summary: string;
   /**
    * The summary's first line (NIC-1639): the decision, the open findings and what the run
-   * covered, for the top of the review body.
+   * covered, for the top of the review body. When no open finding explains the decision and
+   * `held` doesn't either, it also gives `decisionReason`, as Markdown (NIC-2089).
    */
   headline: string;
   /**
@@ -254,6 +269,12 @@ export interface ReviewReport {
   held?: string;
   /** The open findings `summary` lists, by severity, for the check run's title. */
   openCounts: FindingCounts;
+  /**
+   * Why the run decided as it did, for the check run's title when no open finding explains it
+   * (NIC-1647, NIC-2089): one of the summary's reasons, in plain text, and how many others the
+   * summary gives. On a request for changes, it's what blocks. Undefined when it gives none.
+   */
+  decisionReason?: { text: string; others: number };
   /** Whether the run reviewed only what changed since the last review. */
   kind: "full" | "incremental";
   /**
@@ -411,6 +432,8 @@ export interface FinishOptions {
    * approving (`DecisionContext.fullReviewRequired`), and the summary says to ask for one.
    */
   fullReviewRequired?: boolean;
+  /** The PR is a draft now, as GitHub says at the decision (`DecisionContext.draft`). */
+  draft?: boolean;
   /**
    * The handle that works here, for the summary's pointer to the commands: the App's slug, else
    * the deployment's first alias (`SummaryInput.commandHandle`).
@@ -590,19 +613,22 @@ function namedCheckParts(checks: readonly SettledCheck[] | undefined): {
   shouldFix: number;
   rows: readonly SettledCheck[];
   reasons: string[];
+  /** The first of `reasons` that blocks the merge, if any does. */
+  blockingReason: string | undefined;
 } {
   const rows = checks ?? [];
-  const reasons = rows.flatMap((check) => {
-    if (check.effect === "none") return [];
+  const reasonOf = (check: SettledCheck) => {
     const how = check.result === "fail" ? "failed" : "was inconclusive";
     const counts = check.effect === "blocking" ? "which blocks the merge" : "which is a should-fix";
-    return [`check ${check.name} ${how}, ${counts} (see Checks)`];
-  });
+    return `check ${check.name} ${how}, ${counts} (see Checks)`;
+  };
+  const blocking = rows.filter((check) => check.effect === "blocking");
   return {
-    blocking: rows.filter((check) => check.effect === "blocking").length,
+    blocking: blocking.length,
     shouldFix: rows.filter((check) => check.effect === "should_fix").length,
     rows,
-    reasons,
+    reasons: rows.filter((check) => check.effect !== "none").map(reasonOf),
+    blockingReason: blocking[0] === undefined ? undefined : reasonOf(blocking[0]),
   };
 }
 
@@ -611,6 +637,25 @@ export type PrFile = Pick<FileDiff, "path" | "oldPath" | "status" | "submodule">
   oldBlob?: string | undefined;
   newBlob?: string | undefined;
 };
+
+/** A repository's own rules as read at the PR's base, within their limits. Untrusted text. */
+export interface RepoRules {
+  /** The files every batch gets (`readReviewConventionsAt`). */
+  conventions: ConventionFile[];
+  /**
+   * The directory files any batch got, and those above the carried findings' files, once each
+   * (`readDirectoryConventionsAt`). `directoryConventionsFor` picks the ones for a file.
+   */
+  directoryConventions: ConventionFile[];
+  /**
+   * The files whose front matter names globs, when a file under review matches them.
+   * `scopedConventionsFor` picks the ones for a file. Undefined in runs prepared before it was
+   * added: those have them in `conventions`.
+   */
+  scopedConventions?: ConventionFile[];
+  /** Its own rule packs (`./rules/*.md`), without the built-in and private ones. */
+  rulePacks: RulePack[];
+}
 
 /**
  * Everything the review knows once the PR is cloned and planned, before any model runs. It's
@@ -621,6 +666,8 @@ export interface PreparedReview {
   target: PullTarget;
   pr: PullRequest;
   comments: PullComment[];
+  /** The App's bot login (`PrepareOptions.ownLogin`), when prepare knew it. */
+  ownLogin?: string;
   config: RepoConfig;
   /** The PR's merge base, from `reviewDiff`. */
   mergeBase: string;
@@ -642,6 +689,11 @@ export interface PreparedReview {
   conventionFilesCopies?: string[];
   /** Rule-pack entries or rules left out, and why (see `selectRulePacks`). */
   rulePackProblems?: string[];
+  /**
+   * The repository's own rules the reviewer had, for the verifier step, which has no checkout
+   * (NIC-2073). Undefined in runs prepared before it was added: not known, rather than none.
+   */
+  repoRules?: RepoRules;
   /** One entry per planned batch, in order. */
   jobs: BatchJob[];
   /**
@@ -787,8 +839,15 @@ export interface PrepareOptions {
    * still count for duplicate checks.
    */
   hiddenThreads?: ReadonlySet<number>;
+  /** False for a run that drops the review batches: finds no related code for their prompts. */
+  relatedCode?: boolean;
   /** Org-level default rule pack IDs applied when `.lgtmoose.yaml` omits `rulepacks`. */
   defaultRulepacks?: readonly string[];
+  /**
+   * The App's bot login, `<slug>[bot]`: its comments are ours, and are trimmed as such
+   * (`trimOwnComment`). Left out, ours are trimmed as any bot's.
+   */
+  ownLogin?: string;
 }
 
 /** What one batch's reviewer run returned. Findings are placed and checked in `finishReview`. */
@@ -823,6 +882,7 @@ type HoldSaidElsewhere = "incomplete" | "full_review_required" | "human_approval
 const HOLD_TEXT: Record<Exclude<HoldReason, HoldSaidElsewhere>, string> = {
   prompt_injection: "a prompt-injection attempt was flagged",
   approve_disabled: "approvals are turned off (gate.approve: false)",
+  draft: "LGTMoose never approves a draft, and decides again once it's marked ready for review",
 };
 
 /** Why a hit outside the diff held approval, for the summary. Logins are shown only if valid. */
@@ -1031,11 +1091,21 @@ function lineReader(
 const OWN_AGENT_PROMPT = "<details>\n<summary>🤖 Prompt for AI agents</summary>";
 
 /**
+ * A comment's body, trimmed as LGTMoose's own when its author is `ownLogin`: GitHub lets nobody
+ * else post under an App's `<slug>[bot]`. Undefined when it isn't ours, or that isn't known.
+ */
+function ownCommentBody(comment: PullComment, ownLogin: string | undefined): string | undefined {
+  const ours = ownLogin !== undefined && comment.author.toLowerCase() === ownLogin.toLowerCase();
+  return ours ? trimOwnComment(comment.body) : undefined;
+}
+
+/**
  * A bot comment's finding is the sentence before its collapsible detail. The `<details>` block
  * and HTML comments are the same text on every batch and are most of a busy PR's prompt, so
- * they are dropped before the length cut. A person's comment is left as they wrote it. Our own
- * prompt for AI agents is always last in its comment and quotes the finding's text, which can
- * hold a `</details>` of its own, so everything from its opening line on is dropped first.
+ * they are dropped before the length cut. A person's comment is left as they wrote it. The
+ * prompt for AI agents of another LGTMoose, or of ours when `ownLogin` isn't known, is always
+ * last in its comment and quotes the finding's text, which can hold a `</details>` of its own,
+ * so everything from its opening line on is dropped first.
  */
 function trimBotCommentBody(author: string, body: string): string {
   if (!author.endsWith("[bot]")) return body;
@@ -1046,10 +1116,15 @@ function trimBotCommentBody(author: string, body: string): string {
     .trim();
 }
 
-function contextComments(comments: readonly PullComment[]): PullRequestComment[] {
+function contextComments(
+  comments: readonly PullComment[],
+  ownLogin: string | undefined,
+): PullRequestComment[] {
   const kept: PullRequestComment[] = [];
   for (const comment of comments) {
-    const body = trimBotCommentBody(comment.author, comment.body).slice(0, COMMENT_BODY_LIMIT);
+    const body = (
+      ownCommentBody(comment, ownLogin) ?? trimBotCommentBody(comment.author, comment.body)
+    ).slice(0, COMMENT_BODY_LIMIT);
     if (body.trim() === "") continue;
     kept.push({
       author: comment.author,
@@ -1059,6 +1134,22 @@ function contextComments(comments: readonly PullComment[]): PullRequestComment[]
     });
   }
   return kept;
+}
+
+/**
+ * The PR's comments as the verifier gets them: the first 40, each cut to 2,000 characters. Our own
+ * lose their prompt for AI agents and the rest `trimOwnComment` drops first (NIC-1654); anyone
+ * else's, a bot's included, is as they wrote it, since it may answer a finding.
+ */
+export function verifierComments(
+  prepared: Pick<PreparedReview, "comments" | "ownLogin">,
+): PullRequestComment[] {
+  return prepared.comments.slice(0, 40).map((comment) => ({
+    author: comment.author,
+    body: (ownCommentBody(comment, prepared.ownLogin) ?? comment.body).slice(0, 2000),
+    ...(comment.path === undefined ? {} : { path: comment.path }),
+    ...(comment.line === undefined ? {} : { line: comment.line }),
+  }));
 }
 
 /** General comments, plus inline comments on one of the batch's paths (its name or its old one). */
@@ -1410,9 +1501,12 @@ export async function prepareReview(
     scriptOutput,
   });
   const plan = planReview(files, config, { headers, generatedAttribute, scriptOutput });
-  const conventions = await readConventionFilesAt(repo, pr.baseSha, {
-    globs: config.conventions,
-  });
+  const conventions = await readReviewConventionsAt(
+    repo,
+    pr.baseSha,
+    plan.files.map((planned) => planned.file.path),
+    config.conventions,
+  );
   const selected = await selectRulePacks(config.rulepacks, { repo, baseSha: pr.baseSha });
   for (const note of [...selected.warnings, ...selected.problems]) {
     deps.progress(`Rule packs: ${note}`);
@@ -1437,6 +1531,7 @@ export async function prepareReview(
       const root = comment.inReplyTo ?? comment.id;
       return root === undefined || !hidden.has(root);
     }),
+    options.ownLogin,
   );
   const generalComments = visible.filter((comment) => comment.path === undefined);
   const inlineComments = visible.filter((comment) => comment.path !== undefined);
@@ -1450,16 +1545,20 @@ export async function prepareReview(
       baseRef: pr.baseRef,
       headRef: pr.headRef,
     },
-    conventions: conventions.files,
+    conventions: conventions.shared,
+    someScoped: conventions.scoped.length > 0,
     rulePacks,
     ...(ci.length === 0 ? {} : { ci }),
     ...(generated.length === 0 ? {} : { generated }),
   };
-  const related = await relatedCodeByBatch(
-    repo,
-    { kind: diff.kind, config, plan, done: new Set(done.keys()) },
-    (line) => deps.progress(line),
-  );
+  const related =
+    options.relatedCode === false
+      ? new Map<number, RelatedCode[]>()
+      : await relatedCodeByBatch(
+          repo,
+          { kind: diff.kind, config, plan, done: new Set(done.keys()) },
+          (line) => deps.progress(line),
+        );
   if (related.size > 0) {
     const fns = [...related.values()].reduce((sum, list) => sum + list.length, 0);
     deps.progress(`Related code to re-read: ${count(fns, "function")}.`);
@@ -1472,6 +1571,16 @@ export async function prepareReview(
   // even when another batch got it.
   const omitted = new Set(conventions.omitted);
   const copies = new Set(conventions.copies);
+  const directoryConventions = new Map<string, ConventionFile>();
+  const keepDirectoryFiles = (read: readonly ConventionFile[]) => {
+    for (const file of read) {
+      // The total limit can cut a file shorter in one batch than in another: keep the longest.
+      const kept = directoryConventions.get(file.path);
+      if (kept === undefined || kept.text.length < file.text.length) {
+        directoryConventions.set(file.path, file);
+      }
+    }
+  };
   // One batch at a time: retrieval may call an embeddings provider.
   for (const batch of plan.batches) {
     const paths = batch.files.map((planned) => planned.file.path);
@@ -1490,18 +1599,19 @@ export async function prepareReview(
       files: todo,
       ...(batchRelated === undefined ? {} : { related: batchRelated }),
     };
-    const directory = await readDirectoryConventionsAt(
-      repo,
-      pr.baseSha,
-      todo.map((planned) => planned.file.path),
-      { globs: config.conventions, root: conventions.files },
-    );
+    const todoPaths = todo.map((planned) => planned.file.path);
+    const directory = await readDirectoryConventionsAt(repo, pr.baseSha, todoPaths, {
+      globs: config.conventions,
+      root: conventions.shared,
+    });
     for (const path of directory.omitted) omitted.add(path);
     for (const path of directory.copies) copies.add(path);
+    keepDirectoryFiles(directory.files);
     const learnings = await batchLearnings(deps, reviewBatch);
     const { system, shared, prompt } = buildReviewerParts({
       ...context,
       directoryConventions: directory.files,
+      scopedConventions: scopedConventionsFor(conventions.scoped, todoPaths),
       comments: commentsForBatch(generalComments, inlineComments, reviewBatch),
       ...(learnings.length === 0 ? {} : { learnings }),
       batch: reviewBatch,
@@ -1519,6 +1629,18 @@ export async function prepareReview(
       ...(learningIds.length === 0 ? {} : { learningIds }),
       ...(mustRead.length === 0 ? {} : { mustRead }),
     });
+  }
+  // Carried findings are on files no batch reviews here, and the verifier checks them too.
+  const underReview = new Set(plan.files.map((entry) => entry.file.path));
+  for (const entry of carried) {
+    const paths = entry.findings
+      .map((finding) => finding.path)
+      .filter((path) => underReview.has(path));
+    const directory = await readDirectoryConventionsAt(repo, pr.baseSha, paths, {
+      globs: config.conventions,
+      root: conventions.shared,
+    });
+    keepDirectoryFiles(directory.files);
   }
   // Every file the PR changes is skipped, and some are generated (NIC-1768): one batch with no
   // files searches for the code that uses those, which no batch would check otherwise. Its
@@ -1550,6 +1672,7 @@ export async function prepareReview(
     target,
     pr,
     comments,
+    ...(options.ownLogin === undefined ? {} : { ownLogin: options.ownLogin }),
     config,
     mergeBase: diff.mergeBase,
     files,
@@ -1565,6 +1688,12 @@ export async function prepareReview(
     conventionFilesOmitted: [...omitted],
     conventionFilesCopies: [...copies],
     rulePackProblems: selected.problems,
+    repoRules: {
+      conventions: conventions.shared,
+      directoryConventions: [...directoryConventions.values()],
+      scopedConventions: conventions.scoped,
+      rulePacks: rulePacks.filter((pack) => pack.source === "repo"),
+    },
     jobs,
     ...(reviewerSystem === undefined ? {} : { reviewerSystem }),
     ...(reviewerShared === undefined ? {} : { reviewerShared }),
@@ -2382,13 +2511,24 @@ export async function finishReview(
       (options.closed ?? []).filter((e) => e.finding.rule_category === SECRETS_CATEGORY).length,
   });
   inline.push(...secrets);
+  // The PR's own `.lgtmoose.yaml`, only checked: `config` is the base's (NIC-2112). Read as the
+  // base's is, so a symlink isn't followed.
+  const ownConfig = prepared.files.find((file) => file.path === REPO_CONFIG_PATH);
+  const ownBlob =
+    ownConfig === undefined ? undefined : await blobAt(repo, pr.headSha, REPO_CONFIG_PATH);
+  if (ownConfig !== undefined && ownBlob !== undefined) {
+    const text = (await repo.readBlobs([ownBlob])).get(ownBlob)?.toString("utf8") ?? "";
+    for (const invalid of checkChangedConfig(ownConfig, text)) {
+      (invalid.inline ? inline : body).push(invalid.finding);
+    }
+  }
 
   const statuses = batchFileStatuses(prepared, batches);
 
   // Duplicates: anything already raised on the PR, or twice in this run.
   const byPath = new Map(prepared.files.map((file) => [file.path, file]));
   const readLines = lineReader(repo, outside.contents);
-  const partsOf = async (finding: Finding) => {
+  const partsOf = async (finding: Finding, withTokens: boolean) => {
     const file = byPath.get(finding.path);
     const newBlob = file?.newBlob ?? outside.blobs.get(finding.path);
     const read = await readLines(finding.side === "LEFT" ? file?.oldBlob : newBlob);
@@ -2396,31 +2536,62 @@ export async function finishReview(
     // password in a URL never goes into a `secrets` finding's.
     const lines = finding.rule_category === SECRETS_CATEGORY ? read.map(maskUrlPasswords) : read;
     const start = finding.start_line ?? finding.line;
+    const { rule_category: ruleCategory, path, title } = finding;
+    const cited = read[finding.line - 1] ?? "";
+    const tokens = withTokens ? unquotedTokens(cited, []) : [];
+    if (tokens.length > 0) {
+      // The token tells its line apart, so the line is hashed alone, however short: its neighbours
+      // may differ where it moves to (NIC-2081). Only earlier lines with the same code and tokens
+      // count, so moving it past a similar one with another value changes nothing either.
+      const alone = (text: string) => {
+        const own = normalizeCode([maskUrlPasswords(text)]);
+        return [...own, ...unquotedTokens(text, own)];
+      };
+      const code = alone(cited);
+      const same = code.join(" ");
+      const occurrence = read
+        .slice(0, finding.line - 1)
+        .filter((text) => tokens.every((token) => text.includes(token)))
+        .filter((text) => alone(text).join(" ") === same).length;
+      const own = [maskUrlPasswords(cited)];
+      return { ...fingerprintParts({ ruleCategory, path, title, code: own }), code, occurrence };
+    }
+    // Each of the config check's findings is told apart by the bad keys it lists, wherever they are.
+    const problems = configFindingProblems(finding);
+    if (problems !== undefined) {
+      return { ...fingerprintParts({ ruleCategory, path, title, code: [] }), code: [problems] };
+    }
     return fingerprintParts({
-      ruleCategory: finding.rule_category,
-      path: finding.path,
-      title: finding.title,
+      ruleCategory,
+      path,
+      title,
       code: citedCode(lines, finding.line, start),
       occurrence: codeOccurrence(lines, finding.line, start),
     });
   };
+  // The credential detector's findings also hash an unquoted token (NIC-1995), so another one on
+  // the same line, or on a similar line above, is a new finding.
+  const recordedParts = (finding: Finding) => partsOf(finding, isDetectorFinding(finding));
   // Our earlier open findings join the duplicate check ahead of the PR's comments, and our own
   // comment on one stands for it, so a re-raise is matched to the finding itself.
   const ours = options.earlier ?? [];
   const closed = options.closed ?? [];
   // A re-raise is matched to the fingerprint it's stored under (`storedOf` maps the others).
   const storedOf = new Map<string, string>();
-  const oursKnown = await recordedKnown(ours, partsOf, storedOf);
-  const closedKnown = await recordedKnown(closed, partsOf, storedOf);
+  const oursKnown = await recordedKnown(ours, recordedParts, storedOf);
+  const closedKnown = await recordedKnown(closed, recordedParts, storedOf);
   const comments = await knownFindings(prepared.comments, byPath, readLines, [...ours, ...closed]);
   const known = [...oursKnown, ...closedKnown, ...comments];
   // NIC-1220: each place is checked against what's already on the PR before anything is merged,
   // so a known match drops that place only: the same issue's new places are still posted, merged
   // among themselves, at the most specific of them.
   const raisedHere = [...inline, ...body];
+  const fromDetector = new Set(secrets);
   const partsByFinding = new Map(
     await Promise.all(
-      raisedHere.map(async (finding) => [finding, await partsOf(finding)] as const),
+      raisedHere.map(
+        async (finding) => [finding, await partsOf(finding, fromDetector.has(finding))] as const,
+      ),
     ),
   );
   const partsFor = (finding: Finding) => partsByFinding.get(finding) as FingerprintParts;
@@ -2444,7 +2615,6 @@ export async function finishReview(
     if (detected.size >= MAX_SECRET_FINDINGS) fresh.delete(finding);
     else detected.set(placeText(finding), matched ?? fingerprint(partsFor(finding)));
   }
-  const fromDetector = new Set(secrets);
   for (const finding of fresh) {
     if (finding.rule_category !== SECRETS_CATEGORY || fromDetector.has(finding)) continue;
     const matched = detected.get(placeText(finding));
@@ -2620,11 +2790,16 @@ export async function finishReview(
       // Hits on added lines are blocking findings instead, which hold approval on their own.
       injectionFlagged: injection.text.length > 0 || ticketsInjected.length > 0,
       headMoved: latestHeadSha !== pr.headSha,
+      ...(options.draft === true ? { draft: true } : {}),
       ...(options.fullReviewRequired === true ? { fullReviewRequired: true } : {}),
       ...(humanApproval === undefined ? {} : { humanApprovalRequired: true }),
     },
     config,
   );
+  const verifyReason =
+    verifyBlocking > 0
+      ? `${verifyBlocking === 1 ? "a failed verify scenario blocks" : `${verifyBlocking} failed verify scenarios block`} the merge: raised by a verify run with verify.blocking: true, see its comment`
+      : undefined;
   const reasons = [
     ...(decision.outcome === "skipped" ? ["the PR's head moved during the run"] : []),
     ...(failedBatches > 0 ? [failedBatchesText(failedBatches, failedFiles)] : []),
@@ -2635,7 +2810,7 @@ export async function finishReview(
     waitingBatches === 0 &&
     unreviewed.length === 0 &&
     options.spendCap === undefined
-      ? ["the review of this commit was incomplete, and this run only rechecked fix claims"]
+      ? ["the review of this commit was incomplete, and this run only decided again"]
       : []),
     ...(waitingBatches > 0
       ? [
@@ -2664,17 +2839,18 @@ export async function finishReview(
         ]
       : []),
     ...checks.reasons,
-    ...(verifyBlocking > 0
-      ? [
-          `${verifyBlocking === 1 ? "a failed verify scenario blocks" : `${verifyBlocking} failed verify scenarios block`} the merge: raised by a verify run with verify.blocking: true, see its comment`,
-        ]
-      : []),
+    ...(verifyReason === undefined ? [] : [verifyReason]),
     ...((options.heldResolutions ?? 0) > 0
       ? [
           `${options.heldResolutions === 1 ? "a resolved review thread still counts" : `${options.heldResolutions} resolved review threads still count`}: a blocking or protected finding counts as resolved only when someone other than the PR's author, with write access, resolves it`,
         ]
       : []),
   ];
+  // What blocks first: a failed batch, say, comes before it in the summary but only holds approval.
+  const blockingReason =
+    decision.event === "REQUEST_CHANGES" ? (checks.blockingReason ?? verifyReason) : undefined;
+  const mainReason = blockingReason ?? reasons[0];
+  const openCounts = countFindings(open);
   const coverage = runCoverage(prepared, options);
   const summaryInput: SummaryInput = {
     headSha: pr.headSha,
@@ -2731,6 +2907,21 @@ export async function finishReview(
     maxLength: GITHUB_COMMENT_LIMIT - SUMMARY_MARKER_ROOM,
   });
 
+  const held = heldOf(
+    decision,
+    options.commandHandle,
+    prepared.ci,
+    ownOpen,
+    new Set(outdatedHeld),
+    humanApproval,
+  );
+  // The review body gives the reason itself when no open finding is what blocks or holds
+  // approval (NIC-2089). Not in `held`: post compares that to decide whether to post a review.
+  const unexplained =
+    decision.event === "REQUEST_CHANGES"
+      ? openCounts.blocking === 0
+      : decision.event === "COMMENT" && open.length === 0 && held.held === undefined;
+
   return {
     target: prepared.target,
     pr: {
@@ -2758,16 +2949,22 @@ export async function finishReview(
     batches,
     plan: { reviewed: plan.files.length, skipped: plan.skipped.length },
     summary,
-    headline: renderHeadline(summaryInput),
-    ...heldOf(
-      decision,
-      options.commandHandle,
-      prepared.ci,
-      ownOpen,
-      new Set(outdatedHeld),
-      humanApproval,
+    headline: renderHeadline(
+      summaryInput,
+      unexplained && mainReason !== undefined
+        ? { text: mainReason, others: reasons.length - 1 }
+        : undefined,
     ),
-    openCounts: countFindings(open),
+    ...held,
+    openCounts,
+    ...(mainReason === undefined
+      ? {}
+      : {
+          decisionReason: {
+            text: typeof mainReason === "string" ? mainReason : mainReason.text,
+            others: reasons.length - 1,
+          },
+        }),
     kind: prepared.kind,
     posted,
     escalated,
@@ -2934,19 +3131,17 @@ async function verifyPrepared(
       return lines.length === 0 ? undefined : codeExcerpt(lines, finding);
     }),
   );
-  const conventions = await readConventionFilesAt(repo, prepared.pr.baseSha, {
-    globs: prepared.config.conventions,
-  });
+  const conventions = await readReviewConventionsAt(
+    repo,
+    prepared.pr.baseSha,
+    prepared.plan.files.map((planned) => planned.file.path),
+    prepared.config.conventions,
+  );
   const selected = await selectRulePacks(prepared.config.rulepacks, {
     repo,
     baseSha: prepared.pr.baseSha,
   });
-  const comments = prepared.comments.slice(0, 40).map((comment) => ({
-    author: comment.author,
-    body: comment.body.slice(0, 2000),
-    ...(comment.path === undefined ? {} : { path: comment.path }),
-    ...(comment.line === undefined ? {} : { line: comment.line }),
-  }));
+  const comments = verifierComments(prepared);
   const files = prepared.plan.files.map((planned) => ({
     file: planned.file,
     depth: planned.depth,
@@ -2963,19 +3158,20 @@ async function verifyPrepared(
   for (const [index, targets] of runs.entries()) {
     const count = targets.length;
     deps.progress(`Verifying ${count} ${count === 1 ? "finding" : "findings"}…`);
-    // A finding may cite a rule from its directory's own files. Its path is the model's, so
-    // only a file under review is looked up.
-    const directory = await readDirectoryConventionsAt(
-      repo,
-      prepared.pr.baseSha,
-      targets.map((target) => target.finding.path).filter((path) => byPath.has(path)),
-      { globs: prepared.config.conventions, root: conventions.files },
-    );
+    // A finding may cite a rule from its directory's own files, or from one whose globs match its
+    // file. Its path is the model's, so only a file under review is looked up.
+    const cited = targets.map((target) => target.finding.path).filter((path) => byPath.has(path));
+    const directory = await readDirectoryConventionsAt(repo, prepared.pr.baseSha, cited, {
+      globs: prepared.config.conventions,
+      root: conventions.shared,
+    });
     const prompt = buildVerifierPrompt({
       pr,
       comments,
-      conventions: conventions.files,
+      conventions: conventions.shared,
       directoryConventions: directory.files,
+      scopedConventions: scopedConventionsFor(conventions.scoped, cited),
+      someScoped: conventions.scoped.length > 0,
       rulePacks: selected.packs,
       files,
       targets: targets.map((target) => {
@@ -3053,13 +3249,13 @@ export async function runReview(deps: ReviewDeps, options: ReviewOptions): Promi
     const prepared = await prepareReview(deps, target, repo, pr);
     // The walkthrough (NIC-1641) runs beside the review's batches; a failed one is left out.
     const walkthrough =
-      options.walkthrough === true && wantsWalkthrough(prepared)
+      options.walkthrough !== undefined && wantsWalkthrough(prepared)
         ? runWalkthrough(
             deps.harness,
             { index: prepared.jobs.length, prompt: walkthroughPrompt(prepared) },
             {
               cwd: work.dir,
-              model: options.model,
+              model: options.walkthrough.model,
               timeoutMs: Math.min(options.batchTimeoutMs, WALKTHROUGH_TIMEOUT_MS),
               runId: `${options.runId}-walkthrough`,
             },
@@ -3097,19 +3293,19 @@ export async function runReview(deps: ReviewDeps, options: ReviewOptions): Promi
           );
     const walked = await walkthrough;
     if (walked?.error !== undefined) deps.progress("The walkthrough failed; the summary has none.");
-    const host = outcomes.find((outcome) => outcome.usage !== undefined) ?? outcomes[0];
-    if (host !== undefined) addUsage(host, walked?.usage);
     const latest = await deps.github.pull(target);
-    return await finishReview(
+    const report = await finishReview(
       repo,
       verified === undefined ? prepared : { ...prepared, carried: verified.carried },
       outcomes,
       latest.headSha,
       {
+        ...(latest.draft === true ? { draft: true } : {}),
         ...(verified?.notice === undefined ? {} : { notices: [verified.notice] }),
         ...(walked?.walkthrough === undefined ? {} : { walkthrough: walked.walkthrough }),
       },
     );
+    return walked?.usage === undefined ? report : { ...report, walkthroughUsage: walked.usage };
   } finally {
     await work.remove();
   }

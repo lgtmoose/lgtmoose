@@ -519,6 +519,18 @@ describe("why a decision held (NIC-1145)", () => {
     expect(countsNote({ ...base, blocking: 1 }, outdated)).toBeDefined();
     expect(countsNote(undefined, listed)).toBeUndefined();
   });
+
+  it("counts a verify finding only when it's blocking, as the decision does (NIC-1399)", () => {
+    const verify = (severity: "blocking" | "should_fix") => [
+      { severity, source: "verify" as const },
+    ];
+    // The decision's one should-fix is a ticket gap, say: the verify finding isn't it.
+    expect(countsNote({ ...base, blocking: 0, shouldFix: 1 }, verify("should_fix"))).toBeDefined();
+    expect(
+      countsNote({ ...base, blocking: 0, shouldFix: 0 }, verify("should_fix")),
+    ).toBeUndefined();
+    expect(countsNote({ ...base, blocking: 1, shouldFix: 0 }, verify("blocking"))).toBeUndefined();
+  });
 });
 
 describe("a turned-away run's status (NIC-1221)", () => {
@@ -545,6 +557,9 @@ describe("a turned-away run's status (NIC-1221)", () => {
     );
     expect(runStatusLabel({ status: "turned_away", turnedAway: "not_a_trigger" })).toBe(
       "turned away: not a review trigger",
+    );
+    expect(runStatusLabel({ status: "turned_away", turnedAway: "full_review_done" })).toBe(
+      "turned away: full review already done",
     );
     expect(runStatusLabel({ status: "turned_away" })).toBe("turned away");
     expect(runStatusLabel({ status: "superseded" })).toBe("superseded");

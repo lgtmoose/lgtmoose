@@ -1,9 +1,8 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
-import { FEEDBACK_REPORT_KEY } from "@lgtmoose/config";
+import { FEEDBACK_REPORT_KEY, awsError, errorName } from "@lgtmoose/config";
 import { z } from "zod";
-import { awsError, errorName } from "../aws-errors.js";
 import { createStackLookup } from "../deploy/aws-cloudformation.js";
 import { GitHubRequestError, githubRequest } from "../github-request.js";
 import { configPath, loadDeployConfig, nodeFiles } from "../paths.js";

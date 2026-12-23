@@ -70,12 +70,13 @@ export type RunOutcome = "approve" | "request_changes" | "comment";
 /**
  * What kept a decision from approving, apart from findings (`decide`'s holds): the run didn't
  * review everything, something in the PR may have tried to steer the review, approving is off, or
- * the PR waits for a full review or a person's approval.
+ * the PR is a draft, or it waits for a full review or a person's approval.
  */
 export type RunHold =
   | "incomplete"
   | "prompt_injection"
   | "approve_disabled"
+  | "draft"
   | "full_review_required"
   | "human_approval_required";
 
@@ -124,6 +125,8 @@ export function outcomeLabel(decision: RunOutcome, shadow: boolean): string {
  * `credentials_reviewed_head`: a `review` or `full review` command on a head that was reviewed,
  * turned away by the gate with the comment only. `nothing_to_recheck` is a claims-only recheck
  * (NIC-1206) that found no fix claim it could check: nothing is posted for it either.
+ * `full_review_done` is the approval gate's own full review of a head that got one since it was
+ * queued (NIC-1738): nothing is posted for it either.
  */
 export const TURNED_AWAY_REASONS = [
   "trigger",
@@ -136,6 +139,7 @@ export const TURNED_AWAY_REASONS = [
   "conversation_credentials",
   "credentials_reviewed_head",
   "nothing_to_recheck",
+  "full_review_done",
 ] as const;
 export type TurnedAwayReason = (typeof TURNED_AWAY_REASONS)[number];
 
@@ -150,6 +154,7 @@ const TURNED_AWAY_WORDS: Record<TurnedAwayReason, string> = {
   conversation_credentials: "no credentials to answer replies",
   credentials_reviewed_head: "no credentials to review again",
   nothing_to_recheck: "no fix claim to recheck",
+  full_review_done: "full review already done",
 };
 
 const isTurnedAwayReason = (value: string | undefined): value is TurnedAwayReason =>
@@ -196,6 +201,8 @@ const HOLD_MEANING: Record<Exclude<RunHold, "approve_disabled">, string> = {
     "Approval is held: the review didn't finish (some files weren't reviewed), so it can't approve until a review does.",
   prompt_injection:
     "A person must look: something in this pull request may have tried to steer the review (possible prompt injection), so it won't approve.",
+  draft:
+    "Approval waits until this pull request is ready for review: LGTMoose never approves a draft. Nothing needs fixing: mark it ready, and LGTMoose decides again.",
   full_review_required:
     "Approval waits for a full review: a large pull request is approved only after a full review of its head. LGTMoose queues one automatically unless reviews are paused; if none starts, ask for a `full review`.",
   human_approval_required:
@@ -224,6 +231,7 @@ function decisionMeaning(decision: RunDecision): string[] {
   const lines: string[] = [];
   if (holds.includes("incomplete")) lines.push(HOLD_MEANING.incomplete);
   if (holds.includes("prompt_injection")) lines.push(HOLD_MEANING.prompt_injection);
+  if (holds.includes("draft")) lines.push(HOLD_MEANING.draft);
   if (holds.includes("full_review_required")) lines.push(HOLD_MEANING.full_review_required);
   if (holds.includes("human_approval_required")) lines.push(HOLD_MEANING.human_approval_required);
   if (decision.decision === "request_changes") lines.push(requested);
@@ -251,7 +259,13 @@ export function countsNote(
   listed: readonly Pick<AgentFinding, "severity" | "source" | "status">[],
 ): string | undefined {
   if (decision === undefined) return undefined;
-  const open = listed.filter((finding) => isOwnFinding(finding) && finding.status !== "outdated");
+  // The decision counts a verify finding only when it's blocking (NIC-1399).
+  const open = listed.filter(
+    (finding) =>
+      isOwnFinding(finding) &&
+      finding.status !== "outdated" &&
+      (finding.source !== "verify" || finding.severity === "blocking"),
+  );
   const of = (severity: AgentFinding["severity"]) =>
     open.filter((finding) => finding.severity === severity).length;
   const more =

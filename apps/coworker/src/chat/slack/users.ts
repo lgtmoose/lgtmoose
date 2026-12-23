@@ -31,30 +31,122 @@ export interface SlackUsers {
   get(userId: string): Promise<SlackUser | undefined>;
 }
 
+export interface SlackDirectory extends SlackUsers {
+  /**
+   * Reads the workspace's accounts in bulk when `userIds` are many, so `members` then answers from
+   * memory. A user the list doesn't hold is left for `members` to ask Slack about.
+   */
+  prefetch(userIds: readonly string[]): Promise<void>;
+  /**
+   * The users as the audience check reads them: from the bulk list too. Slack's documentation
+   * doesn't say the list has `is_email_confirmed`; without it a member counts as no known person,
+   * who may read less. So who asked is always read with `get`.
+   */
+  readonly members: SlackUsers;
+}
+
+/** Up to this many users are read one at a time with `users.info`. */
+export const MAX_SINGLE_READS = 50;
+/** Users in one page of `users.list`. Slack takes fewer than 1000 and advises 200. */
+const LIST_PAGE = 500;
+/** The most `users.list` pages one listing reads. Slack allows about 20 a minute. */
+export const MAX_LIST_PAGES = 10;
+
 /**
  * Reads users with `users.info` (NIC-1504), keeping each answer for `maxAgeMs`. A lookup that
  * fails is not kept, so the next call asks Slack again. Two calls for the same user at once share
  * one request.
+ *
+ * Slack limits `users.info` to about 100 calls a minute, so a large channel's members are read with
+ * `prefetch` first (NIC-2062). It pages `users.list` and keeps the accounts for `maxAgeMs` too, for
+ * every turn that uses this object. The worker makes one object each time it wakes, so questions
+ * minutes, or a worker, apart each list again.
  */
-export function createSlackUsers(call: SlackCall, options: SlackUsersOptions): SlackUsers {
+export function createSlackUsers(call: SlackCall, options: SlackUsersOptions): SlackDirectory {
   const now = options.now ?? Date.now;
   const kept = new Map<
     string,
     { readonly at: number; readonly user: Promise<SlackUser | undefined> }
   >();
+  /** The last finished listing, and the one being read. */
+  let listed: (Listing & { readonly at: number }) | undefined;
+  let listing: Promise<void> | undefined;
+  const isFresh = (at: number) => now() - at < options.maxAgeMs;
+  const list = async () => {
+    const at = now();
+    const read = await listUsers(call);
+    // One cut short adds to what an earlier one read, at the earlier one's age.
+    listed =
+      read.complete || listed === undefined || !isFresh(listed.at)
+        ? { at, ...read }
+        : { at: listed.at, users: new Map([...listed.users, ...read.users]), complete: false };
+  };
+  const fresh = (userId: string) => {
+    const entry = kept.get(userId);
+    return entry !== undefined && isFresh(entry.at) ? entry.user : undefined;
+  };
+  const get = (userId: string): Promise<SlackUser | undefined> => {
+    const known = fresh(userId);
+    if (known !== undefined) return known;
+    const user = lookUp(call, userId);
+    const entry = { at: now(), user };
+    kept.set(userId, entry);
+    user.catch(() => {
+      if (kept.get(userId) === entry) kept.delete(userId);
+    });
+    return user;
+  };
   return {
-    get(userId) {
-      const entry = kept.get(userId);
-      if (entry !== undefined && now() - entry.at < options.maxAgeMs) return entry.user;
-      const user = lookUp(call, userId);
-      const fresh = { at: now(), user };
-      kept.set(userId, fresh);
-      user.catch(() => {
-        if (kept.get(userId) === fresh) kept.delete(userId);
+    get,
+    members: {
+      get: (userId) => {
+        const user =
+          listed !== undefined && isFresh(listed.at) ? listed.users.get(userId) : undefined;
+        return user === undefined ? get(userId) : Promise.resolve(user);
+      },
+    },
+
+    async prefetch(userIds) {
+      if (userIds.length <= MAX_SINGLE_READS) return;
+      // Read again at half its age: one audience read, or a listing that fails, must not outlast it.
+      if (listed?.complete === true && isFresh(listed.at - options.maxAgeMs / 2)) return;
+      listing ??= list().finally(() => {
+        listing = undefined;
       });
-      return user;
+      await listing;
     },
   };
+}
+
+interface Listing {
+  readonly users: ReadonlyMap<string, SlackUser>;
+  /** False when a page failed: what was read is used, and the next prefetch lists again. */
+  readonly complete: boolean;
+}
+
+/** The accounts `users.list` holds, up to `MAX_LIST_PAGES`. It never throws. */
+async function listUsers(call: SlackCall): Promise<Listing> {
+  const users = new Map<string, SlackUser>();
+  let cursor: string | undefined;
+  for (let page = 0; page < MAX_LIST_PAGES; page += 1) {
+    let answer: { members?: unknown; response_metadata?: { next_cursor?: unknown } };
+    try {
+      answer = await call("users.list", {
+        limit: LIST_PAGE,
+        ...(cursor === undefined ? {} : { cursor }),
+      });
+    } catch {
+      return { users, complete: false };
+    }
+    if (!Array.isArray(answer.members)) return { users, complete: false };
+    for (const json of answer.members as readonly SlackUserJson[]) {
+      if (typeof json.id === "string") users.set(json.id, toSlackUser(json, json.id));
+    }
+    const next = answer.response_metadata?.next_cursor;
+    if (typeof next !== "string" || next === "") break;
+    cursor = next;
+  }
+  return { users, complete: true };
 }
 
 async function lookUp(call: SlackCall, userId: string): Promise<SlackUser | undefined> {
@@ -69,9 +161,13 @@ async function lookUp(call: SlackCall, userId: string): Promise<SlackUser | unde
   if (user === undefined || user.id !== userId) {
     throw new SlackApiError("users.info", "invalid_response");
   }
+  return toSlackUser(user, userId);
+}
+
+function toSlackUser(user: SlackUserJson, userId: string): SlackUser {
   const email = user.profile?.email;
   return {
-    id: user.id,
+    id: userId,
     teamId: typeof user.team_id === "string" ? user.team_id : undefined,
     stranger: user.is_stranger === true,
     deleted: user.deleted === true,
@@ -169,7 +265,8 @@ export interface SlackMembersOptions {
 
 /**
  * The audience check's `members` port for Slack (NIC-1426): everyone in the channel, from
- * `conversations.members`, each typed with `users.info`. It fails closed: a member Slack doesn't
+ * `conversations.members`, each typed with `users.info`, or `users.list` in a large channel
+ * (`prefetch`, NIC-2062). It fails closed: a member Slack doesn't
  * know, or one from another workspace, counts as a guest, and any failed request throws. Checking
  * at post time catches someone who joined from another organisation during the turn. Deactivated accounts can't read the
  * channel, so they are left out. In a public channel, anyone in the workspace can read it without
@@ -177,7 +274,7 @@ export interface SlackMembersOptions {
  * public channel shared across an Enterprise Grid org also gets an `anyone` with an empty
  * `workspaceId`, for the org's other workspaces (NIC-1711).
  */
-export function slackMembers(call: SlackCall, users: SlackUsers, options: SlackMembersOptions) {
+export function slackMembers(call: SlackCall, users: SlackDirectory, options: SlackMembersOptions) {
   return async (workspace: WorkspaceRef, channelId: string): Promise<ChannelMember[]> => {
     if (workspace.platform !== "slack") {
       throw new Error("Slack members asked for a workspace on another platform");
@@ -210,13 +307,14 @@ export function slackMembers(call: SlackCall, users: SlackUsers, options: SlackM
         members.push({ account: { ...workspace, workspaceId: "", userId: "" }, kind: "anyone" });
       }
     }
+    await users.prefetch(ids.filter((userId) => userId !== options.botUserId));
     for (const userId of new Set(ids)) {
       const account = { ...workspace, userId };
       if (userId === options.botUserId) {
         members.push({ account, kind: "self" });
         continue;
       }
-      const user = await users.get(userId);
+      const user = await users.members.get(userId);
       if (user?.deleted === true) continue;
       members.push({ account, kind: kindOf(user, workspace.workspaceId) });
     }

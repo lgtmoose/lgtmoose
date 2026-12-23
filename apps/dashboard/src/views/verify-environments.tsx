@@ -44,23 +44,35 @@ export async function verifyEnvironmentsOf(repo: string): Promise<VerifyEnvironm
   }
 }
 
+/** `load`'s repositories, or none when it fails: a repository can still be typed in. */
+async function orNone(load: () => Promise<string[]>): Promise<string[]> {
+  try {
+    return await load();
+  } catch (error) {
+    if (error instanceof SignedOut) throw error;
+    return [];
+  }
+}
+
 /**
- * The repositories the person can see in orgs they own (only an owner may manage them), and the
- * first one's environments. A failed repository list offers none: a repository can be typed in.
+ * The repositories to offer, and the first one's environments: the ones in `verify.repos` the
+ * person may manage (NIC-1884). When the API lists none (verify runs off, an older API), the
+ * reviewed ones in orgs they own, so the section still shows the API's reason for the first.
  */
 export async function loadVerifyEnvironments(
   ownerOrgs: readonly string[],
 ): Promise<VerifyEnvironmentsData> {
-  let seen: string[] = [];
-  try {
-    seen = (await api<{ repos: RepoSummary[] }>("/api/repos")).repos.map((each) => each.repo);
-  } catch (error) {
-    if (error instanceof SignedOut) throw error;
+  let repos = await orNone(
+    async () => (await api<{ repos: string[] }>("/api/verify/environments")).repos,
+  );
+  if (repos.length === 0) {
+    const owned = new Set(ownerOrgs.map((org) => org.toLowerCase()));
+    const seen = await orNone(async () =>
+      (await api<{ repos: RepoSummary[] }>("/api/repos")).repos.map((each) => each.repo),
+    );
+    repos = seen.filter((repo) => owned.has((repo.split("/")[0] ?? "").toLowerCase()));
   }
-  const owned = new Set(ownerOrgs.map((org) => org.toLowerCase()));
-  const repos = seen
-    .filter((repo) => owned.has((repo.split("/")[0] ?? "").toLowerCase()))
-    .sort((a, b) => a.localeCompare(b));
+  repos = [...repos].sort((a, b) => a.localeCompare(b));
   const first = repos[0];
   return first === undefined ? { repos } : { repos, view: await verifyEnvironmentsOf(first) };
 }

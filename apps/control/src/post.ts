@@ -11,6 +11,7 @@ import {
 } from "@lgtmoose/config";
 import {
   isMoneyOrSecurity,
+  plainLine,
   type Finding,
   type FindingBlocker,
   type FindingPlace,
@@ -49,7 +50,6 @@ import {
   type BatchOutcome,
   type EarlierFinding,
   type PreparedReview,
-  type PullReader,
   type PullTarget,
   type ReviewReport,
 } from "@lgtmoose/pipeline";
@@ -61,7 +61,13 @@ import {
   type MarkedReview,
   type PullRef,
 } from "@lgtmoose/poster";
-import { openFindingsText, syncStatusLabel, type ProviderUsage } from "@lgtmoose/summary";
+import {
+  clip,
+  moreReasonsText,
+  openFindingsText,
+  syncStatusLabel,
+  type ProviderUsage,
+} from "@lgtmoose/summary";
 import { z } from "zod";
 import {
   UNCHECKED_CREDENTIALS_NOTICE,
@@ -77,7 +83,7 @@ import {
   batchUsage,
   deploymentReplacedUsage,
   pricedUsage,
-  runCost,
+  settledCost,
   spendAlerts,
   type BatchUsage,
   type DispatchedBatch,
@@ -108,7 +114,7 @@ import { namedCheckReview, recordNamedCheckDecision } from "./named-checks.js";
 import { ticketReview } from "./tickets.js";
 import { verifyPlanFor, verifyPlanReply } from "./verify-plan.js";
 import type { ControlDeps, FindingRecord, RunRecord } from "./ports.js";
-import { endCheckRun, type CheckRunEnd } from "./check-run-lifecycle.js";
+import { endCheckRun, type CheckRunEnd, type PostedResult } from "./check-run-lifecycle.js";
 import {
   commandHandle,
   readManifest,
@@ -125,7 +131,7 @@ import { authorDeclineDetail, resolutionHeld, type Permission } from "./thread-p
 import { runBlockers, type RunBlocker } from "./finding-blockers.js";
 import { GraphQlError } from "./threads.js";
 import { assignReviewUnits } from "./review-units.js";
-import { fullReviewRequired, isLargePr } from "./full-before-approval.js";
+import { approvalStands, fullReviewRequired, isLargePr } from "./full-before-approval.js";
 import { emitRunTimingMetrics } from "./scheduler-metrics.js";
 import { relinkFindings } from "./relink.js";
 
@@ -412,12 +418,37 @@ export interface PostOutput {
   reviewed: boolean;
 }
 
-/** The check run's title, before the open findings' counts (`checkTitle`). */
+/** The check run's title, before the open findings' counts or the reason (`checkTitle`). */
 const CHECK_TITLE: Record<ReviewEvent, string> = {
   APPROVE: "Approved",
   COMMENT: "Reviewed, not approved",
   REQUEST_CHANGES: "Changes requested",
 };
+
+/** Longest check run title GitHub takes, and the longest reason in ours. */
+const TITLE_LENGTH = 255;
+const TITLE_REASON_LENGTH = 200;
+
+/**
+ * The check run's title with a reason instead of counts (NIC-1647). A title is plain text, so
+ * the reason isn't escaped as Markdown: it's made one line and cut, and the count of other
+ * reasons always fits after it. The counts of any findings `open` follow when they fit whole
+ * (NIC-2089).
+ */
+export function reasonTitle(
+  decision: string,
+  reason: NonNullable<ReviewReport["decisionReason"]>,
+  open: ReviewReport["openCounts"] = { blocking: 0, should_fix: 0, nit: 0 },
+): string {
+  const text = clip(plainLine(reason.text), TITLE_REASON_LENGTH);
+  const title = `${decision}: ${text}${moreReasonsText(reason.others)}`;
+  if (open.blocking + open.should_fix + open.nit === 0) return title;
+  const counted = `${title} · ${openFindingsText(open)}`;
+  return counted.length <= TITLE_LENGTH ? counted : title;
+}
+
+/** The check run's title for a draft that would otherwise be approved (NIC-2113). */
+const WAITING_FOR_READY_TITLE = "Approval waits until this is ready for review";
 
 /** The check run's title for a large PR's run that waits for a full review (NIC-1643). */
 const WAITING_FOR_FULL_REVIEW_TITLE = "Approval waits for a full review";
@@ -432,6 +463,30 @@ function withoutUndefined<T extends object>(
     [K in keyof T]: Exclude<T[K], undefined>;
   };
 }
+
+/**
+ * What a run's review was posted with (or would have been, when GitHub's already said it): its
+ * decision, held sentence, and its check run's title and summary. The label is `decisionLabel`.
+ */
+const decidedSchema = z.object({
+  outcome: z.enum(["approve", "request_changes", "comment", "skipped"]),
+  event: z.enum(["APPROVE", "REQUEST_CHANGES", "COMMENT"]),
+  conclusion: z.enum(["success", "failure", "neutral", "action_required", "skipped"]).optional(),
+  holds: z.array(
+    z.enum([
+      "incomplete",
+      "prompt_injection",
+      "approve_disabled",
+      "draft",
+      "full_review_required",
+      "human_approval_required",
+    ]),
+  ),
+  counts: z.object({ blocking: z.number(), should_fix: z.number(), nit: z.number() }),
+  held: z.string().optional(),
+  title: z.string(),
+  summary: z.string(),
+});
 
 /** What the post step has posted for a run, so far. */
 interface PostProgress {
@@ -456,6 +511,18 @@ interface PostProgress {
   reviewId?: number;
   /** It posted no review: GitHub's already says what its decision does (see `post`). */
   quiet?: boolean;
+  /**
+   * Whether our earlier request for changes is still to be dismissed (NIC-1858): true when the
+   * review about to be posted clears it, false once that was tried. Missing in progress saved
+   * before it was kept.
+   */
+  owesDismissal?: boolean;
+  /**
+   * What it decided, saved with its review: a retry once the PR's head has moved can't decide
+   * again, and still owes the commit its result (NIC-2099). Missing in progress saved before it
+   * was kept.
+   */
+  decided?: z.infer<typeof decidedSchema>;
   /** Its findings are recorded: outdated, reopened, escalated and new ones. */
   findings?: boolean;
   /** What the reply judge led to is written: replies and resolved threads (`writeReplies`). */
@@ -490,6 +557,9 @@ const postProgressSchema = z.object({
   checkRunAnnotations: z.number().int().nonnegative().optional(),
   reviewId: z.number().int().positive().optional(),
   quiet: z.boolean().optional(),
+  owesDismissal: z.boolean().optional(),
+  // Unreadable (another version's), it counts as missing: the check run then never passes.
+  decided: decidedSchema.optional().catch(undefined),
   findings: z.boolean().optional(),
   replies: z.boolean().optional(),
   explanations: z.boolean().optional(),
@@ -527,6 +597,43 @@ function readProgress(text: string | undefined): PostProgress {
   const parsed = postProgressSchema.safeParse(json);
   if (!parsed.success) throw new Error("The post step's saved progress doesn't match its schema.");
   return withoutUndefined(parsed.data);
+}
+
+/**
+ * What the check run of a run that failed for good is to say, when its review is out (NIC-2106):
+ * what the review was posted with. Undefined when it posted none, also when another run's review
+ * covered it. A run that stayed quiet counts as posted: GitHub's review already said the same.
+ * Empty when what it decided, or whether it posted, can't be told. Never throws.
+ */
+export async function postedResult(
+  deps: Pick<ControlDeps, "github" | "log" | "store">,
+  runId: string,
+): Promise<PostedResult | undefined> {
+  try {
+    const keys = runKeys(runId);
+    const text = await deps.store.getText(keys.posted);
+    if (text === undefined) return undefined;
+    const progress = readProgress(text);
+    if (progress.coveredBy !== undefined) return undefined;
+    if (progress.review !== true) {
+      // It may have died between posting its review and saving that: GitHub says.
+      const manifest = readManifest((await deps.store.getText(keys.prepared)) ?? "");
+      const { target, pr } = manifest.review;
+      const pull: PullRef = { owner: target.owner, repo: target.repo, pull: target.number };
+      const github = await deps.github(manifest.installationId);
+      const marker = `${REVIEW_MARKER_PREFIX}${runId}:`;
+      const ours = await github.poster(runId, pull).markersAt(pull, pr.headSha, marker);
+      if (ours.length === 0) return undefined;
+    }
+    const { conclusion, title, summary } = progress.decided ?? {};
+    return withoutUndefined({ conclusion, title, summary });
+  } catch (error) {
+    deps.log("what the failed run posted isn't known", {
+      runId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return {};
+  }
 }
 
 function parseJson(text: string | undefined): unknown {
@@ -1563,20 +1670,14 @@ async function settleAttempted(
       if (personal.size > 0) await spend.store.settle(runId, 0, { costUsd: 0, batches: 0 });
       return;
     }
-    // The review batches' share apart (NIC-1672): a review batch's estimate is averaged from it,
-    // so the cheap fast-tier batches don't pull it down. The caps count the whole.
-    const reviewIndices = new Set(manifest.review.jobs.map((job) => job.index));
-    const reviewed = dispatched.filter((batch) => reviewIndices.has(batch.index));
-    const others = dispatched.filter((batch) => !reviewIndices.has(batch.index));
-    const [reviewUsd, othersUsd] = await Promise.all([
-      runCost(deps.store, runId, reviewed, spend.budgets),
-      runCost(deps.store, runId, others, spend.budgets),
-    ]);
-    const costUsd = reviewUsd + othersUsd;
-    const settled = await spend.store.settle(runId, costUsd, {
-      costUsd: reviewUsd,
-      batches: reviewed.length,
-    });
+    const { costUsd, review } = await settledCost(
+      deps.store,
+      runId,
+      dispatched,
+      new Set(manifest.review.jobs.map((job) => job.index)),
+      spend.budgets,
+    );
+    const settled = await spend.store.settle(runId, costUsd, review);
     if (settled === undefined) return;
     deps.log("spend settled", {
       runId,
@@ -2081,30 +2182,6 @@ function withoutId({ id: _id, ...entry }: EarlierFinding & { id: string }): Earl
 }
 
 /**
- * Whether the approval we posted last still stands for this head: GitHub still has it as
- * APPROVED (it can be dismissed without a push) and it was submitted on this very commit, so a
- * repo that wants the latest push approved has it. Without a review ID (shadow mode) or a way
- * to read it, only a run at the same head counts; a failed read counts as not standing.
- */
-async function approvalStands(
-  reader: PullReader,
-  target: PullTarget,
-  run: RunRecord,
-  headSha: string,
-): Promise<boolean> {
-  if (run.lastReviewEvent !== "APPROVE") return false;
-  if (run.lastReviewId === undefined || reader.review === undefined) {
-    return run.lastReviewedSha === headSha;
-  }
-  try {
-    const review = await reader.review(target, run.lastReviewId);
-    return review.state === "APPROVED" && review.commitId === headSha;
-  } catch {
-    return false;
-  }
-}
-
-/**
  * Whether a decision clears our earlier request for changes (NIC-1744): it posts a COMMENT and
  * counts no open blocking finding, so it wouldn't request changes itself. Never a skipped
  * decision (the head moved): it posts COMMENT whatever its findings.
@@ -2141,12 +2218,11 @@ export async function post(
 ): Promise<PostOutput> {
   const output = await postRun(deps, runId, options);
   // The run's check run, if this run didn't write its decision there (NIC-1755): stale, stopped,
-  // covered by another run's review, or one that posts no decision (it only answered). Skipped
-  // only when the PR's head moved on: a PR closed on this head may be reopened as it is.
+  // covered by another run's review, or one that posts no decision (it only answered).
   let end: CheckRunEnd = "no_decision";
   if (output.stale === "head_moved") end = "superseded";
   else if (output.stale === "stopped") end = "stopped";
-  await endCheckRun(deps, runId, end);
+  await endCheckRun(deps, { runId }, end);
   // Ended, after every write: what this run took and left unanswered is free for the next run
   // (NIC-1210). Until now a retry of this step could still answer it. Best effort: left held,
   // the claim lapses (`CLAIM_LAPSES_AFTER_MS`).
@@ -2576,9 +2652,16 @@ async function postRun(
           ? undefined
           : await deps.runs.fullReviewAt?.(run.pullRequestId, prepared.pr.headSha),
     });
+    // Read just now, not from the event: it may have been marked ready, or turned back into a
+    // draft, while the run was going (NIC-2113). A retry keeps the hold an earlier attempt's review
+    // was posted with: what it records must match that review, for the decision after it.
+    const isDraft =
+      latest.draft === true ||
+      readProgress(await deps.store.getText(keys.posted)).decided?.holds.includes("draft") === true;
     // `closing`: those this run closes, outdated ones among them, left out of the decision.
     const finish = (open: typeof earlier.open, closing: ReadonlySet<string> = new Set()) =>
       finishReview(repo, reviewed, outcomes, latest.headSha, {
+        ...(isDraft ? { draft: true } : {}),
         ...(waitsForFull ? { fullReviewRequired: true } : {}),
         ...(tickets === undefined ? {} : { tickets }),
         ...(checks === undefined ? {} : { checks }),
@@ -2839,14 +2922,19 @@ async function postRun(
   const headReviews = once(() => poster.markersAt(pull, pr.headSha, REVIEW_MARKER_PREFIX));
   const ownMarker = `${REVIEW_MARKER_PREFIX}${runId}:`;
   const ownReview = async () =>
-    (await headReviews()).some((review) => review.marker.startsWith(ownMarker));
+    (await headReviews()).find((review) => review.marker.startsWith(ownMarker));
 
   // An earlier attempt may have posted this run's review and stopped before saving that. Then
   // it's posted, whatever has happened to the PR since: record it, never supersede.
-  if (!progress.review && (await ownReview())) {
+  const adopted = progress.review ? undefined : await ownReview();
+  if (adopted !== undefined) {
     progress.review = true;
+    if (adopted.id !== undefined) progress.reviewId = adopted.id;
     await save();
   }
+
+  // An earlier attempt posted it: what's left to do goes by the PR as it is now.
+  const postedEarlier = progress.review === true;
 
   // What the run's batches cost, settled in the spend ledger whether it posts or not: they ran.
   await settleRun(deps, runId, manifest, `${target.owner}/${target.repo}`, attempted);
@@ -2950,6 +3038,7 @@ async function postRun(
   // posted skipped the stale check above, and the PR may have moved on since. Its summary,
   // check run, label and record then count those findings open, as the store still has them.
   // One already saved is finished whatever: its findings may be closed, and are owed notes.
+  let fixesDropped = false;
   const recheckStale = staleReason(latest, pr.headSha);
   if (
     recheckPlan !== undefined &&
@@ -2962,6 +3051,7 @@ async function postRun(
       reason: recheckStale,
     });
     recheckPlan = undefined;
+    fixesDropped = true;
     // Their fixes weren't applied (NIC-1202): the reasons the summary and the store get say so.
     if (reportOpen !== undefined) {
       blockers = blockersFor(new Set());
@@ -2969,6 +3059,13 @@ async function postRun(
     }
   }
   const { decision } = report;
+  // The PR's head moved since this run's review: what the review said goes on the record, and its
+  // result on the commit's check run (NIC-2099), whatever has changed since. Not its result when
+  // the fixes it counted weren't closed, just above: the check run then says `action_required`.
+  const reviewSaid = decision.outcome === "skipped" ? progress.decided : undefined;
+  const decidedThen = fixesDropped ? undefined : reviewSaid;
+  const { outcome, counts: decidedCounts, holds } = decidedThen ?? decision;
+  const { event, held } = reviewSaid ?? { event: decision.event, held: report.held };
   const fresh = report.inline.length + report.body.length;
   // Nothing to say when the review on GitHub already says it: same event, same label, the same
   // reason approval is held (NIC-1771), and for an approval, one that still stands (a push can
@@ -2985,13 +3082,13 @@ async function postRun(
     (decision.event !== "APPROVE" ||
       (await approvalStands(github.reader, target, run, pr.headSha)));
   const alreadySaid = async () => {
+    // A shadow run's review and label were never on GitHub (NIC-1141, NIC-1745): a live run posts
+    // its own. In shadow mode, nothing is posted either way, so the record is all there is.
+    if (deps.shadow !== true && run.reviewLive !== true) return false;
     if (manifest.verifySettled === true) return sameEvent();
     return (
       report.kind === "incremental" &&
       fresh === 0 &&
-      // A shadow run's review and label were never on GitHub (NIC-1141): a live run posts its
-      // own. In shadow mode, nothing is posted either way, so the record is all there is.
-      (deps.shadow === true || run.reviewLive === true) &&
       decision.label !== undefined &&
       decision.label === run.statusLabel &&
       (await sameEvent())
@@ -3006,7 +3103,11 @@ async function postRun(
     outsideDiff: report.body,
     files: prepared.files,
     nitCap: config.gate.nit_cap,
-    // The summary's headline leads the body (NIC-1639): the decision, counts and coverage.
+    // How nits are posted changes nothing else (NIC-2115): the decision, the check run and what's
+    // stored count them the same. A manifest from before the setting has none: inline.
+    collapseNits: config.gate.nits === "collapsed",
+    // The summary's headline leads the body (NIC-1639): the decision, counts and coverage, with
+    // the reason when no open finding explains the decision (NIC-2089).
     intro: report.headline,
     // Why a COMMENT review didn't approve (NIC-1715), or the CI checks that failed under an
     // approval (NIC-1716): the summary that said so is edited later.
@@ -3026,16 +3127,16 @@ async function postRun(
       review: quiet
         ? undefined
         : {
-            event: decision.event,
+            event,
             id: progress.reviewId,
-            ...(report.held === undefined ? {} : { held: report.held }),
+            ...(held === undefined ? {} : { held }),
           },
       // Whether it reviewed everything (NIC-1141): a complete full review clears the summary's
       // note on findings retired from shadow mode, by the same test `finishReview` uses.
       complete: report.complete && manifest.spendCap === undefined,
       // What it decided (NIC-1145), recorded even when quiet: the dashboard and the CLI show it.
       // A skipped decision is recorded as `skipped`, which they never show as one.
-      decision: { outcome: decision.outcome, counts: decision.counts, holds: decision.holds },
+      decision: { outcome, counts: decidedCounts, holds },
     });
   /**
    * Records the run's findings once its review is out (or skipped as quiet): outdated first (a
@@ -3127,18 +3228,21 @@ async function postRun(
    * What a run this one's review covers needs from it, saved before the first write to GitHub:
    * the label its decision calls for, to set should this run not, and how many annotations its
    * check run is to have, to tell from GitHub's count that it was sent in full, should this
-   * run die before saving that it was. A retry whose report came out differently saves its own.
+   * run die before saving that it was. A retry whose report came out differently saves its own,
+   * but keeps the label when it goes by what the review said (`decidedThen`).
    */
-  const saveIntent = async () => {
+  const saveIntent = async (always = false) => {
     const checkRunAnnotations = decision.conclusion === undefined ? undefined : annotations.length;
+    const label = decidedThen === undefined ? decision.label : progress.decisionLabel;
     if (
-      progress.decisionLabel === decision.label &&
+      !always &&
+      progress.decisionLabel === label &&
       progress.checkRunAnnotations === checkRunAnnotations
     ) {
       return;
     }
-    if (decision.label === undefined) delete progress.decisionLabel;
-    else progress.decisionLabel = decision.label;
+    if (label === undefined) delete progress.decisionLabel;
+    else progress.decisionLabel = label;
     if (checkRunAnnotations === undefined) delete progress.checkRunAnnotations;
     else progress.checkRunAnnotations = checkRunAnnotations;
     await save();
@@ -3155,19 +3259,46 @@ async function postRun(
       return WAITING_ON_AUTHOR_TITLE;
     }
     // With the open findings' counts (NIC-1639), such as "Changes requested: 2 blocking findings".
+    // With none open, a decision that isn't an approval gives its reason instead (NIC-1647): a
+    // failed named check, a ticket gap or a verify result counts but is no open finding. So does
+    // a request for changes whose open findings aren't what blocks (NIC-2089).
+    const { blocking, should_fix, nit } = report.openCounts;
+    const reason = report.decisionReason;
+    const waits =
+      decision.holds.includes("draft") ||
+      decision.holds.includes("full_review_required") ||
+      decision.holds.includes("human_approval_required");
+    const noneOpen = blocking + should_fix + nit === 0 && decision.event !== "APPROVE" && !waits;
+    const noneBlocks = decision.event === "REQUEST_CHANGES" && blocking === 0;
+    if ((noneOpen || noneBlocks) && reason !== undefined) {
+      return reasonTitle(CHECK_TITLE[decision.event], reason, report.openCounts);
+    }
     let title = CHECK_TITLE[decision.event];
+    if (decision.holds.includes("draft")) title = WAITING_FOR_READY_TITLE;
     if (decision.holds.includes("full_review_required")) title = WAITING_FOR_FULL_REVIEW_TITLE;
     if (decision.holds.includes("human_approval_required")) title = WAITING_FOR_PERSON_TITLE;
     return `${title}: ${openFindingsText(report.openCounts)}`;
   };
+  /** What this attempt decided, for a retry once the head has moved. */
+  const decidedNow = (): NonNullable<PostProgress["decided"]> => ({
+    outcome: decision.outcome,
+    event: decision.event,
+    ...(decision.conclusion === undefined ? {} : { conclusion: decision.conclusion }),
+    holds: decision.holds,
+    counts: decision.counts,
+    ...(report.held === undefined ? {} : { held: report.held }),
+    title: checkTitle(),
+    summary: report.summary,
+  });
   const writeCheckRun = async () => {
-    if (decision.conclusion === undefined || progress.checkRun) return;
+    const { conclusion } = decidedThen ?? decision;
+    if (conclusion === undefined || progress.checkRun) return;
     await saveIntent();
     await poster.completeCheckRun(pull, {
       headSha: pr.headSha,
-      conclusion: decision.conclusion,
-      title: checkTitle(),
-      summary: report.summary,
+      conclusion,
+      title: decidedThen?.title ?? checkTitle(),
+      summary: decidedThen?.summary ?? report.summary,
       annotations,
       // A retry finds the run an earlier attempt created, instead of adding another.
       externalId: runId,
@@ -3411,17 +3542,51 @@ async function postRun(
     delete progress.recheckAttempts;
     await save();
   };
+  /** Why a retry must leave our earlier request for changes, by the PR as it is now. */
+  const dismissalBlocked = async (): Promise<string | undefined> => {
+    if (decision.counts.blocking > 0) return "a blocking finding is open";
+    // The head's claim is held: no other run posts at this head meanwhile.
+    const ours = await headReviews();
+    const at = ours.findIndex((review) => review.marker.startsWith(ownMarker));
+    if (ours[at]?.state !== "COMMENTED") return "this run's review isn't a standing comment";
+    // Missing when an earlier version found the review by its marker.
+    const reviewId = progress.reviewId ?? ours[at].id;
+    if (reviewId === undefined) return "this run's review ID isn't known";
+    progress.reviewId = reviewId;
+    const { headSha } = await github.reader.pull(target);
+    const later = [
+      ...ours.slice(at + 1),
+      ...(headSha === pr.headSha
+        ? []
+        : await poster.markersAt(pull, headSha, REVIEW_MARKER_PREFIX)),
+    ];
+    // A newer run that posted no review goes by the PR's last one, so that one counts too.
+    const newer = (await deps.runs.newerRunPosted(run))
+      ? (await deps.runs.getRun(runId))?.lastReviewEvent
+      : undefined;
+    return newer === "REQUEST_CHANGES" ||
+      later.some((review) => review.state === "CHANGES_REQUESTED")
+      ? "a newer review requests changes"
+      : undefined;
+  };
   /**
    * Our earlier request for changes, dismissed once this run's review is out (NIC-1744): a
    * COMMENT review never replaces it on GitHub, so it would show LGTMoose requesting changes
    * until an approval, which `gate.approve: false` never posts. Only for a decision that
    * requests none (`clearsChangesRequested`). Best effort: a dismissal GitHub refuses (a repo
    * that restricts who may dismiss, a review gone) is logged, and neither fails the run nor is
-   * tried again. An attempt that dies between the review and this leaves it standing.
+   * tried again. An attempt that dies before this leaves it to the retry (NIC-1858), which may
+   * come after a newer run's review: it dismisses only while none of ours requests changes since.
    */
   const dismissStaleRequest = async () => {
-    if (!clearsChangesRequested(decision)) return;
     try {
+      if (postedEarlier) {
+        const reason = await dismissalBlocked();
+        if (reason !== undefined) {
+          deps.log("our earlier request for changes left as it is", { runId, reason });
+          return;
+        }
+      }
       const dismissed = await poster.dismissChangesRequested(pull, progress.reviewId);
       if (dismissed.length > 0) {
         deps.log("dismissed our earlier request for changes", { runId, reviews: dismissed });
@@ -3437,6 +3602,14 @@ async function postRun(
     }
   };
   try {
+    // The fixes the review counted stay open: should this attempt die too, the failure path
+    // mustn't pass the commit on what the review said (NIC-2106).
+    if (fixesDropped && progress.decided !== undefined && decision.conclusion !== undefined) {
+      const { conclusion } = decision;
+      const { summary } = report;
+      progress.decided = { ...progress.decided, conclusion, title: checkTitle(), summary };
+      await save();
+    }
     if (!progress.review) {
       // The mode this post runs in decides whether its findings reach GitHub (NIC-1141):
       // recorded holding the claims, before the review is written and the findings saved. Once
@@ -3463,8 +3636,12 @@ async function postRun(
       if (coveredBy === undefined && quiet) {
         deps.log("the PR's review already says this; not posting another", { runId });
         progress.quiet = true;
+        progress.decided = decidedNow();
       } else if (coveredBy === undefined) {
-        await saveIntent();
+        // Saved with it, for a retry that finds the review by its marker.
+        progress.owesDismissal = clearsChangesRequested(decision);
+        progress.decided = decidedNow();
+        await saveIntent(true);
         try {
           const review = await poster.submitReview(pull, pr.headSha, payload);
           if (review.id !== undefined) progress.reviewId = review.id;
@@ -3482,11 +3659,13 @@ async function postRun(
           }
           throw error;
         }
-        await dismissStaleRequest();
       } else {
         deps.log("the head already has our review; not posting another", { runId, coveredBy });
         progress.coveredBy = coveredBy;
       }
+      // Saved before anything else is tried, so a retry knows the review and what it still owes.
+      progress.review = true;
+      await save();
       // What a full review's recheck left open (NIC-1123), once the close list is settled (the
       // saved one, if another attempt saved it) and the run counts: once per run, with the review.
       // Log only: a failed read here must never fail the post after its review is out.
@@ -3505,7 +3684,15 @@ async function postRun(
           });
         });
       }
-      progress.review = true;
+    }
+    // Progress saved before `owesDismissal` was kept doesn't say: by this attempt's decision then.
+    if (
+      progress.coveredBy === undefined &&
+      progress.quiet !== true &&
+      (progress.owesDismissal ?? clearsChangesRequested(decision))
+    ) {
+      await dismissStaleRequest();
+      progress.owesDismissal = false;
       await save();
     }
     // The recheck's fixes, closed now that this attempt holds the claims (and the run counts,
@@ -3709,7 +3896,7 @@ async function postRun(
   ]);
   deps.log("posted", {
     runId,
-    event: decision.event,
+    event,
     complete: report.complete,
     reviewed: !quiet,
     outdated: outdated.length,
@@ -3719,7 +3906,7 @@ async function postRun(
   return {
     runId,
     posted: true,
-    event: decision.event,
+    event,
     complete: report.complete,
     findings: fresh,
     reviewed: !quiet,

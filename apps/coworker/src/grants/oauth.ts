@@ -6,6 +6,12 @@ import {
   selectClientAuthMethod,
   startAuthorization,
 } from "@modelcontextprotocol/sdk/client/auth.js";
+import {
+  InvalidClientError,
+  InvalidGrantError,
+  TemporarilyUnavailableError,
+  TooManyRequestsError,
+} from "@modelcontextprotocol/sdk/server/auth/errors.js";
 import type {
   AuthorizationServerMetadata,
   OAuthClientInformationFull,
@@ -34,6 +40,8 @@ export interface SourceClient {
    * lists none; the authorization server's own list is never used.
    */
   readonly scope?: string | undefined;
+  /** Set once the source no longer knew this registration (NIC-2068): the next connect replaces it. */
+  readonly refused?: true | undefined;
 }
 
 /** Why the coworker can't sign people in to a source, or a sign-in failed. */
@@ -42,6 +50,22 @@ export class SourceAuthError extends Error {
     super(message);
     this.name = "SourceAuthError";
   }
+}
+
+/** The source no longer knows the coworker's registration (`invalid_client`): register again. */
+export class SourceClientError extends SourceAuthError {
+  constructor() {
+    super("The source doesn't know the coworker's registration any more.");
+    this.name = "SourceClientError";
+  }
+}
+
+/** Whether the client secret the coworker authenticates with has expired. A 0 means it never does. */
+export function clientSecretExpired({ client, metadata }: SourceClient, now: Date): boolean {
+  const expires = client.client_secret_expires_at ?? 0;
+  if (expires === 0 || expires * 1000 > now.getTime()) return false;
+  const methods = metadata.token_endpoint_auth_methods_supported ?? [];
+  return selectClientAuthMethod(client, methods) !== "none";
 }
 
 /** How long one request to an authorization server may take. */
@@ -199,10 +223,24 @@ export async function finishSignIn(
       ...(source.resource === undefined ? {} : { resource: new URL(source.resource) }),
       fetchFn: timed(doFetch),
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof InvalidClientError) throw new SourceClientError();
     throw new SourceAuthError("The source refused the sign-in.");
   }
   return grantFrom(tokens, now);
+}
+
+/** Whether a failed token request says nothing about the grant. `status` is undefined for no answer. */
+function couldNotAnswer(status: number | undefined, error: unknown): boolean {
+  if (error instanceof InvalidGrantError) return false;
+  return (
+    status === undefined ||
+    status === 408 ||
+    status === 429 ||
+    status >= 500 ||
+    error instanceof TemporarilyUnavailableError ||
+    error instanceof TooManyRequestsError
+  );
 }
 
 /** True when the grant's access token expires within `REFRESH_AHEAD_MS` and it can be refreshed. */
@@ -226,7 +264,8 @@ export function hasLapsed(grant: Grant, now: Date): boolean {
 /**
  * Trades the grant's refresh token for a new access token. Keeps the old refresh token when the
  * server sends no new one. Throws `SourceAuthError` when the server refuses: the person must sign
- * in again.
+ * in again. Any other error means the server couldn't answer now (NIC-2069): the request failed or
+ * timed out, or it answered 408, 429, a 5xx or that it is busy, without calling the grant invalid. The grant may still be good.
  */
 export async function refreshGrant(
   source: SourceClient,
@@ -237,6 +276,8 @@ export async function refreshGrant(
   if (grant.refreshToken === undefined) {
     throw new SourceAuthError("The grant can't be refreshed.");
   }
+  const send = timed(doFetch);
+  let status: number | undefined;
   let tokens: OAuthTokens;
   try {
     tokens = await refreshAuthorization(source.authorizationServerUrl, {
@@ -244,9 +285,19 @@ export async function refreshGrant(
       clientInformation: source.client,
       refreshToken: grant.refreshToken,
       ...(source.resource === undefined ? {} : { resource: new URL(source.resource) }),
-      fetchFn: timed(doFetch),
+      fetchFn: async (url, init) => {
+        status = undefined;
+        const response = await send(url, init);
+        // An answer cut off part-way is no answer.
+        await response.clone().arrayBuffer();
+        status = response.status;
+        return response;
+      },
     });
-  } catch {
+  } catch (error) {
+    if (couldNotAnswer(status, error)) {
+      throw new Error("The source's sign-in server couldn't refresh the sign-in now.");
+    }
     throw new SourceAuthError("The source refused to refresh the sign-in.");
   }
   return grantFrom({ ...tokens, refresh_token: tokens.refresh_token ?? grant.refreshToken }, now);

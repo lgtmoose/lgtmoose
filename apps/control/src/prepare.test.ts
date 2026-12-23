@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import {
   PERSON_EVENT_BUDGET,
   VERIFY_RUNS_ENV,
+  budgetsSchema,
   chainConfigEnv,
   parseDeployConfig,
   personChainEvents,
@@ -39,7 +40,7 @@ import {
 } from "./runtime-settings.js";
 import { verifierPerson } from "./verify.js";
 import type { PendingReply, ReplyStore } from "./replies.js";
-import type { SpendStore } from "./spend.js";
+import { settleStaleSpend, type DispatchedBatch, type SpendStore } from "./spend.js";
 
 const exec = promisify(execFile);
 const HOOK_TIMEOUT = 30_000;
@@ -685,6 +686,33 @@ describe("the access gate in the prepare step", () => {
     expect([...auto.comments.values()][0]?.body).toContain("then push or comment");
   });
 
+  it("tells a draft's author to comment, not to push or to wait (NIC-2113)", async () => {
+    for (const trigger of ["auto", "command"]) {
+      for (const draft of [true, false]) {
+        const h = harness({ pr: { draft }, repoConfig: `review:\n  trigger: ${trigger}\n` });
+        await prepare(
+          h.withSpend(),
+          job({ requested: "review", actor: "lead" }),
+          EXECUTION,
+          settings(),
+        );
+        expect(h.turnedAway).toEqual(["credentials_required"]);
+        const body = [...h.comments.values()][0]?.body;
+        const check = h.checkRuns[0]?.summary;
+        if (draft) {
+          expect(body).toMatch(/Add one of these, then comment `@[\w-]+ review`:/);
+          expect(check).toMatch(/how to add one\. Then comment `@[\w-]+ review`\.$/);
+        } else if (trigger === "auto") {
+          expect(body).toMatch(/Add one of these, then push or comment `@[\w-]+ review`:/);
+          expect(check).toMatch(/Then push, or comment `@[\w-]+ review`\.$/);
+        } else {
+          expect(body).toContain("Add one of these, and LGTMoose queues a review once you have:");
+          expect(check).toMatch(/A review is queued once they have\.$/);
+        }
+      }
+    }
+  });
+
   it("keeps the label run a push carried, as its trigger let it through", async () => {
     // `on_push: manual` after a review: the push alone waits, but it carries the label someone
     // added (NIC-1204), whose run's gate lets it through.
@@ -990,6 +1018,69 @@ describe("the access gate in the prepare step", () => {
     );
   });
 
+  it("doesn't settle a plan and walkthrough reserved, then dropped for the author's budget (NIC-1671)", async () => {
+    await git(work, "checkout", "--quiet", "main");
+    baseSha = await commit(
+      { ".lgtmoose.yaml": "verify_plan:\n  enabled: true\nwalkthrough:\n  enabled: true\n" },
+      "turn both on",
+    );
+    await git(work, "checkout", "--quiet", "feature");
+    await git(work, "rebase", "--quiet", "main");
+    // Three batches' worth of changes: the verifier may then spend all the review leaves.
+    const lines = Array.from({ length: 1500 }, (_, n) => `export const value${n} = ${n} * 2;`);
+    headSha = await commit(
+      Object.fromEntries(
+        ["a", "b", "c", "d"].map((name) => [`src/${name}/big.ts`, `${lines.join("\n")}\n`]),
+      ),
+      "big",
+    );
+    const h = harness({ stored: ["codex"] });
+    const row = { costUsd: 0, batches: 0, dispatched: [] as DispatchedBatch[] };
+    const settled: number[] = [];
+    const snapshot = {
+      prDayRuns: 0,
+      prDayUsd: 0,
+      repoMonthUsd: 0,
+      monthUsd: 0,
+      averageBatchUsd: undefined,
+    };
+    const store = {
+      snapshot: async () => snapshot,
+      reserve: async (_run, _target, _now, decide) => {
+        const decision = decide(snapshot);
+        Object.assign(row, decision);
+        return { snapshot, decision };
+      },
+      unsettled: async () => [{ runId: runId(1), ...row }],
+      settle: async (_run, costUsd) => void settled.push(costUsd),
+    } as Partial<SpendStore> as SpendStore;
+    const budgets = budgetsSchema.parse({});
+    const output = await prepare(
+      { ...h.deps, spend: { store, budgets } },
+      job(),
+      EXECUTION,
+      settings(),
+    );
+    const manifest = JSON.parse(h.objects.get(runKeys(runId(1)).prepared) ?? "{}") as RunManifest;
+    expect(manifest.verifyPlanSkipped).toBe("author_budget");
+    expect(manifest.walkthrough).toBeUndefined();
+    // The spend plan kept both, so the reservation lists them, after the batches that run.
+    const ran = output.batches.map((batch) => batch.index);
+    const leftOut = row.dispatched.map((batch) => batch.index).filter((i) => !ran.includes(i));
+    expect(leftOut).toHaveLength(2);
+    expect(manifest.authorBudgetLeftOut).toEqual(leftOut);
+
+    // Post never ran. The author's plan paid for every batch that did, so there's nothing to count.
+    await settleStaleSpend(
+      { store, budgets },
+      { getText: async (key) => h.objects.get(key) },
+      new Date(),
+      () => undefined,
+      0,
+    );
+    expect(settled).toEqual([0]);
+  });
+
   it("asks the planner for scenarios only when the deployment lets the repository run verify runs (NIC-1356)", async () => {
     // The base opts in to the plan and has a verify: block.
     await git(work, "checkout", "--quiet", "main");
@@ -1108,6 +1199,8 @@ describe("the access gate in the prepare step", () => {
     const h = harness({ stored: ["codex", "claude"] });
     await prepare(h.deps, job(), EXECUTION, settings(wait));
     const manifest = JSON.parse(h.objects.get(runKeys(runId(1)).prepared) ?? "{}") as RunManifest;
+    // How later steps tell our own comments: only the App's bot can post under it.
+    expect(manifest.review.ownLogin).toBe("moose-bot[bot]");
     // The batches wait on the reviewer's alone; the author stored both.
     expect(manifest.authorOnly?.person?.providers).toEqual(["claude"]);
     expect(manifest.authorOnly?.stored).toEqual(["claude", "codex"]);

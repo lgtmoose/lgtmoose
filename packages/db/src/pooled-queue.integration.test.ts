@@ -2,15 +2,17 @@ import { randomBytes } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { MIGRATIONS_FOLDER, runMigrations } from "./migrate.js";
 import {
   cancelQueuedReviewsForPr,
   classifyPriorityLane,
+  countGlobalActiveRuns,
   drainPriorityQueue,
   enqueuePriorityReview,
   hasPendingPriorityQueueWork,
   isWorkingDayUtc,
+  listQueuedForPr,
   listQueuedPriorityEntries,
   releasePoolUnits,
   settleExecutionPoolReservation,
@@ -21,6 +23,8 @@ import {
 } from "./pooled-queue.js";
 import {
   dispatchedExecutions,
+  pullRequests,
+  reviewRuns,
   tenantByoCredentials,
   tenantPoolAllowances,
   tenants,
@@ -543,6 +547,91 @@ describe.skipIf(adminUrl === undefined)(
       expect(queuedList.map((q) => `${q.entry.lane}:${q.entry.deliveryId}`)).toEqual(["1:d-lane1"]);
     });
 
+    it("frees the slot of an execution that settled without a run, once, and counts a run that starts after (NIC-2092)", async () => {
+      const now = new Date("2026-12-11T17:30:00Z");
+      const limits = {
+        now,
+        monthlyUnitsLimit: 50,
+        burstBucketCapacity: 10,
+        burstBucketAvailable: 10,
+        maxConcurrentRuns: 1,
+      };
+      const tenantIds = [
+        "44444444-4444-4444-8444-444444444444",
+        "55555555-5555-4555-8555-555555555555",
+      ];
+      const [mine, other] = tenantIds as [string, string];
+      await db.insert(tenants).values(
+        tenantIds.map((id, i) => ({
+          id,
+          githubInstallationId: 1010 + i,
+          login: `acme-early-${i}`,
+          accountType: "Organization" as const,
+          plan: "pro" as const,
+        })),
+      );
+      const take = (tenantId: string) =>
+        tryAcquirePoolDispatchSlot(db, { tenantId, repo: "acme/a", actor: "alice", units: 1, now });
+      for (const tenantId of tenantIds) {
+        await upsertTenantPoolAllowance(db, { tenantId, ...limits });
+        expect((await take(tenantId)).acquired).toBe(true);
+        await withTenant(db, tenantId, (tx) =>
+          tx.insert(dispatchedExecutions).values({
+            tenantId,
+            executionArn: `arn:early:${tenantId}`,
+            repo: "acme/a",
+            number: 1,
+            headSha: "1".repeat(40),
+            eventAt: now,
+            createdAt: now,
+            poolReservedUnits: "1.0000",
+            poolBillingPeriod: "2026-12",
+          }),
+        );
+        expect(await take(tenantId)).toMatchObject({ reason: "concurrency_full" });
+      }
+
+      const executionArn = `arn:early:${mine}`;
+      const settled = await Promise.all(
+        Array.from({ length: 8 }, () =>
+          settleExecutionPoolReservation(db, { tenantId: mine, executionArn, actualUnits: 0, now }),
+        ),
+      );
+      expect(settled.filter(Boolean)).toHaveLength(1);
+      expect(await countGlobalActiveRuns(db, now, [mine])).toBe(0);
+      expect(await countGlobalActiveRuns(db, now, [other])).toBe(1);
+      expect(await take(mine)).toMatchObject({
+        acquired: true,
+        snapshot: { monthlyUnitsReserved: 1, burstBucketAvailable: 9 },
+      });
+      expect(await take(other)).toMatchObject({ reason: "concurrency_full" });
+
+      // A run recorded after all counts by its status.
+      await withTenant(db, mine, async (tx) => {
+        const [pull] = await tx
+          .insert(pullRequests)
+          .values({
+            tenantId: mine,
+            installationId: 1010,
+            repo: "acme/a",
+            number: 1,
+            author: "alice",
+            headSha: "1".repeat(40),
+            baseSha: "0".repeat(40),
+          })
+          .returning({ id: pullRequests.id });
+        await tx.insert(reviewRuns).values({
+          tenantId: mine,
+          pullRequestId: pull!.id,
+          headSha: "1".repeat(40),
+          kind: "first",
+          status: "running",
+          executionArn,
+        });
+      });
+      expect(await countGlobalActiveRuns(db, now, [mine])).toBe(1);
+    });
+
     it("enforces opt-in overage metering with hard monthly caps under concurrency, refunds once, and bypasses pool limits for active BYO tenants (NIC-1571, NIC-1083)", async () => {
       const now = new Date("2027-01-11T14:00:00Z"); // Monday in 2027-01
 
@@ -728,6 +817,128 @@ describe.skipIf(adminUrl === undefined)(
       expect(byoConcurrencyFull).toMatchObject({
         acquired: false,
         reason: "concurrency_full",
+      });
+    });
+
+    describe("a queued command and a job that carries none (NIC-2122)", () => {
+      const now = new Date("2026-12-11T19:00:00Z");
+      const headSha = "9".repeat(40);
+      const full = { requested: "full_review" };
+      const verify = { requested: "review", claimsOnly: true, verifySettled: true };
+      const override = { requested: "review", claimsOnly: true };
+      let prNumber = 500;
+      beforeEach(() => {
+        prNumber += 1;
+      });
+
+      const enqueue = (deliveryId: string, payload: Record<string, unknown>, more = {}) =>
+        enqueuePriorityReview(db, {
+          tenantId: TENANT_2,
+          installationId: 1002,
+          repo: "Acme/App",
+          prNumber,
+          headSha,
+          actor: "alice",
+          deliveryId,
+          lane: 1,
+          estimatedUnits: 1,
+          jobPayload: { ...payload, deliveryId },
+          now,
+          ...more,
+        });
+      const queued = async () =>
+        (await listQueuedPriorityEntries(db, TENANT_2, now))
+          .filter(({ entry }) => entry.prNumber === prNumber)
+          .map(({ entry }) => [entry.deliveryId, entry.jobPayload.deliveryId]);
+
+      it.each([
+        ["a verify result", verify],
+        ["an override", override],
+        ["replies", { requested: "replies" }],
+        ["replies beside a run", { requested: "replies", conversationOnly: true }],
+      ])("keeps the full review when %s arrives", async (_, payload) => {
+        const first = await enqueue("full", full);
+        const second = await enqueue("later", payload, {
+          conversationOnly: "conversationOnly" in payload,
+        });
+        expect(second.queued.entry.id).toBe(first.queued.entry.id);
+        expect(second.superseded).toEqual([]);
+        expect(await queued()).toEqual([["full", "full"]]);
+      });
+
+      it("still lets a command replace a decision, a decision another, and a new head a command", async () => {
+        await enqueue("verify", verify);
+        await enqueue("override", override);
+        expect(await queued()).toEqual([["override", "override"]]);
+        await enqueue("full", full);
+        expect(await queued()).toEqual([["full", "full"]]);
+        await enqueue("full-2", full);
+        expect(await queued()).toEqual([["full-2", "full-2"]]);
+        await enqueue("push", {}, { headSha: "a".repeat(40), lane: 3 });
+        expect(await queued()).toEqual([["push", "push"]]);
+      });
+
+      // What does least first (NIC-2124).
+      const ranked = [
+        ["replies", { requested: "replies" }],
+        ["decision", verify],
+        ["review", { requested: "review" }],
+        ["full", full],
+      ] as const;
+      it("keeps the entry that does more, and replaces one that does less, actor and all", async () => {
+        for (const [index, [stronger, payload]] of ranked.entries()) {
+          for (const [weaker, less] of ranked.slice(0, index)) {
+            prNumber += 1;
+            await enqueue(stronger, payload);
+            await enqueue(weaker, less);
+            expect(await queued()).toEqual([[stronger, stronger]]);
+            prNumber += 1;
+            await enqueue(weaker, less, { actor: "some[bot]", botActor: true });
+            const { queued: last } = await enqueue(stronger, payload, { actor: "bob" });
+            expect(last.entry).toMatchObject({
+              actor: "bob",
+              botActor: false,
+              deliveryId: stronger,
+            });
+          }
+        }
+      });
+
+      it("leaves a decision in a lower lane, a bot's PR's say, when replies arrive", async () => {
+        await enqueue("decision", verify, { lane: 4, actor: "some[bot]" });
+        await enqueue("replies", { requested: "replies" });
+        expect(await queued()).toEqual([
+          ["replies", "replies"],
+          ["decision", "decision"],
+        ]);
+      });
+
+      it("lists one PR's queued entries, in its tenant only", async () => {
+        const at = { repo: "ACME/app", prNumber };
+        await enqueue("full", full);
+        const other = await listQueuedForPr(db, { tenantId: TENANT_1, ...at });
+        expect(other).toEqual([]);
+        const mine = await listQueuedForPr(db, { tenantId: TENANT_2, ...at });
+        expect(mine.map((row) => row.deliveryId)).toEqual(["full"]);
+        await cancelQueuedReviewsForPr(db, { tenantId: TENANT_2, ...at, reason: "closed", now });
+        expect(await listQueuedForPr(db, { tenantId: TENANT_2, ...at })).toEqual([]);
+      });
+
+      it("cancels all but what does more for the head with keepStronger", async () => {
+        const cancel = (head: string) =>
+          cancelQueuedReviewsForPr(db, {
+            tenantId: TENANT_2,
+            repo: "acme/app",
+            prNumber,
+            reason: "superseded",
+            keepStronger: { headSha: head, job: override },
+            now,
+          });
+        await enqueue("verify", verify);
+        expect((await cancel(headSha)).map((row) => row.deliveryId)).toEqual(["verify"]);
+        await enqueue("full", full);
+        expect(await cancel(headSha)).toEqual([]);
+        expect((await cancel("a".repeat(40))).map((row) => row.deliveryId)).toEqual(["full"]);
       });
     });
   },

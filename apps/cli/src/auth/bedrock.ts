@@ -4,7 +4,7 @@ import {
   ListFoundationModelsCommand,
   ListInferenceProfilesCommand,
 } from "@aws-sdk/client-bedrock";
-import { awsError, awsReason, errorName } from "../aws-errors.js";
+import { awsError, awsReason, errorName } from "@lgtmoose/config";
 
 /** Whether this account can call one Bedrock model in the region. */
 export interface ModelAccess {

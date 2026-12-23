@@ -4,7 +4,10 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { buildApp } from "./app.js";
 import { appWithoutBundling } from "./test-utils.js";
 
-type Resources = Record<string, { Type: string; Properties: Record<string, unknown> }>;
+type Resources = Record<
+  string,
+  { Type: string; Properties: Record<string, unknown>; DependsOn?: string[] }
+>;
 
 const MODELS = {
   fast: "anthropic.claude-haiku-4-5-20251001-v1:0",
@@ -21,6 +24,12 @@ beforeAll(() => {
     providers: [
       { id: "bedrock", harness: "claude-code", auth: "bedrock", models: MODELS },
       { id: "claude", harness: "claude-code", auth: "api-key", models: { standard: "sonnet" } },
+      {
+        id: "codex-personal",
+        harness: "codex",
+        credentials: "personal",
+        auth: ["chatgpt-login", "api-key"],
+      },
     ],
   });
   const stacks = buildApp(config, appWithoutBundling());
@@ -57,6 +66,12 @@ function sandbox(provider: string) {
     "Fn::GetAtt"
   ][0];
   return {
+    dependsOn: entry[1].DependsOn ?? [],
+    policies: ofType("AWS::IAM::Policy")
+      .filter(([, policy]) =>
+        (policy.Properties.Roles as { Ref: string }[]).some((r) => r.Ref === role),
+      )
+      .map(([id]) => id),
     env: Object.fromEntries((container?.Environment ?? []).map((e) => [e.Name, e.Value])),
     statements: ofType("AWS::IAM::Policy")
       .filter(([, policy]) =>
@@ -144,4 +159,14 @@ describe("tagged Bedrock application inference profiles (NIC-1500)", () => {
     expect(invoke).toContain("::foundation-model/anthropic.claude-opus-4-8");
     expect(invoke).not.toContain("anthropic.*");
   });
+
+  // The state machines start a task by its family, so a new revision is used as soon as it exists.
+  it.each(["bedrock", "codex-personal"])(
+    "registers the %s sandbox's revision only after its task role's policy (NIC-1510)",
+    (provider) => {
+      const { dependsOn, policies } = sandbox(provider);
+      expect(policies).toHaveLength(1);
+      expect(dependsOn).toEqual(expect.arrayContaining(policies));
+    },
+  );
 });

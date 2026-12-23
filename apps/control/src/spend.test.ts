@@ -17,6 +17,7 @@ import {
   spendAlerts,
   type PlannedBatch,
   type SpendSnapshot,
+  type SpendStore,
 } from "./spend.js";
 
 const NOW = new Date("2026-11-15T13:00:00Z");
@@ -438,7 +439,36 @@ describe("settleStaleSpend", () => {
     );
     expect(settled).toBe(1);
     // $3 for the batch that reported, $1 (the estimate) for the one that didn't.
-    expect(settle).toHaveBeenCalledWith(RUN, 4);
+    expect(settle).toHaveBeenCalledWith(RUN, 4, undefined);
+  });
+
+  it("counts nothing for a batch prepare reserved and then left out (NIC-1671)", async () => {
+    const settledAt = async (authorBudgetLeftOut: unknown) => {
+      const settle = vi.fn(async (_runId: string, _costUsd: number) => undefined);
+      const dispatched = [0, 1].map((index) => ({ index, tier: "standard" }));
+      await settleStaleSpend(
+        {
+          store: {
+            unsettled: async () => [{ runId: RUN, costUsd: 2, batches: 2, dispatched }],
+            settle,
+          },
+          budgets: budgetsSchema.parse({}),
+        },
+        {
+          getText: async (key) =>
+            key === runKeys(RUN).prepared ? JSON.stringify({ authorBudgetLeftOut }) : undefined,
+        },
+        NOW,
+        () => undefined,
+        6 * 3600 * 1000,
+      );
+      return settle.mock.calls[0]?.[1];
+    };
+    // Batch 0 ran and left no output, so it keeps its $1 estimate; batch 1 never ran.
+    expect(await settledAt([1])).toBe(1);
+    // A manifest from before, or a malformed one: every reserved batch counts.
+    expect(await settledAt(undefined)).toBe(2);
+    expect(await settledAt("1")).toBe(2);
   });
 
   it("leaves out a superseded run's batches its PR author's own plan paid for (NIC-1230)", async () => {
@@ -520,7 +550,7 @@ describe("settleStaleSpend", () => {
       6 * 3600 * 1000,
     );
     // Only batches 2 and 3, at $1 each.
-    expect(settle).toHaveBeenCalledWith(RUN, 2);
+    expect(settle).toHaveBeenCalledWith(RUN, 2, undefined);
     expect(log).toHaveBeenCalledWith(
       "spend settled without a post",
       expect.objectContaining({ paidByAuthor: 2 }),
@@ -542,7 +572,109 @@ describe("settleStaleSpend", () => {
       () => undefined,
       6 * 3600 * 1000,
     );
-    expect(settle).toHaveBeenCalledWith(RUN, 0);
+    expect(settle).toHaveBeenCalledWith(RUN, 0, { costUsd: 0, batches: 0 });
+  });
+
+  it("settles the review batches' share apart, only those the deployment paid for (NIC-2109)", async () => {
+    const keys = runKeys(RUN);
+    const attempt = (credential: object) =>
+      JSON.stringify({
+        position: 0,
+        credential,
+        outcome: "reviewed",
+        reason: "reviewed",
+        at: "2026-12-01T10:00:00.000Z",
+      });
+    const settledAs = async (input: {
+      byAuthor: number[];
+      dispatched: { index: number; tier: string }[];
+      reviews?: number[];
+      manifest?: string;
+    }) => {
+      const { byAuthor, dispatched, reviews } = input;
+      const objects = new Map<string, string>();
+      if (reviews !== undefined) {
+        const jobs = reviews.map((index) => ({ index }));
+        objects.set(keys.prepared, JSON.stringify({ review: { jobs } }));
+      }
+      if (input.manifest !== undefined) objects.set(keys.prepared, input.manifest);
+      for (const { index } of dispatched) {
+        const credential = byAuthor.includes(index)
+          ? { kind: "person", userId: 42 }
+          : { kind: "provider", providerId: "bedrock" };
+        objects.set(keys.batchAttempt(index, 0), attempt(credential));
+        // $1 a review batch, $0.10 a fast one.
+        const costUsd = reviews?.includes(index) === false ? 0.1 : 1;
+        objects.set(
+          keys.batchOutput(index),
+          JSON.stringify({
+            version: 1,
+            index,
+            findings: [],
+            transcriptKeys: [],
+            usage: { costUsd },
+          }),
+        );
+      }
+      const settle = vi.fn(async (..._args: Parameters<SpendStore["settle"]>) => undefined);
+      await settleStaleSpend(
+        {
+          store: {
+            unsettled: async () => [
+              { runId: RUN, costUsd: 9, batches: dispatched.length, dispatched },
+            ],
+            settle,
+          },
+          budgets: budgetsSchema.parse({}),
+        },
+        { getText: async (key) => objects.get(key) },
+        NOW,
+        () => undefined,
+        0,
+      );
+      expect(settle).toHaveBeenCalledOnce();
+      const [, costUsd, review] = settle.mock.calls[0]!;
+      return { costUsd, review };
+    };
+    const standard = (index: number) => ({ index, tier: "standard" });
+    const fast = (index: number) => ({ index, tier: "fast" });
+
+    // The author paid for every review batch, or for the whole run: nothing for the average.
+    expect(
+      await settledAs({
+        byAuthor: [0, 1],
+        dispatched: [standard(0), standard(1)],
+        reviews: [0, 1],
+      }),
+    ).toEqual({ costUsd: 0, review: { costUsd: 0, batches: 0 } });
+    expect(
+      await settledAs({ byAuthor: [0], dispatched: [standard(0), fast(1)], reviews: [0] }),
+    ).toEqual({ costUsd: 0.1, review: { costUsd: 0, batches: 0 } });
+    // Mixed payers: the deployment's review batch alone.
+    expect(
+      await settledAs({
+        byAuthor: [0],
+        dispatched: [standard(0), standard(1), fast(2)],
+        reviews: [0, 1],
+      }),
+    ).toEqual({ costUsd: 1.1, review: { costUsd: 1, batches: 1 } });
+    // A run that only judged replies has no review batch.
+    expect(await settledAs({ byAuthor: [], dispatched: [fast(0)], reviews: [] })).toEqual({
+      costUsd: 0.1,
+      review: { costUsd: 0, batches: 0 },
+    });
+    // No readable manifest says which are the review's: no share, unless the author paid for all.
+    for (const manifest of [undefined, "{}", '{"review":{"jobs":7}}']) {
+      const unknown = {
+        dispatched: [standard(0)],
+        ...(manifest === undefined ? {} : { manifest }),
+      };
+      expect(await settledAs({ byAuthor: [], ...unknown })).toEqual({ costUsd: 1 });
+      expect(await settledAs({ byAuthor: [0], ...unknown })).toEqual({
+        costUsd: 0,
+        review: { costUsd: 0, batches: 0 },
+      });
+    }
   });
 
   it("asks only for reservations older than the cut-off, and logs a failure", async () => {

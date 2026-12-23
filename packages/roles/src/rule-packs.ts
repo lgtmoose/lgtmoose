@@ -4,6 +4,7 @@ import type { Repo } from "@lgtmoose/git";
 import { parseDocument } from "yaml";
 import { z } from "zod";
 import { byCodeUnit, REGULAR_FILE } from "./conventions.js";
+import { splitFrontMatter } from "./front-matter.js";
 
 /**
  * Rule packs are markdown files with YAML front matter: the pack's id, title and rules, each
@@ -183,15 +184,6 @@ export class RulePackError extends Error {
 /** An id that names no built-in or private pack: the repo's config is wrong. */
 class UnknownRulePackError extends RulePackError {
   override name = "UnknownRulePackError";
-}
-
-/** Splits `---` front matter from the body. */
-function splitFrontMatter(text: string): { front: string; body: string } | undefined {
-  // Only CR and CRLF, which YAML also reads as line breaks. NEL and the Unicode separators are
-  // plain characters to YAML, so they're handled where text is rendered (see `lines`).
-  const normalised = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
-  const match = /^---[ \t]*\n(?:([\s\S]*?)\n)?---[ \t]*(?:\n|$)([\s\S]*)$/.exec(normalised);
-  return match === null ? undefined : { front: match[1] ?? "", body: (match[2] ?? "").trim() };
 }
 
 /** Everything a markdown reader may take as a line break, including ones a YAML escape makes. */

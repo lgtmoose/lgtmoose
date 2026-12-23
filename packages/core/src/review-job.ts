@@ -96,9 +96,11 @@ export interface ReviewJob {
   claimsOnly?: true;
   /**
    * Set with `claimsOnly` by a verify run's finish step (NIC-1396): a verify run with
-   * `verify.blocking` settled for this head, which was reviewed, so its decision is made again
+   * `verify.blocking`, or one that closed a blocking verify finding (NIC-1616) or raised it again as
+   * should-fix (NIC-2105), completed for this head, which was reviewed, so its decision is made again
    * with the PR's open blocking verify findings. Only for this head: on any other, nothing runs.
-   * It carries no command: it isn't anyone asking for a review.
+   * It carries no command: it isn't anyone asking for a review. The dispatcher also sets it for a
+   * PR marked ready whose head was reviewed already (NIC-2113), which may have been as a draft.
    */
   verifySettled?: true;
   /**
@@ -213,6 +215,13 @@ function isPullRequestJobKind(value: unknown): value is PullRequestJobKind {
 export function isReviewJobKind(value: unknown): value is ReviewJobKind {
   return typeof value === "string" && (REVIEW_JOB_KINDS as readonly string[]).includes(value);
 }
+
+/**
+ * The events a draft still gets (NIC-2113): what people say on it, so commands and replies are
+ * answered. Everything else on a draft starts nothing. A finished check suite names no draft
+ * state, so the prepare step reads it (`triggered`).
+ */
+const ON_DRAFTS: ReadonlySet<PullRequestJobKind> = new Set(["comment", "review", "review_comment"]);
 
 /** FIFO message group: jobs for one PR are handled in order, different PRs in parallel. */
 export function reviewJobGroupId(job: Pick<ReviewJob, "repo" | "prNumber">): string {
@@ -407,7 +416,7 @@ export function toReviewJob(
   if (kind !== "pr_closed") {
     if (bot && !botTrigger(kind, body)) return { ignored: `bot sender: ${actor}` };
     // ready_for_review arrives with draft already false, so it passes this check by itself.
-    if (pr.draft === true) return { ignored: "draft pull request" };
+    if (pr.draft === true && !ON_DRAFTS.has(kind)) return { ignored: "draft pull request" };
     if (labelNames(pr.labels).includes(SKIP_LABEL)) return { ignored: `labelled ${SKIP_LABEL}` };
   }
 

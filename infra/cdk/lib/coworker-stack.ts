@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { CoworkerConfig, DeployConfig } from "@lgtmoose/config";
 import {
+  Annotations,
   CfnOutput,
   CfnResource,
   CustomResource,
@@ -151,6 +152,13 @@ export const RESTORED_DATABASE_PREFIX = "RestoredDatabase";
 export function restoredDatabaseId(snapshot: string): string {
   return `${RESTORED_DATABASE_PREFIX}${createHash("sha256").update(snapshot).digest("hex").slice(0, 8)}`;
 }
+
+/**
+ * The most bytes `COWORKER_CONFIG` may take as JSON (NIC-2058): Lambda's 4 KB for a function's whole
+ * environment, less 900 for the rest. The turn worker and the chat endpoint have the most beside it,
+ * at most about 865 bytes: keys, punctuation, and five ARNs and names in the longest region name.
+ */
+const COWORKER_CONFIG_MAX_BYTES = 4096 - 900;
 
 export interface CoworkerStackProps extends StackProps {
   /**
@@ -332,6 +340,14 @@ export class CoworkerStack extends Stack {
       replaceRestoredDatabase: undefined,
       databaseMaxStorageGiB: undefined,
     });
+    // Counted as JSON, as Lambda's own error shows the environment it measured. An annotation stops
+    // `cdk deploy` but not `cdk destroy`, and the redeploy `lgtmoose destroy --purge` makes skips it.
+    const configBytes = Buffer.byteLength(JSON.stringify(functionConfig), "utf8");
+    if (configBytes > COWORKER_CONFIG_MAX_BYTES && !props.purge) {
+      Annotations.of(this).addError(
+        `The coworker section takes ${configBytes} bytes, past ${COWORKER_CONFIG_MAX_BYTES}: each coworker function gets it in its environment, which Lambda holds to 4 KB. Fewer entries in coworker.allowedTools, coworker.writes, coworker.admins, coworker.linkHosts or coworker.sources in lgtmoose.config.ts bring it under.`,
+      );
+    }
     this.database =
       snapshot === undefined
         ? new DatabaseInstance(this, "Database", {

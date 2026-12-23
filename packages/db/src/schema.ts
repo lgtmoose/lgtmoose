@@ -265,6 +265,11 @@ export const reviewRuns = pgTable(
     reviewEvent: text("review_event"),
     reviewId: bigint("review_id", { mode: "number" }),
     /**
+     * That review's held sentence, as `last_review_held` (NIC-1800). Null with none, for a run
+     * that posted no review, and for runs from before it was kept: restored as none.
+     */
+    reviewHeld: text("review_held"),
+    /**
      * The spend cap that kept batches of this run from running (NIC-1079): `pr_runs`, `pr_cost`,
      * `repo_monthly` or `monthly`. A run with one doesn't count as having reviewed its head, so
      * `@lgtmoose review` or the next push reviews it.
@@ -278,7 +283,8 @@ export const reviewRuns = pgTable(
      * replies or `explain` the access gate turned away, which leaves its PR as it was) or
      * `credentials_reviewed_head` (a review command on a reviewed head the gate turned away, which
      * leaves it as it was too) or `nothing_to_recheck` (a claims-only recheck with no fix claim it
-     * could check, NIC-1206, which leaves it as it was too). Plain text, so a new reason needs no
+     * could check, NIC-1206, which leaves it as it was too) or `full_review_done` (the approval
+     * gate's full review of a head that has one, NIC-1738). Plain text, so a new reason needs no
      * migration. Null for every other run, and for runs from before it was kept, which were
      * recorded as superseded.
      */
@@ -332,7 +338,7 @@ export const reviewRuns = pgTable(
     decisionNits: integer("decision_nits"),
     /**
      * What kept the decision from approving, apart from findings: `incomplete`,
-     * `prompt_injection`, `approve_disabled`, `full_review_required` (NIC-1643) or
+     * `prompt_injection`, `approve_disabled`, `draft` (NIC-2113), `full_review_required` (NIC-1643) or
      * `human_approval_required` (NIC-1983). Empty when nothing did; null when not kept.
      */
     decisionHolds: text("decision_holds").array(),
@@ -340,7 +346,11 @@ export const reviewRuns = pgTable(
     finishedAt: timestamp("finished_at", { withTimezone: true }),
     createdAt: createdAt(),
   },
-  (t) => [index("review_runs_pull_request_idx").on(t.tenantId, t.pullRequestId, t.createdAt)],
+  (t) => [
+    index("review_runs_pull_request_idx").on(t.tenantId, t.pullRequestId, t.createdAt),
+    // An execution's run, looked up by its ARN and joined from its dispatch (NIC-2100).
+    index("review_runs_execution_idx").on(t.tenantId, t.executionArn),
+  ],
 );
 
 export const filesReviewed = pgTable(
@@ -434,8 +444,8 @@ export const findings = pgTable(
         { path: string; line: number; start_line?: number | undefined; side: "LEFT" | "RIGHT" }[]
       >(),
     /**
-     * For a `verify` finding (NIC-1323): the verify run that last raised it, and its scenario's
-     * ID. A later verify run on the PR that passes the same scenario ID closes it. Null otherwise.
+     * For a `verify` finding (NIC-1323): the verify run that last raised or closed it, and its
+     * scenario's ID. A later verify run on the PR that passes the same scenario ID closes it. Null otherwise.
      */
     verifyRunId: uuid("verify_run_id").references(() => verifyRuns.id, { onDelete: "set null" }),
     scenarioId: text("scenario_id"),
@@ -481,7 +491,8 @@ export const findingEvents = pgTable(
     githubCommentId: bigint("github_comment_id", { mode: "number" }),
     /**
      * For a `declined` event given from the CLI or the dashboard (NIC-1140), with no GitHub reply
-     * behind it: the person's reason. Untrusted text, as a reply's body is.
+     * behind it: the person's reason. Untrusted text, as a reply's body is. For a `raised` event
+     * of a verify finding: that the run lowered it from blocking, and which run (NIC-2105).
      */
     reason: text("reason"),
     /**
@@ -921,6 +932,8 @@ export const dispatchedExecutions = pgTable(
     index("dispatched_executions_active_idx")
       .on(t.tenantId, t.repo, t.number)
       .where(sql`${t.stoppedAt} is null`),
+    // The queue pass asks whether a commit ever had an execution, stopped ones too (NIC-2097).
+    index("dispatched_executions_head_idx").on(t.tenantId, t.repo, t.headSha),
   ],
 );
 
@@ -1099,8 +1112,8 @@ export const spendLedger = pgTable(
      * The settled cost of the run's review batches alone, and how many there were (NIC-1672): the
      * average a review batch is estimated at is taken from these, so cheap fast-tier batches
      * don't pull it down. `cost_usd` stays the run's total, which the caps count. Null on a row
-     * settled without them (before NIC-1672, by the reconciler, or by a bootstrap), which averages
-     * as before.
+     * settled without them (before NIC-1672, by the reconciler with no readable manifest, or by a
+     * bootstrap), which averages over all its batches.
      */
     reviewCostUsd: numeric("review_cost_usd", { precision: 12, scale: 4 }),
     reviewBatches: integer("review_batches"),
@@ -1337,7 +1350,10 @@ export const settings = pgTable(
   "settings",
   {
     tenantId: tenantId(),
-    /** A dotted path into the deploy config, one of `RUNTIME_SETTING_KEYS`. */
+    /**
+     * A dotted path into the deploy config, a runtime setting's; or `onboarding.*`, the onboarding
+     * wizard's own state, which the settings API never shows (`INTERNAL_SETTING_PREFIX`).
+     */
     key: text("key").notNull(),
     value: jsonb("value").notNull(),
     /** The GitHub login that set it. */

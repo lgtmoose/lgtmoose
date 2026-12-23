@@ -237,7 +237,9 @@ export function composeWorker(
   };
   const audience: AudienceSource = {
     members: slackMembers(call, users, { botUserId: settings.slack.botUserId }),
-    personFor: (account) => personFor(identity, account),
+    // From the bulk list in a large channel (NIC-2062), unlike the asker, who is read alone.
+    personFor: (account) =>
+      personFor({ ...identity, profile: slackProfile(users.members) }, account),
     readable: async () => [],
   };
 

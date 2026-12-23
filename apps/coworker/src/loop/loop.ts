@@ -47,7 +47,7 @@ export interface TurnCaps {
   readonly maxToolCalls: number;
   /** Tokens across the turn's requests: input, cache writes, cache reads and output. */
   readonly maxTokens: number;
-  /** Wall-clock time from the turn's start, in milliseconds: finite, and at most 2^31 - 1. */
+  /** Wall-clock time from the turn's start (`startedAt`), in milliseconds: finite, at most 2^31 - 1. */
   readonly maxMs: number;
   /** Cost across the turn's requests, by `pricing`. */
   readonly maxCostUsd: number;
@@ -84,6 +84,11 @@ export interface TurnInput {
   /** A tool result longer than this, as JSON, is cut before it goes back to the model. */
   readonly maxToolResultChars: number;
   readonly now?: () => number;
+  /**
+   * When the turn started, by `now`, so the caller's steps before the loop count toward
+   * `caps.maxMs` (NIC-2065). Without it, the turn starts with the loop.
+   */
+  readonly startedAt?: number;
 }
 
 export type CapKind = "tool-calls" | "tokens" | "time" | "cost" | "reply-length";
@@ -121,6 +126,8 @@ export interface TurnOutcome {
    */
   readonly labels: readonly Label[];
   readonly usage: TurnUsage;
+  /** Whether the turn sent the model any request, answered or not. */
+  readonly asked: boolean;
   /** The conversation as the model saw it, with its replies appended unchanged. */
   readonly messages: readonly Anthropic.MessageParam[];
 }
@@ -136,7 +143,7 @@ export interface TurnOutcome {
  */
 export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
   const now = input.now ?? Date.now;
-  const started = now();
+  const started = input.startedAt ?? now();
   const messages: Anthropic.MessageParam[] = [...input.messages];
   const labels: Label[] = [];
   if (input.attached !== undefined) {
@@ -150,6 +157,7 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
   const texts: string[] = [];
   const usage = new UsageMeter(input.pricing);
 
+  let asked = false;
   let streamed = false;
   const stream = (delta: string, first: boolean): void => {
     if (input.onText === undefined || delta === "") return;
@@ -163,6 +171,7 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
     text: texts.join("\n\n"),
     labels,
     usage: usage.total(),
+    asked,
     messages,
   });
   const capReached = (): CapKind | undefined => {
@@ -188,6 +197,7 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
     const timeout = AbortSignal.timeout(timerMs(timeLeft()));
     let firstDelta = true;
     let response: Anthropic.Message;
+    asked = true;
     try {
       response = await input.model.send(
         { system: input.system, tools, messages },
@@ -286,10 +296,34 @@ function aborted(signal: AbortSignal): Promise<{ readonly aborted: true }> {
   });
 }
 
-/** Gateway descriptors as model tools, sorted by name. A schema that isn't an object is skipped. */
+/** The names the Messages API accepts for a tool, from its documentation (December 2026). */
+const MODEL_TOOL_NAME = /^[a-zA-Z0-9_-]{1,128}$/;
+/** What the Messages API doesn't accept at the top level of a tool's schema. */
+const REFUSED_SCHEMA_KEYS = ["anyOf", "oneOf", "allOf"] as const;
+
+/** Why the Messages API would refuse a request that offers this tool, or undefined. */
+function toolRefusal(tool: ToolDescriptor): string | undefined {
+  if (!MODEL_TOOL_NAME.test(tool.name)) return "its name";
+  if (tool.inputSchema["type"] !== "object") return "its schema isn't an object";
+  const key = REFUSED_SCHEMA_KEYS.find((name) => tool.inputSchema[name] !== undefined);
+  return key === undefined ? undefined : `${key} at the top level of its schema`;
+}
+
+/**
+ * Gateway descriptors as model tools, sorted by name. The API refuses a whole request for one tool
+ * it can't take, so such a tool is left out and logged (NIC-2063).
+ */
 function toModelTools(descriptors: readonly ToolDescriptor[]): Anthropic.Tool[] {
   return descriptors
-    .filter((tool) => tool.inputSchema["type"] === "object")
+    .filter((tool) => {
+      const reason = toolRefusal(tool);
+      if (reason === undefined) return true;
+      console.error("coworker: a tool the model API can't take was left out", {
+        tool: tool.name,
+        reason,
+      });
+      return false;
+    })
     .map((tool) => ({
       name: tool.name,
       description: tool.description,
@@ -350,9 +384,10 @@ function attachedText(field: LabelledField, maxChars: number): string {
   return `Data that came with the next message, not a message from anyone in the chat:\n${fieldsText([field], maxChars)}`;
 }
 
+/** Well formed after the cut: the API refuses half an emoji (NIC-2064). */
 function trim(json: string, maxChars: number): string {
   if (json.length <= maxChars) return json;
-  return `${json.slice(0, maxChars)}\n[cut: the result was ${json.length} characters, ${maxChars} are shown. Ask for less.]`;
+  return `${json.slice(0, maxChars).toWellFormed()}\n[cut: the result was ${json.length} characters, ${maxChars} are shown. Ask for less.]`;
 }
 
 function textOf(message: Anthropic.Message): string {

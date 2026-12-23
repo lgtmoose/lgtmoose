@@ -120,10 +120,31 @@ describe("decide", () => {
       outcome: "skipped",
       event: "COMMENT",
       label: undefined,
-      conclusion: "skipped",
+      conclusion: "action_required",
       holds: [],
       counts: { blocking: 1, should_fix: 0, nit: 0 },
     });
+  });
+
+  // NIC-2113
+  it("never approves a draft, and lists that hold alone, only when it's what holds", () => {
+    const draft = { ...CLEAN, draft: true, fullReviewRequired: true, humanApprovalRequired: true };
+    expect(decide(open("nit"), draft, config())).toMatchObject({
+      event: "COMMENT",
+      label: "needs-review",
+      conclusion: "action_required",
+      holds: ["draft"],
+    });
+    expect(decide(open(), draft, config({ approve: false }))).toMatchObject({
+      label: "needs-review",
+      conclusion: "action_required",
+      holds: ["approve_disabled", "draft"],
+    });
+    expect(decide(open("blocking"), draft, config())).toMatchObject({
+      event: "REQUEST_CHANGES",
+      holds: [],
+    });
+    expect(decide(open(), { ...draft, complete: false }, config()).holds).toEqual(["incomplete"]);
   });
 
   // NIC-1643: a large PR's head that no full review has read.
@@ -247,7 +268,7 @@ describe("decide", () => {
       expect(decide(open(), { ...CLEAN, complete: false }, optional).conclusion).toBe("neutral");
       expect(decide(open("should_fix"), CLEAN, optional).conclusion).toBe("neutral");
       expect(decide(open(), CLEAN, optional).conclusion).toBe("success");
-      expect(decide(open(), { ...CLEAN, headMoved: true }, optional).conclusion).toBe("skipped");
+      expect(decide(open(), { ...CLEAN, headMoved: true }, optional).conclusion).toBe("neutral");
     });
 
     it("posts no check run when off, but still decides", () => {
@@ -295,7 +316,7 @@ describe("countFindings", () => {
 describe("DEFAULT_DECISION_CONFIG", () => {
   it("is what an empty .lgtmoose.yaml gives", () => {
     expect(DEFAULT_DECISION_CONFIG).toEqual({
-      gate: { check_run: "required", approve: true, nit_cap: 10 },
+      gate: { check_run: "required", approve: true, nit_cap: 10, nits: "inline" },
       labels: { pending: "Ready for Review", changes: "Requires Changes", approved: "Approved" },
     });
   });

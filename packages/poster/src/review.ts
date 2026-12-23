@@ -1,4 +1,4 @@
-import { severityRank, type Finding, type ReviewEvent } from "@lgtmoose/core";
+import { SEVERITY_ICON, severityRank, type Finding, type ReviewEvent } from "@lgtmoose/core";
 import { commentTarget, type CommentPosition, type FileDiff } from "@lgtmoose/git";
 import { MAX_MARKER_LENGTH } from "@lgtmoose/summary";
 import { clip, htmlText, paragraphs } from "@lgtmoose/summary";
@@ -27,6 +27,11 @@ export interface ReviewInput {
   /** Most nits posted in one review (`gate.nit_cap`). The rest are counted, not posted. */
   nitCap: number;
   /**
+   * `gate.nits: collapsed` (NIC-2115): every nit goes in one collapsed block in the body, none
+   * inline. Left out, nits are placed like any other finding.
+   */
+  collapseNits?: boolean;
+  /**
    * A line for the top of the review body, above the sentence that says what the review means:
    * the summary's headline (`renderHeadline` in @lgtmoose/summary), with the decision, the open
    * findings and what the run covered.
@@ -54,10 +59,12 @@ export interface ReviewPayload {
   comments: ReviewComment[];
   /** The findings behind `comments`, in the same order. */
   commented: Finding[];
-  /** Findings in the body because they can't go inline. */
+  /** Findings in the body: they can't go inline, or they're nits under `collapseNits`. */
   inBody: Finding[];
   /** Nits past `nitCap`, left out. */
   nitsLeftOut: number;
+  /** Set when the body's nits are in one collapsed block, kept so a retry rebuilds it. */
+  collapseNits?: true;
   /** The intro the body starts with, kept so a retry rebuilds the same body. */
   intro?: string;
   /** The hold or failed-checks sentence, kept for the same reason. */
@@ -149,6 +156,14 @@ function groupOpening(path: string, listed: number): string {
 
 const GROUP_CLOSING = "\n\n</details>";
 
+/**
+ * The collapsed block around the nits under `gate.nits: collapsed` (NIC-2115): fixed text and
+ * how many nits it lists. Their file groups go inside it, as they'd go in the body.
+ */
+function nitsOpening(listed: number): string {
+  return `<details>\n<summary>${SEVERITY_ICON.nit} ${listed} ${listed === 1 ? "nit" : "nits"}</summary>`;
+}
+
 /** The findings by path: files in the order their first finding comes, each in that order. */
 function byPath(findings: readonly Finding[]): Finding[][] {
   const groups = new Map<string, Finding[]>();
@@ -160,13 +175,22 @@ function byPath(findings: readonly Finding[]): Finding[][] {
   return [...groups.values()];
 }
 
+/** Each file's group of findings, open, as the body shows them. */
+function fileGroups(listed: readonly Finding[]): string[] {
+  return byPath(listed).map(
+    (members) =>
+      `${groupOpening(members[0]?.path ?? "", members.length)}\n${members.map(bodyItem).join("\n")}${GROUP_CLOSING}`,
+  );
+}
+
 /**
  * The review body: the intro (the summary's headline, NIC-1639), the sentence that says what
  * the review means, findings that can't go inline grouped by file (most severe first, NIC-1640),
  * nits left out, and one collapsed prompt for AI agents covering every finding listed. Findings
  * are chosen most severe first, across files, while they fit under GitHub's limit; any that
  * don't are counted in a closing line rather than cut off silently. The prompt is added only when it fits after them: it's left out
- * before any finding is.
+ * before any finding is. With `collapseNits`, the nits are in a collapsed block of their own
+ * after the other findings.
  */
 export function reviewBody(
   event: ReviewEvent,
@@ -175,6 +199,7 @@ export function reviewBody(
   intro?: string,
   inlineCount = 0,
   held?: string,
+  collapseNits = false,
 ): string {
   const lead = intro?.trim() ?? "";
   const reason = held?.trim() ?? "";
@@ -188,27 +213,37 @@ export function reviewBody(
   const listed: Finding[] = [];
   if (inBody.length > 0) {
     const sorted = [...inBody].sort((a, b) => severityRank(a.severity) - severityRank(b.severity));
+    const isCollapsed = (finding: Finding) => collapseNits && finding.severity === "nit";
     const heading = "**Findings not shown inline**";
-    length += heading.length + 2;
+    const headed = !sorted.every(isCollapsed);
+    if (headed) length += heading.length + 2;
+    if (sorted.some(isCollapsed)) {
+      length += nitsOpening(sorted.length).length + GROUP_CLOSING.length + 2;
+    }
     // Chosen in severity order, so a less severe finding never takes the room of a more severe
-    // one in another file; a file's frame is counted with its first finding.
+    // one in another file; a file's frame is counted with its first finding (twice for a file
+    // that's also in the collapsed nits).
     const framed = new Set<string>();
     for (const finding of sorted) {
       const item = bodyItem(finding);
       // Sized for every finding: the count a file lists can only be smaller.
-      const frame = framed.has(finding.path)
+      const group = `${isCollapsed(finding) ? "nits" : "body"}:${finding.path}`;
+      const frame = framed.has(group)
         ? 0
         : groupOpening(finding.path, sorted.length).length + GROUP_CLOSING.length + 2;
       if (length + item.length + 1 + frame > room) break;
-      framed.add(finding.path);
+      framed.add(group);
       listed.push(finding);
       length += item.length + 1 + frame;
     }
-    const groups = byPath(listed).map(
-      (members) =>
-        `${groupOpening(members[0]?.path ?? "", members.length)}\n${members.map(bodyItem).join("\n")}${GROUP_CLOSING}`,
-    );
-    parts.push([heading, ...groups].join("\n\n"));
+    if (headed) {
+      const shown = listed.filter((finding) => !isCollapsed(finding));
+      parts.push([heading, ...fileGroups(shown)].join("\n\n"));
+    }
+    const nits = listed.filter(isCollapsed);
+    if (nits.length > 0) {
+      parts.push(`${[nitsOpening(nits.length), ...fileGroups(nits)].join("\n\n")}${GROUP_CLOSING}`);
+    }
     const more = sorted.length - listed.length;
     if (more > 0) {
       parts.push(
@@ -232,7 +267,8 @@ export function reviewBody(
  * Builds the one review a run posts. Each inline finding gets a comment at the position
  * `commentTarget` gives; one whose lines aren't in a hunk of its file (or whose file isn't in
  * the PR) goes into the body as `path:line`, with the findings that were already outside the
- * diff. Nits past `nitCap` are counted and left out. Suggestions are only offered on the new
+ * diff. Nits past `nitCap` are counted and left out; with `collapseNits`, the rest go into the
+ * body too, whatever their position. Suggestions are only offered on the new
  * version of a file, where GitHub can apply them.
  */
 export function buildReview(input: ReviewInput): ReviewPayload {
@@ -241,7 +277,12 @@ export function buildReview(input: ReviewInput): ReviewPayload {
   const comments: ReviewComment[] = [];
   const commented: Finding[] = [];
   const inBody: Finding[] = [...capped.outside];
+  const collapseNits = input.collapseNits === true;
   for (const finding of capped.inline) {
+    if (collapseNits && finding.severity === "nit") {
+      inBody.push(finding);
+      continue;
+    }
     const file = files.get(finding.path);
     const target =
       file === undefined
@@ -263,13 +304,22 @@ export function buildReview(input: ReviewInput): ReviewPayload {
   return {
     event: input.event,
     body: withMarker(
-      reviewBody(input.event, inBody, capped.left, input.intro, comments.length, input.held),
+      reviewBody(
+        input.event,
+        inBody,
+        capped.left,
+        input.intro,
+        comments.length,
+        input.held,
+        collapseNits,
+      ),
       input.marker,
     ),
     comments,
     commented,
     inBody,
     nitsLeftOut: capped.left,
+    ...(collapseNits ? { collapseNits } : {}),
     ...(input.intro === undefined ? {} : { intro: input.intro }),
     ...(input.held === undefined ? {} : { held: input.held }),
     ...(input.marker === undefined ? {} : { marker: input.marker }),
@@ -285,7 +335,15 @@ export function withCommentsInBody(payload: ReviewPayload): ReviewPayload {
   return {
     ...payload,
     body: withMarker(
-      reviewBody(payload.event, inBody, payload.nitsLeftOut, payload.intro, 0, payload.held),
+      reviewBody(
+        payload.event,
+        inBody,
+        payload.nitsLeftOut,
+        payload.intro,
+        0,
+        payload.held,
+        payload.collapseNits,
+      ),
       payload.marker,
     ),
     comments: [],

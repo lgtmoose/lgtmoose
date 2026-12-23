@@ -91,7 +91,8 @@ export interface VerifyWorkflowProps {
   presignFunction: LambdaFunction;
   /**
    * The gateway's job queue: finish asks for a pull request's decision again on it after a run
-   * with `verify.blocking` (NIC-1396).
+   * with `verify.blocking` (NIC-1396), or one that closed or lowered a blocking
+   * finding (NIC-1616, NIC-2105).
    */
   jobQueue: IQueue;
   /** Multi-tenant Cloud mode: propagates `tenantId` from execution input into Presign and Finish steps. */
@@ -129,8 +130,9 @@ export interface VerifyWorkflowProps {
  * 7. Finish (control task): deletes the run's input and setup objects, settles the run's reserved
  *    runner compute at its tasks' time as ECS reports it, by the tasks' ARNs (NIC-1381; the
  *    setup task's is "" until one started), then records the run
- *    from its result. After a run with `verify.blocking`, it queues the claims-only run that
- *    decides the pull request again on the job queue (NIC-1396).
+ *    from its result. After a run with `verify.blocking`, or one that closed or lowered a blocking
+ *    finding (NIC-1616, NIC-2105), it queues the claims-only run that decides the pull request again on the job
+ *    queue (NIC-1396).
  *
  * A step that fails for good runs finish with the error's name, then fails the execution. That
  * finish names no run task, so the run's reservation settles at 0, or at a setup task's time

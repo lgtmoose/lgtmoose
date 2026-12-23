@@ -17,6 +17,13 @@ export const QUESTION_MIN_AGE_MS = 120 * MINUTE_MS;
 export const QUESTION_MAX_AGE_MS = 24 * 60 * MINUTE_MS;
 /** Someone else's message in the channel this soon after a question may be its answer. */
 export const ANSWER_WINDOW_MS = 30 * MINUTE_MS;
+/** The subtypes of a message a person wrote. Any other is a notice, such as someone joining. */
+const WRITTEN_SUBTYPES: readonly unknown[] = [
+  undefined,
+  "file_share",
+  "me_message",
+  "thread_broadcast",
+];
 /** Shorter than this, such as "lunch?", isn't a question to help with. */
 const QUESTION_MIN_CHARS = 10;
 
@@ -32,6 +39,7 @@ export function unansweredQuestions(messages: readonly ChannelMessage[], now: Da
     const { ts, user } = message;
     if (typeof ts !== "string" || typeof user !== "string") return [];
     if (message.bot_id !== undefined || user === "USLACKBOT") return [];
+    if (!WRITTEN_SUBTYPES.includes(message.subtype)) return [];
     return [{ message, ts, user, at: Number(ts) * 1000 }];
   });
   return people

@@ -21,6 +21,8 @@ import {
   PERSON_TOKEN_TOMBSTONE,
   SECRET_NAMES,
   assertGitHubUserId,
+  errorName,
+  isScheduledForDeletion,
   parsePersonFirstStored,
   personFirstStoredTag,
   personTokenFirstStored,
@@ -189,18 +191,6 @@ function checkLogin(login: string): string {
     );
   }
   return login;
-}
-
-function errorName(error: unknown): string | undefined {
-  return error instanceof Error ? error.name : undefined;
-}
-
-function scheduledForDeletion(error: unknown): boolean {
-  return (
-    errorName(error) === "InvalidRequestException" &&
-    error instanceof Error &&
-    /(scheduled|marked) for deletion/i.test(error.message)
-  );
 }
 
 type Command =
@@ -453,7 +443,7 @@ async function undoRestore(client: PersonSecretsSender, name: string, cause: unk
     );
   } catch (deleteError) {
     // Still scheduled: nothing was restored.
-    if (scheduledForDeletion(deleteError)) return;
+    if (isScheduledForDeletion(deleteError)) return;
     const holds = await tombstoned(client, name);
     if (holds === "scheduled" || holds === "tombstone") return;
     if (holds === "unknown") throw new PersonTokenStateUnknownError(name, cause);
@@ -583,7 +573,7 @@ export function secretsManagerPersonStore(
         );
         return { outcome: "created" };
       } catch (error) {
-        const scheduled = scheduledForDeletion(error);
+        const scheduled = isScheduledForDeletion(error);
         if (errorName(error) !== "ResourceExistsException" && !scheduled) throw error;
         outcome = scheduled ? "restored" : "updated";
       }
@@ -772,7 +762,7 @@ export function secretsManagerPersonStore(
       );
     } catch (error) {
       if (errorName(error) === "ResourceNotFoundException") return { status: "missing" };
-      if (scheduledForDeletion(error)) return { status: "already-removed" };
+      if (isScheduledForDeletion(error)) return { status: "already-removed" };
       // A refusal changed nothing: say so. A timeout or a dropped connection may have landed.
       if (!mayHaveLanded(error)) throw error;
       // Keeping back the delete's call.
@@ -825,7 +815,7 @@ export function secretsManagerPersonStore(
       };
     } catch (error) {
       if (errorName(error) === "ResourceNotFoundException") return { status: "missing" };
-      if (scheduledForDeletion(error)) return { status: "already-removed" };
+      if (isScheduledForDeletion(error)) return { status: "already-removed" };
       // The tombstone landed, so the token is no longer used, whatever the delete did.
       // Removing again schedules it.
       warn("person token tombstoned but not scheduled for deletion", {

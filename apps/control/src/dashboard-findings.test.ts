@@ -1292,6 +1292,37 @@ describe("review round 1 (NIC-1140)", () => {
     expect(lookups).toEqual([]);
   });
 
+  /** A made-up token of GitHub's newer form, `ghs_<app id>_<JWT>`, joined so scanners pass it. */
+  const newerInstallationToken = (signature: number) =>
+    ["ghs", "123456", ["h".repeat(36), "p".repeat(130), "s".repeat(signature)].join(".")].join("_");
+
+  it("tells a newer, longer installation token the same, without repeating it", async () => {
+    const token = newerInstallationToken(342);
+    expect(token).toHaveLength(521);
+    const response = await list(token);
+    expect(response.status).toBe(401);
+    expect(response.body).toContain("installation token");
+    expect(response.body).not.toContain(token);
+    expect(lookups).toEqual([]);
+  });
+
+  it("takes a person's token of up to 2,048 characters", async () => {
+    const token = "ghu_".padEnd(2048, "a");
+    await list(token);
+    expect(lookups).toEqual([`login:${token}`]);
+  });
+
+  it.each([
+    ["an over-long installation one", newerInstallationToken(2048)],
+    ["a malformed installation one", `${newerInstallationToken(342)} x`],
+    ["an over-long personal one", "ghu_".padEnd(2049, "a")],
+  ])("refuses a token that is %s as a bad one, without asking GitHub", async (_name, token) => {
+    const response = await list(token);
+    expect(response.status).toBe(401);
+    expect(JSON.parse(response.body)).toEqual({ error: "bad-token" });
+    expect(lookups).toEqual([]);
+  });
+
   it("lists nothing to someone outside the org, even on a public repository", async () => {
     await finding({ ruleCategory: "secrets", fingerprint: "s" });
     const response = await handleDashboardRequest(
