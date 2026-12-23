@@ -63,6 +63,18 @@ describe("buildReply", () => {
     expect(removedHosts).toEqual(["mailto", "other", "other"]);
   });
 
+  it("shows code in angle brackets that only looks like a link as written (NIC-2147)", () => {
+    const { reply, removedHosts } = build("docker push <image:tag>, a <std::string> or <T:U|V>");
+    expect(reply.text).toBe(
+      "docker push &lt;image:tag&gt;, a &lt;std::string&gt; or V (link removed)",
+    );
+    expect(removedHosts).toEqual(["other"]);
+    // Completed by the pass over the inner one, the outer link is still filtered.
+    expect(build("<https://evil.example/x|<image:tag>>").reply.text).toBe(
+      "&lt;image:tag&gt; (link to `evil.example` removed)",
+    );
+  });
+
   it("writes mentions of people as plain text in a thread reply that carries untrusted text (NIC-1981)", () => {
     const text = "Ask <@U2>, <@U3|ana> and <@U4|a<@U5>b>, in <#C3>";
     expect(build(text, untrusted).reply.text).toBe("Ask `@U2`, `@ana` and `@a@U5`b>, in <#C3>");
