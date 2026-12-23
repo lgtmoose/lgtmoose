@@ -47,12 +47,15 @@ const LINE_BREAK = /\r\n|[\n\v\f\r\u0085\u2028\u2029]/g;
 /** An emoji, a sequence joined with U+200D included: its invisible characters are part of it. */
 const EMOJI = String.raw`\p{Extended_Pictographic}[\uFE0E\uFE0F]?\p{Emoji_Modifier}?`;
 
+/** A keycap emoji, such as 1️⃣: a digit, # or *, then U+FE0F and the box drawn around it. */
+const KEYCAP = String.raw`[0-9#*]\uFE0F\u20E3`;
+
 /**
  * An emoji, kept as it is, or (in the group) a character that draws nothing or turns the text's
  * direction. A tab is left alone.
  */
 const INVISIBLE = new RegExp(
-  String.raw`${EMOJI}(?:\u200D${EMOJI})*|([\p{Cf}\p{Default_Ignorable_Code_Point}]|[^\P{Cc}\t])`,
+  String.raw`${KEYCAP}|${EMOJI}(?:\u200D${EMOJI})*|([\p{Cf}\p{Default_Ignorable_Code_Point}]|[^\P{Cc}\t])`,
   "gu",
 );
 

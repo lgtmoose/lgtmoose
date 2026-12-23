@@ -67,6 +67,15 @@ describe("the summary of a held write (NIC-1890)", () => {
     ]);
   });
 
+  it("leaves a keycap emoji whole, and marks U+FE0F after a plain digit (NIC-2235)", () => {
+    const { consequences } = summarizeCall("t__x", {
+      steps: "1\uFE0F\u20E3 sign in #\uFE0F\u20E3 2\uFE0F",
+    });
+    expect(consequences.slice(1)).toEqual([
+      "Sends steps: 1\uFE0F\u20E3 sign in #\uFE0F\u20E3 2[U+FE0F]",
+    ]);
+  });
+
   it("cuts a long value or key, with a marker, without splitting a character", () => {
     const long = "😀".repeat(MAX_SUMMARY_CHARS + 10);
     const expected = "😀".repeat(MAX_SUMMARY_CHARS) + CUT_MARKER;
