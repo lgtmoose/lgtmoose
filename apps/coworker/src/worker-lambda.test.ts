@@ -3,12 +3,11 @@ import type pg from "pg";
 import { describe, expect, it, vi } from "vitest";
 import type { StartedTurn } from "./queue/index.js";
 import type { TurnLeases } from "./turn/index.js";
-import { readWorkerSettings, TURN_QUEUE_OPTIONS } from "./worker/index.js";
+import { readWorkerSettings } from "./worker/index.js";
 import {
   createDeployedHandler,
   createWorkerHandler,
   deployedWakeDeps,
-  retryDueSeconds,
   type WorkerDeployedDeps,
 } from "./worker-lambda.js";
 
@@ -91,11 +90,6 @@ describe("createWorkerHandler", () => {
     });
     expect(comeBackSoon.mock.calls).toEqual(Array.from({ length: asked }, () => ["handle-a"]));
     error.mockRestore();
-  });
-
-  it("waits past the longest backoff, so a message back soon finds its retry due (NIC-2183)", () => {
-    // A turn waits 5 seconds after its first try and 10 after its second; the third is its last.
-    expect(retryDueSeconds(TURN_QUEUE_OPTIONS)).toBe(11);
   });
 
   it("reports a message failed when there is too little time to drain", async () => {

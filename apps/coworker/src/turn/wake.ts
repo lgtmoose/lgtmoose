@@ -40,8 +40,7 @@ export interface WakeDeps {
  *   time ran short, and then either nothing was startable or a fresh wake-up was sent
  *   (`wakeAgain`).
  * - `retry`: the only reason to come back is a turn whose first try failed, which the queue retries
- *   after its backoff. The waking message may come back as soon as the queue's longest backoff has
- *   passed (NIC-2183).
+ *   after its first backoff. The waking message may come back as soon as that has passed (NIC-2183).
  * - `again`: a turn failed a later try, a turn's lease was lost, the approved writes couldn't run, or time ran short with something maybe startable and no fresh wake-up
  *   was sent. The waking message should come back later (SQS redelivers it), so the retry or the
  *   queue's recovery gets a wake-up of its own. A turn whose lease ran out is due again as soon as
@@ -63,7 +62,8 @@ export type WakeResult = "done" | "retry" | "again";
  * Not covered: a retry whose backoff is longer than the waking message's redelivery delay (the SQS
  * visibility timeout). When the message comes back, the retry isn't due, so nothing starts and the
  * message is done; the retry waits for the next message in any thread. Keep the queue's longest
- * backoff (`retryAfterSeconds` doubled per attempt) under the visibility timeout. Also a lost
+ * backoff (90 seconds, `RETRY_GROWTH`) under what the visibility timeout leaves after the worker's
+ * timeout (120 seconds). Also a lost
  * lease that hasn't run out yet when the message comes back: the turn still looks running, so
  * nothing starts. Keep the visibility timeout longer than the worker's timeout plus the lease.
  * Also a message that comes back sooner for a retry (`retry`) while another message's worker runs

@@ -4,6 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import type { TurnJob } from "../contracts/index.js";
 import { createTurnQueue, pruneTurnQueue, runMigrations, type TurnQueue } from "./index.js";
+import { TURN_QUEUE_OPTIONS } from "../worker/index.js";
 import { SCHEDULE_LOCK } from "./store.js";
 import { dropTestDatabase } from "../testing/database.js";
 
@@ -141,6 +142,22 @@ describe.skipIf(adminUrl === undefined)("the turn queue on Postgres", () => {
     const [first] = (await slow.schedule()).started;
     expect(await slow.fail(first!)).toBe(true);
     expect((await slow.schedule()).started).toEqual([]);
+  });
+
+  it("waits 5 seconds before the first retry and 90 before the last, as the worker sets it (NIC-2183)", async () => {
+    const worker = createTurnQueue(pool, TURN_QUEUE_OPTIONS);
+    await worker.enqueue(turn("m1", 1), "Ev1");
+    const waits: number[] = [];
+    for (let attempt = 1; attempt < TURN_QUEUE_OPTIONS.maxAttempts; attempt += 1) {
+      const [started] = (await worker.schedule()).started;
+      expect(await worker.fail(started!)).toBe(true);
+      const { rows } = await pool.query<{ wait: number }>(
+        "select extract(epoch from run_after - now())::float8 as wait from coworker_turn_jobs",
+      );
+      waits.push(Math.ceil(rows[0]!.wait));
+      await pool.query("update coworker_turn_jobs set run_after = now()");
+    }
+    expect(waits).toEqual([5, 90]);
   });
 
   it("starts a crashed turn again at once, without the retry delay", async () => {

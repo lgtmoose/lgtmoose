@@ -11,13 +11,19 @@ import {
   type RunningTurn,
 } from "./plan.js";
 
+/**
+ * How many times longer each retry waits than the one before (NIC-2183). With the worker's 5
+ * seconds, a turn's last try waits 90 seconds, so it can outlast a short outage of Slack.
+ */
+const RETRY_GROWTH = 18;
+
 export interface QueueOptions extends PlanLimits {
   /** How long a started turn is held without a heartbeat. */
   readonly leaseSeconds: number;
   /** Starts per turn, counting the first. A crash or failure past this marks it failed. */
   readonly maxAttempts: number;
   /**
-   * The wait before the first retry of a turn that failed; each later retry waits twice as long. A
+   * The wait before the first retry of a turn that failed; each later one is `RETRY_GROWTH` longer. A
    * turn whose lease ran out (its worker crashed or gave up) is due again at once: the wake-up that
    * recovers it is the one that can start it.
    */
@@ -297,7 +303,7 @@ function retryOrFail(maxAttempts: string, retryAfterSeconds: string): string {
     state = case when attempts < ${maxAttempts}::integer then 'queued' else 'failed' end,
     lease_until = null,
     run_after = now() + make_interval(
-      secs => ${retryAfterSeconds}::double precision * power(2, greatest(attempts - 1, 0)))`;
+      secs => ${retryAfterSeconds}::double precision * power(${RETRY_GROWTH}, greatest(attempts - 1, 0)))`;
 }
 
 export type TurnQueue = ReturnType<typeof createTurnQueue>;

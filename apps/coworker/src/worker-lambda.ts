@@ -25,9 +25,8 @@ export type WakeDepsFor = (context: Pick<Context, "getRemainingTimeInMillis">) =
  *
  * When all that is left is to retry turns whose first try failed, `comeBackSoon` asks SQS to
  * deliver the message again within seconds (NIC-2183), on the message's first delivery only. A
- * later try never asks for this, so a turn's last try can outlast a short Slack outage, unless
- * another message wakes a worker sooner. The message
- * still counts each delivery toward the dead-letter queue. When that request fails, the message
+ * later try never asks for this: the queue makes a turn's last try wait longer (`RETRY_GROWTH`),
+ * and a message back before then would find nothing and be deleted. The message still counts each delivery toward the dead-letter queue. When that request fails, the message
  * comes back after the usual wait.
  */
 export function createWorkerHandler(
@@ -104,21 +103,14 @@ export function createDeployedHandler(deps: WorkerDeployedDeps) {
         batchItemFailures: event.Records.map((record) => ({ itemIdentifier: record.messageId })),
       };
     }
+    // A second past the first retry's wait: a message back before it is due would be deleted.
+    const retryDue = loaded.settings.queue.retryAfterSeconds + 1;
     const handle = createWorkerHandler(
       (invocation) => deployedWakeDeps(loaded, deps, invocation),
-      (receiptHandle) =>
-        deps.showAgain(loaded.queueUrl, receiptHandle, retryDueSeconds(loaded.settings.queue)),
+      (receiptHandle) => deps.showAgain(loaded.queueUrl, receiptHandle, retryDue),
     );
     return handle(event, context);
   };
-}
-
-/**
- * When any retry is sure to be due: the queue's longest backoff, before a turn's last attempt, and
- * a second more. A message back sooner could find the retry not due yet, and be deleted.
- */
-export function retryDueSeconds(queue: WorkerSettings["queue"]): number {
-  return queue.retryAfterSeconds * 2 ** Math.max(queue.maxAttempts - 2, 0) + 1;
 }
 
 /** One invocation's wake-up deps for the deployed worker, from what its container loaded. */
