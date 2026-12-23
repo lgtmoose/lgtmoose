@@ -3383,7 +3383,9 @@ describe("the verify workflow (NIC-1357)", () => {
       NetworkConfiguration: { AwsvpcConfiguration: { AssignPublicIp: "DISABLED" } },
     });
     // Fetch gets the GETs and only the executor the result's PUT; the app nothing, and no
-    // container a task role.
+    // container a task role. These names must stay: an execution started before a deploy passes
+    // them to the task definition's latest revision, so renaming one (here, in the task
+    // definition or in the runner) fails the runs in flight (docs/verify.md, NIC-1615).
     expect((start.Parameters as Record<string, unknown>).Overrides).toEqual({
       ContainerOverrides: [
         {
@@ -3618,7 +3620,7 @@ describe("the verify workflow (NIC-1357)", () => {
       Next: "StartSetup",
     });
     // setup-fetch gets the GETs, the carrier the PUT, setup nothing; no public address (security
-    // test: the runner's subnets and the setup group).
+    // test: the runner's subnets and the setup group). These names must stay too (NIC-1615).
     const start = states.StartSetup ?? {};
     expect(start.Resource).toMatch(/:states:::ecs:runTask$/);
     expect(start.Parameters).toMatchObject({

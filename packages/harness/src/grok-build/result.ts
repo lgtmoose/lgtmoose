@@ -109,6 +109,10 @@ export function classifyGrokBuildFailure(whole: string): LimitFailure | undefine
  * login', ..." when it has no key or login. From the bundled code of the pinned build and
  * 2026.12.10-bbb5732. Only these sentences, as the CLI writes them: any other wording on stderr
  * is still left alone (see `classifyMachineSignals`).
+ *
+ * The first doesn't prove the key is bad: the pinned build prints it for any answer below 500 to
+ * its key exchange that isn't OK (a 429, 400 or 404 too), except a 403 whose body names a sign-in
+ * policy. The answer's status isn't printed, so such a failure counts as a refused key here.
  */
 const KEY_REFUSED = /\bThe provided API key is invalid\.|\bError: Authentication required\./;
 
