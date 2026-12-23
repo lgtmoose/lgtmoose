@@ -218,7 +218,7 @@ export const FOLLOWUPS_REFUSED_TEXT =
 export const FOLLOWUPS_USAGE_TEXT =
   "Use `/coworker followups on` or `/coworker followups off` in a channel. When they're on, I look for questions there that nobody has answered and offer once to help. They're off unless an admin turns them on.";
 export const FOLLOWUPS_ON_TEXT =
-  "Follow-ups are on in this channel. I'll post a message here to say so in the next few minutes, and then read new messages for questions nobody has answered. If I'm not in this channel, invite me first and run this again: I turn follow-ups off where I can't post. If I'm paused here because the channel was made public, an admin also needs to run `/coworker allow`. I never read a channel shared with another workspace this way.";
+  "Follow-ups are on in this channel. I'll post a message here to say so in the next few minutes, and then read new messages for questions nobody has answered. If this month's spending limit is reached, both wait until there's room again. If I'm not in this channel, invite me first and run this again: I turn follow-ups off where I can't post. If I'm paused here because the channel was made public, an admin also needs to run `/coworker allow`. I never read a channel shared with another workspace this way.";
 export const FOLLOWUPS_ALREADY_ON_TEXT =
   "Follow-ups were already on in this channel, so nothing changed.";
 export const FOLLOWUPS_OFF_TEXT =
