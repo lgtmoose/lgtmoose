@@ -28,6 +28,8 @@ import type { DashboardDeps } from "./dashboard.js";
  * one: listing reads the names from the secrets' tags. Only settings, which are public values,
  * are listed with their values.
  *
+ * - `GET /api/verify/environments` (NIC-1884): the repositories in `verify.repos` this session may
+ *   manage, reviewed or not. Never names one it can't: each passes the checks below.
  * - `GET /api/verify/environments?repo=<owner>/<repo>`: the repository's environments: the
  *   names in each one's own secret, as before, its settings with their values (public values,
  *   NIC-1910), and its secret variables by name.
@@ -134,6 +136,19 @@ async function refusal(
     });
   }
   return undefined;
+}
+
+/** The deployment's `verify.repos` this session may manage, by the same rule as every route here. */
+async function manageableRepos(
+  deps: DashboardDeps,
+  verify: VerifyEnvironmentsDeps,
+  session: DashboardSession,
+): Promise<string[]> {
+  const repos: string[] = [];
+  for (const repo of verify.repos) {
+    if ((await refusal(deps, verify, session, repo)) === undefined) repos.push(repo);
+  }
+  return repos;
 }
 
 /** The variables a PUT gives, or why they can't be stored. Never names a value. */
@@ -472,6 +487,9 @@ export async function handleVerifyEnvironmentsRequest(
     });
   }
   if (request.method === "GET" && request.path === LIST_PATH) {
+    if (request.query.repo === undefined) {
+      return json(200, { repos: await manageableRepos(deps, verify, session) });
+    }
     const repo = repoOf(request.query.repo);
     if (repo === undefined) return json(400, { error: BAD_REPO });
     return (

@@ -194,6 +194,13 @@ export function readClientHello(data: Buffer): ClientHello {
  */
 export const DEFAULT_IDLE_TIMEOUT_MS = 10 * 60_000;
 /**
+ * How long the upstream connection may be quiet before a TCP keepalive probe. An AWS NAT gateway
+ * drops a connection that is idle for 350 seconds, sooner than the limit above. Probes carry no
+ * data, so they don't count as traffic for that limit. Node sets the rest: after 10 unanswered
+ * probes, a second apart, the connection is closed.
+ */
+const UPSTREAM_KEEPALIVE_MS = 60_000;
+/**
  * How long a tunnel may stay open, busy or not. It must stay above the model's limit on one batch
  * (`BATCH_TIMEOUT` in infra/cdk, `BATCH_TIMEOUT_MS` for Compose): infra/cdk's proxy-stack test
  * checks both.
@@ -310,6 +317,7 @@ export function createProxy(options: ProxyOptions): Server {
       upstream.once("connect", () => {
         established = true;
         upstream.setTimeout(idleTimeoutMs, close);
+        upstream.setKeepAlive(true, UPSTREAM_KEEPALIVE_MS);
         // The CONNECT socket is a net.Socket; Node types it as a plain Duplex.
         (client as Socket).setTimeout(idleTimeoutMs, close);
         client.write(ESTABLISHED);

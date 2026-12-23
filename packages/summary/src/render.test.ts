@@ -451,6 +451,31 @@ describe("renderSummary", () => {
     expect(text).toContain(`\n${renderHeadline(input())}\n`);
   });
 
+  it("gives a reason in the headline, escaped as the summary's reasons are (NIC-2089)", () => {
+    const text = "check **a** `b` @octo-org <!-- lgtmoose-run:x --> [c](d) #1 failed";
+    const none = input({
+      findings: [],
+      decision: { event: "REQUEST_CHANGES", label: "x", reasons: [text] },
+    });
+    const line = renderHeadline(none, { text, others: 0 });
+    const listed = /^- (check .*)$/m.exec(renderSummary(none))?.[1] ?? "";
+    expect(line).toBe(`**Changes requested** · ${listed} · reviewed the whole PR (5 files)`);
+    expect(line).not.toContain("<!--");
+    expect(line).not.toMatch(/@octo|\*\*a\*\*/);
+    // The summary's own first line keeps the counts, and says each reason once.
+    expect(renderSummary(none).split(listed)).toHaveLength(2);
+    expect(renderSummary(none)).toContain("**Changes requested** · no open findings · ");
+
+    // Open findings are still counted after it, and other reasons too. A money amount stays as is.
+    const money = { text: "a cap of $5 was reached", money: true as const };
+    expect(renderHeadline(input(), { text: money, others: 1 })).toBe(
+      "**Changes requested** · a cap of $5 was reached (and 1 more reason) · 3 open findings (1 blocking, 1 should fix, 1 nit) · reviewed the whole PR (5 files)",
+    );
+    const long = renderHeadline(none, { text: "word ".repeat(100), others: 2 });
+    expect(long).toContain("word… (and 2 more reasons) · reviewed");
+    expect(long.length).toBeLessThan(300);
+  });
+
   it("collapses run details: convention files, learnings and usage, in that order", () => {
     const text = renderSummary(
       input({
@@ -1166,6 +1191,25 @@ describe("renderSummary", () => {
   });
 });
 
+describe("markers in the middle of a line (NIC-1649)", () => {
+  it("aren't escaped in a table cell, but are where the text starts a line or a list item", () => {
+    const text = renderSummary(
+      input({
+        walkthrough: {
+          summary: "- not a list",
+          groups: [{ area: "- area", files: ["src/a.ts"], change: "1. change" }],
+        },
+        notices: ["- notice"],
+        rulePackProblems: ["- problem"],
+      }),
+    );
+    expect(text).toContain("| - area | `src/a.ts` | 1. change |");
+    expect(text).toContain("\n_- notice_");
+    expect(text).toContain("\n\\- not a list\n");
+    expect(text).toContain("\n  - \\- problem");
+  });
+});
+
 describe("renderFailedChecks (NIC-1716)", () => {
   it("names each failed check as code, or says nothing without one", () => {
     expect(renderFailedChecks([])).toBeUndefined();
@@ -1234,6 +1278,12 @@ describe("renderHeld (NIC-1715)", () => {
     expect(renderHeld([], "lgtmoose")).toBeUndefined();
     expect(renderHeld(["incomplete", "approve_disabled"], "lgtmoose")).toBe(
       "Approval is held: the review of this commit is incomplete; approvals are turned off (`gate.approve: false`).",
+    );
+  });
+
+  it("says a draft is decided again once it's ready (NIC-2113)", () => {
+    expect(renderHeld(["draft"], "lgtmoose")).toBe(
+      "Approval is held: LGTMoose never approves a draft, and decides again once it's marked ready for review.",
     );
   });
 

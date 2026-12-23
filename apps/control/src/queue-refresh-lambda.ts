@@ -1,6 +1,12 @@
 import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { SFNClient } from "@aws-sdk/client-sfn";
-import { GitHubClient, GitHubPoster, installationTokenProvider } from "@lgtmoose/poster";
+import { githubPullReader } from "@lgtmoose/pipeline";
+import {
+  GitHubClient,
+  GitHubPoster,
+  installationTokenProvider,
+  type TokenProvider,
+} from "@lgtmoose/poster";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { z } from "zod";
 import { databasePool, parseSecret, readSecret, type Db } from "./database.js";
@@ -72,33 +78,30 @@ const directEventSchema = z.object({
 
 export async function handler(event: unknown = {}): Promise<RefreshQueueCounts> {
   const parts = await refreshParts();
-  // Memoize poster + installationTokenProvider per installationId for this invocation so multiple
-  // queued/canceled check runs on the same installation reuse one client & token.
-  const posters = new Map<number, Promise<GitHubPoster>>();
-  const posterForInstallation = (installationId: number): Promise<GitHubPoster> => {
-    let entry = posters.get(installationId);
-    if (entry === undefined) {
-      entry = Promise.resolve().then(() => {
-        const github = new GitHubClient({
-          token: installationTokenProvider({
-            ...parts.app,
-            installationId,
-            timeoutMs: GITHUB_TIMEOUT_MS,
-          }),
-          timeoutMs: GITHUB_TIMEOUT_MS,
-        });
-        return new GitHubPoster(github, { appId: parts.app.appId });
-      });
-      entry.catch(() => posters.delete(installationId));
-      posters.set(installationId, entry);
-    }
-    return entry;
+  // Memoize installationTokenProvider per installationId for this invocation so multiple
+  // queued/canceled check runs on the same installation reuse one token.
+  const tokens = new Map<number, TokenProvider>();
+  const clientFor = (installationId: number, signal?: AbortSignal) => {
+    const token =
+      tokens.get(installationId) ??
+      installationTokenProvider({ ...parts.app, installationId, timeoutMs: GITHUB_TIMEOUT_MS });
+    tokens.set(installationId, token);
+    return new GitHubClient({
+      token,
+      timeoutMs: GITHUB_TIMEOUT_MS,
+      ...(signal === undefined ? {} : { signal }),
+    });
   };
   const deps: RefreshQueueDeps = {
     db: parts.db,
     executions: parts.executions,
     storeForTenant: (tenantId: string) => drizzleDispatchStore(parts.db, undefined, tenantId),
-    posterForInstallation,
+    posterForInstallation: async (installationId, signal) =>
+      new GitHubPoster(clientFor(installationId, signal), { appId: parts.app.appId }),
+    readerForInstallation: async (installationId, signal) => {
+      const github = clientFor(installationId, signal);
+      return githubPullReader((path) => github.request("GET", path));
+    },
     log,
   };
 

@@ -332,6 +332,12 @@ function gateResult(
   if (latest.holds?.includes("incomplete") === true) {
     return { exitCode: 1, reason: "the latest review didn't finish" };
   }
+  if (latest.holds?.includes("draft") === true) {
+    return {
+      exitCode: 1,
+      reason: `no finding holds it at ${short(head)}, but it was a draft: LGTMoose decides again once it's marked ready for review`,
+    };
+  }
   if (latest.holds?.includes("human_approval_required") === true) {
     return {
       exitCode: 1,

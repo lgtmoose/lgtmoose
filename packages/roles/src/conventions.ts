@@ -2,7 +2,12 @@ import { glob, open, realpath, lstat } from "node:fs/promises";
 import { isAbsolute, join, matchesGlob, posix, relative, sep } from "node:path";
 import { DEFAULT_CONVENTIONS } from "@lgtmoose/config";
 import type { Repo } from "@lgtmoose/git";
-import { frontMatterGlobs, matchesAnyGlob, splitFrontMatter } from "./front-matter.js";
+import {
+  frontMatterGlobs,
+  isExcludedFromReview,
+  matchesAnyGlob,
+  splitFrontMatter,
+} from "./front-matter.js";
 
 /** A repo convention file (`CLAUDE.md`, `AGENTS.md`, ...), with its path relative to the repo. */
 export interface ConventionFile {
@@ -98,6 +103,8 @@ function isCopyOfKept(text: string, files: readonly ConventionFile[]): boolean {
  * never reach the limits, would have them all read. `comparable` picks the files a match may be a
  * copy of: by default every kept file.
  *
+ * A file that opts out of reviews (`isExcludedFromReview`) is in none of the lists.
+ *
  * With `scopeTo`, the paths under review, a file whose front matter names globs keeps them, and
  * is dropped when no path matches: it applies to nothing here, so it's in none of the lists and
  * doesn't count against the limits. A kept one hides copies only with the same globs, since a
@@ -128,6 +135,7 @@ function conventionSorter(
     /** Places one file; `text` is cut to `maxBytes` already, and `truncated` says if it was. */
     add(path: string, text: string, truncated: boolean): void {
       read++;
+      if (isExcludedFromReview(path, text)) return;
       const globs = scopeTo === undefined ? undefined : frontMatterGlobs(path, text);
       if (globs !== undefined && !matchesAnyGlob(globs, scopeTo ?? [])) return;
       if (full()) checkedPastLimits++;
@@ -187,8 +195,7 @@ async function readCapped(
 /**
  * Reads the repo's convention files from a checkout. The checkout is PR code, so this is
  * careful about what it opens: globs that leave the checkout are ignored, symlinks are skipped,
- * and so is anything whose real path is outside the checkout. A root `REVIEW.md` comes first,
- * then the rest by path.
+ * and so is anything whose real path is outside the checkout. Files are read in `byReadOrder`.
  *
  * Every file goes into every reviewer prompt, so the number of files and the total size are
  * capped as well as each file's size; a broad glob can't fill the model's context. Paths past
@@ -207,21 +214,22 @@ export async function readConventionFiles(
   const root = await realpath(checkoutDir);
   const paths = new Set<string>();
   for (const pattern of globs.filter(isSafeGlob)) {
-    for await (const match of glob(pattern, { cwd: root })) paths.add(match.split(sep).join("/"));
+    for await (const match of glob(pattern, { cwd: root })) {
+      const full = join(root, match);
+      if (!(await lstat(full)).isFile()) continue;
+      // Catches a symlinked parent folder, which lstat on the file itself doesn't see.
+      if (!isInside(root, await realpath(full))) continue;
+      paths.add(match.split(sep).join("/"));
+    }
   }
 
   const sorter = conventionSorter(maxFiles, maxTotalBytes);
-  for (const path of [...paths].sort(byReadOrder)) {
-    const full = join(root, path);
-    const stat = await lstat(full);
-    if (!stat.isFile()) continue;
-    // Catches a symlinked parent folder, which lstat on the file itself doesn't see.
-    if (!isInside(root, await realpath(full))) continue;
+  for (const path of [...paths].sort(byReadOrder(paths.size > maxFiles))) {
     if (!sorter.wantsMore()) {
       sorter.omit(path);
       continue;
     }
-    const { text, truncated } = await readCapped(full, maxBytes);
+    const { text, truncated } = await readCapped(join(root, path), maxBytes);
     sorter.add(path, text, truncated);
   }
   return sorter.result();
@@ -238,19 +246,38 @@ export function byCodeUnit(a: string, b: string): number {
 /** The convention file written for reviews alone. */
 const REVIEW_FILE = "REVIEW.md";
 
+/** The default files at a path of their own rather than a glob, such as `AGENTS.md`. */
+const NAMED_FILES = new Set<string>(DEFAULT_CONVENTIONS.filter((glob) => !glob.includes("*")));
+
+/** Folders that can hold many rule files. */
+const RULE_FOLDERS = /^\.(?:claude\/rules|github\/instructions)\//;
+
 /**
- * The order convention files are read in: a root `REVIEW.md`, then the rest by path. The limits
- * drop the last files first, and by path alone `REVIEW.md` would be last of the defaults.
+ * The order convention files are read in: a root `REVIEW.md`, then the rest by path, with the
+ * files in `RULE_FOLDERS` last. The limits drop the last files first, and by path alone
+ * `REVIEW.md` would be last of the defaults, and `.claude/rules/` files would come before
+ * `AGENTS.md` and `CLAUDE.md`.
+ *
+ * With `overLimit`, when more files match the globs than the file limit allows, the other
+ * `NAMED_FILES` come right after `REVIEW.md`, so many `.cursor/rules/` files can't push them out.
+ * Every match counts, before front matter or copies are looked at. Otherwise the order stays by
+ * path: no file is left out for the count, and an earlier `AGENTS.md` could hide a near copy in
+ * `.cursor/rules/` that has lines of its own.
  */
-function byReadOrder(a: string, b: string): number {
-  return Number(b === REVIEW_FILE) - Number(a === REVIEW_FILE) || byCodeUnit(a, b);
+function byReadOrder(overLimit: boolean): (a: string, b: string) => number {
+  const rank = (path: string): number => {
+    if (path === REVIEW_FILE) return 0;
+    if (RULE_FOLDERS.test(path)) return 3;
+    return overLimit && NAMED_FILES.has(path) ? 1 : 2;
+  };
+  return (a, b) => rank(a) - rank(b) || byCodeUnit(a, b);
 }
 
 /**
  * Reads the repo's convention files as they are at a commit, such as the PR's base, from git
  * rather than a checkout: the PR can't change the rules it's reviewed against. Only regular
  * files count (symlinks and submodules in the tree are ignored), with the same globs, limits,
- * order, and `omitted` and `copies` lists as `readConventionFiles`. Front matter is ignored.
+ * order, and `omitted` and `copies` lists as `readConventionFiles`. Globs in front matter are ignored.
  */
 export async function readConventionFilesAt(
   repo: Pick<Repo, "git" | "readBlobs">,
@@ -315,7 +342,8 @@ async function readGlobMatches(
     if (blob === undefined || path === undefined) continue;
     if (patterns.some((pattern) => matchesGlob(path, pattern))) matches.push({ path, blob });
   }
-  matches.sort((a, b) => byReadOrder(a.path, b.path));
+  const order = byReadOrder(matches.length > maxFiles);
+  matches.sort((a, b) => order(a.path, b.path));
   await readMatches(repo, matches, sorter, maxFiles, maxBytes);
 }
 

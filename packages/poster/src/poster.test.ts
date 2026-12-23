@@ -604,6 +604,87 @@ describe("GitHubPoster", () => {
       expect(await p.checkRunsOn(PULL, sha)).toEqual([{ externalId: "run-0", annotations: 1 }]);
     });
 
+    it("closes with its own result, over an earlier one, a run whose review is out (NIC-2106)", async () => {
+      const { api, poster: p } = live();
+      await p.startCheckRun(PULL, { ...start, externalId: "run-0" });
+      await p.completeCheckRun(PULL, { ...decided, externalId: "run-0", conclusion: "success" });
+      await p.startCheckRun(PULL, start);
+      await p.closeCheckRun(PULL, { ...close, conclusion: "failure", posted: true });
+      expect(api.runs[1]).toMatchObject({ status: "completed", conclusion: "failure" });
+      // Its run didn't finish the head, but a later close shows its result.
+      expect(await p.checkRunsOn(PULL, sha)).toEqual([{ externalId: "run-0", annotations: 1 }]);
+      await p.startCheckRun(PULL, { ...start, externalId: "run-2" });
+      await p.closeCheckRun(PULL, { ...close, externalId: "run-2" });
+      expect(api.runs[2]).toMatchObject({ conclusion: "failure", output: { title: close.title } });
+    });
+
+    it("closes a run whose review is out with a newer run's result (NIC-2108)", async () => {
+      const { api, poster: p } = live();
+      await p.startCheckRun(PULL, start);
+      await p.startCheckRun(PULL, { ...start, externalId: "run-2" });
+      await p.completeCheckRun(PULL, { ...decided, externalId: "run-2" });
+      await p.closeCheckRun(PULL, { ...close, conclusion: "success", posted: true });
+      expect(api.runs).toMatchObject([
+        { conclusion: "failure", output: { title: decided.title } },
+        { conclusion: "failure", external_id: "run-2" },
+      ]);
+      // It's the newer run's result, not a decision of its own.
+      expect(await p.checkRunsOn(PULL, sha)).toEqual([{ externalId: "run-2", annotations: 1 }]);
+    });
+
+    it("closes the queue's open run too, only when asked, and frees its ID", async () => {
+      const { api, poster: p } = live();
+      const queue = { headSha: sha, title: "Queued", summary: "…" };
+      await p.startCheckRun(PULL, { ...start, externalId: "run-0" });
+      await p.completeCheckRun(PULL, { ...decided, externalId: "run-0" });
+      await p.upsertQueuedCheckRun(PULL, queue);
+      expect(await p.closeCheckRun(PULL, close)).toBeUndefined();
+      expect(api.runs[1]).toMatchObject({ status: "queued" });
+      // The head's earlier result again: a blocking one stays blocking.
+      expect(await p.closeCheckRun(PULL, { ...close, queued: true })).toBe(2);
+      expect(api.runs[1]).toMatchObject({
+        status: "completed",
+        conclusion: "failure",
+        external_id: `lgtmoose-closed-${sha}`,
+      });
+      // A retry finds nothing open.
+      expect(await p.closeCheckRun(PULL, { ...close, queued: true })).toBeUndefined();
+      // The next queued review gets a new check run, so the newest one is the newest result.
+      await p.upsertQueuedCheckRun(PULL, queue);
+      expect(api.runs).toHaveLength(3);
+      // The run's own and the queue's, both open (NIC-1760): both are closed.
+      await p.startCheckRun(PULL, start);
+      await p.upsertQueuedCheckRun(PULL, queue);
+      await p.closeCheckRun(PULL, { ...close, queued: true });
+      expect(api.runs.map((run) => run.conclusion)).toEqual(Array(4).fill("failure"));
+      // The dispatcher's update lands after the run took the check run over: still closed.
+      await p.upsertQueuedCheckRun(PULL, queue);
+      await p.startCheckRun(PULL, { ...start, externalId: "run-2" });
+      await p.upsertQueuedCheckRun(PULL, { ...queue, existingId: 5, status: "in_progress" });
+      await p.closeCheckRun(PULL, { ...close, externalId: "run-2", queued: true });
+      expect(api.runs[4]).toMatchObject({ status: "completed", conclusion: "failure" });
+    });
+
+    it("never shows a close that held no decision again: it's no review's result", async () => {
+      const { api, poster: p } = live();
+      const queue = { headSha: sha, title: "Queued", summary: "…" };
+      for (const conclusion of ["neutral", "action_required", "neutral"] as const) {
+        await p.upsertQueuedCheckRun(PULL, queue);
+        await p.closeCheckRun(PULL, { ...close, conclusion, queued: true });
+        expect(api.runs.at(-1)).toMatchObject({ status: "completed", conclusion });
+      }
+    });
+
+    it("clears a closed check run's marker when a decision is written to it", async () => {
+      const { api, poster: p } = live();
+      await p.startCheckRun(PULL, start);
+      await p.closeCheckRun(PULL, close);
+      expect(api.runs[0]?.output.text).toContain(CLOSED_CHECK_MARKER);
+      await p.completeCheckRun(PULL, decided);
+      expect(api.runs).toMatchObject([{ conclusion: "failure", output: { text: "" } }]);
+      expect(await p.checkRunsOn(PULL, sha)).toEqual([{ externalId: "run-1", annotations: 1 }]);
+    });
+
     it("never shows a skipped run's result again: it says nothing about the head", async () => {
       const { api, poster: p } = live();
       await p.startCheckRun(PULL, { ...start, externalId: "run-0" });
@@ -743,7 +824,13 @@ describe("GitHubPoster", () => {
         user: { login: "other[bot]", type: "Bot" },
       },
       { commit_id: "c2", body: "> <!-- lgtmoose-run:r2 -->", user: { login: "dev", type: "User" } },
-      { commit_id: "c3", state: "COMMENTED", body: "x\n\n<!-- lgtmoose-run:r3 -->", user: ours },
+      {
+        id: 3,
+        commit_id: "c3",
+        state: "COMMENTED",
+        body: "x\n\n<!-- lgtmoose-run:r3 -->",
+        user: ours,
+      },
       { commit_id: "c4", body: "no marker", user: ours },
     ];
     const fake = fakeFetch(Array.from({ length: 5 }, () => ({ status: 200, body: reviews })));
@@ -752,10 +839,18 @@ describe("GitHubPoster", () => {
     expect(await p.markersAt(PULL, "c1", "lgtmoose-run:")).toEqual([]);
     expect(await p.markersAt(PULL, "c2", "lgtmoose-run:")).toEqual([]);
     expect(await p.markersAt(PULL, "c3", "lgtmoose-run:")).toEqual([
-      { marker: "lgtmoose-run:r3", state: "COMMENTED" },
+      { id: 3, marker: "lgtmoose-run:r3", state: "COMMENTED" },
     ]);
     expect(await p.markersAt(PULL, "c4", "lgtmoose-run:")).toEqual([]);
     expect(await p.markersAt(PULL, "c9", "lgtmoose-run:")).toEqual([]);
+    // Without the App's slug, any bot's review is listed, so none is given by its ID.
+    const anyBot = fakeFetch([{ status: 200, body: reviews }]);
+    const unsure = new GitHubPoster(
+      new GitHubClient({ token: async () => TOKEN, fetch: anyBot.fetch }),
+    );
+    expect(await unsure.markersAt(PULL, "c3", "lgtmoose-run:")).toEqual([
+      { marker: "lgtmoose-run:r3", state: "COMMENTED" },
+    ]);
   });
 
   describe("dismissing our earlier request for changes (NIC-1744)", () => {
@@ -970,4 +1065,15 @@ describe("ShadowPoster", () => {
     expect(await shadow.dismissChangesRequested(PULL, undefined)).toEqual([]);
     expect([...puts.keys()]).toEqual(["shadow/acme/app/7/run-1/001-review-dismissal.json"]);
   });
+});
+
+it("sends nothing once the client's signal is aborted, also when the token arrives after", async () => {
+  const signal = AbortSignal.abort();
+  // Rejects as `fetch` does, so a sent request would resolve.
+  const fetchFn: typeof fetch = async (_url, init) => {
+    init?.signal?.throwIfAborted();
+    return new Response("{}");
+  };
+  const github = new GitHubClient({ token: async () => TOKEN, signal, fetch: fetchFn });
+  await expect(github.request("PATCH", "/x", {})).rejects.toThrow("aborted");
 });

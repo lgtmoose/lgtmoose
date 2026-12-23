@@ -7,6 +7,7 @@ import {
   inline,
   inlineWithCode,
   link,
+  midLine,
   paragraphs,
   proseWithCode,
 } from "./markdown.js";
@@ -176,8 +177,66 @@ describe("paragraphs lists", () => {
 
   it("escapes other line-start markers", () => {
     expect(paragraphs("+ plus\n* star\n1) paren\n-dash\n---\n===")).toBe(
-      "\\+ plus\\\n\\* star\\\n1\\) paren\\\n\\-dash\\\n\\---\\\n\\===",
+      "\\+ plus\\\n\\* star\\\n1\\) paren\\\n-dash\\\n\\---\\\n\\===",
     );
+  });
+});
+
+describe("line-start markers (NIC-1649)", () => {
+  it("leaves a marker with no space after it alone: it starts no list", () => {
+    for (const text of ["-1 vote", "+1", "1.5 seconds", "1)x", "--flag", "-x", "-", "1."]) {
+      expect(midLine(text)).toBe(text);
+    }
+    expect(inline("-1 vote")).toBe("-1 vote");
+    expect(inline("+1 from me")).toBe("+1 from me");
+    expect(inline("1.5 seconds")).toBe("1.5 seconds");
+    expect(inline("--flag")).toBe("--flag");
+    expect(proseWithCode("-1 for `x`")).toBe("-1 for `x`");
+    expect(paragraphs("- 1.5 seconds\n- -1 vote")).toBe("- 1.5 seconds\n- -1 vote");
+  });
+
+  it("escapes a list marker before a space or the end of the text", () => {
+    expect(inline("- x")).toBe("\\- x");
+    expect(inline("+ x")).toBe("\\+ x");
+    expect(inline("1. x")).toBe("1\\. x");
+    expect(inline("12) x")).toBe("12\\) x");
+    expect(inline("-")).toBe("\\-");
+    expect(inline("+")).toBe("\\+");
+    expect(inline("1.")).toBe("1\\.");
+    // The marker and its space can come right before a code span.
+    expect(proseWithCode("- `x`")).toBe("\\- `x`");
+  });
+
+  it("escapes rules, heading underlines and table delimiter rows, which need no space", () => {
+    // Under a line of text, GitHub reads `--` as a heading's underline and `-:` as a table's.
+    for (const text of ["--", "---", "-- -", "-:", "--:", "=", "==="]) {
+      expect(inline(text)).toBe(`\\${text}`);
+    }
+  });
+
+  it("escapes a marker before an invisible character, which could be dropped", () => {
+    for (const code of [0x0, 0x1, 0x200b, 0xfeff]) {
+      const char = String.fromCodePoint(code);
+      expect(inline(`-${char} x`)).toBe(`\\-${char} x`);
+      expect(inline(`1.${char} x`)).toBe(`1\\.${char} x`);
+      expect(inline(`-${char}--`)).toBe(`\\-${char}--`);
+    }
+  });
+});
+
+describe("midLine", () => {
+  it("leaves a marker at the start alone", () => {
+    for (const text of ["- x", "---", "1. x", "+ x", "==="]) expect(midLine(text)).toBe(text);
+  });
+
+  it("escapes everything else like inline", () => {
+    for (const text of HOSTILE) {
+      const out = midLine(text);
+      expect({ text, bare: bareSyntax(out) }).toEqual({ text, bare: undefined });
+      expect(out).not.toContain("\n");
+      // The only difference from inline is the backslash before a marker at the start.
+      expect([out, out.replace(/^(\d*)/, "$1\\")]).toContain(inline(text));
+    }
   });
 });
 

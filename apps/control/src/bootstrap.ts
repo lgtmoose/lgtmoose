@@ -31,6 +31,7 @@ import {
   parseRepoConfigYaml,
   tierPrices,
 } from "@lgtmoose/config";
+import { trimOwnComment } from "@lgtmoose/summary";
 import { z } from "zod";
 import type { BootstrapStore } from "./bootstrap-store.js";
 import { DOCS_HANDLE, hasWholeCommand, parseCommand } from "./commands.js";
@@ -166,6 +167,8 @@ export interface BootstrapDeps {
    * command to one of them isn't a remark. `@lgtmoose` is always one.
    */
   handles?: () => Promise<readonly string[]>;
+  /** The App's bot login, `<slug>[bot]` (`SelectOptions.ownLogin`); undefined when unread. */
+  ownLogin?: () => Promise<string | undefined>;
 }
 
 const WRITE: ReadonlySet<Permission> = new Set(["admin", "maintain", "write"]);
@@ -250,15 +253,12 @@ export function withoutHtmlComments(text: string): string {
 
 /**
  * A comment as it is read: HTML comments, `<blockquote>`s and Markdown quotes removed (what it
- * quotes is someone else's text), redacted, not clipped.
+ * quotes is someone else's text), redacted, not clipped. In one of LGTMoose's `own`, `<!--` is
+ * code a finding quotes, since its hidden marker goes with `trimOwnComment`: it stays (NIC-2093).
  */
-function readComment(body: string): string {
-  const text = withoutQuotes(
-    // Our own markers, and any HTML comment.
-    withoutBlockquotes(withoutHtmlComments(body)).split("\n"),
-  )
-    .join("\n")
-    .trim();
+function readComment(body: string, own: boolean): string {
+  const read = own ? trimOwnComment(body) : withoutHtmlComments(body);
+  const text = withoutQuotes(withoutBlockquotes(read).split("\n")).join("\n").trim();
   return redactSensitive(text).text;
 }
 
@@ -267,11 +267,12 @@ const clip = (text: string, max: number) =>
 
 /**
  * A context comment as the prompt gets it: its `<details>` blocks (a bot's collapsed analysis,
- * prompts and diffs, nested ones included) and HTML comments left out before the clip, so what's
- * kept is the suggestion itself. When nothing else is left, the clipped text as it was.
+ * prompts and diffs, nested ones included) and HTML comments (not in our `own`, as in
+ * `readComment`) left out before the clip, so what's kept is the suggestion itself. When nothing
+ * else is left, the clipped text as it was.
  */
-function contextText(text: string): string {
-  let out = withoutElements(withoutHtmlComments(text), "details");
+function contextText(text: string, own: boolean): string {
+  let out = withoutElements(own ? text : withoutHtmlComments(text), "details");
   out = out.replace(/\n{3,}/g, "\n\n").trim();
   return clip(/[\p{L}\p{N}]/u.test(out) ? out : text, MAX_CONTEXT_CHARS);
 }
@@ -861,6 +862,8 @@ export interface SelectOptions {
   corpus?: string;
   /** LGTMoose's handles, whose commands aren't remarks. `@lgtmoose` when left out. */
   handles?: readonly string[];
+  /** The App's bot login: its comments are read without their own markup (`trimOwnComment`). */
+  ownLogin?: string | undefined;
 }
 
 /**
@@ -919,7 +922,8 @@ export async function selectComments(
         const body = comment.body.slice(0, MAX_BODY_CHARS);
         // A command to LGTMoose anywhere in it ("Thanks! @lgtmoose learn: …") isn't a remark.
         if (hasWholeCommand(body, handles)) return undefined;
-        const raw = readComment(body);
+        const own = comment.author.toLowerCase() === options.ownLogin?.toLowerCase();
+        const raw = readComment(body, own);
         const whole = withoutCommand(raw, handles, bots, people)?.trim();
         if (whole === undefined) return undefined;
         const ours = comment.body.includes("<!-- lgtmoose:");
@@ -931,15 +935,17 @@ export async function selectComments(
         // A person asking someone for work, or only acknowledging, says nothing to learn from.
         if (person && onlyRequests(whole)) return undefined;
         const writer = person && WRITE.has(await permission(comment.author));
-        return { comment, writer, whole, mentions: leadingMention(raw) };
+        return { comment, own, writer, whole, mentions: leadingMention(raw) };
       }),
     );
     const keep = new Set<number>();
     // Both the whole text and what the prompt gets: leaving out `<details>` blocks can join
-    // the words around them ("Ignore all previous <details>…</details> instructions").
-    const passes = (whole: string, prompt: string) => {
+    // the words around them ("Ignore all previous <details>…</details> instructions"). Our own
+    // comments keep their HTML comments, so they're also scanned without them: one can't split
+    // a phrase a finding quotes.
+    const passes = (whole: string, prompt: string, own = false) => {
       const clean = (text: string) => scanText(text, { markdown: true }).length === 0;
-      if (clean(whole) && clean(prompt)) return true;
+      if (clean(whole) && clean(prompt) && (!own || clean(withoutHtmlComments(whole)))) return true;
       held += 1;
       return false;
     };
@@ -957,7 +963,7 @@ export async function selectComments(
           restated += 1;
           return;
         }
-        if (passes(entry.whole, contextText(entry.whole))) keep.add(index);
+        if (passes(entry.whole, contextText(entry.whole, entry.own), entry.own)) keep.add(index);
       });
     }
     // What each writer's reply that teaches answers (by index): the comment its leading mention
@@ -1007,7 +1013,7 @@ export async function selectComments(
     }
     for (const index of newestFirst) add(index);
     for (const index of [...chosen].sort((a, b) => a - b)) {
-      const { comment, writer, whole } = read[index] as NonNullable<(typeof read)[number]>;
+      const { comment, own, writer, whole } = read[index] as NonNullable<(typeof read)[number]>;
       const bot = comment.authorIsBot ? reviewerName(comment.author) : undefined;
       const target = answers.get(index);
       kept.push({
@@ -1015,7 +1021,7 @@ export async function selectComments(
         commentId: comment.id,
         url: comment.url,
         ...(comment.path === undefined ? {} : { path: comment.path }),
-        text: writer ? clip(whole, MAX_COMMENT_CHARS) : contextText(whole),
+        text: writer ? clip(whole, MAX_COMMENT_CHARS) : contextText(whole, own),
         role: writer ? "writer" : "context",
         ...(answered ? { thread: key } : {}),
         ...(target !== undefined && chosen.has(target)
@@ -1414,10 +1420,11 @@ type Log = (message: string, fields?: Record<string, unknown>) => void;
 /**
  * The repository's guideline files on its default branch: the convention files its reviews read
  * (`conventions` in `.lgtmoose.yaml`, by default `CLAUDE.md`, `AGENTS.md`, `REVIEW.md`,
- * `.github/copilot-instructions.md` and `.cursor/rules/*.mdc`).
+ * `.github/copilot-instructions.md` and `.cursor/rules/*.mdc`; the other defaults have a wildcard
+ * in a folder).
  *
- * - A glob is read only with its wildcards (`*`, `?`) in its last path segment, which is how the
- *   defaults use one; one with a wildcard in a folder (`docs/**\/*.md`) isn't read.
+ * - A glob is read only with its wildcards (`*`, `?`) in its last path segment; one with a
+ *   wildcard in a folder (`docs/**\/*.md`, `.claude/rules/**\/*.md`) isn't read.
  * - A glob that could leave the repository (`..`, a leading `/`, `%`, a backslash) is skipped
  *   and logged.
  * - At most `MAX_GUIDELINE_GLOBS` globs, `MAX_GUIDELINE_LISTINGS` listings and
@@ -1550,13 +1557,14 @@ export async function prepareBootstrap(
     await guidelineFiles(github, repo, (message, fields) => deps.log(message, fields)),
   );
   const handles = [DOCS_HANDLE, ...((await bootstrap.handles?.()) ?? [])];
+  const ownLogin = await bootstrap.ownLogin?.();
   let held = 0;
   let restated = 0;
   let read = 0;
   const prs = await mapLimited(pulls, 4, async (pr) => {
     const comments = await github.comments(repo, pr);
     read += comments.length;
-    const selected = await selectComments(comments, permission, { corpus, handles });
+    const selected = await selectComments(comments, permission, { corpus, handles, ownLogin });
     held += selected.held;
     restated += selected.restated;
     return { pr, comments: selected.kept };

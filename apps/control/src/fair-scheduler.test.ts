@@ -67,7 +67,10 @@ function makeFakePoster() {
   let nextCheckRunId = 500;
   const queuedCalls: { pull: unknown; input: QueuedCheckRunInput }[] = [];
   const completedCalls: { pull: unknown; input: CheckRunInput }[] = [];
-  const poster: Pick<Poster, "upsertQueuedCheckRun" | "completeCheckRun"> = {
+  const poster: Pick<Poster, "upsertQueuedCheckRun" | "completeCheckRun" | "closeCheckRun"> = {
+    async closeCheckRun() {
+      return undefined;
+    },
     async upsertQueuedCheckRun(pull, input) {
       queuedCalls.push({ pull, input });
       return input.existingId ?? ++nextCheckRunId;

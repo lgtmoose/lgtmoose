@@ -103,6 +103,7 @@ import {
   type GeneratedChange,
   type PromptLearning,
   type PullRequestComment,
+  type RelatedCode,
   type RulePack,
 } from "@lgtmoose/roles";
 import { screenPlannedScenarios, type PlannedScenarios } from "@lgtmoose/verify-scenarios";
@@ -114,6 +115,7 @@ import {
   renderGuardedHeld,
   renderHeld,
   renderSummary,
+  trimOwnComment,
   type HumanApprovalMatch,
   type MoneyReason,
   type ProviderUsage,
@@ -138,6 +140,7 @@ import { humanApprovalMatch } from "./human-approval.js";
 import type { PullComment, PullReader, PullRequest, PullTarget } from "./pull.js";
 import { reviewerMisses, type OtherReviewerFinding, type ReviewerMiss } from "./other-reviewers.js";
 import { relatedCodeByBatch } from "./related-code.js";
+import { REPO_CONFIG_PATH, checkChangedConfig, configFindingProblems } from "./config-check.js";
 import {
   detectSecrets,
   isDetectorFinding,
@@ -184,10 +187,10 @@ export interface ReviewOptions {
   verifier?: { harness: Harness; model: string; thinkingTokens?: number; timeoutMs?: number };
   /**
    * Set, a full review also writes the walkthrough (NIC-1641, `wantsWalkthrough`), as the
-   * workflow does. The dry run sets it; the evals don't, so their findings and cost are the
-   * review's alone.
+   * workflow does, on this `model`: a harness ignores a run's tier, so name a fast one. The dry
+   * run sets it; the evals don't, so their findings and cost are the review's alone.
    */
-  walkthrough?: true;
+  walkthrough?: { model: string };
 }
 
 export interface BatchReport {
@@ -242,12 +245,18 @@ export interface ReviewReport {
    */
   complete: boolean;
   batches: BatchReport[];
+  /**
+   * What the walkthrough's run used (`runReview` with `ReviewOptions.walkthrough`), apart from the
+   * batches'. Undefined when it didn't run, failed or reported none.
+   */
+  walkthroughUsage?: HarnessUsage;
   plan: { reviewed: number; skipped: number };
   /** The summary comment that would be posted. */
   summary: string;
   /**
    * The summary's first line (NIC-1639): the decision, the open findings and what the run
-   * covered, for the top of the review body.
+   * covered, for the top of the review body. When no open finding explains the decision and
+   * `held` doesn't either, it also gives `decisionReason`, as Markdown (NIC-2089).
    */
   headline: string;
   /**
@@ -260,6 +269,12 @@ export interface ReviewReport {
   held?: string;
   /** The open findings `summary` lists, by severity, for the check run's title. */
   openCounts: FindingCounts;
+  /**
+   * Why the run decided as it did, for the check run's title when no open finding explains it
+   * (NIC-1647, NIC-2089): one of the summary's reasons, in plain text, and how many others the
+   * summary gives. On a request for changes, it's what blocks. Undefined when it gives none.
+   */
+  decisionReason?: { text: string; others: number };
   /** Whether the run reviewed only what changed since the last review. */
   kind: "full" | "incremental";
   /**
@@ -417,6 +432,8 @@ export interface FinishOptions {
    * approving (`DecisionContext.fullReviewRequired`), and the summary says to ask for one.
    */
   fullReviewRequired?: boolean;
+  /** The PR is a draft now, as GitHub says at the decision (`DecisionContext.draft`). */
+  draft?: boolean;
   /**
    * The handle that works here, for the summary's pointer to the commands: the App's slug, else
    * the deployment's first alias (`SummaryInput.commandHandle`).
@@ -596,19 +613,22 @@ function namedCheckParts(checks: readonly SettledCheck[] | undefined): {
   shouldFix: number;
   rows: readonly SettledCheck[];
   reasons: string[];
+  /** The first of `reasons` that blocks the merge, if any does. */
+  blockingReason: string | undefined;
 } {
   const rows = checks ?? [];
-  const reasons = rows.flatMap((check) => {
-    if (check.effect === "none") return [];
+  const reasonOf = (check: SettledCheck) => {
     const how = check.result === "fail" ? "failed" : "was inconclusive";
     const counts = check.effect === "blocking" ? "which blocks the merge" : "which is a should-fix";
-    return [`check ${check.name} ${how}, ${counts} (see Checks)`];
-  });
+    return `check ${check.name} ${how}, ${counts} (see Checks)`;
+  };
+  const blocking = rows.filter((check) => check.effect === "blocking");
   return {
-    blocking: rows.filter((check) => check.effect === "blocking").length,
+    blocking: blocking.length,
     shouldFix: rows.filter((check) => check.effect === "should_fix").length,
     rows,
-    reasons,
+    reasons: rows.filter((check) => check.effect !== "none").map(reasonOf),
+    blockingReason: blocking[0] === undefined ? undefined : reasonOf(blocking[0]),
   };
 }
 
@@ -646,6 +666,8 @@ export interface PreparedReview {
   target: PullTarget;
   pr: PullRequest;
   comments: PullComment[];
+  /** The App's bot login (`PrepareOptions.ownLogin`), when prepare knew it. */
+  ownLogin?: string;
   config: RepoConfig;
   /** The PR's merge base, from `reviewDiff`. */
   mergeBase: string;
@@ -817,8 +839,15 @@ export interface PrepareOptions {
    * still count for duplicate checks.
    */
   hiddenThreads?: ReadonlySet<number>;
+  /** False for a run that drops the review batches: finds no related code for their prompts. */
+  relatedCode?: boolean;
   /** Org-level default rule pack IDs applied when `.lgtmoose.yaml` omits `rulepacks`. */
   defaultRulepacks?: readonly string[];
+  /**
+   * The App's bot login, `<slug>[bot]`: its comments are ours, and are trimmed as such
+   * (`trimOwnComment`). Left out, ours are trimmed as any bot's.
+   */
+  ownLogin?: string;
 }
 
 /** What one batch's reviewer run returned. Findings are placed and checked in `finishReview`. */
@@ -853,6 +882,7 @@ type HoldSaidElsewhere = "incomplete" | "full_review_required" | "human_approval
 const HOLD_TEXT: Record<Exclude<HoldReason, HoldSaidElsewhere>, string> = {
   prompt_injection: "a prompt-injection attempt was flagged",
   approve_disabled: "approvals are turned off (gate.approve: false)",
+  draft: "LGTMoose never approves a draft, and decides again once it's marked ready for review",
 };
 
 /** Why a hit outside the diff held approval, for the summary. Logins are shown only if valid. */
@@ -1061,11 +1091,21 @@ function lineReader(
 const OWN_AGENT_PROMPT = "<details>\n<summary>🤖 Prompt for AI agents</summary>";
 
 /**
+ * A comment's body, trimmed as LGTMoose's own when its author is `ownLogin`: GitHub lets nobody
+ * else post under an App's `<slug>[bot]`. Undefined when it isn't ours, or that isn't known.
+ */
+function ownCommentBody(comment: PullComment, ownLogin: string | undefined): string | undefined {
+  const ours = ownLogin !== undefined && comment.author.toLowerCase() === ownLogin.toLowerCase();
+  return ours ? trimOwnComment(comment.body) : undefined;
+}
+
+/**
  * A bot comment's finding is the sentence before its collapsible detail. The `<details>` block
  * and HTML comments are the same text on every batch and are most of a busy PR's prompt, so
- * they are dropped before the length cut. A person's comment is left as they wrote it. Our own
- * prompt for AI agents is always last in its comment and quotes the finding's text, which can
- * hold a `</details>` of its own, so everything from its opening line on is dropped first.
+ * they are dropped before the length cut. A person's comment is left as they wrote it. The
+ * prompt for AI agents of another LGTMoose, or of ours when `ownLogin` isn't known, is always
+ * last in its comment and quotes the finding's text, which can hold a `</details>` of its own,
+ * so everything from its opening line on is dropped first.
  */
 function trimBotCommentBody(author: string, body: string): string {
   if (!author.endsWith("[bot]")) return body;
@@ -1076,10 +1116,15 @@ function trimBotCommentBody(author: string, body: string): string {
     .trim();
 }
 
-function contextComments(comments: readonly PullComment[]): PullRequestComment[] {
+function contextComments(
+  comments: readonly PullComment[],
+  ownLogin: string | undefined,
+): PullRequestComment[] {
   const kept: PullRequestComment[] = [];
   for (const comment of comments) {
-    const body = trimBotCommentBody(comment.author, comment.body).slice(0, COMMENT_BODY_LIMIT);
+    const body = (
+      ownCommentBody(comment, ownLogin) ?? trimBotCommentBody(comment.author, comment.body)
+    ).slice(0, COMMENT_BODY_LIMIT);
     if (body.trim() === "") continue;
     kept.push({
       author: comment.author,
@@ -1089,6 +1134,22 @@ function contextComments(comments: readonly PullComment[]): PullRequestComment[]
     });
   }
   return kept;
+}
+
+/**
+ * The PR's comments as the verifier gets them: the first 40, each cut to 2,000 characters. Our own
+ * lose their prompt for AI agents and the rest `trimOwnComment` drops first (NIC-1654); anyone
+ * else's, a bot's included, is as they wrote it, since it may answer a finding.
+ */
+export function verifierComments(
+  prepared: Pick<PreparedReview, "comments" | "ownLogin">,
+): PullRequestComment[] {
+  return prepared.comments.slice(0, 40).map((comment) => ({
+    author: comment.author,
+    body: (ownCommentBody(comment, prepared.ownLogin) ?? comment.body).slice(0, 2000),
+    ...(comment.path === undefined ? {} : { path: comment.path }),
+    ...(comment.line === undefined ? {} : { line: comment.line }),
+  }));
 }
 
 /** General comments, plus inline comments on one of the batch's paths (its name or its old one). */
@@ -1470,6 +1531,7 @@ export async function prepareReview(
       const root = comment.inReplyTo ?? comment.id;
       return root === undefined || !hidden.has(root);
     }),
+    options.ownLogin,
   );
   const generalComments = visible.filter((comment) => comment.path === undefined);
   const inlineComments = visible.filter((comment) => comment.path !== undefined);
@@ -1489,11 +1551,14 @@ export async function prepareReview(
     ...(ci.length === 0 ? {} : { ci }),
     ...(generated.length === 0 ? {} : { generated }),
   };
-  const related = await relatedCodeByBatch(
-    repo,
-    { kind: diff.kind, config, plan, done: new Set(done.keys()) },
-    (line) => deps.progress(line),
-  );
+  const related =
+    options.relatedCode === false
+      ? new Map<number, RelatedCode[]>()
+      : await relatedCodeByBatch(
+          repo,
+          { kind: diff.kind, config, plan, done: new Set(done.keys()) },
+          (line) => deps.progress(line),
+        );
   if (related.size > 0) {
     const fns = [...related.values()].reduce((sum, list) => sum + list.length, 0);
     deps.progress(`Related code to re-read: ${count(fns, "function")}.`);
@@ -1607,6 +1672,7 @@ export async function prepareReview(
     target,
     pr,
     comments,
+    ...(options.ownLogin === undefined ? {} : { ownLogin: options.ownLogin }),
     config,
     mergeBase: diff.mergeBase,
     files,
@@ -2445,6 +2511,17 @@ export async function finishReview(
       (options.closed ?? []).filter((e) => e.finding.rule_category === SECRETS_CATEGORY).length,
   });
   inline.push(...secrets);
+  // The PR's own `.lgtmoose.yaml`, only checked: `config` is the base's (NIC-2112). Read as the
+  // base's is, so a symlink isn't followed.
+  const ownConfig = prepared.files.find((file) => file.path === REPO_CONFIG_PATH);
+  const ownBlob =
+    ownConfig === undefined ? undefined : await blobAt(repo, pr.headSha, REPO_CONFIG_PATH);
+  if (ownConfig !== undefined && ownBlob !== undefined) {
+    const text = (await repo.readBlobs([ownBlob])).get(ownBlob)?.toString("utf8") ?? "";
+    for (const invalid of checkChangedConfig(ownConfig, text)) {
+      (invalid.inline ? inline : body).push(invalid.finding);
+    }
+  }
 
   const statuses = batchFileStatuses(prepared, batches);
 
@@ -2478,6 +2555,11 @@ export async function finishReview(
         .filter((text) => alone(text).join(" ") === same).length;
       const own = [maskUrlPasswords(cited)];
       return { ...fingerprintParts({ ruleCategory, path, title, code: own }), code, occurrence };
+    }
+    // Each of the config check's findings is told apart by the bad keys it lists, wherever they are.
+    const problems = configFindingProblems(finding);
+    if (problems !== undefined) {
+      return { ...fingerprintParts({ ruleCategory, path, title, code: [] }), code: [problems] };
     }
     return fingerprintParts({
       ruleCategory,
@@ -2708,11 +2790,16 @@ export async function finishReview(
       // Hits on added lines are blocking findings instead, which hold approval on their own.
       injectionFlagged: injection.text.length > 0 || ticketsInjected.length > 0,
       headMoved: latestHeadSha !== pr.headSha,
+      ...(options.draft === true ? { draft: true } : {}),
       ...(options.fullReviewRequired === true ? { fullReviewRequired: true } : {}),
       ...(humanApproval === undefined ? {} : { humanApprovalRequired: true }),
     },
     config,
   );
+  const verifyReason =
+    verifyBlocking > 0
+      ? `${verifyBlocking === 1 ? "a failed verify scenario blocks" : `${verifyBlocking} failed verify scenarios block`} the merge: raised by a verify run with verify.blocking: true, see its comment`
+      : undefined;
   const reasons = [
     ...(decision.outcome === "skipped" ? ["the PR's head moved during the run"] : []),
     ...(failedBatches > 0 ? [failedBatchesText(failedBatches, failedFiles)] : []),
@@ -2723,7 +2810,7 @@ export async function finishReview(
     waitingBatches === 0 &&
     unreviewed.length === 0 &&
     options.spendCap === undefined
-      ? ["the review of this commit was incomplete, and this run only rechecked fix claims"]
+      ? ["the review of this commit was incomplete, and this run only decided again"]
       : []),
     ...(waitingBatches > 0
       ? [
@@ -2752,17 +2839,18 @@ export async function finishReview(
         ]
       : []),
     ...checks.reasons,
-    ...(verifyBlocking > 0
-      ? [
-          `${verifyBlocking === 1 ? "a failed verify scenario blocks" : `${verifyBlocking} failed verify scenarios block`} the merge: raised by a verify run with verify.blocking: true, see its comment`,
-        ]
-      : []),
+    ...(verifyReason === undefined ? [] : [verifyReason]),
     ...((options.heldResolutions ?? 0) > 0
       ? [
           `${options.heldResolutions === 1 ? "a resolved review thread still counts" : `${options.heldResolutions} resolved review threads still count`}: a blocking or protected finding counts as resolved only when someone other than the PR's author, with write access, resolves it`,
         ]
       : []),
   ];
+  // What blocks first: a failed batch, say, comes before it in the summary but only holds approval.
+  const blockingReason =
+    decision.event === "REQUEST_CHANGES" ? (checks.blockingReason ?? verifyReason) : undefined;
+  const mainReason = blockingReason ?? reasons[0];
+  const openCounts = countFindings(open);
   const coverage = runCoverage(prepared, options);
   const summaryInput: SummaryInput = {
     headSha: pr.headSha,
@@ -2819,6 +2907,21 @@ export async function finishReview(
     maxLength: GITHUB_COMMENT_LIMIT - SUMMARY_MARKER_ROOM,
   });
 
+  const held = heldOf(
+    decision,
+    options.commandHandle,
+    prepared.ci,
+    ownOpen,
+    new Set(outdatedHeld),
+    humanApproval,
+  );
+  // The review body gives the reason itself when no open finding is what blocks or holds
+  // approval (NIC-2089). Not in `held`: post compares that to decide whether to post a review.
+  const unexplained =
+    decision.event === "REQUEST_CHANGES"
+      ? openCounts.blocking === 0
+      : decision.event === "COMMENT" && open.length === 0 && held.held === undefined;
+
   return {
     target: prepared.target,
     pr: {
@@ -2846,16 +2949,22 @@ export async function finishReview(
     batches,
     plan: { reviewed: plan.files.length, skipped: plan.skipped.length },
     summary,
-    headline: renderHeadline(summaryInput),
-    ...heldOf(
-      decision,
-      options.commandHandle,
-      prepared.ci,
-      ownOpen,
-      new Set(outdatedHeld),
-      humanApproval,
+    headline: renderHeadline(
+      summaryInput,
+      unexplained && mainReason !== undefined
+        ? { text: mainReason, others: reasons.length - 1 }
+        : undefined,
     ),
-    openCounts: countFindings(open),
+    ...held,
+    openCounts,
+    ...(mainReason === undefined
+      ? {}
+      : {
+          decisionReason: {
+            text: typeof mainReason === "string" ? mainReason : mainReason.text,
+            others: reasons.length - 1,
+          },
+        }),
     kind: prepared.kind,
     posted,
     escalated,
@@ -3032,12 +3141,7 @@ async function verifyPrepared(
     repo,
     baseSha: prepared.pr.baseSha,
   });
-  const comments = prepared.comments.slice(0, 40).map((comment) => ({
-    author: comment.author,
-    body: comment.body.slice(0, 2000),
-    ...(comment.path === undefined ? {} : { path: comment.path }),
-    ...(comment.line === undefined ? {} : { line: comment.line }),
-  }));
+  const comments = verifierComments(prepared);
   const files = prepared.plan.files.map((planned) => ({
     file: planned.file,
     depth: planned.depth,
@@ -3145,13 +3249,13 @@ export async function runReview(deps: ReviewDeps, options: ReviewOptions): Promi
     const prepared = await prepareReview(deps, target, repo, pr);
     // The walkthrough (NIC-1641) runs beside the review's batches; a failed one is left out.
     const walkthrough =
-      options.walkthrough === true && wantsWalkthrough(prepared)
+      options.walkthrough !== undefined && wantsWalkthrough(prepared)
         ? runWalkthrough(
             deps.harness,
             { index: prepared.jobs.length, prompt: walkthroughPrompt(prepared) },
             {
               cwd: work.dir,
-              model: options.model,
+              model: options.walkthrough.model,
               timeoutMs: Math.min(options.batchTimeoutMs, WALKTHROUGH_TIMEOUT_MS),
               runId: `${options.runId}-walkthrough`,
             },
@@ -3189,19 +3293,19 @@ export async function runReview(deps: ReviewDeps, options: ReviewOptions): Promi
           );
     const walked = await walkthrough;
     if (walked?.error !== undefined) deps.progress("The walkthrough failed; the summary has none.");
-    const host = outcomes.find((outcome) => outcome.usage !== undefined) ?? outcomes[0];
-    if (host !== undefined) addUsage(host, walked?.usage);
     const latest = await deps.github.pull(target);
-    return await finishReview(
+    const report = await finishReview(
       repo,
       verified === undefined ? prepared : { ...prepared, carried: verified.carried },
       outcomes,
       latest.headSha,
       {
+        ...(latest.draft === true ? { draft: true } : {}),
         ...(verified?.notice === undefined ? {} : { notices: [verified.notice] }),
         ...(walked?.walkthrough === undefined ? {} : { walkthrough: walked.walkthrough }),
       },
     );
+    return walked?.usage === undefined ? report : { ...report, walkthroughUsage: walked.usage };
   } finally {
     await work.remove();
   }

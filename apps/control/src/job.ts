@@ -141,6 +141,13 @@ export function withoutConversation(carried: Carried): Carried {
   return rest;
 }
 
+/** `carried` without its command: what a job that doesn't take the command on still does. */
+export function withoutCommand(carried: Carried): Carried {
+  const rest: Carried = { ...carried };
+  delete rest.command;
+  return rest;
+}
+
 /** What a job asks for: its own command or label, and the labels it carries. */
 export function carriedOf(job: WorkflowJob): Carried {
   // A verify run's decision (NIC-1396) isn't a command: a push that stops it doesn't carry it.

@@ -13,6 +13,9 @@ coverage/
 lgtmoose.config.ts
 !examples/deployment-repo/lgtmoose.config.ts
 
+# Written by `cdk synth` with AWS credentials: its keys hold the account ID (docs/upgrading.md).
+cdk.context.json
+
 # Eval reports and matrix results (`pnpm evals`): model output about fixture code.
 eval-report/
 

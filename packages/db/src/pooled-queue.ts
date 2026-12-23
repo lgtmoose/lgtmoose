@@ -6,7 +6,24 @@ import {
   overageUnitsFromCapUsd,
   overageUsdFromUnits,
 } from "@lgtmoose/config";
-import { and, asc, eq, gt, inArray, isNotNull, isNull, ne, notLike, or, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gt,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  ne,
+  not,
+  notLike,
+  or,
+  sql,
+  type SQL,
+} from "drizzle-orm";
 import {
   DEFAULT_TENANT_ID,
   dispatchedExecutions,
@@ -284,10 +301,24 @@ async function readAllowanceConfigInTx(
   return resolvePoolAllowanceConfig(tenantRow.plan, tenantRow.limits);
 }
 
+/**
+ * Whether an execution, left-joined to its run, may still have work: its run is queued or running,
+ * or it has no run and still holds its pool reservation. Without a run, only what ends an
+ * execution settles that: its failure path once prepare's retries are over, or its stop
+ * (NIC-2092). A run's status decides alone: post settles before the run ends.
+ */
+export function executionActive(): SQL | undefined {
+  return or(
+    and(isNull(reviewRuns.id), isNull(dispatchedExecutions.poolSettledAt)),
+    inArray(reviewRuns.status, ["queued", "running"]),
+  );
+}
+
 async function countActiveTenantRunsInTx(
   tx: Database,
   tenantId: string,
   now: Date,
+  only?: SQL,
 ): Promise<number> {
   const cutoff = new Date(now.getTime() - STALE_DISPATCH_MS).toISOString();
   const [row] = await tx
@@ -307,7 +338,8 @@ async function countActiveTenantRunsInTx(
         eq(dispatchedExecutions.tenantId, tenantId),
         isNull(dispatchedExecutions.stoppedAt),
         sql`${dispatchedExecutions.createdAt} >= ${cutoff}::timestamptz`,
-        sql`(${reviewRuns.id} is null or ${reviewRuns.status} in ('queued', 'running'))`,
+        executionActive(),
+        only,
       ),
     );
   return Number(row?.count ?? 0);
@@ -1270,8 +1302,29 @@ export async function prHasInitialCompletedReview(
 }
 
 /**
+ * How much a queued job does for its head (NIC-2122, NIC-2124): 3 a full review, 2 a `review`
+ * command, 1 only the decision again (`claimsOnly`: a verify result, an `override`), 0 the rest (a
+ * plain push or label, or replies). A job never replaces or cancels one for its head that does more.
+ */
+function jobRank(payload: SQL | typeof priorityReviewQueue.jobPayload): SQL<number> {
+  return sql<number>`(case
+    when ${payload}->>'requested' = 'full_review' or ${payload}->'fullForApproval' is not null then 3
+    when ${payload}->>'requested' = 'review' and ${payload}->'claimsOnly' is null then 2
+    when ${payload}->>'requested' = 'review' then 1
+    else 0 end)`;
+}
+
+/** Whether a queued entry does more for its head than `job` (`jobRank`). */
+function doesMoreThan(job: Record<string, unknown>): SQL {
+  const rank = jobRank(sql`${JSON.stringify(job)}::jsonb`);
+  return sql`${jobRank(priorityReviewQueue.jobPayload)} > ${rank}`;
+}
+
+/**
  * Enqueues a review job into the 4-lane priority queue when pool capacity/burst/allowance is full,
  * canceling any older queued SHA entries for the same PR and returning the item's live position and ETA.
+ * An entry in the job's lane that does more for its head (`jobRank`) stays, and the job isn't queued
+ * itself: that run makes the decision and answers the replies, from what's stored by then.
  */
 export async function enqueuePriorityReview(
   db: Database,
@@ -1310,6 +1363,7 @@ export async function enqueuePriorityReview(
             and(
               eq(priorityReviewQueue.headSha, input.headSha),
               gt(priorityReviewQueue.lane, input.lane),
+              not(doesMoreThan(input.jobPayload)),
             ),
           );
     const superseded = await tx
@@ -1330,28 +1384,27 @@ export async function enqueuePriorityReview(
       )
       .returning();
 
-    let existingHigher: PriorityQueueRow | undefined;
-    if (input.conversationOnly !== true) {
-      const [higher] = await tx
-        .select()
-        .from(priorityReviewQueue)
-        .where(
-          and(
-            eq(priorityReviewQueue.tenantId, tenantId),
-            sql`lower(${priorityReviewQueue.repo}) = ${repoLower}`,
-            eq(priorityReviewQueue.prNumber, input.prNumber),
-            eq(priorityReviewQueue.headSha, input.headSha),
-            eq(priorityReviewQueue.status, "queued"),
-            sql`${priorityReviewQueue.lane} < ${input.lane}`,
-          ),
-        )
-        .orderBy(asc(priorityReviewQueue.lane), asc(priorityReviewQueue.seq))
-        .limit(1);
-      existingHigher = higher;
-    }
+    const stronger = and(eq(priorityReviewQueue.lane, input.lane), doesMoreThan(input.jobPayload));
+    const [kept] = await tx
+      .select()
+      .from(priorityReviewQueue)
+      .where(
+        and(
+          eq(priorityReviewQueue.tenantId, tenantId),
+          sql`lower(${priorityReviewQueue.repo}) = ${repoLower}`,
+          eq(priorityReviewQueue.prNumber, input.prNumber),
+          eq(priorityReviewQueue.headSha, input.headSha),
+          eq(priorityReviewQueue.status, "queued"),
+          input.conversationOnly === true
+            ? stronger
+            : or(lt(priorityReviewQueue.lane, input.lane), stronger),
+        ),
+      )
+      .orderBy(asc(priorityReviewQueue.lane), asc(priorityReviewQueue.seq))
+      .limit(1);
 
     const inserted =
-      existingHigher ??
+      kept ??
       (
         await tx
           .insert(priorityReviewQueue)
@@ -1380,6 +1433,8 @@ export async function enqueuePriorityReview(
             ],
             targetWhere: sql`${priorityReviewQueue.status} = 'queued'`,
             set: {
+              actor: input.actor,
+              botActor: input.botActor === true,
               deliveryId: input.deliveryId,
               jobPayload: input.jobPayload,
               estimatedUnits: roundUnits(input.estimatedUnits).toFixed(4),
@@ -1574,6 +1629,28 @@ export async function listQueuedPriorityEntries(
   });
 }
 
+/** A PR's queued entries, in the order they'd start. */
+export async function listQueuedForPr(
+  db: Database,
+  input: { tenantId: string; repo: string; prNumber: number },
+): Promise<PriorityQueueRow[]> {
+  assertTenantId(input.tenantId);
+  return withTenant(db, input.tenantId, (tx) =>
+    tx
+      .select()
+      .from(priorityReviewQueue)
+      .where(
+        and(
+          eq(priorityReviewQueue.tenantId, input.tenantId),
+          eq(priorityReviewQueue.repo, input.repo.trim().toLowerCase()),
+          eq(priorityReviewQueue.prNumber, input.prNumber),
+          eq(priorityReviewQueue.status, "queued"),
+        ),
+      )
+      .orderBy(asc(priorityReviewQueue.lane), asc(priorityReviewQueue.seq)),
+  );
+}
+
 /** Updates a queued entry's GitHub check-run ID, displayed title, and refreshed ETA timestamp. */
 export async function updateQueuedCheckRunMetadata(
   db: Database,
@@ -1604,7 +1681,119 @@ export async function updateQueuedCheckRunMetadata(
   });
 }
 
-/** Cancels queued entries for a closed or superseded PR and returns the canceled rows. */
+/** How long passes keep trying to close a canceled entry's check run (its repo may be gone). */
+const CLOSE_CANCELED_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * A canceled entry whose check run may still be open: the queue pass marks it once closed.
+ * Canceling sets `updatedAt`, and a try that fails doesn't.
+ */
+function canceledCheckRunOpen(now: Date) {
+  return and(
+    eq(priorityReviewQueue.status, "canceled"),
+    gte(priorityReviewQueue.updatedAt, new Date(now.getTime() - CLOSE_CANCELED_MS)),
+    isNotNull(priorityReviewQueue.checkRunId),
+    or(
+      isNull(priorityReviewQueue.canceledReason),
+      notLike(priorityReviewQueue.canceledReason, "%[check-closed]"),
+    ),
+  );
+}
+
+/**
+ * The canceled entries whose check run is to be closed now (NIC-2090): no review of the commit is
+ * queued or running, on any PR. The others wait for a later pass, or for that review's own end.
+ * Newest first, so ones that can't be closed don't hold up later ones.
+ */
+export async function listCanceledToClose(
+  db: Database,
+  tenantId: string,
+  now: Date = new Date(),
+): Promise<PriorityQueueRow[]> {
+  assertTenantId(tenantId);
+  const { repo, headSha, status } = priorityReviewQueue;
+  return withTenant(db, tenantId, async (tx) => {
+    const inTenant = eq(priorityReviewQueue.tenantId, tenantId);
+    const canceled = await tx
+      .select()
+      .from(priorityReviewQueue)
+      .where(and(inTenant, canceledCheckRunOpen(now)))
+      .orderBy(desc(priorityReviewQueue.updatedAt));
+    const left: PriorityQueueRow[] = [];
+    for (const row of canceled) {
+      const queued = await tx
+        .select({ id: priorityReviewQueue.id })
+        .from(priorityReviewQueue)
+        .where(and(inTenant, eq(repo, row.repo), eq(headSha, row.headSha), eq(status, "queued")))
+        .limit(1);
+      const running = and(
+        eq(dispatchedExecutions.repo, row.repo),
+        eq(dispatchedExecutions.headSha, row.headSha),
+      );
+      if (queued.length > 0) continue;
+      if ((await countActiveTenantRunsInTx(tx, tenantId, now, running)) === 0) left.push(row);
+    }
+    return left;
+  });
+}
+
+/**
+ * The head an ended run (or an execution that never had one) was for, when the queue may have
+ * left its check run open there (NIC-1758): the queue dispatched a review of the head, or
+ * canceled one and hasn't closed its check run (NIC-2090), and no other review of it is queued or
+ * running, on any PR: a check run belongs to the commit.
+ */
+export async function headLeftByQueue(
+  db: Database,
+  tenantId: string,
+  ended: { runId: string } | { executionArn: string },
+  now: Date = new Date(),
+): Promise<{ installationId: number; repo: string; pull: number; headSha: string } | undefined> {
+  assertTenantId(tenantId);
+  const { executionArn, repo, number, headSha } = dispatchedExecutions;
+  return withTenant(db, tenantId, async (tx) => {
+    const entries = await tx
+      .select({
+        executionArn,
+        status: priorityReviewQueue.status,
+        left: { installationId: priorityReviewQueue.installationId, repo, pull: number, headSha },
+      })
+      .from(dispatchedExecutions)
+      .innerJoin(
+        priorityReviewQueue,
+        and(
+          eq(priorityReviewQueue.tenantId, tenantId),
+          eq(priorityReviewQueue.repo, repo),
+          eq(priorityReviewQueue.headSha, headSha),
+          or(ne(priorityReviewQueue.status, "canceled"), canceledCheckRunOpen(now)),
+        ),
+      )
+      .leftJoin(
+        reviewRuns,
+        and(eq(reviewRuns.tenantId, tenantId), eq(reviewRuns.executionArn, executionArn)),
+      )
+      .where(
+        and(
+          eq(dispatchedExecutions.tenantId, tenantId),
+          "runId" in ended ? eq(reviewRuns.id, ended.runId) : eq(executionArn, ended.executionArn),
+        ),
+      );
+    const [entry] = entries;
+    if (entry === undefined || entries.some(({ status }) => status === "queued")) return undefined;
+    const { left } = entry;
+    const others = and(
+      ne(executionArn, entry.executionArn),
+      eq(repo, left.repo),
+      eq(headSha, left.headSha),
+    );
+    return (await countActiveTenantRunsInTx(tx, tenantId, now, others)) === 0 ? left : undefined;
+  });
+}
+
+/**
+ * Cancels queued entries for a closed or superseded PR and returns the canceled rows. Leaves those
+ * for `keepHeadSha`, and those that do more for the head than `keepStronger`'s job (`jobRank`).
+ */
 export async function cancelQueuedReviewsForPr(
   db: Database,
   input: {
@@ -1613,6 +1802,7 @@ export async function cancelQueuedReviewsForPr(
     prNumber: number;
     reason: string;
     keepHeadSha?: string;
+    keepStronger?: { headSha: string; job: Record<string, unknown> };
     now?: Date;
   },
 ): Promise<PriorityQueueRow[]> {
@@ -1638,6 +1828,14 @@ export async function cancelQueuedReviewsForPr(
           ...(input.keepHeadSha === undefined
             ? []
             : [ne(priorityReviewQueue.headSha, input.keepHeadSha)]),
+          ...(input.keepStronger === undefined
+            ? []
+            : [
+                or(
+                  ne(priorityReviewQueue.headSha, input.keepStronger.headSha),
+                  not(doesMoreThan(input.keepStronger.job)),
+                ),
+              ]),
         ),
       )
       .returning(),
@@ -1652,6 +1850,7 @@ export async function cancelQueuedReviewsForPr(
 export async function hasPendingPriorityQueueWork(
   db: Database,
   tenantId: string = DEFAULT_TENANT_ID,
+  now: Date = new Date(),
 ): Promise<boolean> {
   assertTenantId(tenantId);
   return withTenant(db, tenantId, async (tx) => {
@@ -1661,17 +1860,7 @@ export async function hasPendingPriorityQueueWork(
       .where(
         and(
           eq(priorityReviewQueue.tenantId, tenantId),
-          or(
-            eq(priorityReviewQueue.status, "queued"),
-            and(
-              eq(priorityReviewQueue.status, "canceled"),
-              isNotNull(priorityReviewQueue.checkRunId),
-              or(
-                isNull(priorityReviewQueue.canceledReason),
-                notLike(priorityReviewQueue.canceledReason, "%[check-closed]"),
-              ),
-            ),
-          ),
+          or(eq(priorityReviewQueue.status, "queued"), canceledCheckRunOpen(now)),
         ),
       )
       .limit(1);

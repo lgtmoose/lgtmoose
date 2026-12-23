@@ -1,9 +1,9 @@
-import type { RepoConfig } from "@lgtmoose/config";
+import { parseRepoConfigYaml, type RepoConfig } from "@lgtmoose/config";
 import type { CheckConclusion } from "@lgtmoose/core";
-import { runKeys } from "@lgtmoose/pipeline";
-import type { PullRef } from "@lgtmoose/poster";
+import { runKeys, type PullReader } from "@lgtmoose/pipeline";
+import type { Poster, PullRef } from "@lgtmoose/poster";
 import { z } from "zod";
-import type { ControlDeps } from "./ports.js";
+import type { ControlDeps, EndedRun, RunStore } from "./ports.js";
 
 /**
  * The LGTMoose check run while a review runs (NIC-1755). Once its trigger and the wait for CI let
@@ -18,16 +18,18 @@ const IN_PROGRESS_SUMMARY =
   "LGTMoose is reviewing this commit. The result shows here when it's done.";
 
 /**
- * How a run ended without writing its decision to its check run. Only `superseded`, for a PR
- * whose head moved on, may end it `skipped`: a run stopped on a head that's still the PR's, or on
- * a PR closed there (`stopped`), never passes a required check.
+ * How a run ended without writing its decision to its check run. None ends it `skipped`, which
+ * passes a required check: not even `superseded`, for a PR whose head moved on, since a force-push
+ * can make the commit the PR's head again (NIC-2098).
  */
-export type CheckRunEnd = "superseded" | "stopped" | "not_reviewed" | "no_decision" | "failed";
+export type CheckRunEnd =
+  "superseded" | "stopped" | "not_reviewed" | "no_decision" | "failed" | "canceled";
 
 const ENDS: Record<CheckRunEnd, { title: string; summary: string; reason: string }> = {
   superseded: {
     title: "Superseded",
-    summary: "The pull request moved on to a newer commit before this review finished.",
+    summary:
+      "The pull request moved on to another commit before this review finished. If this commit is the pull request's head again and no review starts, a review command starts one.",
     reason: "it was superseded",
   },
   stopped: {
@@ -53,6 +55,25 @@ const ENDS: Record<CheckRunEnd, { title: string; summary: string; reason: string
       "The review run failed before it posted its decision. A push or a review command starts another review.",
     reason: "it failed",
   },
+  // A queued review the priority queue dropped before it started (NIC-2090): it never had a run.
+  canceled: {
+    title: "Removed from priority queue",
+    summary:
+      "This queued review was canceled before it started. A push or a review command starts another review.",
+    reason: "it was canceled while queued",
+  },
+};
+
+/** What a failed run's review was posted with, for its check run (NIC-2106); empty when unknown. */
+export type PostedResult = Partial<Record<"title" | "summary", string>> & {
+  conclusion?: CheckConclusion;
+};
+
+/** For a run that failed with its review out, when what it decided isn't known. */
+const POSTED_UNKNOWN = {
+  title: "Review result not known",
+  summary:
+    "The run posted its review, or may have, and then failed before it wrote its result here. The pull request shows the review, if there is one. A push or a `full review` command starts another review.",
 };
 
 /** What a run that started its check run saved, for whichever step ends the run. */
@@ -64,6 +85,8 @@ const startedSchema = z.object({
   headSha: z.string(),
   /** The conclusion for a run that ends without a decision, on a head with no earlier result. */
   standIn: z.enum(["action_required", "neutral"]),
+  /** Why the run is about to fail, when it's known: the base's config is invalid (NIC-2112). */
+  invalidConfig: z.string().optional(),
 });
 
 /**
@@ -78,7 +101,8 @@ export async function startCheckRun(
   installationId: number,
   pull: PullRef,
   headSha: string,
-  gate: RepoConfig["gate"],
+  gate: Pick<RepoConfig["gate"], "check_run">,
+  invalidConfig?: string,
 ): Promise<void> {
   if (gate.check_run === "off") return;
   // As a wait's check run: a required check mustn't pass on code nobody reviewed.
@@ -90,6 +114,7 @@ export async function startCheckRun(
     pull: pull.pull,
     headSha,
     standIn,
+    ...(invalidConfig === undefined ? {} : { invalidConfig }),
   };
   try {
     await deps.store.putText(runKeys(runId).checkRun, JSON.stringify(started));
@@ -108,38 +133,106 @@ export async function startCheckRun(
 }
 
 /**
+ * What `gate.check_run` says at the PR's base, for a run that never started its own check run:
+ * the PR's own changes can't alter it. `required` when it can't be read.
+ */
+async function checkRunGate(
+  reader: Pick<PullReader, "pull" | "fileAt"> | undefined,
+  target: PullRef,
+): Promise<RepoConfig["gate"]["check_run"]> {
+  if (reader?.fileAt === undefined) return "required";
+  try {
+    const pull = { owner: target.owner, repo: target.repo, number: target.pull };
+    const { baseSha } = await reader.pull(pull);
+    const text = await reader.fileAt(pull, baseSha, ".lgtmoose.yaml");
+    return parseRepoConfigYaml(text).gate.check_run;
+  } catch {
+    return "required";
+  }
+}
+
+/** For the queue's check run in a repo that turned the check run off: its reviews may be done. */
+const CHECK_OFF = {
+  title: "Check run off",
+  summary:
+    "This repository turned the LGTMoose check run off (`gate.check_run: off`), so this one gives no result. The review, if there is one, is on the pull request.",
+  note: "This repository turned the LGTMoose check run off (`gate.check_run: off`) since. This is the commit's earlier result.",
+};
+
+/**
  * Completes the run's check run if it's still in progress: for a run that ends any way but by
  * writing its decision. It shows the head's earlier result again when there is one (see
- * `Poster.closeCheckRun`); otherwise `skipped` for a superseded run, and for any other a
- * result that doesn't pass a required check. Nothing for a run that never started one. Best
- * effort: a failure is logged, never thrown, so it can't fail the step that ends the run.
+ * `Poster.closeCheckRun`); otherwise a result that doesn't pass a required check, whether or not
+ * the PR's head moved on. A failed run whose review is out (`posted`), stopped or not, never shows
+ * the earlier result: its own, or one that doesn't pass when its own isn't known (NIC-2106), unless
+ * a newer run has decided the head since: then that run's (NIC-2108). The queue's check run, when
+ * no run took it over, is closed with it once no other review of the head is queued or running
+ * (NIC-1758): so call this after the run's status says it ended. Nothing for a run with neither.
+ * Best effort: a failure is logged, never thrown, so it can't fail the step that ends the run. Says
+ * whether it went through, for a caller that tries again.
  */
 export async function endCheckRun(
-  deps: ControlDeps,
-  runId: string,
+  deps: Pick<ControlDeps, "log"> & {
+    store: Pick<ControlDeps["store"], "getText">;
+    runs: Pick<RunStore, "headLeftByQueue">;
+    github(installationId: number): Promise<{
+      reader?: Pick<PullReader, "pull" | "fileAt">;
+      poster(runId: string, pull: PullRef): Pick<Poster, "closeCheckRun">;
+    }>;
+  },
+  ended: EndedRun,
   end: CheckRunEnd,
-): Promise<void> {
+  posted?: PostedResult,
+): Promise<boolean> {
+  const runId = "runId" in ended ? ended.runId : ended.executionArn;
   try {
-    const text = await deps.store.getText(runKeys(runId).checkRun);
-    if (text === undefined) return;
-    const started = startedSchema.parse(JSON.parse(text));
+    // Unread, the run's own check run is still closed.
+    const left = await deps.runs.headLeftByQueue?.(ended).catch(() => undefined);
+    const text = "runId" in ended ? await deps.store.getText(runKeys(runId).checkRun) : undefined;
+    if (text === undefined && left === undefined) return true;
+    const [owner, repo] = left?.repo.split("/") ?? [];
+    const started = startedSchema.parse(
+      // Not started: `checkRunGate` says below whether it may be neutral.
+      text === undefined ? { ...left, owner, repo, standIn: "action_required" } : JSON.parse(text),
+    );
     const pull = { owner: started.owner, repo: started.repo, pull: started.pull };
     const github = await deps.github(started.installationId);
-    const { title, summary, reason } = ENDS[end];
-    const conclusion: CheckConclusion = end === "superseded" ? "skipped" : started.standIn;
+    const { title, summary, reason } =
+      end === "failed" && started.invalidConfig !== undefined
+        ? {
+            title: "Review failed: invalid config",
+            summary: started.invalidConfig,
+            reason: "the config on the base branch is invalid",
+          }
+        : ENDS[end];
+    const gate = text === undefined ? await checkRunGate(github.reader, pull) : undefined;
+    const conclusion: CheckConclusion =
+      gate === undefined || gate === "required" ? started.standIn : "neutral";
     await github.poster(runId, pull).closeCheckRun(pull, {
       headSha: started.headSha,
-      externalId: runId,
+      externalId: "runId" in ended ? runId : undefined,
       conclusion,
       title,
       summary,
       note: `A later run on this commit ended without a new decision: ${reason}. This is the commit's earlier result.`,
+      ...(gate === "off" ? CHECK_OFF : {}),
+      // Only for a run that started its check run: `gate.check_run` was on for it.
+      ...(posted === undefined || text === undefined
+        ? {}
+        : {
+            ...(posted.conclusion === undefined ? POSTED_UNKNOWN : posted),
+            posted: true,
+            note: "A newer run on this commit decided after this run posted its review. This is the newer run's result.",
+          }),
+      queued: left !== undefined,
     });
+    return true;
   } catch (error) {
     deps.log("check run not closed", {
       runId,
       end,
       error: error instanceof Error ? error.message : String(error),
     });
+    return false;
   }
 }

@@ -32,7 +32,8 @@ Options:
                         branch, else main or master)
   --dir <path>          The checkout --local reviews (default: the current directory)
   --json                Print the result as JSON, for scripts
-  --model <name>        Reviewer model, passed to Claude Code (default: sonnet)
+  --model <name>        Reviewer model, passed to Claude Code (default: sonnet).
+                        The summary's walkthrough always runs on haiku
   --timeout <minutes>   Time limit for each batch's model run, after setup (default: 15)
   --transcripts <dir>   Where to save run transcripts (default: a new temporary directory)
   --claude <path>       The claude binary (default: claude on PATH)
@@ -79,6 +80,8 @@ export interface CommandResult {
 class UsageError extends Error {}
 
 const DEFAULT_MODEL = "sonnet";
+/** Claude Code's default for the fast tier, which the workflow writes the walkthrough on. */
+const WALKTHROUGH_MODEL = "haiku";
 const DEFAULT_TIMEOUT_MINUTES = 15;
 
 function parseFlags(argv: readonly string[]): ReviewCommandFlags | "help" {
@@ -187,7 +190,7 @@ export async function runReviewCommand(
       model: flags.model,
       batchTimeoutMs: flags.timeoutMs,
       runId: randomUUID(),
-      walkthrough: true,
+      walkthrough: { model: WALKTHROUGH_MODEL },
     });
     return {
       exitCode: report.complete ? 0 : 2,

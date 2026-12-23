@@ -1,7 +1,7 @@
 import type { RepoConfig } from "@lgtmoose/config";
 import type { CheckConclusion } from "@lgtmoose/core";
 import type { HeadChecks } from "@lgtmoose/pipeline";
-import { inline } from "@lgtmoose/summary";
+import { midLine } from "@lgtmoose/summary";
 
 /**
  * Wait for CI (NIC-1078): with `review.wait_for_checks`, a review starts only once the head's
@@ -132,7 +132,7 @@ const MAX_NAMED = 10;
 
 /** Check names for a summary line: escaped, at most `MAX_NAMED`, the rest counted. */
 function named(names: readonly string[]): string {
-  const shown = names.slice(0, MAX_NAMED).map((name) => inline(name));
+  const shown = names.slice(0, MAX_NAMED).map((name) => midLine(name));
   const more = names.length > MAX_NAMED ? ` and ${names.length - MAX_NAMED} more` : "";
   return `${shown.join(", ")}${more}`;
 }

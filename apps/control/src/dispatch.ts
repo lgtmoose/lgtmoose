@@ -21,14 +21,20 @@ import {
   NOTHING_CARRIED,
   workflowJobSchema,
   type Carried,
+  type Sourced,
   type WorkflowJob,
   waitsForFullReview,
+  withoutCommand,
   withoutConversation,
 } from "./job.js";
 import { logTenantGateDrop } from "./log.js";
 import { emitOnboardingFunnelEvent } from "./onboarding-telemetry.js";
 import type { ChecksWaitStore } from "./ports.js";
-import type { PriorityQueueAdmissionResult, PriorityQueuePort } from "./priority-queue.js";
+import type {
+  PriorityQueueAdmissionResult,
+  PriorityQueuePort,
+  QueuedJob,
+} from "./priority-queue.js";
 
 /**
  * The dispatcher: reads review jobs from the FIFO queue and turns them into review workflow
@@ -51,6 +57,9 @@ import type { PriorityQueueAdmissionResult, PriorityQueuePort } from "./priority
  * - A label added (`pr_labeled`) is handled like a push without the wait, also on a paused PR.
  *   Whether it starts a review is the repo's `review` config, which the prepare step reads (the
  *   dispatcher can't read GitHub): a head already reviewed, or being reviewed, is a duplicate.
+ * - A PR marked ready (`pr_ready`) whose head was reviewed, as a draft or before it became one, has
+ *   its decision made again, with no review batches (`verifySettled`), also on a paused PR: a draft's
+ *   approval is held until then (NIC-2113).
  * - Closing a PR stops the executions of jobs up to the close. A reopen with the same time as
  *   the close is taken as older: the PR stays closed.
  * - A paused PR (`@lgtmoose pause`) starts no review for a push, open or ready job; its event
@@ -69,11 +78,11 @@ import type { PriorityQueueAdmissionResult, PriorityQueuePort } from "./priority
  *   request while the head's plan run is running starts nothing.
  * - A review someone asked for isn't lost to a push (NIC-1204). When a push, open or ready job
  *   stops a running execution whose job was a request (`review` or `full review` from a person,
- *   or a label a person added), or supersedes a wait for CI that holds one, the new job carries
- *   it: the strongest command's kind and asker, and every label (a few) to fall back on. So does
- *   a check job, for the request waiting for CI on its head. Nothing is kept on the PR: the new
- *   job is the request now, and if a push stops it in turn, that push carries it on. A run that
- *   finishes is the end of it, whatever it did.
+ *   or a label a person added), or supersedes a wait for CI or a queued job (NIC-2123) that holds
+ *   one, the new job carries it: the strongest command's kind and asker, and every label (a few)
+ *   to fall back on. So does a check job, for the request waiting for CI on its head. Nothing is
+ *   kept on the PR: the new job is the request now, and if a push stops it in turn, that push
+ *   carries it on. A run that finishes is the end of it, whatever it did.
  * - A command for a head whose only running execution is a plain push's (waiting out its
  *   debounce) starts its own execution and stops the push's.
  * - Comment and review-comment jobs are forwarded to the conversation queue, whose handler
@@ -608,16 +617,20 @@ const INHERITS: ReadonlySet<ReviewJob["kind"]> = new Set(["pr_updated", "pr_open
  * What a push, open or ready job takes on (NIC-1204): the requests of those it's about to
  * supersede, merged. Running executions of older jobs for other heads (one that ended is done
  * with its request), each with what its duplicates asked for, oldest first, and a wait for CI on
- * another head last.
+ * another head last. And its queued jobs (NIC-2123), which starting or queuing this one cancels.
  */
 async function inherited(
   deps: DispatchDeps,
   job: StartJob,
   eventAt: Date,
   unstopped: readonly DispatchedExecution[],
+  entries: readonly QueuedJob[],
 ): Promise<{ carried: Carried; waitElsewhere: boolean }> {
   if (!INHERITS.has(job.kind) || job.requested !== undefined) {
-    return { carried: NOTHING_CARRIED, waitElsewhere: false };
+    // A command or a label takes on only what's queued for its own head.
+    const here = entries.filter((entry) => entry.headSha === job.headSha);
+    if (here.length === 0) return { carried: NOTHING_CARRIED, waitElsewhere: false };
+    return { carried: withQueued(deps, job, here), waitElsewhere: false };
   }
   // Oldest first, as `unstopped` lists them on a tie (by when each was recorded): the sort is
   // stable.
@@ -638,6 +651,8 @@ async function inherited(
   // Newest first. What each run's own job asked for is never pushed out by what duplicates of it
   // added (`combine`); the wait's request (it passed its gate) comes before those.
   const { carried, dropped } = combine([
+    { carried: carriedOf(job), source: "own" },
+    ...entries.map(queuedRequest),
     ...running.map((execution) => ({
       carried: execution.request ?? NOTHING_CARRIED,
       source: `own ${execution.executionArn}`,
@@ -650,6 +665,53 @@ async function inherited(
   ]);
   droppedLabels(deps, job, dropped);
   return { carried, waitElsewhere };
+}
+
+async function queuedJobs(deps: DispatchDeps, job: StartJob): Promise<QueuedJob[]> {
+  const { tenantId, repo, prNumber } = job;
+  if (tenantId === undefined || deps.priorityQueue?.queuedForPr === undefined) return [];
+  return deps.priorityQueue.queuedForPr({ tenantId, repo, prNumber });
+}
+
+/**
+ * What a queued job asks for that another takes on (NIC-2123). Not the command of one that only
+ * decides again: that's for its own head.
+ */
+function queuedRequest(job: StartJob): Sourced {
+  const carried = carriedOf(job);
+  return {
+    carried: job.claimsOnly === true ? withoutCommand(carried) : carried,
+    source: `queued ${job.deliveryId}`,
+  };
+}
+
+/** What `job` asks for, with what `entries` do. */
+function withQueued(deps: DispatchDeps, job: StartJob, entries: readonly StartJob[]): Carried {
+  const own = { carried: carriedOf(job), source: "own" };
+  const { carried, dropped } = combine([own, ...entries.map(queuedRequest)]);
+  droppedLabels(deps, job, dropped);
+  return carried;
+}
+
+/**
+ * The review or replies queued for a label's head, with the label added (NIC-2124): it's started
+ * in place of the label's own job, which may review nothing. A bot's label adds nothing to it.
+ */
+function labelled(
+  deps: DispatchDeps,
+  job: StartJob,
+  entries: readonly QueuedJob[],
+): StartJob | undefined {
+  const entry = entries.find(
+    (queued) =>
+      queued.headSha === job.headSha &&
+      queued.kind !== "pr_labeled" &&
+      queued.claimsOnly !== true &&
+      queued.conversationOnly !== true,
+  );
+  if (entry === undefined) return undefined;
+  const { labels } = withQueued(deps, entry, [job]);
+  return labels.length === 0 ? entry : { ...entry, carriedLabels: labels };
 }
 
 /** What names a head's plan runs (`planExecutionName`): never a delivery's ID. */
@@ -713,11 +775,7 @@ async function planRun(
   return { action: "duplicate", name: retry, stopped: [] };
 }
 
-async function review(
-  deps: DispatchDeps,
-  job: ReviewJob & { headSha: string },
-  eventAt: Date,
-): Promise<DispatchResult> {
+async function review(deps: DispatchDeps, job: StartJob, eventAt: Date): Promise<DispatchResult> {
   if (job.requested === "verify_plan") return planRun(deps, job);
   // Most bots' labels are LGTMoose's own status labels, set as it posts a review: on a head
   // that's reviewed, a bot's label starts nothing, so nothing is recorded or started for it.
@@ -729,6 +787,13 @@ async function review(
   ) {
     return { action: "ignored", reason: "a bot's label on a reviewed head" };
   }
+  if (
+    job.kind === "pr_ready" &&
+    job.requested === undefined &&
+    (await deps.store.reviewed(job.repo, job.prNumber, job.headSha))
+  ) {
+    job = { ...job, requested: "review", claimsOnly: true, verifySettled: true };
+  }
   await deps.store.advance(job.repo, job.prNumber, eventAt, false, job.headSha);
   if (!runsWhenPaused(job) && (await deps.store.paused(job.repo, job.prNumber))) {
     return { action: "paused" };
@@ -737,6 +802,26 @@ async function review(
   // gated as a push (the trigger changed since), it must not review a paused PR.
   if (job.labelGone === true && (await deps.store.paused(job.repo, job.prNumber))) {
     job = { ...job, pausedPr: true };
+  }
+  const entries = await queuedJobs(deps, job);
+  const { repo, prNumber, deliveryId } = job;
+  // Delivered again: noted below, it's part of a job that has another name.
+  if (job.requested === undefined && (await deps.store.startedFor(repo, prNumber, deliveryId))) {
+    return { action: "ignored", reason: "handled with a queued job" };
+  }
+  const queuedJob = job.kind === "pr_labeled" ? labelled(deps, job, entries) : undefined;
+  // On a paused PR a label runs, and a push queued before doesn't.
+  if (
+    queuedJob !== undefined &&
+    (runsWhenPaused(queuedJob) || !(await deps.store.paused(repo, prNumber)))
+  ) {
+    const result = await review(deps, queuedJob, eventAt);
+    await deps.store.noteDelivery(repo, prNumber, deliveryId);
+    // A push that carries a command starts as that command now, not under the push's name.
+    if (queuedJob.requested !== undefined) {
+      await deps.store.noteDelivery(repo, prNumber, queuedJob.deliveryId);
+    }
+    return result;
   }
   // A run for replies or an explain is a run of its own even when the head was reviewed, like
   // a full review: it judges the replies (or explains the findings) waiting, then posts. So is a
@@ -749,11 +834,11 @@ async function review(
     job.requested === "explain" ||
     job.claimsOnly === true
   ) {
-    return fullReview(deps, job, eventAt);
+    return fullReview(deps, job, eventAt, entries);
   }
   const unstopped = await deps.store.unstopped(job.repo, job.prNumber);
   // Requests whose runs this job is about to supersede are carried on by it (NIC-1204).
-  const inherit = await inherited(deps, job, eventAt, unstopped);
+  const inherit = await inherited(deps, job, eventAt, unstopped, entries);
   const run: StartJob = asksFor(inherit.carried) ? carrying(job, inherit.carried) : job;
   if (asksFor(inherit.carried)) {
     deps.log("carrying a requested review", {
@@ -862,6 +947,7 @@ async function review(
       prNumber: job.prNumber,
       reason: `superseded by ${job.headSha}`,
       ...(keepHead === undefined ? {} : { keepHeadSha: keepHead }),
+      keepStronger: { headSha: job.headSha, job: run },
     });
   }
   const stopped = await stopOlder(deps, unstopped, `Superseded by ${job.headSha}.`, eventAt, {
@@ -877,8 +963,9 @@ async function review(
  */
 async function fullReview(
   deps: DispatchDeps,
-  job: ReviewJob & { headSha: string },
+  job: StartJob,
   eventAt: Date,
+  entries: readonly QueuedJob[],
 ): Promise<DispatchResult> {
   const unstopped = await deps.store.unstopped(job.repo, job.prNumber);
   const name = executionName(job.repo, job.prNumber, job.headSha, job.deliveryId);
@@ -929,6 +1016,13 @@ async function fullReview(
       ? takenOver(deps, job, carriedOf(job), pushes, alongside)
       : job;
   if (besideRunning) taking = { ...taking, conversationOnly: true };
+  else if (conversation) {
+    // It's gated as a push, and takes the place of a push or label queued for the head: it tries
+    // the labels those would have.
+    const here = entries.filter((entry) => entry.headSha === job.headSha);
+    const { labels } = withQueued(deps, job, here);
+    if (labels.length > 0) taking = { ...taking, carriedLabels: labels };
+  }
   const start = await startExecution(deps, taking, name, eventAt);
   const { executionArn, queued } = start;
   let { started } = start;
@@ -953,6 +1047,7 @@ async function fullReview(
       prNumber: job.prNumber,
       reason: `superseded by ${job.headSha}`,
       ...(keepHead === undefined ? {} : { keepHeadSha: keepHead }),
+      keepStronger: { headSha: job.headSha, job: taking },
     });
   }
   if (queued !== undefined) return queuedDispatchResult(queued, stopped);

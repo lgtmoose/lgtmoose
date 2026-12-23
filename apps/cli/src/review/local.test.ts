@@ -173,6 +173,11 @@ describe("lgtmoose review --local", () => {
     expect(prompts).toContain("Base conventions.");
     expect(prompts).toContain("It was one short.");
     expect(prompts).not.toContain("export const total = 3;");
+    // The walkthrough runs on the fast tier's model, not the reviewer's (NIC-1671).
+    // The fake answer isn't a walkthrough, so the harness asks again.
+    expect(new Set(prompts.match(/--model \S+/g))).toEqual(
+      new Set(["--model haiku", "--model sonnet"]),
+    );
 
     expect((await stat(join(work, ".git/index"))).mtimeMs).toBe(index.mtimeMs);
     expect(await git("status", "--porcelain", "--branch")).toBe(before);

@@ -432,7 +432,7 @@ describe("dispatch", () => {
     await dispatch(f.deps, job({ kind: "pr_closed", eventAt: T2, deliveryId: "d-close" }));
     // An earlier reopen's retry posted the review for this head.
     f.reviewedHeads.add(NEW);
-    const again = job({ kind: "pr_ready", eventAt: T3, deliveryId: "d-ready" });
+    const again = job({ kind: "pr_opened", eventAt: T3, deliveryId: "d-again" });
     expect(await dispatch(f.deps, again)).toMatchObject({ action: "duplicate" });
     expect(f.executions.size).toBe(1);
     // A second job for a head whose execution still runs is a duplicate too.
@@ -441,6 +441,25 @@ describe("dispatch", () => {
     const ready = job({ kind: "pr_ready", eventAt: T3, deliveryId: "d-ready" });
     expect(await dispatch(g.deps, ready)).toMatchObject({ action: "duplicate", stopped: [] });
     expect(g.status(nameOf(NEW))).toBe("RUNNING");
+  });
+
+  it("decides again on a reviewed head marked ready, on a paused PR too (NIC-2113)", async () => {
+    const f = fakeDeps();
+    await dispatch(f.deps, job({ requested: "review", actor: "lead", eventAt: T1 }));
+    must(f.executions.get(nameOf(NEW))).status = "SUCCEEDED";
+    f.reviewedHeads.add(NEW);
+    f.pausedPrs.add("acme/shop#12");
+    const ready = job({ kind: "pr_ready", eventAt: T2, deliveryId: "d-ready" });
+    expect(await dispatch(f.deps, ready)).toMatchObject({ action: "retried" });
+    expect(f.executions.get(nameOf(NEW, "d-ready"))?.input).toMatchObject({
+      requested: "review",
+      claimsOnly: true,
+      verifySettled: true,
+    });
+    // A head no run reviewed gets its normal review.
+    const g = fakeDeps();
+    expect(await dispatch(g.deps, ready)).toMatchObject({ action: "started" });
+    expect(g.executions.get(nameOf(NEW))?.input).not.toHaveProperty("claimsOnly");
   });
 
   it("reviews a head again after a force-push back to it, when a later push stopped it", async () => {
@@ -681,6 +700,9 @@ describe("dispatch: pause and requested reviews", () => {
       claimsOnly: true,
       verifySettled: true,
     });
+    // Asked twice (a retried finish, NIC-1616): the same delivery ID, so it runs once.
+    must(f.executions.get(nameOf(NEW, "verify-1"))).status = "SUCCEEDED";
+    expect(await dispatch(f.deps, decide())).toMatchObject({ action: "stale" });
     // For a head the PR moved on from: stale, never the review a command would be.
     const older = decide({ headSha: OLD, deliveryId: "verify-2" });
     expect(await dispatch(f.deps, older)).toMatchObject({ action: "stale" });
@@ -1052,7 +1074,13 @@ describe("dispatch: a review someone asked for, carried across pushes (NIC-1204)
 
   it("gives a push the command its push stopped: its kind and asker, and one review", async () => {
     const f = fakeDeps();
-    const command = job({ requested: "review", actor: "lead", headSha: OLD, eventAt: T1 });
+    const command = job({
+      requested: "review",
+      actor: "lead",
+      headSha: OLD,
+      eventAt: T1,
+      deliveryId: "c-1",
+    });
     await dispatch(f.deps, command);
     expect(await dispatch(f.deps, job())).toMatchObject({ action: "started" });
     expect(f.calls).toContain(`stop ${arn(nameOf(OLD))}`);

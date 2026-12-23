@@ -666,6 +666,68 @@ describe("price warnings (NIC-1501)", () => {
   });
 });
 
+describe("overrides the deployment ignores (NIC-1474)", () => {
+  const KEY = "providers.codex.models.standard";
+  const ignored = [
+    {
+      key: KEY,
+      value: "<img src=x onerror=alert(1)>",
+      reason: "provider not in deploy file",
+      updatedBy: "olga",
+      updatedAt: "2026-12-01T10:00:00Z",
+    },
+    {
+      key: "providers.codex.effort.deep",
+      value: { old: 1 },
+      reason: "provider not in deploy file",
+    },
+  ];
+  const ignoredRow = (key: string) =>
+    screen.getByText(key).closest("[data-ignored]") as HTMLElement;
+
+  it("lists each for an owner, its value as text, apart from the settings", () => {
+    renderPage(<SettingsPage settings={settings()} ignored={ignored} owner={true} login="ada" />);
+    expect(screen.getByRole("heading", { name: "Ignored overrides" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Ignored overrides" })).toBeTruthy();
+    const text = ignoredRow(KEY).textContent;
+    expect(text).toContain("<img src=x onerror=alert(1)>");
+    expect(text).toContain("Ignored: provider not in deploy file");
+    expect(text).toContain("set by olga");
+    expect(document.querySelector("img")).toBeNull();
+    expect(ignoredRow("providers.codex.effort.deep").textContent).toContain('{"old":1}');
+    expect(row(MONTHLY)).toBeTruthy();
+  });
+
+  it("unsets one with DELETE after a confirm, then loads the page again", async () => {
+    const sent = stubApi({
+      [`DELETE /api/settings/${KEY}`]: { body: { key: KEY, value: null, source: "file" } },
+    });
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal("confirm", confirm);
+    const controls = fakeControls();
+    renderPage(
+      <SettingsPage settings={settings()} ignored={ignored} owner={true} login="ada" />,
+      controls,
+    );
+    fireEvent.click(within(ignoredRow(KEY)).getByRole("button", { name: `Unset ${KEY}` }));
+    await waitFor(() => expect(controls.reloads).toBe(1));
+    expect(confirm).toHaveBeenCalledWith(`Unset ${KEY}? The deployment already ignores it.`);
+    expect(sent).toEqual([{ method: "DELETE", path: `/api/settings/${KEY}`, body: undefined }]);
+  });
+
+  it("shows nothing when there are none, when an older API sends none, or to a member", () => {
+    for (const props of [
+      { ignored: [], owner: true },
+      { owner: true },
+      { ignored, owner: false },
+    ]) {
+      renderPage(<SettingsPage settings={settings()} {...props} login="ada" />);
+      expect(screen.queryByText("Ignored overrides")).toBeNull();
+      cleanup();
+    }
+  });
+});
+
 describe("when a stored override is invalid (NIC-1452)", () => {
   const ERROR =
     "the stored settings are invalid, so none can be shown: ✖ Too small (overrides stored: budgets.monthlyUsd, shadow)";

@@ -105,6 +105,43 @@ describe("drizzleReconcileStore", () => {
     });
   });
 
+  it("restores the held sentence of the review the run posted (NIC-1800)", async () => {
+    const HELD_X = "Approval is held: reason X.";
+    const HELD_Y = "Approval is held: reason Y.";
+    const post = async (headSha: string, arn: string, eventAt: string, held?: string) => {
+      const run = await startRun(3, headSha, arn, new Date(eventAt));
+      await runs.succeedRun(run.runId, {
+        filesDone: 1,
+        costUsd: undefined,
+        headSha,
+        statusLabel: "Ready for Review",
+        summaryCommentId: 10,
+        review: { event: "COMMENT", id: 300, ...(held === undefined ? {} : { held }) },
+      });
+      return run;
+    };
+    const x = await post(X, "arn:3x", "2026-11-14T10:00:00Z", HELD_X);
+    const y = await post(Y, "arn:3y", "2026-11-14T11:00:00Z", HELD_Y);
+    const goBackTo = async (headSha: string, from: string) => {
+      const posted = await store.postedRunAt(x.pullRequestId, headSha);
+      if (posted === undefined) throw new Error("not found");
+      expect(await store.restore(x.pullRequestId, from, posted)).toBe(true);
+      // As the next run's post step reads it.
+      return (await runs.getRun(y.runId))?.lastReviewHeld;
+    };
+    expect(await goBackTo(X, Y)).toBe(HELD_X);
+
+    // A run from before it was kept has none recorded: restored as none, as before.
+    await db.update(reviewRuns).set({ reviewHeld: null }).where(eq(reviewRuns.id, y.runId));
+    expect(await goBackTo(Y, X)).toBeUndefined();
+
+    // A review without one is restored as none too, not as the sentence recorded before it.
+    const Z = "3".repeat(40);
+    await post(Z, "arn:3z", "2026-11-14T12:00:00Z");
+    expect(await goBackTo(X, Z)).toBe(HELD_X);
+    expect(await goBackTo(Z, X)).toBeUndefined();
+  });
+
   it("finds no posted run for a head whose runs didn't post", async () => {
     const run = await startRun(2, X, "arn:2x", new Date("2026-11-14T10:00:00Z"));
     await runs.failRun("arn:2x", "boom");
@@ -318,6 +355,7 @@ describe("drizzleReconcileStore.heldForFullReview", () => {
     | "prompt_injection"
     | "incomplete"
     | "approve_disabled"
+    | "draft"
     | "human_approval_required"
   )[];
 
@@ -407,6 +445,17 @@ describe("drizzleReconcileStore.heldForFullReview", () => {
       ]),
     );
     expect(await store.heldForFullReview?.("acme/held", [])).toEqual(new Map());
+  });
+
+  it("lists a PR whose newest decision is held as a draft, with its head (NIC-2113)", async () => {
+    const { start, succeed } = runsOf(runs);
+    await succeed(50, X, ["draft"]);
+    // A run still going has decided nothing.
+    await start(50, X);
+    await succeed(51, X, ["draft"]);
+    await succeed(51, X, []);
+    const held = await drizzleReconcileStore(db).heldAsDraft?.("acme/held", [50, 51]);
+    expect(held).toEqual(new Map([[50, X]]));
   });
 
   // NIC-1685: its run is `incremental` until it plans, so the execution says it was queued.

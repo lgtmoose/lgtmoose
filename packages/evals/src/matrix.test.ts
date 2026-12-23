@@ -1,14 +1,17 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Finding } from "@lgtmoose/core";
 import { HarnessError, type Harness, type HarnessRunOptions } from "@lgtmoose/harness";
+import { FileTranscriptStore } from "@lgtmoose/pipeline";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { z } from "zod";
 import { loadFixtures } from "./fixture.js";
 import {
   assignmentFromRoles,
   assignmentsFromProviders,
+  codexEffortFrom,
   limitHits,
   matrixAssignments,
   matrixRan,
@@ -19,6 +22,7 @@ import {
   type MatrixResults,
 } from "./matrix.js";
 import { EVAL_PROVIDERS, type EvalProvider } from "./providers.js";
+import { renderMarkdown, type EvalReport } from "./report.js";
 import type { FixtureScore } from "./score.js";
 
 const FIXTURES = fileURLToPath(new URL("../fixtures", import.meta.url));
@@ -113,6 +117,121 @@ describe("matrix flags", () => {
     });
     expect(modelsFrom(undefined)).toEqual({});
   });
+});
+
+describe("--codex-effort (NIC-1866)", () => {
+  let dir: string;
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "lgtmoose-codex-effort-test-"));
+  });
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const codex = matrixAssignments({ providers: "chatgpt" }, EVAL_PROVIDERS);
+
+  it("takes the config's effort levels, and only with Codex in the run", () => {
+    expect(codexEffortFrom(undefined, [])).toBeUndefined();
+    for (const level of ["low", "medium", "high", "xhigh", "max"]) {
+      expect(codexEffortFrom(level, codex)).toBe(level);
+    }
+    const verifier = matrixAssignments(
+      { roles: ["reviewer=claude,verifier=chatgpt"] },
+      EVAL_PROVIDERS,
+    );
+    expect(codexEffortFrom("high", verifier)).toBe("high");
+    for (const wrong of ["minimal", "High", ""]) {
+      expect(() => codexEffortFrom(wrong, codex)).toThrow(
+        `--codex-effort is one of low, medium, high, xhigh, max: got ${JSON.stringify(wrong)}.`,
+      );
+    }
+    expect(() => codexEffortFrom("high", [])).toThrow(/needs a matrix run with Codex/);
+    const claude = matrixAssignments({ providers: "claude" }, EVAL_PROVIDERS);
+    expect(() => codexEffortFrom("high", claude)).toThrow(/needs a matrix run with Codex/);
+  });
+
+  /** The `model_reasoning_effort` a fake `codex`, which only records its arguments, was given. */
+  async function effortRun(
+    tier: "fast" | "standard" | "deep",
+    codexEffort?: "medium" | "max",
+  ): Promise<string | undefined> {
+    const binaryPath = join(dir, "codex");
+    const args = join(dir, "args");
+    await writeFile(binaryPath, `#!/bin/sh\nprintf '%s\\n' "$@" > '${args}'\nexit 1\n`, {
+      mode: 0o755,
+    });
+    const harness = EVAL_PROVIDERS.chatgpt?.create({
+      transcripts: new FileTranscriptStore(join(dir, "transcripts")),
+      env: { PATH: process.env.PATH, OPENAI_API_KEY: "k" },
+      binaryPath,
+      ...(codexEffort === undefined ? {} : { codexEffort }),
+    });
+    await expect(
+      harness?.run({
+        prompt: "Review.",
+        cwd: dir,
+        schema: z.object({}),
+        model: "",
+        timeoutMs: 10_000,
+        runId: "run",
+        tier,
+      }),
+    ).rejects.toThrow(HarnessError);
+    return /model_reasoning_effort="?(\w+)/.exec(await readFile(args, "utf8"))?.[1];
+  }
+
+  it("runs Codex at the effort on every tier, and at its defaults without one", async () => {
+    expect(await effortRun("fast")).toBe("low");
+    expect(await effortRun("standard")).toBe("medium");
+    expect(await effortRun("deep")).toBe("high");
+    expect(await effortRun("fast", "medium")).toBe("medium");
+    expect(await effortRun("standard", "max")).toBe("high");
+    expect(await effortRun("deep", "medium")).toBe("medium");
+  });
+
+  it("names the effort in the reports of configurations with Codex, and nowhere without it", async () => {
+    const fixtures = (await loadFixtures(FIXTURES)).filter((f) => f.name === "clean-rename");
+    const providers = {
+      chatgpt: fakeProvider("chatgpt", () => []),
+      claude: fakeProvider("claude", () => []),
+    };
+    const matrix = async (codexEffort?: "medium") => {
+      const reports: EvalReport[] = [];
+      const results = await runMatrix(
+        fixtures,
+        matrixAssignments({ providers: "chatgpt,claude" }, providers),
+        {
+          providers,
+          env: {},
+          harnessFor: (provider) => provider.create({ transcripts: undefined as never, env: {} }),
+          models: {},
+          ...(codexEffort === undefined ? {} : { codexEffort }),
+          batchTimeoutMs: 1000,
+          workRoot: dir,
+          onReport: async (_, report) => {
+            reports.push(report);
+          },
+        },
+      );
+      const markdown = reports.map((report) =>
+        renderMarkdown(report, undefined, { ok: true, message: "" }),
+      );
+      return { results, reports, markdown, table: renderMatrixMarkdown(results) };
+    };
+
+    const set = await matrix("medium");
+    expect(set.reports.map((report) => report.codexEffort)).toEqual(["medium", undefined]);
+    expect(set.markdown[0]).toContain("model chatgpt-default, Codex effort medium.");
+    expect(set.markdown[1]).toContain("model claude-default.");
+    expect(set.results.configurations.map((c) => c.codexEffort)).toEqual(["medium", undefined]);
+    expect(set.table).toContain("| reviewer chatgpt-default, Codex effort medium |");
+    expect(set.table).toContain("| reviewer claude-default |");
+
+    const unset = await matrix();
+    expect(unset.markdown[0]).toContain("model chatgpt-default.");
+    expect(JSON.stringify([unset.reports, unset.results])).not.toMatch(/effort/i);
+    expect(unset.table).not.toMatch(/effort/i);
+  }, 60_000);
 });
 
 describe("built-in providers", () => {

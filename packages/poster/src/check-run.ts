@@ -51,6 +51,11 @@ export function annotationsFor(findings: readonly Finding[]): Annotation[] {
 
 export const QUEUED_CHECK_EXTERNAL_ID_PREFIX = "lgtmoose-queue-";
 
+/** The `external_id` of a queued check run on `headSha` once `closeCheckRun` closed it. */
+export function closedCheckExternalId(headSha: string): string {
+  return `lgtmoose-closed-${headSha}`;
+}
+
 /** Deterministic `external_id` for a queued check run on `headSha` so refreshes update in place. */
 export function queuedCheckExternalId(headSha: string): string {
   return `${QUEUED_CHECK_EXTERNAL_ID_PREFIX}${headSha}`;
@@ -73,6 +78,12 @@ export interface QueuedCheckRunInput {
  */
 export const CLOSED_CHECK_MARKER = "<!-- lgtmoose:closed-without-decision -->";
 
+/**
+ * Ends the text of a check run `closeCheckRun` completed with its run's own result (NIC-2106): a
+ * later close may show it again, but `checkRunsOn` never lists it, since its run didn't finish.
+ */
+export const CLOSED_AS_POSTED_MARKER = "<!-- lgtmoose:closed-as-posted -->";
+
 /** The in-progress check run a review run shows while it runs (NIC-1755). */
 export interface StartCheckRunInput {
   headSha: string;
@@ -85,14 +96,21 @@ export interface StartCheckRunInput {
 /** How a run that ended without writing its decision closes its in-progress check run. */
 export interface CloseCheckRunInput {
   headSha: string;
-  /** The run's ID, as `StartCheckRunInput.externalId`. */
-  externalId: string;
+  /** The run's ID, as `StartCheckRunInput.externalId`. Undefined for one that never had a run. */
+  externalId: string | undefined;
   /** Used when the head has no earlier completed check run of ours to show again. */
   conclusion: CheckConclusion;
   title: string;
   summary: string;
-  /** Why the run ended without a decision, shown under the earlier result it shows again. */
+  /** Shown under another run's result, when that's what it shows: why it does. */
   note: string;
+  /**
+   * The run's review is out, and `conclusion` is its result (NIC-2106): used whatever the head's
+   * earlier result, and shown again by later closes. Only a newer run's result is shown instead.
+   */
+  posted?: boolean;
+  /** Also closes the queue's check run on the head when it's still open: no run took it over. */
+  queued?: boolean;
 }
 
 export interface CheckRunInput {
@@ -123,7 +141,11 @@ export interface CheckRunInput {
   externalId?: string;
 }
 
-/** The output object for one request, with at most one page of annotations. */
+/**
+ * The output object for one request, with at most one page of annotations. `text` is always sent:
+ * left out, an update could keep the text the check run had, such as `CLOSED_CHECK_MARKER` on one
+ * that now holds a decision.
+ */
 export function checkOutput(
   input: Pick<CheckRunInput, "title" | "summary" | "text">,
   annotations: readonly Annotation[],
@@ -131,7 +153,7 @@ export function checkOutput(
   return {
     title: clip(input.title, ANNOTATION_TITLE_LIMIT),
     summary: clip(input.summary, SUMMARY_LIMIT),
-    ...(input.text === undefined ? {} : { text: clip(input.text, TEXT_LIMIT) }),
+    text: clip(input.text ?? "", TEXT_LIMIT),
     ...(annotations.length === 0 ? {} : { annotations }),
   };
 }

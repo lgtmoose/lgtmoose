@@ -6,7 +6,7 @@ import type { ControlCommand, ReviewSettings } from "./env.js";
 import { fail } from "./fail.js";
 import { parseJob } from "./job.js";
 import type { ControlDeps } from "./ports.js";
-import { countAttempt, post } from "./post.js";
+import { countAttempt, post, postedResult } from "./post.js";
 import { prepare, resolveTenantBatchConcurrency } from "./prepare.js";
 import { isDeadToken } from "./sfn.js";
 import { planVerification } from "./verify.js";
@@ -56,8 +56,9 @@ export interface StepDeps extends ControlDeps {
    */
   verifyCompute?: VerifyCompute;
   /**
-   * The gateway's job queue, where a verify run with `verify.blocking` asks for the PR's decision
-   * again (NIC-1396). Left out, it doesn't: the next review counts its findings.
+   * The gateway's job queue, where a verify run with `verify.blocking`, or one that closed a
+   * blocking finding or raised it again as should-fix, asks for the PR's decision again (NIC-1396,
+   * NIC-1616, NIC-2105). Left out, it doesn't: the next review counts its findings.
    */
   reviewQueue?: ReviewQueue;
 }
@@ -306,7 +307,11 @@ export async function runCommand(
             await deps.runs.supersedeRun(prepared.runId);
             stopped = prepared.runId;
           }
-          if (stopped !== undefined) await endCheckRun(deps, stopped, "stopped");
+          await endCheckRun(
+            deps,
+            stopped === undefined ? { executionArn } : { runId: stopped },
+            "stopped",
+          );
         },
       );
       return;
@@ -353,7 +358,10 @@ export async function runCommand(
         async () => {
           if (failure === undefined) return;
           const stopped = await deps.runs.failRun(executionArn, POST_FAILED);
-          if (stopped !== undefined) await endCheckRun(deps, stopped, "stopped");
+          if (stopped === undefined) return;
+          // Its review may be out: then never the head's earlier result (NIC-2108).
+          const posted = await postedResult(deps, stopped);
+          await endCheckRun(deps, { runId: stopped }, "stopped", posted);
         },
       );
       return;
@@ -381,7 +389,7 @@ export async function runCommand(
         async () => {
           if (planned === undefined) await deps.runs.failRun(executionArn, VERIFY_FAILED);
           else await deps.runs.supersedeRun(command.runId);
-          await endCheckRun(deps, command.runId, "stopped");
+          await endCheckRun(deps, { runId: command.runId }, "stopped");
         },
       );
       return;

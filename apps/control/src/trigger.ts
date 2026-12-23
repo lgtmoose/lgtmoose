@@ -1,6 +1,6 @@
 import type { RepoConfig } from "@lgtmoose/config";
 import type { CheckConclusion } from "@lgtmoose/core";
-import { inline } from "@lgtmoose/summary";
+import { midLine } from "@lgtmoose/summary";
 import type { WorkflowJob } from "./job.js";
 
 /**
@@ -196,7 +196,7 @@ export function waitingCheckRun(
   }
   const ways =
     settings.trigger === "label"
-      ? `Add the ${inline(settings.label)} label, or comment ${command}.`
+      ? `Add the ${midLine(settings.label)} label, or comment ${command}.`
       : `Comment ${command}.`;
   const what = reviewedBefore
     ? "The commits since the last review haven't been reviewed."
