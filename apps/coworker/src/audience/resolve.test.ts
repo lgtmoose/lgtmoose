@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { ChatAccount, Label, Principal, Sink, WorkspaceRef } from "../contracts/index.js";
 import { createDecide } from "../policy/index.js";
-import { resolveAudience, type AudienceSource, type ChannelMember } from "./resolve.js";
+import {
+  LOOKUPS_AT_ONCE,
+  resolveAudience,
+  type AudienceSource,
+  type ChannelMember,
+} from "./resolve.js";
 
 const slack = { platform: "slack", workspaceId: "T1" } as const;
 const connect = { platform: "slack", workspaceId: "T2" } as const;
@@ -147,6 +152,34 @@ describe("resolveAudience", () => {
   it("keeps only the resources asked about, whatever the source returns", async () => {
     const audience = await resolveAudience(source({ C: [ana] }), slack, "C", [org1]);
     expect(audience[0]?.readableResources).toEqual([org1]);
+  });
+
+  it("looks up 3,000 members a few at a time, in order (NIC-2083)", async () => {
+    let running = 0;
+    let most = 0;
+    const many = Array.from({ length: 3000 }, (_, index): ChannelMember => ({
+      account: account(`U-${index}`),
+      kind: "person",
+    }));
+    const audience = await resolveAudience(
+      {
+        ...source({ "C-many": many }),
+        personFor: async (chat) => {
+          running += 1;
+          most = Math.max(most, running);
+          await Promise.resolve();
+          running -= 1;
+          return `p-${chat.userId}`;
+        },
+      },
+      slack,
+      "C-many",
+      [],
+    );
+    expect(audience.map((member) => member.personId)).toEqual(
+      many.map((member) => `p-${member.account.userId}`),
+    );
+    expect(most).toBe(LOOKUPS_AT_ONCE);
   });
 
   it("never looks up a person for an app", async () => {

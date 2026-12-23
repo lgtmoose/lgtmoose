@@ -25,6 +25,12 @@ export interface AudienceSource {
 }
 
 /**
+ * Members looked up at once (NIC-2083): fewer than the worker's database connections, so a channel
+ * of thousands leaves some for other turns and their heartbeats.
+ */
+export const LOOKUPS_AT_ONCE = 3;
+
+/**
  * Who would read a reply in this channel (NIC-1426), for `decide`'s thread-reply sink. Call it
  * when the reply is about to be posted, not when the turn starts, so someone who joined during the
  * turn counts.
@@ -48,7 +54,14 @@ export async function resolveAudience(
 ): Promise<AudienceMember[]> {
   const members = await source.members(workspace, channelId);
   const readers = members.filter((member) => member.kind !== "self");
-  return Promise.all(readers.map((member) => toAudienceMember(source, member, resources)));
+  const audience: AudienceMember[] = [];
+  for (let from = 0; from < readers.length; from += LOOKUPS_AT_ONCE) {
+    const batch = readers.slice(from, from + LOOKUPS_AT_ONCE);
+    audience.push(
+      ...(await Promise.all(batch.map((member) => toAudienceMember(source, member, resources)))),
+    );
+  }
+  return audience;
 }
 
 async function toAudienceMember(
