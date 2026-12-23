@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
@@ -17,6 +18,7 @@ import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { drizzleFindingStore, drizzleRunStore } from "./aws.js";
+import { drizzleConversationStore } from "./conversation-aws.js";
 
 // The migrations create the vector extension (for learnings).
 const client = new PGlite({ extensions: { vector } });
@@ -58,6 +60,87 @@ async function runRow(runId: string) {
 }
 
 describe("drizzleRunStore", () => {
+  it("keeps one record per PR, however a job spells the repo (NIC-2132)", async () => {
+    const as = (repo: string, number: number, executionArn: string) =>
+      store.startRun({
+        installationId: 5,
+        repo,
+        number,
+        author: "dev",
+        headSha: "a".repeat(40),
+        baseSha: "b".repeat(40),
+        executionArn,
+      });
+    const first = await as("Acme/Case", 1, "arn:case-1");
+    const lower = await as("acme/case", 1, "arn:case-2");
+    expect(lower.pullRequestId).toBe(first.pullRequestId);
+    const rows = await db
+      .select({ repo: pullRequests.repo, number: pullRequests.number })
+      .from(pullRequests)
+      .where(sql`lower(${pullRequests.repo}) = 'acme/case'`);
+    // It keeps the spelling it was made with.
+    expect(rows).toEqual([{ repo: "Acme/Case", number: 1 }]);
+  });
+
+  describe("a PR that already has two records (NIC-2132)", () => {
+    const row = (repo: string, number: number, day: number, lastReviewedSha?: string) => ({
+      installationId: 5,
+      repo,
+      number,
+      author: "dev",
+      headSha: "a".repeat(40),
+      baseSha: "b".repeat(40),
+      updatedAt: new Date(Date.UTC(2026, 10, day)),
+      ...(lastReviewedSha === undefined ? {} : { lastReviewedSha }),
+    });
+    /** Which record the next run takes, by the head reviewed on it. */
+    const next = async (number: number, repo = "Acme/Two") => {
+      const run = await store.startRun({
+        installationId: 5,
+        repo,
+        number,
+        author: "dev",
+        headSha: "c".repeat(40),
+        baseSha: "b".repeat(40),
+        executionArn: `arn:two-${randomUUID()}`,
+      });
+      return run.lastReviewedSha;
+    };
+
+    it("takes the only reviewed one, run after run, whatever the job's spelling", async () => {
+      await db
+        .insert(pullRequests)
+        .values([
+          row("Acme/Two", 1, 1, "capitals"),
+          row("acme/two", 1, 2),
+          row("Acme/Two", 2, 2),
+          row("acme/two", 2, 1, "lowercase"),
+        ]);
+      for (const repo of ["Acme/Two", "acme/two", "Acme/Two"]) {
+        expect(await next(1, repo)).toBe("capitals");
+        expect(await next(2, repo)).toBe("lowercase");
+      }
+    });
+
+    it("stays on GitHub's spelling after a sample review reviewed the lowercase one", async () => {
+      await db
+        .insert(pullRequests)
+        .values([row("Acme/Two", 3, 1, "pushes"), row("acme/two", 3, 2, "sample")]);
+      expect(await next(3)).toBe("pushes");
+    });
+
+    it("stays on GitHub's spelling after a comment updates both at once", async () => {
+      // The lowercase one has the lower ID, so a tie on the time would go to it.
+      await db.insert(pullRequests).values([
+        { ...row("Acme/Two", 4, 2, "pushes"), id: "00000000-0000-4000-8000-000000000002" },
+        { ...row("acme/two", 4, 1, "sample"), id: "00000000-0000-4000-8000-000000000001" },
+      ]);
+      const at = new Date("2026-11-20T00:00:00Z");
+      await drizzleConversationStore(db, () => at).commentsThrough?.("acme/two", 4, at);
+      expect(await next(4)).toBe("pushes");
+    });
+  });
+
   it("reads a run for replies' duty carried onto an execution (NIC-1209)", async () => {
     expect(await store.carriesConversation?.("arn:carried")).toBe(false);
     const row = {

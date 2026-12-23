@@ -10,6 +10,7 @@ import {
 } from "@lgtmoose/db";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import type { Db } from "./database.js";
+import { recordFirst } from "./pull-record.js";
 import type { VerifyFindingStore } from "./verify-findings.js";
 import type { VerifyRunStore } from "./verify-run-task.js";
 
@@ -111,7 +112,9 @@ export function drizzleVerifyFindingStore(
               sql`lower(${pullRequests.repo}) = ${repo.toLowerCase()}`,
               eq(pullRequests.number, prNumber),
             ),
-          );
+          )
+          .orderBy(...recordFirst)
+          .limit(1);
         if (pull === undefined) return undefined;
         const rows = await tx
           .select({

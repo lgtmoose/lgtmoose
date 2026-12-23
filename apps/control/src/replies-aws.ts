@@ -24,6 +24,7 @@ import {
 } from "drizzle-orm";
 import { alias, type AnyPgColumn } from "drizzle-orm/pg-core";
 import type { Db } from "./database.js";
+import { recordFirst } from "./pull-record.js";
 import { MAX_JUDGE_ATTEMPTS, type PendingReply, type ReplyStore } from "./replies.js";
 
 /** The longest reply body kept for the judge; a longer one is cut. */
@@ -242,6 +243,7 @@ export function drizzleReplyStore(
               eq(pullRequests.number, prNumber),
             ),
           )
+          .orderBy(...recordFirst)
           .limit(1);
         if (pull === undefined) return false;
         // Redacted before it's stored: a reply can quote a credential.

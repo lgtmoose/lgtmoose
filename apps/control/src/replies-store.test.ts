@@ -76,6 +76,32 @@ async function runOf(
 }
 
 describe("drizzleReplyStore", () => {
+  it("adds a reply to the reviewed record of a PR that has two (NIC-2132)", async () => {
+    const [stray, record] = await db
+      .insert(pullRequests)
+      .values(
+        ["Acme/Twice", "acme/twice"].map((repo, i) => ({
+          installationId: 1,
+          repo,
+          number: 1,
+          author: "dev",
+          headSha: "h",
+          baseSha: "b",
+          ...(i === 0 ? {} : { lastReviewedSha: "h" }),
+        })),
+      )
+      .returning({ id: pullRequests.id });
+    expect(stray).toBeDefined();
+    const findingId = await finding(record?.id ?? "", 6901);
+    const reply = { prNumber: 1, author: "dev", findingId, commentId: 69, body: "no" };
+    expect(await replies.add({ ...reply, repo: "Acme/Twice" })).toBe(true);
+    const rows = await db
+      .select({ pullRequestId: pendingReplies.pullRequestId })
+      .from(pendingReplies)
+      .where(eq(pendingReplies.githubCommentId, 69));
+    expect(rows).toEqual([{ pullRequestId: record?.id }]);
+  });
+
   it("records a reply once, redacted, and hands out each finding's latest", async () => {
     const prId = await pull(70);
     const a = await finding(prId, 7001);

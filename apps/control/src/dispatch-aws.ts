@@ -397,8 +397,8 @@ export function drizzleDispatchStore(
             and(
               eq(reviewRuns.tenantId, tenantId),
               eq(pullRequests.tenantId, tenantId),
-              // As the job spells it, like the prepare step records it.
-              eq(pullRequests.repo, repo),
+              // The record keeps the spelling of the job that made it, not always this one's.
+              sql`lower(${pullRequests.repo}) = ${lower(repo)}`,
               eq(pullRequests.number, number),
               eq(reviewRuns.headSha, headSha),
               // Covered: another run's review is on the head.

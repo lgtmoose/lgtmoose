@@ -98,6 +98,7 @@ import { outcomeLearner } from "./outcome-learning-aws.js";
 import { assumeTenantRole, s3ArtifactStore } from "./s3-store.js";
 import { drizzleChecksWaits } from "./dispatch-aws.js";
 import { drizzleNamedCheckStore } from "./named-checks-aws.js";
+import { recordFirst } from "./pull-record.js";
 import { drizzleVerifyFindingStore, drizzleVerifyRunStore } from "./verify-runs-aws.js";
 import { awsVerifyVariableSources, secretsManagerLoginNames } from "./verify-plan.js";
 
@@ -340,12 +341,25 @@ export function drizzleRunStore(
           const run = await record(tx, existing.id);
           if (run !== undefined) return run;
         }
+        // The PR's record, however an earlier job spelled the repo (NIC-2132): it keeps its spelling.
+        const [known] = await tx
+          .select({ repo: pullRequests.repo })
+          .from(pullRequests)
+          .where(
+            and(
+              eq(pullRequests.tenantId, tenantId),
+              sql`lower(${pullRequests.repo}) = ${input.repo.toLowerCase()}`,
+              eq(pullRequests.number, input.number),
+            ),
+          )
+          .orderBy(...recordFirst)
+          .limit(1);
         const [pull] = await tx
           .insert(pullRequests)
           .values({
             tenantId,
             installationId: input.installationId,
-            repo: input.repo,
+            repo: known?.repo ?? input.repo,
             number: input.number,
             author: input.author,
             ...(input.authorId === undefined ? {} : { authorId: input.authorId }),
