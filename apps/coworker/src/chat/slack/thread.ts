@@ -54,6 +54,7 @@ interface SlackMessage {
  * - Messages in a row from the same side are joined, so the roles alternate, and the conversation
  *   starts and ends with a user message. A thread that doesn't end with the asker's message
  *   throws: the message is gone or was edited away.
+ * - What people typed is read as typed, not as Slack escapes it (`asTyped`, NIC-2286).
  * - Only the latest `maxMessages` are kept, each with at most `maxMessageChars`, and the asker's own
  *   with at most `maxQuestionChars`: a longer one loses its middle, since a question often comes
  *   after a paste (NIC-2284). A first line says
@@ -148,7 +149,7 @@ export function createSlackThreadReader(
         opening.length === 0 ? [] : [{ role: "user", content: opening.join("\n\n") }];
       for (const { message, side } of kept) {
         const text = cut(
-          typeof message.text === "string" ? message.text : "",
+          textOf(message, side),
           message === last ? options.maxQuestionChars : options.maxMessageChars,
         );
         const line =
@@ -249,6 +250,31 @@ function forwardNote(message: SlackMessage): string {
   return attachments.some((one) => (one as { is_share?: unknown } | null)?.is_share === true)
     ? "\n[This message forwards another message, which you can't read.]"
     : "";
+}
+
+/** A message's text: what people typed as typed, and the coworker's own as it wrote it. */
+function textOf(message: SlackMessage, side: "user" | "assistant"): string {
+  if (typeof message.text !== "string") return "";
+  return side === "user" ? asTyped(message.text) : message.text;
+}
+
+/** What shows as nothing, or as a space. */
+const BLANK = "\\s\\p{C}\\p{Default_Ignorable_Code_Point}\\u2800";
+/** What follows the escaped `<` of a typed mention, wherever it holds blanks. */
+const TYPED_MENTION = `[${BLANK}]*@[${BLANK}]*[UW][A-Z0-9${BLANK}]+(?:\\||&gt;)`;
+/** Slack's own token (it escapes every `<` people type), or one escape, but not a typed mention's. */
+const TOKEN_OR_ESCAPE = new RegExp(`<[^<>]*>|&lt;(?!${TYPED_MENTION})|&gt;|&amp;`, "gu");
+
+/**
+ * What Slack escaped, as people typed it (NIC-2286): `&`, `<` and `>`. A typed `<@U123>` keeps its
+ * `&lt;`, so it is never taken for Slack's own, nor for the name that starts another person's line.
+ * Slack's own tokens keep a label's `&lt;` and `&gt;`, which show where it ends.
+ */
+function asTyped(text: string): string {
+  return text.replace(TOKEN_OR_ESCAPE, (match) => {
+    if (match.startsWith("<")) return match.replace(/&amp;(?!(?:amp|lt|gt);)/g, "&");
+    return { "&lt;": "<", "&gt;": ">" }[match] ?? "&";
+  });
 }
 
 /**
