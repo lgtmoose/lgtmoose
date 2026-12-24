@@ -220,6 +220,41 @@ describe("plan", () => {
     ]);
   });
 
+  it("makes another person's turn in the thread wait, however late or early it was written (NIC-2251)", () => {
+    const ben = { userId: "U-ben" };
+    const running = [run(turn("m2", 2))];
+    for (const second of [1, 3]) {
+      const other = q("b", turn("mb", second, ben));
+      expect(plan([other], running, limits)).toEqual([{ kind: "wait", id: "b" }]);
+      // The asker's own newer message still replaces theirs, and Ben's waits for that one.
+      expect(plan([other, q("a", turn("m4", 4))], running, limits)).toEqual([
+        { kind: "wait", id: "b" },
+        { kind: "interrupt", id: "run-m2", messageId: "m2", reason: "newer-message" },
+        { kind: "start", id: "a" },
+      ]);
+    }
+  });
+
+  it("starts each person's newest turn in a thread, one at a time, first asked first (NIC-2251)", () => {
+    const ben = { userId: "U-ben" };
+    const queued = [
+      q("b2", turn("m4", 4, ben)),
+      q("a", turn("m2", 2)),
+      q("b1", turn("m1", 1, ben)),
+    ];
+    expect(plan(queued, [], limits)).toEqual([
+      { kind: "drop", id: "b1", reason: "superseded" },
+      { kind: "wait", id: "b2" },
+      { kind: "start", id: "a" },
+    ]);
+    // One waiting out a retry doesn't hold up the next person.
+    const retrying = [{ ...q("a", turn("m2", 2)), notDue: true }, q("b2", turn("m4", 4, ben))];
+    expect(plan(retrying, [], limits)).toEqual([
+      { kind: "wait", id: "a" },
+      { kind: "start", id: "b2" },
+    ]);
+  });
+
   it("lets a newer message replace its thread's turn at the cap", () => {
     const busy = [run(turn("x", 1)), run(turn("y", 1, { threadId: "2" }))];
     expect(plan([q("a", turn("m1", 2))], busy, limits)).toEqual([
@@ -267,11 +302,18 @@ describe("a routine's run on the queue (NIC-1959)", () => {
     expect(plan([q("r", routine("h1", 2))], busy, limits)).toEqual([{ kind: "wait", id: "r" }]);
   });
 
-  it("is stopped by a newer message in its thread", () => {
-    const reply = turn("m2", 5, { threadId: "h1", userId: "U-ben" });
-    expect(plan([q("t", reply)], [runRoutine(routine("h1", 1))], limits)).toEqual([
+  it("is stopped by its creator's newer message in its thread, and by nobody else's (NIC-2251)", () => {
+    const running = [runRoutine(routine("h1", 1))];
+    const reply = (userId: string) => q("t", turn("m2", 5, { threadId: "h1", userId }));
+    expect(plan([reply("U-ben")], running, limits)).toEqual([{ kind: "wait", id: "t" }]);
+    expect(plan([reply("U-ana")], running, limits)).toEqual([
       { kind: "interrupt", id: "run-h1", messageId: "h1", reason: "newer-message" },
       { kind: "start", id: "t" },
+    ]);
+    // Still waiting for a place, it keeps its turn, which comes first.
+    expect(plan([reply("U-ben"), q("r", routine("h1", 1))], [], limits)).toEqual([
+      { kind: "wait", id: "t" },
+      { kind: "start", id: "r" },
     ]);
   });
 

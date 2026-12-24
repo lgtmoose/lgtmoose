@@ -18,6 +18,8 @@ export interface QueuedJob {
   readonly job: TurnJob;
   /** Waiting out a retry's backoff, so it can't start yet. */
   readonly notDue?: boolean;
+  /** It started before, and its worker crashed or failed. */
+  readonly retry?: boolean;
 }
 
 /** A turn, or a routine's run, that is running now. */
@@ -38,7 +40,10 @@ export type Step =
     }
   /** Remove this queued job without running it. */
   | { readonly kind: "drop"; readonly id: string; readonly reason: DropReason }
-  /** Leave this queued turn for later: its workspace is at its cap, or it isn't due yet. */
+  /**
+   * Leave this queued turn for later: another person's turn runs or goes first in its thread, its
+   * workspace is at its cap, or it isn't due yet.
+   */
   | { readonly kind: "wait"; readonly id: string };
 
 export type InterruptReason = "stop-pressed" | "newer-message";
@@ -46,7 +51,7 @@ export type InterruptReason = "stop-pressed" | "newer-message";
  * - `stopped`: a stop job did its work, or stopped a turn before it started.
  * - `stale-stop`: a stop for a turn that isn't queued or running.
  * - `not-asker`: a stop pressed by someone other than the person who asked. It changes nothing.
- * - `superseded`: a turn older than a newer message in its thread.
+ * - `superseded`: a turn older than its asker's newer message in the thread.
  */
 export type DropReason = "stopped" | "stale-stop" | "not-asker" | "superseded";
 
@@ -64,9 +69,13 @@ export interface PlanLimits {
  *   A stop for any other turn is stale and dropped: it can't stop a newer turn. Only the person
  *   who asked may stop a turn, and only a routine's creator its run: a stop from another account
  *   is dropped and changes nothing (NIC-1942).
- * - Only the newest turn in a thread that no stop names, by when its message was written, can start. As the turn job contract says,
- *   a newer message stops an older turn: older queued turns are dropped, and an older running
- *   turn is interrupted. A queued turn older than the running one is dropped and never starts.
+ * - Of one person's turns in a thread that no stop names, only the newest, by when its message was
+ *   written, can start. As the turn job contract says, a newer message stops the same person's
+ *   older turn: theirs still queued are dropped, and one running is interrupted. A queued turn
+ *   older than their running one is dropped and never starts.
+ * - A thread runs one turn at a time. Different people's turns there take their order from when
+ *   they were written, and wait for the running one to end (NIC-2251). A retry goes after the
+ *   others, so a turn that keeps crashing its worker doesn't hold them up.
  * - A turn that would start in a workspace at its cap waits. Replacing a thread's running turn
  *   takes no new place.
  * - A turn waiting out a retry's backoff waits and takes no place, so it can't hold up another
@@ -130,33 +139,41 @@ export function plan(
     for (const entry of turns.filter((turn) => stopped.has(turn.job.messageId))) {
       steps.push({ kind: "drop", id: entry.id, reason: "stopped" });
     }
-    const newest = live.reduce<QueuedJob | undefined>(
-      // On a tie, the one enqueued later.
-      (best, entry) => (best === undefined || !newer(best.job, entry.job) ? entry : best),
-      undefined,
-    );
+    // Each person's newest turn; on a tie, the one enqueued later.
+    const newest = new Map<string, QueuedJob>();
     for (const entry of live) {
-      if (entry !== newest) {
+      const best = newest.get(entry.job.userId);
+      if (best === undefined || !newer(best.job, entry.job)) newest.set(entry.job.userId, entry);
+    }
+    const asked: QueuedJob[] = [];
+    for (const entry of live) {
+      const running = current?.job.userId === entry.job.userId ? current.job : undefined;
+      const replaced = running !== undefined && !newer(entry.job, running);
+      if (replaced || entry !== newest.get(entry.job.userId)) {
         steps.push({ kind: "drop", id: entry.id, reason: "superseded" });
+      } else {
+        asked.push(entry);
       }
     }
-    if (newest === undefined) {
-      continue;
-    }
-    if (current !== undefined && !newer(newest.job, current.job)) {
-      steps.push({ kind: "drop", id: newest.id, reason: "superseded" });
-      continue;
-    }
 
-    if (newest.notDue === true) {
-      steps.push({ kind: "wait", id: newest.id });
-      continue;
+    const due = asked.filter((entry) => entry.notDue !== true);
+    // The running turn's asker, or with none running, whoever asked first and hasn't started.
+    const next =
+      current === undefined
+        ? due.reduce<QueuedJob | undefined>(
+            (first, entry) => (first === undefined || goesFirst(entry, first) ? entry : first),
+            undefined,
+          )
+        : due.find((entry) => entry.job.userId === current?.job.userId);
+    for (const entry of asked) {
+      if (entry !== next) steps.push({ kind: "wait", id: entry.id });
     }
+    if (next === undefined) continue;
 
-    const workspace = workspaceKey(newest.job);
+    const workspace = workspaceKey(next.job);
     const count = runningPerWorkspace.get(workspace) ?? 0;
     if (current === undefined && count >= limits.maxRunningPerWorkspace) {
-      steps.push({ kind: "wait", id: newest.id });
+      steps.push({ kind: "wait", id: next.id });
       continue;
     }
     if (current !== undefined) {
@@ -169,9 +186,15 @@ export function plan(
     } else {
       runningPerWorkspace.set(workspace, count + 1);
     }
-    steps.push({ kind: "start", id: newest.id });
+    steps.push({ kind: "start", id: next.id });
   }
   return steps;
+}
+
+/** Whether `a` starts before `b`, another person's turn in the thread. */
+function goesFirst(a: QueuedJob, b: QueuedJob): boolean {
+  if ((a.retry === true) !== (b.retry === true)) return b.retry === true;
+  return newer(b.job, a.job);
 }
 
 /**
