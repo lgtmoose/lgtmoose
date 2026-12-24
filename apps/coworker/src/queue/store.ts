@@ -346,6 +346,24 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
       );
       return rows[0]?.untold === true;
     },
+
+    /**
+     * Whether a turn has waited over a minute for its first start while no turn runs, so that its
+     * wake-up was lost (NIC-2385). While one runs, its worker looks for more when it ends.
+     */
+    async unstarted(): Promise<boolean> {
+      const { rows } = await pool.query<{ unstarted: boolean }>(
+        `select exists (
+           select 1 from coworker_turn_jobs
+           where kind <> 'stop' and state = 'queued' and attempts = 0
+             and run_after <= now() - interval '1 minute'
+         ) and not exists (
+           select 1 from coworker_turn_jobs
+           where state in ('running', 'interrupted') and lease_until > now()
+         ) as unstarted`,
+      );
+      return rows[0]?.unstarted === true;
+    },
   };
 
   /**
