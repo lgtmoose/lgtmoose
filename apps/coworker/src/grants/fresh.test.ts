@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { Principal } from "../contracts/index.js";
 import type { HttpConnectionOptions } from "../gateway/index.js";
 import { personalSources } from "../gateway/index.js";
-import { freshGrants, unconnectedSources, type FreshGrantDeps } from "./fresh.js";
+import { freshGrants, REFRESH_RETRY_MS, unconnectedSources, type FreshGrantDeps } from "./fresh.js";
 import { SourceAuthError, SourceClientError, type SourceClient } from "./oauth.js";
 import type { Grant } from "./seal.js";
 
@@ -23,7 +23,11 @@ function grant(token: string, minutes: number, refreshToken = `rt-${token}`): Gr
   };
 }
 
-function setup(held: Grant | undefined, refresh: FreshGrantDeps["refresh"]) {
+function setup(
+  held: Grant | undefined,
+  refresh: FreshGrantDeps["refresh"],
+  at: () => Date = () => now,
+) {
   const store = new Map<string, Grant>(held === undefined ? [] : [["p-ana/crm", held]]);
   const puts: string[] = [];
   const refreshes: string[] = [];
@@ -52,7 +56,7 @@ function setup(held: Grant | undefined, refresh: FreshGrantDeps["refresh"]) {
       refreshes.push(value.refreshToken ?? "");
       return refresh(source, value, at);
     },
-    now: () => now,
+    now: at,
   };
   return { store, puts, refreshes, registration, grants: freshGrants(deps) };
 }
@@ -169,6 +173,24 @@ describe("freshGrants (NIC-1871)", () => {
       throw new Error("database down");
     });
     await expect(grants.get("p-ana", "crm")).rejects.toThrow("database down");
+  });
+
+  it("doesn't try a failed refresh again for a while, unless the person connects again (NIC-2288)", async () => {
+    let later = 0;
+    const { grants, refreshes, store } = setup(
+      grant("at-1", -5),
+      async () => Promise.reject(new Error("timed out")),
+      () => new Date(now.getTime() + later),
+    );
+    await expect(grants.get("p-ana", "crm")).rejects.toThrow("timed out");
+    later = REFRESH_RETRY_MS - 1;
+    await expect(grants.get("p-ana", "crm")).rejects.toThrow("timed out");
+    expect(refreshes).toHaveLength(1);
+    later = REFRESH_RETRY_MS;
+    await expect(grants.get("p-ana", "crm")).rejects.toThrow("timed out");
+    expect(refreshes).toHaveLength(2);
+    store.set("p-ana/crm", grant("at-2", 60));
+    await expect(grants.get("p-ana", "crm")).resolves.toMatchObject({ accessToken: "at-2" });
   });
 
   it("returns an unexpired grant with no refresh token as it is, and a missing one as missing", async () => {
