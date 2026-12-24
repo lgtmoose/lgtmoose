@@ -93,6 +93,13 @@ export function alertPercentsReached(spentUsd: number, capUsd: number): number[]
   return SPEND_ALERT_PERCENTS.filter((percent) => spentUsd >= (capUsd * percent) / 100);
 }
 
+/**
+ * When a month (`YYYY-MM`) starts, for reading its rows by the index on `created_at` rather than
+ * every row since the install (NIC-2360). A turn's `period` and `created_at` come from one
+ * `now()`, so none of a month's rows is older than its start.
+ */
+const monthStart = (period: string) => `(${period} || '-01')::timestamp at time zone 'UTC'`;
+
 const PERIOD = `to_char(now() at time zone 'UTC', 'YYYY-MM')`;
 /** The month before this one (UTC): the last day of the month before this month's first. */
 const PREVIOUS_PERIOD = `to_char(date_trunc('month', now() at time zone 'UTC') - interval '1 day', 'YYYY-MM')`;
@@ -109,7 +116,7 @@ export interface RoutineMonthSpend {
 export async function readMonthSpend(pool: pg.Pool): Promise<number> {
   const { rows } = await pool.query<{ spent: number | null }>(
     `select sum(coalesce(cost_usd, reserved_usd))::double precision as spent
-     from coworker_spend where period = ${PERIOD}`,
+     from coworker_spend where period = ${PERIOD} and created_at >= ${monthStart(PERIOD)}`,
   );
   return rows[0]?.spent ?? 0;
 }
@@ -206,9 +213,10 @@ export function createSpendBudget(pool: pg.Pool, options: SpendOptions) {
 
   /** The month's spend: settled turns at their cost and, with `open`, open ones at their reservation. */
   async function monthSpend(client: pg.PoolClient, period?: string, open = true): Promise<number> {
+    const month = period === undefined ? PERIOD : "$1::text";
     const result = await client.query<{ spent: number | null }>(
       `select sum(${open ? "coalesce(cost_usd, reserved_usd)" : "cost_usd"})::double precision as spent
-       from coworker_spend where period = ${period === undefined ? PERIOD : "$1"}`,
+       from coworker_spend where period = ${month} and created_at >= ${monthStart(month)}`,
       period === undefined ? [] : [period],
     );
     return result.rows[0]?.spent ?? 0;
