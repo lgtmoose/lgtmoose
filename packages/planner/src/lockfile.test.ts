@@ -573,6 +573,49 @@ describe("lockfileNotes", () => {
       ]);
     });
 
+    it("reads the owner after a colon in a bun.lock SSH address", () => {
+      const ssh = (owner: string) => `git+ssh://git@github.com:${owner}/a.git#abc`;
+      const move = (from: string, to: string) =>
+        lockfileNotes(
+          lockfile(
+            [`    "a": ["a@${from}", {}, "x"],`],
+            [`    "a": ["a@${to}", {}, "x"],`],
+            "bun.lock",
+          ),
+          { trustedHosts: ["github.com"] },
+        );
+      for (const owner of ["acme", "0xabc"]) {
+        expect(move(ssh(owner), `github:${owner}/a#abc`)).toEqual([]);
+        expect(move(`github:${owner}/a#abc`, ssh(owner))).toEqual([]);
+        expect(move(ssh(owner), ssh("evil"))).toEqual([
+          `line 10: now downloads from github.com/evil/a, replacing ${owner}/a`,
+        ]);
+        expect(bun(ssh(owner), `github.com/${owner}`)).toEqual([]);
+        expect(bun(ssh("evil"), `github.com/${owner}`)).toEqual([from("github.com")]);
+      }
+      // Only digits read as a port, so the owner isn't known: no trust, and no note of a move.
+      expect(bun(ssh("123"), "github.com/123")).toEqual([from("github.com")]);
+      expect(move(ssh("123"), "github:123/a#abc")).toEqual([]);
+    });
+
+    it.each([
+      "git+ssh://github.com:x@unknown.example/acme/a.git",
+      "git+ssh://github.com:22@unknown.example/acme/a.git",
+      "git+ssh://github.com:x@unknown.example:acme/a.git",
+    ])("reads the host after a password: %s", (url) => {
+      expect(bun(url, "github.com")).toEqual([from("unknown.example")]);
+    });
+
+    it("counts packages apart in two hunks", () => {
+      const line = `source = { registry = "https://unknown.example/simple" }`;
+      const file = lockfile([], [line], "uv.lock");
+      const [hunk] = file.hunks;
+      if (hunk) file.hunks.push({ ...hunk, newStart: 50 });
+      expect(lockfileNotes(file)).toEqual([
+        "2 packages resolve from unknown.example, not a known registry (first at line 10)",
+      ]);
+    });
+
     it("reads a long line of these forms in linear time", () => {
       const start = performance.now();
       for (const part of [
@@ -591,6 +634,7 @@ describe("lockfileNotes", () => {
         for (const [path, before] of [
           ["bun.lock", '"a": ["a@'],
           ["bun.lock", '"'],
+          ["bun.lock", '"a": ["a@git+ssh://git@a:'],
           ["uv.lock", 'source = { url = "'],
           ["uv.lock", "wheels = ["],
           ["yarn.lock", '  resolution: "a::__archiveUrl='],

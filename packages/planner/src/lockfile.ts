@@ -79,6 +79,11 @@ const BUN_ENTRY = new RegExp(
 /** The name before a bun.lock package's version or address. */
 const BUN_NAME = /^"(?:@[^"@/:\\]+\/)?[^"@/:\\]+@/;
 /**
+ * Bun's `git+ssh://git@host:owner/repo.git`, up to the colon. Not before a port (`:22/`), nor a
+ * password (`user:password@host`), where the host comes later.
+ */
+const BUN_SSH_HOST = /^("git\+ssh:\/\/(?:[\w.-]+@)?[\w.-]+):(?!\d+\/|[^/"]*@)/;
+/**
  * Where uv.lock says a package comes from: its `source`, `sdist` and `wheels`. A `{ name = …`
  * line only refers to a package, which has its own entry.
  */
@@ -140,7 +145,10 @@ function addressLines(path: string, text: string): string[] {
   if (isNamed(path, "bun.lock")) {
     const [, first, second] = BUN_ENTRY.exec(text) ?? [];
     if (first === undefined) return [text];
-    const address = first.replace(BUN_NAME, '"').replace(/^"github:/, '"https://github.com/');
+    const address = first
+      .replace(BUN_NAME, '"')
+      .replace(/^"github:/, '"https://github.com/')
+      .replace(BUN_SSH_HOST, "$1/");
     return [address, second ?? '""'].map((value) => `resolved ${value}`);
   }
   if (isNamed(path, "uv.lock") && UV_LINE.test(text)) {
