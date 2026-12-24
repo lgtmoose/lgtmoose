@@ -185,7 +185,7 @@ export async function startDueRoutines(deps: SchedulerDeps): Promise<SchedulerRe
     }
   }
   // A wake-up that can't be sent throws, so the pass fails and its alarm fires: the runs are
-  // queued, and start when a worker next wakes for anything else.
+  // queued, and a later pass wakes a worker for them (`wakeForLeftWork`, NIC-2385).
   if (started > 0) await deps.wake();
   return { started, skipped, failed, paused: pausedRoutines };
 }

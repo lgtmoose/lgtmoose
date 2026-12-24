@@ -391,6 +391,25 @@ describe.skipIf(adminUrl === undefined)("the turn queue on Postgres", () => {
     expect(await queue.untold()).toBe(false);
   });
 
+  it("says when a turn's wake-up was lost, but not while a turn runs (NIC-2385)", async () => {
+    const wait = () =>
+      pool.query("update coworker_turn_jobs set run_after = now() - interval '61 seconds'");
+    await queue.enqueue(turn("m1", 1), "Ev1");
+    expect(await queue.unstarted()).toBe(false);
+    await wait();
+    expect(await queue.unstarted()).toBe(true);
+    const { started } = await queue.schedule();
+    // In the same thread, so it waits for the first.
+    await queue.enqueue(turn("m2", 2, { userId: "U-ben" }), "Ev2");
+    await wait();
+    expect(await queue.unstarted()).toBe(false);
+    // One that failed is retried by its own wake-up.
+    expect(await queue.fail(started[0]!)).toBe(true);
+    await pool.query("delete from coworker_turn_jobs where state = 'queued' and attempts = 0");
+    await wait();
+    expect(await queue.unstarted()).toBe(false);
+  });
+
   it("counts, starts and shows a routine's run as it does a turn (NIC-1959)", async () => {
     const run = {
       ...turn("h1", 1, { threadId: "h1" }),
