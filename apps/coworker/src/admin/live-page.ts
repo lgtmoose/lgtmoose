@@ -59,7 +59,7 @@ export function liveHtml(view: LiveView, paused: PauseState | undefined, names: 
       ([state, text]) =>
         `<li>${pill(state, STATE_TONE[state as LiveState])} ${escapeHtml(text)}.</li>`,
     ),
-    "<li>A turn counts on the UTC day it was queued, and its spend on the day it started. One queued before midnight and finished after it is on neither day's list of finished turns, and its spend can show today beside no turn. The Usage page counts all spend.</li>",
+    "<li>A turn counts on the UTC day it was queued, and its spend on the day it started. One queued before midnight and finished after it is on neither day's list of finished turns, and its spend can show today beside no turn. The Usage page counts the spend in the month it started.</li>",
     "<li>A turn's spend and tool calls are matched to it by channel, asker and time, since the tables share no turn id. If one person has two turns going at once, they can show on the wrong one, and the other then reads as done with no start matched.</li>",
     "<li>Forgetting a person (<code>/coworker forget</code>) takes their id off their spend. For the rest of that UTC day their earlier turns show no spend and no tool calls, and the finished ones read as done with no start matched.</li>",
     "<li>A turn started again after a crash shows the crashed start's Ran and tool calls until the new start reserves its cost.</li>",
