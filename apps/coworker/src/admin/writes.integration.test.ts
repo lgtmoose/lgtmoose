@@ -178,11 +178,18 @@ describe.skipIf(adminUrl === undefined)("the Writes tab's reads (NIC-1901)", () 
   });
 
   it("shows a forgotten person's writes from their tombstones, by source but never by person (NIC-1902)", async () => {
-    await held({ state: "failed", createdAt: at(-2), userId: "U0GIL", failure: "source-failed" });
+    await held({
+      state: "failed",
+      createdAt: at(-2),
+      userId: "U0GIL",
+      personId: "p-gil",
+      failure: "source-failed",
+    });
     await held({
       state: "pending",
       createdAt: at(-4),
       userId: "U0GIL",
+      personId: "p-gil",
       tool: "github__create_issue",
     });
     const ana = await held({ state: "done", createdAt: at(-3) });

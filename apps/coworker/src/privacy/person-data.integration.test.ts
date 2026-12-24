@@ -165,6 +165,7 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
 
     await expect(data.forget("U0ANA", "ana@example.com")).resolves.toEqual({
       personRemoved: true,
+      earlierEntriesRemoved: 0,
       toolCallsDeleted: 3,
       spendRowsBlanked: 1,
       privacyNoticeDeleted: true,
@@ -176,6 +177,7 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
     expect(after).toEqual({
       userId: "U0ANA",
       person: null,
+      earlierEntries: [],
       toolCalls: [],
       spend: [],
       channelsTurnedOn: [],
@@ -205,6 +207,7 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
     // A second forget finds nothing to change.
     await expect(data.forget("U0ANA", "ana@example.com")).resolves.toEqual({
       personRemoved: false,
+      earlierEntriesRemoved: 0,
       toolCallsDeleted: 0,
       spendRowsBlanked: 0,
       privacyNoticeDeleted: false,
@@ -212,6 +215,40 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
       pendingActionsDeleted: 0,
       routinesDeleted: 0,
     });
+  });
+
+  it("finds and forgets the entry from before their email changed (NIC-2263)", async () => {
+    const data = createPersonData(pool);
+    for (const [user, keep] of [
+      ["U0GIA", "coworker_source_grants"],
+      ["U0HAL", "coworker_pending_actions"],
+    ] as const) {
+      const old = await seed(user, `${user}@old.example.com`);
+      const current = await createPersonStore(pool).add({ email: `${user}@new.example.com` });
+      // The prune has deleted the run records, and only one of these still names the old entry.
+      await pool.query("delete from coworker_runs where user_id = $1", [user]);
+      if (keep === "coworker_source_grants") {
+        await pool.query("delete from coworker_pending_actions where user_id = $1", [user]);
+      } else {
+        await pool.query("delete from coworker_source_grants where slack_user_id = $1", [user]);
+      }
+
+      const before = await data.collect(user, `${user}@new.example.com`);
+      expect(before.person?.id).toBe(current.id);
+      expect(before.earlierEntries).toMatchObject([
+        { id: old.id, email: `${user}@old.example.com`.toLowerCase() },
+      ]);
+      expect(before.toolCalls).toHaveLength(2);
+      await expect(data.forget(user, `${user}@new.example.com`)).resolves.toMatchObject({
+        personRemoved: true,
+        earlierEntriesRemoved: 1,
+        toolCallsDeleted: 2,
+      });
+      const left = await pool.query("select 1 from coworker_people where id = any($1::uuid[])", [
+        [old.id, current.id],
+      ]);
+      expect(left.rows).toEqual([]);
+    }
   });
 
   it("forgets the sign-ins of a person found only through their run records (NIC-1871)", async () => {
