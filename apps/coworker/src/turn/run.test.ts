@@ -1077,8 +1077,8 @@ describe("runChatTurn", () => {
     const { p, log } = poster();
     const controller = new AbortController();
     controller.abort(new LeaseGivenUp("The turn's lease ran out"));
-    const leftover = async () => undefined;
-    const result = await runChatTurn(job, deps({ poster: p, leftover }), controller.signal);
+    const ended = async () => true;
+    const result = await runChatTurn(job, deps({ poster: p, ended }), controller.signal);
     expect(result).toEqual({ kind: "gave-up", told: false });
     expect(JSON.stringify(log)).not.toContain(GAVE_UP_NOTICE);
   });
@@ -1086,17 +1086,13 @@ describe("runChatTurn", () => {
   it("writes a retry's answer, or its refusal, over the message its crashed try left (NIC-2321)", async () => {
     const leftover = async () => "left";
     const answered = poster();
-    await runChatTurn(job, deps({ poster: answered.p, leftover, retry: true }), live());
+    await runChatTurn(job, deps({ poster: answered.p, leftover }), live());
     expect(answered.log.every((entry) => entry.kind === "update" && entry.id === "left")).toBe(
       true,
     );
 
     const refused = poster();
-    await runChatTurn(
-      job,
-      deps({ poster: refused.p, leftover, retry: true, paused: async () => true }),
-      live(),
-    );
+    await runChatTurn(job, deps({ poster: refused.p, leftover, paused: async () => true }), live());
     expect(refused.log).toEqual([{ kind: "update", id: "left", text: PAUSED_NOTICE, stop: false }]);
 
     // Deleted meanwhile, so a new message.
@@ -1109,10 +1105,21 @@ describe("runChatTurn", () => {
       }
       await gone.p.update(channel, id, message);
     };
-    await runChatTurn(job, deps({ poster: { ...gone.p, update }, leftover, retry: true }), live());
+    await runChatTurn(job, deps({ poster: { ...gone.p, update }, leftover }), live());
     expect(gone.log[0]).toMatchObject({ kind: "post", text: WORKING_TEXT });
     expect(gone.log[1]).toEqual({ kind: "remove", id: "left" });
     expect(gone.log.at(-1)).toMatchObject({ kind: "update", id: "m1" });
+  });
+
+  it("posts a retry's long answer in one place, not around what was said since (NIC-2321)", async () => {
+    const leftover = async () => "left";
+    const long = `${"Word ".repeat(900)}end`;
+    const { p, log } = poster();
+    await runChatTurn(job, deps({ poster: p, leftover, model: model([say(long)]) }), live());
+    const at = log.findIndex((entry) => entry.kind === "remove");
+    expect(log[at]).toEqual({ kind: "remove", id: "left" });
+    expect(log.slice(at + 1).length).toBeGreaterThan(1);
+    expect(log.slice(at + 1).every((entry) => entry.kind === "post")).toBe(true);
   });
 
   it("goes on in a crashed try's message when it can't be updated yet (NIC-2321)", async () => {
@@ -1124,7 +1131,7 @@ describe("runChatTurn", () => {
       await p.update(channel, id, message);
     };
     const leftover = async () => "left";
-    await runChatTurn(job, deps({ poster: { ...p, update }, leftover, retry: true }), live());
+    await runChatTurn(job, deps({ poster: { ...p, update }, leftover }), live());
     expect(log.every((entry) => entry.kind === "update" && entry.id === "left")).toBe(true);
     expect(log.at(-1)).toMatchObject({ stop: false });
   });

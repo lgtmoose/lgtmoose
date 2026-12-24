@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 
 import type { TurnJob } from "../../contracts/index.js";
 import { workingMessage } from "../../reply/index.js";
-import { createLeftoverFinder, type SlackCall } from "./index.js";
+import { createEndedCheck, createLeftoverFinder, type SlackCall } from "./index.js";
 
 const job = {
   version: 1,
@@ -32,4 +32,15 @@ it("finds only the coworker's own message that still has this question's stop bu
   await expect(
     find([...others, { ts: "100.9", user: "UBOT", ...workingMessage("100.5") }]),
   ).resolves.toBe("100.9");
+});
+
+it("says a message has ended only when it is there without a stop button (NIC-2321)", async () => {
+  const ended = (messages: unknown[]) =>
+    createEndedCheck((async () => ({ ok: true, messages })) as unknown as SlackCall)(job, "100.9");
+  const root = { ts: "100.1", user: "U1", text: "Hi" };
+  await expect(ended([root, { ts: "100.9", user: "UBOT", text: "Done" }])).resolves.toBe(true);
+  await expect(
+    ended([root, { ts: "100.9", user: "UBOT", ...workingMessage("100.5") }]),
+  ).resolves.toBe(false);
+  await expect(ended([root])).resolves.toBe(false);
 });

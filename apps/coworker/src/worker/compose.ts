@@ -6,6 +6,7 @@ import { admit, refuseUnsupportedInstall } from "../chat/index.js";
 import {
   createActionResultSender,
   createApprovalCardSender,
+  createEndedCheck,
   createLeftoverFinder,
   createSlackCall,
   createSlackPoster,
@@ -485,6 +486,16 @@ export function composeWorker(
       return undefined;
     }
   };
+  const hasEnded = createEndedCheck(call);
+  /** Whether another run ended this working message, or false when that can't be read. */
+  const ended = async (job: TurnJob, messageId: string): Promise<boolean> => {
+    try {
+      return await hasEnded(job, messageId);
+    } catch (error) {
+      console.warn("coworker: couldn't read a turn's working message", errorText(error));
+      return false;
+    }
+  };
   const metrics = overrides.metrics;
   /** What earlier looks for turns still send or read; it never rejects. */
   let pending: Promise<unknown> = Promise.resolve();
@@ -514,8 +525,8 @@ export function composeWorker(
       const result = await runChatTurn(
         job,
         retry
-          ? { ...turnDeps, thread: threadReader(true), leftover, retry }
-          : { ...turnDeps, leftover },
+          ? { ...turnDeps, thread: threadReader(true), leftover, ended }
+          : { ...turnDeps, ended },
         interrupt,
       );
       // The turn has posted its reply and settled its spend (NIC-1669).
