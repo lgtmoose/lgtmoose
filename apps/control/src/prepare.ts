@@ -118,7 +118,7 @@ import { firstSharedFor } from "./env.js";
 import type { ControlDeps, FindingRecord, RunRecord } from "./ports.js";
 import { sameDiff } from "./base-change.js";
 import { earlierFullReview, gateReviewDone } from "./full-before-approval.js";
-import { endCheckRun, startCheckRun } from "./check-run-lifecycle.js";
+import { endCheckRun, noteSameDiff, startCheckRun } from "./check-run-lifecycle.js";
 import { inline } from "@lgtmoose/summary";
 import { JUDGE_REPLY_MARKER, type PendingReply } from "./replies.js";
 import {
@@ -1479,15 +1479,9 @@ async function triggered(
     }
   }
   const labels = { labels: pr.labels ?? [] };
-  const ownBot = await fromOwnBot(github, job);
-  let gate: GateDecision = ownBot
+  let gate: GateDecision = (await fromOwnBot(github, job))
     ? { review: false, reason: "LGTMoose's own bot", waiting: false }
     : reviewGate(config.review, job, labels, reviewedBefore, automaticReviews);
-  // A label that starts nothing here found the diff changed with the base (NIC-2363): as a push.
-  if (startInProgress && !ownBot && job.kind === "pr_labeled" && !gate.review && !gate.waiting) {
-    job = { ...job, kind: "pr_updated" };
-    gate = reviewGate(config.review, job, labels, reviewedBefore, automaticReviews);
-  }
   // Labels a push carried from the runs it superseded (NIC-1204), newest first: if the push's
   // own trigger turns it away, it's the first of them whose label run's gate lets it through,
   // with a label run's gate and nothing more. The label must still be on the PR (taking it off
@@ -1593,6 +1587,7 @@ async function triggered(
     reviewedBefore,
     automaticReviews,
     gate.paused === true,
+    run.lastReviewedSha !== pr.headSha && !startInProgress,
   );
   if (check !== undefined) {
     await github.poster(runId, pull).completeCheckRun(pull, {
@@ -1926,6 +1921,8 @@ async function prepareRun(
       await deps.checksWaits?.clear(job.repo, job.prNumber);
     }
   }
+  // Only for closing the priority queue's check run.
+  if (!diffChanged && deps.runs.headLeftByQueue !== undefined) await noteSameDiff(deps, run.runId);
   if (rebased === undefined) {
     await deps.runs.turnAwayRun(run.runId, "not_a_trigger");
     deps.log("the base changed, not the diff: nothing to review", { runId: run.runId });

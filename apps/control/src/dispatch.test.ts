@@ -604,7 +604,7 @@ describe("dispatch: pause and requested reviews", () => {
     );
   });
 
-  it("starts a label's run again for a head whose run waited, or a reviewed one's base to compare", async () => {
+  it("starts a label's run again for a head whose run waited, and not for a reviewed one", async () => {
     const f = fakeDeps();
     // The push's run waited for the label: its execution ended, and nothing was reviewed.
     await dispatch(f.deps, job({ eventAt: T1 }));
@@ -614,7 +614,7 @@ describe("dispatch: pause and requested reviews", () => {
       action: "retried",
       executionArn: arn(nameOf(NEW, "d-label")),
     });
-    // Once the head is reviewed, a label added again only reviews another diff (NIC-2363).
+    // Once the head is reviewed, a label added again is a duplicate.
     must(f.executions.get(nameOf(NEW, "d-label"))).status = "SUCCEEDED";
     f.reviewedHeads.add(NEW);
     const again = job({
@@ -623,11 +623,7 @@ describe("dispatch: pause and requested reviews", () => {
       deliveryId: "d-label-2",
       eventAt: T3,
     });
-    expect(await dispatch(f.deps, again)).toMatchObject({ action: "retried" });
-    expect(must(f.executions.get(nameOf(NEW, "d-label-2"))).input).toMatchObject({
-      kind: "pr_labeled",
-      baseChanged: true,
-    });
+    expect(await dispatch(f.deps, again)).toMatchObject({ action: "duplicate" });
   });
 
   it("starts a full review of a reviewed head, once per request", async () => {
@@ -777,13 +773,8 @@ describe("dispatch: pause and requested reviews", () => {
         expect(f.executions.size).toBe(1);
         await dispatch(f.deps, reopened());
         expect(await dispatch(f.deps, reopened())).toMatchObject({ action: "duplicate" });
-        const label = job({
-          kind: "pr_labeled",
-          label: "bug",
-          eventAt: "2026-11-14T00:00:04.000Z",
-          deliveryId: "label-1",
-        });
-        expect(await dispatch(f.deps, label)).toMatchObject({ action: "duplicate" });
+        const push = job({ eventAt: "2026-11-14T00:00:04.000Z", deliveryId: "push-4" });
+        expect(await dispatch(f.deps, push)).toMatchObject({ action: "duplicate" });
         expect(f.status(nameOf(NEW, "open-1"))).toBe("RUNNING");
         expect(f.executions.size).toBe(2);
       });
@@ -791,8 +782,7 @@ describe("dispatch: pause and requested reviews", () => {
       it("starts nothing on a paused PR", async () => {
         const f = await reviewed();
         f.pausedPrs.add("acme/shop#12");
-        const label = job({ kind: "pr_labeled", label: "bug", eventAt: T3, deliveryId: "l-1" });
-        for (const other of [reopened(), label]) await dispatch(f.deps, other);
+        expect(await dispatch(f.deps, reopened())).toMatchObject({ action: "paused" });
         expect(f.executions.size).toBe(1);
       });
 

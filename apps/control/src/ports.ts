@@ -342,8 +342,7 @@ export interface HeadReview extends HeadRun {
   complete: boolean;
   /**
    * A later run at the head may have left its own check run there (NIC-2363): it failed, was
-   * superseded, or was turned away to wait or by a limit, or a queued base change's was closed when
-   * its entry was canceled, and none has posted since.
+   * superseded, or was turned away to wait or by a limit, and none has posted since.
    */
   unsettled?: true;
 }

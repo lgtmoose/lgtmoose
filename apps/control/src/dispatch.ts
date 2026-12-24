@@ -64,8 +64,8 @@ import type {
  * - A changed base (`baseChanged`, NIC-2363) starts an execution of its own, without the wait, for
  *   a head that was reviewed or is being: its prepare step ends it when the diff is the same. The
  *   runs reviewing the head are stopped and their requests carried on. A push otherwise: it doesn't
- *   run on a paused PR, and starts nothing for a head with no review. A push, a reopen or a
- *   person's label on a reviewed head is run as one too (`mayHaveNewBase`), but stops nothing.
+ *   run on a paused PR, and starts nothing for a head with no review. A push, an open or a reopen
+ *   on a reviewed head is run as one too (`mayHaveNewBase`), but stops nothing.
  * - Closing a PR stops the executions of jobs up to the close. A reopen with the same time as
  *   the close is taken as older: the PR stays closed.
  * - A paused PR (`@lgtmoose pause`) starts no review for a push, open or ready job; its event
@@ -867,10 +867,9 @@ async function hasReview(deps: DispatchDeps, job: StartJob): Promise<boolean> {
 }
 
 /**
- * Whether a push, open or label job for a reviewed head starts a run that compares the PR's base
+ * Whether a push, open or reopen job for a reviewed head starts a run that compares the PR's base
  * with the one reviewed (NIC-2363): the base may have changed while the PR was closed or had
- * another head, and a label may be what a changed diff waits for. The run ends in its prepare step
- * when the diff is the same. Not when a run for the head has seen the base since: one that's going,
+ * another head. The run ends in its prepare step when the diff is the same. Not when a run for the head has seen the base since: one that's going,
  * or one for this event or a later one (a redelivery). A job for a review that waited on
  * credentials has the PR's time, so it's told by its delivery ID instead.
  */
@@ -882,10 +881,8 @@ async function mayHaveNewBase(
 ): Promise<boolean> {
   const waited = job.credentialsAdded === true || job.labelGone === true;
   const asked = job.requested !== undefined && !(waited && job.requested === "review");
-  if (asked || job.kind === "pr_ready") return false;
+  if (asked || job.kind === "pr_ready" || (job.kind === "pr_labeled" && !waited)) return false;
   if (!(await deps.store.reviewed(job.repo, job.prNumber, job.headSha))) return false;
-  // On a paused PR only a label gets here: it may not be the review label, and starts nothing.
-  if (await deps.store.paused(job.repo, job.prNumber)) return false;
   const sameHead = unstopped.filter(({ headSha }) => headSha === job.headSha);
   if (!waited && sameHead.some((execution) => execution.eventAt >= eventAt)) return false;
   for (const { executionArn } of sameHead) {

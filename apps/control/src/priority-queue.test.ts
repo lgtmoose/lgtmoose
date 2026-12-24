@@ -1374,15 +1374,24 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
         },
       );
 
-      it.each([
-        ["push to", () => push({ kind: "pr_opened", headSha: head })],
-        ["label on", () => ({ ...label(), headSha: head })],
-      ])("decides again with a %s its own commit, in its place (NIC-2199)", async (_, other) => {
+      it("leaves that review queued for a label on its own commit (NIC-2199)", async () => {
+        const again = { requested: "review", claimsOnly: true, actor: "bob" } as const;
+        await dispatch(deps, job("again", again));
+        await daily(5);
+        const other = { ...label(), headSha: head };
+        expect(await dispatch(deps, other)).toMatchObject({ action: "duplicate" });
+        await daily(null);
+        await drain();
+        expect(ran()).toEqual([`again-${prNumber}`]);
+      });
+
+      it("decides again with a push to its own commit, in its place (NIC-2199)", async () => {
         const again = { requested: "review", claimsOnly: true, actor: "bob" } as const;
         await dispatch(deps, job("again", again));
         await daily(5);
         // It compares the base (NIC-2363), and decides again when the diff is the same.
-        expect(await dispatch(deps, other())).toMatchObject({ action: "retried" });
+        const same = push({ kind: "pr_opened", headSha: head });
+        expect(await dispatch(deps, same)).toMatchObject({ action: "retried" });
         await daily(null);
         await drain();
         expect(inputs()).toEqual([
@@ -1863,18 +1872,19 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
       expect(github.runs).toMatchObject([DECIDED]);
     });
 
-    it("doesn't pass on the commit's earlier result after a changed base (NIC-2363)", async () => {
-      for (const [job, conclusion] of [
-        [{}, "success"],
-        [{ baseChanged: true }, "action_required"],
-      ] as const) {
+    it("doesn't pass on the commit's earlier result, whose diff nobody compared (NIC-2363)", async () => {
+      // A canceled entry never compared the diff, whatever its job.
+      for (const job of [{}, { baseChanged: true as const }]) {
         const github = liveGitHub();
         await decide(github);
         await enqueue(prNumber, 3, job);
         await pass(github);
         await cancel("pull_request_paused");
         await pass(github);
-        expect(github.runs.at(-1)).toMatchObject({ status: "completed", conclusion });
+        expect(github.runs.at(-1)).toMatchObject({
+          status: "completed",
+          conclusion: "action_required",
+        });
         await clear();
       }
     });

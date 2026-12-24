@@ -7834,10 +7834,10 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       baseSha = parent;
       headSha = await commit({ "src/child.ts": "export const child = 1;\n" }, "the child");
       const { h } = rechecking(setup);
-      const { runs } = liveCheckRuns(h);
+      const { runs, live } = liveCheckRuns(h);
       const first = await run(h, 1);
       expect(first.posted).toMatchObject({ event: "APPROVE", complete: true });
-      return { h, runs, first };
+      return { h, runs, live, first };
     };
     const latest = (runs: LiveCheckRun[]) => runs.at(-1);
     const onParent = () => finding({ path: "src/parent.ts", line: 1, evidence: "parent = 1" });
@@ -7912,6 +7912,80 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       expect(await prepare(h.deps, edited, exec(2), SETTINGS)).toMatchObject({ superseded: true });
       baseSha = main;
       expect((await run(h, 3, [], undefined, edited)).manifest.diffChanged).toBe(true);
+    });
+
+    describe.each([
+      ["a base change", edited],
+      ["a reopen that compares the base", { ...edited, kind: "pr_opened" } as WorkflowJob],
+    ])("the queue's check run after %s", (_, job) => {
+      const PULL = { owner: "acme", repo: "shop", pull: 7 };
+      const FAILED = "States.TaskFailed";
+      const settings = SETTINGS as Parameters<typeof runCommand>[2];
+      /** The approved PR, with a run for the head dispatched by the queue. */
+      const queued = async () => {
+        const { h, runs, live } = await approved();
+        h.deps.runs.headLeftByQueue = async () => ({
+          installationId: 99,
+          repo: "acme/shop",
+          pull: 7,
+          headSha,
+        });
+        const dequeue = () =>
+          live.upsertQueuedCheckRun(PULL, {
+            headSha,
+            status: "in_progress",
+            title: "Review starting",
+            summary: "Dequeued.",
+          });
+        await dequeue();
+        return { h, runs, dequeue };
+      };
+      const fails = (h: ReturnType<typeof harness>, n: number) =>
+        runCommand(h.deps, { command: "fail", executionArn: exec(n), error: FAILED }, settings);
+
+      it.each(["it reads the PR", "it compares the diff"])(
+        "doesn't show the earlier approval when the run fails before %s",
+        async (before) => {
+          const { h, runs, dequeue } = await queued();
+          const { reader } = await h.deps.github(1);
+          const down = async () => {
+            throw new Error("502");
+          };
+          baseSha = main;
+          const spy =
+            before === "it reads the PR"
+              ? vi.spyOn(reader, "pull").mockImplementation(down)
+              : vi.spyOn(h.deps.runs, "headReview").mockImplementation(down);
+          await expect(prepare(h.deps, job, exec(2), SETTINGS)).rejects.toThrow("502");
+          spy.mockRestore();
+          await fails(h, 2);
+          const closed = { status: "completed", conclusion: "action_required" };
+          expect(latest(runs)).toMatchObject(closed);
+          // Nor does a later run for replies, whose own diff is another too.
+          await dequeue();
+          h.deps.clone = async () => Promise.reject(new Error("no clone"));
+          const replies: WorkflowJob = { ...JOB, requested: "replies", actor: "dev" };
+          await expect(prepare(h.deps, replies, exec(3), SETTINGS)).rejects.toThrow("no clone");
+          await fails(h, 3);
+          expect(runs).toHaveLength(3);
+          expect(latest(runs)).toMatchObject(closed);
+        },
+      );
+
+      it("shows the earlier approval again when the diff is the same", async () => {
+        const { h, runs, dequeue } = await queued();
+        const same = await prepare(h.deps, job, exec(2), SETTINGS);
+        expect(h.runs.runs.get(same.runId)).toMatchObject({ turnedAway: "not_a_trigger" });
+        expect(latest(runs)).toMatchObject({ status: "completed", conclusion: "success" });
+        // Also when a run for replies compared it, then failed.
+        await dequeue();
+        h.deps.clone = async () => Promise.reject(new Error("no clone"));
+        const replies: WorkflowJob = { ...JOB, requested: "replies", actor: "dev" };
+        await expect(prepare(h.deps, replies, exec(3), SETTINGS)).rejects.toThrow("no clone");
+        await fails(h, 3);
+        expect(runs).toHaveLength(3);
+        expect(latest(runs)).toMatchObject({ status: "completed", conclusion: "success" });
+      });
     });
 
     describe("a run that ends without a decision", () => {
@@ -7996,21 +8070,17 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       expect(latest(runs)).toMatchObject({ conclusion: "success" });
     });
 
-    it.each([
-      ["the review label", "review:\n  trigger: label\n", "lgtmoose:review"],
-      ["a label that starts nothing here", "", "bug"],
-    ])("reviews a changed diff when %s is added", async (_, config, label) => {
-      const { h } = await approved();
+    it("leaves the label out of what a changed diff waits for: it starts nothing there", async () => {
+      const { h, runs } = await approved();
       const { reader } = await h.deps.github(1);
-      const real = reader.pull.bind(reader);
-      reader.pull = async (target) => ({ ...(await real(target)), labels: [label] });
-      reader.fileAt = async () => config;
-      const labelled: WorkflowJob = { ...edited, kind: "pr_labeled", label };
-      const same = await prepare(h.deps, labelled, exec(2), SETTINGS);
-      expect(h.runs.runs.get(same.runId)).toMatchObject({ turnedAway: "not_a_trigger" });
+      reader.fileAt = async () => "review:\n  trigger: label\n";
       baseSha = main;
-      const { manifest } = await run(h, 3, [], undefined, labelled);
-      expect(manifest.review.files.map((file) => file.path)).toEqual(["src/parent.ts"]);
+      const waits = await prepare(h.deps, edited, exec(2), SETTINGS);
+      expect(h.runs.runs.get(waits.runId)).toMatchObject({ turnedAway: "trigger" });
+      expect(latest(runs)).toMatchObject({ conclusion: "action_required" });
+      const said = JSON.stringify(latest(runs));
+      expect(said).toContain("review` command");
+      expect(said).not.toContain("label");
     });
 
     it("reviews nothing again for a request a push brought back to a commit with the same diff", async () => {

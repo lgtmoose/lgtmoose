@@ -32,7 +32,6 @@ import {
   replaceBatchUsage,
   postgresSpend,
   pullRequestDispatches,
-  priorityReviewQueue,
   pullRequests,
   readSettingOverrides,
   recordActiveContributors,
@@ -464,11 +463,7 @@ export function drizzleRunStore(
           .limit(1);
         if (row === undefined) return undefined;
         const later = await tx
-          .select({
-            status: reviewRuns.status,
-            turnedAway: reviewRuns.turnedAway,
-            createdAt: reviewRuns.createdAt,
-          })
+          .select({ status: reviewRuns.status, turnedAway: reviewRuns.turnedAway })
           .from(reviewRuns)
           .where(
             and(
@@ -479,26 +474,11 @@ export function drizzleRunStore(
             ),
           )
           .orderBy(desc(reviewRuns.createdAt));
-        const posted = later.find(({ status }) => status === "succeeded" || status === "covered");
-        // A canceled entry never had a run, but the queue closed its check run.
-        const [canceled] = await tx
-          .select({ id: priorityReviewQueue.id })
-          .from(priorityReviewQueue)
-          .where(
-            and(
-              eq(priorityReviewQueue.tenantId, tenantId),
-              eq(priorityReviewQueue.headSha, headSha),
-              eq(priorityReviewQueue.status, "canceled"),
-              gt(priorityReviewQueue.updatedAt, (posted ?? row).createdAt),
-              sql`${priorityReviewQueue.jobPayload}->'baseChanged' is not null`,
-            ),
-          )
-          .limit(1);
         return {
           runId: row.id,
           complete: row.complete === true,
           ...(row.baseSha === null ? {} : { baseSha: row.baseSha }),
-          ...(leftUnsettled(later) || canceled !== undefined ? { unsettled: true as const } : {}),
+          ...(leftUnsettled(later) ? { unsettled: true as const } : {}),
         };
       });
     },

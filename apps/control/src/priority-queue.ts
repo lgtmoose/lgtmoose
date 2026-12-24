@@ -619,7 +619,7 @@ async function closeCanceledCheckRunsForTenant(
     const left = async () => ({ installationId, repo, pull, headSha });
     // It never had an execution: this only names it in the log.
     const ended = { executionArn: `queue-entry:${row.id}` };
-    const closing = closeQueued(deps, left, ended, "canceled", row.jobPayload, signal);
+    const closing = closeQueued(deps, left, ended, "canceled", signal);
     if (await Promise.race([closing, timedOut])) closedRows.push(row);
   }
   if (closedRows.length === 0) return;
@@ -687,29 +687,23 @@ async function showDequeued(deps: RefreshQueueDeps, entry: PriorityQueueRow): Pr
 }
 
 /** Closes a dequeued entry's check run when its execution didn't start: no run will. */
-async function closeNotStarted(
-  deps: RefreshQueueDeps,
-  tenantId: string,
-  executionArn: string,
-  payload: Record<string, unknown>,
-) {
+async function closeNotStarted(deps: RefreshQueueDeps, tenantId: string, executionArn: string) {
   // A start that threw may have started it all the same: that run closes it.
   const status = await deps.executions.status(executionArn).catch(() => "RUNNING");
   if (status === "RUNNING") return;
   const left = (ended: EndedRun) => headLeftByQueue(deps.db, tenantId, ended);
-  await closeQueued(deps, left, { executionArn }, "failed", payload);
+  await closeQueued(deps, left, { executionArn }, "failed");
 }
 
 /**
- * Closes the queue's check run on a head no run will close it on (`endCheckRun`). After a base
- * change's job, whose diff nobody compared, the head's earlier result doesn't pass it (NIC-2363).
+ * Closes the queue's check run on a head no run will close it on (`endCheckRun`). Nobody compared
+ * the PR's diff for it, so the head's earlier result doesn't pass it (NIC-2363).
  */
 function closeQueued(
   deps: RefreshQueueDeps,
   headLeft: NonNullable<RunStore["headLeftByQueue"]>,
   ended: EndedRun,
   end: CheckRunEnd,
-  payload: Record<string, unknown>,
   signal?: AbortSignal,
 ): Promise<boolean> {
   const parts = {
@@ -722,7 +716,7 @@ function closeQueued(
       return { poster: () => poster, ...(reader === undefined ? {} : { reader }) };
     },
   };
-  return endCheckRun(parts, ended, end, undefined, payload.baseChanged === true);
+  return endCheckRun(parts, ended, end);
 }
 
 async function dispatchDrainedEntry(
@@ -791,7 +785,7 @@ async function dispatchDrainedEntry(
           }).catch(() => undefined);
         }
         await store.markStopped(executionArn).catch(() => undefined);
-        await closeNotStarted(deps, tenantId, executionArn, entry.jobPayload);
+        await closeNotStarted(deps, tenantId, executionArn);
       }
       return { dispatched: false, errors: 0 };
     }
@@ -826,7 +820,7 @@ async function dispatchDrainedEntry(
     }
     if (recorded) {
       await store.markStopped(executionArn).catch(() => undefined);
-      await closeNotStarted(deps, tenantId, executionArn, entry.jobPayload);
+      await closeNotStarted(deps, tenantId, executionArn);
     }
     deps.log("failed to dispatch dequeued priority item", {
       tenantId,

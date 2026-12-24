@@ -9,7 +9,6 @@ import {
   findingEvents,
   findings,
   pullRequestDispatches,
-  priorityReviewQueue,
   pullRequests,
   reviewRuns,
 } from "@lgtmoose/db";
@@ -563,7 +562,7 @@ describe("drizzleRunStore", () => {
     await start("arn:exec:2363e", 2363, head);
     await store.failRun("arn:exec:2363e", "States.TaskFailed");
     expect(await read()).toEqual({ ...settled, unsettled: true });
-    // A canceled queue entry for a base change had no run, but its check run was closed.
+    // A size limit leaves the check run not passing (NIC-2363).
     const last = await start("arn:exec:2363f", 2363, head);
     await store.succeedRun(last.runId, { ...posted(head, 12), complete: true });
     expect(await read()).toEqual({ ...settled, runId: last.runId });
@@ -571,23 +570,6 @@ describe("drizzleRunStore", () => {
     await store.turnAwayRun(limited.runId, "size_limit");
     expect(await read()).toEqual({ ...settled, runId: last.runId, unsettled: true });
     await db.delete(reviewRuns).where(eq(reviewRuns.id, limited.runId));
-    const canceled = (jobPayload: Record<string, unknown>) =>
-      db.insert(priorityReviewQueue).values({
-        lane: 3,
-        status: "canceled",
-        installationId: 5,
-        repo: "acme/shop",
-        prNumber: 2363,
-        headSha: head,
-        actor: "dev",
-        deliveryId: "queued",
-        jobPayload,
-        updatedAt: new Date(Date.now() + 60_000),
-      });
-    await canceled({});
-    expect(await read()).toEqual({ ...settled, runId: last.runId });
-    await canceled({ baseChanged: true });
-    expect(await read()).toEqual({ ...settled, runId: last.runId, unsettled: true });
     await db.delete(reviewRuns).where(eq(reviewRuns.id, last.runId));
     // A prepare step run again goes by the base as it is then.
     const base = async (executionArn: string) =>

@@ -137,6 +137,21 @@ export async function startCheckRun(
 }
 
 /**
+ * Notes that the run compared the PR's diff with the one its head's earlier result is for, and
+ * that they're the same (NIC-2363): `endCheckRun` may show that result again. Best effort.
+ */
+export async function noteSameDiff(deps: ControlDeps, runId: string): Promise<void> {
+  try {
+    await deps.store.putText(runKeys(runId).sameDiff, "true");
+  } catch (error) {
+    deps.log("compared diff not noted", {
+      runId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+/**
  * What `gate.check_run` says at the PR's base, for a run that never started its own check run:
  * the PR's own changes can't alter it. `required` when it can't be read.
  */
@@ -168,8 +183,9 @@ const CHECK_OFF = {
  * writing its decision. It shows the head's earlier result again when there is one (see
  * `Poster.closeCheckRun`); otherwise a result that doesn't pass a required check, whether or not
  * the PR's head moved on. A passing result isn't shown again once the PR's diff changed since with
- * its base (NIC-2363): `diffChanged`, here for the queue's check run. A failed run whose review is
- * out (`posted`), stopped or not, never shows the earlier result: its own, or one that doesn't pass when its own isn't known (NIC-2106), unless
+ * its base (NIC-2363), nor on the queue's check run when the run ended before it could compare the
+ * diff, or never started. A failed run whose review is out (`posted`), stopped or not, never shows
+ * the earlier result: its own, or one that doesn't pass when its own isn't known (NIC-2106), unless
  * a newer run has decided the head since: then that run's (NIC-2108). The queue's check run, when
  * no run took it over, is closed with it once no other review of the head is queued or running
  * (NIC-1758): so call this after the run's status says it ended. Nothing for a run with neither.
@@ -188,7 +204,6 @@ export async function endCheckRun(
   ended: EndedRun,
   end: CheckRunEnd,
   posted?: PostedResult,
-  diffChanged = false,
 ): Promise<boolean> {
   const runId = "runId" in ended ? ended.runId : ended.executionArn;
   try {
@@ -201,6 +216,11 @@ export async function endCheckRun(
       // Not started: `checkRunGate` says below whether it may be neutral.
       text === undefined ? { ...left, owner, repo, standIn: "action_required" } : JSON.parse(text),
     );
+    const diffChanged =
+      text === undefined
+        ? !("runId" in ended) ||
+          (await deps.store.getText(runKeys(runId).sameDiff).catch(() => undefined)) === undefined
+        : started.diffChanged === true;
     const pull = { owner: started.owner, repo: started.repo, pull: started.pull };
     const github = await deps.github(started.installationId);
     const { title, summary, reason } =
@@ -230,7 +250,7 @@ export async function endCheckRun(
             posted: true,
             note: "A newer run on this commit decided after this run posted its review. This is the newer run's result.",
           }),
-      ...(diffChanged || started.diffChanged === true ? { diffChanged: true } : {}),
+      ...(diffChanged ? { diffChanged: true } : {}),
       queued: left !== undefined,
     });
     return true;
