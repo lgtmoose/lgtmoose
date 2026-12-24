@@ -40,6 +40,8 @@ export interface SourceClient {
    * since a sign-in server may compare it so (NIC-2282). Undefined when it publishes none.
    */
   readonly resource?: string | undefined;
+  /** Set when `resource` is as published; one stored before NIC-2282 is a `URL.href` of it. */
+  readonly resourceAsPublished?: true | undefined;
   /**
    * The scopes to ask for, space-separated: the resource's `scopes_supported`. Undefined when it
    * lists none; the authorization server's own list is never used.
@@ -211,15 +213,15 @@ export async function registerSource(
     authorizationServerUrl: info.authorizationServerUrl,
     metadata,
     client,
-    ...(resource === undefined ? {} : { resource }),
+    ...(resource === undefined ? {} : { resource, resourceAsPublished: true as const }),
     ...(scope === undefined ? {} : { scope }),
   };
 }
 
 /**
- * The registration with the resource as the source publishes it. One stored before NIC-2282 has a
- * slash added when the source publishes a resource with no path, so for such a resource the
- * metadata is read again. The same registration when nothing differs or it can't be read.
+ * The registration with the resource as the source publishes it (NIC-2282). For one that isn't
+ * marked `resourceAsPublished`, the metadata is read again. The same registration when there is
+ * nothing to correct, the metadata can't be read, or it names another resource now.
  */
 export async function withPublishedResource(
   source: SourceClient,
@@ -227,15 +229,15 @@ export async function withPublishedResource(
   doFetch: Fetch = fetch,
 ): Promise<SourceClient> {
   const { resource } = source;
-  if (resource === undefined || resource !== `${new URL(resource).origin}/`) return source;
+  if (resource === undefined || source.resourceAsPublished === true) return source;
   try {
     const published = await discoverOAuthProtectedResourceMetadata(
       serverUrl,
       undefined,
       timed(doFetch),
     );
-    if (`${published.resource}/` !== resource) return source;
-    return { ...source, resource: published.resource };
+    if (new URL(published.resource).href !== resource) return source;
+    return { ...source, resource: published.resource, resourceAsPublished: true };
   } catch {
     return source;
   }
@@ -291,16 +293,13 @@ export async function finishSignIn(
     });
   } catch (error) {
     // First, whatever the status: only a new registration gets past it.
-    if (refusedClient(error)) throw new SourceClientError();
+    if (error instanceof InvalidClientError || error instanceof UnauthorizedClientError) {
+      throw new SourceClientError();
+    }
     if (couldNotAnswer(status(), error)) throw new SourceUnansweredError();
     throw new SourceAuthError("The source refused the sign-in.");
   }
-  return grantFrom(source, tokens, now);
-}
-
-/** Whether the server says it no longer accepts the coworker's registration, as the SDK tells it. */
-function refusedClient(error: unknown): boolean {
-  return error instanceof InvalidClientError || error instanceof UnauthorizedClientError;
+  return grantFrom(source, source.resource, tokens, now);
 }
 
 /** Whether a failed token request says nothing about the grant. `status` is undefined for no answer. */
@@ -361,6 +360,11 @@ export async function refreshGrant(
     throw new SourceAuthError("The grant can't be refreshed.");
   }
   assertMadeWith(source, grant);
+  // The resource it was asked for with, which a server may hold it to. One stored before that was
+  // kept was asked for with the `URL.href`.
+  const resource =
+    grant.client?.resource ??
+    (source.resource === undefined ? undefined : new URL(source.resource).href);
   const { fetchFn, status } = watched(doFetch);
   let tokens: OAuthTokens;
   try {
@@ -368,18 +372,20 @@ export async function refreshGrant(
       metadata: source.metadata,
       clientInformation: source.client,
       refreshToken: grant.refreshToken,
-      ...(source.resource === undefined ? {} : { resource: source.resource }),
+      ...(resource === undefined ? {} : { resource }),
       fetchFn,
     });
   } catch (error) {
     if (couldNotAnswer(status(), error)) {
       throw new Error("The source's sign-in server couldn't refresh the sign-in now.");
     }
-    if (refusedClient(error)) throw new SourceClientError();
+    // Not for `unauthorized_client`: it may be this person's grant alone, and a new registration
+    // ends everyone's.
+    if (error instanceof InvalidClientError) throw new SourceClientError();
     throw new SourceAuthError("The source refused to refresh the sign-in.");
   }
   const refreshed = { ...tokens, refresh_token: tokens.refresh_token ?? grant.refreshToken };
-  return grantFrom(source, refreshed, now);
+  return grantFrom(source, resource, refreshed, now);
 }
 
 /**
@@ -463,7 +469,12 @@ function authenticate(
  */
 export const ASSUMED_EXPIRES_IN_SECONDS = 3600;
 
-function grantFrom(source: SourceClient, tokens: OAuthTokens, now: Date): Grant {
+function grantFrom(
+  source: SourceClient,
+  resource: string | undefined,
+  tokens: OAuthTokens,
+  now: Date,
+): Grant {
   if (tokens.access_token === "") throw new SourceAuthError("The source sent no access token.");
   const refreshable = tokens.refresh_token !== undefined && tokens.refresh_token !== "";
   const sent = tokens.expires_in;
@@ -472,7 +483,11 @@ function grantFrom(source: SourceClient, tokens: OAuthTokens, now: Date): Grant 
   const expiresIn = usable ? sent : assumed;
   return {
     accessToken: tokens.access_token,
-    client: { id: source.client.client_id, server: source.authorizationServerUrl },
+    client: {
+      id: source.client.client_id,
+      server: source.authorizationServerUrl,
+      ...(resource === undefined ? {} : { resource }),
+    },
     ...(refreshable ? { refreshToken: tokens.refresh_token } : {}),
     ...(expiresIn === undefined
       ? {}

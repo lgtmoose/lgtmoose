@@ -352,6 +352,21 @@ describe("handleConnect", () => {
     });
   });
 
+  it("uses the registration stored while the resource was read, or registers when refused", async () => {
+    for (const [meanwhile, used] of [
+      [client("client-3"), "client-3"],
+      [{ ...client("client-1"), refused: true as const }, "client-2"],
+    ] as const) {
+      const clients = clientStore(client("client-1"));
+      const corrected = async (source: SourceClient) => {
+        await clients.put("acme", SERVER.href, meanwhile);
+        return { ...source, resource: "https://a.test" };
+      };
+      const { location } = await toSource(deps({ clients, corrected }).deps);
+      expect(location.searchParams.get("client_id")).toBe(used);
+    }
+  });
+
   it("shows a fixed message when the source can't be registered", async () => {
     const { deps: connect } = deps({
       clients: clientStore(),

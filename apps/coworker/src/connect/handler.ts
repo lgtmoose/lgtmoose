@@ -131,6 +131,8 @@ const SourceStepSchema = TargetSchema.extend({
   state: z.string(),
   clientId: z.string(),
   verifier: z.string(),
+  /** The resource asked for, which the code is traded with. */
+  resource: z.string().optional(),
   exp: z.number(),
 });
 
@@ -275,6 +277,7 @@ async function afterSlack(request: AdminRequest, deps: ConnectDeps): Promise<Adm
     source: target.source,
     clientId: source.client.client_id,
     verifier: verifier.toString("base64url"),
+    resource: source.resource,
     exp: deps.now().getTime() + SIGN_IN_MINUTES * 60_000,
   });
   return redirect(signIn.url, [
@@ -334,7 +337,7 @@ async function afterSource(request: AdminRequest, deps: ConnectDeps): Promise<Ad
   let grant: Grant;
   try {
     grant = await deps.finish(
-      source,
+      target.resource === undefined ? source : { ...source, resource: target.resource },
       code,
       verifier,
       url(request, CONNECT_ROUTES.callback),
@@ -402,11 +405,13 @@ async function sourceClient(
   if (stored !== undefined) {
     const corrected = await deps.corrected(stored, serverUrl);
     if (corrected === stored) return stored;
-    // Another connect or a refusal may have changed the registration meanwhile: that one stays.
-    if ((await usable())?.client.client_id === stored.client.client_id) {
+    // Another connect or a refusal may have changed the registration meanwhile.
+    const now = await usable();
+    if (now?.client.client_id === stored.client.client_id) {
       await deps.clients.put(name, serverUrl.href, corrected);
+      return corrected;
     }
-    return corrected;
+    if (now !== undefined) return now;
   }
   const registered = await deps.register(serverUrl, redirectUri);
   const meanwhile = await usable();

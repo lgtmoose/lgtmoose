@@ -23,6 +23,8 @@ const redirectUri = "https://coworker.example.test/connect/callback";
 const now = new Date("2026-12-16T12:00:00.000Z");
 /** The registration the fakes' grants are made with. */
 const madeWith = { id: "cid-1", server: "https://auth.example.test" };
+/** What a grant made or refreshed now keeps: also the resource it was asked for with. */
+const keeps = { ...madeWith, resource: serverUrl.href };
 
 interface FakeOptions {
   /** The resource its protected resource metadata names; null serves a 404. */
@@ -132,23 +134,39 @@ describe("registering the coworker at a source", () => {
     ]);
   });
 
-  it("corrects a stored resource only when the source publishes it with no slash (NIC-2282)", async () => {
+  it("corrects a stored resource to the published spelling, once (NIC-2282)", async () => {
     const { origin } = serverUrl;
-    const correct = async (stored: string, published: string | null) => {
+    const correct = async (stored: string, published: string | null, marked = {}) => {
       const servers = fakeServers({ resource: published });
-      const source = await registerSource(serverUrl, redirectUri, servers.doFetch);
-      servers.requests.length = 0;
-      const before = { ...source, resource: stored };
+      const source = await registerSource(serverUrl, redirectUri, fakeServers().doFetch);
+      const old = { ...source, resource: stored, resourceAsPublished: undefined };
+      const before: SourceClient = { ...old, ...marked };
       const after = await withPublishedResource(before, serverUrl, servers.doFetch);
       return { same: after === before, after, reads: servers.requests.length };
     };
-    const legacy = await correct(`${origin}/`, origin);
-    expect(legacy.after).toMatchObject({ resource: origin, client: { client_id: "cid-1" } });
-    expect((await correct(`${origin}/`, `${origin}/`)).same).toBe(true);
+    for (const published of [origin, origin.toUpperCase(), `${origin}:443`, `${origin}/`]) {
+      const { after } = await correct(`${origin}/`, published);
+      expect(after).toMatchObject({ resource: published, resourceAsPublished: true });
+      expect(after.client.client_id).toBe("cid-1");
+    }
     expect((await correct(`${origin}/`, null)).same).toBe(true);
-    // Any other resource was stored as published: nothing is read.
-    expect(await correct(origin, origin)).toMatchObject({ same: true, reads: 0 });
-    expect(await correct(serverUrl.href, origin)).toMatchObject({ same: true, reads: 0 });
+    expect((await correct(`${origin}/`, `${origin}/other`)).same).toBe(true);
+    const marked = await correct(origin, origin, { resourceAsPublished: true });
+    expect(marked).toMatchObject({ same: true, reads: 0 });
+  });
+
+  it("refreshes a grant with the resource it was made with (NIC-2282)", async () => {
+    const resource = serverUrl.origin;
+    const servers = fakeServers({ resource });
+    const source = await registerSource(serverUrl, redirectUri, servers.doFetch);
+    const sent = async (client: object) => {
+      const grant = { accessToken: "a", refreshToken: "r", client: { ...madeWith, ...client } };
+      await refreshGrant(source, grant, now, servers.doFetch);
+      return new URLSearchParams(servers.requests.at(-1)?.body).get("resource");
+    };
+    expect(await sent({ resource })).toBe(resource);
+    // Stored before the resource was kept: asked for with the slash.
+    expect(await sent({})).toBe(`${resource}/`);
   });
 
   it("asks for no resource when the server publishes no resource metadata", async () => {
@@ -277,7 +295,7 @@ describe("signing a person in", () => {
       accessToken: "at-1",
       refreshToken: "rt-1",
       expiresAt: "2026-12-16T13:00:00.000Z",
-      client: madeWith,
+      client: keeps,
     });
     const token = servers.requests.find((r) => r.url.endsWith("/token"));
     expect(Object.fromEntries(new URLSearchParams(token?.body))).toMatchObject({
@@ -295,7 +313,7 @@ describe("signing a person in", () => {
     });
     expect(await finishSignIn(source, "c", "v", redirectUri, now, servers.doFetch)).toEqual({
       accessToken: "at-2",
-      client: madeWith,
+      client: keeps,
     });
   });
 
