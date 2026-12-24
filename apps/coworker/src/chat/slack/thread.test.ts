@@ -68,8 +68,6 @@ describe("createSlackThreadReader", () => {
     expect(bodies[0]).toMatchObject({
       channel: "C1",
       ts: "100.000100",
-      latest: "100.000500",
-      inclusive: true,
     });
     expect(bodies[1]).toMatchObject({ cursor: "c2" });
   });
@@ -214,6 +212,41 @@ describe("createSlackThreadReader", () => {
     const { read } = reader([{ messages: [{ ts: "100.000100", user: "U2", text: "hi" }] }]);
 
     await expect(read.read(job)).rejects.toThrow("asker's message");
+  });
+
+  it("puts what the coworker answered while the turn waited before the asker's message (NIC-2258)", async () => {
+    const stop = { type: "actions", elements: [{ type: "button", action_id: "coworker_stop" }] };
+    const { read } = reader([
+      {
+        messages: [
+          { ts: "100.000100", user: "U2", text: "<@UBOT> sales?" },
+          { ts: "100.000500", user: "U1", text: "<@UBOT> and last week?" },
+          { ts: "100.000600", user: "UBOT", text: "Sales were 12.", blocks: [{ type: "section" }] },
+          { ts: "100.000700", user: "U3", text: "Thanks" },
+          { ts: "100.000800", user: "UBOT", text: "_Working on it…_", blocks: [stop] },
+        ],
+      },
+    ]);
+
+    await expect(read.read(job)).resolves.toEqual([
+      { role: "user", content: "<@U2>: <@UBOT> sales?" },
+      { role: "assistant", content: "Sales were 12." },
+      { role: "user", content: "<@U1>: <@UBOT> and last week?" },
+    ]);
+  });
+
+  it("leaves out later answers under the asker's own first message (NIC-2258)", async () => {
+    const { read } = reader([
+      {
+        messages: [
+          { ts: "100.000500", user: "U1", text: "sales?" },
+          { ts: "100.000600", user: "UBOT", text: "Costs were 3." },
+        ],
+      },
+    ]);
+    await expect(read.read({ ...job, threadId: job.messageId })).resolves.toEqual([
+      { role: "user", content: "<@U1>: sales?" },
+    ]);
   });
 
   it("ignores messages after the asker's, even if Slack returns them", async () => {

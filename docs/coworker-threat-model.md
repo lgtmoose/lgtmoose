@@ -83,7 +83,7 @@ Each control names the tests that check it, or the ticket that adds them. Test p
 
 ### 11. A turn answers a message the asker didn't write
 
-- **Control:** the thread reader reads only up to the asker's own message, and refuses a thread whose last message read isn't theirs.
+- **Control:** the thread reader gives the model only what was written up to the asker's own message, and then what the coworker itself posted since (NIC-2258), placed before that message. Slack returns other people's later messages too, and the reader drops them. It refuses a thread where the asker's message is gone or isn't theirs.
 - **Tests:** `chat/slack/thread.test.ts`, "refuses a thread whose last message isn't the asker's" and "ignores messages after the asker's, even if Slack returns them".
 
 ### 12. A runaway loop or many people spend past the budget
