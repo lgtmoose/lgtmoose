@@ -1,3 +1,9 @@
+/** A question nobody answered: its message, and who asked. */
+export interface OpenQuestion {
+  readonly messageId: string;
+  readonly userId: string;
+}
+
 /** A channel message, as Slack's `conversations.history` returns it. */
 export interface ChannelMessage {
   readonly type?: unknown;
@@ -28,13 +34,16 @@ const WRITTEN_SUBTYPES: readonly unknown[] = [
 const QUESTION_MIN_CHARS = 10;
 
 /**
- * The unanswered questions in a channel's messages, oldest first, as message ids (NIC-1982). Plain
+ * The unanswered questions in a channel's messages, oldest first (NIC-1982). Plain
  * rules and no model: a person's message that holds a question, has waited two hours to a day,
  * and that no one has replied to, reacted to or spoken after for half an hour. A question that
  * mentions someone waits for them, so it isn't picked. A bot's message never is, so two bots can't
  * set each other off.
  */
-export function unansweredQuestions(messages: readonly ChannelMessage[], now: Date): string[] {
+export function unansweredQuestions(
+  messages: readonly ChannelMessage[],
+  now: Date,
+): OpenQuestion[] {
   const people = messages.flatMap((message) => {
     const { ts, user } = message;
     if (typeof ts !== "string" || typeof user !== "string") return [];
@@ -59,7 +68,7 @@ export function unansweredQuestions(messages: readonly ChannelMessage[], now: Da
       );
     })
     .sort((a, b) => a.at - b.at)
-    .map(({ ts }) => ts);
+    .map(({ ts, user }) => ({ messageId: ts, userId: user }));
 }
 
 /** Whether a message asks the channel something, outside code, quotes and links. */

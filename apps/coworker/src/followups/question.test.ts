@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { unansweredQuestions, type ChannelMessage } from "./question.js";
+import { unansweredQuestions as findQuestions, type ChannelMessage } from "./question.js";
 
 const now = new Date("2027-01-04T12:00:00.000Z");
 /** A message's id, posted this many minutes before `now`. */
@@ -13,7 +13,15 @@ const ask = (extra: Partial<ChannelMessage> = {}): ChannelMessage => ({
   ...extra,
 });
 
+/** The ids of the questions found. */
+const unansweredQuestions = (messages: readonly ChannelMessage[], at: Date) =>
+  findQuestions(messages, at).map((question) => question.messageId);
+
 describe("unansweredQuestions (NIC-1982)", () => {
+  it("names who asked (NIC-2253)", () => {
+    expect(findQuestions([ask()], now)).toEqual([{ messageId: ago(180), userId: "U1" }]);
+  });
+
   it("picks a person's question that waited two hours to a day, oldest first", () => {
     const later = ask({ ts: ago(130) });
     expect(unansweredQuestions([later, ask()], now)).toEqual([ago(180), ago(130)]);
