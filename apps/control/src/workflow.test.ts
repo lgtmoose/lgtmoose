@@ -6343,28 +6343,24 @@ describe("runCommand", () => {
   it("gives the step up when its token dies on a running execution: a retry has it", async () => {
     const h = harness();
     h.deps.heartbeatIntervalMs = 5;
-    let beats = 0;
-    let died: () => void = () => undefined;
-    const tokenDied = new Promise<void>((resolve) => {
-      died = resolve;
+    // The step is mid-clone when its token dies, and stays there: given up, it would otherwise
+    // clone into the test's folder while the folder is deleted (NIC-2228).
+    let cloning: () => void = () => undefined;
+    const midClone = new Promise<void>((resolve) => {
+      cloning = resolve;
     });
+    h.deps.clone = () => {
+      cloning();
+      return new Promise(() => undefined);
+    };
+    let beats = 0;
     h.deps.heartbeat = async () => {
       beats += 1;
       if (beats === 1) return;
-      died();
+      await midClone;
       throw dead();
     };
-    // The clone waits until the token has died, so the step is mid-work when it does.
-    let cloned = false;
-    const clone = h.deps.clone.bind(h.deps);
-    h.deps.clone = async (options) => {
-      await tokenDied;
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      cloned = true;
-      return clone(options);
-    };
     await runCommand(h.deps, prepareCommand, { ...SETTINGS, shadow: true });
-    expect(cloned).toBe(false);
     expect(h.logs).toContain("gave up the step: a retry has taken over");
     // Nothing reported on the token, and the retry's outcome isn't touched.
     expect(h.tokens.succeeded).toEqual([]);
