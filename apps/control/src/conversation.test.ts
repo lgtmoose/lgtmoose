@@ -77,6 +77,8 @@ function fakeDeps(
     pendingFixClaims?: boolean;
     /** What `othersCounted` answers; left out, the store has no such method. */
     othersCounted?: boolean;
+    /** The reviewed base (`reviewedBase`), and the merge base each base gives; left out, no method. */
+    bases?: { reviewed?: string; mergeBases?: Record<string, string> };
     shadow?: boolean;
     /** The submitted review is gone (its fetch 404s). */
     reviewGone?: boolean;
@@ -131,6 +133,15 @@ function fakeDeps(
           author: options.pullAuthor ?? "author",
           open: options.open ?? true,
         }),
+        ...(options.bases === undefined
+          ? {}
+          : {
+              mergeBase: async (_repo: string, base: string) => {
+                const found = options.bases?.mergeBases?.[base];
+                if (found === undefined) throw new Error("404");
+                return found;
+              },
+            }),
         ...(options.trustedBots === undefined
           ? {}
           : {
@@ -205,6 +216,14 @@ function fakeDeps(
         paused.set(`${repo}#${number}`, by);
       },
       reviewedHead: async () => options.reviewed ?? false,
+      ...(options.bases === undefined
+        ? {}
+        : {
+            reviewedBase: async () => {
+              const baseSha = options.bases?.reviewed;
+              return baseSha === undefined ? undefined : { baseSha };
+            },
+          }),
       ...(options.othersCounted === undefined
         ? {}
         : {
@@ -785,6 +804,32 @@ describe("handleConversation", () => {
     expect((await ask("author", true, true)).asked).toContain("others shadow");
     // Who may ask is as before.
     expect((await ask("visitor", true)).queued).toEqual([]);
+  });
+
+  it("reviews a reviewed head whose diff changed with the base (NIC-2363)", async () => {
+    const [WAS, NOW] = ["1".repeat(40), "b".repeat(40)];
+    const ask = async (bases: { reviewed?: string; mergeBases?: Record<string, string> }) => {
+      const options = { reviewed: true, pendingFixClaims: true, bases };
+      const f = fakeDeps(from("author", "@lgtmoose review"), options);
+      await handleConversation(f.deps, job());
+      return f.queued;
+    };
+    // Changed, or not known to be the same.
+    for (const mergeBases of [{ [WAS]: WAS, [NOW]: "2".repeat(40) }, {}]) {
+      const [queued] = await ask({ reviewed: WAS, mergeBases });
+      expect(queued).toMatchObject({ requested: "review", baseChanged: true, headSha: HEAD });
+      expect(queued).not.toHaveProperty("claimsOnly");
+    }
+    // The same diff, the same base, and a review from before its base was kept: as before.
+    for (const bases of [
+      { reviewed: WAS, mergeBases: { [WAS]: WAS, [NOW]: WAS } },
+      { reviewed: NOW },
+      {},
+    ]) {
+      const [queued] = await ask(bases);
+      expect(queued).toMatchObject({ claimsOnly: true });
+      expect(queued).not.toHaveProperty("baseChanged");
+    }
   });
 
   it("refuses a review from someone who is neither the author nor a writer, or on a closed PR", async () => {

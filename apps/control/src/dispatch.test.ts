@@ -738,6 +738,22 @@ describe("dispatch: pause and requested reviews", () => {
       expect(started(f, "edit-2")).toMatchObject({ baseChanged: true, ...DECIDES });
     });
 
+    it("has a review asked for after one leave the run reviewing the head", async () => {
+      const f = fakeDeps();
+      f.reviewedHeads.add(NEW);
+      const asked = () => edited({ requested: "review", actor: "dev", deliveryId: "command-1" });
+      expect(await dispatch(f.deps, asked())).toMatchObject({ action: "retried" });
+      expect(started(f, "command-1")).toMatchObject({ requested: "review", baseChanged: true });
+      expect(started(f, "command-1")).not.toHaveProperty("claimsOnly");
+
+      const busy = fakeDeps();
+      busy.reviewedHeads.add(NEW);
+      await dispatch(busy.deps, edited({ eventAt: T2 }));
+      busy.runs.set(arn(nameOf(NEW, "edit-1")), "running");
+      expect(await dispatch(busy.deps, asked())).toMatchObject({ action: "duplicate" });
+      expect(busy.status(nameOf(NEW, "edit-1"))).toBe("RUNNING");
+    });
+
     describe("that no run compared", () => {
       const reviewed = async () => {
         const f = fakeDeps();

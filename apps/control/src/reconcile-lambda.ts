@@ -394,6 +394,7 @@ export async function reconcileMultiTenant(deps: {
     credentialsAdded: 0,
     credentialsRepliesQueued: 0,
     fullReviewsQueued: 0,
+    missedBases: 0,
     labelsResynced: 0,
     statesResynced: 0,
     unreviewed: 0,

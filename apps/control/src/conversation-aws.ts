@@ -48,7 +48,9 @@ import type {
 } from "./conversation.js";
 import { collaboratorPermission, collaboratorPermissionOrThrow, orgRole } from "./github-access.js";
 import { declineListCache } from "./author-decline.js";
+import { mergeBaseOf } from "./merge-base.js";
 import { othersCountedAt } from "./others-counted.js";
+import { reviewedBaseAt } from "./reviewed-base.js";
 import { unpostedShadow } from "./shadow-findings.js";
 import { repoConfigAt, repoConfigTextAt } from "./repo-config.js";
 import { linkFindingComments, unlinkedFindings } from "./relink-aws.js";
@@ -217,6 +219,7 @@ export function githubConversation(
       );
       return reply.object.sha;
     },
+    mergeBase: (repo, baseSha, headSha) => mergeBaseOf(client, split(repo), baseSha, headSha),
     async namedChecksAt(repo, sha) {
       return (await repoConfigAt(client, repo, sha)).checks;
     },
@@ -393,6 +396,11 @@ export function drizzleConversationStore(
     async othersCounted(repo, number, headSha, shadow) {
       return withTenant(db, tenantId, (tx) =>
         othersCountedAt(tx, tenantId, ofPull(repo, number), headSha, shadow),
+      );
+    },
+    async reviewedBase(repo, number, headSha) {
+      return withTenant(db, tenantId, (tx) =>
+        reviewedBaseAt(tx, tenantId, ofPull(repo, number), headSha),
       );
     },
     async pendingFixClaims(repo, number, headSha, shadow) {

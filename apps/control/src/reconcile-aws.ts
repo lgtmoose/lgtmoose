@@ -34,6 +34,8 @@ import { waitsOnReviewedHead } from "./job.js";
 import { recordFirst } from "./pull-record.js";
 import { fullForApprovalDeliveryId } from "./reconcile.js";
 import { repoConfigAt } from "./repo-config.js";
+import { mergeBaseOf } from "./merge-base.js";
+import { baseInHand, reviewedBaseAt } from "./reviewed-base.js";
 
 /** How long a recorded reply is left to the run its comment asked for before the reconciler asks again. */
 export const PENDING_REPLY_GRACE_MS = 30 * 60_000;
@@ -95,6 +97,14 @@ export function drizzleReconcileStore(
             },
           ]),
         );
+      });
+    },
+    async baseBefore(pullRequestId, headSha, baseSha) {
+      return withTenant(db, tenantId, async (tx) => {
+        const pull = eq(reviewRuns.pullRequestId, pullRequestId);
+        const reviewed = await reviewedBaseAt(tx, tenantId, pull, headSha);
+        if (reviewed === undefined || reviewed.baseSha === baseSha) return undefined;
+        return (await baseInHand(tx, tenantId, reviewed, baseSha)) ? undefined : reviewed;
       });
     },
     async postedRunAt(pullRequestId, headSha) {
@@ -671,6 +681,14 @@ export function installationGitHub(github: GitHubClient): InstallationGitHub {
     },
     async reviewSettings(repo, baseSha) {
       return (await config(repo, baseSha)).review;
+    },
+    async mergeBase(repo, baseSha, headSha) {
+      try {
+        return await mergeBaseOf(github, split(repo), baseSha, headSha);
+      } catch (error) {
+        if (error instanceof GitHubError && error.status === 404) return undefined;
+        throw error;
+      }
     },
     async newestHumanComment(repo, number, since) {
       const query = `since=${encodeURIComponent(since.toISOString())}`;

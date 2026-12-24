@@ -8321,6 +8321,16 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       });
     });
 
+    it("does the review someone asked for after a change that started none", async () => {
+      const { h, runs } = await approved();
+      baseSha = main;
+      const asked: WorkflowJob = { ...edited, requested: "review" };
+      const { manifest, posted } = await run(h, 2, [onParent()], undefined, asked);
+      expect(manifest.review.files.map((file) => file.path)).toEqual(["src/parent.ts"]);
+      expect(posted).toMatchObject({ event: "REQUEST_CHANGES" });
+      expect(latest(runs)).toMatchObject({ conclusion: "failure" });
+    });
+
     it("leaves the check not passing under a spend cap", async () => {
       const { h, runs } = await approved();
       h.deps.spend = {

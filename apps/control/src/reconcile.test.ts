@@ -1400,6 +1400,7 @@ describe("metricsLine", () => {
           credentialsAdded: 2,
           credentialsRepliesQueued: 1,
           fullReviewsQueued: 3,
+          missedBases: 2,
           labelsResynced: 2,
           statesResynced: 0,
           unreviewed: 1,
@@ -1417,12 +1418,13 @@ describe("metricsLine", () => {
     };
     expect(line._aws.Timestamp).toBe(1000);
     expect(line._aws.CloudWatchMetrics[0]?.Namespace).toBe("LGTMoose");
-    expect(line._aws.CloudWatchMetrics[0]?.Metrics).toHaveLength(18);
+    expect(line._aws.CloudWatchMetrics[0]?.Metrics).toHaveLength(19);
     expect(line).toMatchObject({
       BootstrapsStarted: 1,
       CredentialsAdded: 2,
       CredentialsRepliesQueued: 1,
       FullReviewsQueued: 3,
+      MissedBases: 2,
       MissedLabels: 6,
       LearningsRetired: 5,
       FeedbackCommentsRead: 7,
@@ -1452,5 +1454,96 @@ describe("reconcile multi-tenant mode (NIC-1561)", () => {
       prNumber: 7,
       tenantId: TENANT_A,
     });
+  });
+});
+
+describe("a missed base change (NIC-2363)", () => {
+  const WAS = "1".repeat(40);
+  const FORK = "2".repeat(40);
+  const NOW = "3".repeat(40);
+
+  /** A reviewed PR whose base was `WAS`; `bases` are the merge bases GitHub gives, by the base. */
+  function moved(bases: Partial<Record<string, string>>, options: Setup = {}) {
+    const context = setup({
+      records: new Map([[7, recorded({ lastReviewedSha: HEAD, headSha: HEAD })]]),
+      pulls: [pull({ baseSha: NOW, ...options.pulls?.[0] })],
+    });
+    context.deps.store.baseBefore = async (_id, _head, now) =>
+      now === WAS ? undefined : { runId: "run-1", baseSha: WAS };
+    const compared: string[] = [];
+    context.github.mergeBase = async (_repo, base, head) => {
+      compared.push(`${base[0]}...${head[0]}`);
+      return bases[head === NOW ? "forward" : base];
+    };
+    return { ...context, compared };
+  }
+
+  it("queues the job the webhook would have, with one delivery ID for every sweep", async () => {
+    const { deps, sent } = moved({ [WAS]: WAS, [NOW]: FORK, forward: FORK });
+    expect(await reconcile(deps)).toMatchObject({ missedBases: 1, missedHeads: 0, errors: 0 });
+    await reconcile(deps);
+    expect(sent[0]?.job).toMatchObject({ kind: "pr_updated", baseChanged: true, headSha: HEAD });
+    expect(sent[0]?.job.requested).toBeUndefined();
+    expect(parseQueuedJob(JSON.stringify(sent[0]?.job))).toMatchObject({ baseChanged: true });
+    expect(new Set(sent.map(({ job }) => job.deliveryId)).size).toBe(1);
+  });
+
+  it("gives a second base change, and another review, a delivery ID of its own", async () => {
+    const idOf = async (runId: string, mergeBase: string) => {
+      const { deps, sent } = moved({ [WAS]: WAS, [NOW]: mergeBase, forward: FORK });
+      deps.store.baseBefore = async () => ({ runId, baseSha: WAS });
+      await reconcile(deps);
+      expect(sent).toHaveLength(1);
+      return sent[0]?.job.deliveryId;
+    };
+    const ids = [
+      await idOf("run-1", FORK),
+      await idOf("run-1", "4".repeat(40)),
+      await idOf("run-2", FORK),
+    ];
+    expect(new Set(ids).size).toBe(3);
+  });
+
+  it("queues nothing for a push to the base, even one that holds the PR's commits", async () => {
+    const pushed = moved({ [WAS]: WAS, [NOW]: FORK, forward: WAS });
+    expect(await reconcile(pushed.deps)).toMatchObject({ missedBases: 0, errors: 0 });
+    expect(pushed.sent).toEqual([]);
+    expect(pushed.compared).toHaveLength(1);
+  });
+
+  it("queues nothing when the diff is the same, or the base is", async () => {
+    const same = moved({ [WAS]: FORK, [NOW]: FORK, forward: FORK });
+    expect(await reconcile(same.deps)).toMatchObject({ missedBases: 0 });
+    const still = moved({}, { pulls: [pull({ baseSha: WAS })] });
+    expect(await reconcile(still.deps)).toMatchObject({ missedBases: 0 });
+    expect([...same.sent, ...still.sent]).toEqual([]);
+    expect(still.compared).toEqual([]);
+  });
+
+  it("queues one when GitHub no longer has a commit, and tries again when it fails", async () => {
+    const gone = moved({});
+    expect(await reconcile(gone.deps)).toMatchObject({ missedBases: 1 });
+    const failing = moved({});
+    failing.github.mergeBase = async () => {
+      throw new Error("502");
+    };
+    expect(await reconcile(failing.deps)).toMatchObject({ missedBases: 0, errors: 1 });
+    expect(failing.sent).toEqual([]);
+  });
+
+  it("finds a base changed while the PR had `skip-lgtmoose`, once the label is off", async () => {
+    const bases = { [WAS]: WAS, [NOW]: FORK, forward: FORK };
+    const skipped = moved(bases, { pulls: [pull({ baseSha: NOW, labels: ["skip-lgtmoose"] })] });
+    expect(await reconcile(skipped.deps)).toMatchObject({ missedBases: 0 });
+    expect(skipped.sent).toEqual([]);
+    expect(await reconcile(moved(bases).deps)).toMatchObject({ missedBases: 1 });
+  });
+
+  it("leaves alone a draft and a PR not updated within the lookback window", async () => {
+    for (const other of [{ draft: true }, { updatedAt: "2026-11-12T10:00:00Z" }]) {
+      const { deps, sent } = moved({}, { pulls: [pull({ baseSha: NOW, ...other })] });
+      expect(await reconcile(deps)).toMatchObject({ missedBases: 0 });
+      expect(sent).toEqual([]);
+    }
   });
 });

@@ -245,6 +245,7 @@ const BUILDERS: Builder[] = [
             credentialsAdded: 2,
             credentialsRepliesQueued: 1,
             fullReviewsQueued: 3,
+            missedBases: 2,
             labelsResynced: 2,
             statesResynced: 0,
             unreviewed: 1,

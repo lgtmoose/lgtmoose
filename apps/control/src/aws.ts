@@ -88,6 +88,7 @@ import { githubBootstrap } from "./bootstrap-github.js";
 import { drizzleBootstrapStore } from "./bootstrap-store.js";
 import { databaseTls } from "./database.js";
 import { othersCountedAt } from "./others-counted.js";
+import { LEAVES_CHECK } from "./reviewed-base.js";
 import { retiredSinceFullReview, unpostedShadow } from "./shadow-findings.js";
 import type { ControlEnv, EmbeddingsSettings, TicketSettings } from "./env.js";
 import { ticketSourceFor } from "./tickets.js";
@@ -251,15 +252,6 @@ async function recordOnPr(
     })
     .where(and(eq(pullRequests.tenantId, tenantId), eq(pullRequests.id, run.pullRequestId)));
 }
-
-/** Why a turned-away run may have left a check run of its own on its head. */
-const LEAVES_CHECK: ReadonlySet<string> = new Set([
-  "trigger",
-  "checks",
-  "spend_cap",
-  "size_limit",
-  "credentials_required",
-]);
 
 /** Whether the runs after a head's review, newest first, left it `unsettled` (`HeadReview`). */
 function leftUnsettled(later: readonly { status: string; turnedAway: string | null }[]): boolean {

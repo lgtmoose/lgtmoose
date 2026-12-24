@@ -94,6 +94,11 @@ export interface InstallationGitHub {
    * Optional: without it, no missed label is looked for.
    */
   reviewSettings?(repo: string, baseSha: string): Promise<RepoConfig["review"]>;
+  /**
+   * The merge base of two commits (NIC-2363); undefined when GitHub no longer has one of them.
+   * Optional: without it, no missed base change is looked for.
+   */
+  mergeBase?(repo: string, baseSha: string, headSha: string): Promise<string | undefined>;
   /** The newest comment by a person created after `since`, issue or review comment. */
   newestHumanComment(repo: string, number: number, since: Date): Promise<HumanComment | undefined>;
   /** Sets `target` as the PR's one status label. */
@@ -207,6 +212,16 @@ export interface ReconcileStore {
    * with the head it was made at. Optional: without it, none is decided again.
    */
   heldAsDraft?(repo: string, numbers: readonly number[]): Promise<Map<number, string>>;
+  /**
+   * The latest posted review at `headSha` and the PR's base then (NIC-2363), when that isn't
+   * `baseSha` and no later run has the change in hand (`baseInHand`). Undefined also when the
+   * review's base wasn't kept. Optional: without it, no missed base change is looked for.
+   */
+  baseBefore?(
+    pullRequestId: string,
+    headSha: string,
+    baseSha: string,
+  ): Promise<{ runId: string; baseSha: string } | undefined>;
   /**
    * Records that a run was queued for the turned-away run `runId` once its author stored a
    * credential: one per turned-away run, whatever becomes of it.
@@ -366,6 +381,11 @@ export interface ReconcileCounts {
    * (NIC-1659).
    */
   fullReviewsQueued: number;
+  /**
+   * Jobs queued for a missed base change (NIC-2363): a reviewed head whose diff changed with its
+   * PR's base. Counted each sweep until a review of it posts or waits.
+   */
+  missedBases: number;
   /** Status labels synced back to the recorded one. */
   labelsResynced: number;
   /** PRs whose record was put back to their head's posted run. */
@@ -397,6 +417,7 @@ function emptyCounts(): ReconcileCounts {
     credentialsAdded: 0,
     credentialsRepliesQueued: 0,
     fullReviewsQueued: 0,
+    missedBases: 0,
     labelsResynced: 0,
     statesResynced: 0,
     unreviewed: 0,
@@ -759,6 +780,8 @@ async function reconcilePull(
       if (await queueChecks(context, pull, checksWait, MAX_WAIT_TIMEOUT_MS + deps.lookbackMs)) {
         deps.log("reconcile: queued a check of a full review waiting for CI", fields);
       }
+    } else if (await queueMissedBase(context, pull, record)) {
+      deps.log("reconcile: queued a review for a missed base change", fields);
     }
   } else {
     const posted = await deps.store.postedRunAt(record.id, pull.headSha);
@@ -1013,6 +1036,52 @@ async function queueFullForApproval(context: RepoContext, pull: OpenPull): Promi
     prNumber: pull.number,
     headSha: pull.headSha,
   });
+}
+
+/**
+ * A PR whose base changed at a reviewed head with no `edited` webhook seen (NIC-2363): a job is
+ * queued as the gateway would have, by the PR's author. Only within the lookback window, like a
+ * missed head: changing the base updates the PR. A push to the base never counts: a base that only
+ * moved forward from the reviewed one isn't a change here, whatever it holds, and neither is one
+ * with the same merge base. The delivery ID names the review and the new merge base, so the
+ * dispatcher starts one run for them. A comparison that fails is counted, and the next sweep tries
+ * again.
+ */
+async function queueMissedBase(
+  context: RepoContext,
+  pull: OpenPull,
+  record: RecordedPull,
+): Promise<boolean> {
+  const { deps, github, repo, counts } = context;
+  if (deps.store.baseBefore === undefined || github.mergeBase === undefined) return false;
+  const now = (deps.now?.() ?? new Date()).getTime();
+  if (!(now - Date.parse(pull.updatedAt) <= deps.lookbackMs)) return false;
+  const reviewed = await deps.store.baseBefore(record.id, pull.headSha, pull.baseSha);
+  if (reviewed === undefined) return false;
+  if ((await github.mergeBase(repo, reviewed.baseSha, pull.baseSha)) === reviewed.baseSha) {
+    return false;
+  }
+  const [before, after] = await Promise.all([
+    github.mergeBase(repo, reviewed.baseSha, pull.headSha),
+    github.mergeBase(repo, pull.baseSha, pull.headSha),
+  ]);
+  if (before !== undefined && before === after) return false;
+  const deliveryId = reconcileDeliveryId(
+    `${repo.toLowerCase()}#${pull.number}@${pull.headSha}:base:${reviewed.runId}:${after ?? pull.baseSha}`,
+  );
+  await deps.queue.send(
+    {
+      ...jobBase(context, pull),
+      kind: "pr_updated",
+      baseChanged: true,
+      deliveryId,
+      actor: pull.author,
+      ...(pull.authorIsBot ? { botActor: true as const } : {}),
+    },
+    { groupId: reviewJobGroupId({ repo, prNumber: pull.number }), dedupeId: deliveryId },
+  );
+  counts.missedBases += 1;
+  return true;
 }
 
 /**
@@ -1325,6 +1394,7 @@ export function metricsLine(counts: ReconcileCounts, at: Date): string {
     credentialsAdded: "CredentialsAdded",
     credentialsRepliesQueued: "CredentialsRepliesQueued",
     fullReviewsQueued: "FullReviewsQueued",
+    missedBases: "MissedBases",
     labelsResynced: "LabelsResynced",
     statesResynced: "StatesResynced",
     unreviewed: "Unreviewed",
