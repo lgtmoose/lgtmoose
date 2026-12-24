@@ -35,7 +35,10 @@ const MAX_NAME = 80;
  * with an email in it is left out: no email is sent to the model for this.
  */
 function by(name: string | undefined): string {
-  if (name === undefined || /[\p{L}\p{N}._%+-]@[\p{L}\p{N}-]+\.[\p{L}\p{N}]/u.test(name)) return "";
+  if (name === undefined) return "";
+  // Read as people do: with no invisible characters, and a full-width `@` or dot as a plain one.
+  const seen = name.normalize("NFKC").replace(/\p{C}/gu, "");
+  if (/[^\s@()<>,;:]@[^\s@]+\.[^\s@]/u.test(seen)) return "";
   const plain = name
     // Not the two joiners, which some scripts spell names with.
     .replace(/(?:(?![\u200c\u200d])[\p{C}\s"[\]])+/gu, " ")
