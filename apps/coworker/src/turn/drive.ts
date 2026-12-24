@@ -10,7 +10,8 @@ export interface TurnLeases {
   fail(turn: TurnStart): Promise<boolean>;
 }
 
-export type RunTurn = (job: RunJob, interrupt: AbortSignal) => Promise<TurnResult>;
+/** Runs a turn. `retry` when it started before and is tried again. */
+export type RunTurn = (job: RunJob, interrupt: AbortSignal, retry: boolean) => Promise<TurnResult>;
 
 export interface DriveOptions {
   /** The time between heartbeats, in milliseconds. Less than a third of `leaseMs`. */
@@ -134,7 +135,7 @@ export async function driveTurn(
   /** The run gave up after the worker gave up the lease, posting only `GAVE_UP_NOTICE`. */
   let gaveUp = false;
   try {
-    gaveUp = (await run(turn.job, controller.signal)).kind === "gave-up";
+    gaveUp = (await run(turn.job, controller.signal, turn.attempt > 1)).kind === "gave-up";
   } catch (error) {
     threw = true;
     console.error("coworker: a turn stopped before it posted its working message", {

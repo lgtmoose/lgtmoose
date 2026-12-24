@@ -299,6 +299,26 @@ export function composeWorker(
     auditRetentionDays: settings.auditRetentionDays,
   });
   const routineStore = createRoutineStore(pool);
+  // A routine's run reads its prompt from the routine store (NIC-1959), and so does a reply in
+  // its thread, before the run's answer (NIC-1960). Each ends with when it was asked: a run in
+  // its routine's time zone, a question in the asker's (NIC-2229).
+  const threadReader = (retry: boolean) =>
+    withAskedAt(
+      createRoutineThreadReader(
+        routineStore,
+        createSlackThreadReader(call, {
+          botUserId: settings.slack.botUserId,
+          maxMessages: settings.slack.maxThreadMessages,
+          maxMessageChars: settings.slack.maxMessageChars,
+          retry,
+          threadStart: routineThreadStart(routineStore),
+        }),
+      ),
+      async (job) =>
+        job.kind === "routine"
+          ? (await routineStore.get(job.platform, job.workspaceId, Number(job.routineId)))?.timeZone
+          : (await users.get(job.userId))?.timeZone,
+    );
   const turnDeps: TurnDeps = {
     paused: async () => (await pause.state()) !== undefined,
     // Askers are compared with the workspace the coworker is installed in, not the event's, which
@@ -323,24 +343,7 @@ export function composeWorker(
     },
     identity,
     audience,
-    // A routine's run reads its prompt from the routine store (NIC-1959), and so does a reply in
-    // its thread, before the run's answer (NIC-1960). Each ends with when it was asked: a run in
-    // its routine's time zone, a question in the asker's (NIC-2229).
-    thread: withAskedAt(
-      createRoutineThreadReader(
-        routineStore,
-        createSlackThreadReader(call, {
-          botUserId: settings.slack.botUserId,
-          maxMessages: settings.slack.maxThreadMessages,
-          maxMessageChars: settings.slack.maxMessageChars,
-          threadStart: routineThreadStart(routineStore),
-        }),
-      ),
-      async (job) =>
-        job.kind === "routine"
-          ? (await routineStore.get(job.platform, job.workspaceId, Number(job.routineId)))?.timeZone
-          : (await users.get(job.userId))?.timeZone,
-    ),
+    thread: threadReader(false),
     // The webhook request that started a routine's run, when its admin lets it read them (NIC-1980).
     attached: routineRequest(routineStore),
     poster,
@@ -457,9 +460,13 @@ export function composeWorker(
       finish: (turn) => queue.finish(turn),
       fail: (turn) => queue.fail(turn),
     },
-    run: async (job, interrupt) => {
+    run: async (job, interrupt, retry) => {
       const startedAt = now();
-      const result = await runChatTurn(job, turnDeps, interrupt);
+      const result = await runChatTurn(
+        job,
+        retry ? { ...turnDeps, thread: threadReader(true) } : turnDeps,
+        interrupt,
+      );
       // The turn has posted its reply and settled its spend (NIC-1669).
       if (countsAsReply(result)) {
         const at = now();

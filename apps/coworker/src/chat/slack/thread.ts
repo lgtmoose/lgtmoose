@@ -13,6 +13,11 @@ export interface SlackThreadOptions {
   /** A message longer than this is cut, with a note. */
   readonly maxMessageChars: number;
   /**
+   * The turn started before and is tried again, so it reads nothing after the asker's message: that
+   * may be its own earlier try, or the answer to a later question, which goes before a retry.
+   */
+  readonly retry?: boolean;
+  /**
    * The user message that stands for a thread the coworker started, given its first message, or
    * undefined for none (NIC-1960): a routine's header stands for the routine's prompt, said by its
    * creator, so a reply in a routine's thread is read with its prompt and answer before it.
@@ -39,7 +44,7 @@ interface SlackMessage {
  * including the asker's message, as the model's messages.
  *
  * - What the coworker itself posted after the asker's message goes just before it (NIC-2258): the
- *   turn may have waited for a colleague's, whose answer that is. A reply still being written is
+ *   turn may have waited for a colleague's, whose answer that is. Not for a `retry`. A reply still being written is
  *   left out, and so is everything other people wrote after the asker.
  * - The coworker's own messages are the assistant's; everyone else's are the user's, each line
  *   starting with who wrote it (`<@U123>:`), so the model can tell people apart. Other apps'
@@ -76,10 +81,15 @@ export function createSlackThreadReader(
         }>("conversations.replies", {
           channel: job.channelId,
           ts: job.threadId,
+          ...(options.retry === true ? { latest: job.messageId, inclusive: true } : {}),
           limit: 200,
           ...(cursor === undefined ? {} : { cursor }),
         });
-        if (Array.isArray(page.messages)) messages.push(...(page.messages as SlackMessage[]));
+        // A page may start with the thread's first message again.
+        for (const message of Array.isArray(page.messages) ? page.messages : []) {
+          const { ts } = message as SlackMessage;
+          if (!messages.some((read) => read.ts === ts)) messages.push(message as SlackMessage);
+        }
         const next = page.response_metadata?.next_cursor;
         cursor = typeof next === "string" && next !== "" ? next : undefined;
       } while (cursor !== undefined);
@@ -95,7 +105,7 @@ export function createSlackThreadReader(
       const root = upTo[0];
       // Under the asker's own first message, a later answer is to someone who asked after them.
       const meanwhile =
-        root === last
+        root === last || options.retry === true
           ? []
           : messages.filter(
               (message) =>
