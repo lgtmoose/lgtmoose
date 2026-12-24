@@ -290,7 +290,7 @@ describe("@lgtmoose verify with verify runs on", () => {
       { verifyRunId: "11111111-2222-4333-8444-555555555555", installationId: 7 },
     ]);
     expect(answer(f.replies)).toEqual([
-      "Verify run started for ccccccc with environment `staging`. Its result isn't posted yet.",
+      "Verify run started for ccccccc with environment `staging`. A comment here gives the result when it ends.",
     ]);
   });
 
@@ -993,7 +993,7 @@ describe("@lgtmoose verify with verify.apps (NIC-1873)", () => {
     expect(web).not.toBe(api);
     expect(f.events).toEqual(["record web", "record api", `start ${web}`, `start ${api}`]);
     expect(answer(f.replies)).toEqual([
-      "Verify runs started for ccccccc: `web` with environment `staging`, `api` with environment `qa`. Each run's result isn't posted yet.",
+      "Verify runs started for ccccccc: `web` with environment `staging`, `api` with environment `qa`. A comment here gives each result when its run ends.",
     ]);
   });
 
@@ -1044,7 +1044,7 @@ describe("@lgtmoose verify with verify.apps (NIC-1873)", () => {
     expect(f.recorded).toEqual([expect.objectContaining({ ...WEB_RUN, status: "queued" })]);
     expect(f.started).toHaveLength(1);
     expect(answer(f.replies)).toEqual([
-      "Verify run started for ccccccc: `web` with environment `staging`. Its result isn't posted yet.",
+      "Verify run started for ccccccc: `web` with environment `staging`. A comment here gives the result when it ends.",
     ]);
   });
 
