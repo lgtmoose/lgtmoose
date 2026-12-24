@@ -44,6 +44,8 @@ On an incremental review, the prepare step picks our open blocking and should-fi
 
 all in untrusted blocks. This run's reviewer isn't shown our comments on those findings, as for a fix someone claimed in a reply, so a problem it raises again it found on its own. Should the recheck not run after all (the caps leave it out, or a full plan built again came out differently), the review's prompts are built again with those comments in. Its output has the verifier's shape, with its own schema (`recheckOutputSchema`) whose descriptions reverse the burden: `confirmed` means the problem is still there, and the recheck says so when it's unsure or can't tell.
 
+Neither model can look up what LGTMoose's own settings do from the reviewed repository (NIC-2333). So when a pull request changes the root `.lgtmoose.yaml`, the reviewer's batch with that file gets the [configuration reference](configuration.md)'s descriptions of the settings the file uses at head or at the merge base, which covers those the change removes. So does the recheck, also when a finding it checks is on that file, with the settings from when it was raised. The descriptions are our own text, outside the untrusted blocks: a key in the file is only looked up, and an unknown key, a value or a parse error is never repeated there. A copy over 64 KB isn't read. At most 8,000 characters of descriptions are sent: one that doesn't fit is left out whole, and the prompt says how many were.
+
 The post step closes a finding as fixed only when all of these hold:
 
 - the recheck's verdict says the problem is gone;

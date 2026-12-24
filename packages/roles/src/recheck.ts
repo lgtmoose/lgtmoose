@@ -1,3 +1,4 @@
+import type { SettingDescription } from "@lgtmoose/config";
 import {
   MAX_FINDINGS_PER_VERIFIER_RUN,
   isProtectedCategory,
@@ -5,6 +6,7 @@ import {
   type Severity,
 } from "@lgtmoose/core";
 import { z } from "zod";
+import { renderRepoSettings } from "./repo-settings.js";
 import { UNTRUSTED_TAG, wrapUntrusted } from "./untrusted.js";
 import type { CodeExcerpt } from "./verifier.js";
 
@@ -121,6 +123,11 @@ export interface RecheckPromptInput {
   noMainDiff?: boolean;
   /** Claimed findings raised where the main diff starts (`F1`, …): their diff is the main one. */
   claimsInMain?: readonly string[];
+  /**
+   * What the settings in `.lgtmoose.yaml` mean, when the pull request changes that file or a
+   * finding is on it (NIC-2333): our own text (see `describeUsedSettings` in @lgtmoose/config).
+   */
+  repoSettings?: readonly SettingDescription[];
 }
 
 const OUTPUT_SCHEMA = JSON.stringify(z.toJSONSchema(recheckOutputSchema), null, 2);
@@ -313,6 +320,7 @@ export function buildRecheckPrompt(input: RecheckPromptInput): string {
     );
   }
   const count = input.targets.length;
+  const repoSettings = renderRepoSettings(input.repoSettings ?? []);
   return `${[
     ROLE,
     [
@@ -320,6 +328,7 @@ export function buildRecheckPrompt(input: RecheckPromptInput): string {
       `The pull request's latest commit is ${input.headSha}. This run has ${count} finding${count === 1 ? "" : "s"}. Give a verdict for each.`,
       ...input.targets.map(renderTarget),
     ].join("\n\n"),
+    ...(repoSettings === undefined ? [] : [repoSettings]),
     ...(input.noMainDiff === true
       ? []
       : [

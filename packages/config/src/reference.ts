@@ -8,7 +8,7 @@ import { jsonSchemas } from "./json-schema.js";
 
 type Schema = Record<string, unknown>;
 
-interface Row {
+export interface Row {
   key: string;
   type: string;
   required: boolean;
@@ -216,12 +216,17 @@ function table(list: readonly Row[]): string {
   return lines.join("\n");
 }
 
+/** Every `.lgtmoose.yaml` key, as the page lists them. */
+export function repoConfigRows(): Row[] {
+  const repo = jsonSchemas()["lgtmoose.repo.schema.json"];
+  if (repo === undefined) throw new Error("the repository config's schema is missing");
+  return rows(repo, "", true);
+}
+
 /** The whole page. Deterministic: the same schemas give the same text. */
 export function configReferenceMarkdown(): string {
-  const schemas = jsonSchemas();
-  const deploy = schemas["lgtmoose.config.schema.json"];
-  const repo = schemas["lgtmoose.repo.schema.json"];
-  if (deploy === undefined || repo === undefined) throw new Error("a config schema is missing");
+  const deploy = jsonSchemas()["lgtmoose.config.schema.json"];
+  if (deploy === undefined) throw new Error("the deployment config's schema is missing");
   return `${[
     "<!-- Generated from packages/config by `pnpm --filter @lgtmoose/config docs`. Don't edit by hand. -->",
     "",
@@ -253,6 +258,6 @@ export function configReferenceMarkdown(): string {
     "",
     "`!(docs)`, with parentheses, is different: a pattern for a name other than `docs`. Take care with it before a `/`: outside `conventions`, `infra/!(docs)/**` also leaves out folders whose names only start with `docs`, such as `infra/docs2`.",
     "",
-    table(rows(repo, "", true)),
+    table(repoConfigRows()),
   ].join("\n")}\n`;
 }

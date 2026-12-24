@@ -1,10 +1,12 @@
 import { lstat } from "node:fs/promises";
 import { isAbsolute, join, normalize, sep } from "node:path";
 import {
+  describeUsedSettings,
   parseRepoConfigYaml,
   VERIFY_APP_NAME,
   VERIFY_APPS_LIMITS,
   type RepoConfig,
+  type SettingDescription,
 } from "@lgtmoose/config";
 import {
   bootstrapOutputSchema,
@@ -147,7 +149,12 @@ import {
   type ReviewerMiss,
 } from "./other-reviewers.js";
 import { relatedCodeByBatch } from "./related-code.js";
-import { REPO_CONFIG_PATH, checkChangedConfig, configFindingProblems } from "./config-check.js";
+import {
+  MAX_CHECKED_CONFIG,
+  REPO_CONFIG_PATH,
+  checkChangedConfig,
+  configFindingProblems,
+} from "./config-check.js";
 import {
   detectSecrets,
   isDetectorFinding,
@@ -989,6 +996,31 @@ async function baseConfig(
   return parseRepoConfigYaml(content?.toString("utf8"), options);
 }
 
+/**
+ * What the settings `.lgtmoose.yaml` uses at any of these commits mean (NIC-2333), for the
+ * reviewer and the recheck: our own descriptions, nothing from the file. A copy that's missing,
+ * over `MAX_CHECKED_CONFIG` bytes or can't be read adds none. Never fails.
+ */
+export async function repoSettingsAt(
+  repo: Repo,
+  commits: readonly string[],
+): Promise<SettingDescription[]> {
+  const texts = new Map<string, string>();
+  for (const commit of new Set(commits)) {
+    try {
+      const blob = await blobAt(repo, commit, REPO_CONFIG_PATH);
+      if (blob === undefined || texts.has(blob)) continue;
+      // Its size first, so a huge one is never read into memory.
+      const size = Number((await repo.git(["cat-file", "-s", blob])).trim());
+      if (!(size <= MAX_CHECKED_CONFIG)) continue;
+      texts.set(blob, (await repo.readBlobs([blob])).get(blob)?.toString("utf8") ?? "");
+    } catch {
+      // Its settings go undescribed; the review goes on.
+    }
+  }
+  return describeUsedSettings([...texts.values()]);
+}
+
 /** The root `.gitattributes` from the base commit (NIC-1201), for `linguist-generated`. */
 async function baseGitattributes(repo: Repo, baseSha: string): Promise<GeneratedAttribute> {
   const blob = await blobAt(repo, baseSha, ".gitattributes");
@@ -1654,12 +1686,19 @@ export async function prepareReview(
     for (const path of directory.copies) copies.add(path);
     keepDirectoryFiles(directory.files);
     const learnings = await batchLearnings(deps, reviewBatch);
+    // The keys at head, and those at the merge base for what the diff removes.
+    const repoSettings = todo.some(
+      ({ file }) => file.path === REPO_CONFIG_PATH || file.oldPath === REPO_CONFIG_PATH,
+    )
+      ? await repoSettingsAt(repo, [pr.headSha, diff.mergeBase])
+      : [];
     const { system, shared, prompt } = buildReviewerParts({
       ...context,
       directoryConventions: directory.files,
       scopedConventions: scopedConventionsFor(conventions.scoped, todoPaths),
       comments: commentsForBatch(generalComments, inlineComments, reviewBatch),
       ...(learnings.length === 0 ? {} : { learnings }),
+      ...(repoSettings.length === 0 ? {} : { repoSettings }),
       batch: reviewBatch,
     });
     reviewerSystem = system;

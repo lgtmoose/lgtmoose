@@ -10,6 +10,7 @@ export {
   finishReview,
   outsideDiffCandidate,
   prepareReview,
+  repoSettingsAt,
   mustReadOf,
   namesPath,
   runBatch,

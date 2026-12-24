@@ -1868,6 +1868,36 @@ describe("prepareReview and finishReview with earlier runs", () => {
       return { prepared, report: await finishReview(repo, prepared, outcomes, headSha, options) };
     }
 
+    it("tells the reviewer what the settings it uses or drops mean (NIC-2333)", async () => {
+      // The base sets labels.changes, which this copy drops. It's also invalid.
+      const { prepared } = await review("registries: [github.com]\ngaet: LEAK\n");
+      const [job, ...others] = prepared.jobs;
+      expect(others).toEqual([]);
+      const prompt = job?.prompt ?? "";
+      const trusted = prompt.replace(/<untrusted [^>]*>\n[\s\S]*?<\/untrusted>/g, "");
+      expect(trusted).toContain("- `registries`: ");
+      expect(trusted).toContain("- `labels.changes`: ");
+      expect(trusted).not.toContain("- `gate");
+      expect(trusted).not.toMatch(/gaet|LEAK/);
+      expect(prepared.reviewerSystem).not.toContain("# Settings in");
+    });
+
+    it("says nothing of them when it's unchanged, too long or in another folder (NIC-2333)", async () => {
+      const base = "labels:\n  changes: needs-work\n";
+      const prompts = async (yaml: string, more: Record<string, string> = {}) => {
+        if (Object.keys(more).length > 0) await commit(more, "more");
+        const { prepared } = await review(yaml);
+        return prepared.jobs.map((job) => job.prompt ?? "").join("\n");
+      };
+      expect(await prompts(base, { "sub/.lgtmoose.yaml": "skip: []\n" })).not.toContain(
+        "# Settings in",
+      );
+      // Past the size limit, only the base's copy is read.
+      const long = await prompts(`skip: []\n#${"x".repeat(64 * 1024)}\n`);
+      expect(long).toContain("- `labels.changes`: ");
+      expect(long).not.toContain("- `skip`: ");
+    });
+
     it("raises one should-fix finding on an invalid copy, and applies none of it", async () => {
       const { prepared, report } = await review(
         "labels:\n  changes: needs-work\ngaet:\n  approve: false\nreview:\n  trigger: 7\n",
