@@ -52,8 +52,8 @@ function deps(
     followUps?: boolean;
     /** The follow-ups channel was seen private before and is public now (NIC-1996). */
     madePublic?: boolean;
-    /** Turns a worker could start or recover. */
-    startable?: number;
+    /** A turn's worker crashed on its last attempt, and nobody has been told. */
+    untold?: boolean;
     /** Header posts Slack rate-limits before one goes through. */
     rateLimited?: number;
   } = {},
@@ -74,8 +74,8 @@ function deps(
       if (options.stalled === "unreadable") throw new Error("db down");
       return { rows: [{ stalled: options.stalled === true }], rowCount: 1 };
     }
-    if (text.includes("as startable")) {
-      return { rows: [{ startable: String(options.startable ?? 0) }], rowCount: 1 };
+    if (text.includes("as untold")) {
+      return { rows: [{ untold: options.untold === true }], rowCount: 1 };
     }
     if (text.includes("routine_id = $1")) {
       return { rows: [{ period: "2027-01", spent: options.spentUsd ?? null }], rowCount: 1 };
@@ -284,8 +284,8 @@ describe("the routine scheduler Lambda (NIC-1961)", () => {
     expect(d.wakes()).toBe(1);
   });
 
-  it("wakes a worker for a turn left waiting, as after its worker crashed (NIC-2248)", async () => {
-    const d = deps({ due: false, startable: 1 });
+  it("wakes a worker to tell the asker of a turn whose worker crashed for the last time (NIC-2248)", async () => {
+    const d = deps({ due: false, untold: true });
     await createRoutineHandler(d.deps)();
     expect(d.wakes()).toBe(1);
   });
@@ -295,7 +295,7 @@ describe("the routine scheduler Lambda (NIC-1961)", () => {
     const d = deps({ stalled: "unreadable" });
     await expect(createRoutineHandler(d.deps)()).resolves.toMatchObject({ started: 1 });
     expect(error).toHaveBeenCalledWith(
-      "coworker: couldn't check for work left waiting",
+      "coworker: couldn't check for work a crashed worker left",
       expect.anything(),
     );
     error.mockRestore();

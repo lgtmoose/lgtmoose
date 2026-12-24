@@ -64,8 +64,8 @@ export interface RoutineDeps extends DeployedDeps {
  * the kill switch and channel switches, Slack for the headers, and the turn queue. It reads the
  * database and chat secrets before it claims anything, so a secret it can't read or use throws
  * and claims nothing; the next minute's run tries again. A routine already claimed isn't run
- * twice. Before the routines, it wakes a worker when a turn or an approved write is left waiting
- * (NIC-2067, NIC-2248, `wakeForLeftWork`). A pass in which any run couldn't start throws after the others have started, so the
+ * twice. Before the routines, it wakes a worker when a crashed worker left an approved write
+ * or a person who hasn't been told (NIC-2067, NIC-2248, `wakeForLeftWork`). A pass in which any run couldn't start throws after the others have started, so the
  * function's error alarm fires. After the routines, it sends ambient follow-ups (NIC-1982,
  * `sendFollowUps`); one that fails is logged and never fails the pass. Each run opens and closes its own pool.
  */
@@ -188,28 +188,28 @@ export function createRoutineHandler(deps: RoutineDeps) {
 }
 
 /**
- * Wakes a worker when there is work and maybe nothing else would start it:
- * - An approved write whose worker died after it claimed it (NIC-2067).
- * - A turn a worker could start or recover (`startable`, NIC-2248). On AWS a turn whose worker
- *   died on every try has no wake-up left, and its person is told only once a worker looks; one
- *   that failed before its first message would wait for the queue to deliver its wake-up again.
+ * Wakes a worker for what a crashed one left and nothing else would pick up:
+ * - An approved write it had claimed (NIC-2067).
+ * - A turn it crashed on for the last time (`untold`, NIC-2248). On AWS that turn has no wake-up
+ *   left, and its asker is told only once a worker looks at the queue. A turn with attempts left is
+ *   retried by its own wake-up, so retries stay as far apart as SQS sends it again.
  *
- * A worker woken for nothing finds nothing and ends. A failure is logged and the next minute's pass
+ * A failure is logged and the next minute's pass
  * tries again, so it never keeps the routines from running.
  */
 async function wakeForLeftWork(
   pool: pg.Pool,
-  queue: Pick<ReturnType<typeof createTurnQueue>, "startable">,
+  queue: Pick<ReturnType<typeof createTurnQueue>, "untold">,
   deps: RoutineDeps,
 ): Promise<void> {
   try {
-    const [stalled, startable] = await Promise.all([
+    const [stalled, untold] = await Promise.all([
       createActionRuns(pool).stalled(deps.now()),
-      queue.startable(),
+      queue.untold(),
     ]);
-    if (stalled || startable > 0) await deps.wake();
+    if (stalled || untold) await deps.wake();
   } catch (error) {
-    console.error("coworker: couldn't check for work left waiting", errorText(error));
+    console.error("coworker: couldn't check for work a crashed worker left", errorText(error));
   }
 }
 

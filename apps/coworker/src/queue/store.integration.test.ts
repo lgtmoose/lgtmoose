@@ -274,6 +274,23 @@ describe.skipIf(adminUrl === undefined)("the turn queue on Postgres", () => {
     expect(await queue.startable()).toBe(1);
   });
 
+  it("says when a turn's worker crashed on its last attempt, until a look returns it (NIC-2248)", async () => {
+    await queue.enqueue(turn("m1", 0), "Ev1");
+    const crash = async () => {
+      expect((await queue.schedule()).started).toHaveLength(1);
+      expect(await queue.untold()).toBe(false);
+      await pool.query("update coworker_turn_jobs set lease_until = now() - interval '1 second'");
+    };
+    for (let attempt = 1; attempt < options.maxAttempts; attempt += 1) {
+      await crash();
+      expect(await queue.untold()).toBe(false);
+    }
+    await crash();
+    expect(await queue.untold()).toBe(true);
+    expect((await queue.schedule()).crashed).toHaveLength(1);
+    expect(await queue.untold()).toBe(false);
+  });
+
   it("counts, starts and shows a routine's run as it does a turn (NIC-1959)", async () => {
     const run = {
       ...turn("h1", 1, { threadId: "h1" }),
