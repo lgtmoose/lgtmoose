@@ -184,7 +184,7 @@
         },
         "on_push": {
           "default": "auto",
-          "description": "After a PR's first review. auto: each push is reviewed again. manual: only the label (being added again) or @lgtmoose review reviews it again.",
+          "description": "After a PR's first review. auto: each push is reviewed again. manual: only the label (being added again) or @lgtmoose review reviews it again, not a push, marking it ready for review or reopening it.",
           "type": "string",
           "enum": [
             "auto",
@@ -244,7 +244,7 @@
           "maximum": 1440
         },
         "auto_pause_after": {
-          "description": "After this many finished automatic reviews of a pull request, a later push or marking it ready for review waits. A review a newer push stopped doesn't count, nor does a run that only answers a reply or an explain. Unset never pauses. @lgtmoose review, full review and resume start the count over.",
+          "description": "After this many finished automatic reviews of a pull request, a later push, marking it ready for review or reopening it waits. A review a newer push stopped doesn't count, nor does a run that only answers a reply or an explain. Unset never pauses. @lgtmoose review, full review and resume start the count over.",
           "type": "integer",
           "minimum": 1,
           "maximum": 50

@@ -311,24 +311,34 @@ describe("waitingCheckRun", () => {
     expect(reviewGate(limited, { ...push, requested: "full_review" }, none, true, 5)).toEqual({
       review: true,
     });
-    expect(reviewGate(limited, opened, none, false, 2)).toEqual({ review: true });
   });
 
-  it("pauses a PR marked ready for review as it does a push, not a reopened one (NIC-2277)", () => {
+  it("holds a PR marked ready or reopened as it does a push (NIC-2277, NIC-2340)", () => {
     const limited = settings({ auto_pause_after: 2 });
-    const ready = { kind: "pr_ready" as const };
-    // Opened as a draft: nothing is counted yet, so its first ready is reviewed.
-    expect(reviewGate(limited, ready, none, false, 0)).toEqual({ review: true });
-    expect(reviewGate(limited, ready, none, true, 1)).toEqual({ review: true });
-    expect(reviewGate(limited, ready, none, true, 2)).toEqual(
-      reviewGate(limited, push, none, true, 2),
-    );
-    expect(reviewGate(limited, ready, none, true, 2)).toMatchObject({ review: false });
-    expect(reviewGate(limited, opened, none, true, 2)).toEqual({ review: true });
-    // `on_push: manual` still holds only pushes.
-    expect(reviewGate(settings({ on_push: "manual" }), ready, none, true)).toEqual({
-      review: true,
-    });
+    const manual = settings({ on_push: "manual" });
+    const labelManual = settings({ trigger: "label", on_push: "manual" });
+    // A reopened PR is an opened one here.
+    for (const job of [{ kind: "pr_ready" as const, actor: "dev" }, opened]) {
+      // The first review: nothing is counted, and nothing was reviewed.
+      expect(reviewGate(limited, job, none, false, 0)).toEqual({ review: true });
+      expect(reviewGate(manual, job, none, false)).toEqual({ review: true });
+      expect(reviewGate(labelManual, job, withLabel, false)).toEqual({ review: true });
+      // Below the limit.
+      expect(reviewGate(limited, job, none, true, 1)).toEqual({ review: true });
+      for (const [review, pr] of [
+        [limited, none],
+        [manual, none],
+        [labelManual, withLabel],
+      ] as const) {
+        const held = reviewGate(review, job, pr, true, 2);
+        expect(held).toMatchObject({ review: false, waiting: true });
+        expect(held).toEqual(reviewGate(review, push, pr, true, 2));
+        // One that carries a review someone asked for, or decides again on a reviewed head.
+        expect(reviewGate(review, { ...job, requested: "review" }, pr, true, 2)).toEqual({
+          review: true,
+        });
+      }
+    }
   });
 
   it("says how many automatic reviews ran and how to continue", () => {

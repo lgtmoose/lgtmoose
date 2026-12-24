@@ -1271,27 +1271,39 @@ describe("prepare", () => {
       expect(asked.runs.pause.head).toBeUndefined();
     });
 
-    it("pauses a PR marked ready again as a push, with a check that holds the merge (NIC-2277)", async () => {
-      const config = "review:\n  auto_pause_after: 2\n";
-      const ready = { ...push, kind: "pr_ready" as const };
-      const checks = [];
-      for (const job of [push, ready]) {
-        const h = harness({ config });
-        h.runs.pause.reviews = 2;
-        expect(await prepare(h.deps, job, EXECUTION, SETTINGS)).toMatchObject({ superseded: true });
-        expect(h.runs.runs.get(RUN_ID)).toMatchObject({ turnedAway: "trigger" });
-        expect(h.clones.count).toBe(0);
-        checks.push(shadowRecords(h.objects, "check-run"));
-      }
-      expect(checks[1]).toEqual(checks[0]);
-      expect(checks[1]).toMatchObject([{ conclusion: "action_required", head_sha: headSha }]);
+    it.each([
+      ["auto_pause_after", "review:\n  auto_pause_after: 2\n"],
+      ["on_push: manual", "review:\n  on_push: manual\n"],
+    ])(
+      "holds a PR marked ready again or reopened as a push, with a check that holds the merge, under %s (NIC-2277, NIC-2340)",
+      async (_, config) => {
+        const checks = [];
+        // A PR closed, pushed to and reopened is `pr_opened`, like a new one.
+        for (const kind of ["pr_updated", "pr_ready", "pr_opened"] as const) {
+          const job = { ...push, kind };
+          const h = harness({ config });
+          h.runs.pause.reviews = 2;
+          h.runs.pr.lastReviewedSha = "a".repeat(40);
+          expect(await prepare(h.deps, job, EXECUTION, SETTINGS)).toMatchObject({
+            superseded: true,
+          });
+          expect(h.runs.runs.get(RUN_ID)).toMatchObject({ turnedAway: "trigger" });
+          expect(h.clones.count).toBe(0);
+          checks.push(shadowRecords(h.objects, "check-run"));
 
-      // Opened as a draft, a PR has no review counted when it's first marked ready.
-      const first = harness({ config });
-      expect(await prepare(first.deps, ready, EXECUTION, SETTINGS)).toMatchObject({
-        superseded: false,
-      });
-    });
+          // Opened, opened as a draft and marked ready, or found by the reconciler: no review
+          // finished yet, so this is the first.
+          const first = harness({ config });
+          expect(await prepare(first.deps, job, EXECUTION, SETTINGS)).toMatchObject({
+            superseded: false,
+          });
+        }
+        const [pushed, ready, reopened] = checks;
+        expect(pushed).toMatchObject([{ conclusion: "action_required", head_sha: headSha }]);
+        expect(ready).toEqual(pushed);
+        expect(reopened).toEqual(pushed);
+      },
+    );
 
     it("leaves the run CI releases out of the count, and not a push of the same commit", async () => {
       const config = "review:\n  auto_pause_after: 2\n";

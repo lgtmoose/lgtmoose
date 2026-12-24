@@ -17,7 +17,8 @@ import type { WorkflowJob } from "./job.js";
  *   ignored: nothing is posted.
  * - An open, ready or push run follows `review.trigger`: `auto` reviews, `label` reviews while
  *   the PR carries the label, `command` never does. After the PR's first review,
- *   `review.on_push: manual` waits for the label (added again) or a command.
+ *   `review.on_push: manual` waits for the label (added again) or a command, and past
+ *   `review.auto_pause_after` all three wait for a command.
  * - A run that waits says so in the check run, so people know how to start a review.
  */
 
@@ -138,11 +139,12 @@ export function reviewGate(
 
   // A push or open by a bot in the deployment's `autoReviewBots` counts like anyone's; any other
   // bot's never got here.
-  const push = job.kind === "pr_updated";
-  // Marking ready too, or a PR pushed to as a draft and marked ready again would never pause
-  // (NIC-2277). Opening and reopening don't wait.
+  // Marking ready and reopening (`pr_opened`, as a new PR is) are held as a push is, or one made
+  // while the PR was a draft or closed would get past both limits (NIC-2277, NIC-2340). A PR's
+  // first review isn't: nothing is counted and nothing was reviewed before it.
+  const held = job.kind === "pr_updated" || job.kind === "pr_ready" || job.kind === "pr_opened";
   const pausedAfter =
-    (push || job.kind === "pr_ready") &&
+    held &&
     settings.auto_pause_after !== undefined &&
     automaticReviews >= settings.auto_pause_after;
   if (pausedAfter) {
@@ -152,7 +154,7 @@ export function reviewGate(
       waiting: true,
     };
   }
-  const manualAgain = settings.on_push === "manual" && reviewedBefore && push;
+  const manualAgain = settings.on_push === "manual" && reviewedBefore && held;
   switch (settings.trigger) {
     case "auto":
       return manualAgain
