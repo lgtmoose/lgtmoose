@@ -67,7 +67,7 @@ export interface SchedulerResult {
 
 /** The header a routine's run answers under, in its channel. */
 export function routineHeaderText(routine: Routine): string {
-  return `*Routine ${String(routine.id)}*: \`${routine.schedule}\` in ${routine.timeZone}. Its answer follows in this thread.`;
+  return `*Routine ${String(routine.id)}*: \`${routine.schedule}\` in ${routine.timeZone}. I answer in this thread, or by DM to whoever added it when not everyone here may read what I looked up.`;
 }
 
 /**

@@ -130,6 +130,7 @@ export function routineAddedText(
   return (
     `Added routine ${String(id)}: \`${schedule}\` in ${timeZone}, first at ${localTime(next, timeZone)}. ` +
     "Each run asks me the prompt here, with your rights as they are then, and only while I'm on and not paused here. " +
+    "When a run looks something up with a tool, its answer goes to you by DM, unless only you can read this channel. " +
     `${cost} ` +
     `${FIRST_RUN_TEXT} ` +
     `Delete it with \`/coworker routine delete ${String(id)}\`.`

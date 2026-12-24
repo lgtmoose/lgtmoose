@@ -319,6 +319,12 @@ describe("the routine scheduler (NIC-1961)", () => {
 });
 
 describe("routineIdOfHeader (NIC-1960)", () => {
+  it("says that an answer may go by DM, and to whom (NIC-2334)", () => {
+    const header = routineHeaderText(due(42));
+    expect(header).toContain("or by DM to whoever added it");
+    expect(header).not.toContain("answer follows");
+  });
+
   it("reads the routine a header names, and nothing else", () => {
     expect(routineIdOfHeader(routineHeaderText(due(42)))).toBe(42);
     expect(routineIdOfHeader("Routine 42: hello")).toBeUndefined();
