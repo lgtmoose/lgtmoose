@@ -128,7 +128,7 @@ const EndpointSecretSchema = z.object({
 const BotTokenSchema = z.object({ slack: z.object({ botToken: z.string().min(1) }) });
 
 /** The bot's own user id, for the home workspace `/coworker connect` checks people against. */
-const BotUserSchema = z.object({ slack: z.object({ botUserId: BotUserIdSchema }) });
+const BotUserSchema = z.object({ slack: z.object({ botUserId: z.string().min(1) }) });
 
 /** How long one Slack request from the chat endpoint may take, within Slack's three seconds. */
 export const CONNECT_SLACK_TIMEOUT_MS = 1000;
@@ -499,6 +499,13 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
     ),
   );
   const botUserId = readBotUserId(chatValue);
+  // Only logged and refused by `/coworker people`: revoking a leaver's sign-ins doesn't need it.
+  const isUserId = BotUserIdSchema.safeParse(botUserId).success;
+  if (botUserId !== undefined && !isUserId) {
+    console.error(
+      "coworker: the chat secret's slack.botUserId isn't a Slack user id (U…), so commands that look people up fail",
+    );
+  }
   const canConnect =
     client !== undefined &&
     botToken !== undefined &&
@@ -580,7 +587,7 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
     },
     // `/coworker people` (NIC-2056).
     people:
-      homeCall === undefined || botUserId === undefined
+      homeCall === undefined || botUserId === undefined || !isUserId
         ? undefined
         : (words, adminId) =>
             peopleCommand(
@@ -905,7 +912,7 @@ function readBotToken(chatValue: string): string | undefined {
   return parsed.success ? parsed.data.slack.botToken : undefined;
 }
 
-/** The bot's own user id from the chat secret, or undefined when it holds no user id. */
+/** The bot's own user id from the chat secret, or undefined when it has none. */
 function readBotUserId(chatValue: string): string | undefined {
   let json: unknown;
   try {

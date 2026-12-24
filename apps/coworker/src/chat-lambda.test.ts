@@ -990,9 +990,15 @@ describe("createChatHandler", () => {
         env: { ...ready.env, COWORKER_CONFIG: env.COWORKER_CONFIG },
         fetch: slackUsers,
       });
-      expect(text(await handle(command("people add <@U0ANA|ana>", "U0ADMIN")))).toContain(
-        "my bot user id (`U…`)",
-      );
+      const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      try {
+        expect(text(await handle(command("people add <@U0ANA|ana>", "U0ADMIN")))).toContain(
+          "my bot user id (`U…`)",
+        );
+        expect(error.mock.calls).toEqual([[expect.stringContaining("slack.botUserId")]]);
+      } finally {
+        error.mockRestore();
+      }
     });
 
     it("replies with a link to its own connect page, which starts the sign-in with Slack", async () => {
@@ -1072,6 +1078,29 @@ describe("createChatHandler", () => {
       );
       // Nothing is left: a second disconnect says so, or gives the refusal.
       expect(text(await handle(command("disconnect notion")))).not.toContain("Disconnected");
+    });
+
+    it("revokes a deactivated account's sign-ins with a wrong kind of bot user id too (NIC-2339)", async () => {
+      const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const chat = ready.secrets["arn:chat"].replace("UBOT", "B0123ABC");
+      const revokes: unknown[] = [];
+      const handle = createChatHandler({
+        ...deps({ ...ready.secrets, "arn:chat": chat }).all,
+        env: ready.env,
+        fetch: async (_url, init) => {
+          revokes.push(init?.body instanceof URLSearchParams ? init.body.get("token") : undefined);
+          return new Response(null, { status: 200 });
+        },
+      });
+      try {
+        const event = { type: "user_change", user: { id: "U0ANA", deleted: true } };
+        const body = { type: "event_callback", team_id: "T1", event_id: "Ev9", event };
+        expect(await handle(request(body))).toMatchObject({ statusCode: 200 });
+      } finally {
+        error.mockRestore();
+      }
+      expect(revokes).toHaveLength(2);
+      expect(revokes).toEqual(expect.arrayContaining(["at-ana", "rt-ana"]));
     });
 
     it("revokes a deactivated account's sign-ins at their sources, and still acknowledges a revoke that fails (NIC-1919)", async () => {
