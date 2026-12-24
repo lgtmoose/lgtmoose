@@ -49,6 +49,6 @@ function keyOf(personId: string, source: string): string {
   return `${personId}\n${source}`;
 }
 
-function digest(accessToken: string): string {
+export function digest(accessToken: string): string {
   return createHash("sha256").update(accessToken).digest("hex");
 }
