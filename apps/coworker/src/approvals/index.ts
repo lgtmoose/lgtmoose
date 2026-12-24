@@ -38,7 +38,7 @@ export {
 } from "./runs.js";
 export {
   canonicalJson,
-  CUT_MARKER,
+  fitsCard,
   MAX_SUMMARY_CHARS,
   RUNS_AS_BOT,
   summarizeCall,

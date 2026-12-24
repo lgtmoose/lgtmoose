@@ -1,10 +1,16 @@
 import type { ActionSummary } from "../contracts/index.js";
 
-/** The most characters a summary keeps of one string; a longer one is cut and marked. */
-export const MAX_SUMMARY_CHARS = 500;
+/**
+ * The most characters a held write's consequences may have in all. The gateway holds no longer one:
+ * its card shows every argument whole, so a person never approves text they can't see (NIC-2259).
+ */
+export const MAX_SUMMARY_CHARS = 12_000;
 
-/** What ends a string the summary cut. */
-export const CUT_MARKER = "… (cut)";
+/** Whether a card can show the summary whole. */
+export function fitsCard(summary: ActionSummary): boolean {
+  const chars = summary.consequences.reduce((sum, line) => sum + Array.from(line).length, 0);
+  return chars <= MAX_SUMMARY_CHARS;
+}
 
 /** The one consequence every held write has in this version. */
 export const RUNS_AS_BOT = "Once approved, it runs as the coworker's bot account.";
@@ -14,7 +20,8 @@ export const RUNS_AS_BOT = "Once approved, it runs as the coworker's bot account
  * rows, and as consequences the fixed line that it runs as the coworker's bot account, then one
  * line per top-level argument, "Sends <key>: <value>" (a string as it is, any other value as
  * JSON). Line breaks show as `⏎`, so no value can draw a line that looks like another argument's
- * (NIC-2177), and invisible characters as `[U+202E]` and the like (NIC-2180). The arguments aren't
+ * (NIC-2177), and invisible characters as `[U+202E]` and the like (NIC-2180). Nothing is cut:
+ * `fitsCard` says whether it is short enough to show. The arguments aren't
  * rows: a row's `before` is the field's current value, which this version doesn't read, and a row
  * without one would show an overwrite as a new field. Every write counts as destructive, because no
  * contract carries the source's hint.
@@ -26,11 +33,13 @@ export function summarizeCall(
   args: Readonly<Record<string, unknown>>,
 ): ActionSummary {
   return {
-    title: `Run ${cut(tool)}`,
+    title: `Run ${oneLine(tool)}`,
     rows: [],
     consequences: [
       RUNS_AS_BOT,
-      ...Object.entries(args).map(([key, value]) => `Sends ${cut(key)}: ${cut(asText(value))}`),
+      ...Object.entries(args).map(
+        ([key, value]) => `Sends ${oneLine(key)}: ${oneLine(asText(value))}`,
+      ),
     ],
     destructive: true,
   };
@@ -68,16 +77,9 @@ function visible(text: string): string {
   );
 }
 
-/**
- * One line of text, with nothing hidden in it. Cut by code points, so a cut never splits a
- * surrogate pair.
- */
-function cut(text: string): string {
-  const line = visible(text.replace(LINE_BREAK, " ⏎ "));
-  const chars = Array.from(line);
-  return chars.length <= MAX_SUMMARY_CHARS
-    ? line
-    : chars.slice(0, MAX_SUMMARY_CHARS).join("") + CUT_MARKER;
+/** One line of text, with nothing hidden in it. */
+function oneLine(text: string): string {
+  return visible(text.replace(LINE_BREAK, " ⏎ "));
 }
 
 /**

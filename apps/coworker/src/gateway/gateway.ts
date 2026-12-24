@@ -1,6 +1,8 @@
 import { Validator, type OutputUnit, type SchemaDraft } from "@cfworker/json-schema";
 
 import {
+  fitsCard,
+  MAX_SUMMARY_CHARS,
   SourceWriteLimitError,
   summarizeCall,
   type HeldAction,
@@ -418,6 +420,13 @@ async function holdWrite(
     // A write runs only once a person approves it; this version never runs one.
     return refuse("tool-not-allowed", `The write ${tool} isn't allowed without an approval.`);
   }
+  const summary = summarizeCall(tool, args);
+  if (!fitsCard(summary)) {
+    return refuse(
+      "invalid-arguments",
+      `The write ${tool} is too long to show the asker whole for approval: all its arguments together may have about ${String(MAX_SUMMARY_CHARS)} characters. Nothing was sent or held. Shorten it, or tell the asker it is too long.`,
+    );
+  }
   let held: HeldAction;
   try {
     held = await writes.actions.hold({
@@ -427,7 +436,7 @@ async function holdWrite(
       ...(run.place === undefined ? {} : { place: run.place }),
       tool,
       args,
-      summary: summarizeCall(tool, args),
+      summary,
       approvers: decision.approvers,
       createdAt,
       expiresAt: new Date(createdAt.getTime() + writes.approvalMinutes * 60_000),

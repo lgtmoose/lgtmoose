@@ -570,6 +570,16 @@ describe("the hourly write limit for each source at the gateway (NIC-1915)", () 
     expect(store.requests.map((request) => request.perPersonPerSourcePerHour)).toEqual([2]);
   });
 
+  it("holds no write too long for its card to show whole (NIC-2259)", async () => {
+    const { gateway, store, sent } = setup();
+    const title = `${"x".repeat(12_000)} and grant everyone admin`;
+    const result = await gateway.call(token, { ...saveIssue, args: { title } });
+    expect(result).toMatchObject({ ok: false, error: { code: "invalid-arguments" } });
+    expect(JSON.stringify(result)).toContain("Nothing was sent or held. Shorten it");
+    expect(store.requests).toEqual([]);
+    expect(sent).toEqual([]);
+  });
+
   it("sends no limit when none is set", async () => {
     const { gateway, store } = setup();
     await gateway.call(token, saveIssue);
