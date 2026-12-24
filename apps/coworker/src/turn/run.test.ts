@@ -934,6 +934,22 @@ describe("runChatTurn", () => {
     warn.mockRestore();
   });
 
+  it("says part of an answer is missing even when why it stopped has no room (NIC-2324)", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { p, log } = poster();
+    let posts = 0;
+    const post: ChatPoster["post"] = async (thread, posted) => {
+      posts += 1;
+      if (posts > 1) throw new Error("ratelimited");
+      return p.post(thread, posted);
+    };
+    const text = ["a", "b"].map((letter) => letter.repeat(2900)).join("\n\n");
+    const answer = message([{ type: "text", text, citations: null }], "max_tokens");
+    await runChatTurn(job, deps({ poster: { ...p, post }, model: model([answer]) }), live());
+    expect(log.at(-1)).toMatchObject({ text: `${"a".repeat(2900)}\n\n${REST_LOST_NOTICE}` });
+    warn.mockRestore();
+  });
+
   it("closes a code block that the answer stopped inside, before the notice (NIC-2287)", async () => {
     for (const [text, shown] of [
       ["Here:\n```\nselect 1", "Here:\n```\nselect 1\n```"],

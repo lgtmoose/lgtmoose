@@ -582,8 +582,10 @@ async function answer(
         // Slack limits new posts apart from updates, so the first part says it when it has room
         // (NIC-2153).
         console.warn("coworker: couldn't post that part of an answer may be missing");
-        const text = `${begun.text}\n\n${lost}`;
-        if (text.length <= MAX_REPLY_CHARS) {
+        const text = [lost, REST_LOST_NOTICE]
+          .map((notice) => `${begun?.text ?? ""}\n\n${notice}`)
+          .find((full) => full.length <= MAX_REPLY_CHARS);
+        if (text !== undefined) {
           const first = wrap(text, { ...context, audience }, "thread-reply");
           await deps.poster.update(job.channelId, workingId, first).catch(() => undefined);
         }
