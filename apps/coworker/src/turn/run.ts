@@ -501,7 +501,7 @@ async function answer(
   let dmBegun = false;
   try {
     const notice = statusNotice(outcome.status);
-    const text = [outcome.text, notice]
+    const text = [notice === undefined ? outcome.text : closeCode(outcome.text), notice]
       .filter((part) => part !== undefined && part !== "")
       .join("\n\n");
     // A turn that wrote nothing has only the notice or the empty reply, both fixed text that holds
@@ -550,6 +550,11 @@ async function answer(
     return fail("deliver", error);
   }
   return { kind: "answered", status: outcome.status, delivery: plan.kind };
+}
+
+/** The text with a code block it stops inside closed, so what follows isn't code (NIC-2287). */
+function closeCode(text: string): string {
+  return text.split("```").length % 2 === 0 ? `${text}\n\`\`\`` : text;
 }
 
 /** The person is told only that something went wrong, so the log says what (NIC-2226). */

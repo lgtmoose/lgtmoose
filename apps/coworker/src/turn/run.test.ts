@@ -866,6 +866,20 @@ describe("runChatTurn", () => {
     warn.mockRestore();
   });
 
+  it("closes a code block that the answer stopped inside, before the notice (NIC-2287)", async () => {
+    for (const [text, shown] of [
+      ["Here:\n```\nselect 1", "Here:\n```\nselect 1\n```"],
+      ["Here:\n```\nselect 1\n```\nThen", "Here:\n```\nselect 1\n```\nThen"],
+    ] as const) {
+      const { p, log } = poster();
+      const answer = message([{ type: "text", text, citations: null }], "max_tokens");
+      await runChatTurn(job, deps({ poster: p, model: model([answer]) }), live());
+      expect(log.at(-1)).toMatchObject({
+        text: `${shown}\n\n_I stopped: the reply grew longer than one turn allows._`,
+      });
+    }
+  });
+
   it("says a stopped turn stopped, after the text it wrote", async () => {
     const { p, log } = poster();
     const controller = new AbortController();
