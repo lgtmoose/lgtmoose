@@ -459,14 +459,24 @@ async function answer(
   /**
    * Shows the outcome in place of the working message, or as a new one if that was deleted
    * (NIC-2182) or can't be updated for a rate limit, which Slack has apart for new messages
-   * (NIC-2283).
+   * (NIC-2283). In the second case the old one, whose Stop button does nothing by then, is deleted
+   * (NIC-2383).
    */
   const replaceWorking = async (message: SlackReply): Promise<void> => {
     try {
       await deps.poster.update(job.channelId, workingId, message);
     } catch (error) {
       if (!(error instanceof MessageGoneError || error instanceof UpdateLimitedError)) throw error;
+      const old = workingId;
       workingId = await deps.poster.post(where, message);
+      if (error instanceof UpdateLimitedError) {
+        await deps.poster.remove(job.channelId, old).catch((failure: unknown) => {
+          console.warn(
+            "coworker: couldn't delete a message that its answer replaced",
+            failureDetail(failure),
+          );
+        });
+      }
     }
   };
   const fail = async (stage: Stage, error: unknown): Promise<TurnResult> => {

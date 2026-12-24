@@ -822,7 +822,26 @@ describe("runChatTurn", () => {
         live(),
       );
       expect(result).toMatchObject({ kind: "answered", delivery: "thread" });
+      // The half-written one, whose Stop button does nothing by then, goes (NIC-2383).
+      expect(log.slice(1)).toEqual([
+        { kind: "post", text: "Sales are up 4%.", stop: false },
+        { kind: "remove", id: "m1" },
+      ]);
+    });
+
+    it("still answers when the half-written message can't be deleted (NIC-2383)", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const { gone, log } = deleted(new UpdateLimitedError());
+      const remove = vi.fn().mockRejectedValue(new Error("http_503"));
+      const result = await runChatTurn(
+        job,
+        deps({ poster: { ...gone, remove }, model: model([say("Sales are up 4%.")]) }),
+        live(),
+      );
+      expect(result).toMatchObject({ kind: "answered", delivery: "thread" });
       expect(log.slice(1)).toEqual([{ kind: "post", text: "Sales are up 4%.", stop: false }]);
+      expect(remove).toHaveBeenCalledOnce();
+      warn.mockRestore();
     });
 
     it("sends the DM even when the thread's notice can't be shown (NIC-2283)", async () => {
