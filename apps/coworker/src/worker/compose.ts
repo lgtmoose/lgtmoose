@@ -338,6 +338,7 @@ export function composeWorker(
         const routine = await routineStore.get(job.platform, job.workspaceId, id);
         return { name: user?.name, timeZone: routine?.timeZone };
       },
+      async (userId) => (await users.get(userId))?.name,
     );
   const turnDeps: TurnDeps = {
     paused: async () => (await pause.state()) !== undefined,
