@@ -63,8 +63,8 @@ export interface ScheduleResult {
    */
   readonly waiting: readonly string[];
   /**
-   * The questions among them whose asker should be told now that they wait (NIC-2355): other
-   * people's turns hold them up. Each is returned once, before its first start. Left out: a
+   * The questions among them whose asker should be told now that they wait (NIC-2355): for
+   * another person's turn in their thread, or for a place in the workspace. Each is returned once, before its first start. Left out: a
    * routine's run, and a follow-up to its asker's own running turn, which shows its progress.
    */
   readonly nowWaiting: readonly RunJob[];

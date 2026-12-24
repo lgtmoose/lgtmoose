@@ -641,9 +641,9 @@ async function tellCrashed(poster: ChatPoster, job: RunJob, leftover: Leftover):
   }
 }
 
-/** What an asker is told, alone, when their question has to wait for other people's (NIC-2355). */
+/** What an asker is told, alone, when their question has to wait for others (NIC-2355). */
 export const WAITING_TEXT =
-  "I got your question. I'm still working on someone else's, and I'll start on yours as soon as I can.";
+  "I got your question. I'm still working on others, and I'll start on yours as soon as I can.";
 
 /**
  * Tells the asker that their question waits (NIC-2355), in a message only they see, so nobody else

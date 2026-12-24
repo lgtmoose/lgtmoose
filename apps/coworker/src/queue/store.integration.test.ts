@@ -56,7 +56,7 @@ describe.skipIf(adminUrl === undefined)("the turn queue on Postgres", () => {
     queue = createTurnQueue(pool, options);
   });
 
-  it("returns a question that waits for other people's once, and never a routine's run or a follow-up to its asker's own turn (NIC-2355)", async () => {
+  it("returns a question that waits for others once, and never a routine's run or a follow-up to its asker's own turn (NIC-2355)", async () => {
     await queue.enqueue(turn("100.1", 1), "Ev1");
     expect((await queue.schedule()).nowWaiting).toEqual([]);
     const ben = turn("100.2", 2, { userId: "U-ben" });

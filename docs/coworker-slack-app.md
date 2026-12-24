@@ -98,7 +98,7 @@ Turn on the coworker first (`coworker.enabled`) and deploy. The coworker's stack
 
 ## What each part is for
 
-- **`chat:write`**: posting and updating the working message and the reply, and telling someone, alone, that their question waits for other people's.
+- **`chat:write`**: posting and updating the working message and the reply, and telling someone, alone, that their question waits for others.
 - **`channels:history`, `groups:history`, `im:history`, `mpim:history`**: reading the thread a question is in. With the first two, it also reads new messages in a channel where an admin turned on [follow-ups](coworker-privacy.md#follow-ups).
 - **`channels:read`, `groups:read`, `im:read`, `mpim:read`**: telling whether a channel is public, private, a DM or shared with another workspace, and who is in it.
 - **`users:read`, `users:read.email`**: who is asking, whether they're a guest, and their email, which matches them to a person.

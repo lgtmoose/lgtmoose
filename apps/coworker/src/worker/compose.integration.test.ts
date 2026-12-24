@@ -361,7 +361,7 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     );
   });
 
-  it("tells an asker once, alone, that their question waits for other people's (NIC-2355)", async () => {
+  it("tells an asker once, alone, that their question waits for others (NIC-2355)", async () => {
     await pool.query("truncate coworker_turn_jobs, coworker_turn_job_keys");
     const queue = createTurnQueue(pool, settings.queue);
     const slack = fakeSlack();
