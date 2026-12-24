@@ -4612,18 +4612,24 @@ describe("later runs", { timeout: 30_000 }, () => {
     });
 
     // NIC-2370: nothing waits on a reviewed commit, so a decline there decides again.
-    describe("a decline on a reviewed commit whose pushes wait for a trigger", () => {
+    describe("a decline on a reviewed commit", () => {
       const asked: WorkflowJob = { ...JOB, requested: "review", actor: "dev" };
       const declines = { kind: "declined" } as const;
       const lastCheck = (h: ReturnType<typeof harness>) =>
         shadowRecords(h.objects, "check-run").at(-1);
       const WAITS = { conclusion: "action_required", title: "Waiting for a trigger" };
       /** The PR reviewed at its head with `found`, and a maintainer's decline of the first. */
-      const reviewed = async (config: string, found: Finding[], author = "lead") => {
+      const reviewed = async (
+        config: string,
+        found: Finding[],
+        author = "lead",
+        setup: Setup = {},
+      ) => {
         const h = harness({
           commentIds: true,
           threads: () => [{ resolved: false, firstCommentId: 1000, id: "PRRT_1" }],
           config,
+          ...setup,
         });
         const first = await judgedRun(h, 1, declines, found, asked);
         // As if it was one the repository's trigger started, for `auto_pause_after`.
@@ -4714,6 +4720,163 @@ describe("later runs", { timeout: 30_000 }, () => {
         expect(waits.manifest.conversationOnly).toBe(true);
         expect(waits.posted).toMatchObject({ posted: false });
         expect(lastCheck(pushed)).toMatchObject({ ...WAITS, head_sha: headSha });
+      });
+
+      describe("while a CI job runs again, with wait_for_checks (NIC-2379)", () => {
+        const CI = "review:\n  wait_for_checks: [build]\n";
+        const CI_WAITS = { conclusion: "action_required", title: "Waiting for CI" };
+        const build = (status: string, conclusion?: string): HeadChecks => ({
+          runs: [{ name: "build", status, conclusion }],
+          statuses: [],
+        });
+        /** The PR reviewed once CI passed, a decline on it, and then CI at `now`. */
+        const rerun = async (now = build("in_progress")) => {
+          const ci = { now: build("completed", "success") };
+          const h = await reviewed(CI, [finding()], "lead", { checks: () => ci.now });
+          const waits = memoryChecksWaits();
+          h.deps.checksWaits = waits.store;
+          ci.now = now;
+          return { h, waits };
+        };
+
+        it.each([
+          ["running", build("in_progress")],
+          ["failed", build("completed", "failure")],
+        ])("decides again without waiting: %s", async (_name, now) => {
+          const { h, waits } = await rerun(now);
+          const checks = shadowRecords(h.objects, "check-run").length;
+          const { prepared, manifest, posted } = await judgedRun(h, 2, declines);
+          expect(h.findings.rows).toMatchObject([{ status: "declined" }]);
+          expect(posted).toMatchObject({ event: "APPROVE", complete: true });
+          expect(prepared.batches).toHaveLength(1);
+          expect(manifest).toMatchObject({ judgements: [{}], review: { jobs: [] } });
+          // The decision's check run only, and no wait that a finishing check would end.
+          expect(shadowRecords(h.objects, "check-run")).toHaveLength(checks + 1);
+          expect(lastCheck(h)).toMatchObject({ head_sha: headSha, conclusion: "success" });
+          expect(waits.row).toBeUndefined();
+        });
+
+        it("leaves the check alone for an explain", async () => {
+          const { h, waits } = await rerun();
+          const before = shadowRecords(h.objects, "check-run");
+          const explain: WorkflowJob = { ...JOB, requested: "explain" };
+          const { manifest, posted } = await judgedRun(h, 2, declines, [], explain);
+          expect(manifest.conversationOnly).toBe(true);
+          expect(posted).toMatchObject({ posted: false });
+          expect(shadowRecords(h.objects, "check-run")).toEqual(before);
+          expect(waits.row).toBeUndefined();
+        });
+
+        it("doesn't pass a commit whose review was incomplete", async () => {
+          const { h } = await rerun();
+          const result = h.runs.runs.get(RUN_ID)?.result;
+          if (result !== undefined) result.complete = false;
+          expect((await judgedRun(h, 2, declines)).posted).toMatchObject({ complete: false });
+          expect(lastCheck(h)?.conclusion).not.toBe("success");
+        });
+
+        it("still waits for an unreviewed push, and for a diff that changed with the base", async () => {
+          const pushed = await rerun();
+          const reviewedHead = headSha;
+          await touchTotal("items[i].price!");
+          const push = await judgedRun(pushed.h, 2, declines);
+          expect(push.manifest.conversationOnly).toBe(true);
+          expect(lastCheck(pushed.h)).toMatchObject({ ...CI_WAITS, head_sha: headSha });
+          expect(pushed.waits.row).toMatchObject({ headSha });
+
+          await git(work, "reset", "--quiet", "--hard", reviewedHead);
+          headSha = reviewedHead;
+          const rebased = await rerun();
+          baseSha = await git(work, "rev-parse", `${baseSha}~1`);
+          expect((await judgedRun(rebased.h, 2, declines)).manifest.conversationOnly).toBe(true);
+          expect(lastCheck(rebased.h)).toMatchObject(CI_WAITS);
+          expect(rebased.waits.row).toMatchObject({ headSha });
+        });
+
+        it("still waits with a full review that waits for CI there", async () => {
+          const { h, waits } = await rerun();
+          const full: WorkflowJob = { ...JOB, requested: "full_review", actor: "dev" };
+          await prepare(h.deps, full, exec(2), SETTINGS);
+          expect(lastCheck(h)).toMatchObject(CI_WAITS);
+          const { manifest } = await judgedRun(h, 3, declines);
+          expect(manifest.conversationOnly).toBe(true);
+          expect(h.findings.rows).toMatchObject([{ status: "declined" }]);
+          expect(lastCheck(h)).toMatchObject(CI_WAITS);
+          expect(waits.row?.request?.command).toMatchObject({ kind: "full_review" });
+        });
+
+        it("still waits when the diff changed on a paused PR, for a trigger (NIC-2373)", async () => {
+          const { h, waits } = await rerun();
+          h.runs.pause.pr = true;
+          baseSha = await git(work, "rev-parse", `${baseSha}~1`);
+          expect((await judgedRun(h, 2, declines)).manifest.conversationOnly).toBe(true);
+          expect(lastCheck(h)).toMatchObject({ conclusion: "action_required" });
+          expect(lastCheck(h)?.title).not.toBe(CI_WAITS.title);
+          expect(waits.row).toBeUndefined();
+        });
+      });
+
+      describe("near a spend cap, where pushes start reviews (NIC-2380)", () => {
+        /** $0.50 left: room for a judge batch, not for a review's. */
+        const nearCap = (h: ReturnType<typeof harness>, monthUsd = 9.5) => {
+          const spend = memorySpend({ monthUsd });
+          h.deps.spend = { store: spend.store, budgets: budgetsSchema.parse({ monthlyUsd: 10 }) };
+          return spend;
+        };
+        const CAPPED = { status: "turned_away", turnedAway: "spend_cap" };
+        /** A run for replies the cap turns away. */
+        const turnedAway = async (h: ReturnType<typeof harness>, n: number) => {
+          const { runId } = await prepare(h.deps, { ...JOB, requested: "replies" }, exec(n), {
+            ...SETTINGS,
+            maxReplyJudgements: 10,
+          });
+          expect(h.runs.runs.get(runId)).toMatchObject(CAPPED);
+        };
+
+        it("judges the reply and decides again when a judge batch fits", async () => {
+          const h = await reviewed("", [finding()]);
+          const spend = nearCap(h);
+          const { prepared, posted } = await judgedRun(h, 2, declines);
+          expect(h.findings.rows).toMatchObject([{ status: "declined" }]);
+          expect(posted).toMatchObject({ event: "APPROVE", complete: true });
+          expect(prepared.batches).toHaveLength(1);
+          expect(spend.capped.size).toBe(0);
+          expect(lastCheck(h)).toMatchObject({ conclusion: "success" });
+        });
+
+        it("doesn't pass a commit whose review was incomplete", async () => {
+          const h = await reviewed("", [finding()]);
+          const result = h.runs.runs.get(RUN_ID)?.result;
+          if (result !== undefined) result.complete = false;
+          nearCap(h);
+          expect((await judgedRun(h, 2, declines)).posted).toMatchObject({ complete: false });
+          expect(lastCheck(h)?.conclusion).not.toBe("success");
+        });
+
+        it("keeps the review's price for an unreviewed push, and for a changed diff", async () => {
+          const pushed = await reviewed("", [finding()]);
+          const reviewedHead = headSha;
+          nearCap(pushed);
+          await touchTotal("items[i].price!");
+          await turnedAway(pushed, 2);
+
+          await git(work, "reset", "--quiet", "--hard", reviewedHead);
+          headSha = reviewedHead;
+          const rebased = await reviewed("", [finding()]);
+          nearCap(rebased);
+          baseSha = await git(work, "rev-parse", `${baseSha}~1`);
+          await turnedAway(rebased, 2);
+        });
+
+        it("leaves the reply waiting when no judge batch fits, and judges it once one does", async () => {
+          const h = await reviewed("", [finding()]);
+          nearCap(h, 10);
+          await turnedAway(h, 2);
+          expect(h.findings.rows).toMatchObject([{ status: "open" }]);
+          nearCap(h, 0);
+          expect((await judgedRun(h, 3, declines)).posted).toMatchObject({ event: "APPROVE" });
+          expect(h.findings.rows).toMatchObject([{ status: "declined" }]);
+        });
       });
     });
 
