@@ -98,19 +98,23 @@ export function createDeployedHandler(deps: WorkerDeployedDeps) {
 export function deployedWakeDeps(
   loaded: WorkerRuntime,
   deps: Pick<WorkerDeployedDeps, "sendWake">,
-  invocation: Pick<Context, "getRemainingTimeInMillis">,
+  invocation: Pick<Context, "getRemainingTimeInMillis"> & {
+    /** Once true, nothing more is started, but what runs may finish in the time left. */
+    readonly stopping?: () => boolean;
+  },
 ): WakeDeps {
   const composed = composeWorker(loaded.pool, loaded.settings, {
     metrics: stdoutMetrics(loaded.functionName),
   });
-  const remainingMs = () => invocation.getRemainingTimeInMillis();
+  const timeLeft = () => invocation.getRemainingTimeInMillis();
+  const remainingMs = () => (invocation.stopping?.() === true ? 0 : timeLeft());
   return {
     ...composed,
     remainingMs,
     // Approved writes run once the turn queue starts nothing more, outside it (NIC-1899); a worker
     // that runs out of time with writes still waiting wakes another (NIC-1907).
     actions: async () => {
-      await composed.approvedActions(remainingMs, () => deps.sendWake(loaded.queueUrl));
+      await composed.approvedActions(remainingMs, () => deps.sendWake(loaded.queueUrl), timeLeft);
     },
     minRemainingMs: loaded.settings.caps.maxMs + FINISH_MS,
     wakeAgain: () => deps.sendWake(loaded.queueUrl),

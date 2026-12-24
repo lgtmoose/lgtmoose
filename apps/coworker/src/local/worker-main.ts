@@ -104,7 +104,7 @@ export async function startWorkerService(
     functionName: "TurnWorker",
     queueUrl: "",
   };
-  // Once stopping, a wake-up has no time left: it finishes the turn under way and starts no other.
+  // Once stopping, a wake-up finishes the turn or the approved write under way and starts no other.
   let stopping = false;
   const loop = startWorkerLoop({
     wake: () => {
@@ -113,7 +113,7 @@ export async function startWorkerService(
       const deps = deployedWakeDeps(
         runtime,
         { sendWake: async () => loop.kick() },
-        { getRemainingTimeInMillis: () => (stopping ? 0 : deadline - Date.now()) },
+        { getRemainingTimeInMillis: () => deadline - Date.now(), stopping: () => stopping },
       );
       return wakeWorker(deps);
     },

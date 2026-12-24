@@ -180,11 +180,13 @@ export interface ComposedWorker {
   /**
    * Runs the approved writes waiting to run, while `remainingMs` leaves time for one more
    * (`runApprovedActions`, NIC-1899), and returns how many it ran. `wakeAgain` sends a fresh
-   * wake-up when it runs out of time with writes still waiting (NIC-1907).
+   * wake-up when it runs out of time with writes still waiting (NIC-1907). `finishMs` is the time
+   * left to post what became of a write, when a stopping worker starts no other (NIC-2269).
    */
   readonly approvedActions: (
     remainingMs: () => number,
     wakeAgain?: () => Promise<void>,
+    finishMs?: () => number,
   ) => Promise<number>;
 }
 
@@ -422,7 +424,11 @@ export function composeWorker(
     decide,
     post: createThreadOutcomePoster(call),
   });
-  const approvedActions = (remainingMs: () => number, wakeAgain?: () => Promise<void>) =>
+  const approvedActions = (
+    remainingMs: () => number,
+    wakeAgain?: () => Promise<void>,
+    finishMs = remainingMs,
+  ) =>
     runApprovedActions({
       runs: actionRuns,
       runner: {
@@ -445,7 +451,7 @@ export function composeWorker(
         writesOff,
         writers,
       },
-      tell: tellAskerThenThread(tellAsker, postInThread, remainingMs),
+      tell: tellAskerThenThread(tellAsker, postInThread, finishMs),
       now: () => new Date(now()),
       remainingMs,
       ...(wakeAgain === undefined ? {} : { wakeAgain }),

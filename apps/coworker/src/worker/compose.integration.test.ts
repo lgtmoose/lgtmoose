@@ -386,6 +386,50 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     await pool.query("truncate coworker_turn_jobs, coworker_turn_job_keys");
   });
 
+  it("posts a write's outcome in its thread while it stops and claims no other (NIC-2269)", async () => {
+    const actions = createPendingActionStore(pool);
+    const slack = fakeSlack();
+    const worker = composeWorker(pool, settings, {
+      slackCall: slack.call,
+      modelClient: fakeModel("Hello Ana"),
+    });
+    for (const claimed of ["now() - interval '1 hour'", "null"]) {
+      const { action } = await actions.hold({
+        runId: randomUUID(),
+        principal: {
+          personId: randomUUID(),
+          chat: { platform: "slack", workspaceId: "T1", userId: ASKER },
+        },
+        place: { channelId: "D1", threadId: "720.1" },
+        tool: "linear__save_issue",
+        args: {},
+        summary: summarizeCall("linear__save_issue", {}),
+        approvers: [],
+        createdAt: new Date(),
+        expiresAt: new Date(Date.now() + 60_000),
+      });
+      await pool.query(
+        `update coworker_pending_actions set state = 'approved', decided_at = now(),
+           claimed_at = ${claimed} where id = $1`,
+        [action.id],
+      );
+    }
+
+    await expect(
+      worker.approvedActions(
+        () => 0,
+        undefined,
+        () => 60_000,
+      ),
+    ).resolves.toBe(0);
+
+    const threads = slack.calls.filter(({ args }) => args.thread_ts === "720.1");
+    expect(threads.map(({ method }) => method)).toEqual(["chat.postMessage"]);
+    const { rows } = await pool.query("select state from coworker_pending_actions order by state");
+    expect(rows).toEqual([{ state: "approved" }, { state: "failed" }]);
+    await pool.query("delete from coworker_pending_actions");
+  });
+
   it("stops answering in a private channel once it's made public (NIC-1673)", async () => {
     await pool.query("delete from coworker_turn_jobs");
     await createPersonStore(pool).add({ email: "ana@example.com", name: "Ana" });
