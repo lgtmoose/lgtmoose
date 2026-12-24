@@ -86,8 +86,8 @@ export function createGrantStore(pool: pg.Pool, key: Buffer, servers: ReadonlyMa
     },
 
     /**
-     * Claims the refresh of this grant for `seconds`, and says whether it got it (NIC-2356): not
-     * while another worker has it, nor once the stored grant is no longer `grant`. Storing the
+     * Claims the refresh of this grant for `seconds` (NIC-2356). Returns the claim, or undefined
+     * while another worker has it and once the stored grant is no longer `grant`. Storing the
      * refreshed grant ends the claim, as does `releaseRefresh`; a crashed worker's runs out.
      */
     async claimRefresh(
@@ -95,29 +95,28 @@ export function createGrantStore(pool: pg.Pool, key: Buffer, servers: ReadonlyMa
       source: string,
       grant: Grant,
       seconds: number,
-    ): Promise<boolean> {
-      if (!UUID.test(personId)) return false;
+    ): Promise<string | undefined> {
+      if (!UUID.test(personId)) return undefined;
       const sealed = await sealedAs(personId, source, grant);
-      if (sealed === undefined) return false;
-      const result = await pool.query(
+      if (sealed === undefined) return undefined;
+      const result = await pool.query<{ claim: string }>(
         `update coworker_source_grants
          set refreshing_until = now() + make_interval(secs => $4::double precision)
          where person_id = $1::uuid and source = $2 and sealed = $3
-           and (refreshing_until is null or refreshing_until <= now())`,
+           and (refreshing_until is null or refreshing_until <= now())
+         returning refreshing_until::text as claim`,
         [personId, source, sealed, seconds],
       );
-      return result.rowCount === 1;
+      return result.rows[0]?.claim;
     },
 
-    /** Ends the claim of a refresh that failed, while the stored grant is still `grant`. */
-    async releaseRefresh(personId: string, source: string, grant: Grant): Promise<void> {
+    /** Ends this claim of a refresh that failed, and no other worker's. */
+    async releaseRefresh(personId: string, source: string, claim: string): Promise<void> {
       if (!UUID.test(personId)) return;
-      const sealed = await sealedAs(personId, source, grant);
-      if (sealed === undefined) return;
       await pool.query(
         `update coworker_source_grants set refreshing_until = null
-         where person_id = $1::uuid and source = $2 and sealed = $3`,
-        [personId, source, sealed],
+         where person_id = $1::uuid and source = $2 and refreshing_until = $3::timestamptz`,
+        [personId, source, claim],
       );
     },
 
@@ -209,7 +208,8 @@ export async function deleteSlackUserGrant(
   return (result.rowCount ?? 0) > 0;
 }
 
-function sameGrant(a: Grant, b: Grant): boolean {
+/** Whether two grants are the same: a source may refresh one and keep its access token. */
+export function sameGrant(a: Grant, b: Grant): boolean {
   return (
     a.accessToken === b.accessToken &&
     a.refreshToken === b.refreshToken &&

@@ -276,7 +276,8 @@ export function composeWorker(
         grants: createGrantStore(pool, settings.grantKey, servers),
         clients: createSourceClientStore(pool, settings.grantKey),
         servers,
-        refresh: (client, grant, at) => refreshGrant(client, grant, at),
+        refresh: (client, grant, at, timeoutMs) =>
+          refreshGrant(client, grant, at, fetch, timeoutMs),
         now: () => new Date((overrides.now ?? Date.now)()),
       }),
     );

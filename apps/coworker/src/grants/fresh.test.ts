@@ -7,7 +7,9 @@ import {
   freshGrants,
   REFRESH_POLL_MS,
   REFRESH_RETRY_MS,
-  REFRESH_WAIT_MS,
+  REFRESH_CLAIM_SECONDS,
+  REFRESH_LIMIT_MS,
+  REFRESH_LEAST_MS,
   SLOW_REFRESH_MS,
   unconnectedSources,
   type FreshGrantDeps,
@@ -39,7 +41,7 @@ function setup(
   const store = new Map<string, Grant>(held === undefined ? [] : [["p-ana/crm", held]]);
   const puts: string[] = [];
   const refreshes: string[] = [];
-  const registration = { stored: client, fails: false };
+  const registration = { stored: client, fails: false, storeFails: false };
   /** `other`: another worker has the refresh to itself. `held`: claims this one hasn't ended. */
   const claims: { other: boolean; held: number; waits: number; onWait?: () => void } = {
     other: false,
@@ -51,15 +53,16 @@ function setup(
       get: async (personId, source) => store.get(`${personId}/${source}`),
       replace: async (personId, source, before, after) => {
         const key = `${personId}/${source}`;
+        if (registration.storeFails) throw new Error("database down");
         if (store.get(key) !== before) return false;
         puts.push(`${key} ${after.accessToken}`);
         store.set(key, after);
         return true;
       },
       claimRefresh: async (personId, source, before) => {
-        if (claims.other || store.get(`${personId}/${source}`) !== before) return false;
+        if (claims.other || store.get(`${personId}/${source}`) !== before) return undefined;
         claims.held += 1;
-        return true;
+        return "claim-1";
       },
       releaseRefresh: async () => {
         claims.held -= 1;
@@ -74,9 +77,9 @@ function setup(
       },
     },
     servers: new Map([["crm", url]]),
-    refresh: async (source, value, at) => {
+    refresh: async (source, value, at, timeoutMs) => {
       refreshes.push(value.refreshToken ?? "");
-      return refresh(source, value, at);
+      return refresh(source, value, at, timeoutMs);
     },
     now: at,
     wait: async () => {
@@ -334,46 +337,90 @@ describe("a grant with no refresh token (NIC-1879)", () => {
 });
 
 describe("a refresh another worker has claimed (NIC-2356)", () => {
-  it("waits for the refreshed grant and sends nothing", async () => {
-    const { claims, grants, refreshes, store } = setup(grant("at-1", 0.5), async () => {
-      throw new Error("not reached");
-    });
-    claims.other = true;
-    claims.onWait = () => {
-      if (claims.waits === 3) store.set("p-ana/crm", grant("at-2", 60));
+  /** Another worker has the refresh of Ana's grant, and each wait takes its time. */
+  function claimed(refresh: FreshGrantDeps["refresh"]) {
+    let clock = 0;
+    const setUp = setup(grant("at-1", 0.5), refresh, () => new Date(now.getTime() + clock));
+    setUp.claims.other = true;
+    const onWait = (then: () => unknown) => {
+      setUp.claims.onWait = () => {
+        clock += REFRESH_POLL_MS;
+        then();
+      };
     };
+    onWait(() => undefined);
+    return { ...setUp, onWait, pass: (ms: number) => (clock += ms) };
+  }
+
+  it.each([grant("at-2", 60), grant("at-1", 60, "rt-2")])(
+    "waits for the refreshed grant and sends nothing, also when it keeps its access token",
+    async (refreshed) => {
+      const { claims, grants, onWait, refreshes, store } = claimed(async () => grant("no", 60));
+      onWait(() => {
+        if (claims.waits === 3) store.set("p-ana/crm", refreshed);
+      });
+      await expect(grants.get("p-ana", "crm")).resolves.toEqual(refreshed);
+      expect(refreshes).toEqual([]);
+    },
+  );
+
+  it("tries itself in the time left once the other worker's try has failed", async () => {
+    let limit = 0;
+    const { claims, grants, onWait, refreshes } = claimed(async (_client, _grant, _at, ms) => {
+      limit = ms;
+      return grant("at-2", 60);
+    });
+    onWait(() => {
+      claims.other = claims.waits < 8;
+    });
     await expect(grants.get("p-ana", "crm")).resolves.toMatchObject({ accessToken: "at-2" });
-    expect(refreshes).toEqual([]);
+    expect(refreshes).toEqual(["rt-at-1"]);
+    expect(limit).toBe(REFRESH_LIMIT_MS - 8 * REFRESH_POLL_MS);
   });
 
-  it("refreshes it itself once the other worker's try has failed", async () => {
-    const { claims, grants, refreshes } = setup(grant("at-1", 0.5), async () => grant("at-2", 60));
-    claims.other = true;
-    claims.onWait = () => {
-      claims.other = false;
-    };
+  it("doesn't remember a quick failure of its own after a long wait", async () => {
+    const { claims, grants, onWait, refreshes } = claimed(async () => {
+      throw new Error("busy");
+    });
+    onWait(() => {
+      claims.other = claims.waits < 8;
+    });
+    await expect(grants.get("p-ana", "crm")).rejects.toThrow("busy");
+    await expect(grants.get("p-ana", "crm")).rejects.toThrow("busy");
+    expect(refreshes).toHaveLength(2);
+  });
+
+  it("throws when the wait is over, waits no more while the claim may last, then tries", async () => {
+    const { claims, grants, pass, refreshes } = claimed(async () => grant("at-2", 60));
+    await expect(grants.get("p-ana", "crm")).rejects.toThrow("still refreshing");
+    const { waits } = claims;
+    expect(waits * REFRESH_POLL_MS).toBeLessThanOrEqual(REFRESH_LIMIT_MS - REFRESH_LEAST_MS);
+    await expect(grants.get("p-ana", "crm")).rejects.toThrow("still refreshing");
+    expect(claims.waits).toBe(waits);
+    // The other worker crashed, so its claim has run out.
+    pass(REFRESH_CLAIM_SECONDS * 1000 - REFRESH_LIMIT_MS);
+    claims.other = false;
     await expect(grants.get("p-ana", "crm")).resolves.toMatchObject({ accessToken: "at-2" });
     expect(refreshes).toEqual(["rt-at-1"]);
   });
 
-  it("counts as not connected when the grant is deleted meanwhile, and throws when the wait is over", async () => {
-    const { claims, grants, refreshes, store } = setup(grant("at-1", 0.5), async () =>
-      grant("at-2", 60),
-    );
-    claims.other = true;
-    await expect(grants.get("p-ana", "crm")).rejects.toThrow("still refreshing");
-    expect(claims.waits).toBe(REFRESH_WAIT_MS / REFRESH_POLL_MS);
-    claims.onWait = () => store.delete("p-ana/crm");
+  it("counts as not connected when the grant is deleted meanwhile", async () => {
+    const { grants, onWait, refreshes, store } = claimed(async () => grant("at-2", 60));
+    onWait(() => store.delete("p-ana/crm"));
     await expect(grants.get("p-ana", "crm")).resolves.toBeUndefined();
     expect(refreshes).toEqual([]);
   });
 
-  it("ends its claim when its own refresh fails", async () => {
-    const { claims, grants } = setup(grant("at-1", 0.5), async () => {
+  it("ends its claim when its own refresh fails or can't be stored", async () => {
+    const failing = setup(grant("at-1", 0.5), async () => {
       throw new Error("busy");
     });
-    await expect(grants.get("p-ana", "crm")).rejects.toThrow("busy");
-    expect(claims.held).toBe(0);
+    await expect(failing.grants.get("p-ana", "crm")).rejects.toThrow("busy");
+    expect(failing.claims.held).toBe(0);
+    const unstored = setup(grant("at-1", 0.5), async () => grant("at-2", 60));
+    unstored.registration.storeFails = true;
+    await expect(unstored.grants.get("p-ana", "crm")).rejects.toThrow("database down");
+    expect(unstored.claims.held).toBe(0);
   });
 });
 

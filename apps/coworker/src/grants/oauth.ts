@@ -96,18 +96,24 @@ export const REFRESH_AHEAD_MS = 60_000;
 
 type Fetch = typeof fetch;
 
-/** A fetch that gives up after `OAUTH_TIMEOUT_MS`. */
-function timed(doFetch: Fetch): Fetch {
+/** A fetch that gives up after `OAUTH_TIMEOUT_MS`, or when `limit` ends, if it's given. */
+function timed(doFetch: Fetch, limit?: AbortSignal): Fetch {
   return (input, init) =>
-    doFetch(input, { ...init, signal: init?.signal ?? AbortSignal.timeout(OAUTH_TIMEOUT_MS) });
+    doFetch(input, {
+      ...init,
+      signal: init?.signal ?? limit ?? AbortSignal.timeout(OAUTH_TIMEOUT_MS),
+    });
 }
 
 /** `timed`, which also keeps the status of the last whole answer: undefined when there was none. */
-function watched(doFetch: Fetch): {
+function watched(
+  doFetch: Fetch,
+  limit?: AbortSignal,
+): {
   readonly fetchFn: Fetch;
   readonly status: () => number | undefined;
 } {
-  const send = timed(doFetch);
+  const send = timed(doFetch, limit);
   let status: number | undefined;
   return {
     status: () => status,
@@ -345,13 +351,14 @@ export function hasLapsed(grant: Grant, now: Date): boolean {
  * Trades the grant's refresh token for a new access token. Keeps the old refresh token when the
  * server sends no new one. Throws `SourceAuthError` when the server refuses, or when the grant was
  * made with another registration (`assertMadeWith`): the person must sign in again. Any other error means the server couldn't answer now (NIC-2069): the request failed or
- * timed out, or it answered 408, 429, a 5xx or that it is busy, without calling the grant invalid. The grant may still be good.
+ * passed `timeoutMs`, which counts any redirect too, or it answered 408, 429, a 5xx or that it is busy, without calling the grant invalid. The grant may still be good.
  */
 export async function refreshGrant(
   source: SourceClient,
   grant: Grant,
   now: Date,
   doFetch: Fetch = fetch,
+  timeoutMs: number = OAUTH_TIMEOUT_MS,
 ): Promise<Grant> {
   if (grant.refreshToken === undefined) {
     throw new SourceAuthError("The grant can't be refreshed.");
@@ -362,7 +369,7 @@ export async function refreshGrant(
   const resource =
     grant.client?.resource ??
     (source.resource === undefined ? undefined : new URL(source.resource).href);
-  const { fetchFn, status } = watched(doFetch);
+  const { fetchFn, status } = watched(doFetch, AbortSignal.timeout(timeoutMs));
   let tokens: OAuthTokens;
   try {
     tokens = await refreshAuthorization(source.authorizationServerUrl, {

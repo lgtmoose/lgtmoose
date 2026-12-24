@@ -504,7 +504,7 @@ describe("refreshing a grant", () => {
           grants: {
             get: async () => old,
             replace: async () => true,
-            claimRefresh: async () => true,
+            claimRefresh: async () => "claim-1",
             releaseRefresh: async () => undefined,
           },
           clients: { get: async () => source, put: async () => undefined },

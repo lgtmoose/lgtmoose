@@ -313,21 +313,25 @@ describe.skipIf(adminUrl === undefined)("the grant store on Postgres", () => {
     const old = { accessToken: "at-old", refreshToken: "rt-old" };
     const claim = (grant: Grant, seconds = 60) =>
       grants.claimRefresh(ana.id, "crm", grant, seconds);
-    expect(await claim(old)).toBe(false);
+    const release = (held: string | undefined) =>
+      grants.releaseRefresh(ana.id, "crm", held ?? "never claimed");
+    expect(await claim(old)).toBeUndefined();
     await grants.put(ana.id, "crm", "U0ANA", old);
-    expect(await claim(old)).toBe(true);
-    expect(await claim(old)).toBe(false);
-    await grants.releaseRefresh(ana.id, "crm", old);
-    expect(await claim(old, 0)).toBe(true);
-    // The one before ran out at once, as a crashed worker's does after its time.
-    expect(await claim(old)).toBe(true);
+    const first = await claim(old);
+    expect(first).toBeDefined();
+    expect(await claim(old)).toBeUndefined();
+    await release(first);
+    const lapsed = await claim(old, 0);
+    expect(lapsed).toBeDefined();
+    // That one ran out at once, as a crashed worker's does after its time.
+    expect(await claim(old)).toBeDefined();
+    // Its late release leaves the claim that came after it.
+    await release(lapsed);
+    expect(await claim(old)).toBeUndefined();
     const again = { accessToken: "at-again", refreshToken: "rt-again" };
     await grants.put(ana.id, "crm", "U0ANA", again);
-    expect(await claim(old)).toBe(false);
-    expect(await claim(again)).toBe(true);
-    // A late release of the old grant's claim leaves the new one's.
-    await grants.releaseRefresh(ana.id, "crm", old);
-    expect(await claim(again)).toBe(false);
+    expect(await claim(old)).toBeUndefined();
+    expect(await claim(again)).toBeDefined();
   });
 
   it("replaces a grant only while it is still the one read (NIC-1871)", async () => {
