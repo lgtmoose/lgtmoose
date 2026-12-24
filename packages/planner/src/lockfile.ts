@@ -144,9 +144,8 @@ const GITHUB_LINES = [
 
 /**
  * The `owner/repo` on GitHub a line downloads from, for `registries` (NIC-2272). The whole line
- * must match, as a package manager reads the whole value: a space, a quote or a dot segment may
- * lead it to another repository. Anything else gives undefined, and so keeps its note: most lines
- * of a git dependency do.
+ * must match: a space, a quote or a dot segment may lead a package manager to another repository.
+ * Any other line, as most of a git dependency's are, gives undefined and so keeps its note.
  */
 function githubRepo(text: string): string | undefined {
   if (/\/\.{1,2}(?![^/"?#,}\s])/.test(text)) return undefined;
@@ -263,11 +262,9 @@ export function lockfileNotes(file: FileDiff, options: LockfileNoteOptions = {})
   const added = file.hunks.flatMap((hunk) => downloadUrls(hunk, "add"));
   const hostNotes = tally(
     added
-      .filter(({ host, github }) => {
-        const owner = github?.split("/")[0];
-        return ![host, `github.com/${owner}`, `github.com/${github}`].some((from) =>
-          trusted.has(from),
-        );
+      .filter(({ host, github = "" }) => {
+        const from = [host, `github.com/${github.split("/")[0]}`, `github.com/${github}`];
+        return !from.some((source) => trusted.has(source));
       })
       .map((url) => ({ key: url.host, line: url.line })),
   ).map(
