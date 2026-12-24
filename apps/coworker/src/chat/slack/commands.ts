@@ -163,14 +163,18 @@ export function writesOffText(changed: boolean, source: string | undefined): str
 
 /**
  * The reply to `/coworker writes on`, everywhere or for `source`, given what is off after it. The
- * switch for every write and each source's are apart, so it lists what is still off (NIC-2260).
+ * switch for every write and each source's are apart, so it lists what is still off (NIC-2260), or
+ * says that it couldn't read that (`left` undefined).
  */
 export function writesOnText(
   changed: boolean,
   source: string | undefined,
-  left: WritesOff,
+  left: WritesOff | undefined,
 ): string {
   const where = source === undefined ? "everywhere" : `for ${source}`;
+  if (left === undefined) {
+    return `Writes ${changed ? "are on again" : "were already on"} ${where}, unless another switch is off. I couldn't read which are: check with \`/coworker writes\`.`;
+  }
   if (left.all === undefined && left.sources.size === 0) {
     return changed
       ? `Writes are on again ${where}.`
@@ -394,7 +398,12 @@ export async function handleSlackCommands(
     return ephemeral(
       turned === "off"
         ? writesOffText(changed, source)
-        : writesOnText(changed, source, await writes.switch.state()),
+        : writesOnText(
+            changed,
+            source,
+            // The switch is already turned, so a failed read mustn't say that the command failed.
+            await writes.switch.state().catch(() => undefined),
+          ),
     );
   }
   if (verb === "connect" || verb === "disconnect") {

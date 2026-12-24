@@ -541,6 +541,13 @@ describe("handleSlackCommands (NIC-1633)", () => {
       );
     });
 
+    it("still says writes are on when it can't read what is off (NIC-2260)", async () => {
+      const { deps: d } = writesDeps();
+      await say(d, "writes off linear");
+      vi.spyOn(d.writes!.switch, "state").mockRejectedValue(new Error("database down"));
+      expect(await say(d, "writes on linear")).toContain("Writes are on again for linear, unless");
+    });
+
     it("turns writes back on for a source that left the config while off (NIC-2169)", async () => {
       const { deps: d, off } = writesDeps();
       off.set("notion", { by: "U-admin", at: now });
