@@ -7704,7 +7704,7 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       expect(row).toMatchObject({ status: "open", blocker: { reason: "fix_not_named", detail } });
       expect(posted).toMatchObject({ event: "REQUEST_CHANGES" });
       expect(text).toContain(
-        `The recheck says it's fixed, but didn't name the changed file that holds the fix, which ${detail === "claim" ? "a finding marked fixed needs to close when its own file didn't change" : "a finding in a protected category (authz, tenant scoping, money, secrets) needs to close"}. Whoever can push: put the fix in a file related to it, or change the file that holds it, so the next recheck can name it; or, if it doesn't apply, decline it with a reason (a blocking or protected one only from a collaborator with write access other than the pull request's author).`,
+        `The recheck says it's fixed, but didn't name the changed file that holds the fix, which ${detail === "claim" ? "a finding marked fixed needs to close when its own file didn't change" : "a finding in a protected category (authz, tenant scoping, money, secrets) needs to close"}. Whoever can push: put the fix in a file related to it, or change the file that holds it, so the next recheck can name it; or, if it doesn't apply, decline it with a reason (a blocking or protected one only from a collaborator with write access, and from the pull request's author only when \`decline.blocking_by\` lists them, never for a protected one or a possible prompt injection).`,
       );
       expect(text).toContain("a resolved review thread still counts");
       expect(text).not.toContain("author declined it");

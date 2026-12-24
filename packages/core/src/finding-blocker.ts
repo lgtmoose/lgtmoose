@@ -88,7 +88,7 @@ export interface BlockerText {
 }
 
 const DECLINE =
-  "or, if it doesn't apply, decline it with a reason (a blocking or protected one only from a collaborator with write access other than the pull request's author)";
+  "or, if it doesn't apply, decline it with a reason (a blocking or protected one only from a collaborator with write access, and from the pull request's author only when `decline.blocking_by` lists them, never for a protected one or a possible prompt injection)";
 
 const NEXT_REVIEW = `Nobody needs to: the next review checks it again; ${DECLINE}.`;
 

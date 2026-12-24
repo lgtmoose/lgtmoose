@@ -189,6 +189,11 @@ describe("runBlockers", () => {
     const prepared = new Map([["a", { reason: "no_related_change" as const }]]);
     expect(runBlockers({ ...seen, records: [before], prepared })).toEqual(only(prepared.get("a")));
     expect(runBlockers({ ...seen, records: [before] })).toEqual(only(held));
+    // Claimed: it isn't called declined, even with no reason stored.
+    const claimed = record("a", { fixClaimedAt: "2026-11-28T10:00:00.000Z" });
+    expect(runBlockers({ ...seen, records: [claimed] })).toEqual(
+      only({ reason: "no_related_change" }),
+    );
     // A later run with nothing to say keeps the recheck's.
     expect(runBlockers({ ...seen, records: [record("a", { blocker: recheck })] })).toEqual([
       { fingerprint: "fp-a", blocker: recheck, carried: true },

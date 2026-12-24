@@ -280,8 +280,10 @@ A blocking finding, or one in a protected category (`authz`, `tenant_scoping`, `
 So when the PR's author resolves the thread of a finding they can't clear, LGTMoose reads it as saying the finding is fixed (NIC-2273), as [`lgtmoose findings ack <id> fixed`](#findings-outside-github-lgtmoose-findings) does, not as a decline. `ignore` and a declining reply stay declines.
 
 - **What happens next:** resolving starts no run and closes nothing. The next review rechecks the finding first; on a commit already reviewed, comment `@lgtmoose review` to recheck it now. Threads resolved together share that one recheck. If it can't confirm the fix, the finding stays open with the recheck's reason and who can decline it.
-- **Resolving again:** a claim is checked once per commit. Unresolving doesn't withdraw it, and resolving again on a commit where the claim was checked adds nothing until the next push.
-- **Who:** only the PR's author, with or without write access. Someone else without write access marks nothing. A resolve that counts, by someone else with write access or an author listed in `decline.blocking_by`, closes the finding as before.
+- **Resolving again:** unresolving doesn't withdraw the claim, and resolving again on a commit where it was checked adds nothing until the next push. The exception is after an `ignore` or a declining reply of the author's that didn't count: resolving again then marks it fixed again, though a recheck still waits for the next review or `@lgtmoose review`.
+- **Who:** only the PR's author, with or without write access. Someone else without write access marks nothing.
+- **Not read:** a thread resolved while the pull request is a draft or labelled `skip-lgtmoose`, or resolved by a bot, marks nothing. Once it's neither, unresolve and resolve the thread again, or use `lgtmoose findings ack <id> fixed`.
+- **A resolve that counts:** one by someone else with write access, or by an author listed in `decline.blocking_by` for a blocking finding, closes the finding as before.
 
 On a repository with one maintainer there's nobody else, so `.lgtmoose.yaml` can name who may decline a blocking finding on a PR they wrote (NIC-1203):
 

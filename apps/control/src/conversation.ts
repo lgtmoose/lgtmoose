@@ -290,8 +290,9 @@ export interface ConversationStore {
   /**
    * Marks an open or outdated finding fixed (NIC-2273), as `lgtmoose findings ack <id> fixed`
    * does. False when it's closed, isn't on a line the recheck can read, or has a claim already;
-   * or when it was claimed before and found still there at `headSha`. So resolving its thread
-   * again at one head never has it checked again there.
+   * or when it was claimed before and its stored reason says it was found still there at
+   * `headSha`. A held `ignore` or declining reply since replaces that reason, and then it can be
+   * claimed again at that head.
    */
   claimFix?(findingId: string, login: string, headSha: string): Promise<boolean>;
   /**
