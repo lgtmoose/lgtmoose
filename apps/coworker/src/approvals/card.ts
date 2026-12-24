@@ -1,6 +1,5 @@
 import type { PendingAction } from "../contracts/index.js";
 import type { ActionFailure } from "./runs.js";
-import { CUT_MARKER } from "./summary.js";
 
 /** The `action_id` of a card's approve button. Its `value` is `<action id>:<revision>`. */
 export const APPROVE_ACTION_ID = "coworker_approve";
@@ -13,6 +12,12 @@ export const UNDO_ACTION_ID = "coworker_undo";
 
 /** The most characters Slack takes in a section's text. */
 const MAX_SECTION_CHARS = 3000;
+
+/** What ends a title or a row too long for its section. */
+const CUT_MARKER = "… (cut)";
+
+/** What starts each further section of one long line, so it can't pass for another argument's. */
+const CONTINUED = "(continued) ";
 
 /** How a card ends, once it has no buttons. */
 export type CardOutcome = "approved" | "denied" | "expired" | "done" | "failed";
@@ -170,16 +175,30 @@ function summaryBlocks(action: PendingAction): Record<string, unknown>[] {
   return blocks;
 }
 
-/** The lines in as few sections as hold them all, so none is cut off (NIC-2177). */
+/**
+ * The lines in as few sections as hold them all, so none is cut off (NIC-2177): a line longer than
+ * a section goes on in the next ones (NIC-2259).
+ */
 function listSections(lines: readonly string[]): Record<string, unknown>[] {
   const texts: string[] = [];
-  for (const line of lines) {
+  for (const line of lines.flatMap(pieces)) {
     const last = texts.at(-1);
     const joined = last === undefined ? line : `${last}\n${line}`;
     if (last === undefined || Array.from(joined).length > MAX_SECTION_CHARS) texts.push(line);
     else texts[texts.length - 1] = joined;
   }
   return texts.map(section);
+}
+
+/** A line in pieces that each fit a section, split by code points. */
+function pieces(line: string): string[] {
+  const chars = Array.from(line);
+  if (chars.length <= MAX_SECTION_CHARS) return [line];
+  const size = MAX_SECTION_CHARS - CONTINUED.length;
+  return Array.from({ length: Math.ceil(chars.length / size) }, (_, i) => {
+    const piece = chars.slice(i * size, (i + 1) * size).join("");
+    return i === 0 ? piece : `${CONTINUED}${piece}`;
+  });
 }
 
 /** `expand` stops Slack from folding long text behind "See more", which an approver may not open. */

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   canonicalJson,
-  CUT_MARKER,
+  fitsCard,
   MAX_SUMMARY_CHARS,
   RUNS_AS_BOT,
   summarizeCall,
@@ -76,13 +76,16 @@ describe("the summary of a held write (NIC-1890)", () => {
     ]);
   });
 
-  it("cuts a long value or key, with a marker, without splitting a character", () => {
-    const long = "😀".repeat(MAX_SUMMARY_CHARS + 10);
-    const expected = "😀".repeat(MAX_SUMMARY_CHARS) + CUT_MARKER;
-    expect(summarizeCall("t__x", { [long]: long }).consequences).toEqual([
-      RUNS_AS_BOT,
-      `Sends ${expected}: ${expected}`,
-    ]);
+  it("keeps a long value whole, and says when all are too long for a card (NIC-2259)", () => {
+    const body = "x".repeat(5000);
+    const summary = summarizeCall("t__x", { body });
+    expect(summary.consequences).toEqual([RUNS_AS_BOT, `Sends body: ${body}`]);
+    expect(fitsCard(summary)).toBe(true);
+    // Each fits alone, but not all of them.
+    expect(fitsCard(summarizeCall("t__x", { a: body, b: body, c: body }))).toBe(false);
+    const room = MAX_SUMMARY_CHARS - RUNS_AS_BOT.length - "Sends a: ".length;
+    expect(fitsCard(summarizeCall("t__x", { a: "😀".repeat(room) }))).toBe(true);
+    expect(fitsCard(summarizeCall("t__x", { a: "😀".repeat(room + 1) }))).toBe(false);
   });
 });
 
