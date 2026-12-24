@@ -79,6 +79,19 @@ export async function sendFollowUps(deps: FollowUpDeps): Promise<FollowUpResult>
   return result;
 }
 
+/** Whether to offer to this person. One who can't be looked up gets none, and others still may. */
+async function answerable(deps: FollowUpDeps, channelId: string, userId: string): Promise<boolean> {
+  try {
+    return await deps.mayAsk(userId);
+  } catch (error) {
+    console.error("coworker: couldn't look up who asked a question", {
+      channel: channelId,
+      error: error instanceof Error ? error.message : "unknown error",
+    });
+    return false;
+  }
+}
+
 /** Announces follow-ups in a channel, or offers there. Resolves whether it offered. */
 async function checkChannel(
   deps: FollowUpDeps,
@@ -98,7 +111,7 @@ async function checkChannel(
   for (const { messageId, userId } of questions) {
     if (deps.timeLeft() < QUESTION_BUDGET_MS) return false;
     // Not recorded, so it takes none of the day's offers (NIC-2253).
-    if (!(await deps.mayAsk(userId))) continue;
+    if (!(await answerable(deps, channelId, userId))) continue;
     if (await deps.store.offer(channelId, messageId, now)) {
       await deps.post(channelId, FOLLOWUP_OFFER, messageId);
       return true;

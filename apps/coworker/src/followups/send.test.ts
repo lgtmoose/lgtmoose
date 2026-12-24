@@ -109,6 +109,17 @@ describe("sendFollowUps (NIC-1982)", () => {
     expect([...offered]).toEqual([second]);
   });
 
+  it("goes on to the next question when an author can't be looked up (NIC-2253)", async () => {
+    const messages = [{ ...question(first), user: "U-lost" }, question(second)];
+    const { deps, offered } = setup({ messages });
+    const mayAsk = async (userId: string) => {
+      if (userId === "U-lost") throw new Error("no Slack in this test");
+      return true;
+    };
+    expect(await sendFollowUps({ ...deps, mayAsk })).toMatchObject({ offered: 1, failed: 0 });
+    expect([...offered]).toEqual([second]);
+  });
+
   it("looks at no question once too little time is left for one (NIC-2253)", async () => {
     const { deps, offered } = setup();
     const left = [CHANNEL_BUDGET_MS, QUESTION_BUDGET_MS - 1];
