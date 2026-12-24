@@ -26,6 +26,18 @@ Turn on the coworker first (`coworker.enabled`) and deploy. The coworker's stack
 7. In a channel where people should be able to ask, invite the bot (`/invite @Coworker`), and an admin (`coworker.admins`) runs `/coworker on`. DMs always work. If you set `coworker.alertChannel`, invite the bot there too.
 8. An admin adds each person who may ask, themselves included: `/coworker people add @person`. The coworker refuses anyone who isn't on this list, admins too. `/coworker people list` shows who is on it, up to 100, and `/coworker people list <text>` only those whose email contains the text. `/coworker people remove @person` takes someone off. To also delete what the coworker keeps about them, use `/coworker forget @person` instead.
 
+## If you make the app again
+
+A new app has new credentials and a new bot user, which is in no channel. After you create and install it:
+
+1. An admin runs `/coworker pause`, if the old app still answers.
+2. Put all the new app's values in the chat secret, `slack.botUserId` too, then [make every function read the new secret](coworker-revoke.md#4-make-every-function-read-the-new-secret). In Slack, retry the events request URL, as in step 6 above.
+3. Invite the new bot to each channel where people ask it, each channel a routine posts to, and `coworker.alertChannel`. A routine that runs in a channel the bot isn't in is paused for good, until an admin adds it again.
+4. Remove the old app from the workspace, so its bot can't be mentioned by mistake.
+5. An admin runs `/coworker resume`.
+
+The people list, channel switches and routines are kept.
+
 ## The manifest
 
 ```json
