@@ -295,7 +295,8 @@ export async function finishSignIn(
       fetchFn,
     });
   } catch (error) {
-    // First, whatever the status: only a new registration gets past it.
+    // First, whatever the status: only a new registration gets past it. Both errors are about the
+    // client, not the person or the code (RFC 6749, section 5.2), and the MCP SDK takes both so.
     if (error instanceof InvalidClientError || error instanceof UnauthorizedClientError) {
       throw new SourceClientError();
     }
