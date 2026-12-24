@@ -132,6 +132,8 @@ export interface TurnOutcome {
    * result keeps the labels of all its fields.
    */
   readonly labels: readonly Label[];
+  /** The gateway held a write of this turn for approval, or said that it already had. */
+  readonly held: boolean;
   readonly usage: TurnUsage;
   /**
    * The most a request the turn cut short, or that failed, can have cost (NIC-2087): its usage never
@@ -167,6 +169,7 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
     labels.push(input.attached.label);
   }
   const texts: string[] = [];
+  let held = false;
   const usage = new UsageMeter(input.pricing);
 
   let unansweredUsd = 0;
@@ -182,6 +185,7 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
     status,
     text: texts.join("\n\n"),
     labels,
+    held,
     usage: usage.total(),
     unansweredUsd,
     messages,
@@ -272,6 +276,7 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
     const round = Promise.all(
       calls.map(async (call) => {
         const result = await callTool(input.gateway, input.token, call);
+        if (result.held === true) held = true;
         // A result that arrives after the turn stopped is not read, so its labels aren't kept.
         if (finished) return undefined;
         if (result.fields !== undefined) labels.push(...result.fields.map((field) => field.label));
@@ -369,8 +374,8 @@ function toModelTools(descriptors: readonly ToolDescriptor[]): Anthropic.Tool[] 
 }
 
 type CallResult =
-  | { readonly fields: readonly LabelledField[]; readonly error?: undefined }
-  | { readonly fields?: undefined; readonly error: string };
+  | { readonly fields: readonly LabelledField[]; readonly error?: undefined; readonly held?: false }
+  | { readonly fields?: undefined; readonly error: string; readonly held?: boolean };
 
 async function callTool(
   gateway: ToolGateway,
@@ -381,7 +386,10 @@ async function callTool(
     const result = await gateway.call(token, { name: call.name, args: call.input });
     return result.ok
       ? { fields: result.fields }
-      : { error: `${result.error.code}: ${result.error.message}` };
+      : {
+          error: `${result.error.code}: ${result.error.message}`,
+          held: result.error.code === "held-for-approval",
+        };
   } catch {
     return { error: "tool-failed: The tool gateway failed." };
   }
@@ -493,8 +501,22 @@ export class ModelBusyError extends Error {
   }
 }
 
-/** The sentence the reply ends with when the turn stopped early, or undefined when it finished. */
-export function statusNotice(status: TurnStatus): string | undefined {
+/**
+ * What the reply ends with when the turn stopped early, or undefined when it finished. With a write
+ * held for approval, it says that the card may still wait: nothing withdraws it (NIC-2324).
+ */
+export function statusNotice({
+  status,
+  held,
+}: Pick<TurnOutcome, "status" | "held">): string | undefined {
+  const notice = stopNotice(status);
+  return notice === undefined || !held ? notice : `${notice}\n\n${HELD_NOTICE}`;
+}
+
+const HELD_NOTICE =
+  "_A change I asked you to approve by DM may still be waiting. Deny it there if you no longer want it._";
+
+function stopNotice(status: TurnStatus): string | undefined {
   switch (status.kind) {
     case "done":
       return undefined;

@@ -543,7 +543,7 @@ async function answer(
   /** The asker's DM holds the reply's first part, and the thread says so (NIC-2167). */
   let dmBegun = false;
   try {
-    const notice = statusNotice(outcome.status);
+    const notice = statusNotice(outcome);
     const text = [notice === undefined ? outcome.text : closeCode(outcome.text), notice]
       .filter((part) => part !== undefined && part !== "")
       .join("\n\n");
@@ -561,7 +561,7 @@ async function answer(
     });
   } catch (error) {
     // Why the turn stopped was at the end of the reply, so it is said again.
-    const why = statusNotice(outcome.status);
+    const why = statusNotice(outcome);
     const lost = why === undefined ? REST_LOST_NOTICE : `${REST_LOST_NOTICE}\n\n${why}`;
     if (dmBegun || begun !== undefined) logFailure("deliver", error);
     if (dmBegun) {
