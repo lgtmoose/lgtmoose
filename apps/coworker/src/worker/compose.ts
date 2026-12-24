@@ -87,7 +87,7 @@ import {
   type TurnResult,
 } from "../turn/index.js";
 import { createSpendAlert } from "./alerts.js";
-import { withAskedAt } from "./asked-at.js";
+import { withAsked } from "./asked-at.js";
 
 /** Everything the worker needs to run turns, apart from the database pool. */
 export interface WorkerSettings {
@@ -301,10 +301,10 @@ export function composeWorker(
   });
   const routineStore = createRoutineStore(pool);
   // A routine's run reads its prompt from the routine store (NIC-1959), and so does a reply in
-  // its thread, before the run's answer (NIC-1960). Each ends with when it was asked: a run in
-  // its routine's time zone, a question in the asker's (NIC-2229).
+  // its thread, before the run's answer (NIC-1960). Each ends with who asked and when: a run by its
+  // creator, in its routine's time zone (NIC-2229), a question in the asker's.
   const threadReader = (retry: boolean) =>
-    withAskedAt(
+    withAsked(
       createRoutineThreadReader(
         routineStore,
         createSlackThreadReader(call, {
@@ -316,10 +316,13 @@ export function composeWorker(
           threadStart: routineThreadStart(routineStore),
         }),
       ),
-      async (job) =>
-        job.kind === "routine"
-          ? (await routineStore.get(job.platform, job.workspaceId, Number(job.routineId)))?.timeZone
-          : (await users.get(job.userId))?.timeZone,
+      async (job) => {
+        const user = await users.get(job.userId);
+        if (job.kind !== "routine") return { name: user?.name, timeZone: user?.timeZone };
+        const id = Number(job.routineId);
+        const routine = await routineStore.get(job.platform, job.workspaceId, id);
+        return { name: user?.name, timeZone: routine?.timeZone };
+      },
     );
   const turnDeps: TurnDeps = {
     paused: async () => (await pause.state()) !== undefined,
