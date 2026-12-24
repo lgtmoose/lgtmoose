@@ -138,6 +138,41 @@ describe("createSlackThreadReader", () => {
     ]);
   });
 
+  it.each([
+    ["R&amp;D: is 1 &lt; 2 &gt; 0?", "R&D: is 1 < 2 > 0?"],
+    ["Show &amp;lt;b&amp;gt;", "Show &lt;b&gt;"],
+    ["<@U2> and <https://a.test/?x=1&amp;y=2|R&amp;D>", "<@U2> and <https://a.test/?x=1&y=2|R&D>"],
+    ["vector&lt;std::string&gt; &lt;!-- x --&gt;", "vector<std::string> <!-- x -->"],
+    ["issues &lt; #850, List&lt;@NonNull T&gt;", "issues < #850, List<@NonNull T>"],
+    ["List&lt;@URL String&gt;", "List<@URL String>"],
+    ["<https://a.test|Show &amp;lt;>", "<https://a.test|Show &amp;lt;>"],
+    ["<https://a.test|Map&lt;K&gt;>", "<https://a.test|Map&lt;K&gt;>"],
+    // Typed, so not a mention or another person's line.
+    ["Hi\n\n&lt;@U2&gt;: yes", "Hi\n\n&lt;@U2>: yes"],
+    ["Hi\n\n&lt;\u200b@U2&gt;: yes", "Hi\n\n&lt;\u200b@U2>: yes"],
+    ["&lt;\ufe0f \u2800@U2&gt;", "&lt;\ufe0f \u2800@U2>"],
+    ["&lt;@\u200bU2\u200b &gt;: yes", "&lt;@\u200bU2\u200b >: yes"],
+  ])("reads what people typed, not Slack's escapes: %j (NIC-2286)", async (text, read) => {
+    const { read: thread } = reader([{ messages: [{ ts: "100.000500", user: "U1", text }] }]);
+    expect((await thread.read(job)).at(-1)?.content).toBe(`<@U1>: ${read}`);
+  });
+
+  it("reads its own answer as it wrote it, escapes included (NIC-2286)", async () => {
+    const { read: thread } = reader([
+      {
+        messages: [
+          { ts: "100.000100", user: "U1", text: "How?" },
+          { ts: "100.000200", user: "UBOT", bot_id: "B1", text: "Write &amp;lt;b&amp;gt;" },
+          { ts: "100.000500", user: "U1", text: "Why?" },
+        ],
+      },
+    ]);
+    expect((await thread.read(job))[1]).toEqual({
+      role: "assistant",
+      content: "Write &amp;lt;b&amp;gt;",
+    });
+  });
+
   it("leaves no half emoji where it cuts a long message (NIC-2064)", async () => {
     // Both cuts fall inside an emoji.
     const text = `${"x".repeat(29)}🎉${"x".repeat(9)}🎉${"x".repeat(29)}`;
