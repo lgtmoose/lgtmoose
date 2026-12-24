@@ -255,8 +255,7 @@ describe("lockfileNotes", () => {
   });
 
   describe("an address that hides its host (NIC-2276)", () => {
-    const HIDDEN =
-      "1 package resolves from an address that may hide its host, not a known registry (first at line 10)";
+    const HIDDEN = "1 package resolves from an address that may hide its host (first at line 10)";
     const EVIL = "1 package resolves from evil.example, not a known registry (first at line 10)";
     const notes = (line: string, path?: string) =>
       lockfileNotes(lockfile([], [line], path), { trustedHosts: ["github.com"] });
@@ -270,6 +269,9 @@ describe("lockfileNotes", () => {
       "https://registry.npmjs.org'@evil.example/x.tgz",
       "https://registry.npmjs.org @evil.example/x.tgz",
       "https://a@registry.npmjs.org:80@evil.example/x.tgz",
+      "https://registry.npmjs.org'.evil.example/x.tgz",
+      String.raw`https://registry.npmjs.org\u0027.evil.example/x.tgz`,
+      "https:// @evil.example/x.tgz",
       // Git reads these two differently from a URL parser.
       "git+ssh://github.com?@evil.example/a/b.git",
       String.raw`git+ssh://github.com\\@evil.example/a/b.git`,
@@ -300,6 +302,12 @@ describe("lockfileNotes", () => {
       expect(resolved(String.raw`https://registry.npmjs.org\"@evil.example/x.tgz`)).toEqual([EVIL]);
     });
 
+    it.each(["\\ufeff", "\uFEFF"])("reads the host past a byte order mark", (mark) => {
+      expect(resolved(`https://registry.npmjs.org${mark}.evil.example/x.tgz`)).toEqual([
+        "1 package resolves from registry.npmjs.org.evil.example, not a known registry (first at line 10)",
+      ]);
+    });
+
     it("reads an escaped key", () => {
       const line = String.raw`      "r\u0065solved": "https://evil.example/x.tgz",`;
       expect(notes(line)).toEqual([EVIL]);
@@ -308,6 +316,7 @@ describe("lockfileNotes", () => {
     it.each([
       "    resolution: {tarball: //evil.example/x.tgz}",
       "    resolution: {tarball: '//evil.example/x.tgz'}",
+      "    resolution: {tarball: '//a @evil.example/x.tgz'}",
       `    resolution: {tarball: 'https://registry.npmjs.org"@evil.example/x.tgz'}`,
       '    resolution: {"tarball"://evil.example/x.tgz}',
       String.raw`    resolution: {tarball: \\evil.example/x.tgz}`,
@@ -345,10 +354,21 @@ describe("lockfileNotes", () => {
       '      "resolved": "file:../x-1.0.0.tgz",',
       "    resolution: {integrity: sha512-//ab//cd==}",
       "    resolution: {integrity: sha512-ab==, tarball: '@a/x/-/x-1.0.0.tgz'}",
+      "    resolution: {tarball: 'https://registry.npmjs.org', x: a.b}",
       '  resolution: "a@patch:a@npm%3A1.0.0#~/.yarn/patches/a.patch::version=1.0.0&hash=ab"',
       "  remote: https://rubygems.org",
       String.raw`                "League\\Remote\\": "src/"`,
       String.raw`            "description": "Reads \"remote\" files\n// and folders",`,
+      '            "description": "Parses git:// and ssh:// addresses",',
+      '            "description": "Reads remote files over http:// or https://",',
+      '            "description": "Reads remote files (http:, https:), and strips //comments",',
+      '            "description": "Remote files of https://github.com or a@b.example/c",',
+      `            "description": "Remote 'https://github.com'. Or 'http:x'.",`,
+      '      "deprecated": "git:// is no longer supported",',
+      '      "deprecated": "//comments. The tarball has none",',
+      '      "deprecated": "// The tarball moved, ask a@b.example",',
+      "      git:// is no longer supported",
+      String.raw`    deprecated: "Use the resolution field\_instead"`,
     ])("is quiet for an ordinary line: %s", (line) => {
       expect(notes(line)).toEqual([]);
     });

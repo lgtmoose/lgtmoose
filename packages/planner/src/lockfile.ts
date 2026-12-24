@@ -45,10 +45,16 @@ const URL_PATTERN =
   /\b((?:git\+)?(?:https?|ssh|git)):\/\/(?=([^/]*))(?:[^@/\s"']+@)?([^/:\s"']*)(?::\d+)?([^\s"'#?]*)/gi;
 
 /**
- * An address without `scheme://`, such as `//host/x.tgz` or `https:host/x.tgz`. Some package
- * managers download from that host, and others from their registry.
+ * A value that starts with an address without `scheme://`, such as `//host/x.tgz` or
+ * `https:host/x.tgz`, but not with a word such as `//comment`. Some package managers download
+ * from that host, and others from their registry.
  */
-const PARTIAL_URL = /(?:^|[\s"']|["']:)[/\\]{2,}[^\s/\\"']|\bhttps?:(?!\/\/)[^\s"']/i;
+const PARTIAL_URL =
+  /(?:"\s*|(?:["']:|[:=]\s)\s*(?:'\s*)?)(?:[/\\]{2,}|https?:(?!\/\/)[/\\]*)(?![\s/\\])(?:[^\s"']*[./\\?#:][^\s"',}]|[^"/\\]*@)/i;
+
+/** A download key's quoted value with an escape JSON doesn't have, on the line as written. */
+const OTHER_ESCAPE =
+  /\b(?:resolved|tarball|resolution|url)["']?\s*(?:[:=]\s*)?"(?:[^"\\]|\\["\\/bfnrtu])*\\[^"\\/bfnrtu]/i;
 
 /** Stands in for the host in a note, when the line may hide it. Never a trusted host. */
 const HIDDEN_HOST = "an address that may hide its host";
@@ -105,31 +111,40 @@ function isComposer(path: string): boolean {
 }
 
 /**
- * The line with the escapes in its double-quoted strings decoded, and without the control
- * characters a URL parser drops. JSON, YAML, TOML and Yarn 1 share JSON's escapes; a string
- * with any other gives undefined.
+ * The line with its double-quoted strings decoded, and without the characters a URL parser drops.
+ * JSON and Yarn 1 write JSON's escapes. YAML and TOML have others too: a string with one of those
+ * stays as written (see `OTHER_ESCAPE`).
  */
-function decodeStrings(text: string): string | undefined {
-  try {
-    return text.replace(/"(?:[^"\\]|\\.?)*"?/g, (quoted) => {
-      const value = quoted.includes("\\")
-        ? `"${String(JSON.parse(quoted)).replaceAll('"', "%22")}"`
-        : quoted;
-      return value.replace(/\p{Cc}/gu, "");
-    });
-  } catch {
-    return undefined;
-  }
+function decodeStrings(text: string): string {
+  const decoded = text.replace(/"(?:[^"\\]|\\.?)*"?/g, (quoted) => {
+    let value = quoted;
+    try {
+      if (quoted.includes("\\")) {
+        value = `"${String(JSON.parse(quoted)).replaceAll('"', "%22")}"`;
+      }
+    } catch {
+      // Not JSON's: left as written.
+    }
+    return value.replace(/\p{Cc}/gu, "");
+  });
+  return decoded.replaceAll("\uFEFF", "");
 }
 
 /**
- * Whether what comes before an address's first slash could be read as another host than the one
- * `URL_PATTERN` finds: `?`, `#` and a backslash end the host for some readers, and a space, a
- * quote or a second `@` before the last `@` puts the real host after it.
+ * Whether an address's host could be read as another than the one `URL_PATTERN` finds, from what
+ * comes before its first slash (`authority`) and before the address (`before`). `?`, `#` and a
+ * backslash end the host for some readers; a space, a quote or a second `@` before the last `@`
+ * puts the real host after it; and a host can go on after a single quote. A space counts only
+ * where the address starts a value, not in prose.
  */
-function hidesHost(authority: string): boolean {
+function hidesHost(authority: string, before: string): boolean {
   const user = authority.slice(0, Math.max(0, authority.lastIndexOf("@")));
-  return authority.includes("\\") || /[\s"'?#@]/.test(user);
+  if (/\s/.test(user)) return /["'@+:=]/.test(before.trimEnd().slice(-1));
+  return (
+    /^[^\s"']*\\/.test(authority) ||
+    /["'?#@]/.test(user) ||
+    /^[^\s"']*'[^\s"]*\.[^\s"',.]/.test(authority)
+  );
 }
 
 /** Download URLs on the hunk's added or removed lines. */
@@ -137,8 +152,7 @@ function downloadUrls(hunk: Hunk, kind: "add" | "del"): DownloadUrl[] {
   const found: DownloadUrl[] = [];
   let block = "";
   for (const line of hunk.lines) {
-    const decoded = decodeStrings(line.text);
-    const text = decoded ?? line.text;
+    const text = decodeStrings(line.text);
     const opened = BLOCK_OPEN.exec(text) ?? TOML_TABLE.exec(text);
     if (opened?.[1] !== undefined) block = opened[1].toLowerCase();
     if (line.kind !== kind) continue;
@@ -147,14 +161,20 @@ function downloadUrls(hunk: Hunk, kind: "add" | "del"): DownloadUrl[] {
     if (!isDownload) continue;
     const at = kind === "add" ? line.newLine : line.oldLine;
     const hidden = { scheme: "", host: HIDDEN_HOST, path: "", line: at, github: undefined };
-    if (decoded === undefined || PARTIAL_URL.test(text)) found.push(hidden);
+    if (PARTIAL_URL.test(text) || OTHER_ESCAPE.test(line.text)) found.push(hidden);
     const github = githubRepo(line.text);
     for (const match of text.matchAll(URL_PATTERN)) {
       const [, scheme = "", authority = "", host = "", path = ""] = match;
-      if (host === "" || hidesHost(authority)) {
+      const start = match.index + scheme.length + "://".length;
+      if (
+        hidesHost(authority, text.slice(0, match.index)) ||
+        (host === "" && text[start] === "/")
+      ) {
         found.push(hidden);
         continue;
       }
+      // No host: prose, such as "over https:// only".
+      if (host === "") continue;
       if (host.toLowerCase() === "github.com" && CARGO_INDEX.test(path)) continue;
       found.push({
         scheme: scheme.toLowerCase().replace(/^git\+/, ""),
@@ -316,7 +336,7 @@ export function lockfileNotes(file: FileDiff, options: LockfileNoteOptions = {})
       .map((url) => ({ key: url.host, line: url.line })),
   ).map(
     ({ key, count, firstLine }) =>
-      `${packages(count, "resolve")} from ${key}, not a known registry (first at line ${firstLine ?? "?"})`,
+      `${packages(count, "resolve")} from ${key}${key === HIDDEN_HOST ? "" : ", not a known registry"} (first at line ${firstLine ?? "?"})`,
   );
   const plainNotes = tally(
     added
