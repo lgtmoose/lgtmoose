@@ -8,7 +8,7 @@ import type { IdentitySource } from "../identity/index.js";
 import type { SlackReply } from "../links/index.js";
 import type { ModelPort } from "../loop/index.js";
 import { createDecide } from "../policy/index.js";
-import { DM_NOTICE, type WorkingMessage } from "../reply/index.js";
+import { WORKING_TEXT, DM_NOTICE, type WorkingMessage } from "../reply/index.js";
 import {
   GAVE_UP_NOTICE,
   REST_LOST_NOTICE,
@@ -1066,6 +1066,33 @@ describe("runChatTurn", () => {
 
     expect(result).toEqual({ kind: "gave-up" });
     expect(log.at(-1)).toEqual({ kind: "update", id: "m1", text: GAVE_UP_NOTICE, stop: false });
+  });
+
+  it("writes a retry's answer, or its refusal, over the message its crashed try left (NIC-2321)", async () => {
+    const leftover = async () => "left";
+    const answered = poster();
+    await runChatTurn(job, deps({ poster: answered.p, leftover }), live());
+    expect(answered.log.every((entry) => entry.kind === "update" && entry.id === "left")).toBe(
+      true,
+    );
+
+    const refused = poster();
+    await runChatTurn(job, deps({ poster: refused.p, leftover, paused: async () => true }), live());
+    expect(refused.log).toEqual([{ kind: "update", id: "left", text: PAUSED_NOTICE, stop: false }]);
+
+    // Deleted meanwhile, so a new message.
+    const gone = poster();
+    let first = true;
+    const update: ChatPoster["update"] = async (channel, id, message) => {
+      if (first) {
+        first = false;
+        throw new MessageGoneError();
+      }
+      await gone.p.update(channel, id, message);
+    };
+    await runChatTurn(job, deps({ poster: { ...gone.p, update }, leftover }), live());
+    expect(gone.log[0]).toMatchObject({ kind: "post", text: WORKING_TEXT });
+    expect(gone.log.at(-1)).toMatchObject({ kind: "update", id: "m1" });
   });
 
   it("replaces the working message with a failure notice when the thread can't be read", async () => {

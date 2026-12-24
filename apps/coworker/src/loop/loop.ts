@@ -493,13 +493,16 @@ export class ModelBusyError extends Error {
   }
 }
 
+/** Shown when a turn was stopped by its asker, or by their newer message. */
+export const STOPPED_NOTICE = "_Stopped._";
+
 /** The sentence the reply ends with when the turn stopped early, or undefined when it finished. */
 export function statusNotice(status: TurnStatus): string | undefined {
   switch (status.kind) {
     case "done":
       return undefined;
     case "interrupted":
-      return "_Stopped._";
+      return STOPPED_NOTICE;
     case "refused":
       return "_I can't help with that request._";
     case "failed":

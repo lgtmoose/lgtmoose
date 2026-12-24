@@ -11,6 +11,7 @@ import type { MetricValue } from "../metrics/index.js";
 import { createChannelPauses, createPauseSwitch } from "../pause/index.js";
 import { createSpendBudget, type MessagesClient } from "../model/index.js";
 import { createTurnQueue, runMigrations } from "../queue/index.js";
+import { workingMessage } from "../reply/index.js";
 import { wakeWorker } from "../turn/index.js";
 import { composeWorker, type WorkerSettings } from "./index.js";
 import { dropTestDatabase } from "../testing/database.js";
@@ -65,7 +66,8 @@ const settings: WorkerSettings = {
  * `guest` the asker is a guest; with `shared` the channel is shared with another workspace; with
  * `external` the asker is from workspace T9; with `private` the channel is private; with
  * `orgInstall` the coworker's bot is installed org-wide in an Enterprise Grid (team E1ORG); with
- * `dmFails` a DM can't be opened. Change
+ * `dmFails` a DM can't be opened; with `left` the thread holds the working message of the question
+ * with that id. Change
  * `options` between turns to change Slack.
  */
 function fakeSlack(
@@ -76,6 +78,7 @@ function fakeSlack(
     private?: boolean;
     orgInstall?: boolean;
     dmFails?: boolean;
+    left?: string;
   } = {},
 ) {
   const calls: Array<{ method: string; args: Record<string, unknown> }> = [];
@@ -111,7 +114,15 @@ function fakeSlack(
           },
         };
       case "conversations.replies":
-        return { ok: true, messages: [{ ts: args.ts, user: ASKER, text: "Hi there" }] };
+        return {
+          ok: true,
+          messages: [
+            { ts: args.ts, user: ASKER, text: "Hi there" },
+            ...(options.left === undefined
+              ? []
+              : [{ ts: "999.9", user: BOT, ...workingMessage(options.left) }]),
+          ],
+        };
       case "conversations.members":
         return { ok: true, members: [ASKER, BOT] };
       case "conversations.open":
@@ -384,6 +395,43 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     await channels.turnOff("C-busy");
     await expect(survives()).resolves.toBe(true);
     await pool.query("truncate coworker_turn_jobs, coworker_turn_job_keys");
+  });
+
+  it("ends the working message a crashed worker left (NIC-2321)", async () => {
+    const queue = createTurnQueue(pool, settings.queue);
+    const crashing: TurnJob = { ...job, threadId: "710.1", messageId: "710.1" };
+    const crash = async () => {
+      expect((await queue.schedule()).started).toHaveLength(1);
+      await pool.query("update coworker_turn_jobs set lease_until = now() where state = 'running'");
+    };
+    /** What the message says once a worker has looked for turns. */
+    const said = async () => {
+      const slack = fakeSlack({ left: "710.1" });
+      const worker = composeWorker(pool, settings, {
+        slackCall: slack.call,
+        modelClient: fakeModel("Hello Ana"),
+      });
+      await wakeWorker({ ...worker, remainingMs: () => 60_000, minRemainingMs: 1000 });
+      const inThread = slack.calls.filter(
+        ({ method, args }) => method.startsWith("chat.") && args.channel === "D1",
+      );
+      expect(inThread.every(({ args }) => args.ts === "999.9")).toBe(true);
+      return JSON.stringify(inThread.at(-1)?.args);
+    };
+    const fresh = async () => {
+      await pool.query("truncate coworker_turn_jobs, coworker_turn_job_keys");
+      await queue.enqueue(crashing, "Ev-left");
+      await crash();
+    };
+
+    await fresh();
+    expect(await said()).toContain("Hello Ana");
+    await fresh();
+    await queue.enqueue({ ...crashing, kind: "stop" }, "Ev-left-stop");
+    expect(await said()).toContain("_Stopped._");
+    await fresh();
+    await crash();
+    expect(await said()).toContain("Something went wrong while I worked on this question");
   });
 
   it("stops answering in a private channel once it's made public (NIC-1673)", async () => {

@@ -2,6 +2,7 @@ export {
   runTurn,
   ModelBusyError,
   statusNotice,
+  STOPPED_NOTICE,
   type CapKind,
   type ModelPort,
   type ModelRequest,

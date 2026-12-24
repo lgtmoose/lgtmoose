@@ -53,6 +53,11 @@ export interface ScheduleResult {
    */
   readonly crashed: readonly RunJob[];
   /**
+   * Turns this look ended that a worker had started and no longer runs, and whose asker moved on or
+   * stopped them (NIC-2321). Their working message may still be in the thread.
+   */
+  readonly abandoned: readonly RunJob[];
+  /**
    * Turns left queued: another person's turn runs or goes first in their thread, they may not
    * replace their asker's running turn, their workspace is at its cap, or they wait out a retry's backoff.
    */
@@ -152,7 +157,7 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
     async schedule(mayReplace?: MayReplace): Promise<ScheduleResult> {
       return inTransaction(async (client) => {
         await client.query("select pg_advisory_xact_lock($1)", [SCHEDULE_LOCK]);
-        const outOfAttempts = await recoverExpired(client);
+        const { outOfAttempts, interrupted } = await recoverExpired(client);
 
         const open = await client.query<{
           id: string;
@@ -168,6 +173,10 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
         const crashed = outOfAttempts.filter(
           (job) => !open.rows.some((row) => movedOn(job, row.job)),
         );
+        const abandoned = [
+          ...interrupted,
+          ...outOfAttempts.filter((job) => !crashed.includes(job)),
+        ];
         const queued: QueuedJob[] = [];
         const running: RunningTurn[] = [];
         for (const row of open.rows) {
@@ -186,6 +195,8 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
               `update coworker_turn_jobs set state = 'dropped', drop_reason = $2 where id = $1`,
               [step.id, step.reason],
             );
+            const dropped = queued.find((entry) => entry.id === step.id);
+            if (dropped?.retry === true && isRunJob(dropped.job)) abandoned.push(dropped.job);
           } else if (step.kind === "interrupt") {
             await client.query(
               `update coworker_turn_jobs set state = 'interrupted', interrupt_reason = $2
@@ -207,7 +218,7 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
             }
           }
         }
-        return { started, crashed, waiting };
+        return { started, crashed, abandoned, waiting };
       });
     },
 
@@ -307,21 +318,29 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
     },
   };
 
-  /** Ends or requeues the turns whose lease ran out, and returns those out of attempts. */
-  async function recoverExpired(client: pg.PoolClient): Promise<RunJob[]> {
-    await client.query(
+  /**
+   * Ends or requeues the turns whose lease ran out, and returns those out of attempts and those that
+   * were asked to stop.
+   */
+  async function recoverExpired(
+    client: pg.PoolClient,
+  ): Promise<{ outOfAttempts: RunJob[]; interrupted: RunJob[] }> {
+    const stopped = await client.query<{ job: TurnJob }>(
       `update coworker_turn_jobs set state = 'dropped', drop_reason = 'interrupted'
-       where state = 'interrupted' and lease_until <= now()`,
+       where state = 'interrupted' and lease_until <= now() returning job`,
     );
     const recovered = await client.query<{ state: string; job: TurnJob }>(
       `update coworker_turn_jobs set ${retryOrFail("$1", "$2")}
        where state = 'running' and lease_until <= now() returning state, job`,
       [options.maxAttempts, 0],
     );
-    return recovered.rows
-      .filter((row) => row.state === "failed")
-      .map((row) => row.job)
-      .filter(isRunJob);
+    return {
+      outOfAttempts: recovered.rows
+        .filter((row) => row.state === "failed")
+        .map((row) => row.job)
+        .filter(isRunJob),
+      interrupted: stopped.rows.map((row) => row.job).filter(isRunJob),
+    };
   }
 }
 

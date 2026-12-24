@@ -142,6 +142,11 @@ export interface TurnDeps {
    */
   readonly attached?: (job: TurnRequest) => Promise<LabelledField | undefined>;
   readonly poster: ChatPoster;
+  /**
+   * For a turn tried again: the working message its crashed try left in the thread, which this try
+   * writes to in place of a new one (NIC-2321). Must not throw.
+   */
+  readonly leftover?: (job: TurnRequest) => Promise<string | undefined>;
   readonly runs: RunIssuer;
   readonly gateway: ToolGateway;
   readonly model: ModelPort;
@@ -240,7 +245,8 @@ export const OVER_BUDGET_NOTICE =
  *    the turn has ended, after its reply, its cost is recorded: what the loop spent, with the
  *    most a request it cut short can have cost (`costOf`), all of the reservation when the loop
  *    threw, or nothing when the turn stopped before the loop.
- * 4. Posts the working message with its stop button.
+ * 4. Posts the working message with its stop button. A turn tried again writes this, or a notice
+ *    from the steps above, over the working message its crashed try left (`leftover`, NIC-2321).
  * 5. Reads the thread, issues the run token and runs the loop, streaming the reply into the
  *    working message while `ReplyStream` allows it.
  * 6. Reads who can see the thread again, now, and posts the finished reply where `planReply`
@@ -276,16 +282,30 @@ export async function runChatTurn(
   };
   const where: ThreadRef = { channelId: job.channelId, threadId: job.threadId };
 
+  const left = await deps.leftover?.(job);
+  /** Shows the turn's first message, in place of a crashed try's when there is one. */
+  const first = async (message: SlackReply | WorkingMessage): Promise<string> => {
+    if (left !== undefined) {
+      try {
+        await deps.poster.update(job.channelId, left, message);
+        return left;
+      } catch (error) {
+        console.warn("coworker: couldn't reuse a crashed try's message", failureDetail(error));
+      }
+    }
+    return deps.poster.post(where, message);
+  };
+
   let paused: boolean;
   try {
     paused = await deps.paused();
   } catch (error) {
     logFailure("pause", error);
-    await deps.poster.post(where, noticeReply(FAILED_NOTICE));
+    await first(noticeReply(FAILED_NOTICE));
     return { kind: "failed", stage: "pause" };
   }
   if (paused) {
-    await deps.poster.post(where, noticeReply(PAUSED_NOTICE));
+    await first(noticeReply(PAUSED_NOTICE));
     return { kind: "paused" };
   }
 
@@ -294,17 +314,17 @@ export async function runChatTurn(
     admission = await deps.admission(job);
   } catch (error) {
     logFailure("admission", error);
-    await deps.poster.post(where, noticeReply(FAILED_NOTICE));
+    await first(noticeReply(FAILED_NOTICE));
     return { kind: "failed", stage: "admission" };
   }
   if (!admission.admit) {
-    await deps.poster.post(where, noticeReply(admission.reply));
+    await first(noticeReply(admission.reply));
     return { kind: "refused-admission", reason: admission.reason };
   }
 
   const asker = await resolvePrincipal(deps.identity, account);
   if (!asker.ok) {
-    await deps.poster.post(where, noticeReply(asker.reply));
+    await first(noticeReply(asker.reply));
     return { kind: "refused-asker", reason: asker.reason };
   }
   const principal = asker.principal;
@@ -323,11 +343,11 @@ export async function runChatTurn(
     );
   } catch (error) {
     logFailure("budget", error);
-    await deps.poster.post(where, noticeReply(FAILED_NOTICE));
+    await first(noticeReply(FAILED_NOTICE));
     return { kind: "failed", stage: "budget" };
   }
   if (!reservation.ok) {
-    await deps.poster.post(where, noticeReply(OVER_BUDGET_NOTICE));
+    await first(noticeReply(OVER_BUDGET_NOTICE));
     return { kind: "over-budget" };
   }
   // What the turn spent, recorded once it has answered, so a slow database can't hold the reply.
@@ -340,6 +360,7 @@ export async function runChatTurn(
       now,
       startedAt,
       spent,
+      first,
     });
   } finally {
     await settle(deps, reservation.id, spent.usd);
@@ -372,16 +393,18 @@ interface Started {
   readonly startedAt: number;
   /** What the turn spent, which `runChatTurn` records against its reservation at the end. */
   readonly spent: { usd: number };
+  /** Shows the turn's first message, and resolves with its id. */
+  readonly first: (message: WorkingMessage) => Promise<string>;
 }
 
 async function answer(
   job: TurnRequest,
   deps: TurnDeps,
   interrupt: AbortSignal,
-  { principal, account, where, now, startedAt, spent }: Started,
+  { principal, account, where, now, startedAt, spent, first }: Started,
 ): Promise<TurnResult> {
   const workspace = { platform: job.platform, workspaceId: job.workspaceId };
-  let workingId = await deps.poster.post(where, workingMessage(job.messageId));
+  let workingId = await first(workingMessage(job.messageId));
   /**
    * Shows the outcome in place of the working message, or as a new one if that was deleted
    * (NIC-2182) or can't be updated for a rate limit, which Slack has apart for new messages
