@@ -22,11 +22,11 @@ export interface FreshGrantDeps {
 }
 
 /**
- * How long a refresh that failed is not tried again. A turn asks for each grant twice in a row, to
- * list its tools and to name the sources that aren't connected, and a sign-in server that hangs
- * would make it wait twice (NIC-2288).
+ * How long a refresh that failed is not tried again. A turn asks for each grant twice, to list its
+ * tools and to name the sources that aren't connected, and a sign-in server that hangs would make
+ * it wait twice (NIC-2288). Another source's tools may take `SOURCE_TIMEOUT_MS` to list in between.
  */
-export const REFRESH_RETRY_MS = 10_000;
+export const REFRESH_RETRY_MS = 30_000;
 /** Only a failure that took at least this long is remembered: trying again after others is cheap. */
 export const SLOW_REFRESH_MS = 1_000;
 
