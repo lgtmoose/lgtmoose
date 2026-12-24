@@ -136,23 +136,26 @@ describe("registering the coworker at a source", () => {
 
   it("corrects a stored resource to the published spelling (NIC-2282)", async () => {
     const { origin } = serverUrl;
-    const correct = async (stored: string, published: string | null, marked = {}) => {
+    const correct = async (stored: string, published: string | null) => {
       const servers = fakeServers({ resource: published });
       const source = await registerSource(serverUrl, redirectUri, fakeServers().doFetch);
-      const old = { ...source, resource: stored, resourceAsPublished: undefined };
-      const before: SourceClient = { ...old, ...marked };
+      const before = { ...source, resource: stored };
       const after = await withPublishedResource(before, serverUrl, servers.doFetch);
-      return { same: after === before, after, reads: servers.requests.length };
+      return { same: after === before, after };
     };
-    for (const published of [origin, origin.toUpperCase(), `${origin}:443`, `${origin}/`]) {
-      const { after } = await correct(`${origin}/`, published);
+    for (const [stored, published] of [
+      [`${origin}/`, origin],
+      [`${origin}/`, origin.toUpperCase()],
+      [`${origin}/`, `${origin}:443`],
+      [origin, `${origin}/`],
+    ] as const) {
+      const { after } = await correct(stored, published);
       expect(after.resource).toBe(published);
       expect(after.client.client_id).toBe("cid-1");
     }
     expect((await correct(`${origin}/`, null)).same).toBe(true);
     expect((await correct(`${origin}/`, `${origin}/other`)).same).toBe(true);
-    const marked = await correct(origin, origin, { resourceAsPublished: true });
-    expect(marked).toMatchObject({ same: true, reads: 0 });
+    expect((await correct(origin, origin)).same).toBe(true);
   });
 
   it("refreshes a grant with the resource it was made with (NIC-2282)", async () => {

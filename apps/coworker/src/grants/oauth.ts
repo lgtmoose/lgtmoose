@@ -39,8 +39,6 @@ export interface SourceClient {
    * since a sign-in server may compare it so (NIC-2282). Undefined when it publishes none.
    */
   readonly resource?: string | undefined;
-  /** Set when `resource` is as published; one stored before NIC-2282 is a `URL.href` of it. */
-  readonly resourceAsPublished?: true | undefined;
   /**
    * The scopes to ask for, space-separated: the resource's `scopes_supported`. Undefined when it
    * lists none; the authorization server's own list is never used.
@@ -211,16 +209,16 @@ export async function registerSource(
     authorizationServerUrl: info.authorizationServerUrl,
     metadata,
     client,
-    ...(resource === undefined ? {} : { resource, resourceAsPublished: true as const }),
+    ...(resource === undefined ? {} : { resource }),
     ...(scope === undefined ? {} : { scope }),
   };
 }
 
 /**
- * The registration with the resource as the source publishes it (NIC-2282). For one that isn't
- * marked `resourceAsPublished`, the metadata is read again, for at most `CORRECT_TIMEOUT_MS`. The
- * same registration when there is nothing to correct, the metadata can't be read, or it names
- * another resource now.
+ * The registration with the resource as the source publishes it now (NIC-2282): one stored before
+ * that has the `URL.href` of it, and a source may come to write it another way. Its metadata is read
+ * for at most `CORRECT_TIMEOUT_MS`. The same registration when the metadata can't be read, or names
+ * no other spelling of the same URL.
  */
 export async function withPublishedResource(
   source: SourceClient,
@@ -228,7 +226,7 @@ export async function withPublishedResource(
   doFetch: Fetch = fetch,
 ): Promise<SourceClient> {
   const { resource } = source;
-  if (resource === undefined || source.resourceAsPublished === true) return source;
+  if (resource === undefined) return source;
   const signal = AbortSignal.timeout(CORRECT_TIMEOUT_MS);
   try {
     const published = await discoverOAuthProtectedResourceMetadata(
@@ -236,7 +234,8 @@ export async function withPublishedResource(
       undefined,
       (input, init) => doFetch(input, { ...init, signal }),
     );
-    if (new URL(published.resource).href !== resource) return source;
+    if (published.resource === resource) return source;
+    if (new URL(published.resource).href !== new URL(resource).href) return source;
     return { ...source, resource: published.resource };
   } catch {
     return source;
