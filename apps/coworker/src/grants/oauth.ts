@@ -12,6 +12,7 @@ import {
   InvalidGrantError,
   TemporarilyUnavailableError,
   TooManyRequestsError,
+  UnauthorizedClientError,
 } from "@modelcontextprotocol/sdk/server/auth/errors.js";
 import type {
   AuthorizationServerMetadata,
@@ -56,7 +57,10 @@ export class SourceAuthError extends Error {
   }
 }
 
-/** The source no longer knows the coworker's registration (`invalid_client`): register again. */
+/**
+ * The source no longer takes the coworker's registration: register again. It said `invalid_client`,
+ * or `unauthorized_client` as a code was traded (NIC-2289).
+ */
 export class SourceClientError extends SourceAuthError {
   constructor() {
     super("The source doesn't know the coworker's registration any more.");
@@ -292,7 +296,9 @@ export async function finishSignIn(
     });
   } catch (error) {
     // First, whatever the status: only a new registration gets past it.
-    if (error instanceof InvalidClientError) throw new SourceClientError();
+    if (error instanceof InvalidClientError || error instanceof UnauthorizedClientError) {
+      throw new SourceClientError();
+    }
     if (couldNotAnswer(status(), error)) throw new SourceUnansweredError();
     throw new SourceAuthError("The source refused the sign-in.");
   }
@@ -376,6 +382,8 @@ export async function refreshGrant(
     if (couldNotAnswer(status(), error)) {
       throw new Error("The source's sign-in server couldn't refresh the sign-in now.");
     }
+    // Not `unauthorized_client`: a source that never lets the coworker refresh says it too, and
+    // then a new registration would only end everyone's sign-in. The next connect finds out.
     if (error instanceof InvalidClientError) throw new SourceClientError();
     throw new SourceAuthError("The source refused to refresh the sign-in.");
   }

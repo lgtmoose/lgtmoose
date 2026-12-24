@@ -442,6 +442,7 @@ describe("refreshing a grant", () => {
         fakeServers({ tokenStatus: status, tokens: { error } }).doFetch,
       );
     await expect(finish(401, "invalid_client")).rejects.toThrow(SourceClientError);
+    await expect(finish(400, "unauthorized_client")).rejects.toThrow(SourceClientError);
     await expect(finish(400, "invalid_grant")).rejects.not.toThrow(SourceClientError);
   });
 
@@ -465,6 +466,10 @@ describe("refreshing a grant", () => {
         fakeServers({ tokenStatus: status, tokens: { error } }).doFetch,
       );
     await expect(refresh(401, "invalid_client")).rejects.toThrow(SourceClientError);
+    // One person's refresh doesn't end everyone's registration for this (NIC-2289).
+    const refused = refresh(400, "unauthorized_client");
+    await expect(refused).rejects.toThrow(SourceAuthError);
+    await expect(refused).rejects.not.toThrow(SourceClientError);
     await expect(refresh(400, "invalid_grant")).rejects.not.toThrow(SourceClientError);
   });
 
