@@ -310,11 +310,18 @@ describe("drizzleDispatchStore", () => {
       changed: 0,
       held: 0,
     });
+    await db
+      .update(findings)
+      .set({ recheckReason: { sha: "a".repeat(40), text: "Still there." } })
+      .where(eq(findings.id, id));
     expect(await store.followThread("acme/shop", 30, 3_000_000_001, false, "dev")).toEqual({
       changed: 1,
       held: 0,
     });
     expect(await status(id)).toBe("open");
+    // Reopened: what a recheck said before is spent (NIC-2353).
+    const [row] = await db.select().from(findings).where(eq(findings.id, id));
+    expect(row?.recheckReason).toBeNull();
     // Not ours, another PR's: left alone.
     expect(await store.followThread("acme/shop", 30, 3_000_000_002, true, "dev")).toEqual({
       changed: 0,
@@ -453,6 +460,20 @@ describe("the wait for CI (NIC-1078)", () => {
       "c",
       "d",
     ]);
+  });
+
+  it("keeps a base change with the wait, and past a second request (NIC-2363)", async () => {
+    await store.advance("acme/shop", 2363, T1, false);
+    const based: Carried = { labels: [], baseChanged: true };
+    await waits.wait("acme/shop", 2363, A, "pending", T1, based);
+    expect((await waits.get("acme/shop", 2363))?.request).toEqual(based);
+    const label: Carried = { labels: [{ label: "bug", actor: "dev" }] };
+    await waits.wait("acme/shop", 2363, A, "pending", T2, label);
+    expect((await waits.get("acme/shop", 2363))?.request).toEqual({ ...label, baseChanged: true });
+    // The reconciler resumes it on a reviewed head too.
+    const seen = await drizzleReconcileStore(db).checksWaits?.("acme/shop");
+    expect(seen?.get(2363)).toMatchObject({ full: true });
+    await waits.clear("acme/shop", 2363);
   });
 
   it("keeps the approval gate's full review with the wait, and past a second request (NIC-1684)", async () => {

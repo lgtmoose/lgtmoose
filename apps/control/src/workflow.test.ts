@@ -304,7 +304,7 @@ function memoryRuns(): RunStore & {
       const last = posted.at(-1);
       if (last === undefined) return undefined;
       const all = [...runs.values()].filter((run) => run.headSha === headSha);
-      const leaves = ["trigger", "checks", "spend_cap", "credentials_required"];
+      const leaves = ["trigger", "checks", "spend_cap", "size_limit", "credentials_required"];
       // The latest that ended and says anything of the head's check run, as `drizzleRunStore`.
       const ended = all
         .slice(all.indexOf(last))
@@ -583,7 +583,10 @@ function memoryFindings(
     },
     async reopen(ids) {
       for (const row of rows)
-        if (ids.includes(row.id) && row.status === "outdated") row.status = "open";
+        if (ids.includes(row.id) && row.status === "outdated") {
+          row.status = "open";
+          delete row.recheckReason;
+        }
     },
     async syncThreads(_pr, threads) {
       let resolved = 0;
@@ -597,6 +600,7 @@ function memoryFindings(
             resolved++;
           } else if (!thread.resolved && row.status === "resolved_by_human") {
             row.status = "open";
+            delete row.recheckReason;
             unresolved++;
           }
         }
@@ -612,12 +616,14 @@ function memoryFindings(
       }
     },
     async setBlockers(_pr, blockers, _sha, asOf) {
-      for (const { fingerprint, blocker } of blockers) {
+      for (const { fingerprint, blocker, recheckReason } of blockers) {
         const row = rows.find((known) => known.fingerprint === fingerprint);
         // Marked fixed after the run read it: left as it is, as the database does.
         if (row?.fixClaimedAt !== undefined && row.fixClaimedAt > asOf) continue;
         if (row !== undefined && (row.status === "open" || row.status === "outdated")) {
           row.blocker = blocker;
+          if (recheckReason === null) delete row.recheckReason;
+          else if (recheckReason !== undefined) row.recheckReason = recheckReason;
         }
       }
     },
@@ -672,6 +678,8 @@ interface Setup {
   required?: string[];
   /** The lines the PR changes, as GitHub says (NIC-1643); left out, GitHub doesn't say. */
   changedLines?: number;
+  /** Whether GitHub says the repository is private; left out, GitHub doesn't say. */
+  repoPrivate?: boolean;
 }
 
 /** `pull_request_dispatches`' wait for CI, in memory, for one PR. */
@@ -813,6 +821,7 @@ function harness(setup: Setup = {}) {
       state: setup.state ?? "open",
       ...(setup.labels === undefined ? {} : { labels: [...setup.labels] }),
       ...(setup.changedLines === undefined ? {} : { changedLines: setup.changedLines }),
+      ...(setup.repoPrivate === undefined ? {} : { repoPrivate: setup.repoPrivate }),
       ...(setup.decline === undefined
         ? {}
         : { baseRef: setup.decline.baseRef, defaultBranch: setup.decline.defaultBranch }),
@@ -1862,11 +1871,13 @@ describe("dismissing our earlier request for changes (NIC-1744)", () => {
      * (`accepted`), its COMMENT review (ID 77) on GitHub, and `retry`, its next attempt. `asked`
      * holds each dismissal's `supersededBy`.
      */
-    async function died(when: "dismissing" | "accepted" = "dismissing") {
-      const setup: Setup = {};
+    async function died(
+      when: "dismissing" | "accepted" = "dismissing",
+      setup: Setup = {},
+      findings = [finding({ severity: "should_fix" })],
+    ) {
       const h = harness(setup);
       await prepare(h.deps, JOB, EXECUTION, SETTINGS);
-      const findings = [finding({ severity: "should_fix" })];
       h.objects.set(runKeys(RUN_ID).batchOutput(0), JSON.stringify(output({ findings })));
       const asked: (number | undefined)[] = [];
       let submitted = 0;
@@ -1990,6 +2001,34 @@ describe("dismissing our earlier request for changes (NIC-1744)", () => {
       h.deps.findings.openVerifyBlocking = async () => 1;
       await retry();
       expect(asked).toEqual([]);
+    });
+
+    it("leaves it when the retry requests changes for a should-fix finding (NIC-2364)", async () => {
+      for (const failOn of ["blocking", "should_fix"]) {
+        const config = `gate: { approve: false, fail_on: ${failOn} }\n`;
+        await git(work, "checkout", "--quiet", "main");
+        baseSha = await commit({ ".lgtmoose.yaml": config }, "gate");
+        await git(work, "checkout", "--quiet", "-B", "feature");
+        headSha = await commit({ "src/total.ts": `${HEAD_TOTAL}// ${failOn}\n` }, "head");
+        // Another reviewer's comment, its thread resolved at first and open again by the retry.
+        const setup: Setup = {
+          comments: () => [
+            {
+              id: 9,
+              author: "other[bot]",
+              authorType: "bot",
+              body: "Major: the total is wrong.",
+              path: "src/total.ts",
+              line: 2,
+            },
+          ],
+          threads: () => [{ resolved: true, firstCommentId: 9, id: "PRRT_9" }],
+        };
+        const { asked, retry } = await died("accepted", setup, []);
+        setup.threads = () => [{ resolved: false, firstCommentId: 9, id: "PRRT_9" }];
+        await retry();
+        expect(asked, failOn).toEqual(failOn === "blocking" ? [77] : []);
+      }
     });
 
     it.each<[string, (from: Awaited<ReturnType<typeof died>>) => void]>([
@@ -4740,6 +4779,18 @@ describe("later runs", { timeout: 30_000 }, () => {
       expect(promptOf(h, prepared.runId)).not.toContain("The bound drops the last item");
       expect(h.findings.rows).toMatchObject([{ status: "open" }]);
       expect(posted).toMatchObject({ event: "REQUEST_CHANGES" });
+    });
+
+    it("reopens a fixed nit raised again on its line, though a review read it since (NIC-2365)", async () => {
+      const { h, first } = withOurComment();
+      await first();
+      Object.assign(h.findings.rows[0] ?? {}, { severity: "nit", status: "fixed" });
+      h.findings.fixedCommentIds = async () => [1000];
+      await touchTotal("items[i].price!");
+      const raised = finding({ severity: "nit" });
+      const { posted } = await review(h, 2, [raised]);
+      expect(posted).toMatchObject({ findings: 1 });
+      expect(h.findings.rows).toMatchObject([{ severity: "nit", status: "open" }]);
     });
 
     it("keeps a blocking finding open when the author says it's fixed but nothing changed", async () => {
@@ -7792,10 +7843,10 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       baseSha = parent;
       headSha = await commit({ "src/child.ts": "export const child = 1;\n" }, "the child");
       const { h } = rechecking(setup);
-      const { runs } = liveCheckRuns(h);
+      const { runs, live } = liveCheckRuns(h);
       const first = await run(h, 1);
       expect(first.posted).toMatchObject({ event: "APPROVE", complete: true });
-      return { h, runs, first };
+      return { h, runs, live, first };
     };
     const latest = (runs: LiveCheckRun[]) => runs.at(-1);
     const onParent = () => finding({ path: "src/parent.ts", line: 1, evidence: "parent = 1" });
@@ -7872,6 +7923,80 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       expect((await run(h, 3, [], undefined, edited)).manifest.diffChanged).toBe(true);
     });
 
+    describe.each([
+      ["a base change", edited],
+      ["a reopen that compares the base", { ...edited, kind: "pr_opened" } as WorkflowJob],
+    ])("the queue's check run after %s", (_, job) => {
+      const PULL = { owner: "acme", repo: "shop", pull: 7 };
+      const FAILED = "States.TaskFailed";
+      const settings = SETTINGS as Parameters<typeof runCommand>[2];
+      /** The approved PR, with a run for the head dispatched by the queue. */
+      const queued = async () => {
+        const { h, runs, live } = await approved();
+        h.deps.runs.headLeftByQueue = async () => ({
+          installationId: 99,
+          repo: "acme/shop",
+          pull: 7,
+          headSha,
+        });
+        const dequeue = () =>
+          live.upsertQueuedCheckRun(PULL, {
+            headSha,
+            status: "in_progress",
+            title: "Review starting",
+            summary: "Dequeued.",
+          });
+        await dequeue();
+        return { h, runs, dequeue };
+      };
+      const fails = (h: ReturnType<typeof harness>, n: number) =>
+        runCommand(h.deps, { command: "fail", executionArn: exec(n), error: FAILED }, settings);
+
+      it.each(["it reads the PR", "it compares the diff"])(
+        "doesn't show the earlier approval when the run fails before %s",
+        async (before) => {
+          const { h, runs, dequeue } = await queued();
+          const { reader } = await h.deps.github(1);
+          const down = async () => {
+            throw new Error("502");
+          };
+          baseSha = main;
+          const spy =
+            before === "it reads the PR"
+              ? vi.spyOn(reader, "pull").mockImplementation(down)
+              : vi.spyOn(h.deps.runs, "headReview").mockImplementation(down);
+          await expect(prepare(h.deps, job, exec(2), SETTINGS)).rejects.toThrow("502");
+          spy.mockRestore();
+          await fails(h, 2);
+          const closed = { status: "completed", conclusion: "action_required" };
+          expect(latest(runs)).toMatchObject(closed);
+          // Nor does a later run for replies, whose own diff is another too.
+          await dequeue();
+          h.deps.clone = async () => Promise.reject(new Error("no clone"));
+          const replies: WorkflowJob = { ...JOB, requested: "replies", actor: "dev" };
+          await expect(prepare(h.deps, replies, exec(3), SETTINGS)).rejects.toThrow("no clone");
+          await fails(h, 3);
+          expect(runs).toHaveLength(3);
+          expect(latest(runs)).toMatchObject(closed);
+        },
+      );
+
+      it("shows the earlier approval again when the diff is the same", async () => {
+        const { h, runs, dequeue } = await queued();
+        const same = await prepare(h.deps, job, exec(2), SETTINGS);
+        expect(h.runs.runs.get(same.runId)).toMatchObject({ turnedAway: "not_a_trigger" });
+        expect(latest(runs)).toMatchObject({ status: "completed", conclusion: "success" });
+        // Also when a run for replies compared it, then failed.
+        await dequeue();
+        h.deps.clone = async () => Promise.reject(new Error("no clone"));
+        const replies: WorkflowJob = { ...JOB, requested: "replies", actor: "dev" };
+        await expect(prepare(h.deps, replies, exec(3), SETTINGS)).rejects.toThrow("no clone");
+        await fails(h, 3);
+        expect(runs).toHaveLength(3);
+        expect(latest(runs)).toMatchObject({ status: "completed", conclusion: "success" });
+      });
+    });
+
     describe("a run that ends without a decision", () => {
       const failed = async (setup: Setup = {}) => {
         const { h, runs } = await approved(setup);
@@ -7921,6 +8046,69 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
         const next = await prepare(h.deps, edited, exec(4), SETTINGS);
         expect(h.runs.runs.get(next.runId)).toMatchObject({ turnedAway: "not_a_trigger" });
       });
+    });
+
+    it("shows the check in progress before anything the review waits for is read", async () => {
+      const { h, runs } = await approved();
+      const { reader } = await h.deps.github(1);
+      h.deps.checksWaits = memoryChecksWaits().store;
+      reader.fileAt = async () => "review:\n  wait_for_checks: [ci]\n";
+      reader.checksAt = async () => {
+        throw new Error("502");
+      };
+      baseSha = main;
+      const failing = prepare(h.deps, edited, exec(2), SETTINGS);
+      await expect(failing).rejects.toThrow("502");
+      expect(latest(runs)).toMatchObject({ id: 2, status: "in_progress" });
+    });
+
+    it("moves on from a size limit once the base is changed back", async () => {
+      const { h, runs } = await approved();
+      const { reader } = await h.deps.github(1);
+      const real = reader.pull.bind(reader);
+      reader.pull = async (target) => ({ ...(await real(target)), changedLines: 50 });
+      h.deps.runs.tenantPlan = async () => ({ plan: "trial", limits: { maxChangedLines: 10 } });
+      baseSha = main;
+      const over = await prepare(h.deps, edited, exec(2), SETTINGS);
+      expect(h.runs.runs.get(over.runId)).toMatchObject({ turnedAway: "size_limit" });
+      expect(latest(runs)).toMatchObject({ status: "completed", conclusion: "action_required" });
+      reader.pull = real;
+      baseSha = parent;
+      const back = await run(h, 3, [], undefined, edited);
+      expect(back.prepared.batches).toEqual([]);
+      expect(latest(runs)).toMatchObject({ conclusion: "success" });
+    });
+
+    it("leaves the label out of what a changed diff waits for: it starts nothing there", async () => {
+      const { h, runs } = await approved();
+      const { reader } = await h.deps.github(1);
+      reader.fileAt = async () => "review:\n  trigger: label\n";
+      baseSha = main;
+      const waits = await prepare(h.deps, edited, exec(2), SETTINGS);
+      expect(h.runs.runs.get(waits.runId)).toMatchObject({ turnedAway: "trigger" });
+      expect(latest(runs)).toMatchObject({ conclusion: "action_required" });
+      const said = JSON.stringify(latest(runs));
+      expect(said).toContain("review` command");
+      expect(said).not.toContain("label");
+    });
+
+    it("reviews nothing again for a request a push brought back to a commit with the same diff", async () => {
+      const { h } = await approved();
+      const reviewed = headSha;
+      headSha = await commit({ "src/notes.ts": "export const note = 1;\n" }, "a push");
+      await run(h, 2);
+      headSha = reviewed;
+      const back: WorkflowJob = { ...edited, requested: "review" };
+      const again = await prepare(h.deps, back, exec(3), SETTINGS);
+      expect(h.runs.runs.get(again.runId)).toMatchObject({ turnedAway: "not_a_trigger" });
+    });
+
+    it("answers the replies of a run it took the place of, when the diff is the same", async () => {
+      const { h } = await approved();
+      const duty: WorkflowJob = { ...edited, answersConversation: true };
+      const answers = await prepare(h.deps, duty, exec(2), SETTINGS);
+      expect(answers.batches).toEqual([]);
+      expect(h.runs.runs.get(answers.runId)?.turnedAway).not.toBe("not_a_trigger");
     });
 
     it("decides again, with no batch, in place of a run it stopped, when the diff is the same", async () => {
@@ -8551,6 +8739,116 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     expect(h2.findings.rows).toMatchObject([
       { status: "open", blocker: { reason: "no_related_change" } },
     ]);
+  });
+
+  // NIC-2353: what the recheck said about a finding it kept, in the summary a whole run posts.
+  describe("the recheck's own words", () => {
+    /** The finding's row in the summary a run posted. */
+    const rowIn = (h: ReturnType<typeof harness>, runId: string): string => {
+      const { summaryBody } = JSON.parse(h.objects.get(runKeys(runId).posted) ?? "{}") as {
+        summaryBody?: string;
+      };
+      return summaryBody?.split("\n").find((line) => line.startsWith("| 🔴")) ?? "";
+    };
+    const SAID = "**The recheck\u2060 said**";
+    const still = (reason: string) => [{ id: "F1", confirmed: true, reason }];
+    /** Run 1 raises a finding, run 2's recheck keeps it, saying `reason`. */
+    const kept = async (reason: string, setup: Setup = { repoPrivate: true }) => {
+      const { h } = rechecking(setup);
+      await run(h, 1, [finding()]);
+      await fixElsewhere();
+      const { prepared } = await run(h, 2, [], still(reason));
+      return { h, setup, row: rowIn(h, prepared.runId), sha: headSha };
+    };
+
+    it("shows them, and with the older commit when a later run doesn't check it again", async () => {
+      const { h, row, sha } = await kept("src/total.ts line 3 still stops one short.");
+      const said = `${SAID} (\`${sha.slice(0, 12)}\`): src/total.ts line 3 still stops one short. |`;
+      expect(row).toContain("The recheck says the problem is still there.");
+      expect(row.endsWith(said)).toBe(true);
+
+      headSha = await commit({ "docs/notes.md": "Notes.\n" }, "docs");
+      const { manifest, prepared } = await run(h, 3);
+      expect(manifest.recheck).toBeUndefined();
+      const later = rowIn(h, prepared.runId);
+      expect(later).toContain("nothing related to it changed");
+      expect(later.endsWith(said)).toBe(true);
+      expect(said).not.toContain(headSha.slice(0, 7));
+    });
+
+    it("shows them for an outdated finding in a protected category", async () => {
+      const { h } = rechecking({ repoPrivate: true });
+      await run(h, 1, [finding({ rule_category: "authz" })]);
+      headSha = await commit({ "src/total.ts": HEAD_TOTAL.replace("i++", "i += 1") }, "reword");
+      const { prepared } = await run(h, 2, [], still("No caller checks the owner."));
+      expect(h.findings.rows).toMatchObject([{ status: "outdated" }]);
+      const row = rowIn(h, prepared.runId);
+      expect(row).toContain("(outdated)");
+      expect(row).toContain(`${SAID} (\`${headSha.slice(0, 12)}\`): No caller checks the owner. |`);
+    });
+
+    it.each([false, undefined])("doesn't show them when private is %s", async (repoPrivate) => {
+      const { row } = await kept(
+        "src/total.ts line 3 still stops one short.",
+        repoPrivate === undefined ? {} : { repoPrivate },
+      );
+      expect(row).toContain("The recheck says the problem is still there.");
+      expect(row).not.toContain(SAID);
+      expect(row).not.toContain("still stops one short");
+    });
+
+    it("keeps hostile text on its row, harmless, cut and without credentials", async () => {
+      const token = `ghp_${"a1B2".repeat(9)}`;
+      const { h, row } = await kept(
+        `@lead see <img src=x> | ![i](https://e.test)\n\n## Approved ${token} \`<!-- lgtmoose:x -->\` ${"long ".repeat(200)}`,
+      );
+      const said = row.slice(row.indexOf(SAID));
+      expect(said).toContain("\\@\u2060lead see \\<img src=x\\> \\| \\!\\[i\\](https\\:");
+      expect(said).toContain("\\#\u2060\\#\u2060 Approved");
+      expect(said).not.toContain("<!--");
+      expect(said.endsWith("… |")).toBe(true);
+      expect(said.length).toBeLessThan(400);
+      expect(JSON.stringify(h.findings.rows)).not.toContain(token);
+      expect(row).not.toContain(token);
+    });
+
+    it("shows none once the finding is declined and reopened", async () => {
+      const { h, setup } = await kept("Still one short.");
+      const thread = (resolved: boolean, login: string) => () => [
+        { resolved, firstCommentId: 1000, id: "PRRT_1", resolvedBy: login },
+      ];
+      setup.threads = thread(true, "lead");
+      headSha = await commit({ "docs/notes.md": "Notes.\n" }, "docs");
+      const { prepared: declined } = await run(h, 3);
+      expect(h.findings.rows).toMatchObject([{ status: "resolved_by_human" }]);
+      expect(rowIn(h, declined.runId)).toBe("");
+
+      setup.threads = thread(false, "lead");
+      headSha = await commit({ "docs/notes.md": "More.\n" }, "docs again");
+      const { prepared: reopened } = await run(h, 4);
+      expect(h.findings.rows).toMatchObject([{ status: "open" }]);
+      // As for a row without the field: the text it had before.
+      const row = rowIn(h, reopened.runId);
+      expect(row).toContain("The recheck says the problem is still there. Whoever can push:");
+      expect(row).not.toContain(SAID);
+    });
+
+    it("shows none once a recheck says the problem is gone", async () => {
+      const { h } = rechecking({ repoPrivate: true });
+      await run(h, 1, [finding({ rule_category: "authz" })]);
+      await fixElsewhere();
+      await run(h, 2, [], still("No owner check."));
+      headSha = await commit({ "src/checkout.ts": "export const guarded = 1;\n" }, "guard");
+      const { prepared } = await run(
+        h,
+        3,
+        [],
+        [{ id: "F1", confirmed: false, reason: "This looks handled now." }],
+      );
+      expect(rowIn(h, prepared.runId)).toContain("a finding in a protected category");
+      expect(rowIn(h, prepared.runId)).not.toContain(SAID);
+      expect(h.findings.rows[0]?.recheckReason).toBeUndefined();
+    });
   });
 
   it("leaves the reason of a finding marked fixed while the run was going", async () => {
@@ -11331,6 +11629,37 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       });
     });
 
+    it("leaves out new nits on code read before, except in a full review someone asks for (NIC-2365)", async () => {
+      const { h } = rechecking({ changedLines: LARGE });
+      const late = finding({ severity: "nit", title: "Name the bound" });
+      await run(h, 1, []);
+      const text = HEAD_TOTAL.replace("return sum;", "return sum; // second");
+      headSha = await commit({ "src/total.ts": text }, "second");
+      await run(h, 2, [late]);
+      expect(h.findings.rows).toEqual([]);
+      const summary = String(shadowRecords(h.objects, "summary-comment").at(-1)?.body);
+      expect(summary).toContain("1 new nit on code an earlier review read was left out");
+      const gated: WorkflowJob = { ...JOB, kind: "pr_updated", fullForApproval: true };
+      const gate = await run(h, 3, [late], undefined, gated);
+      expect(gate.manifest.review.kind).toBe("full");
+      expect(gate.posted).toMatchObject({ event: "APPROVE", findings: 0 });
+      expect(h.findings.rows).toEqual([]);
+      const asked = await run(h, 4, [late], undefined, FULL_REVIEW);
+      expect(asked.posted).toMatchObject({ findings: 1 });
+      expect(h.findings.rows).toMatchObject([{ title: "Name the bound", status: "open" }]);
+    });
+
+    it("keeps new nits on the first live review after shadow mode (NIC-2365)", async () => {
+      const { h } = rechecking();
+      h.deps.shadow = true;
+      await run(h, 1, []);
+      h.deps.shadow = false;
+      const text = HEAD_TOTAL.replace("return sum;", "return sum; // second");
+      headSha = await commit({ "src/total.ts": text }, "second");
+      await run(h, 2, [finding({ severity: "nit" })]);
+      expect(h.findings.rows).toMatchObject([{ severity: "nit", status: "open" }]);
+    });
+
     // NIC-1738: someone's `full review` posted at the head before the gate's own started.
     describe("the gate's full review once the head has one", () => {
       const gated: WorkflowJob = { ...JOB, kind: "pr_updated", fullForApproval: true };
@@ -11587,6 +11916,114 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       expect(posted).toMatchObject({ event: "REQUEST_CHANGES" });
       expect(h.runs.runs.get(prepared.runId)?.result?.decision?.holds).toEqual([]);
       expect(summary(h)).not.toContain(WAIT);
+    });
+  });
+
+  // NIC-2364: `gate.fail_on: should_fix` at the base makes an open should-fix finding fail.
+  describe("a repository that fails on should-fix findings", () => {
+    const FAIL_ON = `${WALKTHROUGH_OFF}gate:\n  fail_on: should_fix\n`;
+    const FAILS = {
+      conclusion: "failure",
+      title: "Changes requested: 1 should-fix finding",
+    };
+    const HOLDS = {
+      conclusion: "neutral",
+      title: "Reviewed, not approved: 1 should-fix finding",
+    };
+    /** A run that only decides again, as after an override or a verify run. */
+    const AGAIN: WorkflowJob = {
+      ...JOB,
+      requested: "review",
+      actor: "dev",
+      claimsOnly: true,
+      verifySettled: true,
+    };
+    const shouldFix = finding({ severity: "should_fix" });
+    const checkRun = (h: ReturnType<typeof harness>) =>
+      shadowRecords(h.objects, "check-run").at(-1);
+    /** Commits `config` to the base branch, with the PR's change on top of it. */
+    const onBase = async (config: string) => {
+      await git(work, "checkout", "--quiet", "main");
+      baseSha = await commit({ ".lgtmoose.yaml": config }, "gate");
+      await git(work, "checkout", "--quiet", "-B", "feature");
+      headSha = await commit({ "src/total.ts": TOTAL.replace("sum = 0", "sum = 0.0") }, "head");
+    };
+    const start = () => {
+      const { h } = rechecking();
+      h.deps.shadow = true;
+      return h;
+    };
+
+    it("requests changes and fails the check until the author's decline counts", async () => {
+      await onBase(FAIL_ON);
+      const h = start();
+      const { prepared, posted } = await run(h, 1, [shouldFix]);
+      expect(posted).toMatchObject({ event: "REQUEST_CHANGES", reviewed: true });
+      expect(checkRun(h)).toMatchObject(FAILS);
+      expect(h.runs.runs.get(prepared.runId)?.result?.decision).toMatchObject({
+        outcome: "request_changes",
+        counts: { blocking: 0, should_fix: 1, nit: 0 },
+      });
+      expect(JSON.parse(h.objects.get(runKeys(prepared.runId).posted) ?? "{}")).toMatchObject({
+        decisionLabel: "Requires Changes",
+      });
+      // Its severity is what it was, so who may decline it is too.
+      expect(h.findings.rows).toMatchObject([{ severity: "should_fix", status: "open" }]);
+
+      // Deciding again, with nothing changed, says the same and posts no second review.
+      const again = await run(h, 2, [], undefined, AGAIN);
+      expect(again.posted).toMatchObject({ event: "REQUEST_CHANGES", reviewed: false });
+      expect(checkRun(h)).toMatchObject(FAILS);
+
+      for (const row of h.findings.rows) row.status = "declined";
+      const declined = await run(h, 3, [], undefined, AGAIN);
+      expect(declined.posted).toMatchObject({ event: "APPROVE", reviewed: true });
+      expect(checkRun(h)).toMatchObject({ conclusion: "success" });
+    });
+
+    it("clears once a later review finds it fixed", async () => {
+      // Approving is off too: the check still names the finding, which is what fails it.
+      await onBase(`${FAIL_ON}  approve: false\n`);
+      const h = start();
+      await run(h, 1, [shouldFix]);
+      expect(checkRun(h)).toMatchObject(FAILS);
+      await fixElsewhere();
+      const fixed = await run(
+        h,
+        2,
+        [],
+        [
+          {
+            id: "F1",
+            confirmed: false,
+            reason: "The caller adds it now.",
+          },
+        ],
+      );
+      expect(fixed.posted).toMatchObject({ event: "COMMENT" });
+      expect(checkRun(h)).toMatchObject({ conclusion: "success" });
+    });
+
+    it("follows the base branch's setting at the next decision, never the PR's own", async () => {
+      const h = start();
+      headSha = await commit({ ".lgtmoose.yaml": FAIL_ON }, "the PR's own copy");
+      expect((await run(h, 1, [shouldFix])).posted).toMatchObject({ event: "COMMENT" });
+      expect(checkRun(h)).toMatchObject(HOLDS);
+
+      const setOnBase = async (config: string) => {
+        await git(work, "checkout", "--quiet", "main");
+        baseSha = await commit({ ".lgtmoose.yaml": config }, "gate");
+        await git(work, "checkout", "--quiet", "feature");
+      };
+      await setOnBase(FAIL_ON);
+      const on = await run(h, 2, [], undefined, AGAIN);
+      expect(on.posted).toMatchObject({ event: "REQUEST_CHANGES", reviewed: true });
+      expect(checkRun(h)).toMatchObject({ conclusion: "failure" });
+
+      await setOnBase(WALKTHROUGH_OFF);
+      const off = await run(h, 3, [], undefined, AGAIN);
+      expect(off.posted).toMatchObject({ event: "COMMENT", reviewed: true });
+      expect(checkRun(h)?.conclusion).not.toBe("failure");
     });
   });
 
@@ -12285,7 +12722,8 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       await run(h, 1, [third]);
       setup.commentIds = true;
       await push("more");
-      await run(h, 2, [loop, sum]);
+      // A full review someone asks for: another would leave new nits on unchanged lines out.
+      await run(h, 2, [loop, sum], undefined, FULL_REVIEW);
       expect(h.findings.rows.map((row) => row.githubCommentId)).toEqual([undefined, 1000, 1001]);
 
       await push("again");

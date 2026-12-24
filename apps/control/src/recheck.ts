@@ -3,9 +3,11 @@ import {
   INJECTION_CATEGORY,
   isProtectedCategory,
   type FindingBlocker,
+  type RecheckReason,
   type Verdict,
 } from "@lgtmoose/core";
 import { type LineRef, type Repo, trackLines } from "@lgtmoose/git";
+import { redactSensitive } from "@lgtmoose/learnings";
 import {
   REPO_CONFIG_PATH,
   batchOutputSchema,
@@ -20,7 +22,7 @@ import {
   codeExcerpt,
   type RecheckTarget,
 } from "@lgtmoose/roles";
-import { paragraphs } from "@lgtmoose/summary";
+import { clip, paragraphs } from "@lgtmoose/summary";
 import { z } from "zod";
 import type { ArtifactStore, FileRecord, FindingRecord } from "./ports.js";
 import { NO_WORKSPACES, readWorkspaces, type WorkspaceLayout } from "./workspaces.js";
@@ -2249,6 +2251,37 @@ export function recheckBlockers(
     }
   }
   return blockers;
+}
+
+/** The most of a recheck's reason that's kept (NIC-2353): a sentence or two. */
+const RECHECK_REASON_LENGTH = 300;
+
+/**
+ * What the recheck said of each target it gave a verdict on, by finding ID (NIC-2353): its reason
+ * when it found the problem still there, on one line, redacted, then cut; null when it said the
+ * problem is gone, which ends what an earlier one said. Pure. The text is a model's, written
+ * after reading the author's code: untrusted, for the summary to escape.
+ */
+export function recheckReasons(
+  job: Pick<RecheckJob, "targets">,
+  verdicts: readonly Verdict[] | undefined,
+  headSha: string,
+): Map<string, RecheckReason | null> {
+  const reasons = new Map<string, RecheckReason | null>();
+  for (const target of job.targets) {
+    const verdict = verdicts?.find((candidate) => candidate.id === target.id);
+    if (verdict === undefined) continue;
+    // `jsonb` refuses a NUL and half a surrogate pair, from the model or from the cut.
+    const line = verdict.reason.replace(/\p{Cs}/gu, "").replace(/[\s\p{Cc}]+/gu, " ");
+    const text = clip(redactSensitive(line).text.trim(), RECHECK_REASON_LENGTH);
+    reasons.set(
+      target.findingId,
+      verdict.confirmed && text !== ""
+        ? { sha: headSha, text: text.replace(/\p{Cs}/gu, "") }
+        : null,
+    );
+  }
+  return reasons;
 }
 
 /**

@@ -93,4 +93,29 @@ describe("trimOwnComment", () => {
     }
     expect(performance.now() - start).toBeLessThan(1_000);
   });
+
+  // NIC-2353: a code span keeps its `*`, so a title can hold the words that open a recheck's.
+  it("keeps a title that holds the recheck's marker", () => {
+    const title = (joiner: string) =>
+      `Missing check \`**The recheck${joiner} said** (\`ab\`): \` when x`;
+    const findings = ["", "\u2060"].map((joiner): Finding => ({
+      rule_category: "docs",
+      severity: "should_fix",
+      path: "a.md",
+      line: 1,
+      side: "RIGHT",
+      title: title(joiner),
+      body: "Body.",
+      evidence: "x",
+    }));
+    const body = renderSummary({
+      headSha: "c".repeat(40),
+      files: [],
+      plan: { files: [], skipped: [] },
+      decision: { event: "COMMENT" },
+      findings,
+    });
+    expect(body.split("when x |")).toHaveLength(3);
+    expect(trimOwnComment(body)).toBe(body.trim());
+  });
 });

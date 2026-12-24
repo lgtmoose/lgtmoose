@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { runBlockers } from "./finding-blockers.js";
+import { runBlockers, withRecheckReasons } from "./finding-blockers.js";
 
 /**
  * NIC-1202: what the post step records as each open finding's reason it can't close yet, from
@@ -250,5 +250,27 @@ describe("runBlockers", () => {
       { fingerprint: "fp-b", blocker: { reason: "still_present", detail: "reraised" } },
       { fingerprint: "fp-new", blocker: { reason: "new" } },
     ]);
+  });
+});
+
+// NIC-2353
+describe("withRecheckReasons", () => {
+  it("drops the stored words of a finding posted again or reopened, but not this run's on a reopened one", () => {
+    const old = { sha: "a".repeat(40), text: "Old." };
+    const now = { sha: "b".repeat(40), text: "Now." };
+    const ids = ["kept", "posted", "reopened", "checked"];
+    const got = withRecheckReasons(
+      ids.map((id) => ({ fingerprint: `fp-${id}`, blocker: { reason: "still_present" } })),
+      {
+        records: ids.map((id) => ({ id, fingerprint: `fp-${id}`, recheckReason: old })),
+        said: new Map([
+          ["posted", now],
+          ["checked", now],
+        ]),
+        reopened: ["reopened", "checked"],
+        posted: [{ fingerprint: "fp-posted" }],
+      },
+    );
+    expect(got.map((entry) => entry.recheck)).toEqual([old, null, null, now]);
   });
 });

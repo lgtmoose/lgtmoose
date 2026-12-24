@@ -449,6 +449,12 @@ export const findings = pgTable(
     blockerSha: text("blocker_sha"),
     blockerAt: timestamp("blocker_at", { withTimezone: true }),
     /**
+     * What the last recheck that kept it open said, and the head it looked at (NIC-2353):
+     * redacted and cut, but untrusted. Cleared when a recheck says it's gone, or it's raised
+     * again or reopened. Null: none.
+     */
+    recheckReason: jsonb("recheck_reason").$type<{ sha: string; text: string }>(),
+    /**
      * The other places of the same issue (NIC-1220), when the run that raised it merged findings
      * about one issue into this one: `[{ path, line, start_line?, side }]`, line numbers at
      * `raised_at_sha`. Its body lists them too. A re-raise at any of them matches this finding,

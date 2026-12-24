@@ -610,7 +610,10 @@ export class GitHubPoster implements Poster {
       .sort((a, b) => b.id - a.id)[0];
     const passes = newest?.conclusion === "success" || newest?.conclusion === "neutral";
     const earlier = input.diffChanged === true && passes ? undefined : newest;
-    const marker = input.posted === true ? CLOSED_AS_POSTED_MARKER : CLOSED_CHECK_MARKER;
+    // A pass kept back is kept back by later closes too: this result is the one they show again.
+    const keptBack = newest !== undefined && earlier === undefined;
+    const marker =
+      input.posted === true || keptBack ? CLOSED_AS_POSTED_MARKER : CLOSED_CHECK_MARKER;
     const fields =
       earlier === undefined
         ? {

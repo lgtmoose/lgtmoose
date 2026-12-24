@@ -118,7 +118,7 @@ import { firstSharedFor } from "./env.js";
 import type { ControlDeps, FindingRecord, RunRecord } from "./ports.js";
 import { sameDiff } from "./base-change.js";
 import { earlierFullReview, gateReviewDone } from "./full-before-approval.js";
-import { endCheckRun, startCheckRun } from "./check-run-lifecycle.js";
+import { endCheckRun, noteSameDiff, startCheckRun } from "./check-run-lifecycle.js";
 import { inline } from "@lgtmoose/summary";
 import { JUDGE_REPLY_MARKER, type PendingReply } from "./replies.js";
 import {
@@ -1587,6 +1587,7 @@ async function triggered(
     reviewedBefore,
     automaticReviews,
     gate.paused === true,
+    run.lastReviewedSha !== pr.headSha && !startInProgress,
   );
   if (check !== undefined) {
     await github.poster(runId, pull).completeCheckRun(pull, {
@@ -1802,7 +1803,8 @@ export function settledClaims(
  *
  * - The diff changed: a base change, or marking ready a PR whose base changed while it was a draft,
  *   is reviewed and gated as a push is, not only decided again.
- * - It didn't, after a base change: nothing, unless a review someone asked for came with it, or
+ * - It didn't, after a base change: nothing, unless a review of the PR's last reviewed head that
+ *   someone asked for came with it, or
  *   something it stopped or that ended before it (`unsettled`) left the head without its result.
  *   Then the head's decision is made again, with no review batches.
  */
@@ -1810,6 +1812,8 @@ function afterBaseChange(
   job: WorkflowJob,
   diffChanged: boolean,
   unsettled: boolean,
+  /** The head is the PR's last reviewed one: no force-push went back to it. */
+  lastReviewedHead: boolean,
 ): WorkflowJob | undefined {
   const decidesAgain = job.verifySettled === true && job.requested === "review";
   if (diffChanged) {
@@ -1822,8 +1826,12 @@ function afterBaseChange(
     return push;
   }
   if (job.baseChanged !== true || decidesAgain || job.requested === "full_review") return job;
-  if (job.requested === "review") return { ...job, claimsOnly: true };
-  if (!unsettled) return undefined;
+  if (job.requested === "review" && lastReviewedHead) return { ...job, claimsOnly: true };
+  if (!unsettled) {
+    // It may have taken over a run's duty to answer replies: it only does that.
+    if (job.answersConversation !== true) return undefined;
+    return { ...job, requested: "replies", conversationOnly: true };
+  }
   return { ...job, requested: "review", claimsOnly: true, verifySettled: true };
 }
 
@@ -1900,7 +1908,12 @@ async function prepareRun(
     earlier === undefined
       ? job.baseChanged === true
       : !(await sameDiff(deps, github.reader, target, earlier, pr));
-  const rebased = afterBaseChange(job, diffChanged, earlier?.unsettled === true);
+  const rebased = afterBaseChange(
+    job,
+    diffChanged,
+    earlier?.unsettled === true,
+    lastReviewed === pr.headSha,
+  );
   if (job.baseChanged === true && !diffChanged) {
     // It may have waited for CI on another base, since changed back.
     const wait = await deps.checksWaits?.get(job.repo, job.prNumber);
@@ -1908,6 +1921,8 @@ async function prepareRun(
       await deps.checksWaits?.clear(job.repo, job.prNumber);
     }
   }
+  // Only for closing the priority queue's check run.
+  if (!diffChanged && deps.runs.headLeftByQueue !== undefined) await noteSameDiff(deps, run.runId);
   if (rebased === undefined) {
     await deps.runs.turnAwayRun(run.runId, "not_a_trigger");
     deps.log("the base changed, not the diff: nothing to review", { runId: run.runId });
@@ -2244,6 +2259,14 @@ async function prepareRun(
         conversationOnly ? [] : resumableWork(deps, run.pullRequestId, run.runId),
         deps.runs.reviewedFiles(run.pullRequestId),
       ]);
+  // What earlier reviews read, to leave out new nits on it (NIC-2365), also in the approval gate's
+  // full review. Not in a full review someone asked for, nor when the last review wasn't on GitHub.
+  let earlierReads = reviewed;
+  if (job.requested === "full_review" || (deps.shadow !== true && run.reviewLive !== true)) {
+    earlierReads = [];
+  } else if (full) {
+    earlierReads = await deps.runs.reviewedFiles(run.pullRequestId);
+  }
   const work = await deps.workDir();
   try {
     const checkout = join(work.dir, "checkout");
@@ -2358,6 +2381,7 @@ async function prepareRun(
         pr,
         {
           reviewed,
+          earlierReads,
           resumed,
           // Those runs drop the review batches below.
           relatedCode: !conversationOnly && !claimsOnly,

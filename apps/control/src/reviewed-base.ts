@@ -86,5 +86,6 @@ export const LEAVES_CHECK: ReadonlySet<string> = new Set([
   "trigger",
   "checks",
   "spend_cap",
+  "size_limit",
   "credentials_required",
 ]);

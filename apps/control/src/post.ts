@@ -106,6 +106,7 @@ import {
   readVerdicts,
   recheckBlockers,
   recheckOutcome,
+  recheckReasons,
   recheckReply,
   recheckWritesSchema,
   verdictCounts,
@@ -130,7 +131,7 @@ import {
   type AuthorDecline,
 } from "./author-decline.js";
 import { authorDeclineDetail, resolutionHeld, type Permission } from "./thread-policy.js";
-import { runBlockers, type RunBlocker } from "./finding-blockers.js";
+import { runBlockers, withRecheckReasons, type RunBlocker } from "./finding-blockers.js";
 import { GraphQlError } from "./threads.js";
 import { assignReviewUnits } from "./review-units.js";
 import { fullReviewOfDiff } from "./base-change.js";
@@ -2751,6 +2752,7 @@ async function postRun(
               ],
             }),
         ...(shadowRetired.length > 0 ? { shadowRetired } : {}),
+        fixedComments: prepared.comments.filter((comment) => !reviewed.comments.includes(comment)),
         ...(handle === undefined ? {} : { commandHandle: handle }),
         ...(usage.length === 0 ? {} : { usage }),
         earlier: open.map(withoutId),
@@ -2769,7 +2771,14 @@ async function postRun(
         ...(blockers.length === 0
           ? {}
           : {
-              blockers: new Map(blockers.map((entry) => [entry.fingerprint, entry.blocker])),
+              // What the recheck said (NIC-2353) can tell more than the finding does, so, like
+              // tickets' text, it's shown only on a repository GitHub says is private.
+              blockers: new Map(
+                blockers.map(({ fingerprint, blocker, recheck }) => [
+                  fingerprint,
+                  latest.repoPrivate === true && recheck ? { ...blocker, recheck } : blocker,
+                ]),
+              ),
             }),
       });
     };
@@ -2817,27 +2826,28 @@ async function postRun(
     // Why each one left open can't close yet (NIC-1202), from what this run saw: the summary
     // shows it, and it's saved with the findings.
     const openNow = new Set([...stillOpen.map((entry) => entry.id), ...outdatedNow]);
+    const verdicts =
+      manifest.recheck === undefined
+        ? undefined
+        : await readVerdicts(deps.store, runId, manifest.recheck.index);
+    const said = recheckReasons(manifest.recheck ?? { targets: [] }, verdicts, pr.headSha);
     // The targets' reasons, with none left out for a close this plan makes: whether a close is
     // applied is known only later (the run may go stale, or another attempt's saved list stands).
     const targetReasons =
       manifest.recheck === undefined
         ? new Map<string, FindingBlocker>()
-        : recheckBlockers(
-            manifest.recheck,
-            await readVerdicts(deps.store, runId, manifest.recheck.index),
-            {
-              reraised: new Set(report.reraised),
-              closed: new Set(
-                manifest.recheck.targets
-                  .map((target) => target.findingId)
-                  .filter((id) => !openNow.has(id)),
-              ),
-              skipped: new Set(manifest.review.plan.skipped.map((entry) => entry.file.path)),
-              // No plan: nothing decided what closes, so a "gone" one says it wasn't applied.
-              decided: recheckPlan !== undefined,
-              outside: outsideIds,
-            },
-          );
+        : recheckBlockers(manifest.recheck, verdicts, {
+            reraised: new Set(report.reraised),
+            closed: new Set(
+              manifest.recheck.targets
+                .map((target) => target.findingId)
+                .filter((id) => !openNow.has(id)),
+            ),
+            skipped: new Set(manifest.review.plan.skipped.map((entry) => entry.file.path)),
+            // No plan: nothing decided what closes, so a "gone" one says it wasn't applied.
+            decided: recheckPlan !== undefined,
+            outside: outsideIds,
+          });
     const reportAt = report;
     // A reply's held decline is said once, so it stands until something newer applies; a
     // thread's is seen again while the thread stays resolved.
@@ -2854,7 +2864,7 @@ async function postRun(
       for (const id of recheckClosed) {
         if (!applied.has(id)) targets.set(id, { reason: "fix_not_applied" });
       }
-      return runBlockers({
+      const reasons = runBlockers({
         records: records.filter((record) => openNow.has(record.id) && !applied.has(record.id)),
         targets,
         prepared: new Map(
@@ -2869,6 +2879,7 @@ async function postRun(
         // Unread, a thread hold can't be seen again: it's carried.
         threadsRead: threads !== undefined,
       });
+      return withRecheckReasons(reasons, { records, said, reopened, posted: reportAt.posted });
     };
     // Made again with the reasons in the summary; as it was when there are none. The one that
     // counts the recheck's fixes open says theirs weren't applied.
@@ -3279,10 +3290,12 @@ async function postRun(
     if (said.length > 0) {
       await deps.findings.setBlockers?.(
         run.pullRequestId,
-        said.map(({ fingerprint, blocker, headless }) => ({
+        said.map(({ fingerprint, blocker, headless, recheck }) => ({
           fingerprint,
           blocker,
           ...(headless === true ? { headless } : {}),
+          // An earlier run's words stay as they're stored (NIC-2353).
+          ...(recheck === null || recheck?.sha === pr.headSha ? { recheckReason: recheck } : {}),
         })),
         pr.headSha,
         findingsReadAt,
@@ -3360,7 +3373,8 @@ async function postRun(
     // With the open findings' counts (NIC-1639), such as "Changes requested: 2 blocking findings".
     // With none open, a decision that isn't an approval gives its reason instead (NIC-1647): a
     // failed named check, a ticket gap or a verify result counts but is no open finding. So does
-    // a request for changes whose open findings aren't what blocks (NIC-2089).
+    // a request for changes whose open findings aren't what blocks (NIC-2089): something else
+    // counted as blocking, or `gate.fail_on: should_fix` made the findings what does (NIC-2364).
     const { blocking, should_fix, nit } = report.openCounts;
     const reason = report.decisionReason;
     const waits =
@@ -3368,7 +3382,8 @@ async function postRun(
       decision.holds.includes("full_review_required") ||
       decision.holds.includes("human_approval_required");
     const noneOpen = blocking + should_fix + nit === 0 && decision.event !== "APPROVE" && !waits;
-    const noneBlocks = decision.event === "REQUEST_CHANGES" && blocking === 0;
+    const noneBlocks =
+      decision.event === "REQUEST_CHANGES" && blocking === 0 && decision.counts.blocking > 0;
     if ((noneOpen || noneBlocks) && reason !== undefined) {
       return reasonTitle(CHECK_TITLE[decision.event], reason, report.openCounts);
     }
@@ -3667,6 +3682,7 @@ async function postRun(
   /** Why a retry must leave our earlier request for changes, by the PR as it is now. */
   const dismissalBlocked = async (): Promise<string | undefined> => {
     if (decision.counts.blocking > 0) return "a blocking finding is open";
+    if (decision.event === "REQUEST_CHANGES") return "a should-fix finding fails the check";
     // The head's claim is held: no other run posts at this head meanwhile.
     const ours = await headReviews();
     const at = ours.findIndex((review) => review.marker.startsWith(ownMarker));

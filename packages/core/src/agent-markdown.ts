@@ -234,8 +234,14 @@ function decisionMeaning(decision: RunDecision): string[] {
   if (holds.includes("draft")) lines.push(HOLD_MEANING.draft);
   if (holds.includes("full_review_required")) lines.push(HOLD_MEANING.full_review_required);
   if (holds.includes("human_approval_required")) lines.push(HOLD_MEANING.human_approval_required);
-  if (decision.decision === "request_changes") lines.push(requested);
-  else if (decision.decision === "comment" && shouldFix > 0) {
+  if (decision.decision === "request_changes") {
+    // Without a blocking finding, only `gate.fail_on: should_fix` requests changes (NIC-2364).
+    lines.push(
+      blocking > 0
+        ? requested
+        : "It requests changes: this repository fails the check on should-fix findings (gate.fail_on: should_fix), so each must be fixed, or declined, before it can approve.",
+    );
+  } else if (decision.decision === "comment" && shouldFix > 0) {
     lines.push(
       "It holds back approval: no finding blocks, but the should-fix findings must be fixed, or declined, before it can approve.",
     );

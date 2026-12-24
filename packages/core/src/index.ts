@@ -248,6 +248,7 @@ export {
   type BlockerReason,
   type BlockerText,
   type FindingBlocker,
+  type RecheckReason,
 } from "./finding-blocker.js";
 export {
   LIGHTWEIGHT_REVIEW_UNITS,

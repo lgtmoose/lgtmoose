@@ -469,10 +469,16 @@ export function drizzleDispatchStore(
             .update(findings)
             .set({
               status: resolved ? "resolved_by_human" : "open",
-              // Open again (NIC-1140): any earlier fix claim is spent.
+              // Open again (NIC-1140): any earlier fix claim is spent, and so is what a recheck
+              // said before (NIC-2353).
               ...(resolved
                 ? {}
-                : { fixClaimedAt: null, fixClaimedBy: null, fixClaimCheckedSha: null }),
+                : {
+                    fixClaimedAt: null,
+                    fixClaimedBy: null,
+                    fixClaimCheckedSha: null,
+                    recheckReason: null,
+                  }),
               updatedAt: now(),
             })
             .where(

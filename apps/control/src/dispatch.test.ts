@@ -433,15 +433,16 @@ describe("dispatch", () => {
     expect(f.executions.has(nameOf(NEW, "d-ready"))).toBe(false);
   });
 
-  it("doesn't retry a head that a run reviewed, or one still running", async () => {
+  it("starts no review of a head that a run reviewed, or one still running", async () => {
     const f = fakeDeps();
     await dispatch(f.deps, job({ kind: "pr_opened", eventAt: T1, deliveryId: "d-open" }));
     await dispatch(f.deps, job({ kind: "pr_closed", eventAt: T2, deliveryId: "d-close" }));
     // An earlier reopen's retry posted the review for this head.
     f.reviewedHeads.add(NEW);
     const again = job({ kind: "pr_opened", eventAt: T3, deliveryId: "d-again" });
-    expect(await dispatch(f.deps, again)).toMatchObject({ action: "duplicate" });
-    expect(f.executions.size).toBe(1);
+    // Its run only reviews if the diff changed with the base while it was closed (NIC-2363).
+    expect(await dispatch(f.deps, again)).toMatchObject({ action: "retried" });
+    expect(must(f.executions.get(nameOf(NEW, "d-again"))).input.baseChanged).toBe(true);
     // A second job for a head whose execution still runs is a duplicate too.
     const g = fakeDeps();
     await dispatch(g.deps, job({ kind: "pr_opened", eventAt: T1, deliveryId: "d-open" }));
@@ -751,6 +752,71 @@ describe("dispatch: pause and requested reviews", () => {
       busy.runs.set(arn(nameOf(NEW, "edit-1")), "running");
       expect(await dispatch(busy.deps, asked())).toMatchObject({ action: "duplicate" });
       expect(busy.status(nameOf(NEW, "edit-1"))).toBe("RUNNING");
+    });
+
+    describe("that no run compared", () => {
+      const reviewed = async () => {
+        const f = fakeDeps();
+        await dispatch(f.deps, job({ eventAt: T1, deliveryId: "push-1" }));
+        must(f.executions.get(nameOf(NEW))).status = "SUCCEEDED";
+        f.reviewedHeads.add(NEW);
+        return f;
+      };
+      const reopened = () => job({ kind: "pr_opened", eventAt: T3, deliveryId: "open-1" });
+
+      it("is compared when the PR is reopened, or a push goes back to the reviewed head", async () => {
+        const closed = await reviewed();
+        await dispatch(closed.deps, edited({ eventAt: T2 }));
+        await dispatch(closed.deps, job({ kind: "pr_closed", eventAt: T2, deliveryId: "close-1" }));
+        expect(closed.status(nameOf(NEW, "edit-1"))).toBe("ABORTED");
+        expect(await dispatch(closed.deps, reopened())).toMatchObject({ action: "retried" });
+        expect(started(closed, "open-1")).toMatchObject({ kind: "pr_opened", baseChanged: true });
+
+        const pushed = await reviewed();
+        await dispatch(pushed.deps, job({ headSha: OLD, eventAt: T2, deliveryId: "push-2" }));
+        expect(
+          await dispatch(pushed.deps, edited({ headSha: OLD, eventAt: T2 })),
+        ).not.toMatchObject({ action: "stale" });
+        const back = job({ eventAt: T3, deliveryId: "push-3" });
+        expect(await dispatch(pushed.deps, back)).toMatchObject({ action: "retried" });
+        expect(started(pushed, "push-3")).toMatchObject({ baseChanged: true });
+      });
+
+      it("starts one run: not for a redelivery, nor while one for the head is going", async () => {
+        const f = await reviewed();
+        const again = job({ eventAt: T1, deliveryId: "push-1" });
+        expect(await dispatch(f.deps, again)).toMatchObject({ action: "duplicate" });
+        expect(f.executions.size).toBe(1);
+        await dispatch(f.deps, reopened());
+        expect(await dispatch(f.deps, reopened())).toMatchObject({ action: "duplicate" });
+        const push = job({ eventAt: "2026-11-14T00:00:04.000Z", deliveryId: "push-4" });
+        expect(await dispatch(f.deps, push)).toMatchObject({ action: "duplicate" });
+        expect(f.status(nameOf(NEW, "open-1"))).toBe("RUNNING");
+        expect(f.executions.size).toBe(2);
+      });
+
+      it("starts nothing on a paused PR", async () => {
+        const f = await reviewed();
+        f.pausedPrs.add("acme/shop#12");
+        expect(await dispatch(f.deps, reopened())).toMatchObject({ action: "paused" });
+        expect(f.executions.size).toBe(1);
+      });
+
+      it("takes the review whose author stored a credential, though the PR's time is the same", async () => {
+        const f = await reviewed();
+        for (const requested of [{}, { requested: "review" as const }]) {
+          const deliveryId = `stored-${Object.keys(requested).length}`;
+          const stored = job({
+            eventAt: T1,
+            credentialsAdded: true,
+            deliveryId,
+            ...requested,
+          });
+          expect(await dispatch(f.deps, stored)).toMatchObject({ action: "retried" });
+          expect(started(f, deliveryId)).toMatchObject({ baseChanged: true, ...requested });
+          must(f.executions.get(nameOf(NEW, deliveryId))).status = "SUCCEEDED";
+        }
+      });
     });
 
     it("leaves a run that only answers replies to answer them", async () => {
@@ -1525,7 +1591,7 @@ describe("dispatch: a review someone asked for, carried across pushes (NIC-1204)
     expect(cleared).toEqual(["acme/shop#12"]);
   });
 
-  it("ends a wait on another head even when the push's own start is a duplicate", async () => {
+  it("ends a wait on another head when a push goes back to a reviewed one", async () => {
     // X was reviewed; a push to Y waits for CI with a plain review asked; a force-push back to X.
     const f = fakeDeps();
     await dispatch(f.deps, job({ headSha: NEW, eventAt: T1, deliveryId: "d-x" }));
@@ -1544,8 +1610,12 @@ describe("dispatch: a review someone asked for, carried across pushes (NIC-1204)
       },
     };
     const back = job({ headSha: NEW, eventAt: T3, deliveryId: "d-back" });
-    // X is reviewed: the plain review it carries is done, and nothing starts.
-    expect(await dispatch(f.deps, back)).toMatchObject({ action: "duplicate" });
+    // X is reviewed: its run does the plain review it carries only if the diff changed (NIC-2363).
+    expect(await dispatch(f.deps, back)).toMatchObject({ action: "retried" });
+    expect(must(f.executions.get(nameOf(NEW, "d-back"))).input).toMatchObject({
+      requested: "review",
+      baseChanged: true,
+    });
     expect(cleared).toEqual(["acme/shop#12"]);
   });
 
