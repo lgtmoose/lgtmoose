@@ -127,7 +127,7 @@ describe("createSummaryHandler (NIC-1634)", () => {
       text.startsWith(`${WEEKLY_SUMMARY_HEADING}\n*The coworker's spend for December 2026*`),
     ).toBe(true);
     expect(text).toContain("Used $30.00 of the $100.00 monthly limit (30%).");
-    expect(text).toContain("12 turns, about $3.00 a day.");
+    expect(text).toContain("12 turns (each try counts), about $3.00 a day.");
     expect(text).toContain("<#C-general> $30.00");
     expect(text).toContain("<@U-ana> $30.00");
     expect(ended()).toBe(true);
@@ -184,7 +184,7 @@ describe("createSummaryHandler in a month's first week (NIC-1645)", () => {
     const final = "*The coworker's final spend for November 2026*";
     expect(text.startsWith(`${WEEKLY_SUMMARY_HEADING}\n${final}`)).toBe(true);
     expect(text).toContain(
-      "Used $61.50 of the $100.00 monthly limit (62%).\n40 turns, about $2.05 a day.",
+      "Used $61.50 of the $100.00 monthly limit (62%).\n40 turns (each try counts), about $2.05 a day.",
     );
     expect(text).toContain("<#C-random> $61.50");
     expect(text.indexOf(final)).toBeLessThan(

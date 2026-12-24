@@ -41,6 +41,7 @@ const REPORT: SpendReport = {
     { workspaceId: "T1", channelId: "C0GENERAL", costUsd: 30 },
     { workspaceId: "T1", channelId: "C<script>", costUsd: 12.5 },
   ],
+  dmUsd: 3.25,
   topPeople: [{ workspaceId: "T1", userId: "U0ANA", costUsd: 42.5 }],
 };
 /** A Live tab with one running turn and one tool call. */
@@ -758,13 +759,14 @@ describe("handleAdmin", () => {
       expect(body).toContain("<h2>December 2026</h2>");
       expect(body).toContain('<p class="big">$42.50</p><p>of the $100.00 monthly limit (43%)</p>');
       expect(body).toContain(
-        "<dt>Held by running turns</dt><dd>$2.50</dd><dd>$40.00 from finished turns</dd>",
+        "<dt>Held by unfinished turns</dt><dd>$2.50</dd><dd>running or crashed; finished turns spent $40.00</dd>",
       );
       // Ten days in: $4.25 a day, $131.75 over 31 days.
       expect(body).toContain("<dt>A day, on average</dt><dd>$4.25</dd>");
       expect(body).toContain("<dd>$131.75</dd><dd>past the limit, at this rate</dd>");
       expect(body).toContain('<td>2026-12-03</td><td class="n">13</td><td class="n">$32.50</td>');
-      expect(body).toContain("<dt>Turns</dt><dd>17</dd>");
+      expect(body).toContain("<dt>Turns</dt><dd>17</dd><dd>each try counts</dd>");
+      expect(body).toContain("<p>DMs, all together: $3.25</p>");
       // A column for each of the 31 days, the third the highest.
       const columns = /<div class="cols">(.*?)<\/div>/
         .exec(body)![1]!
@@ -789,6 +791,7 @@ describe("handleAdmin", () => {
         openUsd: 0,
         turns: 0,
         topChannels: [],
+        dmUsd: 0,
         topPeople: [],
       };
       const response = await handleAdmin(

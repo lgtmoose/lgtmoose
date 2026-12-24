@@ -11,8 +11,9 @@ export const SPEND_CSV_HEADER = [
 ] as const;
 
 /**
- * The month's turns as CSV (NIC-1635), one row each, oldest first. A turn still running has no
- * cost and the state `running`; a finished one is `settled`. A turn from before NIC-1633 has no
+ * The month's turns as CSV (NIC-1635), one row each, oldest first. An unfinished turn has no
+ * cost and the state `unfinished`: it is running, or it crashed (NIC-2267). A finished one is
+ * `settled`. A turn tried again has a row for each try. A turn from before NIC-1633 has no
  * person. Each line ends in CRLF, as RFC 4180 has it.
  *
  * A field with a comma, a quote or a line break is quoted. A field that starts with `=`, `+`, `-`,
@@ -29,7 +30,7 @@ export function spendCsv(turns: readonly SpendTurn[]): string {
         turn.userId ?? "",
         String(turn.reservedUsd),
         turn.costUsd === null ? "" : String(turn.costUsd),
-        turn.costUsd === null ? "running" : "settled",
+        turn.costUsd === null ? "unfinished" : "settled",
       ]
         .map(csvField)
         .join(","),
