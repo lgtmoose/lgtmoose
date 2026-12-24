@@ -336,6 +336,8 @@ export async function runChatTurn(
       await sleep(FIRST_RETRY_MS);
       // Stopped, or another worker may have the turn now.
       if (interrupt.aborted) throw error;
+      // A slow failure used too much of the turn's time: the queue's retry has all of it again.
+      if (now() - startedAt > deps.caps.maxMs / 4) throw error;
       return first(message, true);
     }
   };

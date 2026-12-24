@@ -1150,6 +1150,15 @@ describe("runChatTurn", () => {
       expect(log.at(-1)).toMatchObject({ kind: "update", id: "m2", stop: false });
     });
 
+    it("leaves it to the queue when the failure took much of the turn's time", async () => {
+      const { p, log } = failing(1);
+      let at = 0;
+      const sleep = async () => void (at += 16_000);
+      const slow = deps({ poster: p, sleep, now: () => at });
+      await expect(runChatTurn(job, slow, live())).rejects.toThrow("Slack is down");
+      expect(log).toHaveLength(1);
+    });
+
     it("throws when the second post fails too, or the turn ended meanwhile", async () => {
       const twice = failing(2);
       const sleep = async () => undefined;
