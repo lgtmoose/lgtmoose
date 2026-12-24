@@ -153,11 +153,15 @@ export interface TurnDeps {
   readonly attached?: (job: TurnRequest) => Promise<LabelledField | undefined>;
   readonly poster: ChatPoster;
   /**
-   * For a turn tried again: the coworker's messages in the thread that still have this question's
-   * stop button, as its crashed tries leave them. This try deletes them once its own first message
-   * is there (NIC-2321). Must not throw.
+   * The coworker's messages in the thread that still have this question's stop button, as a crashed
+   * try, or a post that failed after the chat app took it, leaves them. They are deleted once the
+   * turn's own first message is there (NIC-2321). Must not throw.
    */
   readonly leftover?: (job: TurnRequest) => Promise<readonly string[]>;
+  /** Whether the turn started before, so a crashed try may have left messages. */
+  readonly retry?: boolean;
+  /** For tests: the wait before the working message is posted again. */
+  readonly sleep?: (ms: number) => Promise<void>;
   readonly runs: RunIssuer;
   readonly gateway: ToolGateway;
   readonly model: ModelPort;
@@ -258,7 +262,7 @@ export const OVER_BUDGET_NOTICE =
  *    the turn has ended, after its reply, its cost is recorded: what the loop spent, with the
  *    most a request it cut short can have cost (`costOf`), all of the reservation when the loop
  *    threw, or nothing when the turn stopped before the loop.
- * 4. Posts the working message with its stop button. A turn tried again also deletes the
+ * 4. Posts the working message with its stop button, twice at most (NIC-2183). A turn tried again also deletes the
  *    working message its crashed try left, once this or a notice from the steps above is there
  *    (`leftover`, NIC-2321).
  * 5. Reads the thread, and when the question was deleted, deletes the working message and ends
@@ -289,6 +293,8 @@ export async function runChatTurn(
   interrupt: AbortSignal,
 ): Promise<TurnResult> {
   const now = deps.now ?? Date.now;
+  const sleep =
+    deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const startedAt = now();
   const account: ChatAccount = {
     platform: job.platform,
@@ -298,8 +304,11 @@ export async function runChatTurn(
   const where: ThreadRef = { channelId: job.channelId, threadId: job.threadId };
 
   /** Posts the turn's first message, and deletes those that crashed tries left. */
-  const first = async (message: SlackReply | WorkingMessage): Promise<string> => {
-    const leftovers = (await deps.leftover?.(job)) ?? [];
+  const first = async (
+    message: SlackReply | WorkingMessage,
+    look = deps.retry === true,
+  ): Promise<string> => {
+    const leftovers = look ? ((await deps.leftover?.(job)) ?? []) : [];
     const id = await deps.poster.post(where, message);
     for (const left of leftovers) {
       await deps.poster
@@ -310,6 +319,27 @@ export async function runChatTurn(
         });
     }
     return id;
+  };
+  /**
+   * Posts the working message, once more after `FIRST_RETRY_MS` when that fails (NIC-2183): on AWS
+   * the queue's own retry comes minutes later. The chat app may have posted the failed one, which
+   * its stop button then finds, so it is deleted.
+   */
+  const firstWorking = async (message: WorkingMessage): Promise<string> => {
+    try {
+      return await first(message);
+    } catch (error) {
+      console.warn(
+        "coworker: couldn't post a working message, so trying once more",
+        failureDetail(error),
+      );
+      await sleep(FIRST_RETRY_MS);
+      // Stopped, or another worker may have the turn now.
+      if (interrupt.aborted) throw error;
+      // A slow failure used too much of the turn's time: the queue's retry has all of it again.
+      if (now() - startedAt > deps.caps.maxMs / 4) throw error;
+      return first(message, true);
+    }
   };
 
   let paused: boolean;
@@ -376,7 +406,7 @@ export async function runChatTurn(
       now,
       startedAt,
       spent,
-      first,
+      firstWorking,
     });
   } finally {
     await settle(deps, reservation.id, spent.usd);
@@ -409,10 +439,12 @@ interface Started {
   readonly startedAt: number;
   /** What the turn spent, which `runChatTurn` records against its reservation at the end. */
   readonly spent: { usd: number };
-  /** Posts the turn's first message, and resolves with its id. */
-  readonly first: (message: WorkingMessage) => Promise<string>;
+  /** Posts the working message, and resolves with its id. */
+  readonly firstWorking: (message: WorkingMessage) => Promise<string>;
 }
 
+/** The wait before a working message that couldn't be posted is posted again. */
+const FIRST_RETRY_MS = 1000;
 /** Ends a crashed try's message that can't be deleted. */
 const MOVED_NOTICE = "_I started again below._";
 
@@ -420,10 +452,10 @@ async function answer(
   job: TurnRequest,
   deps: TurnDeps,
   interrupt: AbortSignal,
-  { principal, account, where, now, startedAt, spent, first }: Started,
+  { principal, account, where, now, startedAt, spent, firstWorking }: Started,
 ): Promise<TurnResult> {
   const workspace = { platform: job.platform, workspaceId: job.workspaceId };
-  let workingId = await first(workingMessage(job.messageId));
+  let workingId = await firstWorking(workingMessage(job.messageId));
   /**
    * Shows the outcome in place of the working message, or as a new one if that was deleted
    * (NIC-2182) or can't be updated for a rate limit, which Slack has apart for new messages
