@@ -143,7 +143,9 @@ export async function homeEmail(
   try {
     home = await slackHome(users, botUserId);
   } catch (error) {
-    if (error instanceof SlackApiError) throw error;
+    // Slack won't show the app the bot user the secret names, however often it's asked.
+    const hidden = error instanceof SlackApiError && error.code === "user_not_visible";
+    if (error instanceof SlackApiError && !hidden) throw error;
     console.warn("coworker: couldn't tell the coworker's own workspace", {
       error: error instanceof Error ? error.message : typeof error,
     });

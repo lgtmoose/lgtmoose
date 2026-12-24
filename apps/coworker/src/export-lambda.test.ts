@@ -230,6 +230,9 @@ function personDeps(
     ) {
       throw new Error("slack is busy");
     }
+    if (method === "users.info" && body.user === "U0HIDDEN") {
+      throw new SlackApiError("users.info", "user_not_visible");
+    }
     if (method === "users.info" && options.unknown === true) {
       throw new SlackApiError("users.info", options.unknownCode ?? "user_not_found");
     }
@@ -413,14 +416,16 @@ describe("a person's export and forget (NIC-1698)", () => {
     expect(JSON.parse(exported.uploads[0] ?? "")).toMatchObject({ person: null });
   });
 
-  it.each(["", "B0BOT"])(
+  it.each(["", "B0BOT", "U0HIDDEN"])(
     "still forgets by user id when the secret's bot user id is %j (NIC-2357)",
     async (botUserId) => {
       const { all, calls, statements } = personDeps({ botUserId, kept: true });
       await expect(
         createExportHandler(all)(event(person("person-forget", "U0ADMIN", "U0ANA"))),
       ).resolves.toEqual(["sent"]);
-      expect(calls.filter((call) => call.method === "users.info")).toHaveLength(1);
+      const read = calls.filter((call) => call.method === "users.info").map((c) => c.body.user);
+      // Only a user id is worth asking Slack about.
+      expect(read).toEqual(botUserId === "U0HIDDEN" ? ["U0ANA", "U0HIDDEN"] : ["U0ANA"]);
       expect(statements.at(-1)?.text.trim()).toBe("commit");
       expect(vi.mocked(console.warn).mock.calls.at(-1)?.[1]).toMatchObject({ lookup: "outside" });
     },
