@@ -109,6 +109,26 @@ describe("peopleCommand (NIC-2056)", () => {
     expect(JSON.stringify(warn.mock.calls)).not.toContain("@example.test");
   });
 
+  it("never removes someone by the email of an account from another workspace (NIC-2357)", async () => {
+    const outside = [
+      user("UAWAY", { teamId: "T2", email: "ana@example.test" }),
+      user("USTRANGER", { stranger: true, email: "ana@example.test" }),
+    ];
+    const { run, emails } = setup(outside);
+    emails.push("ana@example.test");
+    for (const id of ["UAWAY", "USTRANGER"]) {
+      expect(await run(`remove ${id}`)).toContain("/coworker people remove <email>");
+    }
+    // An org-wide install, or a bot user with no workspace: it can't tell whose account it is.
+    for (const teamId of ["E1", undefined]) {
+      const unsure = setup([user("UANA", { email: "ana@example.test" })], { teamId });
+      unsure.emails.push("ana@example.test");
+      expect(await unsure.run("remove UANA")).toContain("/coworker people remove <email>");
+      expect(unsure.emails).toEqual(["ana@example.test"]);
+    }
+    expect(emails).toEqual(["ana@example.test"]);
+  });
+
   it("explains itself for anything else, and never adds by email", async () => {
     const { run, emails } = setup([user("UANA")]);
     for (const text of [

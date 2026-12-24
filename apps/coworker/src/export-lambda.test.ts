@@ -186,6 +186,10 @@ describe("createExportHandler (NIC-1635)", () => {
 function personDeps(
   options: {
     unconfirmed?: boolean;
+    /** `slack.botUserId` in the chat secret; UBOT unless given. */
+    botUserId?: string;
+    /** The person's workspace; the bot's is T1. */
+    teamId?: string;
     fail?: boolean;
     failSummary?: boolean;
     unknown?: boolean;
@@ -226,6 +230,9 @@ function personDeps(
     ) {
       throw new Error("slack is busy");
     }
+    if (method === "users.info" && body.user === "U0HIDDEN") {
+      throw new SlackApiError("users.info", "user_not_visible");
+    }
     if (method === "users.info" && options.unknown === true) {
       throw new SlackApiError("users.info", options.unknownCode ?? "user_not_found");
     }
@@ -234,6 +241,7 @@ function personDeps(
         ok: true,
         user: {
           id: body.user,
+          team_id: body.user === "UBOT" ? "T1" : (options.teamId ?? "T1"),
           is_email_confirmed: options.unconfirmed !== true,
           profile: { email: "ana@example.com" },
         },
@@ -251,7 +259,9 @@ function personDeps(
     readSecret: async (arn) =>
       arn === "arn:db"
         ? JSON.stringify({ host: "db", port: 5432, username: "u", password: "p" })
-        : JSON.stringify({ slack: { botToken: "xoxb-secret-value", botUserId: "UBOT" } }),
+        : JSON.stringify({
+            slack: { botToken: "xoxb-secret-value", botUserId: options.botUserId ?? "UBOT" },
+          }),
     makePool: () =>
       ({
         on: () => undefined,
@@ -383,6 +393,43 @@ describe("a person's export and forget (NIC-1698)", () => {
     });
     expect(vi.mocked(console.warn).mock.calls.at(-1)?.[1]).toMatchObject({ lookup: "unknown" });
   });
+
+  it("never finds a people-list entry by the email of another workspace's account (NIC-2357)", async () => {
+    const forgot = personDeps({ teamId: "T2", kept: true });
+    await expect(
+      createExportHandler(forgot.all)(event(person("person-forget", "U0ADMIN", "U0AWAY"))),
+    ).resolves.toEqual(["sent"]);
+    const lookups = (statements: { text: string }[]) =>
+      statements.filter((s) => s.text.includes("select id, email"));
+    expect(lookups(forgot.statements)).toEqual([]);
+    expect(forgot.statements.at(-1)?.text.trim()).toBe("commit");
+    expect(vi.mocked(console.warn).mock.calls.at(-1)?.[1]).toMatchObject({ lookup: "outside" });
+    const said = forgot.calls.at(-1)?.body.text;
+    expect(said).toContain("couldn't confirm that this account is in my workspace");
+    expect(said).toContain("2 spend rows");
+
+    const exported = personDeps({ teamId: "T2" });
+    await expect(
+      createExportHandler(exported.all)(event(person("person-export", "U0ADMIN", "U0AWAY"))),
+    ).resolves.toEqual(["sent"]);
+    expect(lookups(exported.statements)).toEqual([]);
+    expect(JSON.parse(exported.uploads[0] ?? "")).toMatchObject({ person: null });
+  });
+
+  it.each(["", "B0BOT", "U0HIDDEN"])(
+    "still forgets by user id when the secret's bot user id is %j (NIC-2357)",
+    async (botUserId) => {
+      const { all, calls, statements } = personDeps({ botUserId, kept: true });
+      await expect(
+        createExportHandler(all)(event(person("person-forget", "U0ADMIN", "U0ANA"))),
+      ).resolves.toEqual(["sent"]);
+      const read = calls.filter((call) => call.method === "users.info").map((c) => c.body.user);
+      // Only a user id is worth asking Slack about.
+      expect(read).toEqual(botUserId === "U0HIDDEN" ? ["U0ANA", "U0HIDDEN"] : ["U0ANA"]);
+      expect(statements.at(-1)?.text.trim()).toBe("commit");
+      expect(vi.mocked(console.warn).mock.calls.at(-1)?.[1]).toMatchObject({ lookup: "outside" });
+    },
+  );
 
   it("forgets a user id Slack won't show (user_not_visible) by the id alone, and says Slack won't show them, but doesn't export it (NIC-1762, NIC-1805)", async () => {
     const forgot = personDeps({ unknown: true, unknownCode: "user_not_visible", kept: true });
@@ -638,7 +685,7 @@ describe("a person's export and forget (NIC-1698)", () => {
       pendingActionsDeleted: 0,
       routinesDeleted: 0,
     };
-    for (const lookup of ["email", "no-email", "unknown", "not-visible"] as const) {
+    for (const lookup of ["email", "no-email", "outside", "unknown", "not-visible"] as const) {
       expect(forgetText("U0ANA", { ...result, personRemoved: false }, lookup)).toContain(
         "also used the people list under ana@old.example.com, which I left: unless someone else has",
       );
