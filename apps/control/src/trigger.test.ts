@@ -314,6 +314,23 @@ describe("waitingCheckRun", () => {
     expect(reviewGate(limited, opened, none, false, 2)).toEqual({ review: true });
   });
 
+  it("pauses a PR marked ready for review as it does a push, not a reopened one (NIC-2277)", () => {
+    const limited = settings({ auto_pause_after: 2 });
+    const ready = { kind: "pr_ready" as const };
+    // Opened as a draft: nothing is counted yet, so its first ready is reviewed.
+    expect(reviewGate(limited, ready, none, false, 0)).toEqual({ review: true });
+    expect(reviewGate(limited, ready, none, true, 1)).toEqual({ review: true });
+    expect(reviewGate(limited, ready, none, true, 2)).toEqual(
+      reviewGate(limited, push, none, true, 2),
+    );
+    expect(reviewGate(limited, ready, none, true, 2)).toMatchObject({ review: false });
+    expect(reviewGate(limited, opened, none, true, 2)).toEqual({ review: true });
+    // `on_push: manual` still holds only pushes.
+    expect(reviewGate(settings({ on_push: "manual" }), ready, none, true)).toEqual({
+      review: true,
+    });
+  });
+
   it("says how many automatic reviews ran and how to continue", () => {
     const summary = waitingCheckRun(
       settings({ auto_pause_after: 2 }),

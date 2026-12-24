@@ -1265,6 +1265,28 @@ describe("prepare", () => {
       expect(asked.runs.pause.head).toBeUndefined();
     });
 
+    it("pauses a PR marked ready again as a push, with a check that holds the merge (NIC-2277)", async () => {
+      const config = "review:\n  auto_pause_after: 2\n";
+      const ready = { ...push, kind: "pr_ready" as const };
+      const checks = [];
+      for (const job of [push, ready]) {
+        const h = harness({ config });
+        h.runs.pause.reviews = 2;
+        expect(await prepare(h.deps, job, EXECUTION, SETTINGS)).toMatchObject({ superseded: true });
+        expect(h.runs.runs.get(RUN_ID)).toMatchObject({ turnedAway: "trigger" });
+        expect(h.clones.count).toBe(0);
+        checks.push(shadowRecords(h.objects, "check-run"));
+      }
+      expect(checks[1]).toEqual(checks[0]);
+      expect(checks[1]).toMatchObject([{ conclusion: "action_required", head_sha: headSha }]);
+
+      // Opened as a draft, a PR has no review counted when it's first marked ready.
+      const first = harness({ config });
+      expect(await prepare(first.deps, ready, EXECUTION, SETTINGS)).toMatchObject({
+        superseded: false,
+      });
+    });
+
     it("leaves the run CI releases out of the count, and not a push of the same commit", async () => {
       const config = "review:\n  auto_pause_after: 2\n";
       const released = harness({ config });
