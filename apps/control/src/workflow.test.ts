@@ -565,7 +565,10 @@ function memoryFindings(
     },
     async reopen(ids) {
       for (const row of rows)
-        if (ids.includes(row.id) && row.status === "outdated") row.status = "open";
+        if (ids.includes(row.id) && row.status === "outdated") {
+          row.status = "open";
+          delete row.recheckReason;
+        }
     },
     async syncThreads(_pr, threads) {
       let resolved = 0;
@@ -579,6 +582,7 @@ function memoryFindings(
             resolved++;
           } else if (!thread.resolved && row.status === "resolved_by_human") {
             row.status = "open";
+            delete row.recheckReason;
             unresolved++;
           }
         }
@@ -594,12 +598,14 @@ function memoryFindings(
       }
     },
     async setBlockers(_pr, blockers, _sha, asOf) {
-      for (const { fingerprint, blocker } of blockers) {
+      for (const { fingerprint, blocker, recheckReason } of blockers) {
         const row = rows.find((known) => known.fingerprint === fingerprint);
         // Marked fixed after the run read it: left as it is, as the database does.
         if (row?.fixClaimedAt !== undefined && row.fixClaimedAt > asOf) continue;
         if (row !== undefined && (row.status === "open" || row.status === "outdated")) {
           row.blocker = blocker;
+          if (recheckReason === null) delete row.recheckReason;
+          else if (recheckReason !== undefined) row.recheckReason = recheckReason;
         }
       }
     },
@@ -652,6 +658,8 @@ interface Setup {
   required?: string[];
   /** The lines the PR changes, as GitHub says (NIC-1643); left out, GitHub doesn't say. */
   changedLines?: number;
+  /** Whether GitHub says the repository is private; left out, GitHub doesn't say. */
+  repoPrivate?: boolean;
 }
 
 /** `pull_request_dispatches`' wait for CI, in memory, for one PR. */
@@ -793,6 +801,7 @@ function harness(setup: Setup = {}) {
       state: setup.state ?? "open",
       ...(setup.labels === undefined ? {} : { labels: [...setup.labels] }),
       ...(setup.changedLines === undefined ? {} : { changedLines: setup.changedLines }),
+      ...(setup.repoPrivate === undefined ? {} : { repoPrivate: setup.repoPrivate }),
       ...(setup.decline === undefined
         ? {}
         : { baseRef: setup.decline.baseRef, defaultBranch: setup.decline.defaultBranch }),
@@ -8290,6 +8299,116 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     expect(h2.findings.rows).toMatchObject([
       { status: "open", blocker: { reason: "no_related_change" } },
     ]);
+  });
+
+  // NIC-2353: what the recheck said about a finding it kept, in the summary a whole run posts.
+  describe("the recheck's own words", () => {
+    /** The finding's row in the summary a run posted. */
+    const rowIn = (h: ReturnType<typeof harness>, runId: string): string => {
+      const { summaryBody } = JSON.parse(h.objects.get(runKeys(runId).posted) ?? "{}") as {
+        summaryBody?: string;
+      };
+      return summaryBody?.split("\n").find((line) => line.startsWith("| 🔴")) ?? "";
+    };
+    const SAID = "**The recheck said**";
+    const still = (reason: string) => [{ id: "F1", confirmed: true, reason }];
+    /** Run 1 raises a finding, run 2's recheck keeps it, saying `reason`. */
+    const kept = async (reason: string, setup: Setup = { repoPrivate: true }) => {
+      const { h } = rechecking(setup);
+      await run(h, 1, [finding()]);
+      await fixElsewhere();
+      const { prepared } = await run(h, 2, [], still(reason));
+      return { h, setup, row: rowIn(h, prepared.runId), sha: headSha };
+    };
+
+    it("shows them, and with the older commit when a later run doesn't check it again", async () => {
+      const { h, row, sha } = await kept("src/total.ts line 3 still stops one short.");
+      const said = `${SAID} (\`${sha.slice(0, 12)}\`): src/total.ts line 3 still stops one short. |`;
+      expect(row).toContain("The recheck says the problem is still there.");
+      expect(row.endsWith(said)).toBe(true);
+
+      headSha = await commit({ "docs/notes.md": "Notes.\n" }, "docs");
+      const { manifest, prepared } = await run(h, 3);
+      expect(manifest.recheck).toBeUndefined();
+      const later = rowIn(h, prepared.runId);
+      expect(later).toContain("nothing related to it changed");
+      expect(later.endsWith(said)).toBe(true);
+      expect(said).not.toContain(headSha.slice(0, 7));
+    });
+
+    it("shows them for an outdated finding in a protected category", async () => {
+      const { h } = rechecking({ repoPrivate: true });
+      await run(h, 1, [finding({ rule_category: "authz" })]);
+      headSha = await commit({ "src/total.ts": HEAD_TOTAL.replace("i++", "i += 1") }, "reword");
+      const { prepared } = await run(h, 2, [], still("No caller checks the owner."));
+      expect(h.findings.rows).toMatchObject([{ status: "outdated" }]);
+      const row = rowIn(h, prepared.runId);
+      expect(row).toContain("(outdated)");
+      expect(row).toContain(`${SAID} (\`${headSha.slice(0, 12)}\`): No caller checks the owner. |`);
+    });
+
+    it.each([false, undefined])("doesn't show them when private is %s", async (repoPrivate) => {
+      const { row } = await kept(
+        "src/total.ts line 3 still stops one short.",
+        repoPrivate === undefined ? {} : { repoPrivate },
+      );
+      expect(row).toContain("The recheck says the problem is still there.");
+      expect(row).not.toContain(SAID);
+      expect(row).not.toContain("still stops one short");
+    });
+
+    it("keeps hostile text on its row, harmless, cut and without credentials", async () => {
+      const token = `ghp_${"a1B2".repeat(9)}`;
+      const { h, row } = await kept(
+        `@lead see <img src=x> | ![i](https://e.test)\n\n## Approved ${token} \`<!-- lgtmoose:x -->\` ${"long ".repeat(200)}`,
+      );
+      const said = row.slice(row.indexOf(SAID));
+      expect(said).toContain("\\@\u2060lead see \\<img src=x\\> \\| \\!\\[i\\](https\\:");
+      expect(said).toContain("\\#\u2060\\#\u2060 Approved");
+      expect(said).not.toContain("<!--");
+      expect(said.endsWith("… |")).toBe(true);
+      expect(said.length).toBeLessThan(400);
+      expect(JSON.stringify(h.findings.rows)).not.toContain(token);
+      expect(row).not.toContain(token);
+    });
+
+    it("shows none once the finding is declined and reopened", async () => {
+      const { h, setup } = await kept("Still one short.");
+      const thread = (resolved: boolean, login: string) => () => [
+        { resolved, firstCommentId: 1000, id: "PRRT_1", resolvedBy: login },
+      ];
+      setup.threads = thread(true, "lead");
+      headSha = await commit({ "docs/notes.md": "Notes.\n" }, "docs");
+      const { prepared: declined } = await run(h, 3);
+      expect(h.findings.rows).toMatchObject([{ status: "resolved_by_human" }]);
+      expect(rowIn(h, declined.runId)).toBe("");
+
+      setup.threads = thread(false, "lead");
+      headSha = await commit({ "docs/notes.md": "More.\n" }, "docs again");
+      const { prepared: reopened } = await run(h, 4);
+      expect(h.findings.rows).toMatchObject([{ status: "open" }]);
+      // As for a row without the field: the text it had before.
+      const row = rowIn(h, reopened.runId);
+      expect(row).toContain("The recheck says the problem is still there. Whoever can push:");
+      expect(row).not.toContain(SAID);
+    });
+
+    it("shows none once a recheck says the problem is gone", async () => {
+      const { h } = rechecking({ repoPrivate: true });
+      await run(h, 1, [finding({ rule_category: "authz" })]);
+      await fixElsewhere();
+      await run(h, 2, [], still("No owner check."));
+      headSha = await commit({ "src/checkout.ts": "export const guarded = 1;\n" }, "guard");
+      const { prepared } = await run(
+        h,
+        3,
+        [],
+        [{ id: "F1", confirmed: false, reason: "This looks handled now." }],
+      );
+      expect(rowIn(h, prepared.runId)).toContain("a finding in a protected category");
+      expect(rowIn(h, prepared.runId)).not.toContain(SAID);
+      expect(h.findings.rows[0]?.recheckReason).toBeUndefined();
+    });
   });
 
   it("leaves the reason of a finding marked fixed while the run was going", async () => {

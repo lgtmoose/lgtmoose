@@ -1470,6 +1470,68 @@ describe("drizzleFindingStore", () => {
     ]);
   });
 
+  // NIC-2353
+  it("keeps what a recheck said until it's cleared or the finding is reopened", async () => {
+    const run = await start("arn:exec:findings:recheck-reason", 2353);
+    const save = () =>
+      findingStore.saveFindings(run.pullRequestId, run.runId, sha("1"), [
+        { finding: finding("Kept"), fingerprint: "fpr:a", githubCommentId: 2353 },
+        { finding: finding("Other"), fingerprint: "fpr:b" },
+      ]);
+    await save();
+    const reasons = async () =>
+      (await findingStore.trackedFindings(run.pullRequestId)).map((row) => row.recheckReason);
+    // A row without one, as an older version leaves it.
+    expect(await reasons()).toEqual([undefined, undefined]);
+
+    const set = async (texts: Record<string, string | null | undefined>, head: string) =>
+      findingStore.setBlockers?.(
+        run.pullRequestId,
+        Object.entries(texts).map(([fingerprint, text]) => ({
+          fingerprint,
+          blocker: { reason: "still_present" as const },
+          ...(text === undefined
+            ? {}
+            : { recheckReason: text === null ? null : { sha: head, text } }),
+        })),
+        head,
+        new Date().toISOString(),
+      );
+    // Two with the same reason each keep their own words.
+    await set({ "fpr:a": "One.", "fpr:b": "Two." }, sha("2"));
+    const [one, two] = [
+      { sha: sha("2"), text: "One." },
+      { sha: sha("2"), text: "Two." },
+    ];
+    expect(await reasons()).toEqual([one, two]);
+    // A run with nothing new leaves them; one that says "gone" clears its own.
+    await set({ "fpr:a": undefined, "fpr:b": null }, sha("3"));
+    expect(await reasons()).toEqual([one, undefined]);
+
+    const again = async (reopen: () => Promise<unknown>) => {
+      await set({ "fpr:a": "One." }, sha("2"));
+      expect((await reasons())[0]).toEqual(one);
+      await reopen();
+      expect(await reasons()).toEqual([undefined, undefined]);
+    };
+    const id = (await findingStore.trackedFindings(run.pullRequestId))[0]?.id ?? "";
+    await again(async () => {
+      await findingStore.markOutdated([id], sha("3"));
+      expect((await reasons())[0]).toEqual(one);
+      await findingStore.reopen([id], sha("4"));
+    });
+    await again(async () => {
+      for (const resolved of [true, false]) {
+        await findingStore.syncThreads(
+          run.pullRequestId,
+          [{ resolved, firstCommentId: 2353 }],
+          sha("4"),
+        );
+      }
+    });
+    await again(save);
+  });
+
   it("escalates an open finding's severity upwards only, with an event", async () => {
     const run = await start("arn:exec:findings:2", 41);
     await findingStore.saveFindings(run.pullRequestId, run.runId, sha("1"), [

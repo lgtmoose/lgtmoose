@@ -2,6 +2,7 @@ import { blockerLine, blockerText, type Finding, type FindingBlocker } from "@lg
 import type { FileDiff, Hunk } from "@lgtmoose/git";
 import type { PlannedFile, SkippedFile } from "@lgtmoose/planner";
 import { describe, expect, it } from "vitest";
+import { trimOwnComment } from "./own-comment.js";
 import {
   GITHUB_COMMENT_LIMIT,
   VERIFY_PLAN_SECTION_LIMIT,
@@ -1089,6 +1090,36 @@ describe("renderSummary", () => {
     );
     expect(mixed).toContain("| Severity | Where | Finding | Still open because |");
     expect(mixed).not.toContain("(every finding below)");
+  });
+
+  // NIC-2353: the shared reason is still said once; what the recheck said is each finding's own.
+  it("gives each recheck's words a column when every finding shares the reason", () => {
+    const findings = [finding({ title: "First" }), finding({ title: "Second" })];
+    const [first, second] = findings as [Finding, Finding];
+    const blocker: FindingBlocker = { reason: "still_present", detail: "recheck" };
+    const recheck = { sha: "a".repeat(40), text: "Still `i < n` | short." };
+    const render = (value: SummaryInput["blockers"]) =>
+      renderSummary(input({ findings, ...(value === undefined ? {} : { blockers: value }) }));
+    const plain = render(new Map(findings.map((f) => [f, blocker])));
+    const text = render(
+      new Map<Finding, FindingBlocker & { recheck?: typeof recheck }>([
+        [first, { ...blocker, recheck }],
+        [second, blocker],
+      ]),
+    );
+    expect(text.split(blockerLine(blocker))).toHaveLength(2);
+    expect(text).toContain("| Severity | Where | Finding | Last recheck |");
+    const rowOf = (title: string) => text.split("\n").find((line) => line.includes(title)) ?? "";
+    expect(rowOf("First")).toContain(
+      "| **The recheck said** (`aaaaaaaaaaaa`): Still `i < n` \\| short. |",
+    );
+    expect(rowOf("Second")).toMatch(/\| — \|$/);
+    expect(plain).not.toContain("Last recheck");
+    // Later reviews read our comment back, without a model's words as fact.
+    const read = trimOwnComment(text);
+    expect(read).toContain("First");
+    expect(read).not.toContain("The recheck said");
+    expect(read).not.toContain("short.");
   });
 
   it("shows no file table when the run has no files", () => {

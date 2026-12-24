@@ -310,11 +310,18 @@ describe("drizzleDispatchStore", () => {
       changed: 0,
       held: 0,
     });
+    await db
+      .update(findings)
+      .set({ recheckReason: { sha: "a".repeat(40), text: "Still there." } })
+      .where(eq(findings.id, id));
     expect(await store.followThread("acme/shop", 30, 3_000_000_001, false, "dev")).toEqual({
       changed: 1,
       held: 0,
     });
     expect(await status(id)).toBe("open");
+    // Reopened: what a recheck said before is spent (NIC-2353).
+    const [row] = await db.select().from(findings).where(eq(findings.id, id));
+    expect(row?.recheckReason).toBeNull();
     // Not ours, another PR's: left alone.
     expect(await store.followThread("acme/shop", 30, 3_000_000_002, true, "dev")).toEqual({
       changed: 0,

@@ -8,6 +8,7 @@ import {
   type FindingBlocker,
   type FindingCounts,
   type HoldReason,
+  type RecheckReason,
   type Severity,
   type VerifyPlan,
   type Walkthrough,
@@ -21,6 +22,7 @@ import {
   type SkippedFile,
 } from "@lgtmoose/planner";
 import { clip, codeSpan, inline, inlineWithCode, link, midLine } from "./markdown.js";
+import { RECHECK_SAID } from "./own-comment.js";
 
 /** GitHub refuses issue and PR comments longer than this. */
 export const GITHUB_COMMENT_LIMIT = 65_536;
@@ -219,9 +221,10 @@ export interface SummaryInput {
   /**
    * Why each of `findings` can't close yet (NIC-1202), by the finding: the list gets a column
    * saying so, and who can unblock it. One without (another reviewer's) shows a dash. Left out,
-   * or empty: no column.
+   * or empty: no column. `recheck` is what the last recheck of it said (NIC-2353): untrusted, and
+   * left out on a public repository.
    */
-  blockers?: ReadonlyMap<Finding, FindingBlocker>;
+  blockers?: ReadonlyMap<Finding, FindingBlocker & { recheck?: RecheckReason }>;
   /**
    * Those of `findings` whose cited line is gone at head (NIC-1769, NIC-1780): listed at the line
    * they were raised on, with " (outdated)" after it, as the review body names them.
@@ -484,6 +487,9 @@ const REGISTRIES_HINT =
 /** Longest single item (a path, a note, a reason) shown in a list. */
 const ITEM_LENGTH = 200;
 /** The walkthrough's caps, whatever its input: rows, paths per row and each text. */
+/** What's shown of a recheck's reason (NIC-2353). */
+const RECHECK_REASON = 300;
+
 const WALKTHROUGH_ROWS = 8;
 const WALKTHROUGH_FILES_SHOWN = 5;
 const WALKTHROUGH_SUMMARY = 400;
@@ -858,10 +864,21 @@ function blockerCell(blocker: FindingBlocker | undefined): string {
   return `${why} ${unblock}`.replaceAll("|", "\\|");
 }
 
+/**
+ * What the last recheck of a finding said, and of which commit (NIC-2353). Escaped as a finding's
+ * title is; a code span keeps its text, so an HTML comment's opening is broken up there. Always
+ * last in its cell, so nothing of ours follows it (`trimOwnComment` cuts it to the row's end).
+ */
+function recheckCell(recheck: RecheckReason | undefined): string | undefined {
+  if (recheck === undefined) return undefined;
+  const text = inlineWithCode(clip(recheck.text, RECHECK_REASON)).replaceAll("<!--", "<! --");
+  return `${RECHECK_SAID} (${shortSha(recheck.sha)}): ${text}`;
+}
+
 function renderFindings(
   findings: readonly Finding[],
   rows: number,
-  blockers: ReadonlyMap<Finding, FindingBlocker> | undefined,
+  blockers: SummaryInput["blockers"],
   outdated: ReadonlySet<Finding> | undefined,
 ): string | undefined {
   if (findings.length === 0 || rows === 0) return undefined;
@@ -872,17 +889,24 @@ function renderFindings(
       a.line - b.line,
   );
   // Why each is still open, only when the run worked that out: once above the table when two or
-  // more findings all give the same reason, else a column.
-  const cells =
+  // more findings all give the same reason, else a column. What a recheck said is each one's own:
+  // in that column, or in one for it.
+  const reasons =
     blockers !== undefined && blockers.size > 0
       ? sorted.map((finding) => blockerCell(blockers.get(finding)))
       : [];
-  const shared = cells.length > 1 && cells.every((cell) => cell === cells[0]) && cells[0] !== "—";
-  const why = cells.length > 0 && !shared;
+  const shared =
+    reasons.length > 1 && reasons.every((cell) => cell === reasons[0]) && reasons[0] !== "—";
+  const said = sorted.map((finding) => recheckCell(blockers?.get(finding)?.recheck));
+  const cells = shared
+    ? said.map((text) => text ?? "—")
+    : reasons.map((cell, i) => (said[i] === undefined ? cell : `${cell} ${said[i]}`));
+  const why = shared ? said.some((text) => text !== undefined) : cells.length > 0;
+  const column = shared ? "Last recheck" : "Still open because";
   const lines = ["### Open findings", ""];
-  if (shared) lines.push(`**Still open because** (every finding below): ${cells[0]}`, "");
+  if (shared) lines.push(`**Still open because** (every finding below): ${reasons[0]}`, "");
   lines.push(
-    why ? "| Severity | Where | Finding | Still open because |" : "| Severity | Where | Finding |",
+    why ? `| Severity | Where | Finding | ${column} |` : "| Severity | Where | Finding |",
     why ? "| --- | --- | --- | --- |" : "| --- | --- | --- |",
   );
   for (const [i, finding] of sorted.slice(0, rows).entries()) {
