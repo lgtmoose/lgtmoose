@@ -4748,6 +4748,18 @@ describe("later runs", { timeout: 30_000 }, () => {
       expect(posted).toMatchObject({ event: "REQUEST_CHANGES" });
     });
 
+    it("reopens a fixed nit raised again on its line, though a review read it since (NIC-2365)", async () => {
+      const { h, first } = withOurComment();
+      await first();
+      Object.assign(h.findings.rows[0] ?? {}, { severity: "nit", status: "fixed" });
+      h.findings.fixedCommentIds = async () => [1000];
+      await touchTotal("items[i].price!");
+      const raised = finding({ severity: "nit" });
+      const { posted } = await review(h, 2, [raised]);
+      expect(posted).toMatchObject({ findings: 1 });
+      expect(h.findings.rows).toMatchObject([{ severity: "nit", status: "open" }]);
+    });
+
     it("keeps a blocking finding open when the author says it's fixed but nothing changed", async () => {
       const h = harness({ commentIds: true });
       await review(h, 1, [finding()]);
@@ -11070,6 +11082,37 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       });
     });
 
+    it("leaves out new nits on code read before, except in a full review someone asks for (NIC-2365)", async () => {
+      const { h } = rechecking({ changedLines: LARGE });
+      const late = finding({ severity: "nit", title: "Name the bound" });
+      await run(h, 1, []);
+      const text = HEAD_TOTAL.replace("return sum;", "return sum; // second");
+      headSha = await commit({ "src/total.ts": text }, "second");
+      await run(h, 2, [late]);
+      expect(h.findings.rows).toEqual([]);
+      const summary = String(shadowRecords(h.objects, "summary-comment").at(-1)?.body);
+      expect(summary).toContain("1 new nit on code an earlier review read was left out");
+      const gated: WorkflowJob = { ...JOB, kind: "pr_updated", fullForApproval: true };
+      const gate = await run(h, 3, [late], undefined, gated);
+      expect(gate.manifest.review.kind).toBe("full");
+      expect(gate.posted).toMatchObject({ event: "APPROVE", findings: 0 });
+      expect(h.findings.rows).toEqual([]);
+      const asked = await run(h, 4, [late], undefined, FULL_REVIEW);
+      expect(asked.posted).toMatchObject({ findings: 1 });
+      expect(h.findings.rows).toMatchObject([{ title: "Name the bound", status: "open" }]);
+    });
+
+    it("keeps new nits on the first live review after shadow mode (NIC-2365)", async () => {
+      const { h } = rechecking();
+      h.deps.shadow = true;
+      await run(h, 1, []);
+      h.deps.shadow = false;
+      const text = HEAD_TOTAL.replace("return sum;", "return sum; // second");
+      headSha = await commit({ "src/total.ts": text }, "second");
+      await run(h, 2, [finding({ severity: "nit" })]);
+      expect(h.findings.rows).toMatchObject([{ severity: "nit", status: "open" }]);
+    });
+
     // NIC-1738: someone's `full review` posted at the head before the gate's own started.
     describe("the gate's full review once the head has one", () => {
       const gated: WorkflowJob = { ...JOB, kind: "pr_updated", fullForApproval: true };
@@ -12132,7 +12175,8 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       await run(h, 1, [third]);
       setup.commentIds = true;
       await push("more");
-      await run(h, 2, [loop, sum]);
+      // A full review someone asks for: another would leave new nits on unchanged lines out.
+      await run(h, 2, [loop, sum], undefined, FULL_REVIEW);
       expect(h.findings.rows.map((row) => row.githubCommentId)).toEqual([undefined, 1000, 1001]);
 
       await push("again");

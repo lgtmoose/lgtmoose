@@ -253,6 +253,22 @@ describe("reviewDiff: incremental review", { timeout: 30_000 }, () => {
     expect(diff.files[0]?.hunks).toHaveLength(2);
   });
 
+  it("doesn't say which lines of a binary file changed since (NIC-2365)", async () => {
+    const base = await setUp({ "a.bin": "a\0\n", "a.txt": lines(5) });
+    await fixture.write({ "a.bin": "b\0\n", "a.txt": lines(5).replace("line 1\n", "x\n") });
+    const reviewed = await fixture.commit("first pass");
+    await fixture.write({ "a.bin": "c\0\n", "a.txt": lines(5).replace("line 1\n", "y\n") });
+    const head = await fixture.commit("second pass");
+    const diff = await reviewDiff(await clone(head, [base, reviewed]), {
+      baseSha: base,
+      reviewedAt: await reviewedAllAt(reviewed),
+    });
+    const files = byPath(diff.files);
+    expect(files["a.bin"]).toMatchObject({ binary: true, changedSinceLastReview: [] });
+    expect(files["a.bin"]?.notAsLastReviewed).toBeUndefined();
+    expect(files["a.txt"]?.notAsLastReviewed).toEqual([1]);
+  });
+
   it("leaves out changes that came in by merging the base branch", async () => {
     await setUp({ "shared.txt": lines(40), "main-only.txt": lines(5) });
     await fixture.write({ "shared.txt": lines(40).replace("line 2\n", "pr edit\n") });
@@ -280,6 +296,8 @@ describe("reviewDiff: incremental review", { timeout: 30_000 }, () => {
     });
     expect(diff.files.map((f) => f.path)).toEqual(["shared.txt"]);
     expect(diff.files[0]?.changedSinceLastReview).toEqual([20]);
+    // The last review read neither the PR's new line nor main's (NIC-2365).
+    expect(diff.files[0]?.notAsLastReviewed).toEqual([20, 38]);
     // main's line 38 isn't in the PR diff at all.
     const added = diff.files[0]?.hunks.flatMap((h) =>
       h.lines.filter((l) => l.kind === "add").map((l) => l.text),

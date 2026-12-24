@@ -30,7 +30,7 @@ function collapse(text: string): string {
 const LABEL = /^\s*[RL]\d+\s+[+\- ]\s?/;
 
 /** Whether the evidence is the text of the cited lines. Empty evidence never matches. */
-function quotes(cited: string, evidence: string): boolean {
+export function quotes(cited: string, evidence: string): boolean {
   const quoted = collapse(
     evidence
       .split("\n")
