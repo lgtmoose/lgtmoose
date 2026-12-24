@@ -181,7 +181,8 @@ export interface ComposedWorker {
    * Runs the approved writes waiting to run, while `remainingMs` leaves time for one more
    * (`runApprovedActions`, NIC-1899), and returns how many it ran. `wakeAgain` sends a fresh
    * wake-up when it runs out of time with writes still waiting (NIC-1907). `finishMs` is the time
-   * left to post what became of a write, when a stopping worker starts no other (NIC-2269).
+   * left to post what became of a write this worker ran, when it stops and starts no other
+   * (NIC-2269).
    */
   readonly approvedActions: (
     remainingMs: () => number,
@@ -451,7 +452,12 @@ export function composeWorker(
         writesOff,
         writers,
       },
-      tell: tellAskerThenThread(tellAsker, postInThread, finishMs),
+      tell: (action, outcome, abandoned) =>
+        tellAskerThenThread(
+          tellAsker,
+          postInThread,
+          abandoned ? remainingMs : finishMs,
+        )(action, outcome),
       now: () => new Date(now()),
       remainingMs,
       ...(wakeAgain === undefined ? {} : { wakeAgain }),

@@ -15,8 +15,11 @@ export interface ApprovedActionsDeps {
   readonly runs: ActionRuns;
   /** The runner's checks and write connections (`runApprovedAction`). */
   readonly runner: ActionRunnerDeps;
-  /** Tells the asker how their action ended (`createActionResultSender`). */
-  tell(action: PendingAction, outcome: ActionOutcome): Promise<void>;
+  /**
+   * Tells the asker how their action ended (`createActionResultSender`). `abandoned` when a crashed
+   * worker left it, and this one didn't run it.
+   */
+  tell(action: PendingAction, outcome: ActionOutcome, abandoned: boolean): Promise<void>;
   readonly now: () => Date;
   /** The time left before the worker is stopped, in milliseconds. */
   readonly remainingMs: () => number;
@@ -52,9 +55,9 @@ export interface ApprovedActionsDeps {
  */
 export async function runApprovedActions(deps: ApprovedActionsDeps): Promise<number> {
   const log = deps.log ?? ((message, detail) => console.warn(message, detail));
-  const tell = async (action: PendingAction, outcome: ActionOutcome) => {
+  const tell = async (action: PendingAction, outcome: ActionOutcome, abandoned = false) => {
     try {
-      await deps.tell(action, outcome);
+      await deps.tell(action, outcome, abandoned);
     } catch (error) {
       log("coworker: couldn't tell an asker how their approved write ended", {
         actionId: action.id,
@@ -70,7 +73,7 @@ export async function runApprovedActions(deps: ApprovedActionsDeps): Promise<num
     swept,
   );
   for (const action of abandoned) {
-    await tell(action, { state: "failed", failure: "interrupted" });
+    await tell(action, { state: "failed", failure: "interrupted" }, true);
   }
 
   let ran = 0;

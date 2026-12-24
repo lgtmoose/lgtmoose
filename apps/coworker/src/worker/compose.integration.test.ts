@@ -393,14 +393,19 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
       slackCall: slack.call,
       modelClient: fakeModel("Hello Ana"),
     });
-    for (const claimed of ["now() - interval '1 hour'", "null"]) {
+    // One that a crashed worker left, and two that wait: this worker runs the first of them.
+    for (const [threadId, claimed] of [
+      ["720.1", "now() - interval '1 hour'"],
+      ["720.2", "null"],
+      ["720.3", "null"],
+    ] as const) {
       const { action } = await actions.hold({
         runId: randomUUID(),
         principal: {
           personId: randomUUID(),
           chat: { platform: "slack", workspaceId: "T1", userId: ASKER },
         },
-        place: { channelId: "D1", threadId: "720.1" },
+        place: { channelId: "D1", threadId },
         tool: "linear__save_issue",
         args: {},
         summary: summarizeCall("linear__save_issue", {}),
@@ -415,18 +420,15 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
       );
     }
 
-    await expect(
-      worker.approvedActions(
-        () => 0,
-        undefined,
-        () => 60_000,
-      ),
-    ).resolves.toBe(0);
+    // Read for the crashed one's thread line, before the first claim and before the second.
+    const left = [0, 200_000, 0];
+    const remaining = () => left.shift() ?? 0;
+    await expect(worker.approvedActions(remaining, undefined, () => 60_000)).resolves.toBe(1);
 
-    const threads = slack.calls.filter(({ args }) => args.thread_ts === "720.1");
-    expect(threads.map(({ method }) => method)).toEqual(["chat.postMessage"]);
+    const threads = slack.calls.filter(({ args }) => String(args.thread_ts).startsWith("720."));
+    expect(threads.map(({ args }) => args.thread_ts)).toEqual(["720.2"]);
     const { rows } = await pool.query("select state from coworker_pending_actions order by state");
-    expect(rows).toEqual([{ state: "approved" }, { state: "failed" }]);
+    expect(rows).toEqual(["approved", "failed", "failed"].map((state) => ({ state })));
     await pool.query("delete from coworker_pending_actions");
   });
 
