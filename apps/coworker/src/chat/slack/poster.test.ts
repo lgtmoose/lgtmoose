@@ -219,17 +219,19 @@ describe("createSlackPoster", () => {
       }
     });
 
-    it("gives up after three tries, or once they'd take longer than the time kept for it", async () => {
-      const quick = failing(Array.from({ length: 9 }, () => "http_503"));
-      await expect(quick.poster.update("C1", "5.0", noticeReply("a"))).rejects.toThrow("http_503");
-      expect(quick.tries()).toBe(3);
-
-      const slow = failing(["timeout", "timeout", "timeout"], 10_000);
-      await expect(slow.poster.update("C1", "5.0", noticeReply("a"))).rejects.toThrow("timeout");
-      expect(slow.tries()).toBe(2);
-      // The next update's failure in the same minute finds the time spent.
-      await expect(slow.poster.update("C1", "5.0", noticeReply("b"))).rejects.toThrow("timeout");
-      expect(slow.tries()).toBe(3);
+    it("sends an update to each message again once, whatever other messages used", async () => {
+      const { poster, tries } = failing(
+        Array.from({ length: 6 }, () => "timeout"),
+        10_000,
+      );
+      for (const [ts, total] of [
+        ["5.0", 2],
+        ["6.0", 4],
+        ["5.0", 5],
+      ] as const) {
+        await expect(poster.update("C1", ts, noticeReply("a"))).rejects.toThrow("timeout");
+        expect(tries()).toBe(total);
+      }
     });
 
     it("doesn't send a refused update, a draft or a new message again", async () => {
