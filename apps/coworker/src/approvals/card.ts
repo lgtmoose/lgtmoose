@@ -10,7 +10,10 @@ export const DENY_ACTION_ID = "coworker_deny";
 /** The `action_id` of a done write's Undo button (NIC-1912). Its `value` is the write's id. */
 export const UNDO_ACTION_ID = "coworker_undo";
 
-/** The most characters Slack takes in a section's text. */
+/**
+ * The most characters Slack takes in a section's text, counted here in UTF-16 units, the larger
+ * count for an emoji: Slack doesn't say which it counts.
+ */
 const MAX_SECTION_CHARS = 3000;
 
 /** What ends a title or a row too long for its section. */
@@ -184,21 +187,29 @@ function listSections(lines: readonly string[]): Record<string, unknown>[] {
   for (const line of lines.flatMap(pieces)) {
     const last = texts.at(-1);
     const joined = last === undefined ? line : `${last}\n${line}`;
-    if (last === undefined || Array.from(joined).length > MAX_SECTION_CHARS) texts.push(line);
+    if (last === undefined || joined.length > MAX_SECTION_CHARS) texts.push(line);
     else texts[texts.length - 1] = joined;
   }
   return texts.map(section);
 }
 
-/** A line in pieces that each fit a section, split by code points. */
+/** A line in pieces that each fit a section. */
 function pieces(line: string): string[] {
-  const chars = Array.from(line);
-  if (chars.length <= MAX_SECTION_CHARS) return [line];
-  const size = MAX_SECTION_CHARS - CONTINUED.length;
-  return Array.from({ length: Math.ceil(chars.length / size) }, (_, i) => {
-    const piece = chars.slice(i * size, (i + 1) * size).join("");
-    return i === 0 ? piece : `${CONTINUED}${piece}`;
-  });
+  const all: string[] = [];
+  let rest = line;
+  while (rest.length > 0 || all.length === 0) {
+    const start = all.length === 0 ? "" : CONTINUED;
+    const piece = head(rest, MAX_SECTION_CHARS - start.length);
+    all.push(`${start}${piece}`);
+    rest = rest.slice(piece.length);
+  }
+  return all;
+}
+
+/** The first `max` UTF-16 units of the text, or one fewer, so no character is split. */
+function head(text: string, max: number): string {
+  const cut = text.slice(0, max);
+  return cut.length < text.length && /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut;
 }
 
 /** `expand` stops Slack from folding long text behind "See more", which an approver may not open. */
@@ -209,8 +220,8 @@ function section(text: string): Record<string, unknown> {
 
 /** Cut to what a section takes. `plain_text` draws no mentions, links or formatting. */
 function plain(text: string): string {
-  const chars = Array.from(text === "" ? " " : text);
-  return chars.length <= MAX_SECTION_CHARS
-    ? chars.join("")
-    : chars.slice(0, MAX_SECTION_CHARS - CUT_MARKER.length).join("") + CUT_MARKER;
+  if (text === "") return " ";
+  return text.length <= MAX_SECTION_CHARS
+    ? text
+    : head(text, MAX_SECTION_CHARS - CUT_MARKER.length) + CUT_MARKER;
 }

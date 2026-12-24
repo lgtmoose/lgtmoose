@@ -78,7 +78,7 @@ describe("the approval card (NIC-1891)", () => {
   });
 
   it("shows one long argument whole, marking where it goes on (NIC-2259)", () => {
-    const value = Array.from({ length: 1000 }, (_, i) => `word${i}`).join(" ");
+    const value = Array.from({ length: 1000 }, (_, i) => `😀word${i}`).join("");
     const consequences = [`Sends body: ${value}`, "Sends team: ENG"];
     const { blocks } = approvalCard({ ...action, summary: { ...action.summary, consequences } });
     const all = texts(blocks).map((text) => text.text);
