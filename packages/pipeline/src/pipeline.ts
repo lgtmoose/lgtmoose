@@ -383,8 +383,11 @@ export interface FinishOptions {
    * them are already dropped, since their comments are among the PR's.
    */
   others?: readonly OtherReviewerFinding[];
-  /** The review threads couldn't be read, so a resolved one of `others` may be among them. */
-  threadsUnread?: boolean;
+  /**
+   * None of the review threads could be read, or `some` weren't, one of `others`' among them: a
+   * resolved one may be counted. The summary says so, and `misses` is left empty (NIC-2295).
+   */
+  threadsUnread?: "all" | "some";
   /**
    * Our blocking or protected findings whose review thread is resolved, but not by someone it
    * counts for (the PR's author, or someone without write access): they stay open, and the
@@ -2967,7 +2970,9 @@ export async function finishReview(
       : {}),
     ...(options.usage === undefined ? {} : { usage: options.usage }),
     ...(shadowRetired > 0 ? { shadowRetired } : {}),
-    ...(options.threadsUnread === true && others.length > 0 ? { threadsUnread: true } : {}),
+    ...(options.threadsUnread !== undefined && others.length > 0
+      ? { threadsUnread: options.threadsUnread }
+      : {}),
     ...(blockerOf.size === 0 ? {} : { blockers: blockerOf }),
     ...(outdatedHeld.length === 0 ? {} : { outdated: new Set(outdatedHeld) }),
   };
@@ -3045,7 +3050,8 @@ export async function finishReview(
     others: others.length,
     ticketGaps: tickets.gaps,
     misses: reviewerMisses(
-      others,
+      // One already resolved may be no problem at all: none counts as missed then.
+      options.threadsUnread === undefined ? others : [],
       new Set(
         statuses.flatMap(({ file, status }) =>
           status === "reviewed" || status === "done" ? [file.path] : [],
