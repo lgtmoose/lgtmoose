@@ -573,7 +573,9 @@ async function tellStopped(poster: ChatPoster, job: RunJob, leftover: Leftover):
   try {
     await poster.update(job.channelId, left, noticeReply(STOPPED_NOTICE));
   } catch (error) {
-    console.error("coworker: couldn't end a stopped question's message", errorText(error));
+    console.warn("coworker: couldn't end a stopped question's message", errorText(error));
+    // Its stop button does nothing now, so it goes.
+    await poster.remove(job.channelId, left).catch(() => undefined);
   }
 }
 

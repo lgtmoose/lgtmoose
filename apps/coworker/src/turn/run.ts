@@ -207,9 +207,9 @@ export type TurnResult =
   /**
    * The worker gave up the turn's lease by the time the loop had ended (the loop may have stopped
    * before asking the model anything), so the turn may be running again elsewhere: the working
-   * message says it stopped, and nothing else is posted.
+   * message says it stopped, and nothing else is posted. `told` is whether that was written.
    */
-  | { readonly kind: "gave-up" }
+  | { readonly kind: "gave-up"; readonly told: boolean }
   /** The asker deleted the question before the turn read it: the working message is deleted too. */
   | { readonly kind: "question-gone" }
   /** Something failed outside the model loop: the working message says so. */
@@ -447,12 +447,15 @@ async function answer(
     // Never as a new message: the turn may have been answered by another run meanwhile. Nor over an
     // answer that run wrote in this message, which has no stop button then.
     if (deps.leftover !== undefined && (await deps.leftover(job)) !== workingId) {
-      return { kind: "gave-up" };
+      return { kind: "gave-up", told: false };
     }
-    await deps.poster
+    const told = await deps.poster
       .update(job.channelId, workingId, noticeReply(GAVE_UP_NOTICE))
-      .catch(() => undefined);
-    return { kind: "gave-up" };
+      .then(
+        () => true,
+        () => false,
+      );
+    return { kind: "gave-up", told };
   };
 
   let messages: readonly Anthropic.MessageParam[];

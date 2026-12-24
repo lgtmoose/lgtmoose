@@ -1042,7 +1042,7 @@ describe("runChatTurn", () => {
         controller.signal,
       );
 
-      expect(result).toEqual({ kind: "gave-up" });
+      expect(result).toEqual({ kind: "gave-up", told: true });
       expect(log.filter((entry) => entry.kind !== "update")).toEqual([
         { kind: "post", text: expect.any(String), stop: true },
       ]);
@@ -1069,7 +1069,7 @@ describe("runChatTurn", () => {
       controller.signal,
     );
 
-    expect(result).toEqual({ kind: "gave-up" });
+    expect(result).toEqual({ kind: "gave-up", told: true });
     expect(log.at(-1)).toEqual({ kind: "update", id: "m1", text: GAVE_UP_NOTICE, stop: false });
   });
 
@@ -1079,7 +1079,7 @@ describe("runChatTurn", () => {
     controller.abort(new LeaseGivenUp("The turn's lease ran out"));
     const leftover = async () => undefined;
     const result = await runChatTurn(job, deps({ poster: p, leftover }), controller.signal);
-    expect(result).toEqual({ kind: "gave-up" });
+    expect(result).toEqual({ kind: "gave-up", told: false });
     expect(JSON.stringify(log)).not.toContain(GAVE_UP_NOTICE);
   });
 

@@ -135,8 +135,12 @@ export async function driveTurn(
   let threw = false;
   /** The run gave up after the worker gave up the lease, posting only `GAVE_UP_NOTICE`. */
   let gaveUp = false;
+  /** That notice was written. */
+  let told = false;
   try {
-    gaveUp = (await run(turn.job, controller.signal, turn.attempt > 1)).kind === "gave-up";
+    const result = await run(turn.job, controller.signal, turn.attempt > 1);
+    gaveUp = result.kind === "gave-up";
+    told = result.kind === "gave-up" && result.told;
   } catch (error) {
     threw = true;
     console.error("coworker: a turn stopped before it posted its working message", {
@@ -155,7 +159,7 @@ export async function driveTurn(
     // So is a run that gave up: it posted no answer, so if the queue still held the lease after
     // all, the turn runs again rather than ending with only the notice.
     if ((threw || gaveUp) && !stopped) {
-      return (await leases.fail(turn, gaveUp)) ? "retry" : "lost";
+      return (await leases.fail(turn, told)) ? "retry" : "lost";
     }
     return (await finish(turn, leases, now, extendedAt + options.leaseMs)) ? "finished" : "lost";
   } catch {

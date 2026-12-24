@@ -63,7 +63,7 @@ function waitingRun() {
       signal.addEventListener("abort", () =>
         resolve(
           signal.reason instanceof LeaseGivenUp
-            ? { kind: "gave-up" }
+            ? { kind: "gave-up", told: true }
             : { kind: "answered", status: { kind: "interrupted" }, delivery: "thread" },
         ),
       );
