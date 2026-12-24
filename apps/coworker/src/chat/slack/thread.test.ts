@@ -18,6 +18,7 @@ const job: Extract<TurnJob, { kind: "turn" }> = {
 function reader(
   pages: Array<{ messages: unknown[]; next?: string }>,
   threadStart?: SlackThreadOptions["threadStart"],
+  retry = false,
 ) {
   const bodies: Array<Record<string, unknown>> = [];
   const call = (async (_method: string, body: Record<string, unknown>) => {
@@ -33,6 +34,7 @@ function reader(
     bodies,
     read: createSlackThreadReader(call, {
       botUserId: "UBOT",
+      retry,
       maxMessages: 50,
       maxMessageChars: 40,
       ...(threadStart === undefined ? {} : { threadStart }),
@@ -68,8 +70,6 @@ describe("createSlackThreadReader", () => {
     expect(bodies[0]).toMatchObject({
       channel: "C1",
       ts: "100.000100",
-      latest: "100.000500",
-      inclusive: true,
     });
     expect(bodies[1]).toMatchObject({ cursor: "c2" });
   });
@@ -214,6 +214,52 @@ describe("createSlackThreadReader", () => {
     const { read } = reader([{ messages: [{ ts: "100.000100", user: "U2", text: "hi" }] }]);
 
     await expect(read.read(job)).rejects.toThrow("asker's message");
+  });
+
+  it("puts what the coworker answered while the turn waited before the asker's message (NIC-2258)", async () => {
+    const stop = { type: "actions", elements: [{ type: "button", action_id: "coworker_stop" }] };
+    const root = { ts: "100.000100", user: "U2", text: "<@UBOT> sales?" };
+    const asked = { ts: "100.000500", user: "U1", text: "<@UBOT> and last week?" };
+    const pages = () => [
+      { messages: [root, asked], next: "c2" },
+      {
+        messages: [
+          // Again, in case Slack starts each page with it.
+          root,
+          { ts: "100.000600", user: "UBOT", text: "Sales were 12.", blocks: [{ type: "section" }] },
+          { ts: "100.000700", user: "U3", text: "Thanks" },
+          { ts: "100.000750", user: "U2", text: "<@UBOT> costs?" },
+          { ts: "100.000760", user: "UBOT", text: "Costs were 3." },
+          { ts: "100.000800", user: "UBOT", text: "_Working on it…_", blocks: [stop] },
+        ],
+      },
+    ];
+
+    await expect(reader(pages()).read.read(job)).resolves.toEqual([
+      { role: "user", content: "<@U2>: <@UBOT> sales?" },
+      { role: "assistant", content: "Sales were 12." },
+      { role: "user", content: "<@U1>: <@UBOT> and last week?" },
+    ]);
+    // A retry reads up to the asker's message, so not its own earlier try.
+    const again = reader(pages(), undefined, true);
+    await expect(again.read.read(job)).resolves.toEqual([
+      { role: "user", content: "<@U2>: <@UBOT> sales?\n\n<@U1>: <@UBOT> and last week?" },
+    ]);
+    expect(again.bodies[0]).toMatchObject({ latest: "100.000500", inclusive: true });
+  });
+
+  it("leaves out later answers under the asker's own first message (NIC-2258)", async () => {
+    const { read } = reader([
+      {
+        messages: [
+          { ts: "100.000500", user: "U1", text: "sales?" },
+          { ts: "100.000600", user: "UBOT", text: "Costs were 3." },
+        ],
+      },
+    ]);
+    await expect(read.read({ ...job, threadId: job.messageId })).resolves.toEqual([
+      { role: "user", content: "<@U1>: sales?" },
+    ]);
   });
 
   it("ignores messages after the asker's, even if Slack returns them", async () => {

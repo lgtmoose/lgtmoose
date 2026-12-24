@@ -2,6 +2,7 @@ import type Anthropic from "@anthropic-ai/sdk";
 
 import type { TurnJob } from "../../contracts/index.js";
 import type { ThreadReader } from "../../turn/index.js";
+import { STOP_ACTION_ID } from "./interactions.js";
 import type { SlackCall } from "./web.js";
 
 export interface SlackThreadOptions {
@@ -11,6 +12,11 @@ export interface SlackThreadOptions {
   readonly maxMessages: number;
   /** A message longer than this is cut, with a note. */
   readonly maxMessageChars: number;
+  /**
+   * The turn started before and is tried again, so it reads nothing after the asker's message: that
+   * may be its own earlier try, or the answer to a later question, which goes before a retry.
+   */
+  readonly retry?: boolean;
   /**
    * The user message that stands for a thread the coworker started, given its first message, or
    * undefined for none (NIC-1960): a routine's header stands for the routine's prompt, said by its
@@ -30,12 +36,16 @@ interface SlackMessage {
   readonly subtype?: unknown;
   readonly files?: unknown;
   readonly attachments?: unknown;
+  readonly blocks?: unknown;
 }
 
 /**
  * The turn runner's `ThreadReader` on Slack (NIC-1423): `conversations.replies` up to and
  * including the asker's message, as the model's messages.
  *
+ * - What the coworker itself posted after the asker's message goes just before it (NIC-2258): the
+ *   turn may have waited for a colleague's, whose answer that is. It stops at the next question someone else asked it. Not for a `retry`. A reply still being written is
+ *   left out, and so is everything other people wrote after the asker.
  * - The coworker's own messages are the assistant's; everyone else's are the user's, each line
  *   starting with who wrote it (`<@U123>:`), so the model can tell people apart. Other apps'
  *   messages are left out, and so are joins, leaves and other system messages.
@@ -71,12 +81,15 @@ export function createSlackThreadReader(
         }>("conversations.replies", {
           channel: job.channelId,
           ts: job.threadId,
-          latest: job.messageId,
-          inclusive: true,
+          ...(options.retry === true ? { latest: job.messageId, inclusive: true } : {}),
           limit: 200,
           ...(cursor === undefined ? {} : { cursor }),
         });
-        if (Array.isArray(page.messages)) messages.push(...(page.messages as SlackMessage[]));
+        // A page may start with the thread's first message again.
+        for (const message of Array.isArray(page.messages) ? page.messages : []) {
+          const { ts } = message as SlackMessage;
+          if (!messages.some((read) => read.ts === ts)) messages.push(message as SlackMessage);
+        }
         const next = page.response_metadata?.next_cursor;
         cursor = typeof next === "string" && next !== "" ? next : undefined;
       } while (cursor !== undefined);
@@ -90,6 +103,11 @@ export function createSlackThreadReader(
       }
 
       const root = upTo[0];
+      // Under the asker's own first message, a later answer is to someone who asked after them.
+      const meanwhile =
+        root === last || options.retry === true
+          ? []
+          : postedSince(messages, last, options.botUserId);
       const start =
         root !== undefined &&
         root !== last &&
@@ -101,7 +119,7 @@ export function createSlackThreadReader(
           : undefined;
 
       // The asker's message is always a user turn, whatever its subtype (a file, a `/me`).
-      const spoken = upTo.flatMap((message) => {
+      const spoken = [...upTo.slice(0, -1), ...meanwhile, last].flatMap((message) => {
         if (start !== undefined && message === root) return [];
         const side = message === last ? ("user" as const) : sideOf(message, options.botUserId);
         return side === undefined ? [] : [{ message, side }];
@@ -161,6 +179,45 @@ function sideOf(message: SlackMessage, botUserId: string): "user" | "assistant" 
   if (message.subtype !== undefined && !PERSON_SUBTYPES.has(message.subtype)) return undefined;
   if (message.bot_id !== undefined) return undefined;
   return typeof message.user === "string" ? "user" : undefined;
+}
+
+/**
+ * What the coworker posted after the asker's message, up to the next question someone else asked
+ * it: a later answer may be to that question, which isn't read.
+ */
+function postedSince(
+  messages: readonly SlackMessage[],
+  asked: SlackMessage,
+  botUserId: string,
+): SlackMessage[] {
+  const posted: SlackMessage[] = [];
+  for (const message of messages) {
+    if (typeof message.ts !== "string" || compareTs(message.ts, String(asked.ts)) <= 0) continue;
+    if (message.user === botUserId) {
+      if (!isBeingWritten(message)) posted.push(message);
+    } else if (
+      message.user !== asked.user &&
+      typeof message.text === "string" &&
+      message.text.includes(`<@${botUserId}>`)
+    ) {
+      break;
+    }
+  }
+  return posted;
+}
+
+/** Whether it has the stop button, which the coworker's message has until its answer is whole. */
+function isBeingWritten(message: SlackMessage): boolean {
+  const blocks: unknown[] = Array.isArray(message.blocks) ? message.blocks : [];
+  return blocks.some((block) => {
+    const elements = (block as { elements?: unknown } | null)?.elements;
+    return (
+      Array.isArray(elements) &&
+      elements.some(
+        (element) => (element as { action_id?: unknown } | null)?.action_id === STOP_ACTION_ID,
+      )
+    );
+  });
 }
 
 function isOtherApp(message: SlackMessage, botUserId: string): boolean {
