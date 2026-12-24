@@ -52,7 +52,7 @@ const SEPARATOR = "__";
  * Then the stored call goes to the source over a connection that carries the write token, with the
  * action's id in `_meta` as its idempotency key, for a source that reads one. The outcome is a fixed
  * code: no text from the source's answer is kept or returned. A check that throws fails the action
- * as `check-failed`, and a source that throws, times out or answers `isError` fails it as
+ * as `check-failed`, a connection that can't be opened as `not-connected`, and a source that throws, times out or answers `isError` fails it as
  * `source-failed`; either is logged with the error's kind only.
  *
  * Not covered: a source that ignores the idempotency key and gets the call but doesn't answer in
@@ -97,9 +97,18 @@ export async function runApprovedAction(
   const connect = deps.writers.get(source);
   if (connect === undefined) return failed("no-write-token");
 
-  let connection: McpConnection | undefined;
+  let connection: McpConnection;
   try {
     connection = await connect();
+  } catch (error) {
+    log("coworker: couldn't connect to an approved write's source", {
+      tool,
+      actionId: action.id,
+      ...errorKind(error),
+    });
+    return failed("not-connected");
+  }
+  try {
     const result = await connection.callTool(own, action.args, {
       [IDEMPOTENCY_META_KEY]: action.id,
     });
@@ -119,6 +128,6 @@ export async function runApprovedAction(
     });
     return failed("source-failed");
   } finally {
-    await connection?.close().catch(() => undefined);
+    await connection.close().catch(() => undefined);
   }
 }

@@ -88,7 +88,7 @@ describe("createActionResultSender (NIC-1899)", () => {
     const asked: string[] = [];
     await createActionResultSender(call, async (ran) => {
       asked.push(ran.id);
-      return new Date("2030-01-02T04:10:00.000Z");
+      return { writeId: ran.id, until: new Date("2030-01-02T04:10:00.000Z") };
     })({ ...action, state: "approved" }, { state: "done" });
     expect(asked).toEqual([action.id]);
     const body = JSON.stringify(calls[1]?.body);
@@ -98,7 +98,7 @@ describe("createActionResultSender (NIC-1899)", () => {
   });
 
   it("sends no Undo button when the write can't be undone, or when that can't be read", async () => {
-    for (const undoUntil of [
+    for (const undoOffer of [
       async () => undefined,
       async () => {
         throw new Error("database down");
@@ -106,7 +106,7 @@ describe("createActionResultSender (NIC-1899)", () => {
     ]) {
       const { calls, call } = recording();
       const logs: unknown[] = [];
-      await createActionResultSender(call, undoUntil, (message, detail) =>
+      await createActionResultSender(call, undoOffer, (message, detail) =>
         logs.push({ message, detail }),
       )({ ...action, state: "approved" }, { state: "done" });
       expect(calls[1]?.body).toMatchObject({
@@ -117,7 +117,19 @@ describe("createActionResultSender (NIC-1899)", () => {
     }
   });
 
-  it("never asks about undo for a write that failed", async () => {
+  it("offers a failed undo again, for its write, when nothing was sent (NIC-2261)", async () => {
+    const { calls, call } = recording();
+    await createActionResultSender(call, async () => ({
+      writeId: "the-write",
+      until: new Date("2030-01-02T04:10:00.000Z"),
+    }))({ ...action, state: "approved" }, { state: "failed", failure: "writes-off" });
+    const body = JSON.stringify(calls[1]?.body);
+    expect(body).toContain("An admin turned writes off");
+    expect(body).toContain("You can try the undo again until 2030-01-02T04:10:00.000Z.");
+    expect(body).toContain(`"value":"the-write"`);
+  });
+
+  it("never asks about undo for a write that may have been sent", async () => {
     const { calls, call } = recording();
     await createActionResultSender(call, async () => {
       throw new Error("asked about a failed write");

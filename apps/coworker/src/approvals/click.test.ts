@@ -95,7 +95,7 @@ describe("an Undo click's answer (NIC-1912)", () => {
           requests.push(request);
           return result;
         },
-        deadline: async () => undefined,
+        offer: async () => undefined,
       },
       undoTool,
       undoMinutes: 7,
@@ -134,6 +134,15 @@ describe("an Undo click's answer (NIC-1912)", () => {
       expect(text).not.toContain("Nothing has run yet");
       expect(text).not.toContain('"button"');
     }
+  });
+
+  it("says why an undo stored before failed (NIC-2261)", async () => {
+    const { answers } = await undoAnswer({
+      kind: "already-held",
+      undo: { ...undo, state: "failed" },
+      failure: "source-failed",
+    });
+    expect(JSON.stringify(answers[0])).toContain("The source answered with an error");
   });
 
   it("replaces the message with the undo's card, approved and not yet run, with no buttons", async () => {
