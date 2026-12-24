@@ -37,11 +37,21 @@ const COMPOSER_HOSTS = [
   "bitbucket.org",
 ];
 
-/** Cargo's default registry index lives on GitHub. */
-const CARGO_INDEX = "github.com/rust-lang/crates.io-index";
+/** The path of Cargo's default registry index, which lives on GitHub (`)` ends old lockfiles'). */
+const CARGO_INDEX = /^\/rust-lang\/crates\.io-index\)?$/;
 
+/** An address: its scheme, all it has before the first slash (see `hidesHost`), host and path. */
 const URL_PATTERN =
-  /\b((?:git\+)?(?:https?|ssh|git)):\/\/(?:[^@/\s"']+@)?([^/:\s"']+)(?::\d+)?([^\s"'#?]*)/gi;
+  /\b((?:git\+)?(?:https?|ssh|git)):\/\/(?=([^/]*))(?:[^@/\s"']+@)?([^/:\s"']*)(?::\d+)?([^\s"'#?]*)/gi;
+
+/**
+ * An address without `scheme://`, such as `//host/x.tgz` or `https:host/x.tgz`. Some package
+ * managers download from that host, and others from their registry.
+ */
+const PARTIAL_URL = /(?:^|[\s"']|["']:)[/\\]{2,}[^\s/\\"']|\bhttps?:(?!\/\/)[^\s"']/i;
+
+/** Stands in for the host in a note, when the line may hide it. Never a trusted host. */
+const HIDDEN_HOST = "an address that may hide its host";
 
 /**
  * Lines whose URL is where a package is downloaded from. Other URLs (npm's `funding`,
@@ -94,26 +104,63 @@ function isComposer(path: string): boolean {
   return path === "composer.lock" || path.endsWith("/composer.lock");
 }
 
+/**
+ * The line with the escapes in its double-quoted strings decoded, and without the control
+ * characters a URL parser drops. JSON, YAML, TOML and Yarn 1 share JSON's escapes; a string
+ * with any other gives undefined.
+ */
+function decodeStrings(text: string): string | undefined {
+  try {
+    return text.replace(/"(?:[^"\\]|\\.?)*"?/g, (quoted) => {
+      const value = quoted.includes("\\")
+        ? `"${String(JSON.parse(quoted)).replaceAll('"', "%22")}"`
+        : quoted;
+      return value.replace(/\p{Cc}/gu, "");
+    });
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Whether what comes before an address's first slash could be read as another host than the one
+ * `URL_PATTERN` finds: `?`, `#` and a backslash end the host for some readers, and a space, a
+ * quote or a second `@` before the last `@` puts the real host after it.
+ */
+function hidesHost(authority: string): boolean {
+  const user = authority.slice(0, Math.max(0, authority.lastIndexOf("@")));
+  return authority.includes("\\") || /[\s"'?#@]/.test(user);
+}
+
 /** Download URLs on the hunk's added or removed lines. */
 function downloadUrls(hunk: Hunk, kind: "add" | "del"): DownloadUrl[] {
   const found: DownloadUrl[] = [];
   let block = "";
   for (const line of hunk.lines) {
-    const opened = BLOCK_OPEN.exec(line.text) ?? TOML_TABLE.exec(line.text);
+    const decoded = decodeStrings(line.text);
+    const text = decoded ?? line.text;
+    const opened = BLOCK_OPEN.exec(text) ?? TOML_TABLE.exec(text);
     if (opened?.[1] !== undefined) block = opened[1].toLowerCase();
     if (line.kind !== kind) continue;
     const isDownload =
-      DOWNLOAD_KEY.test(line.text) ||
-      (URL_KEY.test(line.text) && (block === "dist" || block === "source"));
-    if (!isDownload || line.text.includes(CARGO_INDEX)) continue;
+      DOWNLOAD_KEY.test(text) || (URL_KEY.test(text) && (block === "dist" || block === "source"));
+    if (!isDownload) continue;
+    const at = kind === "add" ? line.newLine : line.oldLine;
+    const hidden = { scheme: "", host: HIDDEN_HOST, path: "", line: at, github: undefined };
+    if (decoded === undefined || PARTIAL_URL.test(text)) found.push(hidden);
     const github = githubRepo(line.text);
-    for (const match of line.text.matchAll(URL_PATTERN)) {
-      const [, scheme = "", host = "", path = ""] = match;
+    for (const match of text.matchAll(URL_PATTERN)) {
+      const [, scheme = "", authority = "", host = "", path = ""] = match;
+      if (host === "" || hidesHost(authority)) {
+        found.push(hidden);
+        continue;
+      }
+      if (host.toLowerCase() === "github.com" && CARGO_INDEX.test(path)) continue;
       found.push({
         scheme: scheme.toLowerCase().replace(/^git\+/, ""),
         host: host.toLowerCase(),
         path,
-        line: kind === "add" ? line.newLine : line.oldLine,
+        line: at,
         github,
       });
     }

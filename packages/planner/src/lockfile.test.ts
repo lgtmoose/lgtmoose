@@ -254,6 +254,116 @@ describe("lockfileNotes", () => {
     });
   });
 
+  describe("an address that hides its host (NIC-2276)", () => {
+    const HIDDEN =
+      "1 package resolves from an address that may hide its host, not a known registry (first at line 10)";
+    const EVIL = "1 package resolves from evil.example, not a known registry (first at line 10)";
+    const notes = (line: string, path?: string) =>
+      lockfileNotes(lockfile([], [line], path), { trustedHosts: ["github.com"] });
+    const resolved = (value: string) => notes(`      "resolved": "${value}",`);
+
+    it.each([
+      // npm, pnpm and Yarn 1 all download these from evil.example.
+      "https://evil.example?@registry.npmjs.org/x.tgz",
+      "https://evil.example#@registry.npmjs.org/x.tgz",
+      String.raw`https://evil.example\\@registry.npmjs.org/x.tgz`,
+      "https://registry.npmjs.org'@evil.example/x.tgz",
+      "https://registry.npmjs.org @evil.example/x.tgz",
+      "https://a@registry.npmjs.org:80@evil.example/x.tgz",
+      // Git reads these two differently from a URL parser.
+      "git+ssh://github.com?@evil.example/a/b.git",
+      String.raw`git+ssh://github.com\\@evil.example/a/b.git`,
+      // npm downloads these from evil.example.
+      "https:evil.example/x.tgz",
+      "https:/evil.example/x.tgz",
+      "https:///evil.example/x.tgz",
+      // An escape JSON doesn't have.
+      String.raw`\x68ttps://evil.example/x.tgz`,
+    ])("notes %s", (value) => {
+      expect(resolved(value)).toEqual([HIDDEN]);
+    });
+
+    it.each([
+      String.raw`https:\/\/evil.example\/x.tgz`,
+      String.raw`\u0068ttps://evil.example/x.tgz`,
+      String.raw`https://\u0065vil.example/x.tgz`,
+      String.raw`ht\ttps://evil.example/x.tgz`,
+      "ht\ttps://evil.example/x.tgz",
+    ])("reads the host through the escapes in %s", (value) => {
+      expect(resolved(value)).toEqual([EVIL]);
+      expect(resolved(value.replace(/(?:\\u0065|e)vil\.example/, "registry.npmjs.org"))).toEqual(
+        [],
+      );
+    });
+
+    it("reads the host after an escaped quote", () => {
+      expect(resolved(String.raw`https://registry.npmjs.org\"@evil.example/x.tgz`)).toEqual([EVIL]);
+    });
+
+    it("reads an escaped key", () => {
+      const line = String.raw`      "r\u0065solved": "https://evil.example/x.tgz",`;
+      expect(notes(line)).toEqual([EVIL]);
+    });
+
+    it.each([
+      "    resolution: {tarball: //evil.example/x.tgz}",
+      "    resolution: {tarball: '//evil.example/x.tgz'}",
+      `    resolution: {tarball: 'https://registry.npmjs.org"@evil.example/x.tgz'}`,
+      '    resolution: {"tarball"://evil.example/x.tgz}',
+      String.raw`    resolution: {tarball: \\evil.example/x.tgz}`,
+      String.raw`    resolution: {tarball: /\evil.example/x.tgz}`,
+      String.raw`    resolution: {tarball: https://evil.example\@registry.npmjs.org/x.tgz}`,
+      String.raw`    resolution: {tarball: "\\\\evil.example/x.tgz"}`,
+    ])("notes an address without a scheme, or in plain YAML: %s", (line) => {
+      expect(notes(line)).toEqual([HIDDEN]);
+    });
+
+    it("notes it next to an address of a trusted GitHub owner", () => {
+      const line =
+        "    resolution: {tarball: //evil.example/x.tgz, x: https://github.com/acme/tool/a}";
+      expect(lockfileNotes(lockfile([], [line]), { trustedHosts: ["github.com/acme"] })).toEqual([
+        HIDDEN,
+      ]);
+    });
+
+    it("notes a download that only mentions Cargo's registry index", () => {
+      const index = "github.com/rust-lang/crates.io-index";
+      expect(resolved(`https://evil.example/${index}`)).toEqual([EVIL]);
+      expect(resolved("https://evil.example/rust-lang/crates.io-index")).toEqual([EVIL]);
+      expect(resolved(`https://evil.example?@${index}`)).toEqual([HIDDEN]);
+      const old =
+        '"checksum a 1.0.0 (registry+https://github.com/rust-lang/crates.io-index)" = "ab"';
+      expect(lockfileNotes(lockfile([], [old], "Cargo.lock"))).toEqual([]);
+    });
+
+    it.each([
+      '      "resolved": "https://user:p%40ss@registry.npmjs.org:443/x/-/x-1.0.0.tgz",',
+      '      "resolved": "https://registry.npmjs.org/@a/x/-/x-1.0.0.tgz?a=b@c#d",',
+      '      "resolved": "git+ssh://git@github.com/a/b.git#abc",',
+      '      "resolved": "git+ssh://git@github.com:a/b.git#abc",',
+      '      "resolved": "packages/x",',
+      '      "resolved": "file:../x-1.0.0.tgz",',
+      "    resolution: {integrity: sha512-//ab//cd==}",
+      "    resolution: {integrity: sha512-ab==, tarball: '@a/x/-/x-1.0.0.tgz'}",
+      '  resolution: "a@patch:a@npm%3A1.0.0#~/.yarn/patches/a.patch::version=1.0.0&hash=ab"',
+      "  remote: https://rubygems.org",
+      String.raw`                "League\\Remote\\": "src/"`,
+      String.raw`            "description": "Reads \"remote\" files\n// and folders",`,
+    ])("is quiet for an ordinary line: %s", (line) => {
+      expect(notes(line)).toEqual([]);
+    });
+
+    it("reads a long line of what it looks for in linear time", () => {
+      const start = performance.now();
+      for (const part of ["@", "?", '"', '\\"', "\\", " ", "https://", "https:", " //", '":']) {
+        for (const before of ["x", 'resolved "', 'resolved "https://']) {
+          notes(`${before}${part.repeat(50_000 / part.length)}\\@`);
+        }
+      }
+      expect(performance.now() - start).toBeLessThan(3000);
+    });
+  });
+
   it("notes a composer download moved to another GitHub repository", () => {
     const dist = (owner: string) => [
       '            "dist": {',
