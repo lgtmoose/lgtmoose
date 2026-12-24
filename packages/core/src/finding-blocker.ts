@@ -67,6 +67,16 @@ export interface FindingBlocker {
   detail?: string | undefined;
 }
 
+/**
+ * What the last recheck that kept a finding open said, and the head it looked at (NIC-2353). A
+ * model wrote it after reading the author's code: untrusted. Only the summary shows it, escaped;
+ * nothing decides on it, and no prompt gets it.
+ */
+export interface RecheckReason {
+  sha: string;
+  text: string;
+}
+
 /** Whether `value` is one of `BLOCKER_REASONS`. */
 export function isBlockerReason(value: string): value is BlockerReason {
   return (BLOCKER_REASONS as readonly string[]).includes(value);

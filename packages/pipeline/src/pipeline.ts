@@ -46,6 +46,7 @@ import {
   type FindingPlace,
   type MergedFinding,
   type HoldReason,
+  type RecheckReason,
   type Judgement,
   type Verdict,
   type NamedChecksOutput,
@@ -480,8 +481,9 @@ export interface FinishOptions {
   /**
    * Why each of our open findings can't close yet (NIC-1202), by fingerprint: the summary's
    * findings list says so, and who can unblock it. Left out: it says nothing of the kind.
+   * `recheck`: what the last recheck said (NIC-2353), untrusted, for the summary only.
    */
-  blockers?: ReadonlyMap<string, FindingBlocker>;
+  blockers?: ReadonlyMap<string, FindingBlocker & { recheck?: RecheckReason }>;
   /**
    * For a run that reviews no code at a head reviewed before (a claims-only recheck, NIC-1206):
    * whether that head's review was complete. It changes only findings' states, so an incomplete
@@ -2924,7 +2926,7 @@ export async function finishReview(
   const ownOpen = [...keptOf(inline), ...keptOf(body), ...earlier, ...outdatedHeld];
   const open = [...ownOpen, ...others.map((entry) => entry.finding)];
   // Why each of ours can't close yet (NIC-1202), by the finding the summary lists.
-  const blockerOf = new Map<Finding, FindingBlocker>();
+  const blockerOf = new Map<Finding, FindingBlocker & { recheck?: RecheckReason }>();
   if (options.blockers !== undefined) {
     const by = options.blockers;
     const add = (finding: Finding | undefined, fingerprint: string) => {

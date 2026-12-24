@@ -1,5 +1,5 @@
 {
-  "id": "bbc8cb92-b333-4c01-84c6-0cb49595f0f0",
+  "id": "e3266221-98a1-4d1a-bcd1-dc13d7a7e23f",
   "prevId": "c0a78eb0-de12-4b3a-83c3-e3328b7a194e",
   "version": "7",
   "dialect": "postgresql",
@@ -1062,6 +1062,12 @@
         "blocker_at": {
           "name": "blocker_at",
           "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "recheck_reason": {
+          "name": "recheck_reason",
+          "type": "jsonb",
           "primaryKey": false,
           "notNull": false
         },
@@ -3701,12 +3707,6 @@
           "type": "text",
           "primaryKey": false,
           "notNull": true
-        },
-        "base_sha": {
-          "name": "base_sha",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
         },
         "from_sha": {
           "name": "from_sha",

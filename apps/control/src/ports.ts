@@ -6,6 +6,7 @@ import type {
   FindingBlocker,
   FindingPlace,
   HoldReason,
+  RecheckReason,
   ReviewEvent,
   TurnedAwayReason,
 } from "@lgtmoose/core";
@@ -162,6 +163,11 @@ export interface FindingRecord {
   /** When `blocker` was said, as an ISO time: a fix claim at or after it makes it stale. */
   blockerAt?: string;
   /**
+   * What the last recheck that kept it open said, and of which head (NIC-2353). Untrusted, and
+   * for the summary only: never for a decision or a prompt. Left out when there's none.
+   */
+  recheckReason?: RecheckReason;
+  /**
    * The other places of the same issue (NIC-1220), at `raisedAtSha` like `line`: a re-raise at
    * any of them matches this finding, and its recheck considers them all. Left out: one place.
    */
@@ -301,8 +307,17 @@ export interface FindingStore {
    */
   setBlockers?(
     pullRequestId: string,
-    /** `headless`: a person's decline said once, saved with no run's head (`RunBlocker`). */
-    blockers: readonly { fingerprint: string; blocker: FindingBlocker; headless?: boolean }[],
+    /**
+     * `headless`: a person's decline said once, saved with no run's head (`RunBlocker`).
+     * `recheckReason`: what the run's recheck said (NIC-2353), null to clear the one it has. Left
+     * out: it keeps the one it has.
+     */
+    blockers: readonly {
+      fingerprint: string;
+      blocker: FindingBlocker;
+      headless?: boolean;
+      recheckReason?: RecheckReason | null;
+    }[],
     sha: string,
     asOf: string,
   ): Promise<void>;
