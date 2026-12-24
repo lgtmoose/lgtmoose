@@ -996,6 +996,10 @@ describe("createChatHandler", () => {
           "my bot user id (`U…`)",
         );
         expect(error.mock.calls).toEqual([[expect.stringContaining("slack.botUserId")]]);
+        // Someone can still be removed: only adding reads the workspace.
+        expect(
+          text(await handle(command("people remove ana@example.test", "U0ADMIN"))),
+        ).not.toContain("my chat secret");
       } finally {
         error.mockRestore();
       }

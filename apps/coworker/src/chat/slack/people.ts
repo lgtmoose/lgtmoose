@@ -77,6 +77,8 @@ export async function peopleCommand(
 }
 
 async function add(deps: PeopleCommandDeps, subject: string, adminId: string): Promise<string> {
+  // A bot id (`B…`) or app id in the secret (NIC-2339), which names no workspace.
+  if (!SLACK_SUBJECT.test(deps.botUserId)) return PEOPLE_UNAVAILABLE_TEXT;
   let workspace;
   try {
     workspace = await slackHome(deps.users, deps.botUserId);

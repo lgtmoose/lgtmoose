@@ -499,11 +499,10 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
     ),
   );
   const botUserId = readBotUserId(chatValue);
-  // Only logged and refused by `/coworker people`: revoking a leaver's sign-ins doesn't need it.
-  const isUserId = BotUserIdSchema.safeParse(botUserId).success;
-  if (botUserId !== undefined && !isUserId) {
+  // Kept, since listing and removing people and revoking a leaver's sign-ins work without it.
+  if (botUserId !== undefined && !BotUserIdSchema.safeParse(botUserId).success) {
     console.error(
-      "coworker: the chat secret's slack.botUserId isn't a Slack user id (U…), so commands that look people up fail",
+      "coworker: the chat secret's slack.botUserId isn't a Slack user id (U…), so adding people and connecting sources fail",
     );
   }
   const canConnect =
@@ -587,7 +586,7 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
     },
     // `/coworker people` (NIC-2056).
     people:
-      homeCall === undefined || botUserId === undefined || !isUserId
+      homeCall === undefined || botUserId === undefined
         ? undefined
         : (words, adminId) =>
             peopleCommand(
