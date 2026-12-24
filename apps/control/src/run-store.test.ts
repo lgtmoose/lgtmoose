@@ -273,6 +273,7 @@ describe("drizzleRunStore", () => {
     expect(await store.headReview?.(first.pullRequestId, reviewed)).toEqual({
       runId: answers.runId,
       complete: true,
+      baseSha: "b".repeat(40),
     });
     // One that also reviews files, left from a failed batch say, counts.
     await add("answers-and-reviews", reviewed, { filesTotal: 1, fromSha: reviewed });
@@ -457,6 +458,7 @@ describe("drizzleRunStore", () => {
     expect(await store.headReview?.(first.pullRequestId, head)).toEqual({
       runId: first.runId,
       complete: false,
+      baseSha: "b".repeat(40),
     });
     // A later run that reviewed no code (a claims-only recheck) doesn't count.
     const recheck = await start("arn:exec:1206b", 1206, head);
@@ -470,6 +472,7 @@ describe("drizzleRunStore", () => {
     expect(await store.headReview?.(first.pullRequestId, head)).toEqual({
       runId: first.runId,
       complete: false,
+      baseSha: "b".repeat(40),
     });
     expect(await store.headReview?.(first.pullRequestId, "f".repeat(40))).toBeUndefined();
   });
@@ -506,7 +509,7 @@ describe("drizzleRunStore", () => {
       return run.runId;
     };
     for (const [i, row] of rows.entries()) await add(i, row);
-    expect(await store.fullReviewAt?.(pullRequestId, head)).toBe(false);
+    expect(await store.fullReviewsAt?.(pullRequestId, head)).toEqual([]);
     // The same test finds the one a later head is compared with (NIC-2116).
     expect(await store.lastFullReview?.(pullRequestId)).toBeUndefined();
     const first = await add(rows.length, { kind: "first" });
@@ -515,8 +518,48 @@ describe("drizzleRunStore", () => {
     await add(rows.length + 2, { kind: "incremental" });
     expect(await store.lastFullReview?.(pullRequestId)).toBe(last);
     expect(await store.lastFullReview?.(randomUUID())).toBeUndefined();
-    expect(await store.fullReviewAt?.(pullRequestId, head)).toBe(true);
-    expect(await store.fullReviewAt?.(pullRequestId, "d".repeat(40))).toBe(false);
+    expect((await store.fullReviewsAt?.(pullRequestId, head))?.map((run) => run.runId)).toEqual([
+      last,
+      first,
+    ]);
+    expect(await store.fullReviewsAt?.(pullRequestId, "d".repeat(40))).toEqual([]);
+  });
+
+  it("keeps each run's base, and tells whether a later run left the head unsettled (NIC-2363)", async () => {
+    const head = "e".repeat(40);
+    const reviewed = await start("arn:exec:2363a", 2363, head);
+    const { pullRequestId } = reviewed;
+    await store.setPlan(reviewed.runId, { filesTotal: 1, kind: "first", fromSha: undefined });
+    await store.succeedRun(reviewed.runId, { ...posted(head, 12), complete: true });
+    const read = () => store.headReview?.(pullRequestId, head);
+    const settled = { runId: reviewed.runId, complete: true, baseSha: "b".repeat(40) };
+    expect(await read()).toEqual(settled);
+    expect(await store.fullReviewsAt?.(pullRequestId, head)).toEqual([
+      { runId: reviewed.runId, baseSha: "b".repeat(40) },
+    ]);
+    // One that left the head's check run as it was, and one still going, change nothing.
+    const quiet = await start("arn:exec:2363b", 2363, head);
+    await store.turnAwayRun(quiet.runId, "not_a_trigger");
+    const waiting = await start("arn:exec:2363c", 2363, head);
+    expect(await read()).toEqual(settled);
+    await store.turnAwayRun(waiting.runId, "trigger");
+    expect(await read()).toEqual({ ...settled, unsettled: true });
+    const decided = await start("arn:exec:2363d", 2363, head);
+    await store.setPlan(decided.runId, {
+      filesTotal: 0,
+      kind: "incremental",
+      fromSha: head,
+      reviewsCode: false,
+    });
+    await store.succeedRun(decided.runId, { ...posted(head, 12), complete: true });
+    expect(await read()).toEqual(settled);
+    await start("arn:exec:2363e", 2363, head);
+    await store.failRun("arn:exec:2363e", "States.TaskFailed");
+    expect(await read()).toEqual({ ...settled, unsettled: true });
+    // A run from before the base was kept has none.
+    await db.update(reviewRuns).set({ baseSha: null }).where(eq(reviewRuns.id, reviewed.runId));
+    expect(await read()).not.toHaveProperty("baseSha");
+    expect(await store.fullReviewsAt?.(pullRequestId, head)).toEqual([{ runId: reviewed.runId }]);
   });
 
   it("records a run that posted even if it was superseded while posting", async () => {

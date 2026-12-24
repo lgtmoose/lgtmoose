@@ -30,7 +30,7 @@ import {
 import type { Db } from "./database.js";
 import { executionName } from "./dispatch.js";
 import { readRequest } from "./dispatch-aws.js";
-import { waitsForFullReview } from "./job.js";
+import { waitsOnReviewedHead } from "./job.js";
 import { recordFirst } from "./pull-record.js";
 import { fullForApprovalDeliveryId } from "./reconcile.js";
 import { repoConfigAt } from "./repo-config.js";
@@ -516,7 +516,7 @@ export function drizzleReconcileStore(
             since: row.since,
             state: row.state ?? undefined,
             ...(request?.command === undefined ? {} : { asked: true }),
-            ...(waitsForFullReview(request) ? { full: true } : {}),
+            ...(waitsOnReviewedHead(request) ? { full: true } : {}),
           });
         }
         return waits;

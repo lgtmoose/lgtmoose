@@ -142,6 +142,12 @@ export interface ReviewJob {
    */
   fullForApproval?: true;
   /**
+   * The PR's base branch changed (NIC-2363): its diff may have too, at the same head. The prepare
+   * step compares the two: the same diff costs no review, another is reviewed as a push's is, also
+   * when the head was reviewed.
+   */
+  baseChanged?: true;
+  /**
    * Queued by the reconciler for a run the access gate turned away under `review.trigger: label`
    * whose label has since come off: its trigger gate always turns it away as waiting for the
    * label, whatever the labels are by then, so its check run says so in place of the one asking
@@ -234,6 +240,8 @@ const KINDS: Record<string, Record<string, PullRequestJobKind>> = {
     // A reopened PR may have moved on since it closed; treat it as new.
     reopened: "pr_opened",
     synchronize: "pr_updated",
+    // Only a changed base counts, not a title or body (`baseChanged`).
+    edited: "pr_updated",
     ready_for_review: "pr_ready",
     // A label may be the repo's review trigger (`review.trigger: label`).
     labeled: "pr_labeled",
@@ -338,8 +346,15 @@ function isBot(sender: Json): boolean {
  */
 const BOT_REVIEW_REQUEST = /^[ \t]*@[A-Za-z0-9-]+[ \t]+review\b/im;
 
+/** Whether the event is an edit of a PR that changed its base (NIC-2363). */
+function changedBase(payload: Json): boolean {
+  return payload.action === "edited" && record(record(payload.changes)?.base) !== undefined;
+}
+
 /** Whether a bot's event may be a trusted agent's review trigger (see `ReviewJob.botActor`). */
 function botTrigger(kind: PullRequestJobKind, payload: Json): boolean {
+  // A changed base is a fact about the PR, like CI: GitHub or a merge bot may retarget it.
+  if (changedBase(payload)) return true;
   // CI runs as a bot: a check finishing is a fact about the head, nobody asking for anything.
   if (kind === "pr_labeled" || kind === "pr_checks") return true;
   if (kind !== "comment") return false;
@@ -465,8 +480,12 @@ export function toReviewJob(
     return { ignored: `unsupported action: ${event}.${action ?? "none"}` };
   }
 
+  const baseChanged = changedBase(body);
+  if (action === "edited" && !baseChanged) return { ignored: "edited without a new base" };
+
   const pr = pullRequestOf(event, body);
   if (pr === undefined) return { ignored: "not a pull request" };
+  if (baseChanged && pr.state === "closed") return { ignored: "closed pull request" };
 
   const repository = record(body.repository);
   const repo = str(repository?.full_name);
@@ -522,6 +541,7 @@ export function toReviewJob(
     actor,
     ...trigger(kind, body),
     ...(label === undefined ? {} : { label }),
+    ...(baseChanged ? { baseChanged: true as const } : {}),
     ...(bot && kind !== "pr_closed" && kind !== "pr_checks" ? { botActor: true as const } : {}),
     receivedAt: options.receivedAt.toISOString(),
     ...(eventAt === undefined ? {} : { eventAt }),

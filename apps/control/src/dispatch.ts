@@ -24,7 +24,7 @@ import {
   type Carried,
   type Sourced,
   type WorkflowJob,
-  waitsForFullReview,
+  waitsOnReviewedHead,
   withoutCommand,
   withoutConversation,
 } from "./job.js";
@@ -61,6 +61,10 @@ import type {
  * - A PR marked ready (`pr_ready`) whose head was reviewed, as a draft or before it became one, has
  *   its decision made again, with no review batches (`verifySettled`), also on a paused PR: a draft's
  *   approval is held until then (NIC-2113).
+ * - A changed base (`baseChanged`, NIC-2363) starts an execution of its own, without the wait, for
+ *   a head that was reviewed or is being: its prepare step ends it when the diff is the same. The
+ *   runs reviewing the head are stopped and their requests carried on. A push otherwise: it doesn't
+ *   run on a paused PR, and starts nothing for a head with no review.
  * - Closing a PR stops the executions of jobs up to the close. A reopen with the same time as
  *   the close is taken as older: the PR stays closed.
  * - A paused PR (`@lgtmoose pause`) starts no review for a push, open or ready job; its event
@@ -238,11 +242,12 @@ export function executionName(
  * the deployment's `reviewDebounceSeconds`.
  */
 export function debounceSeconds(
-  job: Pick<ReviewJob, "kind" | "requested">,
+  job: Pick<ReviewJob, "kind" | "requested" | "baseChanged">,
   pushSeconds: number = PUSH_DEBOUNCE_SECONDS,
 ): number {
   if (job.kind === "pr_checks") return CHECKS_DEBOUNCE_SECONDS;
-  return job.kind === "pr_updated" && job.requested === undefined ? pushSeconds : 0;
+  const pushed = job.kind === "pr_updated" && job.baseChanged !== true;
+  return pushed && job.requested === undefined ? pushSeconds : 0;
 }
 
 /**
@@ -527,7 +532,7 @@ async function startExecution(
   job: StartJob,
   name: string,
   eventAt: Date,
-  debounced: Pick<ReviewJob, "kind" | "requested"> = job,
+  debounced: Pick<ReviewJob, "kind" | "requested" | "baseChanged"> = job,
   beside = false,
 ): Promise<{ started: boolean; executionArn: string; queued?: QueuedAdmission }> {
   const executionArn = deps.executions.arnOf(name);
@@ -545,11 +550,13 @@ async function startExecution(
     if (existingStatus !== undefined) {
       return { started: false, executionArn };
     }
-    // The full review the approval gate waits for (NIC-1659) is of a reviewed head on purpose.
+    // The full review the approval gate waits for (NIC-1659) is of a reviewed head on purpose, and
+    // so may a base change's be (NIC-2363).
     if (
       !asksFor(request) &&
       job.requested === undefined &&
       job.fullForApproval !== true &&
+      job.baseChanged !== true &&
       (await deps.store.reviewed(job.repo, job.prNumber, job.headSha))
     ) {
       return { started: false, executionArn };
@@ -848,6 +855,16 @@ async function planRun(
   return { action: "duplicate", name: retry, stopped: [] };
 }
 
+/** Whether the job's head was reviewed, or a run for it is going (NIC-2363). */
+async function hasReview(deps: DispatchDeps, job: StartJob): Promise<boolean> {
+  if (await deps.store.reviewed(job.repo, job.prNumber, job.headSha)) return true;
+  for (const { executionArn, headSha } of await deps.store.unstopped(job.repo, job.prNumber)) {
+    if (headSha !== job.headSha) continue;
+    if ((await deps.executions.status(executionArn)) === "RUNNING") return true;
+  }
+  return false;
+}
+
 /** `lastHead` is the head of the PR's event before this one, unless that closed the PR. */
 async function review(
   deps: DispatchDeps,
@@ -872,6 +889,11 @@ async function review(
     (await deps.store.reviewed(job.repo, job.prNumber, job.headSha))
   ) {
     job = { ...job, requested: "review", claimsOnly: true, verifySettled: true };
+  }
+  // The run that first reviews this head reads the base as it is then. Nothing is recorded, so the
+  // push of a head not seen yet isn't stale when it arrives after.
+  if (job.baseChanged === true && !(await hasReview(deps, job))) {
+    return { action: "ignored", reason: "the base changed on a head with no review" };
   }
   await deps.store.advance(job.repo, job.prNumber, eventAt, false, job.headSha);
   if (!runsWhenPaused(job) && (await deps.store.paused(job.repo, job.prNumber))) {
@@ -905,8 +927,10 @@ async function review(
   // A run for replies or an explain is a run of its own even when the head was reviewed, like
   // a full review: it judges the replies (or explains the findings) waiting, then posts. So is a
   // claims-only recheck (NIC-1206): the head was reviewed, and only its fix claims are checked.
-  // And the full review the approval gate waits for (NIC-1659): the head was reviewed too.
+  // And the full review the approval gate waits for (NIC-1659): the head was reviewed too. And one
+  // for a base change (NIC-2363), whose diff may be another.
   if (
+    job.baseChanged === true ||
     job.requested === "full_review" ||
     job.fullForApproval === true ||
     job.requested === "replies" ||
@@ -1085,8 +1109,14 @@ async function fullReview(
   const runningOthers = others.filter((_, index) => statuses[index] === "RUNNING");
   const besideRunning =
     conversation && runningOthers.length > 0 && (await pastPreparing(deps, runningOthers));
+  // A base change (NIC-2363) stops every one that reviews: it may read the diff from before. It
+  // carries on what they were asked for, and what's queued for the head.
+  const based = job.baseChanged === true;
   const { blocked, pushes, alongside, running } =
-    job.requested === "full_review" || job.fullForApproval === true || job.claimsOnly === true
+    based ||
+    job.requested === "full_review" ||
+    job.fullForApproval === true ||
+    job.claimsOnly === true
       ? await takeable(deps, job, unstopped, name)
       : {
           blocked: runningOthers.length > 0 && !besideRunning,
@@ -1103,10 +1133,21 @@ async function fullReview(
     }
     return { action: "duplicate", name, stopped };
   }
+  const here = based ? entries.filter((entry) => entry.headSha === job.headSha) : [];
+  const own = here.length > 0 ? withQueued(deps, job, here) : carriedOf(job);
   let taking: StartJob =
-    pushes.length > 0 || alongside.length > 0
-      ? takenOver(deps, job, carriedOf(job), pushes, alongside)
+    pushes.length > 0 || alongside.length > 0 || here.length > 0
+      ? takenOver(deps, job, own, pushes, alongside)
       : job;
+  if (
+    based &&
+    taking.requested === undefined &&
+    pushes.length + here.length > 0 &&
+    (await deps.store.reviewed(job.repo, job.prNumber, job.headSha))
+  ) {
+    // One it takes the place of may only have been deciding again: with the same diff, this does.
+    taking = { ...taking, requested: "review", claimsOnly: true, verifySettled: true };
+  }
   if (besideRunning) taking = { ...taking, conversationOnly: true };
   else if (conversation) {
     // It's gated as a push, and takes the place of a push or label queued for the head: it tries
@@ -1124,7 +1165,8 @@ async function fullReview(
     started = true;
   }
   if ((started || queued !== undefined) && pushes.length > 0) {
-    await stopAll(deps, pushes, `Superseded by a requested full review of ${job.headSha}.`);
+    const by = based ? "a review for the new base" : "a requested full review";
+    await stopAll(deps, pushes, `Superseded by ${by} of ${job.headSha}.`);
   }
   if (
     (started || queued !== undefined) &&
@@ -1155,7 +1197,8 @@ async function fullReview(
  * as asked (plain pushes waiting out their debounce, a label's run its gate turned away, a run
  * for replies still preparing), for a requested review to stop and take over; and `alongside`
  * are runs planned only to answer replies and explains (reviewing no code), which it leaves to
- * answer them, running beside them without taking any.
+ * answer them, running beside them without taking any. For a base change (NIC-2363), `pushes` are
+ * all but those.
  */
 async function takeable(
   deps: DispatchDeps,
@@ -1177,12 +1220,22 @@ async function takeable(
     sameHead.map((execution) => deps.executions.status(execution.executionArn)),
   );
   const running = sameHead.filter((_, index) => statuses[index] === "RUNNING");
-  if (running.some((execution) => execution.request?.command !== undefined)) {
+  const based = job.baseChanged === true;
+  if (!based && running.some((execution) => execution.request?.command !== undefined)) {
     return { blocked: true, pushes: [], alongside: [], running };
   }
   const states = await Promise.all(
     running.map((execution) => deps.store.runState(execution.executionArn)),
   );
+  if (based) {
+    const answers = (_: unknown, index: number) => states[index] === "conversation";
+    return {
+      blocked: false,
+      pushes: running.filter((execution, index) => !answers(execution, index)),
+      alongside: running.filter(answers),
+      running,
+    };
+  }
   if (states.includes("reviewing")) return { blocked: true, pushes: [], alongside: [], running };
   return {
     blocked: false,
@@ -1252,7 +1305,7 @@ function takeOver(
   stopping: readonly DispatchedExecution[],
 ): Carried {
   // The stopped runs' own requests first, so the cap can't cut the label that started one; they
-  // hold no command (one that did would have blocked), so `asked`'s still counts.
+  // hold no command (one that did would have blocked, but for a base change), so `asked`'s still counts.
   const { carried, dropped } = combine([
     ...stopping.map((execution) => ({
       carried: execution.request ?? NOTHING_CARRIED,
@@ -1367,7 +1420,7 @@ async function checksJob(deps: DispatchDeps, job: DispatchJob): Promise<Dispatch
   // reconciler (NIC-1746) asks. The run that reads the checks clears the wait as it starts the
   // review, so it's resumed once.
   if (
-    !waitsForFullReview(wait.request) &&
+    !waitsOnReviewedHead(wait.request) &&
     (await deps.store.reviewed(job.repo, job.prNumber, headSha))
   ) {
     return { action: "ignored", reason: "the head is reviewed" };

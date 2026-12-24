@@ -116,6 +116,7 @@ import { z } from "zod";
 import { readOutcome } from "./outcomes.js";
 import { firstSharedFor } from "./env.js";
 import type { ControlDeps, FindingRecord, RunRecord } from "./ports.js";
+import { sameDiff } from "./base-change.js";
 import { earlierFullReview, gateReviewDone } from "./full-before-approval.js";
 import { endCheckRun, startCheckRun } from "./check-run-lifecycle.js";
 import { inline } from "@lgtmoose/summary";
@@ -318,6 +319,11 @@ export interface RunManifest {
    * covered by the head's review (NIC-1712).
    */
   fullForApproval?: true;
+  /**
+   * The PR's diff changed with its base since the head's last review (NIC-2363), or that can't be
+   * told: the head's review doesn't cover this run's post, nor does our approval outlast it.
+   */
+  diffChanged?: true;
   /**
    * The earlier head whose full review still counts at this one, on a large PR, since the PR's
    * change is the same (`earlierFullReview`, NIC-2116). Left out when none does. The post step
@@ -1361,6 +1367,8 @@ async function triggered(
     gate: Pick<RepoConfig["gate"], "check_run">,
     invalidConfig?: string,
   ) => Promise<void>,
+  /** Shows it from the start (NIC-2363): the head's passing result was of another diff. */
+  startInProgress = false,
 ): Promise<{
   mode: "review" | "conversation" | "skip";
   notices?: string[];
@@ -1406,6 +1414,7 @@ async function triggered(
     await showInProgress?.(repoGate);
     return { mode: "review", gate: repoGate };
   }
+  if (startInProgress) await showInProgress?.(repoGate);
   const conversation = job.requested === "replies" || job.requested === "explain";
   const pull = { owner: target.owner, repo: target.repo, pull: target.number };
   // A finished check is about the head, not a PR event: on a PR that isn't open, is a draft or
@@ -1422,7 +1431,7 @@ async function triggered(
     return { mode: "skip", gate: repoGate };
   }
   // Before its trigger and the wait for CI, whose check runs would replace the full review's.
-  if (await gateReviewDone(deps, github.reader, target, job, run, pr.headSha)) {
+  if (await gateReviewDone(deps, github.reader, target, job, run, pr)) {
     // Its own wait for CI is over, or each check that finishes would start it again. One that
     // also holds a review someone asked for stays, for that review's run.
     const wait = await deps.checksWaits?.get(job.repo, job.prNumber);
@@ -1709,7 +1718,12 @@ async function waitForChecks(
   // The full review the approval gate waits for waits with it too, for the run once CI passes
   // at this head (NIC-1684); a push doesn't carry it on (`combine`).
   const own = withoutConversation(carriedOf(job));
-  const asked: Carried = job.fullForApproval === true ? { ...own, fullForApproval: true } : own;
+  // So does a base change (NIC-2363): the head was reviewed, with another diff.
+  const asked: Carried = {
+    ...own,
+    ...(job.fullForApproval === true ? { fullForApproval: true as const } : {}),
+    ...(job.baseChanged === true ? { baseChanged: true as const } : {}),
+  };
   const previous = await waits.wait(
     job.repo,
     job.prNumber,
@@ -1783,6 +1797,37 @@ export function settledClaims(
 }
 
 /**
+ * What a job does once the PR's base may have changed at a reviewed head (NIC-2363). Undefined
+ * when there's nothing to do.
+ *
+ * - The diff changed: a base change, or marking ready a PR whose base changed while it was a draft,
+ *   is reviewed and gated as a push is, not only decided again.
+ * - It didn't, after a base change: nothing, unless a review someone asked for came with it, or
+ *   something it stopped or that ended before it (`unsettled`) left the head without its result.
+ *   Then the head's decision is made again, with no review batches.
+ */
+function afterBaseChange(
+  job: WorkflowJob,
+  diffChanged: boolean,
+  unsettled: boolean,
+): WorkflowJob | undefined {
+  const decidesAgain = job.verifySettled === true && job.requested === "review";
+  if (diffChanged) {
+    if (job.baseChanged !== true && job.kind !== "pr_ready") return job;
+    const push = { ...job };
+    // Nobody asked for this review: the dispatcher made it one that decides again.
+    if (decidesAgain) delete push.requested;
+    delete push.claimsOnly;
+    delete push.verifySettled;
+    return push;
+  }
+  if (job.baseChanged !== true || decidesAgain || job.requested === "full_review") return job;
+  if (job.requested === "review") return { ...job, claimsOnly: true };
+  if (!unsettled) return undefined;
+  return { ...job, requested: "review", claimsOnly: true, verifySettled: true };
+}
+
+/**
  * The prepare step: records the run, clones the PR, plans it and writes each batch's input, the
  * checkout archive and the prepared review to the artifact bucket. It runs once per execution.
  * A run it ends (superseded or turned away) closes the check run it started (NIC-1755).
@@ -1849,6 +1894,26 @@ async function prepareRun(
   }
 
   const lastReviewed = run.lastReviewedSha;
+  const earlier = await deps.runs.headReview?.(run.pullRequestId, pr.headSha);
+  // At a reviewed head, the PR's diff changes only with its base (NIC-2363).
+  const diffChanged =
+    earlier === undefined
+      ? job.baseChanged === true
+      : !(await sameDiff(deps, github.reader, target, earlier, pr));
+  const rebased = afterBaseChange(job, diffChanged, earlier?.unsettled === true);
+  if (job.baseChanged === true && !diffChanged) {
+    // It may have waited for CI on another base, since changed back.
+    const wait = await deps.checksWaits?.get(job.repo, job.prNumber);
+    if (wait?.headSha === pr.headSha && wait.request?.command === undefined) {
+      await deps.checksWaits?.clear(job.repo, job.prNumber);
+    }
+  }
+  if (rebased === undefined) {
+    await deps.runs.turnAwayRun(run.runId, "not_a_trigger");
+    deps.log("the base changed, not the diff: nothing to review", { runId: run.runId });
+    return { runId: run.runId, superseded: true, batches: [] };
+  }
+  job = rebased;
   // A verify run's decision (NIC-1396) that took over a full review a push carried is that
   // review. Otherwise it decides again only on a head that was reviewed: on one that wasn't, the
   // head's review counts the verify findings when it posts.
@@ -1915,6 +1980,7 @@ async function prepareRun(
             pr.headSha,
             gate,
             invalidConfig,
+            diffChanged,
           );
   const {
     mode,
@@ -1931,6 +1997,7 @@ async function prepareRun(
     { ...run, executionArn },
     lastReviewed !== undefined,
     showInProgress,
+    diffChanged && job.baseChanged === true,
   );
   if (mode === "skip") return { runId: run.runId, superseded: true, batches: [] };
   let conversationOnly = mode === "conversation";
@@ -1945,7 +2012,7 @@ async function prepareRun(
     conversationOnly ||
     ((job.requested === "replies" || job.requested === "explain") && reviewedHead);
   const askedAgain =
-    (job.requested === "review" || job.requested === "full_review") && reviewedHead;
+    (job.requested === "review" || job.requested === "full_review") && reviewedHead && !diffChanged;
   // A claims-only recheck (NIC-1206): `review` on a reviewed head with fix claims to check. Only
   // the claimed findings are rechecked (the recheck's `noSince` build), with no review batches;
   // post records what it found and makes the decision again.
@@ -2985,6 +3052,7 @@ async function prepareRun(
         ? {}
         : { requestedAt: job.receivedAt }),
       ...(job.fullForApproval === true ? { fullForApproval: true } : {}),
+      ...(diffChanged ? { diffChanged: true } : {}),
       ...(fullReviewOf === undefined ? {} : { fullReviewOf }),
       ...(liftPr ? { liftPrCaps: true } : {}),
       ...(keptJudges.length === 0

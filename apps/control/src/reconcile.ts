@@ -286,7 +286,7 @@ export interface ChecksWaitRow {
   state: string | undefined;
   /** It holds a `review` or `full review` someone asked for: resumed on a draft too (NIC-2113). */
   asked?: boolean;
-  /** It holds a full review (`waitsForFullReview`): resumed on a reviewed head too (NIC-1746). */
+  /** It holds a full review or a base change's (`waitsOnReviewedHead`): for a reviewed head too (NIC-1746). */
   full?: boolean;
 }
 

@@ -42,6 +42,8 @@ export const workflowJobSchema = z.object({
   botActor: z.literal(true).optional(),
   /** A full review the approval gate waits for, queued by the reconciler (`ReviewJob.fullForApproval`). */
   fullForApproval: z.literal(true).optional(),
+  /** The PR's base changed (`ReviewJob.baseChanged`): its diff may have, at a reviewed head too. */
+  baseChanged: z.literal(true).optional(),
   /** Re-queued once the author stored a credential (`ReviewJob.credentialsAdded`). */
   credentialsAdded: z.literal(true).optional(),
   /** A credentials wait whose review label came off (`ReviewJob.labelGone`). */
@@ -97,6 +99,8 @@ export interface Carried {
    * never makes it, so neither a push nor a duplicate carries it on.
    */
   fullForApproval?: true;
+  /** A base change (`WorkflowJob.baseChanged`, NIC-2363) that waits for CI: kept the same way. */
+  baseChanged?: true;
 }
 
 /** Labels carried at most: a few people adding labels in a burst. */
@@ -115,6 +119,7 @@ export const carriedSchema = z.object({
   conversation: z.literal(true).optional(),
   answersOnly: z.literal(true).optional(),
   fullForApproval: z.literal(true).optional(),
+  baseChanged: z.literal(true).optional(),
 });
 
 export const NOTHING_CARRIED: Carried = { labels: [] };
@@ -126,16 +131,22 @@ export function asksFor(carried: Carried | undefined): carried is Carried {
     (carried.command !== undefined ||
       carried.labels.length > 0 ||
       carried.conversation === true ||
-      carried.fullForApproval === true)
+      carried.fullForApproval === true ||
+      carried.baseChanged === true)
   );
 }
 
 /**
- * Whether a wait for CI holds a full review (NIC-1684): a `full review` someone asked for, or the
- * one the approval gate waits for. Once CI passes it runs even on a head that was reviewed.
+ * Whether a wait for CI holds a review that runs once CI passes even on a head that was reviewed: a
+ * full one (NIC-1684), asked for or the one the approval gate waits for, or a base change's
+ * (NIC-2363).
  */
-export function waitsForFullReview(carried: Carried | undefined): boolean {
-  return carried?.command?.kind === "full_review" || carried?.fullForApproval === true;
+export function waitsOnReviewedHead(carried: Carried | undefined): boolean {
+  return (
+    carried?.command?.kind === "full_review" ||
+    carried?.fullForApproval === true ||
+    carried?.baseChanged === true
+  );
 }
 
 /** `carried` without a run for replies' duty: what a wait for CI keeps for the run after it. */
@@ -218,9 +229,18 @@ export function added(stored: Carried, next: Carried): Combined {
     { carried: stored, source: "stored" },
     { carried: next, source: "added" },
   ]);
-  // Both are at one head, so a full review the approval gate waits for there stays (NIC-1684).
+  // Both are at one head, so a full review the approval gate waits for there stays (NIC-1684),
+  // and so does a base change (NIC-2363).
   const full = stored.fullForApproval === true || next.fullForApproval === true;
-  return { carried: full ? { ...carried, fullForApproval: true } : carried, dropped };
+  const based = stored.baseChanged === true || next.baseChanged === true;
+  return {
+    carried: {
+      ...carried,
+      ...(full ? { fullForApproval: true as const } : {}),
+      ...(based ? { baseChanged: true as const } : {}),
+    },
+    dropped,
+  };
 }
 
 /**
@@ -228,8 +248,8 @@ export function added(stored: Carried, next: Carried): Combined {
  * strongest of them all (a full review, then a `review`); of two as strong, the earlier part's
  * wins. The labels are taken in part order, one per label (any case), the first `MAX_LABELS`
  * kept; the rest are `dropped`. So a caller lists first what must not be pushed out (the runs'
- * own requests, newest first), then the rest. A `fullForApproval` is dropped: it's for its own
- * head only (`added` keeps it).
+ * own requests, newest first), then the rest. A `fullForApproval` or `baseChanged` is dropped:
+ * it's for its own head only (`added` keeps it).
  */
 export function combine(parts: readonly Sourced[]): Combined {
   let command: Carried["command"];
@@ -281,6 +301,7 @@ export function carrying<T extends WorkflowJob>(job: T, carried: Carried): T {
   else delete next.carriedLabels;
   if (carried.conversation === true) next.answersConversation = true;
   if (carried.fullForApproval === true) next.fullForApproval = true;
+  if (carried.baseChanged === true) next.baseChanged = true;
   return next;
 }
 

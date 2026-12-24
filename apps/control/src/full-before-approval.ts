@@ -1,7 +1,14 @@
 import { matchesGlob } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { Repo } from "@lgtmoose/git";
-import { runKeys, type PreparedReview, type PullReader, type PullTarget } from "@lgtmoose/pipeline";
+import {
+  runKeys,
+  type PreparedReview,
+  type PullReader,
+  type PullRequest,
+  type PullTarget,
+} from "@lgtmoose/pipeline";
+import { fullReviewOfDiff } from "./base-change.js";
 import type { WorkflowJob } from "./job.js";
 import type { ControlDeps, RunRecord } from "./ports.js";
 import { readManifest, type RunManifest } from "./prepare.js";
@@ -28,7 +35,7 @@ export interface FullReviewInput {
   fullRun: boolean;
   /**
    * Whether an earlier posted full review (kind `first` or `full`, code reviewed, not stopped by
-   * a spend cap) read this head (`RunStore.fullReviewAt`). It counts only when it was complete
+   * a spend cap) read this head (`fullReviewOfDiff`). It counts only when it was complete
    * (NIC-1733): every planned file was read and nothing left the review incomplete. Undefined
    * when the store can't tell.
    */
@@ -147,16 +154,17 @@ export async function approvalStands(
  *   the run would leave the PR unapproved. Any other review decided on the whole PR already.
  */
 export async function gateReviewDone(
-  deps: Pick<ControlDeps, "runs" | "shadow">,
+  deps: Pick<ControlDeps, "runs" | "store" | "log" | "shadow">,
   reader: PullReader,
   target: PullTarget,
   job: WorkflowJob,
   run: RunRecord,
-  headSha: string,
+  pr: Pick<PullRequest, "headSha" | "baseSha">,
 ): Promise<boolean> {
+  const { headSha } = pr;
   if (job.fullForApproval !== true || job.requested !== undefined) return false;
   if ((job.carriedLabels ?? []).length > 0) return false;
-  if ((await deps.runs.fullReviewAt?.(run.pullRequestId, headSha)) !== true) return false;
+  if ((await fullReviewOfDiff(deps, reader, target, run.pullRequestId, pr)) !== true) return false;
   if (run.lastReviewedSha !== headSha || run.lastReviewEvent === undefined) return false;
   if (deps.shadow !== true && run.reviewLive !== true) return false;
   if (run.lastReviewEvent !== "APPROVE") return true;

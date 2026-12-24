@@ -557,6 +557,21 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
       expect(started[0]?.input).toMatchObject({ requested: "full_review", actor: "bob" });
     });
 
+    // Its diff may be another: the head's review doesn't make it a duplicate (NIC-2363).
+    it.each(decisions)("reviews for a changed base when %s is queued", async (_, decision) => {
+      const edited = () => job("base", { baseChanged: true, eventAt: "2026-12-11T15:00:02Z" });
+      expect(await dispatch(deps, decision())).toMatchObject({ action: "queued" });
+      expect(await dispatch(deps, edited())).toMatchObject({ action: "queued" });
+      // One that only decides again after it doesn't take its place.
+      await dispatch(deps, { ...decision(), deliveryId: `later-${prNumber}` });
+      await capacity(10);
+      await drain();
+      expect(ran()).toContain(`base-${prNumber}`);
+      expect(started.map(({ input }) => input)).toContainEqual(
+        expect.objectContaining({ baseChanged: true, headSha: head }),
+      );
+    });
+
     it.each(decisions)("runs the full review when %s starts at once", async (_, decision) => {
       expect(await dispatch(deps, fullReview())).toMatchObject({ action: "queued" });
       await capacity(10);
@@ -1695,7 +1710,7 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
     });
     afterAll(clear);
 
-    const enqueue = (onPull = prNumber, lane = 3) =>
+    const enqueue = (onPull = prNumber, lane = 3, job: Partial<DispatchJob> = {}) =>
       withTenant(db as unknown as Database, TENANT_G, (tx) =>
         tx.insert(priorityReviewQueue).values({
           tenantId: TENANT_G,
@@ -1707,7 +1722,7 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
           actor: "alice",
           deliveryId: `e-${onPull}-${lane}`,
           jobPayload: {
-            ...makeJob({ prNumber: onPull, installationId: 668, headSha: sha }),
+            ...makeJob({ prNumber: onPull, installationId: 668, headSha: sha, ...job }),
             __executionName: `queued-${onPull}`,
           },
         }),
@@ -1824,6 +1839,22 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
       await pass(github);
       expect(github.runs).toHaveLength(1);
       expect(github.runs).toMatchObject([DECIDED]);
+    });
+
+    it("doesn't pass on the commit's earlier result after a changed base (NIC-2363)", async () => {
+      for (const [job, conclusion] of [
+        [{}, "success"],
+        [{ baseChanged: true }, "action_required"],
+      ] as const) {
+        const github = liveGitHub();
+        await decide(github);
+        await enqueue(prNumber, 3, job);
+        await pass(github);
+        await cancel("pull_request_paused");
+        await pass(github);
+        expect(github.runs.at(-1)).toMatchObject({ status: "completed", conclusion });
+        await clear();
+      }
     });
 
     it("leaves it to a queued review of the same commit on another PR", async () => {

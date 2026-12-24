@@ -87,6 +87,8 @@ const startedSchema = z.object({
   standIn: z.enum(["action_required", "neutral"]),
   /** Why the run is about to fail, when it's known: the base's config is invalid (NIC-2112). */
   invalidConfig: z.string().optional(),
+  /** The PR's diff changed since the head's earlier result (NIC-2363). */
+  diffChanged: z.boolean().optional(),
 });
 
 /**
@@ -103,6 +105,7 @@ export async function startCheckRun(
   headSha: string,
   gate: Pick<RepoConfig["gate"], "check_run">,
   invalidConfig?: string,
+  diffChanged = false,
 ): Promise<void> {
   if (gate.check_run === "off") return;
   // As a wait's check run: a required check mustn't pass on code nobody reviewed.
@@ -115,6 +118,7 @@ export async function startCheckRun(
     headSha,
     standIn,
     ...(invalidConfig === undefined ? {} : { invalidConfig }),
+    ...(diffChanged ? { diffChanged } : {}),
   };
   try {
     await deps.store.putText(runKeys(runId).checkRun, JSON.stringify(started));
@@ -163,8 +167,9 @@ const CHECK_OFF = {
  * Completes the run's check run if it's still in progress: for a run that ends any way but by
  * writing its decision. It shows the head's earlier result again when there is one (see
  * `Poster.closeCheckRun`); otherwise a result that doesn't pass a required check, whether or not
- * the PR's head moved on. A failed run whose review is out (`posted`), stopped or not, never shows
- * the earlier result: its own, or one that doesn't pass when its own isn't known (NIC-2106), unless
+ * the PR's head moved on. A passing result isn't shown again once the PR's diff changed since with
+ * its base (NIC-2363): `diffChanged`, here for the queue's check run. A failed run whose review is
+ * out (`posted`), stopped or not, never shows the earlier result: its own, or one that doesn't pass when its own isn't known (NIC-2106), unless
  * a newer run has decided the head since: then that run's (NIC-2108). The queue's check run, when
  * no run took it over, is closed with it once no other review of the head is queued or running
  * (NIC-1758): so call this after the run's status says it ended. Nothing for a run with neither.
@@ -183,6 +188,7 @@ export async function endCheckRun(
   ended: EndedRun,
   end: CheckRunEnd,
   posted?: PostedResult,
+  diffChanged = false,
 ): Promise<boolean> {
   const runId = "runId" in ended ? ended.runId : ended.executionArn;
   try {
@@ -224,6 +230,7 @@ export async function endCheckRun(
             posted: true,
             note: "A newer run on this commit decided after this run posted its review. This is the newer run's result.",
           }),
+      ...(diffChanged || started.diffChanged === true ? { diffChanged: true } : {}),
       queued: left !== undefined,
     });
     return true;

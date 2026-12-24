@@ -72,6 +72,32 @@ describe("toReviewJob: pull_request", () => {
     });
   });
 
+  // NIC-2363
+  describe("edited", () => {
+    const base = { ref: { from: "parent" }, sha: { from: "b".repeat(40) } };
+    const edited = (changes: object, pr = {}, extra = {}) =>
+      toReviewJob("pull_request", prEvent("edited", pr, { changes, ...extra }), options);
+
+    it("maps a changed base to an update that says so, from a bot too", () => {
+      const job = edited({ base, title: { from: "Old" } });
+      expect(job).toMatchObject({ kind: "pr_updated", headSha: head, baseChanged: true });
+      const sender = { login: "merge-queue[bot]", type: "Bot" };
+      expect(edited({ base }, {}, { sender })).toMatchObject({ baseChanged: true, botActor: true });
+    });
+
+    it("ignores a changed title or body", () => {
+      for (const changes of [{ title: { from: "Old" } }, { body: { from: "" } }, {}]) {
+        expect(edited(changes)).toEqual({ ignored: "edited without a new base" });
+      }
+    });
+
+    it("ignores a changed base on a pull request LGTMoose doesn't review", () => {
+      expect(edited({ base }, { draft: true })).toEqual({ ignored: "draft pull request" });
+      expect(edited({ base }, { state: "closed" })).toEqual({ ignored: "closed pull request" });
+      expect(edited({ base }, { labels: [{ name: SKIP_LABEL }] })).toHaveProperty("ignored");
+    });
+  });
+
   it("maps labeled to pr_labeled with the label added, for the repo's review trigger", () => {
     expect(
       toReviewJob(
@@ -111,14 +137,11 @@ describe("toReviewJob: pull_request", () => {
     });
   });
 
-  it.each(["edited", "assigned", "converted_to_draft", "review_requested"])(
-    "ignores %s",
-    (action) => {
-      expect(toReviewJob("pull_request", prEvent(action), options)).toEqual({
-        ignored: `unsupported action: pull_request.${action}`,
-      });
-    },
-  );
+  it.each(["assigned", "converted_to_draft", "review_requested"])("ignores %s", (action) => {
+    expect(toReviewJob("pull_request", prEvent(action), options)).toEqual({
+      ignored: `unsupported action: pull_request.${action}`,
+    });
+  });
 
   it("carries the PR's updated_at as the event time, and drops one that isn't a time", () => {
     const at = toReviewJob(

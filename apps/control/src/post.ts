@@ -133,6 +133,7 @@ import { authorDeclineDetail, resolutionHeld, type Permission } from "./thread-p
 import { runBlockers, type RunBlocker } from "./finding-blockers.js";
 import { GraphQlError } from "./threads.js";
 import { assignReviewUnits } from "./review-units.js";
+import { fullReviewOfDiff } from "./base-change.js";
 import { approvalStands, fullReviewRequired, isLargePr } from "./full-before-approval.js";
 import { emitRunTimingMetrics } from "./scheduler-metrics.js";
 import { relinkFindings } from "./relink.js";
@@ -2692,7 +2693,7 @@ async function postRun(
       readBefore:
         fullRun || !isLargePr(prepared.pr.changedLines, largeLines)
           ? undefined
-          : await deps.runs.fullReviewAt?.(run.pullRequestId, prepared.pr.headSha),
+          : await fullReviewOfDiff(deps, github.reader, target, run.pullRequestId, prepared.pr),
     });
     // The last full review counts while the PR's change is the same (NIC-2116, prepare compared)
     // and no finding stopped counting since: read after `records`; `finish` adds what this run closes.
@@ -3756,7 +3757,11 @@ async function postRun(
         return;
       }
       const leftToPerson = quiet ? run.lastReviewId : progress.reviewId;
-      const dismissed = await poster.dismissApprovals(pull, leftToPerson);
+      const dismissed = await poster.dismissApprovals(
+        pull,
+        leftToPerson,
+        !(progress.decided ?? decision).holds.includes("human_approval_required"),
+      );
       if (dismissed.length > 0) {
         deps.log("dismissed our earlier approval", { runId, reviews: dismissed });
       }
@@ -3797,10 +3802,13 @@ async function postRun(
       // of its own. Holding the head's claim, nobody adds one between this look and the submit.
       // A run someone asked for (a full review, or one for replies) is never covered: it ran
       // because the head's review isn't the last word any more. Nor is the full review the
-      // approval gate waits for (NIC-1712): the head's review is the one that held it.
+      // approval gate waits for (NIC-1712): the head's review is the one that held it. Nor is one
+      // of a diff that changed since that review (NIC-2363).
       let coveredBy: string | undefined;
       const coverable =
-        manifest.requested === undefined && manifest.fullForApproval !== true
+        manifest.requested === undefined &&
+        manifest.fullForApproval !== true &&
+        manifest.diffChanged !== true
           ? coveringReviews(await headReviews(), report.complete)
           : [];
       const leavesToPerson = decision.holds.includes("human_approval_required");
@@ -3876,11 +3884,15 @@ async function postRun(
       progress.owesDismissal = false;
       await save();
     }
-    // By what the review said: a retry once the head has moved can't decide again.
+    // By what the review said: a retry once the head has moved can't decide again. An approval of
+    // this commit was of another diff when the base changed it since (NIC-2363).
+    const said = progress.decided ?? decision;
+    const outdatedApproval =
+      manifest.diffChanged === true && said.outcome !== "approve" && said.outcome !== "skipped";
     if (
       progress.coveredBy === undefined &&
       progress.approvalsDismissed !== true &&
-      (progress.decided ?? decision).holds.includes("human_approval_required")
+      (said.holds.includes("human_approval_required") || outdatedApproval)
     ) {
       await dismissApprovals();
       progress.approvalsDismissed = true;

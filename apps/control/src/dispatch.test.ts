@@ -675,6 +675,79 @@ describe("dispatch: pause and requested reviews", () => {
     expect(paused.executions.size).toBe(0);
   });
 
+  describe("a changed base (NIC-2363)", () => {
+    const edited = (overrides: Partial<DispatchJob> = {}) =>
+      job({ baseChanged: true, deliveryId: "edit-1", eventAt: T3, ...overrides });
+    const DECIDES = { requested: "review", claimsOnly: true, verifySettled: true };
+    const started = (f: ReturnType<typeof fakeDeps>, delivery: string) =>
+      must(f.executions.get(nameOf(NEW, delivery))).input;
+
+    it("starts a run of its own on a reviewed head, at once, and once per delivery", async () => {
+      const f = fakeDeps();
+      f.reviewedHeads.add(NEW);
+      expect(await dispatch(f.deps, edited())).toMatchObject({ action: "retried", stopped: [] });
+      expect(started(f, "edit-1")).toEqual({ ...edited(), debounceSeconds: 0 });
+      must(f.executions.get(nameOf(NEW, "edit-1"))).status = "SUCCEEDED";
+      expect(await dispatch(f.deps, edited())).toMatchObject({ action: "duplicate" });
+      expect(f.executions.size).toBe(1);
+    });
+
+    it("starts nothing on a head with no review, and doesn't make its push stale", async () => {
+      const f = fakeDeps();
+      expect(await dispatch(f.deps, edited())).toMatchObject({ action: "ignored" });
+      expect(f.executions.size).toBe(0);
+      expect(await dispatch(f.deps, job())).toMatchObject({ action: "started" });
+    });
+
+    it("follows a push on a paused and on a closed pull request", async () => {
+      const f = fakeDeps();
+      f.reviewedHeads.add(NEW);
+      f.pausedPrs.add("acme/shop#12");
+      expect(await dispatch(f.deps, edited())).toMatchObject({ action: "paused" });
+      const closed = fakeDeps();
+      closed.reviewedHeads.add(NEW);
+      await dispatch(closed.deps, job({ kind: "pr_closed", eventAt: T3 }));
+      expect(await dispatch(closed.deps, edited())).toMatchObject({ action: "stale" });
+      expect(closed.executions.size).toBe(0);
+    });
+
+    it("stops the run reviewing the head and carries on what it was asked for", async () => {
+      const f = fakeDeps();
+      const asked = job({ requested: "full_review", actor: "lead", deliveryId: "full-1" });
+      await dispatch(f.deps, asked);
+      const running = arn(nameOf(NEW, "full-1"));
+      f.runs.set(running, "running");
+      expect(await dispatch(f.deps, edited())).toMatchObject({ action: "retried" });
+      expect(f.status(nameOf(NEW, "full-1"))).toBe("ABORTED");
+      expect(f.runs.get(running)).toBe("superseded");
+      expect(started(f, "edit-1")).toMatchObject({
+        baseChanged: true,
+        requested: "full_review",
+        actor: "lead",
+      });
+    });
+
+    it("stops the run of the base change before it, and may only decide again", async () => {
+      const f = fakeDeps();
+      f.reviewedHeads.add(NEW);
+      await dispatch(f.deps, edited({ eventAt: T2 }));
+      f.runs.set(arn(nameOf(NEW, "edit-1")), "running");
+      await dispatch(f.deps, edited({ deliveryId: "edit-2" }));
+      expect(f.status(nameOf(NEW, "edit-1"))).toBe("ABORTED");
+      expect(started(f, "edit-2")).toMatchObject({ baseChanged: true, ...DECIDES });
+    });
+
+    it("leaves a run that only answers replies to answer them", async () => {
+      const f = fakeDeps();
+      f.reviewedHeads.add(NEW);
+      await dispatch(f.deps, job({ requested: "replies", deliveryId: "replies-1" }));
+      f.runs.set(arn(nameOf(NEW, "replies-1")), "conversation");
+      expect(await dispatch(f.deps, edited())).toMatchObject({ action: "retried" });
+      expect(f.status(nameOf(NEW, "replies-1"))).toBe("RUNNING");
+      expect(started(f, "edit-1").requested).toBeUndefined();
+    });
+  });
+
   it("starts a claims-only recheck of a reviewed head, on a paused PR too (NIC-1206)", async () => {
     const f = fakeDeps();
     f.reviewedHeads.add(NEW);
@@ -2516,6 +2589,13 @@ describe("dispatch: a full review waiting for CI on a reviewed head (NIC-1684)",
     f.reviewedHeads.add(NEW);
     return { f, wait };
   }
+
+  it("resumes a base change's review, keeping `baseChanged` (NIC-2363)", async () => {
+    const { f } = await reviewedWaiting({ labels: [], baseChanged: true });
+    expect(await dispatch(f.deps, checks("d-ci"))).toMatchObject({ action: "retried" });
+    const { input } = must(f.executions.get(nameOf(NEW, "d-ci")));
+    expect(input).toMatchObject({ kind: "pr_checks", headSha: NEW, baseChanged: true });
+  });
 
   it("resumes the approval gate's full review, keeping `fullForApproval`", async () => {
     const { f } = await reviewedWaiting({ labels: [], fullForApproval: true });
