@@ -124,6 +124,61 @@ describe("createSlackThreadReader", () => {
     ]);
   });
 
+  it("reads the tables a person pasted, after their text (NIC-2382)", async () => {
+    const raw = (text: string) => ({ type: "raw_text", text });
+    const rich = {
+      type: "rich_text",
+      elements: [
+        {
+          type: "rich_text_section",
+          elements: [
+            { type: "text", text: "R&D\n" },
+            { type: "user", user_id: "U2" },
+            { type: "link", url: "x.test" },
+            { type: "emoji", name: "tada" },
+          ],
+        },
+      ],
+    };
+    const table = {
+      type: "table",
+      rows: [
+        [raw("Team"), raw("Sales")],
+        [rich, raw("<@U3>: 5")],
+      ],
+    };
+    const { read } = reader([
+      {
+        messages: [
+          { ts: "100.000100", user: "U2", text: "", blocks: [table, null, { type: "divider" }] },
+          {
+            ts: "100.000500",
+            user: "U1",
+            text: "See this:",
+            attachments: [
+              {
+                fallback: "[no preview available]",
+                blocks: [{ type: "table", rows: [[raw("a")]] }],
+              },
+              { from_url: "https://example.test", blocks: [table] },
+              { is_share: true, blocks: [table] },
+              null,
+            ],
+          },
+        ],
+      },
+    ]);
+    await expect(read.read(job)).resolves.toEqual([
+      {
+        role: "user",
+        content: [
+          "<@U2>: Team\tSales\nR&D <@U2>x.test:tada:\t&lt;@U3>: 5",
+          "<@U1>: See this:\na\n[This message forwards another message, which you can't read.]",
+        ].join("\n\n"),
+      },
+    ]);
+  });
+
   it("says when the first message was deleted, not that the coworker wrote it (NIC-2213)", async () => {
     const { read } = reader([
       {

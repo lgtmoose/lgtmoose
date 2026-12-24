@@ -61,6 +61,7 @@ interface SlackMessage {
  *   how many earlier messages, and how many from other apps, were left out (NIC-2215).
  * - A person's message with a file says so: the file itself isn't read (NIC-2214). So does one that
  *   forwards another message (NIC-2232).
+ * - A table a person pasted follows their text, a line for each row (NIC-2382).
  * - A thread the coworker started, such as a routine's header, starts with the message
  *   `threadStart` gives for it, in place of its first message, so the coworker's answer to it is
  *   kept (NIC-1960). Without one, a line says that the coworker wrote first, so a reply under an
@@ -264,10 +265,60 @@ function forwardNote(message: SlackMessage): string {
     : "";
 }
 
-/** A message's text: what people typed as typed, and the coworker's own as it wrote it. */
+/**
+ * A message's text: what people typed as typed, with the tables they pasted, and the coworker's own
+ * as it wrote it.
+ */
 function textOf(message: SlackMessage, side: "user" | "assistant"): string {
-  if (typeof message.text !== "string") return "";
-  return side === "user" ? asTyped(message.text) : message.text;
+  const text = typeof message.text === "string" ? message.text : "";
+  if (side === "assistant") return text;
+  return [text, ...tablesOf(message)]
+    .filter((part) => part !== "")
+    .map(asTyped)
+    .join("\n");
+}
+
+const listOf = (value: unknown): unknown[] => (Array.isArray(value) ? (value as unknown[]) : []);
+
+/**
+ * The tables in a person's message, escaped as Slack escapes text: a line for each row, with tabs
+ * between its cells. Slack puts a pasted one in `attachments`, without the marks of a link's preview
+ * or a forwarded message.
+ */
+function tablesOf(message: SlackMessage): string[] {
+  const pasted = listOf(message.attachments).filter((one) => {
+    const { is_share: shared, from_url: url } = (one ?? {}) as Record<string, unknown>;
+    return shared !== true && url === undefined;
+  });
+  return [message, ...pasted]
+    .flatMap((holder) => listOf((holder as { blocks?: unknown } | null)?.blocks))
+    .filter((block) => (block as { type?: unknown } | null)?.type === "table")
+    .map((table) =>
+      listOf((table as { rows?: unknown }).rows)
+        .map((row) =>
+          listOf(row)
+            .map((cell) => cellText(cell).replace(/\s+/g, " ").trim())
+            .join("\t"),
+        )
+        .join("\n"),
+    );
+}
+
+/** What a table's cell shows, from its raw or its rich text. */
+function cellText(node: unknown): string {
+  if (typeof node !== "object" || node === null) return "";
+  const part = node as Record<string, unknown>;
+  if (part.type === "user" && /^[UW][A-Z0-9]+$/.test(String(part.user_id))) {
+    return `<@${String(part.user_id)}>`;
+  }
+  if (part.type === "emoji" && typeof part.name === "string") return `:${part.name}:`;
+  const shown = part.text ?? part.url;
+  if (typeof shown === "string") {
+    return shown.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+  }
+  // Rich text holds sections and lists, one a line.
+  const between = part.type === "rich_text" || part.type === "rich_text_list" ? " " : "";
+  return listOf(part.elements).map(cellText).join(between);
 }
 
 /** What shows as nothing, or as a space. */
