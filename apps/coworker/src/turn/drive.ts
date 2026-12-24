@@ -20,6 +20,8 @@ export interface DriveOptions {
   readonly now?: () => number;
 }
 
+/** The wait before a heartbeat that failed is sent again (NIC-2250). */
+export const HEARTBEAT_RETRY_MS = 1000;
 /** How often a worker tells the queue that a turn is finished before it gives up (NIC-2185). */
 const FINISH_TRIES = 3;
 /** The wait between those tries. */
@@ -45,7 +47,8 @@ export type DriveOutcome = "finished" | "retry" | "lost";
  * from when it gets the request, which is later, so this worker gives up no later than the queue
  * would. It gives up at least one heartbeat before the lease runs out, whether or not a heartbeat
  * answers: a database that is down or hangs can't keep a run going that another worker may start
- * again. Then it still tells the queue how the turn ended, and the queue decides: if the lease
+ * again. One that fails is sent again after `HEARTBEAT_RETRY_MS`, so a passing failure doesn't end a
+ * turn (NIC-2250). Then it still tells the queue how the turn ended, and the queue decides: if the lease
  * held after all, the queue acts on it as below; if not, the turn isn't touched.
  *
  * A turn that returns is finished whatever its result (a failure already replaced the working
@@ -87,6 +90,8 @@ export async function driveTurn(
     controller.abort(new LeaseGivenUp("The turn's lease ran out"));
   };
 
+  let retry: NodeJS.Timeout | undefined;
+
   const beat = async (): Promise<void> => {
     inFlight = true;
     const sentAt = now();
@@ -99,6 +104,10 @@ export async function driveTurn(
       inFlight = false;
     }
     if (done || lost) return;
+    if (answer === undefined) {
+      clearTimeout(retry);
+      retry = setTimeout(tick, HEARTBEAT_RETRY_MS);
+    }
     if (answer?.kind === "lost") {
       lostByQueue = true;
       loseLease();
@@ -135,6 +144,7 @@ export async function driveTurn(
   } finally {
     done = true;
     clearInterval(timer);
+    clearTimeout(retry);
   }
 
   if (lostByQueue) return "lost";
