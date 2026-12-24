@@ -114,6 +114,11 @@ export function localTime(at: Date, timeZone: string): string {
   return `${text} ${timeZone}`;
 }
 
+/** What the first run needs (NIC-2252): without it the run pauses the routine, which nothing undoes. */
+const FIRST_RUN_TEXT =
+  "Before its first run, invite me here if I'm not in yet, and check that you're on my people list with `/coworker people list`. " +
+  "Without both, the routine stops for good, and you'd have to delete it and add it again.";
+
 /** The reply to a routine added. */
 export function routineAddedText(
   id: number,
@@ -126,6 +131,7 @@ export function routineAddedText(
     `Added routine ${String(id)}: \`${schedule}\` in ${timeZone}, first at ${localTime(next, timeZone)}. ` +
     "Each run asks me the prompt here, with your rights as they are then, and only while I'm on and not paused here. " +
     `${cost} ` +
+    `${FIRST_RUN_TEXT} ` +
     `Delete it with \`/coworker routine delete ${String(id)}\`.`
   );
 }
@@ -197,8 +203,12 @@ function routineState(routine: Routine, capped: boolean): string {
     return `paused: ${routine.pausedReason ?? "no reason recorded"}`;
   }
   if (capped) return "stopped until next month (UTC) at its spend cap";
-  return `next at ${localTime(routine.nextRunAt, routine.timeZone)}`;
+  return `next due ${localTime(routine.nextRunAt, routine.timeZone)}`;
 }
+
+const SKIPPED_TEXT = "A run is skipped while I'm paused, or off in its channel.";
+const PAUSED_ROUTINE_TEXT =
+  "A paused routine doesn't start again: once its reason is fixed, delete it and add it again.";
 
 /** What `/coworker routine list` shows. */
 export function routineListText(
@@ -206,17 +216,18 @@ export function routineListText(
   spent: ReadonlyMap<number, number>,
   capUsd: number,
 ): string {
-  return routines
-    .map((routine) => {
-      const prompt =
-        routine.prompt.length > LIST_PROMPT_CHARS
-          ? `${routine.prompt.slice(0, LIST_PROMPT_CHARS)}…`
-          : routine.prompt;
-      const cost = spent.get(routine.id) ?? 0;
-      const state = routineState(routine, cost >= capUsd);
-      return `• ${String(routine.id)} in <#${routine.channelId}> by <@${routine.createdBy}>: \`${routine.schedule}\` in ${routine.timeZone}, ${state}${webhookState(routine)}; ${dollars(cost)} of ${dollars(capUsd)} spent this month. "${escapeSlack(prompt)}"`;
-    })
-    .join("\n");
+  const lines = routines.map((routine) => {
+    const prompt =
+      routine.prompt.length > LIST_PROMPT_CHARS
+        ? `${routine.prompt.slice(0, LIST_PROMPT_CHARS)}…`
+        : routine.prompt;
+    const cost = spent.get(routine.id) ?? 0;
+    const state = routineState(routine, cost >= capUsd);
+    return `• ${String(routine.id)} in <#${routine.channelId}> by <@${routine.createdBy}>: \`${routine.schedule}\` in ${routine.timeZone}, ${state}${webhookState(routine)}; ${dollars(cost)} of ${dollars(capUsd)} spent this month. "${escapeSlack(prompt)}"`;
+  });
+  lines.push(SKIPPED_TEXT);
+  if (routines.some((routine) => routine.pausedAt !== undefined)) lines.push(PAUSED_ROUTINE_TEXT);
+  return lines.join("\n");
 }
 
 /** What `/coworker routine` does for one admin's command, given its text after `routine`. */

@@ -149,6 +149,23 @@ describe("routine commands (NIC-1943)", () => {
     );
   });
 
+  it("says what a new routine's first run needs, and what stops one listed (NIC-2252)", async () => {
+    const { rows, store } = memoryStore();
+    const say = (text: string) => routineCommand(store, undefined, { ...request, text });
+    const added = await say("add daily at 08:00 | hi");
+    expect(added).toContain("invite me here if I'm not in yet");
+    expect(added).toContain("you're on my people list");
+    const running = await say("list");
+    expect(running).toContain("A run is skipped while I'm paused, or off in its channel.");
+    expect(running).not.toContain("delete it and add it again");
+    rows[0] = {
+      ...rows[0]!,
+      pausedAt: now,
+      pausedReason: "the coworker can't post in its channel",
+    };
+    expect(await say("list")).toContain("once its reason is fixed, delete it and add it again.");
+  });
+
   it("lists each routine's spend this month, and one stopped at its cap (NIC-1979)", async () => {
     const { spent, store } = memoryStore();
     for (const prompt of ["one", "two", "three"]) {
@@ -161,7 +178,7 @@ describe("routine commands (NIC-1943)", () => {
     const listed = await routineCommand(store, undefined, { ...request, text: "list" });
     const [first, second, third] = listed.split("\n");
     expect(first).toContain(
-      "next at Mon, 4 Jan 2027, 08:00 UTC; $3.20 of $25.00 spent this month.",
+      "next due Mon, 4 Jan 2027, 08:00 UTC; $3.20 of $25.00 spent this month.",
     );
     expect(second).toContain(
       "stopped until next month (UTC) at its spend cap; $25.00 of $25.00 spent this month.",
