@@ -82,6 +82,7 @@ function deps(overrides: Partial<ConnectDeps> = {}) {
       }),
     },
     register: vi.fn(async () => client("client-2")),
+    corrected: vi.fn(async (source: SourceClient) => source),
     finish: vi.fn(async () => GRANT),
   };
   return { deps: { ...base, ...overrides }, clients, stored };
@@ -335,6 +336,34 @@ describe("handleConnect", () => {
       }
       expect(clients.put).toHaveBeenCalledTimes(1);
       expect(stored).toHaveLength(2);
+    }
+  });
+
+  it("asks for and trades the code with a corrected resource, storing nothing (NIC-2282)", async () => {
+    const corrected = async (source: SourceClient) => ({ ...source, resource: "https://a.test" });
+    const { deps: connect, clients } = deps({ corrected });
+    const { location, state, cookies } = await toSource(connect);
+    expect(location.searchParams.get("resource")).toBe("https://a.test");
+    expect(location.searchParams.get("client_id")).toBe("client-1");
+    expect(connect.register).not.toHaveBeenCalled();
+    expect(clients.put).not.toHaveBeenCalled();
+    const query = `state=${state}&code=c`;
+    await handleConnect(request(CONNECT_ROUTES.callback, query, cookies), connect);
+    expect(vi.mocked(connect.finish).mock.calls[0]![0].resource).toBe("https://a.test");
+  });
+
+  it("uses the registration stored while the resource was read, or registers when refused", async () => {
+    for (const [meanwhile, used, change] of [
+      [client("client-3"), "client-3", { resource: "https://a.test" }],
+      [{ ...client("client-1"), refused: true as const }, "client-2", {}],
+    ] as const) {
+      const clients = clientStore(client("client-1"));
+      const corrected = async (source: SourceClient) => {
+        await clients.put("acme", SERVER.href, meanwhile);
+        return Object.assign(source, change);
+      };
+      const { location } = await toSource(deps({ clients, corrected }).deps);
+      expect(location.searchParams.get("client_id")).toBe(used);
     }
   });
 

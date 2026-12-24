@@ -101,6 +101,8 @@ export interface ConnectDeps {
   readonly grants: Pick<GrantStore, "put">;
   /** Registers the coworker at a source (`registerSource`). */
   readonly register: (serverUrl: URL, redirectUri: string) => Promise<SourceClient>;
+  /** Corrects the resource of a stored registration (`withPublishedResource`). */
+  readonly corrected: (source: SourceClient, serverUrl: URL) => Promise<SourceClient>;
   /** Trades the source's code for the person's grant (`finishSignIn`). */
   readonly finish: (
     source: SourceClient,
@@ -129,6 +131,8 @@ const SourceStepSchema = TargetSchema.extend({
   state: z.string(),
   clientId: z.string(),
   verifier: z.string(),
+  /** The resource asked for, which the code is traded with. */
+  resource: z.string().optional(),
   exp: z.number(),
 });
 
@@ -273,6 +277,7 @@ async function afterSlack(request: AdminRequest, deps: ConnectDeps): Promise<Adm
     source: target.source,
     clientId: source.client.client_id,
     verifier: verifier.toString("base64url"),
+    resource: source.resource,
     exp: deps.now().getTime() + SIGN_IN_MINUTES * 60_000,
   });
   return redirect(signIn.url, [
@@ -332,7 +337,7 @@ async function afterSource(request: AdminRequest, deps: ConnectDeps): Promise<Ad
   let grant: Grant;
   try {
     grant = await deps.finish(
-      source,
+      target.resource === undefined ? source : { ...source, resource: target.resource },
       code,
       verifier,
       url(request, CONNECT_ROUTES.callback),
@@ -397,7 +402,14 @@ async function sourceClient(
       : undefined;
   };
   const stored = await usable();
-  if (stored !== undefined) return stored;
+  if (stored !== undefined) {
+    const corrected = await deps.corrected(stored, serverUrl);
+    // Not stored: this sign-in keeps the resource it asks for, and earlier ones keep theirs.
+    // Another connect or a refusal may have changed the registration meanwhile.
+    const now = await usable();
+    if (now?.client.client_id === stored.client.client_id) return corrected;
+    if (now !== undefined) return now;
+  }
   const registered = await deps.register(serverUrl, redirectUri);
   const meanwhile = await usable();
   if (meanwhile !== undefined) return meanwhile;

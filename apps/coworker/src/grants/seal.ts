@@ -8,9 +8,12 @@ export interface Grant {
   readonly expiresAt?: string | undefined;
   /**
    * The registration it was made with (NIC-2088): its client id, at this authorization server.
-   * Undefined for a grant stored before it was kept.
+   * Undefined for a grant stored before it was kept. `resource` is the one it was asked for with
+   * (NIC-2282), sent again on refresh.
    */
-  readonly client?: { readonly id: string; readonly server: string } | undefined;
+  readonly client?:
+    | { readonly id: string; readonly server: string; readonly resource?: string | undefined }
+    | undefined;
 }
 
 /** The grant key's length: AES-256. */
