@@ -11427,6 +11427,44 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       expect(second.posted).toMatchObject({ event: "REQUEST_CHANGES" });
     });
 
+    it.each(["real bytes", "a -diff attribute", "an outdated finding"])(
+      "neither picks nor counts a binary one, nor crowds out another finding's fix (%s)",
+      async (kind) => {
+        const generated = Object.fromEntries(
+          Array.from({ length: 30 }, (_, i) => [`src/g${i + 10}.generated.ts`, "before;\n"]),
+        );
+        const bytes = kind === "a -diff attribute" ? "" : "\0";
+        if (bytes === "") {
+          await git(work, "checkout", "--quiet", "main");
+          baseSha = await commit({ ".gitattributes": `${LOCK} -diff\n` }, "lockfiles as binary");
+          await git(work, "checkout", "--quiet", "feature");
+          await git(work, "rebase", "--quiet", "main");
+        }
+        headSha = await commit({ ...generated, [LOCK]: bytes + lockText(false) }, "regenerate");
+        const { h } = rechecking();
+        await run(h, 1, [noChecksum({ path: NESTED }), finding()]);
+        expect(h.findings.rows).toHaveLength(2);
+        if (kind === "an outdated finding") {
+          const ranged = manifestText("web").replace('"1.3.0"', '"^1.3.0"');
+          headSha = await commit({ [NESTED]: ranged }, "loosen the range");
+          await run(h, 2, [], still);
+          expect(h.findings.rows[0]).toMatchObject({ path: NESTED, status: "outdated" });
+        }
+        const large = "after;\n".repeat(600);
+        headSha = await commit(
+          {
+            ...Object.fromEntries(Object.keys(generated).map((path) => [path, large])),
+            [LOCK]: bytes + lockText(true),
+            "src/z.ts": "export const fix = 1;\n",
+          },
+          "fix in another file",
+        );
+        const second = await run(h, 3);
+        expect(second.manifest.recheck?.targets).toMatchObject([{ path: "src/total.ts" }]);
+        expect(promptOf(h, second)).toContain("diff --git a/src/z.ts");
+      },
+    );
+
     it("still holds approval for the lockfile's own note once it's closed", async () => {
       const { h } = rechecking();
       await run(h, 1, [noChecksum()]);

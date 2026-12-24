@@ -154,7 +154,8 @@ export const recheckEntrySchema = z.object({
   lockfiles: z.array(z.string()).optional(),
   /**
    * The diff of a changed lockfile it names isn't in the prompt (NIC-2271: past the budget, or
-   * unreadable), so it's left out of `related`: a "gone" verdict must name another fix file.
+   * unreadable), so it's left out of `related`: a "gone" verdict must name another fix file,
+   * unless the finding's own file changed and was reviewed.
    */
   lockfileUnread: z.boolean().optional(),
 });
@@ -424,6 +425,17 @@ async function lineStates(
 /** The paths `git diff --name-only -z` printed: without `-z`, git quotes some (NIC-1737). */
 function names(text: string): string[] {
   return text.split("\0").filter((name) => name !== "");
+}
+
+/** Those of `paths` changed in `range` that git doesn't take for binary. None if git fails. */
+async function textFiles(repo: Repo, range: string, paths: string[]): Promise<Set<string>> {
+  if (paths.length === 0) return new Set();
+  const only = paths.map((path) => `:(literal)${path}`);
+  const text = await repo
+    .git(["diff", "--numstat", "-z", "--no-renames", range, "--", ...only])
+    .catch(() => "");
+  // Each line is `added<TAB>removed<TAB>path`, with `-` for both counts of a binary file.
+  return new Set(names(text).flatMap((line) => /^\d+\t\d+\t(.+)$/s.exec(line)?.[1] ?? []));
 }
 
 /** A file's text at head, for its imports: undefined when it's missing or too large to read. */
@@ -1056,10 +1068,16 @@ async function checkedRecheckJob(input: {
   // The files the review skips. The first build comes before the plan, so it has none, and goes
   // by the planner's default lockfile names.
   const skipped = input.skipped ?? new Map<string, string>();
-  const isLockfile = (path: string) =>
+  // Not one git takes for binary, which the plan skips as that: the two builds must agree.
+  const textLockfiles =
     input.skipped === undefined
-      ? lockfilePath(path) !== undefined
-      : skipped.get(path) === "lockfile";
+      ? await textFiles(
+          repo,
+          `${input.baseSha}...${headSha}`,
+          [...(theirs ?? [])].filter((path) => lockfilePath(path) !== undefined),
+        )
+      : undefined;
+  const isLockfile = (path: string) => textLockfiles?.has(path) ?? skipped.get(path) === "lockfile";
   // A lockfile the PR changes that a finding names by its whole path (NIC-2271): no review reads
   // it, so its diff is shown here and counts as the fix. Never for a protected or
   // prompt-injection finding.
@@ -1455,15 +1473,11 @@ async function checkedRecheckJob(input: {
         "--",
         path,
       ]);
-      if (namedLockfile(path)) {
-        // Left out whole: too long for what's left, or no lines to read (git takes it for binary).
-        const tooLong = text.length > budget;
-        cut ||= tooLong;
-        if (tooLong || !/^@@ /m.test(text)) continue;
-      }
       if (text.length > budget) {
-        text = text.slice(0, budget);
         cut = true;
+        // A lockfile is shown whole or not at all.
+        if (namedLockfile(path)) continue;
+        text = text.slice(0, budget);
       }
       budget -= text.length;
       const sectionDiffs = read.get(section) ?? new Map<string, string>();
@@ -1745,10 +1759,8 @@ export function fixedByRecheck(
     // A claimed one whose own file changed since it was raised may close as an unclaimed one
     // would (`claimFixCounts` then needs its file read): a claim never makes closing harder.
     // An old-side one always does: its removed code being gone at head is no fix.
-    // So does one whose lockfile the recheck wasn't shown (NIC-2271): "gone" may rest on it.
     const needsName =
       isProtectedCategory(entry.ruleCategory) ||
-      entry.lockfileUnread === true ||
       (entry.fixClaimedAt !== undefined &&
         (entry.oldSide === true || entry.fromMergeBase === true || !ownFileChanged(entry)));
     if (needsName && !namesRelatedFile(verdict.reason, entry.related ?? [])) continue;
@@ -1850,7 +1862,6 @@ export function claimFixCounts(context: {
       !isProtectedCategory(entry.ruleCategory) &&
       entry.oldSide !== true &&
       entry.fromMergeBase !== true &&
-      entry.lockfileUnread !== true &&
       ownFileChanged(entry) &&
       read(entry, entry.path) &&
       counts(entry));
@@ -1990,9 +2001,17 @@ export function recheckOutcome(
     counts,
     namedFix,
   });
+  // The recheck wasn't shown the lockfile it names (NIC-2271), and "gone" may rest on it: the
+  // verdict names another fix file, unless the finding's own file changed and was reviewed.
+  const lockfileSettled = (entry: RecheckEntry, reason: string) =>
+    entry.lockfileUnread !== true ||
+    (ownFileChanged(entry) && reviewed.has(entry.path)) ||
+    namesRelatedFile(reason, entry.related ?? []);
   const fixes = fixedByRecheck({ targets }, verdicts, { reraised, open: context.open }).filter(
-    (fix) =>
-      fix.entry.fixClaimedAt === undefined ? counts(fix.entry) : claimCounts(fix.entry, fix.reason),
+    ({ entry, reason }) =>
+      entry.fixClaimedAt === undefined
+        ? counts(entry) && lockfileSettled(entry, reason)
+        : claimCounts(entry, reason),
   );
   // A claim settles, or is marked checked, on any verdict: its own file may be generated and
   // skipped, or on the old side. Closing keeps its stricter rules.
@@ -2089,7 +2108,7 @@ function goneButOpen(
     return { reason: "claim_unverifiable", detail: "history_unread" };
   }
   // The recheck wasn't shown the lockfile it names, which may well hold the fix (NIC-2271).
-  if (!named && entry.lockfileUnread === true) {
+  if (!named && entry.lockfileUnread === true && !ownFileChanged(entry)) {
     return { reason: "fix_not_reviewed", detail: "lockfile" };
   }
   if (!named) {

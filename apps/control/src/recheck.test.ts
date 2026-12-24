@@ -1237,33 +1237,33 @@ describe("a lockfile a finding names (NIC-2271)", () => {
     expect(built?.prompt).not.toContain(`diff --git a/${LOCK}`);
   });
 
-  it("stays open when it can't be read, or git takes it for binary", async () => {
-    for (const text of [null, `Binary files a/${LOCK} and b/${LOCK} differ\n`]) {
-      const built = await job([onManifest()], { [LOCK]: text });
-      expect(built?.targets[0]).toMatchObject({ related: [], lockfileUnread: true });
-      expect(outcome(built, `${LOCK} has the checksum.`).closed).toEqual([]);
-    }
+  it("stays open when it can't be read", async () => {
+    const built = await job([onManifest()], { [LOCK]: null });
+    expect(built?.targets[0]).toMatchObject({ related: [], lockfileUnread: true });
+    expect(outcome(built, `${LOCK} has the checksum.`).closed).toEqual([]);
   });
 
   it("closes on another named fix file when the lockfile's diff isn't shown", async () => {
-    const built = await job([onManifest()], {
-      [LOCK]: null,
-      [MANIFEST]: hunk(MANIFEST, "removed"),
-    });
-    const fixed = `${MANIFEST} no longer has the dependency.`;
-    expect(outcome(built, fixed, [MANIFEST]).closed).toEqual(["f1"]);
+    const config = "app.config.ts";
+    const built = await job([onManifest()], { [LOCK]: null, [config]: hunk(config, "removed") });
+    expect(outcome(built, `${config} no longer uses it.`).closed).toEqual(["f1"]);
+    expect(outcome(built, "It's gone.").closed).toEqual([]);
+    // Its own file reviewed, as on a full review, but not changed.
     expect(outcome(built, "It's gone.", [MANIFEST]).closed).toEqual([]);
   });
 
-  it("keeps a claim whose lockfile wasn't shown, though its own file changed", async () => {
-    const built = await job([onManifest({ fixClaimedAt: "2026-01-01T00:00:00.000Z" })], {
-      [LOCK]: null,
-      [MANIFEST]: hunk(MANIFEST, "touched"),
-    });
-    expect(outcome(built, "It's gone.", [MANIFEST])).toMatchObject({
-      closed: [],
-      settledClaims: [],
-    });
+  it("needs no name when the finding's own file changed and was reviewed", async () => {
+    const diffs = { [LOCK]: null, [MANIFEST]: hunk(MANIFEST, "removed") };
+    const removed = "The dependency on left-pad was removed.";
+    for (const claim of [{}, { fixClaimedAt: "2026-01-01T00:00:00.000Z" }]) {
+      const built = await job([onManifest(claim)], diffs);
+      expect(outcome(built, removed, [MANIFEST]).closed).toEqual(["f1"]);
+      expect(outcome(built, removed)).toEqual({
+        closed: [],
+        settledClaims: [],
+        blocker: { reason: "fix_not_reviewed" },
+      });
+    }
   });
 
   it("counts only a whole path, a lockfile skip, and a file the PR changes", async () => {
