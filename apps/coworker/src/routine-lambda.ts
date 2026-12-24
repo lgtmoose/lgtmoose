@@ -68,8 +68,8 @@ export interface RoutineDeps extends DeployedDeps {
  * the kill switch and channel switches, Slack for the headers, and the turn queue. It reads the
  * database and chat secrets before it claims anything, so a secret it can't read or use throws
  * and claims nothing; the next minute's run tries again. A routine already claimed isn't run
- * twice. Before the routines, it wakes a worker when an approved write has stalled (NIC-2067,
- * `wakeForStalledActions`). A pass in which any run couldn't start throws after the others have started, so the
+ * twice. Before the routines, it wakes a worker when a crashed worker left an approved write
+ * or a person who hasn't been told (NIC-2067, NIC-2248, `wakeForLeftWork`). A pass in which any run couldn't start throws after the others have started, so the
  * function's error alarm fires. After the routines, it sends ambient follow-ups (NIC-1982,
  * `sendFollowUps`); one that fails is logged and never fails the pass. Each run opens and closes its own pool.
  */
@@ -107,7 +107,7 @@ export function createRoutineHandler(deps: RoutineDeps) {
       // Whether a turn's largest cost no longer fits under the month's cap, so it would be refused.
       const monthSpent = async () =>
         (await readMonthSpend(pool)) + config.caps.maxCostUsd > config.monthlyCapUsd;
-      await wakeForStalledActions(pool, deps);
+      await wakeForLeftWork(pool, queue, deps);
       const result = await startDueRoutines({
         store: createRoutineStore(pool),
         spend: (routineId) => readRoutineSpend(pool, routineId),
@@ -205,15 +205,28 @@ export function createRoutineHandler(deps: RoutineDeps) {
 }
 
 /**
- * Wakes a worker when an approved write waits and nothing else would run it (NIC-2067): the worker
- * that had claimed the write before it died. A failure is logged and the next minute's pass tries
- * again, so it never keeps the routines from running.
+ * Wakes a worker for what a crashed one left and nothing else would pick up:
+ * - An approved write it had claimed (NIC-2067).
+ * - A turn it crashed on for the last time (`untold`, NIC-2248). On AWS that turn has no wake-up
+ *   left, and its asker is told only once a worker looks at the queue. A turn with attempts left is
+ *   retried by its own wake-up, so retries stay as far apart as SQS sends it again.
+ *
+ * A failure is logged and the next minute's pass
+ * tries again, so it never keeps the routines from running.
  */
-async function wakeForStalledActions(pool: pg.Pool, deps: RoutineDeps): Promise<void> {
+async function wakeForLeftWork(
+  pool: pg.Pool,
+  queue: Pick<ReturnType<typeof createTurnQueue>, "untold">,
+  deps: RoutineDeps,
+): Promise<void> {
   try {
-    if (await createActionRuns(pool).stalled(deps.now())) await deps.wake();
+    const [stalled, untold] = await Promise.all([
+      createActionRuns(pool).stalled(deps.now()),
+      queue.untold(),
+    ]);
+    if (stalled || untold) await deps.wake();
   } catch (error) {
-    console.error("coworker: couldn't check for stalled approved writes", errorText(error));
+    console.error("coworker: couldn't check for work a crashed worker left", errorText(error));
   }
 }
 

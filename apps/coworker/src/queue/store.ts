@@ -289,6 +289,21 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
       );
       return Number(rows[0]?.startable ?? 0);
     },
+
+    /**
+     * Whether a turn's worker crashed on its last attempt and its asker hasn't been told (NIC-2248):
+     * the next look for turns marks it failed and returns it in `crashed`.
+     */
+    async untold(): Promise<boolean> {
+      const { rows } = await pool.query<{ untold: boolean }>(
+        `select exists (
+           select 1 from coworker_turn_jobs
+           where state = 'running' and lease_until <= now() and attempts >= $1::integer
+         ) as untold`,
+        [options.maxAttempts],
+      );
+      return rows[0]?.untold === true;
+    },
   };
 
   /** Ends or requeues the turns whose lease ran out, and returns those out of attempts. */
