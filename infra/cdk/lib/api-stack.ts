@@ -22,6 +22,11 @@ export const MAX_JOB_ATTEMPTS = 5;
 /** Longest a consumer may hold a job before SQS makes it visible again. */
 export const JOB_VISIBILITY_TIMEOUT = Duration.minutes(5);
 
+/** `AUTO_REVIEW_BOTS` for the gateway and the reconciler, only when bots are listed. */
+export function autoReviewBotsEnv(bots: readonly string[] = []): Record<string, string> {
+  return bots.length === 0 ? {} : { AUTO_REVIEW_BOTS: bots.join(",") };
+}
+
 export interface ApiStackProps extends StackProps {
   /** Reported by the gateway's health route. */
   version: string;
@@ -36,6 +41,8 @@ export interface ApiStackProps extends StackProps {
    * gateway so new Cloud installations can onboard without a static org allowlist.
    */
   multiTenant?: boolean;
+  /** The deploy config's `autoReviewBots`: bots whose PRs start reviews. None when left out. */
+  autoReviewBots?: readonly string[];
   /** Override the gateway Lambda handler entry or prebuilt `Code` asset. */
   gatewayHandler?: LambdaEntry;
   /** Steady-state requests per second the API accepts before returning 429. */
@@ -115,6 +122,7 @@ export class ApiStack extends Stack {
         GITHUB_WEBHOOK_SECRET_ID: secretId(webhookSecret),
         // Org names can't contain commas (the config schema allows letters, digits and hyphens).
         ALLOWED_ORGS: props.allowedOrgs.join(","),
+        ...autoReviewBotsEnv(props.autoReviewBots),
         ...(multiTenant ? { MULTI_TENANT: "true" } : {}),
       },
       logGroup: new LogGroup(this, "GatewayLogs", {

@@ -9,6 +9,7 @@ import {
 } from "yaml";
 import { z } from "zod";
 import { repoBudgetsSchema } from "./budgets.js";
+import { BOT_LOGIN } from "./contributors.js";
 import { GITHUB_LOGIN } from "./deploy.js";
 import { ConfigError, formatPath } from "./errors.js";
 import {
@@ -269,14 +270,7 @@ export const repoConfigSchema = z
             "With trigger: label, remove the label when its review starts, so the author adds it again for the next round.",
           ),
         trusted_bots: z
-          .array(
-            z
-              .string()
-              .regex(
-                /^[A-Za-z0-9][A-Za-z0-9-]*\[bot\]$/,
-                "trusted_bots are bot logins, like claude[bot]",
-              ),
-          )
+          .array(z.string().regex(BOT_LOGIN, "trusted_bots are bot logins, like claude[bot]"))
           .max(20)
           .default([])
           .describe(

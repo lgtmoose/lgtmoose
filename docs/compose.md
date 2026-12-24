@@ -286,7 +286,9 @@ config, in `deploy/compose`:
 
 1. Run the egress-hosts command from [Setting it up](#setting-it-up), step 3, again.
 2. If its list differs, update `LGTMOOSE_EGRESS_HOSTS` in `.env`.
-3. Recreate the runner and the egress proxy:
+3. If you changed `autoReviewBots`, set `AUTO_REVIEW_BOTS` in `.env` to the same logins, separated
+   by commas, and add `gateway` to the end of the next command.
+4. Recreate the runner and the egress proxy:
 
    ```bash
    docker compose up -d --no-deps --force-recreate runner egress-proxy

@@ -103,7 +103,7 @@ import {
   verifyPlanNotMade,
   type VerifyPlanJob,
 } from "./verify-plan.js";
-import { reviewGate, waitingCheckRun } from "./trigger.js";
+import { reviewGate, waitingCheckRun, type GateDecision } from "./trigger.js";
 import {
   checksGate,
   checksState,
@@ -1010,6 +1010,20 @@ async function slugOf(github: { slug?: () => Promise<string> }): Promise<string 
 }
 
 /**
+ * Whether LGTMoose's own bot caused this run, so it never answers itself (NIC-2117). The config
+ * refuses its usual names, but the App may have another one, and the gateway, which holds no App
+ * key, can't tell. When the slug can't be read, this throws: the run fails rather than guess.
+ */
+async function fromOwnBot(
+  github: { slug?: () => Promise<string> },
+  job: Pick<WorkflowJob, "actor" | "botActor" | "requested">,
+): Promise<boolean> {
+  if (job.botActor !== true || job.requested !== undefined) return false;
+  const slug = await github.slug?.();
+  return slug !== undefined && job.actor?.toLowerCase() === `${slug}[bot]`.toLowerCase();
+}
+
+/**
  * The handle a check run or the summary names when it says how to use a command (NIC-1119): the
  * App's slug, or the deployment's first alias when the slug can't be read. Undefined when there's
  * neither, and then no handle is named rather than a guessed `@lgtmoose`.
@@ -1455,7 +1469,9 @@ async function triggered(
     }
   }
   const labels = { labels: pr.labels ?? [] };
-  let gate = reviewGate(config.review, job, labels, reviewedBefore, automaticReviews);
+  let gate: GateDecision = (await fromOwnBot(github, job))
+    ? { review: false, reason: "LGTMoose's own bot", waiting: false }
+    : reviewGate(config.review, job, labels, reviewedBefore, automaticReviews);
   // Labels a push carried from the runs it superseded (NIC-1204), newest first: if the push's
   // own trigger turns it away, it's the first of them whose label run's gate lets it through,
   // with a label run's gate and nothing more. The label must still be on the PR (taking it off

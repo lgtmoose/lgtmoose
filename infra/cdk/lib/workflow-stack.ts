@@ -70,6 +70,7 @@ import {
 import { HANDOFF_PREFIX, PERSON_REFRESH_PREFIX, TENANT_PREFIX } from "@lgtmoose/pipeline";
 import { ORIGIN_PARAMETER_NAME } from "./dashboard-stack.js";
 import { resolveLogRetention } from "./data-stack.js";
+import { autoReviewBotsEnv } from "./api-stack.js";
 import { checkEnvironmentSize, lgtmooseFunction, type LambdaEntry } from "./lambda.js";
 import type { Profile } from "./network-stack.js";
 import { bedrockProfiles, bedrockStatements, modelCheckStatements } from "./bedrock.js";
@@ -202,6 +203,8 @@ export interface WorkflowStackProps extends StackProps {
   deadLetterQueue: IQueue;
   /** GitHub orgs or users whose repositories may be reviewed (the reconciler checks these). */
   allowedOrgs: readonly string[];
+  /** The deploy config's `autoReviewBots`: bots whose PRs the reconciler looks after too. */
+  autoReviewBots?: readonly string[];
   /** Minutes between reconciler runs. */
   reconcileIntervalMinutes: number;
   /** Hours back the reconciler queues reviews for. */
@@ -1404,6 +1407,7 @@ export class WorkflowStack extends Stack {
         DATABASE_NAME: props.databaseName,
         GITHUB_APP_SECRET_ARN: secretId(props.githubAppSecret),
         ALLOWED_ORGS: props.allowedOrgs.join(","),
+        ...autoReviewBotsEnv(props.autoReviewBots),
         ...(multiTenant ? { MULTI_TENANT: "true" } : {}),
         LGTMOOSE_SHADOW: String(props.shadow),
         RECONCILE_LOOKBACK_HOURS: String(props.reconcileLookbackHours),

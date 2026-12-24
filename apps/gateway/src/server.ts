@@ -5,7 +5,7 @@ import pg from "pg";
 import { createCloudAbuseGuard, readCloudAbuseGuardConfig } from "./abuse-guard.js";
 import { envWebhookSecret, logJobQueue, postgresJobQueue } from "./adapters/local.js";
 import { createApp } from "./app.js";
-import { parseAllowedOrgs, requiredEnv } from "./env.js";
+import { parseAllowedOrgs, parseList, requiredEnv } from "./env.js";
 import type { JobQueue } from "./ports.js";
 
 /** The job queue the docker compose runner reads (`JOBS_QUEUE` in @lgtmoose/control). */
@@ -20,6 +20,8 @@ const JOBS_QUEUE = "jobs";
  * GITHUB_WEBHOOK_SECRET: the App's webhook secret (required).
  * ALLOWED_ORGS: comma-separated GitHub orgs or users whose repositories may be reviewed
  * (required).
+ * AUTO_REVIEW_BOTS: comma-separated bot logins whose PRs are reviewed automatically (the deploy
+ * config's `autoReviewBots`; none by default).
  * DATABASE_URL: the Postgres the docker compose runner reads jobs from. Unset, jobs are only
  * logged, for pointing a local server at real deliveries. In compose it's a database role that
  * may only add to the job queue (deploy/compose): the internet-facing gateway can't read reviews.
@@ -74,6 +76,7 @@ const app = createApp(
     secrets: envWebhookSecret("GITHUB_WEBHOOK_SECRET"),
     queue,
     allowedOrgs,
+    autoReviewBots: parseList(process.env.AUTO_REVIEW_BOTS),
     ...(cloudInstallations ? { cloudInstallations: true } : {}),
     ...(abuseGuard === undefined ? {} : { abuseGuard }),
     log: (message, fields) => {

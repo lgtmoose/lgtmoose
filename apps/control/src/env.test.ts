@@ -260,6 +260,13 @@ describe("readReconcileEnv", () => {
     });
   });
 
+  it("reads the bots whose PRs are reviewed automatically (NIC-2117)", () => {
+    expect(readReconcileEnv({ ...env, AUTO_REVIEW_BOTS: "a[bot],b[bot]" })).toMatchObject({
+      autoReviewBots: ["a[bot]", "b[bot]"],
+    });
+    expect(readReconcileEnv({ ...env, AUTO_REVIEW_BOTS: "" })).not.toHaveProperty("autoReviewBots");
+  });
+
   it("names missing variables, and an allowed-orgs list with no org in it", () => {
     expect(readReconcileEnv({ ...env, JOB_QUEUE_URL: "" })).toEqual({
       missing: ["JOB_QUEUE_URL"],

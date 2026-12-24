@@ -378,6 +378,7 @@ async function main(): Promise<void> {
       ) => sender.sendWith(job, options),
     },
     allowedOrgs: config.allowedOrgs,
+    autoReviewBots: config.autoReviewBots,
     shadow: values.shadow,
     lookbackMs: values.reconcileLookbackHours * 3_600_000,
     log,

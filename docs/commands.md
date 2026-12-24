@@ -105,7 +105,30 @@ review:
 - **`trigger: command`**: only `@lgtmoose review` (or `full review`) starts one.
 - **`on_push: manual`**: the first review runs as the trigger says; after it, a push waits until the label is added again or someone comments `@lgtmoose review`.
 - **`auto_pause_after`**: after this many automatic reviews of one pull request (1 to 50), later pushes wait. A review that failed, or one a spend cap stopped, does not count, nor does a run that reviews no code (one that only rechecks fix claims, decides again after an override or a verify run, or answers a reply or an `explain` on a commit already reviewed with no files left to review). Reviews that already ran count, so a pull request already past the limit waits on its next push. Unset, they never pause this way. `@lgtmoose review`, `full review` and `resume` start the count over; an `override` doesn't. The review someone asked for does not count, including the run that starts once its checks pass. A later push does. The waiting check run says how many ran and how to continue.
-- **`trusted_bots`**: bots are ignored, except the logins listed here adding the label or commenting `@lgtmoose review` on its own line. That's all a trusted bot can do: no other command, not `full review`, and no reply to it. LGTMoose's own bot never counts. A bot's pushes and opened PRs still start nothing. While another job waits in the pooled priority queue for the same commit, a trusted bot's label starts nothing at once: if that job doesn't review the commit, the reconciler queues the label's review on its next run (every `reconcileIntervalMinutes`, 30 by default), while the label is still on the PR.
+- **`trusted_bots`**: bots are ignored, except the logins listed here adding the label or commenting `@lgtmoose review` on its own line. That's all a trusted bot can do: no other command, not `full review`, and no reply to it. LGTMoose's own bot never counts. A trusted bot's pushes and opened PRs start nothing, unless the deployment lists the bot in [`autoReviewBots`](#reviewing-bots-prs-automatically). While another job waits in the pooled priority queue for the same commit, a trusted bot's label starts nothing at once: if that job doesn't review the commit, the reconciler queues the label's review on its next run (every `reconcileIntervalMinutes`, 30 by default), while the label is still on the PR.
+
+#### Reviewing bots' PRs automatically
+
+A PR a bot opens, marks ready or pushes to starts no review by default. To review a coding agent's PRs without anyone asking, list its login in `autoReviewBots` in `lgtmoose.config.ts` and deploy (under docker compose, set `AUTO_REVIEW_BOTS` in `.env` too, as in [Applying a config change](compose.md#applying-a-config-change)):
+
+```ts
+autoReviewBots: ["claude[bot]"],
+```
+
+- **What counts:** the listed bot opening, reopening, marking ready or pushing to a PR, on its own PR or anyone's. The login must match exactly, ignoring case, and GitHub must say the account is a bot, so a person can't pass as one. LGTMoose's own bot never counts, and the config refuses any login with `lgtmoose` in it.
+- **Who sent it decides, not who opened the PR.** A person's push to a bot's PR starts a review, listed or not. A push from a bot that isn't listed starts none at once, but on a person's or a listed bot's PR the reconciler queues a review of it on its next run, as a missed push.
+- **What the bot doesn't get:** commands, overrides, declining findings, or lifting a spend cap. `trusted_bots` still decides whether its label or `@lgtmoose review` counts.
+- **What still decides:** each repository's `review` settings, drafts, `skip-lgtmoose`, a paused PR, spend caps and the [access policy](access.md). With `trigger: label`, a listed bot's push to a PR that carries the label is reviewed, whoever added the label.
+- **When you first list a bot,** the reconciler queues a review for each open PR of its that was updated in the last `reconcileLookbackHours` (24 by default) and whose newest commit has had no run. Older ones wait for their next push.
+- **On LGTMoose Cloud,** whoever runs the deployment sets the list, and it applies to every tenant. A tenant can't change it, but `trigger: label` or `command` in a repository turns automatic reviews off there.
+
+**Set `review.auto_pause_after` in those repositories.** A bot may answer every review with a push, which starts the next review. These stop that:
+
+- **`auto_pause_after`** stops it for that PR after so many reviews, until someone comments `@lgtmoose review` or `resume`. It holds only pushes: opening, reopening or marking ready a PR whose newest commit has no review still starts one. A bot that's also in `trusted_bots` can start the count over by commenting `@lgtmoose review`, so don't list a bot in both unless you mean that.
+- **`budgets.perPullRequest`** stops it for the rest of the UTC day.
+- **The monthly budgets** (and a Cloud tenant's own) stop it only by stopping everyone's reviews there.
+
+Waiting for CI and `reviewDebounceSeconds` only slow it down. There's no cap per author.
 
 A review someone asked for is carried across pushes. When a push stops the run of `@lgtmoose review`, `full review` or a label someone added before that run finishes (even before it started, while it waits for CI, or while it waits in the pooled priority queue), or when that run ended because it found the push's commit on GitHub before LGTMoose handled the push (within the last hour), the push's own run reviews as asked, on the new commit:
 
@@ -204,7 +227,7 @@ A large pull request that also matches `gate.human_approval` waits for its full 
 
 Opening a draft, pushing to it, labelling it or its CI finishing starts nothing. Comments do: every command and reply works as on any other PR, with the same access checks, so `@lgtmoose review` reviews a draft. It reviews the newest commit when it starts, unless it only rechecks a commit that was already reviewed. A review that waits for CI starts once CI passes. A push during a review or its wait isn't reviewed: ask again.
 
-LGTMoose never approves a draft. A clean review is a COMMENT, and the check waits. When the PR is marked ready, a commit that was already reviewed has its decision made again, without a new review and also while the PR is paused; any other gets its normal review. If GitHub's webhook is lost, or the PR is marked ready just as a review posts, the reconciler does it on its next run, and also when a bot marks the PR ready, since LGTMoose ignores a bot's events. After a force-push back to an earlier commit it reviewed, comment `@lgtmoose full review` instead. An approval given before a PR was turned into a draft isn't withdrawn.
+LGTMoose never approves a draft. A clean review is a COMMENT, and the check waits. When the PR is marked ready, a commit that was already reviewed has its decision made again, without a new review and also while the PR is paused; any other gets its normal review. If GitHub's webhook is lost, or the PR is marked ready just as a review posts, the reconciler does it on its next run, and also when a bot marks the PR ready, since LGTMoose ignores the events of a bot that isn't in `autoReviewBots`. After a force-push back to an earlier commit it reviewed, comment `@lgtmoose full review` instead. An approval given before a PR was turned into a draft isn't withdrawn.
 
 ### Our request for changes after a comment
 
