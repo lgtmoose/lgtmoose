@@ -416,6 +416,50 @@ describe("drizzleConversationStore", () => {
     expect(rows.find((row) => row.id === stale)).toMatchObject({ blocker: null });
   });
 
+  // NIC-2273: the author's resolved thread, claimed once per head.
+  it("claims a finding fixed, once until a recheck settles it, and not again at that head", async () => {
+    const id = await pull(2273);
+    const head = "c".repeat(40);
+    const open = await finding(id, 2301);
+    const row = async () =>
+      (await db.select().from(findings).where(eq(findings.id, open)))[0] ?? expect.fail();
+    const claim = (at = head) => store.claimFix?.(open, "dev", at);
+
+    expect(await claim()).toBe(true);
+    const first = await row();
+    expect(first).toMatchObject({ status: "open", fixClaimedBy: "dev" });
+    // Resolved again before a recheck, or once one couldn't settle it: that claim stands.
+    await db.update(findings).set({ fixClaimCheckedSha: head }).where(eq(findings.id, open));
+    expect(await claim()).toBe(false);
+    expect(await row()).toMatchObject({
+      fixClaimedAt: first.fixClaimedAt,
+      fixClaimCheckedSha: head,
+    });
+    const events = await db.select().from(findingEvents).where(eq(findingEvents.findingId, open));
+    expect(events.map((event) => [event.type, event.actorLogin])).toEqual([["fix_claimed", "dev"]]);
+
+    // The recheck found it still there: not claimed again at this head, but after a push it is.
+    const settled = {
+      fixClaimedAt: null,
+      fixClaimedBy: null,
+      fixClaimCheckedSha: null,
+      blocker: "still_present",
+      blockerDetail: "recheck",
+      blockerSha: head,
+      blockerAt: new Date(Date.now() + 60_000),
+    };
+    await db.update(findings).set(settled).where(eq(findings.id, open));
+    expect(await claim()).toBe(false);
+    expect(await claim("d".repeat(40))).toBe(true);
+
+    // Found still there, but never claimed: a claim looks further than that check did.
+    const unclaimed = await finding(id, 2302);
+    await db.update(findings).set(settled).where(eq(findings.id, unclaimed));
+    expect(await store.claimFix?.(unclaimed, "dev", head)).toBe(true);
+    const closed = await finding(id, 2303, { status: "declined" });
+    expect(await store.claimFix?.(closed, "dev", head)).toBe(false);
+  });
+
   it("says whether a head was reviewed", async () => {
     const id = await pull(44);
     await db

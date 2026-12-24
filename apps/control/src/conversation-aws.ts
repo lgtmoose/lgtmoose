@@ -28,6 +28,7 @@ import {
   inArray,
   isNotNull,
   isNull,
+  lt,
   lte,
   ne,
   not,
@@ -513,6 +514,43 @@ export function drizzleConversationStore(
           githubCommentId: commentId,
         });
         return true;
+      });
+    },
+    async claimFix(findingId, login, headSha) {
+      return withTenant(db, tenantId, async (tx) => {
+        const [free] = await tx
+          .select({ id: findings.id })
+          .from(findings)
+          .where(
+            and(
+              eq(findings.tenantId, tenantId),
+              eq(findings.id, findingId),
+              isNull(findings.fixClaimedAt),
+              // Claimed before, and since then found still there at this head.
+              notExists(
+                tx
+                  .select({ one: sql`1` })
+                  .from(findingEvents)
+                  .where(
+                    and(
+                      eq(findingEvents.tenantId, tenantId),
+                      eq(findingEvents.findingId, findings.id),
+                      eq(findingEvents.type, "fix_claimed"),
+                      eq(findings.blocker, "still_present"),
+                      eq(findings.blockerSha, headSha),
+                      lt(findingEvents.createdAt, findings.blockerAt),
+                    ),
+                  ),
+              ),
+            ),
+          )
+          .for("update");
+        if (free === undefined) return false;
+        // The claim `findings ack` makes, its event included. Null when it can't take one.
+        const { rows } = (await tx.execute(
+          sql`select lgtmoose_claim_fix(${findingId}::uuid, ${login}) as at`,
+        )) as unknown as { rows: { at: unknown }[] };
+        return rows[0]?.at !== undefined && rows[0].at !== null;
       });
     },
     async heldDecline(findingId, blocker, headSha) {
