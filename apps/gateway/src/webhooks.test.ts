@@ -436,7 +436,7 @@ describe("POST /webhooks/github: ignored deliveries", () => {
       "unsupported actions",
       "pull_request",
       modified("pull_request.opened", (p) => (p.action = "edited")),
-      "unsupported action: pull_request.edited",
+      "edited without a new base",
     ],
     ["unsupported events", "push", '{"ref":"refs/heads/main"}', "unsupported event: push"],
   ];

@@ -473,6 +473,17 @@ describe("the access gate in the prepare step", () => {
       );
       expect(h.clones.count).toBe(0);
     }
+    // Unless the diff changed with the base since (NIC-2363): its check run asks for them.
+    const moved = harness({ lastReviewedSha: headSha });
+    moved.deps.runs.headReview = async () => ({
+      runId: "run-0",
+      complete: true,
+      baseSha: "9".repeat(40),
+    });
+    const full = job({ requested: "full_review", actor: "dev" });
+    await prepare(moved.withSpend(), full, EXECUTION, settings());
+    expect(moved.turnedAway).toEqual(["credentials_required"]);
+    expect(moved.checkRuns).toMatchObject([{ conclusion: "action_required" }]);
     // A notice that said the PR was reviewed on their credentials says this instead: they have
     // none stored now.
     const said = harness({

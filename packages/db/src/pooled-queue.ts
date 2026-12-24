@@ -1306,11 +1306,13 @@ export async function prHasInitialCompletedReview(
  * How much a queued job does for its head (NIC-2122, NIC-2124): 4 a full review, 3 a `review`
  * command, 2 only the decision again (`claimsOnly`: a `review` of a reviewed head, a verify
  * result), 1 an `override`'s (NIC-2196: any of those decides with it), 0 the rest (a plain push or
- * label, or replies). A job never replaces or cancels one for its head that does more.
+ * label, or replies). A base change is 3 (NIC-2363): it may review. A job never replaces or
+ * cancels one for its head that does more.
  */
 function jobRank(payload: SQL | typeof priorityReviewQueue.jobPayload): SQL<number> {
   return sql<number>`(case
     when ${payload}->>'requested' = 'full_review' or ${payload}->'fullForApproval' is not null then 4
+    when ${payload}->'baseChanged' is not null then 3
     when ${payload}->>'requested' = 'review' and ${payload}->'claimsOnly' is null then 3
     when ${payload}->'overrideDecision' is not null then 1
     when ${payload}->>'requested' = 'review' then 2
@@ -1788,6 +1790,16 @@ export async function listCanceledToClose(
   });
 }
 
+/** A head whose queue check run a run or a canceled entry leaves open. */
+export interface HeadLeft {
+  installationId: number;
+  repo: string;
+  pull: number;
+  headSha: string;
+  /** The run's, or the entry's, job was a base change's (NIC-2363). */
+  baseChanged?: true;
+}
+
 /**
  * The head an ended run (or an execution that never had one) was for, when the queue may have
  * left its check run open there (NIC-1758): the queue dispatched a review of the head, or
@@ -1799,7 +1811,7 @@ export async function headLeftByQueue(
   tenantId: string,
   ended: { runId: string } | { executionArn: string },
   now: Date = new Date(),
-): Promise<{ installationId: number; repo: string; pull: number; headSha: string } | undefined> {
+): Promise<HeadLeft | undefined> {
   assertTenantId(tenantId);
   const { executionArn, repo, number, headSha } = dispatchedExecutions;
   return withTenant(db, tenantId, async (tx) => {
@@ -1807,6 +1819,7 @@ export async function headLeftByQueue(
       .select({
         executionArn,
         status: priorityReviewQueue.status,
+        request: dispatchedExecutions.request,
         left: { installationId: priorityReviewQueue.installationId, repo, pull: number, headSha },
       })
       .from(dispatchedExecutions)
@@ -1831,7 +1844,9 @@ export async function headLeftByQueue(
       );
     const [entry] = entries;
     if (entry === undefined || entries.some(({ status }) => status === "queued")) return undefined;
-    const { left } = entry;
+    const request = entry.request as { baseChanged?: unknown } | null;
+    const left: HeadLeft =
+      request?.baseChanged === true ? { ...entry.left, baseChanged: true } : entry.left;
     const others = and(
       ne(executionArn, entry.executionArn),
       eq(repo, left.repo),

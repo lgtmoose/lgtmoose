@@ -181,6 +181,8 @@ export function waitingCheckRun(
   automaticReviews = 0,
   /** Automatic reviews are paused on the PR (`@<bot> pause`): the check run says that instead. */
   prPaused = false,
+  /** Whether adding the review label starts a review: not on a reviewed commit (NIC-2363). */
+  labelStarts = true,
 ): { conclusion: CheckConclusion; title: string; summary: string } | undefined {
   if (gate.check_run === "off") return undefined;
   // The handle that works here (NIC-1119); without one, name the command, not a guessed handle.
@@ -200,7 +202,7 @@ export function waitingCheckRun(
     };
   }
   const ways =
-    settings.trigger === "label"
+    settings.trigger === "label" && labelStarts
       ? `Add the ${midLine(settings.label)} label, or comment ${command}.`
       : `Comment ${command}.`;
   const what = reviewedBefore

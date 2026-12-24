@@ -35,7 +35,7 @@ import type { Poster, PullRef } from "@lgtmoose/poster";
 import { and, eq } from "drizzle-orm";
 import { endCheckRun, type CheckRunEnd } from "./check-run-lifecycle.js";
 import type { DispatchStore, Executions, WorkflowInput } from "./dispatch.js";
-import { carriedOf, asksFor, type Carried } from "./job.js";
+import { carriedOf, recordedRequest, type Carried } from "./job.js";
 import type { Db } from "./database.js";
 import type { EndedRun, RunStore } from "./ports.js";
 import { emitQueueWaitMetric, emitSchedulerTickMetrics } from "./scheduler-metrics.js";
@@ -616,7 +616,14 @@ async function closeCanceledCheckRunsForTenant(
   for (const row of await listCanceledToClose(deps.db, tenantId, now)) {
     if (signal.aborted) break;
     const { installationId, repo, prNumber: pull, headSha } = row;
-    const left = async () => ({ installationId, repo, pull, headSha });
+    const baseChanged = row.jobPayload.baseChanged === true;
+    const left = async () => ({
+      installationId,
+      repo,
+      pull,
+      headSha,
+      ...(baseChanged ? { baseChanged } : {}),
+    });
     // It never had an execution: this only names it in the log.
     const ended = { executionArn: `queue-entry:${row.id}` };
     const closing = closeQueued(deps, left, ended, "canceled", signal);
@@ -695,7 +702,9 @@ async function closeNotStarted(deps: RefreshQueueDeps, tenantId: string, executi
   await closeQueued(deps, left, { executionArn }, "failed");
 }
 
-/** Closes the queue's check run on a head no run will close it on (`endCheckRun`). */
+/**
+ * Closes the queue's check run on a head no run will close it on (`endCheckRun`).
+ */
 function closeQueued(
   deps: RefreshQueueDeps,
   headLeft: NonNullable<RunStore["headLeftByQueue"]>,
@@ -729,7 +738,6 @@ async function dispatchDrainedEntry(
   const entry = { ...item.entry, checkRunId: await storedCheckRun(deps, tenantId, item.entry) };
   const { workflowInput, executionName, eventAt } = parseStoredPayload(entry.jobPayload);
   const executionArn = deps.executions.arnOf(executionName);
-  const request = carriedOf(workflowInput);
   let recorded = false;
   try {
     await store.record(entry.repo, entry.prNumber, {
@@ -739,7 +747,7 @@ async function dispatchDrainedEntry(
       poolReservedUnits: reservedUnits,
       poolOverageUnits: overageReservedUnits,
       poolBillingPeriod: billingPeriod,
-      ...(asksFor(request) ? { request } : {}),
+      ...recordedRequest(workflowInput),
     });
     recorded = true;
     // Before the start (NIC-1760): after it, this could undo the run's takeover of the check run,

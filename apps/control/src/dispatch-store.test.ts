@@ -462,6 +462,20 @@ describe("the wait for CI (NIC-1078)", () => {
     ]);
   });
 
+  it("keeps a base change with the wait, and past a second request (NIC-2363)", async () => {
+    await store.advance("acme/shop", 2363, T1, false);
+    const based: Carried = { labels: [], baseChanged: true };
+    await waits.wait("acme/shop", 2363, A, "pending", T1, based);
+    expect((await waits.get("acme/shop", 2363))?.request).toEqual(based);
+    const label: Carried = { labels: [{ label: "bug", actor: "dev" }] };
+    await waits.wait("acme/shop", 2363, A, "pending", T2, label);
+    expect((await waits.get("acme/shop", 2363))?.request).toEqual({ ...label, baseChanged: true });
+    // The reconciler resumes it on a reviewed head too.
+    const seen = await drizzleReconcileStore(db).checksWaits?.("acme/shop");
+    expect(seen?.get(2363)).toMatchObject({ full: true });
+    await waits.clear("acme/shop", 2363);
+  });
+
   it("keeps the approval gate's full review with the wait, and past a second request (NIC-1684)", async () => {
     await store.advance("acme/shop", 176, T1, false);
     const gated: Carried = { labels: [], fullForApproval: true };

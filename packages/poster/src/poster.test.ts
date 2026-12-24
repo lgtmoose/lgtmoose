@@ -608,6 +608,26 @@ describe("GitHubPoster", () => {
       });
     });
 
+    it.each([
+      ["success", "action_required"],
+      ["neutral", "action_required"],
+      ["failure", "failure"],
+    ] as const)(
+      "after the diff changed, an earlier %s leaves the commit at %s (NIC-2363)",
+      async (conclusion, shown) => {
+        const { api, poster: p } = live();
+        await p.completeCheckRun(PULL, { ...decided, conclusion });
+        await p.startCheckRun(PULL, { ...start, externalId: "run-2" });
+        await p.closeCheckRun(PULL, { ...close, externalId: "run-2", diffChanged: true });
+        expect(api.runs[1]).toMatchObject({ status: "completed", conclusion: shown });
+        // Nor does one that ends before it can tell show the pass again, and none counts as done.
+        await p.startCheckRun(PULL, { ...start, externalId: "run-3" });
+        await p.closeCheckRun(PULL, { ...close, externalId: "run-3" });
+        expect(api.runs[2]).toMatchObject({ status: "completed", conclusion: shown });
+        expect(await p.checkRunsOn(PULL, sha)).toMatchObject([{ externalId: "run-1" }]);
+      },
+    );
+
     it("leaves a completed run as it is when started again", async () => {
       const { api, poster: p } = live();
       await p.startCheckRun(PULL, start);
@@ -1027,6 +1047,15 @@ describe("GitHubPoster", () => {
           },
         ]),
       );
+    });
+
+    it("says so when the diff changed with its base (NIC-2363)", async () => {
+      const done = { status: 200, body: {} };
+      const { fake, p } = posterWith([{ status: 200, body: reviewsOf() }, done, done]);
+      expect(await p.dismissApprovals(PULL, 9, true)).toEqual([7, 1]);
+      expect(fake.calls[1]?.body).toMatchObject({
+        message: expect.stringContaining("diff changed with its base") as string,
+      });
     });
 
     it("sends nothing for approvals already dismissed, or a review that isn't listed", async () => {

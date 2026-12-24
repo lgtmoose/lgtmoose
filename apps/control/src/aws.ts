@@ -252,6 +252,25 @@ async function recordOnPr(
     .where(and(eq(pullRequests.tenantId, tenantId), eq(pullRequests.id, run.pullRequestId)));
 }
 
+/** Why a turned-away run may have left a check run of its own on its head. */
+const LEAVES_CHECK: ReadonlySet<string> = new Set([
+  "trigger",
+  "checks",
+  "spend_cap",
+  "size_limit",
+  "credentials_required",
+]);
+
+/** Whether the runs after a head's review, newest first, left it `unsettled` (`HeadReview`). */
+function leftUnsettled(later: readonly { status: string; turnedAway: string | null }[]): boolean {
+  for (const { status, turnedAway } of later) {
+    if (status === "succeeded" || status === "covered") return false;
+    if (status === "failed" || status === "superseded") return true;
+    if (status === "turned_away" && LEAVES_CHECK.has(turnedAway ?? "")) return true;
+  }
+  return false;
+}
+
 /** `review_runs` and `pull_requests` with drizzle. */
 export function drizzleRunStore(
   db: Db,
@@ -355,6 +374,11 @@ export function drizzleRunStore(
           );
         if (existing !== undefined) {
           const run = await record(tx, existing.id);
+          // It goes by the base as it is now.
+          await tx
+            .update(reviewRuns)
+            .set({ baseSha: input.baseSha })
+            .where(and(eq(reviewRuns.tenantId, tenantId), eq(reviewRuns.id, existing.id)));
           if (run !== undefined) return run;
         }
         // The PR's record, however an earlier job spelled the repo (NIC-2132): it keeps its spelling.
@@ -401,6 +425,7 @@ export function drizzleRunStore(
             tenantId,
             pullRequestId: pull.id,
             headSha: input.headSha,
+            baseSha: input.baseSha,
             // Until the prepare step has diffed the PR (see `setPlan`).
             kind: pull.lastReviewedSha === null ? "first" : "incremental",
             status: "running",
@@ -418,7 +443,12 @@ export function drizzleRunStore(
     async headReview(pullRequestId, headSha) {
       return withTenant(db, tenantId, async (tx) => {
         const [row] = await tx
-          .select({ id: reviewRuns.id, complete: reviewRuns.complete })
+          .select({
+            id: reviewRuns.id,
+            complete: reviewRuns.complete,
+            baseSha: reviewRuns.baseSha,
+            createdAt: reviewRuns.createdAt,
+          })
           .from(reviewRuns)
           .where(
             and(
@@ -432,7 +462,25 @@ export function drizzleRunStore(
           )
           .orderBy(desc(reviewRuns.createdAt))
           .limit(1);
-        return row === undefined ? undefined : { runId: row.id, complete: row.complete === true };
+        if (row === undefined) return undefined;
+        const later = await tx
+          .select({ status: reviewRuns.status, turnedAway: reviewRuns.turnedAway })
+          .from(reviewRuns)
+          .where(
+            and(
+              eq(reviewRuns.tenantId, tenantId),
+              eq(reviewRuns.pullRequestId, pullRequestId),
+              eq(reviewRuns.headSha, headSha),
+              gt(reviewRuns.createdAt, row.createdAt),
+            ),
+          )
+          .orderBy(desc(reviewRuns.createdAt));
+        return {
+          runId: row.id,
+          complete: row.complete === true,
+          ...(row.baseSha === null ? {} : { baseSha: row.baseSha }),
+          ...(leftUnsettled(later) ? { unsettled: true as const } : {}),
+        };
       });
     },
     async othersCounted(pullRequestId, headSha, shadow) {
@@ -440,14 +488,17 @@ export function drizzleRunStore(
         othersCountedAt(tx, tenantId, eq(reviewRuns.pullRequestId, pullRequestId), headSha, shadow),
       );
     },
-    async fullReviewAt(pullRequestId, headSha) {
+    async fullReviewsAt(pullRequestId, headSha) {
       return withTenant(db, tenantId, async (tx) => {
-        const [row] = await tx
-          .select({ id: reviewRuns.id })
+        const rows = await tx
+          .select({ runId: reviewRuns.id, baseSha: reviewRuns.baseSha })
           .from(reviewRuns)
           .where(and(completeFullReview(pullRequestId), eq(reviewRuns.headSha, headSha)))
-          .limit(1);
-        return row !== undefined;
+          .orderBy(desc(reviewRuns.createdAt));
+        return rows.map(({ runId, baseSha }) => ({
+          runId,
+          ...(baseSha === null ? {} : { baseSha }),
+        }));
       });
     },
     async lastFullReview(pullRequestId) {

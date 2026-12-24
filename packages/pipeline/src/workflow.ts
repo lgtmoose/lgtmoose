@@ -102,6 +102,11 @@ export function runKeys(runId: string, tenantId?: string) {
      * failure path included, can complete it.
      */
     checkRun: `${root}check-run.json`,
+    /**
+     * Written once the run found the PR's diff the same as at its head's earlier result
+     * (NIC-2363): a check run that this run ends without a decision may show that result again.
+     */
+    sameDiff: `${root}same-diff.json`,
     batchInput: (index: number) => `${batch(index)}input.json`,
     batchUrls: (index: number) => `${batch(index)}urls.json`,
     batchOutput: (index: number) => `${batch(index)}output.json`,

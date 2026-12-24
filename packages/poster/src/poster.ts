@@ -117,9 +117,14 @@ export interface Poster {
   /**
    * Dismisses our standing approvals (NIC-2000), for a run that leaves the approval to a person
    * (`gate.human_approval`): every review of the App's own in APPROVED state posted before
-   * `supersededBy`, our review that says so. Otherwise as `dismissChangesRequested`.
+   * `supersededBy`, our review that says so. Also for one that doesn't approve a diff that changed
+   * at the same commit (`diffChanged`, NIC-2363). Otherwise as `dismissChangesRequested`.
    */
-  dismissApprovals(pull: PullRef, supersededBy: number | undefined): Promise<number[]>;
+  dismissApprovals(
+    pull: PullRef,
+    supersededBy: number | undefined,
+    diffChanged?: boolean,
+  ): Promise<number[]>;
 }
 
 /**
@@ -323,6 +328,10 @@ export function changesRequestedBefore(
 export const APPROVAL_DISMISSAL_MESSAGE =
   "LGTMoose no longer approves this pull request: a person needs to approve it (`gate.human_approval`).";
 
+/** The same, when the base changed the diff since and the new review doesn't approve (NIC-2363). */
+export const DIFF_CHANGED_DISMISSAL_MESSAGE =
+  "This pull request's diff changed with its base since LGTMoose approved it, and the newer review doesn't approve.";
+
 /**
  * The IDs of our approvals to dismiss for `supersededBy` (see `Poster.dismissApprovals`), from the
  * PR's reviews oldest first: every one by `bot` before it that's still APPROVED, newest first, so
@@ -460,8 +469,13 @@ export class GitHubPoster implements Poster {
     return this.dismiss(pull, supersededBy, changesRequestedBefore, dismissalMessage);
   }
 
-  dismissApprovals(pull: PullRef, supersededBy: number | undefined): Promise<number[]> {
-    return this.dismiss(pull, supersededBy, approvalsBefore, () => APPROVAL_DISMISSAL_MESSAGE);
+  dismissApprovals(
+    pull: PullRef,
+    supersededBy: number | undefined,
+    diffChanged = false,
+  ): Promise<number[]> {
+    const message = diffChanged ? DIFF_CHANGED_DISMISSAL_MESSAGE : APPROVAL_DISMISSAL_MESSAGE;
+    return this.dismiss(pull, supersededBy, approvalsBefore, () => message);
   }
 
   /** Dismisses those of our reviews `pick` gives, with `message` (given `supersededBy`'s link). */
@@ -583,7 +597,7 @@ export class GitHubPoster implements Poster {
     // Another run's decision on the head, the newest (for a run whose review is out, only one from
     // a run newer than it); never a queued run the queue closed, nor a run closed here: it holds no
     // decision, and `gate.check_run` may have changed since.
-    const earlier = runs
+    const newest = runs
       .filter(
         (run) =>
           !isOpen(run) &&
@@ -594,7 +608,13 @@ export class GitHubPoster implements Poster {
           !run.external_id.startsWith(QUEUED_CHECK_EXTERNAL_ID_PREFIX),
       )
       .sort((a, b) => b.id - a.id)[0];
-    const marker = input.posted === true ? CLOSED_AS_POSTED_MARKER : CLOSED_CHECK_MARKER;
+    const passes = newest?.conclusion === "success" || newest?.conclusion === "neutral";
+    const earlier = input.diffChanged !== undefined && passes ? undefined : newest;
+    // A pass kept back for a changed diff is kept back by later closes too: this result is the one
+    // they show again. When it isn't known, a later run that finds the diff the same shows the pass.
+    const keptBack = input.diffChanged === true && passes;
+    const marker =
+      input.posted === true || keptBack ? CLOSED_AS_POSTED_MARKER : CLOSED_CHECK_MARKER;
     const fields =
       earlier === undefined
         ? {

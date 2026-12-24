@@ -43,6 +43,15 @@ describe("githubPullReader", () => {
     });
   });
 
+  it("reads the merge base of a base commit and a head (NIC-2363)", async () => {
+    const path = `/repos/acme/shop/compare/${SHA_B}...${SHA_A}?per_page=1`;
+    const sha = "c".repeat(40);
+    const reader = githubPullReader(fakeGet({ [path]: { merge_base_commit: { sha } } }).get);
+    expect(await reader.mergeBase?.(target, SHA_B, SHA_A)).toBe(sha);
+    await expect(reader.mergeBase?.(target, SHA_A, SHA_B)).rejects.toThrow("404");
+    await expect(reader.mergeBase?.(target, "main", SHA_A)).rejects.toThrow();
+  });
+
   it("reads the author's user ID, whether they're a bot, and whether the PR is from a fork (NIC-1230)", async () => {
     const pull = (user: object, head: object, baseRepo: object) =>
       githubPullReader(

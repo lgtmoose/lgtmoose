@@ -286,7 +286,7 @@ export interface ChecksWaitRow {
   state: string | undefined;
   /** It holds a `review` or `full review` someone asked for: resumed on a draft too (NIC-2113). */
   asked?: boolean;
-  /** It holds a full review (`waitsForFullReview`): resumed on a reviewed head too (NIC-1746). */
+  /** It holds a full review or a base change's (`waitsOnReviewedHead`): for a reviewed head too (NIC-1746). */
   full?: boolean;
 }
 
@@ -740,6 +740,20 @@ async function reconcilePull(
     // A shadow run's label was never on GitHub (NIC-1141): once live, it isn't put there.
     if (record.statusLabel !== undefined && record.reviewLive === true) {
       await resyncLabel(context, pull, record.statusLabel);
+    }
+    // A base change's review of this head waits for them too (NIC-2363).
+    if (
+      credentialsWait?.waitsFor === "review" &&
+      waitHead(credentialsWait) === pull.headSha &&
+      credentialsWait.authorId !== undefined &&
+      deps.credentials !== undefined
+    ) {
+      reviewWaits = true;
+      context.waiting.push({
+        context,
+        pull,
+        wait: { ...credentialsWait, authorId: credentialsWait.authorId },
+      });
     }
     if (checksWait?.full === true && checksWait.headSha === pull.headSha) {
       if (await queueChecks(context, pull, checksWait, MAX_WAIT_TIMEOUT_MS + deps.lookbackMs)) {

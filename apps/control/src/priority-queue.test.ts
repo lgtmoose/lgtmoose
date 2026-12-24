@@ -28,6 +28,7 @@ import { migrate } from "drizzle-orm/pglite/migrator";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { drizzleRunStore } from "./aws.js";
 import { drizzleConversationStore } from "./conversation-aws.js";
+import { endCheckRun } from "./check-run-lifecycle.js";
 import { drizzleChecksWaits, drizzleDispatchStore } from "./dispatch-aws.js";
 import { dispatch, type DispatchDeps, type DispatchJob } from "./dispatch.js";
 import {
@@ -408,7 +409,7 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
     await executions.stop(first.executionArn);
 
     const later = { kind: "pr_updated", eventAt: "2026-12-11T15:00:01Z" } as const;
-    expect(await dispatch(deps, { ...pushed, ...later, deliveryId: "p-2" })).toMatchObject({
+    expect(await dispatch(deps, { ...pushed, deliveryId: "p-2" })).toMatchObject({
       action: "duplicate",
     });
     const gated = { ...pushed, ...later, deliveryId: "gate-1", fullForApproval: true as const };
@@ -555,6 +556,40 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
       await drain();
       expect(ran()).toEqual([`full-${prNumber}`]);
       expect(started[0]?.input).toMatchObject({ requested: "full_review", actor: "bob" });
+    });
+
+    it.each([10, 0])(
+      "compares the base of a reviewed head, with %i units left (NIC-2363)",
+      async (units) => {
+        await capacity(units);
+        const eventAt = "2026-12-11T15:00:02Z";
+        await dispatch(deps, job("base", { baseChanged: true, eventAt }));
+        await capacity(10);
+        await drain();
+        expect(started).toMatchObject([{ input: { baseChanged: true } }]);
+        await deps.executions.stop(deps.executions.arnOf(started[0]!.name), "done");
+        // As does a push back to it, a later event.
+        await capacity(units);
+        await dispatch(deps, job("back", { eventAt: "2026-12-11T15:00:03Z" }));
+        await capacity(10);
+        await drain();
+        expect(started[1]).toMatchObject({ input: { baseChanged: true, headSha: head } });
+      },
+    );
+
+    // Its diff may be another: the head's review doesn't make it a duplicate (NIC-2363).
+    it.each(decisions)("reviews for a changed base when %s is queued", async (_, decision) => {
+      const edited = () => job("base", { baseChanged: true, eventAt: "2026-12-11T15:00:02Z" });
+      expect(await dispatch(deps, decision())).toMatchObject({ action: "queued" });
+      expect(await dispatch(deps, edited())).toMatchObject({ action: "queued" });
+      // One that only decides again after it doesn't take its place.
+      await dispatch(deps, { ...decision(), deliveryId: `later-${prNumber}` });
+      await capacity(10);
+      await drain();
+      expect(ran()).toContain(`base-${prNumber}`);
+      expect(started.map(({ input }) => input)).toContainEqual(
+        expect.objectContaining({ baseChanged: true, headSha: head }),
+      );
     });
 
     it.each(decisions)("runs the full review when %s starts at once", async (_, decision) => {
@@ -1340,17 +1375,29 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
         },
       );
 
-      it.each([
-        ["push to", () => push({ kind: "pr_opened", headSha: head })],
-        ["label on", () => ({ ...label(), headSha: head })],
-      ])("leaves that review queued for a %s its own commit (NIC-2199)", async (_, other) => {
+      it("leaves that review queued for a label on its own commit (NIC-2199)", async () => {
         const again = { requested: "review", claimsOnly: true, actor: "bob" } as const;
         await dispatch(deps, job("again", again));
         await daily(5);
-        expect(await dispatch(deps, other())).toMatchObject({ action: "duplicate" });
+        const other = { ...label(), headSha: head };
+        expect(await dispatch(deps, other)).toMatchObject({ action: "duplicate" });
         await daily(null);
         await drain();
         expect(ran()).toEqual([`again-${prNumber}`]);
+      });
+
+      it("decides again with a push to its own commit, in its place (NIC-2199)", async () => {
+        const again = { requested: "review", claimsOnly: true, actor: "bob" } as const;
+        await dispatch(deps, job("again", again));
+        await daily(5);
+        // It compares the base (NIC-2363), and decides again when the diff is the same.
+        const same = push({ kind: "pr_opened", headSha: head });
+        expect(await dispatch(deps, same)).toMatchObject({ action: "retried" });
+        await daily(null);
+        await drain();
+        expect(inputs()).toEqual([
+          expect.objectContaining({ baseChanged: true, claimsOnly: true, verifySettled: true }),
+        ]);
       });
 
       it.each([
@@ -1695,7 +1742,7 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
     });
     afterAll(clear);
 
-    const enqueue = (onPull = prNumber, lane = 3) =>
+    const enqueue = (onPull = prNumber, lane = 3, job: Partial<DispatchJob> = {}) =>
       withTenant(db as unknown as Database, TENANT_G, (tx) =>
         tx.insert(priorityReviewQueue).values({
           tenantId: TENANT_G,
@@ -1707,7 +1754,7 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
           actor: "alice",
           deliveryId: `e-${onPull}-${lane}`,
           jobPayload: {
-            ...makeJob({ prNumber: onPull, installationId: 668, headSha: sha }),
+            ...makeJob({ prNumber: onPull, installationId: 668, headSha: sha, ...job }),
             __executionName: `queued-${onPull}`,
           },
         }),
@@ -1826,6 +1873,22 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
       expect(github.runs).toMatchObject([DECIDED]);
     });
 
+    it("shows a canceled entry's commit's earlier pass, but not after a base change's (NIC-2363)", async () => {
+      for (const [job, conclusion] of [
+        [{}, "success"],
+        [{ baseChanged: true }, "action_required"],
+      ] as const) {
+        const github = liveGitHub();
+        await decide(github);
+        await enqueue(prNumber, 3, job);
+        await pass(github);
+        await cancel("pull_request_paused");
+        await pass(github);
+        expect(github.runs.at(-1)).toMatchObject({ status: "completed", conclusion });
+        await clear();
+      }
+    });
+
     it("leaves it to a queued review of the same commit on another PR", async () => {
       const github = liveGitHub();
       await enqueue();
@@ -1917,6 +1980,55 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
         ]);
       }
     });
+
+    it.each(["queued", "direct"])(
+      "keeps the pass back once a %s base change's run failed before it compared (NIC-2363)",
+      async (how) => {
+        // Other tests' commits end in PR numbers too.
+        sha = (how === "queued" ? "1" : "2").padStart(40, "b");
+        const github = liveGitHub();
+        await decide(github);
+        const closed = { status: "completed", conclusion: "action_required" };
+        const executions = makeExecutions();
+        let executionArn = `arn:base-${prNumber}`;
+        if (how === "queued") {
+          await enqueue(prNumber, 3, { baseChanged: true });
+          await pass(github, { slots: 20, executions: executions.executions });
+          executionArn = executions.executions.arnOf(`queued-${prNumber}`);
+        } else {
+          // It took the place of a plain entry, whose check run it closes.
+          await enqueue();
+          await pass(github);
+          await cancel(`superseded by ${sha}`);
+          await store.record("acme/app", prNumber, {
+            executionArn,
+            headSha: sha,
+            eventAt: now(),
+            request: { labels: [], baseChanged: true },
+          });
+        }
+        const ended = { executionArn };
+        expect(await runs.headLeftByQueue?.(ended)).toMatchObject({ baseChanged: true });
+        const deps = {
+          log: () => undefined,
+          store: { getText: async () => undefined },
+          runs,
+          github: async () => ({ poster: () => github.poster }),
+        };
+        expect(await endCheckRun(deps, ended, "failed")).toBe(true);
+        expect(github.runs.at(-1)).toMatchObject(closed);
+        await store.markStopped(executionArn);
+        // A plain entry canceled later repeats that.
+        const before = github.runs.length;
+        await enqueue(prNumber, 1);
+        await pass(github);
+        await cancel("pull_request_closed");
+        await pass(github);
+        expect(github.runs.length).toBeGreaterThan(before);
+        expect(github.runs.at(-1)).toMatchObject(closed);
+        await clear();
+      },
+    );
   });
 
   describe("an execution that fails before it has a run (NIC-2092)", () => {

@@ -226,6 +226,11 @@ export const reviewRuns = pgTable(
       .notNull()
       .references(() => pullRequests.id, { onDelete: "cascade" }),
     headSha: text("head_sha").notNull(),
+    /**
+     * The PR's base commit when the run started (NIC-2363): tells a later run at the same head
+     * whether the base changed since. Null for runs from before it was kept.
+     */
+    baseSha: text("base_sha"),
     fromSha: text("from_sha"),
     kind: runKind("kind").notNull(),
     status: runStatus("status").notNull().default("queued"),

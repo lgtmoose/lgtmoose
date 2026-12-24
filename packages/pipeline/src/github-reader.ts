@@ -124,6 +124,9 @@ const CHECK_RUN_PAGES = 3;
 /** A git ref (`GET /git/ref/heads/<branch>`): the commit it points at. */
 const refSchema = z.object({ object: z.object({ sha: SHA }) });
 
+/** Two commits compared (`GET /compare/<base>...<head>`): only their merge base. */
+const compareSchema = z.object({ merge_base_commit: z.object({ sha: SHA }) });
+
 /** One file from the contents API: base64 for a file, an array for a directory. */
 const contentsSchema = z.object({
   type: z.literal("file"),
@@ -375,6 +378,11 @@ export function githubPullReader(get: GitHubGet): PullReader {
       const file = contentsSchema.safeParse(reply);
       if (!file.success) return undefined;
       return Buffer.from(file.data.content, "base64").toString("utf8");
+    },
+    async mergeBase(target, baseSha, headSha) {
+      const [from, to] = [SHA.parse(baseSha), SHA.parse(headSha)];
+      return compareSchema.parse(await get(`${base(target)}/compare/${from}...${to}?per_page=1`))
+        .merge_base_commit.sha;
     },
     async branchTip(target, branch) {
       const encoded = branch.split("/").map(encodeURIComponent).join("/");

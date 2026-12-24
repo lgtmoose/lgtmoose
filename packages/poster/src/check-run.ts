@@ -109,6 +109,11 @@ export interface CloseCheckRunInput {
    * earlier result, and shown again by later closes. Only a newer run's result is shown instead.
    */
   posted?: boolean;
+  /**
+   * The PR's diff changed since the head's earlier result (NIC-2363): one that passes isn't shown
+   * again, by later closes either. `unknown` when the run didn't find out: not shown by this close.
+   */
+  diffChanged?: true | "unknown";
   /** Also closes the queue's check run on the head when it's still open: no run took it over. */
   queued?: boolean;
 }

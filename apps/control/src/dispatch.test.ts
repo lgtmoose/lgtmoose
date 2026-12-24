@@ -433,15 +433,16 @@ describe("dispatch", () => {
     expect(f.executions.has(nameOf(NEW, "d-ready"))).toBe(false);
   });
 
-  it("doesn't retry a head that a run reviewed, or one still running", async () => {
+  it("starts no review of a head that a run reviewed, or one still running", async () => {
     const f = fakeDeps();
     await dispatch(f.deps, job({ kind: "pr_opened", eventAt: T1, deliveryId: "d-open" }));
     await dispatch(f.deps, job({ kind: "pr_closed", eventAt: T2, deliveryId: "d-close" }));
     // An earlier reopen's retry posted the review for this head.
     f.reviewedHeads.add(NEW);
     const again = job({ kind: "pr_opened", eventAt: T3, deliveryId: "d-again" });
-    expect(await dispatch(f.deps, again)).toMatchObject({ action: "duplicate" });
-    expect(f.executions.size).toBe(1);
+    // Its run only reviews if the diff changed with the base while it was closed (NIC-2363).
+    expect(await dispatch(f.deps, again)).toMatchObject({ action: "retried" });
+    expect(must(f.executions.get(nameOf(NEW, "d-again"))).input.baseChanged).toBe(true);
     // A second job for a head whose execution still runs is a duplicate too.
     const g = fakeDeps();
     await dispatch(g.deps, job({ kind: "pr_opened", eventAt: T1, deliveryId: "d-open" }));
@@ -673,6 +674,146 @@ describe("dispatch: pause and requested reviews", () => {
     paused.pausedPrs.add("acme/shop#12");
     expect(await dispatch(paused.deps, gated)).toMatchObject({ action: "paused" });
     expect(paused.executions.size).toBe(0);
+  });
+
+  describe("a changed base (NIC-2363)", () => {
+    const edited = (overrides: Partial<DispatchJob> = {}) =>
+      job({ baseChanged: true, deliveryId: "edit-1", eventAt: T3, ...overrides });
+    const DECIDES = { requested: "review", claimsOnly: true, verifySettled: true };
+    const started = (f: ReturnType<typeof fakeDeps>, delivery: string) =>
+      must(f.executions.get(nameOf(NEW, delivery))).input;
+
+    it("starts a run of its own on a reviewed head, at once, and once per delivery", async () => {
+      const f = fakeDeps();
+      f.reviewedHeads.add(NEW);
+      expect(await dispatch(f.deps, edited())).toMatchObject({ action: "retried", stopped: [] });
+      expect(started(f, "edit-1")).toEqual({ ...edited(), debounceSeconds: 0 });
+      must(f.executions.get(nameOf(NEW, "edit-1"))).status = "SUCCEEDED";
+      expect(await dispatch(f.deps, edited())).toMatchObject({ action: "duplicate" });
+      expect(f.executions.size).toBe(1);
+    });
+
+    it("starts nothing on a head with no review, and doesn't make its push stale", async () => {
+      const f = fakeDeps();
+      expect(await dispatch(f.deps, edited())).toMatchObject({ action: "ignored" });
+      expect(f.executions.size).toBe(0);
+      expect(await dispatch(f.deps, job())).toMatchObject({ action: "started" });
+    });
+
+    it("follows a push on a paused and on a closed pull request", async () => {
+      const f = fakeDeps();
+      f.reviewedHeads.add(NEW);
+      f.pausedPrs.add("acme/shop#12");
+      expect(await dispatch(f.deps, edited())).toMatchObject({ action: "paused" });
+      const closed = fakeDeps();
+      closed.reviewedHeads.add(NEW);
+      await dispatch(closed.deps, job({ kind: "pr_closed", eventAt: T3 }));
+      expect(await dispatch(closed.deps, edited())).toMatchObject({ action: "stale" });
+      expect(closed.executions.size).toBe(0);
+    });
+
+    it("stops the run reviewing the head and carries on what it was asked for", async () => {
+      const f = fakeDeps();
+      const asked = job({ requested: "full_review", actor: "lead", deliveryId: "full-1" });
+      await dispatch(f.deps, asked);
+      const running = arn(nameOf(NEW, "full-1"));
+      f.runs.set(running, "running");
+      expect(await dispatch(f.deps, edited())).toMatchObject({ action: "retried" });
+      expect(f.status(nameOf(NEW, "full-1"))).toBe("ABORTED");
+      expect(f.runs.get(running)).toBe("superseded");
+      expect(started(f, "edit-1")).toMatchObject({
+        baseChanged: true,
+        requested: "full_review",
+        actor: "lead",
+      });
+    });
+
+    it("stops the run of the base change before it, and may only decide again", async () => {
+      const f = fakeDeps();
+      f.reviewedHeads.add(NEW);
+      await dispatch(f.deps, edited({ eventAt: T2 }));
+      f.runs.set(arn(nameOf(NEW, "edit-1")), "running");
+      await dispatch(f.deps, edited({ deliveryId: "edit-2" }));
+      expect(f.status(nameOf(NEW, "edit-1"))).toBe("ABORTED");
+      expect(started(f, "edit-2")).toMatchObject({ baseChanged: true, ...DECIDES });
+    });
+
+    describe("that no run compared", () => {
+      const reviewed = async () => {
+        const f = fakeDeps();
+        await dispatch(f.deps, job({ eventAt: T1, deliveryId: "push-1" }));
+        must(f.executions.get(nameOf(NEW))).status = "SUCCEEDED";
+        f.reviewedHeads.add(NEW);
+        return f;
+      };
+      const reopened = () => job({ kind: "pr_opened", eventAt: T3, deliveryId: "open-1" });
+
+      it("is compared when the PR is reopened, or a push goes back to the reviewed head", async () => {
+        const closed = await reviewed();
+        await dispatch(closed.deps, edited({ eventAt: T2 }));
+        await dispatch(closed.deps, job({ kind: "pr_closed", eventAt: T2, deliveryId: "close-1" }));
+        expect(closed.status(nameOf(NEW, "edit-1"))).toBe("ABORTED");
+        expect(await dispatch(closed.deps, reopened())).toMatchObject({ action: "retried" });
+        expect(started(closed, "open-1")).toMatchObject({ kind: "pr_opened", baseChanged: true });
+        const recorded = must(closed.recorded.get(arn(nameOf(NEW, "open-1"))));
+        expect(recorded.request).toEqual({ labels: [], baseChanged: true });
+
+        const pushed = await reviewed();
+        await dispatch(pushed.deps, job({ headSha: OLD, eventAt: T2, deliveryId: "push-2" }));
+        expect(
+          await dispatch(pushed.deps, edited({ headSha: OLD, eventAt: T2 })),
+        ).not.toMatchObject({ action: "stale" });
+        const back = job({ eventAt: T3, deliveryId: "push-3" });
+        expect(await dispatch(pushed.deps, back)).toMatchObject({ action: "retried" });
+        expect(started(pushed, "push-3")).toMatchObject({ baseChanged: true });
+      });
+
+      it("starts one run: not for a redelivery, nor while one for the head is going", async () => {
+        const f = await reviewed();
+        const again = job({ eventAt: T1, deliveryId: "push-1" });
+        expect(await dispatch(f.deps, again)).toMatchObject({ action: "duplicate" });
+        expect(f.executions.size).toBe(1);
+        await dispatch(f.deps, reopened());
+        expect(await dispatch(f.deps, reopened())).toMatchObject({ action: "duplicate" });
+        const push = job({ eventAt: "2026-11-14T00:00:04.000Z", deliveryId: "push-4" });
+        expect(await dispatch(f.deps, push)).toMatchObject({ action: "duplicate" });
+        expect(f.status(nameOf(NEW, "open-1"))).toBe("RUNNING");
+        expect(f.executions.size).toBe(2);
+      });
+
+      it("starts nothing on a paused PR", async () => {
+        const f = await reviewed();
+        f.pausedPrs.add("acme/shop#12");
+        expect(await dispatch(f.deps, reopened())).toMatchObject({ action: "paused" });
+        expect(f.executions.size).toBe(1);
+      });
+
+      it("takes the review whose author stored a credential, though the PR's time is the same", async () => {
+        const f = await reviewed();
+        for (const requested of [{}, { requested: "review" as const }]) {
+          const deliveryId = `stored-${Object.keys(requested).length}`;
+          const stored = job({
+            eventAt: T1,
+            credentialsAdded: true,
+            deliveryId,
+            ...requested,
+          });
+          expect(await dispatch(f.deps, stored)).toMatchObject({ action: "retried" });
+          expect(started(f, deliveryId)).toMatchObject({ baseChanged: true, ...requested });
+          must(f.executions.get(nameOf(NEW, deliveryId))).status = "SUCCEEDED";
+        }
+      });
+    });
+
+    it("leaves a run that only answers replies to answer them", async () => {
+      const f = fakeDeps();
+      f.reviewedHeads.add(NEW);
+      await dispatch(f.deps, job({ requested: "replies", deliveryId: "replies-1" }));
+      f.runs.set(arn(nameOf(NEW, "replies-1")), "conversation");
+      expect(await dispatch(f.deps, edited())).toMatchObject({ action: "retried" });
+      expect(f.status(nameOf(NEW, "replies-1"))).toBe("RUNNING");
+      expect(started(f, "edit-1").requested).toBeUndefined();
+    });
   });
 
   it("starts a claims-only recheck of a reviewed head, on a paused PR too (NIC-1206)", async () => {
@@ -1436,7 +1577,7 @@ describe("dispatch: a review someone asked for, carried across pushes (NIC-1204)
     expect(cleared).toEqual(["acme/shop#12"]);
   });
 
-  it("ends a wait on another head even when the push's own start is a duplicate", async () => {
+  it("ends a wait on another head when a push goes back to a reviewed one", async () => {
     // X was reviewed; a push to Y waits for CI with a plain review asked; a force-push back to X.
     const f = fakeDeps();
     await dispatch(f.deps, job({ headSha: NEW, eventAt: T1, deliveryId: "d-x" }));
@@ -1455,8 +1596,12 @@ describe("dispatch: a review someone asked for, carried across pushes (NIC-1204)
       },
     };
     const back = job({ headSha: NEW, eventAt: T3, deliveryId: "d-back" });
-    // X is reviewed: the plain review it carries is done, and nothing starts.
-    expect(await dispatch(f.deps, back)).toMatchObject({ action: "duplicate" });
+    // X is reviewed: its run does the plain review it carries only if the diff changed (NIC-2363).
+    expect(await dispatch(f.deps, back)).toMatchObject({ action: "retried" });
+    expect(must(f.executions.get(nameOf(NEW, "d-back"))).input).toMatchObject({
+      requested: "review",
+      baseChanged: true,
+    });
     expect(cleared).toEqual(["acme/shop#12"]);
   });
 
@@ -2516,6 +2661,13 @@ describe("dispatch: a full review waiting for CI on a reviewed head (NIC-1684)",
     f.reviewedHeads.add(NEW);
     return { f, wait };
   }
+
+  it("resumes a base change's review, keeping `baseChanged` (NIC-2363)", async () => {
+    const { f } = await reviewedWaiting({ labels: [], baseChanged: true });
+    expect(await dispatch(f.deps, checks("d-ci"))).toMatchObject({ action: "retried" });
+    const { input } = must(f.executions.get(nameOf(NEW, "d-ci")));
+    expect(input).toMatchObject({ kind: "pr_checks", headSha: NEW, baseChanged: true });
+  });
 
   it("resumes the approval gate's full review, keeping `fullForApproval`", async () => {
     const { f } = await reviewedWaiting({ labels: [], fullForApproval: true });

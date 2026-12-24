@@ -24,6 +24,11 @@ export interface PullReader {
    */
   fileAt?(target: PullTarget, sha: string, path: string): Promise<string | undefined>;
   /**
+   * The merge base of a base commit and a head (NIC-2363): at the same head, the PR's diff changes
+   * only with it. Optional: without it, another base counts as another diff.
+   */
+  mergeBase?(target: PullTarget, baseSha: string, headSha: string): Promise<string>;
+  /**
    * The commit a branch points at now (its tip), for reading `decline.blocking_by` at the
    * default branch as it is when it's checked (NIC-1203). Optional: without it, nobody is listed.
    */

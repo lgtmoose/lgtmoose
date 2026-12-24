@@ -1,3 +1,4 @@
+import type { HeadLeft } from "@lgtmoose/db";
 import type { AuthorCredentialLookup } from "./author-credentials.js";
 import type { Carried } from "./job.js";
 import type { Budgets, RuntimeProvider } from "@lgtmoose/config";
@@ -346,6 +347,22 @@ export interface FindingStore {
 /** A run that ended, or an execution that failed before it had one. */
 export type EndedRun = { runId: string } | { executionArn: string };
 
+/** An earlier run at a head, and the PR's base when it started (NIC-2363), when that was kept. */
+export interface HeadRun {
+  runId: string;
+  baseSha?: string;
+}
+
+/** A head's latest posted review (`RunStore.headReview`). */
+export interface HeadReview extends HeadRun {
+  complete: boolean;
+  /**
+   * A later run at the head may have left its own check run there (NIC-2363): it failed, was
+   * superseded, or was turned away to wait or by a limit, and none has posted since.
+   */
+  unsettled?: true;
+}
+
 /** `review_runs` and `pull_requests` in the database. */
 export interface RunStore {
   /** Records the PR and a running review run for it, with the workflow's execution ARN. */
@@ -369,10 +386,7 @@ export interface RunStore {
    * capped or unreviewed batch); false when it recorded none. Optional: without it, a claims-only
    * recheck takes the head's review as incomplete.
    */
-  headReview?(
-    pullRequestId: string,
-    headSha: string,
-  ): Promise<{ runId: string; complete: boolean } | undefined>;
+  headReview?(pullRequestId: string, headSha: string): Promise<HeadReview | undefined>;
   /**
    * Whether the PR's newest decision at `headSha` counted another reviewer's comment (NIC-2270):
    * a claims-only run then has a decision to make again. Out of `shadow` mode, never on a head
@@ -385,15 +399,16 @@ export interface RunStore {
    */
   takingReplies(runId: string): Promise<void>;
   /**
-   * Whether a posted run read the whole PR at `headSha` (NIC-1643): a succeeded `first` or `full`
-   * run there that reviewed code (not a claims-only run), no spend cap stopped, and that recorded
-   * itself `complete` (NIC-1733): every planned file was read and nothing left the review
-   * incomplete. A large PR is approved only then. Optional: without it, no decision waits for a full review.
+   * The posted runs that read the whole PR at `headSha` (NIC-1643), newest first: each a succeeded
+   * `first` or `full` run there that reviewed code (not a claims-only run), no spend cap stopped,
+   * and that recorded itself `complete` (NIC-1733): every planned file was read and nothing left
+   * the review incomplete. A large PR is approved only when one read the diff it has now
+   * (`fullReviewOfDiff`). Optional: without it, no decision waits for a full review.
    */
-  fullReviewAt?(pullRequestId: string, headSha: string): Promise<boolean>;
+  fullReviewsAt?(pullRequestId: string, headSha: string): Promise<HeadRun[]>;
   /**
    * The PR's latest run that counts as a full review of its own head, by the same test as
-   * `fullReviewAt` (NIC-2116): what a later head is compared with (`earlierFullReview`). Optional:
+   * `fullReviewsAt` (NIC-2116): what a later head is compared with (`earlierFullReview`). Optional:
    * without it, only a full review of the head itself counts.
    */
   lastFullReview?(pullRequestId: string): Promise<string | undefined>;
@@ -549,9 +564,7 @@ export interface RunStore {
     },
   ): Promise<void>;
   /** `headLeftByQueue` in @lgtmoose/db (NIC-1758). Without it, there's no priority queue. */
-  headLeftByQueue?(
-    ended: EndedRun,
-  ): Promise<{ installationId: number; repo: string; pull: number; headSha: string } | undefined>;
+  headLeftByQueue?(ended: EndedRun): Promise<HeadLeft | undefined>;
   /** Marks a queued or running run superseded: a newer head or a close made it moot. */
   supersedeRun(runId: string): Promise<void>;
   /**

@@ -32,6 +32,7 @@ import {
 } from "@lgtmoose/poster";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { tarArchive } from "./aws.js";
+import { endCheckRun } from "./check-run-lifecycle.js";
 import type { WorkflowJob } from "./job.js";
 import { added, asksFor, carrying, parseJob } from "./job.js";
 import { GraphQlError, type ReviewThread } from "./threads.js";
@@ -182,6 +183,7 @@ interface Run extends RunRecord {
   status: string;
   /** Why a turned-away run never reviewed (NIC-1221). */
   turnedAway?: string;
+  baseSha?: string;
   executionArn: string;
   filesTotal?: number;
   kind?: string;
@@ -268,6 +270,7 @@ function memoryRuns(): RunStore & {
         lastReviewEvent: undefined,
         lastReviewId: undefined,
         headSha: input.headSha,
+        baseSha: input.baseSha,
         status: "running",
         executionArn: input.executionArn,
         createdAt: new Date().toISOString(),
@@ -300,9 +303,25 @@ function memoryRuns(): RunStore & {
           run.reviewsCode !== false,
       );
       const last = posted.at(-1);
-      return last === undefined
-        ? undefined
-        : { runId: last.runId, complete: last.result?.complete === true };
+      if (last === undefined) return undefined;
+      const all = [...runs.values()].filter((run) => run.headSha === headSha);
+      const leaves = ["trigger", "checks", "spend_cap", "size_limit", "credentials_required"];
+      // The latest that ended and says anything of the head's check run, as `drizzleRunStore`.
+      const ended = all
+        .slice(all.indexOf(last))
+        .findLast(
+          (run) =>
+            run.status !== "running" &&
+            (run.status !== "turned_away" || leaves.includes(run.turnedAway ?? "")),
+        );
+      return {
+        runId: last.runId,
+        complete: last.result?.complete === true,
+        ...(last.baseSha === undefined ? {} : { baseSha: last.baseSha }),
+        ...(ended?.status === "succeeded" || ended?.status === "covered"
+          ? {}
+          : { unsettled: true as const }),
+      };
     },
     async othersCounted(_pr, headSha, shadow) {
       const decided = [...runs.values()].filter(
@@ -315,10 +334,10 @@ function memoryRuns(): RunStore & {
       if (!shadow && decided.some((run) => run.shadow !== false)) return false;
       return (decided.at(-1)?.result?.others ?? 0) > 0;
     },
-    async fullReviewAt(_pr, headSha) {
-      // A posted, complete first or full run at the head that reviewed code, as
-      // `drizzleRunStore` reads it.
-      return [...runs.values()].some(
+    async fullReviewsAt(_pr, headSha) {
+      // The posted, complete first or full runs at the head that reviewed code, as
+      // `drizzleRunStore` reads them.
+      return [...runs.values()].filter(
         (run) =>
           run.status === "succeeded" &&
           run.headSha === headSha &&
@@ -628,6 +647,8 @@ function memoryFindings(
 }
 
 interface Setup {
+  /** GitHub can't compare the PR's base with its head. */
+  noMergeBase?: boolean;
   /** The head the PR is at when it's read. */
   head?: string;
   /** The PR's review threads, as GitHub GraphQL would return them; none by default. */
@@ -812,6 +833,10 @@ function harness(setup: Setup = {}) {
         : { baseRef: setup.decline.baseRef, defaultBranch: setup.decline.defaultBranch }),
     }),
     comments: async () => setup.comments?.() ?? [],
+    mergeBase: async (_target, base, head) => {
+      if (setup.noMergeBase === true) throw new Error("GitHub: 404");
+      return git(work, "merge-base", base, head);
+    },
     ...(setup.checks === undefined
       ? {}
       : {
@@ -7826,6 +7851,534 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     });
   });
 
+  // The approval and the check run belong to the commit, which a changed base leaves as it is.
+  describe("a changed base (NIC-2363)", () => {
+    const edited: WorkflowJob = { ...JOB, kind: "pr_updated", actor: "dev", baseChanged: true };
+    const ready: WorkflowJob = {
+      ...JOB,
+      kind: "pr_ready",
+      actor: "dev",
+      requested: "review",
+      claimsOnly: true,
+      verifySettled: true,
+    };
+    const decides = { requested: "review", claimsOnly: true, verifySettled: true } as const;
+    const PASSED = { checks: () => ({ runs: [], statuses: [] }) };
+    let main: string;
+    let parent: string;
+
+    /** A PR on its parent's branch, approved there, with `main` as the other base it may get. */
+    const approved = async (setup: Setup = {}) => {
+      main = baseSha;
+      await git(work, "reset", "--quiet", "--hard", main);
+      parent = await commit({ "src/parent.ts": "export const parent = 1;\n" }, "the parent");
+      baseSha = parent;
+      headSha = await commit({ "src/child.ts": "export const child = 1;\n" }, "the child");
+      const { h } = rechecking(setup);
+      const { runs, live } = liveCheckRuns(h);
+      const first = await run(h, 1);
+      expect(first.posted).toMatchObject({ event: "APPROVE", complete: true });
+      return { h, runs, live, first };
+    };
+    const latest = (runs: LiveCheckRun[]) => runs.at(-1);
+    const onParent = () => finding({ path: "src/parent.ts", line: 1, evidence: "parent = 1" });
+    const dismissals = (h: ReturnType<typeof harness>) =>
+      shadowRecords(h.objects, "approval-dismissal").length;
+
+    it("reviews the files whose diff changed, and leaves no approval standing on a finding", async () => {
+      const { h, runs } = await approved();
+      baseSha = main;
+      const prepared = await prepare(h.deps, edited, exec(2), SETTINGS);
+      expect(latest(runs)).toMatchObject({ status: "in_progress", external_id: prepared.runId });
+      const { manifest, posted } = await run(h, 2, [onParent()], undefined, edited);
+      expect(manifest.review.kind).toBe("incremental");
+      expect(manifest.review.files.map((file) => file.path)).toEqual(["src/parent.ts"]);
+      expect(manifest.review.unchanged.map((file) => file.path)).toEqual(["src/child.ts"]);
+      expect(posted).toMatchObject({ event: "REQUEST_CHANGES" });
+      expect(dismissals(h)).toBe(1);
+      expect(runs).toHaveLength(2);
+      expect(latest(runs)).toMatchObject({ status: "completed", conclusion: "failure" });
+    });
+
+    it("isn't covered by the review of the diff from before, and keeps an approval it repeats", async () => {
+      const { h, runs, first } = await approved();
+      const [review] = shadowRecords(h.objects, "review");
+      h.addReview(headSha, markerIn(String(review?.body)), "APPROVED");
+      expect(review?.body).toContain(first.prepared.runId);
+      baseSha = main;
+      const second = await run(h, 2, [], undefined, edited);
+      expect(second.posted).toMatchObject({ event: "APPROVE", complete: true });
+      expect(second.posted).not.toHaveProperty("coveredBy");
+      expect(dismissals(h)).toBe(0);
+      expect(latest(runs)).toMatchObject({ conclusion: "success" });
+    });
+
+    it("does nothing when the diff is the same, such as after a push to the base", async () => {
+      const { h, runs, first } = await approved();
+      await git(work, "checkout", "--quiet", "-B", "parent", parent);
+      baseSha = await commit({ "src/other.ts": "export const other = 1;\n" }, "more on the base");
+      const before = structuredClone(runs);
+      const clones = h.clones.count;
+      const again = await prepare(h.deps, edited, exec(2), SETTINGS);
+      expect(again).toMatchObject({ superseded: true, batches: [] });
+      expect(h.runs.runs.get(again.runId)).toMatchObject({ turnedAway: "not_a_trigger" });
+      expect(h.clones.count).toBe(clones);
+      expect(runs).toEqual(before);
+      // Nor does it make a push after it, or one that only decides again, treat the diff as another.
+      const settled = await run(h, 3, [], undefined, { ...JOB, ...decides, actor: "dev" });
+      expect(settled.manifest.diffChanged).toBeUndefined();
+      expect(h.runs.runs.get(first.prepared.runId)?.status).toBe("succeeded");
+    });
+
+    it.each([
+      ["GitHub can't compare the commits", { noMergeBase: true }],
+      ["the review recorded no base and its manifest is gone", {}],
+    ])("takes the diff as changed when %s", async (_, setup: Setup) => {
+      const { h, runs, first } = await approved(setup);
+      if (setup.noMergeBase === true) {
+        await git(work, "checkout", "--quiet", "-B", "parent", parent);
+        baseSha = await commit({ "src/other.ts": "export const other = 1;\n" }, "on the base");
+      } else {
+        delete h.runs.runs.get(first.prepared.runId)?.baseSha;
+        h.objects.delete(runKeys(first.prepared.runId).prepared);
+      }
+      const { manifest, prepared } = await run(h, 2, [], undefined, edited);
+      expect(manifest.diffChanged).toBe(true);
+      expect(latest(runs)).toMatchObject({ external_id: prepared.runId, conclusion: "success" });
+    });
+
+    it("goes by the manifest's base for a review from before the base was recorded", async () => {
+      const { h, first } = await approved();
+      delete h.runs.runs.get(first.prepared.runId)?.baseSha;
+      expect(await prepare(h.deps, edited, exec(2), SETTINGS)).toMatchObject({ superseded: true });
+      baseSha = main;
+      expect((await run(h, 3, [], undefined, edited)).manifest.diffChanged).toBe(true);
+    });
+
+    describe.each([
+      ["a base change", edited],
+      ["a reopen that compares the base", { ...edited, kind: "pr_opened" } as WorkflowJob],
+    ])("the queue's check run after %s", (_, job) => {
+      const PULL = { owner: "acme", repo: "shop", pull: 7 };
+      const FAILED = "States.TaskFailed";
+      const settings = SETTINGS as Parameters<typeof runCommand>[2];
+      /** Whether an ended run's, or a canceled entry's, job was the base change: exec(2) is. */
+      const ofBase = (h: ReturnType<typeof harness>) => ({
+        has: (id: string) =>
+          id === "queue-entry:base" ||
+          id === exec(2) ||
+          h.runs.runs.get(id)?.executionArn === exec(2),
+      });
+      /** The approved PR, with a run for the head dispatched by the queue. */
+      const queued = async () => {
+        const { h, runs, live } = await approved();
+        const base = ofBase(h);
+        h.deps.runs.headLeftByQueue = async (ended) => ({
+          installationId: 99,
+          repo: "acme/shop",
+          pull: 7,
+          headSha,
+          ...(base.has("runId" in ended ? ended.runId : ended.executionArn)
+            ? { baseChanged: true as const }
+            : {}),
+        });
+        const dequeue = () =>
+          live.upsertQueuedCheckRun(PULL, {
+            headSha,
+            status: "in_progress",
+            title: "Review starting",
+            summary: "Dequeued.",
+          });
+        await dequeue();
+        return { h, runs, dequeue };
+      };
+      const replies: WorkflowJob = { ...JOB, requested: "replies", actor: "dev" };
+      const NOT_PASSING = { status: "completed", conclusion: "action_required" };
+      const PASSES = { status: "completed", conclusion: "success" };
+      /** Closes the queue's check run as the queue does for a canceled entry. */
+      const cancels = (h: ReturnType<typeof harness>, entry: "plain" | "base" = "plain") =>
+        endCheckRun(h.deps, { executionArn: `queue-entry:${entry}` }, "canceled");
+      const failsEarly = async (h: ReturnType<typeof harness>, n: number, of = replies) => {
+        const { reader } = await h.deps.github(1);
+        const spy = vi.spyOn(reader, "pull").mockRejectedValue(new Error("502"));
+        await expect(prepare(h.deps, of, exec(n), SETTINGS)).rejects.toThrow("502");
+        spy.mockRestore();
+        await fails(h, n);
+      };
+      const fails = (h: ReturnType<typeof harness>, n: number) =>
+        runCommand(h.deps, { command: "fail", executionArn: exec(n), error: FAILED }, settings);
+
+      it.each(["it reads the PR", "it compares the diff"])(
+        "doesn't show the earlier approval when the run fails before %s",
+        async (before) => {
+          const { h, runs, dequeue } = await queued();
+          const { reader } = await h.deps.github(1);
+          const down = async () => {
+            throw new Error("502");
+          };
+          baseSha = main;
+          const spy =
+            before === "it reads the PR"
+              ? vi.spyOn(reader, "pull").mockImplementation(down)
+              : vi.spyOn(h.deps.runs, "headReview").mockImplementation(down);
+          await expect(prepare(h.deps, job, exec(2), SETTINGS)).rejects.toThrow("502");
+          spy.mockRestore();
+          await fails(h, 2);
+          const closed = { status: "completed", conclusion: "action_required" };
+          expect(latest(runs)).toMatchObject(closed);
+          // Nor does a later run for replies, whose own diff is another too.
+          await dequeue();
+          h.deps.clone = async () => Promise.reject(new Error("no clone"));
+          await expect(prepare(h.deps, replies, exec(3), SETTINGS)).rejects.toThrow("no clone");
+          await fails(h, 3);
+          expect(runs).toHaveLength(3);
+          expect(latest(runs)).toMatchObject(closed);
+        },
+      );
+
+      it.each([
+        ["it reads the PR", false],
+        ["it reads the PR", true],
+        ["it compares the diff", false],
+        ["it compares the diff", true],
+      ])(
+        "nor once a plain entry is canceled after a run that failed before %s (a plain run failing between: %s)",
+        async (before, between) => {
+          const { h, runs, dequeue } = await queued();
+          baseSha = main;
+          if (before === "it reads the PR") await failsEarly(h, 2, job);
+          else {
+            const spy = vi.spyOn(h.deps.runs, "headReview").mockRejectedValue(new Error("502"));
+            await expect(prepare(h.deps, job, exec(2), SETTINGS)).rejects.toThrow("502");
+            spy.mockRestore();
+            await fails(h, 2);
+          }
+          expect(latest(runs)).toMatchObject(NOT_PASSING);
+          if (between) {
+            await dequeue();
+            await failsEarly(h, 3);
+            expect(latest(runs)).toMatchObject(NOT_PASSING);
+          }
+          await dequeue();
+          await cancels(h);
+          expect(runs).toHaveLength(between ? 4 : 3);
+          expect(latest(runs)).toMatchObject(NOT_PASSING);
+        },
+      );
+
+      it("shows the approval again at once when a plain entry is canceled", async () => {
+        const { h, runs, dequeue } = await queued();
+        await cancels(h);
+        expect(latest(runs)).toMatchObject(PASSES);
+        // And after a reopen, started directly or by the queue.
+        await prepare(h.deps, job, exec(2), SETTINGS);
+        expect(runs).toHaveLength(2);
+        expect(latest(runs)).toMatchObject(PASSES);
+        await dequeue();
+        await prepare(h.deps, job, exec(3), SETTINGS);
+        expect(runs).toHaveLength(3);
+        expect(latest(runs)).toMatchObject(PASSES);
+      });
+
+      it("shows the earlier approval again when the diff is the same", async () => {
+        const { h, runs, dequeue } = await queued();
+        const same = await prepare(h.deps, job, exec(2), SETTINGS);
+        expect(h.runs.runs.get(same.runId)).toMatchObject({ turnedAway: "not_a_trigger" });
+        expect(latest(runs)).toMatchObject({ status: "completed", conclusion: "success" });
+        // Also when a run for replies compared it, then failed.
+        await dequeue();
+        h.deps.clone = async () => Promise.reject(new Error("no clone"));
+        await expect(prepare(h.deps, replies, exec(3), SETTINGS)).rejects.toThrow("no clone");
+        await fails(h, 3);
+        expect(runs).toHaveLength(3);
+        expect(latest(runs)).toMatchObject({ status: "completed", conclusion: "success" });
+      });
+
+      it.each([
+        ["its entry was canceled", (h: ReturnType<typeof harness>) => cancels(h, "base")],
+        ["a plain run failed early", (h: ReturnType<typeof harness>) => failsEarly(h, 4)],
+      ])(
+        "brings the approval back after %s, once a run finds the diff the same",
+        async (_, ends) => {
+          const { h, runs, dequeue } = await queued();
+          await ends(h);
+          expect(latest(runs)).toMatchObject(NOT_PASSING);
+          await dequeue();
+          await prepare(h.deps, job, exec(3), SETTINGS);
+          expect(runs).toHaveLength(3);
+          expect(latest(runs)).toMatchObject(PASSES);
+        },
+      );
+
+      it("keeps a changed diff's approval back through later closes that didn't compare", async () => {
+        const { h, runs, dequeue } = await queued();
+        baseSha = main;
+        await prepare(h.deps, job, exec(2), SETTINGS);
+        await fails(h, 2);
+        expect(latest(runs)).toMatchObject(NOT_PASSING);
+        const answers: WorkflowJob = { ...replies, conversationOnly: true };
+        const later = [
+          () => cancels(h),
+          () => failsEarly(h, 3),
+          async () => {
+            const { runId: id } = await prepare(h.deps, answers, exec(4), SETTINGS);
+            await post(h.deps, id);
+          },
+          () => cancels(h, "base"),
+          () => cancels(h),
+        ];
+        for (const [index, close] of later.entries()) {
+          await dequeue();
+          await close();
+          expect(runs).toHaveLength(index + 3);
+          expect(latest(runs)).toMatchObject(NOT_PASSING);
+        }
+      });
+
+      it("doesn't show the approval when a changed diff's own check run couldn't be saved", async () => {
+        const { h, runs } = await queued();
+        baseSha = main;
+        const { store } = h.deps;
+        const putText = store.putText.bind(store);
+        store.putText = async (key, body) => {
+          if (key.endsWith("/check-run.json")) throw new Error("S3 503");
+          return putText(key, body);
+        };
+        await prepare(h.deps, job, exec(2), SETTINGS);
+        await fails(h, 2);
+        expect(runs).toHaveLength(2);
+        expect(latest(runs)).toMatchObject(NOT_PASSING);
+      });
+
+      it("doesn't show the approval when the noted comparison can't be read", async () => {
+        const { h, runs } = await queued();
+        const { store } = h.deps;
+        const getText = store.getText.bind(store);
+        store.getText = async (key) => {
+          if (key.endsWith("/same-diff.json")) throw new Error("S3 503");
+          return getText(key);
+        };
+        await prepare(h.deps, job, exec(2), SETTINGS);
+        expect(latest(runs)).toMatchObject(NOT_PASSING);
+      });
+    });
+
+    describe("a run that ends without a decision", () => {
+      const failed = async (setup: Setup = {}) => {
+        const { h, runs } = await approved(setup);
+        baseSha = main;
+        await prepare(h.deps, edited, exec(2), SETTINGS);
+        await runCommand(
+          h.deps,
+          { command: "fail", executionArn: exec(2), error: "States.TaskFailed" },
+          SETTINGS as Parameters<typeof runCommand>[2],
+        );
+        return { h, runs };
+      };
+
+      it("doesn't show the earlier approval, and a full review gets out of it", async () => {
+        const { h, runs } = await failed();
+        expect(latest(runs)).toMatchObject({ status: "completed", conclusion: "action_required" });
+        // A later one that fails too doesn't either, whatever started it.
+        const full: WorkflowJob = { ...JOB, requested: "full_review", actor: "dev" };
+        await prepare(h.deps, full, exec(3), SETTINGS);
+        await runCommand(
+          h.deps,
+          { command: "fail", executionArn: exec(3), error: "States.TaskFailed" },
+          SETTINGS as Parameters<typeof runCommand>[2],
+        );
+        expect(latest(runs)).toMatchObject({ conclusion: "action_required" });
+        expect((await run(h, 4, [], undefined, full)).posted).toMatchObject({ event: "APPROVE" });
+        expect(latest(runs)).toMatchObject({ conclusion: "success" });
+      });
+
+      it("is got out of by a push", async () => {
+        const { h, runs } = await failed();
+        headSha = await commit({ "src/notes.ts": "export const note = 1;\n" }, "a push");
+        const pushed = await run(h, 3);
+        const paths = pushed.manifest.review.files.map((file) => file.path).toSorted();
+        expect(paths).toEqual(["src/notes.ts", "src/parent.ts"]);
+        expect(latest(runs)).toMatchObject({ head_sha: headSha, conclusion: "success" });
+      });
+
+      it("shows the earlier result again once the base is changed back", async () => {
+        const { h, runs } = await failed();
+        baseSha = parent;
+        const back = await run(h, 3, [], undefined, edited);
+        expect(back.prepared.batches).toEqual([]);
+        expect(back.posted).toMatchObject({ event: "APPROVE", complete: true });
+        expect(latest(runs)).toMatchObject({ conclusion: "success" });
+        // Settled: the next one that changes nothing does nothing.
+        const next = await prepare(h.deps, edited, exec(4), SETTINGS);
+        expect(h.runs.runs.get(next.runId)).toMatchObject({ turnedAway: "not_a_trigger" });
+      });
+    });
+
+    it("shows the check in progress before anything the review waits for is read", async () => {
+      const { h, runs } = await approved();
+      const { reader } = await h.deps.github(1);
+      h.deps.checksWaits = memoryChecksWaits().store;
+      reader.fileAt = async () => "review:\n  wait_for_checks: [ci]\n";
+      reader.checksAt = async () => {
+        throw new Error("502");
+      };
+      baseSha = main;
+      const failing = prepare(h.deps, edited, exec(2), SETTINGS);
+      await expect(failing).rejects.toThrow("502");
+      expect(latest(runs)).toMatchObject({ id: 2, status: "in_progress" });
+    });
+
+    it("moves on from a size limit once the base is changed back", async () => {
+      const { h, runs } = await approved();
+      const { reader } = await h.deps.github(1);
+      const real = reader.pull.bind(reader);
+      reader.pull = async (target) => ({ ...(await real(target)), changedLines: 50 });
+      h.deps.runs.tenantPlan = async () => ({ plan: "trial", limits: { maxChangedLines: 10 } });
+      baseSha = main;
+      const over = await prepare(h.deps, edited, exec(2), SETTINGS);
+      expect(h.runs.runs.get(over.runId)).toMatchObject({ turnedAway: "size_limit" });
+      expect(latest(runs)).toMatchObject({ status: "completed", conclusion: "action_required" });
+      reader.pull = real;
+      baseSha = parent;
+      const back = await run(h, 3, [], undefined, edited);
+      expect(back.prepared.batches).toEqual([]);
+      expect(latest(runs)).toMatchObject({ conclusion: "success" });
+    });
+
+    it("leaves the label out of what a changed diff waits for: it starts nothing there", async () => {
+      const { h, runs } = await approved();
+      const { reader } = await h.deps.github(1);
+      reader.fileAt = async () => "review:\n  trigger: label\n";
+      baseSha = main;
+      const waits = await prepare(h.deps, edited, exec(2), SETTINGS);
+      expect(h.runs.runs.get(waits.runId)).toMatchObject({ turnedAway: "trigger" });
+      expect(latest(runs)).toMatchObject({ conclusion: "action_required" });
+      const said = JSON.stringify(latest(runs));
+      expect(said).toContain("review` command");
+      expect(said).not.toContain("label");
+    });
+
+    it("reviews nothing again for a request a push brought back to a commit with the same diff", async () => {
+      const { h } = await approved();
+      const reviewed = headSha;
+      headSha = await commit({ "src/notes.ts": "export const note = 1;\n" }, "a push");
+      await run(h, 2);
+      headSha = reviewed;
+      const back: WorkflowJob = { ...edited, requested: "review" };
+      const again = await prepare(h.deps, back, exec(3), SETTINGS);
+      expect(h.runs.runs.get(again.runId)).toMatchObject({ turnedAway: "not_a_trigger" });
+    });
+
+    it("answers the replies of a run it took the place of, when the diff is the same", async () => {
+      const { h } = await approved();
+      const duty: WorkflowJob = { ...edited, answersConversation: true };
+      const answers = await prepare(h.deps, duty, exec(2), SETTINGS);
+      expect(answers.batches).toEqual([]);
+      expect(h.runs.runs.get(answers.runId)?.turnedAway).not.toBe("not_a_trigger");
+    });
+
+    it("decides again, with no batch, in place of a run it stopped, when the diff is the same", async () => {
+      const { h, runs } = await approved();
+      const again = await run(h, 2, [], undefined, { ...edited, ...decides });
+      expect(again.prepared.batches).toEqual([]);
+      expect(latest(runs)).toMatchObject({ status: "completed", conclusion: "success" });
+      // With another diff, it's the base change's review.
+      baseSha = main;
+      const other = await run(h, 3, [], undefined, { ...edited, ...decides });
+      expect(other.manifest).toMatchObject({ diffChanged: true });
+      expect(other.manifest.requested).toBeUndefined();
+      expect(other.manifest.review.files.map((file) => file.path)).toEqual(["src/parent.ts"]);
+    });
+
+    it("reviews a pull request marked ready whose base changed while it was a draft", async () => {
+      const { h } = await approved();
+      const same = await run(h, 2, [], undefined, ready);
+      expect(same.prepared.batches).toEqual([]);
+      baseSha = main;
+      const changed = await run(h, 3, [onParent()], undefined, ready);
+      expect(changed.manifest.requested).toBeUndefined();
+      expect(changed.manifest.review.files.map((file) => file.path)).toEqual(["src/parent.ts"]);
+      expect(changed.posted).toMatchObject({ event: "REQUEST_CHANGES" });
+    });
+
+    it.each([
+      ["on_push: manual", "review:\n  on_push: manual\n", 0],
+      ["auto_pause_after", "review:\n  auto_pause_after: 2\n", 2],
+      ["a review label that isn't on", "review:\n  trigger: label\n", 0],
+    ])("waits as a push does with %s, its check not passing", async (_, config, reviews) => {
+      const { h, runs } = await approved();
+      Object.assign(h.setup, { config });
+      const { reader } = await h.deps.github(1);
+      reader.fileAt = async () => config;
+      h.runs.pause.reviews = reviews;
+      baseSha = main;
+      const waiting = await prepare(h.deps, edited, exec(2), SETTINGS);
+      expect(h.runs.runs.get(waiting.runId)).toMatchObject({ turnedAway: "trigger" });
+      expect(latest(runs)).toMatchObject({
+        external_id: waiting.runId,
+        status: "completed",
+        conclusion: "action_required",
+      });
+    });
+
+    it("leaves the check not passing under a spend cap", async () => {
+      const { h, runs } = await approved();
+      h.deps.spend = {
+        store: memorySpend({ monthUsd: 10 }).store,
+        budgets: budgetsSchema.parse({ monthlyUsd: 10 }),
+      };
+      baseSha = main;
+      // As after a push, the first capped run says so.
+      const capped = await run(h, 2, [], undefined, edited);
+      expect(capped.prepared.batches).toEqual([]);
+      expect(capped.posted).toMatchObject({ event: "COMMENT" });
+      expect(dismissals(h)).toBe(1);
+      expect(latest(runs)).toMatchObject({ status: "completed", conclusion: "action_required" });
+    });
+
+    it("waits for CI, keeping what it is for the run once CI passes", async () => {
+      const { h, runs } = await approved(PASSED);
+      const { reader } = await h.deps.github(1);
+      const waits = memoryChecksWaits();
+      h.deps.checksWaits = waits.store;
+      reader.fileAt = async () => "review:\n  wait_for_checks: [ci]\n";
+      reader.checksAt = async () => ({
+        runs: [{ name: "ci", status: "in_progress", conclusion: undefined }],
+        statuses: [],
+      });
+      baseSha = main;
+      await prepare(h.deps, edited, exec(2), SETTINGS);
+      expect(waits.row).toMatchObject({ headSha, request: { baseChanged: true } });
+      expect(latest(runs)).toMatchObject({ status: "completed", conclusion: "action_required" });
+      // Changed back meanwhile, nothing waits any more.
+      baseSha = parent;
+      await run(h, 3, [], undefined, edited);
+      expect(waits.row).toBeUndefined();
+    });
+
+    it("has a large pull request's full review count only for the diff it read", async () => {
+      const { h } = await approved({ changedLines: 500 });
+      baseSha = main;
+      const second = await run(h, 2, [], undefined, edited);
+      expect(second.posted).toMatchObject({ event: "COMMENT" });
+      expect(dismissals(h)).toBe(1);
+      const gate: WorkflowJob = { ...JOB, kind: "pr_updated", actor: "dev", fullForApproval: true };
+      expect((await run(h, 3, [], undefined, gate)).posted).toMatchObject({ event: "APPROVE" });
+      // That one counts for a decision made again on this base.
+      const settled = await run(h, 4, [], undefined, { ...JOB, ...decides, actor: "dev" });
+      expect(settled.posted).toMatchObject({ event: "APPROVE" });
+    });
+
+    it("records what it would do in shadow mode", async () => {
+      const { h } = await approved();
+      h.deps.shadow = true;
+      baseSha = main;
+      const second = await run(h, 2, [onParent()], undefined, edited);
+      expect(second.posted).toMatchObject({ event: "REQUEST_CHANGES" });
+      expect(dismissals(h)).toBe(1);
+    });
+  });
+
   // Its thread resolved, `review` on the reviewed head decides again, with no model call.
   describe("another reviewer's comment, on a claims-only run (NIC-2270)", () => {
     const asked: WorkflowJob = { ...JOB, requested: "review", actor: "dev", claimsOnly: true };
@@ -11194,14 +11747,14 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       expect(summary(h)).toMatch(
         /1 batch failed: (its file wasn't|the \d+ files in it weren't) reviewed/,
       );
-      expect(await h.runs.fullReviewAt?.("pr-1", headSha)).toBe(false);
+      expect(await h.runs.fullReviewsAt?.("pr-1", headSha)).toEqual([]);
 
       // The next full review of the head reads everything: it counts, and approves.
       const { manifest, posted } = await run(h, 2);
       expect(manifest.review.kind).toBe("full");
       expect(posted).toMatchObject({ event: "APPROVE" });
       expect(summary(h)).not.toContain("not reviewed |");
-      expect(await h.runs.fullReviewAt?.("pr-1", headSha)).toBe(true);
+      expect(await h.runs.fullReviewsAt?.("pr-1", headSha)).toHaveLength(1);
     });
 
     // NIC-1712: the held run's review is on the head, as it is on GitHub. Like a requested full
@@ -11495,7 +12048,7 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     it("decides as before without a line count or a store that can tell", async () => {
       for (const setup of [{}, { changedLines: LARGE }]) {
         const { h } = rechecking(setup);
-        if ("changedLines" in setup) delete h.runs.fullReviewAt;
+        if ("changedLines" in setup) delete h.runs.fullReviewsAt;
         await run(h, 1, [finding()]);
         headSha = await commit(
           { "src/checkout.ts": `export const items = ${JSON.stringify(setup)};\n` },
