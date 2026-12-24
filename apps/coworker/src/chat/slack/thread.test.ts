@@ -228,6 +228,8 @@ describe("createSlackThreadReader", () => {
           root,
           { ts: "100.000600", user: "UBOT", text: "Sales were 12.", blocks: [{ type: "section" }] },
           { ts: "100.000700", user: "U3", text: "Thanks" },
+          { ts: "100.000750", user: "U2", text: "<@UBOT> costs?" },
+          { ts: "100.000760", user: "UBOT", text: "Costs were 3." },
           { ts: "100.000800", user: "UBOT", text: "_Working on it…_", blocks: [stop] },
         ],
       },

@@ -44,7 +44,7 @@ interface SlackMessage {
  * including the asker's message, as the model's messages.
  *
  * - What the coworker itself posted after the asker's message goes just before it (NIC-2258): the
- *   turn may have waited for a colleague's, whose answer that is. Not for a `retry`. A reply still being written is
+ *   turn may have waited for a colleague's, whose answer that is. It stops at the next question someone else asked it. Not for a `retry`. A reply still being written is
  *   left out, and so is everything other people wrote after the asker.
  * - The coworker's own messages are the assistant's; everyone else's are the user's, each line
  *   starting with who wrote it (`<@U123>:`), so the model can tell people apart. Other apps'
@@ -107,13 +107,7 @@ export function createSlackThreadReader(
       const meanwhile =
         root === last || options.retry === true
           ? []
-          : messages.filter(
-              (message) =>
-                typeof message.ts === "string" &&
-                compareTs(message.ts, job.messageId) > 0 &&
-                message.user === options.botUserId &&
-                !isBeingWritten(message),
-            );
+          : postedSince(messages, last, options.botUserId);
       const start =
         root !== undefined &&
         root !== last &&
@@ -185,6 +179,31 @@ function sideOf(message: SlackMessage, botUserId: string): "user" | "assistant" 
   if (message.subtype !== undefined && !PERSON_SUBTYPES.has(message.subtype)) return undefined;
   if (message.bot_id !== undefined) return undefined;
   return typeof message.user === "string" ? "user" : undefined;
+}
+
+/**
+ * What the coworker posted after the asker's message, up to the next question someone else asked
+ * it: a later answer may be to that question, which isn't read.
+ */
+function postedSince(
+  messages: readonly SlackMessage[],
+  asked: SlackMessage,
+  botUserId: string,
+): SlackMessage[] {
+  const posted: SlackMessage[] = [];
+  for (const message of messages) {
+    if (typeof message.ts !== "string" || compareTs(message.ts, String(asked.ts)) <= 0) continue;
+    if (message.user === botUserId) {
+      if (!isBeingWritten(message)) posted.push(message);
+    } else if (
+      message.user !== asked.user &&
+      typeof message.text === "string" &&
+      message.text.includes(`<@${botUserId}>`)
+    ) {
+      break;
+    }
+  }
+  return posted;
 }
 
 /** Whether it has the stop button, which the coworker's message has until its answer is whole. */
