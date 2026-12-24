@@ -2603,17 +2603,16 @@ async function postRun(
       )
       .map((record) => ({ ...recordToEarlier(record, undefined, false), id: record.id }));
     latest = await github.reader.pull(target);
-    // Other reviewers' unresolved Critical, Major and bug comments on the files this review
-    // covers: open findings of theirs, counted and listed, never posted. Their text is untrusted
-    // and goes nowhere but the severity check. An earlier full review that counts covers every file.
-    const covered =
-      manifest.fullReviewOf === undefined ? prepared.files : (prepared.prFiles ?? prepared.files);
+    // Other reviewers' unresolved Critical, Major and bug comments on the files the PR changes,
+    // read by this run or not (NIC-2206): open findings of theirs, counted and listed, never
+    // posted. Their text is untrusted and goes nowhere but the severity check.
+    const changed = prepared.prFiles ?? prepared.files;
     const others =
       threads === undefined
         ? []
         : otherReviewerFindings(prepared.comments, {
             paths: new Set(
-              covered.flatMap((file) => (file.status === "deleted" ? [] : [file.path])),
+              changed.flatMap((file) => (file.status === "deleted" ? [] : [file.path])),
             ),
             resolved: new Set(
               threads.flatMap((thread) =>
