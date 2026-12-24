@@ -339,17 +339,17 @@ describe("handleConnect", () => {
     }
   });
 
-  it("stores a corrected resource, and keeps the registration (NIC-2282)", async () => {
+  it("asks for and trades the code with a corrected resource, storing nothing (NIC-2282)", async () => {
     const corrected = async (source: SourceClient) => ({ ...source, resource: "https://a.test" });
     const { deps: connect, clients } = deps({ corrected });
-    const { location } = await toSource(connect);
+    const { location, state, cookies } = await toSource(connect);
     expect(location.searchParams.get("resource")).toBe("https://a.test");
     expect(location.searchParams.get("client_id")).toBe("client-1");
     expect(connect.register).not.toHaveBeenCalled();
-    expect(await clients.get("acme", SERVER.href)).toMatchObject({
-      resource: "https://a.test",
-      client: { client_id: "client-1" },
-    });
+    expect(clients.put).not.toHaveBeenCalled();
+    const query = `state=${state}&code=c`;
+    await handleConnect(request(CONNECT_ROUTES.callback, query, cookies), connect);
+    expect(vi.mocked(connect.finish).mock.calls[0]![0].resource).toBe("https://a.test");
   });
 
   it("uses the registration stored while the resource was read, or registers when refused", async () => {

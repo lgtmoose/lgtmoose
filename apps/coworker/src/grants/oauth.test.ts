@@ -134,7 +134,7 @@ describe("registering the coworker at a source", () => {
     ]);
   });
 
-  it("corrects a stored resource to the published spelling, once (NIC-2282)", async () => {
+  it("corrects a stored resource to the published spelling (NIC-2282)", async () => {
     const { origin } = serverUrl;
     const correct = async (stored: string, published: string | null, marked = {}) => {
       const servers = fakeServers({ resource: published });
@@ -146,7 +146,7 @@ describe("registering the coworker at a source", () => {
     };
     for (const published of [origin, origin.toUpperCase(), `${origin}:443`, `${origin}/`]) {
       const { after } = await correct(`${origin}/`, published);
-      expect(after).toMatchObject({ resource: published, resourceAsPublished: true });
+      expect(after.resource).toBe(published);
       expect(after.client.client_id).toBe("cid-1");
     }
     expect((await correct(`${origin}/`, null)).same).toBe(true);
@@ -340,8 +340,6 @@ describe("signing a person in", () => {
     // A registration the server forgot must be replaced, whatever the status it says so with.
     const forgotten = await finish({ tokenStatus: 500, tokens: { error: "invalid_client" } });
     expect(forgotten).toBeInstanceOf(SourceClientError);
-    const dropped = await finish({ tokenStatus: 400, tokens: { error: "unauthorized_client" } });
-    expect(dropped).toBeInstanceOf(SourceClientError);
     const down = async () => Promise.reject(new TypeError("fetch failed"));
     expect(await finish({}, down)).toBeInstanceOf(SourceUnansweredError);
     const refused = await finish({ tokenStatus: 400, tokens: { error: "invalid_grant" } });

@@ -12,7 +12,6 @@ import {
   InvalidGrantError,
   TemporarilyUnavailableError,
   TooManyRequestsError,
-  UnauthorizedClientError,
 } from "@modelcontextprotocol/sdk/server/auth/errors.js";
 import type {
   AuthorizationServerMetadata,
@@ -59,10 +58,7 @@ export class SourceAuthError extends Error {
   }
 }
 
-/**
- * The source no longer knows the coworker's registration (`invalid_client`, or
- * `unauthorized_client`, NIC-2289): register again.
- */
+/** The source no longer knows the coworker's registration (`invalid_client`): register again. */
 export class SourceClientError extends SourceAuthError {
   constructor() {
     super("The source doesn't know the coworker's registration any more.");
@@ -88,6 +84,8 @@ export function clientSecretExpired({ client, metadata }: SourceClient, now: Dat
 
 /** How long one request to an authorization server may take. */
 export const OAUTH_TIMEOUT_MS = 10_000;
+/** How long a connect waits in all for a source's metadata when it could go on without it. */
+export const CORRECT_TIMEOUT_MS = 2_000;
 
 /**
  * How long revoking a sign-in may take in all, so `/coworker disconnect` still answers within
@@ -220,8 +218,9 @@ export async function registerSource(
 
 /**
  * The registration with the resource as the source publishes it (NIC-2282). For one that isn't
- * marked `resourceAsPublished`, the metadata is read again. The same registration when there is
- * nothing to correct, the metadata can't be read, or it names another resource now.
+ * marked `resourceAsPublished`, the metadata is read again, for at most `CORRECT_TIMEOUT_MS`. The
+ * same registration when there is nothing to correct, the metadata can't be read, or it names
+ * another resource now.
  */
 export async function withPublishedResource(
   source: SourceClient,
@@ -230,14 +229,15 @@ export async function withPublishedResource(
 ): Promise<SourceClient> {
   const { resource } = source;
   if (resource === undefined || source.resourceAsPublished === true) return source;
+  const signal = AbortSignal.timeout(CORRECT_TIMEOUT_MS);
   try {
     const published = await discoverOAuthProtectedResourceMetadata(
       serverUrl,
       undefined,
-      timed(doFetch),
+      (input, init) => doFetch(input, { ...init, signal }),
     );
     if (new URL(published.resource).href !== resource) return source;
-    return { ...source, resource: published.resource, resourceAsPublished: true };
+    return { ...source, resource: published.resource };
   } catch {
     return source;
   }
@@ -293,9 +293,7 @@ export async function finishSignIn(
     });
   } catch (error) {
     // First, whatever the status: only a new registration gets past it.
-    if (error instanceof InvalidClientError || error instanceof UnauthorizedClientError) {
-      throw new SourceClientError();
-    }
+    if (error instanceof InvalidClientError) throw new SourceClientError();
     if (couldNotAnswer(status(), error)) throw new SourceUnansweredError();
     throw new SourceAuthError("The source refused the sign-in.");
   }
@@ -379,8 +377,6 @@ export async function refreshGrant(
     if (couldNotAnswer(status(), error)) {
       throw new Error("The source's sign-in server couldn't refresh the sign-in now.");
     }
-    // Not for `unauthorized_client`: it may be this person's grant alone, and a new registration
-    // ends everyone's.
     if (error instanceof InvalidClientError) throw new SourceClientError();
     throw new SourceAuthError("The source refused to refresh the sign-in.");
   }

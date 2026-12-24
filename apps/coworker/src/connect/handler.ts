@@ -405,12 +405,10 @@ async function sourceClient(
   if (stored !== undefined) {
     const corrected = await deps.corrected(stored, serverUrl);
     if (corrected === stored) return stored;
+    // Not stored: this sign-in keeps the resource it asks for, and earlier ones keep theirs.
     // Another connect or a refusal may have changed the registration meanwhile.
     const now = await usable();
-    if (now?.client.client_id === stored.client.client_id) {
-      await deps.clients.put(name, serverUrl.href, corrected);
-      return corrected;
-    }
+    if (now?.client.client_id === stored.client.client_id) return corrected;
     if (now !== undefined) return now;
   }
   const registered = await deps.register(serverUrl, redirectUri);
