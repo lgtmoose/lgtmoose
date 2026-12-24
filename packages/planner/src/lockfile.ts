@@ -174,9 +174,12 @@ function addressLines(path: string, text: string): string[] {
     );
     return [text, `resolved ${JSON.stringify(url)}`];
   }
+  const pnpm = text.replace(PNPM_GIT_REPO, "$1ssh://$2/");
+  // Decoding can hide such an escape from the check for it.
+  if (OTHER_ESCAPE.test(text)) return [pnpm];
   const decoded = decodeStrings(text);
   const yarn = decoded.replace(YARN_GIT_REPO, "$1ssh://").replace(SSH_HOST, "$1/");
-  return [yarn === decoded ? text.replace(PNPM_GIT_REPO, "$1ssh://$2/") : yarn];
+  return [yarn === decoded ? pnpm : yarn];
 }
 
 /**

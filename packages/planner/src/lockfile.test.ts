@@ -735,6 +735,24 @@ describe("lockfileNotes", () => {
         expect(git(url, "github.com")).toEqual([HIDDEN]);
       });
 
+      it.each(["\t", "\r", "\uFEFF"])("notes an escape split by a dropped %j", (dropped) => {
+        // Without the dropped character, it would read as JSON's `\b`.
+        for (const start of ["git@", "ssh://git@", "git+ssh://git@"]) {
+          const url = `${start}github\\${dropped}b.com:acme/a.git`;
+          for (const trusted of ["github.com", "github.com/acme"]) {
+            expect(git(url, trusted).join(), url).toContain("may hide its host");
+          }
+        }
+      });
+
+      it("still reads a pnpm repository next to such an escape", () => {
+        const line = `    resolution: {tarball: "https://github.com/a\\\tb", repo: git@unknown.example:o/a.git}`;
+        expect(notes("pnpm-lock.yaml", line, "github.com")).toEqual([
+          HIDDEN,
+          from("unknown.example"),
+        ]);
+      });
+
       it("reads the host after an escape or a password", () => {
         for (const url of [
           String.raw`git\u0040unknown.example:o/a.git`,
