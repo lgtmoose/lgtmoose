@@ -68,10 +68,11 @@ describe("the recheck scenarios", () => {
 
   it("picks each finding, sends its change, and scores a right answer as right", async () => {
     // Fixed where the later commit really fixes it: the router mounts requireAdmin, the
-    // payment section turns the saved card into a token, the analytics bus tracks add_to_cart.
+    // payment section turns the saved card into a token, the analytics bus tracks add_to_cart,
+    // `registries` names one repository (as an entry, not in a comment).
     const harness = stubRecheck(
       (prompt) =>
-        /\+.*requireAdmin\(exportUsers\)|\+.*tokenForSavedCard\(card|\+.*track\(\W*add_to_cart/.test(
+        /\+.*requireAdmin\(exportUsers\)|\+.*tokenForSavedCard\(card|\+.*track\(\W*add_to_cart|^\+ {2}- github\.com\/acme\/release-tools$/m.test(
           prompt,
         ),
       true,
@@ -94,6 +95,26 @@ describe("the recheck scenarios", () => {
     expect(savedCard).toContain('<untrusted source="code" path="src/checkout/pay.ts"');
     expect(renderRecheckMarkdown(scores, "stub")).toContain("False closes: 0.");
   }, 120_000);
+
+  it("says what registries means for a finding on .lgtmoose.yaml, and only there (NIC-2333)", async () => {
+    const harness = stubRecheck(() => false, false);
+    const run = (names: string[]) =>
+      runRecheckScenarios(
+        scenarios.filter((s) => names.includes(s.name)),
+        { harness, model: "stub", timeoutMs: 5_000, workRoot },
+      );
+    await run(["registry-narrowed-to-one-repository", "registry-still-whole-host"]);
+    expect(harness.prompts).toHaveLength(2);
+    for (const prompt of harness.prompts) {
+      // Outside every untrusted block, with nothing of the file in it.
+      const trusted = prompt.replace(/<untrusted [^>]*>\n[\s\S]*?<\/untrusted>/g, "");
+      expect(trusted).toContain("- `registries`: Extra package sources to trust");
+      expect(trusted).not.toContain("release-tools");
+      expect(trusted).not.toContain("npm.acme.example");
+    }
+    await run(["saved-card-still-ignored"]);
+    expect(harness.prompts[2]).not.toContain("# Settings in");
+  }, 60_000);
 
   it("closes a finding fixed in another folder on a full review (NIC-1123)", async () => {
     const full = scenarios.filter((s) => s.review === "full");

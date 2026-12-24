@@ -188,6 +188,7 @@ export {
   type ModelProfiles,
 } from "./models.js";
 export { jsonSchemas, serializeSchema } from "./json-schema.js";
+export { describeUsedSettings, type SettingDescription } from "./used-settings.js";
 export {
   COMMERCIAL_POOL_VENDORS,
   COMMERCIAL_VENDOR_ATTESTATIONS,

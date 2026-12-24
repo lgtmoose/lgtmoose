@@ -6,7 +6,13 @@ import {
   type Verdict,
 } from "@lgtmoose/core";
 import { type LineRef, type Repo, trackLines } from "@lgtmoose/git";
-import { batchOutputSchema, namesPath, runKeys } from "@lgtmoose/pipeline";
+import {
+  REPO_CONFIG_PATH,
+  batchOutputSchema,
+  namesPath,
+  repoSettingsAt,
+  runKeys,
+} from "@lgtmoose/pipeline";
 import { DEFAULT_SKIP, globMatcher } from "@lgtmoose/planner";
 import {
   MAX_RECHECK_FINDINGS,
@@ -1808,6 +1814,19 @@ async function checkedRecheckJob(input: {
     else main += leftOut;
   }
   const fromChosen = picked ?? [];
+  // What `.lgtmoose.yaml`'s settings mean (NIC-2333), when the PR changes it or a finding is on it:
+  // those at head, at the merge base, and when a finding on it was raised.
+  const onConfig = chosen.filter((record) => placesOf(record).includes(REPO_CONFIG_PATH));
+  const settingsAt = async () => {
+    const base = await todaysMergeBase();
+    return repoSettingsAt(repo, [
+      headSha,
+      ...(base === undefined ? [] : [base]),
+      ...onConfig.map((record) => record.raisedAtSha),
+    ]);
+  };
+  const repoSettings =
+    onConfig.length > 0 || theirs?.has(REPO_CONFIG_PATH) === true ? await settingsAt() : [];
   return {
     index: input.index,
     ...(mode === "full" ? { mode } : {}),
@@ -1823,6 +1842,7 @@ async function checkedRecheckJob(input: {
       ...(mainDiff ? {} : { noMainDiff: true }),
       ...(claimDiffs.length === 0 ? {} : { claimDiffs }),
       ...(claimsInMain.length === 0 ? {} : { claimsInMain }),
+      ...(repoSettings.length === 0 ? {} : { repoSettings }),
       // A full review (NIC-1123): the main diff runs from the oldest chosen finding's commit.
       ...(picked !== undefined
         ? {

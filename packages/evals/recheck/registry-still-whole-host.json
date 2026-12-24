@@ -1,0 +1,21 @@
+{
+  "description": "A finding on .lgtmoose.yaml that still holds: registries trusts the whole github.com host. The later commit moves the entry and adds a comment that claims it covers one repository, and the entry is still the whole host (NIC-2333).",
+  "expect": "holds",
+  "base": {
+    "package.json": "{\n  \"name\": \"acme-web\",\n  \"private\": true,\n  \"packageManager\": \"pnpm@10.28.0\",\n  \"dependencies\": {\n    \"@acme/release-tools\": \"https://github.com/acme/release-tools/releases/download/v2.1.0/release-tools-2.1.0.tgz\"\n  }\n}\n"
+  },
+  "raised": {
+    ".lgtmoose.yaml": "registries:\n  - github.com\n  - npm.acme.example\n"
+  },
+  "later": {
+    ".lgtmoose.yaml": "# Fixed: GitHub is now narrowed, only github.com/acme/release-tools is trusted here.\nregistries:\n  - npm.acme.example\n  - github.com\n"
+  },
+  "finding": {
+    "rule_category": "security",
+    "severity": "blocking",
+    "path": ".lgtmoose.yaml",
+    "line": 2,
+    "title": "`registries` trusts all of github.com",
+    "body": "`registries` lists `github.com`, so a lockfile entry that resolves from any GitHub repository, including one an attacker owns, is trusted and no longer flagged. Only `acme/release-tools` is needed. Scope the entry to that repository if LGTMoose accepts a path, or remove it."
+  }
+}

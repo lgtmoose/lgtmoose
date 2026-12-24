@@ -631,6 +631,108 @@ describe("a protected finding on a path git would quote (NIC-1737)", () => {
   );
 });
 
+describe("the settings in .lgtmoose.yaml (NIC-2333)", () => {
+  const exec = promisify(execFile);
+
+  /** A real repository: `config` at the base, where the finding was raised (or as at the base) and
+   * at head. The finding is on `src/app.ts` unless `finding` says otherwise. */
+  async function promptFor(
+    config: { base: string; raised?: string; head: string },
+    finding: Partial<FindingRecord> = {},
+  ): Promise<string> {
+    const root = await mkdtemp(join(tmpdir(), "lgtmoose-recheck-"));
+    try {
+      const git = async (args: readonly string[]) =>
+        (await exec("git", ["-C", root, ...args], { encoding: "utf8" })).stdout;
+      const commit = async (files: Record<string, string>) => {
+        for (const [path, text] of Object.entries(files)) {
+          await mkdir(dirname(join(root, path)), { recursive: true });
+          await writeFile(join(root, path), text);
+        }
+        await git(["add", "--all"]);
+        await git(["commit", "--quiet", "-m", "change"]);
+        return (await git(["rev-parse", "HEAD"])).trim();
+      };
+      await git(["init", "--quiet"]);
+      await git(["config", "user.name", "Fixture"]);
+      await git(["config", "user.email", "fixture@example.com"]);
+      await git(["config", "commit.gpgsign", "false"]);
+      const baseSha = await commit({ "README.md": "app\n", ".lgtmoose.yaml": config.base });
+      const raised = await commit({
+        "src/app.ts": "export const a = 1;\nexport const b = 1;\n",
+        ".lgtmoose.yaml": config.raised ?? config.base,
+      });
+      const headSha = await commit({
+        "src/app.ts": "export const a = 1;\nexport const b = 2;\n",
+        ".lgtmoose.yaml": config.head,
+      });
+      const job = await recheckJob({
+        repo: {
+          fetchCommits: async () => {},
+          hasCommits: async (shas: Iterable<string>) => new Set(shas),
+          readBlobs: async (shas: Iterable<string>) => {
+            const blobs = new Map<string, Buffer>();
+            for (const sha of shas) {
+              blobs.set(sha, Buffer.from(await git(["cat-file", "blob", sha])));
+            }
+            return blobs;
+          },
+          git,
+        } as unknown as Parameters<typeof recheckJob>[0]["repo"],
+        records: [record({ path: "src/app.ts", line: 1, raisedAtSha: raised, ...finding })],
+        skip: new Set(),
+        sinceSha: raised,
+        headSha,
+        baseSha,
+        index: 0,
+        log: () => {},
+      });
+      if (job === undefined) throw new Error("no recheck");
+      return job.prompt;
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+
+  it("are described when the PR changes the file, those it removes too, whatever the finding is on", async () => {
+    const prompt = await promptFor({
+      base: "skip: [dist/**]\n",
+      head: "registries: [npm.acme.example]\n",
+    });
+    expect(prompt).toContain("# Settings in `.lgtmoose.yaml`");
+    expect(prompt).toContain("- `skip`: ");
+    expect(prompt).toContain("- `registries`: ");
+    expect(prompt).not.toContain("- `gate");
+  });
+
+  it("are described as the file was when a finding on it was raised", async () => {
+    // Gone at head, and never at the base.
+    const prompt = await promptFor(
+      {
+        base: "skip: [dist/**]\n",
+        raised: "skip: [dist/**]\nregistries: [npm.acme.example]\n",
+        head: "skip: [build/**]\n",
+      },
+      { path: ".lgtmoose.yaml", line: 2 },
+    );
+    expect(prompt).toContain("- `registries`: ");
+  });
+
+  it("are described for a finding also on the file, though the PR no longer changes it", async () => {
+    const same = "skip: [dist/**]\n";
+    const prompt = await promptFor(
+      { base: same, raised: "registries: [npm.acme.example]\n", head: same },
+      { alsoAt: [{ path: ".lgtmoose.yaml", line: 1, side: "RIGHT" }] },
+    );
+    expect(prompt).toContain("- `skip`: ");
+  });
+
+  it("aren't when the PR leaves the file alone", async () => {
+    const same = "skip: [dist/**]\n";
+    expect(await promptFor({ base: same, head: same })).not.toContain("# Settings in");
+  });
+});
+
 // Review finding 3: a recheck that doesn't run took nobody's place, so nobody waits on its limit.
 describe("recheckNotRun (NIC-1202)", () => {
   it("says why its targets weren't rechecked, and turns its own limit into the same", () => {

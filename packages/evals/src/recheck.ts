@@ -15,8 +15,8 @@ const exec = promisify(execFile);
 /**
  * Recheck evals (NIC-1120): does the recheck close a carried finding fixed in another file, and
  * keep one that still holds? Each scenario is three commits: a base, the commit a finding was
- * raised at, and a later commit. The later commit either fixes the problem away from the cited
- * line (`fixed`), or changes something nearby and leaves it (`holds`). A scenario with
+ * raised at, and a later commit. The later commit either fixes the problem, mostly away from the
+ * cited line (`fixed`), or changes something nearby and leaves it (`holds`). A scenario with
  * `review: "full"` runs as a full review (NIC-1123): the change is measured from the commit the
  * finding was raised at, and it's picked when its file or a related one changed since.
  *
@@ -40,7 +40,7 @@ const files = z.record(repoPath, z.string());
 export const recheckScenarioSchema = z
   .object({
     description: z.string().min(1),
-    /** `fixed`: the later commit fixes the finding in another file. `holds`: it doesn't. */
+    /** `fixed`: the later commit fixes the finding. `holds`: it doesn't. */
     expect: z.enum(["fixed", "holds"]),
     /**
      * `full` (NIC-1123): the run is a full review, so the finding is picked wherever the change is,
@@ -51,7 +51,7 @@ export const recheckScenarioSchema = z
     base: files,
     /** Laid over the base: the commit the finding was raised at. */
     raised: files,
-    /** Laid over that: the later commit. It mustn't touch the finding's cited lines. */
+    /** Laid over that: the later commit. */
     later: files,
     finding: z
       .object({
