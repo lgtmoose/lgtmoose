@@ -35,9 +35,10 @@ const MAX_NAME = 80;
  * with an email in it is left out: no email is sent to the model for this.
  */
 function by(name: string | undefined): string {
-  if (name === undefined || /\S@\S/u.test(name)) return "";
+  if (name === undefined || /\S@\S+\.\S/u.test(name)) return "";
   const plain = name
-    .replace(/[\p{C}\s"[\]]+/gu, " ")
+    // Not the two joiners, which some scripts spell names with.
+    .replace(/(?:(?![\u200c\u200d])[\p{C}\s"[\]])+/gu, " ")
     .trim()
     .slice(0, MAX_NAME)
     .toWellFormed();
