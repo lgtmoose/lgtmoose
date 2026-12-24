@@ -19,6 +19,8 @@ export const sourceGrants = pgTable(
     slackUserId: text().notNull(),
     sealed: bytea().notNull(),
     updatedAt: timestamp({ withTimezone: true }).defaultNow().notNull(),
+    /** Until when the worker refreshing this grant has it to itself (NIC-2356); null when none is. */
+    refreshingUntil: timestamp({ withTimezone: true }),
   },
   (table) => [
     primaryKey({ columns: [table.personId, table.source] }),

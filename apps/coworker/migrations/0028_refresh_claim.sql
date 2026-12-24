@@ -1,0 +1,1 @@
+ALTER TABLE "coworker_source_grants" ADD COLUMN "refreshing_until" timestamp with time zone;

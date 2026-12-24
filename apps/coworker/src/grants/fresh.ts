@@ -1,3 +1,5 @@
+import { setTimeout } from "node:timers/promises";
+
 import type { SourceClientStore } from "./clients.js";
 import {
   hasLapsed,
@@ -8,10 +10,10 @@ import {
 } from "./oauth.js";
 import { digest } from "./refused.js";
 import type { Grant } from "./seal.js";
-import type { GrantLookup, GrantStore } from "./store.js";
+import { sameGrant, type GrantLookup, type GrantStore } from "./store.js";
 
 export interface FreshGrantDeps {
-  readonly grants: Pick<GrantStore, "get" | "replace">;
+  readonly grants: Pick<GrantStore, "get" | "replace" | "claimRefresh" | "releaseRefresh">;
   /** The source's OAuth client, as the connect pages registered it. */
   readonly clients: Pick<SourceClientStore, "get" | "put">;
   /** Each custom source's MCP server URL, by name: the key its client is stored under. */
@@ -19,6 +21,8 @@ export interface FreshGrantDeps {
   /** Trades a grant's refresh token for a new grant (`refreshGrant`). */
   readonly refresh: (client: SourceClient, grant: Grant, now: Date) => Promise<Grant>;
   readonly now: () => Date;
+  /** Waits this many milliseconds; a test passes its own. */
+  readonly wait?: (ms: number) => Promise<unknown>;
 }
 
 /**
@@ -29,6 +33,14 @@ export interface FreshGrantDeps {
 export const REFRESH_RETRY_MS = 30_000;
 /** Only a failure that took at least this long is remembered: trying again after others is cheap. */
 export const SLOW_REFRESH_MS = 1_000;
+/**
+ * How long one worker has a refresh to itself: longer than the refresh (`OAUTH_TIMEOUT_MS`) and
+ * storing its grant, on a slow database, may take.
+ */
+export const REFRESH_CLAIM_SECONDS = 30;
+/** How long a worker waits for another's refresh of the same grant, looking this often. */
+export const REFRESH_WAIT_MS = 5_000;
+export const REFRESH_POLL_MS = 250;
 
 /**
  * The grant store as the tool gateway reads it (NIC-1871): a grant whose access token is about to
@@ -41,7 +53,7 @@ export const SLOW_REFRESH_MS = 1_000;
  * not connected. So do they when the grant's access token has expired and it has no refresh token
  * (`hasLapsed`, NIC-1879): the gateway offers them none of the source's tools until they connect again,
  * which replaces the grant. Nothing falls back to anyone else's grant. A refused refresh deletes
- * nothing, so a grant another worker refreshed meanwhile is read again and used.
+ * nothing, so a grant stored meanwhile is read again and used.
  *
  * A source that no longer knows the coworker's registration (`SourceClientError`) refuses every
  * refresh with it, so the registration is marked refused, and the next connect registers again
@@ -51,9 +63,10 @@ export const SLOW_REFRESH_MS = 1_000;
  * that took `SLOW_REFRESH_MS` or more, the same grant throws again, with no new try, for
  * `REFRESH_RETRY_MS`.
  *
- * Not covered: two workers that refresh the same grant at the same moment each send its refresh
- * token. A server that rotates refresh tokens refuses the second one; a server that also revokes
- * the grant on reuse then signs the person out, and they connect again.
+ * One worker refreshes a grant at a time (`claimRefresh`, NIC-2356): a server that rotates refresh
+ * tokens may end the sign-in when one is sent twice. Another worker that needs the grant meanwhile
+ * waits for the refreshed one, and tries itself when the first fails. After `REFRESH_WAIT_MS` it
+ * throws, and that counts as a slow failure too.
  */
 export function freshGrants(deps: FreshGrantDeps): GrantLookup {
   const running = new Map<string, Promise<Grant | undefined>>();
@@ -71,19 +84,12 @@ export function freshGrants(deps: FreshGrantDeps): GrantLookup {
       if (started !== undefined) return started;
       const failure = failed.get(key);
       const token = digest(grant.accessToken);
-      const from = deps.now().getTime();
-      if (failure?.token === token && from < failure.until) throw failure.error;
-      const refreshing = refreshed(deps, personId, source, grant)
-        .catch((error: unknown) => {
-          const at = deps.now().getTime();
-          if (at - from >= SLOW_REFRESH_MS) {
-            failed.set(key, { token, until: at + REFRESH_RETRY_MS, error });
-          }
-          throw error;
-        })
-        .finally(() => {
-          running.delete(key);
-        });
+      if (failure?.token === token && deps.now().getTime() < failure.until) throw failure.error;
+      const refreshing = refreshed(deps, personId, source, grant, (error) => {
+        failed.set(key, { token, until: deps.now().getTime() + REFRESH_RETRY_MS, error });
+      }).finally(() => {
+        running.delete(key);
+      });
       running.set(key, refreshing);
       return refreshing;
     },
@@ -95,6 +101,7 @@ async function refreshed(
   personId: string,
   source: string,
   grant: Grant,
+  onSlowFailure: (error: unknown) => void,
 ): Promise<Grant | undefined> {
   const server = deps.servers.get(source);
   const client = server === undefined ? undefined : await deps.clients.get(source, server.href);
@@ -102,12 +109,33 @@ async function refreshed(
     console.warn("coworker: a grant needs refreshing and its source has no client", { source });
     return undefined;
   }
+  const asked = deps.now().getTime();
+  let claim: string | undefined;
+  for (;;) {
+    claim = await deps.grants.claimRefresh(personId, source, grant, REFRESH_CLAIM_SECONDS);
+    if (claim !== undefined) break;
+    const current = await deps.grants.get(personId, source);
+    if (current === undefined || !sameGrant(current, grant)) {
+      return usableReplacement(deps, personId, source, grant);
+    }
+    if (deps.now().getTime() - asked >= REFRESH_WAIT_MS) {
+      const error = new Error("another worker is still refreshing this grant");
+      onSlowFailure(error);
+      throw error;
+    }
+    await (deps.wait ?? setTimeout)(REFRESH_POLL_MS);
+  }
+  const release = () => endClaim(deps, personId, source, claim);
+  const tried = deps.now().getTime();
+  const isSlow = () => deps.now().getTime() - tried >= SLOW_REFRESH_MS;
   let fresh: Grant;
   try {
     fresh = await deps.refresh(client, grant, deps.now());
   } catch (error) {
+    if (isSlow() && !(error instanceof SourceAuthError)) onSlowFailure(error);
+    await release();
     if (error instanceof SourceClientError) await markRefused(deps, source, server, client);
-    // Another worker may have refreshed it first, which spends the refresh token this one sent.
+    // It may have been connected again meanwhile.
     const current = await usableReplacement(deps, personId, source, grant);
     if (current === undefined) {
       if (!(error instanceof SourceAuthError)) throw error;
@@ -117,9 +145,34 @@ async function refreshed(
     }
     return current;
   }
-  if (await deps.grants.replace(personId, source, grant, fresh)) return fresh;
+  let stored: boolean;
+  try {
+    stored = await deps.grants.replace(personId, source, grant, fresh);
+  } catch (error) {
+    if (isSlow()) onSlowFailure(error);
+    await release();
+    throw error;
+  }
+  if (stored) return fresh;
   // Deleted or replaced while this refresh ran: use only what is stored now.
   return usableReplacement(deps, personId, source, grant);
+}
+
+/** Ends this worker's claim. Never throws: one that can't be ended runs out by itself. */
+async function endClaim(
+  deps: FreshGrantDeps,
+  personId: string,
+  source: string,
+  claim: string,
+): Promise<void> {
+  try {
+    await deps.grants.releaseRefresh(personId, source, claim);
+  } catch (error) {
+    console.warn("coworker: couldn't end the claim of a failed refresh", {
+      source,
+      error: error instanceof Error ? error.name : typeof error,
+    });
+  }
 }
 
 /**
@@ -156,7 +209,7 @@ async function usableReplacement(
 ): Promise<Grant | undefined> {
   const current = await deps.grants.get(personId, source);
   return current !== undefined &&
-    current.accessToken !== grant.accessToken &&
+    !sameGrant(current, grant) &&
     !needsRefresh(current, deps.now()) &&
     !hasLapsed(current, deps.now())
     ? current
