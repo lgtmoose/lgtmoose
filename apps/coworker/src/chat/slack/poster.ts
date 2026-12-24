@@ -148,9 +148,12 @@ export function createSlackPoster(call: SlackCall, options: SlackPosterOptions =
       return sent;
     },
 
-    async remove(channelId: string, messageId: string): Promise<void> {
+    async remove(channelId: string, messageId: string, tries?: "once"): Promise<void> {
       try {
-        await send("chat.delete", { channel: channelId, ts: messageId });
+        await (tries === "once" ? call : send)("chat.delete", {
+          channel: channelId,
+          ts: messageId,
+        });
       } catch (error) {
         const gone = error instanceof SlackApiError && error.code === "message_not_found";
         if (!gone) throw error;

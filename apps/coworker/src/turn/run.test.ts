@@ -816,13 +816,35 @@ describe("runChatTurn", () => {
 
     it("posts the answer in the thread when Slack limits updates for too long (NIC-2283)", async () => {
       const { gone, log } = deleted(new UpdateLimitedError());
+      const text = ["a", "b"].map((letter) => letter.repeat(2000)).join("\n\n");
       const result = await runChatTurn(
         job,
-        deps({ poster: gone, model: model([say("Sales are up 4%.")]) }),
+        deps({ poster: gone, model: model([say(text)]) }),
+        live(),
+      );
+      expect(result).toMatchObject({ kind: "answered", delivery: "thread" });
+      // The half-written one goes, after the whole answer: its Stop button does nothing by then
+      // (NIC-2383).
+      expect(log.slice(1)).toEqual([
+        { kind: "post", text: "a".repeat(2000), stop: false },
+        { kind: "post", text: "b".repeat(2000), stop: false },
+        { kind: "remove", id: "m1" },
+      ]);
+    });
+
+    it("still answers when the half-written message can't be deleted (NIC-2383)", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const { gone, log } = deleted(new UpdateLimitedError());
+      const remove = vi.fn().mockRejectedValue(new Error("http_503"));
+      const result = await runChatTurn(
+        job,
+        deps({ poster: { ...gone, remove }, model: model([say("Sales are up 4%.")]) }),
         live(),
       );
       expect(result).toMatchObject({ kind: "answered", delivery: "thread" });
       expect(log.slice(1)).toEqual([{ kind: "post", text: "Sales are up 4%.", stop: false }]);
+      expect(remove).toHaveBeenCalledOnce();
+      warn.mockRestore();
     });
 
     it("sends the DM even when the thread's notice can't be shown (NIC-2283)", async () => {
