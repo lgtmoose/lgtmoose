@@ -154,20 +154,36 @@ export function writesUsageText(sources: readonly string[]): string {
   return `Use \`/coworker writes\` to see what is off, \`/coworker writes off\` or \`/coworker writes on\` for every write, or add a source, as in \`/coworker writes off <source>\`. Sources: ${known}.`;
 }
 
-/** The reply to `/coworker writes off` or `on`, everywhere or for `source`. */
-export function writesSwitchedText(
-  turned: "off" | "on",
+/** The reply to `/coworker writes off`, everywhere or for `source`. */
+export function writesOffText(changed: boolean, source: string | undefined): string {
+  const where = source === undefined ? "everywhere" : `for ${source}`;
+  if (!changed) return `Writes were already off ${where}, so nothing changed.`;
+  return `Writes are off ${where}. I won't hold or run a write ${source === undefined ? "" : `to ${source} `}until an admin turns writes back on; an approved write fails and its asker is told. Reads go on.`;
+}
+
+/**
+ * The reply to `/coworker writes on`, everywhere or for `source`, given what is off after it. The
+ * switch for every write and each source's are apart, so it lists what is still off (NIC-2260).
+ */
+export function writesOnText(
   changed: boolean,
   source: string | undefined,
+  left: WritesOff,
 ): string {
   const where = source === undefined ? "everywhere" : `for ${source}`;
-  if (!changed) return `Writes were already ${turned} ${where}, so nothing changed.`;
-  if (turned === "off") {
-    return `Writes are off ${where}. I won't hold or run a write ${source === undefined ? "" : `to ${source} `}until an admin turns writes back on; an approved write fails and its asker is told. Reads go on.`;
+  if (left.all === undefined && left.sources.size === 0) {
+    return changed
+      ? `Writes are on again ${where}.`
+      : `Writes were already on ${where}, so nothing changed.`;
   }
-  return source === undefined
-    ? "Writes are on again everywhere, except for a source turned off on its own."
-    : `Writes are on again for ${source}, unless every write is off.`;
+  const turnedOn = source === undefined ? "the switch for every write" : `the switch for ${source}`;
+  return [
+    changed
+      ? `I turned on ${turnedOn}. Still off:`
+      : `Nothing changed: ${turnedOn} was already on. Still off:`,
+    writesStateText(left),
+    "Use `/coworker writes on` to turn on the switch for every write, and `/coworker writes on <source>` for a source's own.",
+  ].join("\n");
 }
 
 /** What `/coworker writes` shows: whether every write is off, and which sources are. */
@@ -375,7 +391,11 @@ export async function handleSlackCommands(
         source: source ?? "all",
       });
     }
-    return ephemeral(writesSwitchedText(turned, changed, source));
+    return ephemeral(
+      turned === "off"
+        ? writesOffText(changed, source)
+        : writesOnText(changed, source, await writes.switch.state()),
+    );
   }
   if (verb === "connect" || verb === "disconnect") {
     const connections = deps.connections;

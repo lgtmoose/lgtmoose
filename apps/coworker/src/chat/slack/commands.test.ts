@@ -46,7 +46,8 @@ import {
   WRITES_REFUSED_TEXT,
   WRITES_UNAVAILABLE_TEXT,
   writesStateText,
-  writesSwitchedText,
+  writesOffText,
+  writesOnText,
   writesUsageText,
 } from "./commands.js";
 import { PEOPLE_REFUSED_TEXT, PEOPLE_UNAVAILABLE_TEXT } from "./people.js";
@@ -501,30 +502,49 @@ describe("handleSlackCommands (NIC-1633)", () => {
         await handleSlackCommands(signed({ command: "/coworker", text, user_id: user }), d),
       );
 
+    const none = { all: undefined, sources: new Map() };
+
     it("lets an admin turn every write off and on, and shows what is off", async () => {
       const { deps: d, calls } = writesDeps();
       expect(await say(d, "writes")).toBe("Writes are on everywhere.");
-      expect(await say(d, "writes off")).toBe(writesSwitchedText("off", true, undefined));
-      expect(await say(d, "writes OFF")).toBe(writesSwitchedText("off", false, undefined));
+      expect(await say(d, "writes off")).toBe(writesOffText(true, undefined));
+      expect(await say(d, "writes OFF")).toBe(writesOffText(false, undefined));
       expect(await say(d, "writes")).toBe(
         `Writes are off everywhere, since ${now.toISOString()}, by <@U-admin>.`,
       );
-      expect(await say(d, "writes on")).toBe(writesSwitchedText("on", true, undefined));
+      expect(await say(d, "writes on")).toBe(writesOnText(true, undefined, none));
       expect(calls).toEqual(["off all U-admin", "off all U-admin", "on all"]);
     });
 
     it("lets an admin turn one configured source's writes off and on", async () => {
       const { deps: d, calls } = writesDeps();
-      expect(await say(d, "writes off Linear")).toBe(writesSwitchedText("off", true, "linear"));
+      expect(await say(d, "writes off Linear")).toBe(writesOffText(true, "linear"));
       expect(await say(d, "writes")).toContain("Writes to linear are off");
-      expect(await say(d, "writes on linear")).toBe(writesSwitchedText("on", true, "linear"));
+      expect(await say(d, "writes on linear")).toBe(writesOnText(true, "linear", none));
       expect(calls).toEqual(["off linear U-admin", "on linear"]);
+    });
+
+    it("says what is still off after turning writes on (NIC-2260)", async () => {
+      const { deps: d } = writesDeps();
+      await say(d, "writes off linear");
+      const everywhere = await say(d, "writes on");
+      expect(everywhere).toContain("Nothing changed: the switch for every write was already on.");
+      expect(everywhere).toContain("Writes to linear are off");
+      await say(d, "writes off");
+      const linear = await say(d, "writes on linear");
+      expect(linear).toContain("I turned on the switch for linear. Still off:");
+      expect(linear).toContain("Writes are off everywhere");
+      expect(linear).not.toContain("Writes to linear are off");
+      expect(await say(d, "writes on")).toBe("Writes are on again everywhere.");
+      expect(await say(d, "writes on")).toBe(
+        "Writes were already on everywhere, so nothing changed.",
+      );
     });
 
     it("turns writes back on for a source that left the config while off (NIC-2169)", async () => {
       const { deps: d, off } = writesDeps();
       off.set("notion", { by: "U-admin", at: now });
-      expect(await say(d, "writes on notion")).toBe(writesSwitchedText("on", true, "notion"));
+      expect(await say(d, "writes on notion")).toBe(writesOnText(true, "notion", none));
       expect(await say(d, "writes")).toBe("Writes are on everywhere.");
       expect(await say(d, "writes on notion")).toBe(writesUsageText(["linear", "github"]));
     });
