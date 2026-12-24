@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SlackApiError } from "../chat/slack/index.js";
 import type { Heartbeat, StartedTurn } from "../queue/index.js";
 import { drainTurns, driveTurn, LeaseGivenUp, type TurnLeases } from "./index.js";
+import { HEARTBEAT_RETRY_MS } from "./drive.js";
 import type { TurnResult } from "./run.js";
 
 const turn = (id: string): StartedTurn => ({
@@ -147,6 +148,24 @@ describe("driveTurn", () => {
     release();
     await expect(outcome).resolves.toBe("finished");
     expect(log).toEqual(["beat a", "beat a", "finish a#1"]);
+  });
+
+  it("sends a failed heartbeat again soon, so one failure doesn't end the turn (NIC-2250)", async () => {
+    // The worker's own settings: a heartbeat every 15 s, a 60 s lease.
+    const { fake, log } = leases([{ kind: "continue" }, new Error("connection reset")]);
+    const { run, seen, release } = waitingRun();
+    const options = { ...OPTS, heartbeatMs: 15_000, leaseMs: 60_000 };
+    const outcome = driveTurn(turn("a"), fake, run, options);
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(log).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(HEARTBEAT_RETRY_MS);
+    expect(log).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(seen.signal?.aborted).toBe(false);
+    release();
+    await expect(outcome).resolves.toBe("finished");
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("gives up a heartbeat early when heartbeats keep failing, and lets the queue decide", async () => {
