@@ -62,6 +62,12 @@ export interface ScheduleResult {
    * replace their asker's running turn, their workspace is at its cap, or they wait out a retry's backoff.
    */
   readonly waiting: readonly string[];
+  /**
+   * The questions among them whose asker should be told now that they wait (NIC-2355): for
+   * another person's turn in their thread, or for a place in the workspace. Each is returned once, before its first start. Left out: a
+   * routine's run, and a follow-up to its asker's own running turn, which shows its progress.
+   */
+  readonly nowWaiting: readonly RunJob[];
 }
 
 export type Heartbeat =
@@ -218,7 +224,19 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
             }
           }
         }
-        return { started, crashed, abandoned, waiting };
+        const told = await client.query<{ job: RunJob }>(
+          `update coworker_turn_jobs waiting set waiting_told = true
+           where id = any($1::bigint[]) and kind = 'turn' and not waiting_told
+             and attempts = 0 and run_after <= now()
+             and not exists (
+               select 1 from coworker_turn_jobs own
+               where own.state = 'running' and own.thread_key = waiting.thread_key
+                 and own.job->>'userId' = waiting.job->>'userId')
+           returning job`,
+          [waiting],
+        );
+        const nowWaiting = told.rows.map((row) => row.job);
+        return { started, crashed, abandoned, waiting, nowWaiting };
       });
     },
 

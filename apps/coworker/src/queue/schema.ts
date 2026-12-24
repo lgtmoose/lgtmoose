@@ -1,5 +1,14 @@
 import { sql } from "drizzle-orm";
-import { bigserial, index, integer, jsonb, pgTable, text, timestamp } from "drizzle-orm/pg-core";
+import {
+  bigserial,
+  boolean,
+  index,
+  integer,
+  jsonb,
+  pgTable,
+  text,
+  timestamp,
+} from "drizzle-orm/pg-core";
 
 import type { TurnJob } from "../contracts/index.js";
 
@@ -33,6 +42,8 @@ export const turnJobs = pgTable(
     attempts: integer().notNull().default(0),
     runAfter: timestamp(tz).defaultNow().notNull(),
     leaseUntil: timestamp(tz),
+    /** Whether this turn's asker is told that it waits (NIC-2355), once. */
+    waitingTold: boolean().notNull().default(false),
     enqueuedAt: timestamp(tz).defaultNow().notNull(),
   },
   (table) => [

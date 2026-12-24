@@ -13,6 +13,8 @@
  */
 export const SLACK_METHOD_SCOPES: Readonly<Record<string, readonly string[]>> = {
   "chat.postMessage": ["chat:write"],
+  // Tells an asker, alone, that their question waits (NIC-2355).
+  "chat.postEphemeral": ["chat:write"],
   "chat.update": ["chat:write"],
   "chat.delete": ["chat:write"],
   // Opens the DM a private reply or an export goes to.

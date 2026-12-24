@@ -56,6 +56,22 @@ describe.skipIf(adminUrl === undefined)("the turn queue on Postgres", () => {
     queue = createTurnQueue(pool, options);
   });
 
+  it("returns a question that waits for others once, and never a routine's run or a follow-up to its asker's own turn (NIC-2355)", async () => {
+    await queue.enqueue(turn("100.1", 1), "Ev1");
+    expect((await queue.schedule()).nowWaiting).toEqual([]);
+    const ben = turn("100.2", 2, { userId: "U-ben" });
+    await queue.enqueue(ben, "Ev2");
+    const routine = { kind: "routine", routineId: "7", userId: "U-cid" } as Partial<TurnJob>;
+    await queue.enqueue(turn("100.3", 3, routine), "Ev3");
+    await queue.enqueue(turn("100.4", 4), "Ev4");
+    const looked = await queue.schedule(() => false);
+    expect(looked.waiting).toHaveLength(3);
+    expect(looked.nowWaiting).toEqual([ben]);
+    const again = await queue.schedule(() => false);
+    expect(again.waiting).toHaveLength(3);
+    expect(again.nowWaiting).toEqual([]);
+  });
+
   beforeEach(async () => {
     await pool.query("truncate coworker_turn_jobs, coworker_turn_job_keys");
   });
