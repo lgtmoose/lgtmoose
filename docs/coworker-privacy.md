@@ -6,7 +6,7 @@ What the LGTMoose coworker reads when someone asks it something, what it keeps a
 
 The coworker reads when someone asks it, with a mention in a channel or a DM, and in a channel where an admin turned on [follow-ups](#follow-ups). When someone asks, it first reads:
 
-- the asker's Slack profile: their email, to find them in the people list, and whether they are a guest or from another workspace;
+- the asker's Slack profile: their email, to find them in the people list, whether they are a guest or from another workspace, and their display name and time zone, for the model;
 - the channel's details: whether it is private, and whether it is shared with another workspace.
 
 It reads these before it checks whether an admin turned it on in the channel. So a mention in a channel where it is off is read this far, then refused. When it may answer, it also reads:
@@ -16,7 +16,7 @@ It reads these before it checks whether an admin turned it on in the channel. So
 
 It reuses a profile it read for up to a minute, only in memory while the worker runs, and never stores it in its database.
 
-The question and its thread, with when it was asked in the asker's Slack time zone, go to the model provider for that turn (`coworker.model.provider`: Anthropic's API or Amazon Bedrock), under that provider's terms. A tool the model calls gets the arguments the model gives it. The coworker's own database and logs never hold the text. A write it holds for approval keeps the arguments the model gave, which can quote it (`coworker.writes`).
+The question and its thread, with the asker's Slack display name (unless it holds an email address) and when it was asked in their Slack time zone, go to the model provider for that turn (`coworker.model.provider`: Anthropic's API or Amazon Bedrock), under that provider's terms. A tool the model calls gets the arguments the model gives it. The coworker's own database and logs never hold the text. A write it holds for approval keeps the arguments the model gave, which can quote it (`coworker.writes`).
 
 ### Follow-ups
 
