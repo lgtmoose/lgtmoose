@@ -165,6 +165,7 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
 
     await expect(data.forget("U0ANA", "ana@example.com")).resolves.toEqual({
       personRemoved: true,
+      otherEntries: [],
       toolCallsDeleted: 3,
       spendRowsBlanked: 1,
       privacyNoticeDeleted: true,
@@ -176,6 +177,7 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
     expect(after).toEqual({
       userId: "U0ANA",
       person: null,
+      otherEntries: [],
       toolCalls: [],
       spend: [],
       channelsTurnedOn: [],
@@ -205,6 +207,7 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
     // A second forget finds nothing to change.
     await expect(data.forget("U0ANA", "ana@example.com")).resolves.toEqual({
       personRemoved: false,
+      otherEntries: [],
       toolCallsDeleted: 0,
       spendRowsBlanked: 0,
       privacyNoticeDeleted: false,
@@ -212,6 +215,37 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
       pendingActionsDeleted: 0,
       routinesDeleted: 0,
     });
+  });
+
+  it("names the entry from before their email changed, and leaves it (NIC-2263)", async () => {
+    const data = createPersonData(pool);
+    // What still names the old entry, once the rest is gone.
+    for (const [user, gone] of [
+      ["U0GIA", ["coworker_runs where user_id", "coworker_pending_actions where user_id"]],
+      ["U0HAL", ["coworker_runs where user_id", "coworker_source_grants where slack_user_id"]],
+      [
+        "U0IDA",
+        ["coworker_pending_actions where user_id", "coworker_source_grants where slack_user_id"],
+      ],
+    ] as const) {
+      const old = `${user.toLowerCase()}@old.example.com`;
+      const current = `${user.toLowerCase()}@new.example.com`;
+      await seed(user, old);
+      await createPersonStore(pool).add({ email: current });
+      for (const rows of gone) await pool.query(`delete from ${rows} = $1`, [user]);
+
+      const before = await data.collect(user, current);
+      expect(before.person?.email).toBe(current);
+      expect(before.otherEntries.map((entry) => entry.email)).toEqual([old]);
+      await expect(data.forget(user, current)).resolves.toMatchObject({
+        personRemoved: true,
+        otherEntries: [old],
+      });
+      const { rows } = await pool.query("select email from coworker_people where email = any($1)", [
+        [old, current],
+      ]);
+      expect(rows).toEqual([{ email: old }]);
+    }
   });
 
   it("forgets the sign-ins of a person found only through their run records (NIC-1871)", async () => {
