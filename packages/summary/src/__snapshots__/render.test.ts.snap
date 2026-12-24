@@ -47,6 +47,7 @@ Fixes the total. Moves sum into \\\`src/math\\\` and updates the import.
 - **Dependency changes to check:**
   - \`package-lock.json\`
     - 1 package resolves from evil.example.com, not a known registry (first at line 10)
+  - If you trust the source in a "not a known registry" note, clear the note by adding its host (for most GitHub release or archive downloads, \`github.com/owner/repo\` is enough) to \`registries\` in \`.lgtmoose.yaml\` on the base branch, then merging the base branch into this pull request.
 - **Rule pack problems** (check \`rulepacks\` in \`.lgtmoose.yaml\` and the files in \`rules/\`): 1 problem
   - Unknown rule pack "typscript". The built-in packs are: generic, security.
 

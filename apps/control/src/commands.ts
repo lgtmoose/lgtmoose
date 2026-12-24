@@ -477,11 +477,11 @@ export function helpText(slug: string, options: { verifyRuns?: boolean } = {}): 
     `| \`${at} explain\` | In a finding's thread, or \`explain path:line\`: explains that finding. For the PR's author or someone with write access, a model answers in a later run. |`,
     `| \`${at} ignore\` | In a finding's thread: declines it. Blocking findings need someone with write access other than the PR's author. |`,
     `| \`${at} remember\` | In a declined finding's thread: learns not to raise findings like it in this repo. Applied at once with write access, otherwise pending. Never for protected categories. |`,
-    `| \`${at} learn: <text>\` | Proposes a learning for this repo. Tags: \`[path <glob>]\`, \`[org]\`, \`[kind <kind>]\`, \`[category <name>]\`. Applied at once with write access, otherwise pending. |`,
+    `| \`${at} learn: <text>\` | Proposes a learning for this repo. It doesn't close an open finding or clear a hold on approval. Tags: \`[path <glob>]\`, \`[org]\`, \`[kind <kind>]\`, \`[category <name>]\`. Applied at once with write access, otherwise pending. |`,
     `| \`${at} verify-plan\` | Posts a suggested plan to confirm the latest commit works, where the repo turned on \`verify_plan\`. A plan, not a result: nothing in it was run. For the PR's author or someone with write access. |`,
     ...(options.verifyRuns === true
       ? [
-          `| \`${at} verify\` | Asks for a verify run: starts this PR's app with the named environment from \`verify:\` on the base branch and tests it. With \`verify.apps\`, one run for each app the PR changes, or \`verify <app>\` for one app. Needs write access, a branch from this repository, and a repository the deployment lists. Its result isn't posted yet. |`,
+          `| \`${at} verify\` | Asks for a verify run: starts this PR's app with the named environment from \`verify:\` on the base branch and tests it. With \`verify.apps\`, one run for each app the PR changes, or \`verify <app>\` for one app. Needs write access, a branch from this repository, and a repository the deployment lists. When the run ends, a comment on the PR says whether it passed, failed or was blocked, and lists the failed and blocked scenarios. |`,
           `| \`${at} decline <scenario-id> <reason>\` | At the start of a line in a comment on the PR: declines a verify run's finding, by the ID in the run's comment (\`<app>/<scenario-id>\` with \`verify.apps\`). Needs write access. The PR's author can decline a blocking one only when \`decline.blocking_by\` lets them. |`,
         ]
       : []),

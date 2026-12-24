@@ -1,6 +1,6 @@
 import type { FileDiff, Hunk } from "@lgtmoose/git";
 import { describe, expect, it } from "vitest";
-import { lockfileNotes } from "./lockfile.js";
+import { BINARY_LOCKFILE_NOTE, clearedByRegistries, lockfileNotes } from "./lockfile.js";
 
 function lockfile(removed: string[], added: string[], path = "package-lock.json"): FileDiff {
   let oldLine = 10;
@@ -102,6 +102,24 @@ describe("lockfileNotes", () => {
       ],
     );
     expect(lockfileNotes(file)).toEqual([]);
+  });
+
+  it("says registries clears an unknown host it can list, and no other note", () => {
+    const file = lockfile(
+      ['  resolved "https://codeload.github.com/acme/dep/tar.gz/abc"', "      integrity sha512-A"],
+      [
+        '  resolved "http://npm.acme.internal/dep.tgz"',
+        '  resolved "https://localhost/dep.tgz"',
+        '  resolved "https://codeload.github.com/other/dep/tar.gz/abc"',
+        "      integrity sha512-B",
+      ],
+    );
+    const notes = [...lockfileNotes(file), BINARY_LOCKFILE_NOTE];
+    expect(notes).toHaveLength(7);
+    expect(notes.filter(clearedByRegistries)).toEqual([
+      "1 package resolves from npm.acme.internal, not a known registry (first at line 10)",
+      "1 package resolves from codeload.github.com, not a known registry (first at line 12)",
+    ]);
   });
 
   it("notes git and ssh sources", () => {

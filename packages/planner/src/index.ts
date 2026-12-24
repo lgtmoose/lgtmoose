@@ -28,6 +28,7 @@ export { readHeaders } from "./headers.js";
 export {
   BINARY_LOCKFILE_NOTE,
   KNOWN_PACKAGE_HOSTS,
+  clearedByRegistries,
   lockfileNotes,
   type LockfileNoteOptions,
 } from "./lockfile.js";

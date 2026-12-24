@@ -70,7 +70,7 @@ The rules for protected findings apply: only someone with write access other tha
 
 ## Verify runs
 
-[Verify runs](verify.md) start a pull request's own code, which LGTMoose otherwise never does, so they're off unless the deployment and the repository both opt in. On AWS an accepted `@lgtmoose verify` starts the [runner](verify.md#the-runner) on the head commit's checkout, delivered through presigned S3 URLs, with the run's environment, and with the app in a base image the deployment approves (`verify.images`, pinned by digest). Its result is kept with the run's artifacts; nothing is posted yet.
+[Verify runs](verify.md) start a pull request's own code, which LGTMoose otherwise never does, so they're off unless the deployment and the repository both opt in. On AWS an accepted `@lgtmoose verify` starts the [runner](verify.md#the-runner) on the head commit's checkout, delivered through presigned S3 URLs, with the run's environment, and with the app in a base image the deployment approves (`verify.images`, pinned by digest). Its result is kept with the run's artifacts, and a comment on the pull request says how the run ended.
 
 - **Test or staging credentials only.** A verify environment's values are given to the pull request's own, unreviewed code, which can read them and send them to any host its environment allows. Never store production credentials in one. `lgtmoose verify env set` warns about this and asks before storing anything; with `--yes` (`-y`) it skips the question but still prints the warning.
 - **Off, nothing changes.** Without `verify.enabled` in `lgtmoose.config.ts`, the deployed stacks are the same as before: no role, permission, egress host, environment variable or runner resource is added.
