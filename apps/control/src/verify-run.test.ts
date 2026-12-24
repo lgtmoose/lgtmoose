@@ -236,8 +236,9 @@ describe("@lgtmoose verify with verify runs on", () => {
     const f = fake({ policy: POLICY, body: "@lgtmoose help" });
     await handleConversation(f.deps, job());
     expect(f.replies[0]).toContain("`@lgtmoose verify`");
-    // As docs/commands.md says: it runs, but nothing is posted yet.
-    expect(f.replies[0]).toContain("Its result isn't posted yet.");
+    // As docs/commands.md says: finish posts the result.
+    expect(f.replies[0]).toContain("When the run ends, a comment on the PR says whether it passed");
+    expect(f.replies[0]).not.toContain("isn't posted yet");
   });
 
   it("records a blocked run, from the base branch's block, for a writer on a same-repo PR", async () => {

@@ -15,7 +15,7 @@ Memory writes are the main way an attacker could steer a reviewer, so who may wr
 
 Kinds are `accepted_pattern`, `correction`, `convention` and `scoping`. A `learn:` comment is a repo-wide `convention` unless its tags say otherwise.
 
-A learning never closes an open finding: the recheck reads no learnings, so a finding stays open until it's fixed or declined. When a `learn:` is active at once on a PR with open findings on the paths it covers, the reply says so and how to decline them: in the thread of a finding it covers, that finding; elsewhere, how many. The reply to `@lgtmoose approve <id>` says the same when it's on the PR the learning came from; approving on another PR or on the dashboard doesn't. To the PR's author, it adds that they can't decline a protected finding, or may not be able to decline a blocking one (see [who may clear a finding](commands.md#who-may-clear-a-finding-that-holds-the-merge)).
+A learning never closes an open finding: the recheck reads no learnings, so a finding stays open until it's fixed or declined. Nor does it clear a hold on approval, such as [dependency changes in a lockfile](troubleshooting.md#a-review-that-doesnt-approve). When a `learn:` is active at once on a PR with open findings on the paths it covers, the reply says so and how to decline them: in the thread of a finding it covers, that finding; elsewhere, how many. The reply to `@lgtmoose approve <id>` says the same when it's on the PR the learning came from; approving on another PR or on the dashboard doesn't. To the PR's author, it adds that they can't decline a protected finding, or may not be able to decline a blocking one (see [who may clear a finding](commands.md#who-may-clear-a-finding-that-holds-the-merge)).
 
 ## The write policy
 
