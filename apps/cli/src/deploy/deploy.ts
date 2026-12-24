@@ -253,7 +253,8 @@ async function checkCoworkerDeployable(config: DeployConfig, deps: DeployDeps): 
     `${STACK_NAMES.coworker} is ${coworker.status}, so CloudFormation can't update it, and it still ` +
       `holds the coworker's database ${databases.join(", ")}, whose deletion protection stops the ` +
       "CDK replacing the stack. Delete the stack by hand (docs/upgrading.md, Deleting a leftover " +
-      "coworker stack by hand), then deploy again. To deploy the reviewer first, set " +
+      "coworker stack by hand), then deploy again: the coworker starts with an empty database, " +
+      "unless you restore the final snapshot. To deploy the reviewer first, set " +
       "coworker.enabled to false. Nothing was deployed.",
   );
 }
