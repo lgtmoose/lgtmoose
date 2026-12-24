@@ -349,7 +349,7 @@ describe("holding a write at the gateway (NIC-1890)", () => {
     expect(announced[0]).toEqual(store.held[0]);
     for (const result of [first, again, other]) {
       expect(result.ok === false && result.error.message).toContain(
-        "waits for the asker's approval",
+        "waits for the asker's approval, on a card sent to them by DM.",
       );
     }
   });
