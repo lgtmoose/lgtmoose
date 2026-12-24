@@ -83,6 +83,13 @@ describe("blockerText", () => {
     expect(unblock).not.toContain("related file");
   });
 
+  it("sends an unread lockfile fix to someone who can check it, not to another review", () => {
+    const { why, unblock } = blockerText({ reason: "fix_not_reviewed", detail: "lockfile" });
+    expect(why).toContain("the lockfile it names");
+    expect(unblock).toContain("decline it");
+    expect(unblock).not.toContain("full review");
+  });
+
   it("falls back to the reason's own words for a detail it doesn't know", () => {
     expect(blockerText({ reason: "fix_not_named", detail: "something-new" })).toEqual(
       blockerText({ reason: "fix_not_named" }),
