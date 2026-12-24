@@ -6,6 +6,7 @@ import {
   SourceClientError,
   type SourceClient,
 } from "./oauth.js";
+import { digest } from "./refused.js";
 import type { Grant } from "./seal.js";
 import type { GrantLookup, GrantStore } from "./store.js";
 
@@ -26,6 +27,8 @@ export interface FreshGrantDeps {
  * would make it wait twice (NIC-2288).
  */
 export const REFRESH_RETRY_MS = 10_000;
+/** Only a failure that took at least this long is remembered: trying again after others is cheap. */
+export const SLOW_REFRESH_MS = 1_000;
 
 /**
  * The grant store as the tool gateway reads it (NIC-1871): a grant whose access token is about to
@@ -44,8 +47,9 @@ export const REFRESH_RETRY_MS = 10_000;
  * refresh with it, so the registration is marked refused, and the next connect registers again
  * (NIC-2148).
  *
- * A refresh that failed for another reason, such as a sign-in server that doesn't answer, throws. The
- * same grant then throws again, with no new try, for `REFRESH_RETRY_MS`.
+ * A refresh that failed for another reason, such as a sign-in server that doesn't answer, throws. When
+ * that took `SLOW_REFRESH_MS` or more, the same grant throws again, with no new try, for
+ * `REFRESH_RETRY_MS`.
  *
  * Not covered: two workers that refresh the same grant at the same moment each send its refresh
  * token. A server that rotates refresh tokens refuses the second one; a server that also revokes
@@ -53,7 +57,10 @@ export const REFRESH_RETRY_MS = 10_000;
  */
 export function freshGrants(deps: FreshGrantDeps): GrantLookup {
   const running = new Map<string, Promise<Grant | undefined>>();
-  const failed = new Map<string, { readonly until: number; readonly error: unknown }>();
+  const failed = new Map<
+    string,
+    { readonly token: string; readonly until: number; readonly error: unknown }
+  >();
   return {
     async get(personId, source) {
       const grant = await deps.grants.get(personId, source);
@@ -63,11 +70,15 @@ export function freshGrants(deps: FreshGrantDeps): GrantLookup {
       const started = running.get(key);
       if (started !== undefined) return started;
       const failure = failed.get(key);
-      if (failure !== undefined && deps.now().getTime() < failure.until) throw failure.error;
-      failed.delete(key);
+      const token = digest(grant.accessToken);
+      const from = deps.now().getTime();
+      if (failure?.token === token && from < failure.until) throw failure.error;
       const refreshing = refreshed(deps, personId, source, grant)
         .catch((error: unknown) => {
-          failed.set(key, { until: deps.now().getTime() + REFRESH_RETRY_MS, error });
+          const at = deps.now().getTime();
+          if (at - from >= SLOW_REFRESH_MS) {
+            failed.set(key, { token, until: at + REFRESH_RETRY_MS, error });
+          }
           throw error;
         })
         .finally(() => {
