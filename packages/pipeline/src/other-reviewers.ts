@@ -3,7 +3,7 @@ import type { PullComment } from "./pull.js";
 
 /**
  * Other reviewers' findings (NIC-835): unresolved inline comments from other bots (CodeRabbit,
- * say) and from people with a say in the repository, on files this review covers, that mark a
+ * say) and from people with a say in the repository, on the files the PR changes, that mark a
  * real problem. They count towards the decision as open findings, and are listed in the
  * summary with who raised them. They're never posted again, never stored as ours, and never
  * shown to a model.
@@ -52,7 +52,7 @@ export function otherReviewerSeverity(body: string): Severity | undefined {
 }
 
 export interface OtherReviewerOptions {
-  /** Paths at head this review covers: other comments elsewhere don't count. */
+  /** Paths at head the PR changes: comments elsewhere don't count. */
   paths: ReadonlySet<string>;
   /** IDs of comments that start a resolved review thread. */
   resolved: ReadonlySet<number>;
@@ -64,7 +64,7 @@ export interface OtherReviewerOptions {
 
 /**
  * The PR's comments that count as other reviewers' open findings: on the diff as it is now
- * (GitHub still places them on a line), starting an unresolved thread, on a covered file, not
+ * (GitHub still places them on a line), starting an unresolved thread, on one of `paths`, not
  * ours, from a bot or a person with a say in the repository, and marked Critical, Major or a
  * bug.
  */

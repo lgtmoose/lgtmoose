@@ -7299,6 +7299,31 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     );
   };
 
+  it("counts another reviewer's open Critical comment after a push elsewhere (NIC-2206)", async () => {
+    const setup: Setup = {
+      comments: () => [
+        {
+          id: 9,
+          author: "other[bot]",
+          authorType: "bot",
+          body: "Critical: the total is wrong.",
+          path: "src/total.ts",
+          line: 2,
+        },
+      ],
+    };
+    const { h } = rechecking(setup);
+    h.deps.shadow = true;
+    expect((await run(h, 1)).posted).toMatchObject({ event: "REQUEST_CHANGES" });
+    await fixElsewhere();
+    const pushed = await run(h, 2);
+    expect(pushed.manifest.review.files.map((file) => file.path)).not.toContain("src/total.ts");
+    expect(pushed.posted).toMatchObject({ event: "REQUEST_CHANGES" });
+    // Its thread resolved, the next run's decision follows.
+    setup.threads = () => [{ resolved: true, firstCommentId: 9, id: "PRRT_9" }];
+    expect((await run(h, 3)).posted).toMatchObject({ event: "APPROVE" });
+  });
+
   it("leaves a finding out of the recheck while another run answers its reply (NIC-1210)", async () => {
     const { h, writes } = rechecking();
     await run(h, 1, [finding()]);
