@@ -97,6 +97,83 @@ describe("lockfileNotes", () => {
     expect(lockfileNotes(file)).toEqual([]);
   });
 
+  describe("a uv.lock file's checksum (NIC-2338)", () => {
+    const entry = (version: string, ...files: string[]) => [
+      "[[package]]",
+      'name = "a"',
+      `version = "${version}"`,
+      'source = { registry = "https://pypi.org/simple" }',
+      ...files,
+    ];
+    const PYPI = "https://files.pythonhosted.org/packages/ab/cd";
+    const file = (name: string, hash: string, at = PYPI, rest = "") =>
+      `    { url = "${at}/${name}", hash = "${hash}", size = 12${rest} },`;
+    const WHEEL = "a-1.0-py3-none-any.whl";
+    const notes = (removed: string[], added: string[], path = "uv.lock") =>
+      lockfileNotes(lockfile(removed, added, path), { trustedHosts: ["mirror.example"] });
+
+    it("notes a file whose checksum changed with no version change", () => {
+      const sdist = (hash: string) =>
+        `sdist = { url = "${PYPI}/a-1.0.tar.gz", hash = "sha256:${hash}", size = 1 }`;
+      expect(notes(entry("1.0", sdist("aa")), entry("1.0", sdist("bb")))).toEqual([
+        "line 14: a checksum changed with no version change (version 1.0)",
+      ]);
+      // The name and version are outside the hunk.
+      for (const [key, name] of [
+        ["url", `${PYPI}/${WHEEL}`],
+        ["filename", WHEEL],
+        ["path", `../dist/${WHEEL}`],
+      ]) {
+        const wheel = (hash: string) => `    { ${key} = "${name}", hash = "sha256:${hash}" },`;
+        expect(notes([wheel("aa")], [wheel("bb")])).toEqual([
+          "line 10: a checksum changed with no version change",
+        ]);
+      }
+    });
+
+    it("notes it when the address changes too", () => {
+      const moved = file(WHEEL, "sha256:bb", "https://mirror.example/9.9.9", ', upload-time = "x"');
+      expect(notes([file(WHEEL, "sha256:aa")], [moved])).toHaveLength(1);
+    });
+
+    it("is quiet when files are added, dropped or moved to another index", () => {
+      const other = file("a-1.0-cp313-cp313-win_amd64.whl", "sha256:cc");
+      expect(notes([file(WHEEL, "sha256:aa")], [other])).toEqual([]);
+      expect(notes([other, file(WHEEL, "sha256:aa")], [file(WHEEL, "sha256:aa")])).toEqual([]);
+      const mirror = file(
+        WHEEL,
+        "sha256:aa",
+        "https://mirror.example/9.9.9",
+        ', upload-time = "x"',
+      );
+      expect(notes([file(WHEEL, "sha256:aa")], [mirror])).toEqual([]);
+    });
+
+    it("is quiet when one of two files with the same name goes", () => {
+      // PyPI's and PyTorch's wheels of one version can share a name but not their contents.
+      const [pypi, other] = [
+        file(WHEEL, "sha256:aa"),
+        file(WHEEL, "sha256:bb", "https://mirror.example/a"),
+      ];
+      expect(notes([pypi, other], [pypi])).toEqual([]);
+      expect(notes([pypi, other], [file(WHEEL, "sha256:cc")])).toHaveLength(1);
+    });
+
+    it("is quiet for a version bump, and for another kind of checksum", () => {
+      // An archive of a branch keeps its name when the version changes.
+      const at = (version: string, hash: string) => entry(version, file("main.zip", hash));
+      expect(notes(at("2024.1", "sha256:aa"), at("2024.2", "sha256:bb"))).toEqual([]);
+      expect(notes(at("1", "sha256:aa"), at("1", "sha512:bb"))).toEqual([]);
+      expect(notes(at("1", "sha256:aa"), at("1", "sha256:bb"))).toHaveLength(1);
+    });
+
+    it("reads uv.lock only", () => {
+      expect(notes([file(WHEEL, "sha256:aa")], [file(WHEEL, "sha256:bb")], "my-uv.lock")).toEqual(
+        [],
+      );
+    });
+  });
+
   it("is quiet for an ordinary version bump from the registry", () => {
     const file = lockfile(
       [
@@ -617,6 +694,102 @@ describe("lockfileNotes", () => {
       expect(bun(url, "github.com")).toEqual([from("unknown.example")]);
     });
 
+    describe("a Yarn 4 git dependency (NIC-2338)", () => {
+      const line = (url: string, name = "a") => `  resolution: "${name}@${url}#commit=abc"`;
+      const git = (url: string, ...trusted: string[]) => notes("yarn.lock", line(url), ...trusted);
+
+      it("notes one in git's short form", () => {
+        for (const url of [
+          "git@git.example:o/a.git",
+          "git@git.example:~u/a.git",
+          "git@git.example:/srv/a.git",
+          "git@git.example:123/a.git",
+          "git@git.example/o/a.git",
+        ]) {
+          expect(git(url), url).toEqual([from("git.example")]);
+          expect(git(url, "git.example"), url).toEqual([]);
+          expect(notes("yarn.lock", line(url, "@s/a")), url).toEqual([from("git.example")]);
+        }
+      });
+
+      it("still reads the other forms", () => {
+        for (const url of [
+          "ssh://git@git.example/o/a.git",
+          "ssh://git@git.example:22/o/a.git",
+          "ssh://git@git.example:o/a.git",
+          "ssh://git:pw@git.example/o/a.git",
+          "git+ssh://git@git.example:o/a.git",
+          "https://git.example/o/a.git",
+        ]) {
+          expect(git(url), url).toEqual([from("git.example")]);
+        }
+      });
+
+      it.each([
+        "git@github.com:x@unknown.example/acme/a.git",
+        "git@github.com:x@unknown.example:acme/a.git",
+        "git@github.com:22@unknown.example/acme/a.git",
+        String.raw`git@github.com:x\u0040unknown.example/acme/a.git`,
+        String.raw`git@github.com:x\u0040unknown.example:acme/a.git`,
+      ])("notes one that may hide its host: %s", (url) => {
+        expect(git(url, "github.com")).toEqual([HIDDEN]);
+      });
+
+      it.each(["\t", "\r", "\uFEFF"])("notes an escape split by a dropped %j", (dropped) => {
+        // Without the dropped character, it would read as JSON's `\b`.
+        for (const start of ["git@", "ssh://git@", "git+ssh://git@"]) {
+          const url = `${start}github\\${dropped}b.com:acme/a.git`;
+          for (const trusted of ["github.com", "github.com/acme"]) {
+            expect(git(url, trusted).join(), url).toContain("may hide its host");
+          }
+        }
+      });
+
+      it("still reads a pnpm repository next to such an escape", () => {
+        const line = `    resolution: {tarball: "https://github.com/a\\\tb", repo: git@unknown.example:o/a.git}`;
+        expect(notes("pnpm-lock.yaml", line, "github.com")).toEqual([
+          HIDDEN,
+          from("unknown.example"),
+        ]);
+      });
+
+      it("reads the host after an escape or a password", () => {
+        for (const url of [
+          String.raw`git\u0040unknown.example:o/a.git`,
+          String.raw`git@unknown.example\u003ao/a.git`,
+          String.raw`\u0067it@unknown.example:o/a.git`,
+          "ssh://github.com:x@unknown.example/acme/a.git",
+          "ssh://github.com:x@unknown.example:acme/a.git",
+          String.raw`ssh://github.com:x\u0040unknown.example:acme/a.git`,
+        ]) {
+          expect(git(url, "github.com"), url).toEqual([from("unknown.example")]);
+        }
+      });
+
+      it("reads the GitHub owner", () => {
+        expect(git("git@github.com:acme/a.git", "github.com/acme")).toEqual([]);
+        expect(git("git@github.com:evil/a.git", "github.com/acme")).toEqual([from("github.com")]);
+        const move = (before: string, after: string) =>
+          lockfileNotes(lockfile([line(before)], [line(after)], "yarn.lock"), {
+            trustedHosts: ["github.com"],
+          });
+        const forms = [
+          (owner: string) => `git@github.com:${owner}/a.git`,
+          (owner: string) => `ssh://git@github.com:${owner}/a.git`,
+          (owner: string) => `git+ssh://git@github.com/${owner}/a.git`,
+          (owner: string) => `https://github.com/${owner}/a.git`,
+        ];
+        for (const was of forms) {
+          for (const is of forms) {
+            expect(move(was("acme"), is("acme"))).toEqual([]);
+            expect(move(was("acme"), is("evil"))).toEqual([
+              "line 10: now downloads from github.com/evil/a, replacing acme/a",
+            ]);
+          }
+        }
+      });
+    });
+
     it("counts packages apart in two hunks", () => {
       const line = `source = { registry = "https://unknown.example/simple" }`;
       const file = lockfile([], [line], "uv.lock");
@@ -650,6 +823,10 @@ describe("lockfileNotes", () => {
           ["uv.lock", "wheels = ["],
           ["yarn.lock", '  resolution: "a::__archiveUrl='],
           ["yarn.lock", '  resolution: "a'],
+          ["yarn.lock", '  resolution: "a@git@a'],
+          ["yarn.lock", '  resolution: "a@git@a:'],
+          ["uv.lock", '    { hash = "sha256:'],
+          ["uv.lock", '    { url = "https://a/a", hash = "'],
           ["pnpm-lock.yaml", "    resolution: {a: b, "],
         ] as const) {
           notes(path, before + part.repeat(100_000 / part.length));

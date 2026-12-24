@@ -78,11 +78,18 @@ const BUN_ENTRY = new RegExp(
 );
 /** The name before a bun.lock package's version or address. */
 const BUN_NAME = /^"(?:@[^"@/:\\]+\/)?[^"@/:\\]+@/;
+/** A Yarn 4 package's resolution, up to its version or address. */
+const YARN_NAME = /\s*resolution: "(?:@[^"@/]+\/)?[^"@/]+@/.source;
+/** Git's short form of an SSH address in one: `"a@git@host:owner/repo.git#commit=…"`. */
+const YARN_GIT_REPO = new RegExp(`^(${YARN_NAME})(?=git@)`);
 /**
- * Bun's `git+ssh://git@host:owner/repo.git`, up to the colon. Not before a port (`:22/`), nor a
- * password (`user:password@host`), where the host comes later. An escape could spell that `@`.
+ * Bun's and Yarn 4's `git+ssh://git@host:owner/repo.git`, up to the colon. Not before a port
+ * (`:22/`), nor a password (`user:password@host`), where the host comes later. An escape could
+ * spell that `@`.
  */
-const BUN_SSH_HOST = /^("git\+ssh:\/\/(?:[\w.-]+@)?[\w.-]+):(?!\d+\/|[^/"]*[@\\])/;
+const SSH_HOST = new RegExp(
+  String.raw`^((?:"|${YARN_NAME})(?:git\+)?ssh:\/\/(?:[\w.-]+@)?[\w.-]+):(?!\d+\/|[^/"]*[@\\])`,
+);
 /**
  * Where uv.lock says a package comes from: its `source`, `sdist` and `wheels`. A `{ name = …`
  * line only refers to a package, which has its own entry.
@@ -110,6 +117,11 @@ const INTEGRITY = /\b(integrity|checksum|shasum|resolution|sha(?:1|256|384|512)-
 /** A checksum token on a line, removed before looking for versions (go.sum holds both). */
 const CHECKSUM_TOKEN =
   /\b(?:h1:|sha(?:1|256|384|512)[-:=]|10c0\/)[A-Za-z0-9+/=_.-]+|\b(?:integrity|checksum|shasum)\b["':=\s]+[A-Za-z0-9+/=_.-]+/gi;
+/** A uv.lock package's version, which needn't be semver-like, and one of its files' checksum. */
+const UV_VERSION = /^version = "([^"]*)"/;
+const UV_HASH = /\bhash = "(\w+):(\w+)"/;
+/** The file's name: all of a `filename`, or the end of a `url` or `path`. */
+const UV_FILE = /\b(?:url|filename|path) = "(?:[^"?#]*\/)?([^"?#/]+)/;
 /** A semver-like version, with any pre-release and build parts (not a following `.tgz`). */
 const VERSION = /\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z.-]+)?/g;
 
@@ -148,7 +160,7 @@ function addressLines(path: string, text: string): string[] {
     const address = first
       .replace(BUN_NAME, '"')
       .replace(/^"github:/, '"https://github.com/')
-      .replace(BUN_SSH_HOST, "$1/");
+      .replace(SSH_HOST, "$1/");
     return [address, second ?? '""'].map((value) => `resolved ${value}`);
   }
   if (isNamed(path, "uv.lock") && UV_LINE.test(text)) {
@@ -162,7 +174,12 @@ function addressLines(path: string, text: string): string[] {
     );
     return [text, `resolved ${JSON.stringify(url)}`];
   }
-  return [text.replace(PNPM_GIT_REPO, "$1ssh://$2/")];
+  const pnpm = text.replace(PNPM_GIT_REPO, "$1ssh://$2/");
+  // Decoding can hide such an escape from the check for it.
+  if (OTHER_ESCAPE.test(text)) return [pnpm];
+  const decoded = decodeStrings(text);
+  const yarn = decoded.replace(YARN_GIT_REPO, "$1ssh://").replace(SSH_HOST, "$1/");
+  return [yarn === decoded ? pnpm : yarn];
 }
 
 /**
@@ -352,39 +369,56 @@ function lineVersion(text: string): string | undefined {
 }
 
 /**
+ * The checksum on a line, and what it is of: the rest of the line, or in uv.lock the file's name
+ * and the kind of checksum. uv adds and drops a version's files, and an index can move them.
+ */
+function checksumOf(path: string, text: string): { of: string; value: string } | undefined {
+  if (isNamed(path, "uv.lock")) {
+    const [, kind, value] = UV_HASH.exec(text) ?? [];
+    const file = UV_FILE.exec(text)?.[1];
+    return value === undefined || file === undefined ? undefined : { of: `${kind} ${file}`, value };
+  }
+  if (!INTEGRITY.test(text)) return undefined;
+  return { of: text.replace(CHECKSUM_TOKEN, " ").trim(), value: text.trim() };
+}
+
+/**
  * Checksums that changed while the version they belong to didn't. Each checksum line is paired
  * with the version nearest above it on its own side (or on its own line), so a checksum swap
  * next to a legitimate bump in the same hunk is still found.
  */
-function sameVersionChecksums(hunk: Hunk): string[] {
-  const before = new Map<string, string>();
-  const after = new Map<string, { text: string; line: number | undefined; version: string }>();
+function sameVersionChecksums(path: string, hunk: Hunk): string[] {
+  const before = new Map<string, Set<string>>();
+  const after = new Map<string, { value: string; line: number | undefined; version: string }>();
   // Per side: the nearest package identity line and version above the current line.
   const old = { name: "", version: "" };
   const now = { name: "", version: "" };
   for (const line of hunk.lines) {
     const sides = { add: [now], del: [old], context: [old, now] }[line.kind];
-    const version = lineVersion(line.text);
+    const version = isNamed(path, "uv.lock")
+      ? UV_VERSION.exec(line.text)?.[1]
+      : lineVersion(line.text);
     const name = PACKAGE_LINE.test(line.text) ? line.text.trim() : undefined;
     for (const side of sides) {
       if (name !== undefined) side.name = name;
       if (version !== undefined) side.version = version;
     }
-    if (line.kind === "context" || !INTEGRITY.test(line.text)) continue;
-    const rest = line.text.replace(CHECKSUM_TOKEN, " ").trim();
+    const checksum = checksumOf(path, line.text);
+    if (line.kind === "context" || checksum === undefined) continue;
     if (line.kind === "del") {
-      before.set(`${old.name}|${old.version}|${rest}`, line.text.trim());
+      const key = `${old.name}|${old.version}|${checksum.of}`;
+      before.set(key, (before.get(key) ?? new Set()).add(checksum.value));
     } else {
-      after.set(`${now.name}|${now.version}|${rest}`, {
-        text: line.text.trim(),
+      after.set(`${now.name}|${now.version}|${checksum.of}`, {
+        value: checksum.value,
         line: line.newLine,
         version: now.version,
       });
     }
   }
-  return [...after].flatMap(([key, { text, line, version }]) => {
+  return [...after].flatMap(([key, { value, line, version }]) => {
     const was = before.get(key);
-    if (was === undefined || was === text) return [];
+    if (was === undefined || was.has(value)) return [];
     const of = version === "" ? "" : ` (version ${version})`;
     return [`line ${line ?? "?"}: a checksum changed with no version change${of}`];
   });
@@ -424,7 +458,7 @@ export function lockfileNotes(file: FileDiff, options: LockfileNoteOptions = {})
       `${packages(count, "download")} over ${key} without TLS (first at line ${firstLine ?? "?"})`,
   );
   const repoNotes = [...new Set(file.hunks.flatMap((hunk) => repoChanges(file.path, hunk)))];
-  const checksumNotes = file.hunks.flatMap(sameVersionChecksums);
+  const checksumNotes = file.hunks.flatMap((hunk) => sameVersionChecksums(file.path, hunk));
   return [...hostNotes, ...plainNotes, ...repoNotes, ...checksumNotes];
 }
 
