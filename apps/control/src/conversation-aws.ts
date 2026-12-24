@@ -47,6 +47,7 @@ import type {
 } from "./conversation.js";
 import { collaboratorPermission, collaboratorPermissionOrThrow, orgRole } from "./github-access.js";
 import { declineListCache } from "./author-decline.js";
+import { othersCountedAt } from "./others-counted.js";
 import { unpostedShadow } from "./shadow-findings.js";
 import { repoConfigAt, repoConfigTextAt } from "./repo-config.js";
 import { linkFindingComments, unlinkedFindings } from "./relink-aws.js";
@@ -362,6 +363,11 @@ export function drizzleConversationStore(
           .limit(1);
         return newest?.holds?.includes("incomplete") === true;
       });
+    },
+    async othersCounted(repo, number, headSha) {
+      return withTenant(db, tenantId, (tx) =>
+        othersCountedAt(tx, tenantId, ofPull(repo, number), headSha),
+      );
     },
     async pendingFixClaims(repo, number, headSha, shadow) {
       return withTenant(db, tenantId, async (tx) => {

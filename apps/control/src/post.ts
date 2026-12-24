@@ -3149,7 +3149,9 @@ async function postRun(
     if (deps.shadow !== true && run.reviewLive !== true) return false;
     if (manifest.verifySettled === true) return sameEvent();
     return (
-      report.kind === "incremental" &&
+      // A claims-only run reviewed nothing, whatever its plan's kind (full when the PR has no
+      // reviewed file, say only a lockfile).
+      (report.kind === "incremental" || manifest.reviewedBefore !== undefined) &&
       fresh === 0 &&
       uncommented.length === 0 &&
       decision.label !== undefined &&
@@ -3200,6 +3202,7 @@ async function postRun(
       // What it decided (NIC-1145), recorded even when quiet: the dashboard and the CLI show it.
       // A skipped decision is recorded as `skipped`, which they never show as one.
       decision: { outcome, counts: decidedCounts, holds },
+      others: report.others,
     });
   /**
    * Records the run's findings once its review is out (or skipped as quiet): outdated first (a

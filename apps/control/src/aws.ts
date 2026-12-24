@@ -86,6 +86,7 @@ import { BOOTSTRAP_DEFAULTS } from "./bootstrap.js";
 import { githubBootstrap } from "./bootstrap-github.js";
 import { drizzleBootstrapStore } from "./bootstrap-store.js";
 import { databaseTls } from "./database.js";
+import { othersCountedAt } from "./others-counted.js";
 import { retiredSinceFullReview, unpostedShadow } from "./shadow-findings.js";
 import type { ControlEnv, EmbeddingsSettings, TicketSettings } from "./env.js";
 import { ticketSourceFor } from "./tickets.js";
@@ -433,6 +434,11 @@ export function drizzleRunStore(
         return row === undefined ? undefined : { runId: row.id, complete: row.complete === true };
       });
     },
+    async othersCounted(pullRequestId, headSha) {
+      return withTenant(db, tenantId, (tx) =>
+        othersCountedAt(tx, tenantId, eq(reviewRuns.pullRequestId, pullRequestId), headSha),
+      );
+    },
     async fullReviewAt(pullRequestId, headSha) {
       return withTenant(db, tenantId, async (tx) => {
         const [row] = await tx
@@ -653,6 +659,7 @@ export function drizzleRunStore(
                   decisionShouldFix: result.decision.counts.should_fix,
                   decisionNits: result.decision.counts.nit,
                   decisionHolds: [...result.decision.holds],
+                  ...(result.others === undefined ? {} : { decisionOthers: result.others }),
                 }),
             // The database's clock, as the retire events' (NIC-1141): what a full review finished
             // after is compared with when findings were retired.

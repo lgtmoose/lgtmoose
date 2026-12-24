@@ -596,6 +596,43 @@ describe("drizzleRunStore", () => {
     expect(await runRow(covered.runId)).toMatchObject({ decision: null, decisionBlocking: null });
   });
 
+  it("knows whether a head's newest decision counted another reviewer's comment (NIC-2270)", async () => {
+    const head = "a".repeat(40);
+    const conversation = drizzleConversationStore(db);
+    const first = await start("arn:exec:others-1", 2270, head);
+    const counted = async () => {
+      const seen = await store.othersCounted?.(first.pullRequestId, head);
+      // The command and the prepare step read it alike.
+      expect(await conversation.othersCounted?.("acme/shop", 2270, head)).toBe(seen);
+      return seen;
+    };
+    const decide = async (
+      arn: string,
+      others?: number,
+      outcome: "comment" | "skipped" = "comment",
+    ) => {
+      const run = await start(`arn:exec:others-${arn}`, 2270, head);
+      await store.succeedRun(run.runId, {
+        ...posted(head, 2270),
+        decision: { outcome, counts: { blocking: 0, should_fix: 1, nit: 0 }, holds: [] },
+        ...(others === undefined ? {} : { others }),
+      });
+    };
+    expect(await counted()).toBe(false);
+    await decide("1", 2);
+    expect(await counted()).toBe(true);
+    expect(await store.othersCounted?.(first.pullRequestId, "b".repeat(40))).toBe(false);
+    // One that decided nothing leaves the last decision's.
+    await decide("2", 0, "skipped");
+    expect(await counted()).toBe(true);
+    await decide("3", 0);
+    expect(await counted()).toBe(false);
+    // Older code wrote no count: not known, as before.
+    await decide("4", 1);
+    await decide("5");
+    expect(await counted()).toBe(false);
+  });
+
   it("backfills an older run's decision from the review it recorded (NIC-1145)", async () => {
     const reviewed = await start("arn:exec:backfill-1", 44);
     const quiet = await start("arn:exec:backfill-2", 45);

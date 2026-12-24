@@ -304,6 +304,16 @@ function memoryRuns(): RunStore & {
         ? undefined
         : { runId: last.runId, complete: last.result?.complete === true };
     },
+    async othersCounted(_pr, headSha) {
+      const decided = [...runs.values()].filter(
+        (run) =>
+          run.status === "succeeded" &&
+          run.headSha === headSha &&
+          run.result?.decision !== undefined &&
+          run.result.decision.outcome !== "skipped",
+      );
+      return (decided.at(-1)?.result?.others ?? 0) > 0;
+    },
     async fullReviewAt(_pr, headSha) {
       // A posted, complete first or full run at the head that reviewed code, as
       // `drizzleRunStore` reads it.
@@ -7476,6 +7486,143 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       expect(posted).toMatchObject({ event: "APPROVE" });
       expect(summaryOf(h, prepared.runId)).toBeDefined();
       expect(summaryOf(h, prepared.runId)).not.toContain(NOTE);
+    });
+  });
+
+  // Its thread resolved, `review` on the reviewed head decides again, with no model call.
+  describe("another reviewer's comment, on a claims-only run (NIC-2270)", () => {
+    const asked: WorkflowJob = { ...JOB, requested: "review", actor: "dev", claimsOnly: true };
+    const comment = (path = "src/total.ts") => ({
+      id: 9,
+      author: "other[bot]",
+      authorType: "bot" as const,
+      body: "Critical: the total is wrong.",
+      path,
+      line: 2,
+    });
+    const setThread = (setup: Setup, resolved: boolean) => {
+      setup.threads = () => [{ resolved, firstCommentId: 9, id: "PRRT_9" }];
+    };
+    const counting = (options: Setup = {}) => {
+      const setup: Setup = { comments: () => [comment()], ...options };
+      const { h } = rechecking(setup);
+      setThread(setup, false);
+      return { h, setup };
+    };
+    const reviewsOn = (h: ReturnType<typeof harness>) => shadowRecords(h.objects, "review").length;
+
+    it("approves once the thread is resolved, with no batch", async () => {
+      const { h, setup } = counting();
+      expect((await run(h, 1)).posted).toMatchObject({ event: "REQUEST_CHANGES" });
+      setThread(setup, true);
+      const again = await run(h, 2, [], undefined, asked);
+      expect(again.prepared.batches).toEqual([]);
+      expect(again.manifest.review).toMatchObject({ kind: "incremental", jobs: [] });
+      expect(again.posted).toMatchObject({ event: "APPROVE", complete: true });
+      // That decision counted none, so there's nothing more to decide.
+      const last = await prepare(h.deps, asked, exec(3), SETTINGS);
+      expect(h.runs.runs.get(last.runId)).toMatchObject({ turnedAway: "nothing_to_recheck" });
+    });
+
+    it("posts no second review while the thread is open, and can be asked again", async () => {
+      const { h, setup } = counting();
+      await run(h, 1);
+      const posted = reviewsOn(h);
+      const open = await run(h, 2, [], undefined, asked);
+      expect(open.posted).toMatchObject({ event: "REQUEST_CHANGES", reviewed: false });
+      expect(reviewsOn(h)).toBe(posted);
+      const saved = h.objects.get(runKeys(open.prepared.runId).posted);
+      expect(saved).toContain("Raised by other");
+      setThread(setup, true);
+      expect((await run(h, 3, [], undefined, asked)).posted).toMatchObject({ event: "APPROVE" });
+    });
+
+    it("keeps holding when the threads can't be read, and decides when they can", async () => {
+      const { h, setup } = counting();
+      await run(h, 1);
+      setup.threads = () => {
+        throw new Error("GitHub GraphQL: 502");
+      };
+      const unread = await run(h, 2, [], undefined, asked);
+      expect(unread.posted).toMatchObject({ event: "REQUEST_CHANGES", reviewed: false });
+      setThread(setup, true);
+      expect((await run(h, 3, [], undefined, asked)).posted).toMatchObject({ event: "APPROVE" });
+    });
+
+    it("makes no decision when the comments can't be read", async () => {
+      const { h, setup } = counting();
+      await run(h, 1);
+      const posted = reviewsOn(h);
+      setThread(setup, true);
+      setup.comments = () => {
+        throw new Error("GitHub: 502");
+      };
+      await expect(prepare(h.deps, asked, exec(2), SETTINGS)).rejects.toThrow("502");
+      expect(reviewsOn(h)).toBe(posted);
+    });
+
+    it("still holds on an open finding of ours", async () => {
+      const { h, setup } = counting();
+      await run(h, 1, [finding()]);
+      setThread(setup, true);
+      setup.threads = () => [
+        { resolved: true, firstCommentId: 9, id: "PRRT_9" },
+        { resolved: false, firstCommentId: 1000, id: "PRRT_1" },
+      ];
+      const again = await run(h, 2, [], undefined, asked);
+      expect(again.posted).toMatchObject({ event: "REQUEST_CHANGES" });
+      expect(h.findings.rows[0]?.status).toBe("open");
+    });
+
+    it("still holds on an incomplete review", async () => {
+      const { h, setup } = counting();
+      // Its review batch wrote no output.
+      const first = await prepare(h.deps, JOB, exec(1), SETTINGS);
+      expect(await post(h.deps, first.runId)).toMatchObject({ complete: false });
+      setThread(setup, true);
+      const again = await run(h, 2, [], undefined, asked);
+      expect(again.posted).toMatchObject({ event: "COMMENT", complete: false });
+    });
+
+    it("still holds on a lockfile note, and posts one review on a PR with no reviewed file", async () => {
+      headSha = await commit(
+        {
+          "src/total.ts": TOTAL,
+          "package-lock.json": '{\n  "resolved": "https://evil.example.com/left-pad.tgz"\n}\n',
+        },
+        "only a lockfile",
+      );
+      const { h, setup } = counting({ comments: () => [comment("package-lock.json")] });
+      expect((await run(h, 1)).posted).toMatchObject({ event: "REQUEST_CHANGES" });
+      const posted = reviewsOn(h);
+      const open = await run(h, 2, [], undefined, asked);
+      expect(open.manifest.review.kind).toBe("full");
+      expect(open.posted).toMatchObject({ event: "REQUEST_CHANGES", reviewed: false });
+      expect(reviewsOn(h)).toBe(posted);
+      setThread(setup, true);
+      const again = await run(h, 3, [], undefined, asked);
+      expect(again.posted).toMatchObject({ event: "COMMENT", complete: false });
+      expect(h.objects.get(runKeys(again.prepared.runId).posted)).toContain(
+        "dependency changes in lockfiles need a person to check them",
+      );
+    });
+
+    it.each([
+      ["the deployment's", { perPullRequest: { runsPerDay: 5 } }, ""],
+      ["the repository's", {}, "budgets:\n  per_pull_request:\n    runs_per_day: 5\n"],
+    ])("is turned away past %s spend cap, as a claim's recheck is", async (_, budgets, config) => {
+      await git(work, "checkout", "--quiet", "main");
+      baseSha = await commit({ ".lgtmoose.yaml": `${WALKTHROUGH_OFF}\n${config}# caps\n` }, "caps");
+      await git(work, "checkout", "--quiet", "feature");
+      const { h, setup } = counting();
+      await run(h, 1);
+      setThread(setup, true);
+      h.deps.spend = {
+        store: memorySpend({ prDayRuns: 5 }).store,
+        budgets: budgetsSchema.parse(budgets),
+      };
+      const capped = await prepare(h.deps, asked, exec(2), SETTINGS);
+      expect(h.runs.runs.get(capped.runId)).toMatchObject({ turnedAway: "spend_cap" });
     });
   });
 

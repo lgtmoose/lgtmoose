@@ -75,6 +75,8 @@ function fakeDeps(
     reviewed?: boolean;
     /** What `pendingFixClaims` answers; left out, the store has no such method. */
     pendingFixClaims?: boolean;
+    /** What `othersCounted` answers; left out, the store has no such method. */
+    othersCounted?: boolean;
     shadow?: boolean;
     /** The submitted review is gone (its fetch 404s). */
     reviewGone?: boolean;
@@ -202,6 +204,9 @@ function fakeDeps(
         paused.set(`${repo}#${number}`, by);
       },
       reviewedHead: async () => options.reviewed ?? false,
+      ...(options.othersCounted === undefined
+        ? {}
+        : { othersCounted: async () => options.othersCounted ?? false }),
       ...(options.pendingFixClaims === undefined
         ? {}
         : {
@@ -679,6 +684,24 @@ describe("handleConversation", () => {
       expect(f.queued).toHaveLength(1);
       expect(f.queued[0]?.claimsOnly).toBeUndefined();
     }
+  });
+
+  it("decides again on a reviewed head that counted another reviewer's comment (NIC-2270)", async () => {
+    const ask = async (login: string, othersCounted: boolean) => {
+      const f = fakeDeps(from(login, "@lgtmoose review"), { reviewed: true, othersCounted });
+      await handleConversation(f.deps, job());
+      return f;
+    };
+    const counted = await ask("author", true);
+    expect(counted.replies).toEqual([]);
+    expect(counted.queued).toEqual([
+      expect.objectContaining({ requested: "review", claimsOnly: true, headSha: HEAD }),
+    ]);
+    const none = await ask("author", false);
+    expect(none.queued).toEqual([]);
+    expect(none.replies[0]?.body).toContain("already reviewed");
+    // Who may ask is as before.
+    expect((await ask("visitor", true)).queued).toEqual([]);
   });
 
   it("refuses a review from someone who is neither the author nor a writer, or on a closed PR", async () => {

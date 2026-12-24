@@ -1020,12 +1020,14 @@ describe("renderSummary", () => {
   it("says under the findings when the review threads couldn't be read", () => {
     const text = renderSummary(input({ threadsUnread: true, commandHandle: "lgtmoose" }));
     expect(text).toContain(
-      "_GitHub's review threads couldn't be read, so another reviewer's comment that is already resolved may be counted here; `@lgtmoose full review` or the next push reads them again._",
+      "_GitHub's review threads couldn't be read, so another reviewer's comment that is already resolved may be counted here; `@lgtmoose review` or the next push reads them again._",
     );
     expect(text.indexOf("review threads couldn't")).toBeGreaterThan(
       text.indexOf("### Open findings"),
     );
-    expect(renderSummary(input({ threadsUnread: true }))).toContain("; a full review or the next");
+    expect(renderSummary(input({ threadsUnread: true }))).toContain(
+      "; the `review` command or the next",
+    );
     expect(renderSummary(input())).not.toContain("threads couldn't be read");
   });
 
