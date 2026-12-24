@@ -79,8 +79,11 @@ export class UpdateLimitedError extends Error {
 }
 
 export interface ChatPoster {
-  /** Deletes a message the coworker posted. */
-  remove(channelId: string, messageId: string): Promise<void>;
+  /**
+   * Deletes a message the coworker posted. `once`: with one request, which waits for no rate limit,
+   * so it takes nothing from the time other posts may wait.
+   */
+  remove(channelId: string, messageId: string, tries?: "once"): Promise<void>;
   /** Posts in the thread and resolves with the new message's id. */
   post(thread: ThreadRef, message: SlackReply | WorkingMessage): Promise<string>;
   /**
@@ -398,7 +401,7 @@ export async function runChatTurn(
   }
   // What the turn spent, recorded once it has answered, so a slow database can't hold the reply.
   const spent = { usd: 0 };
-  // Deleted last, since a deletion waits out the same rate limits as the answer (NIC-2383).
+  // Deleted last, so a slow deletion can't hold the answer (NIC-2383).
   const replaced: string[] = [];
   try {
     return await answer(job, deps, interrupt, {
@@ -414,7 +417,7 @@ export async function runChatTurn(
   } finally {
     await settle(deps, reservation.id, spent.usd);
     for (const old of replaced) {
-      await deps.poster.remove(job.channelId, old).catch((error: unknown) => {
+      await deps.poster.remove(job.channelId, old, "once").catch((error: unknown) => {
         console.warn(
           "coworker: couldn't delete a message that its answer replaced",
           failureDetail(error),
