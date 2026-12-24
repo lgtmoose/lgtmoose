@@ -279,7 +279,7 @@ function renderShadowRetired(
 /** The note under the open findings when GitHub's review threads couldn't be read (NIC-2291). */
 function threadsUnreadText(slug: string | undefined): string {
   const command =
-    slug !== undefined && SLUG.test(slug) ? `\`@${slug} full review\`` : "a full review";
+    slug !== undefined && SLUG.test(slug) ? `\`@${slug} review\`` : "the `review` command";
   return `_GitHub's review threads couldn't be read, so another reviewer's comment that is already resolved may be counted here; ${command} or the next push reads them again._`;
 }
 

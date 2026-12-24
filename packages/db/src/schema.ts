@@ -342,6 +342,11 @@ export const reviewRuns = pgTable(
      * `human_approval_required` (NIC-1983). Empty when nothing did; null when not kept.
      */
     decisionHolds: text("decision_holds").array(),
+    /**
+     * How many of the findings it counted were other reviewers' comments (NIC-2270): with any,
+     * `review` on that head decides again. Null when not known, for runs from before it was kept.
+     */
+    decisionOthers: integer("decision_others"),
     startedAt: timestamp("started_at", { withTimezone: true }),
     finishedAt: timestamp("finished_at", { withTimezone: true }),
     createdAt: createdAt(),
