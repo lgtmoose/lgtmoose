@@ -7428,6 +7428,37 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     expect((await run(h, 3)).posted).toMatchObject({ event: "APPROVE" });
   });
 
+  it("doesn't count its own comment on a fixed finding whose thread is open (NIC-2275)", async () => {
+    // GitHub names no App on review comments, so the author's login is all that tells it's ours.
+    const setup: Setup = {};
+    const { h } = rechecking(setup);
+    const github = h.deps.github.bind(h.deps);
+    h.deps.github = async (installationId) => ({
+      ...(await github(installationId)),
+      slug: async () => "moose-bot",
+    });
+    await run(h, 1, [finding()]);
+    let author = "moose-bot[bot]";
+    setup.comments = () => [
+      {
+        id: 1000,
+        author,
+        authorType: "bot",
+        body: "**Bug: the loop skips the last item**",
+        path: "src/total.ts",
+        line: 3,
+      },
+    ];
+    expect(h.findings.rows).toMatchObject([{ githubCommentId: 1000 }]);
+    Object.assign(h.findings.rows[0] ?? {}, { status: "fixed", closedAt: new Date() });
+    await fixElsewhere();
+    expect((await run(h, 2)).posted).toMatchObject({ event: "APPROVE" });
+    // The same words by another bot still hold approval.
+    author = "other[bot]";
+    headSha = await commit({ "src/checkout.ts": "export const items = [];\n" }, "another push");
+    expect((await run(h, 3)).posted).toMatchObject({ event: "COMMENT" });
+  });
+
   it("leaves a finding out of the recheck while another run answers its reply (NIC-1210)", async () => {
     const { h, writes } = rechecking();
     await run(h, 1, [finding()]);
