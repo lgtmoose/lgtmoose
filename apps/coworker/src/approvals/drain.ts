@@ -1,3 +1,5 @@
+import { setTimeout } from "node:timers/promises";
+
 import type { PendingAction } from "../contracts/index.js";
 import { errorKind } from "../gateway/index.js";
 import { runApprovedAction, type ActionRunnerDeps } from "./execute.js";
@@ -9,6 +11,11 @@ import { CLAIM_TIMEOUT_MS, type ActionOutcome, type ActionRuns } from "./runs.js
  * records the outcome and DMs the asker, with time to spare.
  */
 export const ACTION_RESERVE_MS = 2 * 60_000;
+
+/** How often a write's outcome is recorded before its database error is thrown. */
+const FINISH_TRIES = 3;
+/** The wait between two tries. */
+const FINISH_RETRY_MS = 1000;
 
 /** What running the approved actions on a worker wake-up needs (NIC-1899). */
 export interface ApprovedActionsDeps {
@@ -29,6 +36,8 @@ export interface ApprovedActionsDeps {
    * would wait for a wake-up for something else.
    */
   readonly wakeAgain?: () => Promise<void>;
+  /** Waits this many milliseconds; a test passes its own. */
+  readonly wait?: (ms: number) => Promise<unknown>;
   /** Logs a failure's kind, never its message or the action's values. */
   readonly log?: (message: string, detail: Readonly<Record<string, unknown>>) => void;
 }
@@ -43,7 +52,8 @@ export interface ApprovedActionsDeps {
  * the claim and the outcome leaves the action for a later `failAbandoned`, which fails it as
  * `interrupted` and tells its asker then. An outcome that can't be recorded because the action was
  * already failed as abandoned isn't told again. A message to the asker that can't be sent is
- * logged, and the outcome stands. A database error is thrown.
+ * logged, and the outcome stands. A database error is thrown; recording an outcome is first tried
+ * `FINISH_TRIES` times (NIC-2384), because without it the asker hears that nobody can tell.
  *
  * A worker that ran at least one action and then has too little time left, while approved actions
  * still wait, sends a fresh wake-up (`wakeAgain`), so they run soon: a worker woken for one of them
@@ -87,7 +97,7 @@ export async function runApprovedActions(deps: ApprovedActionsDeps): Promise<num
     if (action === undefined) break;
     ran += 1;
     const outcome = await runApprovedAction(action, deps.runner);
-    if (await deps.runs.finish(action.id, outcome, deps.now())) {
+    if (await record(deps, action.id, outcome)) {
       await tell(action, outcome);
     } else {
       log("coworker: an approved write's outcome was recorded before its run ended", {
@@ -99,4 +109,23 @@ export async function runApprovedActions(deps: ApprovedActionsDeps): Promise<num
     await deps.wakeAgain();
   }
   return ran;
+}
+
+/**
+ * Records an outcome, trying again after a database error. False when the action had already ended,
+ * unless an earlier try failed: then that one took effect and only its answer was lost.
+ */
+async function record(
+  deps: ApprovedActionsDeps,
+  actionId: string,
+  outcome: ActionOutcome,
+): Promise<boolean> {
+  for (let tries = 1; ; tries += 1) {
+    try {
+      return (await deps.runs.finish(actionId, outcome, deps.now())) || tries > 1;
+    } catch (error) {
+      if (tries >= FINISH_TRIES) throw error;
+    }
+    await (deps.wait ?? setTimeout)(FINISH_RETRY_MS);
+  }
 }

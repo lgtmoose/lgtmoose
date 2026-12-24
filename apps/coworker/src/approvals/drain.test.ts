@@ -35,6 +35,8 @@ function setup(
   options: {
     abandoned?: PendingAction[];
     finished?: boolean;
+    /** How many tries to record an outcome fail first. */
+    finishFails?: number;
     remainingMs?: () => number;
     tell?: ApprovedActionsDeps["tell"];
     wakeAgain?: ApprovedActionsDeps["wakeAgain"];
@@ -42,6 +44,7 @@ function setup(
   } = {},
 ) {
   const log: string[] = [];
+  let finishFails = options.finishFails ?? 0;
   const told: [string, ActionOutcome][] = [];
   const logs: string[] = [];
   const runs: ActionRuns = {
@@ -52,6 +55,10 @@ function setup(
     },
     finish: async (id, outcome) => {
       log.push(`finish ${id} ${outcome.state === "done" ? "done" : outcome.failure}`);
+      if (finishFails > 0) {
+        finishFails -= 1;
+        throw new Error("connection lost");
+      }
       return options.finished ?? true;
     },
     failAbandoned: async (claimedBefore, at) => {
@@ -90,6 +97,7 @@ function setup(
         told.push([action.id, outcome]);
       }),
     now: () => now,
+    wait: async () => undefined,
     remainingMs: options.remainingMs ?? (() => 10 * 60_000),
     log: (message) => logs.push(message),
     ...(options.wakeAgain === undefined ? {} : { wakeAgain: options.wakeAgain }),
@@ -98,6 +106,25 @@ function setup(
 }
 
 describe("runApprovedActions (NIC-1899)", () => {
+  it.each([true, false])(
+    "records an outcome again after a database error, and tells the asker once (NIC-2384)",
+    async (finished) => {
+      // False: the first try took effect, and only its answer was lost.
+      const { deps, log, told } = setup([approved("a")], { finishFails: 2, finished });
+      expect(await runApprovedActions(deps)).toBe(1);
+      expect(log.filter((line) => line.startsWith("call"))).toHaveLength(1);
+      expect(log.filter((line) => line === "finish a done")).toHaveLength(3);
+      expect(told).toEqual([["a", { state: "done" }]]);
+    },
+  );
+
+  it("throws a database error that lasts, after three tries (NIC-2384)", async () => {
+    const { deps, log, told } = setup([approved("a")], { finishFails: 3 });
+    await expect(runApprovedActions(deps)).rejects.toThrow("connection lost");
+    expect(log.filter((line) => line === "finish a done")).toHaveLength(3);
+    expect(told).toEqual([]);
+  });
+
   it("runs each approved action once, records it and tells its asker, until none is left", async () => {
     const { deps, log, told } = setup([approved("a"), approved("b")]);
     expect(await runApprovedActions(deps)).toBe(2);
