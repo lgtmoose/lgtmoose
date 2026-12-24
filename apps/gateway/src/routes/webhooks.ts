@@ -31,6 +31,8 @@ export interface WebhookDeps {
    * active-tenant database gating instead of filtering by `allowedOrgs`.
    */
   cloudInstallations?: boolean;
+  /** Bots whose opened, ready and pushed PRs start reviews (the deploy config's `autoReviewBots`). */
+  autoReviewBots?: readonly string[];
   /** Optional Cloud webhook abuse guard override (defaults to env config when `cloudInstallations === true`). */
   abuseGuard?: GatewayAbuseGuard;
   /** Optional structured logger for ignored/dropped webhook diagnostics (never logs secrets/PII). */
@@ -248,6 +250,7 @@ export function githubWebhookHandler(deps: WebhookDeps): RequestHandler {
       ...(deps.cloudInstallations === undefined
         ? {}
         : { cloudInstallations: deps.cloudInstallations }),
+      ...(deps.autoReviewBots === undefined ? {} : { autoReviewBots: deps.autoReviewBots }),
       receivedAt: now(),
     });
     if ("ignored" in result) {

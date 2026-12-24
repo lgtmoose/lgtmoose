@@ -6,7 +6,7 @@ import type { APIGatewayProxyHandlerV2 } from "aws-lambda";
 import { createCloudAbuseGuard, readCloudAbuseGuardConfig } from "./abuse-guard.js";
 import { secretsManagerWebhookSecret, sqsJobQueue } from "./adapters/aws.js";
 import { createApp } from "./app.js";
-import { parseAllowedOrgs, requiredEnv } from "./env.js";
+import { parseAllowedOrgs, parseList, requiredEnv } from "./env.js";
 
 /**
  * Lambda entry point behind the API Gateway HTTP API (payload format 2.0). The only
@@ -15,6 +15,7 @@ import { parseAllowedOrgs, requiredEnv } from "./env.js";
  * Environment (set by the Api stack): JOB_QUEUE_URL, GITHUB_WEBHOOK_SECRET_ID (the secret's
  * name), ALLOWED_ORGS (comma-separated) and LGTMOOSE_VERSION. A missing value fails the cold
  * start, which shows up as failed deliveries in GitHub rather than webhooks quietly ignored.
+ * AUTO_REVIEW_BOTS (comma-separated) is set only when the deploy config lists some.
  */
 const cloudInstallations = isCloudModeEnv(process.env);
 const abuseGuard = cloudInstallations
@@ -33,6 +34,7 @@ const app = createApp(
     }),
     queue: sqsJobQueue({ client: new SQSClient({}), queueUrl: requiredEnv("JOB_QUEUE_URL") }),
     allowedOrgs: parseAllowedOrgs(process.env.ALLOWED_ORGS, { allowEmpty: cloudInstallations }),
+    autoReviewBots: parseList(process.env.AUTO_REVIEW_BOTS),
     ...(cloudInstallations ? { cloudInstallations: true } : {}),
     ...(abuseGuard === undefined ? {} : { abuseGuard }),
     log: (message, fields) => {

@@ -21,6 +21,8 @@ Before it clones anything or reserves any spend, the prepare step looks up which
 
 `notify`, `bots: "shared"` and `whenLimited: "shared"` need a provider with `credentials: "shared"`: the config refuses them without one.
 
+This holds for a bot in [`autoReviewBots`](commands.md#reviewing-bots-prs-automatically) too. With `bots: "skip"` its PRs aren't reviewed and nothing is posted, so set `bots: "shared"` as well. A bot's PR is never reviewed on a person's credentials. A listed bot's push to a person's PR is reviewed on that PR's author's credentials, as anyone's push to it is.
+
 The gate runs after the review's trigger: a pull request that waits for a trigger or for its CI is turned away for that, and says so, before its credentials are looked up.
 
 ### When their credentials are limited

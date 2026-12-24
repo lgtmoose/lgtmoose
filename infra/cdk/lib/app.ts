@@ -182,6 +182,7 @@ export function buildApp(
     ...crossRegionProp,
     version: LGTMOOSE_VERSION,
     allowedOrgs: config.allowedOrgs,
+    autoReviewBots: config.autoReviewBots,
     ...(multiTenant ? { multiTenant: true } : {}),
     ...(config.logRetentionDays === undefined
       ? {}
@@ -258,6 +259,7 @@ export function buildApp(
     jobQueue: api.jobQueue,
     deadLetterQueue: api.deadLetterQueue,
     allowedOrgs: config.allowedOrgs,
+    autoReviewBots: config.autoReviewBots,
     reconcileIntervalMinutes: config.reconcileIntervalMinutes,
     reconcileLookbackHours: config.reconcileLookbackHours,
     feedback: config.feedback,

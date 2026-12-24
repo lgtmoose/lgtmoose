@@ -136,7 +136,8 @@ export function reviewGate(
     return pass();
   }
 
-  // A trusted bot's push or open counts like anyone's; an untrusted bot's never got here.
+  // A push or open by a bot in the deployment's `autoReviewBots` counts like anyone's; any other
+  // bot's never got here.
   const push = job.kind === "pr_updated";
   const pausedAfter =
     push &&
