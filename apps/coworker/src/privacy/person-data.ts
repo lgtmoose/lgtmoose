@@ -21,6 +21,12 @@ export interface PersonRecord {
    * (NIC-2263). One may be a colleague's now, who has that email since.
    */
   readonly otherEntries: readonly PersonEntry[];
+  /**
+   * Other Slack accounts that used their people-list entries, as someone who had the email before
+   * them did (NIC-2281). Those accounts' tool calls and held writes, where still told apart, are
+   * not in this record.
+   */
+  readonly otherAccounts: readonly string[];
   /** Their tool calls in the audit log: argument names, never values. */
   readonly toolCalls: readonly {
     readonly at: string;
@@ -98,6 +104,8 @@ export interface ForgetResult {
   readonly personRemoved: boolean;
   /** The emails of `PersonRecord.otherEntries`, which stay: an admin decides whose they are. */
   readonly otherEntries: readonly string[];
+  /** `PersonRecord.otherAccounts`, whose rows stay: an admin decides whose they are. */
+  readonly otherAccounts: readonly string[];
   readonly toolCallsDeleted: number;
   /** Spend rows whose user id was blanked; their cost and channel stay. */
   readonly spendRowsBlanked: number;
@@ -131,8 +139,19 @@ export interface PersonData {
 
 type Query = Pick<pg.Pool | pg.PoolClient, "query">;
 
-/** A person's held writes: by any of their person ids ($1), or the Slack account that asked ($2). */
-const PENDING_ACTIONS_OF = "(person_id = any($1::text[]) or (platform = 'slack' and user_id = $2))";
+/**
+ * A person's held writes: those their Slack account asked for ($1). Not by person id, which a
+ * colleague who had the same email before shares (NIC-2281).
+ */
+const PENDING_ACTIONS_OF = "platform = 'slack' and user_id = $1";
+
+/**
+ * A person's tool calls: under any of their person ids ($1), except in a run whose record says it was
+ * another Slack account's (their own is $2, NIC-2281). A held write can't tell: it keeps its turn's
+ * id, not its run's.
+ */
+const TOOL_CALLS_OF = `person_id = any($1::text[]) and run_id not in (
+  select run_id::text from coworker_runs where person_id = any($1::text[]) and user_id <> $2)`;
 
 /**
  * How a forgotten write ended, as the Writes tab reads it (`outcomeOf` in `admin/writes.ts`): a
@@ -152,7 +171,9 @@ end`;
  * workspace, whose user ids don't repeat. Their tool calls are found by every id they had as a
  * person: their people-list entry's, and any in their run records (a run keeps the person id it
  * was issued for, so while those run records last, a day, this finds calls from before an entry
- * was removed and added again; older calls under an earlier entry id are not found).
+ * was removed and added again; older calls under an earlier entry id are not found). Calls of
+ * another account that used the entry are left out only while a run record tells whose they
+ * are (NIC-2281); older ones can't be told apart, and count as this person's.
  *
  * Not covered: run records and turn jobs, which hold their Slack user id with no content and
  * expire within a day and a week (the daily prune); the export lists neither and forget leaves
@@ -164,6 +185,7 @@ export function createPersonData(pool: pg.Pool): PersonData {
       const person = await personRow(pool, email);
       const ids = await personIds(pool, userId, person?.id);
       const otherEntries = await otherRows(pool, userId, person?.id);
+      const accounts = await otherAccounts(pool, userId, ids);
       const [calls, spend, channels, pause, notice, signIns, actions, routines] = await Promise.all(
         [
           pool.query<{
@@ -174,8 +196,8 @@ export function createPersonData(pool: pg.Pool): PersonData {
             result_bytes: number | null;
           }>(
             `select at, tool, arg_names, outcome, result_bytes from coworker_tool_audit
-           where person_id = any($1::text[]) order by at, id`,
-            [ids],
+           where ${TOOL_CALLS_OF} order by at, id`,
+            [ids, userId],
           ),
           pool.query<{
             period: string;
@@ -230,7 +252,7 @@ export function createPersonData(pool: pg.Pool): PersonData {
            from coworker_pending_actions
            where ${PENDING_ACTIONS_OF}
            order by created_at, id`,
-            [ids, userId],
+            [userId],
           ),
           pool.query<{
             id: string;
@@ -265,6 +287,7 @@ export function createPersonData(pool: pg.Pool): PersonData {
         userId,
         person: person ?? null,
         otherEntries,
+        otherAccounts: accounts,
         toolCalls: calls.rows.map((row) => ({
           at: row.at.toISOString(),
           tool: row.tool,
@@ -330,10 +353,11 @@ export function createPersonData(pool: pg.Pool): PersonData {
         const ids = await personIds(client, userId, person?.id);
         // Read first: what names them is deleted below.
         const others = await otherRows(client, userId, person?.id);
-        const calls = await client.query(
-          "delete from coworker_tool_audit where person_id = any($1::text[])",
-          [ids],
-        );
+        const accounts = await otherAccounts(client, userId, ids);
+        const calls = await client.query(`delete from coworker_tool_audit where ${TOOL_CALLS_OF}`, [
+          ids,
+          userId,
+        ]);
         const spend = await client.query(
           "update coworker_spend set user_id = null, routine_id = null where user_id = $1",
           [userId],
@@ -361,7 +385,7 @@ export function createPersonData(pool: pg.Pool): PersonData {
            select gen_random_uuid(), platform, tool, created_at, expires_at, ${TOMBSTONE_OUTCOME},
                   case when state = 'failed' then failure end
              from gone`,
-          [ids, userId],
+          [userId],
         );
         const routines = await client.query(
           "delete from coworker_routines where platform = 'slack' and created_by = $1",
@@ -375,6 +399,7 @@ export function createPersonData(pool: pg.Pool): PersonData {
         return {
           personRemoved: removed?.rowCount === 1,
           otherEntries: others.map((entry) => entry.email),
+          otherAccounts: accounts,
           toolCallsDeleted: calls.rowCount ?? 0,
           spendRowsBlanked: spend.rowCount ?? 0,
           privacyNoticeDeleted: notice.rowCount === 1,
@@ -420,6 +445,24 @@ async function otherRows(
     [userId, personId ?? null],
   );
   return rows.map(entryOf);
+}
+
+/** The other Slack accounts that sign-ins, held writes or run records name under these person ids. */
+async function otherAccounts(
+  db: Query,
+  userId: string,
+  ids: readonly string[],
+): Promise<readonly string[]> {
+  const { rows } = await db.query<{ user_id: string }>(
+    `select user_id from coworker_runs where person_id = any($1::text[]) and user_id <> $2
+     union select user_id from coworker_pending_actions
+       where person_id = any($1::text[]) and user_id <> $2
+     union select slack_user_id from coworker_source_grants
+       where person_id::text = any($1::text[]) and slack_user_id <> $2
+     order by 1`,
+    [ids, userId],
+  );
+  return rows.map((row) => row.user_id);
 }
 
 async function personRow(db: Query, email: string | undefined): Promise<PersonEntry | undefined> {

@@ -3,6 +3,7 @@ import type { Asker } from "../admission.js";
 import type { ChatAccount, WorkspaceRef } from "../../contracts/index.js";
 import type { ChatProfile } from "../../identity/index.js";
 import { slackChannel } from "./channels.js";
+import { displayName, type NamedUser } from "./names.js";
 import { SlackApiError, type SlackCall } from "./web.js";
 
 /** The parts of Slack's `users.info` user that the coworker reads. */
@@ -20,6 +21,8 @@ export interface SlackUser {
   readonly emailConfirmed: boolean;
   /** The user's time zone (`tz`), such as `Europe/London`, as Slack sent it, or undefined. */
   readonly timeZone?: string | undefined;
+  /** The name Slack shows for them (`displayName`), or undefined. */
+  readonly name?: string | undefined;
 }
 
 export interface SlackUsersOptions {
@@ -209,10 +212,11 @@ function toSlackUser(user: SlackUserJson, userId: string): SlackUser {
     email: typeof email === "string" ? email : undefined,
     emailConfirmed: user.is_email_confirmed === true,
     timeZone: typeof user.tz === "string" ? user.tz : undefined,
+    name: displayName(user),
   };
 }
 
-interface SlackUserJson {
+interface SlackUserJson extends NamedUser {
   readonly id?: unknown;
   readonly team_id?: unknown;
   readonly is_stranger?: unknown;
@@ -222,7 +226,7 @@ interface SlackUserJson {
   readonly is_ultra_restricted?: unknown;
   readonly is_email_confirmed?: unknown;
   readonly tz?: unknown;
-  readonly profile?: { readonly email?: unknown };
+  readonly profile?: NamedUser["profile"] & { readonly email?: unknown };
 }
 
 /** Whether the user belongs to this workspace. Missing `team_id` counts as another workspace. */
