@@ -102,7 +102,13 @@ const customSourceSchema = z
   })
   .strict();
 
-const coworkerSourceSchema = z.union([teamSourceSchema, customSourceSchema]);
+/** What to write for a source that fits neither form; zod's own text is only "Invalid input". */
+const SOURCE_ERROR =
+  'use { name: "github", "linear" or "sentry", url }, or { name, url, auth: "per-person" } for another MCP server, whose name is 2 to 32 lower-case letters';
+
+const coworkerSourceSchema = z.union([teamSourceSchema, customSourceSchema], {
+  error: SOURCE_ERROR,
+});
 
 /** The most bytes `coworker.writes` may take as JSON, of the 4 KB a function's environment holds. */
 export const COWORKER_WRITES_MAX_BYTES = 1024;

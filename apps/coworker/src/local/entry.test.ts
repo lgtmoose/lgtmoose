@@ -31,6 +31,13 @@ describe("the Compose entry files (NIC-1925, NIC-1929)", () => {
     ).rejects.toThrow("The config file /config/c.json couldn't be read (ENOENT).");
   });
 
+  it("names the config file when it isn't JSON (NIC-2339)", async () => {
+    const read = () => Promise.resolve('{"a":1,}');
+    await expect(withConfigFile({ COWORKER_CONFIG_FILE: "/config/c.json" }, read)).rejects.toThrow(
+      "The config file /config/c.json is not JSON: ",
+    );
+  });
+
   it("stops once, however many stop signals come", async () => {
     vi.spyOn(console, "log").mockImplementation(() => undefined);
     let finish: () => void = () => undefined;

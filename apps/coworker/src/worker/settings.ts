@@ -6,6 +6,9 @@ import type { ModelProvider } from "../model/index.js";
 import type { PersonalSourceConfig, TeamSourceConfig } from "../gateway/index.js";
 import type { WorkerSettings } from "./compose.js";
 
+/** A Slack user id. With another id here, the coworker can't tell its workspace or its messages. */
+export const BotUserIdSchema = z.string().regex(/^[UW][A-Z0-9]+$/);
+
 /**
  * The coworker's chat secret (NIC-1490), as JSON: the chat app's tokens, the team's Anthropic API
  * key when the model runs on it, and each tool source's token by the source's name: its read
@@ -14,8 +17,8 @@ import type { WorkerSettings } from "./compose.js";
 export const ChatSecretSchema = z.object({
   slack: z.object({
     botToken: z.string().min(1),
-    /** The coworker's own bot user id, from the app's install. */
-    botUserId: z.string().min(1),
+    /** The coworker's own bot user id, from the app's install: not its bot id (`B…`) or app id. */
+    botUserId: BotUserIdSchema,
   }),
   anthropicApiKey: z.string().min(1).optional(),
   sources: z.record(z.string(), z.string().min(1)).default({}),
@@ -93,7 +96,7 @@ const FIXED = {
  *
  * A team source with no read token in the secret isn't read, and is logged by name, so that it
  * doesn't stop the answers that don't need it (NIC-2238). Its write token, if it has one, still
- * runs the writes already approved.
+ * runs the writes already approved. One with allowed writes and no write token is logged too.
  */
 export function readWorkerSettings(
   configJson: string,
@@ -138,6 +141,14 @@ export function readWorkerSettings(
       );
     }
     const writeToken = secret.writeSources[source.name];
+    if (
+      writeToken === undefined &&
+      config.writes.allow.some((entry) => entry.tool.startsWith(`${source.name}__`))
+    ) {
+      console.error(
+        `coworker: can't run writes to the source ${source.name}: the chat secret has no token for it in writeSources`,
+      );
+    }
     sources.push({
       name: source.name,
       url: new URL(source.url),

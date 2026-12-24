@@ -12,7 +12,7 @@ import {
 export const PEOPLE_REFUSED_TEXT =
   "Only the coworker's admins can see or change who is on the people list.";
 export const PEOPLE_UNAVAILABLE_TEXT =
-  "I can't look people up yet: my chat secret needs the bot token and my bot user id.";
+  "I can't look people up yet: my chat secret needs the bot token and my bot user id (`U…`).";
 export const PEOPLE_USAGE_TEXT =
   "I answer only people on my people list, admins included. Use `/coworker people add @person` to add one, `/coworker people remove @person` to remove one, or `/coworker people list` to see everyone, with part of an email after it to see only those. To remove someone I can't look up in Slack, give the email the list shows instead of a mention. To delete everything I keep about someone, use `/coworker forget @person` instead, which also removes them.";
 export const PEOPLE_EMPTY_TEXT =

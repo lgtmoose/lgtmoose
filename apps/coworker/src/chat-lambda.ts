@@ -98,7 +98,7 @@ import {
   type RoutineWebhooks,
 } from "./routines/index.js";
 import { createTurnQueue } from "./queue/index.js";
-import { TURN_QUEUE_OPTIONS } from "./worker/index.js";
+import { BotUserIdSchema, TURN_QUEUE_OPTIONS } from "./worker/index.js";
 
 /** The paths Slack calls, as the stack routes them (`coworker-stack.ts`). */
 export const CHAT_ROUTES = {
@@ -128,7 +128,7 @@ const EndpointSecretSchema = z.object({
 const BotTokenSchema = z.object({ slack: z.object({ botToken: z.string().min(1) }) });
 
 /** The bot's own user id, for the home workspace `/coworker connect` checks people against. */
-const BotUserSchema = z.object({ slack: z.object({ botUserId: z.string().min(1) }) });
+const BotUserSchema = z.object({ slack: z.object({ botUserId: BotUserIdSchema }) });
 
 /** How long one Slack request from the chat endpoint may take, within Slack's three seconds. */
 export const CONNECT_SLACK_TIMEOUT_MS = 1000;
@@ -905,7 +905,7 @@ function readBotToken(chatValue: string): string | undefined {
   return parsed.success ? parsed.data.slack.botToken : undefined;
 }
 
-/** The bot's own user id from the chat secret, or undefined when it has none. */
+/** The bot's own user id from the chat secret, or undefined when it holds no user id. */
 function readBotUserId(chatValue: string): string | undefined {
   let json: unknown;
   try {
