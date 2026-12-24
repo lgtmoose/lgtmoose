@@ -99,8 +99,9 @@ export function notVisiblePersonText(subject: string): string {
 
 export const PERSON_EXPORT_FAILED_TEXT =
   "I couldn't export what I keep about that person. Try `/coworker export` again in a minute.";
+/** It may have worked: the answer to a delete that the database did can be lost (NIC-2387). */
 export const PERSON_FORGET_FAILED_TEXT =
-  "I couldn't forget that person: nothing was changed. Try `/coworker forget` again in a minute.";
+  "I couldn't confirm that I forgot that person. Run `/coworker forget` again in a minute: that's safe, even if this one worked.";
 
 export type ExportOutcome = "sent" | "refused" | "invalid" | "failed";
 
@@ -274,9 +275,14 @@ async function personJob(
       else if (user === undefined) lookup = "unknown";
       else if (user.isBot || !user.emailConfirmed || user.email === undefined) lookup = "no-email";
       else if (email === undefined) lookup = "outside";
-      const result = await people.forget(request.subject, email);
       // `lookup` says whether the people list was checked, for whoever replays forgets after a
-      // restore from these lines.
+      // restore from these lines. This one is all there is of a forget whose end is lost (NIC-2387).
+      console.warn("coworker: forgetting a person for an admin", {
+        by: request.userId,
+        subject: request.subject,
+        lookup,
+      });
+      const result = await people.forget(request.subject, email);
       console.warn("coworker: an admin forgot a person", {
         by: request.userId,
         subject: request.subject,
@@ -285,7 +291,7 @@ async function personJob(
         // Not the emails: the log would keep them.
         otherEntries: result.otherEntries.length,
       });
-      // The forget has committed: a failed summary must not reach the "nothing was changed" notice.
+      // The forget has committed: a failed summary must not reach the "couldn't confirm" notice.
       try {
         await call("chat.postMessage", {
           channel: request.userId,
