@@ -3,12 +3,13 @@ import { stopTarget } from "./thread.js";
 import type { SlackCall } from "./web.js";
 
 /**
- * Finds the coworker's message for a question that still has its stop button, by its Slack `ts`
- * (NIC-2321): what a worker that crashed while it answered left in the thread. A finished answer has
- * no button, so it is never found. Reads the first 200 messages from the question on.
+ * Finds the coworker's messages for a question that still have its stop button, by their Slack `ts`,
+ * oldest first (NIC-2321): what the workers that crashed while they answered left in the thread. A
+ * finished answer has no button, so it is never found. Reads the first 200 messages from the
+ * question on.
  */
 export function createLeftoverFinder(call: SlackCall, botUserId: string) {
-  return async (job: TurnJob): Promise<string | undefined> => {
+  return async (job: TurnJob): Promise<string[]> => {
     const page = await call<{ messages?: unknown }>("conversations.replies", {
       channel: job.channelId,
       ts: job.threadId,
@@ -20,9 +21,9 @@ export function createLeftoverFinder(call: SlackCall, botUserId: string) {
       user?: unknown;
       blocks?: unknown;
     }>;
-    const left = messages.find(
-      (message) => message.user === botUserId && stopTarget(message) === job.messageId,
-    );
-    return typeof left?.ts === "string" ? left.ts : undefined;
+    return messages
+      .filter((message) => message.user === botUserId && stopTarget(message) === job.messageId)
+      .map(({ ts }) => ts)
+      .filter((ts) => typeof ts === "string");
   };
 }

@@ -28,8 +28,7 @@ it("finds only the coworker's own message that still has this question's stop bu
     { ts: "100.7", user: "UBOT", ...workingMessage("100.4") },
     { ts: "100.8", user: "U2", ...workingMessage("100.5") },
   ];
-  await expect(find(others)).resolves.toBeUndefined();
-  await expect(
-    find([...others, { ts: "100.9", user: "UBOT", ...workingMessage("100.5") }]),
-  ).resolves.toBe("100.9");
+  await expect(find(others)).resolves.toEqual([]);
+  const left = ["100.9", "101.0"].map((ts) => ({ ts, user: "UBOT", ...workingMessage("100.5") }));
+  await expect(find([...others, ...left])).resolves.toEqual(["100.9", "101.0"]);
 });

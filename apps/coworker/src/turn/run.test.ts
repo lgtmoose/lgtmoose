@@ -1074,12 +1074,13 @@ describe("runChatTurn", () => {
   });
 
   it("deletes the message a crashed try left once its own is there (NIC-2321)", async () => {
-    const leftover = async () => "left";
+    const leftover = async () => ["left", "left too"];
     const answered = poster();
     await runChatTurn(job, deps({ poster: answered.p, leftover }), live());
-    expect(answered.log.slice(0, 2)).toEqual([
+    expect(answered.log.slice(0, 3)).toEqual([
       { kind: "post", text: WORKING_TEXT, stop: true },
       { kind: "remove", id: "left" },
+      { kind: "remove", id: "left too" },
     ]);
     expect(answered.log.at(-1)).toMatchObject({ kind: "update", id: "m1", stop: false });
 
@@ -1088,6 +1089,7 @@ describe("runChatTurn", () => {
     expect(refused.log).toEqual([
       { kind: "post", text: PAUSED_NOTICE, stop: false },
       { kind: "remove", id: "left" },
+      { kind: "remove", id: "left too" },
     ]);
 
     // When it can't be deleted, it still ends.

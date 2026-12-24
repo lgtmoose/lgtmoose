@@ -229,6 +229,7 @@ describe.skipIf(adminUrl === undefined)("the turn queue on Postgres", () => {
     await queue.enqueue(stop, "Ev2");
     await queue.schedule();
     expect(await queue.fail(thrown!)).toBe(true);
+    expect([await queue.startable(), await queue.untold()]).toEqual([1, true]);
     expect(await queue.schedule()).toMatchObject({ started: [], abandoned: first });
     // One stopped before it started left nothing.
     await pool.query("truncate coworker_turn_jobs, coworker_turn_job_keys");

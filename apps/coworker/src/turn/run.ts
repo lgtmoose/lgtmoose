@@ -153,11 +153,11 @@ export interface TurnDeps {
   readonly attached?: (job: TurnRequest) => Promise<LabelledField | undefined>;
   readonly poster: ChatPoster;
   /**
-   * For a turn tried again: the coworker's message in the thread that still has this question's
-   * stop button, as its crashed try leaves it. This try deletes it once its own first message is
-   * there (NIC-2321). Must not throw.
+   * For a turn tried again: the coworker's messages in the thread that still have this question's
+   * stop button, as its crashed tries leave them. This try deletes them once its own first message
+   * is there (NIC-2321). Must not throw.
    */
-  readonly leftover?: (job: TurnRequest) => Promise<string | undefined>;
+  readonly leftover?: (job: TurnRequest) => Promise<readonly string[]>;
   readonly runs: RunIssuer;
   readonly gateway: ToolGateway;
   readonly model: ModelPort;
@@ -297,11 +297,11 @@ export async function runChatTurn(
   };
   const where: ThreadRef = { channelId: job.channelId, threadId: job.threadId };
 
-  /** Posts the turn's first message, and deletes the one a crashed try left. */
+  /** Posts the turn's first message, and deletes those that crashed tries left. */
   const first = async (message: SlackReply | WorkingMessage): Promise<string> => {
-    const left = await deps.leftover?.(job);
+    const leftovers = (await deps.leftover?.(job)) ?? [];
     const id = await deps.poster.post(where, message);
-    if (left !== undefined) {
+    for (const left of leftovers) {
       await deps.poster
         .remove(job.channelId, left)
         .catch(() => deps.poster.update(job.channelId, left, noticeReply(MOVED_NOTICE)))

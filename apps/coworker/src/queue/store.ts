@@ -297,7 +297,7 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
 
     /**
      * How many turns a look for turns (`schedule`) could act on now (NIC-1680): queued turns that are
-     * due, and running turns whose lease has run out, which it recovers (a worker crashed). A worker
+     * due, and started turns whose lease has run out, which it recovers or ends (a worker crashed). A worker
      * short of time sends a fresh wake-up only when this is more than 0. A turn waiting out a
      * retry's backoff isn't counted, nor is a stop job.
      */
@@ -307,20 +307,22 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
          from coworker_turn_jobs
          where kind <> 'stop'
            and ((state = 'queued' and run_after <= now())
-             or (state = 'running' and lease_until <= now()))`,
+             or (state in ('running', 'interrupted') and lease_until <= now()))`,
       );
       return Number(rows[0]?.startable ?? 0);
     },
 
     /**
-     * Whether a turn's worker crashed on its last attempt and its asker hasn't been told (NIC-2248):
-     * the next look for turns marks it failed and returns it in `crashed`.
+     * Whether a turn's worker crashed on its last attempt and its asker hasn't been told (NIC-2248),
+     * or after its asker stopped it (NIC-2321): the next look for turns ends it and returns it in
+     * `crashed` or `abandoned`.
      */
     async untold(): Promise<boolean> {
       const { rows } = await pool.query<{ untold: boolean }>(
         `select exists (
            select 1 from coworker_turn_jobs
-           where state = 'running' and lease_until <= now() and attempts >= $1::integer
+           where lease_until <= now()
+             and (state = 'interrupted' or (state = 'running' and attempts >= $1::integer))
          ) as untold`,
         [options.maxAttempts],
       );

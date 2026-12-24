@@ -476,13 +476,13 @@ export function composeWorker(
     }
   };
   const findLeftover = createLeftoverFinder(call, settings.slack.botUserId);
-  /** The working message a crashed worker left for a question, or undefined when none is found. */
-  const leftover = async (job: TurnJob): Promise<string | undefined> => {
+  /** The working messages crashed workers left for a question; none when they can't be read. */
+  const leftover: Leftover = async (job) => {
     try {
       return await findLeftover(job);
     } catch (error) {
       console.warn("coworker: couldn't look for a crashed turn's message", errorText(error));
-      return undefined;
+      return [];
     }
   };
   const metrics = overrides.metrics;
@@ -561,20 +561,42 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** Finds the working message a crashed worker left. Never throws. */
-type Leftover = (job: TurnJob) => Promise<string | undefined>;
+/** Finds the working messages crashed workers left, oldest first. Never throws. */
+type Leftover = (job: TurnJob) => Promise<readonly string[]>;
+
+/**
+ * Writes a notice over the first of these messages that takes it, and deletes the others, whose stop
+ * button does nothing now. Resolves with whether the notice was written. Never throws.
+ */
+async function endWith(
+  poster: ChatPoster,
+  job: RunJob,
+  messages: readonly string[],
+  notice: string,
+): Promise<boolean> {
+  let written = false;
+  for (const message of messages) {
+    try {
+      if (written) {
+        await poster.remove(job.channelId, message);
+      } else {
+        await poster.update(job.channelId, message, noticeReply(notice));
+        written = true;
+      }
+    } catch (error) {
+      console.warn("coworker: couldn't end a crashed worker's message", errorText(error));
+      const other = written
+        ? poster.update(job.channelId, message, noticeReply(notice))
+        : poster.remove(job.channelId, message);
+      await other.catch(() => undefined);
+    }
+  }
+  return written;
+}
 
 /** Ends the working message of a turn its asker stopped or replaced after its worker crashed (NIC-2321). */
 async function tellStopped(poster: ChatPoster, job: RunJob, leftover: Leftover): Promise<void> {
-  const left = await leftover(job);
-  if (left === undefined) return;
-  try {
-    await poster.update(job.channelId, left, noticeReply(STOPPED_NOTICE));
-  } catch (error) {
-    console.warn("coworker: couldn't end a stopped question's message", errorText(error));
-    // Its stop button does nothing now, so it goes.
-    await poster.remove(job.channelId, left).catch(() => undefined);
-  }
+  await endWith(poster, job, await leftover(job), STOPPED_NOTICE);
 }
 
 /**
@@ -582,22 +604,12 @@ async function tellStopped(poster: ChatPoster, job: RunJob, leftover: Leftover):
  * in place of the working message it left, or as a new message. Tried once: a failure is logged.
  */
 async function tellCrashed(poster: ChatPoster, job: RunJob, leftover: Leftover): Promise<void> {
-  let left: string | undefined;
+  if (await endWith(poster, job, await leftover(job), CRASHED_NOTICE)) return;
   try {
-    left = await leftover(job);
-    if (left !== undefined) {
-      const replaced = await poster.update(job.channelId, left, noticeReply(CRASHED_NOTICE)).then(
-        () => true,
-        () => false,
-      );
-      if (replaced) return;
-    }
     await poster.post(
       { channelId: job.channelId, threadId: job.threadId },
       noticeReply(CRASHED_NOTICE),
     );
-    // It couldn't be updated, so it goes: its stop button does nothing now.
-    if (left !== undefined) await poster.remove(job.channelId, left).catch(() => undefined);
   } catch (error) {
     console.error(
       "coworker: couldn't say that a question's worker crashed",
