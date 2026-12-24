@@ -401,7 +401,10 @@ async function answer(
     return { kind: "failed", stage };
   };
   const giveUp = async (): Promise<TurnResult> => {
-    await replaceWorking(noticeReply(GAVE_UP_NOTICE)).catch(() => undefined);
+    // Never as a new message: the turn may have been answered by another run meanwhile.
+    await deps.poster
+      .update(job.channelId, workingId, noticeReply(GAVE_UP_NOTICE))
+      .catch(() => undefined);
     return { kind: "gave-up" };
   };
 
