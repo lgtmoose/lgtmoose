@@ -97,6 +97,7 @@ const FAILURE_TEXT: Record<ActionFailure, string> = {
   "writes-off": "An admin turned writes off, so nothing was sent.",
   "check-failed": "I couldn't check the write rule again, so nothing was sent. You can try again.",
   "no-write-token": "Its source has no write access set up, so nothing was sent.",
+  "not-connected": "I couldn't connect to its source, so nothing was sent. You can try again.",
   "source-failed":
     "The source answered with an error, or didn't answer in time. If it didn't answer, the change may have been made: check before you ask again.",
 };
