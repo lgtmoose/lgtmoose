@@ -7971,11 +7971,14 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       const { h, runs } = await approved();
       h.deps.spend = {
         store: memorySpend({ monthUsd: 10 }).store,
-        budgets: budgets({ monthlyUsd: 10 }),
+        budgets: budgetsSchema.parse({ monthlyUsd: 10 }),
       };
       baseSha = main;
-      const capped = await prepare(h.deps, edited, exec(2), SETTINGS);
-      expect(h.runs.runs.get(capped.runId)).toMatchObject({ turnedAway: "spend_cap" });
+      // As after a push, the first capped run says so.
+      const capped = await run(h, 2, [], undefined, edited);
+      expect(capped.prepared.batches).toEqual([]);
+      expect(capped.posted).toMatchObject({ event: "COMMENT" });
+      expect(dismissals(h)).toBe(1);
       expect(latest(runs)).toMatchObject({ status: "completed", conclusion: "action_required" });
     });
 
