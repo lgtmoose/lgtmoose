@@ -151,7 +151,7 @@ export const repoConfigSchema = z
         z
           .string()
           .regex(
-            /^([a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+|github\.com\/[a-z0-9-]+(\/[a-z0-9._-]+)?)$/,
+            /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+((?<=^github\.com)\/[a-z0-9-]+(\/[a-z0-9._-]+(?<!\.git))?)?$/,
             "registries are lowercase host names, or a GitHub owner or repository such as github.com/acme or github.com/acme/tool",
           ),
       )

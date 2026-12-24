@@ -86,6 +86,8 @@ interface DownloadUrl {
   host: string;
   path: string;
   line: number | undefined;
+  /** See `githubRepo`. */
+  github: string | undefined;
 }
 
 function isComposer(path: string): boolean {
@@ -111,6 +113,7 @@ function downloadUrls(hunk: Hunk, kind: "add" | "del"): DownloadUrl[] {
         host: host.toLowerCase(),
         path,
         line: kind === "add" ? line.newLine : line.oldLine,
+        github: githubRepo(line.text),
       });
     }
   }
@@ -127,19 +130,29 @@ function repoOf(url: DownloadUrl): string | undefined {
   return `${owner}/${repo.replace(/\.git$/, "")}`.toLowerCase();
 }
 
-/** The hosts a `github.com/owner` entry covers: npm, yarn and pnpm download from all three. */
-const GITHUB_HOSTS = new Set(["github.com", "api.github.com", "codeload.github.com"]);
+/** A GitHub download: a plain path under `owner/repo`, and a query or fragment at most. */
+const GITHUB_URL =
+  /(?:git\+)?(?:https?|ssh|git):\/\/(?:git@)?(?:api\.github\.com\/repos|codeload\.github\.com|github\.com)\/([a-z0-9-]+\/[a-z0-9._-]+)(?:\/[a-z0-9._+@~=-]+)*(?:[?#][^\s"'\\,{}]*)?/
+    .source;
+
+/** The whole lines a package manager writes one in: a quoted value, pnpm's braces, Bundler's. */
+const GITHUB_LINES = [
+  String.raw`"?\w+"?\s*[:=]?\s*"(?:(?:@[\w.-]+\/)?[\w.-]+@)?${GITHUB_URL}",?`,
+  String.raw`resolution: \{(?:\w+: [\w.+/=-]*, )*\w+: ${GITHUB_URL}(?:, \w+: [\w.+/=-]*)*\}`,
+  `remote: ${GITHUB_URL}`,
+].map((line) => new RegExp(String.raw`^\s*${line}\s*$`, "i"));
 
 /**
- * Whether a download is from a GitHub owner or repository in `trusted` (`github.com/acme`,
- * `github.com/acme/tool`, lowercase). A path with a dot segment, an escape or a backslash never
- * is: the package manager may resolve it to another repository than the one it reads as.
+ * The `owner/repo` on GitHub a line downloads from, for `registries` (NIC-2272). The whole line
+ * must match, as a package manager reads the whole value: a space, a quote or a dot segment may
+ * lead it to another repository. Anything else gives undefined, and so keeps its note.
  */
-function fromTrustedRepo(url: DownloadUrl, trusted: ReadonlySet<string>): boolean {
-  if (!GITHUB_HOSTS.has(url.host) || /%|\\|\/\.{1,2}(?:\/|$)/.test(url.path)) return false;
-  const repo = repoOf(url);
-  if (repo === undefined) return false;
-  return trusted.has(`github.com/${repo}`) || trusted.has(`github.com/${repo.split("/")[0]}`);
+function githubRepo(text: string): string | undefined {
+  if (/\/\.{1,2}(?![^/"?#,}\s])/.test(text)) return undefined;
+  return GITHUB_LINES.map((line) => line.exec(text)?.[1])
+    .find((repo) => repo !== undefined)
+    ?.replace(/\.git$/i, "")
+    .toLowerCase();
 }
 
 /** Counts by key, keeping the first line each was seen on. */
@@ -249,7 +262,12 @@ export function lockfileNotes(file: FileDiff, options: LockfileNoteOptions = {})
   const added = file.hunks.flatMap((hunk) => downloadUrls(hunk, "add"));
   const hostNotes = tally(
     added
-      .filter((url) => !trusted.has(url.host) && !fromTrustedRepo(url, trusted))
+      .filter(({ host, github }) => {
+        const owner = github?.split("/")[0];
+        return ![host, `github.com/${owner}`, `github.com/${github}`].some((from) =>
+          trusted.has(from),
+        );
+      })
       .map((url) => ({ key: url.host, line: url.line })),
   ).map(
     ({ key, count, firstLine }) =>

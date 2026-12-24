@@ -191,7 +191,23 @@ describe("lockfileNotes", () => {
       }
     });
 
-    it("trusts no other place, nor a path that may lead to one", () => {
+    it("reads the lines package managers write, down to the repository", () => {
+      for (const line of [
+        'resolved "https://codeload.github.com/acme/tool/tar.gz/abc#def"',
+        '  resolution: "@acme/tool@https://github.com/acme/tool.git#commit=abc"',
+        "    resolution: {commit: abc, repo: https://github.com/acme/tool.git, type: git}",
+        "    resolution: {tarball: https://codeload.github.com/acme/tool/tar.gz/abc}",
+        'source = "git+https://github.com/acme/tool?branch=main#abc"',
+        "  remote: https://github.com/acme/tool.git",
+      ]) {
+        const notes = (trusted: string) =>
+          lockfileNotes(lockfile([], [line]), { trustedHosts: [trusted] });
+        expect(notes("github.com/acme/tool"), line).toEqual([]);
+        expect(notes("github.com/acme/other"), line).toHaveLength(1);
+      }
+    });
+
+    it("trusts no other place, nor an address that may lead to one", () => {
       for (const url of [
         "https://github.com/evil/tool/releases/download/v1.0.0/tool-1.0.0.tgz",
         "https://github.com/evil/acme/archive/abc.tgz",
@@ -199,14 +215,35 @@ describe("lockfileNotes", () => {
         "https://evil.example/github.com/acme/tool.tgz",
         "https://raw.githubusercontent.com/acme/tool/a.tgz",
         "https://gitlab.com/acme/tool/a.tgz",
+        "https://api.github.com/acme/tool/a.tgz",
         "https://github.com/acme/../evil/tool/a.tgz",
         "https://github.com/acme/tool/../../evil/tool/a.tgz",
         "https://github.com/acme/%2e%2e/evil/tool/a.tgz",
         "https://github.com/acme/\\u002e./evil/tool/a.tgz",
         "https://github.com/acme/tool/..",
         "https://github.com/acme",
+        // The value goes on after what looks like the URL's end.
+        "https://github.com/acme/tool/a /../../../evil/tool/a.tgz",
+        "https://github.com/acme/tool/a'/../../../evil/tool/a.tgz",
+        "https://github.com/acme/tool/a, /../../../evil/tool/a.tgz",
+        // An owner that starts with a digit, read as a port.
+        "git+ssh://git@github.com:1acme/tool.git#abc",
+        "https://evil.example#@github.com/acme/tool/a.tgz",
+        "//evil.example/https://github.com/acme/tool/a.tgz",
       ]) {
-        expect(flagged(url, "github.com/acme"), url).toBe(true);
+        const notes = lockfileNotes(lockfile([], [`      "resolved": "${url}",`]), {
+          trustedHosts: ["github.com/acme"],
+        });
+        expect(notes.length, url).toBeGreaterThan(0);
+      }
+      for (const line of [
+        "    tarball: https://github.com/acme/tool/a",
+        "    resolution: {tarball: https://github.com/acme/tool/a /../../../evil/tool/a.tgz}",
+        "  remote: https://github.com/acme/tool /../../evil/tool.git",
+      ]) {
+        expect(
+          lockfileNotes(lockfile([], [line]), { trustedHosts: ["github.com/acme"] }),
+        ).not.toEqual([]);
       }
     });
 

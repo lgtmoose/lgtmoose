@@ -264,6 +264,8 @@ describe("registries", () => {
       "github.com/acme/",
       "github.com/acme/tool/releases",
       "github.com/*",
+      "github.com/acme/tool.git",
+      "npm.github.com/acme",
       "https://github.com/acme",
       "gitlab.com/acme",
       "Github.com/acme",
