@@ -2130,6 +2130,7 @@ describe("dispatch: review threads", () => {
       held: 0,
     });
     expect(f.threadFindings.get(900)).toBe("resolved_by_human");
+    expect(f.forwarded).toEqual([]);
     expect(f.calls).toContain("thread 900 resolved by dev");
     expect(f.executions.size).toBe(0);
   });
@@ -2143,6 +2144,9 @@ describe("dispatch: review threads", () => {
       held: 1,
     });
     expect(f.threadFindings.get(902)).toBe("open (blocking)");
+    // The conversation handler reads whose resolve it was (NIC-2273); no run starts.
+    expect(f.forwarded).toHaveLength(1);
+    expect(f.executions.size).toBe(0);
   });
 
   it("follows a person unresolving it again: the person's latest action wins", async () => {

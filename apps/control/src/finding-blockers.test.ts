@@ -87,7 +87,6 @@ describe("runBlockers", () => {
       runBlockers({
         ...empty,
         records: [record("a")],
-        targets: new Map([["a", { reason: "still_present", detail: "recheck" }]]),
         authorDeclined: new Map([["a", held]]),
       }),
     ).toEqual([{ fingerprint: "fp-a", blocker: held }]);
@@ -174,6 +173,26 @@ describe("runBlockers", () => {
         records: [record("a", { ...afterClaim, fixClaimCheckedSha: "b".repeat(40) })],
       }),
     ).toEqual([{ fingerprint: "fp-a", blocker: { reason: "no_related_change" } }]);
+  });
+
+  // NIC-2273: the resolve is a claim that it's fixed, so what the recheck said is the reason.
+  it("says the recheck's reason, not the author's resolved thread, once there is one", () => {
+    const held = { reason: "needs_other_decline" as const, detail: "blocking" };
+    const seen = { ...empty, authorDeclined: new Map([["a", held]]) };
+    const recheck = { reason: "fix_not_named" as const, detail: "claim" };
+    const only = (blocker: unknown) => [{ fingerprint: "fp-a", blocker }];
+    expect(
+      runBlockers({ ...seen, records: [record("a")], targets: new Map([["a", recheck]]) }),
+    ).toEqual(only(recheck));
+    // Stored as the author's decline by a run before this: the next reason replaces it.
+    const before = record("a", { blocker: held, blockerSha: "b".repeat(40) });
+    const prepared = new Map([["a", { reason: "no_related_change" as const }]]);
+    expect(runBlockers({ ...seen, records: [before], prepared })).toEqual(only(prepared.get("a")));
+    expect(runBlockers({ ...seen, records: [before] })).toEqual(only(held));
+    // A later run with nothing to say keeps the recheck's.
+    expect(runBlockers({ ...seen, records: [record("a", { blocker: recheck })] })).toEqual([
+      { fingerprint: "fp-a", blocker: recheck, carried: true },
+    ]);
   });
 
   // A thread hold this run couldn't look for (the threads couldn't be read) still applies, as far

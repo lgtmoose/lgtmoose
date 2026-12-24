@@ -1492,9 +1492,10 @@ async function conversation(
  * no review run. The person's latest action wins, as in the post step's thread sync: resolving
  * takes the finding out of the decision, unresolving puts it back. The bot never reopens a
  * finding a person resolved on its own. A blocking or protected finding isn't cleared here at
- * all (see `DispatchStore.followThread`). The decision on GitHub catches up on the next run.
+ * all (see `DispatchStore.followThread`): the conversation handler reads its author's as a fix
+ * claim (`handleResolve`). The decision on GitHub catches up on the next run.
  */
-async function threadJob(deps: DispatchDeps, job: ReviewJob): Promise<DispatchResult> {
+async function threadJob(deps: DispatchDeps, job: DispatchJob): Promise<DispatchResult> {
   if (job.commentId === undefined) {
     return { action: "ignored", reason: "the thread's first comment isn't in the event" };
   }
@@ -1517,6 +1518,9 @@ async function threadJob(deps: DispatchDeps, job: ReviewJob): Promise<DispatchRe
     changed,
     held,
   });
+  // One the PR's author can't clear is a claim that it's fixed (NIC-2273). Who the author is, and
+  // whether `decline.blocking_by` lists them, takes GitHub: the conversation handler asks.
+  if (resolved && held > 0) await deps.conversation?.send(job);
   return { action: resolved ? "resolved" : "unresolved", changed, held };
 }
 

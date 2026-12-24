@@ -7669,6 +7669,48 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     expect(posted).toMatchObject({ event: "REQUEST_CHANGES" });
   });
 
+  // The author resolved the thread, so the finding has a claim (`handleResolve`).
+  it.each([
+    ["confirmed", {}],
+    ["not confirmed", {}],
+    ["not confirmed, and protected", { rule_category: "authz" }],
+  ])(
+    "rechecks a finding whose author resolved its thread: %s (NIC-2273)",
+    async (outcome, over) => {
+      const confirmed = outcome === "confirmed";
+      const setup: Setup = {};
+      const { h } = rechecking(setup);
+      await run(h, 1, [finding(over)]);
+      await fixElsewhere();
+      await run(h, 2, [], [{ id: "F1", confirmed: true, reason: "Still stops one short." }]);
+      const row = h.findings.rows[0];
+      if (row === undefined) throw new Error("no finding");
+      setup.threads = () => [{ resolved: true, firstCommentId: 1000, resolvedBy: "dev" }];
+      row.fixClaimedAt = new Date().toISOString();
+      const asked: WorkflowJob = { ...JOB, requested: "review", actor: "dev", claimsOnly: true };
+      const reason = confirmed
+        ? "src/checkout.ts line 1 now adds the missing item."
+        : "This looks handled now.";
+      const verdict = [{ id: "F1", confirmed: false, reason }];
+      const { prepared, posted } = await run(h, 3, [], verdict, asked);
+      const text = h.objects.get(runKeys(prepared.runId).posted) ?? "";
+      if (confirmed) {
+        expect(row.status).toBe("fixed");
+        expect(posted).toMatchObject({ event: "APPROVE" });
+        expect(text).not.toContain("still counts");
+        return;
+      }
+      const detail = outcome === "not confirmed" ? "claim" : "protected";
+      expect(row).toMatchObject({ status: "open", blocker: { reason: "fix_not_named", detail } });
+      expect(posted).toMatchObject({ event: "REQUEST_CHANGES" });
+      expect(text).toContain(
+        `The recheck says it's fixed, but didn't name the changed file that holds the fix, which ${detail === "claim" ? "a finding marked fixed needs to close when its own file didn't change" : "a finding in a protected category (authz, tenant scoping, money, secrets) needs to close"}. Whoever can push: put the fix in a file related to it, or change the file that holds it, so the next recheck can name it; or, if it doesn't apply, decline it with a reason (a blocking or protected one only from a collaborator with write access other than the pull request's author).`,
+      );
+      expect(text).toContain("a resolved review thread still counts");
+      expect(text).not.toContain("author declined it");
+    },
+  );
+
   it("turns a claims-only run with no claim to recheck away, and marks the claim checked (NIC-1206)", async () => {
     const { h, writes } = rechecking();
     await run(h, 1, [finding()]);

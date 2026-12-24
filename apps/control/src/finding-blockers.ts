@@ -22,7 +22,7 @@ export interface RunBlocker {
  * Why each of a PR's open findings can't close yet (NIC-1202), as the post step records it from
  * what its run saw. Pure. In order, the first that applies:
  *
- * 1. the PR's author resolved its thread, or declined it in a reply, and that didn't count;
+ * 1. the PR's author declined it in a reply, and that didn't count;
  * 2. this run's review raised it again, or posted it again at a new place (an outdated one back);
  * 3. the recheck's verdict on it (`recheckBlockers`);
  * 4. prepare kept it out on the recheck limit: it's checked first next run;
@@ -31,7 +31,9 @@ export interface RunBlocker {
  *    recheck (one not checked at this head);
  * 6. why prepare didn't take it (`RunManifest.blockers`);
  * 7. what it had (`carried`): this run had nothing to say about it (no new commits, say);
- * 8. nothing related changed.
+ * 8. the PR's author resolved its thread, which didn't count, and it has no fix claim (NIC-2273:
+ *    a resolve makes one when it can, so what the recheck said comes first);
+ * 9. nothing related changed.
  *
  * A stored reason older than a fix claim (the claim at or after it, as the dashboard reads it)
  * no longer applies. A thread hold a run derived, that this run doesn't see again (the thread
@@ -95,8 +97,6 @@ export function runBlockers(input: {
         ? stored
         : undefined;
     const { fingerprint, id } = record;
-    const thread = input.authorDeclined.get(id);
-    if (thread !== undefined) return [{ fingerprint, blocker: thread }];
     const reply = input.heldDeclines.get(id);
     if (reply !== undefined) return [{ fingerprint, blocker: reply, headless: true }];
     const again = input.reraised.has(fingerprint) || postedPrints.has(fingerprint);
@@ -112,6 +112,8 @@ export function runBlockers(input: {
     // Claimed since its reason, and nothing newer said: it waits for a run to check the claim,
     // as the dashboard shows it.
     if (stale && record.blocker !== undefined) return [];
+    const thread = input.authorDeclined.get(id);
+    if (thread !== undefined && claim === undefined) return [{ fingerprint, blocker: thread }];
     return [{ fingerprint, blocker: { reason: "no_related_change" } }];
   });
   const known = new Set(input.records.map((record) => record.fingerprint));

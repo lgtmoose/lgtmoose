@@ -95,6 +95,7 @@ function fakeDeps(
   const queued: ReviewJob[] = [];
   const paused = new Map<string, string | undefined>();
   const declined: string[] = [];
+  const claims: string[] = [];
   const heldDeclines: { id: string; blocker: FindingBlocker; headSha: string }[] = [];
   const logs: { message: string; fields?: Record<string, unknown> }[] = [];
   const learnings = memoryLearningStore();
@@ -217,6 +218,10 @@ function fakeDeps(
         declined.push(id);
         return true;
       },
+      async claimFix(id, login, headSha) {
+        claims.push(`${id} ${login} ${headSha}`);
+        return true;
+      },
       async heldDecline(id, blocker, headSha) {
         heldDeclines.push({ id, blocker, headSha });
       },
@@ -249,6 +254,7 @@ function fakeDeps(
     paused,
     declined,
     heldDeclines,
+    claims,
     learnings,
     logs,
     asked,
@@ -1416,6 +1422,51 @@ describe("handleConversation", () => {
     });
     await handleConversation(maint.deps, job({ kind: "review_comment", commentId: 903 }));
     expect(maint.declined).toEqual(["f-1"]);
+  });
+
+  // NIC-2273: the PR's author resolving a thread they can't clear says it's fixed.
+  describe("a resolved thread", () => {
+    const resolve = async (
+      over: Partial<StoredFinding>,
+      options: Parameters<typeof fakeDeps>[1] = {},
+      actor = "Author",
+    ) => {
+      const findings = new Map([[900, finding({ severity: "blocking", ...over })]]);
+      const f = fakeDeps(from(actor, ""), {
+        findings,
+        permissions: { Author: "admin" },
+        ...options,
+      });
+      const resolved = job({ kind: "thread_resolved", commentId: 900, actor });
+      const result = await handleConversation(f.deps, resolved);
+      // Never a decline, a run or a reply.
+      expect([f.declined, f.heldDeclines, f.queued, f.replies]).toEqual([[], [], [], []]);
+      return { result, claims: f.claims };
+    };
+
+    it("marks a blocking or protected finding fixed when its author can't clear it", async () => {
+      for (const over of [
+        {},
+        { severity: "nit" as const, ruleCategory: "authz" },
+        { ruleCategory: "prompt_injection" },
+      ]) {
+        const { result, claims } = await resolve(over);
+        expect(result).toEqual({ action: "claimed", findingId: "f-1" });
+        expect(claims).toEqual([`f-1 Author ${HEAD}`]);
+      }
+      // Without write access too: a recheck is what a "fixed" reply of theirs gets.
+      expect((await resolve({}, { permissions: {} })).claims).toHaveLength(1);
+    });
+
+    it("claims nothing for a resolve that counts, or for anyone else's", async () => {
+      const listed = { declineBlockingBy: { [MAIN_TIP]: ["author"] } };
+      expect((await resolve({}, listed)).claims).toEqual([]);
+      expect((await resolve({ ruleCategory: "money" }, listed)).claims).toHaveLength(1);
+      expect((await resolve({ severity: "should_fix" })).claims).toEqual([]);
+      expect((await resolve({}, { permissions: { maint: "write" } }, "maint")).claims).toEqual([]);
+      expect((await resolve({}, {}, "visitor")).claims).toEqual([]);
+      expect((await resolve({}, { open: false })).claims).toEqual([]);
+    });
   });
 
   it("lets an author listed at the default branch's tip ignore a blocking finding, not a protected one (NIC-1203)", async () => {
