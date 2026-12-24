@@ -82,6 +82,7 @@ function deps(overrides: Partial<ConnectDeps> = {}) {
       }),
     },
     register: vi.fn(async () => client("client-2")),
+    corrected: vi.fn(async (source: SourceClient) => source),
     finish: vi.fn(async () => GRANT),
   };
   return { deps: { ...base, ...overrides }, clients, stored };
@@ -336,6 +337,19 @@ describe("handleConnect", () => {
       expect(clients.put).toHaveBeenCalledTimes(1);
       expect(stored).toHaveLength(2);
     }
+  });
+
+  it("stores a corrected resource, and keeps the registration (NIC-2282)", async () => {
+    const corrected = async (source: SourceClient) => ({ ...source, resource: "https://a.test" });
+    const { deps: connect, clients } = deps({ corrected });
+    const { location } = await toSource(connect);
+    expect(location.searchParams.get("resource")).toBe("https://a.test");
+    expect(location.searchParams.get("client_id")).toBe("client-1");
+    expect(connect.register).not.toHaveBeenCalled();
+    expect(await clients.get("acme", SERVER.href)).toMatchObject({
+      resource: "https://a.test",
+      client: { client_id: "client-1" },
+    });
   });
 
   it("shows a fixed message when the source can't be registered", async () => {

@@ -1,4 +1,5 @@
 import {
+  discoverOAuthProtectedResourceMetadata,
   discoverOAuthServerInfo,
   exchangeAuthorization,
   refreshAuthorization,
@@ -11,6 +12,7 @@ import {
   InvalidGrantError,
   TemporarilyUnavailableError,
   TooManyRequestsError,
+  UnauthorizedClientError,
 } from "@modelcontextprotocol/sdk/server/auth/errors.js";
 import type {
   AuthorizationServerMetadata,
@@ -33,7 +35,10 @@ export interface SourceClient {
   readonly authorizationServerUrl: string;
   readonly metadata: AuthorizationServerMetadata;
   readonly client: OAuthClientInformationFull;
-  /** The RFC 8707 resource to ask for, when the server publishes protected resource metadata. */
+  /**
+   * The RFC 8707 resource to ask for, exactly as the server's protected resource metadata has it,
+   * since a sign-in server may compare it so (NIC-2282). Undefined when it publishes none.
+   */
   readonly resource?: string | undefined;
   /**
    * The scopes to ask for, space-separated: the resource's `scopes_supported`. Undefined when it
@@ -52,7 +57,10 @@ export class SourceAuthError extends Error {
   }
 }
 
-/** The source no longer knows the coworker's registration (`invalid_client`): register again. */
+/**
+ * The source no longer knows the coworker's registration (`invalid_client`, or
+ * `unauthorized_client`, NIC-2289): register again.
+ */
 export class SourceClientError extends SourceAuthError {
   constructor() {
     super("The source doesn't know the coworker's registration any more.");
@@ -171,7 +179,8 @@ export async function registerSource(
     ) {
       throw new SourceAuthError("The source's resource metadata names another server.");
     }
-    resource = new URL(info.resourceMetadata.resource).href;
+    // Not `URL.href`, which adds a slash to one with no path.
+    resource = info.resourceMetadata.resource;
   }
 
   // Only the scopes the MCP server itself lists for its resource, as the SDK's `auth()` asks for
@@ -208,6 +217,31 @@ export async function registerSource(
 }
 
 /**
+ * The registration with the resource as the source publishes it. One stored before NIC-2282 has a
+ * slash added when the source publishes a resource with no path, so for such a resource the
+ * metadata is read again. The same registration when nothing differs or it can't be read.
+ */
+export async function withPublishedResource(
+  source: SourceClient,
+  serverUrl: URL,
+  doFetch: Fetch = fetch,
+): Promise<SourceClient> {
+  const { resource } = source;
+  if (resource === undefined || resource !== `${new URL(resource).origin}/`) return source;
+  try {
+    const published = await discoverOAuthProtectedResourceMetadata(
+      serverUrl,
+      undefined,
+      timed(doFetch),
+    );
+    if (`${published.resource}/` !== resource) return source;
+    return { ...source, resource: published.resource };
+  } catch {
+    return source;
+  }
+}
+
+/**
  * Where to send a person's browser to sign in to the source, with PKCE, this `state` and the
  * source's scopes, and the code verifier to keep until they come back.
  */
@@ -223,7 +257,7 @@ export async function beginSignIn(
       redirectUrl: redirectUri,
       state,
       ...(source.scope === undefined ? {} : { scope: source.scope }),
-      ...(source.resource === undefined ? {} : { resource: new URL(source.resource) }),
+      ...(source.resource === undefined ? {} : { resource: source.resource }),
     });
     return { url: started.authorizationUrl.href, codeVerifier: started.codeVerifier };
   } catch {
@@ -252,16 +286,21 @@ export async function finishSignIn(
       authorizationCode: code,
       codeVerifier,
       redirectUri,
-      ...(source.resource === undefined ? {} : { resource: new URL(source.resource) }),
+      ...(source.resource === undefined ? {} : { resource: source.resource }),
       fetchFn,
     });
   } catch (error) {
     // First, whatever the status: only a new registration gets past it.
-    if (error instanceof InvalidClientError) throw new SourceClientError();
+    if (refusedClient(error)) throw new SourceClientError();
     if (couldNotAnswer(status(), error)) throw new SourceUnansweredError();
     throw new SourceAuthError("The source refused the sign-in.");
   }
   return grantFrom(source, tokens, now);
+}
+
+/** Whether the server says it no longer accepts the coworker's registration, as the SDK tells it. */
+function refusedClient(error: unknown): boolean {
+  return error instanceof InvalidClientError || error instanceof UnauthorizedClientError;
 }
 
 /** Whether a failed token request says nothing about the grant. `status` is undefined for no answer. */
@@ -329,14 +368,14 @@ export async function refreshGrant(
       metadata: source.metadata,
       clientInformation: source.client,
       refreshToken: grant.refreshToken,
-      ...(source.resource === undefined ? {} : { resource: new URL(source.resource) }),
+      ...(source.resource === undefined ? {} : { resource: source.resource }),
       fetchFn,
     });
   } catch (error) {
     if (couldNotAnswer(status(), error)) {
       throw new Error("The source's sign-in server couldn't refresh the sign-in now.");
     }
-    if (error instanceof InvalidClientError) throw new SourceClientError();
+    if (refusedClient(error)) throw new SourceClientError();
     throw new SourceAuthError("The source refused to refresh the sign-in.");
   }
   const refreshed = { ...tokens, refresh_token: tokens.refresh_token ?? grant.refreshToken };

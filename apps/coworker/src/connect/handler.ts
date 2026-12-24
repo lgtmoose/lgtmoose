@@ -101,6 +101,8 @@ export interface ConnectDeps {
   readonly grants: Pick<GrantStore, "put">;
   /** Registers the coworker at a source (`registerSource`). */
   readonly register: (serverUrl: URL, redirectUri: string) => Promise<SourceClient>;
+  /** Corrects the resource of a stored registration (`withPublishedResource`). */
+  readonly corrected: (source: SourceClient, serverUrl: URL) => Promise<SourceClient>;
   /** Trades the source's code for the person's grant (`finishSignIn`). */
   readonly finish: (
     source: SourceClient,
@@ -397,7 +399,15 @@ async function sourceClient(
       : undefined;
   };
   const stored = await usable();
-  if (stored !== undefined) return stored;
+  if (stored !== undefined) {
+    const corrected = await deps.corrected(stored, serverUrl);
+    if (corrected === stored) return stored;
+    // Another connect or a refusal may have changed the registration meanwhile: that one stays.
+    if ((await usable())?.client.client_id === stored.client.client_id) {
+      await deps.clients.put(name, serverUrl.href, corrected);
+    }
+    return corrected;
+  }
   const registered = await deps.register(serverUrl, redirectUri);
   const meanwhile = await usable();
   if (meanwhile !== undefined) return meanwhile;

@@ -9,6 +9,7 @@ import {
   needsRefresh,
   refreshGrant,
   registerSource,
+  withPublishedResource,
   revokeGrant,
   SourceAuthError,
   SourceClientError,
@@ -114,6 +115,40 @@ describe("registering the coworker at a source", () => {
       grant_types: ["authorization_code", "refresh_token"],
       token_endpoint_auth_method: "none",
     });
+  });
+
+  it("asks for a resource with no path exactly as published, at each step (NIC-2282)", async () => {
+    const resource = serverUrl.origin;
+    const servers = fakeServers({ resource });
+    const source = await registerSource(serverUrl, redirectUri, servers.doFetch);
+    const started = await beginSignIn(source, redirectUri, "s");
+    expect(new URL(started.url).searchParams.get("resource")).toBe(resource);
+    const grant = await finishSignIn(source, "c", "v", redirectUri, now, servers.doFetch);
+    await refreshGrant(source, grant, now, servers.doFetch);
+    const sent = servers.requests.filter((r) => r.url.endsWith("/token"));
+    expect(sent.map((r) => new URLSearchParams(r.body).get("resource"))).toEqual([
+      resource,
+      resource,
+    ]);
+  });
+
+  it("corrects a stored resource only when the source publishes it with no slash (NIC-2282)", async () => {
+    const { origin } = serverUrl;
+    const correct = async (stored: string, published: string | null) => {
+      const servers = fakeServers({ resource: published });
+      const source = await registerSource(serverUrl, redirectUri, servers.doFetch);
+      servers.requests.length = 0;
+      const before = { ...source, resource: stored };
+      const after = await withPublishedResource(before, serverUrl, servers.doFetch);
+      return { same: after === before, after, reads: servers.requests.length };
+    };
+    const legacy = await correct(`${origin}/`, origin);
+    expect(legacy.after).toMatchObject({ resource: origin, client: { client_id: "cid-1" } });
+    expect((await correct(`${origin}/`, `${origin}/`)).same).toBe(true);
+    expect((await correct(`${origin}/`, null)).same).toBe(true);
+    // Any other resource was stored as published: nothing is read.
+    expect(await correct(origin, origin)).toMatchObject({ same: true, reads: 0 });
+    expect(await correct(serverUrl.href, origin)).toMatchObject({ same: true, reads: 0 });
   });
 
   it("asks for no resource when the server publishes no resource metadata", async () => {
@@ -287,6 +322,8 @@ describe("signing a person in", () => {
     // A registration the server forgot must be replaced, whatever the status it says so with.
     const forgotten = await finish({ tokenStatus: 500, tokens: { error: "invalid_client" } });
     expect(forgotten).toBeInstanceOf(SourceClientError);
+    const dropped = await finish({ tokenStatus: 400, tokens: { error: "unauthorized_client" } });
+    expect(dropped).toBeInstanceOf(SourceClientError);
     const down = async () => Promise.reject(new TypeError("fetch failed"));
     expect(await finish({}, down)).toBeInstanceOf(SourceUnansweredError);
     const refused = await finish({ tokenStatus: 400, tokens: { error: "invalid_grant" } });
