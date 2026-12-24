@@ -74,7 +74,10 @@ const CHECKSUM_TOKEN =
 const VERSION = /\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z.-]+)?/g;
 
 export interface LockfileNoteOptions {
-  /** Extra hosts to trust, from the repo's `registries` setting (base commit). */
+  /**
+   * Extra hosts to trust, and GitHub owners or repositories (`github.com/acme`,
+   * `github.com/acme/tool`), from the repo's `registries` setting (base commit).
+   */
   trustedHosts?: readonly string[];
 }
 
@@ -83,6 +86,8 @@ interface DownloadUrl {
   host: string;
   path: string;
   line: number | undefined;
+  /** See `githubRepo`. */
+  github: string | undefined;
 }
 
 function isComposer(path: string): boolean {
@@ -101,6 +106,7 @@ function downloadUrls(hunk: Hunk, kind: "add" | "del"): DownloadUrl[] {
       DOWNLOAD_KEY.test(line.text) ||
       (URL_KEY.test(line.text) && (block === "dist" || block === "source"));
     if (!isDownload || line.text.includes(CARGO_INDEX)) continue;
+    const github = githubRepo(line.text);
     for (const match of line.text.matchAll(URL_PATTERN)) {
       const [, scheme = "", host = "", path = ""] = match;
       found.push({
@@ -108,6 +114,7 @@ function downloadUrls(hunk: Hunk, kind: "add" | "del"): DownloadUrl[] {
         host: host.toLowerCase(),
         path,
         line: kind === "add" ? line.newLine : line.oldLine,
+        github,
       });
     }
   }
@@ -122,6 +129,30 @@ function repoOf(url: DownloadUrl): string | undefined {
     url.host === "api.github.com" && parts[0] === "repos" ? parts.slice(1) : parts;
   if (owner === undefined || repo === undefined) return undefined;
   return `${owner}/${repo.replace(/\.git$/, "")}`.toLowerCase();
+}
+
+/** A GitHub download: a plain path under `owner/repo`, and a query or fragment at most. */
+const GITHUB_URL =
+  /(?:git\+)?(?:https?|ssh|git):\/\/(?:git@)?(?:api\.github\.com\/repos|codeload\.github\.com|github\.com)\/([a-z0-9-]+\/[a-z0-9._-]+)(?:\/[a-z0-9._+@~=-]+)*(?:[?#][^\s"'\\,{}]*)?/
+    .source;
+
+/** The whole lines a package manager writes one in: a quoted value or pnpm's braces. */
+const GITHUB_LINES = [
+  String.raw`"?\w+"?(?: ?[:=])? "(?:(?:@[\w.-]+\/)?[\w.-]+@)?${GITHUB_URL}",?`,
+  String.raw`resolution: \{(?:\w+: [\w.+/=-]*, )*\w+: ${GITHUB_URL}(?:, \w+: [\w.+/=-]*)*\}`,
+].map((line) => new RegExp(String.raw`^\s*${line}\s*$`, "i"));
+
+/**
+ * The `owner/repo` on GitHub a line downloads from, for `registries` (NIC-2272). The whole line
+ * must match: a space, a quote or a dot segment may lead a package manager to another repository.
+ * Any other line, as most of a git dependency's are, gives undefined and so keeps its note.
+ */
+function githubRepo(text: string): string | undefined {
+  if (/\/\.{1,2}(?![^/"?#,}\s])/.test(text)) return undefined;
+  return GITHUB_LINES.map((line) => line.exec(text)?.[1])
+    .find((repo) => repo !== undefined)
+    ?.replace(/\.git$/i, "")
+    .toLowerCase();
 }
 
 /** Counts by key, keeping the first line each was seen on. */
@@ -230,7 +261,12 @@ export function lockfileNotes(file: FileDiff, options: LockfileNoteOptions = {})
   ]);
   const added = file.hunks.flatMap((hunk) => downloadUrls(hunk, "add"));
   const hostNotes = tally(
-    added.filter((url) => !trusted.has(url.host)).map((url) => ({ key: url.host, line: url.line })),
+    added
+      .filter(({ host, github = "" }) => {
+        const from = [host, `github.com/${github.split("/")[0]}`, `github.com/${github}`];
+        return !from.some((source) => trusted.has(source));
+      })
+      .map((url) => ({ key: url.host, line: url.line })),
   ).map(
     ({ key, count, firstLine }) =>
       `${packages(count, "resolve")} from ${key}, not a known registry (first at line ${firstLine ?? "?"})`,

@@ -174,6 +174,86 @@ describe("lockfileNotes", () => {
     expect(lockfileNotes(lockfile([], lines), { trustedHosts: ["npm.acme.internal"] })).toEqual([]);
   });
 
+  describe("a GitHub owner or repository in registries (NIC-2272)", () => {
+    const flagged = (url: string, trusted: string) =>
+      lockfileNotes(lockfile([], [`      "resolved": "${url}",`]), { trustedHosts: [trusted] })
+        .length > 0;
+
+    it("trusts that owner's or repository's downloads, whatever the letter case", () => {
+      const release = "https://github.com/Acme/tool/releases/download/v1.0.0/tool-1.0.0.tgz";
+      const archive = "https://codeload.github.com/acme/tool/tar.gz/abc";
+      for (const url of [release, archive]) {
+        expect(flagged(url, "github.com/acme")).toBe(false);
+        expect(flagged(url, "github.com/acme/tool")).toBe(false);
+        expect(flagged(url, "github.com/acme/other")).toBe(true);
+        expect(flagged(url, "github.com/acm")).toBe(true);
+      }
+    });
+
+    it("reads the lines package managers write, down to the repository", () => {
+      for (const line of [
+        'resolved "https://codeload.github.com/acme/tool/tar.gz/abc#def"',
+        '  resolution: "@acme/tool@https://github.com/acme/tool.git#commit=abc"',
+        "    resolution: {tarball: https://codeload.github.com/acme/tool/tar.gz/abc}",
+      ]) {
+        const notes = (trusted: string) =>
+          lockfileNotes(lockfile([], [line]), { trustedHosts: [trusted] });
+        expect(notes("github.com/acme/tool"), line).toEqual([]);
+        expect(notes("github.com/acme/other"), line).toHaveLength(1);
+      }
+    });
+
+    it("trusts no other place, nor an address that may lead to one", () => {
+      for (const url of [
+        "https://github.com/evil/tool/releases/download/v1.0.0/tool-1.0.0.tgz",
+        "https://github.com/evil/acme/archive/abc.tgz",
+        "https://github.com.evil.example/acme/tool/a.tgz",
+        "https://evil.example/github.com/acme/tool.tgz",
+        "https://raw.githubusercontent.com/acme/tool/a.tgz",
+        "https://gitlab.com/acme/tool/a.tgz",
+        "https://api.github.com/acme/tool/a.tgz",
+        "https://github.com/acme/../evil/tool/a.tgz",
+        "https://github.com/acme/tool/../../evil/tool/a.tgz",
+        "https://github.com/acme/%2e%2e/evil/tool/a.tgz",
+        "https://github.com/acme/\\u002e./evil/tool/a.tgz",
+        "https://github.com/acme/tool/..",
+        "https://github.com/acme",
+        // The value goes on after what looks like the URL's end.
+        "https://github.com/acme/tool/a /../../../evil/tool/a.tgz",
+        "https://github.com/acme/tool/a'/../../../evil/tool/a.tgz",
+        "https://github.com/acme/tool/a, /../../../evil/tool/a.tgz",
+        // An owner that starts with a digit, read as a port.
+        "git+ssh://git@github.com:1acme/tool.git#abc",
+        "https://evil.example#@github.com/acme/tool/a.tgz",
+        "//evil.example/https://github.com/acme/tool/a.tgz",
+      ]) {
+        const notes = lockfileNotes(lockfile([], [`      "resolved": "${url}",`]), {
+          trustedHosts: ["github.com/acme"],
+        });
+        expect(notes.length, url).toBeGreaterThan(0);
+      }
+      for (const line of [
+        "    tarball: https://github.com/acme/tool/a",
+        "    resolution: {tarball: https://github.com/acme/tool/a /../../../evil/tool/a.tgz}",
+      ]) {
+        expect(
+          lockfileNotes(lockfile([], [line]), { trustedHosts: ["github.com/acme"] }),
+        ).not.toEqual([]);
+      }
+    });
+
+    it("still notes a git dependency, whose other lines aren't read as one address", () => {
+      const line = '      "my-tool": "git+https://github.com/acme/tool.git",';
+      expect(
+        lockfileNotes(lockfile([], [line]), { trustedHosts: ["github.com/acme"] }),
+      ).toHaveLength(1);
+    });
+
+    it("still notes a download without TLS", () => {
+      expect(flagged("http://github.com/acme/tool/a.tgz", "github.com/acme")).toBe(true);
+    });
+  });
+
   it("notes a composer download moved to another GitHub repository", () => {
     const dist = (owner: string) => [
       '            "dist": {',
