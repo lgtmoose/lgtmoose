@@ -70,6 +70,25 @@ const BLOCK_OPEN = /"?([\w-]+)"?\s*[:=]\s*[{[]\s*$/;
 /** A TOML table header such as `[package.source]` or `[[package]]`; its last segment names it. */
 const TOML_TABLE = /^\s*\[{1,2}\s*(?:[\w-]+\.)*([\w-]+)\s*\]{1,2}\s*$/;
 
+/** A quoted string as written, with its escapes. */
+const QUOTED = /"(?:[^"\\]|\\.)*"/.source;
+/** A package in bun.lock: `"a": ["a@1.0.0", "https://…"` or `"a": ["a@https://…"`. */
+const BUN_ENTRY = new RegExp(
+  String.raw`^\s*${QUOTED}\s*:\s*\[\s*(${QUOTED})(?:\s*,\s*(${QUOTED}))?`,
+);
+/** The name before a bun.lock package's version or address. */
+const BUN_NAME = /^"(?:@[^"@/:\\]+\/)?[^"@/:\\]+@/;
+/**
+ * Where uv.lock says a package comes from: its `source`, `sdist` and `wheels`. A `{ name = …`
+ * line only refers to a package, which has its own entry.
+ */
+const UV_LINE = /^\s*(?:(?:source|sdist|wheels)\s*=|\{(?!\s*name\b))/;
+const UV_ADDRESS = new RegExp(String.raw`[{,]\s*(?:url|git|registry)\s*=\s*(${QUOTED})`, "g");
+/** Yarn 4's address of a tarball that isn't at its registry's usual path, percent-encoded. */
+const YARN_ARCHIVE = /^\s*resolution: "[^"]*[:&]__archiveUrl=([^"&#]*)/;
+/** Git's short form of an SSH address, as pnpm writes it: `repo: git@host:owner/repo.git`. */
+const PNPM_GIT_REPO = /^(\s*resolution: \{(?:.*, )?repo: '?)([\w.-]+@[\w.-]+):/;
+
 /** Schemes with no TLS: what they download can be replaced in transit. */
 const PLAIN_SCHEMES = new Set(["http", "git"]);
 
@@ -104,10 +123,38 @@ interface DownloadUrl {
   line: number | undefined;
   /** See `githubRepo`. */
   github: string | undefined;
+  /** The uv.lock package it belongs to, which has an address for each of its files. */
+  entry: string | undefined;
 }
 
-function isComposer(path: string): boolean {
-  return path === "composer.lock" || path.endsWith("/composer.lock");
+function isNamed(path: string, name: string): boolean {
+  return path === name || path.endsWith(`/${name}`);
+}
+
+/**
+ * The line as the check reads it. Where a package manager writes an address another way, each
+ * address becomes a `resolved "…"` line of its own, so it goes through the same checks and one
+ * address's trust never covers another.
+ */
+function addressLines(path: string, text: string): string[] {
+  if (isNamed(path, "bun.lock")) {
+    const [, first, second] = BUN_ENTRY.exec(text) ?? [];
+    if (first === undefined) return [text];
+    const address = first.replace(BUN_NAME, '"').replace(/^"github:/, '"https://github.com/');
+    return [address, second ?? '""'].map((value) => `resolved ${value}`);
+  }
+  if (isNamed(path, "uv.lock") && UV_LINE.test(text)) {
+    return [...text.matchAll(UV_ADDRESS)].map(([, value]) => `resolved ${value}`);
+  }
+  const archive = YARN_ARCHIVE.exec(text)?.[1];
+  if (archive !== undefined) {
+    // Byte by byte, as a malformed escape makes decodeURIComponent throw.
+    const url = archive.replace(/%([0-9a-f]{2})/gi, (_, hex: string) =>
+      String.fromCharCode(Number.parseInt(hex, 16)),
+    );
+    return [text, `resolved ${JSON.stringify(url)}`];
+  }
+  return [text.replace(PNPM_GIT_REPO, "$1ssh://$2/")];
 }
 
 /**
@@ -150,42 +197,59 @@ function hidesHost(authority: string, before: string): boolean {
 }
 
 /** Download URLs on the hunk's added or removed lines. */
-function downloadUrls(hunk: Hunk, kind: "add" | "del"): DownloadUrl[] {
+function downloadUrls(path: string, hunk: Hunk, kind: "add" | "del"): DownloadUrl[] {
   const found: DownloadUrl[] = [];
   let block = "";
+  let entry = 0;
   for (const line of hunk.lines) {
-    const text = decodeStrings(line.text);
-    const opened = BLOCK_OPEN.exec(text) ?? TOML_TABLE.exec(text);
+    const whole = decodeStrings(line.text);
+    const opened = BLOCK_OPEN.exec(whole) ?? TOML_TABLE.exec(whole);
     if (opened?.[1] !== undefined) block = opened[1].toLowerCase();
+    if (line.text.trim() === "[[package]]") entry += 1;
     if (line.kind !== kind) continue;
-    const isDownload =
-      DOWNLOAD_KEY.test(text) || (URL_KEY.test(text) && (block === "dist" || block === "source"));
-    if (!isDownload) continue;
-    const at = kind === "add" ? line.newLine : line.oldLine;
-    const hidden = { scheme: "", host: HIDDEN_HOST, path: "", line: at, github: undefined };
-    if (PARTIAL_URL.test(text) || OTHER_ESCAPE.test(line.text)) found.push(hidden);
-    const github = githubRepo(line.text);
-    for (const match of text.matchAll(URL_PATTERN)) {
-      const [, scheme = "", authority = "", host = "", path = ""] = match;
-      const start = match.index + scheme.length + "://".length;
-      if (
-        hidesHost(authority, text.slice(0, match.index)) ||
-        (host === "" && (text[start] === "/" || match[0].includes("@")))
-      ) {
-        found.push(hidden);
-        continue;
-      }
-      // No host: prose, such as "over https:// only".
-      if (host === "") continue;
-      if (host.toLowerCase() === "github.com" && CARGO_INDEX.test(path)) continue;
-      found.push({
-        scheme: scheme.toLowerCase().replace(/^git\+/, ""),
-        host: host.toLowerCase(),
-        path,
-        line: at,
-        github,
-      });
+    for (const written of addressLines(path, line.text)) {
+      const urls = lineUrls(written, block);
+      found.push(
+        ...urls.map((url) => ({
+          ...url,
+          line: kind === "add" ? line.newLine : line.oldLine,
+          entry: isNamed(path, "uv.lock") ? `${hunk.newStart}:${entry}` : undefined,
+        })),
+      );
     }
+  }
+  return found;
+}
+
+/** Download URLs on one line, `block` being the block it's in (see `URL_KEY`). */
+function lineUrls(line: string, block: string): Omit<DownloadUrl, "line" | "entry">[] {
+  const text = decodeStrings(line);
+  const isDownload =
+    DOWNLOAD_KEY.test(text) || (URL_KEY.test(text) && (block === "dist" || block === "source"));
+  if (!isDownload) return [];
+  const found: Omit<DownloadUrl, "line" | "entry">[] = [];
+  const hidden = { scheme: "", host: HIDDEN_HOST, path: "", github: undefined };
+  if (PARTIAL_URL.test(text) || OTHER_ESCAPE.test(line)) found.push(hidden);
+  const github = githubRepo(line);
+  for (const match of text.matchAll(URL_PATTERN)) {
+    const [, scheme = "", authority = "", host = "", path = ""] = match;
+    const start = match.index + scheme.length + "://".length;
+    if (
+      hidesHost(authority, text.slice(0, match.index)) ||
+      (host === "" && (text[start] === "/" || match[0].includes("@")))
+    ) {
+      found.push(hidden);
+      continue;
+    }
+    // No host: prose, such as "over https:// only".
+    if (host === "") continue;
+    if (host.toLowerCase() === "github.com" && CARGO_INDEX.test(path)) continue;
+    found.push({
+      scheme: scheme.toLowerCase().replace(/^git\+/, ""),
+      host: host.toLowerCase(),
+      path,
+      github,
+    });
   }
   return found;
 }
@@ -224,12 +288,15 @@ function githubRepo(text: string): string | undefined {
     .toLowerCase();
 }
 
-/** Counts by key, keeping the first line each was seen on. */
+/** Counts by key, keeping the first line each was seen on. An `entry` counts once for a key. */
 function tally(
-  items: { key: string; line: number | undefined }[],
+  items: { key: string; line: number | undefined; entry: string | undefined }[],
 ): { key: string; count: number; firstLine: number | undefined }[] {
   const byKey = new Map<string, { key: string; count: number; firstLine: number | undefined }>();
-  for (const { key, line } of items) {
+  const entries = new Set<string>();
+  for (const { key, line, entry } of items) {
+    if (entry !== undefined && entries.has(`${entry} ${key}`)) continue;
+    entries.add(`${entry} ${key}`);
     const seen = byKey.get(key);
     if (seen === undefined) byKey.set(key, { key, count: 1, firstLine: line });
     else seen.count += 1;
@@ -246,14 +313,14 @@ function packages(count: number, verb: string): string {
  * from a different owner, as when a package is swapped for a fork. A different repo name is a
  * different package (an add next to an update), not a swap.
  */
-function repoChanges(hunk: Hunk): string[] {
+function repoChanges(path: string, hunk: Hunk): string[] {
   const ownersByName = new Map<string, Set<string>>();
-  for (const url of downloadUrls(hunk, "del")) {
+  for (const url of downloadUrls(path, hunk, "del")) {
     const [owner, name] = repoOf(url)?.split("/") ?? [];
     if (owner === undefined || name === undefined) continue;
     ownersByName.set(name, (ownersByName.get(name) ?? new Set()).add(owner));
   }
-  return downloadUrls(hunk, "add").flatMap((url) => {
+  return downloadUrls(path, hunk, "add").flatMap((url) => {
     const [owner, name] = repoOf(url)?.split("/") ?? [];
     const before = name === undefined ? undefined : ownersByName.get(name);
     if (owner === undefined || before === undefined || before.has(owner)) return [];
@@ -325,17 +392,17 @@ function sameVersionChecksums(hunk: Hunk): string[] {
 export function lockfileNotes(file: FileDiff, options: LockfileNoteOptions = {}): string[] {
   const trusted = new Set([
     ...KNOWN_PACKAGE_HOSTS,
-    ...(isComposer(file.path) ? COMPOSER_HOSTS : []),
+    ...(isNamed(file.path, "composer.lock") ? COMPOSER_HOSTS : []),
     ...(options.trustedHosts ?? []).map((host) => host.toLowerCase()),
   ]);
-  const added = file.hunks.flatMap((hunk) => downloadUrls(hunk, "add"));
+  const added = file.hunks.flatMap((hunk) => downloadUrls(file.path, hunk, "add"));
   const hostNotes = tally(
     added
       .filter(({ host, github = "" }) => {
         const from = [host, `github.com/${github.split("/")[0]}`, `github.com/${github}`];
         return !from.some((source) => trusted.has(source));
       })
-      .map((url) => ({ key: url.host, line: url.line })),
+      .map((url) => ({ key: url.host, line: url.line, entry: url.entry })),
   ).map(
     ({ key, count, firstLine }) =>
       `${packages(count, "resolve")} from ${key}${key === HIDDEN_HOST ? "" : ", not a known registry"} (first at line ${firstLine ?? "?"})`,
@@ -343,12 +410,12 @@ export function lockfileNotes(file: FileDiff, options: LockfileNoteOptions = {})
   const plainNotes = tally(
     added
       .filter((url) => PLAIN_SCHEMES.has(url.scheme))
-      .map((url) => ({ key: `${url.scheme}://${url.host}`, line: url.line })),
+      .map((url) => ({ key: `${url.scheme}://${url.host}`, line: url.line, entry: url.entry })),
   ).map(
     ({ key, count, firstLine }) =>
       `${packages(count, "download")} over ${key} without TLS (first at line ${firstLine ?? "?"})`,
   );
-  const repoNotes = [...new Set(file.hunks.flatMap(repoChanges))];
+  const repoNotes = [...new Set(file.hunks.flatMap((hunk) => repoChanges(file.path, hunk)))];
   const checksumNotes = file.hunks.flatMap(sameVersionChecksums);
   return [...hostNotes, ...plainNotes, ...repoNotes, ...checksumNotes];
 }

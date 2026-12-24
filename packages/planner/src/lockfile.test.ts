@@ -407,6 +407,203 @@ describe("lockfileNotes", () => {
     });
   });
 
+  describe("addresses written another way (NIC-2292, NIC-2293)", () => {
+    const HIDDEN = "1 package resolves from an address that may hide its host (first at line 10)";
+    const from = (host: string) =>
+      `1 package resolves from ${host}, not a known registry (first at line 10)`;
+    const notes = (path: string, line: string, ...trustedHosts: string[]) =>
+      lockfileNotes(lockfile([], [line], path), { trustedHosts });
+    const bun = (value: string, ...trusted: string[]) =>
+      notes(
+        "app/bun.lock",
+        `    "a": ["@s/a@${value}", { "bin": "a.js" }, "sha512-ab=="],`,
+        ...trusted,
+      );
+    const uv = (line: string, ...trusted: string[]) => notes("api/uv.lock", line, ...trusted);
+    const yarn = (url: string, ...trusted: string[]) =>
+      notes(
+        "yarn.lock",
+        `  resolution: "@s/a@npm:1.0.0::__archiveUrl=${encodeURIComponent(url)}"`,
+        ...trusted,
+      );
+    const pnpm = (repo: string, ...trusted: string[]) =>
+      notes(
+        "pnpm-lock.yaml",
+        `    resolution: {commit: abc, repo: ${repo}, type: git}`,
+        ...trusted,
+      );
+
+    it.each([
+      ["https://unknown.example/a.tgz", "unknown.example"],
+      ["git+ssh://git@git.example:o/a.git#abc", "git.example"],
+      ["git+https://git.example/o/a.git#abc", "git.example"],
+      ["github:o/a#abc", "github.com"],
+    ])("notes a bun.lock package from %s", (value, host) => {
+      expect(bun(value)).toEqual([from(host)]);
+      expect(bun(value, host)).toEqual([]);
+    });
+
+    it("notes the registry field of a bun.lock package", () => {
+      const line = (url: string) => `    "b/a": ["a@1.0.0", "${url}", {}, "sha512-ab=="],`;
+      expect(notes("bun.lock", line("https://npm.example/a/-/a-1.0.0.tgz"))).toEqual([
+        from("npm.example"),
+      ]);
+      expect(notes("bun.lock", line("https://registry.npmjs.org/a/-/a-1.0.0.tgz"))).toEqual([]);
+    });
+
+    it("doesn't note what a bun.lock package only asks for", () => {
+      const line = `    "a": ["a@1.0.0", "", { "dependencies": { "b": "git+https://unknown.example/b.git", "c": "https://unknown.example/c.tgz" } }, "sha512-ab=="],`;
+      expect(notes("bun.lock", line)).toEqual([]);
+      expect(notes("bun.lock", `    "a": ["a@workspace:packages/a"],`)).toEqual([]);
+    });
+
+    it.each([
+      `source = { registry = "https://unknown.example/simple" }`,
+      `source = { git = "ssh://git@unknown.example/o/a.git?subdirectory=x&rev=v1#abc" }`,
+      `source = { url = "https://unknown.example/a.tar.gz", subdirectory = "b" }`,
+      `sdist = { url = "https://unknown.example/a.tar.gz", hash = "sha256:ab", size = 1 }`,
+      `    { url = "https://unknown.example/a.whl", hash = "sha256:ab", size = 1 },`,
+      `wheels = [{ url = "https://unknown.example/a.whl" }, { url = "https://unknown.example/b.whl" }]`,
+    ])("notes a uv.lock package: %s", (line) => {
+      expect(uv(line)).toEqual([from("unknown.example")]);
+      expect(uv(line, "unknown.example")).toEqual([]);
+      expect(uv(line.replaceAll("unknown.example", "files.pythonhosted.org"))).toEqual([]);
+    });
+
+    it("doesn't note a uv.lock line that only refers to a package", () => {
+      for (const line of [
+        `    { name = "a", version = "1", source = { registry = "https://unknown.example/simple" } },`,
+        `    { name = "a", specifier = "==1", index = "https://unknown.example/simple" },`,
+        `source = { editable = "packages/a" }`,
+      ]) {
+        expect(uv(line), line).toEqual([]);
+      }
+    });
+
+    it("counts a uv.lock package once, however many files it has", () => {
+      const entry = (name: string) => [
+        "[[package]]",
+        `name = "${name}"`,
+        `source = { registry = "https://a.example/simple" }`,
+        "wheels = [",
+        `    { url = "http://b.example/${name}-1.whl", hash = "sha256:ab" },`,
+        `    { url = "http://b.example/${name}-2.whl", hash = "sha256:ab" },`,
+        "]",
+      ];
+      expect(lockfileNotes(lockfile([], [...entry("x"), ...entry("y")], "uv.lock"))).toEqual([
+        "2 packages resolve from a.example, not a known registry (first at line 12)",
+        "2 packages resolve from b.example, not a known registry (first at line 14)",
+        "2 packages download over http://b.example without TLS (first at line 14)",
+      ]);
+    });
+
+    it("reads these forms in bun.lock and uv.lock only", () => {
+      const line = `source = { url = "https://unknown.example/a.tgz" }`;
+      const entry = `    "a": ["a@https://unknown.example/a.tgz", {}],`;
+      expect(notes("poetry.lock", line)).toEqual([]);
+      expect(notes("my-uv.lock", line)).toEqual([]);
+      expect(notes("package-lock.json", entry)).toEqual([]);
+    });
+
+    it("notes a Yarn 4 archive address", () => {
+      expect(yarn("https://unknown.example/@s/a/1")).toEqual([from("unknown.example")]);
+      expect(yarn("https://npm.pkg.github.com/download/@s/a/1.0.0/abc")).toEqual([]);
+      expect(yarn("http://registry.npmjs.org/a.tgz")).toEqual([
+        "1 package downloads over http://registry.npmjs.org without TLS (first at line 10)",
+      ]);
+      const bound = `  resolution: "a@npm:1.0.0::x=1&__archiveUrl=https%3A%2F%2Funknown.example%2Fa%zz&y=2"`;
+      expect(notes("yarn.lock", bound)).toEqual([from("unknown.example")]);
+    });
+
+    it("notes a pnpm repository in git's short form", () => {
+      expect(pnpm("git@git.example:o/a.git")).toEqual([from("git.example")]);
+      expect(pnpm("'git@git.example:o/a.git'")).toEqual([from("git.example")]);
+      expect(pnpm("git@git.example:o/a.git", "git.example")).toEqual([]);
+    });
+
+    it.each([
+      "https://unknown.example?@registry.npmjs.org/a.tgz",
+      "https://unknown.example\\@registry.npmjs.org/a.tgz",
+      "//unknown.example/a.tgz",
+    ])("notes one that hides its host: %s", (url) => {
+      const quoted = JSON.stringify(url).slice(1, -1);
+      expect(bun(quoted)).toEqual([HIDDEN]);
+      expect(notes("bun.lock", `    "a": ["a@1.0.0", "${quoted}", {}, "x"],`)).toEqual([HIDDEN]);
+      expect(uv(`sdist = { url = "${quoted}", hash = "sha256:ab" }`)).toEqual([HIDDEN]);
+      expect(yarn(url)).toEqual([HIDDEN]);
+    });
+
+    it("reads escapes, and notes one JSON doesn't have", () => {
+      expect(bun(String.raw`\u0068ttps:\/\/unknown.example/a.tgz`)).toEqual([
+        from("unknown.example"),
+      ]);
+      expect(bun(String.raw`\x68ttps://unknown.example/a.tgz`)).toEqual([HIDDEN]);
+      expect(uv(String.raw`source = { url = "\x68ttps://unknown.example/a" }`)).toEqual([HIDDEN]);
+    });
+
+    it("trusts a GitHub owner in registries, for that owner's address only", () => {
+      const ACME = "github.com/acme";
+      for (const of of [
+        (owner: string) => bun(`github:${owner}/a#abc`, ACME),
+        (owner: string) => bun(`git+ssh://git@github.com/${owner}/a.git#abc`, ACME),
+        (owner: string) => bun(`https://codeload.github.com/${owner}/a/tar.gz/abc`, ACME),
+        (owner: string) =>
+          uv(`source = { git = "https://github.com/${owner}/a?rev=v1#abc" }`, ACME),
+        (owner: string) =>
+          uv(`sdist = { url = "https://github.com/${owner}/a/archive/v1.zip", size = 1 }`, ACME),
+        (owner: string) => yarn(`https://github.com/${owner}/a/releases/download/v1/a.tgz`, ACME),
+        (owner: string) => pnpm(`git@github.com:${owner}/a.git`, ACME),
+      ]) {
+        expect(of("acme")).toEqual([]);
+        expect(of("evil")).toHaveLength(1);
+        expect(of("acme/../evil")).toHaveLength(1);
+      }
+      const evil = from("unknown.example");
+      const both = `    "a": ["a@github:acme/a#abc", "https://unknown.example/a.tgz", {}, "x"],`;
+      expect(notes("bun.lock", both, ACME)).toEqual([evil]);
+      const wheels = `wheels = [{ url = "https://github.com/acme/a/a.whl" }, { url = "https://unknown.example/a.whl" }]`;
+      expect(uv(wheels, ACME)).toEqual([evil]);
+    });
+
+    it("notes a bun.lock package moved to another GitHub owner", () => {
+      const entry = (owner: string) => `    "a": ["a@github:${owner}/a#abc", {}, "x"],`;
+      const moved = lockfile([entry("acme")], [entry("evil")], "bun.lock");
+      expect(lockfileNotes(moved, { trustedHosts: ["github.com"] })).toEqual([
+        "line 10: now downloads from github.com/evil/a, replacing acme/a",
+      ]);
+    });
+
+    it("reads a long line of these forms in linear time", () => {
+      const start = performance.now();
+      for (const part of [
+        '"',
+        '\\"',
+        "\\",
+        " ",
+        "::&",
+        "%",
+        "@",
+        ", repo: a",
+        '{url="',
+        ", {",
+        ":",
+      ]) {
+        for (const [path, before] of [
+          ["bun.lock", '"a": ["a@'],
+          ["bun.lock", '"'],
+          ["uv.lock", 'source = { url = "'],
+          ["uv.lock", "wheels = ["],
+          ["yarn.lock", '  resolution: "a::__archiveUrl='],
+          ["yarn.lock", '  resolution: "a'],
+          ["pnpm-lock.yaml", "    resolution: {a: b, "],
+        ] as const) {
+          notes(path, before + part.repeat(50_000 / part.length));
+        }
+      }
+      expect(performance.now() - start).toBeLessThan(3000);
+    });
+  });
+
   it("notes a composer download moved to another GitHub repository", () => {
     const dist = (owner: string) => [
       '            "dist": {',
