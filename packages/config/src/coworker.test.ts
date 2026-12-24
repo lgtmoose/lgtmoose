@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { coworkerSchema, coworkerToolWarnings } from "./coworker.js";
+import { coworkerSchema, coworkerWarnings } from "./coworker.js";
 
 const model = {
   id: "test-model",
@@ -300,14 +300,21 @@ describe("coworkerSchema", () => {
   });
 });
 
-describe("coworkerToolWarnings", () => {
+describe("coworkerWarnings", () => {
   const warnings = (sources: string[], allowedTools: string[]) =>
-    coworkerToolWarnings(
+    coworkerWarnings(
       coworkerSchema.parse({
+        admins: ["U01ABCDEF"],
         sources: sources.map((name) => ({ name, url: "https://mcp.example.com/mcp" })),
         allowedTools,
       }),
     );
+
+  it("says that nobody can be added with no admins (NIC-2352)", () => {
+    expect(coworkerWarnings(coworkerSchema.parse({}))).toEqual([
+      expect.stringMatching(/^coworker\.admins is empty: only an admin can add people/),
+    ]);
+  });
 
   it("names a tool with no source and a source with no tool, and nothing else (NIC-2216)", () => {
     expect(warnings([], [])).toEqual([]);

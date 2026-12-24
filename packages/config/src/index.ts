@@ -306,7 +306,7 @@ export {
   STACK_OUTPUTS,
   VERIFY_PLAN_KEY_PATTERN,
 } from "./stacks.js";
-export { coworkerSchema, coworkerToolWarnings, type CoworkerConfig } from "./coworker.js";
+export { coworkerSchema, coworkerWarnings, type CoworkerConfig } from "./coworker.js";
 export {
   KNOWN_BOT_LOGINS,
   getBillingPeriodKey,
