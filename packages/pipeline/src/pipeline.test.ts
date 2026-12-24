@@ -1882,6 +1882,18 @@ describe("prepareReview and finishReview with earlier runs", () => {
       expect(prepared.reviewerSystem).not.toContain("# Settings in");
     });
 
+    it("tells the reviewer what the settings meant when the file is renamed away (NIC-2333)", async () => {
+      await git(work, "mv", ".lgtmoose.yaml", "old.yaml");
+      headSha = await commit({ "old.yaml": "labels:\n  changes: needs-work\n# old\n" }, "rename");
+      const { prepare } = await setUp();
+      const prepared = await prepare({});
+      expect(prepared.files.find((file) => file.path === "old.yaml")?.oldPath).toBe(
+        ".lgtmoose.yaml",
+      );
+      const prompts = prepared.jobs.map((job) => job.prompt ?? "").join("\n");
+      expect(prompts).toContain("- `labels.changes`: ");
+    });
+
     it("says nothing of them when it's unchanged, too long or in another folder (NIC-2333)", async () => {
       const base = "labels:\n  changes: needs-work\n";
       const prompts = async (yaml: string, more: Record<string, string> = {}) => {

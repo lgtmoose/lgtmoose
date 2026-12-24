@@ -428,8 +428,12 @@ describe("a protected finding on a path git would quote (NIC-1737)", () => {
 describe("the settings in .lgtmoose.yaml (NIC-2333)", () => {
   const exec = promisify(execFile);
 
-  /** A real repository: the finding is on `src/app.ts`, and the PR also has `config` at head. */
-  async function promptFor(config: { base: string; head: string }): Promise<string> {
+  /** A real repository: `config` at the base, where the finding was raised (or as at the base) and
+   * at head. The finding is on `src/app.ts` unless `finding` says otherwise. */
+  async function promptFor(
+    config: { base: string; raised?: string; head: string },
+    finding: Partial<FindingRecord> = {},
+  ): Promise<string> {
     const root = await mkdtemp(join(tmpdir(), "lgtmoose-recheck-"));
     try {
       const git = async (args: readonly string[]) =>
@@ -448,7 +452,10 @@ describe("the settings in .lgtmoose.yaml (NIC-2333)", () => {
       await git(["config", "user.email", "fixture@example.com"]);
       await git(["config", "commit.gpgsign", "false"]);
       const baseSha = await commit({ "README.md": "app\n", ".lgtmoose.yaml": config.base });
-      const raised = await commit({ "src/app.ts": "export const a = 1;\nexport const b = 1;\n" });
+      const raised = await commit({
+        "src/app.ts": "export const a = 1;\nexport const b = 1;\n",
+        ".lgtmoose.yaml": config.raised ?? config.base,
+      });
       const headSha = await commit({
         "src/app.ts": "export const a = 1;\nexport const b = 2;\n",
         ".lgtmoose.yaml": config.head,
@@ -466,7 +473,7 @@ describe("the settings in .lgtmoose.yaml (NIC-2333)", () => {
           },
           git,
         } as unknown as Parameters<typeof recheckJob>[0]["repo"],
-        records: [record({ path: "src/app.ts", line: 1, raisedAtSha: raised })],
+        records: [record({ path: "src/app.ts", line: 1, raisedAtSha: raised, ...finding })],
         skip: new Set(),
         sinceSha: raised,
         headSha,
@@ -490,6 +497,28 @@ describe("the settings in .lgtmoose.yaml (NIC-2333)", () => {
     expect(prompt).toContain("- `skip`: ");
     expect(prompt).toContain("- `registries`: ");
     expect(prompt).not.toContain("- `gate");
+  });
+
+  it("are described as the file was when a finding on it was raised", async () => {
+    // Gone at head, and never at the base.
+    const prompt = await promptFor(
+      {
+        base: "skip: [dist/**]\n",
+        raised: "skip: [dist/**]\nregistries: [npm.acme.example]\n",
+        head: "skip: [build/**]\n",
+      },
+      { path: ".lgtmoose.yaml", line: 2 },
+    );
+    expect(prompt).toContain("- `registries`: ");
+  });
+
+  it("are described for a finding also on the file, though the PR no longer changes it", async () => {
+    const same = "skip: [dist/**]\n";
+    const prompt = await promptFor(
+      { base: same, raised: "registries: [npm.acme.example]\n", head: same },
+      { alsoAt: [{ path: ".lgtmoose.yaml", line: 1, side: "RIGHT" }] },
+    );
+    expect(prompt).toContain("- `skip`: ");
   });
 
   it("aren't when the PR leaves the file alone", async () => {

@@ -158,7 +158,7 @@ export const repoConfigSchema = z
       )
       .default([])
       .describe(
-        "Extra package sources to trust in lockfiles: the review summary doesn't flag a package for coming from them, and it doesn't hold approval. A host name, such as a private registry's, trusts every package from that host, so github.com trusts every repository there. An entry with a path trusts only the release and archive downloads under that address: github.com/acme covers one GitHub owner's repositories, and github.com/acme/tool covers one repository.",
+        "Extra package sources to trust in lockfiles: the review summary doesn't flag a package for coming from them, and it doesn't hold approval. A host name, such as a private registry's, trusts every package from that host, so github.com trusts every repository there. An entry with a path trusts what GitHub serves for that owner or repository, such as its release and archive downloads, which can include commits from forks' pull requests: github.com/acme covers one GitHub owner's repositories, and github.com/acme/tool covers one repository. Some git dependencies still need the whole host.",
       ),
     gate: z
       .object({
