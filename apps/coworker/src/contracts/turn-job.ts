@@ -17,8 +17,9 @@ const chatEvent = {
  * coworker acts on, and the worker takes it. It carries ids, never message text: the worker
  * reads the message from the chat platform, so the queue holds nothing a person wrote.
  *
- * - `turn`: answer the message `messageId`. Starting it stops any older turn in the same thread,
- *   so a new message needs no stop job.
+ * - `turn`: answer the message `messageId`. Starting it stops the same person's older turn in the
+ *   thread, so their new message needs no stop job. Another person's turn there isn't stopped: the
+ *   new one waits until it ends (NIC-2251).
  * - `stop`: stop the turn answering `messageId` (its stop button). The queue doesn't keep order,
  *   so a stop names its turn: one that arrives late can't stop a newer turn.
  * - `routine`: run the scheduled routine `routineId` (NIC-1440). `messageId` is the header message
