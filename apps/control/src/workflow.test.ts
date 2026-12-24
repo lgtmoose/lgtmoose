@@ -7967,6 +7967,18 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       });
     });
 
+    it("leaves the check not passing under a spend cap", async () => {
+      const { h, runs } = await approved();
+      h.deps.spend = {
+        store: memorySpend({ monthUsd: 10 }).store,
+        budgets: budgets({ monthlyUsd: 10 }),
+      };
+      baseSha = main;
+      const capped = await prepare(h.deps, edited, exec(2), SETTINGS);
+      expect(h.runs.runs.get(capped.runId)).toMatchObject({ turnedAway: "spend_cap" });
+      expect(latest(runs)).toMatchObject({ status: "completed", conclusion: "action_required" });
+    });
+
     it("waits for CI, keeping what it is for the run once CI passes", async () => {
       const { h, runs } = await approved(PASSED);
       const { reader } = await h.deps.github(1);
