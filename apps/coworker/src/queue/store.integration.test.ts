@@ -103,6 +103,18 @@ describe.skipIf(adminUrl === undefined)("the turn queue on Postgres", () => {
     expect((await queue.schedule()).started).toEqual([]);
   });
 
+  it("starts another person's turn in the thread once the running one ends (NIC-2251)", async () => {
+    await queue.enqueue(turn("m1", 1), "Ev1");
+    const [first] = (await queue.schedule()).started;
+    await queue.enqueue(turn("m2", 2, { userId: "U-ben" }), "Ev2");
+    const { started, waiting } = await queue.schedule();
+    expect(started).toEqual([]);
+    expect(waiting).toHaveLength(1);
+    expect(await queue.heartbeat(first!)).toEqual({ kind: "continue" });
+    expect(await queue.finish(first!)).toBe(true);
+    expect((await queue.schedule()).started.map(({ job }) => job.messageId)).toEqual(["m2"]);
+  });
+
   it("retries a turn once after a crash, and then fails it", async () => {
     await queue.enqueue(turn("m1", 1), "Ev1");
     const [first] = (await queue.schedule()).started;
@@ -142,6 +154,8 @@ describe.skipIf(adminUrl === undefined)("the turn queue on Postgres", () => {
       [stop, []],
       [{ ...stop, userId: "U-ben" }, [turn("m1", 1)]],
       [turn("m0", 0), [turn("m1", 1)]],
+      // Someone else's message waits for this one, whose asker still does too (NIC-2251).
+      [turn("m2", 2, { userId: "U-ben" }), [turn("m1", 1)]],
     ];
     for (const [next, told] of cases) {
       await pool.query("truncate coworker_turn_jobs, coworker_turn_job_keys");

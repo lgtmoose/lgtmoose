@@ -47,11 +47,14 @@ export interface ScheduleResult {
   readonly started: readonly StartedTurn[];
   /**
    * Turns this look marked failed, because their worker crashed on their last attempt (NIC-2186).
-   * Each is returned once, and nobody else tells the asker. One with a newer message in its
-   * thread, or its asker's stop, is left out: its asker has moved on.
+   * Each is returned once, and nobody else tells the asker. One whose asker wrote a
+   * newer message in the thread, or stopped it, is left out: they have moved on.
    */
   readonly crashed: readonly RunJob[];
-  /** Turns left queued: their workspace is at its cap, or they wait out a retry's backoff. */
+  /**
+   * Turns left queued: another person's turn runs or goes first in their thread, their workspace is
+   * at its cap, or they wait out a retry's backoff.
+   */
   readonly waiting: readonly string[];
 }
 
@@ -304,12 +307,10 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
   }
 }
 
-/** Whether the open job says the turn's asker no longer waits: a newer message in the thread, or their stop. */
+/** Whether the open job says the turn's asker no longer waits: their newer message in the thread, or their stop. */
 function movedOn(turn: RunJob, open: TurnJob): boolean {
-  if (threadKey(open) !== threadKey(turn)) return false;
-  return isRunJob(open)
-    ? newer(open, turn)
-    : open.messageId === turn.messageId && open.userId === turn.userId;
+  if (threadKey(open) !== threadKey(turn) || open.userId !== turn.userId) return false;
+  return isRunJob(open) ? newer(open, turn) : open.messageId === turn.messageId;
 }
 
 /** The update for a turn that crashed or failed. Takes the parameters for max attempts and the first wait. */
