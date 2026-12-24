@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SlackApiError, type SlackCall } from "./chat/slack/index.js";
 import {
   createExportHandler,
+  exportCaveat,
   forgetText,
   notVisiblePersonText,
   PERSON_EXPORT_FAILED_TEXT,
@@ -321,6 +322,7 @@ describe("a person's export and forget (NIC-1698)", () => {
         channel: "U0ADMIN",
         text: forgetText("U0ANA", {
           personRemoved: true,
+          otherEntries: [],
           toolCallsDeleted: 0,
           spendRowsBlanked: 0,
           privacyNoticeDeleted: false,
@@ -365,6 +367,7 @@ describe("a person's export and forget (NIC-1698)", () => {
           "U0GONE",
           {
             personRemoved: false,
+            otherEntries: [],
             toolCallsDeleted: 0,
             spendRowsBlanked: 2,
             privacyNoticeDeleted: true,
@@ -391,6 +394,7 @@ describe("a person's export and forget (NIC-1698)", () => {
         "U0GONE",
         {
           personRemoved: false,
+          otherEntries: [],
           toolCallsDeleted: 0,
           spendRowsBlanked: 2,
           privacyNoticeDeleted: true,
@@ -412,6 +416,7 @@ describe("a person's export and forget (NIC-1698)", () => {
         "U0GONE",
         {
           personRemoved: false,
+          otherEntries: [],
           toolCallsDeleted: 0,
           spendRowsBlanked: 0,
           privacyNoticeDeleted: false,
@@ -439,6 +444,7 @@ describe("a person's export and forget (NIC-1698)", () => {
   it("says Slack won't show the user, not that it doesn't know the id (NIC-1805)", () => {
     const kept = {
       personRemoved: false,
+      otherEntries: [],
       toolCallsDeleted: 1,
       spendRowsBlanked: 0,
       privacyNoticeDeleted: false,
@@ -560,6 +566,7 @@ describe("a person's export and forget (NIC-1698)", () => {
   it("says what forget did, and what it leaves", () => {
     const text = forgetText("U0ANA", {
       personRemoved: false,
+      otherEntries: [],
       toolCallsDeleted: 1,
       spendRowsBlanked: 2,
       privacyNoticeDeleted: true,
@@ -573,6 +580,7 @@ describe("a person's export and forget (NIC-1698)", () => {
         "U0ANA",
         {
           personRemoved: false,
+          otherEntries: [],
           toolCallsDeleted: 0,
           spendRowsBlanked: 0,
           privacyNoticeDeleted: false,
@@ -590,6 +598,7 @@ describe("a person's export and forget (NIC-1698)", () => {
         "U0GONE",
         {
           personRemoved: false,
+          otherEntries: [],
           toolCallsDeleted: 1,
           spendRowsBlanked: 0,
           privacyNoticeDeleted: false,
@@ -609,9 +618,34 @@ describe("a person's export and forget (NIC-1698)", () => {
     );
   });
 
+  it("names an entry under another email, or says one may be left (NIC-2263)", () => {
+    const result = {
+      personRemoved: true,
+      otherEntries: ["ana@old.example.com"],
+      toolCallsDeleted: 0,
+      spendRowsBlanked: 0,
+      privacyNoticeDeleted: false,
+      sourceSignInsDeleted: 0,
+      pendingActionsDeleted: 0,
+      routinesDeleted: 0,
+    };
+    for (const lookup of ["email", "no-email", "unknown", "not-visible"] as const) {
+      expect(forgetText("U0ANA", { ...result, personRemoved: false }, lookup)).toContain(
+        "also used the people list under ana@old.example.com, which I left: unless someone else has",
+      );
+    }
+    expect(forgetText("U0ANA", { ...result, otherEntries: [] })).toContain(
+      "if their email changed, an entry under an earlier one may still be there",
+    );
+    expect(exportCaveat({ person: null, otherEntries: [] })).toContain(
+      "I couldn't find a people-list entry for them by a confirmed email, so theirs",
+    );
+  });
+
   it("says when forget deleted sign-ins to custom sources, and only then (NIC-1871)", () => {
     const nothing = {
       personRemoved: false,
+      otherEntries: [],
       toolCallsDeleted: 0,
       spendRowsBlanked: 0,
       privacyNoticeDeleted: false,
@@ -635,6 +669,7 @@ describe("a person's export and forget (NIC-1698)", () => {
   it("says when forget deleted held writes, and only then (NIC-1890)", () => {
     const nothing = {
       personRemoved: false,
+      otherEntries: [],
       toolCallsDeleted: 0,
       spendRowsBlanked: 0,
       privacyNoticeDeleted: false,
@@ -655,6 +690,7 @@ describe("a person's export and forget (NIC-1698)", () => {
   it("says when forget deleted routines, and only then (NIC-1972)", () => {
     const nothing = {
       personRemoved: false,
+      otherEntries: [],
       toolCallsDeleted: 0,
       spendRowsBlanked: 0,
       privacyNoticeDeleted: false,

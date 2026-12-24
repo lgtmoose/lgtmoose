@@ -1,6 +1,6 @@
 import type { PendingAction } from "../contracts/index.js";
-import type { ActionFailure } from "./runs.js";
-import { CUT_MARKER } from "./summary.js";
+import type { ActionFailure, ActionOutcome } from "./runs.js";
+import type { UndoOffer } from "./undo.js";
 
 /** The `action_id` of a card's approve button. Its `value` is `<action id>:<revision>`. */
 export const APPROVE_ACTION_ID = "coworker_approve";
@@ -11,8 +11,17 @@ export const DENY_ACTION_ID = "coworker_deny";
 /** The `action_id` of a done write's Undo button (NIC-1912). Its `value` is the write's id. */
 export const UNDO_ACTION_ID = "coworker_undo";
 
-/** The most characters Slack takes in a section's text. */
+/**
+ * The most characters Slack takes in a section's text, counted here in UTF-16 units, the larger
+ * count for an emoji: Slack doesn't say which it counts.
+ */
 const MAX_SECTION_CHARS = 3000;
+
+/** What ends a title or a row too long for its section. */
+const CUT_MARKER = "… (cut)";
+
+/** What starts each further section of one long line, so it can't pass for another argument's. */
+const CONTINUED = "(continued) ";
 
 /** How a card ends, once it has no buttons. */
 export type CardOutcome = "approved" | "denied" | "expired" | "done" | "failed";
@@ -86,8 +95,9 @@ const FAILURE_TEXT: Record<ActionFailure, string> = {
   "not-allowed": "The write rule no longer lets you make this change, so nothing was sent.",
   paused: "The coworker was paused, so nothing was sent.",
   "writes-off": "An admin turned writes off, so nothing was sent.",
-  "check-failed": "I couldn't check the write rule again, so nothing was sent. You can ask again.",
+  "check-failed": "I couldn't check the write rule again, so nothing was sent. You can try again.",
   "no-write-token": "Its source has no write access set up, so nothing was sent.",
+  "not-connected": "I couldn't connect to its source, so nothing was sent. You can try again.",
   "source-failed":
     "The source answered with an error, or didn't answer in time. If it didn't answer, the change may have been made: check before you ask again.",
 };
@@ -113,21 +123,27 @@ export function decidedCard(
 }
 
 /**
- * The card for a write that ran (NIC-1912): `decidedCard(action, "done")`, and, when its asker may
- * undo it until `undoUntil`, until when, and an Undo button that carries only the write's id.
+ * The card for an action that ended: `decidedCard`, and, when its asker may undo a write (NIC-1912),
+ * or try again an undo that failed unsent (NIC-2261), until when, and an Undo button that carries
+ * only the write's id.
  */
-export function doneCard(action: PendingAction, undoUntil?: Date): CardMessage {
-  const card = decidedCard(action, "done");
-  if (undoUntil === undefined) return card;
+export function resultCard(
+  action: PendingAction,
+  outcome: ActionOutcome,
+  undo?: UndoOffer,
+): CardMessage {
+  const failure = outcome.state === "failed" ? outcome.failure : undefined;
+  const card = decidedCard(action, outcome.state, failure);
+  if (undo === undefined) return card;
+  const can =
+    outcome.state === "done" ? "You can undo it until" : "You can try the undo again until";
   return {
     text: card.text,
     blocks: [
       ...card.blocks,
       {
         type: "context",
-        elements: [
-          { type: "plain_text", text: `You can undo it until ${undoUntil.toISOString()}.` },
-        ],
+        elements: [{ type: "plain_text", text: `${can} ${undo.until.toISOString()}.` }],
       },
       {
         type: "actions",
@@ -136,7 +152,7 @@ export function doneCard(action: PendingAction, undoUntil?: Date): CardMessage {
             type: "button",
             action_id: UNDO_ACTION_ID,
             text: { type: "plain_text", text: "Undo" },
-            value: action.id,
+            value: undo.writeId,
           },
         ],
       },
@@ -170,16 +186,38 @@ function summaryBlocks(action: PendingAction): Record<string, unknown>[] {
   return blocks;
 }
 
-/** The lines in as few sections as hold them all, so none is cut off (NIC-2177). */
+/**
+ * The lines in as few sections as hold them all, so none is cut off (NIC-2177): a line longer than
+ * a section goes on in the next ones (NIC-2259).
+ */
 function listSections(lines: readonly string[]): Record<string, unknown>[] {
   const texts: string[] = [];
-  for (const line of lines) {
+  for (const line of lines.flatMap(pieces)) {
     const last = texts.at(-1);
     const joined = last === undefined ? line : `${last}\n${line}`;
-    if (last === undefined || Array.from(joined).length > MAX_SECTION_CHARS) texts.push(line);
+    if (last === undefined || joined.length > MAX_SECTION_CHARS) texts.push(line);
     else texts[texts.length - 1] = joined;
   }
   return texts.map(section);
+}
+
+/** A line in pieces that each fit a section. */
+function pieces(line: string): string[] {
+  const all: string[] = [];
+  let rest = line;
+  while (rest.length > 0 || all.length === 0) {
+    const start = all.length === 0 ? "" : CONTINUED;
+    const piece = head(rest, MAX_SECTION_CHARS - start.length);
+    all.push(`${start}${piece}`);
+    rest = rest.slice(piece.length);
+  }
+  return all;
+}
+
+/** The first `max` UTF-16 units of the text, or one fewer, so no character is split. */
+function head(text: string, max: number): string {
+  const cut = text.slice(0, max);
+  return cut.length < text.length && /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut;
 }
 
 /** `expand` stops Slack from folding long text behind "See more", which an approver may not open. */
@@ -190,8 +228,8 @@ function section(text: string): Record<string, unknown> {
 
 /** Cut to what a section takes. `plain_text` draws no mentions, links or formatting. */
 function plain(text: string): string {
-  const chars = Array.from(text === "" ? " " : text);
-  return chars.length <= MAX_SECTION_CHARS
-    ? chars.join("")
-    : chars.slice(0, MAX_SECTION_CHARS - CUT_MARKER.length).join("") + CUT_MARKER;
+  if (text === "") return " ";
+  return text.length <= MAX_SECTION_CHARS
+    ? text
+    : head(text, MAX_SECTION_CHARS - CUT_MARKER.length) + CUT_MARKER;
 }

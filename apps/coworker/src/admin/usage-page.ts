@@ -13,7 +13,7 @@ export interface UsageFigures {
 
 /**
  * The body of the usage page: the month against the cap, each day's spend, and the channels and
- * people that spent the most. Spend counts finished turns at their cost and running ones at their
+ * people that spent the most. Spend counts finished turns at their cost and others at their
  * reservation, as the cap and `/coworker spend` do. Every value from the database is escaped.
  */
 export function usageHtml(figures: UsageFigures, exportForm: string): string {
@@ -35,11 +35,11 @@ export function usageHtml(figures: UsageFigures, exportForm: string): string {
         note: projectedUsd > capUsd ? "past the limit, at this rate" : "at this rate",
       },
       { label: "A day, on average", value: usd(perDayUsd) },
-      { label: "Turns", value: String(report.turns) },
+      { label: "Turns", value: String(report.turns), note: "each try counts" },
       {
-        label: "Held by running turns",
+        label: "Held by unfinished turns",
         value: usd(report.openUsd),
-        note: `${usd(report.settledUsd)} from finished turns`,
+        note: `running or crashed; finished turns spent ${usd(report.settledUsd)}`,
       },
     ]),
     `<p class="quiet">As of ${escapeHtml(report.asOf.toISOString().slice(0, 16).replace("T", " "))} UTC.</p>`,
@@ -51,6 +51,7 @@ export function usageHtml(figures: UsageFigures, exportForm: string): string {
       report.topChannels.map((c) => [c.channelId, c.costUsd]),
       names,
     ),
+    report.dmUsd > 0 ? `<p>DMs, all together: ${usd(report.dmUsd)}</p>` : "",
     "</section><section><h2>Top people</h2>",
     spendTable(
       "Person",

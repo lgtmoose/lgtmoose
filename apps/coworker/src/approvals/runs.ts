@@ -15,6 +15,7 @@ import { ACTION_COLUMNS, fromRow, type ActionRow } from "./store.js";
  * - `check-failed`: the write rule couldn't be checked again, as when the database or Slack
  *   failed, so nothing was sent.
  * - `no-write-token`: its source has no write token.
+ * - `not-connected`: the connection to its source couldn't be opened, so the call wasn't sent.
  * - `source-failed`: the source answered with an error, or didn't answer. One that didn't answer
  *   in time may still have made the change.
  */
@@ -25,10 +26,21 @@ export const ACTION_FAILURES = [
   "writes-off",
   "check-failed",
   "no-write-token",
+  "not-connected",
   "source-failed",
 ] as const;
 
 export type ActionFailure = (typeof ACTION_FAILURES)[number];
+
+/** The failures found before the call was sent, so the source surely didn't get it (NIC-2261). */
+export const UNSENT_FAILURES: readonly ActionFailure[] = [
+  "not-allowed",
+  "paused",
+  "writes-off",
+  "check-failed",
+  "no-write-token",
+  "not-connected",
+];
 
 /** How a claimed action ended. */
 export type ActionOutcome =

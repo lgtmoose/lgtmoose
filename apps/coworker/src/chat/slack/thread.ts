@@ -10,8 +10,10 @@ export interface SlackThreadOptions {
   readonly botUserId: string;
   /** At most this many of the thread's latest messages, the asker's included. */
   readonly maxMessages: number;
-  /** A message longer than this is cut, with a note. */
+  /** A message longer than this loses its middle, with a note. */
   readonly maxMessageChars: number;
+  /** The same for the asker's own message, which holds the question (NIC-2284). */
+  readonly maxQuestionChars: number;
   /**
    * The turn started before and is tried again, so it reads nothing after the asker's message: that
    * may be its own earlier try, or the answer to a later question, which goes before a retry.
@@ -52,7 +54,9 @@ interface SlackMessage {
  * - Messages in a row from the same side are joined, so the roles alternate, and the conversation
  *   starts and ends with a user message. A thread that doesn't end with the asker's message
  *   throws: the message is gone or was edited away.
- * - Only the latest `maxMessages` are kept, and each is cut at `maxMessageChars`. A first line says
+ * - Only the latest `maxMessages` are kept, each with at most `maxMessageChars`, and the asker's own
+ *   with at most `maxQuestionChars`: a longer one loses its middle, since a question often comes
+ *   after a paste (NIC-2284). A first line says
  *   how many earlier messages, and how many from other apps, were left out (NIC-2215).
  * - A person's message with a file says so: the file itself isn't read (NIC-2214). So does one that
  *   forwards another message (NIC-2232).
@@ -145,7 +149,7 @@ export function createSlackThreadReader(
       for (const { message, side } of kept) {
         const text = cut(
           typeof message.text === "string" ? message.text : "",
-          options.maxMessageChars,
+          message === last ? options.maxQuestionChars : options.maxMessageChars,
         );
         const line =
           side === "user"
@@ -247,11 +251,16 @@ function forwardNote(message: SlackMessage): string {
     : "";
 }
 
-/** Well formed after the cut: the model API refuses half an emoji (NIC-2064). */
+/**
+ * The text, or its start and its end when it is longer than `max`. Well formed after the cut: the
+ * model API refuses half an emoji (NIC-2064).
+ */
 function cut(text: string, max: number): string {
-  return text.length <= max
-    ? text
-    : `${text.slice(0, max).toWellFormed()}\n[cut: the message was longer]`;
+  if (text.length <= max) return text;
+  const half = Math.floor(max / 2);
+  const start = text.slice(0, max - half).toWellFormed();
+  const end = text.slice(text.length - half).toWellFormed();
+  return `${start}\n[cut: the middle of this message is left out]\n${end}`;
 }
 
 /** Compares two Slack timestamps (`seconds.micros`) as numbers would, without losing digits. */

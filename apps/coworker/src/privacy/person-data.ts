@@ -2,17 +2,25 @@ import type pg from "pg";
 
 import { normalEmail } from "../identity/index.js";
 
+/** A people-list entry. */
+export interface PersonEntry {
+  readonly id: string;
+  readonly email: string;
+  readonly name: string | null;
+  readonly createdAt: string;
+}
+
 /** What the coworker keeps about one person (NIC-1698), as `/coworker export` sends it. */
 export interface PersonRecord {
   /** Their Slack user id. */
   readonly userId: string;
   /** Their people-list entry, found by their email. Null when they have none. */
-  readonly person: {
-    readonly id: string;
-    readonly email: string;
-    readonly name: string | null;
-    readonly createdAt: string;
-  } | null;
+  readonly person: PersonEntry | null;
+  /**
+   * Other people-list entries their Slack account used, as from before their email changed
+   * (NIC-2263). One may be a colleague's now, who has that email since.
+   */
+  readonly otherEntries: readonly PersonEntry[];
   /** Their tool calls in the audit log: argument names, never values. */
   readonly toolCalls: readonly {
     readonly at: string;
@@ -88,6 +96,8 @@ export interface PersonRecord {
 export interface ForgetResult {
   /** Whether their people-list entry was removed. */
   readonly personRemoved: boolean;
+  /** The emails of `PersonRecord.otherEntries`, which stay: an admin decides whose they are. */
+  readonly otherEntries: readonly string[];
   readonly toolCallsDeleted: number;
   /** Spend rows whose user id was blanked; their cost and channel stay. */
   readonly spendRowsBlanked: number;
@@ -153,6 +163,7 @@ export function createPersonData(pool: pg.Pool): PersonData {
     async collect(userId, email) {
       const person = await personRow(pool, email);
       const ids = await personIds(pool, userId, person?.id);
+      const otherEntries = await otherRows(pool, userId, person?.id);
       const [calls, spend, channels, pause, notice, signIns, actions, routines] = await Promise.all(
         [
           pool.query<{
@@ -253,6 +264,7 @@ export function createPersonData(pool: pg.Pool): PersonData {
       return {
         userId,
         person: person ?? null,
+        otherEntries,
         toolCalls: calls.rows.map((row) => ({
           at: row.at.toISOString(),
           tool: row.tool,
@@ -316,6 +328,8 @@ export function createPersonData(pool: pg.Pool): PersonData {
         await client.query("begin");
         const person = await personRow(client, email);
         const ids = await personIds(client, userId, person?.id);
+        // Read first: what names them is deleted below.
+        const others = await otherRows(client, userId, person?.id);
         const calls = await client.query(
           "delete from coworker_tool_audit where person_id = any($1::text[])",
           [ids],
@@ -360,6 +374,7 @@ export function createPersonData(pool: pg.Pool): PersonData {
         await client.query("commit");
         return {
           personRemoved: removed?.rowCount === 1,
+          otherEntries: others.map((entry) => entry.email),
           toolCallsDeleted: calls.rowCount ?? 0,
           spendRowsBlanked: spend.rowCount ?? 0,
           privacyNoticeDeleted: notice.rowCount === 1,
@@ -377,18 +392,45 @@ export function createPersonData(pool: pg.Pool): PersonData {
   };
 }
 
-async function personRow(db: Query, email: string | undefined) {
+interface PersonColumns {
+  id: string;
+  email: string;
+  name: string | null;
+  created_at: Date;
+}
+
+function entryOf(row: PersonColumns): PersonEntry {
+  return { id: row.id, email: row.email, name: row.name, createdAt: row.created_at.toISOString() };
+}
+
+/** The entries, the current one aside, that the account's sign-ins, writes or run records name. */
+async function otherRows(
+  db: Query,
+  userId: string,
+  personId: string | undefined,
+): Promise<PersonEntry[]> {
+  const { rows } = await db.query<PersonColumns>(
+    `select id::text as id, email, name, created_at from coworker_people
+     where id::text is distinct from $2 and id::text in (
+       select person_id from coworker_runs where user_id = $1
+       union select person_id::text from coworker_source_grants where slack_user_id = $1
+       union select person_id from coworker_pending_actions
+         where platform = 'slack' and user_id = $1)
+     order by created_at, id`,
+    [userId, personId ?? null],
+  );
+  return rows.map(entryOf);
+}
+
+async function personRow(db: Query, email: string | undefined): Promise<PersonEntry | undefined> {
   const normal = email === undefined ? undefined : normalEmail(email);
   if (normal === undefined) return undefined;
-  const { rows } = await db.query<{
-    id: string;
-    email: string;
-    name: string | null;
-    created_at: Date;
-  }>("select id, email, name, created_at from coworker_people where email = $1", [normal]);
+  const { rows } = await db.query<PersonColumns>(
+    "select id, email, name, created_at from coworker_people where email = $1",
+    [normal],
+  );
   const row = rows[0];
-  if (row === undefined) return undefined;
-  return { id: row.id, email: row.email, name: row.name, createdAt: row.created_at.toISOString() };
+  return row === undefined ? undefined : entryOf(row);
 }
 
 /** Every person id the Slack user had: its people-list entry's, and those in its run records. */

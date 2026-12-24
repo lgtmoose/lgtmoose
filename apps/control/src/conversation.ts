@@ -35,10 +35,13 @@ import {
   parseCommands,
   repeatedTagReply,
   type Command,
+  type DeclineCommand,
 } from "./commands.js";
 import { decisionChangedBy, type NamedCheckStore } from "./named-checks.js";
 import { describeFinding } from "./explain.js";
 import { VERIFY_PLAN_OFF, parseStoredPlan, verifyPlanReply } from "./verify-plan.js";
+import { answerFinding, type AnswerDeps } from "./dashboard-findings.js";
+import { verifyFingerprint } from "./verify-findings.js";
 import { verifyRunCommand, type VerifyRunRecord } from "./verify-run.js";
 import { patternKey, rememberText } from "./outcome-learning.js";
 import { JUDGE_REPLY_MARKER, isTrivialReply, type ReplyStore } from "./replies.js";
@@ -96,6 +99,8 @@ export interface CommentInfo {
   threadRootId?: number;
   /** When it was written, as GitHub says: how far `comments_through` moves. */
   createdAt?: string;
+  /** Changed since it was written, by its author or anyone with write access (NIC-1397). */
+  edited?: boolean;
 }
 
 /** A file a pull request changes: its path at head, and for a rename, its path before. */
@@ -185,6 +190,8 @@ export interface ConversationGitHub {
   reviewComments?(repo: string, number: number): Promise<ListedReviewComment[]>;
   /** The collaborators API: a login's permission on the repository; `none` when unread. */
   permission(repo: string, login: string): Promise<Permission>;
+  /** The same, but throws when GitHub can't say, so `decline` can tell the two apart. */
+  permissionOrThrow(repo: string, login: string): Promise<Permission>;
   /** The org memberships API: an owner is `admin`. For a user account, only that user. */
   orgRole(org: string, login: string): Promise<OrgRole>;
   react(kind: ReactableKind, repo: string, commentId: number, content: Reaction): Promise<void>;
@@ -234,6 +241,12 @@ export type HintClaim =
 
 /** The database, as the conversation handler uses it. `repo` is passed as the job has it. */
 export interface ConversationStore {
+  /** The PR's verify findings with this scenario ID, any app's and status (NIC-1397). */
+  verifyFindings(
+    repo: string,
+    number: number,
+    scenario: string,
+  ): Promise<{ id: string; fingerprint: string; status: string }[]>;
   /** Pauses automatic reviews of the PR (`by` a login), or resumes them (`undefined`). */
   setPaused(repo: string, number: number, by: string | undefined): Promise<void>;
   /** Whether a run posted for the PR at this head (it was reviewed). */
@@ -413,6 +426,8 @@ export interface ConversationDeps {
     installationId: number;
     tenantId?: string;
   }): Promise<void>;
+  /** The dashboard's answers to findings, which `decline` goes through (NIC-1397). */
+  answers: AnswerDeps;
   /** The job queue, for reviews a command asks for. */
   queue: { send(job: ReviewJob): Promise<void> };
   /** In shadow mode nothing is written to GitHub: reactions and replies are logged. */
@@ -1180,6 +1195,81 @@ async function ignoreCommand(context: Context): Promise<Outcome> {
 }
 
 /**
+ * `decline <scenario-id> <reason>` in a PR comment (NIC-1397): declines the verify finding a failed
+ * scenario raised, which has no thread. This only finds which finding is meant and who asks:
+ * whether they may, and the decline itself, are the dashboard's own (`answerFinding`).
+ */
+async function declineCommand(context: Context, command: DeclineCommand): Promise<Outcome> {
+  const { deps, github, job, comment } = context;
+  const { scenario, app, reason } = command;
+  const id = `${app === undefined ? "" : `${app}/`}${scenario}`;
+  const refused = (why: string) => ({ ok: false, reply: `Not declined: ${why}` });
+  const inThread = `To decline a review finding, reply in its thread with the reason, or with \`@${context.slug} ignore\`.`;
+  if (context.kind !== "comment") {
+    return refused(
+      `\`decline\` is for a verify run's findings, in a comment on the pull request. ${inThread}`,
+    );
+  }
+  // GitHub says who wrote a comment, not who edited it: anyone with write access may have.
+  if (comment.edited === true) {
+    return refused("the comment was edited, so I can't tell who asked. Post it as a new comment.");
+  }
+  const [finding, other] = (
+    await deps.store.verifyFindings(job.repo, job.prNumber, scenario)
+  ).filter((row) => app === undefined || row.fingerprint === verifyFingerprint(app, scenario));
+  if (finding === undefined) {
+    return refused(
+      `no verify finding on this pull request has the scenario ID \`${id}\`. The verify run's comment lists them. ${inThread}`,
+    );
+  }
+  if (other !== undefined) {
+    return refused(
+      `more than one app has a finding for \`${id}\`. Name the app too: \`@${context.slug} decline <app>/${scenario} <reason>\`. One from before the repository had \`verify.apps\` has no app name: decline it from the dashboard or with \`lgtmoose findings ack\`.`,
+    );
+  }
+  if (finding.status !== "open" && finding.status !== "outdated") {
+    return { ok: true, reply: `\`${id}\` is already ${finding.status.replaceAll("_", " ")}.` };
+  }
+  if (reason === undefined) {
+    return refused(`say why: \`@${context.slug} decline ${id} <reason>\`.`);
+  }
+  let permission: Permission;
+  try {
+    permission = await github.permissionOrThrow(job.repo, comment.author);
+  } catch (error) {
+    deps.log("decline: permission unread", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return refused("GitHub couldn't say whether you have write access here. Try again.");
+  }
+  // The author as GitHub says now, as `ignore` compares: the row may have an old login.
+  const prAuthor = (await context.pull()).author;
+  const answerTarget: AnswerDeps["store"]["answerTarget"] = async (findingId) => {
+    const target = await deps.answers.store.answerTarget(findingId);
+    return target === undefined ? undefined : { ...target, prAuthor };
+  };
+  const { status, body } = await answerFinding(
+    { ...deps.answers, store: { ...deps.answers.store, answerTarget } },
+    {
+      login: comment.author,
+      access: async () => (RANK[permission] >= RANK.write ? "write" : "read"),
+      declineSource: conversationDeclineSource(github),
+    },
+    finding.id,
+    JSON.stringify({ outcome: "declined", reason }),
+  );
+  if (status === 200) {
+    return {
+      ok: true,
+      reply: `Declined \`${id}\`. If it blocked the merge, the decision on this commit stays as it is until the next review: \`@${context.slug} full review\` asks for one.`,
+    };
+  }
+  if (reason.length > 2_000) return refused("the reason must be 1 to 2,000 characters of text.");
+  const { error } = JSON.parse(body) as { error: string };
+  return refused(`${error.replace(/[.]$/, "")}.`);
+}
+
+/**
  * `remember` in a declined finding's thread (NIC-1081): a learning not to raise findings like it
  * in this repo, from the finding and the reason it was declined with. It goes through the
  * learnings policy as the commenter's: active with write access, pending otherwise, refused for
@@ -1522,6 +1612,8 @@ async function run(context: Context, command: Command): Promise<Outcome> {
       return verifyRun(context, command.app);
     case "ignore":
       return ignoreCommand(context);
+    case "decline":
+      return declineCommand(context, command);
     case "remember":
       return rememberCommand(context);
     case "learn":

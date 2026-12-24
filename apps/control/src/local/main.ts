@@ -37,6 +37,7 @@ import { bootstrapRefusalFor } from "../bootstrap-start.js";
 import { drizzleBootstrapStore } from "../bootstrap-store.js";
 import { drizzleConversationStore, githubConversation } from "../conversation-aws.js";
 import { conversationBatch } from "../conversation-lambda.js";
+import { drizzleDashboardStore } from "../dashboard-store.js";
 import { checkCredentials, personalProvidersOf, sealWithFreshKey } from "../credentials.js";
 import { reportModel, reportProblem } from "../credentials-aws.js";
 import { healthCheck } from "../model-health.js";
@@ -346,6 +347,12 @@ async function main(): Promise<void> {
         );
       },
       store: drizzleConversationStore(db),
+      // `decline` answers a verify finding as the dashboard does (NIC-1397).
+      answers: {
+        store: drizzleDashboardStore(db, { live: !values.shadow }),
+        log,
+        now: () => new Date(),
+      },
       learnings: drizzleLearningStore(db),
       maxPendingLearnings: values.learnings.maxPendingPerAuthor,
       // An `ignore` may complete a repeated rejection (NIC-1081).
@@ -378,6 +385,7 @@ async function main(): Promise<void> {
       ) => sender.sendWith(job, options),
     },
     allowedOrgs: config.allowedOrgs,
+    autoReviewBots: config.autoReviewBots,
     shadow: values.shadow,
     lookbackMs: values.reconcileLookbackHours * 3_600_000,
     log,

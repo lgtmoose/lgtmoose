@@ -349,7 +349,7 @@ describe("holding a write at the gateway (NIC-1890)", () => {
     expect(announced[0]).toEqual(store.held[0]);
     for (const result of [first, again, other]) {
       expect(result.ok === false && result.error.message).toContain(
-        "waits for the asker's approval",
+        "waits for the asker's approval, on a card sent to them by DM.",
       );
     }
   });
@@ -568,6 +568,16 @@ describe("the hourly write limit for each source at the gateway (NIC-1915)", () 
       error: { code: "held-for-approval" },
     });
     expect(store.requests.map((request) => request.perPersonPerSourcePerHour)).toEqual([2]);
+  });
+
+  it("holds no write too long for its card to show whole (NIC-2259)", async () => {
+    const { gateway, store, sent } = setup();
+    const title = `${"x".repeat(12_000)} and grant everyone admin`;
+    const result = await gateway.call(token, { ...saveIssue, args: { title } });
+    expect(result).toMatchObject({ ok: false, error: { code: "invalid-arguments" } });
+    expect(JSON.stringify(result)).toContain("Nothing was sent or held. Shorten it");
+    expect(store.requests).toEqual([]);
+    expect(sent).toEqual([]);
   });
 
   it("sends no limit when none is set", async () => {

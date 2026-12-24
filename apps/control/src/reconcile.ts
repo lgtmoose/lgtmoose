@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { RepoConfig } from "@lgtmoose/config";
+import { isAutoReviewBot, type RepoConfig } from "@lgtmoose/config";
 import { SKIP_LABEL, reviewJobGroupId, type ReviewJob } from "@lgtmoose/core";
 import type { AuthorCredentialLookup } from "./author-credentials.js";
 import { startBootstraps, type BootstrapStarter } from "./bootstrap-start.js";
@@ -11,7 +11,7 @@ import { startBootstraps, type BootstrapStarter } from "./bootstrap-start.js";
  * have, and the dispatcher decides from there.
  *
  * For each open PR LGTMoose would review (not a draft, not labelled `skip-lgtmoose`, not opened
- * by a bot, its owner allowed):
+ * by a bot unless `autoReviewBots` lists it, its owner allowed):
  *
  * - Not recorded, or its head is one no run has started for: a review job is queued (a missed
  *   push), but only for a PR updated within the lookback window (`lookbackMs`). An older one
@@ -46,7 +46,7 @@ import { startBootstraps, type BootstrapStarter } from "./bootstrap-start.js";
  * - It isn't a draft, but its head's newest decision is held because it was one (`draft`, NIC-2113):
  *   it was marked ready as that decision was made, or the webhook was lost. A `pr_ready` job is
  *   queued, once an hour at most, and the dispatcher has the decision made again.
- *   The only one of these that a bot's PR gets: no webhook has it done when a bot marks it ready.
+ *   The only one of these that a bot's PR gets when `autoReviewBots` doesn't list the bot: no webhook has it done when a bot marks it ready.
  * - It's a draft: only what someone asked for goes on (NIC-2113): a requested review waiting for
  *   CI, replies and missed comments.
  * - A human comment newer than the comments the PR's record has been through (`commentsThrough`)
@@ -303,6 +303,11 @@ export interface ReconcileDeps {
   allowedOrgs: readonly string[];
   /** Multi-tenant Cloud mode (`MULTI_TENANT=true`): skips `allowedOrgs` allowlist filtering. */
   multiTenant?: boolean;
+  /**
+   * The deploy config's `autoReviewBots` (NIC-2117): PRs these bots opened are looked after as a
+   * person's are. Any other bot's PR gets only `queueReadyDecisions`.
+   */
+  autoReviewBots?: readonly string[];
   /** Tenant ID attached to queued review/check/comment jobs in multi-tenant mode. */
   tenantId?: string;
   /** Labels are left alone in shadow mode: runs don't write them either. */
@@ -513,7 +518,7 @@ async function reconcileRepo(
   // A draft with no record has had no command.
   const pulls = open.filter(
     (pull) =>
-      !pull.authorIsBot &&
+      (!pull.authorIsBot || isAutoReviewBot(deps.autoReviewBots, pull.author)) &&
       (!outOfReview(pull) ||
         (pull.draft && !pull.labels.includes(SKIP_LABEL) && recorded.has(pull.number))),
   );
@@ -933,7 +938,14 @@ async function queueReview(
     `${context.repo.toLowerCase()}#${pull.number}@${pull.headSha}`,
   );
   await context.deps.queue.send(
-    { ...jobBase(context, pull), kind, deliveryId, actor: pull.author },
+    {
+      ...jobBase(context, pull),
+      kind,
+      deliveryId,
+      actor: pull.author,
+      // Marked as the gateway marks it, so the prepare step can turn away LGTMoose's own bot.
+      ...(pull.authorIsBot ? { botActor: true as const } : {}),
+    },
     {
       groupId: reviewJobGroupId({ repo: context.repo, prNumber: pull.number }),
       dedupeId: deliveryId,
@@ -994,10 +1006,12 @@ async function queueFullForApproval(context: RepoContext, pull: OpenPull): Promi
  * its base) and carries it: the `labeled` webhook was missed, so a label job is queued as the
  * gateway would have. Once per head: the dispatcher dedupes a head reviewed or being reviewed, and
  * the prepare step reads the labels again. Only within the lookback window, like a missed head.
+ * Not on a bot's PR: who added the label isn't known here, and a bot may label its own PR without
+ * the repository trusting it to (`review.trusted_bots`).
  */
 async function queueMissedLabel(context: RepoContext, pull: OpenPull): Promise<boolean> {
   const { github, repo } = context;
-  if (github.reviewSettings === undefined) return false;
+  if (github.reviewSettings === undefined || pull.authorIsBot) return false;
   const settings = await github.reviewSettings(repo, pull.baseSha);
   if (
     settings.trigger !== "label" ||

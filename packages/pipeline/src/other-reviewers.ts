@@ -3,7 +3,7 @@ import type { PullComment } from "./pull.js";
 
 /**
  * Other reviewers' findings (NIC-835): unresolved inline comments from other bots (CodeRabbit,
- * say) and from people with a say in the repository, on files this review covers, that mark a
+ * say) and from people with a say in the repository, on the files the PR changes, that mark a
  * real problem. They count towards the decision as open findings, and are listed in the
  * summary with who raised them. They're never posted again, never stored as ours, and never
  * shown to a model.
@@ -51,20 +51,33 @@ export function otherReviewerSeverity(body: string): Severity | undefined {
   return undefined;
 }
 
+/**
+ * Whether LGTMoose wrote a comment: its author is `ownLogin`. GitHub lets nobody else post under
+ * an App's `<slug>[bot]`. False when `ownLogin` isn't known.
+ */
+export function isOwnComment(comment: PullComment, ownLogin: string | undefined): boolean {
+  return ownLogin !== undefined && comment.author.toLowerCase() === ownLogin.toLowerCase();
+}
+
 export interface OtherReviewerOptions {
-  /** Paths at head this review covers: other comments elsewhere don't count. */
+  /** Paths at head the PR changes: comments elsewhere don't count. */
   paths: ReadonlySet<string>;
   /** IDs of comments that start a resolved review thread. */
   resolved: ReadonlySet<number>;
-  /** Our App's ID: its own comments aren't another reviewer's. */
+  /**
+   * Our App's bot login, `<slug>[bot]`: its comments are ours, whatever became of the finding.
+   * Left out when it couldn't be read: only `ourAppId` and `ourCommentIds` tell ours then.
+   */
+  ownLogin?: string;
+  /** Our App's ID, for a comment GitHub names the App of (it leaves it out of most). */
   ourAppId?: number;
-  /** Our findings' comment IDs, ours whoever posted them. */
+  /** Our findings' comment IDs (not the fixed ones'), ours whoever posted them. */
   ourCommentIds: ReadonlySet<number>;
 }
 
 /**
  * The PR's comments that count as other reviewers' open findings: on the diff as it is now
- * (GitHub still places them on a line), starting an unresolved thread, on a covered file, not
+ * (GitHub still places them on a line), starting an unresolved thread, on one of `paths`, not
  * ours, from a bot or a person with a say in the repository, and marked Critical, Major or a
  * bug.
  */
@@ -78,7 +91,7 @@ export function otherReviewerFindings(
     if (id === undefined || path === undefined || line === undefined) continue;
     if (comment.inReplyTo !== undefined || options.resolved.has(id)) continue;
     if (!options.paths.has(path)) continue;
-    if (options.ourCommentIds.has(id)) continue;
+    if (isOwnComment(comment, options.ownLogin) || options.ourCommentIds.has(id)) continue;
     if (options.ourAppId !== undefined && comment.viaAppId === options.ourAppId) continue;
     const source = comment.authorType ?? "human";
     if (source === "human" && !TRUSTED_ASSOCIATIONS.has(comment.association ?? "")) continue;

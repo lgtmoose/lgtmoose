@@ -6,7 +6,7 @@ import {
   approvalCard,
   decidedCard,
   DENY_ACTION_ID,
-  doneCard,
+  resultCard,
   UNDO_ACTION_ID,
 } from "./card.js";
 
@@ -77,6 +77,20 @@ describe("the approval card (NIC-1891)", () => {
     expect(all.join("\n")).toContain(consequences.map((line) => `• ${line}`).join("\n"));
   });
 
+  it("shows one long argument whole, marking where it goes on (NIC-2259)", () => {
+    const value = Array.from({ length: 1000 }, (_, i) => `😀word${i}`).join("");
+    const consequences = [`Sends body: ${value}`, "Sends team: ENG"];
+    const { blocks } = approvalCard({ ...action, summary: { ...action.summary, consequences } });
+    const all = texts(blocks).map((text) => text.text);
+    expect(all.every((text) => text.length <= 3000)).toBe(true);
+    const parts = all.filter((text) => /^(• Sends|\(continued\) )/.test(text));
+    expect(parts.length).toBeGreaterThan(2);
+    expect(parts.slice(1).every((text) => text.startsWith("(continued) "))).toBe(true);
+    expect(parts.map((text) => text.replace(/^\(continued\) /, "")).join("")).toBe(
+      `• Sends body: ${value}\n• Sends team: ENG`,
+    );
+  });
+
   it("puts only the action's id and revision on its buttons", () => {
     const actions = approvalCard(action).blocks.find((block) => block.type === "actions") as {
       elements: { action_id: string; value: string; style?: string }[];
@@ -127,11 +141,15 @@ describe("the approval card (NIC-1891)", () => {
 
 describe("a done write's card (NIC-1912)", () => {
   it("is the done card with no buttons when it can't be undone", () => {
-    expect(doneCard(action)).toEqual(decidedCard(action, "done"));
+    expect(resultCard(action, { state: "done" })).toEqual(decidedCard(action, "done"));
   });
 
   it("adds until when it may be undone and an Undo button carrying only the write's id", () => {
-    const card = doneCard(action, new Date("2030-01-02T04:10:00.000Z"));
+    const card = resultCard(
+      action,
+      { state: "done" },
+      { writeId: action.id, until: new Date("2030-01-02T04:10:00.000Z") },
+    );
     expect(card.text).toBe(decidedCard(action, "done").text);
     expect(card.blocks.slice(0, -2)).toEqual(decidedCard(action, "done").blocks);
     expect(card.blocks.at(-2)).toEqual({

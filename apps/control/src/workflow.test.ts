@@ -1127,6 +1127,110 @@ describe("prepare", () => {
       expect(result).toMatchObject({ superseded: false });
     });
 
+    // NIC-2117: jobs the gateway queued for a bot in `autoReviewBots`.
+    describe("a listed bot's push", () => {
+      const bot = { ...push, actor: "claude[bot]", botActor: true as const };
+      const named = (setup: Setup, slug: () => Promise<string>) => {
+        const h = harness({ config: "", ...setup });
+        const github = h.deps.github.bind(h.deps);
+        h.deps.github = async (id) => ({ ...(await github(id)), slug });
+        return h;
+      };
+      const moose = async () => "Moose-Bot";
+
+      it("is gated by the repo's settings, as a person's push", async () => {
+        const auto = named({}, moose);
+        expect(await prepare(auto.deps, bot, EXECUTION, SETTINGS)).toMatchObject({
+          superseded: false,
+        });
+        for (const config of [
+          LABEL_CONFIG,
+          "review:\n  trigger: command\n",
+          "review:\n  auto_pause_after: 2\n",
+        ]) {
+          const h = named({ config }, moose);
+          h.runs.pause.reviews = 2;
+          expect(await prepare(h.deps, bot, EXECUTION, SETTINGS)).toMatchObject({
+            superseded: true,
+          });
+          expect(h.runs.runs.get(RUN_ID)).toMatchObject({ turnedAway: "trigger" });
+        }
+      });
+
+      it("starts nothing when it's LGTMoose's own bot, under any App name", async () => {
+        for (const kind of ["pr_opened", "pr_updated", "pr_ready"] as const) {
+          const h = named({}, moose);
+          const own = { ...bot, kind, actor: "moose-bot[bot]" };
+          expect(await prepare(h.deps, own, EXECUTION, SETTINGS)).toMatchObject({
+            superseded: true,
+          });
+          expect(h.runs.runs.get(RUN_ID)).toMatchObject({ turnedAway: "not_a_trigger" });
+          expect(h.clones.count).toBe(0);
+          expect([...h.objects.keys()]).toEqual([]);
+        }
+      });
+
+      it("on its own PR, needs access.bots: shared with personal providers, never a person's", async () => {
+        const providers = [
+          { id: "codex", harness: "codex", credentials: "personal", auth: ["api-key"] },
+          { id: "bedrock", harness: "claude-code", auth: "bedrock" },
+        ];
+        for (const bots of ["skip", "shared"] as const) {
+          const h = named({}, moose);
+          const github = h.deps.github.bind(h.deps);
+          h.deps.github = async (id) => {
+            const real = await github(id);
+            const pull: typeof real.reader.pull = async (target) => ({
+              ...(await real.reader.pull(target)),
+              authorId: 41,
+              authorType: "bot",
+            });
+            return { ...real, reader: { ...real.reader, pull } };
+          };
+          const chain = parseDeployConfig({
+            allowedOrgs: ["acme"],
+            providers,
+            access: { bots },
+            autoReviewBots: ["claude[bot]"],
+          });
+          const result = await prepare(h.deps, bot, EXECUTION, { ...SETTINGS, chain });
+          expect(result).toMatchObject({ superseded: bots === "skip" });
+          expect(h.runs.runs.get(RUN_ID)?.turnedAway).toBe(
+            bots === "skip" ? "bot_or_fork" : undefined,
+          );
+          expect(JSON.stringify([result, ...h.objects.values()])).not.toContain('"person"');
+        }
+      });
+
+      it("leaves a bot's label to the repo when the App's name can't be read, but never its own", async () => {
+        const unread = async () => {
+          throw new Error("GET /app failed");
+        };
+        const trusting = `${LABEL_CONFIG}  trusted_bots: ["claude[bot]", "moose-bot[bot]"]\n`;
+        for (const [actor, slug, reviews] of [
+          ["renovate[bot]", unread, false],
+          ["claude[bot]", unread, true],
+          ["claude[bot]", moose, true],
+          ["moose-bot[bot]", moose, false],
+        ] as const) {
+          const h = named({ config: trusting, labels: ["lgtmoose:review"] }, slug);
+          const label = { ...bot, kind: "pr_labeled" as const, label: "lgtmoose:review", actor };
+          expect(await prepare(h.deps, label, EXECUTION, SETTINGS)).toMatchObject({
+            superseded: !reviews,
+          });
+          expect(h.runs.runs.get(RUN_ID)?.turnedAway).toBe(reviews ? undefined : "not_a_trigger");
+        }
+      });
+
+      it("fails rather than guess when the App's own name can't be read", async () => {
+        const h = named({}, async () => {
+          throw new Error("GET /app failed");
+        });
+        await expect(prepare(h.deps, bot, EXECUTION, SETTINGS)).rejects.toThrow("GET /app failed");
+        expect(h.clones.count).toBe(0);
+      });
+    });
+
     it("pauses a push after its automatic reviews, and a requested review starts the count over", async () => {
       const config = "review:\n  auto_pause_after: 2\n";
       const paused = harness({ config });
@@ -7298,6 +7402,62 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       "fix in the caller",
     );
   };
+
+  it("counts another reviewer's open Critical comment after a push elsewhere (NIC-2206)", async () => {
+    const setup: Setup = {
+      comments: () => [
+        {
+          id: 9,
+          author: "other[bot]",
+          authorType: "bot",
+          body: "Critical: the total is wrong.",
+          path: "src/total.ts",
+          line: 2,
+        },
+      ],
+    };
+    const { h } = rechecking(setup);
+    h.deps.shadow = true;
+    expect((await run(h, 1)).posted).toMatchObject({ event: "REQUEST_CHANGES" });
+    await fixElsewhere();
+    const pushed = await run(h, 2);
+    expect(pushed.manifest.review.files.map((file) => file.path)).not.toContain("src/total.ts");
+    expect(pushed.posted).toMatchObject({ event: "REQUEST_CHANGES" });
+    // Its thread resolved, the next run's decision follows.
+    setup.threads = () => [{ resolved: true, firstCommentId: 9, id: "PRRT_9" }];
+    expect((await run(h, 3)).posted).toMatchObject({ event: "APPROVE" });
+  });
+
+  it("doesn't count its own comment on a fixed finding whose thread is open (NIC-2275)", async () => {
+    // GitHub names no App on review comments, so the author's login is all that tells it's ours.
+    const setup: Setup = {};
+    const { h } = rechecking(setup);
+    const github = h.deps.github.bind(h.deps);
+    h.deps.github = async (installationId) => ({
+      ...(await github(installationId)),
+      slug: async () => "moose-bot",
+    });
+    await run(h, 1, [finding()]);
+    let author = "moose-bot[bot]";
+    setup.comments = () => [
+      {
+        id: 1000,
+        author,
+        authorType: "bot",
+        body: "**Bug: the loop skips the last item**",
+        path: "src/total.ts",
+        line: 3,
+      },
+    ];
+    expect(h.findings.rows).toMatchObject([{ githubCommentId: 1000 }]);
+    Object.assign(h.findings.rows[0] ?? {}, { status: "fixed", closedAt: new Date() });
+    await fixElsewhere();
+    expect((await run(h, 2)).posted).toMatchObject({ event: "APPROVE" });
+    // The same words by another bot still hold approval.
+    author = "other[bot]";
+    headSha = await commit({ "src/checkout.ts": "export const items = [];\n" }, "another push");
+    expect((await run(h, 3)).posted).toMatchObject({ event: "COMMENT" });
+  });
 
   it("leaves a finding out of the recheck while another run answers its reply (NIC-1210)", async () => {
     const { h, writes } = rechecking();

@@ -9,6 +9,7 @@ import {
 } from "yaml";
 import { z } from "zod";
 import { repoBudgetsSchema } from "./budgets.js";
+import { BOT_LOGIN } from "./contributors.js";
 import { GITHUB_LOGIN } from "./deploy.js";
 import { ConfigError, formatPath } from "./errors.js";
 import {
@@ -143,19 +144,22 @@ export const repoConfigSchema = z
       ),
     /**
      * Extra package hosts to trust in lockfiles, such as a private registry, on top of the
-     * public ones. Packages resolved from them aren't flagged in the review summary.
+     * public ones, or one GitHub owner or repository (NIC-2272). Packages resolved from them
+     * aren't flagged in the review summary, and don't hold approval.
      */
     registries: z
       .array(
         z
           .string()
           .regex(
-            /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/,
-            "registries are lowercase host names",
+            /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+((?<=^github\.com)\/[a-z0-9-]+(\/[a-z0-9._-]+(?<!\.git))?)?$/,
+            "registries are lowercase host names, or a GitHub owner or repository such as github.com/acme or github.com/acme/tool",
           ),
       )
       .default([])
-      .describe("Extra package hosts to trust in lockfiles, such as a private registry."),
+      .describe(
+        "Extra package hosts to trust in lockfiles, such as a private registry, or one GitHub owner or repository for its release and archive downloads: github.com/acme or github.com/acme/tool.",
+      ),
     gate: z
       .object({
         check_run: z
@@ -269,14 +273,7 @@ export const repoConfigSchema = z
             "With trigger: label, remove the label when its review starts, so the author adds it again for the next round.",
           ),
         trusted_bots: z
-          .array(
-            z
-              .string()
-              .regex(
-                /^[A-Za-z0-9][A-Za-z0-9-]*\[bot\]$/,
-                "trusted_bots are bot logins, like claude[bot]",
-              ),
-          )
+          .array(z.string().regex(BOT_LOGIN, "trusted_bots are bot logins, like claude[bot]"))
           .max(20)
           .default([])
           .describe(

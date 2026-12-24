@@ -76,8 +76,9 @@ export function answerFor(result: DecisionResult): ClickAnswer {
 function replace(
   action: Parameters<typeof decidedCard>[0],
   outcome: Parameters<typeof decidedCard>[1],
+  failure?: Parameters<typeof decidedCard>[2],
 ): ClickAnswer {
-  return { kind: "replace", message: decidedCard(action, outcome) };
+  return { kind: "replace", message: decidedCard(action, outcome, failure) };
 }
 
 /** A click on a done write's Undo button, read from a signed request (NIC-1912). */
@@ -102,7 +103,8 @@ export interface UndoClickDeps {
 /**
  * Stores the undo of a done write from a click on its Undo button (NIC-1912), then answers. An
  * undo stored by this click replaces the message with the undo's card, approved and not yet run,
- * with no buttons; one stored by an earlier click shows how it stands now: approved, done or failed. A click by someone who isn't the asker, too late, on a write
+ * with no buttons; one stored by an earlier click shows how it stands now: approved, done, or failed and
+ * why. A click by someone who isn't the asker, too late, on a write
  * that can't be undone or that isn't stored tells only the clicker, and leaves the message. If the
  * answer can't be sent, that is logged and the undo stands: a second click finds it stored. If the
  * undo can't be stored, the error is thrown.
@@ -132,7 +134,7 @@ export function undoAnswerFor(result: UndoResult): ClickAnswer {
     case "already-held": {
       // An undo is stored approved, then runs: a later click shows how far it got.
       const state = result.undo.state;
-      return replace(result.undo, state === "pending" ? "approved" : state);
+      return replace(result.undo, state === "pending" ? "approved" : state, result.failure);
     }
     case "too-late":
       return {

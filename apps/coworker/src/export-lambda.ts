@@ -6,6 +6,7 @@ import {
   createSlackCall,
   createSlackUpload,
   createSlackUsers,
+  escapeMrkdwn,
   sendFileByDm,
   SlackApiError,
   type SlackCall,
@@ -20,7 +21,12 @@ import {
   type DeployedDeps,
 } from "./deployed.js";
 import { createSpendBudget, spendCsv } from "./model/index.js";
-import { createPersonData, type ForgetResult, type PersonData } from "./privacy/index.js";
+import {
+  createPersonData,
+  type ForgetResult,
+  type PersonData,
+  type PersonRecord,
+} from "./privacy/index.js";
 
 const SlackUserId = z.string().regex(/^[UW][A-Z0-9]{2,}$/);
 
@@ -266,6 +272,8 @@ async function personJob(
         subject: request.subject,
         lookup,
         ...result,
+        // Not the emails: the log would keep them.
+        otherEntries: result.otherEntries.length,
       });
       // The forget has committed: a failed summary must not reach the "nothing was changed" notice.
       try {
@@ -287,7 +295,7 @@ async function personJob(
         filename: `coworker-person-${request.subject}.json`,
         title: `What the coworker keeps about ${request.subject}`,
         content: `${JSON.stringify(record, null, 2)}\n`,
-        comment: `What I keep about <@${request.subject}>, as JSON.`,
+        comment: `What I keep about <@${request.subject}>, as JSON. ${exportCaveat(record)}`,
       });
       console.warn("coworker: an admin exported a person's data", {
         by: request.userId,
@@ -311,6 +319,16 @@ async function personJob(
     });
     return "failed";
   }
+}
+
+/** What an export may lack, as people-list entries are found by today's email (NIC-2263). */
+export function exportCaveat(record: Pick<PersonRecord, "person" | "otherEntries">): string {
+  if (record.otherEntries.length > 0) {
+    return "Their Slack account also used the people-list entries in `otherEntries`, which may be a colleague's now. Tool calls under those may be missing.";
+  }
+  return record.person === null
+    ? "I couldn't find a people-list entry for them by a confirmed email, so theirs, and tool calls under it, may be missing."
+    : "If their email changed, tool calls under their earlier entry may be missing.";
 }
 
 /**
@@ -347,9 +365,18 @@ export function forgetText(
       "• Slack doesn't know this user id, so I couldn't check the people list, or tool calls under their entry from before the last daily prune of run records: if they have an entry, remove it with `/coworker people remove <email>`, and the audit log's retention deletes those calls;";
   } else if (lookup === "email") {
     peopleLine =
-      "• there's no people-list entry under the email Slack shows for them now: if they have one under another email, remove it with `/coworker people remove <email>`;";
+      "• there's no people-list entry under the email Slack shows for them now: if they have one under another email, remove it with `/coworker people remove <email>`, and the audit log's retention deletes any tool calls left under it;";
+  }
+  // It is left, not removed: a colleague may have the email now, and only the admin can tell.
+  let otherLine: string | undefined;
+  if (result.otherEntries.length > 0) {
+    otherLine = `• their Slack account also used the people list under ${result.otherEntries.map(escapeMrkdwn).join(", ")}, which I left: unless someone else has that email now, remove it with \`/coworker people remove <email>\`. The audit log's retention deletes any tool calls left under it;`;
+  } else if (result.personRemoved) {
+    otherLine =
+      "• if their email changed, an entry under an earlier one may still be there: check `/coworker people list`;";
   }
   const matched =
+    result.otherEntries.length > 0 ||
     result.toolCallsDeleted > 0 ||
     result.spendRowsBlanked > 0 ||
     result.privacyNoticeDeleted ||
@@ -368,6 +395,7 @@ export function forgetText(
     // Slack can't show a mention of a user it doesn't return, so name the id itself.
     byIdAlone ? `I've forgotten user id ${subject}:` : `I've forgotten <@${subject}>:`,
     peopleLine,
+    ...(otherLine === undefined ? [] : [otherLine]),
     `• deleted ${plural(result.toolCallsDeleted, "tool call")} from the audit log;`,
     `• blanked their user id on ${plural(result.spendRowsBlanked, "spend row")} (the cost stays in the totals);`,
     result.privacyNoticeDeleted

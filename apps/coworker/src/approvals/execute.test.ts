@@ -200,7 +200,7 @@ describe("running an approved action (NIC-1898)", () => {
     expect(JSON.stringify(logs)).not.toContain("Fix login");
   });
 
-  it("fails as source-failed when the source errs, throws or can't be reached, and closes the connection", async () => {
+  it("fails as source-failed when the source errs or throws, and closes the connection; as not-connected when it can't be reached", async () => {
     const isError = setup({}, async () => ({
       isError: true,
       content: [{ type: "text", text: "Team ENG is archived: Fix login" }],
@@ -231,8 +231,9 @@ describe("running an approved action (NIC-1898)", () => {
       ]),
     });
     expect(await runApprovedAction(action, unreachable.deps)).toMatchObject({
-      failure: "source-failed",
+      failure: "not-connected",
     });
+    expect(unreachable.sent).toEqual([]);
     for (const { logs } of [isError, thrown, unreachable]) {
       expect(logs).toHaveLength(1);
       expect(JSON.stringify(logs)).not.toContain("Fix login");

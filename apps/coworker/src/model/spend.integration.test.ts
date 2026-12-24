@@ -224,12 +224,25 @@ describe.skipIf(adminUrl === undefined)("the spend budget on Postgres", () => {
     expect((await budget.report()).settledUsd).toBe(4);
   });
 
+  it("adds up DMs instead of listing them as channels (NIC-2265)", async () => {
+    const budget = createSpendBudget(pool, { capUsd: 10 });
+    await budget.reserve(general, 0.25);
+    const dm = await budget.reserve({ workspaceId: "T1", channelId: "D0ANA" }, 3);
+    if (!dm.ok) throw new Error("expected a reservation");
+    await budget.settle(dm.id, 2);
+    await budget.reserve({ workspaceId: "T1", channelId: "D0BEN" }, 1);
+    const report = await budget.report(1);
+    expect(report.topChannels).toEqual([{ ...general, costUsd: 0.25 }]);
+    expect(report.dmUsd).toBe(3);
+  });
+
   it("reports an empty month as nothing spent", async () => {
     const report = await createSpendBudget(pool, { capUsd: 10 }).report();
     expect(report).toMatchObject({
       settledUsd: 0,
       openUsd: 0,
       turns: 0,
+      dmUsd: 0,
       topChannels: [],
       topPeople: [],
     });

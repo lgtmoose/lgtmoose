@@ -46,7 +46,8 @@ import {
   WRITES_REFUSED_TEXT,
   WRITES_UNAVAILABLE_TEXT,
   writesStateText,
-  writesSwitchedText,
+  writesOffText,
+  writesOnText,
   writesUsageText,
 } from "./commands.js";
 import { PEOPLE_REFUSED_TEXT, PEOPLE_UNAVAILABLE_TEXT } from "./people.js";
@@ -79,6 +80,7 @@ const report: SpendReport = {
     { workspaceId: "T1", channelId: "C-general", costUsd: 20 },
     { workspaceId: "T1", channelId: "C-random", costUsd: 10 },
   ],
+  dmUsd: 0,
   topPeople: [{ workspaceId: "T1", userId: "U-ana", costUsd: 18 }],
 };
 
@@ -501,30 +503,56 @@ describe("handleSlackCommands (NIC-1633)", () => {
         await handleSlackCommands(signed({ command: "/coworker", text, user_id: user }), d),
       );
 
+    const none = { all: undefined, sources: new Map() };
+
     it("lets an admin turn every write off and on, and shows what is off", async () => {
       const { deps: d, calls } = writesDeps();
       expect(await say(d, "writes")).toBe("Writes are on everywhere.");
-      expect(await say(d, "writes off")).toBe(writesSwitchedText("off", true, undefined));
-      expect(await say(d, "writes OFF")).toBe(writesSwitchedText("off", false, undefined));
+      expect(await say(d, "writes off")).toBe(writesOffText(true, undefined));
+      expect(await say(d, "writes OFF")).toBe(writesOffText(false, undefined));
       expect(await say(d, "writes")).toBe(
         `Writes are off everywhere, since ${now.toISOString()}, by <@U-admin>.`,
       );
-      expect(await say(d, "writes on")).toBe(writesSwitchedText("on", true, undefined));
+      expect(await say(d, "writes on")).toBe(writesOnText(true, undefined, none));
       expect(calls).toEqual(["off all U-admin", "off all U-admin", "on all"]);
     });
 
     it("lets an admin turn one configured source's writes off and on", async () => {
       const { deps: d, calls } = writesDeps();
-      expect(await say(d, "writes off Linear")).toBe(writesSwitchedText("off", true, "linear"));
+      expect(await say(d, "writes off Linear")).toBe(writesOffText(true, "linear"));
       expect(await say(d, "writes")).toContain("Writes to linear are off");
-      expect(await say(d, "writes on linear")).toBe(writesSwitchedText("on", true, "linear"));
+      expect(await say(d, "writes on linear")).toBe(writesOnText(true, "linear", none));
       expect(calls).toEqual(["off linear U-admin", "on linear"]);
+    });
+
+    it("says what is still off after turning writes on (NIC-2260)", async () => {
+      const { deps: d } = writesDeps();
+      await say(d, "writes off linear");
+      const everywhere = await say(d, "writes on");
+      expect(everywhere).toContain("Nothing changed: the switch for every write was already on.");
+      expect(everywhere).toContain("Writes to linear are off");
+      await say(d, "writes off");
+      const linear = await say(d, "writes on linear");
+      expect(linear).toContain("I turned on the switch for linear. Still off:");
+      expect(linear).toContain("Writes are off everywhere");
+      expect(linear).not.toContain("Writes to linear are off");
+      expect(await say(d, "writes on")).toBe("Writes are on again everywhere.");
+      expect(await say(d, "writes on")).toBe(
+        "Writes were already on everywhere, so nothing changed.",
+      );
+    });
+
+    it("still says writes are on when it can't read what is off (NIC-2260)", async () => {
+      const { deps: d } = writesDeps();
+      await say(d, "writes off linear");
+      vi.spyOn(d.writes!.switch, "state").mockRejectedValue(new Error("database down"));
+      expect(await say(d, "writes on linear")).toContain("Writes are on again for linear, unless");
     });
 
     it("turns writes back on for a source that left the config while off (NIC-2169)", async () => {
       const { deps: d, off } = writesDeps();
       off.set("notion", { by: "U-admin", at: now });
-      expect(await say(d, "writes on notion")).toBe(writesSwitchedText("on", true, "notion"));
+      expect(await say(d, "writes on notion")).toBe(writesOnText(true, "notion", none));
       expect(await say(d, "writes")).toBe("Writes are on everywhere.");
       expect(await say(d, "writes on notion")).toBe(writesUsageText(["linear", "github"]));
     });
@@ -672,8 +700,8 @@ describe("spendReportText (NIC-1633)", () => {
       [
         "*The coworker's spend for December 2026*",
         "Used $30.00 of the $100.00 monthly limit (30%).",
-        "$5.00 of it is held by turns still running.",
-        "40 turns, about $3.00 a day. At that rate the month ends near $93.00.",
+        "$5.00 of it is held by turns that are running or crashed.",
+        "40 turns (each try counts), about $3.00 a day. At that rate the month ends near $93.00.",
         "*Top channels*",
         "• <#C-general> $20.00",
         "• <#C-random> $10.00",
@@ -681,6 +709,11 @@ describe("spendReportText (NIC-1633)", () => {
         "• <@U-ana> $18.00",
       ].join("\n"),
     );
+  });
+
+  it("adds up DMs in one line (NIC-2265)", () => {
+    const text = spendReportText({ ...report, dmUsd: 7.5 }, 100, true);
+    expect(text).toContain("• <#C-random> $10.00\n*DMs, all together:* $7.50\n*Top people*");
   });
 
   it("says when the projection passes the limit", () => {
@@ -701,13 +734,14 @@ describe("spendReportText (NIC-1633)", () => {
       openUsd: 0,
       turns: 1,
       topChannels: [],
+      dmUsd: 0,
       topPeople: [],
     };
     expect(spendReportText(empty, 100, true)).toBe(
       [
         "*The coworker's spend for December 2026*",
         "Used $0.00 of the $100.00 monthly limit (0%).",
-        "1 turn, about $0.00 a day. At that rate the month ends near $0.00.",
+        "1 turn (each try counts), about $0.00 a day. At that rate the month ends near $0.00.",
       ].join("\n"),
     );
   });
@@ -719,7 +753,7 @@ describe("spendReportText for an ended month (NIC-1645)", () => {
       [
         "*The coworker's final spend for December 2026*",
         "Used $30.00 of the $100.00 monthly limit (30%).",
-        "40 turns, about $0.97 a day.",
+        "40 turns (each try counts), about $0.97 a day.",
         "*Top channels*",
         "• <#C-general> $20.00",
         "• <#C-random> $10.00",

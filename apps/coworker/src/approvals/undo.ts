@@ -3,6 +3,7 @@ import type pg from "pg";
 
 import type { ActionSummary, ChatAccount, PendingAction } from "../contracts/index.js";
 import type { WriteAllowance } from "../gateway/index.js";
+import { UNSENT_FAILURES, type ActionFailure } from "./runs.js";
 import { ACTION_COLUMNS, fromRow, type ActionRow } from "./store.js";
 
 /** A click on a done write's Undo button, as the chat platform signed it (NIC-1911). */
@@ -22,10 +23,15 @@ export interface UndoRequest {
 }
 
 export type UndoResult =
-  /** This click stored the undo, approved, for a worker to run. */
+  /** This click stored the undo, approved, or approved one again that failed unsent. */
   | { readonly kind: "held"; readonly undo: PendingAction }
   /** The write's undo was stored before, by this click's twin or another; nothing changed. */
-  | { readonly kind: "already-held"; readonly undo: PendingAction }
+  | {
+      readonly kind: "already-held";
+      readonly undo: PendingAction;
+      /** Why it failed, when it did. */
+      readonly failure?: ActionFailure;
+    }
   /** No action has this id. */
   | { readonly kind: "not-found" }
   /** The account that clicked isn't the write's asker's. */
@@ -35,18 +41,26 @@ export type UndoResult =
   /** The write ran `undoMinutes` ago or longer. */
   | { readonly kind: "too-late"; readonly action: PendingAction };
 
+/** An Undo button to offer: the write it undoes, and until when. */
+export interface UndoOffer {
+  readonly writeId: string;
+  readonly until: Date;
+}
+
 export interface ActionUndos {
   undo(request: UndoRequest): Promise<UndoResult>;
   /**
-   * Until when the asker of a write may undo it (NIC-1912): `undoMinutes` after it finished, by the
-   * same rules `undo` checks, or undefined when `undo` would never store an undo for it: it isn't
-   * stored, isn't `done`, is itself an undo, or its entry names no undo tool.
+   * What the asker of an action that ended may undo (NIC-1912): the write itself, until
+   * `undoMinutes` after it finished; or, for an undo that failed unsent, the write it was for
+   * (NIC-2261). By the same rules `undo` checks, except the time, which the caller compares:
+   * undefined when `undo` would never store an undo for it, as when it isn't stored, isn't `done`,
+   * is an undo that may have been sent, or its entry names no undo tool.
    */
-  deadline(
+  offer(
     actionId: string,
     undoTool: UndoRequest["undoTool"],
     undoMinutes: number,
-  ): Promise<Date | undefined>;
+  ): Promise<UndoOffer | undefined>;
 }
 
 /** The undo tool each write names in `writes.allow` (NIC-1909), for `UndoRequest.undoTool`. */
@@ -73,8 +87,10 @@ type WriteRow = ActionRow & { finished_at: Date | null; undo_of: string | null }
  * - it finished less than `undoMinutes` ago.
  *
  * The undo keeps the write's run, asker and arguments; its summary is the write's titled "Undo: ",
- * with each row's values swapped, no consequences, and the write's `destructive`. A write has one
- * undo at most, by a unique index on `undo_of`, so two clicks racing get the same one.
+ * with each row's values swapped, and the write's consequences, which list the arguments both
+ * send, and `destructive`. A write has one undo at most, by a unique index on `undo_of`, so two
+ * clicks racing get the same one. An undo that failed before anything was sent is approved again by
+ * a new click, while the write's time lasts (NIC-2261); one that may have been sent never is.
  *
  * Only the asker can undo: as with an approval (`createActionDecisions`), the click is matched on
  * the asker's own chat account, so no profile lookup runs within Slack's three seconds.
@@ -130,38 +146,49 @@ export function createActionUndos(pool: pg.Pool): ActionUndos {
       );
       const held = inserted.rows[0];
       if (held !== undefined) return { kind: "held", undo: fromRow(held) };
-      const existing = await pool.query<ActionRow>(
-        `select ${ACTION_COLUMNS} from coworker_pending_actions where undo_of = $1`,
+      const again = await pool.query<ActionRow>(
+        `update coworker_pending_actions
+         set state = 'approved', tool = $2, decided_at = $3, expires_at = $3,
+             claimed_at = null, finished_at = null, failure = null
+         where undo_of = $1 and state = 'failed' and failure = any($4::text[])
+         returning ${ACTION_COLUMNS}`,
+        [actionId, undoTool, now, UNSENT_FAILURES],
+      );
+      const approved = again.rows[0];
+      if (approved !== undefined) return { kind: "held", undo: fromRow(approved) };
+      const existing = await pool.query<ActionRow & { failure: ActionFailure | null }>(
+        `select ${ACTION_COLUMNS}, failure from coworker_pending_actions where undo_of = $1`,
         [actionId],
       );
       const undo = existing.rows[0];
       // The write was deleted between the read and the insert, as by `/coworker forget`.
       if (undo === undefined) return { kind: "not-found" };
-      return { kind: "already-held", undo: fromRow(undo) };
+      return {
+        kind: "already-held",
+        undo: fromRow(undo),
+        ...(undo.failure === null ? {} : { failure: undo.failure }),
+      };
     },
 
-    async deadline(actionId, undoTool, undoMinutes) {
+    async offer(actionId, undoTool, undoMinutes) {
       assertUndoMinutes(undoMinutes);
       if (!UUID.test(actionId)) return undefined;
-      const read = await pool.query<{
-        tool: string;
-        state: string;
-        finished_at: Date | null;
-        undo_of: string | null;
-      }>("select tool, state, finished_at, undo_of from coworker_pending_actions where id = $1", [
-        actionId,
-      ]);
-      const row = read.rows[0];
-      if (
-        row === undefined ||
-        row.state !== "done" ||
-        row.undo_of !== null ||
-        row.finished_at === null ||
-        undoTool(row.tool) === undefined
-      ) {
-        return undefined;
-      }
-      return new Date(row.finished_at.getTime() + undoMinutes * 60_000);
+      const read = await pool.query<{ id: string; tool: string; finished_at: Date | null }>(
+        `select write.id, write.tool, write.finished_at
+         from coworker_pending_actions ended
+         join coworker_pending_actions write on write.id = coalesce(ended.undo_of, ended.id)
+         where ended.id = $1 and write.state = 'done' and write.undo_of is null
+           and (ended.undo_of is null
+                or (ended.state = 'failed' and ended.failure = any($2::text[])))`,
+        [actionId, UNSENT_FAILURES],
+      );
+      const write = read.rows[0];
+      if (write === undefined || write.finished_at === null) return undefined;
+      if (undoTool(write.tool) === undefined) return undefined;
+      return {
+        writeId: write.id,
+        until: new Date(write.finished_at.getTime() + undoMinutes * 60_000),
+      };
     },
   };
 }
@@ -172,7 +199,10 @@ function assertUndoMinutes(undoMinutes: number): void {
   }
 }
 
-/** The write's summary, for its undo: what it changed, the other way round. */
+/**
+ * The write's summary, for its undo: what it changed, the other way round, and the arguments, which
+ * the undo sends too, so its card says what it undoes (NIC-2262).
+ */
 export function undoSummary(summary: ActionSummary): ActionSummary {
   return {
     title: `Undo: ${summary.title}`,
@@ -181,7 +211,7 @@ export function undoSummary(summary: ActionSummary): ActionSummary {
       ...(row.after === undefined ? {} : { before: row.after }),
       ...(row.before === undefined ? {} : { after: row.before }),
     })),
-    consequences: [],
+    consequences: summary.consequences,
     destructive: summary.destructive,
   };
 }

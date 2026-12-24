@@ -66,11 +66,11 @@
     },
     "registries": {
       "default": [],
-      "description": "Extra package hosts to trust in lockfiles, such as a private registry.",
+      "description": "Extra package hosts to trust in lockfiles, such as a private registry, or one GitHub owner or repository for its release and archive downloads: github.com/acme or github.com/acme/tool.",
       "type": "array",
       "items": {
         "type": "string",
-        "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$"
+        "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+((?<=^github\\.com)\\/[a-z0-9-]+(\\/[a-z0-9._-]+(?<!\\.git))?)?$"
       }
     },
     "gate": {

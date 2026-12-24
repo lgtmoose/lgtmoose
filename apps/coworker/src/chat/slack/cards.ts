@@ -1,9 +1,10 @@
 import {
   approvalCard,
-  decidedCard,
-  doneCard,
+  resultCard,
   type ActionOutcome,
   type CardMessage,
+  type UndoOffer,
+  UNSENT_FAILURES,
 } from "../../approvals/index.js";
 import type { PendingAction } from "../../contracts/index.js";
 import type { ThreadOutcomeLine } from "../../reply/index.js";
@@ -23,34 +24,31 @@ export function createApprovalCardSender(call: SlackCall) {
 
 /**
  * Tells an approved action's asker how its run ended (NIC-1899), by DM and only to them: the
- * action's card, whether it ran, and for a failure why, in fixed wording (`decidedCard`). A write
- * that ran and may be undone (`undoUntil`, NIC-1912) gets an Undo button and until when it works
- * (`doneCard`); if that can't be read, the card goes without it. No text from the source's answer
+ * action's card, whether it ran, and for a failure why, in fixed wording (`resultCard`). A write
+ * that ran and may be undone (`undoOffer`, NIC-1912), or an undo that failed unsent and may be tried
+ * again (NIC-2261), gets an Undo button and until when it works; if that can't be read, the card
+ * goes without it. No text from the source's answer
  * is sent. Links aren't unfurled. Throws when Slack can't open the DM or refuses the message.
  */
 export function createActionResultSender(
   call: SlackCall,
-  undoUntil?: (action: PendingAction) => Promise<Date | undefined>,
+  undoOffer?: (action: PendingAction) => Promise<UndoOffer | undefined>,
   log: (message: string, detail: Readonly<Record<string, unknown>>) => void = (message, detail) =>
     console.warn(message, detail),
 ) {
   return async (action: PendingAction, outcome: ActionOutcome): Promise<void> => {
-    let card;
-    if (outcome.state === "done") {
-      let until: Date | undefined;
+    let offer: UndoOffer | undefined;
+    if (outcome.state === "done" || UNSENT_FAILURES.includes(outcome.failure)) {
       try {
-        until = await undoUntil?.(action);
+        offer = await undoOffer?.(action);
       } catch (error) {
         log("coworker: couldn't read until when a write may be undone", {
           actionId: action.id,
           error: error instanceof Error ? error.name : typeof error,
         });
       }
-      card = doneCard(action, until);
-    } else {
-      card = decidedCard(action, "failed", outcome.failure);
     }
-    await sendToAsker(call, action, card);
+    await sendToAsker(call, action, resultCard(action, outcome, offer));
   };
 }
 

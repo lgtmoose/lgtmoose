@@ -1,6 +1,8 @@
 import { Validator, type OutputUnit, type SchemaDraft } from "@cfworker/json-schema";
 
 import {
+  fitsCard,
+  MAX_SUMMARY_CHARS,
   SourceWriteLimitError,
   summarizeCall,
   type HeldAction,
@@ -418,6 +420,13 @@ async function holdWrite(
     // A write runs only once a person approves it; this version never runs one.
     return refuse("tool-not-allowed", `The write ${tool} isn't allowed without an approval.`);
   }
+  const summary = summarizeCall(tool, args);
+  if (!fitsCard(summary)) {
+    return refuse(
+      "invalid-arguments",
+      `The write ${tool} is too long to show the asker whole for approval: all its arguments together may have about ${String(MAX_SUMMARY_CHARS)} characters. Nothing was sent or held. Shorten it, or tell the asker it is too long.`,
+    );
+  }
   let held: HeldAction;
   try {
     held = await writes.actions.hold({
@@ -427,7 +436,7 @@ async function holdWrite(
       ...(run.place === undefined ? {} : { place: run.place }),
       tool,
       args,
-      summary: summarizeCall(tool, args),
+      summary,
       approvers: decision.approvers,
       createdAt,
       expiresAt: new Date(createdAt.getTime() + writes.approvalMinutes * 60_000),
@@ -475,7 +484,8 @@ async function holdWrite(
   } else if ((await card) === false) {
     message = `Nothing was sent: the write ${tool} is held as action ${actionId}, but its approval card couldn't be sent to the asker now. Unless an earlier card reached them, it can't be approved yet. The same call with the same arguments tries to send it again.`;
   } else {
-    message = `Nothing was sent: the write ${tool} is held as action ${actionId}, and waits for the asker's approval.`;
+    const where = card === undefined ? "" : ", on a card sent to them by DM";
+    message = `Nothing was sent: the write ${tool} is held as action ${actionId}, and waits for the asker's approval${where}.`;
   }
   return { ok: false, error: { code: "held-for-approval", message, actionId } };
 }

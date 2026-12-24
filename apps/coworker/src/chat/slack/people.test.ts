@@ -117,7 +117,7 @@ describe("peopleCommand (NIC-2056)", () => {
       "add @ana",
       "add ana@example.test",
       "add UANA UBEN",
-      "list all",
+      "list all people",
     ]) {
       expect(await run(text)).toBe(PEOPLE_USAGE_TEXT);
     }
@@ -131,6 +131,22 @@ describe("peopleCommand (NIC-2056)", () => {
     for (let i = 0; i < PEOPLE_LIST_MAX + 5; i += 1) emails.push(`p${String(i)}@example.test`);
     const text = await run("list");
     expect(text).toContain(`On the people list: ${String(PEOPLE_LIST_MAX + 5)}.`);
-    expect(text).toContain("…and 5 more.");
+    expect(text).toContain("…and 5 more. To find someone, give part of their email");
+    expect(text).not.toContain("p104@");
+  });
+
+  it("lists only the emails that contain the text, however Slack sends it (NIC-2264)", async () => {
+    const { run, emails } = setup([]);
+    for (let i = 0; i < PEOPLE_LIST_MAX; i += 1) emails.push(`p${String(i)}@example.test`);
+    emails.push("zoe@acme.test", "r&d@acme.test");
+    const zoe = "On the people list with zoe in their email: 1.\n• zoe@acme.test";
+    expect(await run("list Zoe")).toBe(zoe);
+    expect(await run("list <mailto:zoe@acme.test|zoe@acme.test>")).toContain("• zoe@acme.test");
+    expect(await run("list @<http://acme.test|acme.test>")).toContain(
+      "On the people list with @acme.test in their email: 2.",
+    );
+    expect(await run("list r&amp;d")).toContain("• r&amp;d@acme.test");
+    expect(await run("list nobody")).toBe("On the people list with nobody in their email: 0.");
+    expect(await run("list zoe acme")).toBe(PEOPLE_USAGE_TEXT);
   });
 });

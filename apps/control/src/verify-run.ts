@@ -306,7 +306,7 @@ export async function verifyRunCommand(request: VerifyRunRequest): Promise<Verif
         ok: true,
         reply:
           `Verify run started for ${head} with environment \`${only.environment}\`. ` +
-          "Its result isn't posted yet." +
+          "A comment here gives the result when it ends." +
           note,
       };
     }
@@ -314,7 +314,9 @@ export async function verifyRunCommand(request: VerifyRunRequest): Promise<Verif
       ok: true,
       reply:
         `${apps.length === 1 ? "Verify run" : "Verify runs"} started for ${head}: ${appList(apps)}. ` +
-        `${apps.length === 1 ? "Its result isn't" : "Each run's result isn't"} posted yet.` +
+        (apps.length === 1
+          ? "A comment here gives the result when it ends."
+          : "A comment here gives each result when its run ends.") +
         note,
     };
   }

@@ -140,7 +140,12 @@ import {
 } from "./injection.js";
 import { humanApprovalMatch } from "./human-approval.js";
 import type { PullComment, PullReader, PullRequest, PullTarget } from "./pull.js";
-import { reviewerMisses, type OtherReviewerFinding, type ReviewerMiss } from "./other-reviewers.js";
+import {
+  isOwnComment,
+  reviewerMisses,
+  type OtherReviewerFinding,
+  type ReviewerMiss,
+} from "./other-reviewers.js";
 import { relatedCodeByBatch } from "./related-code.js";
 import { REPO_CONFIG_PATH, checkChangedConfig, configFindingProblems } from "./config-check.js";
 import {
@@ -1093,14 +1098,6 @@ function lineReader(
  * (`agentPromptBlock` in @lgtmoose/poster, NIC-1640).
  */
 const OWN_AGENT_PROMPT = "<details>\n<summary>🤖 Prompt for AI agents</summary>";
-
-/**
- * Whether LGTMoose wrote a comment: its author is `ownLogin`. GitHub lets nobody else post under
- * an App's `<slug>[bot]`. False when `ownLogin` isn't known.
- */
-function isOwnComment(comment: PullComment, ownLogin: string | undefined): boolean {
-  return ownLogin !== undefined && comment.author.toLowerCase() === ownLogin.toLowerCase();
-}
 
 /** A comment's body, trimmed as LGTMoose's own. Undefined when it isn't ours (`isOwnComment`). */
 function ownCommentBody(comment: PullComment, ownLogin: string | undefined): string | undefined {
