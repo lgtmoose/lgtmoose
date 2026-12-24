@@ -142,9 +142,11 @@ export interface TurnDeps {
    */
   readonly attached?: (job: TurnRequest) => Promise<LabelledField | undefined>;
   readonly poster: ChatPoster;
+  /** The turn was started before, and is tried again. */
+  readonly retry?: boolean;
   /**
-   * For a turn tried again: the working message its crashed try left in the thread, which this try
-   * writes to in place of a new one (NIC-2321). Must not throw.
+   * The coworker's message in the thread that still has this question's stop button, as a crashed
+   * try leaves it. A retry writes to it in place of a new one (NIC-2321). Must not throw.
    */
   readonly leftover?: (job: TurnRequest) => Promise<string | undefined>;
   readonly runs: RunIssuer;
@@ -282,15 +284,17 @@ export async function runChatTurn(
   };
   const where: ThreadRef = { channelId: job.channelId, threadId: job.threadId };
 
-  const left = await deps.leftover?.(job);
-  /** Shows the turn's first message, in place of a crashed try's when there is one. */
-  const first = async (message: SlackReply | WorkingMessage): Promise<string> => {
+  /** Shows the turn's first message, on a retry in place of the one a crashed try left. */
+  const first = async (message: SlackReply | WorkingMessage, working = false): Promise<string> => {
+    const left = deps.retry === true ? await deps.leftover?.(job) : undefined;
     if (left !== undefined) {
       try {
         await deps.poster.update(job.channelId, left, message);
         return left;
       } catch (error) {
-        console.warn("coworker: couldn't reuse a crashed try's message", failureDetail(error));
+        console.warn("coworker: couldn't update a crashed try's message", failureDetail(error));
+        // It already shows that the coworker works on it, so this try can go on in it.
+        if (working && !(error instanceof MessageGoneError)) return left;
       }
     }
     return deps.poster.post(where, message);
@@ -394,7 +398,7 @@ interface Started {
   /** What the turn spent, which `runChatTurn` records against its reservation at the end. */
   readonly spent: { usd: number };
   /** Shows the turn's first message, and resolves with its id. */
-  readonly first: (message: WorkingMessage) => Promise<string>;
+  readonly first: (message: WorkingMessage, working: true) => Promise<string>;
 }
 
 async function answer(
@@ -404,7 +408,7 @@ async function answer(
   { principal, account, where, now, startedAt, spent, first }: Started,
 ): Promise<TurnResult> {
   const workspace = { platform: job.platform, workspaceId: job.workspaceId };
-  let workingId = await first(workingMessage(job.messageId));
+  let workingId = await first(workingMessage(job.messageId), true);
   /**
    * Shows the outcome in place of the working message, or as a new one if that was deleted
    * (NIC-2182) or can't be updated for a rate limit, which Slack has apart for new messages
@@ -424,7 +428,11 @@ async function answer(
     return { kind: "failed", stage };
   };
   const giveUp = async (): Promise<TurnResult> => {
-    // Never as a new message: the turn may have been answered by another run meanwhile.
+    // Never as a new message: the turn may have been answered by another run meanwhile. Nor over an
+    // answer that run wrote in this message, which has no stop button then.
+    if (deps.leftover !== undefined && (await deps.leftover(job)) !== workingId) {
+      return { kind: "gave-up" };
+    }
     await deps.poster
       .update(job.channelId, workingId, noticeReply(GAVE_UP_NOTICE))
       .catch(() => undefined);

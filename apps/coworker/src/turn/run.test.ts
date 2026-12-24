@@ -1068,16 +1068,30 @@ describe("runChatTurn", () => {
     expect(log.at(-1)).toEqual({ kind: "update", id: "m1", text: GAVE_UP_NOTICE, stop: false });
   });
 
+  it("doesn't say it gave up over an answer another try wrote (NIC-2321)", async () => {
+    const { p, log } = poster();
+    const controller = new AbortController();
+    controller.abort(new LeaseGivenUp("The turn's lease ran out"));
+    const leftover = async () => undefined;
+    const result = await runChatTurn(job, deps({ poster: p, leftover }), controller.signal);
+    expect(result).toEqual({ kind: "gave-up" });
+    expect(JSON.stringify(log)).not.toContain(GAVE_UP_NOTICE);
+  });
+
   it("writes a retry's answer, or its refusal, over the message its crashed try left (NIC-2321)", async () => {
     const leftover = async () => "left";
     const answered = poster();
-    await runChatTurn(job, deps({ poster: answered.p, leftover }), live());
+    await runChatTurn(job, deps({ poster: answered.p, leftover, retry: true }), live());
     expect(answered.log.every((entry) => entry.kind === "update" && entry.id === "left")).toBe(
       true,
     );
 
     const refused = poster();
-    await runChatTurn(job, deps({ poster: refused.p, leftover, paused: async () => true }), live());
+    await runChatTurn(
+      job,
+      deps({ poster: refused.p, leftover, retry: true, paused: async () => true }),
+      live(),
+    );
     expect(refused.log).toEqual([{ kind: "update", id: "left", text: PAUSED_NOTICE, stop: false }]);
 
     // Deleted meanwhile, so a new message.
@@ -1090,9 +1104,23 @@ describe("runChatTurn", () => {
       }
       await gone.p.update(channel, id, message);
     };
-    await runChatTurn(job, deps({ poster: { ...gone.p, update }, leftover }), live());
+    await runChatTurn(job, deps({ poster: { ...gone.p, update }, leftover, retry: true }), live());
     expect(gone.log[0]).toMatchObject({ kind: "post", text: WORKING_TEXT });
     expect(gone.log.at(-1)).toMatchObject({ kind: "update", id: "m1" });
+  });
+
+  it("goes on in a crashed try's message when it can't be updated yet (NIC-2321)", async () => {
+    const { p, log } = poster();
+    let tries = 0;
+    const update: ChatPoster["update"] = async (channel, id, message) => {
+      tries += 1;
+      if (tries === 1) throw new UpdateLimitedError();
+      await p.update(channel, id, message);
+    };
+    const leftover = async () => "left";
+    await runChatTurn(job, deps({ poster: { ...p, update }, leftover, retry: true }), live());
+    expect(log.every((entry) => entry.kind === "update" && entry.id === "left")).toBe(true);
+    expect(log.at(-1)).toMatchObject({ stop: false });
   });
 
   it("replaces the working message with a failure notice when the thread can't be read", async () => {

@@ -257,12 +257,16 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
     },
 
     /**
-     * The turn failed: queue it again after a backoff, or mark it failed when out of attempts.
+     * The turn failed: queue it again after a backoff. Out of attempts, its lease ends now, so the
+     * next `schedule` marks it failed and returns it to be told, as after a crash (NIC-2321).
      * Returns false, and does nothing, when the turn is no longer this worker's.
      */
     async fail(turn: TurnStart): Promise<boolean> {
       const result = await pool.query(
-        `update coworker_turn_jobs set ${retryOrFail("$2", "$3")}
+        `update coworker_turn_jobs set
+           state = case when attempts < $2::integer then 'queued' else state end,
+           lease_until = case when attempts < $2::integer then null else now() end,
+           run_after = ${retryAfter("$3")}
          where id = $1 and attempts = $4 and state = 'running' and lease_until > now()`,
         [turn.id, options.maxAttempts, options.retryAfterSeconds, turn.attempt],
       );
@@ -350,13 +354,18 @@ function movedOn(turn: RunJob, open: TurnJob): boolean {
   return isRunJob(open) ? newer(open, turn) : open.messageId === turn.messageId;
 }
 
-/** The update for a turn that crashed or failed. Takes the parameters for max attempts and the first wait. */
+/** The update for a turn that crashed. Takes the parameters for max attempts and the first wait. */
 function retryOrFail(maxAttempts: string, retryAfterSeconds: string): string {
   return `
     state = case when attempts < ${maxAttempts}::integer then 'queued' else 'failed' end,
     lease_until = null,
-    run_after = now() + make_interval(
-      secs => ${retryAfterSeconds}::double precision * power(2, greatest(attempts - 1, 0)))`;
+    run_after = ${retryAfter(retryAfterSeconds)}`;
+}
+
+/** When a turn may start again. Takes the parameter for the first wait. */
+function retryAfter(seconds: string): string {
+  return `now() + make_interval(
+    secs => ${seconds}::double precision * power(2, greatest(attempts - 1, 0)))`;
 }
 
 export type TurnQueue = ReturnType<typeof createTurnQueue>;
