@@ -80,6 +80,8 @@ function listed(items: readonly string[]): string[] {
 export function verifyRunComment(
   run: Pick<VerifyRunRow, "id" | "headSha" | "app" | "blocking">,
   end: VerifyRunEnd,
+  /** The App's slug, to say how to decline; left out when it can't be read. */
+  slug?: string,
 ): string {
   // The app in `verify.apps` (NIC-1873); the single app ("") isn't named.
   const forApp = run.app === "" ? "" : ` for \`${run.app}\``;
@@ -111,7 +113,11 @@ export function verifyRunComment(
       "",
       ...listed(failed.map((id) => `\`${id}\``)),
       "",
-      `Each failed scenario is a finding, with its steps and the page's errors, in the dashboard and \`lgtmoose findings\`. A later verify run${forApp} that passes the scenario closes it.`,
+      `Each failed scenario is a finding, with its steps and the page's errors, in the dashboard and \`lgtmoose findings\`. A later verify run${forApp} that passes the scenario closes it.${
+        slug === undefined
+          ? ""
+          : ` To decline one, someone with write access comments \`@${slug} decline ${run.app === "" ? "" : `${run.app}/`}<scenario-id> <reason>\`, with its ID from this list.`
+      }`,
     );
   }
   const blocked = scenarios.flatMap((scenario) =>
@@ -166,7 +172,7 @@ export async function postVerifyRunComment(
     }
     await github.conversation.comment(
       { owner, repo, number: run.prNumber },
-      verifyRunComment(run, end),
+      verifyRunComment(run, end, await github.slug?.().catch(() => undefined)),
     );
   } catch (error) {
     deps.log("verify run comment not posted", {
