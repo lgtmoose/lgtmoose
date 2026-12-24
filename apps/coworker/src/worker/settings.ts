@@ -56,7 +56,13 @@ export const TURN_QUEUE_OPTIONS = {
  * change to a person (deactivated, made a guest) counts within a minute (NIC-1627).
  */
 const FIXED = {
-  slack: { timeoutMs: 10_000, usersMaxAgeMs: 60_000, maxThreadMessages: 50, maxMessageChars: 4000 },
+  slack: {
+    timeoutMs: 10_000,
+    usersMaxAgeMs: 60_000,
+    maxThreadMessages: 50,
+    maxMessageChars: 4000,
+    maxQuestionChars: 20_000,
+  },
   maxToolResultChars: 20_000,
   // `chat.update` is limited per minute across the workspace, and every running turn shares it.
   previewIntervalMs: 3000,
