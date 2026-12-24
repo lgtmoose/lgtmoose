@@ -45,7 +45,7 @@ import type {
   ReactableKind,
   StoredFinding,
 } from "./conversation.js";
-import { collaboratorPermission, orgRole } from "./github-access.js";
+import { collaboratorPermission, collaboratorPermissionOrThrow, orgRole } from "./github-access.js";
 import { declineListCache } from "./author-decline.js";
 import { unpostedShadow } from "./shadow-findings.js";
 import { repoConfigAt, repoConfigTextAt } from "./repo-config.js";
@@ -60,6 +60,7 @@ const commentReply = z.object({
   user: userSchema,
   in_reply_to_id: z.number().int().positive().optional(),
   created_at: z.string().optional(),
+  updated_at: z.string().optional(),
 });
 const reviewReply = z.object({
   body: z.string().nullable().optional(),
@@ -130,6 +131,8 @@ export function githubConversation(
         // Replies on GitHub are to the thread's first comment.
         ...(kind === "review_comment" ? { threadRootId: reply.in_reply_to_id ?? reply.id } : {}),
         ...(reply.created_at === undefined ? {} : { createdAt: reply.created_at }),
+        // Without both times, it can't be shown unedited.
+        edited: reply.created_at === undefined || reply.updated_at !== reply.created_at,
       };
     },
     async review(repo, number, reviewId) {
@@ -209,6 +212,7 @@ export function githubConversation(
     },
     reviewComments: (repo, number) => pullReviewComments(client, { ...split(repo), pull: number }),
     permission: (repo, login) => collaboratorPermission(client, split(repo), login, log),
+    permissionOrThrow: (repo, login) => collaboratorPermissionOrThrow(client, split(repo), login),
     orgRole: (org, login) => orgRole(client, org, login, log),
     async react(kind, repo, commentId, content) {
       await client.request("POST", `${commentPath(kind, repo, commentId)}/reactions`, { content });
@@ -420,6 +424,26 @@ export function drizzleConversationStore(
           .limit(1);
         return row === undefined ? undefined : toStored(row);
       });
+    },
+    async verifyFindings(repo, number, scenario) {
+      return withTenant(db, tenantId, (tx) =>
+        tx
+          .select({
+            id: findings.id,
+            fingerprint: findings.fingerprint,
+            status: findings.status,
+          })
+          .from(findings)
+          .innerJoin(pullRequests, eq(findings.pullRequestId, pullRequests.id))
+          .where(
+            and(
+              eq(findings.tenantId, tenantId),
+              ofPull(repo, number),
+              eq(findings.source, "verify"),
+              eq(findings.scenarioId, scenario),
+            ),
+          ),
+      );
     },
     async openFindings(repo, number, shadow) {
       return withTenant(db, tenantId, async (tx) => {

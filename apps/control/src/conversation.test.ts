@@ -50,6 +50,17 @@ function finding(overrides: Partial<StoredFinding> = {}): StoredFinding {
   };
 }
 
+/** `decline` has its own tests, with the dashboard's store (verify-decline.test.ts). */
+const noAnswers: ConversationDeps["answers"] = {
+  store: {
+    answerTarget: async () => undefined,
+    claimFix: async () => false,
+    declineFinding: async () => false,
+  },
+  log: () => undefined,
+  now: () => new Date(),
+};
+
 /** Fake GitHub and stores; `permissions` and `orgRoles` by login. */
 function fakeDeps(
   comment: CommentInfo,
@@ -174,6 +185,7 @@ function fakeDeps(
           asked.push(`${repo}:${login}`);
           return options.repoPermissions?.[repo]?.[login] ?? options.permissions?.[login] ?? "read";
         },
+        permissionOrThrow: async (_repo, login) => options.permissions?.[login] ?? "read",
         orgRole: async (_org, login) => options.orgRoles?.[login] ?? "none",
         react: async (_kind, _repo, commentId, content) => {
           reactions.push(`${commentId}:${content}`);
@@ -183,7 +195,9 @@ function fakeDeps(
         },
       };
     },
+    answers: noAnswers,
     store: {
+      verifyFindings: async () => [],
       async setPaused(repo, number, by) {
         paused.set(`${repo}#${number}`, by);
       },
