@@ -513,6 +513,7 @@ export function composeWorker(
           metrics === undefined ? undefined : writeQueueDepth(queue, metrics),
           ...result.crashed.map((crashed) => tellCrashed(poster, crashed, leftover)),
           ...result.abandoned.map((abandoned) => tellStopped(poster, abandoned, leftover)),
+          ...result.nowWaiting.map((waiting) => tellWaiting(call, waiting)),
         ]);
         // Not awaited when turns started, so a slow call never delays them; each catches its errors.
         // Awaited when none did, since the worker may then return, and Lambda freeze, before an
@@ -637,6 +638,29 @@ async function tellCrashed(poster: ChatPoster, job: RunJob, leftover: Leftover):
       "coworker: couldn't say that a question's worker crashed",
       error instanceof Error ? error.message : String(error),
     );
+  }
+}
+
+/** What an asker is told, alone, when their question has to wait for others (NIC-2355). */
+export const WAITING_TEXT =
+  "I got your question. I'm still working on others, and I'll start on yours as soon as I can.";
+
+/**
+ * Tells the asker that their question waits (NIC-2355), in a message only they see, so nobody else
+ * is notified and nothing has to be taken out of the thread later. Slack shows one in a thread only
+ * once the thread has a reply, so for a question that starts its thread it goes in the channel.
+ * Tried once: a failure is logged.
+ */
+async function tellWaiting(call: SlackCall, job: RunJob): Promise<void> {
+  try {
+    await call("chat.postEphemeral", {
+      channel: job.channelId,
+      user: job.userId,
+      text: WAITING_TEXT,
+      ...(job.threadId === job.messageId ? {} : { thread_ts: job.threadId }),
+    });
+  } catch (error) {
+    console.warn("coworker: couldn't say that a question waits", errorText(error));
   }
 }
 

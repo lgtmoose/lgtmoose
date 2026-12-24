@@ -1,0 +1,1 @@
+ALTER TABLE "coworker_turn_jobs" ADD COLUMN "waiting_told" boolean DEFAULT false NOT NULL;

@@ -1,5 +1,6 @@
 export {
   composeWorker,
+  WAITING_TEXT,
   countsAsReply,
   pauseRefusedRoutine,
   type ComposedWorker,

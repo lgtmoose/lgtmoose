@@ -13,7 +13,7 @@ import { createSpendBudget, type MessagesClient } from "../model/index.js";
 import { createTurnQueue, runMigrations } from "../queue/index.js";
 import { workingMessage } from "../reply/index.js";
 import { wakeWorker } from "../turn/index.js";
-import { composeWorker, type WorkerSettings } from "./index.js";
+import { composeWorker, WAITING_TEXT, type WorkerSettings } from "./index.js";
 import { dropTestDatabase } from "../testing/database.js";
 
 /**
@@ -359,6 +359,41 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     expect(JSON.stringify(posts[0]?.args)).toContain(
       "If there's no complete answer above, ask again.",
     );
+  });
+
+  it("tells an asker once, alone, that their question waits for others (NIC-2355)", async () => {
+    await pool.query("truncate coworker_turn_jobs, coworker_turn_job_keys");
+    const queue = createTurnQueue(pool, settings.queue);
+    const slack = fakeSlack();
+    const worker = composeWorker(pool, settings, {
+      slackCall: slack.call,
+      modelClient: fakeModel("Hello Ana"),
+    });
+    const look = async () => {
+      await worker.leases.schedule();
+      await worker.settled();
+      return slack.calls
+        .splice(0)
+        .filter(({ method }) => method.startsWith("chat."))
+        .map(({ method, args }) => ({ method, args }));
+    };
+    const place = { ...job, channelId: "C-busy", threadId: "810.1" };
+    await queue.enqueue({ ...place, messageId: "810.1" }, "Ev-w1");
+    expect(await look()).toEqual([]);
+
+    await queue.enqueue({ ...place, messageId: "810.2", userId: "U-ben" }, "Ev-w2");
+    const told = { channel: "C-busy", user: "U-ben", text: WAITING_TEXT };
+    expect(await look()).toEqual([
+      { method: "chat.postEphemeral", args: { ...told, thread_ts: "810.1" } },
+    ]);
+    expect(await look()).toEqual([]);
+
+    // The workspace is at its cap of 2, and this question starts its thread.
+    await queue.enqueue({ ...place, threadId: "811.1", messageId: "811.1" }, "Ev-w3");
+    expect(await look()).toEqual([]);
+    const third = { ...place, threadId: "812.1", messageId: "812.1", userId: "U-ben" };
+    await queue.enqueue(third, "Ev-w4");
+    expect(await look()).toEqual([{ method: "chat.postEphemeral", args: told }]);
   });
 
   it("lets a running answer finish when its asker's follow-up would be refused (NIC-2322)", async () => {
