@@ -137,6 +137,13 @@ describe("registering the coworker at a source", () => {
     expect(new URL(started.url).searchParams.get("scope")).toBe("read offline_access");
   });
 
+  it("registers at a url with a query added, how an operator renews the settings (NIC-2241)", async () => {
+    const servers = fakeServers({ resourceScopes: ["read", "invoices"] });
+    const renewed = new URL(`${serverUrl.href}?v=2`);
+    const source = await registerSource(renewed, redirectUri, servers.doFetch);
+    expect(source).toMatchObject({ resource: serverUrl.href, scope: "read invoices" });
+  });
+
   it("never asks for the authorization server's scopes, only the resource's", async () => {
     const servers = fakeServers({
       metadata: { ...authMetadata, scopes_supported: ["crm.read", "crm.write", "billing.admin"] },
