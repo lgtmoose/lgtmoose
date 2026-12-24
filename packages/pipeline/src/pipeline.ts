@@ -2874,6 +2874,8 @@ export async function finishReview(
     readFiles.size === 0
       ? []
       : await knownFindings(options.fixedComments ?? [], byPath, readLines, [], prepared.ownLogin);
+  // One that another finding of this run was dropped against stands for it too: kept.
+  const standsFor = new Set(dedupedHere.dropped.map((entry) => entry.matched));
   const leftOut = new Set<Finding>();
   for (const { finding, fingerprint: print } of deduped.kept) {
     const severity = storedSeverity.get(print);
@@ -2890,6 +2892,7 @@ export async function finishReview(
       raised.set(finding, { ...finding, body: `${finding.body}\n\n${READ_BEFORE_NOTE}` });
       continue;
     }
+    if (standsFor.has(print)) continue;
     const parts = partsFor(primary);
     if (dedupeFindings([{ finding, parts }], fixedKnown).dropped.length === 0) leftOut.add(finding);
   }

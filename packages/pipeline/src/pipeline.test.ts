@@ -1892,6 +1892,62 @@ describe("prepareReview and finishReview with earlier runs", () => {
       expect(fixed.posted).toEqual([posted]);
     });
 
+    it("keeps one that stands for another finding of this run", async () => {
+      const cast = (name: string, call: string, type: string) =>
+        `export const ${name} = ${call} as ${type};`;
+      const gap = Array.from({ length: 12 }, (_, i) => `f(${i});`);
+      const file = (last: string) =>
+        [cast("user", "JSON.parse(text)", "User"), ...gap, last, ""].join("\n");
+      headSha = await commit({ "src/parse.ts": file("f(12);") }, "parse");
+      const { blobs } = await setUp();
+      const read = {
+        path: "src/parse.ts",
+        blobSha: blobs.get("src/parse.ts") ?? "",
+        baseBlobSha: undefined,
+        depth: FULL,
+        reviewedAt: headSha,
+      };
+      const records = [...(await firstReview()), read];
+      const order = cast("order", "JSON.parse(body, reviver)", "Order");
+      headSha = await commit({ "src/parse.ts": file(order) }, "order");
+      const at = { path: "src/parse.ts", body: "Validate it instead." };
+      const user = nit({
+        ...at,
+        line: 1,
+        title: "Avoid the `User` cast",
+        evidence: "JSON.parse(text) as User",
+      });
+      for (const severity of ["nit", "should_fix"] as const) {
+        const second = nit({
+          ...at,
+          severity,
+          line: 14,
+          title: "Avoid the `Order` cast",
+          body: "Parse with a schema.",
+          evidence: order,
+        });
+        const report = await laterReview(records, [user, second]);
+        expect(report.inline).toEqual([user]);
+        expect(report.dropped).toEqual([{ finding: second, reason: "duplicate" }]);
+      }
+      // On its own, it's left out.
+      expect((await laterReview(records, [user])).inline).toEqual([]);
+    });
+
+    it("keeps one on removed code once the push deletes something new in the file", async () => {
+      const records = await firstReview();
+      const removed = nit({
+        side: "LEFT",
+        title: "Old bound",
+        evidence: "for (let i = 0; i < items.length; i++) {",
+      });
+      const text = await readFile(join(work, "src/total.ts"), "utf8");
+      headSha = await commit({ "src/total.ts": `${text}// end\n` }, "adds only");
+      expect((await laterReview(records, [removed])).inline).toEqual([]);
+      await push();
+      expect((await laterReview(records, [removed])).inline).toEqual([removed]);
+    });
+
     it("keeps one when an earlier read of the file can't be shown", async () => {
       const records = await firstReview();
       const [reviewedAt] = records.map((record) => record.reviewedAt);

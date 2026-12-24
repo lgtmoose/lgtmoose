@@ -361,13 +361,19 @@ After a PR's first posted review, a later one leaves out a new nit when an earli
 These are posted as before:
 
 - **blocking and should-fix findings.** A new one on lines read before ends with "An earlier review already read this code.";
-- **a nit with a changed line,** in its range or at one of its other places. Lines that a merge of the base branch changed count as changed;
+- **a nit with a changed line,** in its range or at one of its other places. Lines that a merge of the base branch changed count as changed, with one exception below;
 - **a nit LGTMoose raised before:** one still open isn't posted twice, and one whose line went away or that was closed as fixed reopens when it's raised again;
 - **every nit in a `full review` someone asks for.** The full review the approval gate queues itself leaves them out like any other;
 - **a nit on code no earlier review is known to have read closely:** a file never read, skipped, in a failed batch or with findings over the per-batch limit, only glanced at (a move, or an edit of imports alone), renamed since, last read against another base version, or last read at a commit a force-push took away; and every nit when the last review was in shadow mode;
+- **a nit that stands for another finding of the same review** that says the same thing elsewhere;
 - **a nit whose quoted code isn't on the line it cites,** since its real line isn't known.
 
-Not covered: a push can cause a nit on a line it didn't change, such as an import it left unused; that nit is left out too. A nit on removed code is left out only while the PR deletes nothing new in that file. A nit that was closed as fixed and never had an inline comment is treated as new.
+Not covered:
+
+- A push can cause a nit on a line it didn't change, such as an import it left unused. So can something else new, such as a lint check that failed later or a convention added since. That nit is left out too.
+- Lines a base merge changed outside the PR's diff count as read once a later review has posted without reading the file again. A new nit there is left out, and the note on a more severe finding there can be wrong.
+- A nit on removed code is left out only while the PR deletes nothing new in that file.
+- A nit closed as fixed that had no inline comment, or whose comment GitHub marked outdated, is treated as new.
 
 ## A finding raised again as more severe
 
