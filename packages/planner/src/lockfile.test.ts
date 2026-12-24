@@ -174,6 +174,47 @@ describe("lockfileNotes", () => {
     expect(lockfileNotes(lockfile([], lines), { trustedHosts: ["npm.acme.internal"] })).toEqual([]);
   });
 
+  describe("a GitHub owner or repository in registries (NIC-2272)", () => {
+    const flagged = (url: string, trusted: string) =>
+      lockfileNotes(lockfile([], [`      "resolved": "${url}",`]), { trustedHosts: [trusted] })
+        .length > 0;
+
+    it("trusts that owner's or repository's downloads, whatever the letter case", () => {
+      const release = "https://github.com/Acme/tool/releases/download/v1.0.0/tool-1.0.0.tgz";
+      const archive = "https://codeload.github.com/acme/tool/tar.gz/abc";
+      const cloned = "git+ssh://git@github.com/acme/tool.git#abc";
+      for (const url of [release, archive, cloned]) {
+        expect(flagged(url, "github.com/acme")).toBe(false);
+        expect(flagged(url, "github.com/acme/tool")).toBe(false);
+        expect(flagged(url, "github.com/acme/other")).toBe(true);
+        expect(flagged(url, "github.com/acm")).toBe(true);
+      }
+    });
+
+    it("trusts no other place, nor a path that may lead to one", () => {
+      for (const url of [
+        "https://github.com/evil/tool/releases/download/v1.0.0/tool-1.0.0.tgz",
+        "https://github.com/evil/acme/archive/abc.tgz",
+        "https://github.com.evil.example/acme/tool/a.tgz",
+        "https://evil.example/github.com/acme/tool.tgz",
+        "https://raw.githubusercontent.com/acme/tool/a.tgz",
+        "https://gitlab.com/acme/tool/a.tgz",
+        "https://github.com/acme/../evil/tool/a.tgz",
+        "https://github.com/acme/tool/../../evil/tool/a.tgz",
+        "https://github.com/acme/%2e%2e/evil/tool/a.tgz",
+        "https://github.com/acme/\\u002e./evil/tool/a.tgz",
+        "https://github.com/acme/tool/..",
+        "https://github.com/acme",
+      ]) {
+        expect(flagged(url, "github.com/acme"), url).toBe(true);
+      }
+    });
+
+    it("still notes a download without TLS", () => {
+      expect(flagged("http://github.com/acme/tool/a.tgz", "github.com/acme")).toBe(true);
+    });
+  });
+
   it("notes a composer download moved to another GitHub repository", () => {
     const dist = (owner: string) => [
       '            "dist": {',

@@ -249,3 +249,29 @@ describe("yamlKeyLine", () => {
     expect(yamlKeyLine(text, ["gone"])).toBeUndefined();
   });
 });
+
+describe("registries", () => {
+  it("takes hosts, and a GitHub owner or repository (NIC-2272)", () => {
+    const good = [
+      "npm.acme.internal",
+      "github.com",
+      "github.com/acme",
+      "github.com/acme/my.tool_1",
+    ];
+    expect(parseRepoConfigYaml(JSON.stringify({ registries: good })).registries).toEqual(good);
+    for (const bad of [
+      "github.com/",
+      "github.com/acme/",
+      "github.com/acme/tool/releases",
+      "github.com/*",
+      "https://github.com/acme",
+      "gitlab.com/acme",
+      "Github.com/acme",
+      "githubxcom/acme",
+    ]) {
+      expect(() => parseRepoConfigYaml(JSON.stringify({ registries: [bad] })), bad).toThrow(
+        ConfigError,
+      );
+    }
+  });
+});

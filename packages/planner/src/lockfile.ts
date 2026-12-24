@@ -74,7 +74,10 @@ const CHECKSUM_TOKEN =
 const VERSION = /\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z.-]+)?/g;
 
 export interface LockfileNoteOptions {
-  /** Extra hosts to trust, from the repo's `registries` setting (base commit). */
+  /**
+   * Extra hosts to trust, and GitHub owners or repositories (`github.com/acme`,
+   * `github.com/acme/tool`), from the repo's `registries` setting (base commit).
+   */
   trustedHosts?: readonly string[];
 }
 
@@ -122,6 +125,21 @@ function repoOf(url: DownloadUrl): string | undefined {
     url.host === "api.github.com" && parts[0] === "repos" ? parts.slice(1) : parts;
   if (owner === undefined || repo === undefined) return undefined;
   return `${owner}/${repo.replace(/\.git$/, "")}`.toLowerCase();
+}
+
+/** The hosts a `github.com/owner` entry covers: npm, yarn and pnpm download from all three. */
+const GITHUB_HOSTS = new Set(["github.com", "api.github.com", "codeload.github.com"]);
+
+/**
+ * Whether a download is from a GitHub owner or repository in `trusted` (`github.com/acme`,
+ * `github.com/acme/tool`, lowercase). A path with a dot segment, an escape or a backslash never
+ * is: the package manager may resolve it to another repository than the one it reads as.
+ */
+function fromTrustedRepo(url: DownloadUrl, trusted: ReadonlySet<string>): boolean {
+  if (!GITHUB_HOSTS.has(url.host) || /%|\\|\/\.{1,2}(?:\/|$)/.test(url.path)) return false;
+  const repo = repoOf(url);
+  if (repo === undefined) return false;
+  return trusted.has(`github.com/${repo}`) || trusted.has(`github.com/${repo.split("/")[0]}`);
 }
 
 /** Counts by key, keeping the first line each was seen on. */
@@ -230,7 +248,9 @@ export function lockfileNotes(file: FileDiff, options: LockfileNoteOptions = {})
   ]);
   const added = file.hunks.flatMap((hunk) => downloadUrls(hunk, "add"));
   const hostNotes = tally(
-    added.filter((url) => !trusted.has(url.host)).map((url) => ({ key: url.host, line: url.line })),
+    added
+      .filter((url) => !trusted.has(url.host) && !fromTrustedRepo(url, trusted))
+      .map((url) => ({ key: url.host, line: url.line })),
   ).map(
     ({ key, count, firstLine }) =>
       `${packages(count, "resolve")} from ${key}, not a known registry (first at line ${firstLine ?? "?"})`,
