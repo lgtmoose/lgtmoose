@@ -6,6 +6,7 @@ import {
   isRunJob,
   newer,
   plan,
+  type MayReplace,
   type PlanLimits,
   type RunJob,
   type QueuedJob,
@@ -52,8 +53,8 @@ export interface ScheduleResult {
    */
   readonly crashed: readonly RunJob[];
   /**
-   * Turns left queued: another person's turn runs or goes first in their thread, their workspace is
-   * at its cap, or they wait out a retry's backoff.
+   * Turns left queued: another person's turn runs or goes first in their thread, they may not
+   * replace their asker's running turn, their workspace is at its cap, or they wait out a retry's backoff.
    */
   readonly waiting: readonly string[];
 }
@@ -148,7 +149,7 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
     },
 
     /** Decides and records what runs next. Call it after each enqueue and each finished turn. */
-    async schedule(): Promise<ScheduleResult> {
+    async schedule(mayReplace?: MayReplace): Promise<ScheduleResult> {
       return inTransaction(async (client) => {
         await client.query("select pg_advisory_xact_lock($1)", [SCHEDULE_LOCK]);
         const outOfAttempts = await recoverExpired(client);
@@ -179,7 +180,7 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
 
         const started: StartedTurn[] = [];
         const waiting: string[] = [];
-        for (const step of plan(queued, running, options)) {
+        for (const step of plan(queued, running, options, mayReplace)) {
           if (step.kind === "drop") {
             await client.query(
               `update coworker_turn_jobs set state = 'dropped', drop_reason = $2 where id = $1`,

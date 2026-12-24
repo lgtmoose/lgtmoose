@@ -41,8 +41,8 @@ export type Step =
   /** Remove this queued job without running it. */
   | { readonly kind: "drop"; readonly id: string; readonly reason: DropReason }
   /**
-   * Leave this queued turn for later: another person's turn runs or goes first in its thread, its
-   * workspace is at its cap, or it isn't due yet.
+   * Leave this queued turn for later: another person's turn runs or goes first in its thread, it may
+   * not replace its asker's running turn, its workspace is at its cap, or it isn't due yet.
    */
   | { readonly kind: "wait"; readonly id: string };
 
@@ -61,6 +61,12 @@ export interface PlanLimits {
 }
 
 /**
+ * Whether this turn may stop its asker's running turn to start in its place (NIC-2322). A turn that
+ * would be refused waits for the running one to end.
+ */
+export type MayReplace = (job: RunJob) => boolean;
+
+/**
  * What the queue does next (NIC-1419), from what is queued and what is running. Plain code, the
  * same answer for the same inputs. Per thread:
  * - A routine's run is a turn here: its `messageId` is its header message, and its asker is the
@@ -72,7 +78,8 @@ export interface PlanLimits {
  * - Of one person's turns in a thread that no stop names, only the newest, by when its message was
  *   written, can start. As the turn job contract says, a newer message stops the same person's
  *   older turn: theirs still queued are dropped, and one running is interrupted. A queued turn
- *   older than their running one is dropped and never starts.
+ *   older than their running one is dropped and never starts. One that `mayReplace` refuses
+ *   interrupts nothing: it waits for the running turn to end (NIC-2322).
  * - A thread runs one turn at a time. Different people's turns there take their order from when
  *   they were written, and wait for the running one to end (NIC-2251). A retry goes after the
  *   others, so a turn that keeps crashing its worker doesn't hold them up.
@@ -85,6 +92,7 @@ export function plan(
   queued: readonly QueuedJob[],
   running: readonly RunningTurn[],
   limits: PlanLimits,
+  mayReplace: MayReplace = () => true,
 ): Step[] {
   const steps: Step[] = [];
   const runningByThread = new Map(running.map((turn) => [threadKey(turn.job), turn]));
@@ -169,6 +177,10 @@ export function plan(
       if (entry !== next) steps.push({ kind: "wait", id: entry.id });
     }
     if (next === undefined) continue;
+    if (current !== undefined && isRunJob(next.job) && !mayReplace(next.job)) {
+      steps.push({ kind: "wait", id: next.id });
+      continue;
+    }
 
     const workspace = workspaceKey(next.job);
     const count = runningPerWorkspace.get(workspace) ?? 0;
