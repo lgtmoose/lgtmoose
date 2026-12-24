@@ -580,10 +580,11 @@ async function answer(
         await deps.poster.post(where, noticeReply(lost));
       } catch {
         // Slack limits new posts apart from updates, so the first part says it when it has room
-        // (NIC-2153).
+        // (NIC-2153), with as much of why the turn stopped as fits.
         console.warn("coworker: couldn't post that part of an answer may be missing");
-        const text = [lost, REST_LOST_NOTICE]
-          .map((notice) => `${begun?.text ?? ""}\n\n${notice}`)
+        const reasons = why === undefined ? [] : why.split("\n\n");
+        const text = [reasons, reasons.slice(-1), reasons.slice(0, 1), []]
+          .map((shown) => [begun?.text ?? "", REST_LOST_NOTICE, ...shown].join("\n\n"))
           .find((full) => full.length <= MAX_REPLY_CHARS);
         if (text !== undefined) {
           const first = wrap(text, { ...context, audience }, "thread-reply");
