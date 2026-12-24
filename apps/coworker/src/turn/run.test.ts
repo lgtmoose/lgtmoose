@@ -1073,77 +1073,29 @@ describe("runChatTurn", () => {
     expect(log.at(-1)).toEqual({ kind: "update", id: "m1", text: GAVE_UP_NOTICE, stop: false });
   });
 
-  it("doesn't say it gave up over an answer another try wrote (NIC-2321)", async () => {
-    const { p, log } = poster();
-    const controller = new AbortController();
-    controller.abort(new LeaseGivenUp("The turn's lease ran out"));
-    const ended = async () => true;
-    const result = await runChatTurn(job, deps({ poster: p, ended }), controller.signal);
-    expect(result).toEqual({ kind: "gave-up", told: false });
-    expect(JSON.stringify(log)).not.toContain(GAVE_UP_NOTICE);
-  });
-
-  it("writes a retry's answer, or its refusal, over the message its crashed try left (NIC-2321)", async () => {
+  it("deletes the message a crashed try left once its own is there (NIC-2321)", async () => {
     const leftover = async () => "left";
     const answered = poster();
     await runChatTurn(job, deps({ poster: answered.p, leftover }), live());
-    expect(answered.log.every((entry) => entry.kind === "update" && entry.id === "left")).toBe(
-      true,
-    );
+    expect(answered.log.slice(0, 2)).toEqual([
+      { kind: "post", text: WORKING_TEXT, stop: true },
+      { kind: "remove", id: "left" },
+    ]);
+    expect(answered.log.at(-1)).toMatchObject({ kind: "update", id: "m1", stop: false });
 
     const refused = poster();
     await runChatTurn(job, deps({ poster: refused.p, leftover, paused: async () => true }), live());
-    expect(refused.log).toEqual([{ kind: "update", id: "left", text: PAUSED_NOTICE, stop: false }]);
+    expect(refused.log).toEqual([
+      { kind: "post", text: PAUSED_NOTICE, stop: false },
+      { kind: "remove", id: "left" },
+    ]);
 
-    // Deleted meanwhile, so a new message.
-    const gone = poster();
-    let first = true;
-    const update: ChatPoster["update"] = async (channel, id, message) => {
-      if (first) {
-        first = false;
-        throw new MessageGoneError();
-      }
-      await gone.p.update(channel, id, message);
-    };
-    await runChatTurn(job, deps({ poster: { ...gone.p, update }, leftover }), live());
-    expect(gone.log[0]).toMatchObject({ kind: "post", text: WORKING_TEXT });
-    expect(gone.log[1]).toEqual({ kind: "remove", id: "left" });
-    expect(gone.log.at(-1)).toMatchObject({ kind: "update", id: "m1" });
-  });
-
-  it("posts a retry's long answer in one place, not around what was said since (NIC-2321)", async () => {
-    const leftover = async () => "left";
-    const long = `${"Word ".repeat(900)}end`;
-    const { p, log } = poster();
-    await runChatTurn(job, deps({ poster: p, leftover, model: model([say(long)]) }), live());
-    expect(log.map(({ kind }) => kind)).toContain("remove");
-    expect(log.filter(({ kind }) => kind === "post").length).toBeGreaterThan(1);
-    // The old message ended only once the answer was there.
-    const removed = log.findIndex(({ kind }) => kind === "remove");
-    expect(log[removed]).toEqual({ kind: "remove", id: "left" });
-    expect(log[removed - 1]).toMatchObject({ kind: "post" });
-
-    // When nothing can be posted, the answer starts in the old message.
-    const full = poster();
-    const post = async () => Promise.reject(new UpdateLimitedError());
-    const limited = { ...full.p, post };
-    await runChatTurn(job, deps({ poster: limited, leftover, model: model([say(long)]) }), live());
-    expect(full.log.at(-1)).toMatchObject({ kind: "update", id: "left" });
-    expect(JSON.stringify(full.log.at(-1))).toContain("Word Word");
-  });
-
-  it("goes on in a crashed try's message when it can't be updated yet (NIC-2321)", async () => {
-    const { p, log } = poster();
-    let tries = 0;
-    const update: ChatPoster["update"] = async (channel, id, message) => {
-      tries += 1;
-      if (tries === 1) throw new UpdateLimitedError();
-      await p.update(channel, id, message);
-    };
-    const leftover = async () => "left";
-    await runChatTurn(job, deps({ poster: { ...p, update }, leftover }), live());
-    expect(log.every((entry) => entry.kind === "update" && entry.id === "left")).toBe(true);
-    expect(log.at(-1)).toMatchObject({ stop: false });
+    // When it can't be deleted, it still ends.
+    const stuck = poster();
+    const remove = async () => Promise.reject(new Error("cant_delete_message"));
+    await runChatTurn(job, deps({ poster: { ...stuck.p, remove }, leftover }), live());
+    expect(stuck.log[1]).toMatchObject({ kind: "update", id: "left", stop: false });
+    expect(stuck.log.at(-1)).toMatchObject({ kind: "update", id: "m1", stop: false });
   });
 
   it("leaves nothing in the thread when the question was deleted before it was read (NIC-2323)", async () => {

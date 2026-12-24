@@ -26,24 +26,3 @@ export function createLeftoverFinder(call: SlackCall, botUserId: string) {
     return typeof left?.ts === "string" ? left.ts : undefined;
   };
 }
-
-/** Whether a message is in its thread without a stop button, as once its answer is whole (NIC-2321). */
-export function createEndedCheck(call: SlackCall) {
-  return async (job: TurnJob, messageId: string): Promise<boolean> => {
-    const page = await call<{ messages?: unknown }>("conversations.replies", {
-      channel: job.channelId,
-      ts: job.threadId,
-      oldest: messageId,
-      latest: messageId,
-      inclusive: true,
-      // The thread's first message comes with any page.
-      limit: 10,
-    });
-    const messages = (Array.isArray(page.messages) ? page.messages : []) as ReadonlyArray<{
-      ts?: unknown;
-      blocks?: unknown;
-    }>;
-    const message = messages.find(({ ts }) => ts === messageId);
-    return message !== undefined && stopTarget(message) === undefined;
-  };
-}

@@ -415,8 +415,9 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
       const inThread = slack.calls.filter(
         ({ method, args }) => method.startsWith("chat.") && args.channel === "D1",
       );
-      expect(inThread.every(({ args }) => args.ts === "999.9")).toBe(true);
-      return JSON.stringify(inThread.at(-1)?.args);
+      const [left, ...others] = inThread.filter(({ args }) => args.ts === "999.9");
+      expect(others).toEqual([]);
+      return { left: left?.method, last: JSON.stringify(inThread.at(-1)?.args) };
     };
     const fresh = async () => {
       await pool.query("truncate coworker_turn_jobs, coworker_turn_job_keys");
@@ -425,13 +426,22 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     };
 
     await fresh();
-    expect(await said()).toContain("Hello Ana");
+    expect(await said()).toEqual({
+      left: "chat.delete",
+      last: expect.stringContaining("Hello Ana"),
+    });
     await fresh();
     await queue.enqueue({ ...crashing, kind: "stop" }, "Ev-left-stop");
-    expect(await said()).toContain("_Stopped._");
+    expect(await said()).toEqual({
+      left: "chat.update",
+      last: expect.stringContaining("_Stopped._"),
+    });
     await fresh();
     await crash();
-    expect(await said()).toContain("Something went wrong while I worked on this question");
+    expect(await said()).toEqual({
+      left: "chat.update",
+      last: expect.stringContaining("Something went wrong while I worked on this question"),
+    });
   });
 
   it("stops answering in a private channel once it's made public (NIC-1673)", async () => {
