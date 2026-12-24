@@ -254,6 +254,23 @@ describe("createDeployedHandler", () => {
     expect(wake.actions).toBeTypeOf("function");
   });
 
+  it("leaves a stopping worker no time to start anything (NIC-2269)", () => {
+    let stopping = false;
+    const wake = deployedWakeDeps(
+      {
+        pool: { on: () => {} } as unknown as pg.Pool,
+        settings: readWorkerSettings(JSON.stringify(config), secrets["arn:chat"]!, "eu-west-1"),
+        functionName: "TurnWorker",
+        queueUrl: "",
+      },
+      { sendWake: async () => undefined },
+      { getRemainingTimeInMillis: () => 900_000, stopping: () => stopping },
+    );
+    expect(wake.remainingMs()).toBe(900_000);
+    stopping = true;
+    expect(wake.remainingMs()).toBe(0);
+  });
+
   it("needs the turn queue's URL, where it sends a fresh wake-up", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     const { all, reads } = deps({ env: { ...env, COWORKER_TURN_QUEUE_URL: undefined } });

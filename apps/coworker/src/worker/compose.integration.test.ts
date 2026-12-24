@@ -397,6 +397,52 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     await pool.query("truncate coworker_turn_jobs, coworker_turn_job_keys");
   });
 
+  it("posts a write's outcome in its thread while it stops and claims no other (NIC-2269)", async () => {
+    const actions = createPendingActionStore(pool);
+    const slack = fakeSlack();
+    const worker = composeWorker(pool, settings, {
+      slackCall: slack.call,
+      modelClient: fakeModel("Hello Ana"),
+    });
+    // One that a crashed worker left, and two that wait: this worker runs the first of them.
+    for (const [threadId, claimed] of [
+      ["720.1", "now() - interval '1 hour'"],
+      ["720.2", "null"],
+      ["720.3", "null"],
+    ] as const) {
+      const { action } = await actions.hold({
+        runId: randomUUID(),
+        principal: {
+          personId: randomUUID(),
+          chat: { platform: "slack", workspaceId: "T1", userId: ASKER },
+        },
+        place: { channelId: "D1", threadId },
+        tool: "linear__save_issue",
+        args: {},
+        summary: summarizeCall("linear__save_issue", {}),
+        approvers: [],
+        createdAt: new Date(),
+        expiresAt: new Date(Date.now() + 60_000),
+      });
+      await pool.query(
+        `update coworker_pending_actions set state = 'approved', decided_at = now(),
+           claimed_at = ${claimed} where id = $1`,
+        [action.id],
+      );
+    }
+
+    // Read for the crashed one's thread line, before the first claim and before the second.
+    const left = [0, 200_000, 0];
+    const remaining = () => left.shift() ?? 0;
+    await expect(worker.approvedActions(remaining, undefined, () => 60_000)).resolves.toBe(1);
+
+    const threads = slack.calls.filter(({ args }) => String(args.thread_ts).startsWith("720."));
+    expect(threads.map(({ args }) => args.thread_ts)).toEqual(["720.2"]);
+    const { rows } = await pool.query("select state from coworker_pending_actions order by state");
+    expect(rows).toEqual(["approved", "failed", "failed"].map((state) => ({ state })));
+    await pool.query("delete from coworker_pending_actions");
+  });
+
   it("ends the working message a crashed worker left (NIC-2321)", async () => {
     const queue = createTurnQueue(pool, settings.queue);
     const crashing: TurnJob = { ...job, threadId: "710.1", messageId: "710.1" };
