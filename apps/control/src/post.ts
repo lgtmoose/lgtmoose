@@ -4069,7 +4069,11 @@ async function postRun(
       deps.namedChecks,
       prepared,
       manifest.checks ?? { defined: [] },
-      settledChecks ?? [],
+      // On a retry that goes by the posted decision, which overrides it counted isn't known: none
+      // is recorded, so one that applies is decided again (NIC-2294).
+      (settledChecks ?? []).map((check) =>
+        decidedThen === undefined ? check : { ...check, overridden: false },
+      ),
       runId,
     ).catch((error: unknown) => {
       deps.log("named checks' decision not recorded", {

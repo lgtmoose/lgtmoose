@@ -7629,6 +7629,8 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
         expect(shadowRecords(h.objects, "check-run").at(-1)).toMatchObject({
           conclusion: "failure",
         });
+        // Should the run fail from here, its check run doesn't pass either.
+        expect(await postedResult(h.deps, second)).toMatchObject({ conclusion: "failure" });
       });
     });
   });
@@ -8644,6 +8646,45 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       expect(await checks.decided("acme/shop", 7)).toEqual([
         expect.objectContaining({ headSha, overridden: true }),
       ]);
+    });
+
+    // NIC-2294: the retry reports the posted decision, so an override it sees isn't recorded as
+    // counted. One the decision did count is decided once more, for no model call.
+    it.each([
+      { override: "between the attempts", event: "REQUEST_CHANGES", next: "APPROVE" },
+      { override: "before the run", event: "APPROVE", next: "APPROVE" },
+      { override: "never", event: "REQUEST_CHANGES", next: undefined },
+    ])("overridden $override, a retried post's checks leave the next run right", async (row) => {
+      await withCheck();
+      const { h } = rechecking();
+      const checks = memoryNamedCheckStore();
+      h.deps.namedChecks = checks;
+      const save = () => checks.saveOverride("acme/shop", 7, { ...CHECK, login: "lead" }, [CHECK]);
+      if (row.override === "before the run") await save();
+      const github = h.deps.github.bind(h.deps);
+      h.deps.github = async (installationId) => {
+        const real = await github(installationId);
+        const completeCheckRun = async () => {
+          throw new Error("GitHub 502");
+        };
+        return {
+          ...real,
+          poster: (id, pull) => Object.assign(real.poster(id, pull), { completeCheckRun }),
+        };
+      };
+      await expect(checked(h, 1)).rejects.toThrow("GitHub 502");
+      h.deps.github = github;
+      if (row.override === "between the attempts") await save();
+      expect(await post(h.deps, RUN_ID, offEcs("a2"))).toMatchObject({ event: row.event });
+      expect(await checks.decided("acme/shop", 7)).toEqual([
+        expect.objectContaining({ headSha, result: "fail", overridden: false }),
+      ]);
+      const next = await checked(h, 2, claimsOnlyJob);
+      expect(next.prepared.batches).toEqual([]);
+      expect(next.posted?.event).toBe(row.next);
+      // Settled from there: nothing is left to decide.
+      const last = await prepare(h.deps, claimsOnlyJob, exec(3), SETTINGS);
+      expect(h.runs.runs.get(last.runId)).toMatchObject({ turnedAway: "nothing_to_recheck" });
     });
 
     it("turns a claims-only run away for the spend cap when the cap leaves out its checks batch", async () => {
