@@ -1941,12 +1941,13 @@ async function prepareRun(
   }
   job = rebased;
   // A changed diff nobody asked to review waits while automatic reviews are paused (NIC-2373). Read
-  // here: the PR may have been paused or resumed since the job was queued. A label runs, as ever,
-  // and so does a head's first review, which was queued before the pause.
+  // here: the PR may have been paused or resumed since the job was queued. A run for replies or an
+  // `explain` only answers there. A label runs, as ever, and so does a head's first review, which
+  // was queued before the pause.
   if (
     diffChanged &&
     (earlier !== undefined || lastReviewed === pr.headSha) &&
-    job.requested === undefined &&
+    (job.requested === undefined || job.requested === "replies" || job.requested === "explain") &&
     job.kind !== "pr_labeled" &&
     (await deps.runs.paused(job.repo, job.prNumber))
   ) {

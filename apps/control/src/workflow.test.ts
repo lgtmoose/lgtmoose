@@ -8529,6 +8529,15 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
         expect(latest(runs)).toMatchObject({ status: "completed", conclusion: "failure" });
       });
 
+      it.each(["explain", "replies"] as const)("reviews nothing for %s", async (requested) => {
+        const { h, runs, start } = await paused();
+        baseSha = main;
+        await start(2);
+        const answers = await start(3, { ...JOB, requested });
+        expect(answers.batches).toEqual([]);
+        expect(latest(runs)).toMatchObject(HELD);
+      });
+
       it("waits too when it's marked ready with a changed diff", async () => {
         const { runs, start } = await paused();
         baseSha = main;
