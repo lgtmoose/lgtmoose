@@ -28,9 +28,9 @@ Turn on the coworker first (`coworker.enabled`) and deploy. The coworker's stack
 
 ## If you make the app again
 
-A new app has new credentials and a new bot user, which is in no channel. A routine that runs in a channel the bot isn't in is paused for good, so keep the coworker paused until the new bot is invited.
+A new app has new credentials and a new bot user, which is in no channel. In a channel the bot isn't in, a routine's next run pauses it for good, and follow-ups are turned off. So keep the coworker paused until the new bot is invited.
 
-1. An admin runs `/coworker pause`.
+1. [Pause the coworker](coworker-revoke.md#1-pause-the-coworker), and wait as that step says, so no running answer is lost.
 2. Remove the old app from the workspace, so nobody mixes up the two bots.
 3. Create and install the new app, as in steps 1 to 4 above.
 4. Invite the new bot to each channel where people ask it, each channel a routine posts to, and `coworker.alertChannel`.
@@ -38,7 +38,7 @@ A new app has new credentials and a new bot user, which is in no channel. A rout
 6. An admin runs `/coworker routine list`, and invites the new bot to every channel it names that the bot isn't in.
 7. An admin runs `/coworker resume`.
 
-If the old app is already gone, nobody can pause the coworker first. Start at step 3, and pause right after step 5. A routine that ran before the pause, in a channel the bot wasn't in, is paused for good: the list in step 6 shows it, and how to add it again.
+If the old app is already gone, `/coworker pause` doesn't answer. An admin still signed in to the admin page can pause there. Otherwise, do steps 3 and 4, then store only the new signing secret, with the other values unchanged, and make the chat endpoint read it. Run `/coworker pause`, then go on from step 5.
 
 A routine in a DM or group DM with the old bot can't post any more, and its next run pauses it. The list then shows its whole prompt. Add it again in a DM with the new bot, or in a new group DM that has it, set up its webhook again if it had one, then delete the old one.
 

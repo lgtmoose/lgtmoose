@@ -91,7 +91,7 @@ Run it for each function from step 2. The worker and the chat endpoint need it; 
 
 1. In Slack, run `/coworker spend`. An answer means the signing secret works.
 2. Sign in to the admin page. Getting in means the client secret works.
-3. If you reinstalled the Slack app, check that the bot is still a member of each channel it works in: those where people ask it, those its routines post to, and `coworker.alertChannel`. Invite it again (`/invite @Coworker`) where it isn't. Do this before you resume: the coworker pauses a routine for good when it runs in a channel the bot isn't in.
+3. If you reinstalled the Slack app, check that the bot is still a member of each channel it works in: those where people ask it, those its routines post to, and `coworker.alertChannel`. Invite it again (`/invite @Coworker`) where it isn't. Do this before you resume: in a channel the bot isn't in, a routine's next run pauses it for good, and follow-ups are turned off.
 4. An admin runs `/coworker resume`, then asks the coworker one question for each tool source, about something only that source can tell. For a custom source, ask as someone who has connected it; after a new grant key, connect it again first. An answer with that source's data means the bot token, the model key and that source's token work. An answer without it doesn't: the coworker answers anyway when a source fails.
 5. Check that the coworker's alarms are quiet: its functions' error alarms, the chat endpoint's 5xx alarm and the dead-letter alarm.
 
