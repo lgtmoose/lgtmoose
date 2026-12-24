@@ -253,21 +253,22 @@ function forwardNote(message: SlackMessage): string {
 }
 
 /**
- * Slack's own token (it escapes every `<` people type), or an escaped `<` or `>`. Not the escaped
- * `<` of a typed mention, also behind spaces or characters that show as nothing.
+ * Slack's own token (it escapes every `<` people type), or one escape. Not the `&lt;` of a typed
+ * mention, also with spaces or characters that show as nothing before its `@`.
  */
 const TOKEN_OR_ESCAPE =
-  /<[^<>]*>|&lt;(?![\s\p{C}\p{Default_Ignorable_Code_Point}\u2800]*@[UW][A-Z0-9]+)|&gt;/gu;
+  /<[^<>]*>|&lt;(?![\s\p{C}\p{Default_Ignorable_Code_Point}\u2800]*@[UW][A-Z0-9]+(?:\||&gt;))|&gt;|&amp;/gu;
 
 /**
  * What Slack escaped, as people typed it (NIC-2286): `&`, `<` and `>`. A typed `<@U123>` keeps its
  * `&lt;`, so it is never taken for Slack's own, nor for the name that starts another person's line.
- * A link's label keeps its `&lt;` and `&gt;`, which show where it ends.
+ * Slack's own tokens keep a label's `&lt;` and `&gt;`, which show where it ends.
  */
 function asTyped(text: string): string {
-  return text
-    .replace(TOKEN_OR_ESCAPE, (match) => ({ "&lt;": "<", "&gt;": ">" })[match] ?? match)
-    .replaceAll("&amp;", "&");
+  return text.replace(TOKEN_OR_ESCAPE, (match) => {
+    if (match.startsWith("<")) return match.replace(/&amp;(?!(?:amp|lt|gt);)/g, "&");
+    return { "&lt;": "<", "&gt;": ">" }[match] ?? "&";
+  });
 }
 
 /**

@@ -118,21 +118,6 @@ export function wrap(
 }
 
 /**
- * A web link, a channel or a mention as Slack reads it, or an escape of `&`, `<` or `>` that Slack
- * would show as the character. Not the `&lt;` of a typed `<@U123>`, which the model reads so.
- */
-const TOKEN_OR_ENTITY =
-  /<(?:https?:[^<>|\s]*|#[CG][A-Z0-9]+|@[UW][A-Z0-9]+)(?:\|[^<>]*)?>|&(?=(?:amp|gt);|lt;(?!@[UW][A-Z0-9]+))/g;
-
-/**
- * The text with an escape the model wrote, such as `&lt;` in an answer about HTML, shown as written
- * (NIC-2286). Inside a link or a mention it stays: Slack needs it there.
- */
-function escapeEntities(text: string): string {
-  return text.replace(TOKEN_OR_ENTITY, (match) => (match === "&" ? "&amp;" : match));
-}
-
-/**
  * The text with every link that `decide` doesn't run for one of `labels`, or for the reply's own
  * label, written out as plain text. Every `<` that then opens no allowed token is escaped.
  */
@@ -142,7 +127,7 @@ export function filterLinks(
   context: ReplyContext,
   within: "thread-reply" | "dm",
 ): string {
-  let text = escapeEntities(input);
+  let text = input;
   // A question asked in a DM is answered in that DM, as a thread only the asker reads.
   const { audience, principal } = context;
   const askerOnly =

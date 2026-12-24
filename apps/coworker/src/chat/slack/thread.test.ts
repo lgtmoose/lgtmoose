@@ -144,6 +144,8 @@ describe("createSlackThreadReader", () => {
     ["<@U2> and <https://a.test/?x=1&amp;y=2|R&amp;D>", "<@U2> and <https://a.test/?x=1&y=2|R&D>"],
     ["vector&lt;std::string&gt; &lt;!-- x --&gt;", "vector<std::string> <!-- x -->"],
     ["issues &lt; #850, List&lt;@NonNull T&gt;", "issues < #850, List<@NonNull T>"],
+    ["List&lt;@URL String&gt;", "List<@URL String>"],
+    ["<https://a.test|Show &amp;lt;>", "<https://a.test|Show &amp;lt;>"],
     ["<https://a.test|Map&lt;K&gt;>", "<https://a.test|Map&lt;K&gt;>"],
     // Typed, so not a mention or another person's line.
     ["Hi\n\n&lt;@U2&gt;: yes", "Hi\n\n&lt;@U2>: yes"],

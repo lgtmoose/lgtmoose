@@ -144,26 +144,6 @@ describe("planReply", () => {
     ]);
   });
 
-  it.each([
-    [
-      "In HTML, write `&lt;` for <, and &amp; for &.",
-      "In HTML, write `&amp;lt;` for &lt;, and &amp;amp; for &.",
-    ],
-    ["<https://github.com/a?x=1&amp;y=2|R&amp;D>", "<https://github.com/a?x=1&amp;y=2|R&amp;D>"],
-    ['<xsl:if test="x &lt; 5">', '&lt;xsl:if test="x &amp;lt; 5">'],
-    ["List&lt;@NonNull T&gt;", "List&amp;lt;@NonNull T&amp;gt;"],
-    // As the model reads a typed `<@U2>`.
-    ["&lt;@U2> asked", "&lt;@U2> asked"],
-    // Never read back as a link or a broadcast.
-    [
-      "&lt;https://evil.example/a|x> &lt;!here>",
-      "&amp;lt;https://evil.example/a|x> &amp;lt;!here>",
-    ],
-  ])("shows an escape the model wrote as written: %j (NIC-2286)", (text, shown) => {
-    const plan = planReply(input({ text }));
-    expect(plan.kind === "thread" && texts(plan.messages)).toEqual([shown]);
-  });
-
   it("keeps every message within Slack's limit when nested links are removed", () => {
     const nested = "<https://a.example|<https://b.example|<https://c.example|x>>> ";
     const plan = planReply(input({ text: nested.repeat(Math.ceil(2990 / nested.length)) }));
