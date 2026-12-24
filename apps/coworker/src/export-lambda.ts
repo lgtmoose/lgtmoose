@@ -389,7 +389,7 @@ export function forgetText(
   const accountsLine =
     result.otherAccounts.length === 0
       ? undefined
-      : `• ${result.otherAccounts.map((id) => `<@${id}>`).join(", ")} used their people-list entry too. I left those accounts' held writes and recent tool calls: if one is the same person, forget it too, with \`/coworker forget <user id>\`;`;
+      : `• ${result.otherAccounts.map((id) => `<@${id}>`).join(", ")} used their people-list entry too. I left those accounts' held writes and recent tool calls: if one is the same person, forget it too, with \`/coworker forget <user id>\`, today: tomorrow I may no longer find those tool calls;`;
   const matched =
     result.otherEntries.length > 0 ||
     result.toolCallsDeleted > 0 ||

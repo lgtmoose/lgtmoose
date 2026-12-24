@@ -146,13 +146,12 @@ type Query = Pick<pg.Pool | pg.PoolClient, "query">;
 const PENDING_ACTIONS_OF = "platform = 'slack' and user_id = $1";
 
 /**
- * A person's tool calls: under any of their person ids ($1), except in a run that a run record or a
- * held write says was another Slack account's (their own is $2, NIC-2281).
+ * A person's tool calls: under any of their person ids ($1), except in a run whose record says it was
+ * another Slack account's (their own is $2, NIC-2281). A held write can't tell: it keeps its turn's
+ * id, not its run's.
  */
 const TOOL_CALLS_OF = `person_id = any($1::text[]) and run_id not in (
-  select run_id::text from coworker_runs where person_id = any($1::text[]) and user_id <> $2
-  union select run_id::text from coworker_pending_actions
-    where person_id = any($1::text[]) and user_id <> $2)`;
+  select run_id::text from coworker_runs where person_id = any($1::text[]) and user_id <> $2)`;
 
 /**
  * How a forgotten write ended, as the Writes tab reads it (`outcomeOf` in `admin/writes.ts`): a
@@ -173,8 +172,8 @@ end`;
  * person: their people-list entry's, and any in their run records (a run keeps the person id it
  * was issued for, so while those run records last, a day, this finds calls from before an entry
  * was removed and added again; older calls under an earlier entry id are not found). Calls of
- * another account that used the entry are left out only while a run record or a held write tells
- * whose they are (NIC-2281); older ones can't be told apart, and count as this person's.
+ * another account that used the entry are left out only while a run record tells whose they
+ * are (NIC-2281); older ones can't be told apart, and count as this person's.
  *
  * Not covered: run records and turn jobs, which hold their Slack user id with no content and
  * expire within a day and a week (the daily prune); the export lists neither and forget leaves
