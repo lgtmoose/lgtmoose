@@ -169,6 +169,60 @@ describe("createModel when the provider is busy", () => {
   });
 });
 
+describe("createModel stopped while the provider is busy (NIC-2249)", () => {
+  /** Sends with the real client, whose `fetch` gives `answers` in turn, then never answers. */
+  const stopAfter = async (requests: number, answers: (Response | Error)[]) => {
+    const stop = new AbortController();
+    const logs: unknown[] = [];
+    let sent = 0;
+    const client = new Anthropic({
+      apiKey: "sk-test",
+      fetch: async (_url, init) => {
+        sent += 1;
+        if (sent === requests) setTimeout(() => stop.abort(), 20);
+        const answer = answers.shift();
+        if (answer instanceof Error) throw answer;
+        if (answer !== undefined) return answer;
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+        });
+      },
+    });
+    const model = createModel(client, { model: "m", maxTokens: 100, effort: "low" }, (...log) =>
+      logs.push(log),
+    );
+    const error: unknown = await model
+      .send(request, { signal: stop.signal, onText: () => {} })
+      .catch((failure: unknown) => failure);
+    return { error, logs, sent };
+  };
+  const busy = (status: number, headers: Record<string, string>) =>
+    new Response("{}", { status, headers });
+
+  it.each([429, 529])("reports a %s it was waiting to retry, and logs it", async (status) => {
+    const { error, logs, sent } = await stopAfter(1, [busy(status, { "retry-after": "30" })]);
+    expect(sent).toBe(1);
+    expect(error).toBeInstanceOf(ModelBusyError);
+    expect(error).toHaveProperty("status", status);
+    expect(logs).toEqual([["coworker: the model call stopped while waiting to retry", { status }]]);
+  });
+
+  it("gives no status when an earlier attempt got no answer, as that one may cost", async () => {
+    const lost = new TypeError("fetch failed");
+    const { error, sent } = await stopAfter(2, [lost, busy(429, { "retry-after": "30" })]);
+    expect(sent).toBe(2);
+    expect(error).toBeInstanceOf(ModelBusyError);
+    expect(error).toHaveProperty("status", undefined);
+  });
+
+  it("doesn't once the request was sent again, as that one may cost", async () => {
+    const { error, logs, sent } = await stopAfter(2, [busy(429, { "retry-after-ms": "1" })]);
+    expect(sent).toBe(2);
+    expect(error).not.toBeInstanceOf(ModelBusyError);
+    expect(logs).toEqual([]);
+  });
+});
+
 describe("createClient", () => {
   it("builds an Anthropic client for a key and a Bedrock client for a region", () => {
     expect(createClient({ kind: "anthropic", apiKey: "sk-test" })).toBeInstanceOf(Anthropic);

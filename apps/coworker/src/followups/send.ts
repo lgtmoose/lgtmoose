@@ -10,6 +10,8 @@ export const FOLLOWUP_OFFER =
 const CHANNELS_PER_PASS = 5;
 /** The time a channel may take: three Slack calls of at most ten seconds, and three queries of five. */
 export const CHANNEL_BUDGET_MS = 45_000;
+/** The time one question may take: two Slack calls of at most ten seconds, and two queries of five. */
+export const QUESTION_BUDGET_MS = 30_000;
 
 export interface FollowUpDeps {
   readonly store: Pick<FollowUpStore, "claim" | "announced" | "offer" | "turnOff">;
@@ -24,6 +26,8 @@ export interface FollowUpDeps {
   channelGone(error: unknown): boolean;
   /** The channel's latest messages since `since`. */
   history(channelId: string, since: Date): Promise<readonly ChannelMessage[]>;
+  /** Whether the coworker would take a question from this person, so an offer isn't then refused. */
+  mayAsk(userId: string): Promise<boolean>;
   /** Posts in the channel, or in the thread of the message `threadId`. Resolves when it was posted. */
   post(channelId: string, text: string, threadId?: string): Promise<Date>;
   now(): Date;
@@ -40,7 +44,7 @@ export interface FollowUpResult {
  * One pass of ambient follow-ups (NIC-1982), after the scheduler's routines. In each channel an
  * admin turned them on in, it first tells the channel so and reads nothing. From then on, every half
  * hour, it reads the messages since, and offers on at most one unanswered question, in its thread.
- * An offer is fixed text and calls no model. An offer is recorded before it is posted, so a failed
+ * Someone the coworker would refuse gets no offer (NIC-2253). An offer is fixed text and calls no model. An offer is recorded before it is posted, so a failed
  * post is never tried again. A channel that fails is logged, without any text, and read again at
  * its next turn. In one the bot can't post in, follow-ups are turned off (NIC-1996). Once the
  * month's spend leaves no room for a turn, a pass does nothing (NIC-2211).
@@ -75,6 +79,19 @@ export async function sendFollowUps(deps: FollowUpDeps): Promise<FollowUpResult>
   return result;
 }
 
+/** Whether to offer to this person. One who can't be looked up gets none, and others still may. */
+async function answerable(deps: FollowUpDeps, channelId: string, userId: string): Promise<boolean> {
+  try {
+    return await deps.mayAsk(userId);
+  } catch (error) {
+    console.error("coworker: couldn't look up who asked a question", {
+      channel: channelId,
+      error: error instanceof Error ? error.message : "unknown error",
+    });
+    return false;
+  }
+}
+
 /** Announces follow-ups in a channel, or offers there. Resolves whether it offered. */
 async function checkChannel(
   deps: FollowUpDeps,
@@ -90,7 +107,11 @@ async function checkChannel(
     return false;
   }
   const since = new Date(Math.max(announcedAt.getTime(), now.getTime() - QUESTION_MAX_AGE_MS));
-  for (const messageId of unansweredQuestions(await deps.history(channelId, since), now)) {
+  const questions = unansweredQuestions(await deps.history(channelId, since), now);
+  for (const { messageId, userId } of questions) {
+    if (deps.timeLeft() < QUESTION_BUDGET_MS) return false;
+    // Not recorded, so it takes none of the day's offers (NIC-2253).
+    if (!(await answerable(deps, channelId, userId))) continue;
     if (await deps.store.offer(channelId, messageId, now)) {
       await deps.post(channelId, FOLLOWUP_OFFER, messageId);
       return true;

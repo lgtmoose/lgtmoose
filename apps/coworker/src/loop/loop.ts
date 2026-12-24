@@ -226,10 +226,11 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
       if (partial !== "") texts.push(partial);
       if (hasStatus(error)) unansweredUsd = 0;
       if (input.interrupt.aborted) return outcome({ kind: "interrupted" });
-      if (timeout.aborted) return outcome({ kind: "capped", cap: "time" });
+      // Before the time cap: the time may have run out waiting for a busy provider (NIC-2249).
       if (error instanceof ModelBusyError) {
         return outcome({ kind: "failed", reason: "The model provider is busy.", busy: true });
       }
+      if (timeout.aborted) return outcome({ kind: "capped", cap: "time" });
       return outcome({ kind: "failed", reason: "The model call failed." });
     }
 
@@ -477,7 +478,7 @@ class UsageMeter {
 
 /**
  * What a `ModelPort` throws when the provider is rate-limited or overloaded after its own retries,
- * so the reply can say it is busy rather than broken.
+ * or still is when the turn stops the call between two of them, so the reply can say it is busy rather than broken.
  */
 export class ModelBusyError extends Error {
   override readonly name = "ModelBusyError";

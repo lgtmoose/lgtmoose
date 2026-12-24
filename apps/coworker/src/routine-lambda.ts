@@ -6,8 +6,11 @@ import { z } from "zod";
 import { createActionRuns } from "./approvals/index.js";
 import {
   createSlackCall,
+  createSlackUsers,
   SlackApiError,
+  slackAsker,
   slackChannel,
+  slackProfile,
   type SlackCall,
 } from "./chat/slack/index.js";
 import {
@@ -18,6 +21,7 @@ import {
   type DeployedDeps,
 } from "./deployed.js";
 import { createFollowUpStore, sendFollowUps, type ChannelMessage } from "./followups/index.js";
+import { createPersonStore, resolvePrincipal } from "./identity/index.js";
 import { readMonthSpend, readRoutineSpend } from "./model/index.js";
 import { createChannelPauses, createPauseSwitch } from "./pause/index.js";
 import { createTurnQueue } from "./queue/index.js";
@@ -95,6 +99,8 @@ export function createRoutineHandler(deps: RoutineDeps) {
         readBotToken(await readRequiredSecret(deps, chatArn, "chat secret")),
       );
       const channelOf = slackChannel(slack);
+      const users = createSlackUsers(slack, { maxAgeMs: LOCAL_PASS_MS });
+      const people = createPersonStore(pool);
       const pause = createPauseSwitch(pool);
       const channels = createChannelPauses(pool);
       const queue = createTurnQueue(pool, TURN_QUEUE_OPTIONS);
@@ -155,6 +161,17 @@ export function createRoutineHandler(deps: RoutineDeps) {
               limit: 200,
             });
             return read.messages ?? [];
+          },
+          // As a question is checked: no guest, and only a person on the list (NIC-2253). The
+          // channel isn't shared, so nobody here is from another workspace.
+          mayAsk: async (userId) => {
+            const { account, guest } = await slackAsker(users, userId);
+            if (guest) return false;
+            const source = {
+              profile: slackProfile(users),
+              personByEmail: (email: string) => people.personByEmail(email),
+            };
+            return (await resolvePrincipal(source, account)).ok;
           },
           post: async (channel, text, threadId) => {
             const posted = await slack<{ ts?: unknown }>("chat.postMessage", {

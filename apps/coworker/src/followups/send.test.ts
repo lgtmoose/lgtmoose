@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { ChannelMessage } from "./question.js";
 import {
   CHANNEL_BUDGET_MS,
+  QUESTION_BUDGET_MS,
   FOLLOWUP_OFFER,
   FOLLOWUPS_ANNOUNCEMENT,
   sendFollowUps,
@@ -26,6 +27,8 @@ function setup(
     offered?: string[];
     postFails?: boolean;
     timeLeft?: number;
+    /** People the coworker would refuse. */
+    refused?: string[];
     messages?: ChannelMessage[];
   } = {},
 ) {
@@ -56,6 +59,7 @@ function setup(
       log.push(`read ${channelId} since ${since.toISOString()}`);
       return options.messages ?? [question(second), question(first)];
     },
+    mayAsk: async (userId) => options.refused?.includes(userId) !== true,
     post: async (channelId, text, threadId) => {
       log.push(`post ${channelId} ${threadId ?? "-"} ${text}`);
       if (options.postFails) throw new Error("no Slack in this test");
@@ -95,6 +99,33 @@ describe("sendFollowUps (NIC-1982)", () => {
     const { deps, log } = setup({ offered: [first] });
     await sendFollowUps(deps);
     expect(log).toEqual([read, `post C1 ${second} ${FOLLOWUP_OFFER}`]);
+  });
+
+  it("passes over a person the coworker would refuse, and uses no offer on them (NIC-2253)", async () => {
+    const messages = [{ ...question(first), user: "U-guest" }, question(second)];
+    const { deps, log, offered } = setup({ refused: ["U-guest"], messages });
+    expect(await sendFollowUps(deps)).toEqual({ checked: 1, offered: 1, failed: 0 });
+    expect(log).toEqual([read, `post C1 ${second} ${FOLLOWUP_OFFER}`]);
+    expect([...offered]).toEqual([second]);
+  });
+
+  it("goes on to the next question when an author can't be looked up (NIC-2253)", async () => {
+    const messages = [{ ...question(first), user: "U-lost" }, question(second)];
+    const { deps, offered } = setup({ messages });
+    const mayAsk = async (userId: string) => {
+      if (userId === "U-lost") throw new Error("no Slack in this test");
+      return true;
+    };
+    expect(await sendFollowUps({ ...deps, mayAsk })).toMatchObject({ offered: 1, failed: 0 });
+    expect([...offered]).toEqual([second]);
+  });
+
+  it("looks at no question once too little time is left for one (NIC-2253)", async () => {
+    const { deps, offered } = setup();
+    const left = [CHANNEL_BUDGET_MS, QUESTION_BUDGET_MS - 1];
+    const slow = { ...deps, timeLeft: () => left.shift() ?? 0 };
+    expect(await sendFollowUps(slow)).toEqual({ checked: 1, offered: 0, failed: 0 });
+    expect([...offered]).toEqual([]);
   });
 
   it.each([
