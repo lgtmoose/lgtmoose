@@ -149,7 +149,7 @@ export function createSlackThreadReader(
         opening.length === 0 ? [] : [{ role: "user", content: opening.join("\n\n") }];
       for (const { message, side } of kept) {
         const text = cut(
-          typeof message.text === "string" ? asTyped(message.text) : "",
+          textOf(message, side),
           message === last ? options.maxQuestionChars : options.maxMessageChars,
         );
         const line =
@@ -252,12 +252,18 @@ function forwardNote(message: SlackMessage): string {
     : "";
 }
 
-/**
- * Slack's own token (it escapes every `<` people type), or one escape. Not the `&lt;` of a typed
- * mention, also with spaces or characters that show as nothing before its `@`.
- */
-const TOKEN_OR_ESCAPE =
-  /<[^<>]*>|&lt;(?![\s\p{C}\p{Default_Ignorable_Code_Point}\u2800]*@[UW][A-Z0-9]+(?:\||&gt;))|&gt;|&amp;/gu;
+/** A message's text: what people typed as typed, and the coworker's own as it wrote it. */
+function textOf(message: SlackMessage, side: "user" | "assistant"): string {
+  if (typeof message.text !== "string") return "";
+  return side === "user" ? asTyped(message.text) : message.text;
+}
+
+/** What shows as nothing, or as a space. */
+const BLANK = "\\s\\p{C}\\p{Default_Ignorable_Code_Point}\\u2800";
+/** What follows the escaped `<` of a typed mention, wherever it holds blanks. */
+const TYPED_MENTION = `[${BLANK}]*@[${BLANK}]*[UW][A-Z0-9${BLANK}]+(?:\\||&gt;)`;
+/** Slack's own token (it escapes every `<` people type), or one escape, but not a typed mention's. */
+const TOKEN_OR_ESCAPE = new RegExp(`<[^<>]*>|&lt;(?!${TYPED_MENTION})|&gt;|&amp;`, "gu");
 
 /**
  * What Slack escaped, as people typed it (NIC-2286): `&`, `<` and `>`. A typed `<@U123>` keeps its
