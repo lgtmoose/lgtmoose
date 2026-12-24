@@ -12,6 +12,7 @@ import {
 import {
   isMoneyOrSecurity,
   plainLine,
+  SEVERITIES,
   type Finding,
   type FindingBlocker,
   type FindingPlace,
@@ -489,6 +490,9 @@ const decidedSchema = z.object({
   summary: z.string(),
 });
 
+/** How much each decision holds a merge, for a retry never to loosen what its review said. */
+const STRICTNESS = { approve: 0, comment: 1, request_changes: 2, skipped: 3 };
+
 /** A finding raised again as more severe that's still to be told so in its thread (NIC-2120). */
 const escalationReplySchema = z.object({
   findingId: z.string(),
@@ -538,9 +542,9 @@ interface PostProgress {
   /** Dismissing our earlier approvals was tried, for a run that leaves it to a person (NIC-2000). */
   approvalsDismissed?: boolean;
   /**
-   * What it decided, saved with its review: a retry once the PR's head has moved can't decide
-   * again, and still owes the commit its result (NIC-2099). Missing in progress saved before it
-   * was kept.
+   * What it decided, saved with its review: a retry goes by it, also once the PR's head has moved
+   * (NIC-2099) or GitHub's threads read differently (NIC-2294). Missing in progress saved before
+   * it was kept.
    */
   decided?: z.infer<typeof decidedSchema>;
   /**
@@ -2621,6 +2625,18 @@ async function postRun(
         ),
       ),
     });
+    // Whether one of them may be resolved after all: no thread was read, or its own is among those
+    // a partial read left out (NIC-2295).
+    const readThreads = new Set((threads ?? []).map((thread) => thread.firstCommentId));
+    let threadsUnread: "all" | "some" | undefined;
+    if (threads === undefined) {
+      threadsUnread = "all";
+    } else if (
+      threads.partial === true &&
+      others.some((other) => !readThreads.has(other.commentId))
+    ) {
+      threadsUnread = "some";
+    }
     // Threads of findings closed as fixed after a reply don't stand for them: the reviewer raising
     // one again is a new finding, which reopens it.
     const fixedThreads = new Set((await deps.findings.fixedCommentIds?.(run.pullRequestId)) ?? []);
@@ -2744,7 +2760,7 @@ async function postRun(
           severity: record.severity,
         })),
         others,
-        ...(threads === undefined ? { threadsUnread: true } : {}),
+        ...(threadsUnread === undefined ? {} : { threadsUnread }),
         // One this run closes as fixed no longer counts.
         heldResolutions: [...heldResolutions].filter((id) => !closing.has(id)).length,
         ...(github.appId === undefined ? {} : { ourAppId: github.appId }),
@@ -3104,11 +3120,26 @@ async function postRun(
     }
   }
   const { decision } = report;
-  // The PR's head moved since this run's review: what the review said goes on the record, and its
-  // result on the commit's check run (NIC-2099), whatever has changed since. Not its result when
-  // the fixes it counted weren't closed, just above: the check run then says `action_required`.
-  const reviewSaid = decision.outcome === "skipped" ? progress.decided : undefined;
-  const decidedThen = fixesDropped ? undefined : reviewSaid;
+  // This run's review is out: what it said goes on the record, and its result on the commit's check
+  // run, whatever has changed since: the PR's head moved (NIC-2099), or the threads read
+  // differently (NIC-2294). Not its result when the fixes it counted weren't closed, just above:
+  // this attempt's decision then stands, unless it's the more lenient one.
+  const reviewSaid = postedEarlier ? progress.decided : undefined;
+  const decidedThen =
+    fixesDropped &&
+    reviewSaid !== undefined &&
+    STRICTNESS[decision.outcome] >= STRICTNESS[reviewSaid.outcome]
+      ? undefined
+      : reviewSaid;
+  // The summary comment and the label go by it too, except once the head has moved.
+  const saidHere = decision.outcome === "skipped" ? undefined : decidedThen;
+  const standingLabel = saidHere === undefined ? decision.label : progress.decisionLabel;
+  // How many other reviewers' comments the decision that stands counted: this attempt's count when
+  // both counted the same findings, else unknown here, and what an earlier attempt recorded stays.
+  const sameCounts = SEVERITIES.every(
+    (severity) =>
+      decidedThen === undefined || decidedThen.counts[severity] === decision.counts[severity],
+  );
   const { outcome, counts: decidedCounts, holds } = decidedThen ?? decision;
   const { event, held } = reviewSaid ?? { event: decision.event, held: report.held };
   const fresh = report.inline.length + report.body.length;
@@ -3186,7 +3217,7 @@ async function postRun(
       headSha: pr.headSha,
       // The label it set, or meant to: the reconciler re-syncs a label that didn't take. None
       // (the decision was skipped) leaves the recorded one as it is, like the label itself.
-      statusLabel: decision.label,
+      statusLabel: standingLabel,
       summaryCommentId: progress.summaryCommentId ?? run.summaryCommentId,
       // The review it posted; a quiet run leaves the PR's last review as it is.
       review: quiet
@@ -3202,7 +3233,7 @@ async function postRun(
       // What it decided (NIC-1145), recorded even when quiet: the dashboard and the CLI show it.
       // A skipped decision is recorded as `skipped`, which they never show as one.
       decision: { outcome, counts: decidedCounts, holds },
-      others: report.others,
+      ...(sameCounts ? { others: report.others } : {}),
     });
   /**
    * Records the run's findings once its review is out (or skipped as quiet): outdated first (a
@@ -3346,7 +3377,7 @@ async function postRun(
     if (decision.holds.includes("human_approval_required")) title = WAITING_FOR_PERSON_TITLE;
     return `${title}: ${openFindingsText(report.openCounts)}`;
   };
-  /** What this attempt decided, for a retry once the head has moved. */
+  /** What this attempt decided, for a retry once its review is out. */
   const decidedNow = (): NonNullable<PostProgress["decided"]> => ({
     outcome: decision.outcome,
     event: decision.event,
@@ -3733,7 +3764,12 @@ async function postRun(
   try {
     // The fixes the review counted stay open: should this attempt die too, the failure path
     // mustn't pass the commit on what the review said (NIC-2106).
-    if (fixesDropped && progress.decided !== undefined && decision.conclusion !== undefined) {
+    if (
+      fixesDropped &&
+      decidedThen === undefined &&
+      progress.decided !== undefined &&
+      decision.conclusion !== undefined
+    ) {
       const { conclusion } = decision;
       const { summary } = report;
       progress.decided = { ...progress.decided, conclusion, title: checkTitle(), summary };
@@ -3781,6 +3817,7 @@ async function postRun(
         deps.log("the PR's review already says this; not posting another", { runId });
         progress.quiet = true;
         progress.decided = decidedNow();
+        if (decision.label !== undefined) progress.decisionLabel = decision.label;
       } else if (coveredBy === undefined) {
         // Saved with it, for a retry that finds the review by its marker.
         progress.owesDismissal = clearsChangesRequested(decision);
@@ -3919,10 +3956,10 @@ async function postRun(
     // The summary comment and the label are the PR's: once a run for a later event has
     // posted they're its, and this one leaves them alone. Checked right before each write.
     if (!progress.summary && !(await deps.runs.newerRunPosted(run))) {
-      await writeSummary(report.summary);
+      await writeSummary(saidHere?.summary ?? report.summary);
     }
-    if (decision.label !== undefined && !progress.label && !(await deps.runs.newerRunPosted(run))) {
-      await writeLabel(decision.label);
+    if (standingLabel !== undefined && !progress.label && !(await deps.runs.newerRunPosted(run))) {
+      await writeLabel(standingLabel);
     }
     await writeEscalations();
     await writeRechecks();

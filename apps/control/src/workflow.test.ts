@@ -367,7 +367,13 @@ function memoryRuns(): RunStore & {
     async succeedRun(id, result) {
       const run = runs.get(id);
       if (!run) return;
-      Object.assign(run, { status: "succeeded", result, finishedAt: tick() });
+      // Left out, the count recorded before stays, as in the drizzle store.
+      const others = result.others ?? run.result?.others;
+      Object.assign(run, {
+        status: "succeeded",
+        result: { ...result, ...(others === undefined ? {} : { others }) },
+        finishedAt: tick(),
+      });
       // A shadow run's review was never on GitHub (NIC-1141): changed only with a review, as the
       // drizzle store does.
       if (result.review !== undefined) {
@@ -7488,6 +7494,143 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       expect(summaryOf(h, prepared.runId)).toBeDefined();
       expect(summaryOf(h, prepared.runId)).not.toContain(NOTE);
     });
+
+    // NIC-2295: what a first run that counts the comment says of it, and whether it's a miss.
+    const partly = (...threads: ReviewThread[]) =>
+      Object.assign(threads, { partial: true as const });
+    const open9 = { resolved: false, firstCommentId: 9, id: "PRRT_9" };
+    it.each([
+      { read: "no thread", threads: unread, note: NOTE, missed: false },
+      {
+        read: "only another thread",
+        threads: () => partly({ resolved: true, firstCommentId: 8, id: "PRRT_8" }),
+        note: "_Not all of GitHub's review threads could be read",
+        missed: false,
+      },
+      // Its own thread is open: nothing about it is in doubt.
+      { read: "its thread, not all", threads: () => partly(open9), note: undefined, missed: true },
+      { read: "every thread", threads: () => [open9], note: undefined, missed: true },
+    ])("with $read read, writes misses: $missed", async ({ threads, note, missed }) => {
+      const setup: Setup = { comments: () => [critical] };
+      const { h } = rechecking(setup);
+      setup.threads = threads;
+      h.deps.shadow = true;
+      const { prepared, posted } = await run(h, 1);
+      expect(posted).toMatchObject({ event: "REQUEST_CHANGES" });
+      const summary = summaryOf(h, prepared.runId);
+      if (note === undefined) expect(summary).not.toContain("review threads could");
+      else expect(summary).toContain(note);
+      expect(h.objects.has(runKeys(prepared.runId).misses)).toBe(missed);
+    });
+
+    // NIC-2294: the first attempt and its retry read the threads differently.
+    describe("by only one of a run's two attempts", () => {
+      const resolved = () => [{ resolved: true, firstCommentId: 9, id: "PRRT_9" }];
+
+      /** A shadow run whose first attempt fails at `at`, once, reading `first` as its threads. */
+      async function failedOnce(at: "submitReview" | "completeCheckRun", first: Setup["threads"]) {
+        const setup: Setup = { comments: () => [critical] };
+        const { h } = rechecking(setup);
+        h.deps.shadow = true;
+        let failing = true;
+        const github = h.deps.github.bind(h.deps);
+        h.deps.github = async (installationId) => {
+          const real = await github(installationId);
+          return {
+            ...real,
+            poster: (id, pull) => {
+              const poster = real.poster(id, pull);
+              if (!failing) return poster;
+              return Object.assign(poster, {
+                [at]: async () => {
+                  throw new Error("GitHub 502");
+                },
+              });
+            },
+          };
+        };
+        Object.assign(setup, { threads: first });
+        await expect(run(h, 1)).rejects.toThrow("GitHub 502");
+        failing = false;
+        const retry = async (threads: Setup["threads"]) => {
+          Object.assign(setup, { threads });
+          const posted = await post(h.deps, RUN_ID, offEcs("a2"));
+          const [check] = shadowRecords(h.objects, "check-run");
+          return { posted, check, result: h.runs.runs.get(RUN_ID)?.result };
+        };
+        return { h, retry };
+      }
+
+      it("keeps the approval it posted when the retry can't read them", async () => {
+        const { h, retry } = await failedOnce("completeCheckRun", resolved);
+        const { posted, check, result } = await retry(unread);
+        expect(posted).toMatchObject({ event: "APPROVE", posted: true });
+        expect(check).toMatchObject({ conclusion: "success" });
+        expect(result).toMatchObject({
+          review: { event: "APPROVE" },
+          decision: { outcome: "approve", counts: { blocking: 0 } },
+          others: 0,
+          statusLabel: "Approved",
+        });
+        expect(summaryOf(h, RUN_ID)).not.toContain("Raised by other");
+        expect(JSON.parse(h.objects.get(runKeys(RUN_ID).posted) ?? "{}")).toMatchObject({
+          labelTarget: "Approved",
+        });
+      });
+
+      it("keeps the hold it posted when the retry reads them resolved", async () => {
+        const { h, retry } = await failedOnce("completeCheckRun", unread);
+        const { posted, check, result } = await retry(resolved);
+        expect(posted).toMatchObject({ event: "REQUEST_CHANGES", posted: true });
+        expect(check).toMatchObject({ conclusion: "failure" });
+        expect(result).toMatchObject({
+          review: { event: "REQUEST_CHANGES" },
+          decision: { outcome: "request_changes", counts: { blocking: 1 } },
+          others: 1,
+        });
+        expect(result?.statusLabel).not.toBe("Approved");
+        expect(summaryOf(h, RUN_ID)).toContain(NOTE);
+      });
+
+      it.each([
+        { was: "a hold", first: unread, next: resolved, event: "APPROVE", others: 0 },
+        { was: "an approval", first: resolved, next: unread, event: "REQUEST_CHANGES", others: 1 },
+      ])("decides again when $was wasn't posted", async ({ first, next, event, others }) => {
+        const { retry } = await failedOnce("submitReview", first);
+        const { posted, result } = await retry(next);
+        expect(posted).toMatchObject({ event, posted: true });
+        expect(result).toMatchObject({ review: { event }, others });
+      });
+
+      it("keeps the hold when the PR closed before the recheck's fix was applied", async () => {
+        const setup: Setup = {};
+        const { h } = rechecking(setup);
+        await run(h, 1, [finding({ severity: "should_fix" })]);
+        await fixElsewhere();
+        Object.assign(setup, { comments: () => [critical], threads: unread });
+        const second = runId(1);
+        const createText = h.deps.store.createText.bind(h.deps.store);
+        let failing = true;
+        h.deps.store.createText = async (key, body) => {
+          if (failing && key === runKeys(second).rechecks) throw new Error("the store went away");
+          return createText(key, body);
+        };
+        const fixed = [{ id: "F1", confirmed: false, reason: "src/checkout.ts adds the item." }];
+        await expect(run(h, 2, [], fixed)).rejects.toThrow("went away");
+        failing = false;
+        Object.assign(setup, { state: "closed", threads: resolved });
+        await post(h.deps, second, offEcs("a2"));
+        expect(h.logs).toContain("recheck's fixes not closed: the run no longer counts");
+        expect(h.runs.runs.get(second)?.result).toMatchObject({
+          review: { event: "REQUEST_CHANGES" },
+          decision: { outcome: "request_changes" },
+          others: 1,
+        });
+        expect(shadowRecords(h.objects, "check-run").at(-1)).toMatchObject({
+          conclusion: "failure",
+        });
+      });
+    });
   });
 
   // A stacked PR's diff gains its parent's lines once the parent is squash-merged (NIC-2319).
@@ -7611,6 +7754,23 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       expect(saved).toContain("Raised by other");
       setThread(setup, true);
       expect((await run(h, 3, [], undefined, asked)).posted).toMatchObject({ event: "APPROVE" });
+    });
+
+    it("sets its label on a retry when it posted no review (NIC-2294)", async () => {
+      const { h } = counting();
+      await run(h, 1);
+      const markOutdated = h.findings.markOutdated.bind(h.findings);
+      h.findings.markOutdated = async () => {
+        throw new Error("the database went away");
+      };
+      await expect(run(h, 2, [], undefined, asked)).rejects.toThrow("went away");
+      h.findings.markOutdated = markOutdated;
+      const label = h.runs.pr.statusLabel;
+      expect(label).toBeDefined();
+      const second = runId(1);
+      expect(await post(h.deps, second, offEcs("a2"))).toMatchObject({ reviewed: false });
+      const saved: unknown = JSON.parse(h.objects.get(runKeys(second).posted) ?? "{}");
+      expect(saved).toMatchObject({ quiet: true, labelTarget: label });
     });
 
     it("keeps holding when the threads can't be read, and decides when they can", async () => {
