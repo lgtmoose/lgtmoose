@@ -322,7 +322,7 @@ describe("a person's export and forget (NIC-1698)", () => {
         channel: "U0ADMIN",
         text: forgetText("U0ANA", {
           personRemoved: true,
-          earlierEntriesRemoved: 0,
+          otherEntries: [],
           toolCallsDeleted: 0,
           spendRowsBlanked: 0,
           privacyNoticeDeleted: false,
@@ -367,7 +367,7 @@ describe("a person's export and forget (NIC-1698)", () => {
           "U0GONE",
           {
             personRemoved: false,
-            earlierEntriesRemoved: 0,
+            otherEntries: [],
             toolCallsDeleted: 0,
             spendRowsBlanked: 2,
             privacyNoticeDeleted: true,
@@ -394,7 +394,7 @@ describe("a person's export and forget (NIC-1698)", () => {
         "U0GONE",
         {
           personRemoved: false,
-          earlierEntriesRemoved: 0,
+          otherEntries: [],
           toolCallsDeleted: 0,
           spendRowsBlanked: 2,
           privacyNoticeDeleted: true,
@@ -416,7 +416,7 @@ describe("a person's export and forget (NIC-1698)", () => {
         "U0GONE",
         {
           personRemoved: false,
-          earlierEntriesRemoved: 0,
+          otherEntries: [],
           toolCallsDeleted: 0,
           spendRowsBlanked: 0,
           privacyNoticeDeleted: false,
@@ -444,7 +444,7 @@ describe("a person's export and forget (NIC-1698)", () => {
   it("says Slack won't show the user, not that it doesn't know the id (NIC-1805)", () => {
     const kept = {
       personRemoved: false,
-      earlierEntriesRemoved: 0,
+      otherEntries: [],
       toolCallsDeleted: 1,
       spendRowsBlanked: 0,
       privacyNoticeDeleted: false,
@@ -566,7 +566,7 @@ describe("a person's export and forget (NIC-1698)", () => {
   it("says what forget did, and what it leaves", () => {
     const text = forgetText("U0ANA", {
       personRemoved: false,
-      earlierEntriesRemoved: 0,
+      otherEntries: [],
       toolCallsDeleted: 1,
       spendRowsBlanked: 2,
       privacyNoticeDeleted: true,
@@ -580,7 +580,7 @@ describe("a person's export and forget (NIC-1698)", () => {
         "U0ANA",
         {
           personRemoved: false,
-          earlierEntriesRemoved: 0,
+          otherEntries: [],
           toolCallsDeleted: 0,
           spendRowsBlanked: 0,
           privacyNoticeDeleted: false,
@@ -591,14 +591,14 @@ describe("a person's export and forget (NIC-1698)", () => {
         "no-email",
       ),
     ).toContain(
-      "Slack shows no confirmed email for them, so I couldn't check the people list by email, and could find an entry, and tool calls under it, only through their sign-ins, held writes and run records: if they have an entry, remove it with `/coworker people remove <email>`, and the audit log's retention (`coworker.auditRetentionDays`) deletes any calls left under it;",
+      "Slack shows no confirmed email for them, so I couldn't check the people list, and could find tool calls under their entry, or an earlier one, only through run records the daily prune hasn't deleted yet: if they have an entry, remove it with `/coworker people remove <email>`, and the audit log's retention (`coworker.auditRetentionDays`) deletes any calls left under either;",
     );
     expect(
       forgetText(
         "U0GONE",
         {
           personRemoved: false,
-          earlierEntriesRemoved: 0,
+          otherEntries: [],
           toolCallsDeleted: 1,
           spendRowsBlanked: 0,
           privacyNoticeDeleted: false,
@@ -618,10 +618,10 @@ describe("a person's export and forget (NIC-1698)", () => {
     );
   });
 
-  it("says when it removed an entry under another email, and what an export may lack (NIC-2263)", () => {
+  it("names an entry under another email, or says one may be left (NIC-2263)", () => {
     const result = {
       personRemoved: true,
-      earlierEntriesRemoved: 1,
+      otherEntries: ["ana@old.example.com"],
       toolCallsDeleted: 0,
       spendRowsBlanked: 0,
       privacyNoticeDeleted: false,
@@ -629,28 +629,21 @@ describe("a person's export and forget (NIC-1698)", () => {
       pendingActionsDeleted: 0,
       routinesDeleted: 0,
     };
-    const text = forgetText("U0ANA", result);
-    expect(text).toContain(
-      "• removed a people-list entry that only their sign-ins, held writes or run records name;",
-    );
-    expect(text).toContain(
-      "If their email changed, an entry under an earlier one may still be there",
-    );
-    expect(forgetText("U0ANA", { ...result, earlierEntriesRemoved: 0 })).not.toContain(
-      "run records name",
-    );
     for (const lookup of ["email", "no-email", "unknown", "not-visible"] as const) {
       expect(forgetText("U0ANA", { ...result, personRemoved: false }, lookup)).toContain(
-        "if they have another entry",
+        "also used the people list under ana@old.example.com, which I left: unless someone else has",
       );
     }
-    expect(exportCaveat({ person: null })).toContain("I found no people-list entry");
+    expect(forgetText("U0ANA", { ...result, otherEntries: [] })).toContain(
+      "if their email changed, an entry under an earlier one may still be there",
+    );
+    expect(exportCaveat({ person: null, otherEntries: [] })).toContain("no people-list entry");
   });
 
   it("says when forget deleted sign-ins to custom sources, and only then (NIC-1871)", () => {
     const nothing = {
       personRemoved: false,
-      earlierEntriesRemoved: 0,
+      otherEntries: [],
       toolCallsDeleted: 0,
       spendRowsBlanked: 0,
       privacyNoticeDeleted: false,
@@ -674,7 +667,7 @@ describe("a person's export and forget (NIC-1698)", () => {
   it("says when forget deleted held writes, and only then (NIC-1890)", () => {
     const nothing = {
       personRemoved: false,
-      earlierEntriesRemoved: 0,
+      otherEntries: [],
       toolCallsDeleted: 0,
       spendRowsBlanked: 0,
       privacyNoticeDeleted: false,
@@ -695,7 +688,7 @@ describe("a person's export and forget (NIC-1698)", () => {
   it("says when forget deleted routines, and only then (NIC-1972)", () => {
     const nothing = {
       personRemoved: false,
-      earlierEntriesRemoved: 0,
+      otherEntries: [],
       toolCallsDeleted: 0,
       spendRowsBlanked: 0,
       privacyNoticeDeleted: false,

@@ -2,4 +2,4 @@
 "lgtmoose": patch
 ---
 
-`/coworker forget` and `/coworker export` now also find someone's people-list entry from before their email changed, and say what they may have missed.
+`/coworker forget` and `/coworker export` now name any other people-list entry that the person's Slack account used, such as one from before their email changed, so an admin can remove it.
