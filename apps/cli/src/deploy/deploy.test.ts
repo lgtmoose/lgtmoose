@@ -457,8 +457,9 @@ describe("lgtmoose deploy", () => {
       expect(result.all).toContain(
         `${STACK_NAMES.coworker} is ${coworkerStatus}, so CloudFormation can't update it, and it still holds the coworker's database coworker-db-1`,
       );
-      expect(result.all).toContain("Deleting a leftover coworker stack by hand");
-      expect(result.all).toContain("the coworker starts with an empty database, unless you");
+      expect(result.all).toContain(
+        "Deleting a leftover coworker stack by hand, from its first step",
+      );
       expect(h.calls).toEqual([]);
     }
     // The CDK can replace one with no protected database, and one CloudFormation can update deploys.
