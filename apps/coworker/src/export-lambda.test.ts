@@ -186,6 +186,8 @@ describe("createExportHandler (NIC-1635)", () => {
 function personDeps(
   options: {
     unconfirmed?: boolean;
+    /** `slack.botUserId` in the chat secret; UBOT unless given. */
+    botUserId?: string;
     /** The person's workspace; the bot's is T1. */
     teamId?: string;
     fail?: boolean;
@@ -254,7 +256,9 @@ function personDeps(
     readSecret: async (arn) =>
       arn === "arn:db"
         ? JSON.stringify({ host: "db", port: 5432, username: "u", password: "p" })
-        : JSON.stringify({ slack: { botToken: "xoxb-secret-value", botUserId: "UBOT" } }),
+        : JSON.stringify({
+            slack: { botToken: "xoxb-secret-value", botUserId: options.botUserId ?? "UBOT" },
+          }),
     makePool: () =>
       ({
         on: () => undefined,
@@ -408,6 +412,19 @@ describe("a person's export and forget (NIC-1698)", () => {
     expect(lookups(exported.statements)).toEqual([]);
     expect(JSON.parse(exported.uploads[0] ?? "")).toMatchObject({ person: null });
   });
+
+  it.each(["", "B0BOT"])(
+    "still forgets by user id when the secret's bot user id is %j (NIC-2357)",
+    async (botUserId) => {
+      const { all, calls, statements } = personDeps({ botUserId, kept: true });
+      await expect(
+        createExportHandler(all)(event(person("person-forget", "U0ADMIN", "U0ANA"))),
+      ).resolves.toEqual(["sent"]);
+      expect(calls.filter((call) => call.method === "users.info")).toHaveLength(1);
+      expect(statements.at(-1)?.text.trim()).toBe("commit");
+      expect(vi.mocked(console.warn).mock.calls.at(-1)?.[1]).toMatchObject({ lookup: "outside" });
+    },
+  );
 
   it("forgets a user id Slack won't show (user_not_visible) by the id alone, and says Slack won't show them, but doesn't export it (NIC-1762, NIC-1805)", async () => {
     const forgot = personDeps({ unknown: true, unknownCode: "user_not_visible", kept: true });

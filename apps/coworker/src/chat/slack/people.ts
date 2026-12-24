@@ -137,6 +137,8 @@ export async function homeEmail(
   user: SlackUser | undefined,
 ): Promise<string | undefined> {
   if (user === undefined || user.isBot || !user.emailConfirmed) return undefined;
+  // Missing, or a bot id (`B…`) or app id (NIC-2339), which names no workspace.
+  if (!SLACK_SUBJECT.test(botUserId)) return undefined;
   let home;
   try {
     home = await slackHome(users, botUserId);
