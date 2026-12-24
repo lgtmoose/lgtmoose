@@ -171,6 +171,8 @@ export interface ConversationGitHub {
    * is invalid. Optional: without it, nobody.
    */
   declineBlockingBy?(repo: string, sha: string): Promise<readonly string[]>;
+  /** The merge base of a base commit and a head (NIC-2363). Optional: without it, any is another. */
+  mergeBase?(repo: string, baseSha: string, headSha: string): Promise<string>;
   /**
    * Named checks in `.lgtmoose.yaml` at commit `sha` (the PR's base, NIC-1241). Throws a
    * `ConfigError` when the config there is invalid. Optional: without it, an override can't be
@@ -291,6 +293,15 @@ export interface ConversationStore {
    * a head with a decision made in it (`othersCountedAt`). Optional: without it, never.
    */
   othersCounted?(repo: string, number: number, headSha: string, shadow: boolean): Promise<boolean>;
+  /**
+   * The PR's latest posted review at `headSha` and the base it had then (NIC-2363), when that was
+   * kept (`reviewedBaseAt`). Optional: without it, a changed base isn't looked for.
+   */
+  reviewedBase?(
+    repo: string,
+    number: number,
+    headSha: string,
+  ): Promise<{ baseSha: string } | undefined>;
   /** Our finding whose inline comment is `commentId`. */
   findingByComment(
     repo: string,
@@ -768,7 +779,10 @@ async function reviewCommand(context: Context, full: boolean): Promise<Outcome> 
   const { repo, prNumber } = context.job;
   // A reviewed head with findings marked fixed since: only those claims are rechecked (NIC-1206).
   let claimsOnly = false;
-  if (!full && (await store.reviewedHead(repo, prNumber, pull.headSha))) {
+  // Or its diff changed with the PR's base since (NIC-2363): it's reviewed again.
+  const reviewed = !full && (await store.reviewedHead(repo, prNumber, pull.headSha));
+  const baseChanged = reviewed && (await diffChanged(context, pull));
+  if (reviewed && !baseChanged) {
     claimsOnly =
       (await store.pendingFixClaims?.(
         repo,
@@ -805,10 +819,39 @@ async function reviewCommand(context: Context, full: boolean): Promise<Outcome> 
     {
       full,
       ...(claimsOnly ? { claimsOnly } : {}),
+      ...(baseChanged ? { baseChanged } : {}),
       ...(context.commentId === undefined ? {} : { commentId: context.commentId }),
     },
   );
   return { ok: true };
+}
+
+/**
+ * Whether the reviewed head's diff changed with the PR's base since its review (NIC-2363). False
+ * when the review's base wasn't kept. When the two can't be compared, it counts as changed: the
+ * run's prepare step compares them again.
+ */
+async function diffChanged(
+  context: Context,
+  pull: { headSha: string; baseSha?: string },
+): Promise<boolean> {
+  const { deps, github, job } = context;
+  const reviewed = await deps.store.reviewedBase?.(job.repo, job.prNumber, pull.headSha);
+  const now = pull.baseSha;
+  if (reviewed === undefined || now === undefined || reviewed.baseSha === now) return false;
+  if (github.mergeBase === undefined) return true;
+  try {
+    const [before, after] = await Promise.all([
+      github.mergeBase(job.repo, reviewed.baseSha, pull.headSha),
+      github.mergeBase(job.repo, now, pull.headSha),
+    ]);
+    return before !== after;
+  } catch (error) {
+    deps.log("the diff can't be compared with the review's: taken as changed", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return true;
+  }
 }
 
 /**
@@ -851,7 +894,13 @@ async function queueRequestedReview(
   headSha: string,
   actor: string,
   sourceKey: string,
-  options: { full: boolean; claimsOnly?: boolean; override?: true; commentId?: number },
+  options: {
+    full: boolean;
+    claimsOnly?: boolean;
+    baseChanged?: boolean;
+    override?: true;
+    commentId?: number;
+  },
 ): Promise<void> {
   const now = deps.now?.() ?? new Date();
   // Its own ID: a `review` in the same comment as an `override` is a request of its own.
@@ -860,6 +909,7 @@ async function queueRequestedReview(
     kind: "pr_updated",
     requested: options.full ? "full_review" : "review",
     ...(options.claimsOnly === true ? { claimsOnly: true as const } : {}),
+    ...(options.baseChanged === true ? { baseChanged: true as const } : {}),
     ...(options.override === true ? { overrideDecision: true as const } : {}),
     // A redelivery dedupes on the queue and in the dispatcher.
     deliveryId: `command-${sourceKey}-${options.full ? "full" : command}`,

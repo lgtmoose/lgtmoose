@@ -467,6 +467,10 @@ describe("drizzleConversationStore", () => {
       .values({ pullRequestId: id, headSha: "h1", kind: "first", status: "succeeded" });
     expect(await store.reviewedHead("Acme/Shop", 44, "h1")).toBe(true);
     expect(await store.reviewedHead("Acme/Shop", 44, "h2")).toBe(false);
+    // And on which base, once that was kept (NIC-2363).
+    expect(await store.reviewedBase?.("Acme/Shop", 44, "h1")).toBeUndefined();
+    await db.update(reviewRuns).set({ baseSha: "b1" }).where(eq(reviewRuns.pullRequestId, id));
+    expect(await store.reviewedBase?.("Acme/Shop", 44, "h1")).toMatchObject({ baseSha: "b1" });
   });
 
   // NIC-1206: a `review` of a reviewed head rechecks the claims no recheck has checked there.

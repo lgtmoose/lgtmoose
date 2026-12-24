@@ -855,6 +855,14 @@ async function planRun(
   return { action: "duplicate", name: retry, stopped: [] };
 }
 
+/**
+ * Whether the job stops the runs reviewing its head: a base change does. A `review` someone asked
+ * for after one (NIC-2363) waits behind them, like any other: they may be the new base's.
+ */
+function replacesReviews(job: Pick<StartJob, "baseChanged" | "requested">): boolean {
+  return job.baseChanged === true && job.requested === undefined;
+}
+
 /** Whether the job's head was reviewed, or a run for it is going (NIC-2363). */
 async function hasReview(deps: DispatchDeps, job: StartJob): Promise<boolean> {
   if (await deps.store.reviewed(job.repo, job.prNumber, job.headSha)) return true;
@@ -1111,9 +1119,10 @@ async function fullReview(
     conversation && runningOthers.length > 0 && (await pastPreparing(deps, runningOthers));
   // A base change (NIC-2363) stops every one that reviews: it may read the diff from before. It
   // carries on what they were asked for, and what's queued for the head.
-  const based = job.baseChanged === true;
+  const based = replacesReviews(job);
   const { blocked, pushes, alongside, running } =
     based ||
+    job.baseChanged === true ||
     job.requested === "full_review" ||
     job.fullForApproval === true ||
     job.claimsOnly === true
@@ -1220,7 +1229,7 @@ async function takeable(
     sameHead.map((execution) => deps.executions.status(execution.executionArn)),
   );
   const running = sameHead.filter((_, index) => statuses[index] === "RUNNING");
-  const based = job.baseChanged === true;
+  const based = replacesReviews(job);
   if (!based && running.some((execution) => execution.request?.command !== undefined)) {
     return { blocked: true, pushes: [], alongside: [], running };
   }

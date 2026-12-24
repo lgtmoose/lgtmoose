@@ -572,6 +572,30 @@ describe("drizzleReconcileStore.heldForFullReview", () => {
     );
   });
 
+  it("finds a reviewed head whose base is another, until a run has it in hand (NIC-2363)", async () => {
+    const { start, succeed } = runsOf(runs);
+    const store = drizzleReconcileStore(db);
+    const [WAS, NOW] = ["b".repeat(40), "c".repeat(40)];
+    const run = await succeed(63, X, [], "first");
+    const before = (base: string) => store.baseBefore?.(run.pullRequestId, X, base);
+    const reviewed = { runId: run.runId, baseSha: WAS };
+    expect(await before(WAS)).toBeUndefined();
+    expect(await before(NOW)).toEqual(reviewed);
+    // One going has it; one that failed doesn't, nor one turned away on the base from before.
+    const going = await start(63, X);
+    expect(await before(NOW)).toBeUndefined();
+    await runs.failRun(going.executionArn ?? "", "boom");
+    const waited = await start(63, X);
+    await runs.turnAwayRun(waited.runId, "trigger");
+    expect(await before(NOW)).toEqual(reviewed);
+    await db.update(reviewRuns).set({ baseSha: NOW }).where(eq(reviewRuns.id, waited.runId));
+    expect(await before(NOW)).toBeUndefined();
+    // Of another head, or from before the base was kept: not known.
+    expect(await store.baseBefore?.(run.pullRequestId, Y, NOW)).toBeUndefined();
+    await db.update(reviewRuns).set({ baseSha: null }).where(eq(reviewRuns.id, run.runId));
+    expect(await before("d".repeat(40))).toBeUndefined();
+  });
+
   it("queues the head's full review once, though it ended before it planned", async () => {
     const { start, succeed } = runsOf(runs);
     const dispatch = drizzleDispatchStore(db);
@@ -802,6 +826,20 @@ describe("installationGitHub", () => {
         updatedAt: "2026-11-14T10:00:00Z",
       },
     ]);
+  });
+
+  it("reads a merge base, and none for a commit GitHub no longer has (NIC-2363)", async () => {
+    const compare = (base: string) => `/repos/acme/shop/compare/${base}...${X}`;
+    const [GONE, BUSY] = ["c".repeat(40), "d".repeat(40)];
+    const { fetchFn } = fakeFetch({
+      [compare(Y)]: { body: { merge_base_commit: { sha: Y } } },
+      [compare(GONE)]: { status: 404, body: { message: "Not Found" } },
+      [compare(BUSY)]: { status: 500, body: { message: "Server Error" } },
+    });
+    const github = installationGitHub(new GitHubClient({ token: async () => "t", fetch: fetchFn }));
+    expect(await github.mergeBase?.("acme/shop", Y, X)).toBe(Y);
+    expect(await github.mergeBase?.("acme/shop", GONE, X)).toBeUndefined();
+    await expect(github.mergeBase?.("acme/shop", BUSY, X)).rejects.toThrow();
   });
 
   it("reads whether a PR is open on its own, and one GitHub doesn't find as closed", async () => {
