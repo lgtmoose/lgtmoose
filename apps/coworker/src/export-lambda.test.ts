@@ -186,6 +186,8 @@ describe("createExportHandler (NIC-1635)", () => {
 function personDeps(
   options: {
     unconfirmed?: boolean;
+    /** The person's workspace; the bot's is T1. */
+    teamId?: string;
     fail?: boolean;
     failSummary?: boolean;
     unknown?: boolean;
@@ -234,6 +236,7 @@ function personDeps(
         ok: true,
         user: {
           id: body.user,
+          team_id: body.user === "UBOT" ? "T1" : (options.teamId ?? "T1"),
           is_email_confirmed: options.unconfirmed !== true,
           profile: { email: "ana@example.com" },
         },
@@ -382,6 +385,28 @@ describe("a person's export and forget (NIC-1698)", () => {
       },
     });
     expect(vi.mocked(console.warn).mock.calls.at(-1)?.[1]).toMatchObject({ lookup: "unknown" });
+  });
+
+  it("never finds a people-list entry by the email of another workspace's account (NIC-2357)", async () => {
+    const forgot = personDeps({ teamId: "T2", kept: true });
+    await expect(
+      createExportHandler(forgot.all)(event(person("person-forget", "U0ADMIN", "U0AWAY"))),
+    ).resolves.toEqual(["sent"]);
+    const lookups = (statements: { text: string }[]) =>
+      statements.filter((s) => s.text.includes("select id, email"));
+    expect(lookups(forgot.statements)).toEqual([]);
+    expect(forgot.statements.at(-1)?.text.trim()).toBe("commit");
+    expect(vi.mocked(console.warn).mock.calls.at(-1)?.[1]).toMatchObject({ lookup: "outside" });
+    const said = forgot.calls.at(-1)?.body.text;
+    expect(said).toContain("couldn't confirm that this account is in my workspace");
+    expect(said).toContain("2 spend rows");
+
+    const exported = personDeps({ teamId: "T2" });
+    await expect(
+      createExportHandler(exported.all)(event(person("person-export", "U0ADMIN", "U0AWAY"))),
+    ).resolves.toEqual(["sent"]);
+    expect(lookups(exported.statements)).toEqual([]);
+    expect(JSON.parse(exported.uploads[0] ?? "")).toMatchObject({ person: null });
   });
 
   it("forgets a user id Slack won't show (user_not_visible) by the id alone, and says Slack won't show them, but doesn't export it (NIC-1762, NIC-1805)", async () => {
@@ -638,7 +663,7 @@ describe("a person's export and forget (NIC-1698)", () => {
       pendingActionsDeleted: 0,
       routinesDeleted: 0,
     };
-    for (const lookup of ["email", "no-email", "unknown", "not-visible"] as const) {
+    for (const lookup of ["email", "no-email", "outside", "unknown", "not-visible"] as const) {
       expect(forgetText("U0ANA", { ...result, personRemoved: false }, lookup)).toContain(
         "also used the people list under ana@old.example.com, which I left: unless someone else has",
       );

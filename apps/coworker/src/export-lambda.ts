@@ -7,6 +7,7 @@ import {
   createSlackUpload,
   createSlackUsers,
   escapeMrkdwn,
+  homeEmail,
   sendFileByDm,
   SlackApiError,
   type SlackCall,
@@ -64,8 +65,13 @@ export type SpendExportRequest = z.infer<typeof SpendExportRequestSchema>;
 export type PersonRequest = z.infer<typeof PersonRequestSchema>;
 export type ExportRequest = SpendExportRequest | PersonRequest;
 
-/** The part of the chat secret the export reads: the bot token it sends with. */
-const ExportSecretSchema = z.object({ slack: z.object({ botToken: z.string().min(1) }) });
+/**
+ * The part of the chat secret the export reads: the bot token it sends with, and the bot's own user
+ * id, which names the coworker's workspace. Without that id it checks no people-list entry.
+ */
+const ExportSecretSchema = z.object({
+  slack: z.object({ botToken: z.string().min(1), botUserId: z.string().catch("") }),
+});
 
 export interface ExportDeps extends DeployedDeps {
   slackCall(token: string): SlackCall;
@@ -105,7 +111,8 @@ export type ExportOutcome = "sent" | "refused" | "invalid" | "failed";
  * CSV by DM (`sendFileByDm`). A person's export reads what the coworker keeps about them
  * (`PersonData.collect`) and sends it to the admin as JSON by DM; a forget deletes it
  * (`PersonData.forget`) and tells the admin what changed. Both find the person's people-list entry
- * by the confirmed email Slack shows for them now, as the identity check does. A forget of a user
+ * by the confirmed email Slack shows for them now, as the identity check does, and only for an
+ * account in the coworker's own workspace (`homeEmail`, NIC-2357). A forget of a user
  * id Slack doesn't know (`user_not_found`) or of a user it won't show the app (`user_not_visible`,
  * NIC-1762, NIC-1805) still deletes the rows kept under the user id, and leaves the people list to
  * the admin (NIC-1741). Each is logged with
@@ -132,9 +139,8 @@ export function createExportHandler(deps: ExportDeps) {
     }
     const config = coworkerSchema.parse(JSON.parse(configJson));
     const admins = new Set(config.admins);
-    const call = deps.slackCall(
-      readBotToken(await readRequiredSecret(deps, chatArn, "chat secret")),
-    );
+    const slack = readSlack(await readRequiredSecret(deps, chatArn, "chat secret"));
+    const call = deps.slackCall(slack.botToken);
     const pool = openDatabase(
       deps,
       await readRequiredSecret(deps, databaseArn, "database secret"),
@@ -159,7 +165,7 @@ export function createExportHandler(deps: ExportDeps) {
           continue;
         }
         if (request.kind === "person-export" || request.kind === "person-forget") {
-          outcomes.push(await personJob(call, deps.upload, people, request));
+          outcomes.push(await personJob(call, slack.botUserId, deps.upload, people, request));
           continue;
         }
         try {
@@ -207,6 +213,7 @@ export function createExportHandler(deps: ExportDeps) {
  */
 async function personJob(
   call: SlackCall,
+  botUserId: string,
   upload: SlackUpload,
   people: PersonData,
   request: PersonRequest,
@@ -229,8 +236,9 @@ async function personJob(
   try {
     let user: SlackUser | undefined;
     let notVisible = false;
+    const users = createSlackUsers(call, { maxAgeMs: 0 });
     try {
-      user = await createSlackUsers(call, { maxAgeMs: 0 }).get(request.subject);
+      user = await users.get(request.subject);
     } catch (error) {
       // Slack documents `user_not_visible` for a user it won't show this app, as it may for a
       // Slack Connect user whose organization disconnected (NIC-1762). A forget goes on by the id
@@ -257,13 +265,15 @@ async function personJob(
       });
       return await nothingExported(unknownPersonText(request.subject));
     }
-    // As the identity check reads it: an unconfirmed email could name someone else's entry.
-    const email = user !== undefined && !user.isBot && user.emailConfirmed ? user.email : undefined;
+    // As the identity check reads it: an unconfirmed email, or that of an account of another
+    // workspace, could name someone else's entry.
+    const email = await homeEmail(users, botUserId, user);
     if (forget) {
       let lookup: ForgetLookup = "email";
       if (notVisible) lookup = "not-visible";
       else if (user === undefined) lookup = "unknown";
-      else if (email === undefined) lookup = "no-email";
+      else if (user.isBot || !user.emailConfirmed || user.email === undefined) lookup = "no-email";
+      else if (email === undefined) lookup = "outside";
       const result = await people.forget(request.subject, email);
       // `lookup` says whether the people list was checked, for whoever replays forgets after a
       // restore from these lines.
@@ -343,10 +353,11 @@ function entryCaveat(record: Pick<PersonRecord, "person" | "otherEntries">): str
 
 /**
  * How a forget found the person in Slack: by a confirmed `email`, with `no-email` (Slack showed
- * none confirmed), or not at all, because Slack doesn't know the user id (`unknown`, NIC-1741) or
+ * none confirmed), as an account that isn't in the coworker's workspace, or that it couldn't tell is
+ * (`outside`, NIC-2357), or not at all, because Slack doesn't know the user id (`unknown`, NIC-1741) or
  * won't show the user to the app (`not-visible`, NIC-1805). Only `email` checks the people list.
  */
-export type ForgetLookup = "email" | "no-email" | "unknown" | "not-visible";
+export type ForgetLookup = "email" | "no-email" | "outside" | "unknown" | "not-visible";
 
 /**
  * What the admin is told after `/coworker forget` (NIC-1698). For a user id Slack doesn't know
@@ -373,6 +384,9 @@ export function forgetText(
   } else if (lookup === "unknown") {
     peopleLine =
       "• Slack doesn't know this user id, so I couldn't check the people list, or tool calls under their entry from before the last daily prune of run records: if they have an entry, remove it with `/coworker people remove <email>`, and the audit log's retention deletes those calls;";
+  } else if (lookup === "outside") {
+    peopleLine =
+      "• I couldn't confirm that this account is in my workspace, so I didn't look for their email on the people list, or for tool calls under their entry from before the last daily prune of run records: if they have an entry, remove it with `/coworker people remove <email>`, and the audit log's retention deletes those calls;";
   } else if (lookup === "email") {
     peopleLine =
       "• there's no people-list entry under the email Slack shows for them now: if they have one under another email, remove it with `/coworker people remove <email>`, and the audit log's retention deletes any tool calls left under it;";
@@ -452,7 +466,7 @@ function readRequest(body: string): ExportRequest | undefined {
 }
 
 /** The bot token from the chat secret, with errors that don't quote the secret. */
-function readBotToken(chatValue: string): string {
+function readSlack(chatValue: string): z.infer<typeof ExportSecretSchema>["slack"] {
   let json: unknown;
   try {
     json = JSON.parse(chatValue);
@@ -461,7 +475,7 @@ function readBotToken(chatValue: string): string {
   }
   const parsed = ExportSecretSchema.safeParse(json);
   if (!parsed.success) throw new Error("the coworker's chat secret has no slack.botToken");
-  return parsed.data.slack.botToken;
+  return parsed.data.slack;
 }
 
 /** The Lambda entry point. */

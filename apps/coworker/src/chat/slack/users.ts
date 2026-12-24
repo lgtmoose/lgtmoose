@@ -230,7 +230,7 @@ interface SlackUserJson extends NamedUser {
 }
 
 /** Whether the user belongs to this workspace. Missing `team_id` counts as another workspace. */
-function isHome(user: SlackUser, workspaceId: string): boolean {
+export function isHome(user: SlackUser, workspaceId: string): boolean {
   return !user.stranger && user.teamId === workspaceId;
 }
 

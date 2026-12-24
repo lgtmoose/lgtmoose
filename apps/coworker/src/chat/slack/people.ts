@@ -2,6 +2,7 @@ import type { PersonStore } from "../../identity/index.js";
 import { escapeMrkdwn } from "./home.js";
 import { SlackApiError } from "./web.js";
 import {
+  isHome,
   slackHome,
   slackProfile,
   UnsupportedInstallError,
@@ -111,10 +112,9 @@ async function removeUser(
   subject: string,
   adminId: string,
 ): Promise<string> {
-  const user = await readUser(deps.users, subject);
-  const email = user?.emailConfirmed === true ? user.email : undefined;
+  const email = await homeEmail(deps.users, deps.botUserId, await readUser(deps.users, subject));
   if (email === undefined) {
-    return `Slack shows me no confirmed email for ${subject}, so I can't find their entry. Find it with \`/coworker people list\`, then run \`/coworker people remove <email>\`.`;
+    return `Slack shows me no confirmed email for ${subject} in my workspace, so I can't find their entry. Find it with \`/coworker people list\`, then run \`/coworker people remove <email>\`.`;
   }
   if (!(await removeEmail(deps, email))) {
     return `<@${subject}> isn't on the people list under the email Slack shows for them now, so nothing changed. If they are listed under another email, run \`/coworker people remove <email>\`.`;
@@ -124,6 +124,30 @@ async function removeUser(
     subject,
   });
   return removedText(`<@${subject}>`);
+}
+
+/**
+ * The confirmed email of a user in the coworker's own workspace (NIC-2357). Undefined for an account
+ * of another workspace, whose email may be the same as that of someone on the people list, and when
+ * the coworker's workspace can't be told. Throws when Slack can't be read.
+ */
+export async function homeEmail(
+  users: SlackUsers,
+  botUserId: string,
+  user: SlackUser | undefined,
+): Promise<string | undefined> {
+  if (user === undefined || user.isBot || !user.emailConfirmed) return undefined;
+  let home;
+  try {
+    home = await slackHome(users, botUserId);
+  } catch (error) {
+    if (error instanceof SlackApiError) throw error;
+    console.warn("coworker: couldn't tell the coworker's own workspace", {
+      error: error instanceof Error ? error.message : typeof error,
+    });
+    return undefined;
+  }
+  return isHome(user, home.workspaceId) ? user.email : undefined;
 }
 
 /** A Slack user, or undefined when Slack doesn't know them or won't show them to the app. */
