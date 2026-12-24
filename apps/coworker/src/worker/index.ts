@@ -8,6 +8,7 @@ export {
 } from "./compose.js";
 export {
   ChatSecretSchema,
+  logWrongBotUserId,
   readWorkerSettings,
   SYSTEM_PROMPT,
   TURN_QUEUE_OPTIONS,

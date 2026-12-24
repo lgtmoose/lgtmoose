@@ -23,6 +23,13 @@ export async function withConfigFile(
     const code = (error as NodeJS.ErrnoException).code ?? "unknown error";
     throw new Error(`The config file ${file} couldn't be read (${code}).`);
   }
+  try {
+    JSON.parse(config);
+  } catch (error) {
+    // Only where: the parser's message can quote the file, and someone may put a secret in it.
+    const at = /line \d+ column \d+/.exec(errorMessage(error));
+    throw new Error(`The config file ${file} is not JSON${at === null ? "" : ` (${at[0]})`}.`);
+  }
   return { ...env, COWORKER_CONFIG: config };
 }
 

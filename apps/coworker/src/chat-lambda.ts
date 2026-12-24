@@ -98,7 +98,7 @@ import {
   type RoutineWebhooks,
 } from "./routines/index.js";
 import { createTurnQueue } from "./queue/index.js";
-import { TURN_QUEUE_OPTIONS } from "./worker/index.js";
+import { logWrongBotUserId, TURN_QUEUE_OPTIONS } from "./worker/index.js";
 
 /** The paths Slack calls, as the stack routes them (`coworker-stack.ts`). */
 export const CHAT_ROUTES = {
@@ -499,6 +499,7 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
     ),
   );
   const botUserId = readBotUserId(chatValue);
+  if (botUserId !== undefined) logWrongBotUserId(botUserId);
   const canConnect =
     client !== undefined &&
     botToken !== undefined &&

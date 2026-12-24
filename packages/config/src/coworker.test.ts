@@ -117,6 +117,22 @@ describe("coworkerSchema", () => {
     }
   });
 
+  it("says what a source takes when it fits neither form (NIC-2339)", () => {
+    const url = "https://mcp.acme.example/mcp";
+    const message = (source: object) =>
+      coworkerSchema.safeParse({ sources: [source] }).error?.issues[0]?.message;
+    for (const source of [
+      { name: "github" },
+      { name: "GitHub", url },
+      { name: "acme", url },
+      { name: "github", url, auth: "per-person" },
+    ]) {
+      expect(message(source), JSON.stringify(source)).toContain('auth: "per-person"');
+    }
+    // A mistake inside one form still has its own text.
+    expect(message({ name: "github", url: "http://mcp.example.com" })).toBe("use an https:// URL");
+  });
+
   it("refuses a custom source listed twice", () => {
     const source = { name: "acme", url: "https://mcp.acme.example/mcp", auth: "per-person" };
     expect(coworkerSchema.safeParse({ sources: [source, source] }).error?.issues[0]?.path).toEqual([
