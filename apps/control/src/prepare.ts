@@ -2262,6 +2262,14 @@ async function prepareRun(
         conversationOnly ? [] : resumableWork(deps, run.pullRequestId, run.runId),
         deps.runs.reviewedFiles(run.pullRequestId),
       ]);
+  // What earlier reviews read, to leave out new nits on it (NIC-2365), also in the approval gate's
+  // full review. Not in a full review someone asked for, nor when the last review wasn't on GitHub.
+  let earlierReads = reviewed;
+  if (job.requested === "full_review" || (deps.shadow !== true && run.reviewLive !== true)) {
+    earlierReads = [];
+  } else if (full) {
+    earlierReads = await deps.runs.reviewedFiles(run.pullRequestId);
+  }
   const work = await deps.workDir();
   try {
     const checkout = join(work.dir, "checkout");
@@ -2376,6 +2384,7 @@ async function prepareRun(
         pr,
         {
           reviewed,
+          earlierReads,
           resumed,
           // Those runs drop the review batches below.
           relatedCode: !conversationOnly && !claimsOnly,

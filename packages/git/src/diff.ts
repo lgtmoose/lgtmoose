@@ -31,6 +31,12 @@ export interface FileDiff {
    */
   changedSinceLastReview?: number[];
   /**
+   * Incremental reviews only: every line at head that isn't as the last review read it, in the
+   * diff or not, whether the PR or a merge of the base branch changed it. Undefined when that
+   * can't be told line by line (a binary file, say).
+   */
+  notAsLastReviewed?: number[];
+  /**
    * Incremental reviews only: base lines the PR deletes now and didn't delete at the last
    * review (old-side line numbers, LEFT in the PR diff), such as a check it takes out.
    */
@@ -540,8 +546,17 @@ function sinceBaseline(file: FileDiff, base: Baseline): FileDiff | undefined {
     seen.set(key, n);
     if (n > (then.get(key) ?? 0)) newlyDeleted.push(line.oldLine);
   }
+  // A change with no hunks (a binary file, a mode) says nothing about lines.
+  const byLine = changed === undefined || changed.hunks.length > 0;
   return withRemoved(
-    { ...file, changedSinceLastReview: newLines, deletedSinceLastReview: newlyDeleted },
+    {
+      ...file,
+      changedSinceLastReview: newLines,
+      deletedSinceLastReview: newlyDeleted,
+      ...(byLine
+        ? { notAsLastReviewed: changed === undefined ? [] : [...addedLines(changed)] }
+        : {}),
+    },
     removed,
   );
 }

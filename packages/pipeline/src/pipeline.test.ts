@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -1051,7 +1051,15 @@ describe("prepareReview and finishReview with earlier runs", () => {
     const clean = await finishReview(repo, prepared, [], headSha);
     expect(clean.decision.event).toBe("APPROVE");
 
-    const report = await finishReview(repo, prepared, [], headSha, {
+    // Nor with `gate.fail_on: should_fix`, which is about open findings (NIC-2364).
+    const failOn = {
+      ...prepared,
+      config: {
+        ...prepared.config,
+        gate: { ...prepared.config.gate, fail_on: "should_fix" as const },
+      },
+    };
+    const options: Parameters<typeof finishReview>[4] = {
       tickets: {
         provider: "Linear",
         tickets: [
@@ -1072,7 +1080,11 @@ describe("prepareReview and finishReview with earlier runs", () => {
         injected: [],
         details: true,
       },
-    });
+    };
+    const report = await finishReview(repo, prepared, [], headSha, options);
+    expect((await finishReview(repo, failOn, [], headSha, options)).decision).toEqual(
+      report.decision,
+    );
     // Seven missing core requirements, capped at five: should fix, never blocking.
     expect(report.ticketGaps).toBe(5);
     expect(report.decision.event).toBe("COMMENT");
@@ -1229,6 +1241,49 @@ describe("prepareReview and finishReview with earlier runs", () => {
       /^a failed verify scenario blocks the merge/,
     );
     expect((await reasonOf({}, []))?.text).toMatch(/^1 batch failed/);
+  });
+
+  // NIC-2364
+  it("fails on open should-fix findings with gate.fail_on, but not on a ticket gap or a warning", async () => {
+    const { repo, prepare } = await setUp();
+    const base = await prepare({});
+    const prepared = {
+      ...base,
+      config: { ...base.config, gate: { ...base.config.gate, fail_on: "should_fix" as const } },
+    };
+    const clean = [{ index: 0, findings: [], transcriptKeys: [] }];
+    const check = (effect: "blocking" | "should_fix") => ({
+      name: "changelog",
+      instruction: "The changelog has an entry.",
+      mode: effect === "blocking" ? ("error" as const) : ("warning" as const),
+      result: "fail" as const,
+      reason: "No entry.",
+      overridden: false,
+      effect,
+    });
+    const shouldFix = finding({ severity: "should_fix" });
+    const earlier = [{ fingerprint: "f1", finding: shouldFix }];
+    const report = (options: Parameters<typeof finishReview>[4], review: typeof base = prepared) =>
+      finishReview(repo, review, clean, headSha, options);
+    const FAILS = { event: "REQUEST_CHANGES", conclusion: "failure" };
+
+    // Ours. The first line says what fails it: the finding, not another reason.
+    const ours = await report({ earlier, checks: [check("should_fix")] });
+    expect(ours.decision).toMatchObject({ ...FAILS, counts: { blocking: 0, should_fix: 2 } });
+    expect(ours.headline).toMatch(/^\*\*Changes requested\*\* · 1 should-fix finding · reviewed/);
+    // Another reviewer's.
+    const others = [
+      { source: "bot" as const, login: "other[bot]", commentId: 77, finding: shouldFix },
+    ];
+    expect((await report({ others })).decision).toMatchObject(FAILS);
+    // A failed error check is what blocks first, and is still named.
+    const error = await report({ earlier, checks: [check("blocking")] });
+    expect(error.headline).toMatch(/Changes requested\*\* · check changelog failed, which blocks/);
+
+    // A warning alone holds approval, as without the setting.
+    const warning = await report({ checks: [check("should_fix")] });
+    expect(warning).toEqual(await report({ checks: [check("should_fix")] }, base));
+    expect(warning.decision).toMatchObject({ event: "COMMENT", conclusion: "neutral" });
   });
 
   it("says in the review body's first line what blocks when no open finding does (NIC-2089)", async () => {
@@ -1730,6 +1785,287 @@ describe("prepareReview and finishReview with earlier runs", () => {
       },
     );
     expect(next.files.map((file) => file.path)).toEqual(["CLAUDE.md"]);
+  });
+
+  describe("new nits on code an earlier review read (NIC-2365)", () => {
+    const nit = (overrides: Partial<Finding> = {}) =>
+      finding({ severity: "nit", title: "Name the bound", ...overrides });
+    const onContext = nit({
+      line: 2,
+      title: "Name the sum",
+      body: "Say whose it is.",
+      evidence: "let sum = 0;",
+    });
+    const onChanged = nit({ line: 6, title: "Drop the note", evidence: "return sum; // second" });
+
+    /** The first review's records at `headSha`, as a posted run leaves them. */
+    async function firstReview() {
+      const { blobs, baseBlobs } = await setUp();
+      return ALL.map((path) => ({
+        path,
+        blobSha: blobs.get(path) ?? "",
+        baseBlobSha: baseBlobs.get(path),
+        depth: FULL as "full" | "mechanical",
+        reviewedAt: headSha,
+      }));
+    }
+    type Records = Awaited<ReturnType<typeof firstReview>>;
+
+    /** A push that changes only the last lines of `src/total.ts`. */
+    async function push() {
+      const text = await readFile(join(work, "src/total.ts"), "utf8");
+      headSha = await commit(
+        { "src/total.ts": text.replace("return sum;", "return sum; // second") },
+        "second",
+      );
+    }
+
+    async function laterReview(
+      records: Records,
+      findings: Finding[],
+      {
+        options = { reviewed: records, earlierReads: records },
+        finish = {},
+      }: { options?: PrepareOptions; finish?: Parameters<typeof finishReview>[4] } = {},
+    ) {
+      const repo = await cloneAtSha({
+        url: pathToFileURL(remote).href,
+        dir: await mkdtemp(join(root, "checkout-")),
+        headSha,
+        otherShas: [baseSha, ...records.map((record) => record.reviewedAt)],
+      });
+      const github = deps().deps.github;
+      const prepared = await prepareReview(
+        { github, progress: () => {} },
+        OPTIONS.target,
+        repo,
+        pull(),
+        options,
+      );
+      const outcomes = prepared.jobs.map((job) => ({
+        index: job.index,
+        findings,
+        transcriptKeys: [],
+      }));
+      // Through JSON, as the workflow keeps it between its steps.
+      const kept = JSON.parse(JSON.stringify(prepared)) as typeof prepared;
+      return finishReview(repo, kept, outcomes, headSha, finish);
+    }
+
+    it("leaves out one on unchanged lines, counts it, and posts one on a changed line", async () => {
+      const records = await firstReview();
+      await push();
+      const report = await laterReview(records, [nit(), onContext, onChanged]);
+      expect(report.kind).toBe("incremental");
+      expect(report.inline).toEqual([onChanged]);
+      expect(report.posted.map((entry) => entry.finding)).toEqual([onChanged]);
+      expect(report.dropped).toEqual([
+        { finding: nit(), reason: "read_before" },
+        { finding: onContext, reason: "read_before" },
+      ]);
+      expect(report.openCounts.nit).toBe(1);
+      expect(report.decision).toMatchObject({ event: "APPROVE", counts: { nit: 1 } });
+      expect(report.summary).toContain("- 2 new nits on code an earlier review read were left out");
+      // Its file still counts as reviewed.
+      expect(report.reviewedNow).toContain("src/total.ts");
+    });
+
+    it("keeps one whose range has a changed line, or whose other place is on one", async () => {
+      const records = await firstReview();
+      await push();
+      const range = nit({
+        start_line: 4,
+        line: 6,
+        evidence: "sum += items[i].price;\n  }\n  return sum; // second",
+      });
+      expect((await laterReview(records, [range])).inline).toEqual([range]);
+
+      const words = { title: "Comment style differs here", body: "The comment style differs." };
+      const old = nit({ ...words, line: 4, evidence: "sum += items[i].price;" });
+      const merged = await laterReview(records, [old, { ...onChanged, ...words }]);
+      expect(merged.posted).toMatchObject([{ alsoAt: [{ path: "src/total.ts" }] }]);
+      expect(merged.dropped.map((entry) => entry.reason)).toEqual(["merged"]);
+    });
+
+    it("keeps one that quotes other text than its line: where it belongs isn't known", async () => {
+      const records = await firstReview();
+      await push();
+      const misnumbered = { ...onChanged, line: 4 };
+      expect((await laterReview(records, [misnumbered])).body).toEqual([misnumbered]);
+    });
+
+    it("leaves out one on unchanged lines outside the diff", async () => {
+      const far = Array.from({ length: 30 }, (_, i) => `f(${i});`).join("\n");
+      await git(work, "checkout", "--quiet", "main");
+      baseSha = await commit({ "src/total.ts": `${TOTAL}${far}\n` }, "longer");
+      await git(work, "checkout", "--quiet", "feature");
+      await git(work, "rebase", "--quiet", "main");
+      headSha = await git(work, "rev-parse", "HEAD");
+      await git(work, "push", "--quiet", "--force", "--all", "origin");
+      const records = await firstReview();
+      await push();
+      const outside = nit({ line: 28, evidence: "f(20);" });
+      const report = await laterReview(records, [outside]);
+      expect(report.dropped).toEqual([{ finding: outside, reason: "read_before" }]);
+      expect(report.body).toEqual([]);
+    });
+
+    it("keeps every blocking and should-fix finding, which says the code was read", async () => {
+      const records = await firstReview();
+      await push();
+      const old = finding({ severity: "should_fix" });
+      const changed = finding({ ...onChanged, severity: "should_fix" });
+      const report = await laterReview(records, [old, changed]);
+      const said = { ...old, body: `${old.body}\n\nAn earlier review already read this code.` };
+      expect(report.inline).toEqual([said, changed]);
+      expect(report.posted.map((entry) => entry.finding)).toEqual([said, changed]);
+    });
+
+    it("keeps one raised again where it was posted: open, outdated or closed as fixed", async () => {
+      const records = await firstReview();
+      const first = await laterReview(records, [nit()], { options: {} });
+      const [posted] = first.posted;
+      if (posted === undefined) throw new Error("expected a posted nit");
+      await push();
+      const open = await laterReview(records, [nit()], { finish: { earlier: [posted] } });
+      expect(open.dropped).toEqual([{ finding: nit(), reason: "duplicate" }]);
+      expect(open.openCounts.nit).toBe(1);
+
+      const stored = [{ fingerprint: posted.fingerprint, severity: "nit" as const }];
+      const outdated = await laterReview(records, [nit()], { finish: { stored } });
+      expect(outdated.posted).toEqual([posted]);
+
+      const comment: PullComment = {
+        id: 1,
+        author: "lgtmoose[bot]",
+        body: "🔵 **Nit** · `correctness`\n\n**Name the bound**\n\nThe bound.",
+        path: "src/total.ts",
+        line: 3,
+        side: "RIGHT",
+      };
+      const fixed = await laterReview(records, [nit()], { finish: { fixedComments: [comment] } });
+      expect(fixed.posted).toEqual([posted]);
+    });
+
+    it("keeps one that stands for another finding of this run", async () => {
+      const cast = (name: string, call: string, type: string) =>
+        `export const ${name} = ${call} as ${type};`;
+      const gap = Array.from({ length: 12 }, (_, i) => `f(${i});`);
+      const file = (last: string) =>
+        [cast("user", "JSON.parse(text)", "User"), ...gap, last, ""].join("\n");
+      headSha = await commit({ "src/parse.ts": file("f(12);") }, "parse");
+      const { blobs } = await setUp();
+      const read = {
+        path: "src/parse.ts",
+        blobSha: blobs.get("src/parse.ts") ?? "",
+        baseBlobSha: undefined,
+        depth: FULL,
+        reviewedAt: headSha,
+      };
+      const records = [...(await firstReview()), read];
+      const order = cast("order", "JSON.parse(body, reviver)", "Order");
+      headSha = await commit({ "src/parse.ts": file(order) }, "order");
+      const at = { path: "src/parse.ts", body: "Validate it instead." };
+      const user = nit({
+        ...at,
+        line: 1,
+        title: "Avoid the `User` cast",
+        evidence: "JSON.parse(text) as User",
+      });
+      for (const severity of ["nit", "should_fix"] as const) {
+        const second = nit({
+          ...at,
+          severity,
+          line: 14,
+          title: "Avoid the `Order` cast",
+          body: "Parse with a schema.",
+          evidence: order,
+        });
+        const report = await laterReview(records, [user, second]);
+        expect(report.inline).toEqual([user]);
+        expect(report.dropped).toEqual([{ finding: second, reason: "duplicate" }]);
+      }
+      // On its own, it's left out.
+      expect((await laterReview(records, [user])).inline).toEqual([]);
+    });
+
+    it("keeps one on removed code once the push deletes something new in the file", async () => {
+      const records = await firstReview();
+      const removed = nit({
+        side: "LEFT",
+        title: "Old bound",
+        evidence: "for (let i = 0; i < items.length; i++) {",
+      });
+      const text = await readFile(join(work, "src/total.ts"), "utf8");
+      headSha = await commit({ "src/total.ts": `${text}// end\n` }, "adds only");
+      expect((await laterReview(records, [removed])).inline).toEqual([]);
+      await push();
+      expect((await laterReview(records, [removed])).inline).toEqual([removed]);
+    });
+
+    it("keeps one when an earlier read of the file can't be shown", async () => {
+      const records = await firstReview();
+      const [reviewedAt] = records.map((record) => record.reviewedAt);
+      await push();
+      const kept = async (changed: Records) =>
+        expect((await laterReview(changed, [nit()])).inline).toEqual([nit()]);
+      const withTotal = (overrides: Partial<Records[number]>) =>
+        records.map((record) =>
+          record.path === "src/total.ts" ? { ...record, ...overrides } : record,
+        );
+      // Never read, skipped, or in a failed batch: no record.
+      await kept(records.filter((record) => record.path !== "src/total.ts"));
+      // Only glanced at.
+      await kept(withTotal({ depth: "mechanical" }));
+      // Read against another base version, as before the PR's base branch changed.
+      await kept(withTotal({ baseBlobSha: "f".repeat(40) }));
+      // Read at a commit a force-push took away.
+      await kept(withTotal({ reviewedAt: "e".repeat(40) }));
+      // The same push with the record as it was: left out.
+      expect(reviewedAt).not.toBe(headSha);
+      expect((await laterReview(records, [nit()])).inline).toEqual([]);
+    });
+
+    it("keeps one on a file renamed since", async () => {
+      const records = await firstReview();
+      await git(work, "mv", "src/total.ts", "src/sum.ts");
+      headSha = await commit({}, "rename");
+      const renamed = nit({ path: "src/sum.ts" });
+      expect((await laterReview(records, [renamed])).inline).toEqual([renamed]);
+    });
+
+    it("keeps one on lines a merge of the base branch brought", async () => {
+      const records = await firstReview();
+      await git(work, "checkout", "--quiet", "main");
+      baseSha = await commit({ "src/total.ts": TOTAL.replace("  }\n", "  } // main\n") }, "main");
+      await git(work, "checkout", "--quiet", "feature");
+      await git(work, "merge", "--quiet", "-m", "merge", "main");
+      await push();
+      const brought = nit({ line: 5, title: "Drop the comment", body: "x", evidence: "} // main" });
+      const report = await laterReview(records, [brought, nit()]);
+      expect(report.inline).toEqual([brought]);
+      expect(report.dropped).toEqual([{ finding: nit(), reason: "read_before" }]);
+    });
+
+    it("on a full review, leaves them out only when given what earlier reviews read", async () => {
+      const records = await firstReview();
+      const removed = nit({
+        side: "LEFT",
+        title: "Old bound",
+        evidence: "for (let i = 0; i < items.length; i++) {",
+      });
+      // The approval gate's own full review, at the head reviewed before.
+      const gate = await laterReview(records, [nit(), removed], {
+        options: { earlierReads: records },
+      });
+      expect(gate.kind).toBe("full");
+      expect(gate.posted).toEqual([]);
+      expect(gate.summary).toContain("- 2 new nits on code");
+      // One a person asked for.
+      const asked = await laterReview(records, [nit(), removed], { options: {} });
+      expect(asked.inline).toEqual([nit(), removed]);
+      expect(asked.summary).not.toContain("an earlier review read");
+    });
   });
 
   it("counts earlier open findings once and doesn't post them again", async () => {

@@ -57,7 +57,7 @@ A checklist is kept for the commit it was made at. Later runs at the same commit
 ## What it changes
 
 - **The summary** gets a table: each ticket, how much of its core the PR covers (covered, partly covered, not covered, unclear, or not checked), and the core requirements found missing (on a public repository, only how many).
-- **The decision:** each missing core requirement counts as one should-fix finding, up to 5 per review. Should-fix findings keep the review from approving, but they never request changes or fail the merge. Missing requirements aren't posted as inline comments or stored as findings: they're worked out again each run.
+- **The decision:** each missing core requirement counts as one should-fix finding, up to 5 per review. These keep the review from approving, but they never request changes or fail the merge, also with `gate.fail_on: should_fix`. Missing requirements aren't posted as inline comments or stored as findings: they're worked out again each run.
 - Partly met, unclear and non-core requirements don't count.
 
 Coverage is a model's reading of the diff against the ticket, and the summary says so. It can be wrong both ways, so treat a missing requirement as a prompt to check, not a verdict.

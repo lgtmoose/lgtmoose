@@ -2751,6 +2751,7 @@ async function postRun(
               ],
             }),
         ...(shadowRetired.length > 0 ? { shadowRetired } : {}),
+        fixedComments: prepared.comments.filter((comment) => !reviewed.comments.includes(comment)),
         ...(handle === undefined ? {} : { commandHandle: handle }),
         ...(usage.length === 0 ? {} : { usage }),
         earlier: open.map(withoutId),
@@ -3360,7 +3361,8 @@ async function postRun(
     // With the open findings' counts (NIC-1639), such as "Changes requested: 2 blocking findings".
     // With none open, a decision that isn't an approval gives its reason instead (NIC-1647): a
     // failed named check, a ticket gap or a verify result counts but is no open finding. So does
-    // a request for changes whose open findings aren't what blocks (NIC-2089).
+    // a request for changes whose open findings aren't what blocks (NIC-2089): something else
+    // counted as blocking, or `gate.fail_on: should_fix` made the findings what does (NIC-2364).
     const { blocking, should_fix, nit } = report.openCounts;
     const reason = report.decisionReason;
     const waits =
@@ -3368,7 +3370,8 @@ async function postRun(
       decision.holds.includes("full_review_required") ||
       decision.holds.includes("human_approval_required");
     const noneOpen = blocking + should_fix + nit === 0 && decision.event !== "APPROVE" && !waits;
-    const noneBlocks = decision.event === "REQUEST_CHANGES" && blocking === 0;
+    const noneBlocks =
+      decision.event === "REQUEST_CHANGES" && blocking === 0 && decision.counts.blocking > 0;
     if ((noneOpen || noneBlocks) && reason !== undefined) {
       return reasonTitle(CHECK_TITLE[decision.event], reason, report.openCounts);
     }
@@ -3667,6 +3670,7 @@ async function postRun(
   /** Why a retry must leave our earlier request for changes, by the PR as it is now. */
   const dismissalBlocked = async (): Promise<string | undefined> => {
     if (decision.counts.blocking > 0) return "a blocking finding is open";
+    if (decision.event === "REQUEST_CHANGES") return "a should-fix finding fails the check";
     // The head's claim is held: no other run posts at this head meanwhile.
     const ours = await headReviews();
     const at = ours.findIndex((review) => review.marker.startsWith(ownMarker));

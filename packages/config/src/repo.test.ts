@@ -191,6 +191,17 @@ labels: { pending: "Ready for Review", changes: "Requires Changes", approved: "A
     }
   });
 
+  it("reads gate.fail_on, and leaves it unset by default (NIC-2364)", () => {
+    // Unset, not filled in: a config is compared with the one an earlier review stored.
+    expect(parseRepoConfigYaml("gate: { approve: true }").gate).not.toHaveProperty("fail_on");
+    for (const value of ["blocking", "should_fix"]) {
+      expect(parseRepoConfigYaml(`gate:\n  fail_on: ${value}\n`).gate.fail_on).toBe(value);
+    }
+    for (const bad of ["nit", "should-fix", "true", "[should_fix]"]) {
+      expect(() => parseRepoConfigYaml(`gate:\n  fail_on: ${bad}\n`), bad).toThrow(/gate\.fail_on/);
+    }
+  });
+
   it("reads named checks, and refuses a duplicate or a name that can't be cited (NIC-1241)", () => {
     expect(parseRepoConfigYaml("").checks).toEqual([]);
     expect(
