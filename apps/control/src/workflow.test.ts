@@ -7428,6 +7428,53 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     expect((await run(h, 3)).posted).toMatchObject({ event: "APPROVE" });
   });
 
+  // NIC-2291: unread, a resolved thread can't be told from an open one.
+  describe("when the review threads can't be read", () => {
+    const NOTE =
+      "_GitHub's review threads couldn't be read, so another reviewer's comment that is already resolved may be counted here;";
+    const unread = () => {
+      throw new Error("GitHub GraphQL: 502");
+    };
+    const critical = {
+      id: 9,
+      author: "other[bot]",
+      authorType: "bot" as const,
+      body: "Critical: the total is wrong.",
+      path: "src/total.ts",
+      line: 2,
+    };
+    const summaryOf = (h: ReturnType<typeof harness>, runId: string) =>
+      (JSON.parse(h.objects.get(runKeys(runId).posted) ?? "{}") as { summaryBody?: string })
+        .summaryBody;
+
+    it("still counts another reviewer's comment, until they're read again", async () => {
+      const setup: Setup = { comments: () => [critical] };
+      const { h } = rechecking(setup);
+      setup.threads = unread;
+      h.deps.shadow = true;
+      const first = await run(h, 1);
+      expect(first.posted).toMatchObject({ event: "REQUEST_CHANGES" });
+      expect(summaryOf(h, first.prepared.runId)).toContain(NOTE);
+      // Read again and resolved: it no longer counts, and the note is gone.
+      await fixElsewhere();
+      setup.threads = () => [{ resolved: true, firstCommentId: 9, id: "PRRT_9" }];
+      const second = await run(h, 2);
+      expect(second.posted).toMatchObject({ event: "APPROVE" });
+      expect(summaryOf(h, second.prepared.runId)).not.toContain(NOTE);
+    });
+
+    it("approves, with no note, when no such comment is there", async () => {
+      const setup: Setup = { comments: () => [{ ...critical, body: "Why is this here?" }] };
+      const { h } = rechecking(setup);
+      setup.threads = unread;
+      h.deps.shadow = true;
+      const { prepared, posted } = await run(h, 1);
+      expect(posted).toMatchObject({ event: "APPROVE" });
+      expect(summaryOf(h, prepared.runId)).toBeDefined();
+      expect(summaryOf(h, prepared.runId)).not.toContain(NOTE);
+    });
+  });
+
   it("leaves a finding out of the recheck while another run answers its reply (NIC-1210)", async () => {
     const { h, writes } = rechecking();
     await run(h, 1, [finding()]);

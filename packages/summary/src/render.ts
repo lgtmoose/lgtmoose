@@ -206,6 +206,11 @@ export interface SummaryInput {
    */
   shadowRetired?: number;
   /**
+   * `findings` has other reviewers' comments, and GitHub's review threads couldn't be read to
+   * tell which are resolved (NIC-2291): a note under the list says so.
+   */
+  threadsUnread?: boolean;
+  /**
    * Why each of `findings` can't close yet (NIC-1202), by the finding: the list gets a column
    * saying so, and who can unblock it. One without (another reviewer's) shows a dash. Left out,
    * or empty: no column.
@@ -263,6 +268,13 @@ function renderShadowRetired(
       ? `comment \`@${slug} full review\``
       : "ask for a full review";
   return `_${which}; ${command} to raise any that still apply._`;
+}
+
+/** The note under the open findings when GitHub's review threads couldn't be read (NIC-2291). */
+function threadsUnreadText(slug: string | undefined): string {
+  const command =
+    slug !== undefined && SLUG.test(slug) ? `\`@${slug} full review\`` : "a full review";
+  return `_GitHub's review threads couldn't be read, so another reviewer's comment that is already resolved may be counted here; ${command} or the next push reads them again._`;
 }
 
 /**
@@ -1291,6 +1303,7 @@ function renderAt(
     input.outdated,
   );
   if (findings !== undefined) sections.push(findings);
+  if (input.threadsUnread === true) sections.push(threadsUnreadText(input.commandHandle));
   if (input.tickets !== undefined) sections.push(renderTickets(input.tickets));
   if (input.checks !== undefined && input.checks.rows.length > 0) {
     sections.push(renderChecks(input.checks, input.commandHandle));

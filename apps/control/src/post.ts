@@ -2374,8 +2374,8 @@ async function postRun(
   // What people did to our comments' threads first: a resolved one takes its finding out of the
   // decision, and one unresolved again puts it back. If the threads can't be read, findings
   // stay as they are.
-  // Read once: also tells which of other reviewers' threads are resolved. Unread, other
-  // reviewers' comments don't count (a resolved one can't be told apart).
+  // Read once: also tells which of other reviewers' threads are resolved. Unread, none counts as
+  // resolved, so their comments all hold (NIC-2291), and the summary says so.
   let threads: Awaited<ReturnType<typeof github.threads.reviewThreads>> | undefined;
   // Our blocking or protected findings whose thread is resolved, but not by someone it counts
   // for (`resolutionHeld`): they stay open, and the summary says so.
@@ -2607,27 +2607,20 @@ async function postRun(
     // read by this run or not (NIC-2206): open findings of theirs, counted and listed, never
     // posted. Their text is untrusted and goes nowhere but the severity check.
     const changed = prepared.prFiles ?? prepared.files;
-    const others =
-      threads === undefined
-        ? []
-        : otherReviewerFindings(prepared.comments, {
-            paths: new Set(
-              changed.flatMap((file) => (file.status === "deleted" ? [] : [file.path])),
-            ),
-            resolved: new Set(
-              threads.flatMap((thread) =>
-                thread.resolved && thread.firstCommentId !== undefined
-                  ? [thread.firstCommentId]
-                  : [],
-              ),
-            ),
-            ...(github.appId === undefined ? {} : { ourAppId: github.appId }),
-            ourCommentIds: new Set(
-              [...records, ...closedRecords].flatMap((record) =>
-                record.githubCommentId === undefined ? [] : [record.githubCommentId],
-              ),
-            ),
-          });
+    const others = otherReviewerFindings(prepared.comments, {
+      paths: new Set(changed.flatMap((file) => (file.status === "deleted" ? [] : [file.path]))),
+      resolved: new Set(
+        (threads ?? []).flatMap((thread) =>
+          thread.resolved && thread.firstCommentId !== undefined ? [thread.firstCommentId] : [],
+        ),
+      ),
+      ...(github.appId === undefined ? {} : { ourAppId: github.appId }),
+      ourCommentIds: new Set(
+        [...records, ...closedRecords].flatMap((record) =>
+          record.githubCommentId === undefined ? [] : [record.githubCommentId],
+        ),
+      ),
+    });
     // Threads of findings closed as fixed after a reply don't stand for them: the reviewer raising
     // one again is a new finding, which reopens it.
     const fixedThreads = new Set((await deps.findings.fixedCommentIds?.(run.pullRequestId)) ?? []);
@@ -2751,6 +2744,7 @@ async function postRun(
           severity: record.severity,
         })),
         others,
+        ...(threads === undefined ? { threadsUnread: true } : {}),
         heldResolutions,
         ...(github.appId === undefined ? {} : { ourAppId: github.appId }),
         // NIC-1202: worked out below, once the recheck's verdicts are read.
