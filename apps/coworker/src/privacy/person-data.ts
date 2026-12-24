@@ -156,10 +156,10 @@ end`;
  * held writes, which keep the person id they were made under. So an entry from before their email
  * changed is found while one of those is left (NIC-2263).
  *
- * Not covered: an entry, or calls under one, that none of those name any more; an earlier email that
- * now belongs to someone else, whose entry and calls would be taken for theirs; run records and turn jobs, which hold their Slack user id with no content and
- * expire within a day and a week (the daily prune); the export lists neither and forget leaves
- * them.
+ * Not covered: an entry, or calls under one, that none of those name any more, or that another Slack
+ * account's rows name too, as for an email a colleague has now; run records and turn jobs, which
+ * hold their Slack user id with no content and expire within a day and a week (the daily prune):
+ * the export lists neither and forget leaves them.
  */
 export function createPersonData(pool: pg.Pool): PersonData {
   return {
@@ -434,7 +434,8 @@ async function earlierRows(db: Query, ids: readonly string[], personId: string |
 
 /**
  * Every person id the Slack user had: its people-list entry's, and those in its run records,
- * sign-ins and held writes.
+ * sign-ins and held writes. An id that another Slack account's rows name too is left out: an email
+ * given to a colleague since is the colleague's entry now.
  */
 async function personIds(
   db: Query,
@@ -442,10 +443,12 @@ async function personIds(
   personId: string | undefined,
 ): Promise<string[]> {
   const { rows } = await db.query<{ person_id: string }>(
-    `select person_id from coworker_runs where user_id = $1
-     union select person_id::text from coworker_source_grants where slack_user_id = $1
-     union select person_id from coworker_pending_actions
-       where platform = 'slack' and user_id = $1`,
+    `with named (person_id, user_id) as (
+       select person_id, user_id from coworker_runs
+       union select person_id::text, slack_user_id from coworker_source_grants
+       union select person_id, user_id from coworker_pending_actions where platform = 'slack'
+     )
+     select person_id from named group by person_id having bool_and(user_id = $1)`,
     [userId],
   );
   const ids = new Set(rows.map((row) => row.person_id));

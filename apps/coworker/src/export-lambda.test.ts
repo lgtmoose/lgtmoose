@@ -591,7 +591,7 @@ describe("a person's export and forget (NIC-1698)", () => {
         "no-email",
       ),
     ).toContain(
-      "Slack shows no confirmed email for them, so I couldn't check the people list, and could find tool calls under their entry, or an earlier one, only through run records the daily prune hasn't deleted yet: if they have an entry, remove it with `/coworker people remove <email>`, and the audit log's retention (`coworker.auditRetentionDays`) deletes any calls left under either;",
+      "Slack shows no confirmed email for them, so I couldn't check the people list by email, and could find an entry, and tool calls under it, only through their sign-ins, held writes and run records: if they have an entry, remove it with `/coworker people remove <email>`, and the audit log's retention (`coworker.auditRetentionDays`) deletes any calls left under it;",
     );
     expect(
       forgetText(
@@ -630,13 +630,20 @@ describe("a person's export and forget (NIC-1698)", () => {
       routinesDeleted: 0,
     };
     const text = forgetText("U0ANA", result);
-    expect(text).toContain("• removed a people-list entry of theirs under another email;");
+    expect(text).toContain(
+      "• removed a people-list entry that only their sign-ins, held writes or run records name;",
+    );
     expect(text).toContain(
       "If their email changed, an entry under an earlier one may still be there",
     );
     expect(forgetText("U0ANA", { ...result, earlierEntriesRemoved: 0 })).not.toContain(
-      "of theirs under another email",
+      "run records name",
     );
+    for (const lookup of ["email", "no-email", "unknown", "not-visible"] as const) {
+      expect(forgetText("U0ANA", { ...result, personRemoved: false }, lookup)).toContain(
+        "if they have another entry",
+      );
+    }
     expect(exportCaveat({ person: null })).toContain("I found no people-list entry");
   });
 

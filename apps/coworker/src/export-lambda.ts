@@ -321,9 +321,11 @@ async function personJob(
 
 /** What an export may lack, since people-list entries are found by today's email (NIC-2263). */
 export function exportCaveat(record: Pick<PersonRecord, "person">): string {
-  return record.person === null
-    ? "I found no people-list entry under a confirmed email Slack shows for them now, so an entry under another email, and tool calls under it, may be missing."
-    : "If their email changed, an entry under an earlier one, and tool calls under it, may be missing.";
+  const none =
+    record.person === null
+      ? "I found no people-list entry under a confirmed email Slack shows for them now. "
+      : "";
+  return `${none}An entry under another email that isn't listed, and tool calls under it, may be missing.`;
 }
 
 /**
@@ -347,20 +349,17 @@ export function forgetText(
   const plural = (n: number, one: string) => `${String(n)} ${n === 1 ? one : `${one}s`}`;
   // Slack returned no user for the id: it doesn't know it, or won't show it to the app.
   const byIdAlone = lookup === "unknown" || lookup === "not-visible";
-  let peopleLine =
-    "• Slack shows no confirmed email for them, so I couldn't check the people list, and could find tool calls under their entry, or an earlier one, only through run records the daily prune hasn't deleted yet: if they have an entry, remove it with `/coworker people remove <email>`, and the audit log's retention (`coworker.auditRetentionDays`) deletes any calls left under either;";
+  const entry = result.earlierEntriesRemoved > 0 ? "another entry" : "an entry";
+  let peopleLine = `• Slack shows no confirmed email for them, so I couldn't check the people list by email, and could find an entry, and tool calls under it, only through their sign-ins, held writes and run records: if they have ${entry}, remove it with \`/coworker people remove <email>\`, and the audit log's retention (\`coworker.auditRetentionDays\`) deletes any calls left under it;`;
   if (result.personRemoved) {
     peopleLine =
       "• removed them from the people list, so I won't answer them until an admin adds them again. If their email changed, an entry under an earlier one may still be there: remove it with `/coworker people remove <email>`, and the audit log's retention deletes any tool calls left under it;";
   } else if (lookup === "not-visible") {
-    peopleLine =
-      "• Slack won't show me this user, so I couldn't check the people list, or tool calls under their entry from before the last daily prune of run records: if they have an entry, remove it with `/coworker people remove <email>`, and the audit log's retention deletes those calls;";
+    peopleLine = `• Slack won't show me this user, so I couldn't check the people list, or tool calls under their entry from before the last daily prune of run records: if they have ${entry}, remove it with \`/coworker people remove <email>\`, and the audit log's retention deletes those calls;`;
   } else if (lookup === "unknown") {
-    peopleLine =
-      "• Slack doesn't know this user id, so I couldn't check the people list, or tool calls under their entry from before the last daily prune of run records: if they have an entry, remove it with `/coworker people remove <email>`, and the audit log's retention deletes those calls;";
+    peopleLine = `• Slack doesn't know this user id, so I couldn't check the people list, or tool calls under their entry from before the last daily prune of run records: if they have ${entry}, remove it with \`/coworker people remove <email>\`, and the audit log's retention deletes those calls;`;
   } else if (lookup === "email") {
-    peopleLine =
-      "• there's no people-list entry under the email Slack shows for them now: if they have one under another email, remove it with `/coworker people remove <email>`, and the audit log's retention deletes any tool calls left under it;";
+    peopleLine = `• there's no people-list entry under the email Slack shows for them now: if they have ${entry} under another email, remove it with \`/coworker people remove <email>\`, and the audit log's retention deletes any tool calls left under it;`;
   }
   const matched =
     result.earlierEntriesRemoved > 0 ||
@@ -381,13 +380,13 @@ export function forgetText(
   return [
     // Slack can't show a mention of a user it doesn't return, so name the id itself.
     byIdAlone ? `I've forgotten user id ${subject}:` : `I've forgotten <@${subject}>:`,
-    peopleLine,
     // Left out when none went, as for anyone whose email never changed.
     ...(result.earlierEntriesRemoved > 0
       ? [
-          `• removed ${result.earlierEntriesRemoved === 1 ? "a people-list entry" : `${String(result.earlierEntriesRemoved)} people-list entries`} of theirs under another email;`,
+          `• removed ${result.earlierEntriesRemoved === 1 ? "a people-list entry" : `${String(result.earlierEntriesRemoved)} people-list entries`} that only their sign-ins, held writes or run records name;`,
         ]
       : []),
+    peopleLine,
     `• deleted ${plural(result.toolCallsDeleted, "tool call")} from the audit log;`,
     `• blanked their user id on ${plural(result.spendRowsBlanked, "spend row")} (the cost stays in the totals);`,
     result.privacyNoticeDeleted

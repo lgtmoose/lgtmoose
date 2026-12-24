@@ -251,6 +251,25 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
     }
   });
 
+  it("leaves an earlier entry that a colleague uses now (NIC-2263)", async () => {
+    const data = createPersonData(pool);
+    const shared = await seed("U0IDA", "support@example.com");
+    await pool.query("delete from coworker_source_grants where slack_user_id = 'U0IDA'");
+    // Jon has the address now, and signed in under the same entry.
+    await pool.query(
+      "insert into coworker_source_grants (person_id, source, slack_user_id, sealed) values ($1, 'crm', 'U0JON', '\\x00')",
+      [shared.id],
+    );
+    expect((await data.collect("U0IDA", "ida@example.com")).earlierEntries).toEqual([]);
+    await expect(data.forget("U0IDA", "ida@example.com")).resolves.toMatchObject({
+      earlierEntriesRemoved: 0,
+      pendingActionsDeleted: 1,
+    });
+    const jon = await data.collect("U0JON", "support@example.com");
+    expect(jon.person?.id).toBe(shared.id);
+    expect(jon.sourceSignIns).toHaveLength(1);
+  });
+
   it("forgets the sign-ins of a person found only through their run records (NIC-1871)", async () => {
     const data = createPersonData(pool);
     await seed("U0DAN", "dan@example.com");
