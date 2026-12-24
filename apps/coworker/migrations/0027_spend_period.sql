@@ -1,1 +1,0 @@
-CREATE INDEX "coworker_spend_period" ON "coworker_spend" USING btree ("period");

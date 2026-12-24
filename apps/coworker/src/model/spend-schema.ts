@@ -34,11 +34,7 @@ export const spend = pgTable(
     settledAt: timestamp(tz),
   },
   // The admin page's Live tab reads the spend rows since a time (`readLiveRows`).
-  // Each look for turns, and each turn's reservation, sums one month (`readMonthSpend`, NIC-2360).
-  (table) => [
-    index("coworker_spend_created_at").on(table.createdAt),
-    index("coworker_spend_period").on(table.period),
-  ],
+  (table) => [index("coworker_spend_created_at").on(table.createdAt)],
 );
 
 /** Each alert sent, so a month crosses each threshold once under each cap. */

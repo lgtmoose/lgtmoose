@@ -57,20 +57,34 @@ describe.skipIf(adminUrl === undefined)("the spend budget on Postgres", () => {
     expect((await budget.reserve(random, 0.4)).ok).toBe(true);
   });
 
-  it("can sum a month by an index, without reading every month's rows (NIC-2360)", async () => {
+  it("reads a month from its first moment by the index on created_at (NIC-2360)", async () => {
+    await pool.query(
+      `insert into coworker_spend (period, workspace_id, channel_id, reserved_usd, created_at)
+       select to_char(moment, 'YYYY-MM'), 'T1', 'C-general', 0.5, moment at time zone 'UTC'
+       from (select date_trunc('month', now() at time zone 'UTC') + shift as moment
+             from unnest(array[interval '0', interval '-1 microsecond']) as shift) as moments`,
+    );
+    expect(await readMonthSpend(pool)).toBe(0.5);
+    const budget = createSpendBudget(pool, { capUsd: 1 });
+    expect(await budget.reserve(general, 0.6)).toMatchObject({ ok: false, spentUsd: 0.5 });
+
     const client = await pool.connect();
+    const plans: string[] = [];
     try {
-      await client.query("begin");
       // The table is tiny here, so Postgres would read all of it.
-      await client.query("set local enable_seqscan = off");
-      const { rows } = await client.query<{ "QUERY PLAN": string }>(
-        "explain select sum(cost_usd) from coworker_spend where period = '2026-12'",
-      );
-      expect(rows.map((row) => row["QUERY PLAN"]).join("\n")).toContain("coworker_spend_period");
+      await client.query("set enable_seqscan = off");
+      const explained = {
+        query: async (text: string, values?: unknown[]) => {
+          const { rows } = await client.query(`explain ${text}`, values);
+          plans.push(JSON.stringify(rows));
+          return { rows: [] };
+        },
+      } as unknown as pg.Pool;
+      await readMonthSpend(explained);
     } finally {
-      await client.query("rollback");
-      client.release();
+      client.release(true);
     }
+    expect(plans.join()).toMatch(/Index Cond: \(created_at >= /);
   });
 
   it("counts a settled turn at what it cost, freeing the rest of its reservation", async () => {
