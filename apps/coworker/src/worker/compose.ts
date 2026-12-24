@@ -527,7 +527,11 @@ export function composeWorker(
       const startedAt = now();
       const result = await runChatTurn(
         job,
-        retry ? { ...turnDeps, thread: threadReader(true), leftover } : turnDeps,
+        {
+          ...turnDeps,
+          leftover,
+          ...(retry ? { thread: threadReader(true), retry } : {}),
+        },
         interrupt,
       );
       // The turn has posted its reply and settled its spend (NIC-1669).

@@ -1092,7 +1092,7 @@ describe("runChatTurn", () => {
   it("deletes the message a crashed try left once its own is there (NIC-2321)", async () => {
     const leftover = async () => ["left", "left too"];
     const answered = poster();
-    await runChatTurn(job, deps({ poster: answered.p, leftover }), live());
+    await runChatTurn(job, deps({ poster: answered.p, leftover, retry: true }), live());
     expect(answered.log.slice(0, 3)).toEqual([
       { kind: "post", text: WORKING_TEXT, stop: true },
       { kind: "remove", id: "left" },
@@ -1101,7 +1101,11 @@ describe("runChatTurn", () => {
     expect(answered.log.at(-1)).toMatchObject({ kind: "update", id: "m1", stop: false });
 
     const refused = poster();
-    await runChatTurn(job, deps({ poster: refused.p, leftover, paused: async () => true }), live());
+    await runChatTurn(
+      job,
+      deps({ poster: refused.p, leftover, retry: true, paused: async () => true }),
+      live(),
+    );
     expect(refused.log).toEqual([
       { kind: "post", text: PAUSED_NOTICE, stop: false },
       { kind: "remove", id: "left" },
@@ -1111,9 +1115,57 @@ describe("runChatTurn", () => {
     // When it can't be deleted, it still ends.
     const stuck = poster();
     const remove = async () => Promise.reject(new Error("cant_delete_message"));
-    await runChatTurn(job, deps({ poster: { ...stuck.p, remove }, leftover }), live());
+    await runChatTurn(job, deps({ poster: { ...stuck.p, remove }, leftover, retry: true }), live());
     expect(stuck.log[1]).toMatchObject({ kind: "update", id: "left", stop: false });
     expect(stuck.log.at(-1)).toMatchObject({ kind: "update", id: "m1", stop: false });
+  });
+
+  describe("when the working message can't be posted (NIC-2183)", () => {
+    /** A poster whose first `failures` posts fail, though Slack took them. */
+    const failing = (failures: number) => {
+      const { p, log } = poster();
+      let left = failures;
+      const post: ChatPoster["post"] = async (thread, message) => {
+        const id = await p.post(thread, message);
+        if (left <= 0) return id;
+        left -= 1;
+        throw new Error("Slack is down");
+      };
+      return { p: { ...p, post }, log };
+    };
+
+    it("posts it once more, deletes the one Slack took after all, and answers", async () => {
+      const { p, log } = failing(1);
+      const waits: number[] = [];
+      const sleep = async (ms: number) => void waits.push(ms);
+      const leftover = async () => ["m1"];
+      const result = await runChatTurn(job, deps({ poster: p, sleep, leftover }), live());
+      expect(result.kind).toBe("answered");
+      expect(waits).toEqual([1000]);
+      expect(log.slice(0, 3)).toEqual([
+        { kind: "post", text: WORKING_TEXT, stop: true },
+        { kind: "post", text: WORKING_TEXT, stop: true },
+        { kind: "remove", id: "m1" },
+      ]);
+      expect(log.at(-1)).toMatchObject({ kind: "update", id: "m2", stop: false });
+    });
+
+    it("throws when the second post fails too, or the turn ended meanwhile", async () => {
+      const twice = failing(2);
+      const sleep = async () => undefined;
+      await expect(runChatTurn(job, deps({ poster: twice.p, sleep }), live())).rejects.toThrow(
+        "Slack is down",
+      );
+      expect(twice.log).toHaveLength(2);
+
+      const once = failing(1);
+      const controller = new AbortController();
+      const stop = async () => controller.abort(new LeaseGivenUp("The turn's lease ran out"));
+      await expect(
+        runChatTurn(job, deps({ poster: once.p, sleep: stop }), controller.signal),
+      ).rejects.toThrow("Slack is down");
+      expect(once.log).toHaveLength(1);
+    });
   });
 
   it("leaves nothing in the thread when the question was deleted before it was read (NIC-2323)", async () => {
