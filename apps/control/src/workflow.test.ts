@@ -32,6 +32,7 @@ import {
 } from "@lgtmoose/poster";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { tarArchive } from "./aws.js";
+import { endCheckRun } from "./check-run-lifecycle.js";
 import type { WorkflowJob } from "./job.js";
 import { added, asksFor, carrying, parseJob } from "./job.js";
 import { GraphQlError, type ReviewThread } from "./threads.js";
@@ -7949,6 +7950,19 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
         await dequeue();
         return { h, runs, dequeue };
       };
+      const replies: WorkflowJob = { ...JOB, requested: "replies", actor: "dev" };
+      const NOT_PASSING = { status: "completed", conclusion: "action_required" };
+      const PASSES = { status: "completed", conclusion: "success" };
+      /** Closes the queue's check run as the queue does for a canceled entry. */
+      const cancels = (h: ReturnType<typeof harness>) =>
+        endCheckRun(h.deps, { executionArn: "queue-entry:1" }, "canceled");
+      const failsEarly = async (h: ReturnType<typeof harness>, n: number) => {
+        const { reader } = await h.deps.github(1);
+        const spy = vi.spyOn(reader, "pull").mockRejectedValue(new Error("502"));
+        await expect(prepare(h.deps, replies, exec(n), SETTINGS)).rejects.toThrow("502");
+        spy.mockRestore();
+        await fails(h, n);
+      };
       const fails = (h: ReturnType<typeof harness>, n: number) =>
         runCommand(h.deps, { command: "fail", executionArn: exec(n), error: FAILED }, settings);
 
@@ -7973,7 +7987,6 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
           // Nor does a later run for replies, whose own diff is another too.
           await dequeue();
           h.deps.clone = async () => Promise.reject(new Error("no clone"));
-          const replies: WorkflowJob = { ...JOB, requested: "replies", actor: "dev" };
           await expect(prepare(h.deps, replies, exec(3), SETTINGS)).rejects.toThrow("no clone");
           await fails(h, 3);
           expect(runs).toHaveLength(3);
@@ -7989,11 +8002,77 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
         // Also when a run for replies compared it, then failed.
         await dequeue();
         h.deps.clone = async () => Promise.reject(new Error("no clone"));
-        const replies: WorkflowJob = { ...JOB, requested: "replies", actor: "dev" };
         await expect(prepare(h.deps, replies, exec(3), SETTINGS)).rejects.toThrow("no clone");
         await fails(h, 3);
         expect(runs).toHaveLength(3);
         expect(latest(runs)).toMatchObject({ status: "completed", conclusion: "success" });
+      });
+
+      it.each([
+        ["an entry was canceled", cancels],
+        ["a run failed before it compared", (h: ReturnType<typeof harness>) => failsEarly(h, 2)],
+      ])(
+        "brings the approval back after %s, once a run finds the diff the same",
+        async (_, ends) => {
+          const { h, runs, dequeue } = await queued();
+          await ends(h);
+          expect(latest(runs)).toMatchObject(NOT_PASSING);
+          await dequeue();
+          await prepare(h.deps, job, exec(3), SETTINGS);
+          expect(runs).toHaveLength(3);
+          expect(latest(runs)).toMatchObject(PASSES);
+        },
+      );
+
+      it("keeps a changed diff's approval back through later closes that didn't compare", async () => {
+        const { h, runs, dequeue } = await queued();
+        baseSha = main;
+        await prepare(h.deps, job, exec(2), SETTINGS);
+        await fails(h, 2);
+        expect(latest(runs)).toMatchObject(NOT_PASSING);
+        const answers: WorkflowJob = { ...replies, conversationOnly: true };
+        const later = [
+          () => cancels(h),
+          () => failsEarly(h, 3),
+          async () => {
+            const { runId: id } = await prepare(h.deps, answers, exec(4), SETTINGS);
+            await post(h.deps, id);
+          },
+          () => cancels(h),
+        ];
+        for (const [index, close] of later.entries()) {
+          await dequeue();
+          await close();
+          expect(runs).toHaveLength(index + 3);
+          expect(latest(runs)).toMatchObject(NOT_PASSING);
+        }
+      });
+
+      it("doesn't show the approval when a changed diff's own check run couldn't be saved", async () => {
+        const { h, runs } = await queued();
+        baseSha = main;
+        const { store } = h.deps;
+        const putText = store.putText.bind(store);
+        store.putText = async (key, body) => {
+          if (key.endsWith("/check-run.json")) throw new Error("S3 503");
+          return putText(key, body);
+        };
+        await prepare(h.deps, job, exec(2), SETTINGS);
+        await fails(h, 2);
+        expect(runs).toHaveLength(2);
+        expect(latest(runs)).toMatchObject(NOT_PASSING);
+      });
+
+      it("doesn't show the approval when the noted comparison can't be read", async () => {
+        const { h, runs } = await queued();
+        const { store } = h.deps;
+        const getText = store.getText.bind(store);
+        store.getText = async (key) => {
+          if (key.endsWith("/same-diff.json")) throw new Error("S3 503");
+          return getText(key);
+        };
+        await prepare(h.deps, job, exec(2), SETTINGS);
+        expect(latest(runs)).toMatchObject(NOT_PASSING);
       });
     });
 

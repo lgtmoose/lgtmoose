@@ -216,11 +216,10 @@ export async function endCheckRun(
       // Not started: `checkRunGate` says below whether it may be neutral.
       text === undefined ? { ...left, owner, repo, standIn: "action_required" } : JSON.parse(text),
     );
-    const diffChanged =
-      text === undefined
-        ? !("runId" in ended) ||
-          (await deps.store.getText(runKeys(runId).sameDiff).catch(() => undefined)) === undefined
-        : started.diffChanged === true;
+    const compared =
+      text !== undefined ||
+      ("runId" in ended &&
+        (await deps.store.getText(runKeys(runId).sameDiff).catch(() => undefined)) !== undefined);
     const pull = { owner: started.owner, repo: started.repo, pull: started.pull };
     const github = await deps.github(started.installationId);
     const { title, summary, reason } =
@@ -250,7 +249,8 @@ export async function endCheckRun(
             posted: true,
             note: "A newer run on this commit decided after this run posted its review. This is the newer run's result.",
           }),
-      ...(diffChanged ? { diffChanged: true } : {}),
+      ...(compared ? {} : { diffChanged: "unknown" as const }),
+      ...(started.diffChanged === true ? { diffChanged: true as const } : {}),
       queued: left !== undefined,
     });
     return true;
