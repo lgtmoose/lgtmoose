@@ -101,13 +101,19 @@ async function readName(call: SlackCall, id: string): Promise<string | undefined
     const name = open ? text(channel.name) : undefined;
     return name === undefined ? undefined : `#${name}`;
   }
-  const { user } = await call<{
-    user?: {
-      name?: unknown;
-      real_name?: unknown;
-      profile?: { display_name?: unknown; real_name?: unknown };
-    };
-  }>("users.info", { user: id });
+  const { user } = await call<{ user?: NamedUser }>("users.info", { user: id });
+  return displayName(user);
+}
+
+/** The names in Slack's user object. */
+export interface NamedUser {
+  readonly name?: unknown;
+  readonly real_name?: unknown;
+  readonly profile?: { readonly display_name?: unknown; readonly real_name?: unknown };
+}
+
+/** The name Slack shows for a user, or undefined when it has none. */
+export function displayName(user: NamedUser | undefined): string | undefined {
   return (
     text(user?.profile?.display_name) ??
     text(user?.profile?.real_name) ??

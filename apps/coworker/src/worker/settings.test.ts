@@ -181,6 +181,10 @@ describe("readWorkerSettings", () => {
       const settings = readCustom({ ...secret, sources: { ...secret.sources, acme: "shared" } });
       expect(settings.sources.map((source) => source.name)).toEqual(["github"]);
       expect(JSON.stringify(settings.personalSources)).not.toContain("shared");
+      const [first] = settings.personalSources;
+      expect(settings.system).toContain(
+        `there \`me\` is the asker, and you don't need their name: \`${first!.name}\``,
+      );
     });
 
     it("refuses a custom source without the grant key secret", () => {

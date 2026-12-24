@@ -166,6 +166,7 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
     await expect(data.forget("U0ANA", "ana@example.com")).resolves.toEqual({
       personRemoved: true,
       otherEntries: [],
+      otherAccounts: [],
       toolCallsDeleted: 3,
       spendRowsBlanked: 1,
       privacyNoticeDeleted: true,
@@ -178,6 +179,7 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
       userId: "U0ANA",
       person: null,
       otherEntries: [],
+      otherAccounts: [],
       toolCalls: [],
       spend: [],
       channelsTurnedOn: [],
@@ -208,6 +210,7 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
     await expect(data.forget("U0ANA", "ana@example.com")).resolves.toEqual({
       personRemoved: false,
       otherEntries: [],
+      otherAccounts: [],
       toolCallsDeleted: 0,
       spendRowsBlanked: 0,
       privacyNoticeDeleted: false,
@@ -246,6 +249,50 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
       ]);
       expect(rows).toEqual([{ email: old }]);
     }
+  });
+
+  it("leaves the rows of an account that had the email before, and names it (NIC-2281)", async () => {
+    const data = createPersonData(pool);
+    // Jan had the email first, then Kim. Both used the one entry.
+    await seed("U0JAN", "help@example.com");
+    const entry = (await data.collect("U0JAN", "help@example.com")).person!;
+    const { rows } = await pool.query<{ run_id: string }>(
+      `insert into coworker_runs (run_id, person_id, platform, workspace_id, user_id, allowed_tools, expires_at)
+       values (gen_random_uuid(), $1, 'slack', 'T1', 'U0KIM', '{}', now()) returning run_id`,
+      [entry.id],
+    );
+    for (const [run, tool] of [
+      [rows[0]!.run_id, "kim__call"],
+      ["r-pruned", "old__call"],
+    ]) {
+      await pool.query(
+        `insert into coworker_tool_audit (at, run_id, person_id, tool, arg_names, outcome)
+         values (now(), $1, $2, $3, '{}', 'ok')`,
+        [run, entry.id, tool],
+      );
+    }
+
+    const record = await data.collect("U0KIM", "help@example.com");
+    expect(record.otherAccounts).toEqual(["U0JAN"]);
+    expect(record.pendingActions).toEqual([]);
+    // Nothing says whose the pruned run was.
+    expect(record.toolCalls.map((call) => call.tool).sort((a, b) => a.localeCompare(b))).toEqual([
+      "kim__call",
+      "old__call",
+    ]);
+    await expect(data.forget("U0KIM", "help@example.com")).resolves.toMatchObject({
+      personRemoved: true,
+      otherAccounts: ["U0JAN"],
+      toolCallsDeleted: 2,
+      pendingActionsDeleted: 0,
+    });
+    // The other account's own forget still finds its rows, with the entry gone.
+    await expect(data.forget("U0JAN", undefined)).resolves.toMatchObject({
+      // Kim's run record still names the entry.
+      otherAccounts: ["U0KIM"],
+      toolCallsDeleted: 3,
+      pendingActionsDeleted: 1,
+    });
   });
 
   it("forgets the sign-ins of a person found only through their run records (NIC-1871)", async () => {
