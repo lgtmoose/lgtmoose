@@ -3,7 +3,7 @@ import type Anthropic from "@anthropic-ai/sdk";
 import type { TurnJob } from "../../contracts/index.js";
 import { QuestionGoneError, type ThreadReader } from "../../turn/index.js";
 import { STOP_ACTION_ID } from "./interactions.js";
-import type { SlackCall } from "./web.js";
+import { SlackApiError, type SlackCall } from "./web.js";
 
 export interface SlackThreadOptions {
   /** The coworker's own bot user id: its messages are the assistant's. */
@@ -88,6 +88,13 @@ export function createSlackThreadReader(
           ...(options.retry === true ? { latest: job.messageId, inclusive: true } : {}),
           limit: 200,
           ...(cursor === undefined ? {} : { cursor }),
+        }).catch((error: unknown) => {
+          // The question started the thread, so without it Slack may find none (NIC-2323).
+          const gone =
+            job.threadId === job.messageId &&
+            error instanceof SlackApiError &&
+            ["thread_not_found", "message_not_found"].includes(error.code);
+          throw gone ? new QuestionGoneError() : error;
         });
         // A page may start with the thread's first message again.
         for (const message of Array.isArray(page.messages) ? page.messages : []) {

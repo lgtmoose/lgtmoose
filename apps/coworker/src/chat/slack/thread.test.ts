@@ -2,7 +2,12 @@ import { describe, expect, it } from "vitest";
 
 import type { TurnJob } from "../../contracts/index.js";
 import { QuestionGoneError } from "../../turn/index.js";
-import { createSlackThreadReader, type SlackCall, type SlackThreadOptions } from "./index.js";
+import {
+  createSlackThreadReader,
+  SlackApiError,
+  type SlackCall,
+  type SlackThreadOptions,
+} from "./index.js";
 
 const job: Extract<TurnJob, { kind: "turn" }> = {
   version: 1,
@@ -215,6 +220,22 @@ describe("createSlackThreadReader", () => {
       { role: "assistant", content: "m11" },
       { role: "user", content: "<@U2>: m12" },
     ]);
+  });
+
+  it("says the question is gone when it started the thread and Slack finds none (NIC-2323)", async () => {
+    const call = (async (method: string) => {
+      throw new SlackApiError(method, "thread_not_found");
+    }) as SlackCall;
+    const thread = createSlackThreadReader(call, {
+      botUserId: "UBOT",
+      maxMessages: 50,
+      maxMessageChars: 40,
+      maxQuestionChars: 60,
+    });
+    await expect(thread.read({ ...job, threadId: job.messageId })).rejects.toThrow(
+      QuestionGoneError,
+    );
+    await expect(thread.read(job)).rejects.toThrow(SlackApiError);
   });
 
   it("refuses a thread whose last message isn't the asker's", async () => {

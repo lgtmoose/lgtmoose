@@ -436,7 +436,11 @@ async function answer(
     try {
       await deps.poster.remove(job.channelId, workingId);
     } catch (failed) {
-      return fail("thread", failed);
+      logFailure("thread", failed);
+      // Never as a new message: there is no question to put it under.
+      await deps.poster
+        .update(job.channelId, workingId, noticeReply(FAILED_NOTICE))
+        .catch(() => undefined);
     }
     return { kind: "question-gone" };
   }

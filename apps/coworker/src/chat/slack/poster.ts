@@ -36,7 +36,7 @@ export interface SlackPosterOptions {
  *   time limit (the client's) starts when it is sent. So a slow preview lands before the finished
  *   reply. A request that timed out may still be applied by Slack later; the port's doc says what
  *   that can show. A message Slack no longer finds throws `MessageGoneError` (NIC-2182).
- * - `remove` is `chat.delete`.
+ * - `remove` is `chat.delete`. A message that is already gone counts as deleted.
  * - `dm` opens the DM with `conversations.open` and posts each message in order.
  *
  * When Slack answers 429 it did nothing with the request, so it is sent again after the wait Slack
@@ -44,9 +44,9 @@ export interface SlackPosterOptions {
  * every draft until that wait is over, which leaves Slack's limit to the finished replies. Any other
  * update that would wait longer throws `UpdateLimitedError` (NIC-2283).
  *
- * An update, other than a draft, that times out, or that the network or Slack itself fails, is sent
- * again, once for each message (NIC-2247): it sets the message to the same text, so sending it
- * twice does no harm. A new message isn't: Slack may have posted it, so it could show twice.
+ * A deletion, or an update other than a draft, that times out, or that the network or Slack itself fails, is sent
+ * again, once for each message (NIC-2247): it has the same effect when sent
+ * twice. A new message isn't: Slack may have posted it, so it could show twice.
  *
  * Messages go as built: each already carries its blocks, and the reply turns link previews off.
  */
@@ -83,7 +83,8 @@ export function createSlackPoster(call: SlackCall, options: SlackPosterOptions =
         const wait = rateLimitWait(error);
         if (wait === undefined) {
           const message = `${String(body.channel)}:${String(body.ts)}`;
-          if (method !== "chat.update" || !isOutage(error) || resent.has(message)) throw error;
+          const repeatable = method === "chat.update" || method === "chat.delete";
+          if (!repeatable || !isOutage(error) || resent.has(message)) throw error;
           resent.add(message);
           await sleep(UPDATE_RETRY_MS);
           continue;
@@ -148,7 +149,12 @@ export function createSlackPoster(call: SlackCall, options: SlackPosterOptions =
     },
 
     async remove(channelId: string, messageId: string): Promise<void> {
-      await send("chat.delete", { channel: channelId, ts: messageId });
+      try {
+        await send("chat.delete", { channel: channelId, ts: messageId });
+      } catch (error) {
+        const gone = error instanceof SlackApiError && error.code === "message_not_found";
+        if (!gone) throw error;
+      }
     },
 
     async dm(

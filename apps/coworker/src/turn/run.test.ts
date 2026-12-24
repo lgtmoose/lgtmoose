@@ -1085,7 +1085,7 @@ describe("runChatTurn", () => {
     const remove = async () => Promise.reject(new Error("cant_delete_message"));
     await expect(
       runChatTurn(job, deps({ poster: { ...stuck.p, remove }, thread: { read } }), live()),
-    ).resolves.toEqual({ kind: "failed", stage: "thread" });
+    ).resolves.toEqual({ kind: "question-gone" });
     expect(stuck.log.at(-1)).toMatchObject({ kind: "update", id: "m1", stop: false });
   });
 
