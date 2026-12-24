@@ -7,9 +7,7 @@ import {
   freshGrants,
   REFRESH_POLL_MS,
   REFRESH_RETRY_MS,
-  REFRESH_CLAIM_SECONDS,
-  REFRESH_LIMIT_MS,
-  REFRESH_LEAST_MS,
+  REFRESH_WAIT_MS,
   SLOW_REFRESH_MS,
   unconnectedSources,
   type FreshGrantDeps,
@@ -77,9 +75,9 @@ function setup(
       },
     },
     servers: new Map([["crm", url]]),
-    refresh: async (source, value, at, timeoutMs) => {
+    refresh: async (source, value, at) => {
       refreshes.push(value.refreshToken ?? "");
-      return refresh(source, value, at, timeoutMs);
+      return refresh(source, value, at);
     },
     now: at,
     wait: async () => {
@@ -364,41 +362,38 @@ describe("a refresh another worker has claimed (NIC-2356)", () => {
     },
   );
 
-  it("tries itself in the time left once the other worker's try has failed", async () => {
-    let limit = 0;
-    const { claims, grants, onWait, refreshes } = claimed(async (_client, _grant, _at, ms) => {
-      limit = ms;
-      return grant("at-2", 60);
-    });
+  it("tries itself once the other worker's try has failed", async () => {
+    const { claims, grants, onWait, refreshes } = claimed(async () => grant("at-2", 60));
     onWait(() => {
       claims.other = claims.waits < 8;
     });
     await expect(grants.get("p-ana", "crm")).resolves.toMatchObject({ accessToken: "at-2" });
     expect(refreshes).toEqual(["rt-at-1"]);
-    expect(limit).toBe(REFRESH_LIMIT_MS - 8 * REFRESH_POLL_MS);
   });
 
-  it("doesn't remember a quick failure of its own after a long wait", async () => {
+  it("doesn't remember a quick failure after a long wait, its own or the database's", async () => {
     const { claims, grants, onWait, refreshes } = claimed(async () => {
       throw new Error("busy");
     });
     onWait(() => {
-      claims.other = claims.waits < 8;
+      if (claims.waits === 8) throw new Error("database down");
+      claims.other = claims.waits < 16;
     });
+    await expect(grants.get("p-ana", "crm")).rejects.toThrow("database down");
     await expect(grants.get("p-ana", "crm")).rejects.toThrow("busy");
     await expect(grants.get("p-ana", "crm")).rejects.toThrow("busy");
     expect(refreshes).toHaveLength(2);
   });
 
-  it("throws when the wait is over, waits no more while the claim may last, then tries", async () => {
+  it("throws when the wait is over, and waits no more for a while, then tries", async () => {
     const { claims, grants, pass, refreshes } = claimed(async () => grant("at-2", 60));
     await expect(grants.get("p-ana", "crm")).rejects.toThrow("still refreshing");
     const { waits } = claims;
-    expect(waits * REFRESH_POLL_MS).toBeLessThanOrEqual(REFRESH_LIMIT_MS - REFRESH_LEAST_MS);
+    expect(waits * REFRESH_POLL_MS).toBe(REFRESH_WAIT_MS);
     await expect(grants.get("p-ana", "crm")).rejects.toThrow("still refreshing");
     expect(claims.waits).toBe(waits);
     // The other worker crashed, so its claim has run out.
-    pass(REFRESH_CLAIM_SECONDS * 1000 - REFRESH_LIMIT_MS);
+    pass(REFRESH_RETRY_MS);
     claims.other = false;
     await expect(grants.get("p-ana", "crm")).resolves.toMatchObject({ accessToken: "at-2" });
     expect(refreshes).toEqual(["rt-at-1"]);

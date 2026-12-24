@@ -351,14 +351,13 @@ export function hasLapsed(grant: Grant, now: Date): boolean {
  * Trades the grant's refresh token for a new access token. Keeps the old refresh token when the
  * server sends no new one. Throws `SourceAuthError` when the server refuses, or when the grant was
  * made with another registration (`assertMadeWith`): the person must sign in again. Any other error means the server couldn't answer now (NIC-2069): the request failed or
- * passed `timeoutMs`, which counts any redirect too, or it answered 408, 429, a 5xx or that it is busy, without calling the grant invalid. The grant may still be good.
+ * passed `OAUTH_TIMEOUT_MS`, which counts any redirect too, or it answered 408, 429, a 5xx or that it is busy, without calling the grant invalid. The grant may still be good.
  */
 export async function refreshGrant(
   source: SourceClient,
   grant: Grant,
   now: Date,
   doFetch: Fetch = fetch,
-  timeoutMs: number = OAUTH_TIMEOUT_MS,
 ): Promise<Grant> {
   if (grant.refreshToken === undefined) {
     throw new SourceAuthError("The grant can't be refreshed.");
@@ -369,7 +368,7 @@ export async function refreshGrant(
   const resource =
     grant.client?.resource ??
     (source.resource === undefined ? undefined : new URL(source.resource).href);
-  const { fetchFn, status } = watched(doFetch, AbortSignal.timeout(timeoutMs));
+  const { fetchFn, status } = watched(doFetch, AbortSignal.timeout(OAUTH_TIMEOUT_MS));
   let tokens: OAuthTokens;
   try {
     tokens = await refreshAuthorization(source.authorizationServerUrl, {
