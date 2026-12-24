@@ -327,7 +327,7 @@ export function exportCaveat(record: Pick<PersonRecord, "person" | "otherEntries
     return "Their Slack account also used the people-list entries in `otherEntries`, which may be a colleague's now. Tool calls under those may be missing.";
   }
   return record.person === null
-    ? "I found no people-list entry for them, so tool calls under one may be missing."
+    ? "I couldn't find a people-list entry for them by a confirmed email, so theirs, and tool calls under it, may be missing."
     : "If their email changed, tool calls under their earlier entry may be missing.";
 }
 

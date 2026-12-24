@@ -637,7 +637,9 @@ describe("a person's export and forget (NIC-1698)", () => {
     expect(forgetText("U0ANA", { ...result, otherEntries: [] })).toContain(
       "if their email changed, an entry under an earlier one may still be there",
     );
-    expect(exportCaveat({ person: null, otherEntries: [] })).toContain("no people-list entry");
+    expect(exportCaveat({ person: null, otherEntries: [] })).toContain(
+      "I couldn't find a people-list entry for them by a confirmed email, so theirs",
+    );
   });
 
   it("says when forget deleted sign-ins to custom sources, and only then (NIC-1871)", () => {
