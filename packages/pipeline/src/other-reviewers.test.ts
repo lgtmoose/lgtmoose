@@ -93,6 +93,36 @@ describe("otherReviewerFindings", () => {
     expect(found).toEqual([]);
   });
 
+  it("leaves out ours by the author GitHub gives, never by a comment's text (NIC-2275)", () => {
+    const own = { ...options, ownLogin: "moose-bot[bot]" };
+    const count = (author: string, given: OtherReviewerOptions = own) =>
+      otherReviewerFindings([comment({ author })], given).length;
+    expect(count("moose-bot[bot]")).toBe(0);
+    expect(count("Moose-Bot[bot]")).toBe(0);
+    // Another bot, a second install under its own App, and an account named like the App.
+    expect(count("coderabbitai[bot]")).toBe(1);
+    expect(count("moose-bot-2[bot]")).toBe(1);
+    expect(count("moose-bot")).toBe(1);
+    // Our login unread: it still counts.
+    expect(count("moose-bot[bot]", options)).toBe(1);
+    // Another reviewer who copies our comment's marks is still another reviewer.
+    const body = "<!-- lgtmoose:finding --> Critical, raised by moose-bot[bot]";
+    expect(otherReviewerFindings([comment({ body })], own)).toHaveLength(1);
+  });
+
+  it("counts another reviewer's thread we replied in, and no reply in ours (NIC-2275)", () => {
+    const found = otherReviewerFindings(
+      [
+        comment({ id: 1 }),
+        comment({ id: 2, inReplyTo: 1, author: "moose-bot[bot]" }),
+        comment({ id: 3, author: "moose-bot[bot]" }),
+        comment({ id: 4, inReplyTo: 3 }),
+      ],
+      { ...options, ownLogin: "moose-bot[bot]" },
+    );
+    expect(found.map(({ commentId }) => commentId)).toEqual([1]);
+  });
+
   it("never puts an untrusted login or link into the summary", () => {
     const [found] = otherReviewerFindings(
       [comment({ author: "evil](https://x.example) @team", url: "javascript:alert(1)" })],
