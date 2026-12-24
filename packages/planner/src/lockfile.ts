@@ -106,6 +106,7 @@ function downloadUrls(hunk: Hunk, kind: "add" | "del"): DownloadUrl[] {
       DOWNLOAD_KEY.test(line.text) ||
       (URL_KEY.test(line.text) && (block === "dist" || block === "source"));
     if (!isDownload || line.text.includes(CARGO_INDEX)) continue;
+    const github = githubRepo(line.text);
     for (const match of line.text.matchAll(URL_PATTERN)) {
       const [, scheme = "", host = "", path = ""] = match;
       found.push({
@@ -113,7 +114,7 @@ function downloadUrls(hunk: Hunk, kind: "add" | "del"): DownloadUrl[] {
         host: host.toLowerCase(),
         path,
         line: kind === "add" ? line.newLine : line.oldLine,
-        github: githubRepo(line.text),
+        github,
       });
     }
   }
@@ -137,7 +138,7 @@ const GITHUB_URL =
 
 /** The whole lines a package manager writes one in: a quoted value, pnpm's braces, Bundler's. */
 const GITHUB_LINES = [
-  String.raw`"?\w+"?\s*[:=]?\s*"(?:(?:@[\w.-]+\/)?[\w.-]+@)?${GITHUB_URL}",?`,
+  String.raw`"?\w+"?(?: ?[:=])? "(?:(?:@[\w.-]+\/)?[\w.-]+@)?${GITHUB_URL}",?`,
   String.raw`resolution: \{(?:\w+: [\w.+/=-]*, )*\w+: ${GITHUB_URL}(?:, \w+: [\w.+/=-]*)*\}`,
   `remote: ${GITHUB_URL}`,
 ].map((line) => new RegExp(String.raw`^\s*${line}\s*$`, "i"));
@@ -145,7 +146,8 @@ const GITHUB_LINES = [
 /**
  * The `owner/repo` on GitHub a line downloads from, for `registries` (NIC-2272). The whole line
  * must match, as a package manager reads the whole value: a space, a quote or a dot segment may
- * lead it to another repository. Anything else gives undefined, and so keeps its note.
+ * lead it to another repository. Anything else gives undefined, and so keeps its note: most lines
+ * of a git dependency do.
  */
 function githubRepo(text: string): string | undefined {
   if (/\/\.{1,2}(?![^/"?#,}\s])/.test(text)) return undefined;

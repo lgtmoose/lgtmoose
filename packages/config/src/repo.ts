@@ -157,7 +157,7 @@ export const repoConfigSchema = z
       )
       .default([])
       .describe(
-        "Extra package hosts to trust in lockfiles, such as a private registry, or one GitHub owner or repository: github.com/acme or github.com/acme/tool.",
+        "Extra package hosts to trust in lockfiles, such as a private registry, or one GitHub owner or repository for its release and archive downloads: github.com/acme or github.com/acme/tool.",
       ),
     gate: z
       .object({

@@ -247,6 +247,13 @@ describe("lockfileNotes", () => {
       }
     });
 
+    it("still notes a git dependency, whose other lines aren't read as one address", () => {
+      const line = '      "my-tool": "git+https://github.com/acme/tool.git",';
+      expect(
+        lockfileNotes(lockfile([], [line]), { trustedHosts: ["github.com/acme"] }),
+      ).toHaveLength(1);
+    });
+
     it("still notes a download without TLS", () => {
       expect(flagged("http://github.com/acme/tool/a.tgz", "github.com/acme")).toBe(true);
     });
