@@ -110,6 +110,7 @@ describe("routine commands (NIC-1943)", () => {
     });
     expect(added).toContain("Added routine 1");
     expect(added).toContain("Mon, 4 Jan 2027, 10:30 America/New_York");
+    expect(added).toContain("its answer goes to you by DM, unless only you can read this channel");
     expect(rows[0]).toMatchObject({
       platform: "slack",
       workspaceId: "T1",
