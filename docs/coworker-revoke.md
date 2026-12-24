@@ -60,7 +60,7 @@ aws lambda list-functions --query "Functions[?starts_with(FunctionName, 'Lgtmoos
 
 Revoke each credential at its source first, so a leaked copy stops working, then collect the new values. The coworker can't answer between the two; it's paused.
 
-- **Bot token.** In the Slack app's settings, on OAuth & Permissions, choose **Revoke All OAuth Tokens**. Reinstall the app to the workspace and copy the new Bot User OAuth Token. The bot user id stays the same.
+- **Bot token.** In the Slack app's settings, on OAuth & Permissions, choose **Revoke All OAuth Tokens**. Reinstall the app to the workspace and copy the new Bot User OAuth Token. The bot user id stays the same, but check that the bot is still in its channels ([step 5](#5-check-and-resume)).
 - **Signing secret.** On Basic Information, under App Credentials, choose **Regenerate** next to Signing Secret, and copy the new one.
 - **Client secret.** On the same page, choose **Regenerate** next to Client Secret, and copy the new one. Everyone signed in to the admin page is signed out: its cookies are keyed from the client secret.
 - **Anthropic API key.** In the Claude Console, under API keys, disable or delete the key, then create a new one in the same workspace.
@@ -91,12 +91,13 @@ Run it for each function from step 2. The worker and the chat endpoint need it; 
 
 1. In Slack, run `/coworker spend`. An answer means the signing secret works.
 2. Sign in to the admin page. Getting in means the client secret works.
-3. An admin runs `/coworker resume`, then asks the coworker one question for each tool source, about something only that source can tell. For a custom source, ask as someone who has connected it; after a new grant key, connect it again first. An answer with that source's data means the bot token, the model key and that source's token work. An answer without it doesn't: the coworker answers anyway when a source fails.
-4. Check that the coworker's alarms are quiet: its functions' error alarms, the chat endpoint's 5xx alarm and the dead-letter alarm.
+3. If you reinstalled the Slack app, check that the bot is still a member of each channel it works in: those where people ask it, those its routines post to, and `coworker.alertChannel`. Invite it again (`/invite @Coworker`) where it isn't. Do this before you resume: in a channel the bot isn't in, a routine's next run pauses it for good, and follow-ups are turned off.
+4. An admin runs `/coworker resume`, then asks the coworker one question for each tool source, about something only that source can tell. For a custom source, ask as someone who has connected it; after a new grant key, connect it again first. An answer with that source's data means the bot token, the model key and that source's token work. An answer without it doesn't: the coworker answers anyway when a source fails.
+5. Check that the coworker's alarms are quiet: its functions' error alarms, the chat endpoint's 5xx alarm and the dead-letter alarm.
 
-A message sent to the coworker between revoking the bot token and step 4 can fail until the worker reads the new token. If it fails every try, it goes to the dead-letter queue, which can be after check 4, and the dead-letter alarm stays on until that queue is emptied. Check 4 then fails for that reason alone.
+A message sent to the coworker between revoking the bot token and step 4 can fail until the worker reads the new token. If it fails every try, it goes to the dead-letter queue, which can be after check 5, and the dead-letter alarm stays on until that queue is emptied. Check 5 then fails for that reason alone.
 
-If a check fails, pause again and compare each value in the secret with its source. Then read the log of the function that served the check: the chat endpoint for checks 1 and 2, the worker for check 3. The worker's log names a missing or empty key, and the chat endpoint's names a missing signing secret, never their values. A missing client id or client secret isn't logged: the admin page answers 404. A wrong value isn't always logged.
+If a check fails, pause again and compare each value in the secret with its source. Then read the log of the function that served the check: the chat endpoint for checks 1 and 2, the worker for check 4. The worker's log names a missing or empty key, and the chat endpoint's names a missing signing secret, never their values. A missing client id or client secret isn't logged: the admin page answers 404. A wrong value isn't always logged.
 
 ## The database password
 
@@ -158,7 +159,7 @@ When the coworker runs with docker compose ([Running the coworker with docker co
    docker compose restart chat worker
    ```
 
-5. Do the checks in [step 5](#5-check-and-resume), which end by resuming the coworker. Check 4 doesn't apply: there are no alarms. Read the logs with `docker compose logs chat worker` instead.
+5. Do the checks in [step 5](#5-check-and-resume), which end by resuming the coworker. Check 5 doesn't apply: there are no alarms. Read the logs with `docker compose logs chat worker` instead.
 
 ### The database password under docker compose
 
