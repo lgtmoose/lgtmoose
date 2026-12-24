@@ -1012,14 +1012,15 @@ async function slugOf(github: { slug?: () => Promise<string> }): Promise<string 
 /**
  * Whether LGTMoose's own bot caused this run, so it never answers itself (NIC-2117). The config
  * refuses its usual names, but the App may have another one, and the gateway, which holds no App
- * key, can't tell. When the slug can't be read, this throws: the run fails rather than guess.
+ * key, can't tell. When the slug can't be read, a bot's push or PR throws: the run fails rather
+ * than guess. A label doesn't: any bot's gets here, and `review.trusted_bots` decides on it.
  */
 async function fromOwnBot(
   github: { slug?: () => Promise<string> },
-  job: Pick<WorkflowJob, "actor" | "botActor" | "requested">,
+  job: Pick<WorkflowJob, "kind" | "actor" | "botActor" | "requested">,
 ): Promise<boolean> {
   if (job.botActor !== true || job.requested !== undefined) return false;
-  const slug = await github.slug?.();
+  const slug = job.kind === "pr_labeled" ? await slugOf(github) : await github.slug?.();
   return slug !== undefined && job.actor?.toLowerCase() === `${slug}[bot]`.toLowerCase();
 }
 

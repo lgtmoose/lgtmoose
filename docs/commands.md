@@ -119,7 +119,7 @@ autoReviewBots: ["claude[bot]"],
 - **Who sent it decides, not who opened the PR.** A person's push to a bot's PR starts a review, listed or not. A push from a bot that isn't listed starts none at once, but on a person's or a listed bot's PR the reconciler queues a review of it on its next run, as a missed push.
 - **What the bot doesn't get:** commands, overrides, declining findings, or lifting a spend cap. `trusted_bots` still decides whether its label or `@lgtmoose review` counts.
 - **What still decides:** each repository's `review` settings, drafts, `skip-lgtmoose`, a paused PR, spend caps and the [access policy](access.md). With `trigger: label`, a listed bot's push to a PR that carries the label is reviewed, whoever added the label.
-- **When you first list a bot,** the reconciler queues a review for each open PR of its that was updated in the last `reconcileLookbackHours` (24 by default) and whose newest commit has had no run. Older ones wait for their next push.
+- **When you first list a bot,** the reconciler queues a review for each open PR of its that was updated in the last `reconcileLookbackHours` (24 by default) and whose newest commit has had no run. Older ones wait for their next push, except that a review still waiting for CI, an unanswered reply or a missed comment from a person on a PR LGTMoose already knows is picked up whatever its age.
 - **On LGTMoose Cloud,** whoever runs the deployment sets the list, and it applies to every tenant. A tenant can't change it, but `trigger: label` or `command` in a repository turns automatic reviews off there.
 
 **Set `review.auto_pause_after` in those repositories.** A bot may answer every review with a push, which starts the next review. These stop that:
@@ -128,7 +128,7 @@ autoReviewBots: ["claude[bot]"],
 - **`budgets.perPullRequest`** stops it for the rest of the UTC day.
 - **The monthly budgets** (and a Cloud tenant's own) stop it only by stopping everyone's reviews there.
 
-Waiting for CI and `reviewDebounceSeconds` only slow it down. There's no cap per author.
+Waiting for CI and `reviewDebounceSeconds` only slow it down. A self-hosted deployment has no cap per author. Cloud's pooled allowance has daily limits per person (the bot counts as one) and per repository: past them a review queues rather than stops, and a looping bot can use up the repository's limit for everyone.
 
 A review someone asked for is carried across pushes. When a push stops the run of `@lgtmoose review`, `full review` or a label someone added before that run finishes (even before it started, while it waits for CI, or while it waits in the pooled priority queue), or when that run ended because it found the push's commit on GitHub before LGTMoose handled the push (within the last hour), the push's own run reviews as asked, on the new commit:
 

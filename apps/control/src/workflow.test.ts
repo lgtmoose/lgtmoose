@@ -1202,6 +1202,26 @@ describe("prepare", () => {
         }
       });
 
+      it("leaves a bot's label to the repo when the App's name can't be read, but never its own", async () => {
+        const unread = async () => {
+          throw new Error("GET /app failed");
+        };
+        const trusting = `${LABEL_CONFIG}  trusted_bots: ["claude[bot]", "moose-bot[bot]"]\n`;
+        for (const [actor, slug, reviews] of [
+          ["renovate[bot]", unread, false],
+          ["claude[bot]", unread, true],
+          ["claude[bot]", moose, true],
+          ["moose-bot[bot]", moose, false],
+        ] as const) {
+          const h = named({ config: trusting, labels: ["lgtmoose:review"] }, slug);
+          const label = { ...bot, kind: "pr_labeled" as const, label: "lgtmoose:review", actor };
+          expect(await prepare(h.deps, label, EXECUTION, SETTINGS)).toMatchObject({
+            superseded: !reviews,
+          });
+          expect(h.runs.runs.get(RUN_ID)?.turnedAway).toBe(reviews ? undefined : "not_a_trigger");
+        }
+      });
+
       it("fails rather than guess when the App's own name can't be read", async () => {
         const h = named({}, async () => {
           throw new Error("GET /app failed");
