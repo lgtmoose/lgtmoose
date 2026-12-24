@@ -360,6 +360,72 @@ describe("reconcile", () => {
     expect(sent).toEqual([]);
   });
 
+  describe("bots the deployment lists (autoReviewBots, NIC-2117)", () => {
+    const agent = (overrides: Partial<OpenPull> = {}) =>
+      pull({ authorIsBot: true, author: "claude[bot]", ...overrides });
+    const listing = (options: Setup, bots = ["Claude[bot]"]) => {
+      const context = setup(options);
+      context.deps.autoReviewBots = bots;
+      return context;
+    };
+
+    it("queues a listed bot's missed heads, marked as a bot's, and no other bot's", async () => {
+      const { deps, sent } = listing({
+        pulls: [
+          agent({ number: 1 }),
+          agent({ number: 2 }),
+          agent({ number: 3, author: "renovate[bot]" }),
+        ],
+        records: new Map([[2, recorded({ headSha: OLD, lastReviewedSha: OLD })]]),
+      });
+      expect(await reconcile(deps)).toMatchObject({ openPullRequests: 2, missedHeads: 2 });
+      expect(sent.map(({ job }) => job)).toMatchObject([
+        { kind: "pr_opened", prNumber: 1, actor: "claude[bot]", botActor: true },
+        { kind: "pr_updated", prNumber: 2, actor: "claude[bot]", botActor: true },
+      ]);
+    });
+
+    it("queues none of its old PRs when the list is first set", async () => {
+      const updatedAt = "2026-11-01T10:00:00Z";
+      const { deps, sent } = listing({
+        pulls: [1, 2, 3].map((number) => agent({ number, updatedAt })),
+      });
+      expect(await reconcile(deps)).toMatchObject({ missedHeads: 0, skippedStale: 3 });
+      expect(sent).toEqual([]);
+    });
+
+    it("never queues LGTMoose's own PRs, nor any with an empty list", async () => {
+      const own = listing({ pulls: [agent({ author: "lgtmoose[bot]" })] }, ["lgtmoose[bot]"]);
+      const none = listing({ pulls: [agent()] }, []);
+      for (const { deps, sent } of [own, none]) {
+        await reconcile(deps);
+        expect(sent).toEqual([]);
+      }
+    });
+
+    it("doesn't take a label on its PR for a person's", async () => {
+      const { deps, sent } = listing({
+        pulls: [agent({ labels: ["lgtmoose:review"] })],
+        records: new Map([[7, recorded({ lastReviewedSha: OLD })]]),
+        review: parseRepoConfig({ review: { trigger: "label" } }).review,
+      });
+      expect(await reconcile(deps)).toMatchObject({ missedLabels: 0, unreviewed: 1 });
+      expect(sent).toEqual([]);
+    });
+
+    it("checks its wait for CI again", async () => {
+      const { deps, sent } = listing({
+        pulls: [agent()],
+        records: new Map([[7, recorded({ lastReviewedSha: OLD })]]),
+      });
+      const since = new Date("2026-11-14T10:00:00Z");
+      deps.store.checksWaits = async () =>
+        new Map([[7, { headSha: HEAD, since, state: "pending" }]]);
+      expect(await reconcile(deps)).toMatchObject({ checksRechecked: 1 });
+      expect(sent.map(({ job }) => job.kind)).toEqual(["pr_checks"]);
+    });
+  });
+
   it("syncs a drifted status label back to the recorded one", async () => {
     const { deps, synced, configReads } = setup({
       pulls: [

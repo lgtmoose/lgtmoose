@@ -149,6 +149,7 @@ function fake(options: Options = {}) {
       read.push(`permission@${login}`);
       return options.permissions?.[login] ?? (login === "maint" ? "write" : "read");
     },
+    permissionOrThrow: async () => "none",
     orgRole: async () => "none",
     react: async (_kind, _repo, _id, content) => {
       reactions.push(content);
@@ -159,7 +160,17 @@ function fake(options: Options = {}) {
   };
   const deps: ConversationDeps = {
     github: async () => github,
+    answers: {
+      store: {
+        answerTarget: async () => undefined,
+        claimFix: async () => false,
+        declineFinding: async () => false,
+      },
+      log: () => undefined,
+      now: () => new Date(),
+    },
     store: {
+      verifyFindings: async () => [],
       setPaused: async () => undefined,
       reviewedHead: async () => false,
       findingByComment: async () => undefined,

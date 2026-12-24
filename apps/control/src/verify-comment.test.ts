@@ -123,4 +123,16 @@ describe("verifyRunComment", () => {
       "A later verify run that passes the scenario closes it.",
     );
   });
+
+  it("says how to decline a failed scenario, by the ID it lists (NIC-1397)", () => {
+    const end = { status: "failed" as const, result: result([ran("cart", "fail")]) };
+    expect(verifyRunComment(RUN, end, "lgtmoose-acme")).toContain(
+      "`@lgtmoose-acme decline <scenario-id> <reason>`",
+    );
+    expect(verifyRunComment({ ...RUN, app: "web" }, end, "lgtmoose-acme")).toContain(
+      "`@lgtmoose-acme decline web/<scenario-id> <reason>`",
+    );
+    // The slug couldn't be read: no handle is guessed.
+    expect(verifyRunComment(RUN, end)).not.toContain("decline");
+  });
 });

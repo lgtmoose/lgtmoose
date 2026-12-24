@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { budgetsSchema } from "./budgets.js";
+import { BOT_LOGIN, isLgtmooseLogin } from "./contributors.js";
 import { coworkerSchema } from "./coworker.js";
 import { ConfigError, toConfigError } from "./errors.js";
 import { hostname, isGitHubHost } from "./hosts.js";
@@ -728,6 +729,23 @@ export const deployConfigSchema = z
       .default(true)
       .describe(
         "Reply once per PR when a comment mentions @lgtmoose followed by a whole command where the App is called something else. Turn off if another App called lgtmoose answers on these repositories.",
+      ),
+    /**
+     * Bots whose opened, reopened, ready and pushed PRs start reviews as a person's do (NIC-2117).
+     * The gateway reads it, which can't read a repository's config (where `review.trusted_bots`
+     * is), so it's a deployment setting. It gives a bot nothing else.
+     */
+    autoReviewBots: z
+      .array(
+        z
+          .string()
+          .regex(BOT_LOGIN, "autoReviewBots are bot logins, like claude[bot]")
+          .refine((login) => !isLgtmooseLogin(login), "LGTMoose's own bot never starts a review"),
+      )
+      .max(20)
+      .default([])
+      .describe(
+        "Bot logins, such as claude[bot], whose opened, reopened, ready-for-review and pushed PRs start automatic reviews, as a person's do. They get nothing else: no commands, and no label unless review.trusted_bots lists them. Set review.auto_pause_after with it: a bot may push again after every review. See docs/commands.md.",
       ),
     /**
      * How long a push's review waits for the next push before it starts (NIC-1077): a newer

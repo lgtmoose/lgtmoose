@@ -294,6 +294,7 @@ function reconcileDeps(): Promise<LambdaParts> {
         learnings: learningStore,
         queue,
         allowedOrgs: env.allowedOrgs,
+        ...(env.autoReviewBots === undefined ? {} : { autoReviewBots: env.autoReviewBots }),
         ...(env.multiTenant === true ? { multiTenant: true, tenantId } : {}),
         shadow: runtime.shadow,
         lookbackMs: runtime.reconcileLookbackHours * 3_600_000,

@@ -153,6 +153,106 @@ describe("toReviewJob: pull_request", () => {
   });
 });
 
+// NIC-2117: bots the deployment lists (`autoReviewBots`).
+describe("toReviewJob: PRs from listed bots", () => {
+  const listed = { ...options, autoReviewBots: ["Claude[bot]"] };
+  const agent = { login: "claude[bot]", type: "Bot" };
+  const other = { login: "renovate[bot]", type: "Bot" };
+  const event = (action: string, sender: object, user: object, pr = {}) =>
+    prEvent(action, { user, ...pr }, { sender });
+
+  it.each([
+    ["opened", "pr_opened"],
+    ["reopened", "pr_opened"],
+    ["synchronize", "pr_updated"],
+    ["ready_for_review", "pr_ready"],
+  ])("counts a listed bot's %s, marked as a bot's", (action, kind) => {
+    expect(toReviewJob("pull_request", event(action, agent, agent), listed)).toEqual({
+      ...base,
+      kind,
+      headSha: head,
+      actor: "claude[bot]",
+      botActor: true,
+    });
+    // An empty or missing list changes nothing.
+    for (const none of [options, { ...options, autoReviewBots: [] }]) {
+      expect(toReviewJob("pull_request", event(action, agent, agent), none)).toEqual({
+        ignored: "bot sender: claude[bot]",
+      });
+    }
+  });
+
+  it("goes by who sent the event, not by who opened the PR", () => {
+    const push = (sender: object, author: object) =>
+      toReviewJob("pull_request", event("synchronize", sender, author), listed);
+    for (const author of [agent, other]) {
+      const job = push(human, author);
+      expect(job).toMatchObject({ kind: "pr_updated", actor: "octo-dev" });
+      expect(job).not.toHaveProperty("botActor");
+    }
+    for (const author of [human, other]) {
+      expect(push(agent, author)).toMatchObject({ kind: "pr_updated", actor: "claude[bot]" });
+    }
+    for (const author of [agent, human]) {
+      expect(push(other, author)).toEqual({ ignored: "bot sender: renovate[bot]" });
+    }
+  });
+
+  it("needs GitHub to say it's a bot, with exactly a listed login", () => {
+    const push = (sender: object, autoReviewBots = ["claude[bot]"]) =>
+      toReviewJob("pull_request", event("synchronize", sender, human), {
+        ...options,
+        autoReviewBots,
+      });
+    // An account that isn't a bot by type isn't the listed bot, whatever its login.
+    expect(push({ login: "claude[bot]", type: "User" })).toHaveProperty("ignored");
+    for (const login of ["claude", "claude-x[bot]", "xclaude[bot]"]) {
+      expect(push({ login, type: "Bot" })).toHaveProperty("ignored");
+    }
+    // A person with the bot's name is a person: not marked as the bot.
+    expect(push({ login: "claude", type: "User" })).not.toHaveProperty("botActor");
+  });
+
+  it("never counts LGTMoose's own bot or a second install's, however it's listed", () => {
+    for (const login of ["lgtmoose[bot]", "LGTMoose-Acme[bot]", "acme-lgtmoose[bot]"]) {
+      for (const entry of [login, login.toUpperCase(), login.toLowerCase(), login.slice(0, -5)]) {
+        const sender = { login, type: "Bot" };
+        expect(
+          toReviewJob("pull_request", event("synchronize", sender, sender), {
+            ...options,
+            autoReviewBots: [entry],
+          }),
+        ).toEqual({ ignored: `bot sender: ${login}` });
+      }
+    }
+  });
+
+  it("gives a listed bot nothing else: comments, reviews and threads stay ignored", () => {
+    const comment = { id: 5, body: "@lgtmoose override" };
+    const issue = { number: 17, labels: [], pull_request: { url: "https://api.github.com/x" } };
+    const from = { repository, installation, sender: agent, pull_request: pullRequest() };
+    for (const [name, payload] of [
+      ["issue_comment", { ...from, action: "created", issue, comment }],
+      ["pull_request_review_comment", { ...from, action: "created", comment }],
+      ["pull_request_review", { ...from, action: "submitted", review: comment }],
+      ["pull_request_review_thread", { ...from, action: "resolved", thread: { node_id: "T" } }],
+    ] as const) {
+      expect(toReviewJob(name, payload, listed)).toEqual({ ignored: "bot sender: claude[bot]" });
+    }
+  });
+
+  it("still leaves out drafts, skip-lgtmoose PRs and other owners", () => {
+    const push = (pr: object, orgs = options.allowedOrgs) =>
+      toReviewJob("pull_request", event("synchronize", agent, agent, pr), {
+        ...listed,
+        allowedOrgs: orgs,
+      });
+    expect(push({ draft: true })).toEqual({ ignored: "draft pull request" });
+    expect(push({ labels: [{ name: SKIP_LABEL }] })).toEqual({ ignored: `labelled ${SKIP_LABEL}` });
+    expect(push({}, ["else"])).toEqual({ ignored: "owner not allowed: acme-corp" });
+  });
+});
+
 describe("toReviewJob: comments, reviews and threads", () => {
   const issue = { number: 17, labels: [], pull_request: { url: "https://api.github.com/x" } };
 

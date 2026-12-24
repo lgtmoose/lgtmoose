@@ -260,13 +260,29 @@ A run that ends posts one comment on the pull request, as the installation the p
 
 - whether the run passed, failed or was blocked, on which commit, and why when it was blocked;
 - how many scenarios passed, failed and were blocked;
-- the failed scenarios, by ID;
+- the failed scenarios, by ID, and how to decline one;
 - the blocked scenarios, by ID, each with the runner's reason code, such as `app_not_ready` or `host_refused`. A blocked scenario never counts as a pass or a failure;
 - whether this run's findings block the merge (`verify.blocking` when the run was accepted).
 
 The runner's result is untrusted. Only the executor can upload it, and finish checks it carries the run's nonce, but the app it tests shapes what's in it: its output, its pages' text and errors, and whether its scenarios pass. So the comment shows only counts, scenario IDs in the scenario format (lowercase kebab-case), and the runner's own reason codes. It never shows a scenario's title or message, its steps, the page's errors, a screenshot or the app's output. Anything else in the result is left out: a blocked scenario whose ID isn't in the scenario format is shown as "a scenario that couldn't be read", and a reason that isn't one of the runner's codes isn't shown.
 
-Each failed scenario becomes a finding, raised by the verify run, with no file or line. It carries the scenario's steps and the page's console and network errors, which the runner redacted of the environment's values, never a screenshot or the app's output. `lgtmoose findings` and the dashboard list it with LGTMoose's own findings. It closes when a later verify run on the pull request passes the same scenario ID, or when a person declines it from the dashboard or `lgtmoose findings ack`. It can't be marked fixed: no review checks it again.
+Each failed scenario becomes a finding, raised by the verify run, with no file or line. It carries the scenario's steps and the page's console and network errors, which the runner redacted of the environment's values, never a screenshot or the app's output. `lgtmoose findings` and the dashboard list it with LGTMoose's own findings. It closes when a later verify run on the pull request passes the same scenario ID, or when a person declines it from the dashboard, with `lgtmoose findings ack` or with a comment (below). It can't be marked fixed: no review checks it again.
+
+### Declining a finding
+
+Comment on the pull request, at the start of a line, with the scenario's ID from the run's comment and a reason:
+
+```text
+@lgtmoose decline checkout-flow The test shop has no stock
+```
+
+With `verify.apps`, put the app first: `decline web/checkout-flow …`. The app can be left out while only one app has a finding with that ID. A finding from before the repository had `verify.apps` has no app name: once an app has a finding with the same ID, decline the older one from the dashboard or with `lgtmoose findings ack`.
+
+- **Who may.** The dashboard's rules apply: write access, and the pull request's author can decline a blocking finding only when [`decline.blocking_by`](commands.md#who-may-clear-a-finding-that-holds-the-merge) lets them. Unlike the dashboard, it doesn't ask whether the person is a member of the organization, as other commands don't. When GitHub can't say what someone may do, it's refused.
+- **Edited comments are refused,** since GitHub doesn't say who edited them. Post a new one.
+- **The reason** is one line of at most 2,000 characters, stored as a dashboard decline's is, and outcome learning reads it the same way.
+- **What follows** is the same as after a dashboard decline. The finding stays declined whatever later runs find. The decision already made on this commit doesn't change by itself: the next review leaves the finding out, and `@lgtmoose full review` asks for one now.
+- **An ID the comment doesn't list.** The run's comment names at most 20 failed scenarios. `lgtmoose findings` and the dashboard show the rest.
 
 **The decision.** By default a verify run doesn't change the review's decision: its findings are should-fix findings that no decision counts. With `verify.blocking: true` at the base when the run was accepted, its findings are raised as blocking, and each open one counts as a blocking finding in the review's decision, with a reason in the summary. The decision counts each finding at the severity it was raised with, not the current setting: turning `verify.blocking` off doesn't release open blocking findings. A later verify run that passes the scenario closes one, a later run that fails it again raises it at that run's setting (as should-fix, which no longer blocks, once `verify.blocking` is off), and a person can decline it.
 
@@ -279,7 +295,7 @@ Not covered:
 - **A spend cap.** A reached spend cap can stop the decision run, and the check then stays as it was until the next review. The run never lifts the pull request's own caps.
 - **An author with no personal credential any more.** When the access policy needs the author's own credential and they've removed it since the review, the decision run is turned away. The check stays as it was, and the pull request gets [the credentials comment](access.md#the-credentials-comment), though nobody asked for that run.
 - **`@lgtmoose review`** on a head that's already reviewed only says so, and doesn't decide again for verify findings.
-- **No review thread.** A verify finding has no inline comment, so it can't be resolved on GitHub. Decline it instead.
+- **No review thread.** A verify finding has no inline comment, so it can't be resolved on GitHub. [Decline it](#declining-a-finding) instead.
 - **Renamed scenarios.** Findings match by scenario ID only. If the planner renames a scenario, its finding stays open until a person declines it.
 
 ## The runner

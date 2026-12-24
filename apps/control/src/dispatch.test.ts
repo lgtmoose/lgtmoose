@@ -567,6 +567,18 @@ describe("dispatch: pause and requested reviews", () => {
     expect(await dispatch(f.deps, person)).toMatchObject({ action: "started" });
   });
 
+  it("holds a listed bot's push on a paused PR, and starts it on another (NIC-2117)", async () => {
+    const f = fakeDeps();
+    const push = job({ actor: "claude[bot]", botActor: true });
+    f.pausedPrs.add("acme/shop#12");
+    expect(await dispatch(f.deps, push)).toEqual({ action: "paused" });
+    f.pausedPrs.clear();
+    expect(await dispatch(f.deps, { ...push, deliveryId: "d-2" })).toMatchObject({
+      action: "started",
+    });
+    expect(f.executions.get(nameOf(NEW))?.input).toMatchObject({ botActor: true });
+  });
+
   it("starts a label's run on a paused PR: the repo's trigger decides in the prepare step", async () => {
     const f = fakeDeps();
     f.pausedPrs.add("acme/shop#12");

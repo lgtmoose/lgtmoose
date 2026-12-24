@@ -302,6 +302,10 @@ describe.skipIf(adminUrl === undefined)(
           hasInitialReview: false,
         }),
       ).toBe(4);
+      // A listed bot's push (NIC-2117), alone and carrying a person's command.
+      const push = { kind: "pr_updated", botActor: true, hasInitialReview: true };
+      expect(classifyPriorityLane({ ...push, actor: "some-app" })).toBe(4);
+      expect(classifyPriorityLane({ ...push, actor: "human", requested: "review" })).toBe(1);
 
       // Enqueue out of priority order: Lane 4 bot -> Lane 3 re-review -> Lane 2 first #1 -> Lane 2 first #2 -> Lane 1 command.
       await enqueuePriorityReview(db, {

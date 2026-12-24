@@ -24,6 +24,7 @@ import { z } from "zod";
 import { drizzleConversationStore, githubConversation, sqsJobQueue } from "./conversation-aws.js";
 import { drizzleNamedCheckStore } from "./named-checks-aws.js";
 import { handleCheckRerun, handleConversation, type ConversationDeps } from "./conversation.js";
+import { drizzleDashboardStore } from "./dashboard-store.js";
 import { drizzleReplyStore } from "./replies-aws.js";
 import { databasePool, parseSecret, readSecret } from "./database.js";
 import { parseQueuedJob, type DispatchJob, type QueueRecord } from "./dispatch.js";
@@ -175,6 +176,14 @@ function conversationDeps(): Promise<ConversationParts> {
           store: drizzleConversationStore(db, undefined, tenantId),
           learnings: learningStore,
           replies: drizzleReplyStore(db, undefined, tenantId),
+          // `decline` answers a verify finding as the dashboard does (NIC-1397).
+          answers: {
+            store: drizzleDashboardStore(db, { live: !runtime.shadow, tenantId }),
+            log,
+            now: () => new Date(),
+            multiTenant: env.multiTenant === true,
+            tenantId,
+          },
           ...storedPlan(env.artifactBucket, tenantId),
           queue,
           ...verifyPolicy,

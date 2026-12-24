@@ -77,6 +77,7 @@ function setup(
       secrets: options.secrets ?? { get: async () => SECRET },
       queue: { send },
       allowedOrgs: ["Acme-Corp"],
+      autoReviewBots: ["claude[bot]"],
       ...(options.cloudInstallations === undefined
         ? {}
         : { cloudInstallations: options.cloudInstallations }),
@@ -367,6 +368,19 @@ describe("POST /webhooks/github: bad requests", () => {
     });
     expect(badField.status).toBe(400);
     expect(send).not.toHaveBeenCalled();
+  });
+});
+
+describe("POST /webhooks/github: listed bots (autoReviewBots)", () => {
+  it("queues a listed bot's push", async () => {
+    const { app, sent } = setup();
+    const body = modified("pull_request.synchronize", (p) => {
+      p.sender = { login: "claude[bot]", id: 3, type: "Bot" };
+    });
+    expect((await deliver(app, body)).status).toBe(202);
+    expect(sent.map(({ job }) => job)).toMatchObject([
+      { kind: "pr_updated", actor: "claude[bot]", botActor: true },
+    ]);
   });
 });
 

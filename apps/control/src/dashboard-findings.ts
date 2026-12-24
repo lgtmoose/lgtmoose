@@ -498,7 +498,7 @@ async function planForToken(
  */
 function authorRefusal(
   target: AnswerTarget,
-  asker: Asker,
+  asker: Answerer,
   check: AuthorDecline | undefined,
 ): string {
   if (authorNeverClears(target.ruleCategory)) {
@@ -512,10 +512,17 @@ function authorRefusal(
   return withHint(base, check === undefined ? undefined : declineRefusal(check));
 }
 
+/** What answering needs of the dashboard: also what `@lgtmoose decline` gives it (NIC-1397). */
+export type AnswerDeps = Pick<DashboardDeps, "log" | "now" | "multiTenant" | "tenantId"> & {
+  store: Pick<DashboardDeps["store"], "answerTarget" | "claimFix" | "declineFinding">;
+};
+
+type Answerer = Pick<Asker, "login" | "access" | "declineSource">;
+
 /** `POST /api/findings/:id/ack`: answers one of our findings for `asker`. */
 export async function answerFinding(
-  deps: DashboardDeps,
-  asker: Asker,
+  deps: AnswerDeps,
+  asker: Answerer,
   id: string,
   body: string | undefined,
 ): Promise<DashboardResponse> {

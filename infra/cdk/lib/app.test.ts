@@ -27,10 +27,26 @@ describe("buildApp", () => {
       ...EXAMPLE_CONFIG,
       region: "eu-west-2",
       allowedOrgs: ["example-org", "second-org"],
+      autoReviewBots: ["claude[bot]"],
     });
     stacks = buildApp(config, appWithoutBundling());
     assembly = stacks.app.synth();
   }, 60_000);
+
+  it("gives the gateway and the reconciler autoReviewBots (NIC-2117)", () => {
+    for (const [stack, own] of [
+      [STACK_NAMES.api, "JOB_QUEUE_URL"],
+      [STACK_NAMES.workflow, "RECONCILE_LOOKBACK_HOURS"],
+    ] as const) {
+      const { Resources } = assembly.getStackByName(stack).template as {
+        Resources: Record<string, { Properties?: { Environment?: { Variables?: object } } }>;
+      };
+      const listed = Object.values(Resources)
+        .map((resource) => resource.Properties?.Environment?.Variables ?? {})
+        .filter((variables) => "AUTO_REVIEW_BOTS" in variables);
+      expect(listed).toMatchObject([{ AUTO_REVIEW_BOTS: "claude[bot]", [own]: expect.anything() }]);
+    }
+  });
 
   it("uses the stack and output names the CLI drives", () => {
     // The coworker's stack only with coworker.enabled (coworker-stack.test.ts).

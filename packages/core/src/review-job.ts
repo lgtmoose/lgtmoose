@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isAutoReviewBot } from "@lgtmoose/config";
 import { isBotUser } from "./contributors.js";
 
 /**
@@ -86,7 +87,9 @@ export interface ReviewJob {
   /**
    * The actor is a bot. Bots' events are ignored, except a label added or a comment that may
    * ask for a review, which a repo may trust from the bots it lists (`review.trusted_bots`,
-   * NIC-1077). Whoever acts on the job checks that list; nothing else a bot does counts.
+   * NIC-1077): whoever acts on the job checks that list. And except a PR opened, marked ready or
+   * pushed to by a bot in the deployment's `autoReviewBots` (NIC-2117), checked before the job is
+   * queued. Nothing else a bot does counts.
    */
   botActor?: true;
   /**
@@ -216,6 +219,8 @@ export interface ToReviewJobOptions {
    * any verified installation can reach the dispatcher for active-tenant database gating.
    */
   cloudInstallations?: boolean;
+  /** The deploy config's `autoReviewBots`: bots whose opened, ready and pushed PRs count. */
+  autoReviewBots?: readonly string[];
   receivedAt: Date;
 }
 
@@ -339,6 +344,29 @@ function botTrigger(kind: PullRequestJobKind, payload: Json): boolean {
   if (kind === "pr_labeled" || kind === "pr_checks") return true;
   if (kind !== "comment") return false;
   return BOT_REVIEW_REQUEST.test(str(record(payload.comment)?.body) ?? "");
+}
+
+/** What a bot in `autoReviewBots` starts a review with (NIC-2117), as a person does. */
+const AUTO_REVIEW_KINDS: ReadonlySet<PullRequestJobKind> = new Set([
+  "pr_opened",
+  "pr_updated",
+  "pr_ready",
+]);
+
+/**
+ * Whether a bot's event starts an automatic review: GitHub says the sender is a bot, and the
+ * deployment lists its login. Only the sender counts, not who opened the PR, as for a person.
+ */
+function autoReviewed(
+  kind: PullRequestJobKind,
+  sender: Json,
+  bots: readonly string[] | undefined,
+): boolean {
+  return (
+    AUTO_REVIEW_KINDS.has(kind) &&
+    sender.type === "Bot" &&
+    isAutoReviewBot(bots, str(sender.login) ?? "")
+  );
 }
 
 /**
@@ -465,7 +493,9 @@ export function toReviewJob(
 
   const bot = isBot(sender);
   if (kind !== "pr_closed") {
-    if (bot && !botTrigger(kind, body)) return { ignored: `bot sender: ${actor}` };
+    if (bot && !botTrigger(kind, body) && !autoReviewed(kind, sender, options.autoReviewBots)) {
+      return { ignored: `bot sender: ${actor}` };
+    }
     // ready_for_review arrives with draft already false, so it passes this check by itself.
     if (pr.draft === true && !ON_DRAFTS.has(kind)) return { ignored: "draft pull request" };
     if (labelNames(pr.labels).includes(SKIP_LABEL)) return { ignored: `labelled ${SKIP_LABEL}` };

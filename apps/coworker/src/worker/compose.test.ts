@@ -14,6 +14,7 @@ const settings: WorkerSettings = {
     usersMaxAgeMs: 60_000,
     maxThreadMessages: 20,
     maxMessageChars: 4000,
+    maxQuestionChars: 20_000,
   },
   model: {
     provider: { kind: "anthropic", apiKey: "test" },
