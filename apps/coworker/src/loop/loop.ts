@@ -501,6 +501,9 @@ export class ModelBusyError extends Error {
   }
 }
 
+/** Shown when a turn was stopped by its asker, or by their newer message. */
+export const STOPPED_NOTICE = "_Stopped._";
+
 /**
  * What the reply ends with when the turn stopped early, or undefined when it finished. With a write
  * held for approval, it says that the card may still wait: nothing withdraws it (NIC-2324).
@@ -521,7 +524,7 @@ function stopNotice(status: TurnStatus): string | undefined {
     case "done":
       return undefined;
     case "interrupted":
-      return "_Stopped._";
+      return STOPPED_NOTICE;
     case "refused":
       return "_I can't help with that request._";
     case "failed":

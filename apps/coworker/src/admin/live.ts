@@ -100,7 +100,8 @@ export interface LiveRows {
  * - `done`: `done`. This includes a turn refused before it started work (paused, not admitted,
  *   not an allowed asker, over the cap), which the queue doesn't tell apart; `spentNothing` marks a
  *   finished turn with no start matched to it: one refused before it reserved its cost, or one whose
- *   start was matched to another turn of the same asker in the same channel.
+ *   start was matched to another turn of the same asker in the same channel, or whose asker was
+ *   forgotten since, which blanks the id on the spend it is matched by (NIC-2268).
  * - `dropped`: `dropped`, with its reason: stopped, superseded by a newer message, or interrupted.
  * - `failed`: `failed`, out of attempts.
  * - `stalled`: `running` or `interrupted` past its lease: its worker stopped without settling it,

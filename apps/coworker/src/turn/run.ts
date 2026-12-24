@@ -152,6 +152,12 @@ export interface TurnDeps {
    */
   readonly attached?: (job: TurnRequest) => Promise<LabelledField | undefined>;
   readonly poster: ChatPoster;
+  /**
+   * For a turn tried again: the coworker's messages in the thread that still have this question's
+   * stop button, as its crashed tries leave them. This try deletes them once its own first message
+   * is there (NIC-2321). Must not throw.
+   */
+  readonly leftover?: (job: TurnRequest) => Promise<readonly string[]>;
   readonly runs: RunIssuer;
   readonly gateway: ToolGateway;
   readonly model: ModelPort;
@@ -200,9 +206,9 @@ export type TurnResult =
   /**
    * The worker gave up the turn's lease by the time the loop had ended (the loop may have stopped
    * before asking the model anything), so the turn may be running again elsewhere: the working
-   * message says it stopped, and nothing else is posted.
+   * message says it stopped, and nothing else is posted. `told` is whether that was written.
    */
-  | { readonly kind: "gave-up" }
+  | { readonly kind: "gave-up"; readonly told: boolean }
   /** The asker deleted the question before the turn read it: the working message is deleted too. */
   | { readonly kind: "question-gone" }
   /** Something failed outside the model loop: the working message says so. */
@@ -252,7 +258,9 @@ export const OVER_BUDGET_NOTICE =
  *    the turn has ended, after its reply, its cost is recorded: what the loop spent, with the
  *    most a request it cut short can have cost (`costOf`), all of the reservation when the loop
  *    threw, or nothing when the turn stopped before the loop.
- * 4. Posts the working message with its stop button.
+ * 4. Posts the working message with its stop button. A turn tried again also deletes the
+ *    working message its crashed try left, once this or a notice from the steps above is there
+ *    (`leftover`, NIC-2321).
  * 5. Reads the thread, and when the question was deleted, deletes the working message and ends
  *    (NIC-2323). Issues the run token and runs the loop, streaming the reply into the
  *    working message while `ReplyStream` allows it.
@@ -289,16 +297,31 @@ export async function runChatTurn(
   };
   const where: ThreadRef = { channelId: job.channelId, threadId: job.threadId };
 
+  /** Posts the turn's first message, and deletes those that crashed tries left. */
+  const first = async (message: SlackReply | WorkingMessage): Promise<string> => {
+    const leftovers = (await deps.leftover?.(job)) ?? [];
+    const id = await deps.poster.post(where, message);
+    for (const left of leftovers) {
+      await deps.poster
+        .remove(job.channelId, left)
+        .catch(() => deps.poster.update(job.channelId, left, noticeReply(MOVED_NOTICE)))
+        .catch((error: unknown) => {
+          console.warn("coworker: couldn't end a crashed try's message", failureDetail(error));
+        });
+    }
+    return id;
+  };
+
   let paused: boolean;
   try {
     paused = await deps.paused();
   } catch (error) {
     logFailure("pause", error);
-    await deps.poster.post(where, noticeReply(FAILED_NOTICE));
+    await first(noticeReply(FAILED_NOTICE));
     return { kind: "failed", stage: "pause" };
   }
   if (paused) {
-    await deps.poster.post(where, noticeReply(PAUSED_NOTICE));
+    await first(noticeReply(PAUSED_NOTICE));
     return { kind: "paused" };
   }
 
@@ -307,17 +330,17 @@ export async function runChatTurn(
     admission = await deps.admission(job);
   } catch (error) {
     logFailure("admission", error);
-    await deps.poster.post(where, noticeReply(FAILED_NOTICE));
+    await first(noticeReply(FAILED_NOTICE));
     return { kind: "failed", stage: "admission" };
   }
   if (!admission.admit) {
-    await deps.poster.post(where, noticeReply(admission.reply));
+    await first(noticeReply(admission.reply));
     return { kind: "refused-admission", reason: admission.reason };
   }
 
   const asker = await resolvePrincipal(deps.identity, account);
   if (!asker.ok) {
-    await deps.poster.post(where, noticeReply(asker.reply));
+    await first(noticeReply(asker.reply));
     return { kind: "refused-asker", reason: asker.reason };
   }
   const principal = asker.principal;
@@ -336,11 +359,11 @@ export async function runChatTurn(
     );
   } catch (error) {
     logFailure("budget", error);
-    await deps.poster.post(where, noticeReply(FAILED_NOTICE));
+    await first(noticeReply(FAILED_NOTICE));
     return { kind: "failed", stage: "budget" };
   }
   if (!reservation.ok) {
-    await deps.poster.post(where, noticeReply(OVER_BUDGET_NOTICE));
+    await first(noticeReply(OVER_BUDGET_NOTICE));
     return { kind: "over-budget" };
   }
   // What the turn spent, recorded once it has answered, so a slow database can't hold the reply.
@@ -353,6 +376,7 @@ export async function runChatTurn(
       now,
       startedAt,
       spent,
+      first,
     });
   } finally {
     await settle(deps, reservation.id, spent.usd);
@@ -385,16 +409,21 @@ interface Started {
   readonly startedAt: number;
   /** What the turn spent, which `runChatTurn` records against its reservation at the end. */
   readonly spent: { usd: number };
+  /** Posts the turn's first message, and resolves with its id. */
+  readonly first: (message: WorkingMessage) => Promise<string>;
 }
+
+/** Ends a crashed try's message that can't be deleted. */
+const MOVED_NOTICE = "_I started again below._";
 
 async function answer(
   job: TurnRequest,
   deps: TurnDeps,
   interrupt: AbortSignal,
-  { principal, account, where, now, startedAt, spent }: Started,
+  { principal, account, where, now, startedAt, spent, first }: Started,
 ): Promise<TurnResult> {
   const workspace = { platform: job.platform, workspaceId: job.workspaceId };
-  let workingId = await deps.poster.post(where, workingMessage(job.messageId));
+  let workingId = await first(workingMessage(job.messageId));
   /**
    * Shows the outcome in place of the working message, or as a new one if that was deleted
    * (NIC-2182) or can't be updated for a rate limit, which Slack has apart for new messages
@@ -415,10 +444,13 @@ async function answer(
   };
   const giveUp = async (): Promise<TurnResult> => {
     // Never as a new message: the turn may have been answered by another run meanwhile.
-    await deps.poster
+    const told = await deps.poster
       .update(job.channelId, workingId, noticeReply(GAVE_UP_NOTICE))
-      .catch(() => undefined);
-    return { kind: "gave-up" };
+      .then(
+        () => true,
+        () => false,
+      );
+    return { kind: "gave-up", told };
   };
 
   let messages: readonly Anthropic.MessageParam[];
