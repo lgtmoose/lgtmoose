@@ -171,7 +171,7 @@ describe("createModel when the provider is busy", () => {
 
 describe("createModel stopped while the provider is busy (NIC-2249)", () => {
   /** Sends with the real client, whose `fetch` gives `answers` in turn, then never answers. */
-  const stopAfter = async (requests: number, answers: Response[]) => {
+  const stopAfter = async (requests: number, answers: (Response | Error)[]) => {
     const stop = new AbortController();
     const logs: unknown[] = [];
     let sent = 0;
@@ -181,6 +181,7 @@ describe("createModel stopped while the provider is busy (NIC-2249)", () => {
         sent += 1;
         if (sent === requests) setTimeout(() => stop.abort(), 20);
         const answer = answers.shift();
+        if (answer instanceof Error) throw answer;
         if (answer !== undefined) return answer;
         return new Promise<Response>((_resolve, reject) => {
           init?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
@@ -204,6 +205,14 @@ describe("createModel stopped while the provider is busy (NIC-2249)", () => {
     expect(error).toBeInstanceOf(ModelBusyError);
     expect(error).toHaveProperty("status", status);
     expect(logs).toEqual([["coworker: the model call stopped while waiting to retry", { status }]]);
+  });
+
+  it("gives no status when an earlier attempt got no answer, as that one may cost", async () => {
+    const lost = new TypeError("fetch failed");
+    const { error, sent } = await stopAfter(2, [lost, busy(429, { "retry-after": "30" })]);
+    expect(sent).toBe(2);
+    expect(error).toBeInstanceOf(ModelBusyError);
+    expect(error).toHaveProperty("status", undefined);
   });
 
   it("doesn't once the request was sent again, as that one may cost", async () => {
