@@ -11,7 +11,7 @@ export async function mergeBaseOf(
   baseSha: string,
   headSha: string,
 ): Promise<string> {
-  const { mergeBase } = githubPullReader((path) => client.request("GET", path));
-  if (mergeBase === undefined) throw new Error("The reader compares no commits.");
-  return mergeBase({ ...repo, number: 0 }, baseSha, headSha);
+  const reader = githubPullReader((path) => client.request("GET", path));
+  if (reader.mergeBase === undefined) throw new Error("The reader compares no commits.");
+  return reader.mergeBase({ ...repo, number: 0 }, baseSha, headSha);
 }
