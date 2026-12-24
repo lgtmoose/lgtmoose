@@ -230,6 +230,22 @@ describe("freshGrants (NIC-1871)", () => {
     expect(refreshes).toHaveLength(4);
   });
 
+  it("doesn't refresh again at once when storing the new grant failed slowly", async () => {
+    let clock = 0;
+    const { grants, refreshes, registration } = setup(
+      grant("at-1", -5),
+      async () => {
+        clock += SLOW_REFRESH_MS;
+        return grant("at-2", 60);
+      },
+      () => new Date(now.getTime() + clock),
+    );
+    registration.storeFails = true;
+    await expect(grants.get("p-ana", "crm")).rejects.toThrow("database down");
+    await expect(grants.get("p-ana", "crm")).rejects.toThrow("database down");
+    expect(refreshes).toHaveLength(1);
+  });
+
   it("returns an unexpired grant with no refresh token as it is, and a missing one as missing", async () => {
     const held: Grant = { accessToken: "at-1", expiresAt: grant("x", 0.5).expiresAt };
     const { grants, refreshes } = setup(held, async () => grant("at-2", 60));

@@ -127,11 +127,12 @@ async function refreshed(
   }
   const release = () => endClaim(deps, personId, source, claim);
   const tried = deps.now().getTime();
+  const isSlow = () => deps.now().getTime() - tried >= SLOW_REFRESH_MS;
   let fresh: Grant;
   try {
     fresh = await deps.refresh(client, grant, deps.now());
   } catch (error) {
-    const slow = deps.now().getTime() - tried >= SLOW_REFRESH_MS;
+    const slow = isSlow();
     await release();
     if (error instanceof SourceClientError) await markRefused(deps, source, server, client);
     // It may have been connected again meanwhile.
@@ -151,6 +152,7 @@ async function refreshed(
   try {
     stored = await deps.grants.replace(personId, source, grant, fresh);
   } catch (error) {
+    if (isSlow()) onSlowFailure(error);
     await release();
     throw error;
   }
