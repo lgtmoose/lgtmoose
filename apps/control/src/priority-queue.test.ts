@@ -429,7 +429,7 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
       upsertTenantPoolAllowance(db as unknown as Database, {
         tenantId: TENANT_K,
         now: now(),
-        monthlyUnitsLimit: 100,
+        monthlyUnitsLimit: 1000,
         burstBucketCapacity: 50,
         burstBucketAvailable: units,
         maxConcurrentRuns: 50,
@@ -687,15 +687,122 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
         expect(started[0]?.input).not.toHaveProperty("requested");
       });
 
-      it.each(decisions.slice(0, 2))("asks for no review for %s", async (_, decision) => {
-        await dispatch(deps, decision());
-        await dispatch(deps, push());
-        await capacity(10);
-        await drain();
-        expect(started).toHaveLength(1);
-        expect(started[0]?.input).toMatchObject({ headSha: next(), actor: "carol" });
-        expect(started[0]?.input).not.toHaveProperty("requested");
-      });
+      const again = () =>
+        job("again", { requested: "review", claimsOnly: true, actor: "bob", commentId: 5 });
+
+      it.each([
+        ["starts at once", 10],
+        ["is queued", 0],
+      ])(
+        "carries on a review that only decides again as from its running run, when it %s (NIC-2199)",
+        async (_, units) => {
+          const carried = [];
+          for (const state of ["queued", "running"]) {
+            await dispatch(deps, again());
+            await capacity(10);
+            if (state === "running") await drain();
+            await capacity(units);
+            await dispatch(deps, push());
+            if (units === 0) {
+              // It counts toward who asked, not who pushed.
+              expect(await rows()).toMatchObject([{ lane: 1, actor: "bob", headSha: next() }]);
+            }
+            await capacity(10);
+            await drain();
+            expect(started).toHaveLength(state === "running" ? 2 : 1);
+            const { input } = started.at(-1)!;
+            expect(input).toMatchObject({ headSha: next(), requested: "review", actor: "bob" });
+            expect(input).not.toHaveProperty("claimsOnly");
+            carried.push({ ...(input as DispatchJob), prNumber: 0, deliveryId: "next" });
+            prNumber += 1000;
+            started.length = 0;
+            await capacity(0);
+          }
+          expect(carried[0]).toEqual(carried[1]);
+        },
+      );
+
+      const notAsked: [string, () => DispatchJob, object][] = [
+        ...decisions
+          .slice(0, 2)
+          .map(([name, decision]): [string, () => DispatchJob, object] => [name, decision, {}]),
+        [
+          "a reviewed commit marked ready",
+          () => job("ready", { kind: "pr_ready", actor: "bob" }),
+          {},
+        ],
+        [
+          "replies",
+          () => job("replies", { requested: "replies", actor: "bob" }),
+          { answersConversation: true },
+        ],
+        [
+          "an explain",
+          () => job("explain", { requested: "explain", actor: "bob" }),
+          { answersConversation: true },
+        ],
+        [
+          "the reconciler's full review for an approval",
+          () => job("approval", { fullForApproval: true, actor: "bob" }),
+          {},
+        ],
+      ];
+
+      it.each(notAsked.flatMap((row) => [10, 0].map((units) => [...row, units] as const)))(
+        "asks for no review for %s (NIC-2199)",
+        async (_, queued, duty, units) => {
+          expect(await dispatch(deps, queued())).toMatchObject({ action: "queued" });
+          await capacity(units);
+          await dispatch(deps, push());
+          await capacity(10);
+          await drain();
+          expect(started).toHaveLength(1);
+          expect(started[0]?.input).toMatchObject({ headSha: next(), actor: "carol", ...duty });
+          for (const mark of ["requested", "claimsOnly", "fullForApproval"]) {
+            expect(started[0]?.input).not.toHaveProperty(mark);
+          }
+        },
+      );
+
+      it.each([
+        ["reopened", 10, { kind: "pr_opened" }],
+        ["reopened", 0, { kind: "pr_opened" }],
+        ["labelled", 10, { kind: "pr_labeled", label: "bug" }],
+        ["labelled", 0, { kind: "pr_labeled", label: "bug" }],
+      ] as const)(
+        "gives a PR %s at its own commit no review that only decides again (NIC-2199)",
+        async (_, units, other) => {
+          // Reviewed by a draft's run that found it on GitHub: no execution has the commit's name.
+          const reviewed = { headSha: next(), eventAt: "2026-12-11T15:00:02Z" };
+          const runs = drizzleRunStore(db, now, TENANT_K);
+          const run = await runs.startRun({
+            installationId: 990,
+            repo: "acme/app",
+            number: prNumber,
+            author: "alice",
+            headSha: next(),
+            baseSha: "0".repeat(40),
+            executionArn: `draft-${prNumber}`,
+          });
+          await runs.succeedRun(run.runId, {
+            filesDone: 1,
+            costUsd: undefined,
+            headSha: next(),
+            statusLabel: undefined,
+            summaryCommentId: undefined,
+          });
+          await dispatch(deps, { ...again(), ...reviewed });
+          await capacity(units);
+          await dispatch(deps, job("other", { ...reviewed, ...other, actor: "carol" }));
+          await capacity(10);
+          await drain();
+          // A label's own run is gated as a label's: it isn't the review someone asked for.
+          for (const input of inputs()) {
+            const { requested, claimsOnly } = input as DispatchJob;
+            expect(claimsOnly).toBe(requested === undefined ? undefined : true);
+          }
+        },
+      );
 
       it("carries nothing on a paused PR, and leaves the request for the first push once resumed", async () => {
         await dispatch(deps, fullReview());
@@ -1162,7 +1269,7 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
         upsertTenantPoolAllowance(db as unknown as Database, {
           tenantId: TENANT_K,
           now: now(),
-          monthlyUnitsLimit: 100,
+          monthlyUnitsLimit: 1000,
           burstBucketCapacity: 50,
           burstBucketAvailable,
           maxConcurrentRuns: 50,
@@ -1215,6 +1322,36 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
           expect(inputs()[0]).not.toMatchObject({ requested: "full_review" });
         },
       );
+
+      it.each([5, 0])(
+        "runs someone else's push as theirs over a review that only decides again (NIC-2199)",
+        async (units) => {
+          const again = { requested: "review", claimsOnly: true, actor: "bob" } as const;
+          await dispatch(deps, job("again", again));
+          await daily(5, units);
+          await dispatch(deps, push());
+          await daily(5);
+          await drain();
+          expect(inputs()).toMatchObject([{ headSha: next(), actor: "carol" }]);
+          expect(inputs()[0]).not.toHaveProperty("requested");
+          await daily(null);
+          await drain();
+          expect(started).toHaveLength(1);
+        },
+      );
+
+      it.each([
+        ["push to", () => push({ kind: "pr_opened", headSha: head })],
+        ["label on", () => ({ ...label(), headSha: head })],
+      ])("leaves that review queued for a %s its own commit (NIC-2199)", async (_, other) => {
+        const again = { requested: "review", claimsOnly: true, actor: "bob" } as const;
+        await dispatch(deps, job("again", again));
+        await daily(5);
+        expect(await dispatch(deps, other())).toMatchObject({ action: "duplicate" });
+        await daily(null);
+        await drain();
+        expect(ran()).toEqual([`again-${prNumber}`]);
+      });
 
       it.each([
         ["full review", full, 5],

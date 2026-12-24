@@ -680,7 +680,7 @@ async function inherited(
   // added (`combine`); the wait's request (it passed its gate) comes before those.
   const { carried, dropped } = combine([
     { carried: carriedOf(job), source: "own" },
-    ...entries.map(queuedRequest),
+    ...entries.map((entry) => queuedRequest(entry, job.headSha)),
     ...running.map((execution) => ({
       carried: execution.request ?? NOTHING_CARRIED,
       source: `own ${execution.executionArn}`,
@@ -743,13 +743,14 @@ async function queuedJobs(
 }
 
 /**
- * What a queued job asks for that another takes on (NIC-2123). Not the command of one that only
- * decides again: that's for its own head.
+ * What a queued job asks for that another, for `headSha`, takes on (NIC-2123). On its own head, not
+ * the command of one that only decides again: the head was reviewed. On another head that command
+ * is a review, as when a push stops its run (NIC-2199).
  */
-function queuedRequest(job: StartJob): Sourced {
+function queuedRequest(job: StartJob, headSha: string): Sourced {
   const carried = carriedOf(job);
   return {
-    carried: job.claimsOnly === true ? withoutCommand(carried) : carried,
+    carried: job.claimsOnly === true && job.headSha === headSha ? withoutCommand(carried) : carried,
     source: `queued ${job.deliveryId}`,
   };
 }
@@ -757,7 +758,10 @@ function queuedRequest(job: StartJob): Sourced {
 /** What `job` asks for, with what `entries` do. */
 function withQueued(deps: DispatchDeps, job: StartJob, entries: readonly StartJob[]): Carried {
   const own = { carried: carriedOf(job), source: "own" };
-  const { carried, dropped } = combine([own, ...entries.map(queuedRequest)]);
+  const { carried, dropped } = combine([
+    own,
+    ...entries.map((entry) => queuedRequest(entry, job.headSha)),
+  ]);
   droppedLabels(deps, job, dropped);
   return carried;
 }
