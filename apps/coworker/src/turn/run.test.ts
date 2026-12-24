@@ -14,6 +14,7 @@ import {
   REST_LOST_NOTICE,
   LeaseGivenUp,
   MessageGoneError,
+  QuestionGoneError,
   OVER_BUDGET_NOTICE,
   PAUSED_NOTICE,
   runChatTurn,
@@ -81,6 +82,7 @@ function audienceSource(fail: { now: boolean } = { now: false }): AudienceSource
 type Posted =
   | { kind: "post"; text: string; stop: boolean }
   | { kind: "update"; id: string; text: string; stop: boolean }
+  | { kind: "remove"; id: string }
   | { kind: "dm"; to: string; texts: string[] };
 
 function poster() {
@@ -92,6 +94,9 @@ function poster() {
       log.push({ kind: "post", text: message.text, stop: hasStop(message) });
       next += 1;
       return `m${next}`;
+    },
+    remove: async (_channel, id) => {
+      log.push({ kind: "remove", id });
     },
     update: async (_channel, id, message) => {
       log.push({ kind: "update", id, text: message.text, stop: hasStop(message) });
@@ -684,7 +689,7 @@ describe("runChatTurn", () => {
 
     expect(result).toMatchObject({ kind: "answered", delivery: "dm" });
     expect(log.at(-1)).toEqual({ kind: "dm", to: "U1", texts: ["Done."] });
-    const inThread = log.flatMap((entry) => (entry.kind === "dm" ? [] : [entry.text]));
+    const inThread = log.flatMap((entry) => ("text" in entry ? [entry.text] : []));
     expect(inThread.join(" ")).not.toContain("Done.");
   });
 
@@ -1066,6 +1071,22 @@ describe("runChatTurn", () => {
 
     expect(result).toEqual({ kind: "gave-up" });
     expect(log.at(-1)).toEqual({ kind: "update", id: "m1", text: GAVE_UP_NOTICE, stop: false });
+  });
+
+  it("leaves nothing in the thread when the question was deleted before it was read (NIC-2323)", async () => {
+    const read = async () => Promise.reject(new QuestionGoneError());
+    const { p, log } = poster();
+    const result = await runChatTurn(job, deps({ poster: p, thread: { read } }), live());
+    expect(result).toEqual({ kind: "question-gone" });
+    expect(log.slice(1)).toEqual([{ kind: "remove", id: "m1" }]);
+
+    // When it can't be deleted, the working message still ends.
+    const stuck = poster();
+    const remove = async () => Promise.reject(new Error("cant_delete_message"));
+    await expect(
+      runChatTurn(job, deps({ poster: { ...stuck.p, remove }, thread: { read } }), live()),
+    ).resolves.toEqual({ kind: "question-gone" });
+    expect(stuck.log.at(-1)).toMatchObject({ kind: "update", id: "m1", stop: false });
   });
 
   it("replaces the working message with a failure notice when the thread can't be read", async () => {

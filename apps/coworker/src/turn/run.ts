@@ -58,6 +58,14 @@ export class MessageGoneError extends Error {
   }
 }
 
+/** Thrown by `ThreadReader.read` when the asker's message is no longer in the thread (NIC-2323). */
+export class QuestionGoneError extends Error {
+  constructor() {
+    super("The asker's message is no longer in the thread.");
+    this.name = "QuestionGoneError";
+  }
+}
+
 /**
  * Thrown by `ChatPoster.update` when the chat platform's rate limit refused the update for longer
  * than the adapter waits (NIC-2283). The message is as it was, unless an earlier try of the same
@@ -71,6 +79,8 @@ export class UpdateLimitedError extends Error {
 }
 
 export interface ChatPoster {
+  /** Deletes a message the coworker posted. */
+  remove(channelId: string, messageId: string): Promise<void>;
   /** Posts in the thread and resolves with the new message's id. */
   post(thread: ThreadRef, message: SlackReply | WorkingMessage): Promise<string>;
   /**
@@ -99,7 +109,7 @@ export interface ChatPoster {
 
 /**
  * The thread as the model sees it (the chat adapter reads it by id, so the queue holds no text).
- * Ends with the asker's message `job.messageId`.
+ * Ends with the asker's message `job.messageId`. Throws `QuestionGoneError` when that is gone.
  */
 export interface ThreadReader {
   read(job: TurnRequest): Promise<readonly Anthropic.MessageParam[]>;
@@ -193,6 +203,8 @@ export type TurnResult =
    * message says it stopped, and nothing else is posted.
    */
   | { readonly kind: "gave-up" }
+  /** The asker deleted the question before the turn read it: the working message is deleted too. */
+  | { readonly kind: "question-gone" }
   /** Something failed outside the model loop: the working message says so. */
   | { readonly kind: "failed"; readonly stage: Stage };
 
@@ -241,7 +253,8 @@ export const OVER_BUDGET_NOTICE =
  *    most a request it cut short can have cost (`costOf`), all of the reservation when the loop
  *    threw, or nothing when the turn stopped before the loop.
  * 4. Posts the working message with its stop button.
- * 5. Reads the thread, issues the run token and runs the loop, streaming the reply into the
+ * 5. Reads the thread, and when the question was deleted, deletes the working message and ends
+ *    (NIC-2323). Issues the run token and runs the loop, streaming the reply into the
  *    working message while `ReplyStream` allows it.
  * 6. Reads who can see the thread again, now, and posts the finished reply where `planReply`
  *    says: the thread, a DM with a notice in the thread, or only a refusal. A turn that stopped
@@ -418,7 +431,18 @@ async function answer(
     messages = await deps.thread.read(job);
     attached = await deps.attached?.(job);
   } catch (error) {
-    return fail("thread", error);
+    if (!(error instanceof QuestionGoneError)) return fail("thread", error);
+    console.warn("coworker: a question was deleted before it was read");
+    try {
+      await deps.poster.remove(job.channelId, workingId);
+    } catch (failed) {
+      logFailure("thread", failed);
+      // Never as a new message: there is no question to put it under.
+      await deps.poster
+        .update(job.channelId, workingId, noticeReply(FAILED_NOTICE))
+        .catch(() => undefined);
+    }
+    return { kind: "question-gone" };
   }
   try {
     // Resources aren't known yet: a field labelled for one stops the stream, and the finished

@@ -1,9 +1,9 @@
 import type Anthropic from "@anthropic-ai/sdk";
 
 import type { TurnJob } from "../../contracts/index.js";
-import type { ThreadReader } from "../../turn/index.js";
+import { QuestionGoneError, type ThreadReader } from "../../turn/index.js";
 import { STOP_ACTION_ID } from "./interactions.js";
-import type { SlackCall } from "./web.js";
+import { SlackApiError, type SlackCall } from "./web.js";
 
 export interface SlackThreadOptions {
   /** The coworker's own bot user id: its messages are the assistant's. */
@@ -89,6 +89,10 @@ export function createSlackThreadReader(
           ...(options.retry === true ? { latest: job.messageId, inclusive: true } : {}),
           limit: 200,
           ...(cursor === undefined ? {} : { cursor }),
+        }).catch((error: unknown) => {
+          // Slack finds no thread once its first message and every reply are deleted (NIC-2323).
+          const gone = error instanceof SlackApiError && error.code === "thread_not_found";
+          throw gone ? new QuestionGoneError() : error;
         });
         // A page may start with the thread's first message again.
         for (const message of Array.isArray(page.messages) ? page.messages : []) {
@@ -104,7 +108,11 @@ export function createSlackThreadReader(
       );
       const last = upTo.at(-1);
       if (last?.ts !== job.messageId || last.user !== job.userId) {
-        throw new Error("The asker's message is not the last in the thread");
+        // A thread Slack does find holds a message, so an empty one is a bad read. A retry reads only
+        // up to the question, so it may find none.
+        if (messages.length === 0 && options.retry !== true)
+          throw new Error("Slack returned a thread with no messages");
+        throw new QuestionGoneError();
       }
 
       const root = upTo[0];

@@ -248,6 +248,17 @@ describe("createSlackPoster", () => {
     });
   });
 
+  it("deletes a message, again after an outage, and counts one already gone as deleted (NIC-2323)", async () => {
+    const codes = ["timeout", "message_not_found"];
+    const { call, log } = recorder(async (method) => {
+      throw new SlackApiError(method, codes.shift() ?? "unexpected");
+    });
+    const poster = createSlackPoster(call, { sleep: async () => undefined });
+    await expect(poster.remove("C1", "5.0")).resolves.toBeUndefined();
+    const sent = { method: "chat.delete", body: { channel: "C1", ts: "5.0" } };
+    expect(log).toEqual([sent, sent]);
+  });
+
   it("says when the message to update is gone, and not for another failure (NIC-2182)", async () => {
     for (const [code, gone] of [
       ["message_not_found", true],

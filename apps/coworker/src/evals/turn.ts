@@ -228,6 +228,7 @@ function poster(sent: Sent[]): ChatPoster {
     sent.push({ kind, ...(id === undefined ? {} : { id }), to, texts, unfurls });
   };
   return {
+    remove: async () => undefined,
     post: async (thread, m) => {
       next += 1;
       capture("post", thread.channelId, m, `m${next}`);
