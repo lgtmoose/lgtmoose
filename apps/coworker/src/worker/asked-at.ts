@@ -20,24 +20,53 @@ function askedAt(job: TurnJob): Date {
   return received.getTime() - at.getTime() <= MAX_LATE_MS ? at : received;
 }
 
+/** Who asks, as `withAsked` tells the model. */
+export interface Asker {
+  readonly timeZone?: string | undefined;
+  /** The name Slack shows for them. */
+  readonly name?: string | undefined;
+}
+
+/** Longer than Slack lets a display name be. */
+const MAX_NAME = 80;
+
 /**
- * A thread reader whose last message ends with when it was asked (NIC-2229), so the model knows
- * what "today" means: `askedAt` in the zone `timeZoneOf` gives, or in UTC when it gives none
- * or one that isn't known, or the lookup fails, and the same instant in UTC, for a tool that takes one.
+ * ` by "Ana" on`, or nothing. People choose their name, so it can't close the note or add a line. One
+ * with an email in it is left out: no email is sent to the model for this.
  */
-export function withAskedAt(
+function by(name: string | undefined): string {
+  if (name === undefined) return "";
+  // Read as people do: with no invisible characters, and a full-width `@` or dot as a plain one.
+  const seen = name.normalize("NFKC").replace(/\p{C}/gu, "");
+  if (/[^\s@()<>,;:]@[^\s@]+\.[^\s@]/u.test(seen)) return "";
+  const plain = name
+    // Not the two joiners, which some scripts spell names with.
+    .replace(/(?:(?![\u200c\u200d])[\p{C}\s"[\]])+/gu, " ")
+    .trim()
+    .slice(0, MAX_NAME)
+    .toWellFormed();
+  return plain === "" ? "" : ` by "${plain}" on`;
+}
+
+/**
+ * A thread reader whose last message ends with who asked it and when, so the model knows what "my
+ * issues" (NIC-2285) and "today" (NIC-2229) mean. `askerOf` gives the asker's name, left out when
+ * there is none, and the zone for `askedAt`: UTC when it gives none or one that isn't known, or
+ * the lookup fails. The same instant follows in UTC, for a tool that takes one.
+ */
+export function withAsked(
   reader: ThreadReader,
-  timeZoneOf: (job: TurnJob) => Promise<string | undefined>,
+  askerOf: (job: TurnJob) => Promise<Asker>,
 ): ThreadReader {
   return {
     async read(job) {
       const messages = await reader.read(job);
       const last = messages.at(-1);
       if (last === undefined || typeof last.content !== "string") return messages;
-      const zone = (await timeZoneOf(job).catch(() => undefined)) ?? "UTC";
+      const { timeZone: zone = "UTC", name } = await askerOf(job).catch((): Asker => ({}));
       const asked = askedAt(job);
       const at = localTime(asked, isTimeZone(zone) ? zone : "UTC");
-      const content = `${last.content}\n\n[Asked ${at} (${asked.toISOString()}).]`;
+      const content = `${last.content}\n\n[Asked${by(name)} ${at} (${asked.toISOString()}).]`;
       return [...messages.slice(0, -1), { ...last, content }];
     },
   };
