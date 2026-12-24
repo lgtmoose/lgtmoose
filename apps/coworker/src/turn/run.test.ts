@@ -838,6 +838,39 @@ describe("runChatTurn", () => {
       warn.mockRestore();
     });
 
+    it("tries the thread's notice again when only part of the DM landed (NIC-2283)", async () => {
+      const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const { p, log } = poster();
+      let updates = 0;
+      const flaky: ChatPoster = {
+        ...p,
+        update: async (channel, id, posted, kind) => {
+          if (kind !== "draft" && ++updates === 1) throw new Error("http_503");
+          return p.update(channel, id, posted, kind);
+        },
+        dm: async (account, messages, onBegun) => {
+          if (messages[0]?.text === REST_LOST_NOTICE) return p.dm(account, messages);
+          onBegun?.();
+          throw new Error("http_503");
+        },
+      };
+      const result = await runChatTurn(
+        job,
+        deps({
+          poster: flaky,
+          gateway: gateway(anaOnly),
+          model: model([callTool("partake__sales"), say("Your sales are 12.")]),
+        }),
+        live(),
+      );
+      expect(result).toMatchObject({ kind: "answered", delivery: "dm" });
+      expect(log.slice(-2)).toEqual([
+        { kind: "update", id: "m1", text: DM_NOTICE, stop: false },
+        { kind: "dm", to: "U1", texts: [REST_LOST_NOTICE] },
+      ]);
+      error.mockRestore();
+    });
+
     it("posts the thread's notice and still sends the DM", async () => {
       const { gone, log } = deleted();
       const result = await runChatTurn(

@@ -60,7 +60,8 @@ export class MessageGoneError extends Error {
 
 /**
  * Thrown by `ChatPoster.update` when the chat platform's rate limit refused the update for longer
- * than the adapter waits (NIC-2283). Nothing was changed.
+ * than the adapter waits (NIC-2283). The message is as it was, unless an earlier try of the same
+ * update timed out and still landed: an answer posted anew then shows twice, not never.
  */
 export class UpdateLimitedError extends Error {
   constructor() {
@@ -543,7 +544,7 @@ async function answer(
         // Slack limits new posts apart from updates, so the thread's notice says it instead.
         console.warn("coworker: couldn't send by DM that part of an answer may be missing");
         const both = noticeReply(`${DM_NOTICE}\n\n${REST_LOST_NOTICE}`);
-        await deps.poster.update(job.channelId, workingId, both).catch(() => undefined);
+        await replaceWorking(both).catch(() => undefined);
       }
       return { kind: "answered", status: outcome.status, delivery: "dm" };
     }
@@ -608,13 +609,22 @@ async function deliver(
         () => true,
         () => false,
       );
-      await poster.dm(account, plan.messages, onBegun.dm);
-      if (noticed) return;
-      await replaceWorking(plan.threadNotice).catch((error: unknown) => {
-        console.warn("coworker: couldn't say in the thread that an answer went by DM", {
-          ...failureDetail(error),
+      let begun = false;
+      try {
+        await poster.dm(account, plan.messages, () => {
+          begun = true;
+          onBegun.dm();
         });
-      });
+        begun = true;
+      } finally {
+        if (!noticed && begun) {
+          await replaceWorking(plan.threadNotice).catch((error: unknown) => {
+            console.warn("coworker: couldn't say in the thread that an answer went by DM", {
+              ...failureDetail(error),
+            });
+          });
+        }
+      }
       return;
     }
     case "refused":
