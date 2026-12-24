@@ -6,6 +6,7 @@ import { admit, refuseUnsupportedInstall } from "../chat/index.js";
 import {
   createActionResultSender,
   createApprovalCardSender,
+  createLeftoverFinder,
   createSlackCall,
   createSlackPoster,
   createSlackThreadReader,
@@ -53,7 +54,7 @@ import {
   resolvePrincipal,
   type IdentitySource,
 } from "../identity/index.js";
-import type { Pricing, TurnCaps } from "../loop/index.js";
+import { STOPPED_NOTICE, type Pricing, type TurnCaps } from "../loop/index.js";
 import {
   readMonthSpend,
   createClient,
@@ -177,6 +178,8 @@ export interface ComposedWorker {
    * crashed turns whose lease has run out (`startable`), and 1 when approved writes wait (NIC-2130).
    */
   readonly startableWork: () => Promise<number>;
+  /** Resolves once what earlier looks for turns still send is out (NIC-2321). */
+  readonly settled: () => Promise<void>;
   /**
    * Runs the approved writes waiting to run, while `remainingMs` leaves time for one more
    * (`runApprovedActions`, NIC-1899), and returns how many it ran. `wakeAgain` sends a fresh
@@ -486,6 +489,16 @@ export function composeWorker(
       return () => true;
     }
   };
+  const findLeftover = createLeftoverFinder(call, settings.slack.botUserId);
+  /** The working messages crashed workers left for a question; none when they can't be read. */
+  const leftover: Leftover = async (job) => {
+    try {
+      return await findLeftover(job);
+    } catch (error) {
+      console.warn("coworker: couldn't look for a crashed turn's message", errorText(error));
+      return [];
+    }
+  };
   const metrics = overrides.metrics;
   /** What earlier looks for turns still send or read; it never rejects. */
   let pending: Promise<unknown> = Promise.resolve();
@@ -497,7 +510,8 @@ export function composeWorker(
         pending = Promise.all([
           pending,
           metrics === undefined ? undefined : writeQueueDepth(queue, metrics),
-          ...result.crashed.map((crashed) => tellCrashed(poster, crashed)),
+          ...result.crashed.map((crashed) => tellCrashed(poster, crashed, leftover)),
+          ...result.abandoned.map((abandoned) => tellStopped(poster, abandoned, leftover)),
         ]);
         // Not awaited when turns started, so a slow call never delays them; each catches its errors.
         // Awaited when none did, since the worker may then return, and Lambda freeze, before an
@@ -507,13 +521,13 @@ export function composeWorker(
       },
       heartbeat: (turn) => queue.heartbeat(turn),
       finish: (turn) => queue.finish(turn),
-      fail: (turn) => queue.fail(turn),
+      fail: (turn, told) => queue.fail(turn, told),
     },
     run: async (job, interrupt, retry) => {
       const startedAt = now();
       const result = await runChatTurn(
         job,
-        retry ? { ...turnDeps, thread: threadReader(true) } : turnDeps,
+        retry ? { ...turnDeps, thread: threadReader(true), leftover } : turnDeps,
         interrupt,
       );
       // The turn has posted its reply and settled its spend (NIC-1669).
@@ -554,14 +568,60 @@ export function composeWorker(
       return turns + (writes ? 1 : 0);
     },
     approvedActions,
+    settled: async () => {
+      await pending;
+    },
   };
 }
 
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** Finds the working messages crashed workers left, oldest first. Never throws. */
+type Leftover = (job: TurnJob) => Promise<readonly string[]>;
+
 /**
- * Says in the thread that the turn stopped, when its worker crashed on its last attempt (NIC-2186).
- * Tried once: a failure is logged.
+ * Writes a notice over the first of these messages that takes it, and deletes the others, whose stop
+ * button does nothing now. Resolves with whether the notice was written. Never throws.
  */
-async function tellCrashed(poster: ChatPoster, job: RunJob): Promise<void> {
+async function endWith(
+  poster: ChatPoster,
+  job: RunJob,
+  messages: readonly string[],
+  notice: string,
+): Promise<boolean> {
+  let written = false;
+  for (const message of messages) {
+    try {
+      if (written) {
+        await poster.remove(job.channelId, message);
+      } else {
+        await poster.update(job.channelId, message, noticeReply(notice));
+        written = true;
+      }
+    } catch (error) {
+      console.warn("coworker: couldn't end a crashed worker's message", errorText(error));
+      const other = written
+        ? poster.update(job.channelId, message, noticeReply(notice))
+        : poster.remove(job.channelId, message);
+      await other.catch(() => undefined);
+    }
+  }
+  return written;
+}
+
+/** Ends the working message of a turn its asker stopped or replaced after its worker crashed (NIC-2321). */
+async function tellStopped(poster: ChatPoster, job: RunJob, leftover: Leftover): Promise<void> {
+  await endWith(poster, job, await leftover(job), STOPPED_NOTICE);
+}
+
+/**
+ * Says in the thread that the turn stopped, when its worker crashed on its last attempt (NIC-2186):
+ * in place of the working message it left, or as a new message. Tried once: a failure is logged.
+ */
+async function tellCrashed(poster: ChatPoster, job: RunJob, leftover: Leftover): Promise<void> {
+  if (await endWith(poster, job, await leftover(job), CRASHED_NOTICE)) return;
   try {
     await poster.post(
       { channelId: job.channelId, threadId: job.threadId },

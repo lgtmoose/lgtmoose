@@ -158,6 +158,25 @@ describe.skipIf(adminUrl === undefined)("the turn queue on Postgres", () => {
     expect((await queue.schedule()).crashed).toEqual([]);
   });
 
+  it("returns a turn whose last try failed, as one that crashed (NIC-2321)", async () => {
+    await queue.enqueue(turn("m1", 1), "Ev1");
+    for (let attempt = 1; attempt <= options.maxAttempts; attempt += 1) {
+      const { started, crashed } = await queue.schedule();
+      expect(crashed).toEqual([]);
+      expect(await queue.fail(started[0]!)).toBe(true);
+    }
+    expect(await queue.untold()).toBe(true);
+    expect(await queue.schedule()).toMatchObject({ started: [], crashed: [turn("m1", 1)] });
+    expect((await queue.schedule()).crashed).toEqual([]);
+    // Not when the thread already says that it stopped.
+    await queue.enqueue(turn("m2", 2), "Ev2");
+    for (let attempt = 1; attempt <= options.maxAttempts; attempt += 1) {
+      const { started } = await queue.schedule();
+      expect(await queue.fail(started[0]!, true)).toBe(true);
+    }
+    expect(await queue.schedule()).toMatchObject({ started: [], crashed: [] });
+  });
+
   it("leaves out a crashed turn only when its asker asked again or stopped it (NIC-2186)", async () => {
     const stop = { ...turn("m1", 2), kind: "stop" } as TurnJob;
     const cases: [TurnJob, TurnJob[]][] = [
@@ -177,6 +196,46 @@ describe.skipIf(adminUrl === undefined)("the turn queue on Postgres", () => {
       await queue.enqueue(next, "Ev2");
       expect((await queue.schedule()).crashed).toEqual(told);
     }
+  });
+
+  it("returns a crashed turn its asker stopped or replaced, once, and no other (NIC-2321)", async () => {
+    const stop = { ...turn("m1", 2), kind: "stop" } as TurnJob;
+    const first = [turn("m1", 1)];
+    // Before its worker crashed, before its retry, and on its last attempt.
+    for (const next of [stop, turn("m2", 2)]) {
+      for (const crashes of [0, 1, options.maxAttempts]) {
+        await pool.query("truncate coworker_turn_jobs, coworker_turn_job_keys");
+        await queue.enqueue(turn("m1", 1), "Ev1");
+        let id = "";
+        for (let start = 0; start < Math.max(crashes, 1); start += 1) {
+          id = (await queue.schedule()).started[0]?.id ?? "";
+          if (crashes > 0) await crash(id);
+        }
+        await queue.enqueue(next, "Ev2");
+        const looks = [(await queue.schedule()).abandoned];
+        if (crashes === 0) {
+          // Asked to stop, and then its worker crashed.
+          expect(looks[0]).toEqual([]);
+          await crash(id);
+        }
+        looks.push((await queue.schedule()).abandoned, (await queue.schedule()).abandoned);
+        expect(looks.flat()).toEqual(first);
+      }
+    }
+    // Asked to stop, and then its run threw.
+    await pool.query("truncate coworker_turn_jobs, coworker_turn_job_keys");
+    await queue.enqueue(turn("m1", 1), "Ev1");
+    const [thrown] = (await queue.schedule()).started;
+    await queue.enqueue(stop, "Ev2");
+    await queue.schedule();
+    expect(await queue.fail(thrown!)).toBe(true);
+    expect([await queue.startable(), await queue.untold()]).toEqual([1, true]);
+    expect(await queue.schedule()).toMatchObject({ started: [], abandoned: first });
+    // One stopped before it started left nothing.
+    await pool.query("truncate coworker_turn_jobs, coworker_turn_job_keys");
+    await queue.enqueue(turn("m1", 1), "Ev1");
+    await queue.enqueue(stop, "Ev2");
+    expect((await queue.schedule()).abandoned).toEqual([]);
   });
 
   it("leaves a turn whose lease ran out to recovery when its worker fails it", async () => {

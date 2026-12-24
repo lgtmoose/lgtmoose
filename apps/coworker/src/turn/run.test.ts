@@ -8,7 +8,7 @@ import type { IdentitySource } from "../identity/index.js";
 import type { SlackReply } from "../links/index.js";
 import type { ModelPort } from "../loop/index.js";
 import { createDecide } from "../policy/index.js";
-import { DM_NOTICE, type WorkingMessage } from "../reply/index.js";
+import { WORKING_TEXT, DM_NOTICE, type WorkingMessage } from "../reply/index.js";
 import {
   GAVE_UP_NOTICE,
   REST_LOST_NOTICE,
@@ -934,6 +934,22 @@ describe("runChatTurn", () => {
     warn.mockRestore();
   });
 
+  it("says part of an answer is missing even when why it stopped has no room (NIC-2324)", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { p, log } = poster();
+    let posts = 0;
+    const post: ChatPoster["post"] = async (thread, posted) => {
+      posts += 1;
+      if (posts > 1) throw new Error("ratelimited");
+      return p.post(thread, posted);
+    };
+    const text = ["a", "b"].map((letter) => letter.repeat(2900)).join("\n\n");
+    const answer = message([{ type: "text", text, citations: null }], "max_tokens");
+    await runChatTurn(job, deps({ poster: { ...p, post }, model: model([answer]) }), live());
+    expect(log.at(-1)).toMatchObject({ text: `${"a".repeat(2900)}\n\n${REST_LOST_NOTICE}` });
+    warn.mockRestore();
+  });
+
   it("closes a code block that the answer stopped inside, before the notice (NIC-2287)", async () => {
     for (const [text, shown] of [
       ["Here:\n```\nselect 1", "Here:\n```\nselect 1\n```"],
@@ -1042,7 +1058,7 @@ describe("runChatTurn", () => {
         controller.signal,
       );
 
-      expect(result).toEqual({ kind: "gave-up" });
+      expect(result).toEqual({ kind: "gave-up", told: true });
       expect(log.filter((entry) => entry.kind !== "update")).toEqual([
         { kind: "post", text: expect.any(String), stop: true },
       ]);
@@ -1069,8 +1085,35 @@ describe("runChatTurn", () => {
       controller.signal,
     );
 
-    expect(result).toEqual({ kind: "gave-up" });
+    expect(result).toEqual({ kind: "gave-up", told: true });
     expect(log.at(-1)).toEqual({ kind: "update", id: "m1", text: GAVE_UP_NOTICE, stop: false });
+  });
+
+  it("deletes the message a crashed try left once its own is there (NIC-2321)", async () => {
+    const leftover = async () => ["left", "left too"];
+    const answered = poster();
+    await runChatTurn(job, deps({ poster: answered.p, leftover }), live());
+    expect(answered.log.slice(0, 3)).toEqual([
+      { kind: "post", text: WORKING_TEXT, stop: true },
+      { kind: "remove", id: "left" },
+      { kind: "remove", id: "left too" },
+    ]);
+    expect(answered.log.at(-1)).toMatchObject({ kind: "update", id: "m1", stop: false });
+
+    const refused = poster();
+    await runChatTurn(job, deps({ poster: refused.p, leftover, paused: async () => true }), live());
+    expect(refused.log).toEqual([
+      { kind: "post", text: PAUSED_NOTICE, stop: false },
+      { kind: "remove", id: "left" },
+      { kind: "remove", id: "left too" },
+    ]);
+
+    // When it can't be deleted, it still ends.
+    const stuck = poster();
+    const remove = async () => Promise.reject(new Error("cant_delete_message"));
+    await runChatTurn(job, deps({ poster: { ...stuck.p, remove }, leftover }), live());
+    expect(stuck.log[1]).toMatchObject({ kind: "update", id: "left", stop: false });
+    expect(stuck.log.at(-1)).toMatchObject({ kind: "update", id: "m1", stop: false });
   });
 
   it("leaves nothing in the thread when the question was deleted before it was read (NIC-2323)", async () => {

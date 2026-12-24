@@ -353,6 +353,28 @@ describe("runTurn", () => {
     expect(outcome.labels).toEqual([workspace, sentryLabel]);
   });
 
+  it("says when it stops that a write it had held may still wait (NIC-2324)", async () => {
+    const stop = new AbortController();
+    const { model } = scripted([
+      callTools(["a", "linear__create_issue", {}]),
+      () => {
+        stop.abort();
+        return Promise.reject(new Error("aborted"));
+      },
+    ]);
+    const { gw } = gateway(() => ({
+      ok: false,
+      error: { code: "held-for-approval", message: "Held.", actionId: "act-1" },
+    }));
+
+    const outcome = await runTurn(turn({ model, gateway: gw, interrupt: stop.signal }));
+
+    expect(outcome.status).toEqual({ kind: "interrupted" });
+    expect(statusNotice(outcome)).toMatch(/^_Stopped\._\n\n_A change I asked you to approve/);
+    // A finished answer has its own words for it.
+    expect(statusNotice({ status: { kind: "done" }, held: true })).toBeUndefined();
+  });
+
   it("stops when interrupted during a model call, and says so", async () => {
     const stop = new AbortController();
     const { model } = scripted([
@@ -367,7 +389,7 @@ describe("runTurn", () => {
     const outcome = await runTurn(turn({ model, gateway: gw, interrupt: stop.signal }));
 
     expect(outcome.status).toEqual({ kind: "interrupted" });
-    expect(statusNotice(outcome.status)).toBe("_Stopped._");
+    expect(statusNotice(outcome)).toBe("_Stopped._");
   });
 
   it("stops between tool calls once interrupted, without calling the next model request", async () => {
@@ -395,7 +417,7 @@ describe("runTurn", () => {
 
     expect(outcome.status).toEqual({ kind: "capped", cap: "tool-calls" });
     expect(calls).toHaveLength(1);
-    expect(statusNotice(outcome.status)).toMatch(/more lookups than one turn allows/);
+    expect(statusNotice(outcome)).toMatch(/more lookups than one turn allows/);
   });
 
   it("stops at the token cap before the next request", async () => {
@@ -569,12 +591,12 @@ describe("runTurn", () => {
       reason: "The model provider is busy.",
       busy: true,
     });
-    expect(statusNotice(outcome.status)).toBe(
+    expect(statusNotice(outcome)).toBe(
       "_The model is busy right now, so I stopped. Try again in a few minutes._",
     );
-    expect(statusNotice({ kind: "failed", reason: "The model call failed." })).toBe(
-      "_Something went wrong, so I stopped. Try again in a moment._",
-    );
+    expect(
+      statusNotice({ status: { kind: "failed", reason: "The model call failed." }, held: false }),
+    ).toBe("_Something went wrong, so I stopped. Try again in a moment._");
   });
 
   describe("a request that ends before its reply does", () => {

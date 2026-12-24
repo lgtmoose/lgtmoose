@@ -7,7 +7,8 @@ export interface TurnLeases {
   schedule(): Promise<{ readonly started: readonly StartedTurn[] }>;
   heartbeat(turn: TurnStart): Promise<Heartbeat>;
   finish(turn: TurnStart): Promise<boolean>;
-  fail(turn: TurnStart): Promise<boolean>;
+  /** `told` when the thread already says that the turn stopped. */
+  fail(turn: TurnStart, told: boolean): Promise<boolean>;
 }
 
 /** Runs a turn. `retry` when it started before and is tried again. */
@@ -134,8 +135,12 @@ export async function driveTurn(
   let threw = false;
   /** The run gave up after the worker gave up the lease, posting only `GAVE_UP_NOTICE`. */
   let gaveUp = false;
+  /** That notice was written. */
+  let told = false;
   try {
-    gaveUp = (await run(turn.job, controller.signal, turn.attempt > 1)).kind === "gave-up";
+    const result = await run(turn.job, controller.signal, turn.attempt > 1);
+    gaveUp = result.kind === "gave-up";
+    told = result.kind === "gave-up" && result.told;
   } catch (error) {
     threw = true;
     console.error("coworker: a turn stopped before it posted its working message", {
@@ -154,8 +159,10 @@ export async function driveTurn(
     // So is a run that gave up: it posted no answer, so if the queue still held the lease after
     // all, the turn runs again rather than ending with only the notice.
     if ((threw || gaveUp) && !stopped) {
-      return (await leases.fail(turn)) ? "retry" : "lost";
+      return (await leases.fail(turn, told)) ? "retry" : "lost";
     }
+    // A crashed try may have left its message, which the queue's next look then ends (NIC-2321).
+    if (threw) return (await leases.fail(turn, false)) ? "finished" : "lost";
     return (await finish(turn, leases, now, extendedAt + options.leaseMs)) ? "finished" : "lost";
   } catch {
     // The queue couldn't be told. The lease runs out, and the queue's recovery takes it from there.

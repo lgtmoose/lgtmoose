@@ -226,6 +226,8 @@ describe("liveHtml (NIC-1867)", () => {
     expect(html).toContain("Paused everywhere</strong> by <code>U0ADMIN</code>");
     expect(html).toContain("7 turns: 2 done, 3 queued or running, 1 dropped, 1 failed.");
     expect(html).toContain("1 done with no start matched");
+    expect(html).toContain("or its asker was forgotten today (see below)");
+    expect(html).toContain("takes their id off their spend");
     expect(html).not.toContain("finished turns that were queued today.</p>");
     expect(html).toContain("$1.25 spent by finished turns, $1.00 held");
   });

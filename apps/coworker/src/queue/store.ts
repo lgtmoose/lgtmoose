@@ -53,6 +53,11 @@ export interface ScheduleResult {
    */
   readonly crashed: readonly RunJob[];
   /**
+   * Turns this look ended that a worker had started and no longer runs, and whose asker moved on or
+   * stopped them (NIC-2321). Their working message may still be in the thread.
+   */
+  readonly abandoned: readonly RunJob[];
+  /**
    * Turns left queued: another person's turn runs or goes first in their thread, they may not
    * replace their asker's running turn, their workspace is at its cap, or they wait out a retry's backoff.
    */
@@ -152,7 +157,7 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
     async schedule(mayReplace?: MayReplace): Promise<ScheduleResult> {
       return inTransaction(async (client) => {
         await client.query("select pg_advisory_xact_lock($1)", [SCHEDULE_LOCK]);
-        const outOfAttempts = await recoverExpired(client);
+        const { outOfAttempts, interrupted } = await recoverExpired(client);
 
         const open = await client.query<{
           id: string;
@@ -168,6 +173,10 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
         const crashed = outOfAttempts.filter(
           (job) => !open.rows.some((row) => movedOn(job, row.job)),
         );
+        const abandoned = [
+          ...interrupted,
+          ...outOfAttempts.filter((job) => !crashed.includes(job)),
+        ];
         const queued: QueuedJob[] = [];
         const running: RunningTurn[] = [];
         for (const row of open.rows) {
@@ -186,6 +195,8 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
               `update coworker_turn_jobs set state = 'dropped', drop_reason = $2 where id = $1`,
               [step.id, step.reason],
             );
+            const dropped = queued.find((entry) => entry.id === step.id);
+            if (dropped?.retry === true && isRunJob(dropped.job)) abandoned.push(dropped.job);
           } else if (step.kind === "interrupt") {
             await client.query(
               `update coworker_turn_jobs set state = 'interrupted', interrupt_reason = $2
@@ -207,7 +218,7 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
             }
           }
         }
-        return { started, crashed, waiting };
+        return { started, crashed, abandoned, waiting };
       });
     },
 
@@ -246,14 +257,24 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
     },
 
     /**
-     * The turn failed: queue it again after a backoff, or mark it failed when out of attempts.
+     * The turn failed: queue it again after a backoff. Out of attempts, its lease ends now, so the
+     * next `schedule` marks it failed and returns it to be told, as after a crash (NIC-2321).
+     * With `told`, the thread already says that it stopped, so it is marked failed at once. One
+     * asked to stop isn't tried again: the next `schedule` returns it in `abandoned`.
      * Returns false, and does nothing, when the turn is no longer this worker's.
      */
-    async fail(turn: TurnStart): Promise<boolean> {
+    async fail(turn: TurnStart, told = false): Promise<boolean> {
       const result = await pool.query(
-        `update coworker_turn_jobs set ${retryOrFail("$2", "$3")}
-         where id = $1 and attempts = $4 and state = 'running' and lease_until > now()`,
-        [turn.id, options.maxAttempts, options.retryAfterSeconds, turn.attempt],
+        `update coworker_turn_jobs set
+           state = case when state = 'interrupted' then state
+             when attempts < $2::integer then 'queued'
+             when $5::boolean then 'failed' else state end,
+           lease_until = case when state = 'running' and attempts < $2::integer
+             then null else now() end,
+           run_after = ${retryAfter("$3")}
+         where id = $1 and attempts = $4 and state in ('running', 'interrupted')
+           and lease_until > now()`,
+        [turn.id, options.maxAttempts, options.retryAfterSeconds, turn.attempt, told],
       );
       return result.rowCount === 1;
     },
@@ -276,7 +297,7 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
 
     /**
      * How many turns a look for turns (`schedule`) could act on now (NIC-1680): queued turns that are
-     * due, and running turns whose lease has run out, which it recovers (a worker crashed). A worker
+     * due, and started turns whose lease has run out, which it recovers or ends (a worker crashed). A worker
      * short of time sends a fresh wake-up only when this is more than 0. A turn waiting out a
      * retry's backoff isn't counted, nor is a stop job.
      */
@@ -286,20 +307,22 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
          from coworker_turn_jobs
          where kind <> 'stop'
            and ((state = 'queued' and run_after <= now())
-             or (state = 'running' and lease_until <= now()))`,
+             or (state in ('running', 'interrupted') and lease_until <= now()))`,
       );
       return Number(rows[0]?.startable ?? 0);
     },
 
     /**
-     * Whether a turn's worker crashed on its last attempt and its asker hasn't been told (NIC-2248):
-     * the next look for turns marks it failed and returns it in `crashed`.
+     * Whether a turn's worker crashed on its last attempt and its asker hasn't been told (NIC-2248),
+     * or after its asker stopped it (NIC-2321): the next look for turns ends it and returns it in
+     * `crashed` or `abandoned`.
      */
     async untold(): Promise<boolean> {
       const { rows } = await pool.query<{ untold: boolean }>(
         `select exists (
            select 1 from coworker_turn_jobs
-           where state = 'running' and lease_until <= now() and attempts >= $1::integer
+           where lease_until <= now()
+             and (state = 'interrupted' or (state = 'running' and attempts >= $1::integer))
          ) as untold`,
         [options.maxAttempts],
       );
@@ -307,21 +330,29 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
     },
   };
 
-  /** Ends or requeues the turns whose lease ran out, and returns those out of attempts. */
-  async function recoverExpired(client: pg.PoolClient): Promise<RunJob[]> {
-    await client.query(
+  /**
+   * Ends or requeues the turns whose lease ran out, and returns those out of attempts and those that
+   * were asked to stop.
+   */
+  async function recoverExpired(
+    client: pg.PoolClient,
+  ): Promise<{ outOfAttempts: RunJob[]; interrupted: RunJob[] }> {
+    const stopped = await client.query<{ job: TurnJob }>(
       `update coworker_turn_jobs set state = 'dropped', drop_reason = 'interrupted'
-       where state = 'interrupted' and lease_until <= now()`,
+       where state = 'interrupted' and lease_until <= now() returning job`,
     );
     const recovered = await client.query<{ state: string; job: TurnJob }>(
       `update coworker_turn_jobs set ${retryOrFail("$1", "$2")}
        where state = 'running' and lease_until <= now() returning state, job`,
       [options.maxAttempts, 0],
     );
-    return recovered.rows
-      .filter((row) => row.state === "failed")
-      .map((row) => row.job)
-      .filter(isRunJob);
+    return {
+      outOfAttempts: recovered.rows
+        .filter((row) => row.state === "failed")
+        .map((row) => row.job)
+        .filter(isRunJob),
+      interrupted: stopped.rows.map((row) => row.job).filter(isRunJob),
+    };
   }
 }
 
@@ -331,13 +362,18 @@ function movedOn(turn: RunJob, open: TurnJob): boolean {
   return isRunJob(open) ? newer(open, turn) : open.messageId === turn.messageId;
 }
 
-/** The update for a turn that crashed or failed. Takes the parameters for max attempts and the first wait. */
+/** The update for a turn that crashed. Takes the parameters for max attempts and the first wait. */
 function retryOrFail(maxAttempts: string, retryAfterSeconds: string): string {
   return `
     state = case when attempts < ${maxAttempts}::integer then 'queued' else 'failed' end,
     lease_until = null,
-    run_after = now() + make_interval(
-      secs => ${retryAfterSeconds}::double precision * power(2, greatest(attempts - 1, 0)))`;
+    run_after = ${retryAfter(retryAfterSeconds)}`;
+}
+
+/** When a turn may start again. Takes the parameter for the first wait. */
+function retryAfter(seconds: string): string {
+  return `now() + make_interval(
+    secs => ${seconds}::double precision * power(2, greatest(attempts - 1, 0)))`;
 }
 
 export type TurnQueue = ReturnType<typeof createTurnQueue>;

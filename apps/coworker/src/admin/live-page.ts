@@ -60,6 +60,7 @@ export function liveHtml(view: LiveView, paused: PauseState | undefined, names: 
         `<li>${pill(state, STATE_TONE[state as LiveState])} ${escapeHtml(text)}.</li>`,
     ),
     "<li>A turn's spend and tool calls are matched to it by channel, asker and time, since the tables share no turn id. If one person has two turns going at once, they can show on the wrong one, and the other then reads as done with no start matched.</li>",
+    "<li>Forgetting a person (<code>/coworker forget</code>) takes their id off their spend. For the rest of that UTC day their earlier turns show no spend and no tool calls, and the finished ones read as done with no start matched.</li>",
     "<li>A turn started again after a crash shows the crashed start's Ran and tool calls until the new start reserves its cost.</li>",
     "<li>Tokens are counted only inside a turn and aren't stored, so the tab can't show them. A running turn's cost is known when it ends; until then it holds its cost cap.</li>",
     "<li>The audit log keeps when the gateway answered each tool call, not how long it took, and never its values. A call's tool is named only when the gateway matched it to a tool offered to the turn.</li>",
@@ -79,7 +80,7 @@ function totalsHtml(view: LiveView): string {
     ]),
     '<ul class="quiet">',
     `<li>${t.turns} ${t.turns === 1 ? "turn" : "turns"}: ${t.done} done, ${t.open} queued or running, ${t.dropped} dropped, ${t.failed} failed.</li>`,
-    `<li>${t.spentNothing} done with no start matched: refused, paused, over the limit, or failed before it reserved its cost, or its start shows on another turn (see below).</li>`,
+    `<li>${t.spentNothing} done with no start matched: refused, paused, over the limit, failed before it reserved its cost, its start shows on another turn, or its asker was forgotten today (see below).</li>`,
     `<li>${usd(t.costUsd)} spent by finished turns, ${usd(t.heldUsd)} held by reservations not yet settled, which count against the month's cap. A start that stopped without settling, such as one that crashed, stays held.</li>`,
     "</ul>",
   ].join("");
