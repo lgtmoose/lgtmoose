@@ -279,6 +279,7 @@ describe("lockfileNotes", () => {
       "https:evil.example/x.tgz",
       "https:/evil.example/x.tgz",
       "https:///evil.example/x.tgz",
+      "https:/'a.evil.example/x.tgz",
       // An escape JSON doesn't have.
       String.raw`\x68ttps://evil.example/x.tgz`,
     ])("notes %s", (value) => {

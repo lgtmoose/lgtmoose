@@ -50,7 +50,7 @@ const URL_PATTERN =
  * from that host, and others from their registry.
  */
 const PARTIAL_URL =
-  /(?:"\s*|(?:["']:|[:=]\s)\s*(?:'\s*)?)(?:[/\\]{2,}|https?:(?!\/\/)[/\\]*)(?![\s/\\])(?:[^\s"']*[./\\?#:][^\s"',}]|[^"/\\]*@)/i;
+  /(?:"\s*|(?:["']:|[:=]\s)\s*(?:'\s*)?)(?:[/\\]{2,}|https?:(?!\/\/)[/\\]*)(?![\s/\\])(?:'?[^\s"']*[./\\?#:][^\s"',}]|[^"/\\]*@)/i;
 
 /** A download key's quoted value with an escape JSON doesn't have, on the line as written. */
 const OTHER_ESCAPE =
