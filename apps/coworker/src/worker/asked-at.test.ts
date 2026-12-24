@@ -44,7 +44,8 @@ describe("withAsked (NIC-2229)", () => {
     [' "] ', ""],
     ["ana@example.test", ""],
     ["Ana (ana@example.test)", ""],
-    ["Ben (@ben), Ana@Acme", ' by "Ben (@ben), Ana@Acme" on'],
+    ["Ben (@ben.b), Ana@Acme", ' by "Ben (@ben.b), Ana@Acme" on'],
+    ["ana+x@mail.example.test", ""],
     [
       "\u0639\u0644\u06cc\u200c\u0631\u0636\u0627",
       ' by "\u0639\u0644\u06cc\u200c\u0631\u0636\u0627" on',
