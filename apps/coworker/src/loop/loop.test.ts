@@ -613,6 +613,24 @@ describe("runTurn", () => {
     });
   });
 
+  it("says the provider is busy when the time runs out waiting for it, at no cost (NIC-2249)", async () => {
+    const model: ModelPort = {
+      send: (_request, { signal }) =>
+        new Promise((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(new ModelBusyError("busy", 429)));
+        }),
+    };
+    const base = turn({ model, gateway: gateway().gw });
+    const late = await runTurn({ ...base, caps: { ...base.caps, maxMs: 20 } });
+    expect(late.status).toMatchObject({ kind: "failed", busy: true });
+    expect(late.unansweredUsd).toBe(0);
+    const stop = new AbortController();
+    setTimeout(() => stop.abort(), 5);
+    const stopped = await runTurn({ ...base, interrupt: stop.signal });
+    expect(stopped.status).toEqual({ kind: "interrupted" });
+    expect(stopped.unansweredUsd).toBe(0);
+  });
+
   it("fails the turn when the tool list can't be read, before calling the model", async () => {
     const { model, requests } = scripted([say("never")]);
     const gw: ToolGateway = {

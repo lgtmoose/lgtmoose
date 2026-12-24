@@ -51,6 +51,8 @@ export function createClient(provider: ModelProvider, maxRetries = 2): MessagesC
  * - Thinking is adaptive, at `effort`. The model's messages go back to the loop unchanged.
  * - Text streams to `onText` as it arrives; the call resolves with the whole message.
  * - A failed call, other than one stopped by `signal`, is logged with its status and error type.
+ * - A call stopped by `signal` while the client waits to retry a 429 or 529 is one too: no request
+ *   was running, so it is logged and throws `ModelBusyError` with that status (NIC-2249).
  * - A request the provider still rate-limits (429) or finds overloaded (529, or an
  *   `overloaded_error` in the stream) after the client's retries throws `ModelBusyError`; other
  *   errors are thrown as they are. Either has a numeric `status` only when the provider answered
@@ -64,6 +66,8 @@ export function createModel(
 ): ModelPort {
   return {
     async send(request, { signal, onText }) {
+      // The status of a busy answer the client may wait to retry; none once it tries again.
+      let refused: number | undefined;
       const stream = client.messages.stream(
         {
           model: settings.model,
@@ -75,12 +79,26 @@ export function createModel(
           tools: [...request.tools],
           messages: [...request.messages],
         },
-        { signal },
+        {
+          signal,
+          middleware: [
+            async (attempt, next) => {
+              refused = undefined;
+              const response = await next(attempt);
+              if (BUSY_STATUSES.has(response.status)) refused = response.status;
+              return response;
+            },
+          ],
+        },
       );
       stream.on("text", (delta) => onText(delta));
       try {
         return await stream.finalMessage();
       } catch (error) {
+        if (signal.aborted && refused !== undefined) {
+          log("coworker: the model call stopped while waiting to retry", { status: refused });
+          throw new ModelBusyError("The model provider is busy.", refused, { cause: error });
+        }
         // Logged with its status and type, never its message, so a revoked key or a refused
         // request can be told apart in the worker's log (NIC-1678). A stop or time cap isn't.
         if (!signal.aborted) log("coworker: the model call failed", errorKind(error));
