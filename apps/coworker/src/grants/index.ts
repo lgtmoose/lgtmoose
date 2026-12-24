@@ -12,6 +12,7 @@ export {
   REVOKE_TIMEOUT_MS,
   revokeGrant,
   SourceAuthError,
+  withPublishedResource,
   SourceClientError,
   SourceUnansweredError,
   type SourceClient,
