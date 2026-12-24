@@ -159,7 +159,7 @@ When the coworker runs with docker compose ([Running the coworker with docker co
    docker compose restart chat worker
    ```
 
-5. Do the checks in [step 5](#5-check-and-resume), which end by resuming the coworker. Check 4 doesn't apply: there are no alarms. Read the logs with `docker compose logs chat worker` instead.
+5. Do the checks in [step 5](#5-check-and-resume), which end by resuming the coworker. Check 5 doesn't apply: there are no alarms. Read the logs with `docker compose logs chat worker` instead.
 
 ### The database password under docker compose
 
