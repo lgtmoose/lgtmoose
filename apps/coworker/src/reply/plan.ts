@@ -117,12 +117,16 @@ export function wrap(
     .reply;
 }
 
-/** Slack's own token, or an escape of `&`, `<` or `>` that Slack would show as the character. */
-const TOKEN_OR_ENTITY = /<(?:[@#!]|[a-z][a-z0-9+.-]*:)[^<>]*>|&(?=(?:amp|lt|gt);)/gi;
+/**
+ * A web link, a channel or a mention as Slack reads it, or an escape of `&`, `<` or `>` that Slack
+ * would show as the character. Not the `&lt;` of a typed `<@U123>`, which the model reads so.
+ */
+const TOKEN_OR_ENTITY =
+  /<(?:https?:[^<>|\s]*|[@#][A-Z0-9]+)(?:\|[^<>]*)?>|&(?=(?:amp|gt);|lt;(?![@#][A-Z0-9]))/g;
 
 /**
  * The text with an escape the model wrote, such as `&lt;` in an answer about HTML, shown as written
- * (NIC-2286). Inside a link or a mention it stays: a URL is Slack's to read.
+ * (NIC-2286). Inside a link or a mention it stays: Slack needs it there.
  */
 function escapeEntities(text: string): string {
   return text.replace(TOKEN_OR_ENTITY, (match) => (match === "&" ? "&amp;" : match));

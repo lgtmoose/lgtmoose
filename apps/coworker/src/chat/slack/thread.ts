@@ -253,14 +253,21 @@ function forwardNote(message: SlackMessage): string {
 }
 
 /**
- * What Slack escaped, as people typed it (NIC-2286): `&`, `<` and `>`. A `<` that would then start a
- * mention, a channel, a broadcast or a link stays `&lt;`, also behind invisible characters, so what someone typed is never taken for
- * Slack's own token, nor for the name that starts another person's line.
+ * Slack's own token (it escapes every `<` people type), or an escaped `<` or `>`. Not an escaped `<`
+ * that would then start a mention, a channel or a broadcast, also behind spaces or characters
+ * nobody sees.
+ */
+const TOKEN_OR_ESCAPE =
+  /<[^<>]*>|&lt;(?![\s\p{C}\p{Default_Ignorable_Code_Point}]*(?:[@#][A-Z0-9]|!(?:here|channel|everyone|subteam)))|&gt;/gu;
+
+/**
+ * What Slack escaped, as people typed it (NIC-2286): `&`, `<` and `>`. A typed `<@U123>` keeps its
+ * `&lt;`, so it is never taken for Slack's own, nor for the name that starts another person's line.
+ * A link's label keeps its `&lt;` and `&gt;`, which show where it ends.
  */
 function asTyped(text: string): string {
   return text
-    .replace(/&lt;(?!\p{C}*(?:[@#!]|[a-z][a-z0-9+.-]*:))/giu, "<")
-    .replaceAll("&gt;", ">")
+    .replace(TOKEN_OR_ESCAPE, (match) => ({ "&lt;": "<", "&gt;": ">" })[match] ?? match)
     .replaceAll("&amp;", "&");
 }
 
