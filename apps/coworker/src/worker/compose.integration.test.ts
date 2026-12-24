@@ -8,8 +8,8 @@ import type { SlackCall } from "../chat/slack/index.js";
 import type { TurnJob } from "../contracts/index.js";
 import { createPersonStore } from "../identity/index.js";
 import type { MetricValue } from "../metrics/index.js";
-import { createChannelPauses } from "../pause/index.js";
-import type { MessagesClient } from "../model/index.js";
+import { createChannelPauses, createPauseSwitch } from "../pause/index.js";
+import { createSpendBudget, type MessagesClient } from "../model/index.js";
 import { createTurnQueue, runMigrations } from "../queue/index.js";
 import { wakeWorker } from "../turn/index.js";
 import { composeWorker, type WorkerSettings } from "./index.js";
@@ -348,6 +348,42 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     expect(JSON.stringify(posts[0]?.args)).toContain(
       "If there's no complete answer above, ask again.",
     );
+  });
+
+  it("lets a running answer finish when its asker's follow-up would be refused (NIC-2322)", async () => {
+    const queue = createTurnQueue(pool, settings.queue);
+    const channels = createChannelPauses(pool);
+    const pause = createPauseSwitch(pool);
+    const place = { ...job, channelId: "C-busy", threadId: "800.1" };
+    /** Whether the first turn still runs after a follow-up came. */
+    const survives = async (monthlyCapUsd = settings.monthlyCapUsd) => {
+      await pool.query("truncate coworker_turn_jobs, coworker_turn_job_keys");
+      const worker = composeWorker(
+        pool,
+        { ...settings, monthlyCapUsd },
+        { slackCall: fakeSlack().call, modelClient: fakeModel("Hello Ana") },
+      );
+      await queue.enqueue({ ...place, messageId: "800.1" }, "Ev-first");
+      expect((await worker.leases.schedule()).started).toHaveLength(1);
+      await queue.enqueue({ ...place, messageId: "800.2" }, "Ev-second");
+      const { started } = await worker.leases.schedule();
+      return started.length === 0;
+    };
+
+    await channels.turnOn("C-busy", "U-admin");
+    await expect(survives()).resolves.toBe(false);
+    // Room for one turn a month, and something spent.
+    await createSpendBudget(pool, { capUsd: 100 }).reserve(
+      { workspaceId: "T1", channelId: "C-busy" },
+      0.01,
+    );
+    await expect(survives(settings.caps.maxCostUsd)).resolves.toBe(true);
+    await pause.pause("U-admin");
+    await expect(survives()).resolves.toBe(true);
+    await pause.resume("U-admin");
+    await channels.turnOff("C-busy");
+    await expect(survives()).resolves.toBe(true);
+    await pool.query("truncate coworker_turn_jobs, coworker_turn_job_keys");
   });
 
   it("stops answering in a private channel once it's made public (NIC-1673)", async () => {

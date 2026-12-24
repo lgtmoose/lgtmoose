@@ -61,6 +61,8 @@ export interface ChannelPauses {
    * question is.
    */
   storedState(channelId: string): Promise<"on" | "off" | "none">;
+  /** The channels it is off or paused in, of those someone asked in or an admin set (NIC-2322). */
+  offIn(): Promise<ReadonlySet<string>>;
   /**
    * Whether the channel, now public, is paused, or would be by its next question because it is
    * recorded as private (NIC-1996). It only reads: unlike `observe`, it doesn't undo an `allow`.
@@ -120,6 +122,13 @@ export function createChannelPauses(pool: pg.Pool): ChannelPauses {
       );
       if (rows[0] === undefined) return "none";
       return rows[0].on ? "on" : "off";
+    },
+    async offIn() {
+      const { rows } = await pool.query<{ channel_id: string }>(
+        `select channel_id from coworker_channel_states
+         where enabled_at is null or paused_at is not null`,
+      );
+      return new Set(rows.map((row) => row.channel_id));
     },
     async pausedOncePublic(channelId) {
       const { rows } = await pool.query<{ paused: boolean }>(
