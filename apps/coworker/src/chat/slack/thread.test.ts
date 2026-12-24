@@ -126,25 +126,17 @@ describe("createSlackThreadReader", () => {
 
   it("reads the tables a person pasted, after their text (NIC-2382)", async () => {
     const raw = (text: string) => ({ type: "raw_text", text });
-    const rich = {
+    const rich = (...elements: unknown[]) => ({
       type: "rich_text",
-      elements: [
-        {
-          type: "rich_text_section",
-          elements: [
-            { type: "text", text: "R&D\n" },
-            { type: "user", user_id: "U2" },
-            { type: "link", url: "x.test" },
-            { type: "emoji", name: "tada" },
-          ],
-        },
-      ],
-    };
+      elements: [{ type: "rich_text_section", elements }],
+    });
+    const team = rich({ type: "text", text: "R&D\n" }, { type: "user", user_id: "U2" });
+    const link = rich({ type: "link", url: "x.test" }, { type: "emoji", name: "tada" });
     const table = {
       type: "table",
       rows: [
         [raw("Team"), raw("Sales")],
-        [rich, raw("<@U3>: 5")],
+        [team, raw("<@U3>: 5")],
       ],
     };
     const { read } = reader([
@@ -158,7 +150,7 @@ describe("createSlackThreadReader", () => {
             attachments: [
               {
                 fallback: "[no preview available]",
-                blocks: [{ type: "table", rows: [[raw("a")]] }],
+                blocks: [{ type: "table", rows: [[link]] }],
               },
               { from_url: "https://example.test", blocks: [table] },
               { is_share: true, blocks: [table] },
@@ -172,8 +164,8 @@ describe("createSlackThreadReader", () => {
       {
         role: "user",
         content: [
-          "<@U2>: Team\tSales\nR&D <@U2>x.test:tada:\t&lt;@U3>: 5",
-          "<@U1>: See this:\na\n[This message forwards another message, which you can't read.]",
+          "<@U2>: Team\tSales\nR&D <@U2>\t&lt;@U3>: 5",
+          "<@U1>: See this:\nx.test:tada:\n[This message forwards another message, which you can't read.]",
         ].join("\n\n"),
       },
     ]);
