@@ -15,7 +15,7 @@ export {
   type ReadConventionsOptions,
   type ReviewConventions,
 } from "./conventions.js";
-export { placeFindings, type PlacedFindings } from "./placement.js";
+export { placeFindings, quotes, type PlacedFindings } from "./placement.js";
 export {
   formatRanges,
   renderBatch,

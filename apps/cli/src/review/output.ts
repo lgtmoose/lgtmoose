@@ -79,7 +79,7 @@ export function formatText(
   const duplicates = report.dropped.filter((d) => d.reason === "duplicate").length;
   // NIC-1220: the same issue at another place, listed in the finding it was merged into.
   const merged = report.dropped.filter((d) => d.reason === "merged").length;
-  const misplaced = report.dropped.length - duplicates - merged;
+  const misplaced = report.dropped.filter((d) => d.reason === "misplaced").length;
   if (report.dropped.length > 0 || report.overLimit > 0) {
     out.push(
       "",

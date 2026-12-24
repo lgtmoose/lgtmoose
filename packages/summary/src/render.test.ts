@@ -738,6 +738,16 @@ describe("renderSummary", () => {
     expect(before).not.toContain("skipped as copies");
   });
 
+  it("counts the new nits left out on code an earlier review read (NIC-2365)", () => {
+    expect(renderSummary(input({ nitsReadBefore: 1 }))).toContain(
+      "- 1 new nit on code an earlier review read was left out\n",
+    );
+    expect(renderSummary(input({ nitsReadBefore: 2 }))).toContain(
+      "- 2 new nits on code an earlier review read were left out\n",
+    );
+    expect(renderSummary(input())).not.toContain("an earlier review read");
+  });
+
   it("leaves out ticket coverage and optional notes when there are none", () => {
     const full: Partial<SummaryInput> = input({ findingsOverLimit: 0 });
     delete full.tickets;

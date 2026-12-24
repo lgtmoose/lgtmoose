@@ -176,6 +176,8 @@ export interface SummaryInput {
   rulePackProblems?: readonly string[];
   /** Findings past the per-run limit that were dropped, least severe first. */
   findingsOverLimit?: number;
+  /** New nits left out: an earlier review read their lines, unchanged since (NIC-2365). */
+  nitsReadBefore?: number;
   /** Status labels the repo doesn't have (from `syncStatusLabel`), so they couldn't be set. */
   missingLabels?: readonly string[];
   /** Model usage per provider for this run, from its recorded attempts (NIC-1507). */
@@ -765,6 +767,12 @@ function renderHeader(input: SummaryInput): string {
   if (over > 0) {
     lines.push(
       `- ${count(over, "more finding")} past the per-batch limit, least severe first, weren't posted`,
+    );
+  }
+  const readBefore = input.nitsReadBefore ?? 0;
+  if (readBefore > 0) {
+    lines.push(
+      `- ${count(readBefore, "new nit")} on code an earlier review read ${readBefore === 1 ? "was" : "were"} left out`,
     );
   }
   return lines.join("\n");

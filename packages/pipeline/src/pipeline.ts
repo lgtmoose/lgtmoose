@@ -99,6 +99,7 @@ import {
   verdictsForRun,
   verificationNotice,
   placeFindings,
+  quotes,
   relatedCodeIn,
   readDirectoryConventionsAt,
   readReviewConventionsAt,
@@ -231,8 +232,9 @@ export interface DroppedReport {
   /**
    * `duplicate`: already raised on the PR or in this run. `misplaced`: not on a batch file.
    * `merged` (NIC-1220): the same issue as another of this run's findings, which lists its place.
+   * `read_before` (NIC-2365): a new nit on lines an earlier review read, unchanged since.
    */
-  reason: "duplicate" | "misplaced" | "merged";
+  reason: "duplicate" | "misplaced" | "merged" | "read_before";
 }
 
 /** A new finding to record, with its fingerprint and, when merged (NIC-1220), its other places. */
@@ -385,6 +387,11 @@ export interface FinishOptions {
    * one closes. The decision is the same, since both hold approval.
    */
   outdated?: readonly EarlierFinding[];
+  /**
+   * Our comments on findings closed as fixed, left out of the duplicate check so that one raised
+   * again reopens. A nit that matches one is posted wherever it is (NIC-2365).
+   */
+  fixedComments?: readonly PullComment[];
   /**
    * Other reviewers' open findings (`otherReviewerFindings`): they count towards the decision
    * and are listed in the summary, but aren't posted or recorded as ours. Our duplicates of
@@ -760,6 +767,12 @@ export interface PreparedReview {
    */
   unchanged: ReviewedFile[];
   /**
+   * Files of `files` an earlier posted review read in full (`PrepareOptions.earlierReads`,
+   * NIC-2365): the lines at head that aren't as it read them, and whether it read the old side's
+   * lines too. A file whose earlier read can't be shown isn't listed. Undefined: none can.
+   */
+  readBefore?: ReadBefore[];
+  /**
    * Files the PR no longer changes at all though it did at an earlier review, with the lines it
    * added then and no longer does: reported in the summary, nothing to review in them.
    */
@@ -770,6 +783,15 @@ export interface PreparedReview {
    * none were read. The sandbox does not fetch them.
    */
   ci?: CiSignal[];
+}
+
+/** What an earlier review read of a file (`PreparedReview.readBefore`). */
+export interface ReadBefore {
+  path: string;
+  /** Lines at head that changed since. Every other line at head was read as it is. */
+  changed: number[];
+  /** The base side is the version it read, and the PR deletes no line it didn't delete then. */
+  oldSide: boolean;
 }
 
 /**
@@ -855,6 +877,12 @@ export interface PrepareOptions {
    * incremental review, a PR file outside the range that isn't covered is planned too.
    */
   reviewed?: readonly ReviewedBlob[];
+  /**
+   * What the reviews posted on the PR read, to leave out new nits on unchanged lines (NIC-2365):
+   * `reviewed`, or for a full review nobody asked for, what `reviewed` would be. Left out: every
+   * nit is kept, as on a full review a person asks for.
+   */
+  earlierReads?: readonly ReviewedBlob[];
   /** Unposted runs' finished batches: their files are done and their findings carried over. */
   resumed?: readonly ResumedWork[];
   /**
@@ -1599,6 +1627,10 @@ export async function prepareReview(
   // as on a first review: an earlier record of its blob doesn't make it done. Duplicates of what
   // that review posted are dropped against our comments on the PR.
   const gone = new Set(diff.baselineGone ?? []);
+  const read = readBefore(
+    files.filter((file) => !gone.has(file.path)),
+    options.earlierReads ?? [],
+  );
   const { done, carried } = doneFiles(plan, {
     ...options,
     reviewed: (options.reviewed ?? []).filter((entry) => !gone.has(entry.path)),
@@ -1798,6 +1830,7 @@ export async function prepareReview(
     done: [...done].map(([path, depth]) => ({ path, depth })),
     carried,
     unchanged,
+    ...(read.length === 0 ? {} : { readBefore: read }),
     noLongerChanged: diff.noLongerChanged,
     ...(ci.length === 0 ? {} : { ci }),
   };
@@ -1984,6 +2017,25 @@ export interface RunBatchOptions {
   shared?: string;
   /** Cap on the model's thinking tokens. Unset keeps the model's own thinking. */
   thinkingTokens?: number;
+}
+
+/**
+ * The files earlier reviews read in full, with what isn't as they read it (NIC-2365). A file is
+ * listed only when that's known: it's the same version on both sides, or it was compared with its
+ * last review line by line (`FileDiff.notAsLastReviewed`). So a file never read, renamed since,
+ * read against another base version or at a commit that's gone isn't.
+ */
+function readBefore(files: readonly FileDiff[], reads: readonly ReviewedBlob[]): ReadBefore[] {
+  const readAt = new Map(reads.map((entry) => [entry.path, entry]));
+  return files.flatMap((file) => {
+    const earlier = readAt.get(file.path);
+    if (earlier?.depth !== "full" || file.alsoReviewedAs !== undefined) return [];
+    if (covers(earlier, file)) return [{ path: file.path, changed: [], oldSide: true }];
+    if (file.notAsLastReviewed === undefined) return [];
+    const oldSide =
+      earlier.baseBlobSha === file.oldBlob && (file.deletedSinceLastReview ?? []).length === 0;
+    return [{ path: file.path, changed: file.notAsLastReviewed, oldSide }];
+  });
 }
 
 /** Runs the reviewer on one batch. A failed run is an outcome with `error`, never a throw. */
@@ -2500,6 +2552,9 @@ export async function runBootstrap(
   }
 }
 
+/** What a new blocking or should-fix finding says when an earlier review read its lines (NIC-2365). */
+const READ_BEFORE_NOTE = "An earlier review already read this code.";
+
 /**
  * Places, deduplicates and decides on the batches' findings, and renders the summary: what would
  * be posted. `repo` is read for the cited code (blobs only, so a partial clone without a checkout
@@ -2801,18 +2856,58 @@ export async function finishReview(
     (options.stored ?? []).map((entry) => [entry.fingerprint, entry.severity]),
   );
   const raised = new Map<Finding, Finding>();
+  // NIC-2365: a new finding whose every place an earlier review read, unchanged since. A nit is
+  // left out, neither recorded nor counted; a more severe one says so. One recorded before
+  // (outdated, or closed as fixed) isn't new.
+  const readFiles = new Map((prepared.readBefore ?? []).map((entry) => [entry.path, entry]));
+  const wasRead = async (place: Finding) => {
+    const read = readFiles.get(place.path);
+    if (read === undefined) return false;
+    const start = place.start_line ?? place.line;
+    if (
+      place.side === "LEFT"
+        ? !read.oldSide
+        : read.changed.some((n) => n >= start && n <= place.line)
+    )
+      return false;
+    // One that quotes other text may have the wrong line number: where it belongs isn't known.
+    const file = byPath.get(place.path);
+    const lines = await readLines(place.side === "LEFT" ? file?.oldBlob : file?.newBlob);
+    return quotes(lines.slice(start - 1, place.line).join("\n"), place.evidence);
+  };
+  const fixedKnown =
+    readFiles.size === 0
+      ? []
+      : await knownFindings(options.fixedComments ?? [], byPath, readLines, [], prepared.ownLogin);
+  // One that another finding of this run was dropped against stands for it too: kept.
+  const standsFor = new Set(dedupedHere.dropped.map((entry) => entry.matched));
+  const leftOut = new Set<Finding>();
   for (const { finding, fingerprint: print } of deduped.kept) {
     const severity = storedSeverity.get(print);
-    if (severity !== undefined && severityRank(severity) < severityRank(finding.severity)) {
-      raised.set(finding, { ...finding, severity });
+    if (severity !== undefined) {
+      if (severityRank(severity) < severityRank(finding.severity)) {
+        raised.set(finding, { ...finding, severity });
+      }
+      continue;
     }
+    const { primary, merged } = entryOf.get(finding) as MergedFinding;
+    const places = await Promise.all([primary, ...merged].map(wasRead));
+    if (places.includes(false)) continue;
+    if (finding.severity !== "nit") {
+      raised.set(finding, { ...finding, body: `${finding.body}\n\n${READ_BEFORE_NOTE}` });
+      continue;
+    }
+    if (standsFor.has(print)) continue;
+    const parts = partsFor(primary);
+    if (dedupeFindings([{ finding, parts }], fixedKnown).dropped.length === 0) leftOut.add(finding);
   }
+  const keptNow = deduped.kept.filter((entry) => !leftOut.has(entry.finding));
   const final = (finding: Finding) => raised.get(finding) ?? finding;
-  const posted = deduped.kept.map((entry): PostedFinding => {
+  const posted = keptNow.map((entry): PostedFinding => {
     const alsoAt = othersOf.get(entry.finding)?.alsoAt ?? [];
     return { ...entry, finding: final(entry.finding), ...(alsoAt.length === 0 ? {} : { alsoAt }) };
   });
-  const kept = new Set(deduped.kept.map((entry) => entry.finding));
+  const kept = new Set(keptNow.map((entry) => entry.finding));
   const keptOf = (findings: readonly Finding[]) =>
     findings.filter((finding) => kept.has(finding)).map(final);
   // The earlier ones count once, as themselves; other reviewers' ones count too, but are ours
@@ -2820,7 +2915,7 @@ export async function finishReview(
   const others = options.others ?? [];
   // Outdated money or security ones at should-fix or above still count (NIC-1769), unless this
   // run raised the same one again.
-  const keptPrints = new Set(deduped.kept.map((entry) => entry.fingerprint));
+  const keptPrints = new Set(keptNow.map((entry) => entry.fingerprint));
   const heldOutdated = (options.outdated ?? []).filter(
     (entry) =>
       entry.finding.severity !== "nit" &&
@@ -2982,6 +3077,7 @@ export async function finishReview(
     conventionFilesCopies: prepared.conventionFilesCopies ?? [],
     rulePackProblems: prepared.rulePackProblems ?? [],
     findingsOverLimit: overLimit,
+    ...(leftOut.size === 0 ? {} : { nitsReadBefore: leftOut.size }),
     noLongerChanged: prepared.noLongerChanged,
     ...(tickets.table === undefined ? {} : { tickets: tickets.table }),
     ...(checks.rows.length === 0
@@ -3060,6 +3156,7 @@ export async function finishReview(
         finding,
         reason: "duplicate" as const,
       })),
+      ...[...leftOut].map((finding) => ({ finding, reason: "read_before" as const })),
     ],
     overLimit,
     decision,
@@ -3108,6 +3205,7 @@ export async function finishReview(
         ...closed.map((entry) => entry.finding),
         ...deduped.dropped.map((entry) => entry.finding),
         ...mergedAway,
+        ...leftOut,
       ],
     ),
   };
