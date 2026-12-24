@@ -3155,6 +3155,202 @@ describe("prepareReview and finishReview with earlier runs", () => {
   });
 });
 
+describe("a base that moved since the last review (NIC-2319)", { timeout: 30_000 }, () => {
+  type Record = NonNullable<PrepareOptions["reviewed"]>[number];
+  const lines = (n: number, edits: { [line: number]: string } = {}) =>
+    Array.from({ length: n }, (_, i) => `${edits[i + 1] ?? `line ${i + 1}`}\n`).join("");
+  const PARENT = { 5: "the parent's line" };
+  const CHILD = { 35: "the child's line" };
+  let main: string;
+
+  /** Reviews the PR at `headSha` against `baseSha`: the files read, and the records after it. */
+  async function review(records: readonly Record[] = []) {
+    const repo = await cloneAtSha({
+      url: pathToFileURL(remote).href,
+      dir: await mkdtemp(join(root, "checkout-")),
+      headSha,
+      otherShas: [baseSha, ...new Set(records.map((record) => record.reviewedAt))],
+    });
+    const prepared = await prepareReview(
+      { github: deps().deps.github, progress: () => {} },
+      OPTIONS.target,
+      repo,
+      pull(),
+      { reviewed: records },
+    );
+    const done = new Set(prepared.done.map((entry) => entry.path));
+    const read = prepared.jobs
+      .flatMap((job) => (job.prompt === undefined ? [] : job.files))
+      .filter((path) => !done.has(path));
+    const report = await finishReview(
+      repo,
+      prepared,
+      prepared.jobs.map(({ index }) => ({ index, findings: [], transcriptKeys: [] })),
+      headSha,
+    );
+    const next = new Map(records.map((record) => [record.path, record]));
+    for (const file of report.reviewedFiles) {
+      next.set(file.path, { ...file, reviewedAt: headSha });
+    }
+    return { prepared, read: read.toSorted(), records: [...next.values()] };
+  }
+
+  const push = async () => {
+    headSha = await commit({ "notes.ts": "export const note = 1;\n" }, "unrelated push");
+  };
+
+  beforeEach(async () => {
+    await git(work, "checkout", "--quiet", "main");
+    main = await commit(
+      { "src/a.ts": lines(40), "src/b.ts": lines(40, { 20: "b" }), "CLAUDE.md": "" },
+      "main",
+    );
+    baseSha = main;
+    await git(work, "checkout", "--quiet", "-B", "feature");
+  });
+
+  /** The parent PR's branch, the child's base until it's retargeted. */
+  const parent = async (files: { [path: string]: string }) => {
+    baseSha = await commit(files, "the parent");
+    await git(work, "branch", "--force", "parent");
+  };
+  /** The parent squash-merged into main, and the child retargeted there. */
+  const squash = async () => {
+    await git(work, "checkout", "--quiet", "main");
+    await git(work, "merge", "--quiet", "--squash", "parent");
+    baseSha = await commit({}, "the parent, squashed");
+    await git(work, "checkout", "--quiet", "feature");
+  };
+
+  it("reads a file again when the parent changed it too, once", async () => {
+    await parent({ "src/a.ts": lines(40, PARENT) });
+    headSha = await commit({ "src/a.ts": lines(40, { ...PARENT, ...CHILD }) }, "the child");
+    const first = await review();
+    await squash();
+    await push();
+    const second = await review(first.records);
+    expect(second.prepared.kind).toBe("incremental");
+    expect(second.read).toEqual(["notes.ts", "src/a.ts"]);
+    expect(second.prepared.unchanged).toEqual([]);
+    expect(second.prepared.fallbackReason).toBeUndefined();
+    // Read against the new base now: the next push leaves it alone.
+    headSha = await commit({ "more.ts": "export const more = 1;\n" }, "another push");
+    expect((await review(second.records)).read).toEqual(["more.ts"]);
+  });
+
+  it("reads it at the same commit too, and doesn't record it as covered there", async () => {
+    await parent({ "src/a.ts": lines(40, PARENT) });
+    headSha = await commit({ "src/a.ts": lines(40, { ...PARENT, ...CHILD }) }, "the child");
+    const first = await review();
+    await squash();
+    const again = await review(first.records);
+    expect(again.read).toEqual(["src/a.ts"]);
+    expect(again.prepared.unchanged).toEqual([]);
+  });
+
+  it("reads a file the child deletes or renames again when the parent changed it", async () => {
+    await parent({
+      "src/a.ts": lines(40, PARENT),
+      "src/b.ts": lines(40, { 5: "the parent's b", 20: "b" }),
+    });
+    await rm(join(work, "src/a.ts"));
+    await git(work, "mv", "src/b.ts", "src/c.ts");
+    headSha = await commit({}, "the child");
+    const first = await review();
+    await squash();
+    await push();
+    const second = await review(first.records);
+    expect(second.prepared.files.map((file) => file.path).toSorted()).toEqual([
+      "notes.ts",
+      "src/a.ts",
+      "src/c.ts",
+    ]);
+    expect(second.read).toEqual(["notes.ts", "src/a.ts", "src/c.ts"]);
+  });
+
+  it("reads a file the child had stopped changing when the new base's diff adds it", async () => {
+    await parent({ "src/new.ts": lines(40, PARENT) });
+    headSha = await commit({ "src/new.ts": lines(40, { ...PARENT, ...CHILD }) }, "the child");
+    const first = await review();
+    headSha = await commit({ "src/new.ts": lines(40, PARENT), "src/b.ts": lines(40) }, "undo it");
+    const second = await review(first.records);
+    expect(second.records.find((record) => record.path === "src/new.ts")?.blobSha).toBe(
+      "not-changed",
+    );
+    await squash();
+    await push();
+    expect((await review(second.records)).read).toEqual(["notes.ts", "src/new.ts"]);
+  });
+
+  it("reads a file whose diff got smaller again: it can delete what the new base added", async () => {
+    await parent({ "src/a.ts": lines(40, PARENT) });
+    // The child takes the parent's line out again: against main, that doesn't show.
+    headSha = await commit({ "src/a.ts": lines(40, CHILD) }, "the child");
+    const onParent = baseSha;
+    baseSha = main;
+    const first = await review();
+    baseSha = onParent;
+    await push();
+    const second = await review(first.records);
+    expect(second.read).toEqual(["notes.ts", "src/a.ts"]);
+    expect(second.prepared.jobs[0]?.prompt).toContain("the parent's line");
+  });
+
+  it("reads a file again when its record has no base version", async () => {
+    headSha = await commit({ "src/a.ts": lines(40, CHILD) }, "the child");
+    const first = await review();
+    await push();
+    const old = first.records.map((record) => ({ ...record, baseBlobSha: undefined }));
+    expect((await review(old)).read).toEqual(["notes.ts", "src/a.ts"]);
+  });
+
+  describe("reads only what was pushed", () => {
+    it("when the squashed parent changed none of the child's files", async () => {
+      await parent({ "src/b.ts": lines(40, PARENT) });
+      // The child undoes the parent's change: its diff against main has one file less.
+      headSha = await commit(
+        { "src/a.ts": lines(40, CHILD), "src/b.ts": lines(40, { 20: "b" }) },
+        "the child",
+      );
+      const first = await review();
+      await squash();
+      await push();
+      expect((await review(first.records)).read).toEqual(["notes.ts"]);
+    });
+
+    it("when the parent was merged with a merge commit", async () => {
+      await parent({ "src/a.ts": lines(40, PARENT) });
+      headSha = await commit({ "src/a.ts": lines(40, { ...PARENT, ...CHILD }) }, "the child");
+      const first = await review();
+      await git(work, "checkout", "--quiet", "main");
+      await git(work, "merge", "--quiet", "--no-ff", "-m", "merge the parent", "parent");
+      baseSha = await commit({ "main.ts": "export const main = 1;\n" }, "main moves on");
+      await git(work, "checkout", "--quiet", "feature");
+      await push();
+      expect((await review(first.records)).read).toEqual(["notes.ts"]);
+    });
+
+    it.each([
+      ["when main moved on", false],
+      ["when main was merged into the PR", true],
+    ])("%s, changing the same file elsewhere", async (_, merged) => {
+      headSha = await commit({ "src/a.ts": lines(40, CHILD) }, "the change");
+      const first = await review();
+      await git(work, "checkout", "--quiet", "main");
+      baseSha = await commit({ "src/a.ts": lines(40, PARENT) }, "main moves on");
+      await git(work, "checkout", "--quiet", "feature");
+      if (merged) await git(work, "merge", "--quiet", "-m", "update branch", "main");
+      await push();
+      const second = await review(first.records);
+      expect(second.read).toEqual(["notes.ts"]);
+      expect(second.prepared.unchanged.map((file) => file.path)).toContain("src/a.ts");
+      // Recorded against the merge base of now, so the push after it reads nothing again either.
+      headSha = await commit({ "more.ts": "export const more = 1;\n" }, "another push");
+      expect((await review(second.records)).read).toEqual(["more.ts"]);
+    });
+  });
+});
+
 describe("related code on incremental reviews (NIC-1657)", () => {
   const CART = [
     "export function price(item: Item): number {", // 1

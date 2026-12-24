@@ -1510,6 +1510,14 @@ export async function prepareReview(
   const diff = await reviewDiff(repo, {
     baseSha: pr.baseSha,
     reviewedAt: new Map([...reviewed].map(([path, entry]) => [path, entry.reviewedAt])),
+    // At the commit it was reviewed at, a file's change is told by its version on the base side.
+    wasReviewedAs: (path, change) => {
+      const entry = reviewed.get(path);
+      return (
+        entry?.blobSha === ((change && reviewedBlobOf(change)) ?? NOT_CHANGED) &&
+        entry.baseBlobSha === change?.oldBlob
+      );
+    },
   });
   if (diff.fallbackReason !== undefined) deps.progress(diff.fallbackReason);
   const { files } = diff;

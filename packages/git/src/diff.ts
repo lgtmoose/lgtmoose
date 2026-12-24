@@ -90,6 +90,14 @@ export interface DiffOptions {
    * never been reviewed, so its whole PR diff is reviewed. Omit for a first review.
    */
   reviewedAt?: ReadonlyMap<string, string>;
+  /**
+   * Whether `change`, the PR's change to `path` at its `reviewedAt` commit against today's base
+   * (undefined for none), is the change that review recorded reading. It isn't when the base has
+   * moved since to one that has more or less of the PR's own history, such as a stacked PR
+   * retargeted once its parent merged: the file is then reviewed whole (NIC-2319). Omit to take
+   * every one as read.
+   */
+  wasReviewedAs?: (path: string, change: FileDiff | undefined) => boolean;
 }
 
 const STATUS: Record<string, FileStatus> = {
@@ -550,7 +558,8 @@ function sinceBaseline(file: FileDiff, base: Baseline): FileDiff | undefined {
  * changes that arrived by merging the base branch into the PR, and the base-branch changes a
  * rebase brings, drop out. Each file is compared with its own last review (`reviewedAt`),
  * found under its new name if it was renamed since; a file never reviewed is reviewed whole.
- * A file whose last reviewed commit is gone (force-pushed away) is reviewed whole too.
+ * A file whose last reviewed commit is gone (force-pushed away) is reviewed whole too, and so is
+ * one whose last review read it against another base version (`wasReviewedAs`).
  *
  * Files the PR stopped changing altogether are listed with what they no longer add, when they
  * still exist; a file the PR added and dropped again has nothing left to review.
@@ -660,9 +669,14 @@ export async function reviewDiff(repo: Repo, options: DiffOptions): Promise<Revi
       plan(file);
       continue;
     }
-    beforesOf.set(file.path, [
-      { change: base.previous.get(file.path), reviewedAt: reviewedAt.get(file.path) ?? "" },
-    ]);
+    const before = base.previous.get(file.path);
+    const befores = [{ change: before, reviewedAt: reviewedAt.get(file.path) ?? "" }];
+    beforesOf.set(file.path, befores);
+    if (options.wasReviewedAs?.(file.path, before) === false) {
+      // `before` isn't what that review read, so being the same now covers nothing.
+      plan(withRemoved(file, noLongerAdded(befores, file)));
+      continue;
+    }
     const moved = sinceBaseline(file, base);
     if (moved === undefined) cover(file.path);
     else plan(moved);

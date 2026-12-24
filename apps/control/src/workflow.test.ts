@@ -7490,6 +7490,81 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     });
   });
 
+  // A stacked PR's diff gains its parent's lines once the parent is squash-merged (NIC-2319).
+  describe("a push after the PR was retargeted", () => {
+    const lines = (edits: { [line: number]: string }) =>
+      Array.from({ length: 40 }, (_, i) => `${edits[i + 1] ?? `// ${i + 1}`}\n`).join("");
+    const PARENT = { 5: "export const parent = 1;" };
+    const CHILD = { 35: "export const child = 1;" };
+
+    /** Reviewed on its parent, which is then squash-merged and the PR retargeted to `main`. */
+    const retargeted = async (parent: string, child: string, found: Finding[] = []) => {
+      await git(work, "checkout", "--quiet", "main");
+      await commit({ "src/child.ts": lines({}), "src/parent.ts": lines({}) }, "both files");
+      await git(work, "checkout", "--quiet", "-B", "feature");
+      baseSha = await commit({ [parent]: lines(PARENT) }, "the parent");
+      headSha = await commit(
+        { [child]: lines(parent === child ? { ...PARENT, ...CHILD } : CHILD) },
+        "the child",
+      );
+      const { h } = rechecking();
+      const first = await run(h, 1, found);
+      await git(work, "checkout", "--quiet", "main");
+      baseSha = await commit({ [parent]: lines(PARENT) }, "the parent, squashed");
+      await git(work, "checkout", "--quiet", "feature");
+      return { h, first };
+    };
+    const pushNotes = async (name: string) => {
+      headSha = await commit({ [name]: "export const note = 1;\n" }, "unrelated push");
+    };
+    const filesOf = (manifest: { review: { files: { path: string }[] } }) =>
+      manifest.review.files.map((file) => file.path).toSorted();
+
+    it("reads a file the parent changed too, and doesn't approve before it has", async () => {
+      const { h, first } = await retargeted("src/child.ts", "src/child.ts");
+      expect(first.posted).toMatchObject({ event: "APPROVE", complete: true });
+      // One that only decides again at the same commit reads nothing, and records nothing as read.
+      const settled = { requested: "review", claimsOnly: true, verifySettled: true } as const;
+      const again = await run(h, 2, [], undefined, { ...JOB, ...settled, actor: "dev" });
+      expect(again.prepared.batches).toEqual([]);
+      expect(again.posted).toMatchObject({ complete: false });
+      await pushNotes("src/notes.ts");
+      const unread = await prepare(h.deps, JOB, exec(3), SETTINGS);
+      expect(await post(h.deps, unread.runId)).toMatchObject({ complete: false });
+      const second = await run(h, 4);
+      expect(second.manifest.review.kind).toBe("incremental");
+      expect(filesOf(second.manifest)).toEqual(["src/child.ts", "src/notes.ts"]);
+      expect(second.manifest.review.unchanged).toEqual([]);
+      expect(second.manifest.review.jobs[0]?.prompt).toContain(PARENT[5]);
+      expect(second.posted).toMatchObject({ event: "APPROVE", complete: true });
+      await pushNotes("src/more.ts");
+      expect(filesOf((await run(h, 5)).manifest)).toEqual(["src/more.ts"]);
+    });
+
+    it("keeps an open finding on a file it reads again only for its base", async () => {
+      const found = finding({ path: "src/child.ts", line: 35, evidence: CHILD[35] });
+      const { h, first } = await retargeted("src/child.ts", "src/child.ts", [found]);
+      expect(first.posted).toMatchObject({ event: "REQUEST_CHANGES" });
+      await pushNotes("src/notes.ts");
+      const second = await run(h, 2);
+      expect(filesOf(second.manifest)).toEqual(["src/child.ts", "src/notes.ts"]);
+      expect(second.posted).toMatchObject({ event: "REQUEST_CHANGES" });
+      expect(h.findings.rows.map((row) => row.status)).toEqual(["open"]);
+    });
+
+    it("stays an ordinary incremental review when the new base adds nothing to a file", async () => {
+      const { h } = await retargeted("src/parent.ts", "src/child.ts");
+      // The parent's file is new to the PR's diff until `main` is merged in.
+      await git(work, "merge", "--quiet", "-m", "update branch", "main");
+      await pushNotes("src/notes.ts");
+      const second = await run(h, 2);
+      expect(second.manifest.review.kind).toBe("incremental");
+      expect(filesOf(second.manifest)).toEqual(["src/notes.ts"]);
+      expect(second.manifest.review.unchanged.map((file) => file.path)).toEqual(["src/child.ts"]);
+      expect(second.posted).toMatchObject({ event: "APPROVE", complete: true });
+    });
+  });
+
   // Its thread resolved, `review` on the reviewed head decides again, with no model call.
   describe("another reviewer's comment, on a claims-only run (NIC-2270)", () => {
     const asked: WorkflowJob = { ...JOB, requested: "review", actor: "dev", claimsOnly: true };
