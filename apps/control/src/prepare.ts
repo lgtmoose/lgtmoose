@@ -1598,6 +1598,7 @@ async function triggered(
     automaticReviews,
     gate.paused === true,
     run.lastReviewedSha !== pr.headSha && !startInProgress,
+    job.labelGone !== true,
   );
   if (check !== undefined) {
     await github.poster(runId, pull).completeCheckRun(pull, {
@@ -1939,6 +1940,19 @@ async function prepareRun(
     return { runId: run.runId, superseded: true, batches: [] };
   }
   job = rebased;
+  // A changed diff nobody asked to review waits while automatic reviews are paused (NIC-2373). Read
+  // here: the PR may have been paused or resumed since the job was queued. A run for replies or an
+  // `explain` only answers there. A label runs, as ever, and so does a head's first review, which
+  // was queued before the pause.
+  if (
+    diffChanged &&
+    (earlier !== undefined || lastReviewed === pr.headSha) &&
+    (job.requested === undefined || job.requested === "replies" || job.requested === "explain") &&
+    job.kind !== "pr_labeled" &&
+    (await deps.runs.paused(job.repo, job.prNumber))
+  ) {
+    job = { ...job, pausedPr: true };
+  }
   // A verify run's decision (NIC-1396) that took over a full review a push carried is that
   // review. Otherwise it decides again only on a head that was reviewed: on one that wasn't, the
   // head's review counts the verify findings when it posts.

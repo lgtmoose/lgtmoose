@@ -217,6 +217,8 @@ function memoryRuns(): RunStore & {
     resets: number;
     arms: string[];
     noted: string[];
+    /** Automatic reviews of the PR are paused (`@lgtmoose pause`). */
+    pr?: boolean;
   };
 } {
   const runs = new Map<string, Run>();
@@ -228,6 +230,7 @@ function memoryRuns(): RunStore & {
     resets: number;
     arms: string[];
     noted: string[];
+    pr?: boolean;
   } = {
     reviews: 0,
     head: undefined,
@@ -425,7 +428,7 @@ function memoryRuns(): RunStore & {
       return pause.reviews;
     },
     async paused() {
-      return false;
+      return pause.pr === true;
     },
     async resetAutomaticReviews() {
       pause.resets += 1;
@@ -8423,6 +8426,123 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
         external_id: waiting.runId,
         status: "completed",
         conclusion: "action_required",
+      });
+    });
+
+    describe.each([false, true])("on a paused PR (NIC-2373), queued: %s", (queued) => {
+      const PULL = { owner: "acme", repo: "shop", pull: 7 };
+      const HELD = {
+        status: "completed",
+        conclusion: "action_required",
+        output: { title: "Base changed while reviews are paused" },
+      };
+      const PASSES = { status: "completed", conclusion: "success" };
+
+      /** The approved PR, paused; `start` prepares its next run, from the priority queue or not. */
+      const paused = async (setup: Setup = {}) => {
+        const { h, runs, live } = await approved(setup);
+        h.runs.pause.pr = true;
+        const { reader } = await h.deps.github(1);
+        reader.fileAt = async () => WALKTHROUGH_OFF;
+        if (queued) {
+          h.deps.runs.headLeftByQueue = async () => ({
+            installationId: 99,
+            repo: "acme/shop",
+            pull: 7,
+            headSha,
+            baseChanged: true,
+          });
+        }
+        const dequeue = async () => {
+          if (!queued) return;
+          const shown = { status: "in_progress", title: "Review starting", summary: "" } as const;
+          await live.upsertQueuedCheckRun(PULL, { headSha, ...shown });
+        };
+        const start = async (n: number, job = edited) => {
+          await dequeue();
+          return prepare(h.deps, job, exec(n), SETTINGS);
+        };
+        return { h, runs, dequeue, start };
+      };
+
+      it("waits with a changed diff, its check not passing, and reads nothing", async () => {
+        const { h, runs, start } = await paused();
+        const before = [h.clones.count, dismissals(h)];
+        baseSha = main;
+        const waits = await start(2);
+        expect(waits).toMatchObject({ superseded: true, batches: [] });
+        expect(h.runs.runs.get(waits.runId)).toMatchObject({ turnedAway: "trigger" });
+        expect(latest(runs)).toMatchObject({ ...HELD, external_id: waits.runId });
+        expect(runs.filter(({ status }) => status !== "completed")).toEqual([]);
+        expect([h.clones.count, dismissals(h)]).toEqual(before);
+      });
+
+      it("is neutral with an optional check run", async () => {
+        const { h, runs, start } = await paused();
+        const { reader } = await h.deps.github(1);
+        reader.fileAt = async () => "gate:\n  check_run: optional\n";
+        baseSha = main;
+        await start(2);
+        expect(latest(runs)).toMatchObject({ ...HELD, conclusion: "neutral" });
+      });
+
+      it("keeps the pass when the diff is the same", async () => {
+        const { h, runs, start } = await paused();
+        await git(work, "checkout", "--quiet", "-B", "parent", parent);
+        baseSha = await commit({ "src/other.ts": "export const other = 1;\n" }, "on the base");
+        const before = structuredClone(runs);
+        const same = await start(2);
+        expect(h.runs.runs.get(same.runId)).toMatchObject({ turnedAway: "not_a_trigger" });
+        expect(latest(runs)).toMatchObject(PASSES);
+        if (!queued) expect(runs).toEqual(before);
+      });
+
+      it("passes again once the base is changed back, and holds the next change", async () => {
+        const { h, runs, dequeue, start } = await paused();
+        baseSha = main;
+        await start(2);
+        baseSha = parent;
+        await dequeue();
+        const back = await run(h, 3, [], undefined, edited);
+        expect(back.prepared.batches).toEqual([]);
+        expect(back.posted).toMatchObject({ event: "APPROVE", complete: true });
+        expect(latest(runs)).toMatchObject(PASSES);
+        baseSha = main;
+        await start(4);
+        expect(latest(runs)).toMatchObject(HELD);
+      });
+
+      it.each([
+        // As the dispatcher starts the job `resume` queues.
+        ["`resume`", { ...edited, kind: "pr_opened" } as WorkflowJob, false],
+        ["`full review`, still paused", { ...JOB, requested: "full_review", actor: "dev" }, true],
+      ] as [string, WorkflowJob, boolean][])("is reviewed after %s", async (_, job, still) => {
+        const { h, runs, dequeue, start } = await paused();
+        baseSha = main;
+        await start(2);
+        expect(latest(runs)).toMatchObject(HELD);
+        h.runs.pause.pr = still;
+        await dequeue();
+        const { manifest, posted } = await run(h, 3, [onParent()], undefined, job);
+        expect(manifest.review.files.map(({ path }) => path)).toContain("src/parent.ts");
+        expect(posted).toMatchObject({ event: "REQUEST_CHANGES" });
+        expect(latest(runs)).toMatchObject({ status: "completed", conclusion: "failure" });
+      });
+
+      it.each(["explain", "replies"] as const)("reviews nothing for %s", async (requested) => {
+        const { runs, start } = await paused();
+        baseSha = main;
+        await start(2);
+        const answers = await start(3, { ...JOB, requested });
+        expect(answers.batches).toEqual([]);
+        expect(latest(runs)).toMatchObject(HELD);
+      });
+
+      it("waits too when it's marked ready with a changed diff", async () => {
+        const { runs, start } = await paused();
+        baseSha = main;
+        expect(await start(2, ready)).toMatchObject({ superseded: true, batches: [] });
+        expect(latest(runs)).toMatchObject(HELD);
       });
     });
 

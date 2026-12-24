@@ -64,9 +64,10 @@ import type {
  *   approval is held until then (NIC-2113).
  * - A changed base (`baseChanged`, NIC-2363) starts an execution of its own, without the wait, for
  *   a head that was reviewed or is being: its prepare step ends it when the diff is the same. The
- *   runs reviewing the head are stopped and their requests carried on. A push otherwise: it doesn't
- *   run on a paused PR, and starts nothing for a head with no review. A push, an open or a reopen
- *   on a reviewed head is run as one too (`mayHaveNewBase`), but stops nothing.
+ *   runs reviewing the head are stopped and their requests carried on. A push otherwise: it starts
+ *   nothing for a head with no review. On a paused PR it starts for a reviewed head, where its
+ *   prepare step reviews nothing: a changed diff's check run waits (NIC-2373). A push, an open or
+ *   a reopen on a reviewed head is run as one too (`mayHaveNewBase`), but stops nothing.
  * - Closing a PR stops the executions of jobs up to the close. A reopen with the same time as
  *   the close is taken as older: the PR stays closed.
  * - A paused PR (`@lgtmoose pause`) starts no review for a push, open or ready job; its event
@@ -933,7 +934,11 @@ async function review(
     return { action: "ignored", reason: "the base changed on a head with no review" };
   }
   await deps.store.advance(job.repo, job.prNumber, eventAt, false, job.headSha);
-  if (!runsWhenPaused(job) && (await deps.store.paused(job.repo, job.prNumber))) {
+  // The head's result may be of another diff now (NIC-2373): the prepare step compares them, and
+  // holds the review itself while the PR is paused.
+  const compares =
+    job.baseChanged === true && (await deps.store.reviewed(job.repo, job.prNumber, job.headSha));
+  if (!runsWhenPaused(job) && !compares && (await deps.store.paused(job.repo, job.prNumber))) {
     return { action: "paused" };
   }
   // Started on a paused PR so its trigger gate can say the PR waits for its label, but marked:

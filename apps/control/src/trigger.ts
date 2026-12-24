@@ -85,6 +85,10 @@ export function reviewGate(
     return reviewGate(settings, push, pr, reviewedBefore, automaticReviews);
   }
   const labelled = pr.labels.some((name) => same(name, settings.label));
+  // The diff changed with the PR's base while automatic reviews are paused (NIC-2373).
+  if (job.pausedPr === true) {
+    return { review: false, reason: "automatic reviews are paused", waiting: true, paused: true };
+  }
   // Re-queued for a run the access gate turned away once the author stored a credential: that
   // run passed this gate already, so the review goes on. Under `trigger: label`, only while the
   // PR still carries the label: someone may have taken it off since. Unless `label_once`, which
@@ -183,6 +187,8 @@ export function waitingCheckRun(
   prPaused = false,
   /** Whether adding the review label starts a review: not on a reviewed commit (NIC-2363). */
   labelStarts = true,
+  /** With `prPaused`: it waits because the diff changed with the PR's base (NIC-2373). */
+  baseChanged = false,
 ): { conclusion: CheckConclusion; title: string; summary: string } | undefined {
   if (gate.check_run === "off") return undefined;
   // The handle that works here (NIC-1119); without one, name the command, not a guessed handle.
@@ -194,6 +200,18 @@ export function waitingCheckRun(
   // Only where a push reviews once the pause is gone does `resume` mean the next push is reviewed.
   const pushReviews = settings.trigger !== "command" && settings.on_push !== "manual";
   const restarts = `${resume} restarts automatic reviews${pushReviews ? " from the next push" : ""}.`;
+  if (prPaused && baseChanged) {
+    // Not `review`: it finds nothing to do when the reviewed base isn't known, or when the diff
+    // was only taken as changed.
+    const full =
+      slug === undefined ? "the App's `full review` command" : `\`@${slug} full review\``;
+    const reviews = settings.trigger === "auto" && settings.on_push !== "manual";
+    return {
+      conclusion,
+      title: "Base changed while reviews are paused",
+      summary: `The pull request's base branch changed, and its diff with it, so the last review of this commit no longer covers it. Automatic reviews are paused on this pull request. Comment ${full} to review it now. ${resume} restarts automatic reviews${reviews ? ", starting with this one" : ""}.`,
+    };
+  }
   if (prPaused) {
     return {
       conclusion,

@@ -282,6 +282,32 @@ describe("waitingCheckRun", () => {
     ).toContain("`@moose resume` restarts automatic reviews from the next push.");
   });
 
+  it("says the base changed on a paused PR, and names what reviews it (NIC-2373)", () => {
+    const waits = (review: Record<string, unknown>, slug?: string) =>
+      waitingCheckRun(settings(review), gate(), slug, true, 0, true, false, true);
+    expect(waits({}, "moose")).toEqual({
+      conclusion: "action_required",
+      title: "Base changed while reviews are paused",
+      summary:
+        "The pull request's base branch changed, and its diff with it, so the last review of this commit no longer covers it. Automatic reviews are paused on this pull request. Comment `@moose full review` to review it now. `@moose resume` restarts automatic reviews, starting with this one.",
+    });
+    expect(waits({})?.summary).toContain("Comment the App's `full review` command");
+    for (const review of [{ trigger: "command" }, { trigger: "label" }, { on_push: "manual" }]) {
+      expect(waits(review, "moose")?.summary).toMatch(/restarts automatic reviews\.$/);
+    }
+    const paused = { ...push, pausedPr: true as const };
+    expect(reviewGate(settings(), paused, none, true)).toMatchObject({
+      review: false,
+      waiting: true,
+      paused: true,
+    });
+    for (const requested of ["review", "full_review"] as const) {
+      expect(reviewGate(settings(), { ...paused, requested }, none, true)).toEqual({
+        review: true,
+      });
+    }
+  });
+
   it("names no guessed handle when the App's isn't known (NIC-1119)", () => {
     const check = waitingCheckRun(
       settings({ trigger: "command", auto_pause_after: 1 }),
