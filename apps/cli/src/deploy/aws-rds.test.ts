@@ -62,6 +62,20 @@ describe("rdsDatabaseControl", () => {
     expect(rds.sent()).not.toContain("ModifyDBClusterCommand");
   });
 
+  it("says whether a database is there and protected, changing nothing", async () => {
+    const answers = [
+      { db: { kind: "instance" }, expected: true },
+      { db: { kind: "instance", protection: false }, expected: false },
+      { db: { kind: "instance", status: "deleting" }, expected: false },
+      { db: { kind: "none" }, expected: false },
+    ] as const;
+    for (const { db, expected } of answers) {
+      const rds = fakeRds(db);
+      await expect(rds.control.isProtected("db-1")).resolves.toBe(expected);
+      expect(rds.sent().filter((name) => !name.startsWith("Describe"))).toEqual([]);
+    }
+  });
+
   it("finds a cluster by asking for an instance first", async () => {
     const rds = fakeRds({ kind: "cluster" });
     await expect(rds.control.setDeletionProtection("cluster-1", false)).resolves.toBe("done");

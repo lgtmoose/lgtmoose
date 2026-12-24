@@ -95,7 +95,8 @@ export const DESTROY_HELP = `Usage: lgtmoose destroy [--purge] [--yes]
 
 Deletes the LGTMoose stacks, the coworker's too. By default each database is kept as a final
 snapshot, with the secret that unlocks it, and the artifact bucket is kept. The GitHub App and
-its secrets stay, and so do a restore's copies of the coworker's database.
+its secrets stay, and so do a restore's copies of the coworker's database. The coworker's Slack
+and API credentials are deleted: keep your own copy if you will deploy it again.
 
 Options:
   --purge  Also delete the databases without a snapshot, their secrets and the bucket. Redeploys
@@ -231,6 +232,34 @@ export async function modelWarnings(
 }
 
 /**
+ * Refuses a deploy whose coworker stack failed and holds a protected database (NIC-2350). A first
+ * deploy that fails after creating the database can't roll back: its deletion protection blocks
+ * that, and leaves the stack ROLLBACK_FAILED. The CDK then deletes the stack before it creates it
+ * again, which fails the same way, leaves it DELETE_FAILED, and doesn't say what to do. With the
+ * database gone or unprotected, that delete can work, so the CDK is left to it.
+ */
+async function checkCoworkerDeployable(config: DeployConfig, deps: DeployDeps): Promise<void> {
+  if (!config.coworker.enabled) return;
+  const stacks = deps.stacks(config.region);
+  const coworker = await stacks.describe(STACK_NAMES.coworker);
+  if (coworker?.status !== "ROLLBACK_FAILED" && coworker?.status !== "DELETE_FAILED") return;
+  const rds = deps.database(config.region);
+  const databases: string[] = [];
+  for (const id of await stacks.physicalIds(STACK_NAMES.coworker, "AWS::RDS::DBInstance")) {
+    if (await rds.isProtected(id)) databases.push(id);
+  }
+  if (databases.length === 0) return;
+  throw new Error(
+    `${STACK_NAMES.coworker} is ${coworker.status}, so CloudFormation can't update it, and it still ` +
+      `holds the coworker's database ${databases.join(", ")}, whose deletion protection stops the ` +
+      "CDK replacing the stack. Before you delete anything, follow docs/upgrading.md, Deleting a " +
+      "leftover coworker stack by hand, from its first step: it says what the delete keeps and " +
+      "what the next deploy starts with. To deploy the reviewer first, set coworker.enabled to " +
+      "false. Nothing was deployed.",
+  );
+}
+
+/**
  * Refuses a deploy that would replace the coworker's restored database in place (NIC-1772). A
  * property change that needs a new database instance makes CloudFormation build it again from the
  * snapshot `restoreFromSnapshot` names, losing every row written since the restore. The restore
@@ -352,6 +381,7 @@ async function deploy(flags: { yes: boolean }, deps: DeployDeps): Promise<string
       );
     }
   }
+  await checkCoworkerDeployable(config, deps);
   const cdk = deps.cdk({ configPath: deps.configPath, region: config.region });
 
   const notice = await deps.releaseCheck?.();
@@ -488,6 +518,17 @@ function restoreStepOneLine(nextDeploy: string): string {
     "from the function logs, and keep the replies of /coworker people list and /coworker spend."
   );
 }
+
+/**
+ * What `lgtmoose destroy` deletes of the coworker besides its database, --purge or not, and what
+ * the next deploy needs done again (NIC-2351).
+ */
+const COWORKER_SECRETS_NOTE =
+  "The coworker's chat secret (its Slack and API credentials) and the key that seals people's " +
+  "sign-ins to sources aren't kept. After the next deploy with the coworker on, fill in the new " +
+  "chat secret, and update the Slack app with the manifest at the new SlackAppManifestUrl output: " +
+  "its URLs change (docs/coworker-slack-app.md). Until then the coworker can't answer or take " +
+  "commands.";
 
 /**
  * What a deploy with the coworker on does once its stack is gone while coworker.restoreFromSnapshot
@@ -699,6 +740,7 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
   deps.out(
     `This deletes the LGTMoose stacks in ${config.region}.${kept === "" ? "" : ` ${kept}`}\n`,
   );
+  if (withCoworker) deps.out(`${COWORKER_SECRETS_NOTE}\n`);
   if (!flags.yes) {
     // --purge doesn't delete everything: among others, the GitHub App, its secrets and a restore's
     // copies stay, and a stack CloudFormation can't update keeps its data (NIC-1825, NIC-1827).
@@ -868,6 +910,7 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
     );
   }
   if (restoreCopiesMayExist) lines.push(restoreCopiesLine);
+  if (coworkerDatabasesNamed.length > 0) lines.push(COWORKER_SECRETS_NOTE);
   // A coworker deploy with restoreFromSnapshot set builds its database from that snapshot, rows and
   // all, so the next deploy doesn't start the coworker empty (NIC-1790). With the coworker off, the
   // deploy that turns it on does (NIC-1807).

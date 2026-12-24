@@ -69,6 +69,8 @@ function harness(
     failDestroy?: boolean;
     failDataDeploy?: boolean;
     failProtect?: boolean;
+    /** The databases are gone or have deletion protection off. */
+    unprotected?: boolean;
     failUnprotect?: boolean;
     /** Coworker stack status; unset for no stack. */
     coworkerStatus?: string;
@@ -259,6 +261,7 @@ function harness(
       },
     }),
     database: () => ({
+      isProtected: () => Promise.resolve(options.unprotected !== true),
       setDeletionProtection: (id, enabled) => {
         calls.push(enabled ? "protect" : "unprotect");
         protection.push(`${id}:${enabled}`);
@@ -443,6 +446,34 @@ describe("lgtmoose deploy", () => {
       result.all.indexOf("Bootstrapping"),
     );
     expect(h.calls).toEqual(["bootstrap:123456789012", "deploy", "webhook", "protect"]);
+  });
+
+  it("refuses when a failed coworker stack still holds its database (NIC-2350)", async () => {
+    const config = { ...bedrockConfig, coworker: { enabled: true, model: coworkerModel } };
+    for (const coworkerStatus of ["ROLLBACK_FAILED", "DELETE_FAILED"]) {
+      const h = harness({ config, coworkerStatus });
+      const result = await run(runDeploy, [], h);
+      expect(result.exitCode).toBe(1);
+      expect(result.all).toContain(
+        `${STACK_NAMES.coworker} is ${coworkerStatus}, so CloudFormation can't update it, and it still holds the coworker's database coworker-db-1`,
+      );
+      expect(result.all).toContain(
+        "Deleting a leftover coworker stack by hand, from its first step",
+      );
+      expect(h.calls).toEqual([]);
+    }
+    // The CDK can replace one with no protected database, and one CloudFormation can update deploys.
+    for (const options of [
+      { coworkerStatus: "ROLLBACK_FAILED", coworkerDatabases: [] },
+      { coworkerStatus: "ROLLBACK_FAILED", unprotected: true },
+      { coworkerStatus: "UPDATE_ROLLBACK_COMPLETE" },
+    ]) {
+      const h = harness({ config, ...options });
+      expect((await run(runDeploy, [], h)).exitCode).toBe(0);
+    }
+    // With the coworker off, its stack isn't deployed.
+    const off = harness({ coworkerStatus: "ROLLBACK_FAILED" });
+    expect((await run(runDeploy, [], off)).exitCode).toBe(0);
   });
 
   it("checks the coworker's Bedrock quotas before deploying, and deploys when that fails", async () => {
@@ -1206,6 +1237,18 @@ describe("lgtmoose destroy", () => {
       expect(result.all).toContain(
         "Copies a restore made of the coworker's database, if any, are kept",
       );
+    });
+
+    it("says before and after that the coworker's credentials are deleted (NIC-2351)", async () => {
+      const note = "The coworker's chat secret (its Slack and API credentials)";
+      for (const flags of [["--yes"], ["--purge", "--yes"]]) {
+        const h = harness({ config: withCoworker, coworkerStatus: "UPDATE_COMPLETE" });
+        const result = await run(runDestroy, flags, h);
+        expect(result.exitCode).toBe(0);
+        expect(result.all.split(note)).toHaveLength(3);
+      }
+      const none = await run(runDestroy, ["--yes"], harness());
+      expect(none.all).not.toContain(note);
     });
 
     it("names only the coworker's database when the Data stack is already gone (NIC-1793)", async () => {
