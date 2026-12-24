@@ -2085,6 +2085,8 @@ async function prepareRun(
           permission === undefined ? undefined : (login) => permission(target, login),
           (message, fields) => deps.log(message, fields),
         );
+  // Whether a cap, the repository's own (`repoCaps`) too, leaves this run no room for a batch.
+  let pastCap = (_repoCaps: RepoConfig["budgets"]) => false;
   if (deps.spend !== undefined) {
     if (
       (tenantBudgets?.dailyReviewUnits !== undefined ||
@@ -2115,9 +2117,9 @@ async function prepareRun(
         ? { index: 0, kind: "judge", tier: REPLY_JUDGE_TIER as Tier }
         : { index: 0, kind: "review", tier: "standard" };
     };
-    const probe = (answering: boolean) =>
+    const probe = (answering: boolean, repoCaps?: RepoConfig["budgets"]) =>
       planSpend({
-        caps: { ...effectiveCaps(budgets), ...tenantCaps },
+        caps: { ...effectiveCaps(budgets, repoCaps), ...tenantCaps },
         snapshot,
         override: liftPr,
         wanted: [probeBatch(answering)],
@@ -2125,6 +2127,7 @@ async function prepareRun(
         now: spendAt,
       }).cap;
     const cap = probe(conversationOnly);
+    pastCap = (repoCaps) => probe(false, repoCaps) !== undefined;
     if (cap !== undefined && isTenantBudgetCap(cap.kind)) {
       await noPlan(tenantBudgetCommentBody(cap));
       await deps.runs.turnAwayRun(run.runId, "spend_cap");
@@ -2381,7 +2384,17 @@ async function prepareRun(
         try {
           const text = await deps.store.getText(runKeys(before.runId).prepared);
           if (text === undefined) throw new Error("no prepared review");
-          const kept = readManifest(text).tickets;
+          const { tickets: kept, review: read } = readManifest(text);
+          // The base changed at the same head (a stacked PR retargeted once its parent merged): the
+          // PR's diff may have files or lines that review never saw, which this run doesn't read.
+          // Not told by what this plan would read again: some files are planned on every run.
+          const seen = new Set(read.prFiles?.map((file) => JSON.stringify(file)));
+          if (
+            read.mergeBase !== planned.mergeBase &&
+            planned.prFiles?.every((file) => seen.has(JSON.stringify(file))) !== true
+          ) {
+            reviewedBefore = { complete: false };
+          }
           if (kept !== undefined) {
             ticketsBefore = {
               batches: [],
@@ -2650,15 +2663,23 @@ async function prepareRun(
     // A claims-only recheck (NIC-1206) with no recheck to run, no reply or explain to answer, and
     // no named-check work (a checks batch that runs, or a head's last decision that's out of date:
     // an override it doesn't reflect, or a check the base branch added or changed since, any
-    // asked check with no decision rows at the head) has nothing new to post: turned away here,
-    // not posting the same decision again. A checks batch counts, so a run that reserved one
-    // never ends turned away having paid for it. When its
-    // build took no claim, the claims it read and left out for a reason that holds at this head
-    // (`settledClaims`) are marked checked here, so the next `review` says the head is reviewed
+    // asked check with no decision rows at the head), and no other reviewer's comment counted by
+    // that decision (NIC-2270: its thread may be resolved now) has nothing new to post: turned
+    // away here, not posting the same decision again. A checks batch counts, so a run that
+    // reserved one never ends turned away having paid for it. When its build took no claim, the
+    // claims it read and left out for a reason that holds at this head (`settledClaims`) are
+    // marked checked here, so the next `review` says the head is reviewed
     // instead of asking for another run like this one. One the spend cap left out stays
     // unchecked, for later. An override whose checks batch the cap left out still decides
     // (NIC-2197), from the head's last decision's results.
     const checksCapped = checksManifest?.note === CHECK_SPEND_CAP_NOTE;
+    const othersCounted =
+      claimsOnly &&
+      (await deps.runs.othersCounted?.(run.pullRequestId, pr.headSha, deps.shadow === true)) ===
+        true;
+    // Past a cap, `review` doesn't decide again for them, as it doesn't recheck claims.
+    const capStopped =
+      recheck !== undefined || checksCapped || (othersCounted && pastCap(prepared.config.budgets));
     if (
       claimsOnly &&
       !(overrideOnly && checksCapped) &&
@@ -2668,7 +2689,8 @@ async function prepareRun(
       keptJudges.length === 0 &&
       keptExplains.length === 0 &&
       checksManifest?.index === undefined &&
-      !(await overridesChanged(deps.namedChecks, prepared, checksManifest))
+      !(await overridesChanged(deps.namedChecks, prepared, checksManifest)) &&
+      (capStopped || !othersCounted)
     ) {
       if (recheck === undefined && firstBuild !== undefined) {
         const claims = settledClaims(firstBuild, pr.headSha);
@@ -2676,7 +2698,7 @@ async function prepareRun(
       }
       // A spend cap that left out its recheck or its checks batch turned it away, not a lack of
       // work: it says so, with the checks' note.
-      const reason = recheck === undefined && !checksCapped ? "nothing_to_recheck" : "spend_cap";
+      const reason = capStopped ? "spend_cap" : "nothing_to_recheck";
       await deps.runs.turnAwayRun(run.runId, reason);
       deps.log("claims-only recheck: nothing to recheck", {
         runId: run.runId,

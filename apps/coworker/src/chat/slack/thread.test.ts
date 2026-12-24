@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
 
 import type { TurnJob } from "../../contracts/index.js";
-import { createSlackThreadReader, type SlackCall, type SlackThreadOptions } from "./index.js";
+import { QuestionGoneError } from "../../turn/index.js";
+import {
+  createSlackThreadReader,
+  SlackApiError,
+  type SlackCall,
+  type SlackThreadOptions,
+} from "./index.js";
 
 const job: Extract<TurnJob, { kind: "turn" }> = {
   version: 1,
@@ -251,10 +257,28 @@ describe("createSlackThreadReader", () => {
     ]);
   });
 
+  it("says the question is gone when Slack finds no thread, not when it reads none of it (NIC-2323)", async () => {
+    const call = (async (method: string) => {
+      throw new SlackApiError(method, "thread_not_found");
+    }) as SlackCall;
+    const thread = createSlackThreadReader(call, {
+      botUserId: "UBOT",
+      maxMessages: 50,
+      maxMessageChars: 40,
+      maxQuestionChars: 60,
+    });
+    await expect(thread.read(job)).rejects.toThrow(QuestionGoneError);
+    await expect(reader([{ messages: [] }]).read.read(job)).rejects.toThrow("no messages");
+    // A retry reads up to the question, so the coworker's own message after it isn't there.
+    await expect(reader([{ messages: [] }], undefined, true).read.read(job)).rejects.toThrow(
+      QuestionGoneError,
+    );
+  });
+
   it("refuses a thread whose last message isn't the asker's", async () => {
     const { read } = reader([{ messages: [{ ts: "100.000100", user: "U2", text: "hi" }] }]);
 
-    await expect(read.read(job)).rejects.toThrow("asker's message");
+    await expect(read.read(job)).rejects.toThrow(QuestionGoneError);
   });
 
   it("puts what the coworker answered while the turn waited before the asker's message (NIC-2258)", async () => {

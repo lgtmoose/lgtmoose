@@ -507,7 +507,7 @@ export function composeWorker(
       },
       heartbeat: (turn) => queue.heartbeat(turn),
       finish: (turn) => queue.finish(turn),
-      fail: (turn) => queue.fail(turn),
+      fail: (turn, told) => queue.fail(turn, told),
     },
     run: async (job, interrupt, retry) => {
       const startedAt = now();
@@ -582,8 +582,9 @@ async function tellStopped(poster: ChatPoster, job: RunJob, leftover: Leftover):
  * in place of the working message it left, or as a new message. Tried once: a failure is logged.
  */
 async function tellCrashed(poster: ChatPoster, job: RunJob, leftover: Leftover): Promise<void> {
+  let left: string | undefined;
   try {
-    const left = await leftover(job);
+    left = await leftover(job);
     if (left !== undefined) {
       const replaced = await poster.update(job.channelId, left, noticeReply(CRASHED_NOTICE)).then(
         () => true,
@@ -595,6 +596,8 @@ async function tellCrashed(poster: ChatPoster, job: RunJob, leftover: Leftover):
       { channelId: job.channelId, threadId: job.threadId },
       noticeReply(CRASHED_NOTICE),
     );
+    // It couldn't be updated, so it goes: its stop button does nothing now.
+    if (left !== undefined) await poster.remove(job.channelId, left).catch(() => undefined);
   } catch (error) {
     console.error(
       "coworker: couldn't say that a question's worker crashed",

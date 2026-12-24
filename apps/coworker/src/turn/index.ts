@@ -8,6 +8,7 @@ export {
   UpdateLimitedError,
   OVER_BUDGET_NOTICE,
   PAUSED_NOTICE,
+  QuestionGoneError,
   REST_LOST_NOTICE,
   type RunIssuer,
   type SpendGate,

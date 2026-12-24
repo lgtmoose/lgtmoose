@@ -168,6 +168,13 @@ describe.skipIf(adminUrl === undefined)("the turn queue on Postgres", () => {
     expect(await queue.untold()).toBe(true);
     expect(await queue.schedule()).toMatchObject({ started: [], crashed: [turn("m1", 1)] });
     expect((await queue.schedule()).crashed).toEqual([]);
+    // Not when the thread already says that it stopped.
+    await queue.enqueue(turn("m2", 2), "Ev2");
+    for (let attempt = 1; attempt <= options.maxAttempts; attempt += 1) {
+      const { started } = await queue.schedule();
+      expect(await queue.fail(started[0]!, true)).toBe(true);
+    }
+    expect(await queue.schedule()).toMatchObject({ started: [], crashed: [] });
   });
 
   it("leaves out a crashed turn only when its asker asked again or stopped it (NIC-2186)", async () => {

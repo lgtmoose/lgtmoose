@@ -7,7 +7,8 @@ export interface TurnLeases {
   schedule(): Promise<{ readonly started: readonly StartedTurn[] }>;
   heartbeat(turn: TurnStart): Promise<Heartbeat>;
   finish(turn: TurnStart): Promise<boolean>;
-  fail(turn: TurnStart): Promise<boolean>;
+  /** `told` when the thread already says that the turn stopped. */
+  fail(turn: TurnStart, told: boolean): Promise<boolean>;
 }
 
 /** Runs a turn. `retry` when it started before and is tried again. */
@@ -154,7 +155,7 @@ export async function driveTurn(
     // So is a run that gave up: it posted no answer, so if the queue still held the lease after
     // all, the turn runs again rather than ending with only the notice.
     if ((threw || gaveUp) && !stopped) {
-      return (await leases.fail(turn)) ? "retry" : "lost";
+      return (await leases.fail(turn, gaveUp)) ? "retry" : "lost";
     }
     return (await finish(turn, leases, now, extendedAt + options.leaseMs)) ? "finished" : "lost";
   } catch {

@@ -1510,6 +1510,14 @@ export async function prepareReview(
   const diff = await reviewDiff(repo, {
     baseSha: pr.baseSha,
     reviewedAt: new Map([...reviewed].map(([path, entry]) => [path, entry.reviewedAt])),
+    // At the commit it was reviewed at, a file's change is told by its version on the base side.
+    wasReviewedAs: (path, change) => {
+      const entry = reviewed.get(path);
+      return (
+        entry?.blobSha === ((change && reviewedBlobOf(change)) ?? NOT_CHANGED) &&
+        entry.baseBlobSha === change?.oldBlob
+      );
+    },
   });
   if (diff.fallbackReason !== undefined) deps.progress(diff.fallbackReason);
   const { files } = diff;
@@ -2867,7 +2875,9 @@ export async function finishReview(
     waitingBatches === 0 &&
     unreviewed.length === 0 &&
     options.spendCap === undefined
-      ? ["the review of this commit was incomplete, and this run only decided again"]
+      ? [
+          "the review of this commit was incomplete, or its base changed since, and this run only decided again: ask for a full review",
+        ]
       : []),
     ...(waitingBatches > 0
       ? [

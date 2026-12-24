@@ -258,17 +258,19 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
 
     /**
      * The turn failed: queue it again after a backoff. Out of attempts, its lease ends now, so the
-     * next `schedule` marks it failed and returns it to be told, as after a crash (NIC-2321).
+     * next `schedule` marks it failed and returns it to be told, as after a crash (NIC-2321). With `told`, the thread
+     * already says that it stopped, so it is marked failed at once.
      * Returns false, and does nothing, when the turn is no longer this worker's.
      */
-    async fail(turn: TurnStart): Promise<boolean> {
+    async fail(turn: TurnStart, told = false): Promise<boolean> {
       const result = await pool.query(
         `update coworker_turn_jobs set
-           state = case when attempts < $2::integer then 'queued' else state end,
+           state = case when attempts < $2::integer then 'queued'
+             when $5::boolean then 'failed' else state end,
            lease_until = case when attempts < $2::integer then null else now() end,
            run_after = ${retryAfter("$3")}
          where id = $1 and attempts = $4 and state = 'running' and lease_until > now()`,
-        [turn.id, options.maxAttempts, options.retryAfterSeconds, turn.attempt],
+        [turn.id, options.maxAttempts, options.retryAfterSeconds, turn.attempt, told],
       );
       return result.rowCount === 1;
     },
