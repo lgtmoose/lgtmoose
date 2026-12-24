@@ -51,7 +51,8 @@ describe("the coworker stack", () => {
     const warnings = (url: string) => {
       const sources = [{ name: "linear", url }];
       const allowedTools = ["linear__list_issues"];
-      const stack = build({ enabled: true, model: MODEL, sources, allowedTools }).coworker!;
+      const admins = ["U01ABCDEF"];
+      const stack = build({ enabled: true, model: MODEL, admins, sources, allowedTools }).coworker!;
       return Annotations.fromStack(stack).findWarning("*", Match.anyValue());
     };
     expect(warnings("https://mcp.example.com:443/mcp")).toEqual([]);
@@ -94,8 +95,22 @@ describe("the coworker stack", () => {
   });
 
   it("takes nothing from another stack, so one left deployed blocks no other", () => {
-    expect(on.coworker?.dependencies).toHaveLength(0);
     expect(JSON.stringify(onTemplates.get(STACK_NAMES.coworker))).not.toContain("Fn::ImportValue");
+  });
+
+  it("deploys after every stack of the reviewer, so its failure leaves them deployed (NIC-2349)", () => {
+    const { stacks } = on.app.synth();
+    const after = new Set<string>();
+    const visit = (id: string) => {
+      const stack = stacks.find((one) => one.id === id);
+      for (const dependency of stack?.dependencies ?? []) {
+        if (after.has(dependency.id)) continue;
+        after.add(dependency.id);
+        visit(dependency.id);
+      }
+    };
+    visit(STACK_NAMES.coworker);
+    expect([...after]).toEqual(expect.arrayContaining([...off.keys()]));
   });
 
   it("runs the worker from an encrypted queue with a dead-letter queue and alarm", () => {

@@ -381,16 +381,22 @@ export const coworkerSchema = z
 export type CoworkerConfig = z.infer<typeof coworkerSchema>;
 
 /**
- * What in `allowedTools` leaves the coworker without tools it was meant to have (NIC-2216): a tool
- * of a source that isn't configured, and a source with no tool listed. Warnings, not errors, so an
+ * What leaves a valid config's coworker of little use: no admins, who alone can add people
+ * (NIC-2352); a tool in `allowedTools` of a source that isn't configured, and a source with no tool
+ * listed there (NIC-2216). Warnings, not errors, so an
  * upgrade doesn't stop an install that runs with one.
  */
-export function coworkerToolWarnings(
-  coworker: Pick<CoworkerConfig, "sources" | "allowedTools">,
+export function coworkerWarnings(
+  coworker: Pick<CoworkerConfig, "admins" | "sources" | "allowedTools">,
 ): string[] {
   const names = coworker.sources.map((source) => source.name);
   const sourceOf = (tool: string) => tool.slice(0, tool.indexOf("__"));
   return [
+    ...(coworker.admins.length > 0
+      ? []
+      : [
+          "coworker.admins is empty: only an admin can add people, so the coworker answers nobody who isn't on its people list already.",
+        ]),
     ...coworker.allowedTools
       .filter((tool) => !names.includes(sourceOf(tool)))
       .map(

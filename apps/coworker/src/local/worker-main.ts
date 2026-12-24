@@ -1,4 +1,4 @@
-import { coworkerSchema, coworkerToolWarnings } from "@lgtmoose/config";
+import { coworkerSchema, coworkerWarnings } from "@lgtmoose/config";
 import pg from "pg";
 
 import { createSlackCall } from "../chat/slack/index.js";
@@ -87,7 +87,7 @@ export async function startWorkerService(
   }
 
   // On AWS the deploy gives these warnings.
-  for (const warning of coworkerToolWarnings(coworkerSchema.parse(JSON.parse(config)))) {
+  for (const warning of coworkerWarnings(coworkerSchema.parse(JSON.parse(config)))) {
     console.warn(`coworker: ${warning}`);
   }
 

@@ -174,6 +174,59 @@ describe("lockfileNotes", () => {
     });
   });
 
+  describe.each(["poetry.lock", "pdm.lock"])("a %s file's checksum (NIC-2347)", (path) => {
+    const WHEEL = "a-1.0-py3-none-any.whl";
+    const file = (name: string, hash: string) => `    {file = "${name}", hash = "${hash}"},`;
+    const entry = (version: string, ...files: string[]) => [
+      "[[package]]",
+      'name = "a"',
+      `version = "${version}"`,
+      "files = [",
+      ...files,
+      "]",
+    ];
+    const notes = (removed: string[], added: string[], at = `api/${path}`) =>
+      lockfileNotes(lockfile(removed, added, at));
+
+    it("notes a file whose checksum changed with no version change", () => {
+      expect(
+        notes(
+          entry("1.0", file("a-1.0.tar.gz", "sha256:aa"), file(WHEEL, "sha256:cc")),
+          entry("1.0", file("a-1.0.tar.gz", "sha256:bb"), file(WHEEL, "sha256:cc")),
+        ),
+      ).toEqual(["line 14: a checksum changed with no version change (version 1.0)"]);
+    });
+
+    it("notes it in the older table, away from the version", () => {
+      const table = (hash: string) => ["[metadata.files]", "a = [", file(WHEEL, hash), "]"];
+      expect(notes(table("sha256:aa"), table("sha256:bb"))).toEqual([
+        "line 12: a checksum changed with no version change",
+      ]);
+    });
+
+    it("is quiet when files are added, dropped or replaced by another version's", () => {
+      const [one, two] = [file(WHEEL, "sha256:aa"), file("a-1.0.tar.gz", "sha256:bb")];
+      expect(notes([one], [two])).toEqual([]);
+      expect(notes([one, two], [two])).toEqual([]);
+      const next = file("a-1.1-py3-none-any.whl", "sha256:cc");
+      expect(notes(entry("1.0", one), entry("1.1", next))).toEqual([]);
+      expect(notes([one], [next])).toEqual([]);
+      expect(notes([one], [file(WHEEL, "sha512:bb")])).toEqual([]);
+    });
+
+    it("is quiet for a file whose name holds no version", () => {
+      // The older table doesn't say whether the version changed.
+      for (const name of ["main.zip", "a-main.zip", "v1.0.zip"]) {
+        expect(notes([file(name, "sha256:aa")], [file(name, "sha256:bb")]), name).toEqual([]);
+      }
+    });
+
+    it("reads files of that name only", () => {
+      const other = notes([file(WHEEL, "sha256:aa")], [file(WHEEL, "sha256:bb")], `my-${path}`);
+      expect(other).toEqual([]);
+    });
+  });
+
   it("is quiet for an ordinary version bump from the registry", () => {
     const file = lockfile(
       [
@@ -827,6 +880,8 @@ describe("lockfileNotes", () => {
           ["yarn.lock", '  resolution: "a@git@a:'],
           ["uv.lock", '    { hash = "sha256:'],
           ["uv.lock", '    { url = "https://a/a", hash = "'],
+          ["poetry.lock", '    {file = "'],
+          ["poetry.lock", '    {file = "a-1", hash = "sha256:'],
           ["pnpm-lock.yaml", "    resolution: {a: b, "],
         ] as const) {
           notes(path, before + part.repeat(100_000 / part.length));

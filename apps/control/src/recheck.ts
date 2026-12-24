@@ -67,6 +67,8 @@ export const RECHECK_TIMEOUT_MS = 10 * 60_000;
 const MAX_IMPORT_FILES = 50;
 /** Files larger than this aren't read for imports. */
 const MAX_IMPORT_BYTES = 256 * 1024;
+/** The most index files read, in one build, for what they re-export (NIC-2202). */
+export const MAX_INDEX_FILES = 20;
 /** The most diff text in the recheck's prompt. */
 const MAX_DIFF_CHARS = 60_000;
 /** Lines of code either side of a finding's cited lines in the prompt. */
@@ -222,6 +224,142 @@ export function relativeImports(path: string, text: string): Set<string> {
   return found;
 }
 
+// In these two, each run of spaces has one place to match, so a hostile file can't make them slow.
+const IMPORT_CLAUSE =
+  /\bimport\b\s*(?:type\b\s*)?(?:([\w$]+)\s*(?:,\s*)?)?(\{[^{}]*\}\s*|\*\s*as\s+[\w$]+\s*)?from\s*["'](\.{1,2}(?:\/[^"'\n]*)?)["']/g;
+const REEXPORT =
+  /\bexport\b\s*(?:type\b\s*)?(\{[^{}]*\}|\*(?:\s*as\s+([\w$]+))?)\s*from\s*["']([^"'\n]+)["']/g;
+
+/** The names in a `{ a, b as c }` list, as `[a, a]` and `[b, c]`. One not plain to read is left out. */
+function listedNames(list: string): [string, string][] {
+  return list
+    .slice(list.indexOf("{") + 1, list.lastIndexOf("}"))
+    .replace(/\/\/[^\n]*/g, "")
+    .split(",")
+    .flatMap((item): [string, string][] => {
+      const match = /^(?:type\s+)?([\w$]+)(?:\s+as\s+([\w$]+))?$/.exec(item.trim());
+      const name = match?.[1];
+      return name === undefined ? [] : [[name, match?.[2] ?? name]];
+    });
+}
+
+/** The path a relative specifier in a file of `dir` names, or undefined outside the repository. */
+function resolveRelative(dir: string, spec: string): string | undefined {
+  const resolved = posix.join(dir, spec).replace(/\/$/, "");
+  return resolved.startsWith("..") ? undefined : resolved;
+}
+
+/** What an index file re-exports from relative paths, as `moduleKey`s (NIC-2202). */
+interface IndexExports {
+  /** The files each name it spells out comes from: none for one from a package. */
+  names: Map<string, Set<string>>;
+  /** The files of its `export *` lines, whose names aren't there to read. */
+  stars: Set<string>;
+}
+
+/** Reads an index file's `export … from` statements, by pattern as `relativeImports` does. */
+export function indexExports(path: string, text: string): IndexExports {
+  const names: IndexExports["names"] = new Map();
+  const stars: IndexExports["stars"] = new Set();
+  for (const [, what = "", as, spec = ""] of text.matchAll(REEXPORT)) {
+    const file = /^\.{1,2}(?:\/|$)/.test(spec)
+      ? resolveRelative(posix.dirname(path), spec)
+      : undefined;
+    const from = file === undefined ? [] : [moduleKey(file)];
+    if (what.startsWith("*") && as === undefined) {
+      for (const key of from) stars.add(key);
+      continue;
+    }
+    for (const name of as === undefined ? listedNames(what).map(([, name]) => name) : [as]) {
+      const files = names.get(name) ?? new Set();
+      for (const key of from) files.add(key);
+      names.set(name, files);
+    }
+  }
+  return { names, stars };
+}
+
+/**
+ * The files (`moduleKey`s) a file's imports take something from through an index file (NIC-2202).
+ * `indexOf` gives what the index file an import resolves to re-exports, or undefined when it
+ * resolves to another file or the index can't be read. As narrow as what the import says it takes:
+ *
+ * - a name (`{ a }`, or `default` for a default import) relates only the file the index
+ *   re-exports that name from; one the index doesn't spell out, the files of its `export *`
+ *   (which never pass on a default). That includes a name the index exports any other way (it
+ *   declares it, imports it and then exports it, or lists it beside a block comment), though the
+ *   import can't take it from those files;
+ * - `* as all` relates every file the index re-exports.
+ *
+ * One level only: an index that an index re-exports isn't followed. Relative specifiers in
+ * `import … from` statements only: a `require`, an `import()` or an import that takes no name
+ * isn't followed. By pattern, so a commented-out statement counts, as in `relativeImports`.
+ */
+export async function importsThroughIndex(
+  path: string,
+  text: string,
+  indexOf: (target: string) => Promise<IndexExports | undefined>,
+): Promise<Set<string>> {
+  const found = new Set<string>();
+  // Each list once, however many imports of a hostile file name it.
+  const done = new Set<object>();
+  const relate = (keys: ReadonlySet<string> | undefined) => {
+    if (keys === undefined || done.has(keys)) return;
+    done.add(keys);
+    for (const key of keys) found.add(key);
+  };
+  for (const [, byDefault, clause, spec = ""] of text.matchAll(IMPORT_CLAUSE)) {
+    const target = resolveRelative(posix.dirname(path), spec);
+    const index = target === undefined ? undefined : await indexOf(target);
+    if (index === undefined) continue;
+    if (clause?.startsWith("*")) {
+      if (done.has(index)) continue;
+      done.add(index);
+      for (const keys of [index.stars, ...index.names.values()]) relate(keys);
+      continue;
+    }
+    if (byDefault !== undefined) relate(index.names.get("default"));
+    const taken = clause === undefined ? [] : listedNames(clause).map(([name]) => name);
+    for (const name of taken) relate(index.names.get(name));
+    if (taken.some((name) => name !== "default" && !index.names.has(name))) relate(index.stars);
+  }
+  return found;
+}
+
+/** The index files an import of a folder may resolve to, first found first. */
+const INDEX_EXTENSIONS = ["ts", "tsx", "js", "jsx", "mts", "cts", "mjs", "cjs"];
+
+/**
+ * Reads index files at head for `importsThroughIndex`, each once and at most `MAX_INDEX_FILES`.
+ * An index that's missing, too large or past the limit is undefined: its import relates only the
+ * folder, as an import of any file does.
+ */
+function indexReader(repo: Repo, headSha: string) {
+  let files: Promise<Set<string>> | undefined;
+  const read = new Map<string, IndexExports | undefined>();
+  return async (target: string): Promise<IndexExports | undefined> => {
+    // One listing of head's files, read when the first import needs it.
+    files ??= repo.git(["ls-tree", "-r", "-z", "--name-only", headSha]).then(
+      (listing) => new Set(listing.split("\0")),
+      () => new Set<string>(),
+    );
+    const atHead = await files;
+    const key = moduleKey(target);
+    // `./a` is the file `a.ts` before it's the folder's `a/index.ts`.
+    if (INDEX_EXTENSIONS.some((ext) => atHead.has(`${key}.${ext}`))) return undefined;
+    const path = INDEX_EXTENSIONS.map((ext) => posix.join(key, `index.${ext}`)).find((candidate) =>
+      atHead.has(candidate),
+    );
+    if (path === undefined) return undefined;
+    if (!read.has(path)) {
+      if (read.size >= MAX_INDEX_FILES) return undefined;
+      const text = await headText(repo, headSha, path);
+      read.set(path, text === undefined ? undefined : indexExports(path, text));
+    }
+    return read.get(path);
+  };
+}
+
 const BARE_IMPORT =
   /(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|\bimport\s+)["']((?:@[\w.-]+\/)?[\w][\w.-]*(?:\/[^"'\n]*)?)["']/g;
 
@@ -258,7 +396,9 @@ export function importsOf(
  *   its helpers: the pilot's saved-card fix was in the same feature folder);
  * - either file imports the other by a relative path (`imports`, read at head). The planner's
  *   cross-file pass works on the reviewer's notes, not an import graph, so this reads imports
- *   itself: relative specifiers only, which is what a fix next door usually is;
+ *   itself: relative specifiers only, which is what a fix next door usually is. An import that
+ *   resolves to an index file counts as one of the files the index re-exports what it takes from
+ *   (NIC-2202, `importsThroughIndex`);
  * - (NIC-1201) either file imports, by package name, the workspace package of this repository
  *   the other is in (`layout`): a type file importing `@acme/schemas` and a change anywhere in
  *   `packages/schemas`, as in a monorepo whose API types are built from a schema package.
@@ -1062,13 +1202,20 @@ async function checkedRecheckJob(input: {
   const layout = await readWorkspaces(repo, headSha);
   // Imports at head, read once per file.
   const imports = new Map<string, Set<string>>();
+  const indexOf = indexReader(repo, headSha);
   const readImports = async (paths: Iterable<string>) => {
     for (const path of paths) {
       if (imports.has(path) || !SOURCE_EXTENSIONS.test(path)) continue;
       const text = await headText(repo, headSha, path);
-      imports.set(path, text === undefined ? new Set() : importsOf(path, text, layout));
+      const found = text === undefined ? new Set<string>() : importsOf(path, text, layout);
+      if (text !== undefined) {
+        for (const key of await importsThroughIndex(path, text, indexOf)) found.add(key);
+      }
+      imports.set(path, found);
     }
   };
+  // The findings' own files first, so the changed ones can't use up the index files read.
+  await readImports(open.flatMap(placesOf));
   const related = (path: string, changedPath: string) =>
     isRelated(path, changedPath, imports, layout);
   // The files the review skips. The first build comes before the plan, so it has none, and goes
@@ -1151,7 +1298,6 @@ async function checkedRecheckJob(input: {
   // of the base brought in was never reviewed, so it can't be where the fix is.
   const claimSince = (record: FindingRecord) =>
     sinceRaised(record).filter((path) => theirs === undefined || theirs.has(path));
-  await readImports(open.filter(claimed).flatMap(placesOf));
   await readImports(
     [...new Set(open.filter(claimed).flatMap(claimSince))].slice(0, MAX_IMPORT_FILES),
   );
@@ -1191,7 +1337,6 @@ async function checkedRecheckJob(input: {
   };
   // Its related files among them: where its fix may be.
   const waitedAt = open.filter((record) => waitedOwn(record) || waitedBase(record));
-  await readImports(waitedAt.flatMap(placesOf));
   await readImports([...new Set(waitedAt.flatMap(waitedSince))].slice(0, MAX_IMPORT_FILES));
   const waitedFiles = (record: FindingRecord) =>
     waitedSince(record).filter(
@@ -1213,7 +1358,6 @@ async function checkedRecheckJob(input: {
   let picked: FindingRecord[] | undefined;
   if (mode === "full") {
     const pool = open.filter((record) => record.raisedAtSha !== headSha);
-    await readImports(pool.flatMap(placesOf));
     await readImports([...new Set([...ownChanged.values()].flat())].slice(0, MAX_IMPORT_FILES));
     const eligible = rankRechecks(
       pool.filter((record) =>
@@ -1277,8 +1421,7 @@ async function checkedRecheckJob(input: {
   if (changed.length === 0 && !open.some(claimToCheck) && !open.some(waitedToCheck)) {
     return giveUp(noRelatedChange);
   }
-  // Imports at head, of the findings' files and the changed ones.
-  await readImports(open.flatMap(placesOf));
+  // Imports at head of the changed files; the findings' own are read above.
   await readImports(changed.slice(0, MAX_IMPORT_FILES));
   let selected = picked;
   if (selected === undefined) {

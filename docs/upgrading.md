@@ -30,7 +30,8 @@ The stacks deploy in dependency order:
 2. Inside `Lgtmoose-Data`, **database migrations** run as a custom resource whenever a file in `packages/db/migrations` changed. They finish before any stack that reads the database is updated.
 3. `Lgtmoose-Api` (the gateway) and `Lgtmoose-Proxy` (the egress proxy).
 4. `Lgtmoose-Workflow`: the review state machine, the dispatcher, the conversation Lambda, the reconciler, the credential broker and the task definitions.
-5. Finally, `deploy` points the GitHub App's webhook at the gateway's URL.
+5. With the coworker on, `Lgtmoose-Coworker`, after every other stack. If it fails, the reviewer's stacks are already up to date, but `deploy` stops before the next step.
+6. Finally, `deploy` points the GitHub App's webhook at the gateway's URL.
 
 **A deploy can replace a NAT instance.** The `lean` profile's NAT and the coworker's are EC2 instances that start from Amazon's latest Amazon Linux 2023 image, looked up at each deploy. When Amazon has published a newer one, the deploy replaces the instance, and what sits behind it can't reach the internet until the new one has started and run its setup. Reviews and the coworker's answers can fail meanwhile, and their alarms can go off. Deploy outside busy hours. The `standard` profile's NAT gateways aren't affected.
 
@@ -117,7 +118,7 @@ To go back to an earlier version, check out that commit and deploy it. Migration
 
 ### Deleting a leftover coworker stack by hand
 
-Turning the coworker back on and running `pnpm lgtmoose destroy` is safer, since destroy finds the database, turns off its protection, deletes the stack and says what it kept: use these steps only when you can't. Run the commands with the deploy's AWS profile and region; an error means stop. They need `cloudformation:GetTemplate`, `cloudformation:ListStackResources`, `cloudformation:DescribeStacks`, `cloudformation:DeleteStack`, `rds:DescribeDBInstances`, `rds:DescribeDBSnapshots` and `rds:ModifyDBInstance`, and the rights to delete the stack's resources that `pnpm lgtmoose destroy` needs.
+Turning the coworker back on and running `pnpm lgtmoose destroy` is safer, since destroy finds the database, turns off its protection, deletes the stack and says what it kept: use these steps only when you can't, or when `pnpm lgtmoose deploy` sends you here because a failed coworker stack still holds its database: destroy would delete the reviewer too. Run the commands with the deploy's AWS profile and region; an error means stop. They need `cloudformation:GetTemplate`, `cloudformation:ListStackResources`, `cloudformation:DescribeStacks`, `cloudformation:DeleteStack`, `rds:DescribeDBInstances`, `rds:DescribeDBSnapshots` and `rds:ModifyDBInstance`, and the rights to delete the stack's resources that `pnpm lgtmoose destroy` needs.
 
 1. **Check for a failed `--purge`.** Read what deleting the stack does with its database:
 
@@ -125,17 +126,17 @@ Turning the coworker back on and running `pnpm lgtmoose destroy` is safer, since
    aws cloudformation get-template --stack-name Lgtmoose-Coworker --query 'TemplateBody.Resources.*|[?Type==`"AWS::RDS::DBInstance"`].DeletionPolicy' --output text
    ```
 
-   `Snapshot` means the delete keeps a final snapshot of the database and its secret. `Delete` means an earlier `pnpm lgtmoose destroy --purge` that failed left the stack set to delete them with no snapshot: unless you mean to delete the coworker's data, don't delete the stack by hand. Turn the coworker back on and run `pnpm lgtmoose deploy`, which sets the stack to keep them again, then `pnpm lgtmoose destroy`; if the deploy can't update the stack, stop and get help.
+   `Snapshot` means the delete keeps a final snapshot of the database and its secret. `Delete` means an earlier `pnpm lgtmoose destroy --purge` that failed left the stack set to delete them with no snapshot: unless you mean to delete the coworker's data, don't delete the stack by hand. Turn the coworker back on and run `pnpm lgtmoose deploy`, which sets the stack to keep them again, then `pnpm lgtmoose destroy`; if the deploy can't update the stack, or it is the deploy that sent you here, don't delete the stack: stop and get help.
 
 2. **Save what a restore needs.** Deleting the stack deletes the coworker's function logs. If a later deploy may restore the coworker's database (`coworker.restoreFromSnapshot` is set, or you may set it), first do [step 1 of the restore runbook](coworker-restore.md#1-pause-the-coworker): save the log lines it lists from the function logs, and keep the replies of `/coworker people list` and `/coworker spend`. Reading the logs needs `logs:DescribeLogGroups` and `logs:FilterLogEvents`.
 
 3. **Turn off the database's deletion protection.** Find the instance the stack holds:
 
    ```bash
-   aws cloudformation list-stack-resources --stack-name Lgtmoose-Coworker --query 'StackResourceSummaries[?ResourceType==`"AWS::RDS::DBInstance"` && !starts_with(ResourceStatus, `"DELETE_"`)].PhysicalResourceId' --output text
+   aws cloudformation list-stack-resources --stack-name Lgtmoose-Coworker --query 'StackResourceSummaries[?ResourceType==`"AWS::RDS::DBInstance"` && ResourceStatus!=`"DELETE_COMPLETE"`].PhysicalResourceId' --output text
    ```
 
-   It should print one identifier, `<instance>` below. Nothing printed means the stack holds no database, as after a first deploy that rolled back: go on to step 4, and there is no final snapshot to find in step 5. If it prints more than one, stop and get help. Note the secret its `lgtmoose:credentials-secret` tag names, then turn its protection off, or the stack's delete fails:
+   It should print one identifier, `<instance>` below. Nothing printed means the stack holds no database, as after a first deploy that failed before creating it: go on to step 4, and there is no final snapshot to find in step 5. If it prints more than one, stop and get help. Note the secret its `lgtmoose:credentials-secret` tag names, then turn its protection off, or the stack's delete fails:
 
    ```bash
    aws rds describe-db-instances --db-instance-identifier <instance> --query "DBInstances[0].TagList[?Key=='lgtmoose:credentials-secret'].Value" --output text
@@ -157,4 +158,4 @@ Turning the coworker back on and running `pnpm lgtmoose destroy` is safer, since
 
    Its secret is the one you noted in step 3. Both hold the coworker's data, the tool gateway's runs and audit log included, which forgets no longer reach. Keep them until `coworker.auditRetentionDays` have passed since the delete, then delete them (`rds:DeleteDBSnapshot`, `secretsmanager:DeleteSecret`); delete them sooner only if a forget requires it. Never delete a snapshot while `coworker.restoreFromSnapshot` names it. A restore's older copies stay too: [After the restore](coworker-restore.md#after-the-restore) lists them.
 
-6. **Finish.** Run `pnpm lgtmoose destroy` for the other stacks. While `coworker.restoreFromSnapshot` is set, the next deploy with the coworker on rebuilds its database from that snapshot and pauses the coworker: [Removing the coworker](coworker-privacy.md#copies) says what that brings back.
+6. **Finish.** If `pnpm lgtmoose deploy` sent you here, fix what made the coworker's stack fail and run it again. If the coworker had been in use, first set `coworker.restoreFromSnapshot` to the final snapshot from step 5, even when it names an older one, and read [After the restore](coworker-restore.md#after-the-restore): with the key unset, that deploy starts the coworker with an empty database, and with an older snapshot, with that one's data. The stack's chat secret went with it, so [fill in the new one](coworker-slack-app.md), and update the Slack app if you had made it. Otherwise, run `pnpm lgtmoose destroy` for the other stacks. While `coworker.restoreFromSnapshot` is set, the next deploy with the coworker on rebuilds its database from that snapshot and pauses the coworker: [Removing the coworker](coworker-privacy.md#copies) says what that brings back.

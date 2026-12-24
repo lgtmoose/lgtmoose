@@ -126,7 +126,8 @@ export interface PriorityQueuePort {
   }): Promise<PriorityQueueRow[]>;
   /**
    * The PR's queued jobs (NIC-2123), the first to start first. Those that carry a command whose
-   * asker isn't `actor`, and is at their daily limit now, are `held` (NIC-2126). `checks` are the
+   * asker isn't `actor`, and is at their daily limit now, are `held` (NIC-2126); one that only
+   * decides again is among `jobs`, without its command (NIC-2199). `checks` are the
    * check jobs among `jobs`, with their entries' IDs (NIC-2140). With `taken`, a job for that head
    * a pass just took counts as queued until the execution it names starts (NIC-2125).
    */
@@ -523,17 +524,19 @@ export function drizzlePriorityQueuePort(
         if (status === "dispatched" && (await input.taken?.started(executionName))) continue;
         const job = { ...workflowInput, headSha };
         const others =
-          carriedOf(job).command !== undefined &&
-          job.claimsOnly !== true &&
-          actor.toLowerCase() !== input.actor.toLowerCase();
+          carriedOf(job).command !== undefined && actor.toLowerCase() !== input.actor.toLowerCase();
         const asker = {
           tenantId: input.tenantId,
           actor,
           units: estimatedUnitsForJob(job),
           now: clock(),
         };
-        if (others && (await personAtDailyLimit(db, asker))) held.push({ id, job });
+        const atLimit = others && (await personAtDailyLimit(db, asker));
+        if (atLimit && job.claimsOnly !== true) held.push({ id, job });
         else {
+          // Someone else's job doesn't take the command on: one for another commit cancels the entry,
+          // one for its own, which was reviewed, leaves it queued.
+          if (atLimit) delete job.requested;
           jobs.push(job);
           if (job.kind === "pr_checks") checks.push({ id, job });
         }

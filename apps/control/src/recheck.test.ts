@@ -8,11 +8,14 @@ import { describe, expect, it } from "vitest";
 import type { FindingRecord } from "./ports.js";
 import { workspaceLayout } from "./workspaces.js";
 import {
+  MAX_INDEX_FILES,
   claimFixCounts,
   claimFixFiles,
   fixedByRecheck,
   fullReviewSince,
   importsOf,
+  importsThroughIndex,
+  indexExports,
   isOutsideDiff,
   isRelated,
   namesRelatedFile,
@@ -125,6 +128,209 @@ describe("isRelated", () => {
     expect(isRelated("src/pay/A.tsx", "src/lib/stripe.ts", imports)).toBe(true);
     expect(isRelated("src/pay/A.tsx", "src/cart/B.tsx", imports)).toBe(true);
     expect(isRelated("src/pay/A.tsx", "src/lib/other.ts", imports)).toBe(false);
+  });
+});
+
+describe("imports through an index file (NIC-2202)", () => {
+  const through = async (importing: string, index: string) => [
+    ...(await importsThroughIndex("routes/user.routes.ts", importing, async (target) =>
+      target === "controllers" ? indexExports("controllers/index.ts", index) : undefined,
+    )),
+  ];
+  const INDEX = [
+    'export { default as UserController } from "./user.controller";',
+    "export {",
+    "  list as listOrders, // orders, too",
+    "  type Order,",
+    "} from './order.controller.js';",
+    'export * as audit from "./audit";',
+    'export { z } from "zod";',
+    'export { default } from "./main";',
+    'export * from "./shared";',
+    'export * from "../common/errors";',
+    'export * from "@acme/kit";',
+  ].join("\n");
+  const STARS = ["controllers/shared", "common/errors"];
+
+  it.each([
+    ["a name, only its file", '{ UserController } from "../controllers"', ["user.controller"]],
+    [
+      "names under other names",
+      '{\n  listOrders as l,\n  type Order,\n} from "../controllers/"',
+      ["order.controller"],
+    ],
+    ["a namespace it re-exports", '{ audit } from "../controllers"', ["audit"]],
+    ["a type import", 'type { Order } from "../controllers"', ["order.controller"]],
+    ["a default import", 'main from "../controllers"', ["main"]],
+    ["a default and a name", 'main, { audit } from "../controllers"', ["main", "audit"]],
+    ["a name from a package", '{ z } from "../controllers"', []],
+  ])("relates %s", async (_, importing, files) => {
+    expect(await through(`import ${importing};`, INDEX)).toEqual(
+      files.map((file) => `controllers/${file}`),
+    );
+  });
+
+  it("relates the `export *` files for a name the index doesn't spell out", async () => {
+    expect(await through('import { HttpError } from "../controllers";', INDEX)).toEqual(STARS);
+    // `export *` never passes on a default.
+    expect(await through('import x from "../controllers";', 'export * from "./shared";')).toEqual(
+      [],
+    );
+  });
+
+  it("relates every re-exported file for `* as`", async () => {
+    const all = await through('import * as all from "../controllers";', INDEX);
+    expect(all.sort()).toEqual(
+      [
+        ...STARS,
+        "controllers/audit",
+        "controllers/main",
+        "controllers/order.controller",
+        "controllers/user.controller",
+      ].sort(),
+    );
+  });
+
+  it("relates nothing for an import that takes no name, or a file outside", async () => {
+    for (const text of [
+      'import "../controllers";',
+      'const c = require("../controllers");',
+      'const c = await import("../controllers");',
+      'import { a } from "controllers";',
+      'import { a } from "../../../controllers";',
+    ]) {
+      expect(await through(text, INDEX)).toEqual([]);
+    }
+    expect(
+      await through('import { a } from "../controllers";', 'export * from "../../outside";'),
+    ).toEqual([]);
+  });
+
+  /** The changed files a protected finding on `routes/user.routes.ts` may name as its fix. */
+  const HEAD = "b".repeat(40);
+  async function relatedAt(
+    files: Record<string, string>,
+    changed: string[],
+    {
+      unreadable = [],
+      path = "routes/user.routes.ts",
+    }: { unreadable?: string[]; path?: string } = {},
+  ) {
+    const reads: string[] = [];
+    const at = (spec = "") => {
+      const file = spec.slice(HEAD.length + 1);
+      const text = files[file];
+      if (text === undefined || unreadable.includes(file)) throw new Error("not found");
+      return text;
+    };
+    const repo = {
+      fetchCommits: async () => {},
+      hasCommits: async (shas: Iterable<string>) => new Set(shas),
+      git: async (args: string[]) => {
+        if (args.includes("--raw")) return "";
+        if (args[0] === "diff" && args.includes("--name-only")) {
+          return (args.some((arg) => arg.includes("...")) ? [path, ...changed] : changed).join(
+            "\0",
+          );
+        }
+        if (args.includes("diff")) return `diff --git a/${args.at(-1)} b/${args.at(-1)}\n+x\n`;
+        if (args[0] === "ls-tree") return `${Object.keys(files).join("\0")}\0`;
+        if (args[0] === "cat-file") return String(at(args[2]).length);
+        if (args[0] === "show" && args[1] === "-s") return "1700000000";
+        if (args[0] === "show") {
+          reads.push((args[1] ?? "").slice(HEAD.length + 1));
+          return at(args[1]);
+        }
+        throw new Error(`unexpected git ${args.join(" ")}`);
+      },
+    };
+    const job = await recheckJob({
+      repo: repo as unknown as Parameters<typeof recheckJob>[0]["repo"],
+      records: [record({ path, ruleCategory: "authz" })],
+      skip: new Set(),
+      sinceSha: "a".repeat(40),
+      headSha: HEAD,
+      baseSha: "c".repeat(40),
+      index: 0,
+      log: () => {},
+    });
+    return { related: job?.targets[0]?.related, reads };
+  }
+  const ROUTES = 'import { UserController } from "../controllers";\n';
+  const FIX = "controllers/user.controller.ts";
+  const FILES = {
+    "routes/user.routes.ts": ROUTES,
+    "controllers/index.ts":
+      'export { UserController } from "./user.controller";\nexport { OrderController } from "./order.controller";\n',
+    [FIX]: "export const UserController = {};\n",
+    "controllers/order.controller.ts": "export const OrderController = {};\n",
+    "controllers/unlisted.ts": "export const x = 1;\n",
+    "billing/a.ts": "export const x = 1;\n",
+  };
+
+  it("counts a fix in the file the index re-exports, and no other", async () => {
+    const { related } = await relatedAt(FILES, [
+      FIX,
+      "controllers/order.controller.ts",
+      "controllers/unlisted.ts",
+      "billing/a.ts",
+    ]);
+    expect(related).toEqual([FIX]);
+  });
+
+  it("relates them the other way too, as a direct import does", async () => {
+    const { related } = await relatedAt(FILES, ["routes/user.routes.ts"], { path: FIX });
+    expect(related).toEqual(["routes/user.routes.ts"]);
+  });
+
+  it("doesn't follow an index that the index re-exports", async () => {
+    const files = {
+      ...FILES,
+      "controllers/index.ts": 'export * from "./users";\n',
+      "controllers/users/index.ts": 'export * from "./deep";\n',
+      "controllers/users/deep.ts": "export const UserController = {};\n",
+    };
+    expect(
+      (await relatedAt(files, ["controllers/users/index.ts", "controllers/users/deep.ts"])).related,
+    ).toEqual(["controllers/users/index.ts"]);
+  });
+
+  it("takes `controllers.ts` over `controllers/index.ts`", async () => {
+    const files = { ...FILES, "controllers.ts": "export const UserController = {};\n" };
+    expect((await relatedAt(files, [FIX])).related).toBeUndefined();
+  });
+
+  it("relates nothing more when the index is missing, unreadable or too large", async () => {
+    const { "controllers/index.ts": index, ...missing } = FILES;
+    expect((await relatedAt(missing, [FIX])).related).toBeUndefined();
+    expect(
+      (await relatedAt(FILES, [FIX], { unreadable: ["controllers/index.ts"] })).related,
+    ).toBeUndefined();
+    const large = { ...FILES, "controllers/index.ts": index + " ".repeat(256 * 1024) };
+    const { related, reads } = await relatedAt(large, [FIX]);
+    expect(related).toBeUndefined();
+    expect(reads).not.toContain("controllers/index.ts");
+    // The index itself still counts, as any imported file does.
+    expect((await relatedAt(large, ["controllers/index.ts"])).related).toEqual([
+      "controllers/index.ts",
+    ]);
+  });
+
+  it("stops at the most index files it reads", async () => {
+    const others = Array.from({ length: MAX_INDEX_FILES }, (_, i) => `lib${i}`);
+    const withOthers = (count: number) => ({
+      ...FILES,
+      ...Object.fromEntries(others.map((dir) => [`${dir}/index.ts`, 'export * from "./x";\n'])),
+      "routes/user.routes.ts":
+        others
+          .slice(0, count)
+          .map((dir) => `import { a } from "../${dir}";\n`)
+          .join("") + ROUTES,
+    });
+    expect((await relatedAt(withOthers(MAX_INDEX_FILES - 1), [FIX])).related).toEqual([FIX]);
+    const { related, reads } = await relatedAt(withOthers(MAX_INDEX_FILES), [FIX]);
+    expect(related).toBeUndefined();
+    expect(reads.filter((path) => path.endsWith("/index.ts"))).toHaveLength(MAX_INDEX_FILES);
   });
 });
 

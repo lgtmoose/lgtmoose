@@ -117,11 +117,11 @@ const INTEGRITY = /\b(integrity|checksum|shasum|resolution|sha(?:1|256|384|512)-
 /** A checksum token on a line, removed before looking for versions (go.sum holds both). */
 const CHECKSUM_TOKEN =
   /\b(?:h1:|sha(?:1|256|384|512)[-:=]|10c0\/)[A-Za-z0-9+/=_.-]+|\b(?:integrity|checksum|shasum)\b["':=\s]+[A-Za-z0-9+/=_.-]+/gi;
-/** A uv.lock package's version, which needn't be semver-like, and one of its files' checksum. */
-const UV_VERSION = /^version = "([^"]*)"/;
-const UV_HASH = /\bhash = "(\w+):(\w+)"/;
-/** The file's name: all of a `filename`, or the end of a `url` or `path`. */
-const UV_FILE = /\b(?:url|filename|path) = "(?:[^"?#]*\/)?([^"?#/]+)/;
+/** In `PYTHON_LOCKS`, a package's version, which needn't be semver-like, and a file's checksum. */
+const TOML_VERSION = /^version = "([^"]*)"/;
+const FILE_HASH = /\bhash = "(\w+):(\w+)"/;
+/** The file's name: all of a `file` or `filename`, or the end of a `url` or `path`. */
+const FILE_NAME = /\b(?:url|file|filename|path) = "(?:[^"?#]*\/)?([^"?#/]+)/;
 /** A semver-like version, with any pre-release and build parts (not a following `.tgz`). */
 const VERSION = /\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z.-]+)?/g;
 
@@ -142,6 +142,13 @@ interface DownloadUrl {
   github: string | undefined;
   /** The uv.lock package it belongs to, which has an address for each of its files. */
   entry: string | undefined;
+}
+
+/** Lockfiles that list a package's files, each with its name and `hash = "sha256:…"`. */
+const PYTHON_LOCKS = ["uv.lock", "poetry.lock", "pdm.lock"];
+
+function isPythonLock(path: string): boolean {
+  return PYTHON_LOCKS.some((name) => isNamed(path, name));
 }
 
 function isNamed(path: string, name: string): boolean {
@@ -369,14 +376,18 @@ function lineVersion(text: string): string | undefined {
 }
 
 /**
- * The checksum on a line, and what it is of: the rest of the line, or in uv.lock the file's name
- * and the kind of checksum. uv adds and drops a version's files, and an index can move them.
+ * The checksum on a line, and what it is of: the rest of the line, or in `PYTHON_LOCKS` the file's
+ * name and the kind of checksum. These add and drop a version's files, and an index can move them.
+ * Older poetry.lock and pdm.lock files list them away from the version, so there the file's name
+ * must hold one (`a-1.0.tar.gz`): `main.zip` may be of another version.
  */
 function checksumOf(path: string, text: string): { of: string; value: string } | undefined {
-  if (isNamed(path, "uv.lock")) {
-    const [, kind, value] = UV_HASH.exec(text) ?? [];
-    const file = UV_FILE.exec(text)?.[1];
-    return value === undefined || file === undefined ? undefined : { of: `${kind} ${file}`, value };
+  if (isPythonLock(path)) {
+    const [, kind, value] = FILE_HASH.exec(text) ?? [];
+    const file = FILE_NAME.exec(text)?.[1];
+    if (value === undefined || file === undefined) return undefined;
+    if (!isNamed(path, "uv.lock") && !/-\d/.test(file)) return undefined;
+    return { of: `${kind} ${file}`, value };
   }
   if (!INTEGRITY.test(text)) return undefined;
   return { of: text.replace(CHECKSUM_TOKEN, " ").trim(), value: text.trim() };
@@ -395,9 +406,7 @@ function sameVersionChecksums(path: string, hunk: Hunk): string[] {
   const now = { name: "", version: "" };
   for (const line of hunk.lines) {
     const sides = { add: [now], del: [old], context: [old, now] }[line.kind];
-    const version = isNamed(path, "uv.lock")
-      ? UV_VERSION.exec(line.text)?.[1]
-      : lineVersion(line.text);
+    const version = isPythonLock(path) ? TOML_VERSION.exec(line.text)?.[1] : lineVersion(line.text);
     const name = PACKAGE_LINE.test(line.text) ? line.text.trim() : undefined;
     for (const side of sides) {
       if (name !== undefined) side.name = name;
