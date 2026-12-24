@@ -211,7 +211,7 @@ describe("createSlackPoster", () => {
     }
 
     it("sends it again after a timeout, a network error or an error at Slack", async () => {
-      for (const code of ["timeout", "network", "http_503", "internal_error"]) {
+      for (const code of ["timeout", "network", "http_503", "internal_error", "update_failed"]) {
         const { poster, tries, clock } = failing([code]);
         await poster.update("C1", "5.0", noticeReply("answer"));
         expect(tries()).toBe(2);

@@ -157,11 +157,13 @@ export function createSlackPoster(call: SlackCall, options: SlackPosterOptions =
   };
 }
 
-/** Slack's own error codes for a failure on its side. */
+/** Slack's own error codes for a failure on its side, or of a request cut on the way. */
 const SLACK_OUTAGES: ReadonlySet<string> = new Set([
   "fatal_error",
   "internal_error",
+  "request_timeout",
   "service_unavailable",
+  "update_failed",
 ]);
 
 /** Whether the request failed on the way or at Slack, rather than being refused. */
