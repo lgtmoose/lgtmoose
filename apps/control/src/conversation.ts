@@ -1172,7 +1172,7 @@ async function declineCommand(context: Context, command: DeclineCommand): Promis
   }
   if (other !== undefined) {
     return refused(
-      `more than one app has a finding for \`${id}\`. Name the app too: \`@${context.slug} decline <app>/${scenario} <reason>\`.`,
+      `more than one app has a finding for \`${id}\`. Name the app too: \`@${context.slug} decline <app>/${scenario} <reason>\`. One from before the repository had \`verify.apps\` has no app name: decline it from the dashboard or with \`lgtmoose findings ack\`.`,
     );
   }
   if (finding.status !== "open" && finding.status !== "outdated") {
@@ -1212,7 +1212,7 @@ async function declineCommand(context: Context, command: DeclineCommand): Promis
       reply: `Declined \`${id}\`. If it blocked the merge, the decision on this commit stays as it is until the next review: \`@${context.slug} full review\` asks for one.`,
     };
   }
-  if (status === 400) return refused("the reason must be 1 to 2,000 characters of text.");
+  if (reason.length > 2_000) return refused("the reason must be 1 to 2,000 characters of text.");
   const { error } = JSON.parse(body) as { error: string };
   return refused(`${error.replace(/[.]$/, "")}.`);
 }

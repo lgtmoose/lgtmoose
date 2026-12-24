@@ -276,7 +276,7 @@ Comment on the pull request, at the start of a line, with the scenario's ID from
 @lgtmoose decline checkout-flow The test shop has no stock
 ```
 
-With `verify.apps`, put the app first: `decline web/checkout-flow …`. The app can be left out while only one app has a finding with that ID.
+With `verify.apps`, put the app first: `decline web/checkout-flow …`. The app can be left out while only one app has a finding with that ID. A finding from before the repository had `verify.apps` has no app name: once an app has a finding with the same ID, decline the older one from the dashboard or with `lgtmoose findings ack`.
 
 - **Who may.** The dashboard's rules apply: write access, and the pull request's author can decline a blocking finding only when [`decline.blocking_by`](commands.md#who-may-clear-a-finding-that-holds-the-merge) lets them. Unlike the dashboard, it doesn't ask whether the person is a member of the organization, as other commands don't. When GitHub can't say what someone may do, it's refused.
 - **Edited comments are refused,** since GitHub doesn't say who edited them. Post a new one.

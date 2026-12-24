@@ -114,6 +114,8 @@ interface Options {
   comment?: Partial<CommentInfo>;
   kind?: "comment" | "review_comment" | "review";
   shadow?: boolean;
+  /** Runs after the checks and before the decline is stored. */
+  meanwhile?: () => Promise<void>;
 }
 
 /** Runs the comment `body` by `login`, and gives the reply and what was asked and logged. */
@@ -132,6 +134,7 @@ async function say(login: string, body: string, options: Options = {}) {
     edited: false,
     ...options.comment,
   };
+  const store = drizzleDashboardStore(db, { live: options.shadow !== true });
   const deps: ConversationDeps = {
     github: async () => ({
       slug: async () => "moose",
@@ -166,7 +169,13 @@ async function say(login: string, body: string, options: Options = {}) {
     }),
     store: drizzleConversationStore(db),
     answers: {
-      store: drizzleDashboardStore(db, { live: options.shadow !== true }),
+      store: {
+        ...store,
+        declineFinding: async (...args) => {
+          await options.meanwhile?.();
+          return store.declineFinding(...args);
+        },
+      },
       log,
       now: () => new Date(),
     },
@@ -349,6 +358,7 @@ describe("decline: which finding", () => {
     const both = await say("maint", DECLINE);
     expect(both.reply).toContain("more than one app");
     expect(both.reply).toContain("`@moose decline <app>/checkout <reason>`");
+    expect(both.reply).toContain("`lgtmoose findings ack`");
     expect((await say("maint", "@lgtmoose decline admin/checkout flaky")).reply).toContain(
       "has the scenario ID `admin/checkout`",
     );
@@ -417,13 +427,11 @@ describe("decline: later runs and the decision", () => {
 
   it("refuses the author when a run makes it blocking while they decline", async () => {
     await verifyRun({ checkout: "fail" }, { blocking: false });
-    const read = drizzleDashboardStore(db);
-    const [row] = await db.select().from(findings);
-    // The dashboard's check read should_fix; the run then raised it as blocking.
-    await verifyRun({ checkout: "fail" }, { blocking: true });
-    await expect(read.declineFinding(row?.id ?? "", "dev", "flaky", false)).rejects.toThrow(
-      "can't decline a blocking",
-    );
+    // The checks read should_fix; the run then raised it as blocking.
+    const f = await say("dev", DECLINE, {
+      meanwhile: () => verifyRun({ checkout: "fail" }, { blocking: true }),
+    });
+    expect(f.reply).toContain("can't decline a blocking");
     expect(await checkout()).toBe("open");
   });
 
