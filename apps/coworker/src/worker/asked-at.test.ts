@@ -26,7 +26,7 @@ const thread: ThreadReader = {
 
 /** With no names but the asker's. */
 const withAsked = (reader: ThreadReader, askerOf: Parameters<typeof withNames>[1]) =>
-  withNames(reader, askerOf, async () => undefined);
+  withNames(reader, askerOf, { botUserId: "UBOT", nameOf: async () => undefined });
 
 describe("withAsked (NIC-2229)", () => {
   it("ends the last message with when it was asked, in the asker's time zone", async () => {
@@ -95,7 +95,10 @@ describe("withAsked (NIC-2229)", () => {
       const reader: ThreadReader = {
         read: async () => contents.map((content) => ({ role: "user" as const, content })),
       };
-      const messages = await withNames(reader, async () => ({ name: "Ana" }), nameOf).read(job);
+      const messages = await withNames(reader, async () => ({ name: "Ana" }), {
+        botUserId: "UBOT",
+        nameOf,
+      }).read(job);
       const content = messages.at(-1)?.content;
       return typeof content === "string" ? content.split("Z).")[1] : undefined;
     };
@@ -115,7 +118,7 @@ describe("withAsked (NIC-2229)", () => {
     it(`names at most ${String(MAX_NAMED)}`, async () => {
       const ids = Array.from({ length: MAX_NAMED + 5 }, (_, index) => `<@U10${String(index)}>`);
       const asked: string[] = [];
-      await note([ids.join(" ")], async (id) => {
+      await note([`<@U1>: ${ids.join(" ")} <@UBOT>?`], async (id) => {
         asked.push(id);
         return id;
       });

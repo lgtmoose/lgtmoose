@@ -54,16 +54,26 @@ function quoted(name: string | undefined): string {
   return plain === "" ? "" : `"${plain}"`;
 }
 
+/** How `withAsked` names the others in a thread. */
+export interface ThreadPeople {
+  /** The coworker's own bot user, which every mention of it holds. */
+  readonly botUserId: string;
+  /** The name Slack shows for a user. */
+  readonly nameOf: (userId: string) => Promise<string | undefined>;
+}
+
 /** ` <@U2> is "Ben".` for each person the messages mention or quote, but the asker (NIC-2381). */
 async function others(
   messages: Awaited<ReturnType<ThreadReader["read"]>>,
   asker: string,
-  nameOf: (userId: string) => Promise<string | undefined>,
+  { botUserId, nameOf }: ThreadPeople,
 ): Promise<string> {
   const ids = messages.flatMap(({ content }) =>
     typeof content === "string" ? Array.from(content.matchAll(MENTION), ([, id = ""]) => id) : [],
   );
-  const latest = [...new Set(ids.toReversed())].filter((id) => id !== asker).slice(0, MAX_NAMED);
+  const latest = [...new Set(ids.toReversed())]
+    .filter((id) => id !== asker && id !== botUserId)
+    .slice(0, MAX_NAMED);
   const named = await Promise.all(
     latest.map(async (id) => {
       const name = quoted(await nameOf(id).catch(() => undefined));
@@ -78,13 +88,13 @@ async function others(
  * issues" (NIC-2285) and "today" (NIC-2229) mean. `askerOf` gives the asker's name, left out when
  * there is none, and the zone for `askedAt`: UTC when it gives none or one that isn't known, or
  * the lookup fails. The same instant follows in UTC, for a tool that takes one. Then it names the
- * others in the thread, whom Slack gives by id alone, with `nameOf` (NIC-2381): tools look people up
+ * others in the thread, whom Slack gives by id alone, with `people` (NIC-2381): tools look people up
  * by name.
  */
 export function withAsked(
   reader: ThreadReader,
   askerOf: (job: TurnJob) => Promise<Asker>,
-  nameOf: (userId: string) => Promise<string | undefined>,
+  people: ThreadPeople,
 ): ThreadReader {
   return {
     async read(job) {
@@ -93,7 +103,7 @@ export function withAsked(
       if (last === undefined || typeof last.content !== "string") return messages;
       const [{ timeZone: zone = "UTC", name }, named] = await Promise.all([
         askerOf(job).catch((): Asker => ({})),
-        others(messages, job.userId, nameOf),
+        others(messages, job.userId, people),
       ]);
       const asker = quoted(name);
       const by = asker === "" ? "" : ` by ${asker} on`;

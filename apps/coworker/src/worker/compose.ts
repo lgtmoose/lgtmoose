@@ -338,7 +338,11 @@ export function composeWorker(
         const routine = await routineStore.get(job.platform, job.workspaceId, id);
         return { name: user?.name, timeZone: routine?.timeZone };
       },
-      async (userId) => (await users.get(userId))?.name,
+      {
+        botUserId: settings.slack.botUserId,
+        // From the account list where it has them, which leaves `users.info` for the checks.
+        nameOf: async (userId) => (await users.members.get(userId))?.name,
+      },
     );
   const turnDeps: TurnDeps = {
     paused: async () => (await pause.state()) !== undefined,
