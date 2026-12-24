@@ -280,6 +280,8 @@ describe("reviewDiff: incremental review", { timeout: 30_000 }, () => {
     });
     expect(diff.files.map((f) => f.path)).toEqual(["shared.txt"]);
     expect(diff.files[0]?.changedSinceLastReview).toEqual([20]);
+    // The last review read neither the PR's new line nor main's (NIC-2365).
+    expect(diff.files[0]?.notAsLastReviewed).toEqual([20, 38]);
     // main's line 38 isn't in the PR diff at all.
     const added = diff.files[0]?.hunks.flatMap((h) =>
       h.lines.filter((l) => l.kind === "add").map((l) => l.text),

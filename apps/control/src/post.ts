@@ -2750,6 +2750,7 @@ async function postRun(
               ],
             }),
         ...(shadowRetired.length > 0 ? { shadowRetired } : {}),
+        fixedComments: prepared.comments.filter((comment) => !reviewed.comments.includes(comment)),
         ...(handle === undefined ? {} : { commandHandle: handle }),
         ...(usage.length === 0 ? {} : { usage }),
         earlier: open.map(withoutId),
