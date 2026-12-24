@@ -323,6 +323,7 @@ describe("a person's export and forget (NIC-1698)", () => {
         text: forgetText("U0ANA", {
           personRemoved: true,
           otherEntries: [],
+          otherAccounts: [],
           toolCallsDeleted: 0,
           spendRowsBlanked: 0,
           privacyNoticeDeleted: false,
@@ -368,6 +369,7 @@ describe("a person's export and forget (NIC-1698)", () => {
           {
             personRemoved: false,
             otherEntries: [],
+            otherAccounts: [],
             toolCallsDeleted: 0,
             spendRowsBlanked: 2,
             privacyNoticeDeleted: true,
@@ -395,6 +397,7 @@ describe("a person's export and forget (NIC-1698)", () => {
         {
           personRemoved: false,
           otherEntries: [],
+          otherAccounts: [],
           toolCallsDeleted: 0,
           spendRowsBlanked: 2,
           privacyNoticeDeleted: true,
@@ -417,6 +420,7 @@ describe("a person's export and forget (NIC-1698)", () => {
         {
           personRemoved: false,
           otherEntries: [],
+          otherAccounts: [],
           toolCallsDeleted: 0,
           spendRowsBlanked: 0,
           privacyNoticeDeleted: false,
@@ -445,6 +449,7 @@ describe("a person's export and forget (NIC-1698)", () => {
     const kept = {
       personRemoved: false,
       otherEntries: [],
+      otherAccounts: [],
       toolCallsDeleted: 1,
       spendRowsBlanked: 0,
       privacyNoticeDeleted: false,
@@ -567,6 +572,7 @@ describe("a person's export and forget (NIC-1698)", () => {
     const text = forgetText("U0ANA", {
       personRemoved: false,
       otherEntries: [],
+      otherAccounts: [],
       toolCallsDeleted: 1,
       spendRowsBlanked: 2,
       privacyNoticeDeleted: true,
@@ -581,6 +587,7 @@ describe("a person's export and forget (NIC-1698)", () => {
         {
           personRemoved: false,
           otherEntries: [],
+          otherAccounts: [],
           toolCallsDeleted: 0,
           spendRowsBlanked: 0,
           privacyNoticeDeleted: false,
@@ -599,6 +606,7 @@ describe("a person's export and forget (NIC-1698)", () => {
         {
           personRemoved: false,
           otherEntries: [],
+          otherAccounts: [],
           toolCallsDeleted: 1,
           spendRowsBlanked: 0,
           privacyNoticeDeleted: false,
@@ -622,6 +630,7 @@ describe("a person's export and forget (NIC-1698)", () => {
     const result = {
       personRemoved: true,
       otherEntries: ["ana@old.example.com"],
+      otherAccounts: [],
       toolCallsDeleted: 0,
       spendRowsBlanked: 0,
       privacyNoticeDeleted: false,
@@ -637,8 +646,15 @@ describe("a person's export and forget (NIC-1698)", () => {
     expect(forgetText("U0ANA", { ...result, otherEntries: [] })).toContain(
       "if their email changed, an entry under an earlier one may still be there",
     );
-    expect(exportCaveat({ person: null, otherEntries: [] })).toContain(
+    expect(exportCaveat({ person: null, otherEntries: [], otherAccounts: [] })).toContain(
       "I couldn't find a people-list entry for them by a confirmed email, so theirs",
+    );
+    // Accounts that used the same entry (NIC-2281).
+    expect(forgetText("U0ANA", { ...result, otherAccounts: ["U0JAN"] })).toContain(
+      "• <@U0JAN> used their people-list entry too. I left those accounts' held writes",
+    );
+    expect(exportCaveat({ person: null, otherEntries: [], otherAccounts: ["U0JAN"] })).toContain(
+      "The accounts in `otherAccounts` used their people-list entry too",
     );
   });
 
@@ -646,6 +662,7 @@ describe("a person's export and forget (NIC-1698)", () => {
     const nothing = {
       personRemoved: false,
       otherEntries: [],
+      otherAccounts: [],
       toolCallsDeleted: 0,
       spendRowsBlanked: 0,
       privacyNoticeDeleted: false,
@@ -670,6 +687,7 @@ describe("a person's export and forget (NIC-1698)", () => {
     const nothing = {
       personRemoved: false,
       otherEntries: [],
+      otherAccounts: [],
       toolCallsDeleted: 0,
       spendRowsBlanked: 0,
       privacyNoticeDeleted: false,
@@ -691,6 +709,7 @@ describe("a person's export and forget (NIC-1698)", () => {
     const nothing = {
       personRemoved: false,
       otherEntries: [],
+      otherAccounts: [],
       toolCallsDeleted: 0,
       spendRowsBlanked: 0,
       privacyNoticeDeleted: false,

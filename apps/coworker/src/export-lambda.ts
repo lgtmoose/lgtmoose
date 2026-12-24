@@ -322,7 +322,17 @@ async function personJob(
 }
 
 /** What an export may lack, as people-list entries are found by today's email (NIC-2263). */
-export function exportCaveat(record: Pick<PersonRecord, "person" | "otherEntries">): string {
+export function exportCaveat(
+  record: Pick<PersonRecord, "person" | "otherEntries" | "otherAccounts">,
+): string {
+  const accounts =
+    record.otherAccounts.length === 0
+      ? ""
+      : " The accounts in `otherAccounts` used their people-list entry too, so some tool calls here may be those accounts', and any held writes of those accounts are left out: export them on their own if they are the same person's.";
+  return `${entryCaveat(record)}${accounts}`;
+}
+
+function entryCaveat(record: Pick<PersonRecord, "person" | "otherEntries">): string {
   if (record.otherEntries.length > 0) {
     return "Their Slack account also used the people-list entries in `otherEntries`, which may be a colleague's now. Tool calls under those may be missing.";
   }
@@ -375,6 +385,11 @@ export function forgetText(
     otherLine =
       "• if their email changed, an entry under an earlier one may still be there: check `/coworker people list`;";
   }
+  // A colleague who had the email before, or the same person's earlier account: only the admin can tell.
+  const accountsLine =
+    result.otherAccounts.length === 0
+      ? undefined
+      : `• ${result.otherAccounts.map((id) => `<@${id}>`).join(", ")} used their people-list entry too. I left those accounts' held writes and recent tool calls: if one is the same person, forget it too, with \`/coworker forget <user id>\`;`;
   const matched =
     result.otherEntries.length > 0 ||
     result.toolCallsDeleted > 0 ||
@@ -396,6 +411,7 @@ export function forgetText(
     byIdAlone ? `I've forgotten user id ${subject}:` : `I've forgotten <@${subject}>:`,
     peopleLine,
     ...(otherLine === undefined ? [] : [otherLine]),
+    ...(accountsLine === undefined ? [] : [accountsLine]),
     `• deleted ${plural(result.toolCallsDeleted, "tool call")} from the audit log;`,
     `• blanked their user id on ${plural(result.spendRowsBlanked, "spend row")} (the cost stays in the totals);`,
     result.privacyNoticeDeleted
