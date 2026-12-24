@@ -665,8 +665,21 @@ export const plannedScenariosByAppSchema = z
 export type PlannedScenariosByApp = z.infer<typeof plannedScenariosByAppSchema>;
 
 /**
+ * `value` with every NUL and lone surrogate in its strings replaced by U+FFFD, since Postgres
+ * can't store them (NIC-2374). One character for one, so text stays within its schema's limits.
+ * Other control characters stay: a finding's evidence may quote code that has them.
+ */
+function storable(value: unknown): unknown {
+  if (typeof value === "string") return value.replaceAll("\0", "\ufffd").toWellFormed();
+  if (Array.isArray(value)) return value.map(storable);
+  if (typeof value !== "object" || value === null) return value;
+  return Object.fromEntries(Object.entries(value).map(([key, field]) => [key, storable(field)]));
+}
+
+/**
  * What a sandbox task returns. The post step validates it again: the sandbox ran a model on PR
- * content, so its output is untrusted like any model output.
+ * content, so its output is untrusted like any model output. Every model's text reaches the
+ * database through here, so it's made `storable` here.
  */
 export const batchOutputSchema = z
   .object({
@@ -753,7 +766,8 @@ export const batchOutputSchema = z
   })
   .refine((output) => output.scenarios === undefined || output.plan !== undefined, {
     message: "only a batch with a plan has scenarios",
-  });
+  })
+  .transform((output) => storable(output) as typeof output);
 
 export type BatchOutput = z.infer<typeof batchOutputSchema>;
 

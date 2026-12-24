@@ -494,6 +494,11 @@ function memoryFindings(
       );
     },
     async saveFindings(_pr, runId, headSha, posted) {
+      // Postgres refuses a NUL in `text` (run-store.test.ts), so this does too.
+      const texts = posted.flatMap(({ finding }) => [finding.path, finding.title, finding.body]);
+      if (texts.some((text) => text.includes("\u0000"))) {
+        throw new Error('invalid byte sequence for encoding "UTF8": 0x00');
+      }
       for (const { finding, fingerprint, githubCommentId, basePath, alsoAt } of posted) {
         const row: StoredFinding = {
           id: `f${rows.length}`,
@@ -1703,6 +1708,32 @@ describe("waiting for CI (NIC-1078)", () => {
     expect(
       await prepare(h.deps, { ...asked, actor: "lead" }, `${EXECUTION}:asked`, SETTINGS),
     ).toMatchObject({ superseded: false });
+  });
+});
+
+describe("a finding with a character Postgres can't store (NIC-2374)", () => {
+  it("is stored without it, and the check run, summary and label are written", async () => {
+    const h = harness();
+    await prepare(h.deps, JOB, EXECUTION, SETTINGS);
+    const findings = [
+      finding({ title: "Loop skips \u0000 the last item", body: "Bad \ud83d end." }),
+    ];
+    h.objects.set(runKeys(RUN_ID).batchOutput(0), JSON.stringify(output({ findings })));
+
+    const result = await post(h.deps, RUN_ID, { attempt: { id: "a1", taskArn: undefined } });
+
+    expect(result).toMatchObject({ posted: true, event: "REQUEST_CHANGES" });
+    // The review goes out first; each of the rest comes after the findings are saved.
+    expect(JSON.parse(h.objects.get(runKeys(RUN_ID).posted) ?? "{}")).toMatchObject({
+      review: true,
+      findings: true,
+      checkRun: true,
+      summary: true,
+      label: true,
+    });
+    expect(h.findings.rows).toMatchObject([
+      { title: "Loop skips \ufffd the last item", body: "Bad \ufffd end." },
+    ]);
   });
 });
 

@@ -54,6 +54,40 @@ describe("batchOutputSchema", () => {
     expect(batchOutputSchema.safeParse({ ...base, findings: [], error: "x" }).success).toBe(false);
   });
 
+  it("replaces what Postgres can't store in any output's text, and nothing else (NIC-2374)", () => {
+    const parse = (output: object) =>
+      batchOutputSchema.parse({ version: 1, index: 0, transcriptKeys: [], ...output });
+    const raised = {
+      rule_category: "correctness",
+      severity: "nit",
+      path: "src/a.ts",
+      line: 1,
+      side: "RIGHT",
+      // At the title's limit: replacing one character with one keeps it valid when read again.
+      title: `\u0000${"x".repeat(199)}`,
+      body: "Half \ud83d of \u{1f600}.",
+      evidence: 'if (a === "\f\u001b") {\t\r\n',
+    };
+    const once = parse({ findings: [raised], notes: ["a\u0000b"] });
+    expect(once.findings).toEqual([
+      { ...raised, title: `\ufffd${"x".repeat(199)}`, body: "Half \ufffd of \u{1f600}." },
+    ]);
+    expect(once.notes).toEqual(["a\ufffdb"]);
+    expect(parse(once)).toEqual(once);
+
+    const bad = "a\u0000\udc00b";
+    const good = "a\ufffd\ufffdb";
+    const verdict = { id: "f1", confirmed: true, reason: bad };
+    expect(parse({ verdicts: [verdict] }).verdicts).toMatchObject([{ reason: good }]);
+    expect(parse({ judgement: { kind: "question", text: bad } }).judgement?.text).toBe(good);
+    expect(parse({ error: bad }).error).toBe(good);
+    const walkthrough = { summary: bad, groups: [{ area: bad, files: [bad], change: bad }] };
+    expect(parse({ walkthrough }).walkthrough).toMatchObject({
+      summary: good,
+      groups: [{ area: good, files: [good], change: good }],
+    });
+  });
+
   it("takes a reply judge's judgement instead, and only a valid one", () => {
     const base = { version: 1, index: 3, transcriptKeys: [] };
     expect(
