@@ -32,6 +32,11 @@ export interface WakeDeps {
    * that is logged and the wake-up asks to come back, so the message wakes a worker again.
    */
   readonly actions?: () => Promise<void>;
+  /**
+   * Resolves once the notices that a look for turns still sends are out (NIC-2321). Awaited when
+   * time runs short, since Lambda freezes a worker that returned. Must not throw.
+   */
+  readonly settled?: () => Promise<void>;
 }
 
 /**
@@ -73,7 +78,9 @@ export async function wakeWorker(deps: WakeDeps): Promise<WakeResult> {
       // A wake-up that drained nothing never sends another: a worker whose timeout is too short
       // would otherwise wake itself in a loop. Its message comes back instead.
       if (!drained || deps.wakeAgain === undefined) return "again";
-      return (await wakeAnother(deps)) ? result : "again";
+      const woken = await wakeAnother(deps);
+      await deps.settled?.();
+      return woken ? result : "again";
     }
     drained = true;
     const outcomes = await drainTurns(deps.leases, deps.run, deps.drive, async () => {

@@ -221,16 +221,20 @@ function postedSince(
 
 /** Whether it has the stop button, which the coworker's message has until its answer is whole. */
 function isBeingWritten(message: SlackMessage): boolean {
+  return stopTarget(message) !== undefined;
+}
+
+/** The `messageId` of the question a message's stop button stops, or undefined without one. */
+export function stopTarget(message: { readonly blocks?: unknown }): unknown {
   const blocks: unknown[] = Array.isArray(message.blocks) ? message.blocks : [];
-  return blocks.some((block) => {
+  for (const block of blocks) {
     const elements = (block as { elements?: unknown } | null)?.elements;
-    return (
-      Array.isArray(elements) &&
-      elements.some(
-        (element) => (element as { action_id?: unknown } | null)?.action_id === STOP_ACTION_ID,
-      )
-    );
-  });
+    for (const element of Array.isArray(elements) ? (elements as unknown[]) : []) {
+      const { action_id: id, value } = (element ?? {}) as { action_id?: unknown; value?: unknown };
+      if (id === STOP_ACTION_ID) return value ?? null;
+    }
+  }
+  return undefined;
 }
 
 function isOtherApp(message: SlackMessage, botUserId: string): boolean {

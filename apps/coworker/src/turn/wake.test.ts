@@ -110,6 +110,21 @@ describe("wakeWorker", () => {
     expect(log).toEqual(["schedule", "finish a", "schedule", "actions"]);
   });
 
+  it("waits for the last notices when time runs short (NIC-2321)", async () => {
+    const { leases, run, log } = queue([["a"], ["b"]]);
+    let left = 2000;
+    await wakeWorker({
+      leases,
+      run,
+      drive: DRIVE,
+      remainingMs: () => (left -= 1000),
+      minRemainingMs: 1000,
+      wakeAgain: async () => void log.push("wake"),
+      settled: async () => void log.push("settled"),
+    });
+    expect(log).toEqual(["schedule", "finish a", "wake", "settled"]);
+  });
+
   it("runs no approved writes when time runs short, so they never take a turn's time", async () => {
     const { leases, run, log } = queue([["a"], ["b"]]);
     let left = 2000;
