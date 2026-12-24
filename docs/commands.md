@@ -162,11 +162,14 @@ Changing a PR's base branch can change its diff while its commit stays the same.
 
 If the webhook was missed, the reconciler starts the same review, for a PR updated within `reconcileLookbackHours`, and so does `@lgtmoose review`.
 
+On a paused PR (`@lgtmoose pause`) the bases are compared too, but no code is reviewed. If the diff changed, the check doesn't pass (neutral with `gate.check_run: optional`): it says that the base changed while reviews are paused, and names `@lgtmoose full review`, which reviews it now. `@lgtmoose resume` on a reviewed commit compares the bases as a reopen does, so a changed diff is then reviewed as after a push. If the diff is the same, or the base is changed back, the earlier result stands.
+
 It follows `on_push`, `auto_pause_after`, the review label, `wait_for_checks` and the spend caps as a push does, and a review someone asked for that it stops is carried on. It differs from a push in three ways: it isn't debounced, a base changed by a bot counts, and it starts nothing on a commit with no review yet. The bases are also compared when a reviewed commit's PR is marked ready or reopened, and when a push goes back to that commit, so a change made while the PR was a draft, closed or on another commit is reviewed then. A change of the title or description alone starts nothing, and neither does a push to the base branch.
 
 Not covered:
 
-- a paused PR: as with a push, nothing starts, and the commit's earlier result stays, a passing check included. `@lgtmoose resume` starts nothing by itself. The reconciler's next run reviews it, as after a missed webhook and with the same two exceptions (below), and so does `@lgtmoose review`;
+- a paused PR whose commit's first review is still running when the base changes: that review goes on, and its result can be for the diff from before. The reconciler's next run then compares the bases, as after a missed webhook and with the same two exceptions (below), and so does `@lgtmoose resume`;
+- `@lgtmoose resume` while the run that compares a paused PR's bases is still going (a few seconds): the change can stay waiting. Comment `@lgtmoose full review`;
 - a PR labelled `skip-lgtmoose` when its base changed: taking the label off starts nothing by itself. The reconciler's next run reviews it, as after a missed webhook and with the same two exceptions (below), and so does `@lgtmoose review`;
 - adding the review label once a changed diff waits for its trigger: on a commit that was reviewed, it starts nothing. Comment `@lgtmoose review`;
 - a run that waited in the priority queue and fails before it's recorded, even on an unchanged diff: the check stays not passing until the next push or `@lgtmoose full review`. After a job other than a base change's, a queued run that finds the diff the same also brings the earlier result back;

@@ -79,6 +79,8 @@ function fakeDeps(
     othersCounted?: boolean;
     /** The reviewed base (`reviewedBase`), and the merge base each base gives; left out, no method. */
     bases?: { reviewed?: string; mergeBases?: Record<string, string> };
+    draft?: boolean;
+    labels?: string[];
     shadow?: boolean;
     /** The submitted review is gone (its fetch 404s). */
     reviewGone?: boolean;
@@ -132,6 +134,8 @@ function fakeDeps(
           defaultBranch: "main",
           author: options.pullAuthor ?? "author",
           open: options.open ?? true,
+          ...(options.draft === undefined ? {} : { draft: options.draft }),
+          ...(options.labels === undefined ? {} : { labels: options.labels }),
         }),
         ...(options.bases === undefined
           ? {}
@@ -970,6 +974,32 @@ describe("handleConversation", () => {
     expect(await handleConversation(maint.deps, job())).toMatchObject({ ok: true, replied: false });
     expect(maint.paused.get("acme/shop#12")).toBeUndefined();
     expect(maint.paused.has("acme/shop#12")).toBe(true);
+  });
+
+  it("has the base of a reviewed head compared after `resume`, as a reopen does (NIC-2373)", async () => {
+    type Options = NonNullable<Parameters<typeof fakeDeps>[1]>;
+    const resume = async (options: Options, said = "resume") => {
+      const f = fakeDeps(from("maint", `@lgtmoose ${said}`), {
+        permissions: { maint: "write" },
+        ...options,
+      });
+      await handleConversation(f.deps, job());
+      return f.queued;
+    };
+    const [queued, ...more] = await resume({ reviewed: true });
+    expect(more).toEqual([]);
+    expect(queued).toMatchObject({ kind: "pr_opened", headSha: HEAD, eventAt: job().eventAt });
+    // An automatic review: nobody asked for it.
+    expect(queued).not.toHaveProperty("requested");
+    const none: Options[] = [
+      { reviewed: false },
+      { reviewed: true, draft: true },
+      { reviewed: true, open: false },
+      { reviewed: true, labels: ["skip-lgtmoose"] },
+      { reviewed: true, permissions: { maint: "read" } },
+    ];
+    for (const options of none) expect(await resume(options)).toEqual([]);
+    expect(await resume({ reviewed: true }, "pause")).toEqual([]);
   });
 
   it("learns from a writer at once, and keeps a reader's learning pending", async () => {

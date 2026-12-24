@@ -74,6 +74,7 @@ const reviewReply = z.object({
 });
 const pullReply = z.object({
   state: z.string(),
+  draft: z.boolean().optional(),
   head: z.object({
     sha: z.string(),
     // Null when a fork's repository was deleted.
@@ -196,6 +197,7 @@ export function githubConversation(
           : { defaultBranch: reply.base.repo.default_branch }),
         author: reply.user?.login ?? "ghost",
         open: reply.state === "open",
+        ...(reply.draft === undefined ? {} : { draft: reply.draft }),
         headRepo: reply.head.repo?.full_name ?? null,
         ...(reply.labels === undefined ? {} : { labels: reply.labels.map(({ name }) => name) }),
         ...(reply.updated_at === undefined ? {} : { updatedAt: reply.updated_at }),

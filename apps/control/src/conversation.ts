@@ -125,6 +125,8 @@ export interface PullInfo {
   defaultBranch?: string;
   author: string;
   open: boolean;
+  /** Left out by older fakes. */
+  draft?: boolean;
   /**
    * The head's repository as `owner/name` (NIC-1319): the base's own for a same-repository PR,
    * another for a fork, null when the fork is gone. Left out by older fakes, which read as a
@@ -933,7 +935,34 @@ async function pauseCommand(context: Context, pause: boolean): Promise<Outcome> 
     context.job.prNumber,
     pause ? context.comment.author : undefined,
   );
+  if (!pause) await compareBase(context);
   return { ok: true };
+}
+
+/**
+ * After `resume`, queues a job for a reviewed head as a reopen's (NIC-2373): the PR's base may have
+ * changed while it was paused. The dispatcher has its run compare the bases (`mayHaveNewBase`), and
+ * it's an automatic review, not one the commenter asked for. A head with no review waits for the
+ * next push, as before, and so does what a push wouldn't review: a draft, or `skip-lgtmoose`.
+ */
+async function compareBase(context: Context): Promise<void> {
+  const { deps, job, comment, commentId } = context;
+  const { open, draft, labels, headSha } = await context.pull();
+  if (!open || draft === true || labels?.includes(SKIP_LABEL) === true) return;
+  if (!(await deps.store.reviewedHead(job.repo, job.prNumber, headSha))) return;
+  await deps.queue.send({
+    kind: "pr_opened",
+    deliveryId: `command-${context.sourceKey}-resume`,
+    installationId: job.installationId,
+    ...(job.tenantId === undefined ? {} : { tenantId: job.tenantId }),
+    repo: job.repo,
+    prNumber: job.prNumber,
+    headSha,
+    actor: comment.author,
+    ...(commentId === undefined ? {} : { commentId }),
+    receivedAt: job.receivedAt,
+    eventAt: job.eventAt ?? (deps.now?.() ?? new Date()).toISOString(),
+  });
 }
 
 /**

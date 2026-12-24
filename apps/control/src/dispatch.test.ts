@@ -700,11 +700,41 @@ describe("dispatch: pause and requested reviews", () => {
       expect(await dispatch(f.deps, job())).toMatchObject({ action: "started" });
     });
 
-    it("follows a push on a paused and on a closed pull request", async () => {
+    it("is compared on a paused PR too, once per delivery (NIC-2373)", async () => {
       const f = fakeDeps();
       f.reviewedHeads.add(NEW);
       f.pausedPrs.add("acme/shop#12");
-      expect(await dispatch(f.deps, edited())).toMatchObject({ action: "paused" });
+      expect(await dispatch(f.deps, edited())).toMatchObject({ action: "retried" });
+      expect(started(f, "edit-1")).toEqual({ ...edited(), debounceSeconds: 0 });
+      must(f.executions.get(nameOf(NEW, "edit-1"))).status = "SUCCEEDED";
+      expect(await dispatch(f.deps, edited())).toMatchObject({ action: "duplicate" });
+      // A push there still starts nothing.
+      const push = job({ eventAt: "2026-11-14T00:00:04.000Z", deliveryId: "push-4" });
+      expect(await dispatch(f.deps, push)).toEqual({ action: "paused" });
+      expect(f.executions.size).toBe(1);
+    });
+
+    it("leaves a paused PR's first review running: its head has no result yet (NIC-2373)", async () => {
+      const f = fakeDeps();
+      await dispatch(f.deps, job({ eventAt: T2 }));
+      f.pausedPrs.add("acme/shop#12");
+      expect(await dispatch(f.deps, edited())).toEqual({ action: "paused" });
+      expect(f.status(nameOf(NEW))).toBe("RUNNING");
+      expect(f.executions.size).toBe(1);
+    });
+
+    it("carries on the full review it stops on a paused PR (NIC-2373)", async () => {
+      const f = fakeDeps();
+      f.reviewedHeads.add(NEW);
+      f.pausedPrs.add("acme/shop#12");
+      await dispatch(f.deps, job({ requested: "full_review", actor: "lead", deliveryId: "full" }));
+      f.runs.set(arn(nameOf(NEW, "full")), "running");
+      await dispatch(f.deps, edited());
+      expect(f.status(nameOf(NEW, "full"))).toBe("ABORTED");
+      expect(started(f, "edit-1")).toMatchObject({ requested: "full_review", actor: "lead" });
+    });
+
+    it("starts nothing on a closed pull request", async () => {
       const closed = fakeDeps();
       closed.reviewedHeads.add(NEW);
       await dispatch(closed.deps, job({ kind: "pr_closed", eventAt: T3 }));

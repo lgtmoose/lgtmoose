@@ -28,6 +28,7 @@ import { migrate } from "drizzle-orm/pglite/migrator";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { drizzleRunStore } from "./aws.js";
 import { drizzleConversationStore } from "./conversation-aws.js";
+import { drizzleReconcileStore } from "./reconcile-aws.js";
 import { endCheckRun } from "./check-run-lifecycle.js";
 import { drizzleChecksWaits, drizzleDispatchStore } from "./dispatch-aws.js";
 import { dispatch, type DispatchDeps, type DispatchJob } from "./dispatch.js";
@@ -574,6 +575,56 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
         await capacity(10);
         await drain();
         expect(started[1]).toMatchObject({ input: { baseChanged: true, headSha: head } });
+      },
+    );
+
+    it.each([10, 0])(
+      "holds a changed base on a paused PR through later sweeps, until `resume`, with %i units left (NIC-2373)",
+      async (units) => {
+        const NOW = "1".repeat(40);
+        const runs = drizzleRunStore(db, now, TENANT_K);
+        const inHand = (pullRequestId: string) =>
+          drizzleReconcileStore(db, now, TENANT_K)
+            .baseBefore?.(pullRequestId, head, NOW)
+            .then((reviewed) => reviewed === undefined);
+        const starts = async (jobToRun: DispatchJob) => {
+          await capacity(units);
+          const result = await dispatch(deps, jobToRun);
+          await capacity(10);
+          await drain();
+          return result;
+        };
+        await setPaused("bob");
+        await starts(job("base", { baseChanged: true, eventAt: "2026-12-11T15:00:02Z" }));
+        expect(ran()).toEqual([`base-${prNumber}`]);
+        // Its run waits (`workflow.test.ts` has the run itself).
+        const executionArn = deps.executions.arnOf(started[0]!.name);
+        const run = await runs.startRun({
+          installationId: 990,
+          repo: "acme/app",
+          number: prNumber,
+          author: "alice",
+          headSha: head,
+          baseSha: NOW,
+          executionArn,
+        });
+        await runs.turnAwayRun(run.runId, "trigger");
+        await deps.executions.stop(executionArn, "done");
+        // Every sweep finds the change in hand. One that queued its job before starts nothing again.
+        expect(await inHand(run.pullRequestId)).toBe(true);
+        expect(await inHand(run.pullRequestId)).toBe(true);
+        for (let sweep = 0; sweep < 2; sweep += 1) {
+          await starts(job("base", { baseChanged: true, eventAt: "2026-12-11T15:00:02Z" }));
+        }
+        expect(started).toHaveLength(1);
+        // The job `resume` queues starts the run that reviews it.
+        const resumed = () =>
+          job("resume", { kind: "pr_opened", eventAt: "2026-12-11T15:00:03Z", actor: "bob" });
+        await setPaused(undefined);
+        await starts(resumed());
+        await starts(resumed());
+        expect(ran()).toEqual([`base-${prNumber}`, `resume-${prNumber}`]);
+        expect(started[1]?.input).toMatchObject({ baseChanged: true, headSha: head });
       },
     );
 
