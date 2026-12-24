@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { TurnJob } from "../../contracts/index.js";
+import { QuestionGoneError } from "../../turn/index.js";
 import { createSlackThreadReader, type SlackCall, type SlackThreadOptions } from "./index.js";
 
 const job: Extract<TurnJob, { kind: "turn" }> = {
@@ -219,7 +220,7 @@ describe("createSlackThreadReader", () => {
   it("refuses a thread whose last message isn't the asker's", async () => {
     const { read } = reader([{ messages: [{ ts: "100.000100", user: "U2", text: "hi" }] }]);
 
-    await expect(read.read(job)).rejects.toThrow("asker's message");
+    await expect(read.read(job)).rejects.toThrow(QuestionGoneError);
   });
 
   it("puts what the coworker answered while the turn waited before the asker's message (NIC-2258)", async () => {

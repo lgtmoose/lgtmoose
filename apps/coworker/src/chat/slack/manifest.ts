@@ -14,6 +14,7 @@
 export const SLACK_METHOD_SCOPES: Readonly<Record<string, readonly string[]>> = {
   "chat.postMessage": ["chat:write"],
   "chat.update": ["chat:write"],
+  "chat.delete": ["chat:write"],
   // Opens the DM a private reply or an export goes to.
   "conversations.open": ["im:write"],
   "conversations.info": ["channels:read", "groups:read", "im:read", "mpim:read"],

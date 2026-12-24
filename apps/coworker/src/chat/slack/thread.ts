@@ -1,7 +1,7 @@
 import type Anthropic from "@anthropic-ai/sdk";
 
 import type { TurnJob } from "../../contracts/index.js";
-import type { ThreadReader } from "../../turn/index.js";
+import { QuestionGoneError, type ThreadReader } from "../../turn/index.js";
 import { STOP_ACTION_ID } from "./interactions.js";
 import type { SlackCall } from "./web.js";
 
@@ -103,7 +103,7 @@ export function createSlackThreadReader(
       );
       const last = upTo.at(-1);
       if (last?.ts !== job.messageId || last.user !== job.userId) {
-        throw new Error("The asker's message is not the last in the thread");
+        throw new QuestionGoneError();
       }
 
       const root = upTo[0];

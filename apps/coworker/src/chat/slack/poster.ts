@@ -36,6 +36,7 @@ export interface SlackPosterOptions {
  *   time limit (the client's) starts when it is sent. So a slow preview lands before the finished
  *   reply. A request that timed out may still be applied by Slack later; the port's doc says what
  *   that can show. A message Slack no longer finds throws `MessageGoneError` (NIC-2182).
+ * - `remove` is `chat.delete`.
  * - `dm` opens the DM with `conversations.open` and posts each message in order.
  *
  * When Slack answers 429 it did nothing with the request, so it is sent again after the wait Slack
@@ -144,6 +145,10 @@ export function createSlackPoster(call: SlackCall, options: SlackPosterOptions =
           if (queues.get(key) === sent) queues.delete(key);
         });
       return sent;
+    },
+
+    async remove(channelId: string, messageId: string): Promise<void> {
+      await send("chat.delete", { channel: channelId, ts: messageId });
     },
 
     async dm(
