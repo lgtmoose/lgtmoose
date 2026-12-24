@@ -480,6 +480,56 @@ describe("decline: what GitHub says", () => {
     expect(await edited({ created_at: at }, "review_comment")).toBe(true);
   });
 
+  it("counts a reply sent with a pending review as edited only by a change after it (NIC-2278)", async () => {
+    const ask = async (
+      times: { created_at: string; updated_at: string },
+      review: () => Response = () =>
+        Response.json({ user: { login: "dev" }, submitted_at: "2026-12-24T00:10:00Z" }),
+    ) => {
+      const reads: string[] = [];
+      const client = new GitHubClient({
+        token: async () => "t",
+        fetch: async (input) => {
+          const { pathname } = new URL(input instanceof Request ? input.url : input);
+          reads.push(pathname);
+          return pathname.endsWith("/pulls/7/reviews/9")
+            ? review()
+            : Response.json({
+                id: 1,
+                body: "x",
+                user: { login: "dev" },
+                pull_request_review_id: 9,
+                ...times,
+              });
+        },
+      });
+      const comment = await githubConversation(
+        client,
+        async () => "moose",
+        () => undefined,
+      ).comment("review_comment", "acme/web", 1, 7);
+      return { edited: comment?.edited, reads: reads.length };
+    };
+    const created_at = "2026-12-24T00:00:00Z";
+    const submitted = { created_at, updated_at: "2026-12-24T00:10:00Z" };
+    expect(await ask(submitted)).toEqual({ edited: false, reads: 2 });
+    // Changed after the review was submitted.
+    expect(await ask({ created_at, updated_at: "2026-12-24T00:10:03Z" })).toEqual({
+      edited: true,
+      reads: 2,
+    });
+    // One that doesn't look edited costs no second read.
+    expect(await ask({ created_at, updated_at: "2026-12-24T00:00:01Z" })).toEqual({
+      edited: false,
+      reads: 1,
+    });
+    // A review that's gone, or gives no time, can't show it unedited. A failed read is retried.
+    const failing = (status: number) => () => Response.json({ message: "no" }, { status });
+    expect((await ask(submitted, failing(404))).edited).toBe(true);
+    expect((await ask(submitted, () => Response.json({ user: null }))).edited).toBe(true);
+    await expect(ask(submitted, failing(502))).rejects.toThrow();
+  });
+
   it("throws when the permission can't be read, and has none for a login it doesn't know", async () => {
     const answer = (status: number) =>
       github(() => Response.json({ message: "no" }, { status })).permissionOrThrow(

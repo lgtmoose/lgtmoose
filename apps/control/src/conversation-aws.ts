@@ -63,6 +63,7 @@ const commentReply = z.object({
   in_reply_to_id: z.number().int().positive().optional(),
   created_at: z.string().optional(),
   updated_at: z.string().optional(),
+  pull_request_review_id: z.number().int().positive().nullish(),
 });
 const reviewReply = z.object({
   body: z.string().nullable().optional(),
@@ -105,17 +106,18 @@ const commentPath = (kind: ReactableKind, repo: string, id: number) =>
 const declineLists = declineListCache();
 
 /**
- * How much later than `created_at` a review comment's `updated_at` may be without an edit, in
- * milliseconds: GitHub often moves it by a second as it posts one (about 1 in 8 people's replies,
- * NIC-2278). It doesn't for a comment on the pull request, where any difference is an edit.
+ * How much later than `created_at` (or its review's `submitted_at`) a review comment's
+ * `updated_at` may be without an edit, in milliseconds: GitHub often moves it by a second as it
+ * posts one (about 1 in 8 people's replies, NIC-2278). It doesn't for a comment on the pull
+ * request, where any difference is an edit.
  */
 const REVIEW_COMMENT_SETTLE_MS = 2_000;
 
-/** Whether a comment was edited, by its two times. Without both, it can't be shown unedited. */
-function wasEdited(kind: ReactableKind, createdAt?: string, updatedAt?: string): boolean {
-  if (createdAt === undefined || updatedAt === undefined) return true;
+/** Whether a comment was edited after `since`. Without both times, it can't be shown unedited. */
+function wasEdited(kind: ReactableKind, since?: string, updatedAt?: string): boolean {
+  if (since === undefined || updatedAt === undefined) return true;
   const settle = kind === "review_comment" ? REVIEW_COMMENT_SETTLE_MS : 0;
-  return !(Date.parse(updatedAt) - Date.parse(createdAt) <= settle);
+  return !(Date.parse(updatedAt) - Date.parse(since) <= settle);
 }
 
 /** A git ref: the commit it points at. */
@@ -130,15 +132,24 @@ export function githubConversation(
   appId?: number,
 ): ConversationGitHub {
   const poster = new GitHubPoster(client, appId === undefined ? {} : { appId });
-  return {
+  const github: ConversationGitHub = {
     slug,
-    async comment(kind, repo, commentId) {
+    async comment(kind, repo, commentId, prNumber) {
       let reply: z.infer<typeof commentReply>;
       try {
         reply = commentReply.parse(await client.request("GET", commentPath(kind, repo, commentId)));
       } catch (error) {
         if (error instanceof GitHubError && error.status === 404) return undefined;
         throw error;
+      }
+      let edited = wasEdited(kind, reply.created_at, reply.updated_at);
+      const reviewId = reply.pull_request_review_id;
+      // One drafted in a pending review is created then, and updated when the review is
+      // submitted: only a change after that is an edit. A failed read throws, so the job is
+      // retried; a review that's gone or gives no time leaves the comment edited.
+      if (edited && kind === "review_comment" && reviewId && prNumber !== undefined) {
+        const review = await github.review(repo, prNumber, reviewId);
+        edited = wasEdited(kind, review?.createdAt, reply.updated_at);
       }
       return {
         body: reply.body ?? "",
@@ -147,7 +158,7 @@ export function githubConversation(
         // Replies on GitHub are to the thread's first comment.
         ...(kind === "review_comment" ? { threadRootId: reply.in_reply_to_id ?? reply.id } : {}),
         ...(reply.created_at === undefined ? {} : { createdAt: reply.created_at }),
-        edited: wasEdited(kind, reply.created_at, reply.updated_at),
+        edited,
       };
     },
     async review(repo, number, reviewId) {
@@ -248,6 +259,7 @@ export function githubConversation(
       }
     },
   };
+  return github;
 }
 
 const lower = (repo: string) => repo.toLowerCase();

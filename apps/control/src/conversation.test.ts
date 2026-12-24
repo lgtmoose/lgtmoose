@@ -387,6 +387,15 @@ describe("handleConversation", () => {
       expect(thanks.through).toHaveLength(1);
     });
 
+    it("reads a reply with its pull request, to tell one sent with a review from an edit (NIC-2278)", async () => {
+      const f = withReplies("This is intended.");
+      const github = await f.deps.github(1);
+      const comment = vi.fn(async () => f.comment);
+      f.deps.github = async () => ({ ...github, comment });
+      await handleConversation(f.deps, reviewReply);
+      expect(comment).toHaveBeenCalledWith("review_comment", "acme/shop", 501, 12);
+    });
+
     it("doesn't record an edited reply, and asks for a new one (NIC-2278)", async () => {
       const f = withReplies("This is intended: we retry later.", "open", { edited: true });
       expect(await handleConversation(f.deps, reviewReply)).toEqual({
@@ -398,7 +407,6 @@ describe("handleConversation", () => {
       expect(f.replies).toHaveLength(1);
       expect(f.replies[0]?.body).toContain("Not acted on: the comment was edited");
       expect(f.replies[0]?.body).toContain("Post it as a new comment.");
-      expect(f.replies[0]?.body).toContain("pending review");
       expect(f.replies[0]?.body).toContain(REPLY_MARKER);
       expect(f.through).toHaveLength(1);
       // Nothing to act on, so nothing to refuse.

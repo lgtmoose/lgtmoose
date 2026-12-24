@@ -87,7 +87,7 @@ Anyone with write access can edit someone else's comment, and GitHub names only 
 
 If you fixed a typo in your own comment and got that answer, post it again as a new comment. Every other command works from an edited comment as before, and editing a comment LGTMoose already handled does nothing.
 
-LGTMoose compares the comment's `created_at` and `updated_at`. On the pull request, any difference counts, and GitHub gives those times in whole seconds, so an edit in the second it was posted isn't seen. In a thread, up to 2 seconds is allowed, because GitHub often moves `updated_at` by a second as it posts a reply. A reply added to a pending review may look edited once the review is submitted, so send it on its own. GitHub's REST API gives no edit time for a submitted review, so an `override` in an edited review's body isn't refused.
+LGTMoose compares the comment's `created_at` and `updated_at`. On the pull request, any difference counts, and GitHub gives those times in whole seconds, so an edit in the second it was posted isn't seen. In a thread, up to 2 seconds is allowed, because GitHub often moves `updated_at` by a second as it posts a reply. A reply sent as part of a review counts as edited only when it changed more than 2 seconds after the review was submitted. GitHub's REST API gives no edit time for a submitted review, so an `override` in an edited review's body isn't refused.
 
 ### In a review's body
 

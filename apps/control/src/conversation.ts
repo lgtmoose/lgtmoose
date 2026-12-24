@@ -142,8 +142,16 @@ export type Reaction = "+1" | "confused";
 export interface ConversationGitHub {
   /** The App's slug: the bot is `@<slug>`. */
   slug(): Promise<string>;
-  /** The comment; undefined when it's gone. */
-  comment(kind: ReactableKind, repo: string, commentId: number): Promise<CommentInfo | undefined>;
+  /**
+   * The comment; undefined when it's gone. `prNumber` lets a reply sent with a pending review be
+   * told from an edited one (NIC-2278); without it, such a reply counts as edited.
+   */
+  comment(
+    kind: ReactableKind,
+    repo: string,
+    commentId: number,
+    prNumber?: number,
+  ): Promise<CommentInfo | undefined>;
   /** A submitted review's body and author; undefined when it's gone. */
   review(repo: string, number: number, reviewId: number): Promise<CommentInfo | undefined>;
   pull(repo: string, number: number): Promise<PullInfo>;
@@ -1162,11 +1170,7 @@ async function handleResolve(deps: ConversationDeps, job: ReviewJob): Promise<Co
  */
 function editedRefusal(comment: CommentInfo): string | undefined {
   if (comment.edited !== true) return undefined;
-  const alone =
-    comment.threadRootId === undefined
-      ? ""
-      : " Send it on its own: a reply added to a pending review can look edited.";
-  return `the comment was edited, so I can't tell who asked. Post it as a new comment.${alone}`;
+  return "the comment was edited, so I can't tell who asked. Post it as a new comment.";
 }
 
 async function ignoreCommand(context: Context): Promise<Outcome> {
@@ -1927,7 +1931,7 @@ export async function handleConversation(
   const kind: ReactableKind = job.kind;
   const commentId = job.commentId;
   const github = await deps.github(job.installationId);
-  const comment = await github.comment(kind, job.repo, commentId);
+  const comment = await github.comment(kind, job.repo, commentId, job.prNumber);
   if (comment === undefined) return { action: "ignored", reason: "the comment is gone" };
   if (comment.body.includes(REPLY_MARKER) || comment.body.includes(JUDGE_REPLY_MARKER)) {
     return { action: "ignored", reason: "a bot's comment" };
