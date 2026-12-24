@@ -279,7 +279,7 @@ describe("driveTurn", () => {
     ).resolves.toBe("lost");
   });
 
-  it("drops a turn that was stopped and then threw, instead of retrying it", async () => {
+  it("leaves a turn that was stopped and then threw to the queue, which doesn't retry it", async () => {
     const { fake, log } = leases([{ kind: "interrupted", reason: "stop-pressed" }]);
     const outcome = driveTurn(
       turn("a"),
@@ -293,7 +293,7 @@ describe("driveTurn", () => {
 
     await vi.advanceTimersByTimeAsync(100);
     await expect(outcome).resolves.toBe("finished");
-    expect(log).toEqual(["beat a", "finish a#1"]);
+    expect(log).toEqual(["beat a", "fail a#1"]);
   });
 
   it("retries a run that threw", async () => {

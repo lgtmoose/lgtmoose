@@ -1116,10 +1116,20 @@ describe("runChatTurn", () => {
     const long = `${"Word ".repeat(900)}end`;
     const { p, log } = poster();
     await runChatTurn(job, deps({ poster: p, leftover, model: model([say(long)]) }), live());
-    const at = log.findIndex((entry) => entry.kind === "remove");
-    expect(log[at]).toEqual({ kind: "remove", id: "left" });
-    expect(log.slice(at + 1).length).toBeGreaterThan(1);
-    expect(log.slice(at + 1).every((entry) => entry.kind === "post")).toBe(true);
+    expect(log.map(({ kind }) => kind)).toContain("remove");
+    expect(log.filter(({ kind }) => kind === "post").length).toBeGreaterThan(1);
+    // The old message ended only once the answer was there.
+    const removed = log.findIndex(({ kind }) => kind === "remove");
+    expect(log[removed]).toEqual({ kind: "remove", id: "left" });
+    expect(log[removed - 1]).toMatchObject({ kind: "post" });
+
+    // When nothing can be posted, the answer starts in the old message.
+    const full = poster();
+    const post = async () => Promise.reject(new UpdateLimitedError());
+    const limited = { ...full.p, post };
+    await runChatTurn(job, deps({ poster: limited, leftover, model: model([say(long)]) }), live());
+    expect(full.log.at(-1)).toMatchObject({ kind: "update", id: "left" });
+    expect(JSON.stringify(full.log.at(-1))).toContain("Word Word");
   });
 
   it("goes on in a crashed try's message when it can't be updated yet (NIC-2321)", async () => {

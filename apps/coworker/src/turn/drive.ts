@@ -161,6 +161,8 @@ export async function driveTurn(
     if ((threw || gaveUp) && !stopped) {
       return (await leases.fail(turn, told)) ? "retry" : "lost";
     }
+    // A crashed try may have left its message, which the queue's next look then ends (NIC-2321).
+    if (threw) return (await leases.fail(turn, false)) ? "finished" : "lost";
     return (await finish(turn, leases, now, extendedAt + options.leaseMs)) ? "finished" : "lost";
   } catch {
     // The queue couldn't be told. The lease runs out, and the queue's recovery takes it from there.

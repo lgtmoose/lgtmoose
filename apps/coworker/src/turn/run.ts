@@ -423,6 +423,9 @@ interface Started {
   readonly first: (message: WorkingMessage, working: true) => Promise<First>;
 }
 
+/** Ends a crashed try's message that can't be deleted, when the answer is in new ones. */
+const MOVED_NOTICE = "_My answer is below._";
+
 /** The turn's first message, and whether it is the one a crashed try left. */
 interface First {
   readonly id: string;
@@ -441,19 +444,22 @@ async function answer(
   /**
    * Shows the outcome in place of the working message, or as a new one if that was deleted
    * (NIC-2182) or can't be updated for a rate limit, which Slack has apart for new messages
-   * (NIC-2283). With `more` to follow, a crashed try's message is deleted first: other people's
-   * messages may stand between it and the rest (NIC-2321).
+   * (NIC-2283). With `more` to follow, a new message takes the place of a crashed try's: other
+   * people's messages may stand between that one and the rest (NIC-2321).
    */
   const replaceWorking = async (message: SlackReply, more = false): Promise<void> => {
     if (more && started.reused) {
-      const removed = await deps.poster.remove(job.channelId, workingId).then(
-        () => true,
-        () => false,
-      );
-      if (removed) {
-        workingId = await deps.poster.post(where, message);
+      const old = workingId;
+      const posted = await deps.poster.post(where, message).catch(() => undefined);
+      if (posted !== undefined) {
+        workingId = posted;
+        await deps.poster
+          .remove(job.channelId, old)
+          .catch(() => deps.poster.update(job.channelId, old, noticeReply(MOVED_NOTICE)))
+          .catch(() => undefined);
         return;
       }
+      // It can't be posted now, so it goes in the old message.
     }
     try {
       await deps.poster.update(job.channelId, workingId, message);
