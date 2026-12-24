@@ -30,10 +30,12 @@ function memoryStore(limit = 50) {
       if (rows.filter((row) => row.workspaceId === routine.workspaceId).length >= limit) {
         return { ok: false };
       }
+      const same = rows.find((row) => row.prompt === routine.prompt);
+      if (same !== undefined) return { ok: true, id: same.id, existed: true };
       const id = next;
       next += 1;
       rows.push({ ...routine, id });
-      return { ok: true, id };
+      return { ok: true, id, existed: false };
     },
     async list(_platform, workspaceId) {
       return rows.filter((row) => row.workspaceId === workspaceId);
@@ -100,6 +102,17 @@ describe("routine commands (NIC-1943)", () => {
     ]) {
       expect(readRoutineAdd(`daily at 08:00 in ${typed} | hi`, now)).toMatchObject({ timeZone });
     }
+  });
+
+  it("names the routine that is there when the same one is added again (NIC-2388)", async () => {
+    const { rows, store } = memoryStore();
+    const add = () =>
+      routineCommand(store, undefined, { ...request, text: "add weekdays at 08:00 | What's new?" });
+    expect(await add()).toMatch(/^Added routine 1: .* first at /);
+    expect(await add()).toMatch(
+      /^You already have this routine here, so I didn't add another\. Routine 1: .* next at /,
+    );
+    expect(rows).toHaveLength(1);
   });
 
   it("adds, lists and deletes a routine in the workspace it was added in", async () => {

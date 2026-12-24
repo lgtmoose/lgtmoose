@@ -49,10 +49,16 @@ export const CHANNEL_GONE_REASON = "the coworker can't post in its channel";
 
 /** The routines on Postgres (`coworker_routines`). */
 export interface RoutineStore {
-  /** Adds the routine, or returns `full` when its workspace already holds `MAX_ROUTINES`. */
+  /**
+   * Adds the routine, or returns `ok: false` when its workspace already holds `MAX_ROUTINES`. When
+   * its creator has the same one in the channel, not paused, it adds none and returns that one's
+   * id with `existed` (NIC-2388): a command that Slack showed as failed is often run again.
+   */
   add(
     routine: NewRoutine,
-  ): Promise<{ readonly ok: true; readonly id: number } | { readonly ok: false }>;
+  ): Promise<
+    { readonly ok: true; readonly id: number; readonly existed: boolean } | { readonly ok: false }
+  >;
   /** The workspace's routine `id`, or undefined when it has none by that number. */
   get(
     platform: NewRoutine["platform"],
@@ -156,17 +162,26 @@ interface RoutineRow {
 
 /**
  * The routine store (NIC-1943). Two adds at the same moment may both pass the limit, so a
- * workspace can go one or two over `MAX_ROUTINES`.
+ * workspace can go one or two over `MAX_ROUTINES`, and both add the same routine.
  */
 export function createRoutineStore(pool: pg.Pool): RoutineStore {
   return {
     async add(routine) {
-      const { rows } = await pool.query<{ id: string }>(
-        `insert into coworker_routines
-           (platform, workspace_id, channel_id, created_by, schedule, time_zone, prompt, next_run_at)
-         select $1, $2, $3, $4, $5, $6, $7, $8
-         where (select count(*) from coworker_routines where platform = $1 and workspace_id = $2) < $9
-         returning id`,
+      const { rows } = await pool.query<{ id: string; existed: boolean }>(
+        `with same as (
+           select id from coworker_routines
+           where platform = $1 and workspace_id = $2 and channel_id = $3 and created_by = $4
+             and schedule = $5 and time_zone = $6 and prompt = $7 and paused_at is null
+           order by id limit 1
+         ), added as (
+           insert into coworker_routines
+             (platform, workspace_id, channel_id, created_by, schedule, time_zone, prompt, next_run_at)
+           select $1, $2, $3, $4, $5, $6, $7, $8
+           where not exists (select from same)
+             and (select count(*) from coworker_routines where platform = $1 and workspace_id = $2) < $9
+           returning id
+         )
+         select id, true as existed from same union all select id, false from added`,
         [
           routine.platform,
           routine.workspaceId,
@@ -180,7 +195,9 @@ export function createRoutineStore(pool: pg.Pool): RoutineStore {
         ],
       );
       const row = rows[0];
-      return row === undefined ? { ok: false } : { ok: true, id: Number(row.id) };
+      return row === undefined
+        ? { ok: false }
+        : { ok: true, id: Number(row.id), existed: row.existed };
     },
     async get(platform, workspaceId, id) {
       const { rows } = await pool.query<RoutineRow>(
