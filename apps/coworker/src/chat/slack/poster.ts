@@ -45,7 +45,7 @@ export interface SlackPosterOptions {
  * update that would wait longer throws `UpdateLimitedError` (NIC-2283).
  *
  * A deletion, or an update other than a draft, that times out, or that the network or Slack itself fails, is sent
- * again, once for each message (NIC-2247): it has the same effect when sent
+ * again, once each for a message (NIC-2247): it has the same effect when sent
  * twice. A new message isn't: Slack may have posted it, so it could show twice.
  *
  * Messages go as built: each already carries its blocks, and the reply turns link previews off.
@@ -55,7 +55,7 @@ export function createSlackPoster(call: SlackCall, options: SlackPosterOptions =
     options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const now = options.now ?? Date.now;
   const queues = new Map<string, Promise<unknown>>();
-  /** The messages whose one failed update was sent again. */
+  /** The messages whose one failed update, or deletion, was sent again. */
   const resent = new Set<string>();
   /** Until when Slack asked for no more `chat.update`, so drafts aren't sent. */
   let noDraftsUntil = 0;
@@ -82,7 +82,7 @@ export function createSlackPoster(call: SlackCall, options: SlackPosterOptions =
       } catch (error) {
         const wait = rateLimitWait(error);
         if (wait === undefined) {
-          const message = `${String(body.channel)}:${String(body.ts)}`;
+          const message = `${method}:${String(body.channel)}:${String(body.ts)}`;
           const repeatable = method === "chat.update" || method === "chat.delete";
           if (!repeatable || !isOutage(error) || resent.has(message)) throw error;
           resent.add(message);

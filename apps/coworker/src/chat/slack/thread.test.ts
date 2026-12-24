@@ -222,7 +222,7 @@ describe("createSlackThreadReader", () => {
     ]);
   });
 
-  it("says the question is gone when it started the thread and Slack finds none (NIC-2323)", async () => {
+  it("says the question is gone when Slack finds no thread, not when it reads none of it (NIC-2323)", async () => {
     const call = (async (method: string) => {
       throw new SlackApiError(method, "thread_not_found");
     }) as SlackCall;
@@ -232,10 +232,8 @@ describe("createSlackThreadReader", () => {
       maxMessageChars: 40,
       maxQuestionChars: 60,
     });
-    await expect(thread.read({ ...job, threadId: job.messageId })).rejects.toThrow(
-      QuestionGoneError,
-    );
-    await expect(thread.read(job)).rejects.toThrow(SlackApiError);
+    await expect(thread.read(job)).rejects.toThrow(QuestionGoneError);
+    await expect(reader([{ messages: [] }]).read.read(job)).rejects.toThrow("no messages");
   });
 
   it("refuses a thread whose last message isn't the asker's", async () => {

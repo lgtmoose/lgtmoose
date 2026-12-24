@@ -89,11 +89,8 @@ export function createSlackThreadReader(
           limit: 200,
           ...(cursor === undefined ? {} : { cursor }),
         }).catch((error: unknown) => {
-          // The question started the thread, so without it Slack may find none (NIC-2323).
-          const gone =
-            job.threadId === job.messageId &&
-            error instanceof SlackApiError &&
-            ["thread_not_found", "message_not_found"].includes(error.code);
+          // Slack finds no thread once its first message and every reply are deleted (NIC-2323).
+          const gone = error instanceof SlackApiError && error.code === "thread_not_found";
           throw gone ? new QuestionGoneError() : error;
         });
         // A page may start with the thread's first message again.
@@ -110,6 +107,8 @@ export function createSlackThreadReader(
       );
       const last = upTo.at(-1);
       if (last?.ts !== job.messageId || last.user !== job.userId) {
+        // A thread Slack does find holds a message, so an empty one is a bad read.
+        if (messages.length === 0) throw new Error("Slack returned a thread with no messages");
         throw new QuestionGoneError();
       }
 
