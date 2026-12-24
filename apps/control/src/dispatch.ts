@@ -27,6 +27,7 @@ import {
   waitsOnReviewedHead,
   withoutCommand,
   withoutConversation,
+  recordedRequest,
 } from "./job.js";
 import { logTenantGateDrop } from "./log.js";
 import { emitOnboardingFunnelEvent } from "./onboarding-telemetry.js";
@@ -587,7 +588,7 @@ async function startExecution(
       ...(reservedUnits === undefined ? {} : { poolReservedUnits: reservedUnits }),
       ...(overageReservedUnits === undefined ? {} : { poolOverageUnits: overageReservedUnits }),
       ...(billingPeriod === undefined ? {} : { poolBillingPeriod: billingPeriod }),
-      ...(asksFor(request) ? { request } : {}),
+      ...recordedRequest(job),
     });
     recorded = true;
     const { started } = await deps.executions.start(name, payload);
@@ -877,9 +878,10 @@ async function hasReview(deps: DispatchDeps, job: StartJob): Promise<boolean> {
 /**
  * Whether a push, open or reopen job for a reviewed head starts a run that compares the PR's base
  * with the one reviewed (NIC-2363): the base may have changed while the PR was closed or had
- * another head. The run ends in its prepare step when the diff is the same. Not when a run for the head has seen the base since: one that's going,
- * or one for this event or a later one (a redelivery). A job for a review that waited on
- * credentials has the PR's time, so it's told by its delivery ID instead.
+ * another head. The run ends in its prepare step when the diff is the same. Not when a run for the
+ * head has seen the base since: one that's going, or one for this event or a later one (a
+ * redelivery). A job for a review that waited on credentials has the PR's time, so it's told by its
+ * delivery ID instead.
  */
 async function mayHaveNewBase(
   deps: DispatchDeps,

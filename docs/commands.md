@@ -169,7 +169,9 @@ Not covered:
 - a paused PR: as with a push, nothing starts, and the commit's earlier result stays, a passing check included. `@lgtmoose resume` starts nothing for it either: comment `@lgtmoose full review` to have it reviewed;
 - a PR labelled `skip-lgtmoose` when its base changed: taking the label off starts nothing by itself. The reconciler's next run reviews it, as after a missed webhook and with the same two exceptions (below), and so does `@lgtmoose review`;
 - adding the review label once a changed diff waits for its trigger: on a commit that was reviewed, it starts nothing. Comment `@lgtmoose review`;
-- a queued review of a base change that was canceled, or one that failed before it had a run, when the base is then changed back: the check stays as it was closed, not passing, until the next push or `@lgtmoose full review`;
+- with the priority queue, a run that fails before it's recorded, even on an unchanged diff: the check stays not passing until the next push or `@lgtmoose full review`. After a job other than a base change's, a queued run that finds the diff the same also brings the earlier result back;
+- a base change, push or reopen on a reviewed commit that's canceled while it's queued, when the diff turns out the same: the same, unless the next run waits in the queue too, which brings the earlier result back;
+- a base change whose queued review is canceled by closing or pausing the PR, or that failed, with another job queued for the commit: when that job is canceled as well, the check can show the earlier result meanwhile. Reopening the PR compares the bases;
 - without the priority queue, a run that fails before it compares the diff: the earlier result stays until the reconciler's next run, a push or `@lgtmoose review`;
 - LGTMoose's earlier approval while the review of a changed diff only waits: it stays on GitHub until that review posts, though the check doesn't pass;
 - a missed webhook, when the new base only holds more commits than the old one: that looks like a push to the base, so the reconciler leaves it. `@lgtmoose review` reviews it if the diff changed;

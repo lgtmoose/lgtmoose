@@ -207,6 +207,7 @@ export {
   enqueuePriorityReview,
   hasPendingPriorityQueueWork,
   headLeftByQueue,
+  type HeadLeft,
   isPriorityTierPlan,
   isWorkingDayUtc,
   listCanceledToClose,
