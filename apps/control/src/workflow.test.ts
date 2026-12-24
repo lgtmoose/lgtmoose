@@ -7586,29 +7586,51 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       expect(h.findings.rows[0]?.status).toBe("open");
     });
 
-    /** `main` before the PR's parent, which the PR is on until the parent merges. */
-    const stacked = async (parent: Record<string, string>) => {
+    /** The PR's head on its parent, itself on `main`: reviewed there, then retargeted to `main`. */
+    const retargeted = async (
+      parent: Record<string, string>,
+      child: Record<string, string>,
+      removed?: string,
+    ) => {
       const main = baseSha;
-      baseSha = headSha;
+      await git(work, "reset", "--quiet", "--hard", main);
       baseSha = await commit(parent, "the parent");
-      headSha = await commit({ "src/child.ts": "export const child = 1;\n" }, "the child");
-      return main;
-    };
-    it.each([
-      ["a file", { "src/parent.ts": "export const parent = 1;\n" }],
-      ["more of a reviewed file", { "src/child.ts": "export const parent = 1;\n" }],
-    ])("doesn't approve once a new base adds %s to the diff", async (_, parent) => {
-      const main = await stacked(parent);
-      const { h, setup } = counting({ comments: () => [{ ...comment("src/child.ts"), line: 1 }] });
-      expect((await run(h, 1)).posted).toMatchObject({ event: "REQUEST_CHANGES" });
+      if (removed !== undefined) await rm(join(work, removed));
+      headSha = await commit({ "src/total.ts": HEAD_TOTAL, ...child }, "the child");
+      const { h, setup } = counting();
+      const first = await run(h, 1);
+      expect(first.posted).toMatchObject({ event: "REQUEST_CHANGES" });
       setThread(setup, true);
       baseSha = main;
       const again = await run(h, 2, [], undefined, asked);
       expect(again.prepared.batches).toEqual([]);
+      expect(again.manifest.review.mergeBase).not.toBe(first.manifest.review.mergeBase);
+      return { h, again, paths: again.manifest.review.prFiles?.map((file) => file.path) };
+    };
+    const PARENT = { "src/parent.ts": "export const parent = 1;\n" };
+    const RETURNS = ["return sum;", "return sum + 1;"] as const;
+    it.each([
+      ["a file", PARENT, {}, ["src/parent.ts", "src/total.ts"]],
+      [
+        "more of a reviewed file",
+        { "src/total.ts": TOTAL.replace(...RETURNS) },
+        { "src/total.ts": HEAD_TOTAL.replace(...RETURNS) },
+        ["src/total.ts"],
+      ],
+    ])("doesn't approve once a new base adds %s to the diff", async (_, parent, child, paths) => {
+      const { h, again, paths: changed } = await retargeted(parent, child);
+      expect(changed).toEqual(paths);
       expect(again.posted).toMatchObject({ event: "COMMENT", complete: false });
       expect(h.objects.get(runKeys(again.prepared.runId).posted)).toContain(
         "its base changed since, and this run only decided again: ask for a full review",
       );
+    });
+
+    it("still approves once a new base adds nothing to the diff", async () => {
+      // The child removes the parent's file, so `main` never had it and the diff has one file less.
+      const { again, paths } = await retargeted(PARENT, {}, "src/parent.ts");
+      expect(paths).toEqual(["src/total.ts"]);
+      expect(again.posted).toMatchObject({ event: "APPROVE", complete: true });
     });
 
     // Every run plans a batch again there (NIC-1768): not a sign that its base changed.
