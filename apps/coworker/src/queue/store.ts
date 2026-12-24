@@ -158,8 +158,10 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
           state: string;
           job: TurnJob;
           due: boolean;
+          retry: boolean;
         }>(
-          `select id::text, state, job, run_after <= now() as due from coworker_turn_jobs
+          `select id::text, state, job, run_after <= now() as due, attempts > 0 as retry
+           from coworker_turn_jobs
            where state in ('queued', 'running') order by id`,
         );
         const crashed = outOfAttempts.filter(
@@ -171,7 +173,7 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
           if (row.state === "running" && isRunJob(row.job)) {
             running.push({ id: row.id, job: row.job });
           } else if (row.state === "queued") {
-            queued.push({ id: row.id, job: row.job, notDue: !row.due });
+            queued.push({ id: row.id, job: row.job, notDue: !row.due, retry: row.retry });
           }
         }
 

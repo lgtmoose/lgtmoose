@@ -18,6 +18,8 @@ export interface QueuedJob {
   readonly job: TurnJob;
   /** Waiting out a retry's backoff, so it can't start yet. */
   readonly notDue?: boolean;
+  /** It started before, and its worker crashed or failed. */
+  readonly retry?: boolean;
 }
 
 /** A turn, or a routine's run, that is running now. */
@@ -72,7 +74,8 @@ export interface PlanLimits {
  *   older turn: theirs still queued are dropped, and one running is interrupted. A queued turn
  *   older than their running one is dropped and never starts.
  * - A thread runs one turn at a time. Different people's turns there take their order from when
- *   they were written, and wait for the running one to end (NIC-2251).
+ *   they were written, and wait for the running one to end (NIC-2251). A retry goes after the
+ *   others, so a turn that keeps crashing its worker doesn't hold them up.
  * - A turn that would start in a workspace at its cap waits. Replacing a thread's running turn
  *   takes no new place.
  * - A turn waiting out a retry's backoff waits and takes no place, so it can't hold up another
@@ -154,11 +157,11 @@ export function plan(
     }
 
     const due = asked.filter((entry) => entry.notDue !== true);
-    // The running turn's asker, or with none running, whoever asked first.
+    // The running turn's asker, or with none running, whoever asked first and hasn't started.
     const next =
       current === undefined
         ? due.reduce<QueuedJob | undefined>(
-            (first, entry) => (first === undefined || newer(first.job, entry.job) ? entry : first),
+            (first, entry) => (first === undefined || goesFirst(entry, first) ? entry : first),
             undefined,
           )
         : due.find((entry) => entry.job.userId === current?.job.userId);
@@ -186,6 +189,12 @@ export function plan(
     steps.push({ kind: "start", id: next.id });
   }
   return steps;
+}
+
+/** Whether `a` starts before `b`, another person's turn in the thread. */
+function goesFirst(a: QueuedJob, b: QueuedJob): boolean {
+  if ((a.retry === true) !== (b.retry === true)) return b.retry === true;
+  return newer(b.job, a.job);
 }
 
 /**
