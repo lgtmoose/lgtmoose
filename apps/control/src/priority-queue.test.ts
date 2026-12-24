@@ -408,7 +408,7 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
     await executions.stop(first.executionArn);
 
     const later = { kind: "pr_updated", eventAt: "2026-12-11T15:00:01Z" } as const;
-    expect(await dispatch(deps, { ...pushed, ...later, deliveryId: "p-2" })).toMatchObject({
+    expect(await dispatch(deps, { ...pushed, deliveryId: "p-2" })).toMatchObject({
       action: "duplicate",
     });
     const gated = { ...pushed, ...later, deliveryId: "gate-1", fullForApproval: true as const };
@@ -556,6 +556,25 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
       expect(ran()).toEqual([`full-${prNumber}`]);
       expect(started[0]?.input).toMatchObject({ requested: "full_review", actor: "bob" });
     });
+
+    it.each([10, 0])(
+      "compares the base of a reviewed head, with %i units left (NIC-2363)",
+      async (units) => {
+        await capacity(units);
+        const eventAt = "2026-12-11T15:00:02Z";
+        await dispatch(deps, job("base", { baseChanged: true, eventAt }));
+        await capacity(10);
+        await drain();
+        expect(started).toMatchObject([{ input: { baseChanged: true } }]);
+        await deps.executions.stop(deps.executions.arnOf(started[0]!.name), "done");
+        // As does a push back to it, a later event.
+        await capacity(units);
+        await dispatch(deps, job("back", { eventAt: "2026-12-11T15:00:03Z" }));
+        await capacity(10);
+        await drain();
+        expect(started[1]).toMatchObject({ input: { baseChanged: true, headSha: head } });
+      },
+    );
 
     // Its diff may be another: the head's review doesn't make it a duplicate (NIC-2363).
     it.each(decisions)("reviews for a changed base when %s is queued", async (_, decision) => {
@@ -1358,14 +1377,17 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
       it.each([
         ["push to", () => push({ kind: "pr_opened", headSha: head })],
         ["label on", () => ({ ...label(), headSha: head })],
-      ])("leaves that review queued for a %s its own commit (NIC-2199)", async (_, other) => {
+      ])("decides again with a %s its own commit, in its place (NIC-2199)", async (_, other) => {
         const again = { requested: "review", claimsOnly: true, actor: "bob" } as const;
         await dispatch(deps, job("again", again));
         await daily(5);
-        expect(await dispatch(deps, other())).toMatchObject({ action: "duplicate" });
+        // It compares the base (NIC-2363), and decides again when the diff is the same.
+        expect(await dispatch(deps, other())).toMatchObject({ action: "retried" });
         await daily(null);
         await drain();
-        expect(ran()).toEqual([`again-${prNumber}`]);
+        expect(inputs()).toEqual([
+          expect.objectContaining({ baseChanged: true, claimsOnly: true, verifySettled: true }),
+        ]);
       });
 
       it.each([

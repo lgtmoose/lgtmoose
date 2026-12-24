@@ -741,6 +741,20 @@ async function reconcilePull(
     if (record.statusLabel !== undefined && record.reviewLive === true) {
       await resyncLabel(context, pull, record.statusLabel);
     }
+    // A base change's review of this head waits for them too (NIC-2363).
+    if (
+      credentialsWait?.waitsFor === "review" &&
+      waitHead(credentialsWait) === pull.headSha &&
+      credentialsWait.authorId !== undefined &&
+      deps.credentials !== undefined
+    ) {
+      reviewWaits = true;
+      context.waiting.push({
+        context,
+        pull,
+        wait: { ...credentialsWait, authorId: credentialsWait.authorId },
+      });
+    }
     if (checksWait?.full === true && checksWait.headSha === pull.headSha) {
       if (await queueChecks(context, pull, checksWait, MAX_WAIT_TIMEOUT_MS + deps.lookbackMs)) {
         deps.log("reconcile: queued a check of a full review waiting for CI", fields);

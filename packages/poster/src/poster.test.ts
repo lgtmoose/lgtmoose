@@ -620,6 +620,11 @@ describe("GitHubPoster", () => {
         await p.startCheckRun(PULL, { ...start, externalId: "run-2" });
         await p.closeCheckRun(PULL, { ...close, externalId: "run-2", diffChanged: true });
         expect(api.runs[1]).toMatchObject({ status: "completed", conclusion: shown });
+        // Nor does one that ends before it can tell show the pass again, and none counts as done.
+        await p.startCheckRun(PULL, { ...start, externalId: "run-3" });
+        await p.closeCheckRun(PULL, { ...close, externalId: "run-3" });
+        expect(api.runs[2]).toMatchObject({ status: "completed", conclusion: shown });
+        expect(await p.checkRunsOn(PULL, sha)).toMatchObject([{ externalId: "run-1" }]);
       },
     );
 

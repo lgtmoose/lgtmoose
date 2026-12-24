@@ -160,11 +160,12 @@ Changing a PR's base branch can change its diff while its commit stays the same.
 - **The diff is the same**, such as when the new base holds the same commits. No model is called, and the check and the review stay as they are. If a review of the commit was stopped or had failed, its decision is made again, with no file read.
 - **It can't be told** (GitHub can't compare the commits, say). The diff counts as changed.
 
-It follows `on_push`, `auto_pause_after`, the review label, `wait_for_checks` and the spend caps as a push does, and a review someone asked for that it stops is carried on. It differs from a push in three ways: it isn't debounced, a base changed by a bot counts, and it starts nothing on a commit with no review yet. On a draft, the PR is compared when it's marked ready. A change of the title or description alone starts nothing, and neither does a push to the base branch.
+It follows `on_push`, `auto_pause_after`, the review label, `wait_for_checks` and the spend caps as a push does, and a review someone asked for that it stops is carried on. It differs from a push in three ways: it isn't debounced, a base changed by a bot counts, and it starts nothing on a commit with no review yet. The bases are also compared when a reviewed commit's PR is marked ready or reopened, when a push goes back to that commit, and when a person adds a label, so a change made while the PR was a draft, closed or on another commit is reviewed then. A change of the title or description alone starts nothing, and neither does a push to the base branch.
 
 Not covered:
 
-- a paused PR: as with a push, nothing starts until reviews resume;
+- a paused PR: as with a push, nothing starts, and the commit's earlier result stays, a passing check included. `@lgtmoose resume` starts nothing for it either: comment `@lgtmoose full review` to have it reviewed;
+- a PR labelled `skip-lgtmoose` when its base changed: taking the label off starts nothing. The next push or `@lgtmoose full review` reviews it;
 - LGTMoose's earlier approval while the review of a changed diff only waits: it stays on GitHub until that review posts, though the check doesn't pass;
 - a base change GitHub's webhook didn't deliver: the next push or `@lgtmoose full review` reads the files again;
 - a PR merged before the run starts.

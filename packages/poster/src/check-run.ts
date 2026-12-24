@@ -111,7 +111,7 @@ export interface CloseCheckRunInput {
   posted?: boolean;
   /**
    * The PR's diff changed since the head's earlier result (NIC-2363): one that passes isn't shown
-   * again.
+   * again, by later closes either.
    */
   diffChanged?: boolean;
   /** Also closes the queue's check run on the head when it's still open: no run took it over. */

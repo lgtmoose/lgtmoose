@@ -1479,9 +1479,15 @@ async function triggered(
     }
   }
   const labels = { labels: pr.labels ?? [] };
-  let gate: GateDecision = (await fromOwnBot(github, job))
+  const ownBot = await fromOwnBot(github, job);
+  let gate: GateDecision = ownBot
     ? { review: false, reason: "LGTMoose's own bot", waiting: false }
     : reviewGate(config.review, job, labels, reviewedBefore, automaticReviews);
+  // A label that starts nothing here found the diff changed with the base (NIC-2363): as a push.
+  if (startInProgress && !ownBot && job.kind === "pr_labeled" && !gate.review && !gate.waiting) {
+    job = { ...job, kind: "pr_updated" };
+    gate = reviewGate(config.review, job, labels, reviewedBefore, automaticReviews);
+  }
   // Labels a push carried from the runs it superseded (NIC-1204), newest first: if the push's
   // own trigger turns it away, it's the first of them whose label run's gate lets it through,
   // with a label run's gate and nothing more. The label must still be on the PR (taking it off
@@ -1802,7 +1808,8 @@ export function settledClaims(
  *
  * - The diff changed: a base change, or marking ready a PR whose base changed while it was a draft,
  *   is reviewed and gated as a push is, not only decided again.
- * - It didn't, after a base change: nothing, unless a review someone asked for came with it, or
+ * - It didn't, after a base change: nothing, unless a review of the PR's last reviewed head that
+ *   someone asked for came with it, or
  *   something it stopped or that ended before it (`unsettled`) left the head without its result.
  *   Then the head's decision is made again, with no review batches.
  */
@@ -1810,6 +1817,8 @@ function afterBaseChange(
   job: WorkflowJob,
   diffChanged: boolean,
   unsettled: boolean,
+  /** The head is the PR's last reviewed one: no force-push went back to it. */
+  lastReviewedHead: boolean,
 ): WorkflowJob | undefined {
   const decidesAgain = job.verifySettled === true && job.requested === "review";
   if (diffChanged) {
@@ -1822,8 +1831,12 @@ function afterBaseChange(
     return push;
   }
   if (job.baseChanged !== true || decidesAgain || job.requested === "full_review") return job;
-  if (job.requested === "review") return { ...job, claimsOnly: true };
-  if (!unsettled) return undefined;
+  if (job.requested === "review" && lastReviewedHead) return { ...job, claimsOnly: true };
+  if (!unsettled) {
+    // It may have taken over a run's duty to answer replies: it only does that.
+    if (job.answersConversation !== true) return undefined;
+    return { ...job, requested: "replies", conversationOnly: true };
+  }
   return { ...job, requested: "review", claimsOnly: true, verifySettled: true };
 }
 
@@ -1900,7 +1913,12 @@ async function prepareRun(
     earlier === undefined
       ? job.baseChanged === true
       : !(await sameDiff(deps, github.reader, target, earlier, pr));
-  const rebased = afterBaseChange(job, diffChanged, earlier?.unsettled === true);
+  const rebased = afterBaseChange(
+    job,
+    diffChanged,
+    earlier?.unsettled === true,
+    lastReviewed === pr.headSha,
+  );
   if (job.baseChanged === true && !diffChanged) {
     // It may have waited for CI on another base, since changed back.
     const wait = await deps.checksWaits?.get(job.repo, job.prNumber);

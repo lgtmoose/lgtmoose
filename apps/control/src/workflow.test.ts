@@ -304,7 +304,7 @@ function memoryRuns(): RunStore & {
       const last = posted.at(-1);
       if (last === undefined) return undefined;
       const all = [...runs.values()].filter((run) => run.headSha === headSha);
-      const leaves = ["trigger", "checks", "spend_cap", "credentials_required"];
+      const leaves = ["trigger", "checks", "spend_cap", "size_limit", "credentials_required"];
       // The latest that ended and says anything of the head's check run, as `drizzleRunStore`.
       const ended = all
         .slice(all.indexOf(last))
@@ -7921,6 +7921,73 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
         const next = await prepare(h.deps, edited, exec(4), SETTINGS);
         expect(h.runs.runs.get(next.runId)).toMatchObject({ turnedAway: "not_a_trigger" });
       });
+    });
+
+    it("shows the check in progress before anything the review waits for is read", async () => {
+      const { h, runs } = await approved();
+      const { reader } = await h.deps.github(1);
+      h.deps.checksWaits = memoryChecksWaits().store;
+      reader.fileAt = async () => "review:\n  wait_for_checks: [ci]\n";
+      reader.checksAt = async () => {
+        throw new Error("502");
+      };
+      baseSha = main;
+      const failing = prepare(h.deps, edited, exec(2), SETTINGS);
+      await expect(failing).rejects.toThrow("502");
+      expect(latest(runs)).toMatchObject({ id: 2, status: "in_progress" });
+    });
+
+    it("moves on from a size limit once the base is changed back", async () => {
+      const { h, runs } = await approved();
+      const { reader } = await h.deps.github(1);
+      const real = reader.pull.bind(reader);
+      reader.pull = async (target) => ({ ...(await real(target)), changedLines: 50 });
+      h.deps.runs.tenantPlan = async () => ({ plan: "trial", limits: { maxChangedLines: 10 } });
+      baseSha = main;
+      const over = await prepare(h.deps, edited, exec(2), SETTINGS);
+      expect(h.runs.runs.get(over.runId)).toMatchObject({ turnedAway: "size_limit" });
+      expect(latest(runs)).toMatchObject({ status: "completed", conclusion: "action_required" });
+      reader.pull = real;
+      baseSha = parent;
+      const back = await run(h, 3, [], undefined, edited);
+      expect(back.prepared.batches).toEqual([]);
+      expect(latest(runs)).toMatchObject({ conclusion: "success" });
+    });
+
+    it.each([
+      ["the review label", "review:\n  trigger: label\n", "lgtmoose:review"],
+      ["a label that starts nothing here", "", "bug"],
+    ])("reviews a changed diff when %s is added", async (_, config, label) => {
+      const { h } = await approved();
+      const { reader } = await h.deps.github(1);
+      const real = reader.pull.bind(reader);
+      reader.pull = async (target) => ({ ...(await real(target)), labels: [label] });
+      reader.fileAt = async () => config;
+      const labelled: WorkflowJob = { ...edited, kind: "pr_labeled", label };
+      const same = await prepare(h.deps, labelled, exec(2), SETTINGS);
+      expect(h.runs.runs.get(same.runId)).toMatchObject({ turnedAway: "not_a_trigger" });
+      baseSha = main;
+      const { manifest } = await run(h, 3, [], undefined, labelled);
+      expect(manifest.review.files.map((file) => file.path)).toEqual(["src/parent.ts"]);
+    });
+
+    it("reviews nothing again for a request a push brought back to a commit with the same diff", async () => {
+      const { h } = await approved();
+      const reviewed = headSha;
+      headSha = await commit({ "src/notes.ts": "export const note = 1;\n" }, "a push");
+      await run(h, 2);
+      headSha = reviewed;
+      const back: WorkflowJob = { ...edited, requested: "review" };
+      const again = await prepare(h.deps, back, exec(3), SETTINGS);
+      expect(h.runs.runs.get(again.runId)).toMatchObject({ turnedAway: "not_a_trigger" });
+    });
+
+    it("answers the replies of a run it took the place of, when the diff is the same", async () => {
+      const { h } = await approved();
+      const duty: WorkflowJob = { ...edited, answersConversation: true };
+      const answers = await prepare(h.deps, duty, exec(2), SETTINGS);
+      expect(answers.batches).toEqual([]);
+      expect(h.runs.runs.get(answers.runId)?.turnedAway).not.toBe("not_a_trigger");
     });
 
     it("decides again, with no batch, in place of a run it stopped, when the diff is the same", async () => {
