@@ -323,7 +323,7 @@ function memoryRuns(): RunStore & {
           : { unsettled: true as const }),
       };
     },
-    async othersCounted(_pr, headSha, shadow) {
+    async decisionStale(_pr, headSha, shadow) {
       const decided = [...runs.values()].filter(
         (run) =>
           run.status === "succeeded" &&
@@ -4091,9 +4091,8 @@ describe("later runs", { timeout: 30_000 }, () => {
       });
       const explainManifest = readManifest(h.objects.get(runKeys(explain.runId).prepared) ?? "");
       expect(explainManifest.conversationOnly).toBe(true);
-      // The explain run's prepare said the code waits for a trigger, before the review started.
-      const waiting = writes.filter((write) => write.startsWith(explain.runId));
-      expect(waiting).toEqual([`${explain.runId} completeCheckRun`]);
+      // The head is reviewed: the explain run's prepare doesn't say the code waits (NIC-2370).
+      expect(writes).toEqual([]);
 
       // A `review` beside it on the same head: it can't take the explain the explain run took,
       // though that run hasn't answered it yet (NIC-1210).
@@ -4607,6 +4606,102 @@ describe("later runs", { timeout: 30_000 }, () => {
       );
       expect(waiting).toMatchObject([{ head_sha: headSha, conclusion: "action_required" }]);
       expect(shadowRecords(h.objects, "summary-comment")).toHaveLength(1);
+    });
+
+    // NIC-2370: nothing waits on a reviewed commit, so a decline there decides again.
+    describe("a decline on a reviewed commit whose pushes wait for a trigger", () => {
+      const asked: WorkflowJob = { ...JOB, requested: "review", actor: "dev" };
+      const declines = { kind: "declined" } as const;
+      const lastCheck = (h: ReturnType<typeof harness>) =>
+        shadowRecords(h.objects, "check-run").at(-1);
+      const WAITS = { conclusion: "action_required", title: "Waiting for a trigger" };
+      /** The PR reviewed at its head with `found`, and a maintainer's decline of the first. */
+      const reviewed = async (config: string, found: Finding[], author = "lead") => {
+        const h = harness({
+          commentIds: true,
+          threads: () => [{ resolved: false, firstCommentId: 1000, id: "PRRT_1" }],
+          config,
+        });
+        const first = await judgedRun(h, 1, declines, found, asked);
+        // As if it was one the repository's trigger started, for `auto_pause_after`.
+        h.runs.pause.reviews = 1;
+        expect(first.posted).toMatchObject({ reviewed: true });
+        withReplies(h, { body: "We keep it: the caller drops the last item.", author });
+        return h;
+      };
+
+      it.each([
+        ["review.trigger: command", "review:\n  trigger: command\n"],
+        ["on_push: manual", "review:\n  on_push: manual\n"],
+        ["auto_pause_after reached", "review:\n  auto_pause_after: 1\n"],
+      ])("decides again without reviewing code: %s", async (_name, config) => {
+        const h = await reviewed(config, [finding()]);
+        expect(lastCheck(h)).toMatchObject({ conclusion: "failure" });
+        const checks = shadowRecords(h.objects, "check-run").length;
+
+        const { prepared, manifest, posted } = await judgedRun(h, 2, declines);
+
+        expect(h.findings.rows).toMatchObject([{ status: "declined" }]);
+        expect(posted).toMatchObject({ event: "APPROVE", complete: true });
+        // The judge's batch only, and one check run: the decision's, never the waiting one.
+        expect(prepared.batches).toHaveLength(1);
+        expect(manifest).toMatchObject({ judgements: [{}], review: { jobs: [] } });
+        expect(h.runs.runs.get(prepared.runId)?.reviewsCode).toBe(false);
+        expect(shadowRecords(h.objects, "check-run")).toHaveLength(checks + 1);
+        expect(lastCheck(h)).toMatchObject({ head_sha: headSha, conclusion: "success" });
+      });
+
+      it("still blocks while another blocking finding is open", async () => {
+        const other = finding({ title: "Total is a float", line: 2, evidence: "sum = 0" });
+        const h = await reviewed("review:\n  trigger: command\n", [finding(), other]);
+        const { posted } = await judgedRun(h, 2, declines);
+        expect(h.findings.rows.map((row) => row.status)).toEqual(["declined", "open"]);
+        expect(posted).toMatchObject({ event: "REQUEST_CHANGES" });
+        expect(lastCheck(h)).toMatchObject({ conclusion: "failure" });
+      });
+
+      it("clears a should-fix finding its author declines, with gate.fail_on: should_fix", async () => {
+        await git(work, "checkout", "--quiet", "main");
+        const config = "review:\n  trigger: command\ngate:\n  fail_on: should_fix\n";
+        baseSha = await commit({ ".lgtmoose.yaml": config }, "gate");
+        await git(work, "checkout", "--quiet", "feature");
+        await git(work, "rebase", "--quiet", "main");
+        headSha = await git(work, "rev-parse", "HEAD");
+        await git(work, "push", "--quiet", "--force", "--all", "origin");
+        const h = await reviewed(config, [finding({ severity: "should_fix" })], "dev");
+        expect(lastCheck(h)).toMatchObject({ conclusion: "failure" });
+        expect((await judgedRun(h, 2, declines)).posted).toMatchObject({ event: "APPROVE" });
+        expect(lastCheck(h)).toMatchObject({ conclusion: "success" });
+      });
+
+      it("doesn't pass a commit whose review was incomplete", async () => {
+        const h = await reviewed("review:\n  trigger: command\n", [finding()]);
+        const result = h.runs.runs.get(RUN_ID)?.result;
+        if (result !== undefined) result.complete = false;
+        expect((await judgedRun(h, 2, declines)).posted).toMatchObject({ complete: false });
+        expect(lastCheck(h)?.conclusion).not.toBe("success");
+      });
+
+      it("waits when the diff changed with the base, or the commit isn't reviewed", async () => {
+        const config = "review:\n  trigger: command\n";
+        const rebased = await reviewed(config, [finding()]);
+        const before = baseSha;
+        // An older commit as the base: the PR's diff is another one.
+        baseSha = await git(work, "rev-parse", `${before}~1`);
+        const other = await judgedRun(rebased, 2, declines);
+        expect(other.manifest.conversationOnly).toBe(true);
+        expect(rebased.findings.rows).toMatchObject([{ status: "declined" }]);
+        expect(other.posted).toMatchObject({ posted: false });
+        expect(lastCheck(rebased)).toMatchObject(WAITS);
+
+        baseSha = before;
+        const pushed = await reviewed(config, [finding()]);
+        await touchTotal("items[i].price!");
+        const waits = await judgedRun(pushed, 2, declines);
+        expect(waits.manifest.conversationOnly).toBe(true);
+        expect(waits.posted).toMatchObject({ posted: false });
+        expect(lastCheck(pushed)).toMatchObject({ ...WAITS, head_sha: headSha });
+      });
     });
 
     it("answers a reply beside a push run that on_push: manual turns away (NIC-1209)", async () => {

@@ -388,11 +388,12 @@ export interface RunStore {
    */
   headReview?(pullRequestId: string, headSha: string): Promise<HeadReview | undefined>;
   /**
-   * Whether the PR's newest decision at `headSha` counted another reviewer's comment (NIC-2270):
-   * a claims-only run then has a decision to make again. Out of `shadow` mode, never on a head
-   * with a decision made in it (`othersCountedAt`). Optional: without it, never.
+   * Whether the PR's newest decision at `headSha` counted another reviewer's comment (NIC-2270),
+   * or a finding of ours was answered since (NIC-2370): a claims-only run then has a decision to
+   * make again. Out of `shadow` mode, never on a head
+   * with a decision made in it (`decisionStaleAt`). Optional: without it, never.
    */
-  othersCounted?(pullRequestId: string, headSha: string, shadow: boolean): Promise<boolean>;
+  decisionStale?(pullRequestId: string, headSha: string, shadow: boolean): Promise<boolean>;
   /**
    * Records that the run's prepare step is about to take the PR's pending replies and explains
    * (NIC-1288). It takes no more after, so the dispatcher answers a later one beside it.

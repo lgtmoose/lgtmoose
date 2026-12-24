@@ -49,7 +49,7 @@ import type {
 import { collaboratorPermission, collaboratorPermissionOrThrow, orgRole } from "./github-access.js";
 import { declineListCache } from "./author-decline.js";
 import { mergeBaseOf } from "./merge-base.js";
-import { othersCountedAt } from "./others-counted.js";
+import { decisionStaleAt } from "./decision-stale.js";
 import { reviewedBaseAt } from "./reviewed-base.js";
 import { unpostedShadow } from "./shadow-findings.js";
 import { repoConfigAt, repoConfigTextAt } from "./repo-config.js";
@@ -393,9 +393,9 @@ export function drizzleConversationStore(
         return newest?.holds?.includes("incomplete") === true;
       });
     },
-    async othersCounted(repo, number, headSha, shadow) {
+    async decisionStale(repo, number, headSha, shadow) {
       return withTenant(db, tenantId, (tx) =>
-        othersCountedAt(tx, tenantId, ofPull(repo, number), headSha, shadow),
+        decisionStaleAt(tx, tenantId, ofPull(repo, number), headSha, shadow),
       );
     },
     async reviewedBase(repo, number, headSha) {

@@ -87,7 +87,7 @@ import { BOOTSTRAP_DEFAULTS } from "./bootstrap.js";
 import { githubBootstrap } from "./bootstrap-github.js";
 import { drizzleBootstrapStore } from "./bootstrap-store.js";
 import { databaseTls } from "./database.js";
-import { othersCountedAt } from "./others-counted.js";
+import { decisionStaleAt } from "./decision-stale.js";
 import { LEAVES_CHECK } from "./reviewed-base.js";
 import { retiredSinceFullReview, unpostedShadow } from "./shadow-findings.js";
 import type { ControlEnv, EmbeddingsSettings, TicketSettings } from "./env.js";
@@ -475,9 +475,9 @@ export function drizzleRunStore(
         };
       });
     },
-    async othersCounted(pullRequestId, headSha, shadow) {
+    async decisionStale(pullRequestId, headSha, shadow) {
       return withTenant(db, tenantId, (tx) =>
-        othersCountedAt(tx, tenantId, eq(reviewRuns.pullRequestId, pullRequestId), headSha, shadow),
+        decisionStaleAt(tx, tenantId, eq(reviewRuns.pullRequestId, pullRequestId), headSha, shadow),
       );
     },
     async fullReviewsAt(pullRequestId, headSha) {
