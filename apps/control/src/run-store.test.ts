@@ -667,9 +667,9 @@ describe("drizzleRunStore", () => {
     const conversation = drizzleConversationStore(db);
     const first = await start("arn:exec:others-1", 2270, head);
     const counted = async (shadow = false) => {
-      const seen = await store.othersCounted?.(first.pullRequestId, head, shadow);
+      const seen = await store.decisionStale?.(first.pullRequestId, head, shadow);
       // The command and the prepare step read it alike.
-      expect(await conversation.othersCounted?.("acme/shop", 2270, head, shadow)).toBe(seen);
+      expect(await conversation.decisionStale?.("acme/shop", 2270, head, shadow)).toBe(seen);
       return seen;
     };
     const decide = async (
@@ -693,7 +693,7 @@ describe("drizzleRunStore", () => {
     expect(await counted()).toBe(false);
     await decide("1", 2);
     expect(await counted()).toBe(true);
-    expect(await store.othersCounted?.(first.pullRequestId, "b".repeat(40), false)).toBe(false);
+    expect(await store.decisionStale?.(first.pullRequestId, "b".repeat(40), false)).toBe(false);
     // Nor another PR's at the same head, or one that decided nothing.
     await decide("other-pr", 0, { number: 2271 });
     await decide("2", 0, { outcome: "skipped" });
@@ -1216,6 +1216,77 @@ describe("drizzleFindingStore", () => {
     await findingStore.markOutdated([record?.id ?? ""], sha("3"));
     await save("blocking", 503);
     expect(await stored()).toEqual([["blocking", 503]]);
+  });
+
+  it("knows whether one of our findings was answered since the head's newest decision (NIC-2370)", async () => {
+    const head = "a".repeat(40);
+    const decide = async (arn: string, number = 2370) => {
+      const run = await start(`arn:exec:answered-${arn}`, number, head);
+      await store.recordShadow?.(run.runId, false);
+      await store.succeedRun(run.runId, {
+        filesDone: 1,
+        costUsd: undefined,
+        headSha: head,
+        statusLabel: "Requires Changes",
+        summaryCommentId: undefined,
+        decision: {
+          outcome: "request_changes",
+          counts: { blocking: 1, should_fix: 0, nit: 0 },
+          holds: [],
+        },
+      });
+      return run;
+    };
+    const at = (minute: number) => new Date(Date.UTC(2030, 0, 1, 0, minute));
+    const { runId, pullRequestId } = await decide("1");
+    await db
+      .update(reviewRuns)
+      .set({ createdAt: at(10) })
+      .where(eq(reviewRuns.id, runId));
+    await findingStore.saveFindings(pullRequestId, runId, head, [
+      { finding: finding("Answered"), fingerprint: "fp:answered" },
+    ]);
+    const [row] = await db.select().from(findings).where(eq(findings.pullRequestId, pullRequestId));
+    const findingId = row?.id ?? "";
+    const stale = async () => store.decisionStale?.(pullRequestId, head, false);
+    type Event = (typeof findingEvents.$inferSelect)["type"];
+    const cases: [Event, number, "blocking" | "should_fix" | "nit", boolean][] = [
+      ["declined", 20, "blocking", true],
+      ["declined", 20, "should_fix", true],
+      ["resolved", 20, "blocking", true],
+      ["dispute_answered", 20, "should_fix", true],
+      // Before that decision's run; a nit, which never counted; not an answer that closes one.
+      ["declined", 5, "blocking", false],
+      ["declined", 20, "nit", false],
+      ["replied", 20, "blocking", false],
+    ];
+    for (const [type, minute, severity, expected] of cases) {
+      await db.update(findings).set({ severity }).where(eq(findings.id, findingId));
+      await db.delete(findingEvents).where(eq(findingEvents.findingId, findingId));
+      await db
+        .insert(findingEvents)
+        .values({ findingId, type, actor: "human", createdAt: at(minute) });
+      expect(await stale(), `${type} ${minute} ${severity}`).toBe(expected);
+    }
+    await db.update(findings).set({ severity: "blocking" }).where(eq(findings.id, findingId));
+    await db
+      .update(findingEvents)
+      .set({ type: "declined" })
+      .where(eq(findingEvents.findingId, findingId));
+    expect(await stale()).toBe(true);
+    // Another PR's decision at the same head isn't touched, and a verify finding doesn't count.
+    const other = await decide("other-pr", 2371);
+    expect(await store.decisionStale?.(other.pullRequestId, head, false)).toBe(false);
+    await db.update(findings).set({ source: "verify" }).where(eq(findings.id, findingId));
+    expect(await stale()).toBe(false);
+    await db.update(findings).set({ source: "self" }).where(eq(findings.id, findingId));
+    // Decided again since: up to date.
+    const again = await decide("2");
+    await db
+      .update(reviewRuns)
+      .set({ createdAt: at(30), finishedAt: at(40) })
+      .where(eq(reviewRuns.id, again.runId));
+    expect(await stale()).toBe(false);
   });
 
   it("says whether a finding stopped counting since a full review (NIC-2116)", async () => {

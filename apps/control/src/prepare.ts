@@ -1346,6 +1346,10 @@ async function dashboardOrigin(deps: ControlDeps, runId: string): Promise<string
  *   beside another run on the head (`conversationOnly`, NIC-1209) is one too, without a check
  *   run: the other run has the head's.
  *
+ * - `decide`: a run for replies whose code would wait for a trigger, on a head reviewed with the
+ *   same diff (`reviewed`, NIC-2370). Nothing waits there: it answers and decides again, as a
+ *   claims-only recheck does, reviewing no code. One for `explain` only answers, with no check run.
+ *
  * The approval gate's own full review is turned away too when its head was fully reviewed since it
  * was queued (`gateReviewDone`, NIC-1738), or only answers when it has that duty.
  *
@@ -1369,8 +1373,10 @@ async function triggered(
   ) => Promise<void>,
   /** Shows it from the start (NIC-2363): the head's passing result was of another diff. */
   startInProgress = false,
+  /** The head is the PR's last reviewed one, and its review was of the diff the PR has now. */
+  reviewed = false,
 ): Promise<{
-  mode: "review" | "conversation" | "skip";
+  mode: "review" | "decide" | "conversation" | "skip";
   notices?: string[];
   /** The repo's `gate` at the base, for the access gate's check run. */
   gate: RepoConfig["gate"];
@@ -1559,6 +1565,10 @@ async function triggered(
     return ci?.notice === undefined
       ? { mode: "review", gate: repoGate, pushReviews, gated: job }
       : { mode: "review", notices: [ci.notice], gate: repoGate, pushReviews, gated: job };
+  }
+  if (conversation && reviewed && !gate.review && gate.waiting) {
+    deps.log("not triggered", { runId, reason: "the head is reviewed: nothing waits" });
+    return { mode: job.requested === "replies" ? "decide" : "conversation", gate: repoGate };
   }
   // A run with a duty to answer replies and explains (`answersInstead`) answers them when it
   // can't review: as a conversation-only run, which reviews no code and moves nothing.
@@ -2026,6 +2036,7 @@ async function prepareRun(
     lastReviewed !== undefined,
     showInProgress,
     diffChanged && job.baseChanged === true,
+    earlier !== undefined && !diffChanged && lastReviewed === pr.headSha,
   );
   if (mode === "skip") return { runId: run.runId, superseded: true, batches: [] };
   let conversationOnly = mode === "conversation";
@@ -2043,8 +2054,9 @@ async function prepareRun(
     (job.requested === "review" || job.requested === "full_review") && reviewedHead && !diffChanged;
   // A claims-only recheck (NIC-1206): `review` on a reviewed head with fix claims to check. Only
   // the claimed findings are rechecked (the recheck's `noSince` build), with no review batches;
-  // post records what it found and makes the decision again.
-  let claimsOnly = job.claimsOnly === true && !conversationOnly;
+  // post records what it found and makes the decision again. So does a run for replies there whose
+  // code would wait for a trigger (NIC-2370).
+  let claimsOnly = (job.claimsOnly === true && !conversationOnly) || mode === "decide";
   // An override's decision (NIC-2197) lifts no spend cap, but needs no batch: past one, it's still
   // made. A tenant's budget turns it away when that's the cap found below, before the clone.
   const overrideOnly = claimsOnly && job.overrideDecision === true;
@@ -2204,8 +2216,9 @@ async function prepareRun(
     }
     const { budgets, store } = deps.spend;
     const snapshot = await store.snapshot({ repo: job.repo, prNumber: job.prNumber }, spendAt);
-    // A conversation-only run has judge and explainer batches only: probe with one of those. A
-    // run for `verify-plan` (NIC-1284) has the planner's batch only.
+    // A conversation-only run has judge and explainer batches only: probe with one of those. So is
+    // a run for replies that decides again on a reviewed head (NIC-2370). A run for `verify-plan`
+    // (NIC-1284) has the planner's batch only.
     const probeBatch = (answering: boolean): PlannedBatch => {
       if (planAsked) return { index: 0, kind: "plan", tier: VERIFY_PLANNER_TIER as Tier };
       return answering
@@ -2221,7 +2234,7 @@ async function prepareRun(
         prices: tierPrices(budgets),
         now: spendAt,
       }).cap;
-    const cap = probe(conversationOnly);
+    const cap = probe(conversationOnly || mode === "decide");
     pastCap = (repoCaps) => probe(false, repoCaps) !== undefined;
     if (cap !== undefined && isTenantBudgetCap(cap.kind)) {
       await noPlan(tenantBudgetCommentBody(cap));
@@ -2768,7 +2781,8 @@ async function prepareRun(
     // no named-check work (a checks batch that runs, or a head's last decision that's out of date:
     // an override it doesn't reflect, or a check the base branch added or changed since, any
     // asked check with no decision rows at the head), and no other reviewer's comment counted by
-    // that decision (NIC-2270: its thread may be resolved now) has nothing new to post: turned
+    // that decision (NIC-2270: its thread may be resolved now) or finding of ours answered since
+    // (NIC-2370) has nothing new to post: turned
     // away here, not posting the same decision again. A checks batch counts, so a run that
     // reserved one never ends turned away having paid for it. When its build took no claim, the
     // claims it read and left out for a reason that holds at this head (`settledClaims`) are
@@ -2777,13 +2791,13 @@ async function prepareRun(
     // unchecked, for later. An override whose checks batch the cap left out still decides
     // (NIC-2197), from the head's last decision's results.
     const checksCapped = checksManifest?.note === CHECK_SPEND_CAP_NOTE;
-    const othersCounted =
+    const decisionStale =
       claimsOnly &&
-      (await deps.runs.othersCounted?.(run.pullRequestId, pr.headSha, deps.shadow === true)) ===
+      (await deps.runs.decisionStale?.(run.pullRequestId, pr.headSha, deps.shadow === true)) ===
         true;
     // Past a cap, `review` doesn't decide again for them, as it doesn't recheck claims.
     const capStopped =
-      recheck !== undefined || checksCapped || (othersCounted && pastCap(prepared.config.budgets));
+      recheck !== undefined || checksCapped || (decisionStale && pastCap(prepared.config.budgets));
     if (
       claimsOnly &&
       !(overrideOnly && checksCapped) &&
@@ -2794,7 +2808,7 @@ async function prepareRun(
       keptExplains.length === 0 &&
       checksManifest?.index === undefined &&
       !(await overridesChanged(deps.namedChecks, prepared, checksManifest)) &&
-      (capStopped || !othersCounted)
+      (capStopped || !decisionStale)
     ) {
       if (recheck === undefined && firstBuild !== undefined) {
         const claims = settledClaims(firstBuild, pr.headSha);

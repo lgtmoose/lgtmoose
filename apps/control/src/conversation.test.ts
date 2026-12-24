@@ -75,8 +75,8 @@ function fakeDeps(
     reviewed?: boolean;
     /** What `pendingFixClaims` answers; left out, the store has no such method. */
     pendingFixClaims?: boolean;
-    /** What `othersCounted` answers; left out, the store has no such method. */
-    othersCounted?: boolean;
+    /** What `decisionStale` answers; left out, the store has no such method. */
+    decisionStale?: boolean;
     /** The reviewed base (`reviewedBase`), and the merge base each base gives; left out, no method. */
     bases?: { reviewed?: string; mergeBases?: Record<string, string> };
     draft?: boolean;
@@ -228,17 +228,17 @@ function fakeDeps(
               return baseSha === undefined ? undefined : { baseSha };
             },
           }),
-      ...(options.othersCounted === undefined
+      ...(options.decisionStale === undefined
         ? {}
         : {
-            othersCounted: async (
+            decisionStale: async (
               _repo: string,
               _number: number,
               _sha: string,
               shadow: boolean,
             ) => {
               asked.push(`others${shadow ? " shadow" : ""}`);
-              return options.othersCounted ?? false;
+              return options.decisionStale ?? false;
             },
           }),
       ...(options.pendingFixClaims === undefined
@@ -789,8 +789,8 @@ describe("handleConversation", () => {
   });
 
   it("decides again on a reviewed head that counted another reviewer's comment (NIC-2270)", async () => {
-    const ask = async (login: string, othersCounted: boolean, shadow = false) => {
-      const options = { reviewed: true, othersCounted, shadow };
+    const ask = async (login: string, decisionStale: boolean, shadow = false) => {
+      const options = { reviewed: true, decisionStale, shadow };
       const f = fakeDeps(from(login, "@lgtmoose review"), options);
       await handleConversation(f.deps, job());
       return f;
