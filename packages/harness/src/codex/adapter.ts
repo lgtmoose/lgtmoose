@@ -24,6 +24,7 @@ import { transcriptKey, type TranscriptStore } from "../transcript.js";
 import { authJsonSecrets, codexAuth } from "./auth.js";
 import { dropOptionalNulls, strictSchema } from "./schema.js";
 import { classifyFailure, classifyReportedFailure } from "../limits.js";
+import { codexReadCheck, type CodexReadCheck } from "./read-check.js";
 import { parseCodexEvents, type CodexRun } from "./stream.js";
 
 export interface CodexHarnessOptions {
@@ -43,6 +44,8 @@ export interface CodexHarnessOptions {
    * `auth.json`, so the credential broker can store it. Not called when nothing changed.
    */
   onAuthRefreshed?: (authJson: string) => Promise<void> | void;
+  /** Called once when a review (a run with `mustTouch`) ends with an answer. It only measures. */
+  onReadCheck?: (check: CodexReadCheck) => void;
   /** Time between SIGTERM and SIGKILL on timeout. Defaults to 5 seconds. */
   killGraceMs?: number;
   /** Parent of each run's temporary home directory. Defaults to the OS temp directory. */
@@ -210,6 +213,7 @@ export class CodexHarness implements Harness {
     const keys: string[] = [];
     const secrets = [...auth.secrets];
     let currentAuth = auth.authJson;
+    const items: CodexRun["items"] = [];
     const execute = async (): Promise<HarnessResult<T>> => {
       const schema = schemaFor(options.schema);
       const schemaPath = join(home, "schema.json");
@@ -292,6 +296,7 @@ export class CodexHarness implements Harness {
         const key = transcriptKey(runId, n);
         await saveAttemptTranscript(this.options.transcripts, key, proc, n, secrets, keys);
         const run = parseCodexEvents(proc.stdout);
+        items.push(...run.items);
         threadId = run.threadId ?? threadId;
         failIfUnusable(proc, run, secrets, keys, options.timeoutMs, stopReason);
         const written = await readFile(lastMessagePath, "utf8").catch(() => "");
@@ -358,6 +363,8 @@ export class CodexHarness implements Harness {
       throw error;
     }
     await this.finish(home, auth.authJson, currentAuth);
+    const files = options.mustTouch ?? [];
+    if (files.length > 0) this.options.onReadCheck?.(codexReadCheck(items, files));
     return result;
   }
 

@@ -9,6 +9,7 @@ import {
   type TranscriptStore,
 } from "@lgtmoose/harness";
 import type { ProviderTuning } from "@lgtmoose/pipeline";
+import type { SandboxDeps } from "./batch.js";
 import type { SandboxEnv } from "./env.js";
 
 /** The first executable named `name` on `path`, if any. */
@@ -46,7 +47,8 @@ export function withTuning(
 
 /**
  * The harness for `env.harness`, running its CLI with `harnessVars` as its whole environment.
- * Claude Code, the Agent SDK and Codex get the provider's `env.effort`.
+ * Claude Code, the Agent SDK and Codex get the provider's `env.effort`. A Codex review's read
+ * check goes to `log`.
  */
 export function buildHarness(
   env: Pick<SandboxEnv, "harness" | "effort">,
@@ -54,12 +56,18 @@ export function buildHarness(
   transcripts: TranscriptStore,
   onAuthRefreshed: (credential: string) => Promise<void>,
   tmpRoot: string,
+  log: SandboxDeps["log"],
 ): Harness {
   const options = { transcripts, env: harnessVars, tmpRoot };
   // Effort per tier: Claude Code's `--effort`, Codex's reasoning effort. Grok Build has none.
   const effort = env.effort === undefined ? {} : { effort: env.effort };
   if (env.harness === "codex") {
-    return new CodexHarness({ ...options, ...effort, onAuthRefreshed });
+    return new CodexHarness({
+      ...options,
+      ...effort,
+      onAuthRefreshed,
+      onReadCheck: (check) => log("codex read check", { ...check }),
+    });
   }
   if (env.harness === "grok-build") return new GrokBuildHarness(options);
   if (env.harness === "agent-sdk") {

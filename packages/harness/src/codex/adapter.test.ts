@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from 
 import { z } from "zod";
 import { FallbackHarness } from "../fallback.js";
 import { HarnessError } from "../harness.js";
+import type { CodexReadCheck } from "./read-check.js";
 import type * as Process from "../process.js";
 import { runProcess } from "../process.js";
 import {
@@ -189,6 +190,105 @@ describe("CodexHarness", () => {
         },
       ]);
       expect((await run(harness)).output.findings).toHaveLength(1);
+    });
+  });
+
+  describe("the read check it reports (NIC-2141)", () => {
+    const turn = (...commands: unknown[]): FakeCodexResponse => ({
+      lines: [...commands, ...codexTurn(ANSWER)],
+      lastMessage: ANSWER,
+    });
+    const checked = async (
+      responses: FakeCodexResponse[],
+      mustTouch: string[] | undefined = ["packages/x/src/a.ts", "b.ts"],
+    ) => {
+      const checks: CodexReadCheck[] = [];
+      const harness = await harnessFor(responses, { onReadCheck: (check) => checks.push(check) });
+      const result = await run(harness, { mustTouch });
+      return { checks, result };
+    };
+    const check = {
+      commands: 1,
+      files: 2,
+      changedDirectory: false,
+    };
+    const other = { type: "item.completed", item: { id: "x", type: "file_read" } };
+    const noText = { type: "item.completed", item: { id: "y", type: "command_execution" } };
+
+    it.each([
+      ["a hit", [codexCommand("cat packages/x/src/a.ts", "", 0)], { outcome: "hit" }],
+      ["a miss", [codexCommand("git log -3", "", 0)], { outcome: "miss" }],
+      ["a miss with no command", [], { outcome: "miss", commands: 0 }],
+      ["an unknown item type", [other], { outcome: "unknown", unknown: "item type", commands: 0 }],
+      [
+        "a command without its text",
+        [noText],
+        { outcome: "unknown", unknown: "command without text" },
+      ],
+      [
+        "a hit beside an unknown item",
+        [other, codexCommand("cat b.ts", "", 0)],
+        { outcome: "hit" },
+      ],
+      ...[
+        "cd packages/x && cat src/a.ts",
+        "ls; cd packages/x; cat src/a.ts",
+        "pushd packages/x && cat src/a.ts",
+        "git -C packages/x show HEAD:./src/a.ts",
+        "git --no-pager -C packages/x diff",
+      ].map((command): [string, unknown[], Partial<CodexReadCheck>] => [
+        `a miss after \`${command}\``,
+        [codexCommand(command, "", 0)],
+        { outcome: "miss", changedDirectory: true },
+      ]),
+      [
+        "no change of directory for `git grep -C 3`",
+        [codexCommand("git grep -C 3 abcd ", "", 0)],
+        { outcome: "miss" },
+      ],
+    ])("is %s", async (_name, commands, expected) => {
+      const { checks } = await checked([turn(...commands)]);
+      expect(checks).toEqual([{ ...check, ...expected }]);
+    });
+
+    it("is one for the review, over its repair too", async () => {
+      const { checks } = await checked([
+        { ...turn(codexCommand("cat b.ts", "", 0)), lastMessage: "not json" },
+        turn(codexCommand("ls", "", 0)),
+      ]);
+      expect(checks).toEqual([{ ...check, outcome: "hit", commands: 2 }]);
+    });
+
+    it("isn't made for a role that only reads its prompt, nor for a batch with no such file", async () => {
+      const checks: CodexReadCheck[] = [];
+      const harness = await harnessFor([turn(codexCommand("ls", "", 0))], {
+        onReadCheck: (made) => checks.push(made),
+      });
+      await run(harness);
+      await run(harness, { mustTouch: [] });
+      expect(checks).toEqual([]);
+      // The same harness does report a review batch.
+      await run(harness, { mustTouch: ["b.ts"] });
+      expect(checks).toHaveLength(1);
+    });
+
+    it("isn't made for a review that fails", async () => {
+      const checks: CodexReadCheck[] = [];
+      const harness = await harnessFor([{ lines: codexTurn("{}"), lastMessage: "{}" }], {
+        onReadCheck: (made) => checks.push(made),
+      });
+      await failure(run(harness, { mustTouch: ["b.ts"] }));
+      expect(checks).toEqual([]);
+    });
+
+    it("leaves the result the same on a hit and a miss, with one run each", async () => {
+      const hit = await checked([turn(codexCommand("cat b.ts", "", 0))]);
+      expect(await fake?.calls()).toHaveLength(1);
+      await fake?.destroy();
+      const miss = await checked([turn(codexCommand("ls", "", 0))]);
+      expect(await fake?.calls()).toHaveLength(1);
+      expect([hit.checks[0]?.outcome, miss.checks[0]?.outcome]).toEqual(["hit", "miss"]);
+      expect(miss.result).toEqual(hit.result);
     });
   });
 

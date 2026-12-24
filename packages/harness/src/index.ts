@@ -72,6 +72,7 @@ export {
   type CodexArgsOptions,
   type CodexHarnessOptions,
 } from "./codex/adapter.js";
+export type { CodexReadCheck } from "./codex/read-check.js";
 export { authJsonSecrets, codexAuth, type CodexAuth, type CodexAuthMethod } from "./codex/auth.js";
 export {
   classifyFailure,

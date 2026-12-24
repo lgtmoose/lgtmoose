@@ -7,7 +7,13 @@ import { buildHarness, withTuning } from "./harness.js";
 
 // The harnesses keep their options private, so this records what each harness that takes effort
 // was built with and still builds the real one.
-const built = vi.hoisted(() => [] as { id: string; options: { effort?: unknown } }[]);
+const built = vi.hoisted(
+  () =>
+    [] as {
+      id: string;
+      options: { effort?: unknown; onReadCheck?: (check: HarnessModule.CodexReadCheck) => void };
+    }[],
+);
 vi.mock("@lgtmoose/harness", async (importOriginal) => {
   const real = await importOriginal<typeof HarnessModule>();
   class ClaudeCodeHarness extends real.ClaudeCodeHarness {
@@ -33,6 +39,7 @@ vi.mock("@lgtmoose/harness", async (importOriginal) => {
 
 const transcripts: HarnessModule.TranscriptStore = { put: () => Promise.resolve() };
 const noRefresh = () => Promise.resolve();
+const noLog = () => undefined;
 const dirs: string[] = [];
 
 afterEach(async () => {
@@ -54,24 +61,46 @@ describe("buildHarness", () => {
   it.each(["claude-code", "agent-sdk"])("passes the provider's effort to %s", async (harness) => {
     vi.stubEnv("PATH", await claudeOnPath());
     const effort = { fast: "medium", standard: "max" } as const;
-    const result = buildHarness({ harness, effort }, {}, transcripts, noRefresh, tmpdir());
+    const result = buildHarness({ harness, effort }, {}, transcripts, noRefresh, tmpdir(), noLog);
     expect(result.id).toBe(harness);
     expect(built).toEqual([{ id: harness, options: expect.objectContaining({ effort }) }]);
   });
 
   it("passes the provider's effort to codex (NIC-1853)", () => {
     const effort = { fast: "medium" } as const;
-    const result = buildHarness({ harness: "codex", effort }, {}, transcripts, noRefresh, tmpdir());
+    const result = buildHarness(
+      { harness: "codex", effort },
+      {},
+      transcripts,
+      noRefresh,
+      tmpdir(),
+      noLog,
+    );
     expect(result.id).toBe("codex");
     expect(built).toEqual([{ id: "codex", options: expect.objectContaining({ effort }) }]);
   });
 
   it("builds codex without effort when the provider sets none", () => {
-    buildHarness({ harness: "codex" }, {}, transcripts, noRefresh, tmpdir());
+    buildHarness({ harness: "codex" }, {}, transcripts, noRefresh, tmpdir(), noLog);
     expect(built).toEqual([
       { id: "codex", options: expect.not.objectContaining({ effort: expect.anything() }) },
     ]);
   });
+});
+
+it("logs a Codex review's read check as one line of counts and flags (NIC-2141)", () => {
+  const logged: unknown[] = [];
+  buildHarness({ harness: "codex" }, {}, transcripts, noRefresh, tmpdir(), (...line) => {
+    logged.push(line);
+  });
+  const check = {
+    outcome: "miss",
+    commands: 2,
+    files: 3,
+    changedDirectory: true,
+  } as const;
+  built[0]?.options.onReadCheck?.(check);
+  expect(logged).toEqual([["codex read check", check]]);
 });
 
 describe("withTuning (NIC-1469)", () => {
