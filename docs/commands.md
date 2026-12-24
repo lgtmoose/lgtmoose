@@ -78,6 +78,17 @@ The comment itself runs nothing. What else happens to it depends on where it is:
 
 The hint assumes that no other App called `lgtmoose` answers on your repositories. If one does, turn it off with `commandHint: false`. A comment like that is then handled as before, so in a finding's thread it goes to the reply judge.
 
+### Edited comments
+
+Anyone with write access can edit someone else's comment, and GitHub names only its author. So LGTMoose doesn't act on a comment that was edited before it read it, when the comment could release a held merge. It asks for a new comment instead, once, and never acts on the edited one:
+
+- `ignore`, `override <check>` and `decline <id> <why>`;
+- a reply in the thread of one of LGTMoose's open or outdated findings, which could decline the finding or say it's fixed. Any such reply counts, a question too, as LGTMoose can't tell them apart before the reply judge reads them.
+
+If you fixed a typo in your own comment and got that answer, post it again as a new comment. Every other command works from an edited comment as before, and editing a comment LGTMoose already handled does nothing.
+
+LGTMoose compares the comment's `created_at` and `updated_at`. On the pull request, any difference counts, and GitHub gives those times in whole seconds, so an edit in the second it was posted isn't seen. In a thread, up to 2 seconds is allowed, because GitHub often moves `updated_at` by a second as it posts a reply. A reply sent as part of a review counts as edited only when it changed more than 2 seconds after the review was submitted. GitHub's REST API gives no edit time for a submitted review, so an `override` in an edited review's body isn't refused.
+
 ### In a review's body
 
 Commands also work in the body of a submitted review (Comment, Approve or Request changes), with the same parser and rules: outside code and quotes, five at most, and bots and LGTMoose's own reviews ignored. The differences:
@@ -294,6 +305,8 @@ The judge only classifies (fixed, declined, disputed, question or other) and wri
 | question | One short answer.                                                                                                                                                                                                                                                              |
 
 At most one reply per finding per run, never a thank-you, and each with a marker so it's never read as a command or judged. A person unresolving a thread LGTMoose resolved reopens the finding. Top-level PR comments aren't judged.
+
+A reply that was edited before LGTMoose read it isn't judged: LGTMoose asks for a new one ([Edited comments](#edited-comments)).
 
 A reply on a thread LGTMoose started where no finding is linked to the thread, even after LGTMoose links findings saved without their comment's ID, can't be judged. LGTMoose answers it in the thread with how to decline the finding by its ID: find the ID on the pull request's page on the dashboard or with `lgtmoose findings <owner/repo>#<n>`, then use the dashboard's Decline or `lgtmoose findings ack <id> declined --reason "…"`. `ignore`, `remember` and `explain` there get the same answer. Each reply gets one answer, so a person who replies several times gets one each, except that thanks, an emoji and the like get none. It also logs a warning that the `UnlinkedFindingThreadAlarm` counts (see [Troubleshooting](troubleshooting.md)). Replies on threads someone else started stay unanswered. On a deployment with `dashboard: false` ([configuration](configuration.md)) the answer still names the dashboard and `lgtmoose findings`, which reads through the dashboard's API, so neither way to decline works there.
 

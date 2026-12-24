@@ -120,6 +120,8 @@ export interface ReplyStore {
     body: string;
     kind?: PendingKind;
   }): Promise<boolean>;
+  /** Whether that comment is recorded already, whatever became of it (NIC-2278). */
+  recorded?(commentId: number): Promise<boolean>;
   /**
    * Claims the PR's pending replies to judge (with `explain`: its pending `explain`s, of either
    * kind) for the run `runId` (NIC-1210), oldest first, at most `limit`, and returns them. It

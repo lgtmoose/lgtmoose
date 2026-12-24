@@ -266,6 +266,21 @@ export function drizzleReplyStore(
         return rows.length > 0;
       });
     },
+    async recorded(commentId) {
+      return withTenant(db, tenantId, async (tx) => {
+        const [row] = await tx
+          .select({ id: pendingReplies.id })
+          .from(pendingReplies)
+          .where(
+            and(
+              eq(pendingReplies.tenantId, tenantId),
+              eq(pendingReplies.githubCommentId, commentId),
+            ),
+          )
+          .limit(1);
+        return row !== undefined;
+      });
+    },
     async take({ pullRequestId, runId }, limit, what = "reply") {
       if (limit <= 0) return [];
       // One take of a PR at a time: the next one sees what this one claimed, so it can't take
