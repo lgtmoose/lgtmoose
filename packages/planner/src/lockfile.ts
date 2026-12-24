@@ -136,11 +136,10 @@ const GITHUB_URL =
   /(?:git\+)?(?:https?|ssh|git):\/\/(?:git@)?(?:api\.github\.com\/repos|codeload\.github\.com|github\.com)\/([a-z0-9-]+\/[a-z0-9._-]+)(?:\/[a-z0-9._+@~=-]+)*(?:[?#][^\s"'\\,{}]*)?/
     .source;
 
-/** The whole lines a package manager writes one in: a quoted value, pnpm's braces, Bundler's. */
+/** The whole lines a package manager writes one in: a quoted value or pnpm's braces. */
 const GITHUB_LINES = [
   String.raw`"?\w+"?(?: ?[:=])? "(?:(?:@[\w.-]+\/)?[\w.-]+@)?${GITHUB_URL}",?`,
   String.raw`resolution: \{(?:\w+: [\w.+/=-]*, )*\w+: ${GITHUB_URL}(?:, \w+: [\w.+/=-]*)*\}`,
-  `remote: ${GITHUB_URL}`,
 ].map((line) => new RegExp(String.raw`^\s*${line}\s*$`, "i"));
 
 /**

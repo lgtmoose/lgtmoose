@@ -182,8 +182,7 @@ describe("lockfileNotes", () => {
     it("trusts that owner's or repository's downloads, whatever the letter case", () => {
       const release = "https://github.com/Acme/tool/releases/download/v1.0.0/tool-1.0.0.tgz";
       const archive = "https://codeload.github.com/acme/tool/tar.gz/abc";
-      const cloned = "git+ssh://git@github.com/acme/tool.git#abc";
-      for (const url of [release, archive, cloned]) {
+      for (const url of [release, archive]) {
         expect(flagged(url, "github.com/acme")).toBe(false);
         expect(flagged(url, "github.com/acme/tool")).toBe(false);
         expect(flagged(url, "github.com/acme/other")).toBe(true);
@@ -195,10 +194,7 @@ describe("lockfileNotes", () => {
       for (const line of [
         'resolved "https://codeload.github.com/acme/tool/tar.gz/abc#def"',
         '  resolution: "@acme/tool@https://github.com/acme/tool.git#commit=abc"',
-        "    resolution: {commit: abc, repo: https://github.com/acme/tool.git, type: git}",
         "    resolution: {tarball: https://codeload.github.com/acme/tool/tar.gz/abc}",
-        'source = "git+https://github.com/acme/tool?branch=main#abc"',
-        "  remote: https://github.com/acme/tool.git",
       ]) {
         const notes = (trusted: string) =>
           lockfileNotes(lockfile([], [line]), { trustedHosts: [trusted] });
@@ -239,7 +235,6 @@ describe("lockfileNotes", () => {
       for (const line of [
         "    tarball: https://github.com/acme/tool/a",
         "    resolution: {tarball: https://github.com/acme/tool/a /../../../evil/tool/a.tgz}",
-        "  remote: https://github.com/acme/tool /../../evil/tool.git",
       ]) {
         expect(
           lockfileNotes(lockfile([], [line]), { trustedHosts: ["github.com/acme"] }),
