@@ -3,7 +3,7 @@ export {
   approvalCard,
   decidedCard,
   DENY_ACTION_ID,
-  doneCard,
+  resultCard,
   UNDO_ACTION_ID,
   type CardMessage,
   type CardOutcome,
@@ -35,6 +35,7 @@ export {
   type ActionFailure,
   type ActionOutcome,
   type ActionRuns,
+  UNSENT_FAILURES,
 } from "./runs.js";
 export {
   canonicalJson,
@@ -58,6 +59,7 @@ export {
 export {
   createActionUndos,
   undoSummary,
+  type UndoOffer,
   undoToolOf,
   type ActionUndos,
   type UndoRequest,

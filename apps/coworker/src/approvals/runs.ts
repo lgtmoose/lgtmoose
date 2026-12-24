@@ -30,6 +30,15 @@ export const ACTION_FAILURES = [
 
 export type ActionFailure = (typeof ACTION_FAILURES)[number];
 
+/** The failures found before the call was sent, so the source surely didn't get it (NIC-2261). */
+export const UNSENT_FAILURES: readonly ActionFailure[] = [
+  "not-allowed",
+  "paused",
+  "writes-off",
+  "check-failed",
+  "no-write-token",
+];
+
 /** How a claimed action ended. */
 export type ActionOutcome =
   { readonly state: "done" } | { readonly state: "failed"; readonly failure: ActionFailure };

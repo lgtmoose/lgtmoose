@@ -6,7 +6,7 @@ import {
   approvalCard,
   decidedCard,
   DENY_ACTION_ID,
-  doneCard,
+  resultCard,
   UNDO_ACTION_ID,
 } from "./card.js";
 
@@ -141,11 +141,15 @@ describe("the approval card (NIC-1891)", () => {
 
 describe("a done write's card (NIC-1912)", () => {
   it("is the done card with no buttons when it can't be undone", () => {
-    expect(doneCard(action)).toEqual(decidedCard(action, "done"));
+    expect(resultCard(action, { state: "done" })).toEqual(decidedCard(action, "done"));
   });
 
   it("adds until when it may be undone and an Undo button carrying only the write's id", () => {
-    const card = doneCard(action, new Date("2030-01-02T04:10:00.000Z"));
+    const card = resultCard(
+      action,
+      { state: "done" },
+      { writeId: action.id, until: new Date("2030-01-02T04:10:00.000Z") },
+    );
     expect(card.text).toBe(decidedCard(action, "done").text);
     expect(card.blocks.slice(0, -2)).toEqual(decidedCard(action, "done").blocks);
     expect(card.blocks.at(-2)).toEqual({

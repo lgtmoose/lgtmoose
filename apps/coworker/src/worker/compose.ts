@@ -387,9 +387,11 @@ export function composeWorker(
   // A write whose entry names an undo tool gets an Undo button, while it may be undone (NIC-1912).
   const undos = createActionUndos(pool);
   const undoTool = undoToolOf(settings.writes.allow);
-  const tellAsker = createActionResultSender(call, (action) =>
-    undos.deadline(action.id, undoTool, settings.writes.undoMinutes),
-  );
+  const tellAsker = createActionResultSender(call, async (action) => {
+    const offer = await undos.offer(action.id, undoTool, settings.writes.undoMinutes);
+    // An undo tried again can end after its write's time.
+    return offer !== undefined && offer.until.getTime() > now() ? offer : undefined;
+  });
   // The thread it was asked in gets one line too, with no arguments, where a turn would be
   // admitted now, everyone in the thread is staff of the workspace, and someone besides the asker
   // can read it (NIC-1896).
