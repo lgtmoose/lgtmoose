@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { noticeReply } from "../../reply/index.js";
 import { MessageGoneError } from "../../turn/index.js";
 import { createSlackPoster, SlackApiError, type SlackCall } from "./index.js";
-import { RATE_LIMIT_RESET_MS, RATE_LIMIT_WAIT_MS } from "./poster.js";
+import { RATE_LIMIT_RESET_MS, RATE_LIMIT_WAIT_MS, UPDATE_RETRY_MS } from "./poster.js";
 
 function recorder(answer: (method: string, body: Record<string, unknown>) => Promise<unknown>) {
   const log: Array<{ method: string; body: Record<string, unknown> }> = [];
@@ -192,6 +192,57 @@ describe("createSlackPoster", () => {
       expect(begun).toHaveBeenCalledTimes(times);
     },
   );
+
+  describe("an update Slack fails (NIC-2247)", () => {
+    /** A Slack that fails each request with the next code, each after `takes`, then works. */
+    function failing(codes: string[], takes = 0) {
+      let clock = 0;
+      const { call, log } = recorder(async (method) => {
+        const code = codes.shift();
+        if (code === undefined) return { ok: true, ts: "9.9" };
+        clock += takes;
+        throw new SlackApiError(method, code);
+      });
+      const sleep = async (ms: number) => {
+        clock += ms;
+      };
+      const poster = createSlackPoster(call, { now: () => clock, sleep });
+      return { poster, tries: () => log.length, clock: () => clock };
+    }
+
+    it("sends it again after a timeout, a network error or an error at Slack", async () => {
+      for (const code of ["timeout", "network", "http_503", "internal_error"]) {
+        const { poster, tries, clock } = failing([code]);
+        await poster.update("C1", "5.0", noticeReply("answer"));
+        expect(tries()).toBe(2);
+        expect(clock()).toBe(UPDATE_RETRY_MS);
+      }
+    });
+
+    it("gives up after three tries, or once they'd take longer than the time kept for it", async () => {
+      const quick = failing(Array.from({ length: 9 }, () => "http_503"));
+      await expect(quick.poster.update("C1", "5.0", noticeReply("a"))).rejects.toThrow("http_503");
+      expect(quick.tries()).toBe(3);
+
+      const slow = failing(["timeout", "timeout", "timeout"], 10_000);
+      await expect(slow.poster.update("C1", "5.0", noticeReply("a"))).rejects.toThrow("timeout");
+      expect(slow.tries()).toBe(2);
+      // The next update's failure in the same minute finds the time spent.
+      await expect(slow.poster.update("C1", "5.0", noticeReply("b"))).rejects.toThrow("timeout");
+      expect(slow.tries()).toBe(3);
+    });
+
+    it("doesn't send a refused update, a draft or a new message again", async () => {
+      const refused = failing(["channel_not_found"]);
+      await expect(refused.poster.update("C1", "5.0", noticeReply("a"))).rejects.toThrow();
+      const draft = failing(["http_503"]);
+      await expect(draft.poster.update("C1", "5.0", noticeReply("a"), "draft")).rejects.toThrow();
+      const posted = failing(["timeout"]);
+      const thread = { channelId: "C1", threadId: "1.0" };
+      await expect(posted.poster.post(thread, noticeReply("a"))).rejects.toThrow("timeout");
+      expect([refused.tries(), draft.tries(), posted.tries()]).toEqual([1, 1, 1]);
+    });
+  });
 
   it("says when the message to update is gone, and not for another failure (NIC-2182)", async () => {
     for (const [code, gone] of [

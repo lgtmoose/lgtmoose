@@ -5,8 +5,8 @@ import { MessageGoneError, type ChatPoster, type ThreadRef } from "../../turn/in
 import { SlackApiError, type SlackCall } from "./web.js";
 
 /**
- * How long the poster waits in a minute when Slack limits how often it may call. Every request
- * shares it, so a delivery of several requests can't outlast the time the worker keeps back for it
+ * How long the poster spends in a minute on waits when Slack limits how often it may call, and on
+ * updates that failed and are sent again. Every request shares it, so a delivery of several requests can't outlast the time the worker keeps back for it
  * (`FINISH_MS`).
  */
 export const RATE_LIMIT_WAIT_MS = 15_000;
@@ -14,6 +14,10 @@ export const RATE_LIMIT_WAIT_MS = 15_000;
 export const RATE_LIMIT_RESET_MS = 60_000;
 /** The wait when Slack names none, and the shortest one. */
 const DEFAULT_RETRY_SECONDS = 1;
+/** The wait before an update that failed is sent again. */
+export const UPDATE_RETRY_MS = 1000;
+/** At most this many tries of one update that Slack fails. */
+const UPDATE_TRIES = 3;
 
 export interface SlackPosterOptions {
   readonly sleep?: (ms: number) => Promise<void>;
@@ -35,6 +39,11 @@ export interface SlackPosterOptions {
  * asks for, up to `RATE_LIMIT_WAIT_MS` across all requests in a minute (NIC-2061). A draft isn't: it is dropped, and so is
  * every draft until that wait is over, which leaves Slack's limit to the finished replies.
  *
+ * An update, other than a draft, that times out, or that the network or Slack itself fails, is sent
+ * again (NIC-2247): it sets the message to the same text, so sending it twice does no harm. The
+ * time the failed try took counts toward `RATE_LIMIT_WAIT_MS` too. A new message isn't sent again:
+ * Slack may have posted it, so it could show twice.
+ *
  * Messages go as built: each already carries its blocks, and the reply turns link previews off.
  */
 export function createSlackPoster(call: SlackCall, options: SlackPosterOptions = {}): ChatPoster {
@@ -47,28 +56,35 @@ export function createSlackPoster(call: SlackCall, options: SlackPosterOptions =
   /** The first wait of the current minute, the time waited since, and when the last wait ends. */
   let waits = { since: Number.NEGATIVE_INFINITY, spent: 0, until: 0 };
 
-  /** Counts a wait, its overlap with another request's only once. False when it is too long. */
-  const mayWait = (wait: number): boolean => {
+  /** Counts the time `from` to `to`, its overlap with another request's only once. False when it is too long. */
+  const maySpend = (from: number, to: number): boolean => {
     const at = now();
     const { since, spent, until } =
       at - waits.since < RATE_LIMIT_RESET_MS ? waits : { since: at, spent: 0, until: 0 };
-    const total = spent + Math.max(0, at + wait - Math.max(at, until));
+    const total = spent + Math.max(0, to - Math.max(from, until));
     if (total > RATE_LIMIT_WAIT_MS) return false;
-    waits = { since, spent: total, until: Math.max(until, at + wait) };
+    waits = { since, spent: total, until: Math.max(until, to) };
     return true;
   };
   const holdDrafts = (wait: number) => {
     noDraftsUntil = Math.max(noDraftsUntil, now() + wait);
   };
   const send: SlackCall = async (method, body) => {
-    for (;;) {
+    for (let failed = 0; ;) {
+      const sentAt = now();
       try {
         return await call(method, body);
       } catch (error) {
-        const wait = rateLimitWait(error);
-        if (wait === undefined) throw error;
-        if (method === "chat.update") holdDrafts(wait);
-        if (!mayWait(wait)) throw error;
+        const limited = rateLimitWait(error);
+        if (limited === undefined) {
+          failed += 1;
+          if (method !== "chat.update" || !isOutage(error) || failed >= UPDATE_TRIES) throw error;
+        } else if (method === "chat.update") {
+          holdDrafts(limited);
+        }
+        const at = now();
+        const wait = limited ?? UPDATE_RETRY_MS;
+        if (!maySpend(limited === undefined ? sentAt : at, at + wait)) throw error;
         await sleep(wait);
       }
     }
@@ -141,6 +157,23 @@ export function createSlackPoster(call: SlackCall, options: SlackPosterOptions =
       }
     },
   };
+}
+
+/** Slack's own error codes for a failure on its side. */
+const SLACK_OUTAGES: ReadonlySet<string> = new Set([
+  "fatal_error",
+  "internal_error",
+  "service_unavailable",
+]);
+
+/** Whether the request failed on the way or at Slack, rather than being refused. */
+function isOutage(error: unknown): boolean {
+  if (!(error instanceof SlackApiError)) return false;
+  return (
+    ["timeout", "network", "invalid_response"].includes(error.code) ||
+    error.code.startsWith("http_5") ||
+    SLACK_OUTAGES.has(error.code)
+  );
 }
 
 /** How long a 429 asks to wait, in milliseconds, or undefined for any other failure. */
