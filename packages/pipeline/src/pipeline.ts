@@ -383,6 +383,8 @@ export interface FinishOptions {
    * them are already dropped, since their comments are among the PR's.
    */
   others?: readonly OtherReviewerFinding[];
+  /** The review threads couldn't be read, so a resolved one of `others` may be among them. */
+  threadsUnread?: boolean;
   /**
    * Our blocking or protected findings whose review thread is resolved, but not by someone it
    * counts for (the PR's author, or someone without write access): they stay open, and the
@@ -2955,6 +2957,7 @@ export async function finishReview(
       : {}),
     ...(options.usage === undefined ? {} : { usage: options.usage }),
     ...(shadowRetired > 0 ? { shadowRetired } : {}),
+    ...(options.threadsUnread === true && others.length > 0 ? { threadsUnread: true } : {}),
     ...(blockerOf.size === 0 ? {} : { blockers: blockerOf }),
     ...(outdatedHeld.length === 0 ? {} : { outdated: new Set(outdatedHeld) }),
   };

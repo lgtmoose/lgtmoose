@@ -150,11 +150,6 @@ const TEXT: Record<
         unblock:
           "A collaborator with write access (for a blocking one, other than the pull request's author): check the lockfile, then decline it, or resolve its thread.",
       },
-      lockfile: {
-        why: "The recheck says it's fixed, but couldn't be shown the change to the lockfile it names (its diff didn't fit, or couldn't be read), and named no other changed file that holds the fix.",
-        unblock:
-          "A collaborator with write access (for a blocking one, other than the pull request's author): check the lockfile, then decline it, or resolve its thread.",
-      },
     },
   },
   fix_not_applied: {
