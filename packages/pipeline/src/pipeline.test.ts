@@ -1051,7 +1051,15 @@ describe("prepareReview and finishReview with earlier runs", () => {
     const clean = await finishReview(repo, prepared, [], headSha);
     expect(clean.decision.event).toBe("APPROVE");
 
-    const report = await finishReview(repo, prepared, [], headSha, {
+    // Nor with `gate.fail_on: should_fix`, which is about open findings (NIC-2364).
+    const failOn = {
+      ...prepared,
+      config: {
+        ...prepared.config,
+        gate: { ...prepared.config.gate, fail_on: "should_fix" as const },
+      },
+    };
+    const options: Parameters<typeof finishReview>[4] = {
       tickets: {
         provider: "Linear",
         tickets: [
@@ -1072,7 +1080,11 @@ describe("prepareReview and finishReview with earlier runs", () => {
         injected: [],
         details: true,
       },
-    });
+    };
+    const report = await finishReview(repo, prepared, [], headSha, options);
+    expect((await finishReview(repo, failOn, [], headSha, options)).decision).toEqual(
+      report.decision,
+    );
     // Seven missing core requirements, capped at five: should fix, never blocking.
     expect(report.ticketGaps).toBe(5);
     expect(report.decision.event).toBe("COMMENT");
@@ -1229,6 +1241,49 @@ describe("prepareReview and finishReview with earlier runs", () => {
       /^a failed verify scenario blocks the merge/,
     );
     expect((await reasonOf({}, []))?.text).toMatch(/^1 batch failed/);
+  });
+
+  // NIC-2364
+  it("fails on open should-fix findings with gate.fail_on, but not on a ticket gap or a warning", async () => {
+    const { repo, prepare } = await setUp();
+    const base = await prepare({});
+    const prepared = {
+      ...base,
+      config: { ...base.config, gate: { ...base.config.gate, fail_on: "should_fix" as const } },
+    };
+    const clean = [{ index: 0, findings: [], transcriptKeys: [] }];
+    const check = (effect: "blocking" | "should_fix") => ({
+      name: "changelog",
+      instruction: "The changelog has an entry.",
+      mode: effect === "blocking" ? ("error" as const) : ("warning" as const),
+      result: "fail" as const,
+      reason: "No entry.",
+      overridden: false,
+      effect,
+    });
+    const shouldFix = finding({ severity: "should_fix" });
+    const earlier = [{ fingerprint: "f1", finding: shouldFix }];
+    const report = (options: Parameters<typeof finishReview>[4], review: typeof base = prepared) =>
+      finishReview(repo, review, clean, headSha, options);
+    const FAILS = { event: "REQUEST_CHANGES", conclusion: "failure" };
+
+    // Ours. The first line says what fails it: the finding, not another reason.
+    const ours = await report({ earlier, checks: [check("should_fix")] });
+    expect(ours.decision).toMatchObject({ ...FAILS, counts: { blocking: 0, should_fix: 2 } });
+    expect(ours.headline).toMatch(/^\*\*Changes requested\*\* · 1 should-fix finding · reviewed/);
+    // Another reviewer's.
+    const others = [
+      { source: "bot" as const, login: "other[bot]", commentId: 77, finding: shouldFix },
+    ];
+    expect((await report({ others })).decision).toMatchObject(FAILS);
+    // A failed error check is what blocks first, and is still named.
+    const error = await report({ earlier, checks: [check("blocking")] });
+    expect(error.headline).toMatch(/Changes requested\*\* · check changelog failed, which blocks/);
+
+    // A warning alone holds approval, as without the setting.
+    const warning = await report({ checks: [check("should_fix")] });
+    expect(warning).toEqual(await report({ checks: [check("should_fix")] }, base));
+    expect(warning.decision).toMatchObject({ event: "COMMENT", conclusion: "neutral" });
   });
 
   it("says in the review body's first line what blocks when no open finding does (NIC-2089)", async () => {

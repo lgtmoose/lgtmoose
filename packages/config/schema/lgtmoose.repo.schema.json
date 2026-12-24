@@ -88,6 +88,14 @@
             "off"
           ]
         },
+        "fail_on": {
+          "description": "Which open findings fail the check. blocking (the default): only blocking ones; an open should-fix finding holds approval, but its check is neutral, which passes a required check. should_fix: an open should-fix finding, LGTMoose's own or one it counts from another reviewer, is decided as a blocking one is: the review requests changes, the changes label is set and the check fails (neutral with check_run: optional). Its severity and who may decline it don't change. A missing ticket requirement and a failed warning check still only hold approval, and a verify run's findings count only when it ran with verify.blocking: true.",
+          "type": "string",
+          "enum": [
+            "blocking",
+            "should_fix"
+          ]
+        },
         "approve": {
           "default": true,
           "description": "false: a clean review posts COMMENT instead of APPROVE.",

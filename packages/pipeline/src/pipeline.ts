@@ -626,6 +626,9 @@ function ticketParts(tickets: TicketReview | undefined): {
   };
 }
 
+/** What a ticket gap or a failed warning check counts as: never failing the check (NIC-2364). */
+const ONLY_HOLDS = { severity: "should_fix", onlyHolds: true } as const;
+
 /** The summary table for settled named checks, and what they add to the decision. */
 function namedCheckParts(checks: readonly SettledCheck[] | undefined): {
   blocking: number;
@@ -2886,9 +2889,9 @@ export async function finishReview(
   const decision = decide(
     [
       ...open,
-      ...Array.from({ length: tickets.gaps }, () => ({ severity: "should_fix" as const })),
+      ...Array.from({ length: tickets.gaps }, () => ({ ...ONLY_HOLDS })),
       ...Array.from({ length: checks.blocking }, () => ({ severity: "blocking" as const })),
-      ...Array.from({ length: checks.shouldFix }, () => ({ severity: "should_fix" as const })),
+      ...Array.from({ length: checks.shouldFix }, () => ({ ...ONLY_HOLDS })),
       ...Array.from({ length: verifyBlocking }, () => ({ severity: "blocking" as const })),
     ],
     {
@@ -3029,9 +3032,10 @@ export async function finishReview(
   );
   // The review body gives the reason itself when no open finding is what blocks or holds
   // approval (NIC-2089). Not in `held`: post compares that to decide whether to post a review.
+  // With nothing blocking counted at all, the open should-fix findings are what does (NIC-2364).
   const unexplained =
     decision.event === "REQUEST_CHANGES"
-      ? openCounts.blocking === 0
+      ? openCounts.blocking === 0 && decision.counts.blocking > 0
       : decision.event === "COMMENT" && open.length === 0 && held.held === undefined;
 
   return {

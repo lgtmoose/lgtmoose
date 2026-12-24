@@ -30,6 +30,12 @@ export type HoldReason =
  */
 export interface OpenFinding {
   severity: Severity;
+  /**
+   * A should-fix that only ever holds approval, whatever `gate.fail_on` says (NIC-2364): a
+   * ticket's missing requirement, which nobody can decline, or a failed `warning` check, whose
+   * mode says it doesn't block. Left out: false.
+   */
+  onlyHolds?: boolean;
 }
 
 /** The parts of `.lgtmoose.yaml` the decision reads. */
@@ -128,6 +134,10 @@ function forGate(
  *   sets the changes label, which says the merge is held.
  * - Otherwise APPROVE, the approved label and a passing check. Nits never block.
  *
+ * With `gate.fail_on: should_fix` (NIC-2364) an open should-fix finding is decided as a blocking
+ * one is, so there's one way to fail: the review, the label and the check all say it. It's still
+ * counted as should-fix. One marked `onlyHolds` is decided as without the setting.
+ *
  * It never approves when the review is incomplete or a prompt-injection attempt was flagged.
  * Without blocking findings those post COMMENT with the pending label and a check that asks a
  * person to look (`action_required`). With `gate.approve: false` a clean review posts COMMENT
@@ -187,7 +197,10 @@ export function decide(
   const held = holds.length > 0;
   if (!gate.approve) holds.push("approve_disabled");
 
-  if (counts.blocking > 0) {
+  const shouldFixFails =
+    gate.fail_on === "should_fix" &&
+    openFindings.some(({ severity, onlyHolds }) => severity === "should_fix" && onlyHolds !== true);
+  if (counts.blocking > 0 || shouldFixFails) {
     return result("request_changes", "REQUEST_CHANGES", labels.changes, "failure", holds);
   }
   if (counts.should_fix > 0) {
