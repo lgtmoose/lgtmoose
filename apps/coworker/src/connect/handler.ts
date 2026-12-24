@@ -404,7 +404,6 @@ async function sourceClient(
   const stored = await usable();
   if (stored !== undefined) {
     const corrected = await deps.corrected(stored, serverUrl);
-    if (corrected === stored) return stored;
     // Not stored: this sign-in keeps the resource it asks for, and earlier ones keep theirs.
     // Another connect or a refusal may have changed the registration meanwhile.
     const now = await usable();
