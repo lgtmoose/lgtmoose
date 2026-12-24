@@ -8374,6 +8374,38 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     expect(posted).toMatchObject({ event: "REQUEST_CHANGES" });
   });
 
+  // NIC-2202: the finding is on a route, the fix in the controller it imports through an index.
+  it.each([
+    ["controllers/order.controller.ts", "fixed"],
+    ["controllers/unlisted.ts", "open"],
+  ])("rechecks a protected finding fixed behind an index file: %s, %s", async (fix, status) => {
+    const { h } = rechecking();
+    const line = 'router.get("/orders", OrderController.list);';
+    headSha = await commit(
+      {
+        "routes/order.routes.ts": `import { OrderController } from "../controllers";\n${line}\n`,
+        "controllers/index.ts": 'export { OrderController } from "./order.controller";\n',
+        "controllers/order.controller.ts": "export const OrderController = { list };\n",
+        "controllers/unlisted.ts": "export const other = 1;\n",
+      },
+      "orders",
+    );
+    const at = { path: "routes/order.routes.ts", line: 2, evidence: line };
+    await run(h, 1, [finding({ ...at, rule_category: "authz", title: "No access check" })]);
+    expect(h.findings.rows).toMatchObject([{ status: "open" }]);
+    // The route changes too, so either fix is rechecked; only a related one may be named.
+    headSha = await commit(
+      {
+        [fix]: "export const OrderController = { list: ownOnly(list) };\n",
+        "routes/order.routes.ts": `import { OrderController } from "../controllers";\n${line}\n// done\n`,
+      },
+      "check access",
+    );
+    const reason = `${fix} line 1 now checks access.`;
+    await run(h, 2, [], [{ id: "F1", confirmed: false, reason }]);
+    expect(h.findings.rows).toMatchObject([{ status }]);
+  });
+
   // The author resolved the thread, so the finding has a claim (`handleResolve`).
   it.each([
     ["confirmed", {}],
