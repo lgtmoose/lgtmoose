@@ -2203,8 +2203,9 @@ async function prepareRun(
     }
     const { budgets, store } = deps.spend;
     const snapshot = await store.snapshot({ repo: job.repo, prNumber: job.prNumber }, spendAt);
-    // A conversation-only run has judge and explainer batches only: probe with one of those. A
-    // run for `verify-plan` (NIC-1284) has the planner's batch only.
+    // A conversation-only run has judge and explainer batches only: probe with one of those. So is
+    // a run for replies that decides again on a reviewed head (NIC-2370). A run for `verify-plan`
+    // (NIC-1284) has the planner's batch only.
     const probeBatch = (answering: boolean): PlannedBatch => {
       if (planAsked) return { index: 0, kind: "plan", tier: VERIFY_PLANNER_TIER as Tier };
       return answering
@@ -2220,7 +2221,7 @@ async function prepareRun(
         prices: tierPrices(budgets),
         now: spendAt,
       }).cap;
-    const cap = probe(conversationOnly);
+    const cap = probe(conversationOnly || mode === "decide");
     pastCap = (repoCaps) => probe(false, repoCaps) !== undefined;
     if (cap !== undefined && isTenantBudgetCap(cap.kind)) {
       await noPlan(tenantBudgetCommentBody(cap));

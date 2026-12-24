@@ -4674,6 +4674,16 @@ describe("later runs", { timeout: 30_000 }, () => {
         expect(lastCheck(h)).toMatchObject({ conclusion: "success" });
       });
 
+      it("decides again when the budget left fits a judge batch, not a review's", async () => {
+        const h = await reviewed("review:\n  trigger: command\n", [finding()]);
+        const spend = memorySpend({ monthUsd: 9.5 });
+        h.deps.spend = { store: spend.store, budgets: budgetsSchema.parse({ monthlyUsd: 10 }) };
+        const { posted } = await judgedRun(h, 2, declines);
+        expect(h.findings.rows).toMatchObject([{ status: "declined" }]);
+        expect(posted).toMatchObject({ event: "APPROVE" });
+        expect(lastCheck(h)).toMatchObject({ conclusion: "success" });
+      });
+
       it("doesn't pass a commit whose review was incomplete", async () => {
         const h = await reviewed("review:\n  trigger: command\n", [finding()]);
         const result = h.runs.runs.get(RUN_ID)?.result;

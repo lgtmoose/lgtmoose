@@ -290,8 +290,8 @@ export interface ConversationStore {
   /**
    * Whether the PR's newest decision at `headSha` counted another reviewer's comment (NIC-2270),
    * whose thread may be resolved now, or a finding of ours was answered since (NIC-2370):
-   * `review` there decides again. Out of `shadow` mode, never on
-   * a head with a decision made in it (`decisionStaleAt`). Optional: without it, never.
+   * `review` there decides again. Out of `shadow` mode, never on a head with a decision made in it
+   * (`decisionStaleAt`). Optional: without it, never.
    */
   decisionStale?(repo: string, number: number, headSha: string, shadow: boolean): Promise<boolean>;
   /**

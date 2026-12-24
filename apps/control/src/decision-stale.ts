@@ -7,8 +7,9 @@ import type { Db } from "./database.js";
  * counted another reviewer's comment (NIC-2270; a run from before the count was kept isn't known
  * to have), or since its run started, one of our blocking or should-fix findings was declined,
  * resolved or answered as a mistake (NIC-2370). An answer that run counted itself is asked about
- * once more, for nothing. False for a head with any decision made in shadow mode, unless `shadow`, the deployment's mode now: a live run
- * retires that review's unposted findings (`unpostedShadow`), and would decide without them.
+ * once more, for nothing. False for a head with any decision made in shadow mode, unless `shadow`,
+ * the deployment's mode now: a live run retires that review's unposted findings
+ * (`unpostedShadow`), and would decide without them.
  */
 export async function decisionStaleAt(
   tx: Pick<Db, "select">,
