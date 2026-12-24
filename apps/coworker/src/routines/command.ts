@@ -8,7 +8,7 @@ export const MAX_PROMPT_CHARS = 2000;
 /** An IANA `Area/Location` name, such as `Europe/London` or `America/Argentina/Salta`. */
 const ZONE_NAME = /^[A-Za-z]+(?:\/[A-Za-z0-9_+-]+)+$/;
 
-/** How much of a prompt `/coworker routine list` shows. */
+/** How much of a prompt `/coworker routine list` shows, unless the routine is paused. */
 const LIST_PROMPT_CHARS = 80;
 
 export const ROUTINE_REFUSED_TEXT =
@@ -117,7 +117,7 @@ export function localTime(at: Date, timeZone: string): string {
 /** What the first run needs (NIC-2252): without it the run pauses the routine, which nothing undoes. */
 const FIRST_RUN_TEXT =
   "Before its first run, invite me here if I'm not in yet, and check that you're on my people list with `/coworker people list`. " +
-  "Without both, the routine stops for good, and you'd have to delete it and add it again.";
+  "Without both, the routine stops for good, and you'd have to add it again.";
 
 /** The reply to a routine added. */
 export function routineAddedText(
@@ -207,8 +207,9 @@ function routineState(routine: Routine, capped: boolean): string {
 }
 
 const SKIPPED_TEXT = "A run is skipped while I'm paused, or off in its channel.";
+/** Its prompt is listed whole, so the admin can add it again. */
 const PAUSED_ROUTINE_TEXT =
-  "A paused routine doesn't start again: once its reason is fixed, delete it and add it again.";
+  "A paused routine doesn't start again. Once its reason is fixed, add it again in its own channel, set up its webhook again if it had one, then delete the old one.";
 
 /** What `/coworker routine list` shows. */
 export function routineListText(
@@ -218,7 +219,7 @@ export function routineListText(
 ): string {
   const lines = routines.map((routine) => {
     const prompt =
-      routine.prompt.length > LIST_PROMPT_CHARS
+      routine.pausedAt === undefined && routine.prompt.length > LIST_PROMPT_CHARS
         ? `${routine.prompt.slice(0, LIST_PROMPT_CHARS)}…`
         : routine.prompt;
     const cost = spent.get(routine.id) ?? 0;

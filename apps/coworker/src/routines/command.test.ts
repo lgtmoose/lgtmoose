@@ -157,13 +157,13 @@ describe("routine commands (NIC-1943)", () => {
     expect(added).toContain("you're on my people list");
     const running = await say("list");
     expect(running).toContain("A run is skipped while I'm paused, or off in its channel.");
-    expect(running).not.toContain("delete it and add it again");
+    expect(running).not.toContain("doesn't start again");
     rows[0] = {
       ...rows[0]!,
       pausedAt: now,
       pausedReason: "the coworker can't post in its channel",
     };
-    expect(await say("list")).toContain("once its reason is fixed, delete it and add it again.");
+    expect(await say("list")).toContain("add it again in its own channel");
   });
 
   it("lists each routine's spend this month, and one stopped at its cap (NIC-1979)", async () => {
@@ -267,7 +267,7 @@ describe("routine commands (NIC-1943)", () => {
     expect(routineListText([routine], new Map(), 25)).toContain('"ping &lt;!channel&gt; &amp; co"');
   });
 
-  it("lists a paused routine with its reason, and cuts a long prompt", () => {
+  it("lists a paused routine with its reason and whole prompt, and cuts another's long prompt", () => {
     const routine: Routine = {
       id: 3,
       platform: "slack",
@@ -283,7 +283,9 @@ describe("routine commands (NIC-1943)", () => {
     };
     const text = routineListText([routine], new Map(), 25);
     expect(text).toContain("paused: its creator left");
-    expect(text).toContain(`"${"y".repeat(80)}…"`);
+    expect(text).toContain(`"${"y".repeat(100)}"`);
+    const running = routineListText([{ ...routine, pausedAt: undefined }], new Map(), 25);
+    expect(running).toContain(`"${"y".repeat(80)}…"`);
   });
 
   it("writes a time as people in its zone read it", () => {
