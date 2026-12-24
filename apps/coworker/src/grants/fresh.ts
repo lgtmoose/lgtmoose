@@ -132,16 +132,13 @@ async function refreshed(
   try {
     fresh = await deps.refresh(client, grant, deps.now());
   } catch (error) {
-    const slow = isSlow();
+    if (isSlow() && !(error instanceof SourceAuthError)) onSlowFailure(error);
     await release();
     if (error instanceof SourceClientError) await markRefused(deps, source, server, client);
     // It may have been connected again meanwhile.
     const current = await usableReplacement(deps, personId, source, grant);
     if (current === undefined) {
-      if (!(error instanceof SourceAuthError)) {
-        if (slow) onSlowFailure(error);
-        throw error;
-      }
+      if (!(error instanceof SourceAuthError)) throw error;
       console.warn("coworker: a source refused to refresh a grant; its person must connect again", {
         source,
       });

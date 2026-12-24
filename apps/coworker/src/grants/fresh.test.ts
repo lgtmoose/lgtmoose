@@ -39,7 +39,7 @@ function setup(
   const store = new Map<string, Grant>(held === undefined ? [] : [["p-ana/crm", held]]);
   const puts: string[] = [];
   const refreshes: string[] = [];
-  const registration = { stored: client, fails: false, storeFails: false };
+  const registration = { stored: client, fails: false, storeFails: false, readFails: false };
   /** `other`: another worker has the refresh to itself. `held`: claims this one hasn't ended. */
   const claims: { other: boolean; held: number; waits: number; onWait?: () => void } = {
     other: false,
@@ -48,7 +48,10 @@ function setup(
   };
   const deps: FreshGrantDeps = {
     grants: {
-      get: async (personId, source) => store.get(`${personId}/${source}`),
+      get: async (personId, source) => {
+        if (registration.readFails) throw new Error("database down");
+        return store.get(`${personId}/${source}`);
+      },
       replace: async (personId, source, before, after) => {
         const key = `${personId}/${source}`;
         if (registration.storeFails) throw new Error("database down");
@@ -228,6 +231,23 @@ describe("freshGrants (NIC-1871)", () => {
     await read();
     await read();
     expect(refreshes).toHaveLength(4);
+  });
+
+  it("remembers a slow failure also when the database fails right after it", async () => {
+    let clock = 0;
+    const { grants, refreshes, registration } = setup(
+      grant("at-1", -5),
+      async () => {
+        clock += SLOW_REFRESH_MS;
+        registration.readFails = true;
+        throw new Error("timed out");
+      },
+      () => new Date(now.getTime() + clock),
+    );
+    await expect(grants.get("p-ana", "crm")).rejects.toThrow("database down");
+    registration.readFails = false;
+    await expect(grants.get("p-ana", "crm")).rejects.toThrow("timed out");
+    expect(refreshes).toHaveLength(1);
   });
 
   it("doesn't refresh again at once when storing the new grant failed slowly", async () => {
