@@ -280,12 +280,14 @@ export function indexExports(path: string, text: string): IndexExports {
  *
  * - a name (`{ a }`, or `default` for a default import) relates only the file the index
  *   re-exports that name from; one the index doesn't spell out, the files of its `export *`
- *   (which never pass on a default);
+ *   (which never pass on a default). That includes a name the index exports any other way (it
+ *   declares it, imports it and then exports it, or lists it beside a block comment), though the
+ *   import can't take it from those files;
  * - `* as all` relates every file the index re-exports.
  *
  * One level only: an index that an index re-exports isn't followed. Relative specifiers in
  * `import … from` statements only: a `require`, an `import()` or an import that takes no name
- * isn't followed.
+ * isn't followed. By pattern, so a commented-out statement counts, as in `relativeImports`.
  */
 export async function importsThroughIndex(
   path: string,
