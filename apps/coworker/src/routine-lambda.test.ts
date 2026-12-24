@@ -52,6 +52,10 @@ function deps(
     followUps?: boolean;
     /** The follow-ups channel was seen private before and is public now (NIC-1996). */
     madePublic?: boolean;
+    /** What Slack says of the question's author, beyond a confirmed email. */
+    asker?: Record<string, unknown>;
+    /** The author isn't on the people list. */
+    unlisted?: boolean;
     /** Header posts Slack rate-limits before one goes through. */
     rateLimited?: number;
   } = {},
@@ -87,6 +91,9 @@ function deps(
     if (text.includes("update coworker_followups set checked_at")) {
       const channel = followUps.shift();
       return { rows: channel === undefined ? [] : [channel], rowCount: 0 };
+    }
+    if (text.includes("from coworker_people")) {
+      return { rows: options.unlisted ? [] : [{ id: "p1" }], rowCount: 1 };
     }
     if (text.includes("insert into coworker_followup_offers")) return { rows: [], rowCount: 1 };
     if (text.includes("coworker_pauses")) {
@@ -124,6 +131,11 @@ function deps(
       async <T>(method: string, body: Record<string, unknown>) => {
         posts.push({ token, method, body });
         if (method === "conversations.info") return { ok: true, channel: options.slack ?? {} } as T;
+        if (method === "users.info") {
+          const profile = { email: "ada@example.com" };
+          const user = { id: "U1", team_id: "T1", is_email_confirmed: true, profile };
+          return { ok: true, user: { ...user, ...options.asker } } as T;
+        }
         if (method === "conversations.history") {
           const asked = { ts: question, user: "U1", text: "Who owns billing?" };
           return { ok: true, messages: [asked] } as T;
@@ -164,11 +176,26 @@ describe("the routine scheduler Lambda (NIC-1961)", () => {
           limit: 200,
         },
       },
+      { method: "users.info", body: { user: "U1" } },
       {
         method: "chat.postMessage",
         body: { channel: "C7", text: FOLLOWUP_OFFER, thread_ts: question },
       },
     ]);
+  });
+
+  it.each([
+    ["a guest", { asker: { is_restricted: true } }],
+    ["someone not on the people list", { unlisted: true }],
+  ])("offers nothing to %s, whom it would refuse (NIC-2253)", async (_who, options) => {
+    const d = deps({ due: false, followUps: true, ...options });
+    await createRoutineHandler(d.deps)();
+    expect(d.posts.map((post) => post.method)).toEqual([
+      "conversations.info",
+      "conversations.history",
+      "users.info",
+    ]);
+    expect(d.queries.some((q) => q.includes("insert into coworker_followup_offers"))).toBe(false);
   });
 
   it.each(["is_ext_shared", "is_org_shared"])(
