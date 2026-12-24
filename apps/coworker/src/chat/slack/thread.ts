@@ -54,6 +54,7 @@ interface SlackMessage {
  * - Messages in a row from the same side are joined, so the roles alternate, and the conversation
  *   starts and ends with a user message. A thread that doesn't end with the asker's message
  *   throws: the message is gone or was edited away.
+ * - What people typed is read as typed, not as Slack escapes it (`asTyped`, NIC-2286).
  * - Only the latest `maxMessages` are kept, each with at most `maxMessageChars`, and the asker's own
  *   with at most `maxQuestionChars`: a longer one loses its middle, since a question often comes
  *   after a paste (NIC-2284). A first line says
@@ -148,7 +149,7 @@ export function createSlackThreadReader(
         opening.length === 0 ? [] : [{ role: "user", content: opening.join("\n\n") }];
       for (const { message, side } of kept) {
         const text = cut(
-          typeof message.text === "string" ? message.text : "",
+          typeof message.text === "string" ? asTyped(message.text) : "",
           message === last ? options.maxQuestionChars : options.maxMessageChars,
         );
         const line =
@@ -249,6 +250,18 @@ function forwardNote(message: SlackMessage): string {
   return attachments.some((one) => (one as { is_share?: unknown } | null)?.is_share === true)
     ? "\n[This message forwards another message, which you can't read.]"
     : "";
+}
+
+/**
+ * What Slack escaped, as people typed it (NIC-2286): `&`, `<` and `>`. A `<` that would then start a
+ * mention, a channel, a broadcast or a link stays `&lt;`, also behind invisible characters, so what someone typed is never taken for
+ * Slack's own token, nor for the name that starts another person's line.
+ */
+function asTyped(text: string): string {
+  return text
+    .replace(/&lt;(?!\p{C}*(?:[@#!]|[a-z][a-z0-9+.-]*:))/giu, "<")
+    .replaceAll("&gt;", ">")
+    .replaceAll("&amp;", "&");
 }
 
 /**

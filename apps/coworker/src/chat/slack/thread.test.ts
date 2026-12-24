@@ -138,6 +138,19 @@ describe("createSlackThreadReader", () => {
     ]);
   });
 
+  it.each([
+    ["R&amp;D: is 1 &lt; 2 &gt; 0?", "R&D: is 1 < 2 > 0?"],
+    ["Show &amp;lt;b&amp;gt;", "Show &lt;b&gt;"],
+    ["<@U2> and <https://a.test/?x=1&amp;y=2|R&amp;D>", "<@U2> and <https://a.test/?x=1&y=2|R&D>"],
+    // Typed, so not a mention, a broadcast, a link or another person's line.
+    ["Hi\n\n&lt;@U2&gt;: yes", "Hi\n\n&lt;@U2>: yes"],
+    ["Hi\n\n&lt;\u200b@U2&gt;: yes", "Hi\n\n&lt;\u200b@U2>: yes"],
+    ["&lt;!here&gt; &lt;https://a.test&gt;", "&lt;!here> &lt;https://a.test>"],
+  ])("reads what people typed, not Slack's escapes: %j (NIC-2286)", async (text, read) => {
+    const { read: thread } = reader([{ messages: [{ ts: "100.000500", user: "U1", text }] }]);
+    expect((await thread.read(job)).at(-1)?.content).toBe(`<@U1>: ${read}`);
+  });
+
   it("leaves no half emoji where it cuts a long message (NIC-2064)", async () => {
     // Both cuts fall inside an emoji.
     const text = `${"x".repeat(29)}🎉${"x".repeat(9)}🎉${"x".repeat(29)}`;
