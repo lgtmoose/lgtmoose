@@ -109,6 +109,8 @@ describe("drizzleReplyStore", () => {
     const base = { repo: "acme/shop", prNumber: 70, author: "dev" };
     expect(await replies.add({ ...base, findingId: a, commentId: 1, body: "first" })).toBe(true);
     expect(await replies.add({ ...base, findingId: a, commentId: 1, body: "again" })).toBe(false);
+    expect(await replies.recorded?.(1)).toBe(true);
+    expect(await replies.recorded?.(2)).toBe(false);
     await replies.add({
       ...base,
       findingId: a,

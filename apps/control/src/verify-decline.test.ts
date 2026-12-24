@@ -455,17 +455,29 @@ describe("decline: what GitHub says", () => {
     );
 
   it("counts a comment as edited unless its two times show it wasn't", async () => {
-    const edited = async (times: Record<string, string>) =>
+    const edited = async (
+      times: Record<string, string>,
+      kind: "comment" | "review_comment" = "comment",
+    ) =>
       (
         await github(() =>
           Response.json({ id: 1, body: "x", user: { login: "maint" }, ...times }),
-        ).comment("comment", "acme/web", 1)
+        ).comment(kind, "acme/web", 1)
       )?.edited;
     const at = "2026-12-24T00:00:00Z";
     expect(await edited({ created_at: at, updated_at: at })).toBe(false);
     expect(await edited({ created_at: at, updated_at: "2026-12-24T00:00:09Z" })).toBe(true);
     expect(await edited({ created_at: at })).toBe(true);
     expect(await edited({})).toBe(true);
+    expect(await edited({ created_at: at, updated_at: "2026-12-24T00:00:01Z" })).toBe(true);
+    // GitHub moves a review comment's `updated_at` a second or so as it posts it (NIC-2278).
+    const inThread = (updated_at: string) =>
+      edited({ created_at: at, updated_at }, "review_comment");
+    expect(await inThread(at)).toBe(false);
+    expect(await inThread("2026-12-24T00:00:02Z")).toBe(false);
+    expect(await inThread("2026-12-24T00:00:03Z")).toBe(true);
+    expect(await inThread("not a time")).toBe(true);
+    expect(await edited({ created_at: at }, "review_comment")).toBe(true);
   });
 
   it("throws when the permission can't be read, and has none for a login it doesn't know", async () => {

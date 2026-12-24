@@ -309,11 +309,17 @@ describe("handleConversation", () => {
   });
 
   describe("replies for the reply judge", () => {
-    function withReplies(body: string, status: StoredFinding["status"] = "open") {
-      const f = fakeDeps(
-        from("dev", body, { threadRootId: 100, createdAt: "2026-11-15T00:00:03.000Z" }),
-        { findings: new Map([[100, finding({ status })]]) },
-      );
+    function withReplies(
+      body: string,
+      status: StoredFinding["status"] = "open",
+      extra: Partial<CommentInfo> = {},
+    ) {
+      const comment = from("dev", body, {
+        threadRootId: 100,
+        createdAt: "2026-11-15T00:00:03.000Z",
+        ...extra,
+      });
+      const f = fakeDeps(comment, { findings: new Map([[100, finding({ status })]]) });
       const added: { findingId: string; commentId: number; body: string }[] = [];
       const through: Date[] = [];
       f.deps.replies = {
@@ -322,6 +328,7 @@ describe("handleConversation", () => {
           added.push(input);
           return true;
         },
+        recorded: async (commentId) => added.some((entry) => entry.commentId === commentId),
         take: async () => [],
         finish: async () => {},
         failed: async () => {},
@@ -329,7 +336,7 @@ describe("handleConversation", () => {
       f.deps.store.commentsThrough = async (_repo, _number, at) => {
         through.push(at);
       };
-      return { ...f, added, through };
+      return { ...f, comment, added, through };
     }
     const reviewReply = job({ kind: "review_comment", commentId: 501 });
 
@@ -378,6 +385,54 @@ describe("handleConversation", () => {
       }
       // Handled all the same: the reconciler needn't send them again.
       expect(thanks.through).toHaveLength(1);
+    });
+
+    it("doesn't record an edited reply, and asks for a new one (NIC-2278)", async () => {
+      const f = withReplies("This is intended: we retry later.", "open", { edited: true });
+      expect(await handleConversation(f.deps, reviewReply)).toEqual({
+        action: "ignored",
+        reason: "the reply was edited",
+      });
+      expect(f.added).toEqual([]);
+      expect(f.queued).toEqual([]);
+      expect(f.replies).toHaveLength(1);
+      expect(f.replies[0]?.body).toContain("Not acted on: the comment was edited");
+      expect(f.replies[0]?.body).toContain("Post it as a new comment.");
+      expect(f.replies[0]?.body).toContain("pending review");
+      expect(f.replies[0]?.body).toContain(REPLY_MARKER);
+      expect(f.through).toHaveLength(1);
+      // Nothing to act on, so nothing to refuse.
+      const thanks = withReplies("Thanks!", "open", { edited: true });
+      const closed = withReplies("This is intended.", "declined", { edited: true });
+      for (const quiet of [thanks, closed]) {
+        await handleConversation(quiet.deps, reviewReply);
+        expect(quiet.replies).toEqual([]);
+      }
+    });
+
+    it("does nothing with a reply edited after it was recorded (NIC-2278)", async () => {
+      const f = withReplies("This is intended: we retry later.");
+      await handleConversation(f.deps, reviewReply);
+      f.comment.edited = true;
+      f.comment.body = "Fixed.";
+      expect(await handleConversation(f.deps, reviewReply)).toEqual({
+        action: "reply",
+        queued: false,
+      });
+      expect(f.added).toMatchObject([{ body: "This is intended: we retry later." }]);
+      expect(f.queued).toHaveLength(1);
+      expect(f.replies).toEqual([]);
+    });
+
+    it("only logs the answer to an edited reply in shadow mode (NIC-2278)", async () => {
+      const f = withReplies("This is intended.", "open", { edited: true });
+      f.deps.shadow = true;
+      await handleConversation(f.deps, reviewReply);
+      expect(f.replies).toEqual([]);
+      expect(f.added).toEqual([]);
+      expect(f.logs.map((entry) => entry.message)).toContain(
+        "shadow: edited reply's answer not posted",
+      );
     });
 
     it("moves comments_through after a command too", async () => {
@@ -1448,6 +1503,22 @@ describe("handleConversation", () => {
     expect(f.declined).toEqual(["f-1"]);
   });
 
+  it("doesn't ignore a finding on an edited comment, and still runs what releases nothing (NIC-2278)", async () => {
+    const findings = new Map([[900, finding({ severity: "blocking" })]]);
+    const f = fakeDeps(
+      from("dev", "@lgtmoose ignore\n@lgtmoose full review", { threadRootId: 900, edited: true }),
+      { findings, permissions: { dev: "write" } },
+    );
+    expect(
+      await handleConversation(f.deps, job({ kind: "review_comment", commentId: 901 })),
+    ).toMatchObject({ ok: false, replied: true });
+    expect(f.declined).toEqual([]);
+    expect(f.reactions).toEqual(["901:confused"]);
+    expect(f.replies[0]?.body).toContain("Not ignored: the comment was edited");
+    expect(f.replies[0]?.body).toContain("Post it as a new comment.");
+    expect(f.queued).toMatchObject([{ requested: "full_review" }]);
+  });
+
   it("doesn't let the PR's author ignore a blocking finding; a maintainer can", async () => {
     const findings = new Map([[900, finding({ severity: "blocking" })]]);
     const author = fakeDeps(from("author", "@lgtmoose ignore", { threadRootId: 900 }), {
@@ -2164,6 +2235,21 @@ describe("override (NIC-1241)", () => {
     expect(f.queued).toEqual([]);
     expect(f.replies[0]?.body).toContain(`next decision on ${HEAD.slice(0, 7)}`);
     expect(f.replies[0]?.body).toContain("`@lgtmoose review` decides again");
+  });
+
+  it("records no override from an edited comment (NIC-2278)", async () => {
+    const store = memoryNamedCheckStore();
+    const f = fakeDeps(
+      from("maintainer", "@lgtmoose override migration-rollback", { edited: true }),
+      { permissions: { maintainer: "write" }, checks, reviewed: true },
+    );
+    f.deps.namedChecks = store;
+    expect(await handleConversation(f.deps, job())).toMatchObject({ ok: false, replied: true });
+    expect(f.replies[0]?.body).toBe(
+      `Not overridden: the comment was edited, so I can't tell who asked. Post it as a new comment.\n\n${REPLY_MARKER}`,
+    );
+    expect(await store.overrides("acme/shop", 12)).toEqual([]);
+    expect(f.queued).toEqual([]);
   });
 
   it("keeps no override for a check the base no longer has", async () => {
@@ -2996,6 +3082,35 @@ describe("each comment's reply posted once (NIC-1829)", () => {
     expect(claimed).toEqual(["acme/shop#12#comment:500"]);
     expect(writes).toBe(2);
     expect(f.logs.map((entry) => entry.message)).toContain("comment's commands already run");
+  });
+
+  it("asks for a new comment once when an edited one's job is retried (NIC-2278)", async () => {
+    const thread = { threadRootId: 100, createdAt: "2026-11-15T00:00:03Z", edited: true };
+    for (const body of ["@lgtmoose ignore", "This is intended: we retry later."]) {
+      const f = fakeDeps(from("dev", body, thread), {
+        permissions: { dev: "write" },
+        findings: new Map([[100, finding()]]),
+      });
+      f.deps.replies = {
+        add: async () => true,
+        take: async () => [],
+        finish: async () => {},
+        failed: async () => {},
+      };
+      claiming(f);
+      let writes = 0;
+      f.deps.store.commentsThrough = async () => {
+        writes += 1;
+        if (writes === 1) throw new Error("connection reset");
+      };
+      const inThread = job({ kind: "review_comment" });
+      await expect(handleConversation(f.deps, inThread)).rejects.toThrow("connection reset");
+      await handleConversation(f.deps, inThread);
+      expect(writes).toBe(2);
+      expect(f.replies).toHaveLength(1);
+      expect(f.declined).toEqual([]);
+      expect(f.queued).toEqual([]);
+    }
   });
 
   it("runs a comment's commands once when a second job follows (NIC-1869)", async () => {

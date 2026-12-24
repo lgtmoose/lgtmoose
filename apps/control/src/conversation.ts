@@ -99,7 +99,10 @@ export interface CommentInfo {
   threadRootId?: number;
   /** When it was written, as GitHub says: how far `comments_through` moves. */
   createdAt?: string;
-  /** Changed since it was written, by its author or anyone with write access (NIC-1397). */
+  /**
+   * Changed since it was written, by its author or anyone with write access (NIC-1397). Left out
+   * for a submitted review: GitHub's REST API doesn't say when one was edited.
+   */
   edited?: boolean;
 }
 
@@ -1152,6 +1155,20 @@ async function handleResolve(deps: ConversationDeps, job: ReviewJob): Promise<Co
     : ignored("closed, claimed already, checked at this head, or not on a line");
 }
 
+/**
+ * Why a comment that can release a held merge isn't acted on when it was edited (NIC-2278), or
+ * undefined when it wasn't: GitHub's comment names its author, not who edited it, and anyone
+ * with write access may have. An edited comment stays edited, so this is final for it.
+ */
+function editedRefusal(comment: CommentInfo): string | undefined {
+  if (comment.edited !== true) return undefined;
+  const alone =
+    comment.threadRootId === undefined
+      ? ""
+      : " Send it on its own: a reply added to a pending review can look edited.";
+  return `the comment was edited, so I can't tell who asked. Post it as a new comment.${alone}`;
+}
+
 async function ignoreCommand(context: Context): Promise<Outcome> {
   const root = context.comment.threadRootId;
   const commentId = context.commentId;
@@ -1167,6 +1184,8 @@ async function ignoreCommand(context: Context): Promise<Outcome> {
   if (finding.status !== "open" && finding.status !== "outdated") {
     return { ok: true, reply: `This finding is already ${finding.status.replaceAll("_", " ")}.` };
   }
+  const edited = editedRefusal(context.comment);
+  if (edited !== undefined) return { ok: false, reply: `Not ignored: ${edited}` };
   // Same rule as resolving its thread: a finding that holds a merge isn't self-service.
   const pull = await context.pull();
   const { held, check } = await heldNow(context, finding, context.comment.author, pull.author);
@@ -1222,10 +1241,8 @@ async function declineCommand(context: Context, command: DeclineCommand): Promis
       `\`decline\` is for a verify run's findings, in a comment on the pull request. ${inThread}`,
     );
   }
-  // GitHub says who wrote a comment, not who edited it: anyone with write access may have.
-  if (comment.edited === true) {
-    return refused("the comment was edited, so I can't tell who asked. Post it as a new comment.");
-  }
+  const edited = editedRefusal(comment);
+  if (edited !== undefined) return refused(edited);
   const [finding, other] = (
     await deps.store.verifyFindings(job.repo, job.prNumber, scenario)
   ).filter((row) => app === undefined || row.fingerprint === verifyFingerprint(app, scenario));
@@ -1660,6 +1677,8 @@ async function overrideCommand(context: Context, checkName: string): Promise<Out
   if (store === undefined || context.github.namedChecksAt === undefined) {
     return { ok: false, reply: "An override can't be recorded here." };
   }
+  const edited = editedRefusal(context.comment);
+  if (edited !== undefined) return { ok: false, reply: `Not overridden: ${edited}` };
   const permission = await context.permission(context.comment.author);
   if (RANK[permission] < RANK.write) {
     return { ok: false, reply: "Overriding a check needs write access." };
@@ -2194,7 +2213,9 @@ export async function handleCheckRerun(
  * and other replies with nothing to judge are left alone, and so is everything else: top-level
  * comments and other reviewers' threads. A reply on a thread the App started that no finding is
  * linked to, even after the re-link, is answered with how to decline the finding by its ID
- * (NIC-1816), unless it's thanks or the like (NIC-1830).
+ * (NIC-1816), unless it's thanks or the like (NIC-1830). An edited reply isn't recorded, as the
+ * judge may decline the finding or close it as fixed on its author's word: it's answered once,
+ * asking for a new one (NIC-2278).
  */
 async function recordReply(
   deps: ConversationDeps,
@@ -2234,6 +2255,25 @@ async function recordReply(
     return { action: "ignored", reason: `the finding is ${finding.status}` };
   }
   if (isTrivialReply(comment.body)) return { action: "ignored", reason: "nothing to judge" };
+  const edited = editedRefusal(comment);
+  if (edited !== undefined) {
+    // Recorded before it was edited: the judge has the words it was written with.
+    if ((await deps.replies.recorded?.(job.commentId)) === true) {
+      return { action: "reply", queued: false };
+    }
+    const body = `Not acted on: ${edited}\n\n${REPLY_MARKER}`;
+    if (deps.shadow) {
+      deps.log("shadow: edited reply's answer not posted", {
+        repo: job.repo,
+        prNumber: job.prNumber,
+        commentId: job.commentId,
+        reply: body,
+      });
+    } else {
+      await replyOnce(deps, github, job, kind, body);
+    }
+    return { action: "ignored", reason: "the reply was edited" };
+  }
   const added = await deps.replies.add({
     repo: job.repo,
     prNumber: job.prNumber,
