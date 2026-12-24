@@ -25,6 +25,8 @@ export interface DatabaseControl {
    * because RDS can't modify one. Returns "missing" when no such database exists.
    */
   setDeletionProtection(identifier: string, enabled: boolean): Promise<"done" | "missing">;
+  /** Whether the database exists, isn't being deleted, and has deletion protection on. */
+  isProtected(identifier: string): Promise<boolean>;
 }
 
 type RdsCommand =
@@ -111,6 +113,14 @@ export function rdsDatabaseControl(
   }
 
   return {
+    async isProtected(identifier) {
+      try {
+        const found = await find(identifier);
+        return found !== undefined && found.status !== "deleting" && found.deletionProtection;
+      } catch (error) {
+        throw awsError("RDS", region, `reading deletion protection of ${identifier}`, error);
+      }
+    },
     async setDeletionProtection(identifier, enabled) {
       let started = false;
       let modified = false;

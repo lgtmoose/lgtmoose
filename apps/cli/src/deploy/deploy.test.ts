@@ -69,6 +69,8 @@ function harness(
     failDestroy?: boolean;
     failDataDeploy?: boolean;
     failProtect?: boolean;
+    /** The databases are gone or have deletion protection off. */
+    unprotected?: boolean;
     failUnprotect?: boolean;
     /** Coworker stack status; unset for no stack. */
     coworkerStatus?: string;
@@ -259,6 +261,7 @@ function harness(
       },
     }),
     database: () => ({
+      isProtected: () => Promise.resolve(options.unprotected !== true),
       setDeletionProtection: (id, enabled) => {
         calls.push(enabled ? "protect" : "unprotect");
         protection.push(`${id}:${enabled}`);
@@ -457,9 +460,10 @@ describe("lgtmoose deploy", () => {
       expect(result.all).toContain("Deleting a leftover coworker stack by hand");
       expect(h.calls).toEqual([]);
     }
-    // The CDK can replace one with no database, and one CloudFormation can update deploys.
+    // The CDK can replace one with no protected database, and one CloudFormation can update deploys.
     for (const options of [
       { coworkerStatus: "ROLLBACK_FAILED", coworkerDatabases: [] },
+      { coworkerStatus: "ROLLBACK_FAILED", unprotected: true },
       { coworkerStatus: "UPDATE_ROLLBACK_COMPLETE" },
     ]) {
       const h = harness({ config, ...options });

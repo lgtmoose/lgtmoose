@@ -132,7 +132,7 @@ Turning the coworker back on and running `pnpm lgtmoose destroy` is safer, since
 3. **Turn off the database's deletion protection.** Find the instance the stack holds:
 
    ```bash
-   aws cloudformation list-stack-resources --stack-name Lgtmoose-Coworker --query 'StackResourceSummaries[?ResourceType==`"AWS::RDS::DBInstance"` && !starts_with(ResourceStatus, `"DELETE_"`)].PhysicalResourceId' --output text
+   aws cloudformation list-stack-resources --stack-name Lgtmoose-Coworker --query 'StackResourceSummaries[?ResourceType==`"AWS::RDS::DBInstance"` && ResourceStatus!=`"DELETE_COMPLETE"`].PhysicalResourceId' --output text
    ```
 
    It should print one identifier, `<instance>` below. Nothing printed means the stack holds no database, as after a first deploy that failed before creating it: go on to step 4, and there is no final snapshot to find in step 5. If it prints more than one, stop and get help. Note the secret its `lgtmoose:credentials-secret` tag names, then turn its protection off, or the stack's delete fails:

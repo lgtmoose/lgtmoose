@@ -232,16 +232,22 @@ export async function modelWarnings(
 }
 
 /**
- * Refuses a deploy whose coworker stack failed and still holds a database (NIC-2350). A first
+ * Refuses a deploy whose coworker stack failed and holds a protected database (NIC-2350). A first
  * deploy that fails after creating the database can't roll back: its deletion protection blocks
  * that, and leaves the stack ROLLBACK_FAILED. The CDK then deletes the stack before it creates it
- * again, which fails the same way, leaves it DELETE_FAILED, and doesn't say what to do.
+ * again, which fails the same way, leaves it DELETE_FAILED, and doesn't say what to do. With the
+ * database gone or unprotected, that delete can work, so the CDK is left to it.
  */
-async function checkCoworkerDeployable(config: DeployConfig, stacks: StackLookup): Promise<void> {
+async function checkCoworkerDeployable(config: DeployConfig, deps: DeployDeps): Promise<void> {
   if (!config.coworker.enabled) return;
+  const stacks = deps.stacks(config.region);
   const coworker = await stacks.describe(STACK_NAMES.coworker);
   if (coworker?.status !== "ROLLBACK_FAILED" && coworker?.status !== "DELETE_FAILED") return;
-  const databases = await stacks.physicalIds(STACK_NAMES.coworker, "AWS::RDS::DBInstance");
+  const rds = deps.database(config.region);
+  const databases: string[] = [];
+  for (const id of await stacks.physicalIds(STACK_NAMES.coworker, "AWS::RDS::DBInstance")) {
+    if (await rds.isProtected(id)) databases.push(id);
+  }
   if (databases.length === 0) return;
   throw new Error(
     `${STACK_NAMES.coworker} is ${coworker.status}, so CloudFormation can't update it, and it still ` +
@@ -374,7 +380,7 @@ async function deploy(flags: { yes: boolean }, deps: DeployDeps): Promise<string
       );
     }
   }
-  await checkCoworkerDeployable(config, deps.stacks(config.region));
+  await checkCoworkerDeployable(config, deps);
   const cdk = deps.cdk({ configPath: deps.configPath, region: config.region });
 
   const notice = await deps.releaseCheck?.();
