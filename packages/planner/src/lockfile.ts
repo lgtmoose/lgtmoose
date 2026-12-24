@@ -80,9 +80,9 @@ const BUN_ENTRY = new RegExp(
 const BUN_NAME = /^"(?:@[^"@/:\\]+\/)?[^"@/:\\]+@/;
 /**
  * Bun's `git+ssh://git@host:owner/repo.git`, up to the colon. Not before a port (`:22/`), nor a
- * password (`user:password@host`), where the host comes later.
+ * password (`user:password@host`), where the host comes later. An escape could spell that `@`.
  */
-const BUN_SSH_HOST = /^("git\+ssh:\/\/(?:[\w.-]+@)?[\w.-]+):(?!\d+\/|[^/"]*@)/;
+const BUN_SSH_HOST = /^("git\+ssh:\/\/(?:[\w.-]+@)?[\w.-]+):(?!\d+\/|[^/"]*[@\\])/;
 /**
  * Where uv.lock says a package comes from: its `source`, `sdist` and `wheels`. A `{ name = …`
  * line only refers to a package, which has its own entry.

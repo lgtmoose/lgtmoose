@@ -602,6 +602,8 @@ describe("lockfileNotes", () => {
       "git+ssh://github.com:x@unknown.example/acme/a.git",
       "git+ssh://github.com:22@unknown.example/acme/a.git",
       "git+ssh://github.com:x@unknown.example:acme/a.git",
+      String.raw`git+ssh://github.com:x\u0040unknown.example/acme/a.git`,
+      String.raw`git+ssh://github.com:x\u0040unknown.example:acme/a.git`,
     ])("reads the host after a password: %s", (url) => {
       expect(bun(url, "github.com")).toEqual([from("unknown.example")]);
     });
