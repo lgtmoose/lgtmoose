@@ -28,15 +28,17 @@ Turn on the coworker first (`coworker.enabled`) and deploy. The coworker's stack
 
 ## If you make the app again
 
-A new app has new credentials and a new bot user, which is in no channel. After you create and install it:
+A new app has new credentials and a new bot user, which is in no channel. Follow this order, so no routine runs before the new bot is in its channel: one that does is paused for good.
 
-1. An admin runs `/coworker pause`, if the old app still answers.
-2. Put all the new app's values in the chat secret, `slack.botUserId` too, then [make every function read the new secret](coworker-revoke.md#4-make-every-function-read-the-new-secret). In Slack, retry the events request URL, as in step 6 above.
-3. Invite the new bot to each channel where people ask it, each channel a routine posts to, and `coworker.alertChannel`. A routine that runs in a channel the bot isn't in is paused for good, until an admin adds it again.
-4. Remove the old app from the workspace, so its bot can't be mentioned by mistake.
-5. An admin runs `/coworker resume`.
+1. Before you create the new app, an admin pauses the coworker with `/coworker pause`, or with the admin page's pause switch if the command no longer answers.
+2. Create and install the new app, as in steps 1 to 4 above.
+3. Invite the new bot to each channel where people ask it, each channel a routine posts to, and `coworker.alertChannel`.
+4. Put all the new app's values in the chat secret, `slack.botUserId` too, then [make every function read the new secret](coworker-revoke.md#4-make-every-function-read-the-new-secret). In Slack, retry the events request URL, as in step 6 above.
+5. Remove the old app from the workspace, so nobody mentions its bot by mistake.
+6. Routines are kept, but one added in a DM with the old bot can't post any more. An admin finds it with `/coworker routine list`, deletes it with `/coworker routine delete <number>`, and adds it again in a DM with the new bot.
+7. An admin runs `/coworker resume`.
 
-The people list, channel switches and routines are kept.
+The people list and the channels the coworker is on in are kept.
 
 ## The manifest
 
