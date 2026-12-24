@@ -96,13 +96,14 @@ export interface DashboardGitHub {
   /**
    * The PR's head and base commits now, read with the person's token, for `lgtmoose plan`
    * (NIC-1284): the plan is the head's, and whether the repo turned it on is read at the base.
+   * `mergeBase` is theirs: the plan is for the diff from it (NIC-2369).
    * Optional: without it, no plan is given.
    */
   pullCommits?(
     token: string,
     repo: string,
     number: number,
-  ): Promise<{ headSha: string; baseSha: string }>;
+  ): Promise<{ headSha: string; baseSha: string; mergeBase: string }>;
   /**
    * The commit `branch` points at now, from `git/ref/heads/<branch>` (never a tag of the same
    * name), with the person's token (NIC-1203).
@@ -233,6 +234,8 @@ const pullCommitsReply = z.object({
   head: z.object({ sha: commitShaSchema }),
   base: z.object({ sha: commitShaSchema }),
 });
+/** Two commits compared: only their merge base. */
+const compareReply = z.object({ merge_base_commit: z.object({ sha: commitShaSchema }) });
 /** A git ref: the commit it points at. */
 const refReply = z.object({ object: z.object({ sha: z.string() }) });
 /** One file from the contents API. */
@@ -399,7 +402,17 @@ export function githubDashboard(
     },
     async pullCommits(token, repo, number) {
       const pull = pullCommitsReply.parse(await readPull(token, repo, number));
-      return { headSha: pull.head.sha, baseSha: pull.base.sha };
+      const [headSha, baseSha] = [pull.head.sha, pull.base.sha];
+      const path = repo.split("/").map(encodeURIComponent).join("/");
+      const what = "comparing the pull request's commits";
+      const response = await get(
+        token,
+        `/repos/${path}/compare/${baseSha}...${headSha}?per_page=1`,
+        what,
+      );
+      if (!response.ok) throw new DashboardGitHubError(what, response.status);
+      const mergeBase = compareReply.parse(await response.json()).merge_base_commit.sha;
+      return { headSha, baseSha, mergeBase };
     },
     async branchTip(token, repo, branch) {
       const [owner = "", name = ""] = repo.split("/");

@@ -7959,6 +7959,38 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     });
   });
 
+  /** Links ENG-7 to every run, with the PR's author a member so its ticket is read. */
+  function withTicket(h: ReturnType<typeof harness>) {
+    const github = h.deps.github.bind(h.deps);
+    h.deps.github = async (installationId) => {
+      const client = await github(installationId);
+      const { reader } = client;
+      return {
+        ...client,
+        reader: {
+          ...reader,
+          pull: async (target) => ({ ...(await reader.pull(target)), association: "MEMBER" }),
+        },
+      };
+    };
+    h.deps.tickets = {
+      provider: {
+        name: "Linear",
+        find: () => [{ key: "ENG-7", source: "title" as const }],
+        fetch: async (key) => ({
+          key,
+          title: "Add the orders table",
+          description: "A migration adds the orders table.",
+          url: "https://linear.app/acme/issue/ENG-7",
+          updatedAt: "2026-11-01T00:00:00.000Z",
+          comments: [],
+          children: [],
+        }),
+      },
+      maxPerPullRequest: 2,
+    };
+  }
+
   // The approval and the check run belong to the commit, which a changed base leaves as it is.
   describe("a changed base (NIC-2363)", () => {
     const edited: WorkflowJob = { ...JOB, kind: "pr_updated", actor: "dev", baseChanged: true };
@@ -8036,6 +8068,109 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       const settled = await run(h, 3, [], undefined, { ...JOB, ...decides, actor: "dev" });
       expect(settled.manifest.diffChanged).toBeUndefined();
       expect(h.runs.runs.get(first.prepared.runId)?.status).toBe("succeeded");
+    });
+
+    describe("the kept checklist and verification plan (NIC-2369)", () => {
+      /** What run `n`'s planner and ticket checker write. */
+      const planOf = (n: number) => ({
+        scenarios: [{ goal: `Plan ${n}`, steps: ["Open it"], expected: "It works" }],
+      });
+      const coverageOf = (n: number) => ({
+        requirements: [{ text: `Requirement ${n}`, core: true, status: "missing" as const }],
+      });
+      const keys = () => headKeys("acme/shop", 7, headSha);
+
+      /** Run 1, on the parent's branch, with a ticket and the plan turned on. */
+      async function kept() {
+        await git(work, "checkout", "--quiet", "main");
+        baseSha = await commit({ ".lgtmoose.yaml": "verify_plan:\n  enabled: true\n" }, "opt in");
+        await git(work, "checkout", "--quiet", "feature");
+        main = baseSha;
+        await git(work, "reset", "--quiet", "--hard", main);
+        parent = await commit({ "src/parent.ts": "export const parent = 1;\n" }, "the parent");
+        baseSha = parent;
+        headSha = await commit({ "src/child.ts": "export const child = 1;\n" }, "the child");
+        const { h } = rechecking();
+        withTicket(h);
+        h.deps.tickets = { ...h.deps.tickets!, detailsOnPublicRepos: true };
+        expect(await asks(h, 1, JOB)).toEqual({ plan: true, ticket: true });
+        return h;
+      }
+
+      /** Runs `n`, and says which of the two it asked a model for. */
+      async function asks(h: ReturnType<typeof harness>, n: number, job: WorkflowJob) {
+        const prepared = await prepare(h.deps, job, exec(n), SETTINGS);
+        const manifest = readManifest(h.objects.get(runKeys(prepared.runId).prepared) ?? "");
+        const plan = manifest.verifyPlan?.index;
+        const ticket = manifest.tickets?.tickets[0]?.index;
+        for (const { index } of prepared.batches) {
+          let made: Partial<BatchOutput> = output({ index, findings: [] });
+          if (index === plan) made = { plan: planOf(n) };
+          if (index === ticket) made = { coverage: coverageOf(n) };
+          h.objects.set(
+            runKeys(prepared.runId).batchOutput(index),
+            JSON.stringify({ version: 1, index, transcriptKeys: [], ...made }),
+          );
+        }
+        await post(h.deps, prepared.runId);
+        return { plan: plan !== undefined, ticket: ticket !== undefined };
+      }
+      const summary = (h: ReturnType<typeof harness>) =>
+        String(shadowRecords(h.objects, "summary-comment").at(-1)?.body);
+      const expectShown = (h: ReturnType<typeof harness>, n: number) => {
+        expect(summary(h)).toContain(`Plan ${n}`);
+        expect(summary(h)).toContain(`Requirement ${n}`);
+        for (const other of [1, 2, 3].filter((run) => run !== n)) {
+          expect(summary(h)).not.toContain(`Plan ${other}`);
+          expect(summary(h)).not.toContain(`Requirement ${other}`);
+        }
+      };
+      /** As a version from before this one kept them: no merge base. */
+      const unmark = (h: ReturnType<typeof harness>) => {
+        for (const key of [keys().verifyPlan, keys().ticketCoverage("ENG-7")]) {
+          const stored = JSON.parse(h.objects.get(key) ?? "{}") as { mergeBase?: string };
+          delete stored.mergeBase;
+          h.objects.set(key, JSON.stringify(stored));
+        }
+      };
+
+      it.each([
+        ["kept with their merge base", false],
+        ["kept before their merge base was recorded", true],
+      ])("makes both again when the base changes the diff: %s", async (_, before) => {
+        const h = await kept();
+        expectShown(h, 1);
+        if (before) unmark(h);
+        baseSha = main;
+        expect(await asks(h, 2, edited)).toEqual({ plan: true, ticket: true });
+        expectShown(h, 2);
+        // They replace the old ones: a later run on this diff asks no model.
+        const again: WorkflowJob = { ...JOB, requested: "full_review", actor: "dev" };
+        expect(await asks(h, 3, again)).toEqual({ plan: false, ticket: false });
+        expectShown(h, 2);
+      });
+
+      it.each([
+        ["kept with their merge base", false],
+        ["kept before their merge base was recorded", true],
+      ])("asks no model when the base only moved forward: %s", async (_, before) => {
+        const h = await kept();
+        if (before) unmark(h);
+        await git(work, "checkout", "--quiet", "-B", "parent", parent);
+        baseSha = await commit({ "src/other.ts": "export const other = 1;\n" }, "on the base");
+        const again: WorkflowJob = { ...JOB, requested: "full_review", actor: "dev" };
+        expect(await asks(h, 2, again)).toEqual({ plan: false, ticket: false });
+        expectShown(h, 1);
+      });
+
+      it("posts a new plan for `verify-plan` once the base changed the diff", async () => {
+        const h = await kept();
+        baseSha = main;
+        const asked: WorkflowJob = { ...JOB, requested: "verify_plan", actor: "author" };
+        expect(await asks(h, 2, asked)).toEqual({ plan: true, ticket: false });
+        const stored = JSON.parse(h.objects.get(keys().verifyPlan) ?? "{}");
+        expect(stored).toMatchObject({ mergeBase: main, plan: planOf(2) });
+      });
     });
 
     it.each([
@@ -10010,38 +10145,6 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
   });
 
   describe("ticket coverage on an incremental run (NIC-1307)", () => {
-    /** Links ENG-7 to every run, with the PR's author a member so its ticket is read. */
-    function withTicket(h: ReturnType<typeof harness>) {
-      const github = h.deps.github.bind(h.deps);
-      h.deps.github = async (installationId) => {
-        const client = await github(installationId);
-        const { reader } = client;
-        return {
-          ...client,
-          reader: {
-            ...reader,
-            pull: async (target) => ({ ...(await reader.pull(target)), association: "MEMBER" }),
-          },
-        };
-      };
-      h.deps.tickets = {
-        provider: {
-          name: "Linear",
-          find: () => [{ key: "ENG-7", source: "title" as const }],
-          fetch: async (key) => ({
-            key,
-            title: "Add the orders table",
-            description: "A migration adds the orders table.",
-            url: "https://linear.app/acme/issue/ENG-7",
-            updatedAt: "2026-11-01T00:00:00.000Z",
-            comments: [],
-            children: [],
-          }),
-        },
-        maxPerPullRequest: 2,
-      };
-    }
-
     /** The migration is reviewed in run 1; then a commit touches only another file. */
     async function incremental(h: ReturnType<typeof harness>) {
       headSha = await commit({ "migrations/0002.sql": "create table t (id int);\n" }, "migrate");

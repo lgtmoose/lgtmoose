@@ -253,6 +253,7 @@ beforeEach(async () => {
 describe("the head's verification plan with a token (NIC-1284)", () => {
   const HEAD = "c".repeat(40);
   const BASE = "b".repeat(40);
+  const MERGE_BASE = "a".repeat(40);
   const plan = {
     scenarios: [
       {
@@ -274,7 +275,7 @@ describe("the head's verification plan with a token (NIC-1284)", () => {
         ...github,
         async pullCommits(token, repo, number) {
           reads.push(`pull:${token}:${repo}#${number}`);
-          return { headSha: HEAD, baseSha: BASE };
+          return { headSha: HEAD, baseSha: BASE, mergeBase: MERGE_BASE };
         },
         async configAt(token, _repo, sha) {
           reads.push(`config:${token}:${sha}`);
@@ -319,6 +320,17 @@ describe("the head's verification plan with a token (NIC-1284)", () => {
     expect(JSON.parse((await ask(READER, { repo: "acme/api", pr: "232" })).body)).toMatchObject({
       plan: null,
     });
+  });
+
+  it("gives the plan only for the diff the PR has now (NIC-2369)", async () => {
+    for (const [mergeBase, given] of [
+      [MERGE_BASE, plan],
+      ["d".repeat(40), null],
+    ] as const) {
+      stored.set(key, JSON.stringify({ version: 1, mergeBase, plan }));
+      const reply = await ask(READER, { repo: "acme/api", pr: "232" });
+      expect(JSON.parse(reply.body)).toEqual({ headSha: HEAD, plan: given });
+    }
   });
 
   it("refuses a repo that hasn't opted in, or whose config is invalid, without reading a plan", async () => {

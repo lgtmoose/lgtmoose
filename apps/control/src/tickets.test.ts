@@ -359,7 +359,12 @@ describe("ticketReview", () => {
       injected: [{ key: "ENG-2", kinds: ["bidi"] }],
     });
     const kept = artifacts.objects.get(headKeys("acme/shop", 7, HEAD).ticketCoverage("ENG-1"));
-    expect(JSON.parse(kept ?? "{}")).toEqual({ version: 2, updatedAt: "u1", coverage });
+    expect(JSON.parse(kept ?? "{}")).toEqual({
+      version: 2,
+      updatedAt: "u1",
+      mergeBase: BASE,
+      coverage,
+    });
   });
 
   it("keeps a checklist from a run an older build prepared as version 1, not reused (NIC-1307)", async () => {
@@ -386,7 +391,12 @@ describe("ticketReview", () => {
         details: true,
       });
       const kept = artifacts.objects.get(headKeys("acme/shop", 7, HEAD).ticketCoverage("ENG-1"));
-      expect(JSON.parse(kept ?? "{}")).toEqual({ version: 1, updatedAt, coverage });
+      expect(JSON.parse(kept ?? "{}")).toEqual({
+        version: 1,
+        updatedAt,
+        mergeBase: BASE,
+        coverage,
+      });
       // The next run at this head checks the ticket again.
       const next = await prepareTickets(
         {

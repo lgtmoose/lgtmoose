@@ -348,6 +348,28 @@ describe("a pull request's head (NIC-1244)", () => {
   });
 });
 
+describe("a pull request's commits (NIC-1284)", () => {
+  it("gives its head, base and merge base, with the person's token (NIC-2369)", async () => {
+    const [head, base, mergeBase] = ["1".repeat(40), "2".repeat(40), "3".repeat(40)];
+    const pull = { body: { head: { sha: head }, base: { sha: base } } };
+    const { fetch, calls } = fakeFetch({
+      "/repos/acme/app/pulls/7": pull,
+      [`/repos/acme/app/compare/${base}...${head}?per_page=1`]: {
+        body: { merge_base_commit: { sha: mergeBase } },
+      },
+      "/repos/acme/gone/pulls/7": pull,
+    });
+    const github = githubDashboard({ fetch });
+    const commits = { headSha: head, baseSha: base, mergeBase };
+    expect(await github.pullCommits?.("ghp_person", "acme/app", 7)).toEqual(commits);
+    for (const { init } of calls) {
+      expect(new Headers(init.headers).get("authorization")).toBe("Bearer ghp_person");
+    }
+    // Commits that can't be compared are an error, never a plan for another diff.
+    await expect(github.pullCommits?.("ghp_person", "acme/gone", 7)).rejects.toThrow();
+  });
+});
+
 describe("decline.blocking_by reads (NIC-1203)", () => {
   it("resolves the branch as a branch and reads the config at that commit, with the person's token", async () => {
     const TIP = "1".repeat(40);

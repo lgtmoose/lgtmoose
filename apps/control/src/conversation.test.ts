@@ -901,6 +901,33 @@ describe("handleConversation", () => {
       expect(body).not.toContain("@someone");
     });
 
+    it("posts a stored plan only for the diff the PR has now (NIC-2369)", async () => {
+      const key = `runs/heads/acme/shop/12/${HEAD}/verify-plan.json`;
+      const [base, mergeBase] = ["b".repeat(40), "c".repeat(40)];
+      const plan = { scenarios: [{ goal: "Pay", steps: ["Pay"], expected: "Paid" }] };
+      const ask = async (made: string | undefined, mergeBases: Record<string, string>) => {
+        const f = fakeDeps(from("author", "@lgtmoose verify-plan"), {
+          verifyPlan: true,
+          bases: { mergeBases },
+          storedPlans: { [key]: JSON.stringify({ version: 1, plan, mergeBase: made }) },
+        });
+        await handleConversation(f.deps, job());
+        return f;
+      };
+      const same = await ask(mergeBase, { [base]: mergeBase });
+      expect(same.queued).toEqual([]);
+      expect(same.replies[0]?.body).toContain("Verification plan for");
+      const other = await ask("d".repeat(40), { [base]: mergeBase });
+      expect(other.replies).toEqual([]);
+      expect(other.queued).toMatchObject([{ requested: "verify_plan" }]);
+      // Kept before its merge base was recorded: posted, with nothing to compare.
+      expect((await ask(undefined, {})).replies[0]?.body).toContain("Verification plan for");
+      // GitHub can't compare the commits: said so, as for a plan that can't be read.
+      const unread = await ask(mergeBase, {});
+      expect(unread.queued).toEqual([]);
+      expect(unread.replies[0]?.body).toContain("couldn't be read");
+    });
+
     it("queues a run when the stored plan doesn't validate (NIC-1284)", async () => {
       const key = `runs/heads/acme/shop/12/${HEAD}/verify-plan.json`;
       const f = fakeDeps(from("author", "@lgtmoose verify-plan"), {
