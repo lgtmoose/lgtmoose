@@ -160,7 +160,7 @@ Related code is found by a fixed text heuristic, the same for every language: a 
 
 ### Money and security findings hold approval
 
-A review never approves while one of LGTMoose's own open findings is should-fix or blocking. When one of them is about money or security (its category is `money`, `authz`, `tenant_scoping`, `secrets` or `security`), a COMMENT review names it in its body: "The open money or security finding at `src/pay.ts:12` also holds approval until it's fixed or declined." A finding on removed code says "(old version)" after its place. It lists the first five and counts the rest. A blocking one requests changes, as any blocking finding does. Another reviewer's unresolved Critical, Major or bug comment holds approval too, but this sentence doesn't name it: the summary lists it.
+A review never approves while one of LGTMoose's own open findings is should-fix or blocking. When one of them is about money or security (its category is `money`, `authz`, `tenant_scoping`, `secrets` or `security`), a COMMENT review names it in its body: "The open money or security finding at `src/pay.ts:12` also holds approval until it's fixed or declined." A finding on removed code says "(old version)" after its place. It lists the first five and counts the rest. A blocking one requests changes, as any blocking finding does, and so does a should-fix one with [`gate.fail_on: should_fix`](#failing-the-check-on-should-fix-findings). Another reviewer's unresolved Critical, Major or bug comment holds approval too, but this sentence doesn't name it: the summary lists it.
 
 Such a finding keeps counting after its cited line is gone at head (`outdated`), at its own severity, until a later review's check finds it fixed, or someone resolves or declines it: editing the line isn't enough. On an incremental review, the check closes one only when that review read the finding's own file, which it does only when the file changed since the last review: a fix made in another file needs a `full review`, or someone resolving or declining it. The review body names it with "(outdated)" after the line it was raised on, and so does the summary's **Open findings** table. One on a file the PR no longer changes (put back as the base has it, or deleted) stops counting: the change it was about is gone. So does one on a file the PR has renamed since it was raised, since the check goes by the path the finding was raised on. The check can't close one on removed code, or one whose commit was force-pushed away: someone has to resolve or decline it. In a protected category (`money`, `authz`, `tenant_scoping`, `secrets`) the PR's author can't clear it, whatever `decline.blocking_by` says: someone else with write access must (see [Who may clear a finding that holds the merge](#who-may-clear-a-finding-that-holds-the-merge)). A finding with no thread (one in the review body, or whose comment was deleted) is declined with `lgtmoose findings ack <id> declined --reason "…"` or the dashboard's Decline. Outdated findings in other categories don't count.
 
@@ -225,6 +225,7 @@ It applies to every run that decides: a first, incremental or full review, a fix
 | What applies                                                    | Review          | Check (`gate.check_run: required`) |
 | --------------------------------------------------------------- | --------------- | ---------------------------------- |
 | An open blocking finding                                        | REQUEST_CHANGES | `failure`                          |
+| An open should-fix finding, with `gate.fail_on: should_fix`     | REQUEST_CHANGES | `failure`                          |
 | An incomplete review or a flagged prompt injection              | COMMENT         | `action_required`                  |
 | An open should-fix finding                                      | COMMENT         | `neutral`                          |
 | A draft                                                         | COMMENT         | `action_required`                  |
@@ -235,6 +236,24 @@ It applies to every run that decides: a first, incremental or full review, a fix
 
 A large pull request that also matches `gate.human_approval` waits for its full review first; when that comes out clean, a person approves. The summary names `gate.human_approval` only when it's what kept the run from approving.
 
+### Failing the check on should-fix findings
+
+An open should-fix finding holds approval, but its check is `neutral`, and GitHub lets a neutral check pass. So a team that relies on the required check alone can merge with one open. To stop that:
+
+```yaml
+gate:
+  fail_on: should_fix # blocking is the default
+```
+
+An open should-fix finding is then decided as a blocking one is: a REQUEST_CHANGES review, the changes label and a failing check. Upgrade LGTMoose before you set it: a version from before this key refuses the whole file, and then no pull request into that branch is reviewed.
+
+- **What counts:** LGTMoose's own open should-fix findings, and other reviewers' unresolved comments that count as should-fix (Major, or a bug). Nits never count.
+- **What still only holds approval:** a linked ticket's missing requirement, which is a model's reading that nobody can decline, and a failed or inconclusive named check with `mode: warning`. Use `mode: error` for a check that must block. A verify run's findings block only with `verify.blocking: true`, as before.
+- **Other settings:** with `gate.check_run: optional` the check is neutral and with `off` there's none, but the review still requests changes, as for a blocking finding. `gate.approve: false` changes only a clean review.
+- **Who may decline one** doesn't change: it goes by the finding's severity and category, so the pull request's author can still decline a should-fix finding outside a [protected category](#who-may-clear-a-finding-that-holds-the-merge). This setting makes sure each one is answered, not that someone else answered it.
+- **How the check clears:** at the next decision, once each finding is fixed, declined or resolved, as for a blocking finding. A push starts one, and so does a reply in the finding's thread that declines it. After `ignore`, resolving LGTMoose's thread, or `lgtmoose findings ack <id> declined` on a commit that's already reviewed, push, or comment `@lgtmoose full review`. After resolving another reviewer's thread, `@lgtmoose review` is enough. `override` clears a named check, not a finding.
+- **Read at the base commit**, like the rest of the file, whenever a run decides, also one that reviews no code. Changing it starts no run: an open pull request follows it at its next decision. As with any change to the file, a large pull request then needs [a new full review](#a-large-prs-approval-waits-for-a-full-review) before it's approved.
+
 ### Drafts
 
 Opening a draft, pushing to it, labelling it or its CI finishing starts nothing. Comments do: every command and reply works as on any other PR, with the same access checks, so `@lgtmoose review` reviews a draft. It reviews the newest commit when it starts, unless it only rechecks a commit that was already reviewed. A review that waits for CI starts once CI passes. A push during a review or its wait isn't reviewed: ask again.
@@ -243,7 +262,7 @@ LGTMoose never approves a draft. A clean review is a COMMENT, and the check wait
 
 ### Our request for changes after a comment
 
-GitHub keeps a reviewer's "changes requested" until the same reviewer approves, requests changes again, or the review is dismissed: a COMMENT review doesn't replace it. So when a run posts a COMMENT review and counts no open blocking finding (should-fix findings are left, approval is held, or `gate.approve: false`), LGTMoose then dismisses its own earlier reviews that still request changes, with the message "Superseded: LGTMoose's latest review (link) has no open blocking findings, so it no longer requests changes." It posts the new review first, so the PR always has one. If the post step dies between the two, its retry dismisses them, unless a newer LGTMoose review requests changes by then. A run that still counts an open blocking finding requests changes itself and dismisses nothing.
+GitHub keeps a reviewer's "changes requested" until the same reviewer approves, requests changes again, or the review is dismissed: a COMMENT review doesn't replace it. So when a run posts a COMMENT review and counts no open blocking finding (should-fix findings are left without `gate.fail_on: should_fix`, approval is held, or `gate.approve: false`), LGTMoose then dismisses its own earlier reviews that still request changes, with the message "Superseded: LGTMoose's latest review (link) has no open blocking findings, so it no longer requests changes." It posts the new review first, so the PR always has one. If the post step dies between the two, its retry dismisses them, unless a newer LGTMoose review requests changes by then. A run that still counts an open blocking finding requests changes itself and dismisses nothing.
 
 It dismisses only its App's own reviews, never a person's or another bot's, and only those posted before its new review and since its last approval or dismissal. A run that posts no review (it found nothing new and its review already says the same, or another run's review covers the head) dismisses nothing. A dismissal GitHub refuses, such as on a repository that restricts who may dismiss reviews, is logged and not tried again; the run still succeeds. A dismissal, or the read before it, that fails for a moment (a server error, a rate limit, the network) is tried up to three times. Dismissing needs the App's "Pull requests: write" permission, which posting a review already needs. In shadow mode nothing is dismissed: the run records that it would look.
 

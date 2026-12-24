@@ -281,6 +281,77 @@ describe("decide", () => {
     });
   });
 
+  // NIC-2364
+  describe("gate.fail_on: should_fix", () => {
+    const failOn = (gate: Partial<DecisionConfig["gate"]> = {}) =>
+      config({ ...gate, fail_on: "should_fix" });
+    const ONLY_HOLDS: OpenFinding = { severity: "should_fix", onlyHolds: true };
+
+    it("decides an open should-fix finding as a blocking one, counted at its own severity", () => {
+      expect(decide(open("should_fix", "nit"), CLEAN, failOn())).toEqual({
+        outcome: "request_changes",
+        event: "REQUEST_CHANGES",
+        label: "changes-requested",
+        conclusion: "failure",
+        holds: [],
+        counts: { blocking: 0, should_fix: 1, nit: 1 },
+      });
+    });
+
+    it("gives what a blocking finding gives, whatever else applies", () => {
+      const contexts: DecisionContext[] = [
+        CLEAN,
+        { ...CLEAN, complete: false },
+        { ...CLEAN, injectionFlagged: true },
+        { ...CLEAN, headMoved: true },
+        { ...CLEAN, draft: true },
+        { ...CLEAN, fullReviewRequired: true },
+        { ...CLEAN, humanApprovalRequired: true },
+      ];
+      const gates = [
+        failOn(),
+        failOn({ approve: false }),
+        failOn({ check_run: "optional" }),
+        failOn({ check_run: "off" }),
+      ];
+      for (const context of contexts) {
+        for (const gate of gates) {
+          const { counts } = decide(open("should_fix"), context, gate);
+          expect(counts).toEqual({ blocking: 0, should_fix: 1, nit: 0 });
+          expect(decide(open("should_fix"), context, gate)).toEqual({
+            ...decide(open("blocking"), context, gate),
+            counts,
+          });
+        }
+      }
+    });
+
+    it("changes nothing without a should-fix finding, or when it's blocking or unset", () => {
+      const contexts = [CLEAN, { ...CLEAN, complete: false }, { ...CLEAN, draft: true }];
+      for (const context of contexts) {
+        for (const findings of [open(), open("nit"), open("blocking", "should_fix")]) {
+          expect(decide(findings, context, failOn())).toEqual(decide(findings, context, config()));
+        }
+        const findings = open("should_fix", "nit");
+        expect(decide(findings, context, config({ fail_on: "blocking" }))).toEqual(
+          decide(findings, context, config()),
+        );
+      }
+    });
+
+    it("leaves one that only holds approval as it was, unless a should-fix finding is open", () => {
+      for (const context of [CLEAN, { ...CLEAN, complete: false }]) {
+        expect(decide([ONLY_HOLDS], context, failOn())).toEqual(
+          decide(open("should_fix"), context, config()),
+        );
+      }
+      expect(decide([ONLY_HOLDS, ...open("should_fix")], CLEAN, failOn())).toMatchObject({
+        conclusion: "failure",
+        counts: { should_fix: 2 },
+      });
+    });
+  });
+
   it("ignores nit_cap: nits never block, however many", () => {
     const many = open(...Array.from({ length: 50 }, () => "nit" as const));
     expect(decide(many, CLEAN, config({ nit_cap: 0 })).event).toBe("APPROVE");

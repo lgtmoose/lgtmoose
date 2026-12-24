@@ -355,6 +355,16 @@ describe("a PR's decision (NIC-1145)", () => {
       "",
       "It requests changes: every blocking finding must be fixed, or declined, before it can approve.",
     ]);
+    // No blocking finding counted: `gate.fail_on: should_fix` made it request changes (NIC-2364).
+    const shouldFix = agentFindingsMarkdown({
+      repo: "acme/app",
+      number: 7,
+      findings: [finding()],
+      decision: decision({ blocking: 0, holds: [] }),
+    });
+    expect(shouldFix).toContain(
+      "It requests changes: this repository fails the check on should-fix findings (gate.fail_on: should_fix), so each must be fixed, or declined, before it can approve.",
+    );
     // It counted a blocking finding the list doesn't show (another reviewer's, a ticket's).
     expect(requested).toContain(
       "The decision counted more findings than are listed here (it can include other reviewers' findings, unmet ticket requirements, or findings answered since).",

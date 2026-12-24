@@ -168,6 +168,15 @@ export const repoConfigSchema = z
           .describe(
             "The LGTMoose check run, in progress while a review runs. required: it fails on open blocking findings. optional: failing and held results are posted as neutral. off: no check run.",
           ),
+        // NIC-2364. No default is filled in: a large PR's earlier full review counts only while the
+        // whole config reads as it did then (`earlierFullReview`), so a new key with a default
+        // would ask each one for another full review after an upgrade.
+        fail_on: z
+          .enum(["blocking", "should_fix"])
+          .optional()
+          .describe(
+            "Which open findings fail the check. blocking (the default): only blocking ones; an open should-fix finding holds approval, but its check is neutral, which passes a required check. should_fix: an open should-fix finding, LGTMoose's own or one it counts from another reviewer, is decided as a blocking one is: the review requests changes, the changes label is set and the check fails (neutral with check_run: optional). Its severity and who may decline it don't change. A missing ticket requirement and a failed warning check still only hold approval.",
+          ),
         approve: z
           .boolean()
           .default(true)

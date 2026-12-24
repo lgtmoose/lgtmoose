@@ -1838,11 +1838,13 @@ describe("dismissing our earlier request for changes (NIC-1744)", () => {
      * (`accepted`), its COMMENT review (ID 77) on GitHub, and `retry`, its next attempt. `asked`
      * holds each dismissal's `supersededBy`.
      */
-    async function died(when: "dismissing" | "accepted" = "dismissing") {
-      const setup: Setup = {};
+    async function died(
+      when: "dismissing" | "accepted" = "dismissing",
+      setup: Setup = {},
+      findings = [finding({ severity: "should_fix" })],
+    ) {
       const h = harness(setup);
       await prepare(h.deps, JOB, EXECUTION, SETTINGS);
-      const findings = [finding({ severity: "should_fix" })];
       h.objects.set(runKeys(RUN_ID).batchOutput(0), JSON.stringify(output({ findings })));
       const asked: (number | undefined)[] = [];
       let submitted = 0;
@@ -1966,6 +1968,34 @@ describe("dismissing our earlier request for changes (NIC-1744)", () => {
       h.deps.findings.openVerifyBlocking = async () => 1;
       await retry();
       expect(asked).toEqual([]);
+    });
+
+    it("leaves it when the retry requests changes for a should-fix finding (NIC-2364)", async () => {
+      for (const failOn of ["blocking", "should_fix"]) {
+        const config = `gate: { approve: false, fail_on: ${failOn} }\n`;
+        await git(work, "checkout", "--quiet", "main");
+        baseSha = await commit({ ".lgtmoose.yaml": config }, "gate");
+        await git(work, "checkout", "--quiet", "-B", "feature");
+        headSha = await commit({ "src/total.ts": `${HEAD_TOTAL}// ${failOn}\n` }, "head");
+        // Another reviewer's comment, its thread resolved at first and open again by the retry.
+        const setup: Setup = {
+          comments: () => [
+            {
+              id: 9,
+              author: "other[bot]",
+              authorType: "bot",
+              body: "Major: the total is wrong.",
+              path: "src/total.ts",
+              line: 2,
+            },
+          ],
+          threads: () => [{ resolved: true, firstCommentId: 9, id: "PRRT_9" }],
+        };
+        const { asked, retry } = await died("accepted", setup, []);
+        setup.threads = () => [{ resolved: false, firstCommentId: 9, id: "PRRT_9" }];
+        await retry();
+        expect(asked, failOn).toEqual(failOn === "blocking" ? [77] : []);
+      }
     });
 
     it.each<[string, (from: Awaited<ReturnType<typeof died>>) => void]>([
@@ -11296,6 +11326,114 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       expect(posted).toMatchObject({ event: "REQUEST_CHANGES" });
       expect(h.runs.runs.get(prepared.runId)?.result?.decision?.holds).toEqual([]);
       expect(summary(h)).not.toContain(WAIT);
+    });
+  });
+
+  // NIC-2364: `gate.fail_on: should_fix` at the base makes an open should-fix finding fail.
+  describe("a repository that fails on should-fix findings", () => {
+    const FAIL_ON = `${WALKTHROUGH_OFF}gate:\n  fail_on: should_fix\n`;
+    const FAILS = {
+      conclusion: "failure",
+      title: "Changes requested: 1 should-fix finding",
+    };
+    const HOLDS = {
+      conclusion: "neutral",
+      title: "Reviewed, not approved: 1 should-fix finding",
+    };
+    /** A run that only decides again, as after an override or a verify run. */
+    const AGAIN: WorkflowJob = {
+      ...JOB,
+      requested: "review",
+      actor: "dev",
+      claimsOnly: true,
+      verifySettled: true,
+    };
+    const shouldFix = finding({ severity: "should_fix" });
+    const checkRun = (h: ReturnType<typeof harness>) =>
+      shadowRecords(h.objects, "check-run").at(-1);
+    /** Commits `config` to the base branch, with the PR's change on top of it. */
+    const onBase = async (config: string) => {
+      await git(work, "checkout", "--quiet", "main");
+      baseSha = await commit({ ".lgtmoose.yaml": config }, "gate");
+      await git(work, "checkout", "--quiet", "-B", "feature");
+      headSha = await commit({ "src/total.ts": TOTAL.replace("sum = 0", "sum = 0.0") }, "head");
+    };
+    const start = () => {
+      const { h } = rechecking();
+      h.deps.shadow = true;
+      return h;
+    };
+
+    it("requests changes and fails the check until the author's decline counts", async () => {
+      await onBase(FAIL_ON);
+      const h = start();
+      const { prepared, posted } = await run(h, 1, [shouldFix]);
+      expect(posted).toMatchObject({ event: "REQUEST_CHANGES", reviewed: true });
+      expect(checkRun(h)).toMatchObject(FAILS);
+      expect(h.runs.runs.get(prepared.runId)?.result?.decision).toMatchObject({
+        outcome: "request_changes",
+        counts: { blocking: 0, should_fix: 1, nit: 0 },
+      });
+      expect(JSON.parse(h.objects.get(runKeys(prepared.runId).posted) ?? "{}")).toMatchObject({
+        decisionLabel: "Requires Changes",
+      });
+      // Its severity is what it was, so who may decline it is too.
+      expect(h.findings.rows).toMatchObject([{ severity: "should_fix", status: "open" }]);
+
+      // Deciding again, with nothing changed, says the same and posts no second review.
+      const again = await run(h, 2, [], undefined, AGAIN);
+      expect(again.posted).toMatchObject({ event: "REQUEST_CHANGES", reviewed: false });
+      expect(checkRun(h)).toMatchObject(FAILS);
+
+      for (const row of h.findings.rows) row.status = "declined";
+      const declined = await run(h, 3, [], undefined, AGAIN);
+      expect(declined.posted).toMatchObject({ event: "APPROVE", reviewed: true });
+      expect(checkRun(h)).toMatchObject({ conclusion: "success" });
+    });
+
+    it("clears once a later review finds it fixed", async () => {
+      // Approving is off too: the check still names the finding, which is what fails it.
+      await onBase(`${FAIL_ON}  approve: false\n`);
+      const h = start();
+      await run(h, 1, [shouldFix]);
+      expect(checkRun(h)).toMatchObject(FAILS);
+      await fixElsewhere();
+      const fixed = await run(
+        h,
+        2,
+        [],
+        [
+          {
+            id: "F1",
+            confirmed: false,
+            reason: "The caller adds it now.",
+          },
+        ],
+      );
+      expect(fixed.posted).toMatchObject({ event: "COMMENT" });
+      expect(checkRun(h)).toMatchObject({ conclusion: "success" });
+    });
+
+    it("follows the base branch's setting at the next decision, never the PR's own", async () => {
+      const h = start();
+      headSha = await commit({ ".lgtmoose.yaml": FAIL_ON }, "the PR's own copy");
+      expect((await run(h, 1, [shouldFix])).posted).toMatchObject({ event: "COMMENT" });
+      expect(checkRun(h)).toMatchObject(HOLDS);
+
+      const setOnBase = async (config: string) => {
+        await git(work, "checkout", "--quiet", "main");
+        baseSha = await commit({ ".lgtmoose.yaml": config }, "gate");
+        await git(work, "checkout", "--quiet", "feature");
+      };
+      await setOnBase(FAIL_ON);
+      const on = await run(h, 2, [], undefined, AGAIN);
+      expect(on.posted).toMatchObject({ event: "REQUEST_CHANGES", reviewed: true });
+      expect(checkRun(h)).toMatchObject({ conclusion: "failure" });
+
+      await setOnBase(WALKTHROUGH_OFF);
+      const off = await run(h, 3, [], undefined, AGAIN);
+      expect(off.posted).toMatchObject({ event: "COMMENT", reviewed: true });
+      expect(checkRun(h)?.conclusion).not.toBe("failure");
     });
   });
 

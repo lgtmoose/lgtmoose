@@ -50,6 +50,14 @@ describe("checkChangedConfig", () => {
     expect(check("")).toBeUndefined();
   });
 
+  it("names a gate.fail_on it can't use (NIC-2364)", () => {
+    expect(check("gate:\n  fail_on: should_fix\n")).toBeUndefined();
+    expect(check("gate:\n  fail_on: nit\n", [2])).toMatchObject({
+      inline: true,
+      finding: { line: 2, title: "This `.lgtmoose.yaml` is invalid: `gate.fail_on`" },
+    });
+  });
+
   it("names nested keys and list items on their own lines", () => {
     const text =
       "gate:\n  approve: true\n  aprove: false\nreview:\n  trusted_bots:\n    - a[bot]\n    - b\n";
