@@ -30,15 +30,19 @@ Turn on the coworker first (`coworker.enabled`) and deploy. The coworker's stack
 
 A new app has new credentials and a new bot user, which is in no channel. A routine that runs in a channel the bot isn't in is paused for good, so keep the coworker paused until the new bot is invited.
 
-1. Before you create the new app, an admin runs `/coworker pause`. If the old app no longer answers, do it as soon as the new one does, after step 4.
-2. Create and install the new app, as in steps 1 to 4 above.
-3. Invite the new bot to each channel where people ask it, each channel a routine posts to, and `coworker.alertChannel`.
-4. Put all the new app's values in the chat secret, `slack.botUserId` too, then [make every function read the new secret](coworker-revoke.md#4-make-every-function-read-the-new-secret). In Slack, retry the events request URL, as in step 6 above.
-5. An admin runs `/coworker routine list`. Invite the new bot to every channel it names, if you haven't.
-6. Remove the old app from the workspace, if it's still there, so nobody mentions its bot by mistake.
+1. An admin runs `/coworker pause`.
+2. Remove the old app from the workspace, so nobody mixes up the two bots.
+3. Create and install the new app, as in steps 1 to 4 above.
+4. Invite the new bot to each channel where people ask it, each channel a routine posts to, and `coworker.alertChannel`.
+5. Put all the new app's values in the chat secret, `slack.botUserId` too, then [make every function read the new secret](coworker-revoke.md#4-make-every-function-read-the-new-secret). In Slack, retry the events request URL, as in step 6 above.
+6. An admin runs `/coworker routine list`, and invites the new bot to every channel it names that the bot isn't in.
 7. An admin runs `/coworker resume`.
 
-A routine in a DM or group DM with the old bot can't move to the new one: its next run pauses it. `/coworker routine list` then shows its whole prompt and says how to add it again. The people list and the channels the coworker is on in are kept.
+If the old app is already gone, nobody can pause the coworker first. Start at step 3, and pause right after step 5. A routine that ran before the pause, in a channel the bot wasn't in, is paused for good: the list in step 6 shows it, and how to add it again.
+
+A routine in a DM or group DM with the old bot can't post any more, and its next run pauses it. The list then shows its whole prompt. Add it again in a DM with the new bot, or in a new group DM that has it, set up its webhook again if it had one, then delete the old one.
+
+The people list and the channels the coworker is on in are kept.
 
 ## The manifest
 
