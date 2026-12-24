@@ -41,6 +41,9 @@ export const NO_MORE_RUNS_REASON = "its schedule has no more runs";
 export const CREATOR_REFUSED_REASON = "its creator may no longer ask the coworker";
 /** Why the chat endpoint pauses a routine whose creator Slack says was deactivated (NIC-1969). */
 export const CREATOR_DEACTIVATED_REASON = "its creator's account was deactivated";
+/** Why the worker pauses a routine whose channel is shared with another workspace (NIC-2348). */
+export const CHANNEL_SHARED_REASON =
+  "its channel is shared with another workspace, or invited to be";
 /** Why the scheduler pauses a routine whose channel Slack says is gone to the bot (NIC-1962). */
 export const CHANNEL_GONE_REASON = "the coworker can't post in its channel";
 

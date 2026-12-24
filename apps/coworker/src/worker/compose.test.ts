@@ -3,7 +3,7 @@ import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 
 import type { SlackCall } from "../chat/slack/index.js";
 
-import { CREATOR_REFUSED_REASON } from "../routines/index.js";
+import { CHANNEL_SHARED_REASON, CREATOR_REFUSED_REASON } from "../routines/index.js";
 import { composeWorker, countsAsReply, pauseRefusedRoutine, type WorkerSettings } from "./index.js";
 
 const settings: WorkerSettings = {
@@ -167,6 +167,12 @@ describe("pauseRefusedRoutine (NIC-1962)", () => {
     },
   );
 
+  it("pauses the routine whose channel is shared with another workspace (NIC-2348)", async () => {
+    const s = store();
+    await pauseRefusedRoutine(routine, { kind: "refused-admission", reason: "shared-channel" }, s);
+    expect(s.paused).toEqual([[7, CHANNEL_SHARED_REASON]]);
+  });
+
   it("leaves a person's turn, and a routine run with any other result, alone", async () => {
     const s = store();
     await pauseRefusedRoutine(
@@ -176,7 +182,7 @@ describe("pauseRefusedRoutine (NIC-1962)", () => {
     );
     await pauseRefusedRoutine(routine, { kind: "over-budget" }, s);
     await pauseRefusedRoutine(routine, { kind: "paused" }, s);
-    for (const reason of ["shared-channel", "channel-off", "paused-channel"] as const) {
+    for (const reason of ["channel-off", "paused-channel"] as const) {
       await pauseRefusedRoutine(routine, { kind: "refused-admission", reason }, s);
     }
     await pauseRefusedRoutine(
