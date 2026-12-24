@@ -600,30 +600,40 @@ describe("drizzleRunStore", () => {
     const head = "a".repeat(40);
     const conversation = drizzleConversationStore(db);
     const first = await start("arn:exec:others-1", 2270, head);
-    const counted = async () => {
-      const seen = await store.othersCounted?.(first.pullRequestId, head);
+    const counted = async (shadow = false) => {
+      const seen = await store.othersCounted?.(first.pullRequestId, head, shadow);
       // The command and the prepare step read it alike.
-      expect(await conversation.othersCounted?.("acme/shop", 2270, head)).toBe(seen);
+      expect(await conversation.othersCounted?.("acme/shop", 2270, head, shadow)).toBe(seen);
       return seen;
     };
     const decide = async (
       arn: string,
       others?: number,
-      outcome: "comment" | "skipped" = "comment",
+      options: { outcome?: "skipped"; number?: number; shadow?: boolean } = {},
     ) => {
-      const run = await start(`arn:exec:others-${arn}`, 2270, head);
+      const run = await start(`arn:exec:others-${arn}`, options.number ?? 2270, head);
+      await store.recordShadow?.(run.runId, options.shadow === true);
       await store.succeedRun(run.runId, {
         ...posted(head, 2270),
-        decision: { outcome, counts: { blocking: 0, should_fix: 1, nit: 0 }, holds: [] },
+        decision: {
+          outcome: options.outcome ?? "comment",
+          counts: { blocking: 0, should_fix: 1, nit: 0 },
+          holds: [],
+        },
         ...(others === undefined ? {} : { others }),
       });
+      return run.runId;
     };
     expect(await counted()).toBe(false);
     await decide("1", 2);
     expect(await counted()).toBe(true);
-    expect(await store.othersCounted?.(first.pullRequestId, "b".repeat(40))).toBe(false);
-    // One that decided nothing leaves the last decision's.
-    await decide("2", 0, "skipped");
+    expect(await store.othersCounted?.(first.pullRequestId, "b".repeat(40), false)).toBe(false);
+    // Nor another PR's at the same head, or one that decided nothing.
+    await decide("other-pr", 0, { number: 2271 });
+    await decide("2", 0, { outcome: "skipped" });
+    expect(await counted()).toBe(true);
+    const failed = await decide("failed", 0);
+    await db.update(reviewRuns).set({ status: "failed" }).where(eq(reviewRuns.id, failed));
     expect(await counted()).toBe(true);
     await decide("3", 0);
     expect(await counted()).toBe(false);
@@ -631,6 +641,11 @@ describe("drizzleRunStore", () => {
     await decide("4", 1);
     await decide("5");
     expect(await counted()).toBe(false);
+    // Made in shadow mode, it counts only there, also once a live run has decided since.
+    await decide("6", 1, { shadow: true });
+    expect([await counted(), await counted(true)]).toEqual([false, true]);
+    await decide("7", 1);
+    expect([await counted(), await counted(true)]).toEqual([false, true]);
   });
 
   it("backfills an older run's decision from the review it recorded (NIC-1145)", async () => {

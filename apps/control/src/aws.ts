@@ -434,9 +434,9 @@ export function drizzleRunStore(
         return row === undefined ? undefined : { runId: row.id, complete: row.complete === true };
       });
     },
-    async othersCounted(pullRequestId, headSha) {
+    async othersCounted(pullRequestId, headSha, shadow) {
       return withTenant(db, tenantId, (tx) =>
-        othersCountedAt(tx, tenantId, eq(reviewRuns.pullRequestId, pullRequestId), headSha),
+        othersCountedAt(tx, tenantId, eq(reviewRuns.pullRequestId, pullRequestId), headSha, shadow),
       );
     },
     async fullReviewAt(pullRequestId, headSha) {

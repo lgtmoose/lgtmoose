@@ -2384,7 +2384,17 @@ async function prepareRun(
         try {
           const text = await deps.store.getText(runKeys(before.runId).prepared);
           if (text === undefined) throw new Error("no prepared review");
-          const kept = readManifest(text).tickets;
+          const { tickets: kept, review: read } = readManifest(text);
+          // The base changed at the same head (a stacked PR retargeted once its parent merged): the
+          // PR's diff may have files or lines that review never saw, which this run doesn't read.
+          // Not told by what this plan would read again: some files are planned on every run.
+          const seen = new Set(read.prFiles?.map((file) => JSON.stringify(file)));
+          if (
+            read.mergeBase !== planned.mergeBase &&
+            planned.prFiles?.every((file) => seen.has(JSON.stringify(file))) !== true
+          ) {
+            reviewedBefore = { complete: false };
+          }
           if (kept !== undefined) {
             ticketsBefore = {
               batches: [],
@@ -2664,7 +2674,9 @@ async function prepareRun(
     // (NIC-2197), from the head's last decision's results.
     const checksCapped = checksManifest?.note === CHECK_SPEND_CAP_NOTE;
     const othersCounted =
-      claimsOnly && (await deps.runs.othersCounted?.(run.pullRequestId, pr.headSha)) === true;
+      claimsOnly &&
+      (await deps.runs.othersCounted?.(run.pullRequestId, pr.headSha, deps.shadow === true)) ===
+        true;
     // Past a cap, `review` doesn't decide again for them, as it doesn't recheck claims.
     const capStopped =
       recheck !== undefined || checksCapped || (othersCounted && pastCap(prepared.config.budgets));

@@ -972,7 +972,8 @@ describe("prepareReview and finishReview with earlier runs", () => {
     const prepared = await prepare({});
     const index = prepared.jobs[0]?.index ?? 0;
     // Whatever the run did (a fix-claim recheck, an override, a verify result: NIC-1648).
-    const said = "the review of this commit was incomplete, and this run only decided again";
+    const said =
+      "the review of this commit was incomplete, or its base changed since, and this run only decided again: ask for a full review";
     const ran = [{ index, findings: [], transcriptKeys: [] }];
     const before = await finishReview(repo, prepared, ran, headSha, {
       reviewedBefore: { complete: false },

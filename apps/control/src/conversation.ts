@@ -276,9 +276,10 @@ export interface ConversationStore {
   ): Promise<boolean>;
   /**
    * Whether the PR's newest decision at `headSha` counted another reviewer's comment (NIC-2270):
-   * `review` there decides again, as its thread may be resolved now. Optional: without it, never.
+   * `review` there decides again, as its thread may be resolved now. Out of `shadow` mode, never on
+   * a head with a decision made in it (`othersCountedAt`). Optional: without it, never.
    */
-  othersCounted?(repo: string, number: number, headSha: string): Promise<boolean>;
+  othersCounted?(repo: string, number: number, headSha: string, shadow: boolean): Promise<boolean>;
   /** Our finding whose inline comment is `commentId`. */
   findingByComment(
     repo: string,
@@ -764,7 +765,8 @@ async function reviewCommand(context: Context, full: boolean): Promise<Outcome> 
     // Or a decision that counted another reviewer's comment (NIC-2270): its thread may be
     // resolved now, which starts nothing by itself. The run reads the threads and comments again.
     if (!claimsOnly) {
-      claimsOnly = (await store.othersCounted?.(repo, prNumber, pull.headSha)) === true;
+      const shadow = context.deps.shadow === true;
+      claimsOnly = (await store.othersCounted?.(repo, prNumber, pull.headSha, shadow)) === true;
     }
     if (!claimsOnly) {
       return {

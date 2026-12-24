@@ -2867,7 +2867,9 @@ export async function finishReview(
     waitingBatches === 0 &&
     unreviewed.length === 0 &&
     options.spendCap === undefined
-      ? ["the review of this commit was incomplete, and this run only decided again"]
+      ? [
+          "the review of this commit was incomplete, or its base changed since, and this run only decided again: ask for a full review",
+        ]
       : []),
     ...(waitingBatches > 0
       ? [

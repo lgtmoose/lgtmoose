@@ -364,9 +364,9 @@ export function drizzleConversationStore(
         return newest?.holds?.includes("incomplete") === true;
       });
     },
-    async othersCounted(repo, number, headSha) {
+    async othersCounted(repo, number, headSha, shadow) {
       return withTenant(db, tenantId, (tx) =>
-        othersCountedAt(tx, tenantId, ofPull(repo, number), headSha),
+        othersCountedAt(tx, tenantId, ofPull(repo, number), headSha, shadow),
       );
     },
     async pendingFixClaims(repo, number, headSha, shadow) {
