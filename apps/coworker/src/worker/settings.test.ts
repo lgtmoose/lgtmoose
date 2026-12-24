@@ -117,6 +117,36 @@ describe("readWorkerSettings", () => {
     logged.mockRestore();
   });
 
+  it("logs slack.botUserId by name when it holds another kind of id, and starts (NIC-2339)", () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    read();
+    expect(logged).not.toHaveBeenCalled();
+    for (const botUserId of ["B0123ABC", "A0123ABC"]) {
+      read(config, { ...secret, slack: { ...secret.slack, botUserId } });
+      expect(logged).toHaveBeenLastCalledWith(expect.stringContaining("slack.botUserId"));
+    }
+    logged.mockRestore();
+  });
+
+  it("says which source has allowed writes and no write token (NIC-2339)", () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const tool = "github__issue_write";
+    const writing = {
+      ...config,
+      allowedTools: [tool],
+      writes: { allow: [{ tool, people: ["U0ANA"] }] },
+    };
+    read(writing, { ...secret, writeSources: { github: "ghp-write" } });
+    expect(logged).not.toHaveBeenCalled();
+    read(writing, { ...secret, writeSources: { gihub: "ghp-write" } });
+    expect(logged.mock.calls).toEqual([
+      [
+        "coworker: can't run writes to the source github: the chat secret has no token for it in writeSources",
+      ],
+    ]);
+    logged.mockRestore();
+  });
+
   it("takes a team source's write token from writeSources, and none by default (NIC-1898)", () => {
     expect(read().sources[0]?.writeToken).toBeUndefined();
     const settings = read(config, { ...secret, writeSources: { github: "ghp-write" } });

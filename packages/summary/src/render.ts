@@ -212,10 +212,10 @@ export interface SummaryInput {
    */
   shadowRetired?: number;
   /**
-   * `findings` has other reviewers' comments, and GitHub's review threads couldn't be read to
-   * tell which are resolved (NIC-2291): a note under the list says so.
+   * `findings` has other reviewers' comments, and GitHub's review threads, `all` or `some`,
+   * couldn't be read to tell which are resolved (NIC-2291): a note under the list says so.
    */
-  threadsUnread?: boolean;
+  threadsUnread?: "all" | "some";
   /**
    * Why each of `findings` can't close yet (NIC-1202), by the finding: the list gets a column
    * saying so, and who can unblock it. One without (another reviewer's) shows a dash. Left out,
@@ -276,11 +276,17 @@ function renderShadowRetired(
   return `_${which}; ${command} to raise any that still apply._`;
 }
 
-/** The note under the open findings when GitHub's review threads couldn't be read (NIC-2291). */
-function threadsUnreadText(slug: string | undefined): string {
+/**
+ * The note under the open findings when GitHub's review threads couldn't be read (NIC-2291), or
+ * not all (NIC-2295): then there may be more than are ever read, which reading again won't help.
+ */
+function threadsUnreadText(unread: "all" | "some", slug: string | undefined): string {
   const command =
     slug !== undefined && SLUG.test(slug) ? `\`@${slug} review\`` : "the `review` command";
-  return `_GitHub's review threads couldn't be read, so another reviewer's comment that is already resolved may be counted here; ${command} or the next push reads them again._`;
+  const counted = "so another reviewer's comment that is already resolved may be counted here";
+  return unread === "all"
+    ? `_GitHub's review threads couldn't be read, ${counted}; ${command} or the next push reads them again._`
+    : `_Not all of GitHub's review threads could be read, ${counted}; ${command} or the next push tries again, but on a pull request with thousands of threads some stay unread._`;
 }
 
 /**
@@ -1318,7 +1324,9 @@ function renderAt(
     input.outdated,
   );
   if (findings !== undefined) sections.push(findings);
-  if (input.threadsUnread === true) sections.push(threadsUnreadText(input.commandHandle));
+  if (input.threadsUnread !== undefined) {
+    sections.push(threadsUnreadText(input.threadsUnread, input.commandHandle));
+  }
   if (input.tickets !== undefined) sections.push(renderTickets(input.tickets));
   if (input.checks !== undefined && input.checks.rows.length > 0) {
     sections.push(renderChecks(input.checks, input.commandHandle));

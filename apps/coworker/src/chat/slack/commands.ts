@@ -105,7 +105,7 @@ export interface SourceConnections {
 }
 
 export const NO_SOURCES_TEXT =
-  "I can't connect any source yet. An admin adds a custom source to `coworker.sources`, and my chat secret needs the Slack app's OAuth client and my bot user id.";
+  "I can't connect any source yet. An admin adds a custom source to `coworker.sources`, and my chat secret needs the Slack app's OAuth client and my bot user id (`U…`).";
 
 /** Logged so an operator who restores an older database knows who to tell (NIC-2159). */
 function logDisconnect(userId: string, source: string): void {

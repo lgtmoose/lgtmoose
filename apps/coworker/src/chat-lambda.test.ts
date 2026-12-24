@@ -983,6 +983,24 @@ describe("createChatHandler", () => {
       expect(text(await handle(command("people add <@U0ANA|ana>")))).toContain("Only the coworker");
     });
 
+    it("says it needs its bot user id when the secret holds its bot id (NIC-2339)", async () => {
+      const chat = ready.secrets["arn:chat"].replace("UBOT", "B0123ABC");
+      const handle = createChatHandler({
+        ...deps({ ...ready.secrets, "arn:chat": chat }).all,
+        env: { ...ready.env, COWORKER_CONFIG: env.COWORKER_CONFIG },
+        fetch: slackUsers,
+      });
+      const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      try {
+        expect(text(await handle(command("people add <@U0ANA|ana>", "U0ADMIN")))).toContain(
+          "my bot user id (`U…`)",
+        );
+        expect(error.mock.calls).toEqual([[expect.stringContaining("slack.botUserId")]]);
+      } finally {
+        error.mockRestore();
+      }
+    });
+
     it("replies with a link to its own connect page, which starts the sign-in with Slack", async () => {
       const handle = createChatHandler({
         ...deps(ready.secrets).all,

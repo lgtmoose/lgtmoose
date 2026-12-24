@@ -7,6 +7,17 @@ import type { PersonalSourceConfig, TeamSourceConfig } from "../gateway/index.js
 import type { WorkerSettings } from "./compose.js";
 
 /**
+ * Logs a `slack.botUserId` that isn't a Slack user id, such as the bot id (NIC-2339). It isn't
+ * refused, so what doesn't need it goes on: migrations, pruning, removing people, revoking sign-ins.
+ */
+export function logWrongBotUserId(botUserId: string): void {
+  if (/^[UW][A-Z0-9]+$/.test(botUserId)) return;
+  console.error(
+    "coworker: the chat secret's slack.botUserId isn't a Slack user id (U…), so questions, adding people and connecting sources fail",
+  );
+}
+
+/**
  * The coworker's chat secret (NIC-1490), as JSON: the chat app's tokens, the team's Anthropic API
  * key when the model runs on it, and each tool source's token by the source's name: its read
  * token in `sources`, and a token for approved writes in `writeSources`.
@@ -14,7 +25,7 @@ import type { WorkerSettings } from "./compose.js";
 export const ChatSecretSchema = z.object({
   slack: z.object({
     botToken: z.string().min(1),
-    /** The coworker's own bot user id, from the app's install. */
+    /** The coworker's own bot user id, from the app's install: not its bot id (`B…`) or app id. */
     botUserId: z.string().min(1),
   }),
   anthropicApiKey: z.string().min(1).optional(),
@@ -93,7 +104,7 @@ const FIXED = {
  *
  * A team source with no read token in the secret isn't read, and is logged by name, so that it
  * doesn't stop the answers that don't need it (NIC-2238). Its write token, if it has one, still
- * runs the writes already approved.
+ * runs the writes already approved. One with allowed writes and no write token is logged too.
  */
 export function readWorkerSettings(
   configJson: string,
@@ -111,6 +122,7 @@ export function readWorkerSettings(
     );
   }
   const secret = parsedSecret.data;
+  logWrongBotUserId(secret.slack.botUserId);
   const model = config.model;
   if (model === undefined) throw new Error("the coworker's config has no model");
 
@@ -138,6 +150,14 @@ export function readWorkerSettings(
       );
     }
     const writeToken = secret.writeSources[source.name];
+    if (
+      writeToken === undefined &&
+      config.writes.allow.some((entry) => entry.tool.startsWith(`${source.name}__`))
+    ) {
+      console.error(
+        `coworker: can't run writes to the source ${source.name}: the chat secret has no token for it in writeSources`,
+      );
+    }
     sources.push({
       name: source.name,
       url: new URL(source.url),

@@ -32,6 +32,15 @@ function lockfile(removed: string[], added: string[], path = "package-lock.json"
 const RESOLVED = (host: string) =>
   `      "resolved": "https://${host}/left-pad/-/left-pad-1.3.0.tgz",`;
 
+/**
+ * Processor time used since `start`. Unlike the clock, it leaves out waiting for a busy machine.
+ * The long lines take about a second of it; one quadratic pattern takes over 10.
+ */
+function cpuSeconds(start: NodeJS.CpuUsage): number {
+  const { user, system } = process.cpuUsage(start);
+  return (user + system) / 1_000_000;
+}
+
 describe("lockfileNotes", () => {
   it("notes a package resolved from an unknown host", () => {
     const file = lockfile(
@@ -473,14 +482,14 @@ describe("lockfileNotes", () => {
       expect(notes(line)).toEqual([]);
     });
 
-    it("reads a long line of what it looks for in linear time", () => {
-      const start = performance.now();
+    it("reads a long line of what it looks for in linear time", { timeout: 60_000 }, () => {
+      const start = process.cpuUsage();
       for (const part of ["@", "?", '"', '\\"', "\\", " ", "https://", "https:", " //", '":']) {
         for (const before of ["x", 'resolved "', 'resolved "https://']) {
-          notes(`${before}${part.repeat(50_000 / part.length)}\\@`);
+          notes(`${before}${part.repeat(100_000 / part.length)}\\@`);
         }
       }
-      expect(performance.now() - start).toBeLessThan(3000);
+      expect(cpuSeconds(start)).toBeLessThan(10);
     });
   });
 
@@ -773,8 +782,8 @@ describe("lockfileNotes", () => {
       ]);
     });
 
-    it("reads a long line of these forms in linear time", () => {
-      const start = performance.now();
+    it("reads a long line of these forms in linear time", { timeout: 60_000 }, () => {
+      const start = process.cpuUsage();
       for (const part of [
         '"',
         '\\"',
@@ -802,10 +811,10 @@ describe("lockfileNotes", () => {
           ["uv.lock", '    { url = "https://a/a", hash = "'],
           ["pnpm-lock.yaml", "    resolution: {a: b, "],
         ] as const) {
-          notes(path, before + part.repeat(50_000 / part.length));
+          notes(path, before + part.repeat(100_000 / part.length));
         }
       }
-      expect(performance.now() - start).toBeLessThan(3000);
+      expect(cpuSeconds(start)).toBeLessThan(10);
     });
   });
 

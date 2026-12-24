@@ -1031,17 +1031,24 @@ describe("renderSummary", () => {
 
   // NIC-2291
   it("says under the findings when the review threads couldn't be read", () => {
-    const text = renderSummary(input({ threadsUnread: true, commandHandle: "lgtmoose" }));
+    const text = renderSummary(input({ threadsUnread: "all", commandHandle: "lgtmoose" }));
     expect(text).toContain(
       "_GitHub's review threads couldn't be read, so another reviewer's comment that is already resolved may be counted here; `@lgtmoose review` or the next push reads them again._",
     );
     expect(text.indexOf("review threads couldn't")).toBeGreaterThan(
       text.indexOf("### Open findings"),
     );
-    expect(renderSummary(input({ threadsUnread: true }))).toContain(
+    expect(renderSummary(input({ threadsUnread: "all" }))).toContain(
       "; the `review` command or the next",
     );
     expect(renderSummary(input())).not.toContain("threads couldn't be read");
+  });
+
+  // NIC-2295
+  it("says under the findings when some review threads weren't read", () => {
+    expect(renderSummary(input({ threadsUnread: "some", commandHandle: "lgtmoose" }))).toContain(
+      "_Not all of GitHub's review threads could be read, so another reviewer's comment that is already resolved may be counted here; `@lgtmoose review` or the next push tries again, but on a pull request with thousands of threads some stay unread._",
+    );
   });
 
   // NIC-1780: an outdated one that still holds approval is marked as the review body marks it.
