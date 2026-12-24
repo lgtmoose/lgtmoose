@@ -816,15 +816,18 @@ describe("runChatTurn", () => {
 
     it("posts the answer in the thread when Slack limits updates for too long (NIC-2283)", async () => {
       const { gone, log } = deleted(new UpdateLimitedError());
+      const text = ["a", "b"].map((letter) => letter.repeat(2000)).join("\n\n");
       const result = await runChatTurn(
         job,
-        deps({ poster: gone, model: model([say("Sales are up 4%.")]) }),
+        deps({ poster: gone, model: model([say(text)]) }),
         live(),
       );
       expect(result).toMatchObject({ kind: "answered", delivery: "thread" });
-      // The half-written one, whose Stop button does nothing by then, goes (NIC-2383).
+      // The half-written one goes, after the whole answer: its Stop button does nothing by then
+      // (NIC-2383).
       expect(log.slice(1)).toEqual([
-        { kind: "post", text: "Sales are up 4%.", stop: false },
+        { kind: "post", text: "a".repeat(2000), stop: false },
+        { kind: "post", text: "b".repeat(2000), stop: false },
         { kind: "remove", id: "m1" },
       ]);
     });
