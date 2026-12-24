@@ -28,17 +28,17 @@ Turn on the coworker first (`coworker.enabled`) and deploy. The coworker's stack
 
 ## If you make the app again
 
-A new app has new credentials and a new bot user, which is in no channel. Follow this order, so no routine runs before the new bot is in its channel: one that does is paused for good.
+A new app has new credentials and a new bot user, which is in no channel. A routine that runs in a channel the bot isn't in is paused for good, so keep the coworker paused until the new bot is invited.
 
-1. Before you create the new app, an admin pauses the coworker with `/coworker pause`, or with the admin page's pause switch if the command no longer answers.
+1. Before you create the new app, an admin runs `/coworker pause`. If the old app no longer answers, do it as soon as the new one does, after step 4.
 2. Create and install the new app, as in steps 1 to 4 above.
 3. Invite the new bot to each channel where people ask it, each channel a routine posts to, and `coworker.alertChannel`.
 4. Put all the new app's values in the chat secret, `slack.botUserId` too, then [make every function read the new secret](coworker-revoke.md#4-make-every-function-read-the-new-secret). In Slack, retry the events request URL, as in step 6 above.
-5. Remove the old app from the workspace, so nobody mentions its bot by mistake.
-6. Routines are kept, but one added in a DM with the old bot can't post any more. An admin finds it with `/coworker routine list`, deletes it with `/coworker routine delete <number>`, and adds it again in a DM with the new bot.
+5. An admin runs `/coworker routine list`. Invite the new bot to every channel it names, if you haven't.
+6. Remove the old app from the workspace, if it's still there, so nobody mentions its bot by mistake.
 7. An admin runs `/coworker resume`.
 
-The people list and the channels the coworker is on in are kept.
+A routine in a DM or group DM with the old bot can't move to the new one: its next run pauses it. `/coworker routine list` then shows its whole prompt and says how to add it again. The people list and the channels the coworker is on in are kept.
 
 ## The manifest
 
