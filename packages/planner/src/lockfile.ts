@@ -54,7 +54,7 @@ const PARTIAL_URL =
 
 /** A download key's quoted value with an escape JSON doesn't have, on the line as written. */
 const OTHER_ESCAPE =
-  /\b(?:resolved|tarball|resolution|url)["']?\s*(?:[:=]\s*)?"(?:[^"\\]|\\["\\/bfnrtu])*\\[^"\\/bfnrtu]/i;
+  /\b(?:resolved|tarball|resolution|repo|url)["']?\s*(?:[:=]\s*)?"(?:[^"\\]|\\["\\/bfnrtu])*\\[^"\\/bfnrtu]/i;
 
 /** Stands in for the host in a note, when the line may hide it. Never a trusted host. */
 const HIDDEN_HOST = "an address that may hide its host";
@@ -116,7 +116,9 @@ function isComposer(path: string): boolean {
  * stays as written (see `OTHER_ESCAPE`).
  */
 function decodeStrings(text: string): string {
-  const decoded = text.replace(/"(?:[^"\\]|\\.?)*"?/g, (quoted) => {
+  const decoded = text.replace(/"(?:[^"\\]|\\.?)*"?/g, (string) => {
+    // A raw tab is dropped before the escapes are read, as JSON refuses it.
+    const quoted = string.replace(/\p{Cc}/gu, "");
     let value = quoted;
     try {
       if (quoted.includes("\\")) {
@@ -168,7 +170,7 @@ function downloadUrls(hunk: Hunk, kind: "add" | "del"): DownloadUrl[] {
       const start = match.index + scheme.length + "://".length;
       if (
         hidesHost(authority, text.slice(0, match.index)) ||
-        (host === "" && text[start] === "/")
+        (host === "" && (text[start] === "/" || match[0].includes("@")))
       ) {
         found.push(hidden);
         continue;

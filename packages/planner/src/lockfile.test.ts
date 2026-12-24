@@ -310,6 +310,7 @@ describe("lockfileNotes", () => {
       String.raw`https://\u0065vil.example/x.tgz`,
       String.raw`ht\ttps://evil.example/x.tgz`,
       "ht\ttps://evil.example/x.tgz",
+      `${String.raw`\u0068ttps://evil.example/x.tgz`}\t`,
     ])("reads the host through the escapes in %s", (value) => {
       expect(resolved(value)).toEqual([EVIL]);
       expect(resolved(value.replace(/(?:\\u0065|e)vil\.example/, "registry.npmjs.org"))).toEqual(
@@ -342,6 +343,9 @@ describe("lockfileNotes", () => {
       String.raw`    resolution: {tarball: /\evil.example/x.tgz}`,
       String.raw`    resolution: {tarball: https://evil.example\@registry.npmjs.org/x.tgz}`,
       String.raw`    resolution: {tarball: "\\\\evil.example/x.tgz"}`,
+      "    resolution: {tarball: 'https://a@\tevil.example/x.tgz'}",
+      `    resolution: {tarball: 'https://a@"x.evil.example/x.tgz'}`,
+      String.raw`    resolution: {type: git, repo: "\x68ttps://evil.example/a.git", commit: abc}`,
     ])("notes an address without a scheme, or in plain YAML: %s", (line) => {
       expect(notes(line)).toEqual([HIDDEN]);
     });
