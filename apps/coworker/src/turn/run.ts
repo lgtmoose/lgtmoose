@@ -58,6 +58,18 @@ export class MessageGoneError extends Error {
   }
 }
 
+/**
+ * Thrown by `ChatPoster.update` when the chat platform's rate limit refused the update for longer
+ * than the adapter waits (NIC-2283). The message is as it was, unless an earlier try of the same
+ * update timed out and still landed: an answer posted anew then shows twice, not never.
+ */
+export class UpdateLimitedError extends Error {
+  constructor() {
+    super("The update was ratelimited.");
+    this.name = "UpdateLimitedError";
+  }
+}
+
 export interface ChatPoster {
   /** Posts in the thread and resolves with the new message's id. */
   post(thread: ThreadRef, message: SlackReply | WorkingMessage): Promise<string>;
@@ -370,12 +382,16 @@ async function answer(
 ): Promise<TurnResult> {
   const workspace = { platform: job.platform, workspaceId: job.workspaceId };
   let workingId = await deps.poster.post(where, workingMessage(job.messageId));
-  /** Shows the outcome in place of the working message, or as a new one if that was deleted (NIC-2182). */
+  /**
+   * Shows the outcome in place of the working message, or as a new one if that was deleted
+   * (NIC-2182) or can't be updated for a rate limit, which Slack has apart for new messages
+   * (NIC-2283).
+   */
   const replaceWorking = async (message: SlackReply): Promise<void> => {
     try {
       await deps.poster.update(job.channelId, workingId, message);
     } catch (error) {
-      if (!(error instanceof MessageGoneError)) throw error;
+      if (!(error instanceof MessageGoneError || error instanceof UpdateLimitedError)) throw error;
       workingId = await deps.poster.post(where, message);
     }
   };
@@ -385,7 +401,10 @@ async function answer(
     return { kind: "failed", stage };
   };
   const giveUp = async (): Promise<TurnResult> => {
-    await replaceWorking(noticeReply(GAVE_UP_NOTICE)).catch(() => undefined);
+    // Never as a new message: the turn may have been answered by another run meanwhile.
+    await deps.poster
+      .update(job.channelId, workingId, noticeReply(GAVE_UP_NOTICE))
+      .catch(() => undefined);
     return { kind: "gave-up" };
   };
 
@@ -528,7 +547,7 @@ async function answer(
         // Slack limits new posts apart from updates, so the thread's notice says it instead.
         console.warn("coworker: couldn't send by DM that part of an answer may be missing");
         const both = noticeReply(`${DM_NOTICE}\n\n${REST_LOST_NOTICE}`);
-        await deps.poster.update(job.channelId, workingId, both).catch(() => undefined);
+        await replaceWorking(both).catch(() => undefined);
       }
       return { kind: "answered", status: outcome.status, delivery: "dm" };
     }
@@ -591,11 +610,31 @@ async function deliver(
       }
       return;
     }
-    case "dm":
-      // The notice goes first, so the thread never keeps a preview once the reply has moved.
-      await replaceWorking(plan.threadNotice);
-      await poster.dm(account, plan.messages, onBegun.dm);
+    case "dm": {
+      // The notice goes first, so the thread doesn't keep a preview once the reply has moved. The
+      // answer is sent even when the notice can't be, which is then tried again (NIC-2283).
+      const noticed = await replaceWorking(plan.threadNotice).then(
+        () => true,
+        () => false,
+      );
+      let begun = false;
+      try {
+        await poster.dm(account, plan.messages, () => {
+          begun = true;
+          onBegun.dm();
+        });
+        begun = true;
+      } finally {
+        if (!noticed && begun) {
+          await replaceWorking(plan.threadNotice).catch((error: unknown) => {
+            console.warn("coworker: couldn't say in the thread that an answer went by DM", {
+              ...failureDetail(error),
+            });
+          });
+        }
+      }
       return;
+    }
     case "refused":
       await replaceWorking(plan.threadNotice);
       return;

@@ -17,6 +17,7 @@ import {
   OVER_BUDGET_NOTICE,
   PAUSED_NOTICE,
   runChatTurn,
+  UpdateLimitedError,
   type ChatPoster,
   type SpendGate,
   type TurnDeps,
@@ -775,8 +776,8 @@ describe("runChatTurn", () => {
     warn.mockRestore();
   });
 
-  describe("when someone deleted the working message (NIC-2182)", () => {
-    /** A poster whose first message, `m1`, was deleted, so updating it throws `error`. */
+  describe("when the working message can't be replaced", () => {
+    /** A poster whose first message, `m1`, can't be updated: it was deleted, or `error`. */
     function deleted(error: Error = new MessageGoneError()) {
       const { p, log } = poster();
       const gone: ChatPoster = {
@@ -806,6 +807,68 @@ describe("runChatTurn", () => {
         { kind: "post", text: "a".repeat(2000), stop: false },
         { kind: "post", text: "b".repeat(2000), stop: false },
       ]);
+    });
+
+    it("posts the answer in the thread when Slack limits updates for too long (NIC-2283)", async () => {
+      const { gone, log } = deleted(new UpdateLimitedError());
+      const result = await runChatTurn(
+        job,
+        deps({ poster: gone, model: model([say("Sales are up 4%.")]) }),
+        live(),
+      );
+      expect(result).toMatchObject({ kind: "answered", delivery: "thread" });
+      expect(log.slice(1)).toEqual([{ kind: "post", text: "Sales are up 4%.", stop: false }]);
+    });
+
+    it("sends the DM even when the thread's notice can't be shown (NIC-2283)", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const { gone, log } = deleted(new Error("http_503"));
+      const result = await runChatTurn(
+        job,
+        deps({
+          poster: gone,
+          gateway: gateway(anaOnly),
+          model: model([callTool("partake__sales"), say("Your sales are 12.")]),
+        }),
+        live(),
+      );
+      expect(result).toMatchObject({ kind: "answered", delivery: "dm" });
+      expect(log.slice(1)).toEqual([{ kind: "dm", to: "U1", texts: ["Your sales are 12."] }]);
+      expect(warn).toHaveBeenCalledOnce();
+      warn.mockRestore();
+    });
+
+    it("tries the thread's notice again when only part of the DM landed (NIC-2283)", async () => {
+      const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const { p, log } = poster();
+      let updates = 0;
+      const flaky: ChatPoster = {
+        ...p,
+        update: async (channel, id, posted, kind) => {
+          if (kind !== "draft" && ++updates === 1) throw new Error("http_503");
+          return p.update(channel, id, posted, kind);
+        },
+        dm: async (account, messages, onBegun) => {
+          if (messages[0]?.text === REST_LOST_NOTICE) return p.dm(account, messages);
+          onBegun?.();
+          throw new Error("http_503");
+        },
+      };
+      const result = await runChatTurn(
+        job,
+        deps({
+          poster: flaky,
+          gateway: gateway(anaOnly),
+          model: model([callTool("partake__sales"), say("Your sales are 12.")]),
+        }),
+        live(),
+      );
+      expect(result).toMatchObject({ kind: "answered", delivery: "dm" });
+      expect(log.slice(-2)).toEqual([
+        { kind: "update", id: "m1", text: DM_NOTICE, stop: false },
+        { kind: "dm", to: "U1", texts: [REST_LOST_NOTICE] },
+      ]);
+      error.mockRestore();
     });
 
     it("posts the thread's notice and still sends the DM", async () => {
