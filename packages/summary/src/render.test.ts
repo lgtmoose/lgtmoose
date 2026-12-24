@@ -1029,6 +1029,19 @@ describe("renderSummary", () => {
     expect(renderSummary(input())).toContain("| Severity | Where | Finding |\n");
   });
 
+  // NIC-2291
+  it("says under the findings when the review threads couldn't be read", () => {
+    const text = renderSummary(input({ threadsUnread: true, commandHandle: "lgtmoose" }));
+    expect(text).toContain(
+      "_GitHub's review threads couldn't be read, so another reviewer's comment that is already resolved may be counted here; `@lgtmoose full review` or the next push reads them again._",
+    );
+    expect(text.indexOf("review threads couldn't")).toBeGreaterThan(
+      text.indexOf("### Open findings"),
+    );
+    expect(renderSummary(input({ threadsUnread: true }))).toContain("; a full review or the next");
+    expect(renderSummary(input())).not.toContain("threads couldn't be read");
+  });
+
   // NIC-1780: an outdated one that still holds approval is marked as the review body marks it.
   it("marks an outdated finding's place in the findings table", () => {
     const gone = finding({ rule_category: "money", severity: "should_fix", title: "Gone" });
