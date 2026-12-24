@@ -51,14 +51,27 @@ export function otherReviewerSeverity(body: string): Severity | undefined {
   return undefined;
 }
 
+/**
+ * Whether LGTMoose wrote a comment: its author is `ownLogin`. GitHub lets nobody else post under
+ * an App's `<slug>[bot]`. False when `ownLogin` isn't known.
+ */
+export function isOwnComment(comment: PullComment, ownLogin: string | undefined): boolean {
+  return ownLogin !== undefined && comment.author.toLowerCase() === ownLogin.toLowerCase();
+}
+
 export interface OtherReviewerOptions {
   /** Paths at head the PR changes: comments elsewhere don't count. */
   paths: ReadonlySet<string>;
   /** IDs of comments that start a resolved review thread. */
   resolved: ReadonlySet<number>;
-  /** Our App's ID: its own comments aren't another reviewer's. */
+  /**
+   * Our App's bot login, `<slug>[bot]`: its comments are ours, whatever became of the finding.
+   * Left out when it couldn't be read: only `ourAppId` and `ourCommentIds` tell ours then.
+   */
+  ownLogin?: string;
+  /** Our App's ID, for a comment GitHub names the App of (it leaves it out of most). */
   ourAppId?: number;
-  /** Our findings' comment IDs, ours whoever posted them. */
+  /** Our findings' comment IDs (not the fixed ones'), ours whoever posted them. */
   ourCommentIds: ReadonlySet<number>;
 }
 
@@ -78,7 +91,7 @@ export function otherReviewerFindings(
     if (id === undefined || path === undefined || line === undefined) continue;
     if (comment.inReplyTo !== undefined || options.resolved.has(id)) continue;
     if (!options.paths.has(path)) continue;
-    if (options.ourCommentIds.has(id)) continue;
+    if (isOwnComment(comment, options.ownLogin) || options.ourCommentIds.has(id)) continue;
     if (options.ourAppId !== undefined && comment.viaAppId === options.ourAppId) continue;
     const source = comment.authorType ?? "human";
     if (source === "human" && !TRUSTED_ASSOCIATIONS.has(comment.association ?? "")) continue;

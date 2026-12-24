@@ -2614,6 +2614,7 @@ async function postRun(
           thread.resolved && thread.firstCommentId !== undefined ? [thread.firstCommentId] : [],
         ),
       ),
+      ...(prepared.ownLogin === undefined ? {} : { ownLogin: prepared.ownLogin }),
       ...(github.appId === undefined ? {} : { ourAppId: github.appId }),
       ourCommentIds: new Set(
         [...records, ...closedRecords].flatMap((record) =>
