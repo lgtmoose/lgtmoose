@@ -17,6 +17,7 @@ import { eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { recheckReasons, type RecheckEntry } from "./recheck.js";
 import { drizzleFindingStore, drizzleRunStore } from "./aws.js";
 import { drizzleConversationStore } from "./conversation-aws.js";
 
@@ -1468,6 +1469,99 @@ describe("drizzleFindingStore", () => {
       { type: "resolved", actor: "human", sha: sha("2") },
       { type: "unresolved", actor: "human", sha: sha("4") },
     ]);
+  });
+
+  // NIC-2353
+  it("keeps what a recheck said until it's cleared or the finding is reopened", async () => {
+    const run = await start("arn:exec:findings:recheck-reason", 2353);
+    const save = () =>
+      findingStore.saveFindings(run.pullRequestId, run.runId, sha("1"), [
+        { finding: finding("Kept"), fingerprint: "fpr:a", githubCommentId: 2353 },
+        { finding: finding("Other"), fingerprint: "fpr:b" },
+      ]);
+    await save();
+    const reasons = async () =>
+      (await findingStore.trackedFindings(run.pullRequestId)).map((row) => row.recheckReason);
+    // A row without one, as an older version leaves it.
+    expect(await reasons()).toEqual([undefined, undefined]);
+
+    const set = async (texts: Record<string, string | null | undefined>, head: string) =>
+      findingStore.setBlockers?.(
+        run.pullRequestId,
+        Object.entries(texts).map(([fingerprint, text]) => ({
+          fingerprint,
+          blocker: { reason: "still_present" as const },
+          ...(text === undefined
+            ? {}
+            : { recheckReason: text === null ? null : { sha: head, text } }),
+        })),
+        head,
+        new Date().toISOString(),
+      );
+    // Two with the same reason each keep their own words.
+    await set({ "fpr:a": "One.", "fpr:b": "Two." }, sha("2"));
+    const [one, two] = [
+      { sha: sha("2"), text: "One." },
+      { sha: sha("2"), text: "Two." },
+    ];
+    expect(await reasons()).toEqual([one, two]);
+    // A run with nothing new leaves them; one that says "gone" clears its own.
+    await set({ "fpr:a": undefined, "fpr:b": null }, sha("3"));
+    expect(await reasons()).toEqual([one, undefined]);
+
+    const again = async (reopen: () => Promise<unknown>) => {
+      await set({ "fpr:a": "One." }, sha("2"));
+      expect((await reasons())[0]).toEqual(one);
+      await reopen();
+      expect(await reasons()).toEqual([undefined, undefined]);
+    };
+    const id = (await findingStore.trackedFindings(run.pullRequestId))[0]?.id ?? "";
+    await again(async () => {
+      await findingStore.markOutdated([id], sha("3"));
+      expect((await reasons())[0]).toEqual(one);
+      await findingStore.reopen([id], sha("4"));
+    });
+    await again(async () => {
+      for (const resolved of [true, false]) {
+        await findingStore.syncThreads(
+          run.pullRequestId,
+          [{ resolved, firstCommentId: 2353 }],
+          sha("4"),
+        );
+      }
+    });
+    await again(save);
+  });
+
+  // `jsonb` refuses a NUL and half a surrogate pair, which would fail the post step on every retry.
+  it.each([
+    ["a NUL", "Still\u0000there.\u0007", "Still there."],
+    ["an emoji at the cut", `${"a".repeat(298)}😀${"b".repeat(50)}`, `${"a".repeat(298)}…`],
+    ["a lone surrogate", "Still \ud83dthere\ude00.", "Still there."],
+  ])("stores what a recheck said with %s", async (name, reason, text) => {
+    const run = await start(`arn:exec:findings:recheck-${name}`, 23_530 + reason.length);
+    await findingStore.saveFindings(run.pullRequestId, run.runId, sha("1"), [
+      { finding: finding("Kept"), fingerprint: "fpr:odd" },
+    ]);
+    const said = recheckReasons(
+      { targets: [{ id: "F1", findingId: "f0" } as RecheckEntry] },
+      [{ id: "F1", confirmed: true, reason }],
+      sha("2"),
+    ).get("f0");
+    await findingStore.setBlockers?.(
+      run.pullRequestId,
+      [
+        {
+          fingerprint: "fpr:odd",
+          blocker: { reason: "still_present" },
+          ...(said === undefined ? {} : { recheckReason: said }),
+        },
+      ],
+      sha("2"),
+      new Date().toISOString(),
+    );
+    const [row] = await findingStore.trackedFindings(run.pullRequestId);
+    expect(row?.recheckReason).toEqual({ sha: sha("2"), text });
   });
 
   it("escalates an open finding's severity upwards only, with an event", async () => {

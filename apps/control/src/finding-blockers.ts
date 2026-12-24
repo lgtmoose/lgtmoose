@@ -1,4 +1,4 @@
-import type { FindingBlocker } from "@lgtmoose/core";
+import type { FindingBlocker, RecheckReason } from "@lgtmoose/core";
 import type { FindingRecord } from "./ports.js";
 
 /** One open finding's reason, by fingerprint (a new finding has no ID yet). */
@@ -16,6 +16,40 @@ export interface RunBlocker {
    * the thread stays resolved, so it's saved with this run's head and holds only while it does.
    */
   headless?: true;
+  /**
+   * What the last recheck of it said (NIC-2353, `withRecheckReasons`), for the summary. Null when
+   * there's none any more. Left out: there was none.
+   */
+  recheck?: RecheckReason | null;
+}
+
+/**
+ * `blockers` with what the last recheck of each finding said (NIC-2353): this run's, else the
+ * stored one, which names the head it was about. One this review posted again, or whose line came
+ * back, has only what was said since: nothing, or this run's for the latter. Pure.
+ */
+export function withRecheckReasons(
+  blockers: readonly RunBlocker[],
+  input: {
+    records: readonly Pick<FindingRecord, "id" | "fingerprint" | "recheckReason">[];
+    /** What this run's recheck said, by finding ID (`recheckReasons`). */
+    said: ReadonlyMap<string, RecheckReason | null>;
+    /** The IDs of findings this run reopens: their line is back. */
+    reopened: readonly string[];
+    posted: readonly { fingerprint: string }[];
+  },
+): RunBlocker[] {
+  const posted = new Set(input.posted.map((entry) => entry.fingerprint));
+  const byPrint = new Map(input.records.map((record) => [record.fingerprint, record]));
+  return blockers.map((entry) => {
+    const record = byPrint.get(entry.fingerprint);
+    if (record === undefined) return entry;
+    if (posted.has(entry.fingerprint)) return { ...entry, recheck: null };
+    const stored = input.reopened.includes(record.id) ? null : record.recheckReason;
+    const said = input.said.get(record.id);
+    const recheck = said === undefined ? stored : said;
+    return recheck === undefined ? entry : { ...entry, recheck };
+  });
 }
 
 /**

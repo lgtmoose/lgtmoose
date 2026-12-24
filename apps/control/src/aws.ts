@@ -15,6 +15,7 @@ import {
   readBlocker,
   severityRank,
   type FindingBlocker,
+  type RecheckReason,
   type FindingPlace,
   type ReviewEvent,
 } from "@lgtmoose/core";
@@ -943,6 +944,14 @@ function blockerOf(row: { blocker: string | null; blockerDetail: string | null }
   return blocker === undefined ? {} : { blocker };
 }
 
+/** What the last recheck of a row said (NIC-2353), when it's well formed. */
+function recheckReasonOf(row: { recheckReason: unknown }): { recheckReason?: RecheckReason } {
+  const { sha, text } = (row.recheckReason ?? {}) as Record<string, unknown>;
+  return typeof sha === "string" && typeof text === "string"
+    ? { recheckReason: { sha, text } }
+    : {};
+}
+
 /** A row's other places of the same issue (NIC-1220), well formed ones only. */
 function alsoAtOf(row: { alsoAt: unknown }): { alsoAt?: FindingPlace[] } {
   if (!Array.isArray(row.alsoAt)) return {};
@@ -1065,6 +1074,7 @@ export function drizzleFindingStore(
                   ...(row.blocker === null || row.blockerAt === null
                     ? {}
                     : { blockerAt: row.blockerAt.toISOString() }),
+                  ...recheckReasonOf(row),
                 },
               ],
         );
@@ -1072,19 +1082,19 @@ export function drizzleFindingStore(
     },
     async setBlockers(pullRequestId, blockers, sha, asOf) {
       if (blockers.length === 0) return;
-      // NIC-1202: one update per reason and detail, each by fingerprint, open or outdated only,
-      // stamped when the run read them. One marked fixed or given a reason since keeps what it
-      // has: the run never saw that.
+      // NIC-1202: one update per reason, detail and recheck's words, each by fingerprint, open or
+      // outdated only, stamped when the run read them. One marked fixed or given a reason since
+      // keeps what it has: the run never saw that.
       // At the database's precision: never through a JavaScript Date, which keeps milliseconds.
       const at = sql`${asOf}::timestamptz`;
       const groups = Map.groupBy(
         blockers,
-        ({ blocker, headless }) =>
-          `${blocker.reason}\u0000${blocker.detail ?? ""}\u0000${headless === true}`,
+        ({ blocker, headless, recheckReason }) =>
+          `${blocker.reason}\u0000${blocker.detail ?? ""}\u0000${headless === true}\u0000${JSON.stringify(recheckReason)}`,
       );
       await withTenant(db, tenantId, async (tx) => {
         for (const group of groups.values()) {
-          const [{ blocker, headless }] = group as [(typeof group)[number]];
+          const [{ blocker, headless, recheckReason }] = group as [(typeof group)[number]];
           await tx
             .update(findings)
             .set({
@@ -1093,6 +1103,7 @@ export function drizzleFindingStore(
               // A person's decline said once: no run's head, so later runs carry it.
               blockerSha: headless === true ? null : sha,
               blockerAt: at,
+              ...(recheckReason === undefined ? {} : { recheckReason }),
             })
             .where(
               and(
@@ -1184,6 +1195,8 @@ export function drizzleFindingStore(
                 // or retired, it's a new finding nobody has said is fixed.
                 fixClaimedAt: sql`case when ${findings.status} in ('open', 'outdated') then ${findings.fixClaimedAt} end`,
                 fixClaimedBy: sql`case when ${findings.status} in ('open', 'outdated') then ${findings.fixClaimedBy} end`,
+                // Raised again: what a recheck said before was about it as it stood (NIC-2353).
+                recheckReason: null,
                 updatedAt: now(),
               },
               // A finding someone declined, disputed or resolved stays that way. One retired from
@@ -1327,9 +1340,15 @@ export function drizzleFindingStore(
             .update(findings)
             .set({
               status: to,
-              // Open again after a person resolved it (NIC-1140): any earlier fix claim is spent.
+              // Open again after a person resolved it (NIC-1140): any earlier fix claim is spent,
+              // and so is what a recheck said before (NIC-2353).
               ...(to === "open"
-                ? { fixClaimedAt: null, fixClaimedBy: null, fixClaimCheckedSha: null }
+                ? {
+                    fixClaimedAt: null,
+                    fixClaimedBy: null,
+                    fixClaimCheckedSha: null,
+                    recheckReason: null,
+                  }
                 : {}),
               updatedAt: now(),
             })
@@ -1565,7 +1584,12 @@ export function drizzleFindingStore(
       for (let i = 0; i < ids.length; i += INSERT_CHUNK) {
         const rows = await tx
           .update(findings)
-          .set({ status: to, updatedAt: now() })
+          .set({
+            status: to,
+            // Reopened: what a recheck said before is spent (NIC-2353).
+            ...(to === "open" ? { recheckReason: null } : {}),
+            updatedAt: now(),
+          })
           .where(
             and(
               eq(findings.tenantId, tenantId),
