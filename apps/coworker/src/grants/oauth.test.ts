@@ -501,7 +501,12 @@ describe("refreshing a grant", () => {
     const unconnected = (doFetch: typeof fetch) =>
       unconnectedSources(
         freshGrants({
-          grants: { get: async () => old, replace: async () => true },
+          grants: {
+            get: async () => old,
+            replace: async () => true,
+            claimRefresh: async () => true,
+            releaseRefresh: async () => undefined,
+          },
           clients: { get: async () => source, put: async () => undefined },
           servers: new Map([["crm", serverUrl]]),
           refresh: (client, grant, at) => refreshGrant(client, grant, at, doFetch),

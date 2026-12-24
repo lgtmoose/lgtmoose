@@ -5,7 +5,9 @@ import type { HttpConnectionOptions } from "../gateway/index.js";
 import { personalSources } from "../gateway/index.js";
 import {
   freshGrants,
+  REFRESH_POLL_MS,
   REFRESH_RETRY_MS,
+  REFRESH_WAIT_MS,
   SLOW_REFRESH_MS,
   unconnectedSources,
   type FreshGrantDeps,
@@ -38,6 +40,12 @@ function setup(
   const puts: string[] = [];
   const refreshes: string[] = [];
   const registration = { stored: client, fails: false };
+  /** `other`: another worker has the refresh to itself. `held`: claims this one hasn't ended. */
+  const claims: { other: boolean; held: number; waits: number; onWait?: () => void } = {
+    other: false,
+    held: 0,
+    waits: 0,
+  };
   const deps: FreshGrantDeps = {
     grants: {
       get: async (personId, source) => store.get(`${personId}/${source}`),
@@ -47,6 +55,14 @@ function setup(
         puts.push(`${key} ${after.accessToken}`);
         store.set(key, after);
         return true;
+      },
+      claimRefresh: async (personId, source, before) => {
+        if (claims.other || store.get(`${personId}/${source}`) !== before) return false;
+        claims.held += 1;
+        return true;
+      },
+      releaseRefresh: async () => {
+        claims.held -= 1;
       },
     },
     clients: {
@@ -63,8 +79,12 @@ function setup(
       return refresh(source, value, at);
     },
     now: at,
+    wait: async () => {
+      claims.waits += 1;
+      claims.onWait?.();
+    },
   };
-  return { store, puts, refreshes, registration, grants: freshGrants(deps) };
+  return { claims, store, puts, refreshes, registration, grants: freshGrants(deps) };
 }
 
 describe("freshGrants (NIC-1871)", () => {
@@ -310,6 +330,50 @@ describe("a grant with no refresh token (NIC-1879)", () => {
     await expect(crm?.listTools(ana)).resolves.toEqual([]);
     await expect(crm?.call(ana, "find", {})).rejects.toMatchObject({ name: "NotConnectedError" });
     expect(connections).toEqual([]);
+  });
+});
+
+describe("a refresh another worker has claimed (NIC-2356)", () => {
+  it("waits for the refreshed grant and sends nothing", async () => {
+    const { claims, grants, refreshes, store } = setup(grant("at-1", 0.5), async () => {
+      throw new Error("not reached");
+    });
+    claims.other = true;
+    claims.onWait = () => {
+      if (claims.waits === 3) store.set("p-ana/crm", grant("at-2", 60));
+    };
+    await expect(grants.get("p-ana", "crm")).resolves.toMatchObject({ accessToken: "at-2" });
+    expect(refreshes).toEqual([]);
+  });
+
+  it("refreshes it itself once the other worker's try has failed", async () => {
+    const { claims, grants, refreshes } = setup(grant("at-1", 0.5), async () => grant("at-2", 60));
+    claims.other = true;
+    claims.onWait = () => {
+      claims.other = false;
+    };
+    await expect(grants.get("p-ana", "crm")).resolves.toMatchObject({ accessToken: "at-2" });
+    expect(refreshes).toEqual(["rt-at-1"]);
+  });
+
+  it("counts as not connected when the grant is deleted meanwhile, and throws when the wait is over", async () => {
+    const { claims, grants, refreshes, store } = setup(grant("at-1", 0.5), async () =>
+      grant("at-2", 60),
+    );
+    claims.other = true;
+    await expect(grants.get("p-ana", "crm")).rejects.toThrow("still refreshing");
+    expect(claims.waits).toBe(REFRESH_WAIT_MS / REFRESH_POLL_MS);
+    claims.onWait = () => store.delete("p-ana/crm");
+    await expect(grants.get("p-ana", "crm")).resolves.toBeUndefined();
+    expect(refreshes).toEqual([]);
+  });
+
+  it("ends its claim when its own refresh fails", async () => {
+    const { claims, grants } = setup(grant("at-1", 0.5), async () => {
+      throw new Error("busy");
+    });
+    await expect(grants.get("p-ana", "crm")).rejects.toThrow("busy");
+    expect(claims.held).toBe(0);
   });
 });
 

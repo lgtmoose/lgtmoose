@@ -25,6 +25,20 @@ export function createGrantStore(pool: pg.Pool, key: Buffer, servers: ReadonlyMa
     if (server === undefined) throw new RangeError(`No custom source is named ${source}.`);
     return sealGrant(key, personId, source, server.href, grant);
   };
+  /** The stored bytes of this grant, or undefined when another or none is stored now. */
+  const sealedAs = async (
+    personId: string,
+    source: string,
+    grant: Grant,
+  ): Promise<Buffer | undefined> => {
+    const { rows } = await pool.query<{ sealed: Buffer }>(
+      "select sealed from coworker_source_grants where person_id = $1::uuid and source = $2",
+      [personId, source],
+    );
+    const sealed = rows[0]?.sealed;
+    const stored = sealed === undefined ? undefined : open(personId, source, sealed);
+    return stored !== undefined && sameGrant(stored, grant) ? sealed : undefined;
+  };
   return {
     /** This person's grant for this source, or undefined when they haven't connected it. */
     async get(personId: string, source: string): Promise<Grant | undefined> {
@@ -48,7 +62,8 @@ export function createGrantStore(pool: pg.Pool, key: Buffer, servers: ReadonlyMa
         `insert into coworker_source_grants (person_id, source, slack_user_id, sealed)
          values ($1::uuid, $2, $3, $4)
          on conflict (person_id, source) do update
-           set slack_user_id = excluded.slack_user_id, sealed = excluded.sealed, updated_at = now()`,
+           set slack_user_id = excluded.slack_user_id, sealed = excluded.sealed, updated_at = now(),
+             refreshing_until = null`,
         [personId, source, slackUserId, seal(personId, source, grant)],
       );
     },
@@ -60,20 +75,50 @@ export function createGrantStore(pool: pg.Pool, key: Buffer, servers: ReadonlyMa
      */
     async replace(personId: string, source: string, before: Grant, after: Grant): Promise<boolean> {
       if (!UUID.test(personId)) return false;
-      const read = await pool.query<{ sealed: Buffer }>(
-        "select sealed from coworker_source_grants where person_id = $1::uuid and source = $2",
-        [personId, source],
-      );
-      const row = read.rows[0];
-      if (row === undefined) return false;
-      const stored = open(personId, source, row.sealed);
-      if (stored === undefined || !sameGrant(stored, before)) return false;
+      const sealed = await sealedAs(personId, source, before);
+      if (sealed === undefined) return false;
       const result = await pool.query(
-        `update coworker_source_grants set sealed = $3, updated_at = now()
+        `update coworker_source_grants set sealed = $3, updated_at = now(), refreshing_until = null
          where person_id = $1::uuid and source = $2 and sealed = $4`,
-        [personId, source, seal(personId, source, after), row.sealed],
+        [personId, source, seal(personId, source, after), sealed],
       );
       return result.rowCount === 1;
+    },
+
+    /**
+     * Claims the refresh of this grant for `seconds`, and says whether it got it (NIC-2356): not
+     * while another worker has it, nor once the stored grant is no longer `grant`. Storing the
+     * refreshed grant ends the claim, as does `releaseRefresh`; a crashed worker's runs out.
+     */
+    async claimRefresh(
+      personId: string,
+      source: string,
+      grant: Grant,
+      seconds: number,
+    ): Promise<boolean> {
+      if (!UUID.test(personId)) return false;
+      const sealed = await sealedAs(personId, source, grant);
+      if (sealed === undefined) return false;
+      const result = await pool.query(
+        `update coworker_source_grants
+         set refreshing_until = now() + make_interval(secs => $4::double precision)
+         where person_id = $1::uuid and source = $2 and sealed = $3
+           and (refreshing_until is null or refreshing_until <= now())`,
+        [personId, source, sealed, seconds],
+      );
+      return result.rowCount === 1;
+    },
+
+    /** Ends the claim of a refresh that failed, while the stored grant is still `grant`. */
+    async releaseRefresh(personId: string, source: string, grant: Grant): Promise<void> {
+      if (!UUID.test(personId)) return;
+      const sealed = await sealedAs(personId, source, grant);
+      if (sealed === undefined) return;
+      await pool.query(
+        `update coworker_source_grants set refreshing_until = null
+         where person_id = $1::uuid and source = $2 and sealed = $3`,
+        [personId, source, sealed],
+      );
     },
 
     /**

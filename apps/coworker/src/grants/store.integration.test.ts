@@ -13,6 +13,7 @@ import {
   freshGrants,
   GRANT_KEY_BYTES,
   type GrantStore,
+  type Grant,
   type SourceClient,
 } from "./index.js";
 
@@ -271,6 +272,62 @@ describe.skipIf(adminUrl === undefined)("the grant store on Postgres", () => {
     // Fresh now, so the next read refreshes nothing.
     expect(await fresh.get(ana.id, "crm")).toMatchObject({ accessToken: "at-new" });
     expect(sent).toHaveLength(1);
+  });
+
+  it("sends one refresh when two workers need the same grant at once (NIC-2356)", async () => {
+    const ana = await people.add({ email: "ana@example.com" });
+    const now = new Date("2026-12-16T12:00:00.000Z");
+    const old = {
+      accessToken: "at-old",
+      refreshToken: "rt-old",
+      expiresAt: "2026-12-16T12:00:10.000Z",
+    };
+    await grants.put(ana.id, "crm", "U0ANA", old);
+    const sent: string[] = [];
+    const worker = () =>
+      freshGrants({
+        grants,
+        clients: {
+          get: async () => ({ client: { client_id: "cid-1" } }) as SourceClient,
+          put: async () => undefined,
+        },
+        servers: new Map([["crm", new URL("https://crm.example.test/mcp")]]),
+        refresh: async (_client, grant) => {
+          sent.push(grant.refreshToken ?? "");
+          await new Promise((done) => setTimeout(done, 100));
+          return {
+            accessToken: "at-new",
+            refreshToken: "rt-new",
+            expiresAt: "2026-12-16T13:00:00Z",
+          };
+        },
+        now: () => now,
+      });
+    const got = await Promise.all([worker(), worker()].map((fresh) => fresh.get(ana.id, "crm")));
+    expect(got.map((grant) => grant?.accessToken)).toEqual(["at-new", "at-new"]);
+    expect(sent).toEqual(["rt-old"]);
+  });
+
+  it("gives a refresh to one worker until it ends or runs out, and a new sign-in ends it (NIC-2356)", async () => {
+    const ana = await people.add({ email: "ana@example.com" });
+    const old = { accessToken: "at-old", refreshToken: "rt-old" };
+    const claim = (grant: Grant, seconds = 60) =>
+      grants.claimRefresh(ana.id, "crm", grant, seconds);
+    expect(await claim(old)).toBe(false);
+    await grants.put(ana.id, "crm", "U0ANA", old);
+    expect(await claim(old)).toBe(true);
+    expect(await claim(old)).toBe(false);
+    await grants.releaseRefresh(ana.id, "crm", old);
+    expect(await claim(old, 0)).toBe(true);
+    // The one before ran out at once, as a crashed worker's does after its time.
+    expect(await claim(old)).toBe(true);
+    const again = { accessToken: "at-again", refreshToken: "rt-again" };
+    await grants.put(ana.id, "crm", "U0ANA", again);
+    expect(await claim(old)).toBe(false);
+    expect(await claim(again)).toBe(true);
+    // A late release of the old grant's claim leaves the new one's.
+    await grants.releaseRefresh(ana.id, "crm", old);
+    expect(await claim(again)).toBe(false);
   });
 
   it("replaces a grant only while it is still the one read (NIC-1871)", async () => {
