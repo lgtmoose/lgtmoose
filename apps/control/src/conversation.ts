@@ -288,11 +288,12 @@ export interface ConversationStore {
     shadow: boolean,
   ): Promise<boolean>;
   /**
-   * Whether the PR's newest decision at `headSha` counted another reviewer's comment (NIC-2270):
-   * `review` there decides again, as its thread may be resolved now. Out of `shadow` mode, never on
-   * a head with a decision made in it (`othersCountedAt`). Optional: without it, never.
+   * Whether the PR's newest decision at `headSha` counted another reviewer's comment (NIC-2270),
+   * whose thread may be resolved now, or a finding of ours was answered since (NIC-2370):
+   * `review` there decides again. Out of `shadow` mode, never on a head with a decision made in it
+   * (`decisionStaleAt`). Optional: without it, never.
    */
-  othersCounted?(repo: string, number: number, headSha: string, shadow: boolean): Promise<boolean>;
+  decisionStale?(repo: string, number: number, headSha: string, shadow: boolean): Promise<boolean>;
   /**
    * The PR's latest posted review at `headSha` and the base it had then (NIC-2363), when that was
    * kept (`reviewedBaseAt`). Optional: without it, a changed base isn't looked for.
@@ -799,9 +800,10 @@ async function reviewCommand(context: Context, full: boolean): Promise<Outcome> 
     if (!claimsOnly) claimsOnly = await overridesUndecided(context, pull);
     // Or a decision that counted another reviewer's comment (NIC-2270): its thread may be
     // resolved now, which starts nothing by itself. The run reads the threads and comments again.
+    // Or one of our findings was declined or resolved since (NIC-2370), which may start nothing.
     if (!claimsOnly) {
       const shadow = context.deps.shadow === true;
-      claimsOnly = (await store.othersCounted?.(repo, prNumber, pull.headSha, shadow)) === true;
+      claimsOnly = (await store.decisionStale?.(repo, prNumber, pull.headSha, shadow)) === true;
     }
     if (!claimsOnly) {
       return {
