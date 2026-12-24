@@ -2379,7 +2379,7 @@ async function postRun(
   let threads: Awaited<ReturnType<typeof github.threads.reviewThreads>> | undefined;
   // Our blocking or protected findings whose thread is resolved, but not by someone it counts
   // for (`resolutionHeld`): they stay open, and the summary says so.
-  let heldResolutions = 0;
+  const heldResolutions = new Set<string>();
   // Those the PR's author declined or resolved this run, which didn't count (NIC-1202).
   const authorDeclined = new Map<string, FindingBlocker>();
   // Why each open finding can't close yet (NIC-1202): for the summary, by fingerprint, and saved
@@ -2417,15 +2417,14 @@ async function postRun(
               async () => (await authorDecline()).allowed,
             )
           : undefined;
-      if (held === undefined) {
+      if (held === undefined || record === undefined) {
         counted.push(thread);
       } else {
-        heldResolutions += 1;
-        deps.log("review thread resolution held", { runId, findingId: record?.id, reason: held });
-        // The PR's author resolved it, which didn't count (NIC-1202): it needs someone else.
-        const detail =
-          record === undefined ? undefined : authorDeclineDetail(record.ruleCategory, held);
-        if (record !== undefined && detail !== undefined) {
+        heldResolutions.add(record.id);
+        deps.log("review thread resolution held", { runId, findingId: record.id, reason: held });
+        // The PR's author resolved it, which didn't count (NIC-1202).
+        const detail = authorDeclineDetail(record.ruleCategory, held);
+        if (detail !== undefined) {
           authorDeclined.set(record.id, { reason: "needs_other_decline", detail });
         }
       }
@@ -2746,7 +2745,8 @@ async function postRun(
         })),
         others,
         ...(threads === undefined ? { threadsUnread: true } : {}),
-        heldResolutions,
+        // One this run closes as fixed no longer counts.
+        heldResolutions: [...heldResolutions].filter((id) => !closing.has(id)).length,
         ...(github.appId === undefined ? {} : { ourAppId: github.appId }),
         // NIC-1202: worked out below, once the recheck's verdicts are read.
         ...(blockers.length === 0

@@ -13,7 +13,13 @@ import {
   type Walkthrough,
 } from "@lgtmoose/core";
 import type { FileDiff } from "@lgtmoose/git";
-import type { Plan, ReadingDepth, SkipReason, SkippedFile } from "@lgtmoose/planner";
+import {
+  clearedByRegistries,
+  type Plan,
+  type ReadingDepth,
+  type SkipReason,
+  type SkippedFile,
+} from "@lgtmoose/planner";
 import { clip, codeSpan, inline, inlineWithCode, link, midLine } from "./markdown.js";
 
 /** GitHub refuses issue and PR comments longer than this. */
@@ -463,6 +469,12 @@ const NOTES_PER_LOCKFILE = 5;
 const NO_LONGER_CHANGED_LIMIT = 10;
 const LINES_PER_NO_LONGER_CHANGED = 5;
 const REASON_LIMIT = 10;
+/** How to clear an unknown-host note (NIC-2274). Fixed text: nothing from the lockfile is in it. */
+const REGISTRIES_HINT =
+  'If you trust the source in a "not a known registry" note, clear the note by adding its host ' +
+  "(for most GitHub release or archive downloads, `github.com/owner/repo` is enough) to " +
+  "`registries` in `.lgtmoose.yaml` on the base branch, then merging the base branch into this " +
+  "pull request.";
 /** Longest single item (a path, a note, a reason) shown in a list. */
 const ITEM_LENGTH = 200;
 /** The walkthrough's caps, whatever its input: rows, paths per row and each text. */
@@ -801,6 +813,9 @@ function renderStatus(input: SummaryInput): string {
     }
     if (noted.length > LOCKFILE_LIMIT) {
       lines.push(`  - …and ${noted.length - LOCKFILE_LIMIT} more files`);
+    }
+    if (noted.some((entry) => entry.notes.some(clearedByRegistries))) {
+      lines.push(`  - ${REGISTRIES_HINT}`);
     }
   }
 

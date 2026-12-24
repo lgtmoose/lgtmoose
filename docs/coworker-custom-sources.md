@@ -43,7 +43,7 @@ A server without OAuth sign-in can't be a custom source.
 4. Add the stack's `ConnectRedirectUrl` output to the Slack app's OAuth redirect URLs, on **OAuth & Permissions**. An app created from the current manifest already has it. The source's own redirect URL is the same address with `/connect/callback` in place of `/connect/slack`; the coworker registers it at the source itself.
 5. Ask someone on the people list to run `/coworker connect acme`, and then ask the coworker a question only that source can answer.
 
-If the chat endpoint's log says "custom sources are set up, but no one can connect them", the chat secret or the stack is missing what the message names.
+If the chat endpoint's log says "custom sources are set up, but no one can connect them", the chat secret or the stack is missing what the message names. After adding a value to the secret, [make every function read the new secret](coworker-revoke.md#4-make-every-function-read-the-new-secret), or under docker compose run `docker compose restart chat worker`.
 
 ## What each person sees
 

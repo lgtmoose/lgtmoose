@@ -9,6 +9,7 @@ import {
   needsRefresh,
   refreshGrant,
   registerSource,
+  withPublishedResource,
   revokeGrant,
   SourceAuthError,
   SourceClientError,
@@ -22,6 +23,8 @@ const redirectUri = "https://coworker.example.test/connect/callback";
 const now = new Date("2026-12-16T12:00:00.000Z");
 /** The registration the fakes' grants are made with. */
 const madeWith = { id: "cid-1", server: "https://auth.example.test" };
+/** What a grant made or refreshed now keeps: also the resource it was asked for with. */
+const keeps = { ...madeWith, resource: serverUrl.href };
 
 interface FakeOptions {
   /** The resource its protected resource metadata names; null serves a 404. */
@@ -114,6 +117,59 @@ describe("registering the coworker at a source", () => {
       grant_types: ["authorization_code", "refresh_token"],
       token_endpoint_auth_method: "none",
     });
+  });
+
+  it("asks for a resource with no path exactly as published, at each step (NIC-2282)", async () => {
+    const resource = serverUrl.origin;
+    const servers = fakeServers({ resource });
+    const source = await registerSource(serverUrl, redirectUri, servers.doFetch);
+    const started = await beginSignIn(source, redirectUri, "s");
+    expect(new URL(started.url).searchParams.get("resource")).toBe(resource);
+    const grant = await finishSignIn(source, "c", "v", redirectUri, now, servers.doFetch);
+    await refreshGrant(source, grant, now, servers.doFetch);
+    const sent = servers.requests.filter((r) => r.url.endsWith("/token"));
+    expect(sent.map((r) => new URLSearchParams(r.body).get("resource"))).toEqual([
+      resource,
+      resource,
+    ]);
+  });
+
+  it("corrects a stored resource to the published spelling (NIC-2282)", async () => {
+    const { origin } = serverUrl;
+    const correct = async (stored: string, published: string | null) => {
+      const servers = fakeServers({ resource: published });
+      const source = await registerSource(serverUrl, redirectUri, fakeServers().doFetch);
+      const before = { ...source, resource: stored };
+      const after = await withPublishedResource(before, serverUrl, servers.doFetch);
+      return { same: after === before, after };
+    };
+    for (const [stored, published] of [
+      [`${origin}/`, origin],
+      [`${origin}/`, origin.toUpperCase()],
+      [`${origin}/`, `${origin}:443`],
+      [origin, `${origin}/`],
+    ] as const) {
+      const { after } = await correct(stored, published);
+      expect(after.resource).toBe(published);
+      expect(after.client.client_id).toBe("cid-1");
+    }
+    expect((await correct(`${origin}/`, null)).same).toBe(true);
+    expect((await correct(`${origin}/`, `${origin}/other`)).same).toBe(true);
+    expect((await correct(origin, origin)).same).toBe(true);
+  });
+
+  it("refreshes a grant with the resource it was made with (NIC-2282)", async () => {
+    const resource = serverUrl.origin;
+    const servers = fakeServers({ resource });
+    const source = await registerSource(serverUrl, redirectUri, servers.doFetch);
+    const sent = async (client: object) => {
+      const grant = { accessToken: "a", refreshToken: "r", client: { ...madeWith, ...client } };
+      await refreshGrant(source, grant, now, servers.doFetch);
+      return new URLSearchParams(servers.requests.at(-1)?.body).get("resource");
+    };
+    expect(await sent({ resource })).toBe(resource);
+    // Stored before the resource was kept: asked for with the slash.
+    expect(await sent({})).toBe(`${resource}/`);
   });
 
   it("asks for no resource when the server publishes no resource metadata", async () => {
@@ -242,7 +298,7 @@ describe("signing a person in", () => {
       accessToken: "at-1",
       refreshToken: "rt-1",
       expiresAt: "2026-12-16T13:00:00.000Z",
-      client: madeWith,
+      client: keeps,
     });
     const token = servers.requests.find((r) => r.url.endsWith("/token"));
     expect(Object.fromEntries(new URLSearchParams(token?.body))).toMatchObject({
@@ -260,7 +316,7 @@ describe("signing a person in", () => {
     });
     expect(await finishSignIn(source, "c", "v", redirectUri, now, servers.doFetch)).toEqual({
       accessToken: "at-2",
-      client: madeWith,
+      client: keeps,
     });
   });
 

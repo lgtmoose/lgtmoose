@@ -32,6 +32,13 @@ describe("blockerText", () => {
     expect(unblock).toContain("push a fix to its file or a related one");
   });
 
+  // Whoever reads it: `decline.blocking_by` may list the author, for a blocking one only (NIC-1203).
+  it("says who can decline it, a listed author included", () => {
+    expect(blockerText({ reason: "still_present" }).unblock).toContain(
+      "from the pull request's author only when `decline.blocking_by` lists them, never for a protected one or a possible prompt injection",
+    );
+  });
+
   it("says a finding past the recheck limit is checked first on the next run", () => {
     expect(blockerText({ reason: "recheck_limit" }).why).toContain("recheck limit");
     expect(blockerText({ reason: "recheck_limit" }).unblock).toContain("checked first");
@@ -81,6 +88,13 @@ describe("blockerText", () => {
     expect(why).toContain("isn't in the pull request's history");
     expect(unblock).toContain("other than the pull request's author");
     expect(unblock).not.toContain("related file");
+  });
+
+  it("sends an unread lockfile fix to someone who can check it, not to another review", () => {
+    const { why, unblock } = blockerText({ reason: "fix_not_reviewed", detail: "lockfile" });
+    expect(why).toContain("the lockfile it names");
+    expect(unblock).toContain("decline it");
+    expect(unblock).not.toContain("full review");
   });
 
   it("falls back to the reason's own words for a detail it doesn't know", () => {

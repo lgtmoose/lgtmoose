@@ -1,4 +1,5 @@
 import {
+  discoverOAuthProtectedResourceMetadata,
   discoverOAuthServerInfo,
   exchangeAuthorization,
   refreshAuthorization,
@@ -33,7 +34,10 @@ export interface SourceClient {
   readonly authorizationServerUrl: string;
   readonly metadata: AuthorizationServerMetadata;
   readonly client: OAuthClientInformationFull;
-  /** The RFC 8707 resource to ask for, when the server publishes protected resource metadata. */
+  /**
+   * The RFC 8707 resource to ask for, exactly as the server's protected resource metadata has it,
+   * since a sign-in server may compare it so (NIC-2282). Undefined when it publishes none.
+   */
   readonly resource?: string | undefined;
   /**
    * The scopes to ask for, space-separated: the resource's `scopes_supported`. Undefined when it
@@ -78,6 +82,8 @@ export function clientSecretExpired({ client, metadata }: SourceClient, now: Dat
 
 /** How long one request to an authorization server may take. */
 export const OAUTH_TIMEOUT_MS = 10_000;
+/** How long a connect waits in all for a source's metadata when it could go on without it. */
+export const CORRECT_TIMEOUT_MS = 2_000;
 
 /**
  * How long revoking a sign-in may take in all, so `/coworker disconnect` still answers within
@@ -171,7 +177,8 @@ export async function registerSource(
     ) {
       throw new SourceAuthError("The source's resource metadata names another server.");
     }
-    resource = new URL(info.resourceMetadata.resource).href;
+    // Not `URL.href`, which adds a slash to one with no path.
+    resource = info.resourceMetadata.resource;
   }
 
   // Only the scopes the MCP server itself lists for its resource, as the SDK's `auth()` asks for
@@ -208,6 +215,34 @@ export async function registerSource(
 }
 
 /**
+ * The registration with the resource as the source publishes it now (NIC-2282): one stored before
+ * that has the `URL.href` of it, and a source may come to write it another way. Its metadata is read
+ * for at most `CORRECT_TIMEOUT_MS`. The same registration when the metadata can't be read, or names
+ * no other spelling of the same URL.
+ */
+export async function withPublishedResource(
+  source: SourceClient,
+  serverUrl: URL,
+  doFetch: Fetch = fetch,
+): Promise<SourceClient> {
+  const { resource } = source;
+  if (resource === undefined) return source;
+  const signal = AbortSignal.timeout(CORRECT_TIMEOUT_MS);
+  try {
+    const published = await discoverOAuthProtectedResourceMetadata(
+      serverUrl,
+      undefined,
+      (input, init) => doFetch(input, { ...init, signal }),
+    );
+    if (published.resource === resource) return source;
+    if (new URL(published.resource).href !== new URL(resource).href) return source;
+    return { ...source, resource: published.resource };
+  } catch {
+    return source;
+  }
+}
+
+/**
  * Where to send a person's browser to sign in to the source, with PKCE, this `state` and the
  * source's scopes, and the code verifier to keep until they come back.
  */
@@ -223,7 +258,7 @@ export async function beginSignIn(
       redirectUrl: redirectUri,
       state,
       ...(source.scope === undefined ? {} : { scope: source.scope }),
-      ...(source.resource === undefined ? {} : { resource: new URL(source.resource) }),
+      ...(source.resource === undefined ? {} : { resource: source.resource }),
     });
     return { url: started.authorizationUrl.href, codeVerifier: started.codeVerifier };
   } catch {
@@ -252,7 +287,7 @@ export async function finishSignIn(
       authorizationCode: code,
       codeVerifier,
       redirectUri,
-      ...(source.resource === undefined ? {} : { resource: new URL(source.resource) }),
+      ...(source.resource === undefined ? {} : { resource: source.resource }),
       fetchFn,
     });
   } catch (error) {
@@ -261,7 +296,7 @@ export async function finishSignIn(
     if (couldNotAnswer(status(), error)) throw new SourceUnansweredError();
     throw new SourceAuthError("The source refused the sign-in.");
   }
-  return grantFrom(source, tokens, now);
+  return grantFrom(source, source.resource, tokens, now);
 }
 
 /** Whether a failed token request says nothing about the grant. `status` is undefined for no answer. */
@@ -322,6 +357,11 @@ export async function refreshGrant(
     throw new SourceAuthError("The grant can't be refreshed.");
   }
   assertMadeWith(source, grant);
+  // The resource it was asked for with, which a server may hold it to. One stored before that was
+  // kept was asked for with the `URL.href`.
+  const resource =
+    grant.client?.resource ??
+    (source.resource === undefined ? undefined : new URL(source.resource).href);
   const { fetchFn, status } = watched(doFetch);
   let tokens: OAuthTokens;
   try {
@@ -329,7 +369,7 @@ export async function refreshGrant(
       metadata: source.metadata,
       clientInformation: source.client,
       refreshToken: grant.refreshToken,
-      ...(source.resource === undefined ? {} : { resource: new URL(source.resource) }),
+      ...(resource === undefined ? {} : { resource }),
       fetchFn,
     });
   } catch (error) {
@@ -340,7 +380,7 @@ export async function refreshGrant(
     throw new SourceAuthError("The source refused to refresh the sign-in.");
   }
   const refreshed = { ...tokens, refresh_token: tokens.refresh_token ?? grant.refreshToken };
-  return grantFrom(source, refreshed, now);
+  return grantFrom(source, resource, refreshed, now);
 }
 
 /**
@@ -424,7 +464,12 @@ function authenticate(
  */
 export const ASSUMED_EXPIRES_IN_SECONDS = 3600;
 
-function grantFrom(source: SourceClient, tokens: OAuthTokens, now: Date): Grant {
+function grantFrom(
+  source: SourceClient,
+  resource: string | undefined,
+  tokens: OAuthTokens,
+  now: Date,
+): Grant {
   if (tokens.access_token === "") throw new SourceAuthError("The source sent no access token.");
   const refreshable = tokens.refresh_token !== undefined && tokens.refresh_token !== "";
   const sent = tokens.expires_in;
@@ -433,7 +478,11 @@ function grantFrom(source: SourceClient, tokens: OAuthTokens, now: Date): Grant 
   const expiresIn = usable ? sent : assumed;
   return {
     accessToken: tokens.access_token,
-    client: { id: source.client.client_id, server: source.authorizationServerUrl },
+    client: {
+      id: source.client.client_id,
+      server: source.authorizationServerUrl,
+      ...(resource === undefined ? {} : { resource }),
+    },
     ...(refreshable ? { refreshToken: tokens.refresh_token } : {}),
     ...(expiresIn === undefined
       ? {}

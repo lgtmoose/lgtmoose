@@ -2901,7 +2901,7 @@ export async function finishReview(
     ...(verifyReason === undefined ? [] : [verifyReason]),
     ...((options.heldResolutions ?? 0) > 0
       ? [
-          `${options.heldResolutions === 1 ? "a resolved review thread still counts" : `${options.heldResolutions} resolved review threads still count`}: a blocking or protected finding counts as resolved only when someone other than the PR's author, with write access, resolves it`,
+          `${options.heldResolutions === 1 ? "a resolved review thread still counts" : `${options.heldResolutions} resolved review threads still count`}: a blocking or protected finding counts as resolved only when someone other than the PR's author, with write access, resolves it, or once a recheck finds it fixed`,
         ]
       : []),
   ];

@@ -118,7 +118,7 @@ What these controls don't cover, and what's left as a known limit:
 - **Holding approval is open to outsiders.** A drive-by comment with injection text holds approval on a PR until it's edited or deleted. It can't approve or clear anything.
 - **Model vendors see the code.** The sandbox sends the code under review to the configured model APIs; that's the point. Choose vendors and plans whose terms suit your code ([Providers](docs/providers.md)).
 - **GitHub Enterprise Server** on its own domain isn't recognised by the `extraEgressHosts` check. Don't list it there.
-- **Thread resolutions by the webhook** for blocking findings wait for the next run, which checks the resolver's access: the dispatcher holds no GitHub credential.
+- **Thread resolutions by the webhook** for blocking findings wait for the next run, which checks the resolver's access: the dispatcher holds no GitHub credential. The PR author's own, when it can't count, is recorded as a fix claim (NIC-2273), which closes the finding only when a recheck confirms the fix.
 - **Pending learnings** can be proposed by anyone who can comment, up to `learnings.maxPendingPerAuthor` (5 by default) per author in an org; they have no effect until someone with access approves them, on a PR (`approve <id>`) or on the dashboard.
 - **A bootstrap reads write-access authors' current access**, not their access when the PR merged (GitHub doesn't keep it), and its proposals can be wrong about the team's taste: that's why each one waits for a person, with links to the comments it rests on.
 - **A claimed fix on a file this run didn't review** stays open until the file changes again or a person resolves the thread.

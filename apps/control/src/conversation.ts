@@ -307,6 +307,14 @@ export interface ConversationStore {
    */
   decline(findingId: string, login: string, commentId: number): Promise<boolean>;
   /**
+   * Marks an open or outdated finding fixed (NIC-2273), as `lgtmoose findings ack <id> fixed`
+   * does. False when it's closed, isn't on a line the recheck can read, or has a claim already;
+   * or when it was claimed before and its stored reason says it was found still there at
+   * `headSha`. A held `ignore` or declining reply since replaces that reason, and then it can be
+   * claimed again at that head.
+   */
+  claimFix?(findingId: string, login: string, headSha: string): Promise<boolean>;
+  /**
    * Records that the PR's author's `ignore` didn't count (NIC-1202) as the open finding's reason
    * it can't close yet: it needs someone else's decline. Not while a fix claim waits for a
    * recheck: one not checked at `headSha`, the PR's head as GitHub gives it now. Optional:
@@ -448,6 +456,8 @@ export type ConversationResult =
    * how to decline the finding by its ID (`replied`: false in shadow mode, where it's logged).
    */
   | { action: "unlinked"; replied: boolean }
+  /** The PR's author resolved a finding's thread: marked fixed, for a recheck (NIC-2273). */
+  | { action: "claimed"; findingId: string }
   /** A "Re-run" (NIC-2114): the PRs a run was asked for, and why the others got none. */
   | { action: "rerun"; started: number[]; notes: string[] }
   | { action: "deferred"; reason: string }
@@ -1081,6 +1091,67 @@ function ignoreHeldReply(
   return "A blocking finding can only be ignored by someone with write access.";
 }
 
+/**
+ * Whether `login` clearing `finding` is held (`resolutionHeld`), read live. The author list is
+ * checked only once write access is known; `check` is what it said, when it was asked.
+ */
+async function heldNow(
+  { deps, github, job, permission }: Pick<Context, "deps" | "github" | "job" | "permission">,
+  finding: StoredFinding,
+  login: string,
+  prAuthor: string,
+): Promise<{ held: HeldReason | undefined; check: AuthorDecline | undefined }> {
+  let check: AuthorDecline | undefined;
+  const held = await resolutionHeld(
+    finding,
+    login,
+    prAuthor,
+    permission,
+    github.declineBlockingBy === undefined
+      ? undefined
+      : async () => {
+          check = await authorMayDeclineBlocking(
+            conversationDeclineSource(github),
+            job.repo,
+            job.prNumber,
+            prAuthor,
+            (message, fields) => deps.log(message, fields),
+          );
+          return check.allowed;
+        },
+  );
+  return { held, check };
+}
+
+/**
+ * The PR's author resolved the thread of a finding they can't clear (NIC-2273): people do that
+ * once they've fixed it, so it's a fix claim, as `lgtmoose findings ack <id> fixed` makes. Like
+ * that one it starts no run and closes nothing: the next review, or `@lgtmoose review`, rechecks
+ * it. A resolve that counts is left to the next run's thread sync, and anyone else's claims
+ * nothing.
+ */
+async function handleResolve(deps: ConversationDeps, job: ReviewJob): Promise<ConversationResult> {
+  const ignored = (reason: string) => ({ action: "ignored" as const, reason });
+  if (job.commentId === undefined) return ignored("no comment ID");
+  const finding = await deps.store.findingByComment(job.repo, job.prNumber, job.commentId);
+  if (finding === undefined) return ignored("not one of our findings' threads");
+  const github = await deps.github(job.installationId);
+  const pull = await github.pull(job.repo, job.prNumber);
+  if (!pull.open) return ignored("the pull request is closed");
+  if (!sameLogin(job.actor, pull.author)) return ignored("not resolved by the PR's author");
+  const permission = (login: string) => github.permission(job.repo, login);
+  const { held } = await heldNow(
+    { deps, github, job, permission },
+    finding,
+    job.actor,
+    pull.author,
+  );
+  if (held === undefined) return ignored("the resolve counts, once a run reads it");
+  return (await deps.store.claimFix?.(finding.id, job.actor, pull.headSha)) === true
+    ? { action: "claimed", findingId: finding.id }
+    : ignored("closed, claimed already, checked at this head, or not on a line");
+}
+
 async function ignoreCommand(context: Context): Promise<Outcome> {
   const root = context.comment.threadRootId;
   const commentId = context.commentId;
@@ -1096,28 +1167,9 @@ async function ignoreCommand(context: Context): Promise<Outcome> {
   if (finding.status !== "open" && finding.status !== "outdated") {
     return { ok: true, reply: `This finding is already ${finding.status.replaceAll("_", " ")}.` };
   }
-  // Same rule as resolving its thread: a finding that holds a merge isn't self-service. The
-  // author list is checked live, and only once write access is known (`resolutionHeld`).
+  // Same rule as resolving its thread: a finding that holds a merge isn't self-service.
   const pull = await context.pull();
-  let check: AuthorDecline | undefined;
-  const held = await resolutionHeld(
-    finding,
-    context.comment.author,
-    pull.author,
-    context.permission,
-    context.github.declineBlockingBy === undefined
-      ? undefined
-      : async () => {
-          check = await authorMayDeclineBlocking(
-            conversationDeclineSource(context.github),
-            context.job.repo,
-            context.job.prNumber,
-            pull.author,
-            (message, fields) => context.deps.log(message, fields),
-          );
-          return check.allowed;
-        },
-  );
+  const { held, check } = await heldNow(context, finding, context.comment.author, pull.author);
   if (held !== undefined) {
     // The PR's author's: the finding's reason it can't close yet (NIC-1202). Never fails `ignore`.
     const detail = authorDeclineDetail(finding.ruleCategory, held);
@@ -1842,12 +1894,13 @@ function relinkingStore(
   return Object.assign(Object.create(store) as ConversationStore, { findingByComment });
 }
 
-/** Handles one forwarded comment job. Throws when it should be retried. */
+/** Handles one forwarded comment, review or resolved thread. Throws when it should be retried. */
 export async function handleConversation(
   deps: ConversationDeps,
   job: ReviewJob,
 ): Promise<ConversationResult> {
   if (job.kind === "review") return handleReview(deps, job);
+  if (job.kind === "thread_resolved") return handleResolve(deps, job);
   if (job.kind !== "comment" && job.kind !== "review_comment") {
     return { action: "deferred", reason: `${job.kind} jobs arrive with M5` };
   }

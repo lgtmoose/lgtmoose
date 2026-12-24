@@ -36,7 +36,7 @@ export const BLOCKER_REASONS = [
   "not_rechecked",
   /** Its fix claim can't be checked yet, and why. */
   "claim_unverifiable",
-  /** The PR's author declined it, and it needs someone else's decline. */
+  /** The PR's author declined it or resolved its thread, and it needs someone else's decline. */
   "needs_other_decline",
 ] as const;
 
@@ -46,7 +46,7 @@ export type BlockerReason = (typeof BLOCKER_REASONS)[number];
 export const BLOCKER_DETAILS: Partial<Record<BlockerReason, readonly string[]>> = {
   still_present: ["recheck", "reraised"],
   fix_not_named: ["protected", "claim", "old_side", "merge_base"],
-  fix_not_reviewed: ["skipped"],
+  fix_not_reviewed: ["skipped", "lockfile"],
   not_rechecked: [
     "nit",
     "old_side",
@@ -88,12 +88,11 @@ export interface BlockerText {
 }
 
 const DECLINE =
-  "or, if it doesn't apply, decline it with a reason (a blocking or protected one only from a collaborator with write access other than the pull request's author)";
+  "or, if it doesn't apply, decline it with a reason (a blocking or protected one only from a collaborator with write access, and from the pull request's author only when `decline.blocking_by` lists them, never for a protected one or a possible prompt injection)";
 
-const NEXT_REVIEW = "Nobody needs to: the next review checks it again.";
+const NEXT_REVIEW = `Nobody needs to: the next review checks it again; ${DECLINE}.`;
 
-const DEPLOYMENT_CAP =
-  "Whoever runs the deployment: raise the spend cap, or wait for the next run under it.";
+const DEPLOYMENT_CAP = `Whoever runs the deployment: raise the spend cap, or wait for the next run under it; ${DECLINE}.`;
 
 /** Each reason's words, and the words for each of its details that say something more. */
 const TEXT: Record<
@@ -110,8 +109,7 @@ const TEXT: Record<
   },
   recheck_limit: {
     why: "Not rechecked: this run's recheck limit was reached before it.",
-    unblock:
-      "Nobody needs to: it's checked first on the next review (the next push, or a `full review` comment).",
+    unblock: `Nobody needs to: it's checked first on the next review (the next push, or a \`full review\` comment); ${DECLINE}.`,
   },
   still_present: {
     why: "The latest check says the problem is still there.",
@@ -123,8 +121,7 @@ const TEXT: Record<
   },
   fix_not_named: {
     why: "The recheck says it's fixed, but didn't name the changed file that holds the fix, which this finding needs to close.",
-    unblock:
-      "Whoever can push: put the fix in a file related to it, or change the file that holds it, so the next recheck can name it; or ask a collaborator with write access to decline it.",
+    unblock: `Whoever can push: put the fix in a file related to it, or change the file that holds it, so the next recheck can name it; ${DECLINE}.`,
     details: {
       protected: {
         why: "The recheck says it's fixed, but didn't name the changed file that holds the fix, which a finding in a protected category (authz, tenant scoping, money, secrets) needs to close.",
@@ -142,13 +139,16 @@ const TEXT: Record<
   },
   fix_not_reviewed: {
     why: "The recheck says it's fixed, but no review read the file that shows it as it is now (a batch failed or was capped, or the review left it out).",
-    unblock:
-      "Whoever can push or comment: push a change to that file, or comment `full review` to read every file again.",
+    unblock: `Whoever can push or comment: push a change to that file, or comment \`full review\` to read every file again; ${DECLINE}.`,
     details: {
       skipped: {
         why: "The recheck says it's fixed, but its own file is one the review skips (generated, a lockfile or vendored), so the review not raising it again says nothing there.",
+        unblock: `Whoever has write access: mark it fixed (the dashboard, or \`lgtmoose findings ack <id> fixed\`); the next recheck closes it once it names the changed file that holds the fix; ${DECLINE}.`,
+      },
+      lockfile: {
+        why: "The recheck says it's fixed, but couldn't be shown the change to the lockfile it names (its diff didn't fit, or couldn't be read), and named no other changed file that holds the fix.",
         unblock:
-          "Whoever has write access: mark it fixed (the dashboard, or `lgtmoose findings ack <id> fixed`); the next recheck closes it once it names the changed file that holds the fix.",
+          "A collaborator with write access (for a blocking one, other than the pull request's author): check the lockfile, then decline it, or resolve its thread.",
       },
     },
   },
@@ -184,7 +184,7 @@ const TEXT: Record<
       },
       reply: {
         why: "Not rechecked: a reply in its thread was judged this run instead.",
-        unblock: "Whoever replied: read the answer in its thread, then reply again or push a fix.",
+        unblock: `Whoever replied: read the answer in its thread, then reply again or push a fix; ${DECLINE}.`,
       },
       spend_cap: {
         why: "Not rechecked: a spend cap left this run's recheck out.",
@@ -199,17 +199,17 @@ const TEXT: Record<
       },
       unreadable: {
         why: "Not rechecked: the change since it was raised couldn't be read on this run.",
-        unblock: "Nobody needs to: the next review tries again.",
+        unblock: `Nobody needs to: the next review tries again; ${DECLINE}.`,
       },
     },
   },
   claim_unverifiable: {
     why: "Its fix claim can't be checked yet.",
-    unblock: "Nobody needs to: the next run tries again.",
+    unblock: `Nobody needs to: the next run tries again; ${DECLINE}.`,
     details: {
       history_unread: {
         why: "Its fix claim can't be checked yet: git couldn't say on this run where the commit it was raised at is in the pull request's history.",
-        unblock: "Nobody needs to: the next run at this head reads the history again.",
+        unblock: `Nobody needs to: the next run at this head reads the history again; ${DECLINE}.`,
       },
       merge_base_unread: {
         why: "Its fix claim can't be checked yet: the pull request's merge base, where its diff starts, couldn't be read on this run.",
@@ -222,17 +222,17 @@ const TEXT: Record<
     },
   },
   needs_other_decline: {
-    why: "The pull request's author declined it, but a blocking finding needs a decline from a collaborator with write access other than the author.",
+    why: "The pull request's author declined it or resolved its thread, but a blocking finding needs a decline from a collaborator with write access other than the author.",
     unblock:
       "Ask a collaborator with write access to decline it, or have a maintainer list the author in `decline.blocking_by` in `.lgtmoose.yaml` on the default branch; or push a fix.",
     details: {
       protected: {
-        why: "The pull request's author declined it, but a finding in a protected category (or a possible prompt injection) needs a decline from a collaborator with write access other than the author.",
+        why: "The pull request's author declined it or resolved its thread, but a finding in a protected category (or a possible prompt injection) needs a decline from a collaborator with write access other than the author.",
         unblock:
           "Ask a collaborator with write access, other than the pull request's author, to decline it; or push a fix.",
       },
       no_write_access: {
-        why: "The pull request's author declined it without write access to the repository.",
+        why: "The pull request's author declined it or resolved its thread without write access to the repository.",
         unblock: "Ask a collaborator with write access to decline it; or push a fix.",
       },
     },

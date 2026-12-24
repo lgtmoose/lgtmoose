@@ -8103,6 +8103,48 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     expect(posted).toMatchObject({ event: "REQUEST_CHANGES" });
   });
 
+  // The author resolved the thread, so the finding has a claim (`handleResolve`).
+  it.each([
+    ["confirmed", {}],
+    ["not confirmed", {}],
+    ["not confirmed, and protected", { rule_category: "authz" }],
+  ])(
+    "rechecks a finding whose author resolved its thread: %s (NIC-2273)",
+    async (outcome, over) => {
+      const confirmed = outcome === "confirmed";
+      const setup: Setup = {};
+      const { h } = rechecking(setup);
+      await run(h, 1, [finding(over)]);
+      await fixElsewhere();
+      await run(h, 2, [], [{ id: "F1", confirmed: true, reason: "Still stops one short." }]);
+      const row = h.findings.rows[0];
+      if (row === undefined) throw new Error("no finding");
+      setup.threads = () => [{ resolved: true, firstCommentId: 1000, resolvedBy: "dev" }];
+      row.fixClaimedAt = new Date().toISOString();
+      const asked: WorkflowJob = { ...JOB, requested: "review", actor: "dev", claimsOnly: true };
+      const reason = confirmed
+        ? "src/checkout.ts line 1 now adds the missing item."
+        : "This looks handled now.";
+      const verdict = [{ id: "F1", confirmed: false, reason }];
+      const { prepared, posted } = await run(h, 3, [], verdict, asked);
+      const text = h.objects.get(runKeys(prepared.runId).posted) ?? "";
+      if (confirmed) {
+        expect(row.status).toBe("fixed");
+        expect(posted).toMatchObject({ event: "APPROVE" });
+        expect(text).not.toContain("still counts");
+        return;
+      }
+      const detail = outcome === "not confirmed" ? "claim" : "protected";
+      expect(row).toMatchObject({ status: "open", blocker: { reason: "fix_not_named", detail } });
+      expect(posted).toMatchObject({ event: "REQUEST_CHANGES" });
+      expect(text).toContain(
+        `The recheck says it's fixed, but didn't name the changed file that holds the fix, which ${detail === "claim" ? "a finding marked fixed needs to close when its own file didn't change" : "a finding in a protected category (authz, tenant scoping, money, secrets) needs to close"}. Whoever can push: put the fix in a file related to it, or change the file that holds it, so the next recheck can name it; or, if it doesn't apply, decline it with a reason (a blocking or protected one only from a collaborator with write access, and from the pull request's author only when \`decline.blocking_by\` lists them, never for a protected one or a possible prompt injection).`,
+      );
+      expect(text).toContain("a resolved review thread still counts");
+      expect(text).not.toContain("author declined it");
+    },
+  );
+
   it("turns a claims-only run with no claim to recheck away, and marks the claim checked (NIC-1206)", async () => {
     const { h, writes } = rechecking();
     await run(h, 1, [finding()]);
@@ -11678,6 +11720,234 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
           .slice(1)
           .every((count) => count === 0),
       ).toBe(true);
+    });
+  });
+
+  describe("a finding whose fix is in a lockfile it names (NIC-2271)", () => {
+    const LOCK = "package-lock.json";
+    const NESTED = "apps/web/package.json";
+    /** `left-pad` in the lockfile, from `host`, with a checksum or none. */
+    const lockText = (integrity: boolean, host = "registry.npmjs.org") =>
+      `${JSON.stringify(
+        {
+          lockfileVersion: 3,
+          packages: {
+            "node_modules/left-pad": {
+              version: "1.3.0",
+              resolved: `https://${host}/left-pad/-/left-pad-1.3.0.tgz`,
+              ...(integrity ? { integrity: "sha512-abc" } : {}),
+            },
+          },
+        },
+        null,
+        2,
+      )}\n`;
+    const manifestText = (name: string) =>
+      `{\n  "name": "${name}",\n  "dependencies": { "left-pad": "1.3.0" }\n}\n`;
+    const noChecksum = (overrides: Partial<Finding> = {}) =>
+      finding({
+        rule_category: "wiring",
+        path: "package.json",
+        line: 3,
+        title: "The new dependency can't be installed or verified",
+        body: `left-pad 1.3.0 has no GitHub release yet, so its download fails, and its entry in \`${LOCK}\` has no \`integrity\`.`,
+        evidence: '"dependencies": { "left-pad": "1.3.0" }',
+        ...overrides,
+      });
+    const gone = [{ id: "F1", confirmed: false, reason: `${LOCK} line 7 now has the checksum.` }];
+    const still = [{ id: "F1", confirmed: true, reason: `${LOCK} still has no checksum.` }];
+    const fixLock = async (host?: string) => {
+      headSha = await commit({ [LOCK]: lockText(true, host) }, "add the checksum");
+    };
+    const promptOf = (
+      h: ReturnType<typeof rechecking>["h"],
+      { prepared, manifest }: Awaited<ReturnType<typeof run>>,
+    ) => {
+      const key = runKeys(prepared.runId).batchInput(manifest.recheck?.index ?? -1);
+      return (JSON.parse(h.objects.get(key) ?? "{}") as { prompt?: string }).prompt ?? "";
+    };
+
+    beforeEach(async () => {
+      headSha = await commit(
+        {
+          "package.json": manifestText("root"),
+          [NESTED]: manifestText("web"),
+          [LOCK]: lockText(false),
+        },
+        "add left-pad",
+      );
+    });
+
+    it("closes it on a push that changes only the lockfile", async () => {
+      const { h } = rechecking();
+      const { posted: first } = await run(h, 1, [noChecksum()]);
+      expect(first).toMatchObject({ event: "REQUEST_CHANGES" });
+      await fixLock();
+      const second = await run(h, 2, [], gone);
+      // Nothing to review: the recheck is the run's only batch, and it's shown the lockfile.
+      expect(second.manifest.review.jobs).toEqual([]);
+      expect(second.prepared.batches).toHaveLength(1);
+      expect(second.manifest.recheck?.targets).toMatchObject([
+        { findingId: "f0", related: [LOCK], lockfiles: [LOCK] },
+      ]);
+      expect(promptOf(h, second)).toContain('+      "integrity": "sha512-abc"');
+      expect(h.findings.rows).toMatchObject([{ status: "fixed" }]);
+      expect(second.posted).toMatchObject({ event: "APPROVE" });
+    });
+
+    it("keeps it open when the recheck still finds it", async () => {
+      const { h } = rechecking();
+      await run(h, 1, [noChecksum()]);
+      await fixLock();
+      const { posted } = await run(h, 2, [], still);
+      expect(h.findings.rows).toMatchObject([{ status: "open" }]);
+      expect(posted).toMatchObject({ event: "REQUEST_CHANGES" });
+    });
+
+    // The recheck can't see from the code that the release now exists: unsure is still there.
+    it("keeps it open when the recheck can't tell", async () => {
+      const { h } = rechecking();
+      await run(h, 1, [noChecksum()]);
+      await fixLock();
+      const unsure = `${LOCK} has the checksum, but nothing here shows the release exists.`;
+      const { posted } = await run(h, 2, [], [{ id: "F1", confirmed: true, reason: unsure }]);
+      expect(h.findings.rows).toMatchObject([{ status: "open" }]);
+      expect(posted).toMatchObject({ event: "REQUEST_CHANGES" });
+    });
+
+    it("still picks and closes it after its author resolved the thread, which didn't count", async () => {
+      const setup: Setup = {};
+      const { h } = rechecking(setup);
+      await run(h, 1, [noChecksum()]);
+      setup.threads = () => [{ resolved: true, firstCommentId: 1000, resolvedBy: "dev" }];
+      const { posted: held } = await run(h, 2);
+      expect(held).toMatchObject({ event: "REQUEST_CHANGES" });
+      expect(h.findings.rows).toMatchObject([{ status: "open" }]);
+      await fixLock();
+      const { manifest, posted } = await run(h, 3, [], gone);
+      expect(manifest.recheck?.targets).toMatchObject([{ findingId: "f0", lockfiles: [LOCK] }]);
+      expect(h.findings.rows).toMatchObject([{ status: "fixed" }]);
+      expect(posted).toMatchObject({ event: "APPROVE" });
+    });
+
+    it("keeps it open when the recheck gives no verdict", async () => {
+      const { h } = rechecking();
+      await run(h, 1, [noChecksum()]);
+      await fixLock();
+      const { posted } = await run(h, 2);
+      expect(h.findings.rows).toMatchObject([{ status: "open" }]);
+      expect(posted).toMatchObject({ event: "REQUEST_CHANGES" });
+    });
+
+    it("closes one on a package in another folder than the lockfile", async () => {
+      const { h } = rechecking();
+      await run(h, 1, [noChecksum({ path: NESTED })]);
+      expect(h.findings.rows).toMatchObject([{ path: NESTED, status: "open" }]);
+      await fixLock();
+      const { posted } = await run(h, 2, [], gone);
+      expect(h.findings.rows).toMatchObject([{ status: "fixed" }]);
+      expect(posted).toMatchObject({ event: "APPROVE" });
+    });
+
+    it("closes one already stuck on a full review, with no new push", async () => {
+      const { h } = rechecking();
+      await run(h, 1, [noChecksum({ path: NESTED })]);
+      await fixLock();
+      await run(h, 2, [], still);
+      expect(h.findings.rows).toMatchObject([{ status: "open" }]);
+      const third = await run(h, 3, [], gone, FULL_REVIEW);
+      expect(third.manifest.recheck).toMatchObject({ mode: "full" });
+      expect(promptOf(h, third)).toContain('+      "integrity": "sha512-abc"');
+      expect(h.findings.rows).toMatchObject([{ status: "fixed" }]);
+      expect(third.posted).toMatchObject({ event: "APPROVE" });
+    });
+
+    it("closes one already stuck once it's marked fixed, with no new push", async () => {
+      const { h } = rechecking();
+      await run(h, 1, [noChecksum({ path: NESTED })]);
+      await fixLock();
+      await run(h, 2, [], still);
+      const row = h.findings.rows[0];
+      if (row === undefined) throw new Error("no finding");
+      row.fixClaimedAt = new Date().toISOString();
+      const asked: WorkflowJob = { ...JOB, requested: "review", actor: "dev", claimsOnly: true };
+      const third = await run(h, 3, [], gone, asked);
+      expect(third.prepared.batches).toHaveLength(1);
+      expect(promptOf(h, third)).toContain('+      "integrity": "sha512-abc"');
+      expect(row.status).toBe("fixed");
+      expect(third.posted).toMatchObject({ event: "APPROVE" });
+    });
+
+    it("closes an outdated one on a push that changes only the lockfile", async () => {
+      const { h } = rechecking();
+      await run(h, 1, [noChecksum()]);
+      headSha = await commit(
+        { "package.json": manifestText("root").replace('"1.3.0"', '"^1.3.0"') },
+        "loosen the range",
+      );
+      await run(h, 2, [], still);
+      expect(h.findings.rows).toMatchObject([{ status: "outdated" }]);
+      await fixLock();
+      await run(h, 3, [], gone);
+      expect(h.findings.rows).toMatchObject([{ status: "fixed" }]);
+    });
+
+    it("never lets the lockfile clear a protected one", async () => {
+      const { h } = rechecking();
+      await run(h, 1, [noChecksum({ rule_category: "secrets" })]);
+      await fixLock();
+      const second = await run(h, 2, [], gone);
+      expect(promptOf(h, second)).toContain("## Finding F1");
+      expect(promptOf(h, second)).not.toContain("sha512-abc");
+      expect(h.findings.rows).toMatchObject([{ status: "open" }]);
+      expect(second.posted).toMatchObject({ event: "REQUEST_CHANGES" });
+    });
+
+    it.each(["real bytes", "a -diff attribute", "an outdated finding"])(
+      "neither picks nor counts a binary one, nor crowds out another finding's fix (%s)",
+      async (kind) => {
+        const generated = Object.fromEntries(
+          Array.from({ length: 30 }, (_, i) => [`src/g${i + 10}.generated.ts`, "before;\n"]),
+        );
+        const bytes = kind === "a -diff attribute" ? "" : "\0";
+        if (bytes === "") {
+          await git(work, "checkout", "--quiet", "main");
+          baseSha = await commit({ ".gitattributes": `${LOCK} -diff\n` }, "lockfiles as binary");
+          await git(work, "checkout", "--quiet", "feature");
+          await git(work, "rebase", "--quiet", "main");
+        }
+        headSha = await commit({ ...generated, [LOCK]: bytes + lockText(false) }, "regenerate");
+        const { h } = rechecking();
+        await run(h, 1, [noChecksum({ path: NESTED }), finding()]);
+        expect(h.findings.rows).toHaveLength(2);
+        if (kind === "an outdated finding") {
+          const ranged = manifestText("web").replace('"1.3.0"', '"^1.3.0"');
+          headSha = await commit({ [NESTED]: ranged }, "loosen the range");
+          await run(h, 2, [], still);
+          expect(h.findings.rows[0]).toMatchObject({ path: NESTED, status: "outdated" });
+        }
+        const large = "after;\n".repeat(600);
+        headSha = await commit(
+          {
+            ...Object.fromEntries(Object.keys(generated).map((path) => [path, large])),
+            [LOCK]: bytes + lockText(true),
+            "src/z.ts": "export const fix = 1;\n",
+          },
+          "fix in another file",
+        );
+        const second = await run(h, 3);
+        expect(second.manifest.recheck?.targets).toMatchObject([{ path: "src/total.ts" }]);
+        expect(promptOf(h, second)).toContain("diff --git a/src/z.ts");
+      },
+    );
+
+    it("still holds approval for the lockfile's own note once it's closed", async () => {
+      const { h } = rechecking();
+      await run(h, 1, [noChecksum()]);
+      await fixLock("packages.example.test");
+      const { posted } = await run(h, 2, [], gone);
+      expect(h.findings.rows).toMatchObject([{ status: "fixed" }]);
+      expect(posted).toMatchObject({ event: "COMMENT" });
     });
   });
 
