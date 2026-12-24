@@ -537,8 +537,7 @@ function capitalize(text: string): string {
 async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps): Promise<string> {
   const config = await loadConfig(deps);
   const stacks = deps.stacks(config.region);
-  // The coworker's stack depends on no other stack, so `cdk destroy --all` can reach it after the
-  // Data stack is gone. Its database must be unprotected (and, with --purge, switched) first, and
+  // `cdk destroy --all` deletes the coworker's stack with the others. Its database must be unprotected (and, with --purge, switched) first, and
   // that needs the stack in the app: one left from before `coworker.enabled` was turned off isn't.
   const coworker = await stacks.describe(STACK_NAMES.coworker);
   if (coworker !== undefined && !config.coworker.enabled) {

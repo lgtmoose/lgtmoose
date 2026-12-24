@@ -30,7 +30,8 @@ The stacks deploy in dependency order:
 2. Inside `Lgtmoose-Data`, **database migrations** run as a custom resource whenever a file in `packages/db/migrations` changed. They finish before any stack that reads the database is updated.
 3. `Lgtmoose-Api` (the gateway) and `Lgtmoose-Proxy` (the egress proxy).
 4. `Lgtmoose-Workflow`: the review state machine, the dispatcher, the conversation Lambda, the reconciler, the credential broker and the task definitions.
-5. Finally, `deploy` points the GitHub App's webhook at the gateway's URL.
+5. With the coworker on, `Lgtmoose-Coworker`, after every other stack. If it fails, the reviewer's stacks are already up to date, but `deploy` stops before the next step.
+6. Finally, `deploy` points the GitHub App's webhook at the gateway's URL.
 
 **A deploy can replace a NAT instance.** The `lean` profile's NAT and the coworker's are EC2 instances that start from Amazon's latest Amazon Linux 2023 image, looked up at each deploy. When Amazon has published a newer one, the deploy replaces the instance, and what sits behind it can't reach the internet until the new one has started and run its setup. Reviews and the coworker's answers can fail meanwhile, and their alarms can go off. Deploy outside busy hours. The `standard` profile's NAT gateways aren't affected.
 

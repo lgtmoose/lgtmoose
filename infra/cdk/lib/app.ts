@@ -393,6 +393,11 @@ export function buildApp(
         purge: isTrue(app.node.tryGetContext(PURGE_DATA)),
       })
     : undefined;
+  // It deploys last, so when it fails, the reviewer is already deployed (NIC-2349). This only orders
+  // the stacks: it adds no import.
+  for (const stack of [api, workflow, dashboard]) {
+    if (stack !== undefined) coworker?.addDependency(stack);
+  }
 
   return { app, meta, network, data, api, proxy, workflow, dashboard, coworker };
 }
