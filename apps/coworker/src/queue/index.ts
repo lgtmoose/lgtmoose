@@ -3,6 +3,7 @@ export { MIGRATIONS_FOLDER, runMigrations } from "./migrate.js";
 export {
   isRunJob,
   plan,
+  type MayReplace,
   type RunJob,
   type DropReason,
   type InterruptReason,

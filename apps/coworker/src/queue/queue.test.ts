@@ -44,6 +44,26 @@ describe("dedupeKeys", () => {
   });
 });
 
+describe("a follow-up that may not replace the running turn (NIC-2322)", () => {
+  it("waits for it to end, and then starts", () => {
+    const refuse = (job: RunJob) => job.channelId !== "C1";
+    const followUp = [q("b", turn("m2", 2))];
+    expect(plan(followUp, [run(turn("m1", 1))], limits, refuse)).toEqual([
+      { kind: "wait", id: "b" },
+    ]);
+    expect(plan(followUp, [], limits, refuse)).toEqual([{ kind: "start", id: "b" }]);
+    // A stop still stops it, and a follow-up elsewhere still replaces.
+    expect(plan([q("s", stop("m1", 3))], [run(turn("m1", 1))], limits, refuse)[0]).toMatchObject({
+      kind: "interrupt",
+      reason: "stop-pressed",
+    });
+    const elsewhere = { channelId: "C2" };
+    expect(
+      plan([q("b", turn("m2", 2, elsewhere))], [run(turn("m1", 1, elsewhere))], limits, refuse),
+    ).toMatchObject([{ kind: "interrupt" }, { kind: "start", id: "b" }]);
+  });
+});
+
 describe("dedupe and plan together", () => {
   it("lets the asker stop a turn after someone else's stop was dropped", () => {
     const seen = new Set<string>();

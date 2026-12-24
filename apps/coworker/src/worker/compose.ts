@@ -55,6 +55,7 @@ import {
 } from "../identity/index.js";
 import type { Pricing, TurnCaps } from "../loop/index.js";
 import {
+  readMonthSpend,
   createClient,
   createModel,
   createSpendBudget,
@@ -75,7 +76,13 @@ import { createChannelPauses, createPauseSwitch, createWritesSwitch } from "../p
 import { createDecide } from "../policy/index.js";
 import { createPrivacyNotice } from "../privacy/index.js";
 import { createThreadOutcomePost, noticeReply, tellAskerThenThread } from "../reply/index.js";
-import { createTurnQueue, type QueueOptions, type RunJob, type TurnQueue } from "../queue/index.js";
+import {
+  createTurnQueue,
+  type MayReplace,
+  type QueueOptions,
+  type RunJob,
+  type TurnQueue,
+} from "../queue/index.js";
 import {
   CRASHED_NOTICE,
   type ChatPoster,
@@ -445,6 +452,28 @@ export function composeWorker(
     });
 
   const queue = createTurnQueue(pool, settings.queue);
+  /**
+   * Which follow-ups may stop their asker's running turn (NIC-2322): none while the kill switch is
+   * on, in a channel the coworker is off or paused in, or when the month's cap has no room for one
+   * more turn beside the running one. Those wait, so the running answer finishes. When this can't
+   * be read, a follow-up replaces the running turn as usual.
+   */
+  const mayReplace = async (): Promise<MayReplace> => {
+    try {
+      const [paused, off, spentUsd] = await Promise.all([
+        pause.state(),
+        channelPauses.offIn(),
+        readMonthSpend(pool),
+      ]);
+      const room = spentUsd + settings.caps.maxCostUsd <= settings.monthlyCapUsd;
+      return (job) => paused === undefined && room && !off.has(job.channelId);
+    } catch (error) {
+      console.warn("coworker: couldn't read whether a follow-up may replace a running turn", {
+        message: error instanceof Error ? error.message : String(error),
+      });
+      return () => true;
+    }
+  };
   const metrics = overrides.metrics;
   /** What earlier looks for turns still send or read; it never rejects. */
   let pending: Promise<unknown> = Promise.resolve();
@@ -452,7 +481,7 @@ export function composeWorker(
     leases: {
       // Each time the worker looks for turns, it writes how many wait and for how long (NIC-1669).
       schedule: async () => {
-        const result = await queue.schedule();
+        const result = await queue.schedule(await mayReplace());
         pending = Promise.all([
           pending,
           metrics === undefined ? undefined : writeQueueDepth(queue, metrics),
