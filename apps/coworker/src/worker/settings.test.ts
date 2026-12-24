@@ -117,12 +117,15 @@ describe("readWorkerSettings", () => {
     logged.mockRestore();
   });
 
-  it("names slack.botUserId when it holds another kind of id (NIC-2339)", () => {
+  it("logs slack.botUserId by name when it holds another kind of id, and starts (NIC-2339)", () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    read();
+    expect(logged).not.toHaveBeenCalled();
     for (const botUserId of ["B0123ABC", "A0123ABC"]) {
-      expect(() => read(config, { ...secret, slack: { ...secret.slack, botUserId } })).toThrow(
-        "the coworker's chat secret is invalid at: slack.botUserId",
-      );
+      read(config, { ...secret, slack: { ...secret.slack, botUserId } });
+      expect(logged).toHaveBeenLastCalledWith(expect.stringContaining("slack.botUserId"));
     }
+    logged.mockRestore();
   });
 
   it("says which source has allowed writes and no write token (NIC-2339)", () => {

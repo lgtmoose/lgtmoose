@@ -98,7 +98,7 @@ import {
   type RoutineWebhooks,
 } from "./routines/index.js";
 import { createTurnQueue } from "./queue/index.js";
-import { BotUserIdSchema, TURN_QUEUE_OPTIONS } from "./worker/index.js";
+import { logWrongBotUserId, TURN_QUEUE_OPTIONS } from "./worker/index.js";
 
 /** The paths Slack calls, as the stack routes them (`coworker-stack.ts`). */
 export const CHAT_ROUTES = {
@@ -499,12 +499,7 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
     ),
   );
   const botUserId = readBotUserId(chatValue);
-  // Kept, since listing and removing people and revoking a leaver's sign-ins work without it.
-  if (botUserId !== undefined && !BotUserIdSchema.safeParse(botUserId).success) {
-    console.error(
-      "coworker: the chat secret's slack.botUserId isn't a Slack user id (U…), so adding people and connecting sources fail",
-    );
-  }
+  if (botUserId !== undefined) logWrongBotUserId(botUserId);
   const canConnect =
     client !== undefined &&
     botToken !== undefined &&

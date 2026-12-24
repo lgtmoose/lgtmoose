@@ -7,8 +7,8 @@ export {
   type WorkerSettings,
 } from "./compose.js";
 export {
-  BotUserIdSchema,
   ChatSecretSchema,
+  logWrongBotUserId,
   readWorkerSettings,
   SYSTEM_PROMPT,
   TURN_QUEUE_OPTIONS,

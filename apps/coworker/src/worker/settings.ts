@@ -6,8 +6,16 @@ import type { ModelProvider } from "../model/index.js";
 import type { PersonalSourceConfig, TeamSourceConfig } from "../gateway/index.js";
 import type { WorkerSettings } from "./compose.js";
 
-/** A Slack user id. With another id here, the coworker can't tell its workspace or its messages. */
-export const BotUserIdSchema = z.string().regex(/^[UW][A-Z0-9]+$/);
+/**
+ * Logs a `slack.botUserId` that isn't a Slack user id, such as the bot id (NIC-2339). It isn't
+ * refused, so what doesn't need it goes on: migrations, pruning, removing people, revoking sign-ins.
+ */
+export function logWrongBotUserId(botUserId: string): void {
+  if (/^[UW][A-Z0-9]+$/.test(botUserId)) return;
+  console.error(
+    "coworker: the chat secret's slack.botUserId isn't a Slack user id (U…), so questions, adding people and connecting sources fail",
+  );
+}
 
 /**
  * The coworker's chat secret (NIC-1490), as JSON: the chat app's tokens, the team's Anthropic API
@@ -18,7 +26,7 @@ export const ChatSecretSchema = z.object({
   slack: z.object({
     botToken: z.string().min(1),
     /** The coworker's own bot user id, from the app's install: not its bot id (`B…`) or app id. */
-    botUserId: BotUserIdSchema,
+    botUserId: z.string().min(1),
   }),
   anthropicApiKey: z.string().min(1).optional(),
   sources: z.record(z.string(), z.string().min(1)).default({}),
@@ -114,6 +122,7 @@ export function readWorkerSettings(
     );
   }
   const secret = parsedSecret.data;
+  logWrongBotUserId(secret.slack.botUserId);
   const model = config.model;
   if (model === undefined) throw new Error("the coworker's config has no model");
 
