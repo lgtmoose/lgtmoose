@@ -68,6 +68,7 @@ import { METRIC_NAMES, type MetricSink } from "../metrics/index.js";
 import {
   createRoutineStore,
   createRoutineThreadReader,
+  CHANNEL_SHARED_REASON,
   CREATOR_REFUSED_REASON,
   routineRequest,
   routineThreadStart,
@@ -641,8 +642,9 @@ async function tellCrashed(poster: ChatPoster, job: RunJob, leftover: Leftover):
 
 /**
  * Pauses a routine whose run refused its creator, as an asker or as a guest or an account not in
- * the workspace (NIC-2168), so it doesn't post the refusal at every due time (NIC-1962). A refusal
- * about the channel isn't about the creator, so it pauses nothing. The refusal is already in the run's thread; an admin sees the reason
+ * the workspace (NIC-2168), or its channel, as shared with another workspace (NIC-2348), so it
+ * doesn't post the refusal at every due time (NIC-1962). An admin turns the coworker on or allows it
+ * in a channel, so a refusal for that pauses nothing. The refusal is already in the run's thread; an admin sees the reason
  * in `/coworker routine list`. A pause that fails is logged. Any other job or result is left alone.
  */
 export async function pauseRefusedRoutine(
@@ -650,16 +652,19 @@ export async function pauseRefusedRoutine(
   result: TurnResult,
   store: Pick<RoutineStore, "pause">,
 ): Promise<void> {
-  const refused =
-    result.kind === "refused-asker" ||
-    (result.kind === "refused-admission" &&
-      (result.reason === "guest" || result.reason === "other-workspace"));
-  if (job.kind !== "routine" || !refused) return;
+  if (job.kind !== "routine") return;
+  const refused = result.kind === "refused-admission" ? result.reason : undefined;
+  let reason: string;
+  if (result.kind === "refused-asker" || refused === "guest" || refused === "other-workspace") {
+    reason = CREATOR_REFUSED_REASON;
+  } else if (refused === "shared-channel") {
+    reason = CHANNEL_SHARED_REASON;
+  } else return;
   try {
-    await store.pause(Number(job.routineId), CREATOR_REFUSED_REASON);
+    await store.pause(Number(job.routineId), reason);
   } catch (error) {
     console.error(
-      "coworker: couldn't pause a routine whose creator was refused",
+      "coworker: couldn't pause a routine whose run was refused",
       error instanceof Error ? error.message : String(error),
     );
   }

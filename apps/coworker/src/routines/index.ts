@@ -32,6 +32,7 @@ export {
 export { isTimeZone, nextRun, parseSchedule, type Schedule } from "./schedule.js";
 export {
   CHANNEL_GONE_REASON,
+  CHANNEL_SHARED_REASON,
   createRoutineStore,
   CREATOR_DEACTIVATED_REASON,
   CREATOR_REFUSED_REASON,
