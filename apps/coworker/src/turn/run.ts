@@ -575,7 +575,7 @@ async function answer(
   /** The asker's DM holds the reply's first part, and the thread says so (NIC-2167). */
   let dmBegun = false;
   try {
-    const notice = statusNotice(outcome.status);
+    const notice = statusNotice(outcome);
     const text = [notice === undefined ? outcome.text : closeCode(outcome.text), notice]
       .filter((part) => part !== undefined && part !== "")
       .join("\n\n");
@@ -593,7 +593,7 @@ async function answer(
     });
   } catch (error) {
     // Why the turn stopped was at the end of the reply, so it is said again.
-    const why = statusNotice(outcome.status);
+    const why = statusNotice(outcome);
     const lost = why === undefined ? REST_LOST_NOTICE : `${REST_LOST_NOTICE}\n\n${why}`;
     if (dmBegun || begun !== undefined) logFailure("deliver", error);
     if (dmBegun) {
@@ -612,10 +612,13 @@ async function answer(
         await deps.poster.post(where, noticeReply(lost));
       } catch {
         // Slack limits new posts apart from updates, so the first part says it when it has room
-        // (NIC-2153).
+        // (NIC-2153), with as much of why the turn stopped as fits.
         console.warn("coworker: couldn't post that part of an answer may be missing");
-        const text = `${begun.text}\n\n${lost}`;
-        if (text.length <= MAX_REPLY_CHARS) {
+        const reasons = why === undefined ? [] : why.split("\n\n");
+        const text = [reasons, reasons.slice(-1), reasons.slice(0, 1), []]
+          .map((shown) => [begun?.text ?? "", REST_LOST_NOTICE, ...shown].join("\n\n"))
+          .find((full) => full.length <= MAX_REPLY_CHARS);
+        if (text !== undefined) {
           const first = wrap(text, { ...context, audience }, "thread-reply");
           await deps.poster.update(job.channelId, workingId, first).catch(() => undefined);
         }
