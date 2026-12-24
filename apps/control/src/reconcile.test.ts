@@ -1488,6 +1488,22 @@ describe("a missed base change (NIC-2363)", () => {
     expect(new Set(sent.map(({ job }) => job.deliveryId)).size).toBe(1);
   });
 
+  it("gives a second base change, and another review, a delivery ID of its own", async () => {
+    const idOf = async (runId: string, mergeBase: string) => {
+      const { deps, sent } = moved({ [WAS]: WAS, [NOW]: mergeBase, forward: FORK });
+      deps.store.baseBefore = async () => ({ runId, baseSha: WAS });
+      await reconcile(deps);
+      expect(sent).toHaveLength(1);
+      return sent[0]?.job.deliveryId;
+    };
+    const ids = [
+      await idOf("run-1", FORK),
+      await idOf("run-1", "4".repeat(40)),
+      await idOf("run-2", FORK),
+    ];
+    expect(new Set(ids).size).toBe(3);
+  });
+
   it("queues nothing for a push to the base, even one that holds the PR's commits", async () => {
     const pushed = moved({ [WAS]: WAS, [NOW]: FORK, forward: WAS });
     expect(await reconcile(pushed.deps)).toMatchObject({ missedBases: 0, errors: 0 });

@@ -166,7 +166,7 @@ It follows `on_push`, `auto_pause_after`, the review label, `wait_for_checks` an
 
 Not covered:
 
-- a paused PR: as with a push, nothing starts, and the commit's earlier result stays, a passing check included. `@lgtmoose resume` starts nothing for it either: comment `@lgtmoose full review` to have it reviewed;
+- a paused PR: as with a push, nothing starts, and the commit's earlier result stays, a passing check included. `@lgtmoose resume` starts nothing by itself. The reconciler's next run reviews it, as after a missed webhook and with the same two exceptions (below), and so does `@lgtmoose review`;
 - a PR labelled `skip-lgtmoose` when its base changed: taking the label off starts nothing by itself. The reconciler's next run reviews it, as after a missed webhook and with the same two exceptions (below), and so does `@lgtmoose review`;
 - adding the review label once a changed diff waits for its trigger: on a commit that was reviewed, it starts nothing. Comment `@lgtmoose review`;
 - with the priority queue, a run that fails before it's recorded, even on an unchanged diff: the check stays not passing until the next push or `@lgtmoose full review`. After a job other than a base change's, a queued run that finds the diff the same also brings the earlier result back;
