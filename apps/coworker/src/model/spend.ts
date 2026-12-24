@@ -73,12 +73,17 @@ export interface SpendReport {
   readonly asOf: Date;
   /** What finished turns cost. */
   readonly settledUsd: number;
-  /** What turns still running hold, at their full reservation. */
+  /**
+   * What unfinished turns hold, at their full reservation: running ones, and crashed ones, which
+   * hold it until the month ends (NIC-2267).
+   */
   readonly openUsd: number;
-  /** Turns started this month, finished or not. */
+  /** Turns started this month, finished or not. A turn tried again counts each time. */
   readonly turns: number;
   /** The channels that spent the most, settled and open together, most first. */
   readonly topChannels: readonly ChannelSpend[];
+  /** What turns in DMs spent, which `topChannels` leaves out (NIC-2265). */
+  readonly dmUsd: number;
   /** The people whose turns spent the most, most first. Turns from before NIC-1633 have nobody. */
   readonly topPeople: readonly PersonSpend[];
 }
@@ -296,6 +301,7 @@ export function createSpendBudget(pool: pg.Pool, options: SpendOptions) {
         as_of: Date;
         settled: number | null;
         open: number | null;
+        dms: number | null;
         turns: string;
         channels: { workspace_id: string; channel_id: string; cost_usd: number }[];
         people: { workspace_id: string; user_id: string; cost_usd: number }[];
@@ -304,7 +310,7 @@ export function createSpendBudget(pool: pg.Pool, options: SpendOptions) {
            channels as (
              select workspace_id, channel_id,
                sum(coalesce(cost_usd, reserved_usd))::double precision as cost_usd
-             from month group by workspace_id, channel_id
+             from month where channel_id not like 'D%' group by workspace_id, channel_id
              order by cost_usd desc, channel_id limit $1),
            people as (
              select workspace_id, user_id,
@@ -315,6 +321,9 @@ export function createSpendBudget(pool: pg.Pool, options: SpendOptions) {
            (select sum(cost_usd)::double precision from month) as settled,
            (select sum(case when cost_usd is null then reserved_usd end)::double precision
               from month) as open,
+           -- Slack starts a DM's id with D.
+           (select sum(coalesce(cost_usd, reserved_usd))::double precision
+              from month where channel_id like 'D%') as dms,
            (select count(*) from month) as turns,
            (select coalesce(json_agg(c order by c.cost_usd desc, c.channel_id), '[]')
               from channels c) as channels,
@@ -335,6 +344,7 @@ export function createSpendBudget(pool: pg.Pool, options: SpendOptions) {
           channelId: r.channel_id,
           costUsd: r.cost_usd,
         })),
+        dmUsd: row.dms ?? 0,
         topPeople: row.people.map((r) => ({
           workspaceId: r.workspace_id,
           userId: r.user_id,

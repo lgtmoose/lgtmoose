@@ -29,7 +29,7 @@ describe("spendCsv (NIC-1635)", () => {
       [
         SPEND_CSV_HEADER.join(","),
         "2026-12-11T09:30:00.000Z,T1,C1,U1,1,0.25,settled",
-        "2026-12-11T09:30:00.000Z,T1,C2,,2,,running",
+        "2026-12-11T09:30:00.000Z,T1,C2,,2,,unfinished",
         "",
       ].join("\r\n"),
     );

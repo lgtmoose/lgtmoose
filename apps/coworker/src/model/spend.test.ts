@@ -111,6 +111,7 @@ describe("createSpendBudget's report (NIC-1644)", () => {
       openUsd: 0,
       turns: 3,
       topChannels: [{ workspaceId: "T1", channelId: "C1", costUsd: 1.5 }],
+      dmUsd: 0,
       topPeople: [],
     });
   });
