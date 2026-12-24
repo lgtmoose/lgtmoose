@@ -178,6 +178,8 @@ export interface ComposedWorker {
    * crashed turns whose lease has run out (`startable`), and 1 when approved writes wait (NIC-2130).
    */
   readonly startableWork: () => Promise<number>;
+  /** Resolves once what earlier looks for turns still send is out (NIC-2321). */
+  readonly settled: () => Promise<void>;
   /**
    * Runs the approved writes waiting to run, while `remainingMs` leaves time for one more
    * (`runApprovedActions`, NIC-1899), and returns how many it ran. `wakeAgain` sends a fresh
@@ -554,6 +556,9 @@ export function composeWorker(
       return turns + (writes ? 1 : 0);
     },
     approvedActions,
+    settled: async () => {
+      await pending;
+    },
   };
 }
 
