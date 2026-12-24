@@ -52,6 +52,8 @@ function deps(
     followUps?: boolean;
     /** The follow-ups channel was seen private before and is public now (NIC-1996). */
     madePublic?: boolean;
+    /** Turns a worker could start or recover. */
+    startable?: number;
     /** Header posts Slack rate-limits before one goes through. */
     rateLimited?: number;
   } = {},
@@ -71,6 +73,9 @@ function deps(
     if (text.includes("as stalled")) {
       if (options.stalled === "unreadable") throw new Error("db down");
       return { rows: [{ stalled: options.stalled === true }], rowCount: 1 };
+    }
+    if (text.includes("as startable")) {
+      return { rows: [{ startable: String(options.startable ?? 0) }], rowCount: 1 };
     }
     if (text.includes("routine_id = $1")) {
       return { rows: [{ period: "2027-01", spent: options.spentUsd ?? null }], rowCount: 1 };
@@ -279,12 +284,18 @@ describe("the routine scheduler Lambda (NIC-1961)", () => {
     expect(d.wakes()).toBe(1);
   });
 
+  it("wakes a worker for a turn left waiting, as after its worker crashed (NIC-2248)", async () => {
+    const d = deps({ due: false, startable: 1 });
+    await createRoutineHandler(d.deps)();
+    expect(d.wakes()).toBe(1);
+  });
+
   it("still runs the routines when the approved writes can't be checked (NIC-2067)", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const d = deps({ stalled: "unreadable" });
     await expect(createRoutineHandler(d.deps)()).resolves.toMatchObject({ started: 1 });
     expect(error).toHaveBeenCalledWith(
-      "coworker: couldn't check for stalled approved writes",
+      "coworker: couldn't check for work left waiting",
       expect.anything(),
     );
     error.mockRestore();

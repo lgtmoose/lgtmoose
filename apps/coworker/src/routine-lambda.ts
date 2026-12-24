@@ -64,8 +64,8 @@ export interface RoutineDeps extends DeployedDeps {
  * the kill switch and channel switches, Slack for the headers, and the turn queue. It reads the
  * database and chat secrets before it claims anything, so a secret it can't read or use throws
  * and claims nothing; the next minute's run tries again. A routine already claimed isn't run
- * twice. Before the routines, it wakes a worker when an approved write has stalled (NIC-2067,
- * `wakeForStalledActions`). A pass in which any run couldn't start throws after the others have started, so the
+ * twice. Before the routines, it wakes a worker when a turn or an approved write is left waiting
+ * (NIC-2067, NIC-2248, `wakeForLeftWork`). A pass in which any run couldn't start throws after the others have started, so the
  * function's error alarm fires. After the routines, it sends ambient follow-ups (NIC-1982,
  * `sendFollowUps`); one that fails is logged and never fails the pass. Each run opens and closes its own pool.
  */
@@ -101,7 +101,7 @@ export function createRoutineHandler(deps: RoutineDeps) {
       // Whether a turn's largest cost no longer fits under the month's cap, so it would be refused.
       const monthSpent = async () =>
         (await readMonthSpend(pool)) + config.caps.maxCostUsd > config.monthlyCapUsd;
-      await wakeForStalledActions(pool, deps);
+      await wakeForLeftWork(pool, queue, deps);
       const result = await startDueRoutines({
         store: createRoutineStore(pool),
         spend: (routineId) => readRoutineSpend(pool, routineId),
@@ -188,15 +188,28 @@ export function createRoutineHandler(deps: RoutineDeps) {
 }
 
 /**
- * Wakes a worker when an approved write waits and nothing else would run it (NIC-2067): the worker
- * that had claimed the write before it died. A failure is logged and the next minute's pass tries
- * again, so it never keeps the routines from running.
+ * Wakes a worker when there is work and maybe nothing else would start it:
+ * - An approved write whose worker died after it claimed it (NIC-2067).
+ * - A turn a worker could start or recover (`startable`, NIC-2248). On AWS a turn whose worker
+ *   died on every try has no wake-up left, and its person is told only once a worker looks; one
+ *   that failed before its first message would wait for the queue to deliver its wake-up again.
+ *
+ * A worker woken for nothing finds nothing and ends. A failure is logged and the next minute's pass
+ * tries again, so it never keeps the routines from running.
  */
-async function wakeForStalledActions(pool: pg.Pool, deps: RoutineDeps): Promise<void> {
+async function wakeForLeftWork(
+  pool: pg.Pool,
+  queue: Pick<ReturnType<typeof createTurnQueue>, "startable">,
+  deps: RoutineDeps,
+): Promise<void> {
   try {
-    if (await createActionRuns(pool).stalled(deps.now())) await deps.wake();
+    const [stalled, startable] = await Promise.all([
+      createActionRuns(pool).stalled(deps.now()),
+      queue.startable(),
+    ]);
+    if (stalled || startable > 0) await deps.wake();
   } catch (error) {
-    console.error("coworker: couldn't check for stalled approved writes", errorText(error));
+    console.error("coworker: couldn't check for work left waiting", errorText(error));
   }
 }
 
