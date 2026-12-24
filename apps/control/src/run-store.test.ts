@@ -13,6 +13,7 @@ import {
   reviewRuns,
 } from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
+import { batchOutputSchema } from "@lgtmoose/pipeline";
 import { eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
@@ -1454,6 +1455,43 @@ describe("drizzleFindingStore", () => {
       });
       expect((await loaded(covered.runId)).reviewLive).toBe(true);
     });
+  });
+
+  it("takes a batch output's text, which Postgres would refuse as the model wrote it (NIC-2374)", async () => {
+    const run = await start("arn:exec:findings:nul", 45);
+    const save = (...raised: Finding[]) =>
+      findingStore.saveFindings(
+        run.pullRequestId,
+        run.runId,
+        sha("1"),
+        raised.map((entry) => ({
+          finding: entry,
+          fingerprint: "fp1:nul",
+          alsoAt: [{ path: entry.path, line: 9, side: "RIGHT" as const, severity: entry.severity }],
+        })),
+      );
+    // A NUL is refused in `text`, and a lone surrogate in `jsonb` (the other places).
+    const nul = { ...finding("A \u0000 in the title"), body: "A \u0000 in the body" };
+    const surrogate = { ...finding("Cut"), path: "src/\ud83d.ts" };
+    await expect(save(nul)).rejects.toThrow();
+    await expect(save(surrogate)).rejects.toThrow();
+
+    const stored = async (written: Finding) => {
+      const { findings: parsed = [] } = batchOutputSchema.parse({
+        version: 1,
+        index: 0,
+        findings: [written],
+        transcriptKeys: [],
+      });
+      await save(...parsed);
+      return findingStore.trackedFindings(run.pullRequestId);
+    };
+    expect(await stored(nul)).toMatchObject([
+      { title: "A \ufffd in the title", body: "A \ufffd in the body" },
+    ]);
+    expect(await stored(surrogate)).toMatchObject([
+      { path: "src/\ufffd.ts", alsoAt: [{ path: "src/\ufffd.ts" }] },
+    ]);
   });
 
   it("keeps a finding's base-side name, unless a new one is given", async () => {
