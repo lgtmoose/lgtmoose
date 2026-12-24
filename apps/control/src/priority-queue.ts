@@ -534,7 +534,8 @@ export function drizzlePriorityQueuePort(
         const atLimit = others && (await personAtDailyLimit(db, asker));
         if (atLimit && job.claimsOnly !== true) held.push({ id, job });
         else {
-          // Its commit was reviewed, so it stays queued for that, and nothing takes the command on.
+          // Someone else's job doesn't take the command on: one for another commit cancels the entry,
+          // one for its own, which was reviewed, leaves it queued.
           if (atLimit) delete job.requested;
           jobs.push(job);
           if (job.kind === "pr_checks") checks.push({ id, job });
