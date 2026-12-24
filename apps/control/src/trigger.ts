@@ -139,8 +139,10 @@ export function reviewGate(
   // A push or open by a bot in the deployment's `autoReviewBots` counts like anyone's; any other
   // bot's never got here.
   const push = job.kind === "pr_updated";
+  // Marking ready too, or a PR pushed to as a draft and marked ready again would never pause
+  // (NIC-2277). Opening and reopening don't wait.
   const pausedAfter =
-    push &&
+    (push || job.kind === "pr_ready") &&
     settings.auto_pause_after !== undefined &&
     automaticReviews >= settings.auto_pause_after;
   if (pausedAfter) {
