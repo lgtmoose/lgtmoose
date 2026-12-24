@@ -126,7 +126,7 @@ function readApprovalClick(body: z.infer<typeof BlockActions>): SlackInteraction
   };
 }
 
-/** A write's id, as `doneCard` writes it. */
+/** A write's id, as `resultCard` writes it. */
 const UNDO_VALUE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 function readUndoClick(body: z.infer<typeof BlockActions>): SlackInteractionAction | undefined {

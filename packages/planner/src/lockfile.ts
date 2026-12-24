@@ -351,6 +351,14 @@ export function lockfileNotes(file: FileDiff, options: LockfileNoteOptions = {})
   return [...hostNotes, ...plainNotes, ...repoNotes, ...checksumNotes];
 }
 
+/**
+ * Whether a note is one `registries` can clear: an unknown host, in a form the setting accepts.
+ * The other notes (no TLS, a changed owner or checksum, a binary lockfile) stay whatever it lists.
+ */
+export function clearedByRegistries(note: string): boolean {
+  return / from [a-z0-9-]+(?:\.[a-z0-9-]+)+, not a known registry \(/.test(note);
+}
+
 /** The note for a binary lockfile, which can't be scanned. */
 export const BINARY_LOCKFILE_NOTE =
   "binary lockfile changed and can't be checked for swapped dependencies; consider the text lockfile (bun.lock for Bun)";

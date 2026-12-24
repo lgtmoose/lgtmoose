@@ -181,6 +181,8 @@ export interface ReconcileEnv {
   allowedOrgs: string[];
   /** Multi-tenant Cloud mode (`MULTI_TENANT=true`). */
   multiTenant?: boolean;
+  /** `AUTO_REVIEW_BOTS`: the deploy config's `autoReviewBots`, comma-separated. */
+  autoReviewBots?: string[];
   /** `ARTIFACT_BUCKET`: where the feedback report goes. Without it, none is written. */
   artifactBucket?: string;
   /** Optional KMS key ID/ARN for tenant-scoped artifact encryption context (`ARTIFACT_KMS_KEY_ID`). */
@@ -217,9 +219,11 @@ export function readReconcileEnv(env: Env): ReconcileEnv | { missing: string[] }
   if (!multiTenant && allowedOrgs.length === 0) return { missing: ["ALLOWED_ORGS"] };
   const artifactBucket = env.ARTIFACT_BUCKET?.trim();
   const artifactKmsKeyId = env.ARTIFACT_KMS_KEY_ID?.trim();
+  const autoReviewBots = (env.AUTO_REVIEW_BOTS ?? "").split(",").filter((bot) => bot !== "");
   return {
     ...read,
     allowedOrgs,
+    ...(autoReviewBots.length === 0 ? {} : { autoReviewBots }),
     ...(multiTenant ? { multiTenant: true } : {}),
     ...(artifactBucket ? { artifactBucket } : {}),
     ...(artifactKmsKeyId ? { artifactKmsKeyId } : {}),

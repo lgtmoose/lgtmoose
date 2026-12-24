@@ -117,6 +117,7 @@ services:
       DATABASE_URL: postgres://lgtmoose_gateway:${GATEWAY_DB_PASSWORD}@postgres:5432/lgtmoose
       GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:?set GITHUB_WEBHOOK_SECRET in .env}
       ALLOWED_ORGS: ${ALLOWED_ORGS:?set ALLOWED_ORGS in .env}
+      AUTO_REVIEW_BOTS: ${AUTO_REVIEW_BOTS:-}
       # 1 behind one reverse proxy or tunnel, 0 when GATEWAY_PORT is reached directly.
       TRUST_PROXY_HOPS: ${TRUST_PROXY_HOPS:-0}
     ports:

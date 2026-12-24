@@ -76,6 +76,23 @@ export function isBotUser(user: {
   return isBotLogin(user.login);
 }
 
+/** A GitHub App's bot login. No person's login can have a bracket. */
+export const BOT_LOGIN = /^[A-Za-z0-9][A-Za-z0-9-]*\[bot\]$/;
+
+/** Whether a login has LGTMoose's name, as its own App's and a second install's do by default. */
+export function isLgtmooseLogin(login: string): boolean {
+  return login.toLowerCase().includes("lgtmoose");
+}
+
+/**
+ * Whether the deploy config's `autoReviewBots` has the bot `login`: the exact login, ignoring
+ * case, as `review.trusted_bots` matches. Never LGTMoose's own, whatever the list says.
+ */
+export function isAutoReviewBot(bots: readonly string[] | undefined, login: string): boolean {
+  if (bots === undefined || isLgtmooseLogin(login)) return false;
+  return bots.some((bot) => bot.toLowerCase() === login.toLowerCase());
+}
+
 /** Returns the UTC billing month key (`YYYY-MM`) for `at` (defaults to now). */
 export function getBillingPeriodKey(at: Date = new Date()): string {
   const ms = at.getTime();

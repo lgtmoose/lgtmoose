@@ -37,6 +37,7 @@ function reader(
       retry,
       maxMessages: 50,
       maxMessageChars: 40,
+      maxQuestionChars: 60,
       ...(threadStart === undefined ? {} : { threadStart }),
     }),
   };
@@ -79,7 +80,7 @@ describe("createSlackThreadReader", () => {
       {
         messages: [
           { ts: "100.000100", user: "UBOT", text: "Morning digest" },
-          { ts: "100.000500", user: "U1", text: "x".repeat(50) },
+          { ts: "100.000500", user: "U1", text: `${"x".repeat(50)}Why did it fail?` },
         ],
       },
     ]);
@@ -87,7 +88,10 @@ describe("createSlackThreadReader", () => {
     await expect(read.read(job)).resolves.toEqual([
       { role: "user", content: "[You wrote the first message in this thread.]" },
       { role: "assistant", content: "Morning digest" },
-      { role: "user", content: `<@U1>: ${"x".repeat(40)}\n[cut: the message was longer]` },
+      {
+        role: "user",
+        content: `<@U1>: ${"x".repeat(30)}\n[cut: the middle of this message is left out]\n${"x".repeat(14)}Why did it fail?`,
+      },
     ]);
   });
 
@@ -135,12 +139,13 @@ describe("createSlackThreadReader", () => {
   });
 
   it("leaves no half emoji where it cuts a long message (NIC-2064)", async () => {
-    const text = `${"x".repeat(39)}🎉${"x".repeat(9)}`;
+    // Both cuts fall inside an emoji.
+    const text = `${"x".repeat(29)}🎉${"x".repeat(9)}🎉${"x".repeat(29)}`;
     const { read } = reader([{ messages: [{ ts: "100.000500", user: "U1", text }] }]);
 
     const [message] = await read.read(job);
     const content = typeof message?.content === "string" ? message.content : "";
-    expect(content).toContain("[cut: the message was longer]");
+    expect(content).toContain("[cut: the middle of this message is left out]");
     expect(content.isWellFormed()).toBe(true);
   });
 
@@ -182,6 +187,7 @@ describe("createSlackThreadReader", () => {
       botUserId: "UBOT",
       maxMessages: 2,
       maxMessageChars: 40,
+      maxQuestionChars: 60,
     });
 
     await expect(read.read(job)).resolves.toEqual([

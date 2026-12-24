@@ -310,6 +310,7 @@ export { coworkerSchema, coworkerToolWarnings, type CoworkerConfig } from "./cow
 export {
   KNOWN_BOT_LOGINS,
   getBillingPeriodKey,
+  isAutoReviewBot,
   isBotLogin,
   isBotUser,
   normalizeContributorLogin,

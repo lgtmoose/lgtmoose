@@ -540,14 +540,16 @@ function ephemeral(text: string): SlackResponse {
 }
 
 /**
- * The reply to `/coworker spend`. Spend counts finished turns at their cost and running ones at
- * their reservation, as the cap does. With `breakdown`, it adds what running turns hold, the turn
+ * The reply to `/coworker spend`. Spend counts finished turns at their cost and others at
+ * their reservation, as the cap does. With `breakdown`, it adds what unfinished turns hold, the turn
  * count, the average a day, the month-end projection at that average, and the top channels and
  * people.
  *
+ * DMs are added up in one line, not listed as channels (NIC-2265).
+ *
  * With `final`, the report is of a month that has ended (NIC-1645): it says "final", and with
  * `breakdown` gives the turn count and the average a day over the whole month, with no projection
- * and no line on running turns.
+ * and no line on unfinished turns.
  */
 export function spendReportText(
   report: SpendReport,
@@ -564,14 +566,14 @@ export function spendReportText(
   if (!breakdown) return lines.join("\n");
 
   const { elapsedDays, daysInMonth } = monthProgress(report.period, report.asOf);
-  const turns = `${report.turns} ${report.turns === 1 ? "turn" : "turns"}`;
+  const turns = `${report.turns} ${report.turns === 1 ? "turn" : "turns"} (each try counts)`;
   if (final) {
     lines.push(`${turns}, about ${usd(usedUsd / daysInMonth)} a day.`);
   } else {
     const perDayUsd = usedUsd / Math.max(1, elapsedDays);
     const projectedUsd = perDayUsd * daysInMonth;
     if (report.openUsd > 0)
-      lines.push(`${usd(report.openUsd)} of it is held by turns still running.`);
+      lines.push(`${usd(report.openUsd)} of it is held by turns that are running or crashed.`);
     lines.push(
       `${turns}, about ${usd(perDayUsd)} a day. ` +
         `At that rate the month ends near ${usd(projectedUsd)}` +
@@ -584,6 +586,7 @@ export function spendReportText(
       lines.push(`• <#${channel.channelId}> ${usd(channel.costUsd)}`);
     }
   }
+  if (report.dmUsd > 0) lines.push(`*DMs, all together:* ${usd(report.dmUsd)}`);
   if (report.topPeople.length > 0) {
     lines.push("*Top people*");
     for (const person of report.topPeople) {

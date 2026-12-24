@@ -484,7 +484,8 @@ async function holdWrite(
   } else if ((await card) === false) {
     message = `Nothing was sent: the write ${tool} is held as action ${actionId}, but its approval card couldn't be sent to the asker now. Unless an earlier card reached them, it can't be approved yet. The same call with the same arguments tries to send it again.`;
   } else {
-    message = `Nothing was sent: the write ${tool} is held as action ${actionId}, and waits for the asker's approval.`;
+    const where = card === undefined ? "" : ", on a card sent to them by DM";
+    message = `Nothing was sent: the write ${tool} is held as action ${actionId}, and waits for the asker's approval${where}.`;
   }
   return { ok: false, error: { code: "held-for-approval", message, actionId } };
 }

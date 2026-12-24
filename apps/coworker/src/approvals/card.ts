@@ -1,5 +1,6 @@
 import type { PendingAction } from "../contracts/index.js";
-import type { ActionFailure } from "./runs.js";
+import type { ActionFailure, ActionOutcome } from "./runs.js";
+import type { UndoOffer } from "./undo.js";
 
 /** The `action_id` of a card's approve button. Its `value` is `<action id>:<revision>`. */
 export const APPROVE_ACTION_ID = "coworker_approve";
@@ -94,8 +95,9 @@ const FAILURE_TEXT: Record<ActionFailure, string> = {
   "not-allowed": "The write rule no longer lets you make this change, so nothing was sent.",
   paused: "The coworker was paused, so nothing was sent.",
   "writes-off": "An admin turned writes off, so nothing was sent.",
-  "check-failed": "I couldn't check the write rule again, so nothing was sent. You can ask again.",
+  "check-failed": "I couldn't check the write rule again, so nothing was sent. You can try again.",
   "no-write-token": "Its source has no write access set up, so nothing was sent.",
+  "not-connected": "I couldn't connect to its source, so nothing was sent. You can try again.",
   "source-failed":
     "The source answered with an error, or didn't answer in time. If it didn't answer, the change may have been made: check before you ask again.",
 };
@@ -121,21 +123,27 @@ export function decidedCard(
 }
 
 /**
- * The card for a write that ran (NIC-1912): `decidedCard(action, "done")`, and, when its asker may
- * undo it until `undoUntil`, until when, and an Undo button that carries only the write's id.
+ * The card for an action that ended: `decidedCard`, and, when its asker may undo a write (NIC-1912),
+ * or try again an undo that failed unsent (NIC-2261), until when, and an Undo button that carries
+ * only the write's id.
  */
-export function doneCard(action: PendingAction, undoUntil?: Date): CardMessage {
-  const card = decidedCard(action, "done");
-  if (undoUntil === undefined) return card;
+export function resultCard(
+  action: PendingAction,
+  outcome: ActionOutcome,
+  undo?: UndoOffer,
+): CardMessage {
+  const failure = outcome.state === "failed" ? outcome.failure : undefined;
+  const card = decidedCard(action, outcome.state, failure);
+  if (undo === undefined) return card;
+  const can =
+    outcome.state === "done" ? "You can undo it until" : "You can try the undo again until";
   return {
     text: card.text,
     blocks: [
       ...card.blocks,
       {
         type: "context",
-        elements: [
-          { type: "plain_text", text: `You can undo it until ${undoUntil.toISOString()}.` },
-        ],
+        elements: [{ type: "plain_text", text: `${can} ${undo.until.toISOString()}.` }],
       },
       {
         type: "actions",
@@ -144,7 +152,7 @@ export function doneCard(action: PendingAction, undoUntil?: Date): CardMessage {
             type: "button",
             action_id: UNDO_ACTION_ID,
             text: { type: "plain_text", text: "Undo" },
-            value: action.id,
+            value: undo.writeId,
           },
         ],
       },

@@ -969,7 +969,10 @@ describe("renderSummary", () => {
           skipped: lockfiles.map((f) => ({
             file: f,
             reason: "lockfile" as const,
-            notes: Array.from({ length: 50 }, () => long),
+            notes: [
+              "1 package resolves from evil.example.com, not a known registry (first at line 1)",
+              ...Array.from({ length: 50 }, () => long),
+            ],
           })),
         },
         decision: {
@@ -985,7 +988,17 @@ describe("renderSummary", () => {
       "## LGTMoose review\n\n**Commented, no approval** · 3 open findings (1 blocking, 1 should fix, 1 nit)",
     );
     expect(text).toContain("…and 50 more files");
+    expect(text.split("to `registries` in `.lgtmoose.yaml` on the base branch")).toHaveLength(2);
     expect(text.endsWith("…\n")).toBe(false);
+  });
+
+  it("doesn't mention registries when no note is one it clears", () => {
+    const lock = file("package-lock.json");
+    const notes = ["1 package downloads over http://npm.example.com without TLS (first at line 1)"];
+    const skipped = [{ file: lock, reason: "lockfile" as const, notes }];
+    const text = renderSummary(input({ files: [lock], plan: { files: [], skipped } }));
+    expect(text).toContain("without TLS");
+    expect(text).not.toContain("registries");
   });
 
   it("cuts whole lines from the end as a last resort, and says so", () => {

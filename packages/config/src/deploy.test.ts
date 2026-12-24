@@ -182,6 +182,7 @@ describe("parseDeployConfig", () => {
       maxReplyJudgements: 10,
       maxExplanations: 5,
       commandAliases: [],
+      autoReviewBots: [],
       commandHint: true,
       reviewDebounceSeconds: 60,
       feedback: { acceptanceThreshold: 0.5, minSamples: 3, maxCommentsPerRun: 100 },
@@ -309,6 +310,21 @@ describe("parseDeployConfig", () => {
       ["a", "b", "c", "d", "e", "f"],
     ]) {
       expect(() => parseDeployConfig({ ...minimal, commandAliases })).toThrow();
+    }
+  });
+
+  it("takes bot logins to review automatically, never LGTMoose's own (NIC-2117)", () => {
+    expect(parseDeployConfig(minimal).autoReviewBots).toEqual([]);
+    const autoReviewBots = ["claude[bot]"];
+    expect(parseDeployConfig({ ...minimal, autoReviewBots })).toMatchObject({ autoReviewBots });
+    for (const login of [
+      "octocat",
+      "@claude[bot]",
+      "lgtmoose",
+      "LGTMoose[bot]",
+      "lgtmoose-a[bot]",
+    ]) {
+      expect(() => parseDeployConfig({ ...minimal, autoReviewBots: [login] }), login).toThrow();
     }
   });
 

@@ -14,7 +14,7 @@ export const PEOPLE_REFUSED_TEXT =
 export const PEOPLE_UNAVAILABLE_TEXT =
   "I can't look people up yet: my chat secret needs the bot token and my bot user id.";
 export const PEOPLE_USAGE_TEXT =
-  "I answer only people on my people list, admins included. Use `/coworker people add @person` to add one, `/coworker people remove @person` to remove one, or `/coworker people list` to see everyone. To remove someone I can't look up in Slack, give the email the list shows instead of a mention. To delete everything I keep about someone, use `/coworker forget @person` instead, which also removes them.";
+  "I answer only people on my people list, admins included. Use `/coworker people add @person` to add one, `/coworker people remove @person` to remove one, or `/coworker people list` to see everyone, with part of an email after it to see only those. To remove someone I can't look up in Slack, give the email the list shows instead of a mention. To delete everything I keep about someone, use `/coworker forget @person` instead, which also removes them.";
 export const PEOPLE_EMPTY_TEXT =
   "Nobody is on the people list yet, so I don't answer anyone. Add people, yourself included, with `/coworker people add @person`.";
 const UNSUPPORTED_INSTALL_TEXT =
@@ -25,6 +25,9 @@ export const PEOPLE_LIST_MAX = 100;
 
 /** A Slack user mention as a command escapes it (`<@U123|name>`), or a bare user id. */
 export const SLACK_SUBJECT = /^(?:<@([UW][A-Z0-9]{2,})(?:\|[^>]*)?>|([UW][A-Z0-9]{2,}))$/;
+
+/** A link Slack made of part of a command's text, such as an email or a domain: target, label. */
+const LINK = /<(?:mailto:|https?:\/\/)([^|>]*)(?:\|([^>]*))?>/g;
 
 /** An email as a command sends it: plain, or as the link Slack may make of it. */
 const EMAIL = /^(?:<mailto:([^|>]+)(?:\|[^>]*)?>|([^<>\s]+@[^<>\s]+))$/;
@@ -38,7 +41,7 @@ export interface PeopleCommandDeps {
 
 /**
  * `/coworker people add`, `remove` and `list` (NIC-2056), for an admin: the caller checks that.
- * `words` is what follows `people`, and the result is the reply.
+ * `list <text>` shows only the emails that contain the text (NIC-2264). `words` is what follows `people`, and the result is the reply.
  *
  * A person is added by the confirmed email Slack shows for them, the one a question's asker is
  * matched by (`resolvePrincipal`), so nobody is added whom the coworker would still refuse: a guest,
@@ -51,7 +54,7 @@ export async function peopleCommand(
   adminId: string,
 ): Promise<string> {
   const verb = words[0]?.toLowerCase();
-  if (verb === "list" && words.length === 1) return listText(await deps.store.list());
+  if (verb === "list" && words.length <= 2) return listText(await deps.store.list(), words[1]);
   if ((verb !== "add" && verb !== "remove") || words.length !== 2) return PEOPLE_USAGE_TEXT;
   const match = SLACK_SUBJECT.exec(words[1] ?? "");
   const subject = match?.[1] ?? match?.[2];
@@ -140,13 +143,27 @@ function removedText(who: string): string {
   return `Removed ${who} from the people list. I won't answer them any more, and their sign-ins to custom sources are deleted here, without telling the sources. Next time, to delete everything I keep about someone, use \`/coworker forget @person\` instead: run after a removal, it can miss their older tool calls, which the audit log's retention deletes.`;
 }
 
-function listText(people: readonly { readonly email: string }[]): string {
-  if (people.length === 0) return PEOPLE_EMPTY_TEXT;
+function listText(everyone: readonly { readonly email: string }[], filter?: string): string {
+  if (everyone.length === 0) return PEOPLE_EMPTY_TEXT;
+  // Slack escapes `&` in a command's text.
+  const part = filter
+    ?.replace(LINK, (_link, target: string, label?: string) => label ?? target)
+    .replaceAll("&amp;", "&")
+    .toLowerCase();
+  const people =
+    part === undefined
+      ? everyone
+      : everyone.filter((person) => person.email.toLowerCase().includes(part));
+  const which = part === undefined ? "" : ` with ${escapeMrkdwn(part)} in their email`;
   const shown = people.slice(0, PEOPLE_LIST_MAX).map((person) => `• ${escapeMrkdwn(person.email)}`);
   const more = people.length - shown.length;
   return [
-    `On the people list: ${String(people.length)}.`,
+    `On the people list${which}: ${String(people.length)}.`,
     ...shown,
-    ...(more > 0 ? [`…and ${String(more)} more.`] : []),
+    ...(more > 0
+      ? [
+          `…and ${String(more)} more. To find someone, give part of their email: \`/coworker people list <text>\`.`,
+        ]
+      : []),
   ].join("\n");
 }

@@ -46,8 +46,20 @@ export type Command =
    * `verify <app>` names one app of `verify.apps` (NIC-1873), lowercased: only its run starts.
    */
   | { name: "verify_run"; app?: string }
+  | DeclineCommand
   /** Anything else: answered with the help text. */
   | { name: "unknown"; word: string };
+
+/**
+ * `decline <scenario-id> <reason>`, or `decline <app>/<scenario-id> <reason>` with `verify.apps`:
+ * declines a verify finding (NIC-1397). No `reason` when none was given.
+ */
+export interface DeclineCommand {
+  name: "decline";
+  scenario: string;
+  app?: string;
+  reason?: string;
+}
 
 /** Blanks out fenced code blocks, inline code spans and quoted lines, keeping line breaks. */
 export function withoutCodeAndQuotes(body: string): string {
@@ -123,11 +135,12 @@ export function mentions(body: string, handles: string | readonly string[]): str
 /**
  * `mentions`, each with `raw`: the same text after the mention as the body has it, code spans
  * kept. `override` reads it for a check name written in a code span, and `verify` to refuse one.
+ * `leads`: nothing but whitespace comes before the mention on its line.
  */
 function mentionsWithLine(
   body: string,
   handles: string | readonly string[],
-): { text: string; raw: string }[] {
+): { text: string; raw: string; leads: boolean }[] {
   const names = handlesOf(handles);
   if (names.length === 0) return [];
   const text = withoutCodeAndQuotes(body);
@@ -143,17 +156,18 @@ function mentionsWithLine(
     "gi",
   );
   // The same matches in the same order: the two blankings differ only in how many spaces.
-  const at = [...aligned.matchAll(pattern)].map(
-    (match) => match.index + match[0].length - (match[1] ?? "").length,
-  );
-  const found: { text: string; raw: string }[] = [];
+  const at = [...aligned.matchAll(pattern)].map((match) => ({
+    start: match.index + match[0].length - (match[1] ?? "").length,
+    before: normalized.slice(normalized.lastIndexOf("\n", match.index) + 1, match.index),
+  }));
+  const found: { text: string; raw: string; leads: boolean }[] = [];
   for (const [i, match] of [...text.matchAll(pattern)].entries()) {
-    const start = at[i];
+    const start = at[i]?.start;
     const raw =
       start === undefined
         ? ""
         : normalized.slice(start, normalized.indexOf("\n", start) + 1 || undefined).trim();
-    found.push({ text: (match[1] ?? "").trim(), raw });
+    found.push({ text: (match[1] ?? "").trim(), raw, leads: at[i]?.before.trim() === "" });
     if (found.length === MAX_COMMANDS) break;
   }
   return found;
@@ -161,6 +175,27 @@ function mentionsWithLine(
 
 /** `override` and a code span right after it: the span's backticks, its text, and what follows. */
 const OVERRIDE_SPAN = /^[,:]?\s*override\s+(`+)([^`]*?)\1(.*)$/is;
+
+/**
+ * `decline` on the raw line: a scenario ID as the run's comment shows it (lowercase kebab-case,
+ * maybe in a code span), with its app before a `/` when there is one, then the reason. The ID ends
+ * at a space or a `:`, so "decline this, it's fine" names nothing.
+ */
+const DECLINE =
+  /^[,:]?\s*[Dd]ecline\s+(`?)(?:([a-z][a-z0-9-]{0,31})\/)?([a-z0-9][a-z0-9-]{0,63})\1(?:\s*:|\s|$)(.*)$/;
+
+/** `decline`, from a line `DECLINE` matches; else undefined. A reason needs a letter or digit. */
+function declineOf(raw: string): DeclineCommand | undefined {
+  const [, , app, scenario, rest = ""] = DECLINE.exec(raw) ?? [];
+  if (scenario === undefined) return undefined;
+  const reason = rest.trim();
+  return {
+    name: "decline",
+    scenario,
+    ...(app === undefined ? {} : { app }),
+    ...(/[\p{L}\p{N}]/u.test(reason) ? { reason } : {}),
+  };
+}
 
 const notOverride: Command = { name: "unknown", word: "override" };
 
@@ -188,9 +223,14 @@ function verifyRunOf(line: string): Command | undefined {
  * Otherwise the raw line must read as the same command as the blanked one: a code span elsewhere
  * on the line, blanked out of `text`, would make them differ ("override a `b`"). Any other
  * `override` is refused as unknown, never read as some other check.
+ * `decline` is read from `raw`, for its ID and reason with their code spans, and only when the
+ * mention starts its line (`leads`): inside a sentence it's unknown, as before it was a command.
  */
-function commandOf(text: string, raw: string): Command {
+function commandOf(text: string, raw: string, leads: boolean): Command {
   const command = parseCommand(text);
+  if (command.name === "unknown" && command.word === "decline") {
+    return (leads ? declineOf(raw) : undefined) ?? command;
+  }
   // `verify` takes nothing after it but an app's name, code spans included: "verify `plan`"
   // gets help, not a run, and the raw line must name the same app as the blanked one.
   if (command.name === "verify_run") {
@@ -290,7 +330,7 @@ export function parseCommand(text: string): Command {
  * by the deployment's aliases.
  */
 export function parseCommands(body: string, handles: string | readonly string[]): Command[] {
-  return mentionsWithLine(body, handles).map(({ text, raw }) => commandOf(text, raw));
+  return mentionsWithLine(body, handles).map(({ text, raw, leads }) => commandOf(text, raw, leads));
 }
 
 /**
@@ -300,13 +340,15 @@ export function parseCommands(body: string, handles: string | readonly string[])
  * the raw line (`VERIFY_ALONE`), so "verify `plan`" and "verify.." aren't commands.
  */
 export function hasWholeCommand(body: string, handles: string | readonly string[]): boolean {
-  return mentionsWithLine(body, handles).some(({ text, raw }) => {
+  return mentionsWithLine(body, handles).some(({ text, raw, leads }) => {
+    const read = commandOf(text, raw, leads);
+    if (read.name === "decline") return read.reason !== undefined;
     // `verify` as its own word (not verify-plan), however isWholeCommand would trim it.
-    if (/^[,:]?\s*verify(?![\w-])/i.test(text)) return commandOf(text, raw).name === "verify_run";
+    if (/^[,:]?\s*verify(?![\w-])/i.test(text)) return read.name === "verify_run";
     if (parseCommand(text).name !== "override" && !/^[,:]?\s*override\b/i.test(text)) {
       return isWholeCommand(text);
     }
-    if (commandOf(text, raw).name !== "override") return false;
+    if (read.name !== "override") return false;
     return OVERRIDE_SPAN.test(raw) || isWholeCommand(text);
   });
 }
@@ -435,11 +477,12 @@ export function helpText(slug: string, options: { verifyRuns?: boolean } = {}): 
     `| \`${at} explain\` | In a finding's thread, or \`explain path:line\`: explains that finding. For the PR's author or someone with write access, a model answers in a later run. |`,
     `| \`${at} ignore\` | In a finding's thread: declines it. Blocking findings need someone with write access other than the PR's author. |`,
     `| \`${at} remember\` | In a declined finding's thread: learns not to raise findings like it in this repo. Applied at once with write access, otherwise pending. Never for protected categories. |`,
-    `| \`${at} learn: <text>\` | Proposes a learning for this repo. Tags: \`[path <glob>]\`, \`[org]\`, \`[kind <kind>]\`, \`[category <name>]\`. Applied at once with write access, otherwise pending. |`,
+    `| \`${at} learn: <text>\` | Proposes a learning for this repo. It doesn't close an open finding or clear a hold on approval. Tags: \`[path <glob>]\`, \`[org]\`, \`[kind <kind>]\`, \`[category <name>]\`. Applied at once with write access, otherwise pending. |`,
     `| \`${at} verify-plan\` | Posts a suggested plan to confirm the latest commit works, where the repo turned on \`verify_plan\`. A plan, not a result: nothing in it was run. For the PR's author or someone with write access. |`,
     ...(options.verifyRuns === true
       ? [
-          `| \`${at} verify\` | Asks for a verify run: starts this PR's app with the named environment from \`verify:\` on the base branch and tests it. With \`verify.apps\`, one run for each app the PR changes, or \`verify <app>\` for one app. Needs write access, a branch from this repository, and a repository the deployment lists. Its result isn't posted yet. |`,
+          `| \`${at} verify\` | Asks for a verify run: starts this PR's app with the named environment from \`verify:\` on the base branch and tests it. With \`verify.apps\`, one run for each app the PR changes, or \`verify <app>\` for one app. Needs write access, a branch from this repository, and a repository the deployment lists. When the run ends, a comment on the PR says whether it passed, failed or was blocked, and lists the failed and blocked scenarios. |`,
+          `| \`${at} decline <scenario-id> <reason>\` | At the start of a line in a comment on the PR: declines a verify run's finding, by the ID in the run's comment (\`<app>/<scenario-id>\` with \`verify.apps\`). Needs write access. The PR's author can decline a blocking one only when \`decline.blocking_by\` lets them. |`,
         ]
       : []),
     `| \`${at} learnings\` | Lists the learnings that apply to this PR. |`,

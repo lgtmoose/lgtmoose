@@ -452,3 +452,75 @@ describe("helpText", () => {
     }
   });
 });
+
+describe("decline (NIC-1397)", () => {
+  const read = (body: string) => parseCommands(body, ["lgtmoose-acme", "lgtmoose"]);
+  const help = [{ name: "unknown", word: "decline" }];
+
+  it("reads the scenario ID, its app, and the reason as written", () => {
+    const checkout = { name: "decline", scenario: "checkout-flow" };
+    const reason = "The `cart` page is flaky, see #12";
+    for (const body of [
+      `@lgtmoose decline checkout-flow ${reason}`,
+      `@lgtmoose-acme[bot] Decline \`checkout-flow\` ${reason}  `,
+      `Hello\r\n  @lgtmoose, decline checkout-flow: ${reason}\r\nBye`,
+    ]) {
+      expect(read(body), body).toEqual([{ ...checkout, reason }]);
+      expect(hasWholeCommand(body, "lgtmoose-acme") || hasWholeCommand(body, "lgtmoose")).toBe(
+        true,
+      );
+    }
+    expect(read("@lgtmoose decline `web/checkout-flow` flaky")).toEqual([
+      { ...checkout, app: "web", reason: "flaky" },
+    ]);
+  });
+
+  it("has no reason when none was given", () => {
+    for (const body of ["checkout", "`checkout`", "checkout:", "checkout ?", "checkout  …"]) {
+      expect(read(`@lgtmoose decline ${body}`), body).toEqual([
+        { name: "decline", scenario: "checkout" },
+      ]);
+      expect(hasWholeCommand(`@lgtmoose decline ${body}`, "lgtmoose")).toBe(false);
+    }
+  });
+
+  it("keeps everything else what it was: help, or no command", () => {
+    for (const body of [
+      "@lgtmoose decline",
+      "@lgtmoose declined checkout as flaky",
+      "@lgtmoose decline-all checkout flaky",
+      "@lgtmoose decline checkout, it's flaky",
+      "@lgtmoose decline checkout? it's flaky",
+      "@lgtmoose decline Checkout it's flaky",
+      "@lgtmoose decline src/a.ts:10 it's fine",
+      "@lgtmoose decline `checkout flow` it's flaky",
+    ]) {
+      expect(
+        read(body).map(({ name }) => name),
+        body,
+      ).toEqual(["unknown"]);
+    }
+    // Inside a sentence: help, as before.
+    expect(read("Should we ask @lgtmoose decline checkout because it's flaky")).toEqual(help);
+    expect(read("- @lgtmoose decline checkout it's flaky")).toEqual(help);
+    // Quoted, or in code.
+    for (const body of [
+      "> @lgtmoose decline checkout it's flaky",
+      "`@lgtmoose decline checkout it's flaky`",
+      "```\n@lgtmoose decline checkout it's flaky\n```",
+    ]) {
+      expect(read(body), body).toEqual([]);
+    }
+    expect(read("@lgtmoose `x` decline checkout it's flaky")).toEqual(help);
+    // Other commands' own text.
+    expect(read("@lgtmoose learn: decline checkout changes")).toMatchObject([{ name: "learn" }]);
+    expect(read("@lgtmoose ignore decline checkout x")).toEqual([{ name: "ignore" }]);
+  });
+
+  it("is in the help list where verify runs are on", () => {
+    expect(helpText("moose", { verifyRuns: true })).toContain(
+      "`@moose decline <scenario-id> <reason>`",
+    );
+    expect(helpText("moose")).not.toContain("decline <scenario-id>");
+  });
+});

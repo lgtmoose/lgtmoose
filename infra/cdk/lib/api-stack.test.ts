@@ -79,6 +79,17 @@ describe("ApiStack", () => {
     });
   });
 
+  it("gives the gateway the bots to review automatically (NIC-2117)", () => {
+    const listed = new ApiStack(appWithoutBundling(), "BotsApi", {
+      version: "1.2.3",
+      allowedOrgs: ["acme-corp"],
+      autoReviewBots: ["claude[bot]", "other[bot]"],
+    });
+    Template.fromStack(listed).hasResourceProperties("AWS::Lambda::Function", {
+      Environment: { Variables: { AUTO_REVIEW_BOTS: "claude[bot],other[bot]" } },
+    });
+  });
+
   it("refuses an empty allowed-org list in self-hosted mode, and allows it with multiTenant and gatewayHandler override", () => {
     expect(
       () => new ApiStack(appWithoutBundling(), "Api", { version: "1.2.3", allowedOrgs: [] }),

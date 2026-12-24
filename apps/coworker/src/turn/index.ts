@@ -5,6 +5,7 @@ export {
   GAVE_UP_NOTICE,
   LeaseGivenUp,
   MessageGoneError,
+  UpdateLimitedError,
   OVER_BUDGET_NOTICE,
   PAUSED_NOTICE,
   REST_LOST_NOTICE,

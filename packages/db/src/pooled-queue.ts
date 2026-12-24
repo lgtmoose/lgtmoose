@@ -232,7 +232,8 @@ export function classifyPriorityLane(input: {
   botActor?: boolean | undefined;
   hasInitialReview: boolean;
 }): PriorityLane {
-  if (input.botActor === true || isBotLogin(input.actor)) {
+  // A person's command that a bot's push carries on is still that person's: `actor` is who asked.
+  if ((input.botActor === true && input.requested === undefined) || isBotLogin(input.actor)) {
     return 4;
   }
   if (
