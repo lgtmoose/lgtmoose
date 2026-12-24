@@ -46,7 +46,7 @@ export type BlockerReason = (typeof BLOCKER_REASONS)[number];
 export const BLOCKER_DETAILS: Partial<Record<BlockerReason, readonly string[]>> = {
   still_present: ["recheck", "reraised"],
   fix_not_named: ["protected", "claim", "old_side", "merge_base"],
-  fix_not_reviewed: ["skipped"],
+  fix_not_reviewed: ["skipped", "lockfile"],
   not_rechecked: [
     "nit",
     "old_side",
@@ -149,6 +149,11 @@ const TEXT: Record<
         why: "The recheck says it's fixed, but its own file is one the review skips (generated, a lockfile or vendored), so the review not raising it again says nothing there.",
         unblock:
           "Whoever has write access: mark it fixed (the dashboard, or `lgtmoose findings ack <id> fixed`); the next recheck closes it once it names the changed file that holds the fix.",
+      },
+      lockfile: {
+        why: "The recheck says it's fixed, but couldn't be shown the change to the lockfile it names (its diff didn't fit, or couldn't be read), and named no other changed file that holds the fix.",
+        unblock:
+          "A collaborator with write access (for a blocking one, other than the pull request's author): check the lockfile, then decline it, or resolve its thread.",
       },
     },
   },
