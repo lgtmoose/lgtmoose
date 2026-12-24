@@ -71,8 +71,10 @@ export interface ActionRuns {
   /**
    * Records how a claimed action ended. Returns false, changing nothing, when the action isn't
    * approved and claimed: its outcome was recorded before, by this runner or by `failAbandoned`.
+   * With `claimedAt`, the time given to `claim`, it counts only that claim, not a later one of an
+   * undo approved again, and may be called again: true when it has recorded this outcome already.
    */
-  finish(actionId: string, outcome: ActionOutcome, now: Date): Promise<boolean>;
+  finish(actionId: string, outcome: ActionOutcome, now: Date, claimedAt?: Date): Promise<boolean>;
   /**
    * Records as `failed` (`interrupted`) each approved action claimed before `claimedBefore` and
    * still unfinished, and returns them as now stored, so their askers can be told. Each is returned
@@ -145,7 +147,7 @@ export function createActionRuns(pool: pg.Pool): ActionRuns {
       return row === undefined ? undefined : fromRow(row);
     },
 
-    async finish(actionId, outcome, now) {
+    async finish(actionId, outcome, now, claimedAt) {
       assertDate(now, "now");
       if (!UUID.test(actionId)) return false;
       const failure = outcome.state === "failed" ? outcome.failure : null;
@@ -153,9 +155,13 @@ export function createActionRuns(pool: pg.Pool): ActionRuns {
         throw new RangeError(`unknown failure: ${String(failure)}`);
       }
       const finished = await pool.query(
-        `update coworker_pending_actions set state = $2, failure = $3, finished_at = $4
-         where id = $1 and state = 'approved' and claimed_at is not null`,
-        [actionId, outcome.state, failure, now],
+        `update coworker_pending_actions
+         set state = $2, failure = $3, finished_at = coalesce(finished_at, $4)
+         where id = $1 and (
+           (state = 'approved' and claimed_at = coalesce($5::timestamptz, claimed_at))
+           or (claimed_at = $5::timestamptz and state = $2 and failure is not distinct from $3)
+         )`,
+        [actionId, outcome.state, failure, now, claimedAt ?? null],
       );
       return finished.rowCount === 1;
     },

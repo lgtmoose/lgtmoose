@@ -93,11 +93,12 @@ export async function runApprovedActions(deps: ApprovedActionsDeps): Promise<num
       short = true;
       break;
     }
-    const action = await deps.runs.claim(deps.now());
+    const claimedAt = deps.now();
+    const action = await deps.runs.claim(claimedAt);
     if (action === undefined) break;
     ran += 1;
     const outcome = await runApprovedAction(action, deps.runner);
-    if (await record(deps, action.id, outcome)) {
+    if (await record(deps, action.id, outcome, claimedAt)) {
       await tell(action, outcome);
     } else {
       log("coworker: an approved write's outcome was recorded before its run ended", {
@@ -112,17 +113,19 @@ export async function runApprovedActions(deps: ApprovedActionsDeps): Promise<num
 }
 
 /**
- * Records an outcome, trying again after a database error. False when the action had already ended,
- * unless an earlier try failed: then that one took effect and only its answer was lost.
+ * Records the outcome of the action claimed at `claimedAt`, trying again after a database error. A
+ * failed try may have taken effect with only its answer lost, which `finish` then counts as
+ * recorded.
  */
 async function record(
   deps: ApprovedActionsDeps,
   actionId: string,
   outcome: ActionOutcome,
+  claimedAt: Date,
 ): Promise<boolean> {
   for (let tries = 1; ; tries += 1) {
     try {
-      return (await deps.runs.finish(actionId, outcome, deps.now())) || tries > 1;
+      return await deps.runs.finish(actionId, outcome, deps.now(), claimedAt);
     } catch (error) {
       if (tries >= FINISH_TRIES) throw error;
     }

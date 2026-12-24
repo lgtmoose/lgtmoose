@@ -106,17 +106,13 @@ function setup(
 }
 
 describe("runApprovedActions (NIC-1899)", () => {
-  it.each([true, false])(
-    "records an outcome again after a database error, and tells the asker once (NIC-2384)",
-    async (finished) => {
-      // False: the first try took effect, and only its answer was lost.
-      const { deps, log, told } = setup([approved("a")], { finishFails: 2, finished });
-      expect(await runApprovedActions(deps)).toBe(1);
-      expect(log.filter((line) => line.startsWith("call"))).toHaveLength(1);
-      expect(log.filter((line) => line === "finish a done")).toHaveLength(3);
-      expect(told).toEqual([["a", { state: "done" }]]);
-    },
-  );
+  it("records an outcome again after a database error, and tells the asker once (NIC-2384)", async () => {
+    const { deps, log, told } = setup([approved("a")], { finishFails: 2 });
+    expect(await runApprovedActions(deps)).toBe(1);
+    expect(log.filter((line) => line.startsWith("call"))).toHaveLength(1);
+    expect(log.filter((line) => line === "finish a done")).toHaveLength(3);
+    expect(told).toEqual([["a", { state: "done" }]]);
+  });
 
   it("throws a database error that lasts, after three tries (NIC-2384)", async () => {
     const { deps, log, told } = setup([approved("a")], { finishFails: 3 });

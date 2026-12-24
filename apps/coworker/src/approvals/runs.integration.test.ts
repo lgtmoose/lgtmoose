@@ -104,7 +104,12 @@ describe.skipIf(adminUrl === undefined)("running approved actions on Postgres (N
       claimed_at: at(5),
       finished_at: null,
     });
-    expect(await runs.finish(first.id, { state: "done" }, at(6))).toBe(true);
+    expect(await runs.finish(first.id, { state: "done" }, at(6), at(5))).toBe(true);
+    // Again, as when the first answer was lost (NIC-2384).
+    expect(await runs.finish(first.id, { state: "done" }, at(7), at(5))).toBe(true);
+    expect((await stored(first.id))?.finished_at).toEqual(at(6));
+    const other = { state: "failed", failure: "source-failed" } as const;
+    expect(await runs.finish(first.id, other, at(7), at(5))).toBe(false);
     expect((await runs.claim(at(6)))?.id).toBe(later.id);
     expect(await runs.claim(at(6))).toBeUndefined();
   });

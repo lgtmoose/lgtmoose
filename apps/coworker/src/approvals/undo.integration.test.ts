@@ -183,7 +183,12 @@ describe.skipIf(adminUrl === undefined)("undoing a done write on Postgres (NIC-1
 
     const clicks = await Promise.all([undo(write, { now: at(6) }), undo(write, { now: at(6) })]);
     expect(clicks.map((result) => result.kind).sort()).toEqual(["already-held", "held"]);
+    // A late try to record the first run's end leaves the undo approved again alone (NIC-2384).
+    const late = () =>
+      runs.finish(first.undo.id, { state: "failed", failure: "writes-off" }, at(7), at(4));
+    expect(await late()).toBe(false);
     expect((await runs.claim(at(7)))?.id).toBe(first.undo.id);
+    expect(await late()).toBe(false);
     // This time it may have been sent, so it never runs again.
     await runs.finish(first.undo.id, { state: "failed", failure: "source-failed" }, at(7));
     expect(await undo(write, { now: at(8) })).toMatchObject({
