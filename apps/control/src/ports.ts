@@ -1,3 +1,4 @@
+import type { HeadLeft } from "@lgtmoose/db";
 import type { AuthorCredentialLookup } from "./author-credentials.js";
 import type { Carried } from "./job.js";
 import type { Budgets, RuntimeProvider } from "@lgtmoose/config";
@@ -563,9 +564,7 @@ export interface RunStore {
     },
   ): Promise<void>;
   /** `headLeftByQueue` in @lgtmoose/db (NIC-1758). Without it, there's no priority queue. */
-  headLeftByQueue?(
-    ended: EndedRun,
-  ): Promise<{ installationId: number; repo: string; pull: number; headSha: string } | undefined>;
+  headLeftByQueue?(ended: EndedRun): Promise<HeadLeft | undefined>;
   /** Marks a queued or running run superseded: a newer head or a close made it moot. */
   supersedeRun(runId: string): Promise<void>;
   /**

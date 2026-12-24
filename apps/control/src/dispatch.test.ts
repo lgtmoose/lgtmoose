@@ -755,6 +755,8 @@ describe("dispatch: pause and requested reviews", () => {
         expect(closed.status(nameOf(NEW, "edit-1"))).toBe("ABORTED");
         expect(await dispatch(closed.deps, reopened())).toMatchObject({ action: "retried" });
         expect(started(closed, "open-1")).toMatchObject({ kind: "pr_opened", baseChanged: true });
+        const recorded = must(closed.recorded.get(arn(nameOf(NEW, "open-1"))));
+        expect(recorded.request).toEqual({ labels: [], baseChanged: true });
 
         const pushed = await reviewed();
         await dispatch(pushed.deps, job({ headSha: OLD, eventAt: T2, deliveryId: "push-2" }));

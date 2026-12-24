@@ -88,7 +88,7 @@ const startedSchema = z.object({
   /** Why the run is about to fail, when it's known: the base's config is invalid (NIC-2112). */
   invalidConfig: z.string().optional(),
   /** The PR's diff changed since the head's earlier result (NIC-2363). */
-  diffChanged: z.boolean().optional(),
+  diffChanged: z.literal(true).optional(),
 });
 
 /**
@@ -118,7 +118,7 @@ export async function startCheckRun(
     headSha,
     standIn,
     ...(invalidConfig === undefined ? {} : { invalidConfig }),
-    ...(diffChanged ? { diffChanged } : {}),
+    ...(diffChanged ? { diffChanged: true } : {}),
   };
   try {
     await deps.store.putText(runKeys(runId).checkRun, JSON.stringify(started));
@@ -170,6 +170,28 @@ async function checkRunGate(
   }
 }
 
+/**
+ * Whether the queue's check run may show an earlier result that passes, when the run that closes it
+ * never started its own (NIC-2363). It may once the run noted that the diff is the same
+ * (`noteSameDiff`). It isn't known (`unknown`) when a run ended before that: a later one that
+ * compares may show the pass. A base change's (`baseChanged`) keeps the pass back from later closes
+ * too. A canceled entry never ran: it goes by its own job.
+ */
+async function uncompared(
+  store: Pick<ControlDeps["store"], "getText">,
+  ended: EndedRun,
+  end: CheckRunEnd,
+  baseChanged: boolean,
+): Promise<true | "unknown" | undefined> {
+  if (end === "canceled") return baseChanged ? "unknown" : undefined;
+  const noted =
+    "runId" in ended
+      ? await store.getText(runKeys(ended.runId).sameDiff).catch(() => undefined)
+      : undefined;
+  if (noted !== undefined) return undefined;
+  return baseChanged ? true : "unknown";
+}
+
 /** For the queue's check run in a repo that turned the check run off: its reviews may be done. */
 const CHECK_OFF = {
   title: "Check run off",
@@ -183,8 +205,7 @@ const CHECK_OFF = {
  * writing its decision. It shows the head's earlier result again when there is one (see
  * `Poster.closeCheckRun`); otherwise a result that doesn't pass a required check, whether or not
  * the PR's head moved on. A passing result isn't shown again once the PR's diff changed since with
- * its base (NIC-2363), nor on the queue's check run when the run ended before it could compare the
- * diff, or never started. A failed run whose review is out (`posted`), stopped or not, never shows
+ * its base (NIC-2363), nor may it be on the queue's check run (`uncompared`). A failed run whose review is out (`posted`), stopped or not, never shows
  * the earlier result: its own, or one that doesn't pass when its own isn't known (NIC-2106), unless
  * a newer run has decided the head since: then that run's (NIC-2108). The queue's check run, when
  * no run took it over, is closed with it once no other review of the head is queued or running
@@ -216,10 +237,10 @@ export async function endCheckRun(
       // Not started: `checkRunGate` says below whether it may be neutral.
       text === undefined ? { ...left, owner, repo, standIn: "action_required" } : JSON.parse(text),
     );
-    const compared =
-      text !== undefined ||
-      ("runId" in ended &&
-        (await deps.store.getText(runKeys(runId).sameDiff).catch(() => undefined)) !== undefined);
+    const diffChanged =
+      text === undefined
+        ? await uncompared(deps.store, ended, end, left?.baseChanged === true)
+        : started.diffChanged;
     const pull = { owner: started.owner, repo: started.repo, pull: started.pull };
     const github = await deps.github(started.installationId);
     const { title, summary, reason } =
@@ -249,8 +270,7 @@ export async function endCheckRun(
             posted: true,
             note: "A newer run on this commit decided after this run posted its review. This is the newer run's result.",
           }),
-      ...(compared ? {} : { diffChanged: "unknown" as const }),
-      ...(started.diffChanged === true ? { diffChanged: true as const } : {}),
+      ...(diffChanged === undefined ? {} : { diffChanged }),
       queued: left !== undefined,
     });
     return true;

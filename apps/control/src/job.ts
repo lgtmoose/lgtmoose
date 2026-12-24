@@ -190,6 +190,16 @@ export function carriedOf(job: WorkflowJob): Carried {
     : { ...asked, conversation: true };
 }
 
+/**
+ * The request an execution of `job` is recorded with, if any: also that it's a base change's
+ * (NIC-2363), for the failure path. A job that takes on requests drops that (`combine`).
+ */
+export function recordedRequest(job: WorkflowJob): { request?: Carried } {
+  const own = carriedOf(job);
+  const request: Carried = job.baseChanged === true ? { ...own, baseChanged: true } : own;
+  return asksFor(request) ? { request } : {};
+}
+
 const strength = (kind: "review" | "full_review") => (kind === "full_review" ? 2 : 1);
 
 function merged(older: Carried, newer: Carried, command: Carried["command"]): Carried {

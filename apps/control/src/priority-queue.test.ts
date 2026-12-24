@@ -28,6 +28,7 @@ import { migrate } from "drizzle-orm/pglite/migrator";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { drizzleRunStore } from "./aws.js";
 import { drizzleConversationStore } from "./conversation-aws.js";
+import { endCheckRun } from "./check-run-lifecycle.js";
 import { drizzleChecksWaits, drizzleDispatchStore } from "./dispatch-aws.js";
 import { dispatch, type DispatchDeps, type DispatchJob } from "./dispatch.js";
 import {
@@ -1872,19 +1873,18 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
       expect(github.runs).toMatchObject([DECIDED]);
     });
 
-    it("doesn't pass on the commit's earlier result, whose diff nobody compared (NIC-2363)", async () => {
-      // A canceled entry never compared the diff, whatever its job.
-      for (const job of [{}, { baseChanged: true as const }]) {
+    it("shows a canceled entry's commit's earlier pass, but not after a base change's (NIC-2363)", async () => {
+      for (const [job, conclusion] of [
+        [{}, "success"],
+        [{ baseChanged: true }, "action_required"],
+      ] as const) {
         const github = liveGitHub();
         await decide(github);
         await enqueue(prNumber, 3, job);
         await pass(github);
         await cancel("pull_request_paused");
         await pass(github);
-        expect(github.runs.at(-1)).toMatchObject({
-          status: "completed",
-          conclusion: "action_required",
-        });
+        expect(github.runs.at(-1)).toMatchObject({ status: "completed", conclusion });
         await clear();
       }
     });
@@ -1980,6 +1980,55 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
         ]);
       }
     });
+
+    it.each(["queued", "direct"])(
+      "keeps the pass back once a %s base change's run failed before it compared (NIC-2363)",
+      async (how) => {
+        // Other tests' commits end in PR numbers too.
+        sha = (how === "queued" ? "1" : "2").padStart(40, "b");
+        const github = liveGitHub();
+        await decide(github);
+        const closed = { status: "completed", conclusion: "action_required" };
+        const executions = makeExecutions();
+        let executionArn = `arn:base-${prNumber}`;
+        if (how === "queued") {
+          await enqueue(prNumber, 3, { baseChanged: true });
+          await pass(github, { slots: 20, executions: executions.executions });
+          executionArn = executions.executions.arnOf(`queued-${prNumber}`);
+        } else {
+          // It took the place of a plain entry, whose check run it closes.
+          await enqueue();
+          await pass(github);
+          await cancel(`superseded by ${sha}`);
+          await store.record("acme/app", prNumber, {
+            executionArn,
+            headSha: sha,
+            eventAt: now(),
+            request: { labels: [], baseChanged: true },
+          });
+        }
+        const ended = { executionArn };
+        expect(await runs.headLeftByQueue?.(ended)).toMatchObject({ baseChanged: true });
+        const deps = {
+          log: () => undefined,
+          store: { getText: async () => undefined },
+          runs,
+          github: async () => ({ poster: () => github.poster }),
+        };
+        expect(await endCheckRun(deps, ended, "failed")).toBe(true);
+        expect(github.runs.at(-1)).toMatchObject(closed);
+        await store.markStopped(executionArn);
+        // A plain entry canceled later repeats that.
+        const before = github.runs.length;
+        await enqueue(prNumber, 1);
+        await pass(github);
+        await cancel("pull_request_closed");
+        await pass(github);
+        expect(github.runs.length).toBeGreaterThan(before);
+        expect(github.runs.at(-1)).toMatchObject(closed);
+        await clear();
+      },
+    );
   });
 
   describe("an execution that fails before it has a run (NIC-2092)", () => {

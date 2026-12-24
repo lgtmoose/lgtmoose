@@ -7931,14 +7931,25 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       const PULL = { owner: "acme", repo: "shop", pull: 7 };
       const FAILED = "States.TaskFailed";
       const settings = SETTINGS as Parameters<typeof runCommand>[2];
+      /** Whether an ended run's, or a canceled entry's, job was the base change: exec(2) is. */
+      const ofBase = (h: ReturnType<typeof harness>) => ({
+        has: (id: string) =>
+          id === "queue-entry:base" ||
+          id === exec(2) ||
+          h.runs.runs.get(id)?.executionArn === exec(2),
+      });
       /** The approved PR, with a run for the head dispatched by the queue. */
       const queued = async () => {
         const { h, runs, live } = await approved();
-        h.deps.runs.headLeftByQueue = async () => ({
+        const base = ofBase(h);
+        h.deps.runs.headLeftByQueue = async (ended) => ({
           installationId: 99,
           repo: "acme/shop",
           pull: 7,
           headSha,
+          ...(base.has("runId" in ended ? ended.runId : ended.executionArn)
+            ? { baseChanged: true as const }
+            : {}),
         });
         const dequeue = () =>
           live.upsertQueuedCheckRun(PULL, {
@@ -7954,12 +7965,12 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       const NOT_PASSING = { status: "completed", conclusion: "action_required" };
       const PASSES = { status: "completed", conclusion: "success" };
       /** Closes the queue's check run as the queue does for a canceled entry. */
-      const cancels = (h: ReturnType<typeof harness>) =>
-        endCheckRun(h.deps, { executionArn: "queue-entry:1" }, "canceled");
-      const failsEarly = async (h: ReturnType<typeof harness>, n: number) => {
+      const cancels = (h: ReturnType<typeof harness>, entry: "plain" | "base" = "plain") =>
+        endCheckRun(h.deps, { executionArn: `queue-entry:${entry}` }, "canceled");
+      const failsEarly = async (h: ReturnType<typeof harness>, n: number, of = replies) => {
         const { reader } = await h.deps.github(1);
         const spy = vi.spyOn(reader, "pull").mockRejectedValue(new Error("502"));
-        await expect(prepare(h.deps, replies, exec(n), SETTINGS)).rejects.toThrow("502");
+        await expect(prepare(h.deps, of, exec(n), SETTINGS)).rejects.toThrow("502");
         spy.mockRestore();
         await fails(h, n);
       };
@@ -7994,6 +8005,50 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
         },
       );
 
+      it.each([
+        ["it reads the PR", false],
+        ["it reads the PR", true],
+        ["it compares the diff", false],
+        ["it compares the diff", true],
+      ])(
+        "nor once a plain entry is canceled after a run that failed before %s (a plain run failing between: %s)",
+        async (before, between) => {
+          const { h, runs, dequeue } = await queued();
+          baseSha = main;
+          if (before === "it reads the PR") await failsEarly(h, 2, job);
+          else {
+            const spy = vi.spyOn(h.deps.runs, "headReview").mockRejectedValue(new Error("502"));
+            await expect(prepare(h.deps, job, exec(2), SETTINGS)).rejects.toThrow("502");
+            spy.mockRestore();
+            await fails(h, 2);
+          }
+          expect(latest(runs)).toMatchObject(NOT_PASSING);
+          if (between) {
+            await dequeue();
+            await failsEarly(h, 3);
+            expect(latest(runs)).toMatchObject(NOT_PASSING);
+          }
+          await dequeue();
+          await cancels(h);
+          expect(runs).toHaveLength(between ? 4 : 3);
+          expect(latest(runs)).toMatchObject(NOT_PASSING);
+        },
+      );
+
+      it("shows the approval again at once when a plain entry is canceled", async () => {
+        const { h, runs, dequeue } = await queued();
+        await cancels(h);
+        expect(latest(runs)).toMatchObject(PASSES);
+        // And after a reopen, started directly or by the queue.
+        await prepare(h.deps, job, exec(2), SETTINGS);
+        expect(runs).toHaveLength(2);
+        expect(latest(runs)).toMatchObject(PASSES);
+        await dequeue();
+        await prepare(h.deps, job, exec(3), SETTINGS);
+        expect(runs).toHaveLength(3);
+        expect(latest(runs)).toMatchObject(PASSES);
+      });
+
       it("shows the earlier approval again when the diff is the same", async () => {
         const { h, runs, dequeue } = await queued();
         const same = await prepare(h.deps, job, exec(2), SETTINGS);
@@ -8009,8 +8064,8 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       });
 
       it.each([
-        ["an entry was canceled", cancels],
-        ["a run failed before it compared", (h: ReturnType<typeof harness>) => failsEarly(h, 2)],
+        ["its entry was canceled", (h: ReturnType<typeof harness>) => cancels(h, "base")],
+        ["a plain run failed early", (h: ReturnType<typeof harness>) => failsEarly(h, 4)],
       ])(
         "brings the approval back after %s, once a run finds the diff the same",
         async (_, ends) => {
@@ -8038,6 +8093,7 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
             const { runId: id } = await prepare(h.deps, answers, exec(4), SETTINGS);
             await post(h.deps, id);
           },
+          () => cancels(h, "base"),
           () => cancels(h),
         ];
         for (const [index, close] of later.entries()) {

@@ -1790,6 +1790,16 @@ export async function listCanceledToClose(
   });
 }
 
+/** A head whose queue check run a run or a canceled entry leaves open. */
+export interface HeadLeft {
+  installationId: number;
+  repo: string;
+  pull: number;
+  headSha: string;
+  /** The run's, or the entry's, job was a base change's (NIC-2363). */
+  baseChanged?: true;
+}
+
 /**
  * The head an ended run (or an execution that never had one) was for, when the queue may have
  * left its check run open there (NIC-1758): the queue dispatched a review of the head, or
@@ -1801,7 +1811,7 @@ export async function headLeftByQueue(
   tenantId: string,
   ended: { runId: string } | { executionArn: string },
   now: Date = new Date(),
-): Promise<{ installationId: number; repo: string; pull: number; headSha: string } | undefined> {
+): Promise<HeadLeft | undefined> {
   assertTenantId(tenantId);
   const { executionArn, repo, number, headSha } = dispatchedExecutions;
   return withTenant(db, tenantId, async (tx) => {
@@ -1809,6 +1819,7 @@ export async function headLeftByQueue(
       .select({
         executionArn,
         status: priorityReviewQueue.status,
+        request: dispatchedExecutions.request,
         left: { installationId: priorityReviewQueue.installationId, repo, pull: number, headSha },
       })
       .from(dispatchedExecutions)
@@ -1833,7 +1844,9 @@ export async function headLeftByQueue(
       );
     const [entry] = entries;
     if (entry === undefined || entries.some(({ status }) => status === "queued")) return undefined;
-    const { left } = entry;
+    const request = entry.request as { baseChanged?: unknown } | null;
+    const left: HeadLeft =
+      request?.baseChanged === true ? { ...entry.left, baseChanged: true } : entry.left;
     const others = and(
       ne(executionArn, entry.executionArn),
       eq(repo, left.repo),

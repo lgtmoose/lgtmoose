@@ -27,6 +27,7 @@ import {
   waitsOnReviewedHead,
   withoutCommand,
   withoutConversation,
+  recordedRequest,
 } from "./job.js";
 import { logTenantGateDrop } from "./log.js";
 import { emitOnboardingFunnelEvent } from "./onboarding-telemetry.js";
@@ -587,7 +588,7 @@ async function startExecution(
       ...(reservedUnits === undefined ? {} : { poolReservedUnits: reservedUnits }),
       ...(overageReservedUnits === undefined ? {} : { poolOverageUnits: overageReservedUnits }),
       ...(billingPeriod === undefined ? {} : { poolBillingPeriod: billingPeriod }),
-      ...(asksFor(request) ? { request } : {}),
+      ...recordedRequest(job),
     });
     recorded = true;
     const { started } = await deps.executions.start(name, payload);
