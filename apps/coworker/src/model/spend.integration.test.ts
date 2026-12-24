@@ -57,6 +57,22 @@ describe.skipIf(adminUrl === undefined)("the spend budget on Postgres", () => {
     expect((await budget.reserve(random, 0.4)).ok).toBe(true);
   });
 
+  it("can sum a month by an index, without reading every month's rows (NIC-2360)", async () => {
+    const client = await pool.connect();
+    try {
+      await client.query("begin");
+      // The table is tiny here, so Postgres would read all of it.
+      await client.query("set local enable_seqscan = off");
+      const { rows } = await client.query<{ "QUERY PLAN": string }>(
+        "explain select sum(cost_usd) from coworker_spend where period = '2026-12'",
+      );
+      expect(rows.map((row) => row["QUERY PLAN"]).join("\n")).toContain("coworker_spend_period");
+    } finally {
+      await client.query("rollback");
+      client.release();
+    }
+  });
+
   it("counts a settled turn at what it cost, freeing the rest of its reservation", async () => {
     const budget = createSpendBudget(pool, { capUsd: 1 });
     const first = await budget.reserve(general, 0.8);

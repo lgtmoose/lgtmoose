@@ -190,6 +190,13 @@
       "when": 1798013342120,
       "tag": "0026_spend_alert_cap",
       "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1798134366359,
+      "tag": "0027_spend_period",
+      "breakpoints": true
     }
   ]
 }
