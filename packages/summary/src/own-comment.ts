@@ -11,11 +11,12 @@ const BLOCKS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * What comes before the recheck's own words (NIC-2353), last in a findings table row. Escaped
- * text can't hold it: its `*` would be escaped.
+ * What comes before the recheck's own words (NIC-2353), last in a findings table row. The
+ * word joiner in it is what no other text there can have beside a bare `*`: outside a code span
+ * the `*` is escaped, and inside one invisible characters are dropped (`codeText`, `withCode`).
  */
-export const RECHECK_SAID = "**The recheck said**";
-const RECHECK_WORDS = / ?\*\*The recheck said\*\* \(`[0-9a-f]+`\): .* \|$/;
+export const RECHECK_SAID = "**The recheck\u2060 said**";
+const RECHECK_WORDS = / ?\*\*The recheck\u2060 said\*\* \(`[0-9a-f]+`\): .* \|$/;
 
 /**
  * One of LGTMoose's own comments as its models read it back: without its hidden marker, the

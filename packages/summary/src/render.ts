@@ -488,10 +488,9 @@ const REGISTRIES_HINT =
   "pull request.";
 /** Longest single item (a path, a note, a reason) shown in a list. */
 const ITEM_LENGTH = 200;
-/** The walkthrough's caps, whatever its input: rows, paths per row and each text. */
 /** What's shown of a recheck's reason (NIC-2353). */
 const RECHECK_REASON = 300;
-
+/** The walkthrough's caps, whatever its input: rows, paths per row and each text. */
 const WALKTHROUGH_ROWS = 8;
 const WALKTHROUGH_FILES_SHOWN = 5;
 const WALKTHROUGH_SUMMARY = 400;

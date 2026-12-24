@@ -1121,14 +1121,14 @@ describe("renderSummary", () => {
     expect(text).toContain("| Severity | Where | Finding | Last recheck |");
     const rowOf = (title: string) => text.split("\n").find((line) => line.includes(title)) ?? "";
     expect(rowOf("First")).toContain(
-      "| **The recheck said** (`aaaaaaaaaaaa`): Still `i < n` \\| short. |",
+      "| **The recheck\u2060 said** (`aaaaaaaaaaaa`): Still `i < n` \\| short. |",
     );
     expect(rowOf("Second")).toMatch(/\| — \|$/);
     expect(plain).not.toContain("Last recheck");
     // Later reviews read our comment back, without a model's words as fact.
     const read = trimOwnComment(text);
     expect(read).toContain("First");
-    expect(read).not.toContain("The recheck said");
+    expect(read).not.toContain("The recheck\u2060 said");
     expect(read).not.toContain("short.");
   });
 

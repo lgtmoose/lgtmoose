@@ -17,6 +17,7 @@ import { eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { recheckReasons, type RecheckEntry } from "./recheck.js";
 import { drizzleFindingStore, drizzleRunStore } from "./aws.js";
 import { drizzleConversationStore } from "./conversation-aws.js";
 
@@ -1530,6 +1531,37 @@ describe("drizzleFindingStore", () => {
       }
     });
     await again(save);
+  });
+
+  // `jsonb` refuses a NUL and half a surrogate pair, which would fail the post step on every retry.
+  it.each([
+    ["a NUL", "Still\u0000there.\u0007", "Still there."],
+    ["an emoji at the cut", `${"a".repeat(298)}😀${"b".repeat(50)}`, `${"a".repeat(298)}…`],
+    ["a lone surrogate", "Still \ud83dthere\ude00.", "Still there."],
+  ])("stores what a recheck said with %s", async (name, reason, text) => {
+    const run = await start(`arn:exec:findings:recheck-${name}`, 23_530 + reason.length);
+    await findingStore.saveFindings(run.pullRequestId, run.runId, sha("1"), [
+      { finding: finding("Kept"), fingerprint: "fpr:odd" },
+    ]);
+    const said = recheckReasons(
+      { targets: [{ id: "F1", findingId: "f0" } as RecheckEntry] },
+      [{ id: "F1", confirmed: true, reason }],
+      sha("2"),
+    ).get("f0");
+    await findingStore.setBlockers?.(
+      run.pullRequestId,
+      [
+        {
+          fingerprint: "fpr:odd",
+          blocker: { reason: "still_present" },
+          ...(said === undefined ? {} : { recheckReason: said }),
+        },
+      ],
+      sha("2"),
+      new Date().toISOString(),
+    );
+    const [row] = await findingStore.trackedFindings(run.pullRequestId);
+    expect(row?.recheckReason).toEqual({ sha: sha("2"), text });
   });
 
   it("escalates an open finding's severity upwards only, with an event", async () => {

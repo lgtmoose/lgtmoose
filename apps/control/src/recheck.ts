@@ -2271,11 +2271,13 @@ export function recheckReasons(
   for (const target of job.targets) {
     const verdict = verdicts?.find((candidate) => candidate.id === target.id);
     if (verdict === undefined) continue;
-    const text = redactSensitive(verdict.reason).text.replace(/\s+/g, " ").trim();
+    // `jsonb` refuses a NUL and half a surrogate pair, from the model or from the cut.
+    const line = verdict.reason.replace(/\p{Cs}/gu, "").replace(/[\s\p{Cc}]+/gu, " ");
+    const text = clip(redactSensitive(line).text.trim(), RECHECK_REASON_LENGTH);
     reasons.set(
       target.findingId,
       verdict.confirmed && text !== ""
-        ? { sha: headSha, text: clip(text, RECHECK_REASON_LENGTH) }
+        ? { sha: headSha, text: text.replace(/\p{Cs}/gu, "") }
         : null,
     );
   }

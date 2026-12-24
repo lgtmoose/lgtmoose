@@ -8322,7 +8322,7 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       };
       return summaryBody?.split("\n").find((line) => line.startsWith("| 🔴")) ?? "";
     };
-    const SAID = "**The recheck said**";
+    const SAID = "**The recheck\u2060 said**";
     const still = (reason: string) => [{ id: "F1", confirmed: true, reason }];
     /** Run 1 raises a finding, run 2's recheck keeps it, saying `reason`. */
     const kept = async (reason: string, setup: Setup = { repoPrivate: true }) => {
