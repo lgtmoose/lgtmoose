@@ -107,8 +107,10 @@ export function createSlackThreadReader(
       );
       const last = upTo.at(-1);
       if (last?.ts !== job.messageId || last.user !== job.userId) {
-        // A thread Slack does find holds a message, so an empty one is a bad read.
-        if (messages.length === 0) throw new Error("Slack returned a thread with no messages");
+        // A thread Slack does find holds a message, so an empty one is a bad read. A retry reads only
+        // up to the question, so it may find none.
+        if (messages.length === 0 && options.retry !== true)
+          throw new Error("Slack returned a thread with no messages");
         throw new QuestionGoneError();
       }
 

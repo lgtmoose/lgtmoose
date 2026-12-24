@@ -234,6 +234,10 @@ describe("createSlackThreadReader", () => {
     });
     await expect(thread.read(job)).rejects.toThrow(QuestionGoneError);
     await expect(reader([{ messages: [] }]).read.read(job)).rejects.toThrow("no messages");
+    // A retry reads up to the question, so the coworker's own message after it isn't there.
+    await expect(reader([{ messages: [] }], undefined, true).read.read(job)).rejects.toThrow(
+      QuestionGoneError,
+    );
   });
 
   it("refuses a thread whose last message isn't the asker's", async () => {
