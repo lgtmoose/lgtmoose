@@ -101,6 +101,7 @@ export interface WorkerSettings {
     readonly usersMaxAgeMs: number;
     readonly maxThreadMessages: number;
     readonly maxMessageChars: number;
+    readonly maxQuestionChars: number;
   };
   readonly model: {
     readonly provider: ModelProvider;
@@ -310,6 +311,7 @@ export function composeWorker(
           botUserId: settings.slack.botUserId,
           maxMessages: settings.slack.maxThreadMessages,
           maxMessageChars: settings.slack.maxMessageChars,
+          maxQuestionChars: settings.slack.maxQuestionChars,
           retry,
           threadStart: routineThreadStart(routineStore),
         }),

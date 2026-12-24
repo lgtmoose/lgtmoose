@@ -1,7 +1,12 @@
 import type { ChatAccount } from "../../contracts/index.js";
 import type { SlackReply } from "../../links/index.js";
 import type { WorkingMessage } from "../../reply/index.js";
-import { MessageGoneError, type ChatPoster, type ThreadRef } from "../../turn/index.js";
+import {
+  MessageGoneError,
+  UpdateLimitedError,
+  type ChatPoster,
+  type ThreadRef,
+} from "../../turn/index.js";
 import { SlackApiError, type SlackCall } from "./web.js";
 
 /**
@@ -35,7 +40,8 @@ export interface SlackPosterOptions {
  *
  * When Slack answers 429 it did nothing with the request, so it is sent again after the wait Slack
  * asks for, up to `RATE_LIMIT_WAIT_MS` across all requests in a minute (NIC-2061). A draft isn't: it is dropped, and so is
- * every draft until that wait is over, which leaves Slack's limit to the finished replies.
+ * every draft until that wait is over, which leaves Slack's limit to the finished replies. Any other
+ * update that would wait longer throws `UpdateLimitedError` (NIC-2283).
  *
  * An update, other than a draft, that times out, or that the network or Slack itself fails, is sent
  * again, once for each message (NIC-2247): it sets the message to the same text, so sending it
@@ -125,7 +131,9 @@ export function createSlackPoster(call: SlackCall, options: SlackPosterOptions =
             await (kind === "draft" ? sendDraft(body) : send("chat.update", body));
           } catch (error) {
             const gone = error instanceof SlackApiError && error.code === "message_not_found";
-            throw gone ? new MessageGoneError() : error;
+            if (gone) throw new MessageGoneError();
+            const limited = kind !== "draft" && rateLimitWait(error) !== undefined;
+            throw limited ? new UpdateLimitedError() : error;
           }
         });
       queues.set(key, sent);
