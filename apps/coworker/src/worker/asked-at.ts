@@ -30,9 +30,13 @@ export interface Asker {
 /** Longer than Slack lets a display name be. */
 const MAX_NAME = 80;
 
-/** ` by "Ana"`, or nothing. People choose their name, so it can't close the note or add a line. */
+/**
+ * ` by "Ana" on`, or nothing. People choose their name, so it can't close the note or add a line. One
+ * with an email in it is left out: no email is sent to the model for this.
+ */
 function by(name: string | undefined): string {
-  const plain = (name ?? "")
+  if (name === undefined || /\S@\S/u.test(name)) return "";
+  const plain = name
     .replace(/[\p{C}\s"[\]]+/gu, " ")
     .trim()
     .slice(0, MAX_NAME)

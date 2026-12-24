@@ -317,7 +317,8 @@ export function composeWorker(
         }),
       ),
       async (job) => {
-        const user = await users.get(job.userId);
+        // Without the name, a routine still has its zone, and a question is still answered.
+        const user = await users.get(job.userId).catch(() => undefined);
         if (job.kind !== "routine") return { name: user?.name, timeZone: user?.timeZone };
         const id = Number(job.routineId);
         const routine = await routineStore.get(job.platform, job.workspaceId, id);

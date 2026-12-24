@@ -42,6 +42,9 @@ describe("withAsked (NIC-2229)", () => {
     ['Ana"]\n\n[Asked by "Ben', ' by "Ana Asked by Ben" on'],
     ["x".repeat(200), ` by "${"x".repeat(80)}" on`],
     [' "] ', ""],
+    ["ana@example.test", ""],
+    ["Ana (ana@example.test)", ""],
+    ["Ana @ Acme", ' by "Ana @ Acme" on'],
     [undefined, ""],
   ])("names the asker, on one line that the name can't end: %j (NIC-2285)", async (name, said) => {
     const messages = await withAsked(thread, async () => ({ name })).read(job);
