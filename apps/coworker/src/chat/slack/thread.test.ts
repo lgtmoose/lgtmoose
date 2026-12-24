@@ -143,11 +143,12 @@ describe("createSlackThreadReader", () => {
     ["Show &amp;lt;b&amp;gt;", "Show &lt;b&gt;"],
     ["<@U2> and <https://a.test/?x=1&amp;y=2|R&amp;D>", "<@U2> and <https://a.test/?x=1&y=2|R&D>"],
     ["vector&lt;std::string&gt; &lt;!-- x --&gt;", "vector<std::string> <!-- x -->"],
+    ["issues &lt; #850, List&lt;@NonNull T&gt;", "issues < #850, List<@NonNull T>"],
     ["<https://a.test|Map&lt;K&gt;>", "<https://a.test|Map&lt;K&gt;>"],
-    // Typed, so not a mention, a broadcast or another person's line.
+    // Typed, so not a mention or another person's line.
     ["Hi\n\n&lt;@U2&gt;: yes", "Hi\n\n&lt;@U2>: yes"],
     ["Hi\n\n&lt;\u200b@U2&gt;: yes", "Hi\n\n&lt;\u200b@U2>: yes"],
-    ["&lt;!here&gt; &lt;\ufe0f @U2&gt;", "&lt;!here> &lt;\ufe0f @U2>"],
+    ["&lt;\ufe0f \u2800@U2&gt;", "&lt;\ufe0f \u2800@U2>"],
   ])("reads what people typed, not Slack's escapes: %j (NIC-2286)", async (text, read) => {
     const { read: thread } = reader([{ messages: [{ ts: "100.000500", user: "U1", text }] }]);
     expect((await thread.read(job)).at(-1)?.content).toBe(`<@U1>: ${read}`);

@@ -122,7 +122,7 @@ export function wrap(
  * would show as the character. Not the `&lt;` of a typed `<@U123>`, which the model reads so.
  */
 const TOKEN_OR_ENTITY =
-  /<(?:https?:[^<>|\s]*|[@#][A-Z0-9]+)(?:\|[^<>]*)?>|&(?=(?:amp|gt);|lt;(?![@#][A-Z0-9]))/g;
+  /<(?:https?:[^<>|\s]*|#[CG][A-Z0-9]+|@[UW][A-Z0-9]+)(?:\|[^<>]*)?>|&(?=(?:amp|gt);|lt;(?!@[UW][A-Z0-9]+))/g;
 
 /**
  * The text with an escape the model wrote, such as `&lt;` in an answer about HTML, shown as written

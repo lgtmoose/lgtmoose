@@ -253,12 +253,11 @@ function forwardNote(message: SlackMessage): string {
 }
 
 /**
- * Slack's own token (it escapes every `<` people type), or an escaped `<` or `>`. Not an escaped `<`
- * that would then start a mention, a channel or a broadcast, also behind spaces or characters
- * nobody sees.
+ * Slack's own token (it escapes every `<` people type), or an escaped `<` or `>`. Not the escaped
+ * `<` of a typed mention, also behind spaces or characters that show as nothing.
  */
 const TOKEN_OR_ESCAPE =
-  /<[^<>]*>|&lt;(?![\s\p{C}\p{Default_Ignorable_Code_Point}]*(?:[@#][A-Z0-9]|!(?:here|channel|everyone|subteam)))|&gt;/gu;
+  /<[^<>]*>|&lt;(?![\s\p{C}\p{Default_Ignorable_Code_Point}\u2800]*@[UW][A-Z0-9]+)|&gt;/gu;
 
 /**
  * What Slack escaped, as people typed it (NIC-2286): `&`, `<` and `>`. A typed `<@U123>` keeps its

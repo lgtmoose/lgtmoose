@@ -151,6 +151,7 @@ describe("planReply", () => {
     ],
     ["<https://github.com/a?x=1&amp;y=2|R&amp;D>", "<https://github.com/a?x=1&amp;y=2|R&amp;D>"],
     ['<xsl:if test="x &lt; 5">', '&lt;xsl:if test="x &amp;lt; 5">'],
+    ["List&lt;@NonNull T&gt;", "List&amp;lt;@NonNull T&amp;gt;"],
     // As the model reads a typed `<@U2>`.
     ["&lt;@U2> asked", "&lt;@U2> asked"],
     // Never read back as a link or a broadcast.
