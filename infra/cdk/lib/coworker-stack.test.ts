@@ -51,7 +51,8 @@ describe("the coworker stack", () => {
     const warnings = (url: string) => {
       const sources = [{ name: "linear", url }];
       const allowedTools = ["linear__list_issues"];
-      const stack = build({ enabled: true, model: MODEL, sources, allowedTools }).coworker!;
+      const admins = ["U01ABCDEF"];
+      const stack = build({ enabled: true, model: MODEL, admins, sources, allowedTools }).coworker!;
       return Annotations.fromStack(stack).findWarning("*", Match.anyValue());
     };
     expect(warnings("https://mcp.example.com:443/mcp")).toEqual([]);
