@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { noticeReply } from "../../reply/index.js";
-import { MessageGoneError } from "../../turn/index.js";
+import { MessageGoneError, UpdateLimitedError } from "../../turn/index.js";
 import { createSlackPoster, SlackApiError, type SlackCall } from "./index.js";
 import { RATE_LIMIT_RESET_MS, RATE_LIMIT_WAIT_MS, UPDATE_RETRY_MS } from "./poster.js";
 
@@ -58,7 +58,9 @@ describe("a Slack that limits requests (NIC-2061)", () => {
 
   it("gives up once the waits would pass its bound", async () => {
     const { poster, clock } = limited(() => 6);
-    await expect(poster.update("C1", "5.0", noticeReply("answer"))).rejects.toThrow("ratelimited");
+    await expect(poster.update("C1", "5.0", noticeReply("answer"))).rejects.toThrow(
+      UpdateLimitedError,
+    );
     expect(clock()).toBeLessThanOrEqual(RATE_LIMIT_WAIT_MS);
   });
 

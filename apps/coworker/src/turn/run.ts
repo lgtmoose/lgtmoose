@@ -58,6 +58,17 @@ export class MessageGoneError extends Error {
   }
 }
 
+/**
+ * Thrown by `ChatPoster.update` when the chat platform's rate limit refused the update for longer
+ * than the adapter waits (NIC-2283). Nothing was changed.
+ */
+export class UpdateLimitedError extends Error {
+  constructor() {
+    super("The update was ratelimited.");
+    this.name = "UpdateLimitedError";
+  }
+}
+
 export interface ChatPoster {
   /** Posts in the thread and resolves with the new message's id. */
   post(thread: ThreadRef, message: SlackReply | WorkingMessage): Promise<string>;
@@ -370,12 +381,16 @@ async function answer(
 ): Promise<TurnResult> {
   const workspace = { platform: job.platform, workspaceId: job.workspaceId };
   let workingId = await deps.poster.post(where, workingMessage(job.messageId));
-  /** Shows the outcome in place of the working message, or as a new one if that was deleted (NIC-2182). */
+  /**
+   * Shows the outcome in place of the working message, or as a new one if that was deleted
+   * (NIC-2182) or can't be updated for a rate limit, which Slack has apart for new messages
+   * (NIC-2283).
+   */
   const replaceWorking = async (message: SlackReply): Promise<void> => {
     try {
       await deps.poster.update(job.channelId, workingId, message);
     } catch (error) {
-      if (!(error instanceof MessageGoneError)) throw error;
+      if (!(error instanceof MessageGoneError || error instanceof UpdateLimitedError)) throw error;
       workingId = await deps.poster.post(where, message);
     }
   };
@@ -586,11 +601,22 @@ async function deliver(
       }
       return;
     }
-    case "dm":
-      // The notice goes first, so the thread never keeps a preview once the reply has moved.
-      await replaceWorking(plan.threadNotice);
+    case "dm": {
+      // The notice goes first, so the thread doesn't keep a preview once the reply has moved. The
+      // answer is sent even when the notice can't be, which is then tried again (NIC-2283).
+      const noticed = await replaceWorking(plan.threadNotice).then(
+        () => true,
+        () => false,
+      );
       await poster.dm(account, plan.messages, onBegun.dm);
+      if (noticed) return;
+      await replaceWorking(plan.threadNotice).catch((error: unknown) => {
+        console.warn("coworker: couldn't say in the thread that an answer went by DM", {
+          ...failureDetail(error),
+        });
+      });
       return;
+    }
     case "refused":
       await replaceWorking(plan.threadNotice);
       return;
