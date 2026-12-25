@@ -41,6 +41,7 @@ export interface PullReader {
   /**
    * The names of the status checks a branch requires to merge: from its rulesets (the rules API)
    * and its classic branch protection, as far as they can be read without `administration`.
+   * For a PR's, ask for `requiredChecksBranch`.
    */
   requiredChecks?(target: PullTarget, branch: string): Promise<string[]>;
   /**
@@ -105,6 +106,12 @@ export interface PullRequest {
   baseSha: string;
   baseRef: string;
   /**
+   * The branch the PR's stack is based on (`stack.base.ref`), when GitHub gave one: `baseRef` is
+   * then the parent PR's branch. Only for `requiredChecksBranch`. It grants nothing: config and
+   * `decline.blocking_by` go by `baseRef`.
+   */
+  stackBaseRef?: string;
+  /**
    * The repository's default branch (`base.repo.default_branch`), when GitHub gave it. Settings
    * only the default branch may grant, such as `decline.blocking_by`, apply only to a PR based on
    * it, so retargeting a PR to a branch of one's own grants nothing (NIC-1203).
@@ -124,6 +131,14 @@ export interface PullRequest {
   changedFiles?: number;
   /** Base repository size in kilobytes (`base.repo.size`), when GitHub said. */
   repoSizeKb?: number;
+}
+
+/**
+ * The branch whose required checks a PR must pass to merge (NIC-2367): its stack's base when it's
+ * in a stack, since GitHub applies that branch's rules to every PR in it, else its own base.
+ */
+export function requiredChecksBranch(pr: Pick<PullRequest, "baseRef" | "stackBaseRef">): string {
+  return pr.stackBaseRef ?? pr.baseRef;
 }
 
 export interface PullComment {

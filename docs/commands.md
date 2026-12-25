@@ -311,6 +311,7 @@ review:
 ```
 
 - **`required`** waits for the base branch's required status checks: those its rulesets require, and those its classic branch protection requires. Both are read without the `administration` permission (the rules API, and "Get a branch"). A branch that requires none doesn't wait.
+- **In a stack of pull requests**, `required` reads the branch the whole stack is based on, usually `main`, not the parent pull request's branch: GitHub holds every pull request in a stack to that branch's rules. The required checks among the reviewer's CI signals (below) are that branch's too. `.lgtmoose.yaml` is still read from the pull request's own base, and [`decline.blocking_by`](#who-may-clear-a-finding-that-holds-the-merge) still applies only when that base is the default branch. Moving a pull request into or out of a stack starts nothing by itself; the next run reads the branch that applies then.
 - **A list**, such as `[build, test]`, waits for the check runs or commit statuses with those names.
 - LGTMoose's own check is never one it waits for, even when it's required.
 

@@ -63,6 +63,7 @@ export {
 } from "./pipeline.js";
 export type { CiSignal } from "./ci.js";
 export type { HeadChecks, PullComment, PullReader, PullRequest, PullTarget } from "./pull.js";
+export { requiredChecksBranch } from "./pull.js";
 export { githubPullReader, type GitHubGet } from "./github-reader.js";
 export {
   otherReviewerFindings,

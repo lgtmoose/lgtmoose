@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { githubPullReader, type GitHubGet } from "./github-reader.js";
+import { requiredChecksBranch } from "./pull.js";
 
 const SHA_A = "a".repeat(40);
 const SHA_B = "b".repeat(40);
@@ -98,6 +99,45 @@ describe("githubPullReader", () => {
         )
       ).fromFork,
     ).toBeUndefined();
+  });
+
+  it("reads the base of the PR's stack, and anything unexpected as no stack (NIC-2367)", async () => {
+    const read = (fields: object) =>
+      githubPullReader(
+        fakeGet({
+          "/repos/acme/shop/pulls/7": {
+            title: "Fix",
+            body: "",
+            state: "open",
+            user: { login: "dev" },
+            head: { sha: SHA_A, ref: "feature" },
+            base: { sha: SHA_B, ref: "parent" },
+            ...fields,
+          },
+        }).get,
+      ).pull(target);
+    const stacked = await read({
+      stack: { id: 1, number: 3, size: 2, position: 2, base: { ref: "main", sha: SHA_B } },
+    });
+    expect(stacked).toMatchObject({ baseRef: "parent", stackBaseRef: "main" });
+    expect(requiredChecksBranch(stacked)).toBe("main");
+    for (const fields of [
+      {},
+      { stack: null },
+      { stack: "main" },
+      { stack: [] },
+      { stack: {} },
+      { stack: { base: null } },
+      { stack: { base: "main" } },
+      { stack: { base: { ref: null } } },
+      { stack: { base: { ref: 7 } } },
+      { stack: { base: { ref: "" } } },
+      { stack: { base: { ref: " " } } },
+    ]) {
+      const pr = await read(fields);
+      expect(pr, JSON.stringify(fields)).not.toHaveProperty("stackBaseRef");
+      expect(requiredChecksBranch(pr)).toBe("parent");
+    }
   });
 
   it("reads the PR's labels as GitHub has them now", async () => {

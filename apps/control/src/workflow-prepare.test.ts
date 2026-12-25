@@ -742,6 +742,55 @@ describe("waiting for CI (NIC-1078)", () => {
     expect(waits.row?.state).toBe("pending");
   });
 
+  describe("in a stack of pull requests (NIC-2367)", () => {
+    /** A PR based on its parent's branch, which requires nothing; `main` requires `ci`. */
+    async function stacked(stack: { stackBaseRef?: string }) {
+      const github = { stack, ci: "pending" };
+      const { h, waits } = waiting({
+        config: "review:\n  wait_for_checks: required\n",
+        checks: () => ({ runs: [], statuses: [{ context: "ci", state: github.ci }] }),
+      });
+      const { reader } = await h.deps.github(99);
+      const original = reader.pull.bind(reader);
+      reader.pull = async (target) => ({
+        ...(await original(target)),
+        baseRef: "parent",
+        ...github.stack,
+      });
+      reader.requiredChecks = async (_target, branch) => (branch === "main" ? ["ci"] : []);
+      return { h, waits, github };
+    }
+    const finished = { ...push, kind: "pr_checks" as const };
+
+    it("waits for the checks the stack's base requires, and starts once they pass", async () => {
+      const { h, waits, github } = await stacked({ stackBaseRef: "main" });
+      expect(await prepare(h.deps, push, EXECUTION, SETTINGS)).toMatchObject({ superseded: true });
+      expect(waits.row).toMatchObject({ headSha, state: "pending" });
+      github.ci = "success";
+      expect(await prepare(h.deps, finished, `${EXECUTION}-2`, SETTINGS)).toMatchObject({
+        superseded: false,
+      });
+      expect(waits.row).toBeUndefined();
+    });
+
+    it("goes by the PR's own base without a stack", async () => {
+      const { h, waits } = await stacked({});
+      expect(await prepare(h.deps, push, EXECUTION, SETTINGS)).toMatchObject({ superseded: false });
+      expect(waits.row).toBeUndefined();
+    });
+
+    it("isn't left waiting when the PR leaves the stack: the next check reads the choice again", async () => {
+      const { h, waits, github } = await stacked({ stackBaseRef: "main" });
+      await prepare(h.deps, push, EXECUTION, SETTINGS);
+      expect(waits.row).toMatchObject({ headSha });
+      github.stack = {};
+      expect(await prepare(h.deps, finished, `${EXECUTION}-2`, SETTINGS)).toMatchObject({
+        superseded: false,
+      });
+      expect(waits.row).toBeUndefined();
+    });
+  });
+
   it("doesn't wait when the branch requires no checks, or with the default off", async () => {
     for (const config of ["review:\n  wait_for_checks: required\n", ""]) {
       const { h, waits } = waiting({ config, required: [], checks: () => running });

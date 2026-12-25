@@ -338,6 +338,24 @@ describe("runReview", () => {
     expect(report.summary).toContain("CI signals");
   });
 
+  it("asks for CI evidence with the required checks of the stack's base, else the PR's (NIC-2367)", async () => {
+    for (const [stack, wanted] of [
+      [{ stackBaseRef: "main" }, "of main"],
+      [{}, "of parent"],
+    ] as const) {
+      const { deps: d } = deps();
+      const asked: (readonly string[])[] = [];
+      d.github.pull = async () => ({ ...pull(), baseRef: "parent", ...stack });
+      d.github.requiredChecks = async (_target, branch) => [`of ${branch}`];
+      d.github.ciEvidence = async (_target, _sha, required) => {
+        asked.push(required);
+        return [];
+      };
+      await runReview(d, OPTIONS);
+      expect(asked).toEqual([[wanted]]);
+    }
+  });
+
   it("drops a citation of a check that did not fail, and holds approval on injected CI text (NIC-1240)", async () => {
     const { deps: d } = deps({
       findings: [finding({ explains_check: "lint" })],
