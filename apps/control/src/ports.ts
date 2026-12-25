@@ -797,6 +797,7 @@ export interface ControlDeps {
     tenantBudgets?: () => Promise<{
       dailyUsd?: number | undefined;
       monthlyUsd?: number | undefined;
+      perRepoMonthlyUsd?: number | undefined;
       dailyReviewUnits?: number | undefined;
       monthlyReviewUnits?: number | undefined;
     }>;

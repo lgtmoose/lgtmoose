@@ -1586,8 +1586,8 @@ export async function prepareBootstrap(
     estimate > 0 ? Math.floor(maxCostUsd / estimate) : maxBatchesFree,
   );
   // The spend caps (NIC-1079): the batches are reserved in the spend ledger like a review's, under
-  // the repository's and the deployment's monthly caps and the tenant's own budgets. A bootstrap is
-  // no PR's, so per-PR caps don't apply. Those that don't fit aren't run.
+  // the repository's and the deployment's monthly caps and the tenant's own (`capsFor`). A
+  // bootstrap is no PR's, so per-PR caps don't apply. Those that don't fit aren't run.
   const fitting =
     deps.spend === undefined
       ? planned.batches.length
@@ -1597,7 +1597,7 @@ export async function prepareBootstrap(
             spend,
             { runId: job.bootstrapId, repo, prNumber: 0 },
             {
-              caps: await capsFor(spend),
+              caps: capsFor(spend.budgets, await spend.tenantBudgets?.()),
               override: true,
               wanted: planned.batches.map((_, index) => ({
                 index,

@@ -7,6 +7,7 @@ import {
   batchEstimate,
   budgetsWithOverrides,
   capReason,
+  capsFor,
   crossed,
   liftsPrCaps,
   planSpend,
@@ -228,6 +229,47 @@ describe("capReason", () => {
     expect(reasons[2]).toContain("only the deployment's config can raise it");
     expect(reasons[3]).toContain("the deployment reached its monthly spend cap of $1000.00");
     for (const reason of reasons) expect(reason.length).toBeLessThanOrEqual(200);
+  });
+});
+
+describe("a tenant's cap per repository (NIC-2420)", () => {
+  const deploy = budgetsSchema.parse({ perRepoMonthlyUsd: 50, monthlyUsd: 500 });
+  const repo = { per_pull_request: {}, monthly_usd: 30 };
+
+  it("counts only when it's lower than the repository cap that applies", () => {
+    const own = { repoMonthlyUsd: 20, repoMonthlyByTenant: true };
+    expect(capsFor(deploy, { perRepoMonthlyUsd: 20 }, repo)).toEqual({ ...own, monthlyUsd: 500 });
+    expect(capsFor(budgetsSchema.parse({}), { perRepoMonthlyUsd: 20 })).toEqual(own);
+    for (const perRepoMonthlyUsd of [30, 40, undefined]) {
+      expect(capsFor(deploy, { perRepoMonthlyUsd }, repo)).toEqual({
+        repoMonthlyUsd: 30,
+        monthlyUsd: 500,
+      });
+    }
+    expect(capsFor(deploy, undefined)).toEqual({ repoMonthlyUsd: 50, monthlyUsd: 500 });
+  });
+
+  it("is checked against the repository's month, and says who can raise it", () => {
+    const { cap } = planSpend({
+      caps: capsFor(budgetsSchema.parse({}), { perRepoMonthlyUsd: 1_000_000 }),
+      snapshot: { ...nothingSpent, repoMonthUsd: 1_000_000, monthUsd: 1_000_000 },
+      override: true,
+      wanted: [review(0)],
+      prices,
+      now: NOW,
+    });
+    expect(cap).toEqual({
+      kind: "repo_monthly",
+      limitUsd: 1_000_000,
+      byTenant: true,
+      resetsAt: new Date("2026-12-01T00:00:00Z"),
+    });
+    const reason = cap === undefined ? "" : capReason(cap, 100);
+    expect(reason).toBe(
+      "this repository reached its organization's monthly cap of $1000000.00 per repository, so 100 batches weren't run. It resets 2026-12-01 UTC; an organization owner can raise it in the dashboard",
+    );
+    // The most a summary bullet holds.
+    expect(reason.length).toBeLessThanOrEqual(200);
   });
 });
 

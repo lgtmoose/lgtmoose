@@ -8,7 +8,7 @@ import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { MIGRATIONS_FOLDER } from "./migrate.js";
-import { pullRequests, reviewRuns, spendLedger } from "./schema.js";
+import { pullRequests, reviewRuns, spendLedger, tenants } from "./schema.js";
 import { MIN_HISTORY_BATCHES, STALE_RESERVATION_MS, postgresSpend, spendPeriod } from "./spend.js";
 
 const client = new PGlite({ extensions: { vector } });
@@ -79,6 +79,19 @@ describe("postgresSpend", () => {
       prDayUsd: 0,
       repoMonthUsd: 1.25,
     });
+  });
+
+  it("counts one tenant's spend on a repository, not another's on the same one (NIC-2420)", async () => {
+    const target = { repo: "acme/shared", prNumber: 0 };
+    const [other] = await db
+      .insert(tenants)
+      .values({ login: "other", accountType: "Organization", plan: "pro", status: "active" })
+      .returning({ id: tenants.id });
+    const others = postgresSpend(db, other?.id ?? "");
+    const reserve = () => ({ costUsd: 3, batches: 1 });
+    await others.reserve("00000000-0000-4000-8000-0000000024a0", target, NOW, reserve);
+    expect((await others.snapshot(target, NOW)).repoMonthUsd).toBe(3);
+    expect((await spend.snapshot(target, NOW)).repoMonthUsd).toBe(0);
   });
 
   it("records nothing when the decision dispatches no batch, and a run once", async () => {

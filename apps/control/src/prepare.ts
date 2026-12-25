@@ -5,7 +5,6 @@ import {
   PERSON_EVENT_BUDGET,
   accessPolicy,
   checkRepoSizeLimits,
-  effectiveCaps,
   parseRepoConfigYaml,
   personChainCooldownKey,
   personChainEvents,
@@ -128,13 +127,13 @@ import {
   RUN_ALL,
   TENANT_BUDGET_COMMENT_MARKER,
   capReason,
+  capsFor,
   checkTenantReviewUnitsCap,
   isTenantBudgetCap,
   liftsPrCaps,
   planSpend,
   quietlyCapped,
   reserveSpend,
-  tenantBudgetCapsFrom,
   tenantBudgetCommentBody,
   tenantBudgetNoticeKey,
   type CapKind,
@@ -2171,7 +2170,6 @@ async function prepareRun(
   const spendAt = new Date();
   const tenantBudgets: TenantBudgetCaps | undefined =
     deps.spend?.tenantBudgets === undefined ? undefined : await deps.spend.tenantBudgets();
-  const tenantCaps = tenantBudgetCapsFrom(tenantBudgets);
 
   const notifyTenantBudgetOnce = async (cap: ReachedCap) => {
     const noticeKey = tenantBudgetNoticeKey(job.repo, job.prNumber);
@@ -2247,7 +2245,7 @@ async function prepareRun(
     };
     const probe = (answering: boolean) =>
       planSpend({
-        caps: { ...effectiveCaps(budgets), ...tenantCaps },
+        caps: capsFor(budgets, tenantBudgets),
         snapshot,
         override: liftPr,
         wanted: [probeBatch(answering)],
@@ -2741,10 +2739,7 @@ async function prepareRun(
             deps.spend,
             { runId: run.runId, repo: job.repo, prNumber: job.prNumber },
             {
-              caps: {
-                ...effectiveCaps(deps.spend.budgets, prepared.config.budgets),
-                ...tenantCaps,
-              },
+              caps: capsFor(deps.spend.budgets, tenantBudgets, prepared.config.budgets),
               override: liftPr,
               wanted,
               now: spendAt,

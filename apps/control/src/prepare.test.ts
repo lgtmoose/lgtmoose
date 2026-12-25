@@ -45,7 +45,13 @@ import {
 } from "./runtime-settings.js";
 import { verifierPerson } from "./verify.js";
 import type { PendingReply, ReplyStore } from "./replies.js";
-import { settleStaleSpend, type DispatchedBatch, type SpendStore } from "./spend.js";
+import {
+  settleStaleSpend,
+  type DispatchedBatch,
+  type SpendSnapshot,
+  type SpendStore,
+  type TenantBudgetCaps,
+} from "./spend.js";
 
 const exec = promisify(execFile);
 const HOOK_TIMEOUT = 30_000;
@@ -1839,6 +1845,116 @@ describe("pre-call tenant daily & monthly review budgets (NIC-1552)", () => {
     await prepare(h.deps, job({ requested: "replies" }), EXECUTION, settings());
     expect(h.turnedAway).toEqual(["spend_cap", "spend_cap"]);
     expect(h.turnedAwayJobs).toContainEqual({ requested: "replies" });
+  });
+});
+
+describe("a tenant's monthly cap per repository (NIC-2420)", () => {
+  /** A repository that has spent $40 this month, of its tenant's $45. */
+  function spent(
+    tenant: TenantBudgetCaps,
+    options: { budgets?: object; lastCapped?: string; setup?: Setup } = {},
+  ) {
+    const h = harness({ stored: ["codex"], ...options.setup });
+    const marked: string[] = [];
+    const reserved: number[] = [];
+    const reads = { tenantBudgets: 0 };
+    const snapshot: SpendSnapshot = {
+      prDayRuns: 0,
+      prDayUsd: 0,
+      dayUsd: 0,
+      repoMonthUsd: 40,
+      monthUsd: 45,
+      averageBatchUsd: 1,
+    };
+    const store: Partial<SpendStore> = {
+      snapshot: async () => snapshot,
+      reserve: async (_runId, _target, _now, decide) => {
+        const decision = decide(snapshot);
+        reserved.push(decision?.batches ?? 0);
+        return { snapshot, decision };
+      },
+      markCapped: async (_runId, kind) => void marked.push(kind),
+      lastCapped: async () => options.lastCapped,
+    };
+    h.deps.spend = {
+      budgets: budgetsSchema.parse(options.budgets ?? {}),
+      store: store as SpendStore,
+      tenantBudgets: async () => {
+        reads.tenantBudgets += 1;
+        return tenant;
+      },
+    };
+    const reason = () => {
+      const manifest = JSON.parse(h.objects.get(runKeys(runId(1)).prepared) ?? "{}") as {
+        spendCap?: { reason: string };
+      };
+      return manifest.spendCap?.reason;
+    };
+    return { h, marked, reserved, reads, reason };
+  }
+
+  it.each([
+    ["alone", {}],
+    ["below the deployment's", { perRepoMonthlyUsd: 100 }],
+  ])("stops the review, and says whose cap it is, %s", async (_, budgets) => {
+    const { h, marked, reserved, reads, reason } = spent({ perRepoMonthlyUsd: 40 }, { budgets });
+    const output = await prepare(h.deps, job(), EXECUTION, settings());
+    expect(output).toMatchObject({ superseded: false, batches: [] });
+    expect(reserved).toEqual([0]);
+    expect(marked).toEqual(["repo_monthly"]);
+    expect(reason()).toContain("its organization's monthly cap of $40.00 per repository");
+    expect(reason()).toContain("an organization owner can raise it");
+    // One repository's cap, not the whole workspace's budget: no budget notice.
+    expect([...h.comments.values()]).toEqual([]);
+    expect(reads.tenantBudgets).toBe(1);
+  });
+
+  it("ends before the clone once the pull request says so", async () => {
+    const { h, reserved } = spent({ perRepoMonthlyUsd: 40 }, { lastCapped: "repo_monthly" });
+    const output = await prepare(h.deps, job(), EXECUTION, settings());
+    expect(output).toMatchObject({ superseded: true, batches: [] });
+    expect(h.turnedAway).toEqual(["spend_cap"]);
+    expect(h.clones.count).toBe(0);
+    expect(reserved).toEqual([]);
+  });
+
+  it.each([
+    ["the deployment's", { perRepoMonthlyUsd: 40 }, "", "$40.00"],
+    ["the repository's", {}, "budgets:\n  monthly_usd: 30\n", "$30.00"],
+  ])("keeps %s cap, and its words, when that's lower", async (_, budgets, config, limit) => {
+    await git(work, "checkout", "--quiet", "main");
+    baseSha = await commit({ ".lgtmoose.yaml": `${WALKTHROUGH_OFF}${config}# caps\n` }, "caps");
+    await git(work, "checkout", "--quiet", "feature");
+    const { h, reason } = spent({ perRepoMonthlyUsd: 40.5 }, { budgets });
+    await prepare(h.deps, job(), EXECUTION, settings());
+    expect(reason()).toContain(`this repository reached its monthly spend cap of ${limit}`);
+    expect(reason()).toContain("only the deployment's config can raise it");
+  });
+
+  it.each([
+    ["with room under it", { perRepoMonthlyUsd: 100 }],
+    ["without one", {}],
+  ])("runs the review %s", async (_, tenant) => {
+    const { h, reserved, reason } = spent(tenant);
+    const output = await prepare(h.deps, job(), EXECUTION, settings());
+    expect(output.batches).toHaveLength(1);
+    expect(reserved).toEqual([1]);
+    expect(reason()).toBeUndefined();
+  });
+
+  it.each([
+    ["is made again past it", { perRepoMonthlyUsd: 40 }, false],
+    ["is still stopped by the tenant's budget", { monthlyUsd: 45 }, true],
+  ])("an out-of-date decision %s", async (_, tenant, stopped) => {
+    const { h } = spent(tenant, {
+      lastCapped: "repo_monthly",
+      setup: { lastReviewedSha: headSha },
+    });
+    h.deps.runs.decisionStale = async () => true;
+    const asked = job({ headSha, requested: "review", claimsOnly: true, actor: "dev" });
+    const output = await prepare(h.deps, asked, EXECUTION, settings());
+    expect(output).toMatchObject({ superseded: stopped, batches: [] });
+    expect(h.turnedAway).toEqual(stopped ? ["spend_cap"] : []);
   });
 });
 

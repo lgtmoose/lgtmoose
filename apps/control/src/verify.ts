@@ -323,7 +323,7 @@ export async function planVerification(
   if (deps.spend !== undefined) {
     const spend = deps.spend;
     const prices = tierPrices(spend.budgets);
-    const caps = await capsFor(spend, prepared.config.budgets);
+    const caps = capsFor(spend.budgets, await spend.tenantBudgets?.(), prepared.config.budgets);
     const now = new Date();
     const extended = await spend.store.extend(
       runId,
