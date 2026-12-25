@@ -60,19 +60,24 @@ export function createSlackNames(
 
   return async (ids) => {
     const wanted = [...new Set(ids)].filter((id) => /^[CGUW][A-Z0-9]+$/.test(id));
+    // One time for all of them, so no name grows old while another is read.
+    const at = now();
     const due = wanted
       .map((id) => ({ id, until: kept.get(id)?.until ?? 0 }))
-      .filter(({ until }) => until <= now());
+      .filter(({ until }) => until <= at);
     // Ids never asked for first, then the longest expired, so the limits leave none out for good.
     if (!firstMatters) due.sort((a, b) => a.until - b.until);
     for (const { id } of due) {
       if (isChannel(id) ? channels() : people()) kept.set(id, lookUp(id));
     }
-    const names = new Map<string, string>();
-    for (const id of wanted) {
-      // Also one another page started, which may still be running.
+    // Also those another page started, which may still be running.
+    const usable = wanted.flatMap((id) => {
       const lookup = kept.get(id);
-      const name = lookup !== undefined && lookup.until > now() ? await lookup.name : undefined;
+      return lookup !== undefined && lookup.until > at ? [{ id, lookup }] : [];
+    });
+    const names = new Map<string, string>();
+    for (const { id, lookup } of usable) {
+      const name = await lookup.name;
       if (name !== undefined) names.set(id, name);
     }
     return names;

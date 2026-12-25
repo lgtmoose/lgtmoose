@@ -110,6 +110,18 @@ describe("createSlackNames (NIC-2221)", () => {
     expect(asked).toEqual(["U0ANA", "U0ANA"]);
   });
 
+  it("gives a name that grows old while another is read (NIC-2381)", async () => {
+    let now = 1;
+    const { call } = slack((id) => {
+      if (id === "U0BEN") now += 1000;
+      return ANSWERS[id];
+    });
+    const names = createSlackNames(call, () => now);
+    await names(["U0ANA"]);
+    now += NAME_MAX_AGE_MS - 500;
+    expect([...(await names(["U0BEN", "U0ANA"])).keys()]).toEqual(["U0BEN", "U0ANA"]);
+  });
+
   it("doesn't let ids Slack won't show use up the lookups each minute", async () => {
     let now = 1;
     const { asked, call } = slack((id) => {
