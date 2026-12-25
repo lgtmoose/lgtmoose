@@ -106,8 +106,16 @@ export interface ChatPoster {
     message: SlackReply | WorkingMessage,
     kind?: "draft",
   ): Promise<void>;
-  /** Sends messages to the account by DM, in order. Calls `onBegun` once the first has landed. */
-  dm(account: ChatAccount, messages: readonly SlackReply[], onBegun?: () => void): Promise<void>;
+  /**
+   * Sends messages to the account by DM, in order, in the thread of the first, or of `under`. Calls
+   * `onBegun` with the first one's id once it has landed.
+   */
+  dm(
+    account: ChatAccount,
+    messages: readonly SlackReply[],
+    onBegun?: (messageId?: string) => void,
+    under?: string,
+  ): Promise<void>;
 }
 
 /**
@@ -641,7 +649,7 @@ async function answer(
   /** The thread holds the reply's first part, which a later failure must not overwrite. */
   let begun: SlackReply | undefined;
   /** The asker's DM holds the reply's first part, and the thread says so (NIC-2167). */
-  let dmBegun = false;
+  let dmBegun: { readonly messageId: string | undefined } | undefined;
   try {
     const notice = statusNotice(outcome);
     const text = [notice === undefined ? outcome.text : closeCode(outcome.text), notice]
@@ -655,18 +663,18 @@ async function answer(
       thread: (first) => {
         begun = first;
       },
-      dm: () => {
-        dmBegun = true;
+      dm: (messageId) => {
+        dmBegun = { messageId };
       },
     });
   } catch (error) {
     // Why the turn stopped was at the end of the reply, so it is said again.
     const why = statusNotice(outcome);
     const lost = why === undefined ? REST_LOST_NOTICE : `${REST_LOST_NOTICE}\n\n${why}`;
-    if (dmBegun || begun !== undefined) logFailure("deliver", error);
-    if (dmBegun) {
+    if (dmBegun !== undefined || begun !== undefined) logFailure("deliver", error);
+    if (dmBegun !== undefined) {
       try {
-        await deps.poster.dm(account, [noticeReply(lost)]);
+        await deps.poster.dm(account, [noticeReply(lost)], undefined, dmBegun.messageId);
       } catch {
         // Slack limits new posts apart from updates, so the thread's notice says it instead.
         console.warn("coworker: couldn't send by DM that part of an answer may be missing");
@@ -723,7 +731,10 @@ async function deliver(
   replaceWorking: (message: SlackReply) => Promise<void>,
   where: ThreadRef,
   account: ChatAccount,
-  onBegun: { readonly thread: (first: SlackReply) => void; readonly dm: () => void },
+  onBegun: {
+    readonly thread: (first: SlackReply) => void;
+    readonly dm: (messageId?: string) => void;
+  },
 ): Promise<void> {
   switch (plan.kind) {
     case "thread": {
@@ -746,9 +757,9 @@ async function deliver(
       );
       let begun = false;
       try {
-        await poster.dm(account, plan.messages, () => {
+        await poster.dm(account, plan.messages, (messageId) => {
           begun = true;
-          onBegun.dm();
+          onBegun.dm(messageId);
         });
         begun = true;
       } finally {

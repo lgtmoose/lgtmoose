@@ -303,6 +303,10 @@ describe("createSlackPoster", () => {
       ["1", true],
       ["1", true],
     ]);
+    const account = { platform: "slack", workspaceId: "T1", userId: "U1" } as const;
+    await poster.dm(account, [noticeReply("lost")], undefined, "0.5");
+    expect(log.pop()?.body).toMatchObject({ thread_ts: "0.5", reply_broadcast: true });
+    log.pop();
     expect(
       log.map((entry) => [entry.method, entry.body.channel ?? entry.body.users, entry.body.text]),
     ).toEqual([

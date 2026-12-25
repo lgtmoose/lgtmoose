@@ -163,7 +163,8 @@ export function createSlackPoster(call: SlackCall, options: SlackPosterOptions =
     async dm(
       account: ChatAccount,
       messages: readonly SlackReply[],
-      onBegun?: () => void,
+      onBegun?: (messageId?: string) => void,
+      under?: string,
     ): Promise<void> {
       const opened = await send<{ channel?: { id?: unknown } }>("conversations.open", {
         users: account.userId,
@@ -173,7 +174,8 @@ export function createSlackPoster(call: SlackCall, options: SlackPosterOptions =
         throw new Error("Slack conversations.open returned no channel");
       // Later messages go in the first one's thread, so a reply to any of them reads them all, and
       // are shown in the DM too (NIC-2424).
-      let later = {};
+      const inThread = (ts: string) => ({ thread_ts: ts, reply_broadcast: true });
+      let later = under === undefined ? {} : inThread(under);
       for (const [index, message] of messages.entries()) {
         const { ts } = await send<{ ts?: unknown }>("chat.postMessage", {
           channel,
@@ -181,8 +183,9 @@ export function createSlackPoster(call: SlackCall, options: SlackPosterOptions =
           ...message,
         });
         if (index > 0) continue;
-        onBegun?.();
-        if (typeof ts === "string") later = { thread_ts: ts, reply_broadcast: true };
+        const messageId = typeof ts === "string" ? ts : undefined;
+        onBegun?.(messageId);
+        if (under === undefined && messageId !== undefined) later = inThread(messageId);
       }
     },
   };
