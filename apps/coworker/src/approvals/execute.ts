@@ -1,3 +1,5 @@
+import { setTimeout } from "node:timers/promises";
+
 import type { ChatAccount, PendingAction } from "../contracts/index.js";
 import {
   EXCLUDED_TOOLS,
@@ -27,6 +29,10 @@ export interface ActionRunnerDeps {
   writesOff(source: string): Promise<boolean>;
   /** Opens a write connection to each team source with a write token (`teamWriters`), by name. */
   readonly writers: ReadonlyMap<string, () => Promise<McpConnection>>;
+  /** How long to wait when an error is the chat app's rate limit (`rateLimitMs`), or undefined. */
+  readonly rateLimitMs?: (error: unknown) => number | undefined;
+  /** Waits this many milliseconds; a test passes its own. */
+  readonly wait?: (ms: number) => Promise<unknown>;
   /** Logs a failure's kind, never its message or the call's values. */
   readonly log?: (message: string, detail: Readonly<Record<string, unknown>>) => void;
 }
@@ -35,6 +41,9 @@ export interface ActionRunnerDeps {
 export const IDEMPOTENCY_META_KEY = "idempotencyKey";
 
 const SEPARATOR = "__";
+
+/** The longest the checks wait for rate limits in all: `ACTION_RESERVE_MS` holds the rest. */
+export const CHECK_WAIT_MS = 20_000;
 
 /**
  * Runs a claimed approved action once (NIC-1898) and says how it ended; the caller records the
@@ -51,7 +60,8 @@ const SEPARATOR = "__";
  *
  * Then the stored call goes to the source over a connection that carries the write token, with the
  * action's id in `_meta` as its idempotency key, for a source that reads one. The outcome is a fixed
- * code: no text from the source's answer is kept or returned. A check that throws fails the action
+ * code: no text from the source's answer is kept or returned. Checks that meet the chat app's rate
+ * limit all run again after it, for up to `CHECK_WAIT_MS` (NIC-2450); any other check that throws fails the action
  * as `check-failed`, a connection that can't be opened as `not-connected`, and a source that throws, times out or answers `isError` fails it as
  * `source-failed`; either is logged with the error's kind only.
  *
@@ -78,13 +88,33 @@ export async function runApprovedAction(
     !EXCLUDED_TOOLS.includes(tool) &&
     deps.allow.some((entry) => entry.tool === tool && entry.people.includes(principal.chat.userId));
 
-  try {
-    if (await deps.paused()) return failed("paused");
-    if (!listed) return failed("not-allowed");
-    if (await deps.writesOff(source)) return failed("writes-off");
-    if (!(await deps.admitted(principal.chat))) return failed("not-allowed");
+  const check = async (): Promise<ActionFailure | undefined> => {
+    if (await deps.paused()) return "paused";
+    if (!listed) return "not-allowed";
+    if (await deps.writesOff(source)) return "writes-off";
+    if (!(await deps.admitted(principal.chat))) return "not-allowed";
     const now = await deps.resolve(principal.chat);
-    if (!now.ok || now.principal.personId !== principal.personId) return failed("not-allowed");
+    return now.ok && now.principal.personId === principal.personId ? undefined : "not-allowed";
+  };
+  const checkPatiently = async (leftMs: number): Promise<ActionFailure | undefined> => {
+    try {
+      return await check();
+    } catch (error) {
+      const waitMs = deps.rateLimitMs?.(error);
+      if (waitMs === undefined || waitMs > leftMs) throw error;
+      log("coworker: an approved write waits for a rate limit", {
+        tool,
+        actionId: action.id,
+        waitMs,
+      });
+      await (deps.wait ?? setTimeout)(waitMs);
+      return checkPatiently(leftMs - waitMs);
+    }
+  };
+
+  try {
+    const failure = await checkPatiently(CHECK_WAIT_MS);
+    if (failure !== undefined) return failed(failure);
   } catch (error) {
     log("coworker: couldn't check an approved write's rule again", {
       tool,
