@@ -88,6 +88,8 @@ import {
 import {
   TICKET_TIMEOUT_MS,
   prepareTickets,
+  ticketGapCount,
+  ticketsFromKept,
   ticketsOfRun,
   type TicketsManifest,
 } from "./tickets.js";
@@ -2531,14 +2533,18 @@ async function prepareRun(
       if (before !== undefined) {
         try {
           const text = await deps.store.getText(runKeys(before.runId).prepared);
-          if (text === undefined) throw new Error("no prepared review");
-          const { tickets: kept, review: read } = readManifest(text);
+          const stored = text === undefined ? undefined : readManifest(text);
+          // Its files expired (NIC-2408): what the database kept of it. Without its list of files,
+          // any other merge base may have changed the diff.
+          const readFrom = stored?.review.mergeBase ?? before.kept?.mergeBase;
+          if (readFrom === undefined) throw new Error("no prepared review");
+          const kept = stored?.tickets;
           // The base changed at the same head (a stacked PR retargeted once its parent merged): the
           // PR's diff may have files or lines that review never saw, which this run doesn't read.
           // Not told by what this plan would read again: some files are planned on every run.
-          const seen = new Set(read.prFiles?.map((file) => JSON.stringify(file)));
+          const seen = new Set(stored?.review.prFiles?.map((file) => JSON.stringify(file)));
           if (
-            read.mergeBase !== planned.mergeBase &&
+            readFrom !== planned.mergeBase &&
             planned.prFiles?.every((file) => seen.has(JSON.stringify(file))) !== true
           ) {
             reviewedBefore = { complete: false };
@@ -2548,6 +2554,15 @@ async function prepareRun(
               batches: [],
               manifest: await ticketsOfRun(deps.store, before.runId, kept),
             };
+          }
+          // Also when only its checklists expired: a gap it counted never stops counting.
+          if (
+            before.kept !== undefined &&
+            (stored === undefined ||
+              ticketGapCount(ticketsBefore.manifest?.tickets ?? []) < before.kept.ticketGaps)
+          ) {
+            const manifest = ticketsFromKept(before.kept);
+            ticketsBefore = { batches: [], ...(manifest === undefined ? {} : { manifest }) };
           }
         } catch (error) {
           reviewedBefore = { complete: false };

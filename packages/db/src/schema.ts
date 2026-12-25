@@ -355,6 +355,16 @@ export const reviewRuns = pgTable(
      * `review` on that head decides again. Null when not known, for runs from before it was kept.
      */
     decisionOthers: integer("decision_others"),
+    /**
+     * What a run that only decides again on this head needs from this review once its files
+     * expired (NIC-2408): the merge base it read the diff from, how many missing core ticket
+     * requirements it counted, and whether a linked ticket's text was flagged as a prompt
+     * injection. No ticket text. Null for a run that reviewed no code, and for runs from before
+     * they were kept: that head's review then counts as incomplete.
+     */
+    mergeBase: text("merge_base"),
+    ticketGaps: integer("ticket_gaps"),
+    ticketsInjected: boolean("tickets_injected"),
     startedAt: timestamp("started_at", { withTimezone: true }),
     finishedAt: timestamp("finished_at", { withTimezone: true }),
     createdAt: createdAt(),

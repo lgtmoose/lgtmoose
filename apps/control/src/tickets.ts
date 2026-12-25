@@ -1,4 +1,9 @@
-import { ticketCoverageSchema, type TicketCoverageResult } from "@lgtmoose/core";
+import {
+  MAX_TICKET_GAPS,
+  missingCore,
+  ticketCoverageSchema,
+  type TicketCoverageResult,
+} from "@lgtmoose/core";
 import type { Repo } from "@lgtmoose/git";
 import {
   batchOutputSchema,
@@ -20,7 +25,7 @@ import {
 import { z } from "zod";
 import type { TicketSettings } from "./env.js";
 import { madeForDiff } from "./merge-base.js";
-import type { ArtifactStore, ControlDeps } from "./ports.js";
+import type { ArtifactStore, ControlDeps, KeptReview } from "./ports.js";
 
 /**
  * `ControlDeps.tickets` from the settings. The provider's API key is read from its secret the
@@ -374,6 +379,45 @@ export async function ticketsOfRun(
     else tickets.push({ ...rest, note: rest.note ?? "the check didn't finish" });
   }
   return { ...manifest, tickets };
+}
+
+/** How many missing core requirements a review counts, as `finishReview` does. */
+export function ticketGapCount(tickets: readonly { coverage?: TicketCoverageResult }[]): number {
+  const missing = tickets.flatMap(({ coverage }) =>
+    coverage === undefined ? [] : missingCore(coverage),
+  );
+  return Math.min(missing.length, MAX_TICKET_GAPS);
+}
+
+/**
+ * The tickets of a review whose files expired (NIC-2408), from what the database kept: one entry
+ * that counts as they did. Without their keys or text, which aren't kept. Undefined when they
+ * changed nothing in its decision.
+ */
+export function ticketsFromKept(kept: KeptReview): TicketsManifest | undefined {
+  const { ticketGaps, ticketsInjected } = kept;
+  if (ticketGaps === 0 && !ticketsInjected) return undefined;
+  const missing = Array.from({ length: ticketGaps }, () => ({
+    text: "a core requirement (its text is no longer kept)",
+    core: true,
+    status: "missing" as const,
+  }));
+  return {
+    provider: "from this commit's review",
+    // Nothing in it is a ticket's text.
+    details: true,
+    tickets: [
+      {
+        key: "Linked tickets",
+        title: "",
+        ...(ticketGaps === 0
+          ? { note: "Their details are no longer kept." }
+          : { coverage: { requirements: missing } }),
+        // Which kinds it flagged isn't kept: none are named, and it holds approval all the same.
+        ...(ticketsInjected ? { injected: [] } : {}),
+      },
+    ],
+  };
 }
 
 /**

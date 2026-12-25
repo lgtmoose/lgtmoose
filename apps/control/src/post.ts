@@ -115,12 +115,13 @@ import {
 import { JUDGE_REPLY_MARKER } from "./replies.js";
 import {
   CHECK_SPEND_CAP_NOTE,
+  lastDecisionStands,
   namedCheckReview,
   recordNamedCheckDecision,
 } from "./named-checks.js";
-import { ticketReview } from "./tickets.js";
+import { ticketGapCount, ticketReview } from "./tickets.js";
 import { verifyPlanFor, verifyPlanReply } from "./verify-plan.js";
-import type { ControlDeps, FindingRecord, RunRecord } from "./ports.js";
+import type { ControlDeps, FindingRecord, KeptReview, RunRecord } from "./ports.js";
 import { endCheckRun, type CheckRunEnd, type PostedResult } from "./check-run-lifecycle.js";
 import {
   commandHandle,
@@ -2494,6 +2495,8 @@ async function postRun(
   let stillOpen: (EarlierFinding & { id: string })[] = [];
   // The named checks the decision settled (NIC-1241), recorded once it's posted.
   let settledChecks: SettledCheck[] | undefined;
+  // What a later decision at this head needs of a review of the code (NIC-2408).
+  let kept: KeptReview | undefined;
   let finishWith:
     | ((
         open: (EarlierFinding & { id: string })[],
@@ -2662,13 +2665,23 @@ async function postRun(
       manifest.tickets === undefined
         ? undefined
         : await ticketReview(deps.store, runId, prepared, manifest.tickets);
+    if (manifest.reviewedBefore === undefined) {
+      kept = {
+        mergeBase: prepared.mergeBase,
+        ticketGaps: ticketGapCount(tickets?.tickets ?? []),
+        ticketsInjected: (tickets?.injected ?? []).length > 0,
+      };
+    }
     const checks =
       manifest.checks === undefined
         ? undefined
         : await namedCheckReview(deps.store, deps.namedChecks, runId, prepared, manifest.checks, {
             // A claims-only recheck (NIC-1206) keeps the head's last decision for a check its
-            // batch didn't answer.
-            claimsOnly: manifest.reviewedBefore !== undefined,
+            // batch didn't answer, unless a later one there wasn't recorded (NIC-2408).
+            claimsOnly:
+              manifest.reviewedBefore !== undefined &&
+              manifest.checks.results === undefined &&
+              (await lastDecisionStands(deps.namedChecks, deps.runs, prepared, run)),
           });
     settledChecks = checks;
     // The head's verification plan (NIC-1242), on a repository that opted in: advice for the
@@ -3262,6 +3275,7 @@ async function postRun(
       // A skipped decision is recorded as `skipped`, which they never show as one.
       decision: { outcome, counts: decidedCounts, holds },
       ...(sameCounts ? { others: report.others } : {}),
+      ...(kept === undefined ? {} : { kept }),
     });
   /**
    * Records the run's findings once its review is out (or skipped as quiet): outdated first (a
@@ -4102,9 +4116,10 @@ async function postRun(
   }
   // What the decision settled for the named checks (NIC-1241), only now it's posted (or recorded
   // in shadow mode): a run that failed, went stale or was superseded never gets here. Not
-  // recorded (a failed write is only logged: the decision is already posted), the head has no
-  // rows, so `review` and a claims-only run at this head count any check the base asks as a
-  // change, with or without an override (`decisionChangedBy`), and decide again.
+  // recorded (a failed write is only logged: the decision is already posted), the head keeps the
+  // rows of an earlier decision there, which no later run falls back on (`lastDecisionStands`).
+  // With none there, `review` and a claims-only run at this head count any check the base asks as
+  // a change, with or without an override (`decisionChangedBy`), and decide again.
   // A run that asked no checks (the base branch turned them all off) records that too, so the
   // head's last decision has none. A conversation-only run never posts a decision, so it's left
   // out.
