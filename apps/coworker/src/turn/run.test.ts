@@ -13,8 +13,9 @@ import type { IdentitySource } from "../identity/index.js";
 import type { SlackReply } from "../links/index.js";
 import type { ModelPort } from "../loop/index.js";
 import { createDecide } from "../policy/index.js";
-import { WORKING_TEXT, DM_NOTICE, type WorkingMessage } from "../reply/index.js";
+import { WORKING_TEXT, DM_NOTICE, UNREAD_DM_NOTICE, type WorkingMessage } from "../reply/index.js";
 import {
+  AUDIENCE_MS,
   GAVE_UP_NOTICE,
   REST_LOST_NOTICE,
   LeaseGivenUp,
@@ -817,6 +818,36 @@ describe("runChatTurn", () => {
 
     expect(result).toMatchObject({ kind: "answered", delivery: "dm" });
     expect(log.at(-1)).toEqual({ kind: "dm", to: "U1", texts: ["Done."] });
+  });
+
+  it("answers by DM when reading who can see the thread takes over 15 seconds (NIC-2440)", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { p, log } = poster();
+      const source = audienceSource();
+      let reads = 0;
+      const members: AudienceSource["members"] = async (...args) => {
+        reads += 1;
+        return reads === 1 ? source.members(...args) : new Promise(() => undefined);
+      };
+      const running = runChatTurn(
+        job,
+        deps({
+          poster: p,
+          audience: { ...source, members },
+          model: model([callTool("partake__sales"), say("Done.")]),
+        }),
+        live(),
+      );
+      await vi.advanceTimersByTimeAsync(AUDIENCE_MS + 1000);
+      expect(await running).toMatchObject({ kind: "answered", delivery: "dm" });
+      expect(log.slice(-2)).toEqual([
+        { kind: "update", id: "m1", text: UNREAD_DM_NOTICE, stop: false },
+        { kind: "dm", to: "U1", texts: ["Done."] },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("counts a slow start toward the time cap, and the run token lasts as long (NIC-2065)", async () => {

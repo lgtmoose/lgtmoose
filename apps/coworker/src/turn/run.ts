@@ -30,7 +30,7 @@ import {
 } from "../loop/index.js";
 import { failureDetail } from "./failure.js";
 import {
-  DM_NOTICE,
+  dmNotice,
   noticeReply,
   planReply,
   ReplyStream,
@@ -701,11 +701,8 @@ async function answer(
 
   let audience: AudienceMember[] = [];
   try {
-    audience = await resolveAudience(
-      deps.audience,
-      workspace,
-      job.channelId,
-      resourcesOf(outcome.labels),
+    audience = await inTime(
+      resolveAudience(deps.audience, workspace, job.channelId, resourcesOf(outcome.labels)),
     );
   } catch (error) {
     logUnreadAudience(error);
@@ -748,7 +745,7 @@ async function answer(
       } catch {
         // Slack limits new posts apart from updates, so the thread's notice says it instead.
         console.warn("coworker: couldn't send by DM that part of an answer may be missing");
-        const both = noticeReply(`${DM_NOTICE}\n\n${REST_LOST_NOTICE}`);
+        const both = noticeReply(`${dmNotice(audience)}\n\n${REST_LOST_NOTICE}`);
         await replaceWorking(both).catch(() => undefined);
       }
       return { kind: "answered", status: outcome.status, delivery: "dm" };
@@ -784,6 +781,30 @@ function closeCode(text: string): string {
 /** The person is told only that something went wrong, so the log says what (NIC-2226). */
 function logFailure(stage: Stage, error: unknown): void {
   console.error("coworker: a turn failed", { stage, ...failureDetail(error) });
+}
+
+/**
+ * How long the finished reply may wait for who can see the thread. In a very large channel the read
+ * can take minutes while Slack is slow, and what is left of the worker's time after the turn's cap
+ * is for posting the answer (NIC-2440).
+ */
+export const AUDIENCE_MS = 15_000;
+
+class AudienceTimeoutError extends Error {
+  override name = "AudienceTimeoutError";
+}
+
+/** The read's audience, or an error after `AUDIENCE_MS`. The read itself is left to end. */
+async function inTime(read: Promise<AudienceMember[]>): Promise<AudienceMember[]> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new AudienceTimeoutError()), AUDIENCE_MS);
+  });
+  try {
+    return await Promise.race([read, late]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** Without the audience, an answer that used a tool goes by DM or nowhere. */
