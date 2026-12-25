@@ -2816,11 +2816,11 @@ async function prepareRun(
     // an override it doesn't reflect, or a check the base branch added or changed since, any
     // asked check with no decision rows at the head), and no other reviewer's comment counted by
     // that decision (NIC-2270: its thread may be resolved now) or finding of ours answered since
-    // (NIC-2370) has nothing new to post: turned
-    // away here, not posting the same decision again. A checks batch counts, so a run that
-    // reserved one never ends turned away having paid for it. When its build took no claim, the
-    // claims it read and left out for a reason that holds at this head (`settledClaims`) are
-    // marked checked here, so the next `review` says the head is reviewed
+    // (NIC-2370), or verify result since that changes what blocks (NIC-2403: a `review` may run
+    // in place of the one that result queued), has nothing new to post: turned away here, not
+    // posting the same decision again. A checks batch counts, so a run that reserved one
+    // never ends turned away having paid for it. When its build took no claim, the claims it read
+    // and left out for a reason that holds at this head (`settledClaims`) are marked checked here, so the next `review` says the head is reviewed
     // instead of asking for another run like this one. One the spend cap left out stays
     // unchecked, for later. An override whose checks batch the cap left out still decides
     // (NIC-2197), from the head's last decision's results.

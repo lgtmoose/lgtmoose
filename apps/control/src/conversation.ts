@@ -808,6 +808,7 @@ async function reviewCommand(context: Context, full: boolean): Promise<Outcome> 
     // Or a decision that counted another reviewer's comment (NIC-2270): its thread may be
     // resolved now, which starts nothing by itself. The run reads the threads and comments again.
     // Or one of our findings was declined or resolved since (NIC-2370), which may start nothing.
+    // Or a verify run changed what blocks (NIC-2403), and its own decision run never decided.
     if (!claimsOnly) {
       const shadow = context.deps.shadow === true;
       claimsOnly = (await store.decisionStale?.(repo, prNumber, pull.headSha, shadow)) === true;
