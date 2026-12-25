@@ -377,9 +377,9 @@ function noticeHtml(done: string | null, paused: boolean): string {
 /** The kill switch's state and the one button that flips it. */
 function switchHtml(paused: PauseState | undefined, names: Names): string {
   if (paused === undefined) {
-    return `<section class="panel"><div><h2>Answering</h2><p class="quiet">Pausing the coworker stops every new turn, everywhere, until an admin resumes it.</p></div><form method="post" action="${ADMIN_ROUTES.pause}"><button type="submit">Pause the coworker</button></form></section>`;
+    return `<section class="panel"><div><h2>Answering</h2><p class="quiet">Pausing the coworker stops every new turn, everywhere, until an admin resumes it. A write approved meanwhile fails and has to be asked for again, and a routine's run due then is skipped.</p></div><form method="post" action="${ADMIN_ROUTES.pause}"><button type="submit">Pause the coworker</button></form></section>`;
   }
-  return `<section class="panel is-warn"><div><h2>Paused</h2><p class="quiet">Paused by ${idHtml(paused.pausedBy, names)} at ${escapeHtml(paused.pausedAt.toISOString())}. Anyone who asks is told it is paused.</p></div><form method="post" action="${ADMIN_ROUTES.resume}"><button class="main" type="submit">Resume the coworker</button></form></section>`;
+  return `<section class="panel is-warn"><div><h2>Paused</h2><p class="quiet">Paused by ${idHtml(paused.pausedBy, names)} at ${escapeHtml(paused.pausedAt.toISOString())}. Anyone who asks is told it is paused. A write approved meanwhile fails and has to be asked for again, and a routine's run due then is skipped.</p></div><form method="post" action="${ADMIN_ROUTES.resume}"><button class="main" type="submit">Resume the coworker</button></form></section>`;
 }
 
 async function setPaused(

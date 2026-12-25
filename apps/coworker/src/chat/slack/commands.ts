@@ -206,7 +206,7 @@ export function writesStateText(state: WritesOff): string {
 
 export const PAUSE_REFUSED_TEXT = "Only the coworker's admins can pause or resume it.";
 export const PAUSED_TEXT =
-  "Paused. I won't start any new turns, here or anywhere, until an admin runs `/coworker resume`. Turns already running finish.";
+  "Paused. I won't start any new turns, here or anywhere, until an admin runs `/coworker resume`. Turns already running finish. A write approved meanwhile fails and has to be asked for again, and a routine's run due then is skipped.";
 export const ALREADY_PAUSED_TEXT =
   "I was already paused. An admin can turn me back on with `/coworker resume`.";
 export const RESUMED_TEXT = "Resumed. I'm answering again.";
