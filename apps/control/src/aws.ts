@@ -531,12 +531,23 @@ export function drizzleRunStore(
     async lastFullReview(pullRequestId) {
       return withTenant(db, tenantId, async (tx) => {
         const [row] = await tx
-          .select({ id: reviewRuns.id })
+          .select({
+            runId: reviewRuns.id,
+            headSha: reviewRuns.headSha,
+            baseSha: reviewRuns.baseSha,
+            mergeBase: reviewRuns.mergeBase,
+            baseRef: reviewRuns.baseRef,
+            configSha256: reviewRuns.configSha256,
+          })
           .from(reviewRuns)
           .where(completeFullReview(pullRequestId))
           .orderBy(desc(reviewRuns.createdAt))
           .limit(1);
-        return row?.id;
+        if (row === undefined) return undefined;
+        const { runId, headSha, baseSha, mergeBase, baseRef, configSha256 } = row;
+        return baseSha === null || mergeBase === null || baseRef === null || configSha256 === null
+          ? { runId }
+          : { runId, kept: { headSha, baseSha, mergeBase, baseRef, configSha256 } };
       });
     },
     async takingReplies(runId) {

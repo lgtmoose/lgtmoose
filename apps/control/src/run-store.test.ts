@@ -487,13 +487,49 @@ describe("drizzleRunStore", () => {
 
   it("keeps what deciding again on the head needs once its files expire (NIC-2408)", async () => {
     const kept = { mergeBase: "a".repeat(40), ticketGaps: 2, ticketsInjected: true };
+    const facts = { baseRef: "main", configSha256: "f".repeat(64) };
     const head = "d".repeat(40);
     const run = await start("arn:exec:2408", 2408, head);
     // As a version from before the columns records it.
     await store.succeedRun(run.runId, { ...posted(head, 12), complete: true });
     expect(await store.headReview?.(run.pullRequestId, head)).not.toHaveProperty("kept");
-    await store.succeedRun(run.runId, { ...posted(head, 12), complete: true, kept });
+    await store.succeedRun(run.runId, {
+      ...posted(head, 12),
+      complete: true,
+      kept: { ...kept, ...facts },
+    });
     expect(await store.headReview?.(run.pullRequestId, head)).toMatchObject({ kept });
+  });
+
+  it("keeps what tells whether a full review counts at a later head (NIC-2418)", async () => {
+    const head = "d".repeat(40);
+    const { runId, pullRequestId } = await start("arn:exec:2418", 2418, head);
+    const plan = { filesTotal: 1, kind: "first" as const, fromSha: undefined };
+    await store.setPlan(runId, plan);
+    const last = () => store.lastFullReview?.(pullRequestId);
+    // As a version from before the columns records it.
+    await store.succeedRun(runId, { ...posted(head, 12), complete: true });
+    expect(await last()).toEqual({ runId });
+    const facts = { mergeBase: "a".repeat(40), baseRef: "main", configSha256: "f".repeat(64) };
+    const kept = { ...facts, ticketGaps: 0, ticketsInjected: false };
+    await store.succeedRun(runId, { ...posted(head, 12), complete: true, kept });
+    expect(await last()).toEqual({
+      runId,
+      kept: { ...facts, headSha: head, baseSha: "b".repeat(40) },
+    });
+    // None of them is guessed at.
+    for (const missing of ["baseSha", "mergeBase", "baseRef", "configSha256"] as const) {
+      const [row] = await db.select().from(reviewRuns).where(eq(reviewRuns.id, runId));
+      await db
+        .update(reviewRuns)
+        .set({ [missing]: null })
+        .where(eq(reviewRuns.id, runId));
+      expect(await last()).toEqual({ runId });
+      await db
+        .update(reviewRuns)
+        .set({ [missing]: row?.[missing] })
+        .where(eq(reviewRuns.id, runId));
+    }
   });
 
   it("says whether a full review read a head, for a large PR's approval (NIC-1643)", async () => {
@@ -532,10 +568,10 @@ describe("drizzleRunStore", () => {
     // The same test finds the one a later head is compared with (NIC-2116).
     expect(await store.lastFullReview?.(pullRequestId)).toBeUndefined();
     const first = await add(rows.length, { kind: "first" });
-    expect(await store.lastFullReview?.(pullRequestId)).toBe(first);
+    expect(await store.lastFullReview?.(pullRequestId)).toEqual({ runId: first });
     const last = await add(rows.length + 1, { kind: "full" });
     await add(rows.length + 2, { kind: "incremental" });
-    expect(await store.lastFullReview?.(pullRequestId)).toBe(last);
+    expect(await store.lastFullReview?.(pullRequestId)).toEqual({ runId: last });
     expect(await store.lastFullReview?.(randomUUID())).toBeUndefined();
     expect((await store.fullReviewsAt?.(pullRequestId, head))?.map((run) => run.runId)).toEqual([
       last,

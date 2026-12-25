@@ -343,13 +343,19 @@ export function memoryRuns(): RunStore & {
       );
     },
     async lastFullReview() {
-      return [...runs.values()].findLast(
+      const last = [...runs.values()].findLast(
         (run) =>
           run.status === "succeeded" &&
           run.reviewsCode !== false &&
           run.result?.complete === true &&
           (run.kind === "first" || run.kind === "full"),
-      )?.runId;
+      );
+      if (last === undefined) return undefined;
+      const { runId: id, headSha, baseSha } = last;
+      const { mergeBase, baseRef, configSha256 } = last.result?.kept ?? {};
+      return baseSha === undefined || !mergeBase || !baseRef || !configSha256
+        ? { runId: id }
+        : { runId: id, kept: { headSha, baseSha, mergeBase, baseRef, configSha256 } };
     },
     async reviewedFiles() {
       // The latest posted run's record of each path, with that run's head.

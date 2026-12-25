@@ -1,5 +1,6 @@
+import { createHash } from "node:crypto";
 import { matchesGlob } from "node:path";
-import { isDeepStrictEqual } from "node:util";
+import type { RepoConfig } from "@lgtmoose/config";
 import type { Repo } from "@lgtmoose/git";
 import {
   runKeys,
@@ -10,7 +11,7 @@ import {
 } from "@lgtmoose/pipeline";
 import { fullReviewOfDiff } from "./base-change.js";
 import type { WorkflowJob } from "./job.js";
-import type { ControlDeps, RunRecord } from "./ports.js";
+import type { ControlDeps, FullReviewFacts, RunRecord } from "./ports.js";
 import { readManifest, type RunManifest } from "./prepare.js";
 
 /**
@@ -59,13 +60,33 @@ const TREE_DIFF = ["diff-tree", "-r", "-z", "--no-renames", "--ignore-submodules
 const RULE_FILES = /(?:^|\/)(?:REVIEW|AGENTS|CLAUDE)\.md$|^rules\/[^/]+\.md$/;
 
 /**
+ * A SHA-256 of a repository's config, as JSON keeps it: without keys that are undefined, and
+ * whatever order its keys are in. A key a later version adds changes it.
+ */
+export function configSha256(config: RepoConfig): string {
+  const json = JSON.stringify(config, (_key, value: unknown) =>
+    typeof value === "object" && value !== null && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1)))
+      : value,
+  );
+  return createHash("sha256").update(json).digest("hex");
+}
+
+/** A review's facts from its manifest, as `lastFullReview` gives them once it expired. */
+function factsOf({ pr, mergeBase, config }: PreparedReview): FullReviewFacts {
+  const { headSha, baseSha, baseRef } = pr;
+  return { headSha, baseSha, mergeBase, baseRef, configSha256: configSha256(config) };
+}
+
+/**
  * The PR's last complete full review, while it still counts at this run's head (NIC-2116), such as
  * after "Update branch": every file the PR changes has the same mode and content now as then, at
  * the head and at the merge base. It's always compared with that review itself, never with a run
  * between the two. Undefined, so the approval waits for a full review as before, when anything
  * differs or can't be told:
  *
- * - the review's manifest expired, or its commits are gone;
+ * - the review's manifest can't be read, or its commits are gone. One that expired is stood in for
+ *   by what the database kept of it (NIC-2418), if it kept everything compared here;
  * - the PR has another base branch: it's a change to other code;
  * - the repository's config at the base changed (named checks, skipped paths, tiers, rule packs),
  *   or a file there that can hold rules for reviewers: that review went by the old ones.
@@ -88,24 +109,24 @@ export async function earlierFullReview(
     return undefined;
   };
   try {
-    const fullRun = await deps.runs.lastFullReview?.(run.pullRequestId);
-    if (fullRun === undefined) return undefined;
-    const text = await deps.store.getText(runKeys(fullRun).prepared);
-    if (text === undefined) return differs("its manifest is gone");
-    const then = readManifest(text).review;
-    if (then.pr.baseRef !== pr.baseRef) return differs("another base branch");
-    // As the manifest keeps it: without keys that are undefined.
-    if (!isDeepStrictEqual(then.config, JSON.parse(JSON.stringify(config)))) {
+    const full = await deps.runs.lastFullReview?.(run.pullRequestId);
+    if (full === undefined) return undefined;
+    // Undefined only when the file is gone: a failed read throws.
+    const text = await deps.store.getText(runKeys(full.runId).prepared);
+    const then = text === undefined ? full.kept : factsOf(readManifest(text).review);
+    if (then === undefined) return differs("its manifest is gone");
+    if (then.baseRef !== pr.baseRef) return differs("another base branch");
+    if (then.configSha256 !== configSha256(config)) {
       return differs("the repository's config changed");
     }
     // One the remote no longer has is skipped, and comparing with it throws.
-    await repo.fetchCommits([then.pr.headSha, then.mergeBase, then.pr.baseSha]);
+    await repo.fetchCommits([then.headSha, then.mergeBase, then.baseSha]);
     const change = (from: string, to: string) =>
       repo.git([...TREE_DIFF, "--raw", "--no-abbrev", from, to]);
-    if ((await change(then.mergeBase, then.pr.headSha)) !== (await change(mergeBase, pr.headSha))) {
+    if ((await change(then.mergeBase, then.headSha)) !== (await change(mergeBase, pr.headSha))) {
       return differs("the PR's change isn't the same");
     }
-    const onBase = await repo.git([...TREE_DIFF, "--name-only", then.pr.baseSha, pr.baseSha]);
+    const onBase = await repo.git([...TREE_DIFF, "--name-only", then.baseSha, pr.baseSha]);
     const rules = onBase
       .split("\0")
       .some(
@@ -113,7 +134,7 @@ export async function earlierFullReview(
           RULE_FILES.test(path) || config.conventions.some((glob) => matchesGlob(path, glob)),
       );
     if (rules) return differs("rules for reviewers changed on the base");
-    return { runId: fullRun, headSha: then.pr.headSha };
+    return { runId: full.runId, headSha: then.headSha };
   } catch (error) {
     return differs(error instanceof Error ? error.message : String(error));
   }
