@@ -1,6 +1,5 @@
 import {
   PERSON_EVENT_BUDGET,
-  effectiveCaps,
   personalChainForRole,
   personalProviders,
   sharedProviders,
@@ -42,7 +41,7 @@ import {
   type PrepareSettings,
   type RunManifest,
 } from "./prepare.js";
-import { planSpend, type PlannedBatch } from "./spend.js";
+import { capsFor, planSpend, type PlannedBatch } from "./spend.js";
 
 /**
  * The verifier step (NIC-1239). Review batches have finished, so their findings exist. This
@@ -324,6 +323,7 @@ export async function planVerification(
   if (deps.spend !== undefined) {
     const spend = deps.spend;
     const prices = tierPrices(spend.budgets);
+    const caps = await capsFor(spend, prepared.config.budgets);
     const now = new Date();
     const extended = await spend.store.extend(
       runId,
@@ -336,7 +336,7 @@ export async function planVerification(
         if (fresh.length === 0) return undefined;
         const today = now.toISOString().slice(0, 10);
         const plan = planSpend({
-          caps: effectiveCaps(spend.budgets, prepared.config.budgets),
+          caps,
           // This run's row is already in the snapshot, so `prDayRuns` counts the review the
           // verifier belongs to. The runs cap admits runs; it doesn't stop the rest of one
           // that was already admitted. A row from an earlier UTC day isn't in today's count.
