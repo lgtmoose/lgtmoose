@@ -275,6 +275,18 @@ describe("personal sources", () => {
       expect(server.connections.at(-1)?.headers).toEqual({ authorization: "Bearer at-new" });
     });
 
+    it("doesn't ask the person to connect again when a newer sign-in is there (NIC-2401)", async () => {
+      const held = new Map([["p-ana/crm", { accessToken: "at-old" }]]);
+      const grants = refusableGrants(grantsOf(held));
+      const [crm] = personalSources([{ name: "crm", url }], grants, async () => {
+        // Another turn refreshed the sign-in while this request was under way.
+        held.set("p-ana/crm", { accessToken: "at-new" });
+        throw new StreamableHTTPError(401, "Error POSTing to endpoint: denied");
+      });
+      await expect(crm?.call(ana, "find", {})).rejects.toThrow("denied");
+      expect(await unconnectedSources(grants, "p-ana", ["crm"])).toEqual([]);
+    });
+
     it("still reports any other refusal as a failure, and keeps the person connected", async () => {
       const held = new Map([["p-ana/crm", { accessToken: "at-ana" }]]);
       const grants = refusableGrants(grantsOf(held));

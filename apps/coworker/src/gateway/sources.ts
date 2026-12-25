@@ -153,9 +153,12 @@ export function personalSources(
         const grant = await grants.get(principal.personId, config.name);
         if (grant === undefined) throw new NotConnectedError(config.name);
         // A 401, when connecting or on any request after, means the source refused this sign-in.
-        const refused = (error: unknown): never => {
+        const refused = async (error: unknown): Promise<never> => {
           if (!isUnauthorized(error)) throw error;
           grants.refused?.(principal.personId, config.name, grant.accessToken);
+          // Refreshed or connected again since: only this call's token is out of date.
+          const held = await grants.get(principal.personId, config.name);
+          if (held !== undefined && held.accessToken !== grant.accessToken) throw error;
           console.warn(
             "coworker: a custom source refused a person's sign-in; they must connect again",
             {
