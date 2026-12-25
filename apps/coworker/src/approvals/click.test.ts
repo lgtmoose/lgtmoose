@@ -45,7 +45,7 @@ describe("an approval click's answer (NIC-1891)", () => {
     const { answers } = await answer({ kind: "decided", action });
     expect(answers[0]?.kind).toBe("replace");
     expect(JSON.stringify(answers[0])).toContain(
-      "Approved. How it went comes in a separate message here",
+      "Approved. How it went comes as a new message in this DM",
     );
   });
 
@@ -153,7 +153,7 @@ describe("an Undo click's answer (NIC-1912)", () => {
       expect(answers[0]?.kind).toBe("replace");
       const text = JSON.stringify(answers[0]);
       expect(text).toContain("Undo: Run linear__save_issue");
-      expect(text).toContain("Approved. How it went comes in a separate message here");
+      expect(text).toContain("Approved. How it went comes as a new message in this DM");
       expect(text).not.toContain('"button"');
     }
   });

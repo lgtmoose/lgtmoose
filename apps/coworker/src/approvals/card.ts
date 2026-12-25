@@ -82,7 +82,7 @@ export function approvalCard(action: PendingAction): CardMessage {
 
 const OUTCOME_TEXT: Record<CardOutcome, string> = {
   // The card never changes again, so this must stay true once the write has run (NIC-2432).
-  approved: "Approved. How it went comes in a separate message here, not on this card.",
+  approved: "Approved. How it went comes as a new message in this DM, outside this card's thread.",
   denied: "Denied. Nothing was sent.",
   expired: "Expired: no one approved it in time. Nothing was sent.",
   done: "Approved, and it ran.",

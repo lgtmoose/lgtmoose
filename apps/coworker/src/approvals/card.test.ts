@@ -122,7 +122,7 @@ describe("the approval card (NIC-1891)", () => {
   it("names the tool in the text a follow-up reads, and never says an approved write hasn't run (NIC-2432)", () => {
     const text = (tool: string) => decidedCard({ ...action, tool }, "approved").text;
     expect(text("linear__save_issue")).toBe(
-      "A change you asked for (`linear__save_issue`): Approved. How it went comes in a separate message here, not on this card.",
+      "A change you asked for (`linear__save_issue`): Approved. How it went comes as a new message in this DM, outside this card's thread.",
     );
     expect(text("a`<!channel>*b*")).toContain("(`achannelb`)");
     expect(approvalCard(action).text).toContain("(`linear__save_issue`) waits for your approval.");
