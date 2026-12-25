@@ -123,6 +123,7 @@ describe("whole", () => {
     for (const text of [
       "while lo<hi:\n  step()\n\nDone.",
       "a<b ? c : d",
+      "while(i<std::size(v)||j<n){\n  step();\n}\nDone.",
       "See <https://x.io/a|One\n\nThen a<b and more.\nDone.",
       "See <https://x.io|One>.",
     ]) {
