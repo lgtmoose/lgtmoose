@@ -81,7 +81,7 @@ The full example:
 >   - `AGENTS.md`
 >   - `CLAUDE.md`
 >
-> _Model usage, costs estimated at the configured tier prices: claude (48.2k in (41.0k cached), 3.1k out, est. \$0.19, billed by the vendor)_
+> _Model usage, costs estimated at configured or list prices: claude (48.2k in (41.0k cached), 3.1k out, est. \$0.19, billed by the vendor)_
 >
 > </details>
 

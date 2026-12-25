@@ -98,6 +98,7 @@ type LambdaDeps = ReconcileDeps & {
     store: SpendStore;
     budgets: RuntimeConfig["budgets"];
     providers: RuntimeConfig["providers"];
+    multiTenant: boolean;
     firstShared: number;
     tenantBudgets: () => Promise<TenantBudgetCaps>;
   };
@@ -203,7 +204,7 @@ function reconcileDeps(): Promise<LambdaParts> {
     const sfn = new SFNClient({});
     const forRuntime = (
       runtime: RuntimeConfig,
-      { budgets, tenantBounds }: ResolvedBudgets,
+      { budgets, tenantBounds, multiTenant }: ResolvedBudgets,
       tenantId: string = DEFAULT_TENANT_ID,
       githubOverride?: ReconcileGitHub,
     ): LambdaDeps => {
@@ -303,6 +304,7 @@ function reconcileDeps(): Promise<LambdaParts> {
           store: postgresSpend(db, tenantId),
           budgets,
           providers: runtime.providers,
+          multiTenant,
           tenantBudgets: () => getTenantBudgetConfig(db, tenantId, tenantBounds),
           firstShared: firstSharedFor(
             readChainConfig(process.env[PERSONAL_PROVIDERS_ENV], {

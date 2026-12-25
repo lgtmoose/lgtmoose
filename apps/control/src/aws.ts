@@ -2176,6 +2176,7 @@ export function controlDepsFor(parts: ControlParts): ControlDeps {
     spend: {
       store: postgresSpend(db as unknown as Parameters<typeof postgresSpend>[0], tenantId),
       budgets: parts.budgets?.budgets ?? budgetsSchema.parse({}),
+      multiTenant: parts.budgets?.multiTenant === true,
       ...(parts.providers === undefined ? {} : { providers: parts.providers }),
       ...(parts.firstShared === undefined ? {} : { firstShared: parts.firstShared }),
       tenantBudgets: () => getTenantBudgetConfig(db, tenantId, parts.budgets?.tenantBounds),

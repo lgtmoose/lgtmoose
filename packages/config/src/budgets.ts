@@ -100,7 +100,7 @@ export const budgetsSchema = z
       .strict()
       .prefault({})
       .describe(
-        "USD per million tokens by model tier, for the cost estimate. A tier with none set costs the Claude list price of its model's family (Haiku, Sonnet or Opus) when the model's name says which, else of its default model. A tier with only some set keeps its default model's for the rest.",
+        "USD per million tokens by model tier, for the cost estimate. A tier with none set costs the Claude list price of its model's family (Haiku, Sonnet or Opus) when the model's name says which, else of its default model; with several tenants, never less than its default model's. A tier with only some set keeps its default model's for the rest.",
       ),
   })
   .strict()

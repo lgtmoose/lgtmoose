@@ -1,6 +1,6 @@
 import { PGlite } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
-import { budgetsSchema, estimateCost, tierPrices } from "@lgtmoose/config";
+import { DEFAULT_TIER_PRICES, budgetsSchema, estimateCost, tierPrices } from "@lgtmoose/config";
 import {
   batchUsageRows,
   findings,
@@ -398,6 +398,7 @@ describe("drizzleDashboardStore", () => {
     async function postRun(
       repo: string,
       batches: { attempts: BatchAttempt[]; usage?: Record<string, number> }[],
+      providers: NonNullable<ControlDeps["spend"]>["providers"] = {},
     ) {
       const pr = await pullRequest(repo, 1);
       const [row] = await db
@@ -434,6 +435,7 @@ describe("drizzleDashboardStore", () => {
         },
         spend: {
           budgets,
+          providers,
           store: { settle: async () => ({ reservedUsd: 1, wasSettled: true }) },
         },
         log: () => undefined,
@@ -544,38 +546,48 @@ describe("drizzleDashboardStore", () => {
     it("costs a shallow attempt a later provider replaced, under its own provider (NIC-1467)", async () => {
       const shallow = { inputTokens: 900, outputTokens: 90, costUsd: 0.03 };
       const output = { inputTokens: 800, outputTokens: 80, costUsd: 0.02 };
-      await postRun("acme/shallow", [
-        {
-          attempts: [
-            {
-              position: 1,
-              credential: provider("anthropic"),
-              outcome: "fell_back",
-              reason: "shallow",
-              usage: shallow,
-              at,
-            },
-            {
-              position: 2,
-              credential: provider("bedrock"),
-              outcome: "reviewed",
-              reason: "reviewed",
-              usage: output,
-              at,
-            },
-          ],
-          usage: output,
-        },
-      ]);
-      const prices = tierPrices({ budgets }).standard;
+      // Each at its own provider's model (NIC-2449).
+      const shared = { harness: "claude-code", auth: "api-key", credentials: "shared" } as const;
+      const providers = {
+        anthropic: { ...shared, models: { standard: "opus" } },
+        bedrock: { ...shared, models: { standard: "haiku" } },
+      };
+      await postRun(
+        "acme/shallow",
+        [
+          {
+            attempts: [
+              {
+                position: 1,
+                credential: provider("anthropic"),
+                outcome: "fell_back",
+                reason: "shallow",
+                usage: shallow,
+                at,
+              },
+              {
+                position: 2,
+                credential: provider("bedrock"),
+                outcome: "reviewed",
+                reason: "reviewed",
+                usage: output,
+                at,
+              },
+            ],
+            usage: output,
+          },
+        ],
+        providers,
+      );
+      const { deep: opus, fast: haiku } = DEFAULT_TIER_PRICES;
       const use = await store.providerUse(["acme/shallow"], new Date("2000-01-01T00:00:00Z"));
       expect(use).toMatchObject([
         { providerId: "anthropic", inputTokens: 900, outputTokens: 90, fallbacks: 1 },
         // The review's own record isn't counted on top of its output.
         { providerId: "bedrock", inputTokens: 800, outputTokens: 80, fallbacks: 0 },
       ]);
-      expect(use[0]?.costUsd).toBeCloseTo(estimateCost(shallow, prices), 4);
-      expect(use[1]?.costUsd).toBeCloseTo(estimateCost(output, prices), 4);
+      expect(use[0]?.costUsd).toBeCloseTo(estimateCost(shallow, opus), 4);
+      expect(use[1]?.costUsd).toBeCloseTo(estimateCost(output, haiku), 4);
     });
   });
 

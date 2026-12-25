@@ -154,7 +154,7 @@ export function Usage({
       <SpendSection spend={spend} isCloud={isCloud} />
       <Section
         title="Providers"
-        description="Each cost is an estimate at the configured tier prices (Claude's list prices by default), whoever pays. A person's plan use counts against that plan's limits, and any usage the plan itself bills. Input tokens count cache reads and writes."
+        description="Each cost is an estimate at the configured prices, or else Claude's list prices, whoever pays. A person's plan use counts against that plan's limits, and any usage the plan itself bills. Input tokens count cache reads and writes."
       >
         {providers.length === 0 ? (
           <EmptyState title="No provider use yet" />

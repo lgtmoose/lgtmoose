@@ -98,6 +98,22 @@ describe("tierPrices", () => {
     expect(priceOn("standard", "opus", { prices: { standard: { input: 0 } } }).input).toBe(0);
   });
 
+  it("never prices below the tier's default with several tenants", () => {
+    const providers = {
+      cheap: provider({ models: { standard: "haiku", deep: "sonnet" } }),
+      dear: provider({ models: { fast: "sonnet", standard: "opus" } }),
+    };
+    const config = { budgets: budgets(), providers, multiTenant: true };
+    expect(tierPrices(config, "cheap")).toEqual(DEFAULT_TIER_PRICES);
+    expect(tierPrices(config, "dear")).toEqual({ fast: SONNET, standard: OPUS, deep: OPUS });
+    expect(tierPrices({ ...config, providers: { cheap: providers.cheap } })).toEqual(
+      DEFAULT_TIER_PRICES,
+    );
+    // A price the deployment sets can be lower.
+    const set = budgets({ prices: { standard: { input: 1 } } });
+    expect(tierPrices({ ...config, budgets: set }, "dear").standard.input).toBe(1);
+  });
+
   it("counts the most expensive shared provider when none is named", () => {
     const providers = {
       cheap: provider({ models: { standard: "haiku" } }),

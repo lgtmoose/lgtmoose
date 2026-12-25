@@ -652,7 +652,7 @@ describe("readBudgets", () => {
 describe("budgetsWithOverrides", () => {
   it("puts the runtime setting overrides over the file's budgets (NIC-1408)", () => {
     const file = readBudgets({ LGTMOOSE_BUDGETS: '{"monthlyUsd":100,"perRepoMonthlyUsd":40}' });
-    const { budgets, tenantBounds } = budgetsWithOverrides(
+    const { budgets, tenantBounds, multiTenant } = budgetsWithOverrides(
       file,
       { "budgets.monthlyUsd": 250 },
       false,
@@ -660,6 +660,7 @@ describe("budgetsWithOverrides", () => {
     expect(budgets.monthlyUsd).toBe(250);
     expect(budgets.perRepoMonthlyUsd).toBe(40);
     expect(tenantBounds).toEqual({ monthlyUsd: 250 });
+    expect(multiTenant).toBe(false);
     const own = budgetsWithOverrides(file, { "budgets.prices.fast.input": 2 }, false);
     expect(own.budgets.prices).toEqual({ fast: { input: 2 } });
     expect(budgetsWithOverrides(file, {}, false).budgets).toEqual(file);
@@ -673,8 +674,13 @@ describe("budgetsWithOverrides", () => {
     expect(budgetsWithOverrides(file, priced, true)).toEqual({
       budgets: { ...file, perRepoMonthlyUsd: 40 },
       tenantBounds: { ownMonthlyUsd: 50 },
+      multiTenant: true,
     });
-    expect(budgetsWithOverrides(file, {}, true)).toEqual({ budgets: file, tenantBounds: {} });
+    expect(budgetsWithOverrides(file, {}, true)).toEqual({
+      budgets: file,
+      tenantBounds: {},
+      multiTenant: true,
+    });
     const uncapped = budgetsWithOverrides(readBudgets({}), overrides, true);
     expect(uncapped.budgets.monthlyUsd).toBeUndefined();
     expect(uncapped.tenantBounds).toEqual({ ownMonthlyUsd: 50 });

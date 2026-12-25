@@ -55,7 +55,7 @@ One per install, in your checkout. `lgtmoose setup` writes it; `lgtmoose deploy`
 | `budgets.perRepoMonthlyUsd` | number, 0 to 1000000 |  | Most estimated model cost per repository per UTC calendar month, in USD. |
 | `budgets.monthlyUsd` | number, 0 to 1000000 |  | Most estimated model cost for the whole deployment per UTC calendar month, in USD. With several tenants, an organization's runtime setting caps only its own cost, and only the deploy config caps the deployment. |
 | `budgets.verifyPerRepoMonthlyUsd` | number, 0 to 1000000 | `20` | Most runner compute for verify runs per repository per UTC calendar month, in USD, at Fargate list prices. A verify run that would pass it is blocked. Model spend doesn't count toward it, nor it toward the model caps. |
-| `budgets.prices` | object | `{}` | USD per million tokens by model tier, for the cost estimate. A tier with none set costs the Claude list price of its model's family (Haiku, Sonnet or Opus) when the model's name says which, else of its default model. A tier with only some set keeps its default model's for the rest. |
+| `budgets.prices` | object | `{}` | USD per million tokens by model tier, for the cost estimate. A tier with none set costs the Claude list price of its model's family (Haiku, Sonnet or Opus) when the model's name says which, else of its default model; with several tenants, never less than its default model's. A tier with only some set keeps its default model's for the rest. |
 | `budgets.prices.fast` | object |  | This tier's prices, in USD per million tokens. |
 | `budgets.prices.fast.input` | number, 0 to 10000 |  | USD per million input tokens. |
 | `budgets.prices.fast.output` | number, 0 to 10000 |  | USD per million output tokens. |

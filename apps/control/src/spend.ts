@@ -186,6 +186,8 @@ export interface SpendPrices {
   budgets: Budgets;
   /** The runtime settings' providers, by id. Left out, every batch is at its tier's price. */
   providers?: Readonly<Record<string, RuntimeProvider>>;
+  /** Several tenants share the deployment's cap: no model costs less than its tier's price. */
+  multiTenant?: boolean;
 }
 
 /** The caps in force, and what bounds the tenant's own budget (`budgetsWithOverrides`). */
@@ -194,6 +196,8 @@ export interface ResolvedBudgets {
   budgets: Budgets;
   /** For `getTenantBudgetConfig`: compared with the tenant's own spend only. */
   tenantBounds: TenantBudgetBounds;
+  /** For `tierPrices`. */
+  multiTenant: boolean;
 }
 
 /**
@@ -217,11 +221,14 @@ export function budgetsWithOverrides(
   );
   if (!applied.success) throw new Error(`The runtime settings are invalid: ${applied.message}`);
   const { budgets } = applied.config;
-  if (!multiTenant) return { budgets, tenantBounds: { monthlyUsd: budgets.monthlyUsd } };
+  if (!multiTenant) {
+    return { budgets, tenantBounds: { monthlyUsd: budgets.monthlyUsd }, multiTenant };
+  }
   const overridden = overrides["budgets.monthlyUsd"] !== undefined;
   return {
     budgets: { ...budgets, monthlyUsd: file.monthlyUsd },
     tenantBounds: overridden ? { ownMonthlyUsd: budgets.monthlyUsd } : {},
+    multiTenant,
   };
 }
 

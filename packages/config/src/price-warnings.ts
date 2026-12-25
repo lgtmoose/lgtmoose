@@ -58,11 +58,16 @@ const priceSet = (budgets: Pick<Budgets, "prices">, tier: Tier): boolean =>
  * none set, it costs the default price of the family its model's name says (`modelIsFamily`), the
  * most expensive of them when it says more than one. A name that says none, a tier on the CLI's
  * own model and a provider the config doesn't have cost the tier's default.
+ *
+ * With several tenants (`multiTenant`), a tier with none set never costs less than its default:
+ * its model is an organization's to change, also between a run and its settling, and every
+ * organization's spend counts toward one cap.
  */
 export function tierPrices(
   config: {
     budgets: Pick<Budgets, "prices">;
     providers?: Readonly<Record<string, RuntimeProvider>>;
+    multiTenant?: boolean;
   },
   providerId?: string,
 ): Record<Tier, TierPrice> {
@@ -79,6 +84,7 @@ export function tierPrices(
       const model = tierModel(provider, tier) ?? "";
       return DEAREST_FIRST.find((of) => modelIsFamily(model, TIER_PRICE_FAMILIES[of])) ?? tier;
     });
+    if (config.multiTenant === true) families.push(tier);
     return DEFAULT_TIER_PRICES[DEAREST_FIRST.find((of) => families.includes(of)) ?? tier];
   };
   return { fast: priceOf("fast"), standard: priceOf("standard"), deep: priceOf("deep") };

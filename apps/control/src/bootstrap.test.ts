@@ -510,6 +510,19 @@ describe("a bootstrap's prepare and post steps", () => {
     expect(t.bootstraps.row()).toMatchObject({ capped: true, prsRead: 0 });
   });
 
+  it("plans its batches at the price of the model they run (NIC-2449)", async () => {
+    // $0.10 is room for one Haiku batch ($0.09), and none on Opus ($0.45).
+    const t = setup({ row: { maxCostUsd: 0.1 } });
+    const shared = { harness: "claude-code", auth: "api-key", credentials: "shared" } as const;
+    t.deps.spend = {
+      store: {} as SpendStore,
+      budgets: budgetsSchema.parse({}),
+      providers: { claude: { ...shared, models: { fast: "opus" } } },
+    };
+    const job = { bootstrapId: ID, installationId: 1, repo: "acme/shop" };
+    expect((await prepareBootstrap(t.deps, job, settings)).batches).toEqual([]);
+  });
+
   it.each([
     ["the deployment's monthly cap", { monthlyUsd: 1 }, undefined, false],
     ["the tenant's daily budget", {}, { dailyUsd: 1 }, false],

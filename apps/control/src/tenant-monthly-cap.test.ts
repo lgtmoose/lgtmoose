@@ -309,21 +309,25 @@ describe("a tenant's own models (NIC-2449)", () => {
   const PRICED = '{"monthlyUsd":100,"prices":{"standard":{"input":2}}}';
 
   it.each([
-    ["sonnet", undefined, 3],
-    ["claude-opus-5-5", undefined, 5],
-    ["claude-haiku-5-5", undefined, 1],
-    ["claude-fable-5-2", undefined, 3],
+    ["sonnet", "sonnet", undefined, 3, 3],
+    ["claude-opus-5-5", "claude-opus-5-5", undefined, 5, 5],
+    ["claude-fable-5-2", "claude-fable-5-2", undefined, 3, 3],
+    // Never below the tier's price, nor when it's switched before the run settles.
+    ["claude-haiku-5-5", "claude-haiku-5-5", undefined, 3, 3],
+    ["claude-opus-5-5", "claude-haiku-5-5", undefined, 5, 3],
     // The deploy file's price, whatever the tenant sets.
-    ["claude-opus-5-5", PRICED, 2],
-    ["claude-haiku-5-5", PRICED, 2],
-  ])("price %s with file budgets %s at $%d a million", async (model, file, perMillion) => {
+    ["claude-opus-5-5", "claude-opus-5-5", PRICED, 2, 2],
+    ["claude-haiku-5-5", "claude-haiku-5-5", PRICED, 2, 2],
+  ])("reserve on %s and settle on %s, budgets %s", async (model, then, file, reserved, settled) => {
     if (file !== undefined) vi.stubEnv("LGTMOOSE_BUDGETS", file);
     vi.stubEnv(
       "LGTMOOSE_RUNTIME_PROVIDERS",
       '{"claude":{"harness":"claude-code","auth":"api-key","credentials":"shared"}}',
     );
     const key = "providers.claude.models.standard";
-    await postgresSettings(db as never, ACME).change(key, model, who, () => undefined);
+    const run = (name: string) =>
+      postgresSettings(db as never, ACME).change(key, name, who, () => undefined);
+    await run(model);
     outputs.set(
       runKeys(RUN).batchOutput(0),
       JSON.stringify({
@@ -362,18 +366,18 @@ describe("a tenant's own models (NIC-2449)", () => {
 
     // Reserved at the same price: 60,000 input and 6,000 output tokens.
     const { input, output } = tierPrices(control.spend, "claude").standard;
-    expect(input).toBe(perMillion);
+    expect(input).toBe(reserved);
     await reserve();
     expect(await spent()).toBeCloseTo((60_000 * input + 6_000 * output) / 1e6, 4);
-    await settleSpend(control, RUN, manifest as never, target.repo);
-    expect(await spent()).toBe(perMillion);
+    await run(then);
+    await settleSpend(await acmeDeps(), RUN, manifest as never, target.repo);
+    expect(await spent()).toBe(settled);
 
     await clearAcme();
-    await postgresSettings(db as never, ACME).change(key, model, who, () => undefined);
     await reserve();
     await asOwner("update spend_ledger set created_at = '2026-11-14' where tenant_id = $1");
     const { counts, lines } = await reconcile();
     expect(counts.errors, lines.join("")).toBe(0);
-    expect(await spent()).toBe(perMillion);
+    expect(await spent()).toBe(settled);
   });
 });

@@ -1219,7 +1219,7 @@ function renderUsage(usage: readonly ProviderUsage[]): string | undefined {
   });
   if (usage.length > USAGE_LIMIT) parts.push(`${usage.length - USAGE_LIMIT} more`);
   // Plain Markdown, not <sub>: inside HTML, backslash escapes may not apply.
-  return `_Model usage, costs estimated at the configured tier prices: ${parts.join(" · ")}_`;
+  return `_Model usage, costs estimated at configured or list prices: ${parts.join(" · ")}_`;
 }
 
 /**

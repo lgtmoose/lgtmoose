@@ -538,8 +538,8 @@ export interface RunStore {
   /**
    * Records which credential each attempt at the run's batches used, in `provider_usage`
    * (NIC-1230): a PR author's own token by `person_id`, a provider by id, and why a batch fell
-   * back. Each attempt's `usage` is what it cost, priced at the batch's tier: the output's on the
-   * attempt that wrote it, and their own on attempts whose output a later one replaced
+   * back. Each attempt's `usage` is what it cost, priced as spend is (`tierPrices`): the output's
+   * on the attempt that wrote it, and their own on attempts whose output a later one replaced
    * (NIC-1467). A retried post replaces what it recorded before. Left out (tests), nothing is
    * recorded.
    */
@@ -818,6 +818,8 @@ export interface ControlDeps {
     budgets: Budgets;
     /** The runtime settings' providers: their models price the batches (`tierPrices`). */
     providers?: Readonly<Record<string, RuntimeProvider>>;
+    /** Several tenants share the deployment's cap (`tierPrices`). */
+    multiTenant?: boolean;
     firstShared?: number;
     tenantBudgets?: () => Promise<{
       dailyUsd?: number | undefined;
