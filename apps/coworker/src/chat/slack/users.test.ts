@@ -383,6 +383,26 @@ describe("createSlackUsers", () => {
     expect(log).toHaveLength(2);
   });
 
+  it("asks again instead of waiting for a lookup that began 5 seconds ago (NIC-2438)", async () => {
+    let clock = 0;
+    let calls = 0;
+    const call = (async () => {
+      calls += 1;
+      // The first request never answers, as one frozen with its container.
+      if (calls === 1) return new Promise(() => undefined);
+      return { ok: true, user: USERS.U1 };
+    }) as SlackCall;
+    const users = createSlackUsers(call, { maxAgeMs: 60_000, now: () => clock });
+    void users.get("U1");
+    clock = 4999;
+    void users.get("U1");
+    expect(calls).toBe(1);
+    clock = 5000;
+    await expect(users.get("U1")).resolves.toMatchObject({ id: "U1" });
+    await users.get("U1");
+    expect(calls).toBe(2);
+  });
+
   it("answers undefined for a user Slack doesn't know, and doesn't keep a failed lookup", async () => {
     let fail = true;
     const call = (async () => {

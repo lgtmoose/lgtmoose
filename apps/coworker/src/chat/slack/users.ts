@@ -68,13 +68,18 @@ export const MAX_LIST_PAGES = 10;
  * whole list takes longer, the accounts on its later pages are never listed.
  */
 export const MAX_LIST_MS = 15_000;
+/**
+ * How long a lookup still under way is shared. An older one may have been frozen with its Lambda
+ * container since an earlier wake-up, and would fail the question that waits for it (NIC-2438).
+ */
+const SHARE_PENDING_MS = 5000;
 /** The code of a listing stopped at `MAX_LIST_MS`. A request that timed out has `timeout`. */
 const LIST_TOO_LONG = "list_too_long";
 
 /**
  * Reads users with `users.info` (NIC-1504), keeping each answer for `maxAgeMs`. A lookup that
  * fails is not kept, so the next call asks Slack again. Two calls for the same user at once share
- * one request.
+ * one request, for up to `SHARE_PENDING_MS`.
  *
  * Slack limits `users.info` to about 100 calls a minute, so a large channel's members are read with
  * `prefetch` first (NIC-2062). It pages `users.list` and keeps the accounts for `maxAgeMs` too, for
@@ -85,7 +90,7 @@ export function createSlackUsers(call: SlackCall, options: SlackUsersOptions): S
   const now = options.now ?? Date.now;
   const kept = new Map<
     string,
-    { readonly at: number; readonly user: Promise<SlackUser | undefined> }
+    { readonly at: number; readonly user: Promise<SlackUser | undefined>; pending: boolean }
   >();
   /** The accounts listings read, each with when Slack was asked for it. */
   const listed = new Map<string, ListedUser>();
@@ -108,17 +113,21 @@ export function createSlackUsers(call: SlackCall, options: SlackUsersOptions): S
   };
   const fresh = (userId: string) => {
     const entry = kept.get(userId);
-    return entry !== undefined && isFresh(entry.at) ? entry.user : undefined;
+    if (entry === undefined || !isFresh(entry.at)) return undefined;
+    return entry.pending && now() - entry.at >= SHARE_PENDING_MS ? undefined : entry.user;
   };
   const get = (userId: string): Promise<SlackUser | undefined> => {
     const known = fresh(userId);
     if (known !== undefined) return known;
     const user = lookUp(call, userId);
-    const entry = { at: now(), user };
+    const entry = { at: now(), user, pending: true };
     kept.set(userId, entry);
-    user.catch(() => {
-      if (kept.get(userId) === entry) kept.delete(userId);
-    });
+    user.then(
+      () => (entry.pending = false),
+      () => {
+        if (kept.get(userId) === entry) kept.delete(userId);
+      },
+    );
     return user;
   };
   return {
