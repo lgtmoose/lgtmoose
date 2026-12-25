@@ -35,7 +35,7 @@ import type { Poster, PullRef } from "@lgtmoose/poster";
 import { and, eq } from "drizzle-orm";
 import { endCheckRun, type CheckRunEnd } from "./check-run-lifecycle.js";
 import type { DispatchStore, Executions, WorkflowInput } from "./dispatch.js";
-import { carriedOf, recordedRequest, type Carried } from "./job.js";
+import { carriedOf, carriedSchema, recordedRequest, type Carried } from "./job.js";
 import type { Db } from "./database.js";
 import type { EndedRun, RunStore } from "./ports.js";
 import { emitQueueWaitMetric, emitSchedulerTickMetrics } from "./scheduler-metrics.js";
@@ -81,6 +81,8 @@ export interface PriorityQueueAdmissionInput {
   name: string;
   eventAt: Date;
   carried?: Carried | undefined;
+  /** The `review` whose place it takes if it's queued: kept with the entry (NIC-2444). */
+  replaced?: Carried["command"];
   /** Queued beside a command it doesn't take on (NIC-2126), not left to it. */
   beside?: boolean;
 }
@@ -140,8 +142,11 @@ export interface PriorityQueuePort {
   }): Promise<{ jobs: QueuedJob[]; held: QueuedEntry[]; checks: QueuedEntry[] }>;
 }
 
-/** A queued job, as it will start. */
-export type QueuedJob = WorkflowInput & { headSha: string };
+/**
+ * A queued job, as it will start. `replaced` is the `review` whose place it took (NIC-2444), unless
+ * its asker is at their daily limit: it's no part of what the job does.
+ */
+export type QueuedJob = WorkflowInput & { headSha: string; replaced?: Carried["command"] };
 
 interface QueuedEntry {
   id: string;
@@ -417,6 +422,7 @@ export function drizzlePriorityQueuePort(
           ...job,
           __executionName: name,
           __eventAt: input.eventAt.toISOString(),
+          ...(input.replaced === undefined ? {} : { __replaced: input.replaced }),
         },
         reason: attempt.reason,
         now,
@@ -520,9 +526,16 @@ export function drizzlePriorityQueuePort(
       const taken = input.taken && { headSha: input.taken.headSha, since };
       const rows = await listQueuedForPr(db, { ...input, taken });
       for (const { id, headSha, actor, jobPayload, status } of rows) {
-        const { workflowInput, executionName } = parseStoredPayload(jobPayload);
+        const { workflowInput, executionName, replaced } = parseStoredPayload(jobPayload);
         if (status === "dispatched" && (await input.taken?.started(executionName))) continue;
-        const job = { ...workflowInput, headSha };
+        const job: QueuedJob = { ...workflowInput, headSha };
+        const { tenantId } = input;
+        if (
+          replaced !== undefined &&
+          !(await othersAtLimit(db, tenantId, replaced, input.actor, clock()))
+        ) {
+          job.replaced = replaced;
+        }
         const others =
           carriedOf(job).command !== undefined && actor.toLowerCase() !== input.actor.toLowerCase();
         const asker = {
@@ -549,7 +562,7 @@ export function drizzlePriorityQueuePort(
 export interface RefreshQueueDeps {
   db: Db;
   executions: Pick<Executions, "arnOf" | "start" | "status">;
-  storeForTenant(tenantId: string): Pick<DispatchStore, "record" | "markStopped">;
+  storeForTenant(tenantId: string): Pick<DispatchStore, "record" | "carry" | "markStopped">;
   /** `signal` stops the poster's requests once aborted. */
   posterForInstallation(
     installationId: number,
@@ -580,12 +593,26 @@ export interface RefreshQueueCounts {
   queueDepth?: number;
 }
 
+/** Whether the `review` that `actor`'s job replaced is someone else's, at their daily limit. */
+async function othersAtLimit(
+  db: Db,
+  tenantId: string,
+  replaced: { actor: string },
+  actor: string,
+  now: Date,
+): Promise<boolean> {
+  if (replaced.actor.toLowerCase() === actor.toLowerCase()) return false;
+  const asker = { tenantId, actor: replaced.actor, units: DEFAULT_ESTIMATED_UNITS, now };
+  return personAtDailyLimit(db, asker);
+}
+
 function parseStoredPayload(raw: Record<string, unknown>): {
   workflowInput: WorkflowInput;
   executionName: string;
   eventAt: Date;
+  replaced: Carried["command"];
 } {
-  const { __executionName, __eventAt, ...rest } = raw;
+  const { __executionName, __eventAt, __replaced, ...rest } = raw;
   const workflowInput = rest as unknown as WorkflowInput;
   const executionName = executionNameFromPayload(
     workflowInput,
@@ -595,7 +622,8 @@ function parseStoredPayload(raw: Record<string, unknown>): {
     typeof __eventAt === "string" && !Number.isNaN(Date.parse(__eventAt))
       ? new Date(__eventAt)
       : new Date();
-  return { workflowInput, executionName, eventAt };
+  const replaced = carriedSchema.shape.command.safeParse(__replaced).data;
+  return { workflowInput, executionName, eventAt, replaced };
 }
 
 /**
@@ -736,8 +764,25 @@ async function dispatchDrainedEntry(
   const { reservedUnits, overageReservedUnits } = item;
   // Read before this execution is recorded: only another one's run can have the check run.
   const entry = { ...item.entry, checkRunId: await storedCheckRun(deps, tenantId, item.entry) };
-  const { workflowInput, executionName, eventAt } = parseStoredPayload(entry.jobPayload);
+  const { workflowInput, executionName, eventAt, replaced } = parseStoredPayload(entry.jobPayload);
   const executionArn = deps.executions.arnOf(executionName);
+  /** Records the `review` it replaced with its run (NIC-2444). False when that failed. */
+  const carryReplaced = async (): Promise<boolean> => {
+    if (replaced === undefined) return true;
+    try {
+      if (!(await othersAtLimit(deps.db, tenantId, replaced, entry.actor, now))) {
+        await store.carry(executionArn, { command: replaced, labels: [] });
+      }
+      return true;
+    } catch (error) {
+      deps.log("replaced review not recorded with its run", {
+        tenantId,
+        entryId: entry.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return false;
+    }
+  };
   let recorded = false;
   try {
     await store.record(entry.repo, entry.prNumber, {
@@ -750,6 +795,8 @@ async function dispatchDrainedEntry(
       ...recordedRequest(workflowInput),
     });
     recorded = true;
+    // Before the start: until then, a push reads it from the entry (`queuedForPr`).
+    const carried = await carryReplaced();
     // Before the start (NIC-1760): after it, this could undo the run's takeover of the check run,
     // or open it again once the run closed it. A failure doesn't keep the review from starting.
     try {
@@ -762,6 +809,7 @@ async function dispatchDrainedEntry(
       });
     }
     const started = await deps.executions.start(executionName, workflowInput);
+    if (!carried) await carryReplaced();
     if (!started.started) {
       const running =
         (await deps.executions.status(executionArn).catch(() => undefined)) === "RUNNING";
