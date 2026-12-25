@@ -54,7 +54,8 @@ describe("the approval card (NIC-1891)", () => {
     expect(all.map((text) => text.text).join("\n")).toContain("<!channel>");
     for (const message of [card, decidedCard(action, "approved")]) {
       expect(message.text).not.toMatch(/[<>&]/);
-      expect(message.text).not.toContain("linear__save_issue");
+      // The title's own words. The text names the tool itself (NIC-2432).
+      expect(message.text).not.toMatch(/Run|bold|evil/);
     }
   });
 
@@ -118,12 +119,23 @@ describe("the approval card (NIC-1891)", () => {
     expect(card.text).toContain("Expired: no one approved it in time.");
   });
 
+  it("names the tool in the text a follow-up reads, and never says an approved write hasn't run (NIC-2432)", () => {
+    const text = (tool: string) => decidedCard({ ...action, tool }, "approved").text;
+    expect(text("linear__save_issue")).toBe(
+      "A change you asked for (`linear__save_issue`): Approved. How it went comes as a new message in this DM, outside this card's thread.",
+    );
+    expect(text("a`<!channel>*b*")).toContain("(`achannelb`)");
+    expect(approvalCard(action).text).toContain("(`linear__save_issue`) waits for your approval.");
+  });
+
   it("says a run ran, or failed and why in fixed wording (NIC-1899)", () => {
     const last = (card: ReturnType<typeof decidedCard>) =>
       JSON.stringify(card.blocks[card.blocks.length - 1]);
     expect(last(decidedCard(action, "done"))).toContain("Approved, and it ran.");
     const failed = decidedCard(action, "failed", "source-failed");
-    expect(failed.text).toBe("A change you asked for: Approved, but it failed when it ran.");
+    expect(failed.text).toBe(
+      "A change you asked for (`linear__save_issue`): Approved, but it failed when it ran.",
+    );
     expect(last(failed)).toContain("The source answered with an error, or didn't answer in time.");
     expect(last(decidedCard(action, "failed", "interrupted"))).toContain("It won't run again");
     // A failure code only shows on a failed card.

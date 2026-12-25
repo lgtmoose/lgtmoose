@@ -64,7 +64,7 @@ describe("createActionResultSender (NIC-1899)", () => {
     expect(calls[0]?.body).toEqual({ users: "U0ANA" });
     expect(calls[1]?.body).toMatchObject({
       channel: "D0ANA",
-      text: "A change you asked for: Approved, and it ran.",
+      text: "A change you asked for (`linear__save_issue`): Approved, and it ran.",
       unfurl_links: false,
       unfurl_media: false,
     });
@@ -78,7 +78,7 @@ describe("createActionResultSender (NIC-1899)", () => {
       { state: "failed", failure: "no-write-token" },
     );
     expect(calls[1]?.body).toMatchObject({
-      text: "A change you asked for: Approved, but it failed when it ran.",
+      text: "A change you asked for (`linear__save_issue`): Approved, but it failed when it ran.",
     });
     expect(JSON.stringify(calls[1]?.body)).toContain("Its source has no write access set up");
   });
@@ -110,7 +110,7 @@ describe("createActionResultSender (NIC-1899)", () => {
         logs.push({ message, detail }),
       )({ ...action, state: "approved" }, { state: "done" });
       expect(calls[1]?.body).toMatchObject({
-        text: "A change you asked for: Approved, and it ran.",
+        text: "A change you asked for (`linear__save_issue`): Approved, and it ran.",
       });
       expect(JSON.stringify(calls[1]?.body)).not.toContain('"actions"');
       expect(JSON.stringify(logs)).not.toContain("database down");
