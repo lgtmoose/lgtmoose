@@ -10,6 +10,7 @@ import { z } from "zod";
 
 import type { Principal } from "../contracts/index.js";
 import {
+  type McpCallResult,
   connectHttp,
   createMcpSource,
   isUnauthorized,
@@ -105,29 +106,43 @@ describe("an MCP tool source", () => {
     expect(opened).toEqual({ count: 3, closed: 3 });
   });
 
-  it("keeps text beside structured content, and only the size of a picture or file (NIC-2397)", async () => {
+  it("puts text before structured content, and leaves out bytes wherever they are (NIC-2397)", async () => {
     const note = { type: "text", text: "Only the first 1 is listed." };
-    const results = [
+    const bytes = "QUJD".repeat(500);
+    const shown = "[2000 characters of data, not shown]";
+    const long = { type: "text", text: bytes };
+    const json = { type: "json", data: JSON.stringify({ status: "open ".repeat(300) }) };
+    const results: McpCallResult[] = [
       { structuredContent: { orders: [1] }, content: [note] },
+      { structuredContent: null, isError: null, content: [note] },
+      { structuredContent: [1], content: null },
       {
         content: [
-          { type: "image", mimeType: "image/png", data: "AAAA" },
-          { type: "resource", resource: { uri: "file:///a.pdf", blob: "AAAAAAAA" } },
-          note,
+          { type: "image", mimeType: "image/png", data: bytes },
+          { type: "image", source: { data: bytes } },
+          { type: "resource", resource: { uri: "file:///a.pdf", blob: bytes } },
+          { type: "resource_link", icons: [{ src: `data:image/png;base64,${bytes}` }] },
+          json,
+          long,
         ],
       },
     ];
     const { connect } = fakeConnection({ callTool: async () => results.shift()! });
     const source = createMcpSource({ name: "s", connect, label: () => [] });
-    expect(await source.call(principal, "t", {})).toEqual({
-      structuredContent: { orders: [1] },
-      content: [note],
-    });
+    const read = async () => JSON.stringify(await source.call(principal, "t", {}));
+    expect(await read()).toBe(
+      JSON.stringify({ content: [note], structuredContent: { orders: [1] } }),
+    );
+    expect(await read()).toBe(JSON.stringify({ content: [note] }));
+    expect(await read()).toBe("[1]");
     expect(await source.call(principal, "t", {})).toEqual({
       content: [
-        { type: "image", mimeType: "image/png", data: "[3 bytes, not shown]" },
-        { type: "resource", resource: { uri: "file:///a.pdf", blob: "[6 bytes, not shown]" } },
-        note,
+        { type: "image", mimeType: "image/png", data: shown },
+        { type: "image", source: { data: shown } },
+        { type: "resource", resource: { uri: "file:///a.pdf", blob: shown } },
+        { type: "resource_link", icons: [{ src: "[2022 characters of data, not shown]" }] },
+        json,
+        long,
       ],
     });
   });
@@ -224,7 +239,10 @@ describe("connecting over Streamable HTTP", () => {
               name: "one",
               annotations: { lastModified: "2026-12-24T10:00:00" },
             };
-            const result = { content: [link, { type: "text", text: "issue 1" }] };
+            const result = {
+              structuredContent: null,
+              content: [link, { type: "text", text: "issue 1" }],
+            };
             res
               .writeHead(200, { "content-type": "application/json" })
               .end(JSON.stringify({ jsonrpc: "2.0", id: call.id, result }));

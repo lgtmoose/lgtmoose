@@ -27,9 +27,9 @@ export interface McpTool {
 
 /** A tool call's result as an MCP server sends it: the parts the gateway reads. */
 export interface McpCallResult {
-  readonly isError?: boolean | undefined;
-  readonly structuredContent?: Readonly<Record<string, unknown>> | undefined;
-  readonly content?: readonly unknown[] | undefined;
+  readonly isError?: boolean | null | undefined;
+  readonly structuredContent?: unknown;
+  readonly content?: readonly unknown[] | null | undefined;
 }
 
 /** One open connection to an MCP server, for one person. */
@@ -116,43 +116,43 @@ export function createMcpSource(config: McpSourceConfig): ToolSource {
 }
 
 /**
- * What the model can read of a result. MCP asks a server to repeat its structured content as JSON
- * text, so that block is left out; other text, such as "only the first 50 are listed", is kept. The
- * bytes of a picture or file are replaced by their size: as text they would crowd out the rest.
+ * What the model can read of a result, its text first, since a long result is cut at the end. MCP
+ * asks a server to repeat its structured content as JSON text, so that block is left out; other
+ * text, such as "only the first 50 are listed", is kept.
  */
-function readableResult({ structuredContent, content = [] }: McpCallResult): unknown {
-  const blocks = content
-    .filter((block) => structuredContent === undefined || !repeats(block, structuredContent))
+function readableResult({ structuredContent, content }: McpCallResult): unknown {
+  const structured = structuredContent ?? undefined;
+  const blocks = (content ?? [])
+    .filter((block) => structured === undefined || !repeats(block, structured))
     .map(withoutBytes);
-  if (structuredContent === undefined) return { content: blocks };
-  return blocks.length === 0 ? structuredContent : { structuredContent, content: blocks };
+  if (structured === undefined) return { content: blocks };
+  return blocks.length === 0 ? structured : { content: blocks, structuredContent: structured };
 }
 
 /** Whether a block is the structured content again, as JSON text. */
-function repeats(block: unknown, structuredContent: unknown): boolean {
-  if (!isRecord(block) || typeof block.text !== "string") return false;
+function repeats(block: unknown, structured: unknown): boolean {
+  if (typeof block !== "object" || block === null || !("text" in block)) return false;
   try {
-    return isDeepStrictEqual(JSON.parse(block.text), structuredContent);
+    return isDeepStrictEqual(JSON.parse(String(block.text)), structured);
   } catch {
     return false;
   }
 }
 
-/** The block with an image's or sound's `data`, or an embedded file's `blob`, as its size only. */
+/** A picture's or file's bytes, in base64 or as a `data:` address. A shorter one does no harm. */
+const BYTES = /^(?:data:.|[\w+/=\r\n-]*$)/;
+const MIN_BYTES_CHARS = 1000;
+
+/** The block with any bytes in it, wherever they are, replaced by a note: they'd crowd out the text. */
 function withoutBytes(block: unknown): unknown {
-  if (!isRecord(block)) return block;
-  if (typeof block.data === "string") return { ...block, data: sizeOf(block.data) };
-  const { resource } = block;
-  if (!isRecord(resource) || typeof resource.blob !== "string") return block;
-  return { ...block, resource: { ...resource, blob: sizeOf(resource.blob) } };
-}
-
-function sizeOf(base64: string): string {
-  return `[${String(Buffer.byteLength(base64, "base64"))} bytes, not shown]`;
-}
-
-function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === "object" && value !== null;
+  return JSON.parse(JSON.stringify(block), (key, value: unknown) =>
+    key !== "text" &&
+    typeof value === "string" &&
+    value.length >= MIN_BYTES_CHARS &&
+    BYTES.test(value)
+      ? `[${String(value.length)} characters of data, not shown]`
+      : value,
+  );
 }
 
 async function withConnection<T>(
@@ -198,12 +198,12 @@ const ListedPageSchema = z.object({
 });
 /**
  * A call's result, its blocks unchecked: the SDK's `callTool` refuses the whole result for one block
- * that doesn't fit, such as a link whose date has no time zone (NIC-2397).
+ * that doesn't fit, such as a link whose date has no time zone, or for a null (NIC-2397).
  */
 const CallResultSchema = z.object({
-  isError: z.boolean().optional(),
-  structuredContent: z.record(z.string(), z.unknown()).optional(),
-  content: z.array(z.unknown()).optional(),
+  isError: z.boolean().nullish(),
+  structuredContent: z.unknown().optional(),
+  content: z.array(z.unknown()).nullish(),
 });
 const ToolNameSchema = z.object({ name: z.string().regex(/^[\w.-]{1,128}$/) });
 
