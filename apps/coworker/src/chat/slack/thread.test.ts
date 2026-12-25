@@ -175,6 +175,7 @@ describe("createSlackThreadReader", () => {
     [{ type: "text", text: "$9", style: { strike: true } }, "~$9~"],
     [{ type: "link", url: "https://x.test/1", text: "A > B" }, "<https://x.test/1|A &gt; B>"],
     [{ type: "link", url: "https://x.test" }, "<https://x.test>"],
+    [{ type: "user", user_id: "U2", style: { strike: true } }, "~<@U2>~"],
     [{ type: "emoji", name: "tada" }, ":tada:"],
     [{ type: "channel", channel_id: "C1" }, "<#C1>"],
     [{ type: "usergroup", usergroup_id: "S1" }, "<!subteam^S1>"],

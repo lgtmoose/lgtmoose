@@ -310,6 +310,18 @@ function tablesOf(message: SlackMessage): string[] {
 function cellText(node: unknown): string {
   if (typeof node !== "object" || node === null) return "";
   const part = node as Record<string, unknown>;
+  const said = elementText(part);
+  if (said !== "") {
+    const style = part.style as { strike?: unknown } | null | undefined;
+    return style?.strike === true ? `~${said}~` : said;
+  }
+  // Rich text holds sections and lists, one a line.
+  const between = part.type === "rich_text" || part.type === "rich_text_list" ? " " : "";
+  return listOf(part.elements).map(cellText).join(between);
+}
+
+/** One element that holds no others, or nothing for one that does. */
+function elementText(part: Record<string, unknown>): string {
   const of = (key: string) => (typeof part[key] === "string" ? escaped(part[key]) : "");
   const text = of("text");
   switch (part.type) {
@@ -329,15 +341,9 @@ function cellText(node: unknown): string {
       return of("value");
     case "link":
       return `<${of("url").replaceAll("|", "%7C")}${text === "" ? "" : `|${text}`}>`;
+    default:
+      return text;
   }
-  if (text !== "") {
-    return (part.style as { strike?: unknown } | null | undefined)?.strike === true
-      ? `~${text}~`
-      : text;
-  }
-  // Rich text holds sections and lists, one a line.
-  const between = part.type === "rich_text" || part.type === "rich_text_list" ? " " : "";
-  return listOf(part.elements).map(cellText).join(between);
 }
 
 /** As Slack escapes what people type. */
