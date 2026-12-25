@@ -172,7 +172,7 @@ describe("routine commands (NIC-1943)", () => {
     expect(added).toContain("invite me here if I'm not in yet");
     expect(added).toContain("you're on my people list");
     const running = await say("list");
-    expect(running).toContain("A run is skipped while I'm paused, or off in its channel.");
+    expect(running).toContain("at my own monthly spending limit");
     expect(running).not.toContain("doesn't start again");
     rows[0] = {
       ...rows[0]!,
@@ -251,7 +251,7 @@ describe("routine commands (NIC-1943)", () => {
     expect(on).toContain("`https://chat.example.com/routines/1/webhook`");
     expect(on).toContain("`the-secret`");
     expect(on).toContain("I don't read it");
-    expect(await say("webhook 1 OFF")).toContain("no webhook now");
+    expect(await say("webhook 1 OFF")).toContain("no webhook now. Its schedule is unchanged");
     expect(await say("webhook 2")).toContain("nothing changed");
     expect(await say("webhook 2 off")).toContain("nothing changed");
     expect(asked).toEqual([
@@ -278,6 +278,12 @@ describe("routine commands (NIC-1943)", () => {
     expect(await say("list")).toContain(", webhook on; $0.00 of $25.00 spent this month.");
     rows[0] = { ...rows[0], webhookReadsBody: true };
     expect(await say("list")).toContain(", webhook on, reads the body; $0.00");
+    // A paused routine never starts again (NIC-2433).
+    rows[0] = { ...rows[0], pausedAt: new Date(0), pausedReason: "its channel is gone" };
+    const refused = await say("webhook 1");
+    expect(refused).toContain("I made no webhook: routine 1 is paused: its channel is gone.");
+    expect(refused).not.toContain("the-secret");
+    expect(await say("webhook 1 off")).toContain("It is paused");
   });
 
   it("reads back the `&`, `<` and `>` Slack escapes, and escapes them again when listing", () => {
