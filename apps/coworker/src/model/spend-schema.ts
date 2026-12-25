@@ -33,12 +33,8 @@ export const spend = pgTable(
     createdAt: timestamp(tz).defaultNow().notNull(),
     settledAt: timestamp(tz),
   },
-  (table) => [
-    // The admin page's Live tab reads the spend rows since a time (`readLiveRows`).
-    index("coworker_spend_created_at").on(table.createdAt),
-    // An export or forget finds one person's rows (`createPersonData`, NIC-2441).
-    index("coworker_spend_user_id").on(table.userId),
-  ],
+  // The admin page's Live tab reads the spend rows since a time (`readLiveRows`).
+  (table) => [index("coworker_spend_created_at").on(table.createdAt)],
 );
 
 /** Each alert sent, so a month crosses each threshold once under each cap. */

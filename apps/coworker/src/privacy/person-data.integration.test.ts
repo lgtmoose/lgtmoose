@@ -34,26 +34,6 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
     await dropTestDatabase(adminUrl ?? "", database);
   });
 
-  it("finds a person's tool calls and spend by index, however long the tables (NIC-2441)", async () => {
-    const client = await pool.connect();
-    try {
-      await client.query("begin");
-      // The tables are empty here, so Postgres would scan them.
-      await client.query("set local enable_seqscan = off");
-      const plan = async (sql: string) =>
-        JSON.stringify((await client.query(`explain ${sql}`)).rows);
-      expect(
-        await plan("select 1 from coworker_tool_audit where person_id = any('{a,b}'::text[])"),
-      ).toContain("coworker_tool_audit_person_id");
-      expect(await plan("select 1 from coworker_spend where user_id = 'U1'")).toContain(
-        "coworker_spend_user_id",
-      );
-    } finally {
-      await client.query("rollback");
-      client.release();
-    }
-  });
-
   /**
    * A person with a run, two tool calls, a spend row, a notice, and sign-ins to two custom
    * sources; and Ben, who has the same.

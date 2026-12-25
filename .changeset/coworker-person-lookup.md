@@ -2,4 +2,4 @@
 "lgtmoose": patch
 ---
 
-The coworker finds one person's tool calls and spend by index, so `/coworker export` and `/coworker forget` keep working as its records grow.
+`/coworker export` and `/coworker forget` for a person keep working once the coworker's audit log and spend records are large: each lookup may now take a minute, not 5 seconds.

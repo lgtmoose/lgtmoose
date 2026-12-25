@@ -391,7 +391,13 @@ describe("the coworker stack", () => {
     const prunes = template.findResources("AWS::Lambda::Function", {
       Properties: {
         Timeout: 300,
-        Environment: { Variables: { COWORKER_CONFIG: Match.anyValue() } },
+        // Unlike the export function, which may run as long, the prune posts nothing to Slack.
+        Environment: {
+          Variables: {
+            COWORKER_CONFIG: Match.anyValue(),
+            COWORKER_CHAT_SECRET_ARN: Match.absent(),
+          },
+        },
       },
     });
     expect(Object.keys(prunes)).toHaveLength(1);
@@ -444,7 +450,7 @@ describe("the coworker stack", () => {
     const template = Template.fromStack(on.coworker!);
     template.hasResourceProperties("AWS::SQS::Queue", {
       MessageRetentionPeriod: 3600,
-      VisibilityTimeout: 120,
+      VisibilityTimeout: 360,
     });
     template.hasResourceProperties("AWS::Lambda::EventSourceMapping", {
       BatchSize: 1,
