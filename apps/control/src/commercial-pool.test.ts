@@ -10,7 +10,10 @@ import {
   CommercialPoolBusyError,
   CommercialPoolExhaustedError,
   awsCommercialPoolMaterializer,
+  commercialPoolCooldownKey,
   commercialPoolFromEnv,
+  commercialPoolLeaseKey,
+  commercialPoolSpendKey,
   compatiblePoolVendor,
   orderCommercialPoolKeys,
   type CommercialPoolKey,
@@ -819,5 +822,46 @@ describe("Cloud commercial model-key pool (NIC-1563)", () => {
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it("gives the lease back, with its spend and cooldown, when pricing its tokens hangs (NIC-2455)", async () => {
+    const env = makeBroker();
+    env.deps.commercialPool = {
+      ...env.deps.commercialPool!,
+      // A database that takes the query and never answers.
+      priceTokens: () => new Promise(() => undefined),
+    };
+    const batch = { tenantId: TENANT_A, providerId: "codex", runId: RUN_ID, index: 0 };
+    const executionArn = "arn:aws:states:us-east-1:111:execution:c:1";
+    const lease = await acquireLease(env.deps, { action: "acquire", ...batch, executionArn });
+    expect(env.poolStore.objects.has(commercialPoolLeaseKey("openai-1", 0))).toBe(true);
+
+    vi.useFakeTimers();
+    try {
+      const output = JSON.stringify({
+        error: "rate_limit: 429",
+        usage: { inputTokens: 1_000_000 },
+      });
+      let released = false;
+      void releaseLease(env.deps, { action: "release", ...batch, lease }, output).then(() => {
+        released = true;
+      });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(released).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+    const stored = (key: string) => JSON.parse(env.poolStore.objects.get(key)?.text ?? "{}");
+    expect(env.poolStore.objects.has(commercialPoolLeaseKey("openai-1", 0))).toBe(false);
+    expect(stored(commercialPoolSpendKey("openai-1", env.deps.now()))).toMatchObject({
+      spentUsd: 3,
+    });
+    expect(stored(commercialPoolCooldownKey("openai-1"))).toMatchObject({
+      reason: "rate_limit_429",
+    });
+    expect(env.audits.map((audit) => audit.event)).toContain(
+      "commercial pool batch priced at the standard tier's default",
+    );
   });
 });

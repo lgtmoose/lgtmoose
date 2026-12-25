@@ -41,6 +41,8 @@ const COMMERCIAL_POOL_EXTERNAL_ID_PATTERN = /^lgtmoose-[A-Za-z0-9._-]{2,}$/;
 const SPEND_WARNING_RATIO = 0.8;
 const TRANSIENT_PROVIDER_ERROR_COOLDOWN_MS = 30_000;
 const WRITE_RETRIES = 5;
+/** How long a release waits for a batch's price: the broker Lambda has 30 seconds in all. */
+const PRICE_TIMEOUT_MS = 5_000;
 
 const VENDOR_PRECEDENCE: Readonly<Record<CommercialPoolVendor, number>> = {
   anthropic: 0,
@@ -539,8 +541,16 @@ async function reportedCostUsd(input: CommercialPoolReleaseInput): Promise<numbe
     (usage.cacheReadTokens ?? 0) +
     (usage.cacheWriteTokens ?? 0);
   if (tokens === 0) return 0;
+  let timer: NodeJS.Timeout | undefined;
   try {
-    const priced = await input.pool.priceTokens?.(input, usage);
+    // A database that never answers mustn't keep the lease. The race also handles a late rejection.
+    const timedOut = new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () => reject(new DOMException("Pricing took too long.", "TimeoutError")),
+        PRICE_TIMEOUT_MS,
+      );
+    });
+    const priced = await Promise.race([input.pool.priceTokens?.(input, usage), timedOut]);
     if (priced !== undefined) return priced;
   } catch (error) {
     // The lease is still given back, and the key's spend still counted.
@@ -551,6 +561,8 @@ async function reportedCostUsd(input: CommercialPoolReleaseInput): Promise<numbe
       index: input.index,
       error: errorName(error),
     });
+  } finally {
+    clearTimeout(timer);
   }
   return estimateCost(usage, DEFAULT_TIER_PRICES.standard);
 }
