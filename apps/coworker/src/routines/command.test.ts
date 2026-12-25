@@ -30,7 +30,9 @@ function memoryStore(limit = 50) {
       if (rows.filter((row) => row.workspaceId === routine.workspaceId).length >= limit) {
         return { ok: false };
       }
-      const same = rows.find((row) => row.prompt === routine.prompt);
+      const same = rows.find(
+        (row) => row.prompt === routine.prompt && row.schedule === routine.schedule,
+      );
       if (same !== undefined) return { ok: true, id: same.id, existed: true };
       const id = next;
       next += 1;
@@ -108,9 +110,9 @@ describe("routine commands (NIC-1943)", () => {
     const { rows, store } = memoryStore();
     const add = () =>
       routineCommand(store, undefined, { ...request, text: "add weekdays at 08:00 | What's new?" });
-    expect(await add()).toMatch(/^Added routine 1: .* first at /);
-    expect(await add()).toMatch(
-      /^You already have this routine here, so I didn't add another\. Routine 1: .* next at /,
+    expect(await add()).toMatch(/^Added routine 1: /);
+    expect(await add()).toContain(
+      "You already have this routine here: routine 1. I didn't add another. `/coworker routine list` shows when it runs next.",
     );
     expect(rows).toHaveLength(1);
   });

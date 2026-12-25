@@ -408,7 +408,7 @@ describe("handleSlackCommands (NIC-1633)", () => {
           routines: {
             add: async (routine: NewRoutine) => {
               added.push(routine);
-              return { ok: true as const, id: added.length };
+              return { ok: true as const, id: added.length, existed: false };
             },
             list: async () => [],
             remove: async () => false,

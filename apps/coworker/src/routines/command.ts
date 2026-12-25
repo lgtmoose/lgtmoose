@@ -126,13 +126,9 @@ export function routineAddedText(
   timeZone: string,
   next: Date,
   cost: string,
-  existed = false,
 ): string {
-  const [added, first] = existed
-    ? ["You already have this routine here, so I didn't add another. Routine", "next"]
-    : ["Added routine", "first"];
   return (
-    `${added} ${String(id)}: \`${schedule}\` in ${timeZone}, ${first} at ${localTime(next, timeZone)}. ` +
+    `Added routine ${String(id)}: \`${schedule}\` in ${timeZone}, first at ${localTime(next, timeZone)}. ` +
     "Each run asks me the prompt here, with your rights as they are then, and only while I'm on and not paused here. " +
     "When a run looks something up with a tool, its answer goes to you by DM, unless only you can read this channel. " +
     `${cost} ` +
@@ -307,20 +303,20 @@ export async function routineCommand(
       nextRunAt: added.nextRunAt,
     });
     if (!stored.ok) return ROUTINES_FULL_TEXT;
-    if (!stored.existed) {
-      console.warn("coworker: an admin added a routine", {
-        by: request.userId,
-        routine: stored.id,
-        channel: request.channelId,
-      });
+    if (stored.existed) {
+      return `You already have this routine here: routine ${String(stored.id)}. I didn't add another. \`/coworker routine list\` shows when it runs next. ${FIRST_RUN_TEXT}`;
     }
+    console.warn("coworker: an admin added a routine", {
+      by: request.userId,
+      routine: stored.id,
+      channel: request.channelId,
+    });
     return routineAddedText(
       stored.id,
       added.schedule,
       added.timeZone,
       added.nextRunAt,
       routineCostText(added.monthlyRuns, store),
-      stored.existed,
     );
   }
   return ROUTINE_USAGE_TEXT;
