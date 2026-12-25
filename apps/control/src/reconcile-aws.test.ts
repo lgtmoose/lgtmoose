@@ -4,10 +4,12 @@ import type { TurnedAwayReason } from "@lgtmoose/core";
 import {
   findings,
   pendingReplies,
+  postgresSpend,
   pullRequestDispatches,
   pullRequests,
   reviewRuns,
   tenants,
+  type Database,
 } from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
 import { GitHubClient } from "@lgtmoose/poster";
@@ -616,19 +618,26 @@ describe("drizzleReconcileStore.heldForFullReview", () => {
       return { reviewed, before: () => store.baseBefore?.(run.pullRequestId, X, NOW) };
     };
 
-    for (const [i, requested] of ["replies", "explain", "verify_plan"].entries()) {
-      const { reviewed, before } = await reviewedThen(70 + i, "spend_cap", requested);
-      expect(await before(), requested).toEqual({ runId: reviewed.runId, baseSha: "b".repeat(40) });
-      // The review of the change, turned away for the cap too, has it in hand.
-      const review = await start(70 + i, X);
-      await db.update(reviewRuns).set({ baseSha: NOW }).where(eq(reviewRuns.id, review.runId));
-      await runs.turnAwayRun(review.runId, "spend_cap");
-      expect(await before(), requested).toBeUndefined();
-    }
-    // A review does, whoever asked, and so does a run from before the request was kept.
-    for (const [i, requested] of [undefined, "review", "full_review"].entries()) {
-      const { before } = await reviewedThen(75 + i, "spend_cap", requested);
-      expect(await before(), requested).toBeUndefined();
+    // A size limit too (NIC-2404).
+    for (const [first, reason] of [
+      [700, "spend_cap"],
+      [710, "size_limit"],
+    ] as const) {
+      for (const [i, requested] of ["replies", "explain", "verify_plan"].entries()) {
+        const { reviewed, before } = await reviewedThen(first + i, reason, requested);
+        const was = { runId: reviewed.runId, baseSha: "b".repeat(40) };
+        expect(await before(), `${reason} ${requested}`).toEqual(was);
+        // The review of the change, turned away for the cap too, has it in hand.
+        const review = await start(first + i, X);
+        await db.update(reviewRuns).set({ baseSha: NOW }).where(eq(reviewRuns.id, review.runId));
+        await runs.turnAwayRun(review.runId, reason);
+        expect(await before(), `${reason} ${requested}`).toBeUndefined();
+      }
+      // A review does, whoever asked, and so does a run from before the request was kept.
+      for (const [i, requested] of [undefined, "review", "full_review"].entries()) {
+        const { before } = await reviewedThen(first + 5 + i, reason, requested);
+        expect(await before(), `${reason} ${requested}`).toBeUndefined();
+      }
     }
     // Turned away for something else, the request changes nothing.
     const { before } = await reviewedThen(78, "credentials_required", "replies");
@@ -767,6 +776,165 @@ describe("drizzleReconcileStore.pendingReply", () => {
     const other = await startRun(80, X, "arn:capped-3", at);
     await runs.turnAwayRun(other.runId, "checks");
     expect(await waiting()).toEqual(plain);
+  });
+});
+
+/** The sweeps, the runs, the replies and the ledger are all real; what a run did is recorded here. */
+describe("a reply waiting under a spend cap while runs decide again (NIC-2407)", () => {
+  const day = (n: number) => new Date(`2026-11-${n}T12:00:00Z`);
+  let last = 90;
+
+  async function waitingReply() {
+    const number = (last += 1);
+    let clock = day(20).getTime();
+    /** The PR's next run, a minute after the one before. */
+    const start = async (name: string) => {
+      const run = await startRun(number, X, `arn:${number}-${name}`, new Date(clock));
+      clock += 60_000;
+      await db
+        .update(reviewRuns)
+        .set({ createdAt: new Date(clock) })
+        .where(eq(reviewRuns.id, run.runId));
+      return run;
+    };
+    const succeed = async (name: string, reviewsCode: boolean, reserved = false) => {
+      const { runId } = await start(name);
+      await runs.setPlan(runId, { reviewsCode, filesTotal: 0, kind: "full", fromSha: undefined });
+      if (reserved) {
+        const target = { repo: "acme/shop", prNumber: number };
+        const batch = { costUsd: 0.01, batches: 1, dispatched: [{ index: 0, tier: "fast" }] };
+        await postgresSpend(db as unknown as Database).reserve(runId, target, day(20), () => batch);
+      }
+      await runs.succeedRun(runId, {
+        filesDone: 0,
+        costUsd: undefined,
+        headSha: X,
+        statusLabel: undefined,
+        summaryCommentId: 10,
+        decision: {
+          outcome: "comment",
+          counts: { blocking: 0, should_fix: 0, nit: 0 },
+          holds: [],
+        },
+      });
+    };
+    const turnAway = async (name: string) =>
+      runs.turnAwayRun((await start(name)).runId, "spend_cap", { requested: "replies" });
+
+    const { pullRequestId } = await start("first");
+    await runs.failRun(`arn:${number}-first`, "boom");
+    const [finding] = await db
+      .insert(findings)
+      .values({
+        pullRequestId,
+        fingerprint: `waiting-${number}`,
+        raisedAtSha: X,
+        severity: "blocking",
+        ruleCategory: "correctness",
+        path: "a.ts",
+        line: 1,
+        title: "T",
+        body: "B",
+      })
+      .returning();
+    await db.insert(pendingReplies).values({
+      pullRequestId,
+      findingId: finding?.id ?? "",
+      githubCommentId: number * 100,
+      author: "dev",
+      body: "Intended.",
+      createdAt: day(10),
+    });
+
+    const seen = new Set<string>();
+    /** The runs for replies two sweeps on `at`'s day start: a delivery starts one run, ever. */
+    const sweep = async (at: Date) => {
+      let started = 0;
+      const pull = {
+        number,
+        headSha: X,
+        baseSha: "b".repeat(40),
+        author: "dev",
+        authorIsBot: false,
+        draft: false,
+        labels: [],
+        updatedAt: at.toISOString(),
+      };
+      for (let i = 0; i < 2; i += 1) {
+        const counts = await reconcile({
+          github: {
+            installations: async () => [{ id: 5, account: "acme" }],
+            forInstallation: async () => ({
+              repositories: async () => ["Acme/Shop"],
+              openPulls: async () => [pull],
+              pullOpen: async () => true,
+              statusLabels: async () => [],
+              newestHumanComment: async () => undefined,
+              syncLabel: async () => ({ ok: true }),
+            }),
+          },
+          store: drizzleReconcileStore(db, () => at),
+          queue: {
+            send: async (job) => {
+              const name = executionName(job.repo, job.prNumber, X, job.deliveryId);
+              if (job.requested === "replies" && !seen.has(name)) started += 1;
+              seen.add(name);
+            },
+          },
+          allowedOrgs: ["acme"],
+          shadow: true,
+          lookbackMs: 86_400_000,
+          now: () => at,
+          log: () => {},
+        });
+        expect(counts.errors).toBe(0);
+      }
+      return started;
+    };
+    return { start, succeed, turnAway, sweep, pullRequestId };
+  }
+
+  it("is asked for each day, until the cap has room", async () => {
+    const { succeed, turnAway, sweep, pullRequestId } = await waitingReply();
+    await turnAway("reply");
+    expect(await sweep(day(20))).toBe(1);
+    await turnAway("day-20");
+    // A verify run failed, then passed: `review` decided again each time, past the cap.
+    for (const [n, name] of [
+      [21, "failed"],
+      [22, "passed"],
+    ] as const) {
+      await succeed(name, false);
+      expect(await sweep(day(n)), name).toBe(1);
+      await turnAway(`day-${n}`);
+      await succeed(`${name}-again`, false);
+      expect(await sweep(day(n)), name).toBe(0);
+    }
+    // The cap reset: the run asked for judges it, and nothing more is asked for.
+    expect(await sweep(day(23))).toBe(1);
+    await succeed("judged", false, true);
+    await db
+      .update(pendingReplies)
+      .set({ status: "judged" })
+      .where(eq(pendingReplies.pullRequestId, pullRequestId));
+    expect(await sweep(day(24))).toBe(0);
+  });
+
+  it.each([
+    ["reviewed the code", true, false],
+    ["had room for a batch", false, true],
+  ])("isn't asked for each day after a run that %s", async (_, reviewsCode, reserved) => {
+    const { succeed, turnAway, sweep } = await waitingReply();
+    await turnAway("reply");
+    await succeed("later", reviewsCode, reserved);
+    const started = [await sweep(day(21)), await sweep(day(22)), await sweep(day(23))];
+    expect(started).toEqual([1, 0, 0]);
+  });
+
+  it("isn't asked for each day when no cap ever turned its runs away", async () => {
+    const { succeed, sweep } = await waitingReply();
+    await succeed("decided", false);
+    expect([await sweep(day(21)), await sweep(day(22))]).toEqual([1, 0]);
   });
 });
 

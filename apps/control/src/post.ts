@@ -113,7 +113,12 @@ import {
   type RecheckWrites,
 } from "./recheck.js";
 import { JUDGE_REPLY_MARKER } from "./replies.js";
-import { lastDecisionStands, namedCheckReview, recordNamedCheckDecision } from "./named-checks.js";
+import {
+  CHECK_SPEND_CAP_NOTE,
+  lastDecisionStands,
+  namedCheckReview,
+  recordNamedCheckDecision,
+} from "./named-checks.js";
 import { ticketGapCount, ticketReview } from "./tickets.js";
 import { verifyPlanFor, verifyPlanReply } from "./verify-plan.js";
 import type { ControlDeps, FindingRecord, KeptReview, RunRecord } from "./ports.js";
@@ -4125,9 +4130,16 @@ async function postRun(
       manifest.checks ?? { defined: [] },
       // On a retry that goes by the posted decision, which overrides it counted isn't known: none
       // is recorded, so one that applies is decided again (NIC-2294).
-      (settledChecks ?? []).map((check) =>
-        decidedThen === undefined ? check : { ...check, overridden: false },
-      ),
+      // One a spend cap left out of a run that only decides again isn't recorded either, so a later
+      // `review` asks it (NIC-2407). An overridden one doesn't count, so it needn't be asked.
+      (settledChecks ?? [])
+        .filter(
+          (check) =>
+            manifest.reviewedBefore === undefined ||
+            check.overridden ||
+            check.reason !== CHECK_SPEND_CAP_NOTE,
+        )
+        .map((check) => (decidedThen === undefined ? check : { ...check, overridden: false })),
       runId,
     ).catch((error: unknown) => {
       deps.log("named checks' decision not recorded", {
