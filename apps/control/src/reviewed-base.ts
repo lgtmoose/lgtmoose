@@ -1,5 +1,6 @@
+import type { ReviewRequest } from "@lgtmoose/core";
 import { pullRequests, reviewRuns } from "@lgtmoose/db";
-import { and, desc, eq, gt, inArray, or, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNull, ne, notInArray, or, sql, type SQL } from "drizzle-orm";
 import type { Db } from "./database.js";
 import type { HeadRun } from "./ports.js";
 
@@ -36,7 +37,9 @@ export async function reviewedBaseAt(
 
 /**
  * Whether a run after `reviewed` at the same head has a base change in hand: one still going, or
- * one turned away at `baseSha` to wait or by a cap, whose check says so.
+ * one turned away at `baseSha` to wait or by a cap, whose check says so. Not one a spend cap turned
+ * away that only answers (`ONLY_ANSWERS`, NIC-2390): it writes no check run. One from before its
+ * request was kept can't be told from a review, and has the change in hand.
  */
 export async function baseInHand(
   tx: Pick<Db, "select">,
@@ -73,6 +76,11 @@ export async function baseInHand(
             eq(reviewRuns.status, "turned_away"),
             inArray(reviewRuns.turnedAway, [...LEAVES_CHECK]),
             eq(reviewRuns.baseSha, baseSha),
+            or(
+              ne(reviewRuns.turnedAway, "spend_cap"),
+              isNull(reviewRuns.turnedAwayRequested),
+              notInArray(reviewRuns.turnedAwayRequested, ONLY_ANSWERS),
+            ),
           ),
         ),
       ),
@@ -80,6 +88,9 @@ export async function baseInHand(
     .limit(1);
   return rows.length > 0;
 }
+
+/** What a run is asked for that writes no check run on a reviewed head when a cap turns it away. */
+const ONLY_ANSWERS: ReviewRequest[] = ["replies", "explain", "verify_plan"];
 
 /** Why a turned-away run may have left a check run of its own on its head. */
 export const LEAVES_CHECK: ReadonlySet<string> = new Set([

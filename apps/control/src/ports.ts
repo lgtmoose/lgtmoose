@@ -574,7 +574,7 @@ export interface RunStore {
    * Everything that counts runs treats it as it does a superseded one. `job`, for a run turned
    * away for its author's credentials: its job's kind and request, so the run the reconciler
    * queues once they store one is the same (`turned_away_kind`, `turned_away_requested`,
-   * `turned_away_actor`).
+   * `turned_away_actor`). For one a spend cap turned away, its request only (`baseInHand`).
    */
   turnAwayRun(
     runId: string,

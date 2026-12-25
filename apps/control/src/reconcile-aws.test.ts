@@ -1,5 +1,6 @@
 import { PGlite } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
+import type { TurnedAwayReason } from "@lgtmoose/core";
 import {
   findings,
   pendingReplies,
@@ -601,6 +602,37 @@ describe("drizzleReconcileStore.heldForFullReview", () => {
     expect(await store.baseBefore?.(run.pullRequestId, Y, NOW)).toBeUndefined();
     await db.update(reviewRuns).set({ baseSha: null }).where(eq(reviewRuns.id, run.runId));
     expect(await before("d".repeat(40))).toBeUndefined();
+  });
+
+  it("leaves the change to be reviewed when a cap turned away a run that only answers (NIC-2390)", async () => {
+    const { start, succeed } = runsOf(runs);
+    const store = drizzleReconcileStore(db);
+    const NOW = "c".repeat(40);
+    const reviewedThen = async (number: number, reason: TurnedAwayReason, requested?: string) => {
+      const reviewed = await succeed(number, X, [], "first");
+      const run = await start(number, X);
+      await db.update(reviewRuns).set({ baseSha: NOW }).where(eq(reviewRuns.id, run.runId));
+      await runs.turnAwayRun(run.runId, reason, requested === undefined ? {} : { requested });
+      return { reviewed, before: () => store.baseBefore?.(run.pullRequestId, X, NOW) };
+    };
+
+    for (const [i, requested] of ["replies", "explain", "verify_plan"].entries()) {
+      const { reviewed, before } = await reviewedThen(70 + i, "spend_cap", requested);
+      expect(await before(), requested).toEqual({ runId: reviewed.runId, baseSha: "b".repeat(40) });
+      // The review of the change, turned away for the cap too, has it in hand.
+      const review = await start(70 + i, X);
+      await db.update(reviewRuns).set({ baseSha: NOW }).where(eq(reviewRuns.id, review.runId));
+      await runs.turnAwayRun(review.runId, "spend_cap");
+      expect(await before(), requested).toBeUndefined();
+    }
+    // A review does, whoever asked, and so does a run from before the request was kept.
+    for (const [i, requested] of [undefined, "review", "full_review"].entries()) {
+      const { before } = await reviewedThen(75 + i, "spend_cap", requested);
+      expect(await before(), requested).toBeUndefined();
+    }
+    // Turned away for something else, the request changes nothing.
+    const { before } = await reviewedThen(78, "credentials_required", "replies");
+    expect(await before()).toBeUndefined();
   });
 
   it("queues the head's full review once, though it ended before it planned", async () => {
