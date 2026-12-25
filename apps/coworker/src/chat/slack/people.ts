@@ -170,7 +170,7 @@ async function removeEmail(deps: PeopleCommandDeps, email: string): Promise<bool
 }
 
 function removedText(who: string): string {
-  return `Removed ${who} from the people list. I won't answer them any more, and their sign-ins to custom sources are deleted here, without telling the sources. Next time, to delete everything I keep about someone, use \`/coworker forget @person\` instead: run after a removal, it can miss their older tool calls, which the audit log's retention deletes.`;
+  return `Removed ${who} from the people list. I won't answer them any more, and their sign-ins to custom sources are deleted here, without telling the sources. Each routine they added stops for good the next time it's due, unless they're back on the list by then: to keep one, have another admin add it again in its channel (\`/coworker routine list\` shows them). Next time, to delete everything I keep about someone, use \`/coworker forget @person\` instead: run after a removal, it can miss their older tool calls, which the audit log's retention deletes.`;
 }
 
 function listText(everyone: readonly { readonly email: string }[], filter?: string): string {
