@@ -21,8 +21,9 @@ import {
 import { and, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { drizzleFindingStore, drizzleRunStore } from "./aws.js";
+import { drizzleDispatchStore } from "./dispatch-aws.js";
 import type { WorkflowJob } from "./job.js";
 import { post } from "./post.js";
 import { prepare, readManifest, type RunManifest, sealCheckout } from "./prepare.js";
@@ -33,6 +34,7 @@ import { POST_FAILED, PREPARE_FAILED, runCommand } from "./run.js";
 import { planVerification } from "./verify.js";
 import { recordVerifyFindings } from "./verify-findings.js";
 import { drizzleVerifyFindingStore } from "./verify-runs-aws.js";
+import type { ReviewThread } from "./threads.js";
 import {
   baseSha,
   commit,
@@ -849,8 +851,8 @@ describe("a review of a reviewed head after a verify result nobody decided on (N
   });
 
   /** A PR of its own, on a reviewed and approved head with an open nit. */
-  async function reviewed(prNumber: number) {
-    const h = harness();
+  async function reviewed(prNumber: number, setup?: Setup) {
+    const h = harness(setup);
     h.deps.runs = drizzleRunStore(db);
     h.deps.findings = drizzleFindingStore(db);
     h.deps.shadow = true;
@@ -992,6 +994,92 @@ describe("a review of a reviewed head after a verify result nobody decided on (N
     },
     HOOK_TIMEOUT,
   );
+
+  describe("a finding a person reopened (NIC-2448)", () => {
+    const COMMENT = 2448;
+
+    /** An approved head whose one blocking finding `lead` resolved, which later decisions counted. */
+    async function resolvedFinding(prNumber: number) {
+      const threads: ReviewThread[] = [];
+      const { h, decide, check } = await reviewed(prNumber, { threads: () => threads });
+      const dispatches = drizzleDispatchStore(db);
+      /** `lead` resolves or reopens the thread: the webhook's part, and what GitHub says after. */
+      const follow = async (resolved: boolean) => {
+        threads[0] = { resolved, firstCommentId: COMMENT, ...(resolved && { resolvedBy: "lead" }) };
+        await dispatches.followThread("acme/shop", prNumber, COMMENT, resolved, "lead");
+        const ours = eq(findingRows.githubCommentId, COMMENT);
+        const [row] = await db.select().from(findingRows).where(ours);
+        return row?.status;
+      };
+      /** A run that only decides again: what it decided, or undefined when it was turned away. */
+      const ask = async (job: Partial<WorkflowJob> = {}) => {
+        const { prepared, posted } = await decide({ ...ASKED, ...job });
+        expect(prepared.batches).toEqual([]);
+        return posted?.event;
+      };
+      const full: WorkflowJob = { ...JOB, requested: "full_review", actor: "dev" };
+      expect((await decide(full, [finding()])).posted?.event).toBe("REQUEST_CHANGES");
+      await db
+        .update(findingRows)
+        .set({ githubCommentId: COMMENT })
+        .where(eq(findingRows.severity, "blocking"));
+      // A blocking finding's resolve counts once a run has read who made it.
+      expect(await follow(true)).toBe("open");
+      expect(await ask()).toBe("APPROVE");
+      // That run recorded the resolve itself, so it's asked about once more.
+      expect(await ask()).toBe("APPROVE");
+      expect(await ask()).toBeUndefined();
+      return { h, follow, ask, check };
+    }
+
+    afterEach(async () => {
+      await db.delete(findingRows);
+    });
+
+    it(
+      "blocks again on `review`, decided once with nothing spent, and approves once it's resolved again",
+      async () => {
+        const { h, follow, ask, check } = await resolvedFinding(2448);
+        const spend = memorySpend();
+        h.deps.spend = { store: spend.store, budgets: budgetsSchema.parse({}) };
+        expect(await follow(false)).toBe("open");
+        expect(await ask()).toBe("REQUEST_CHANGES");
+        expect(check()).toBe("failure");
+        expect(await ask()).toBeUndefined();
+        await follow(true);
+        expect(await ask()).toBe("APPROVE");
+        expect(check()).toBe("success");
+        expect(spend.reserved.size).toBe(0);
+      },
+      HOOK_TIMEOUT,
+    );
+
+    it(
+      "still approves when it was resolved again before `review`",
+      async () => {
+        const { follow, ask, check } = await resolvedFinding(2449);
+        await follow(false);
+        await follow(true);
+        expect(await ask()).toBe("APPROVE");
+        expect(check()).toBe("success");
+      },
+      HOOK_TIMEOUT,
+    );
+
+    it(
+      "blocks again on a verify run's decision, but not on a base change with the same diff",
+      async () => {
+        const { follow, ask, check } = await resolvedFinding(2450);
+        await follow(false);
+        const base = { requested: undefined, claimsOnly: undefined, baseChanged: true } as const;
+        expect(await ask(base)).toBeUndefined();
+        expect(check()).toBe("success");
+        expect(await ask({ verifySettled: true })).toBe("REQUEST_CHANGES");
+        expect(check()).toBe("failure");
+      },
+      HOOK_TIMEOUT,
+    );
+  });
 
   it(
     "is still turned away for results no decision counts",

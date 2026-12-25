@@ -4,13 +4,14 @@ import type { Db } from "./database.js";
 
 /**
  * Whether the newest decision at `headSha` on the PR that `pull` picks may be out of date: it
- * counted another reviewer's comment (NIC-2270; a run from before the count was kept isn't known
- * to have), or since its run started, one of our blocking or should-fix findings was declined,
- * resolved or answered as a mistake (NIC-2370), or a verify run of that head raised, closed or
- * lowered a blocking finding (NIC-2403). One that run counted itself is asked about once more, for
- * nothing. Declining a verify finding doesn't count (docs/verify.md). False for a head with any
- * decision made in shadow mode, unless `shadow`, the deployment's mode now: a live run retires that
- * review's unposted findings (`unpostedShadow`), and would decide without them.
+ * counted another reviewer's comment (NIC-2270; a run from before the count was kept isn't known to
+ * have), or since its run started, one of our blocking or should-fix findings was declined,
+ * resolved or answered as a mistake (NIC-2370) or its thread reopened by a person (NIC-2448), or a
+ * verify run of that head raised, closed or lowered a blocking finding (NIC-2403). One that run
+ * counted itself is asked about once more, for nothing. Declining a verify finding doesn't count
+ * (docs/verify.md). False for a head with any decision made in shadow mode, unless `shadow`, the
+ * deployment's mode now: a live run retires that review's unposted findings (`unpostedShadow`), and
+ * would decide without them.
  */
 export async function decisionStaleAt(
   tx: Pick<Db, "select">,
@@ -56,7 +57,7 @@ export async function decisionStaleAt(
           and(
             eq(findings.source, "self"),
             ne(findings.severity, "nit"),
-            inArray(findingEvents.type, ["declined", "resolved", "dispute_answered"]),
+            inArray(findingEvents.type, ["declined", "resolved", "dispute_answered", "unresolved"]),
           ),
           and(
             eq(findings.source, "verify"),

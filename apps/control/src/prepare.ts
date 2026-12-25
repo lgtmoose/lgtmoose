@@ -2833,8 +2833,8 @@ async function prepareRun(
     // no named-check work (a checks batch that runs, or a head's last decision that's out of date:
     // an override it doesn't reflect, or a check the base branch added or changed since, any
     // asked check with no decision rows at the head), and no other reviewer's comment counted by
-    // that decision (NIC-2270: its thread may be resolved now) or finding of ours answered since
-    // (NIC-2370), or verify result since that changes what blocks (NIC-2403: a `review` may run
+    // that decision (NIC-2270: its thread may be resolved now) or finding of ours answered
+    // (NIC-2370) or reopened (NIC-2448) since, or verify result since that changes what blocks (NIC-2403: a `review` may run
     // in place of the one that result queued), has nothing new to post: turned away here, not
     // posting the same decision again. A checks batch counts, so a run that reserved one
     // never ends turned away having paid for it. When its build took no claim, the claims it read
