@@ -890,6 +890,66 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
         },
       );
 
+      const settles: [string, () => DispatchJob][] = [
+        ["a verify result", () => ({ ...decisions[0]![1](), actor: "alice" })],
+        ["marking it ready", () => job("decision", { kind: "pr_ready" })],
+      ];
+      it.each(
+        settles.flatMap(([name, settle]) => [
+          [name, "", settle, false] as const,
+          [name, " and a push follows", settle, true] as const,
+        ]),
+      )(
+        "keeps a review that only decides again when %s starts at once%s (NIC-2354)",
+        async (_name, _then, settle, pushed) => {
+          await dispatch(deps, again());
+          await capacity(10);
+          await dispatch(deps, settle());
+          expect(inputs()[0]).toMatchObject({ claimsOnly: true, verifySettled: true });
+          expect(await rows()).toMatchObject([{ actor: "bob", deliveryId: again().deliveryId }]);
+          if (pushed) await dispatch(deps, push());
+          await drain();
+          expect(ran()).toEqual([
+            settle().deliveryId,
+            pushed ? push().deliveryId : again().deliveryId,
+          ]);
+          expect(inputs()[1]).toMatchObject({ requested: "review", actor: "bob" });
+        },
+      );
+
+      // The review may find nothing left to do, and then decides nothing.
+      it.each(settles)(
+        "still decides for %s that is queued after a review that only decides again (NIC-2354)",
+        async (_, settle) => {
+          await dispatch(deps, again());
+          expect(await dispatch(deps, settle())).toMatchObject({ action: "queued" });
+          await capacity(10);
+          await drain();
+          expect(ran()).toEqual([settle().deliveryId]);
+          expect(inputs()[0]).toMatchObject({ claimsOnly: true, verifySettled: true });
+        },
+      );
+
+      it.each([10, 0])(
+        "carries on a review that only decides again past the reconciler's full review, with %i units left (NIC-2354)",
+        async (units) => {
+          await dispatch(deps, again());
+          await capacity(units);
+          await dispatch(deps, job("approval", { fullForApproval: true }));
+          await capacity(10);
+          await drain();
+          // The full review does what was asked too: only one of them runs.
+          expect(ran()).toEqual([units === 0 ? again().deliveryId : `approval-${prNumber}`]);
+          await dispatch(deps, push());
+          expect(inputs()).toHaveLength(2);
+          expect(inputs()[1]).toMatchObject({
+            headSha: next(),
+            requested: "review",
+            actor: "bob",
+          });
+        },
+      );
+
       it("carries nothing on a paused PR, and leaves the request for the first push once resumed", async () => {
         await dispatch(deps, fullReview());
         await setPaused("bob");

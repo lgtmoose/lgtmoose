@@ -1326,6 +1326,17 @@ function doesMoreThan(job: Record<string, unknown>): SQL {
 }
 
 /**
+ * Whether a queued entry is a person's `review` that only decides again, and `job` that decision
+ * when nobody asked for it (`verifySettled`, NIC-2354): as strong, but a push carries only the
+ * `review` on.
+ */
+function askedUnlike(job: Record<string, unknown>): SQL {
+  const [entry, started] = [priorityReviewQueue.jobPayload, sql`${JSON.stringify(job)}::jsonb`];
+  return sql`(${jobRank(entry)} = 2 and ${jobRank(started)} = 2
+    and ${entry}->'verifySettled' is null and ${started}->'verifySettled' is not null)`;
+}
+
+/**
  * Enqueues a review job into the 4-lane priority queue when pool capacity/burst/allowance is full,
  * canceling any older queued SHA entries for the same PR and returning the item's live position and ETA.
  * An entry in the job's lane that does more for its head (`jobRank`) stays, and the job isn't queued
@@ -1858,7 +1869,8 @@ export async function headLeftByQueue(
 
 /**
  * Cancels queued entries for a closed or superseded PR and returns the canceled rows. Leaves those
- * for `keepHeadSha`, and those that do more for the head than `keepStronger`'s job (`jobRank`).
+ * for `keepHeadSha`, and those that do more for the head than `keepStronger`'s job, which started
+ * (`jobRank`), or that someone asked for when nobody asked for that job (`askedUnlike`).
  */
 export async function cancelQueuedReviewsForPr(
   db: Database,
@@ -1902,7 +1914,10 @@ export async function cancelQueuedReviewsForPr(
             : [
                 or(
                   ne(priorityReviewQueue.headSha, input.keepStronger.headSha),
-                  not(doesMoreThan(input.keepStronger.job)),
+                  and(
+                    not(doesMoreThan(input.keepStronger.job)),
+                    not(askedUnlike(input.keepStronger.job)),
+                  ),
                 ),
               ]),
         ),
