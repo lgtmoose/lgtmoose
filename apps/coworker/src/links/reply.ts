@@ -39,6 +39,12 @@ const SLACK_LINK = /<([a-z][a-z0-9+.-]*:[^<>|\s]*)(?:\|([^<>]*))?>/gi;
 const OTHER_OPEN =
   /<(?!(?:[hH][tT][tT][pP][sS]?:[^<>|\s]*|#[CG][A-Z0-9]+|@[UW][A-Z0-9]+)(?:\|[^<>]*)?>)/g;
 
+/**
+ * The start of an http(s) link that `SLACK_LINK` doesn't match for its label, which holds a `<`, such
+ * as `<https://example.com/a|Map<string, Order>>`, or isn't closed (NIC-2412).
+ */
+const UNREAD_LINK = /<(https?:[^<>|\s]*)\|(?![^<>]*>)/gi;
+
 /** How a URL starts that was meant as a link: a scheme and `//`, or an http(s) or mail one. */
 const LINK_START = /^(?:[^:]*:\/\/|https?:|mailto:)/i;
 
@@ -98,9 +104,12 @@ export function buildReply(
       .replace(SLACK_SPECIAL, (_match, body: string, linkLabel: string | undefined) =>
         special(body, linkLabel, removedHosts),
       )
-      .replace(SLACK_MENTION, (match, id: string, name: string | undefined) =>
-        keepMentions ? match : `\`@${(name?.trim() || id).replace(/[`<]/g, "")}\``,
-      )
+      .replace(SLACK_MENTION, (match, id: string, name: string | undefined) => {
+        if (keepMentions) return match;
+        // Without the address of a link nested in it, which would show as text.
+        const words = name?.replace(/https?:[^<>|\s]*/gi, "").trim();
+        return `\`@${(words || id).replace(/[`<]/g, "")}\``;
+      })
       .replace(SLACK_LINK, (match, url: string, linkLabel: string | undefined) => {
         const host = hostOf(url);
         if (
@@ -112,12 +121,9 @@ export function buildReply(
         // Code such as `<image:tag>` or `<std::string>` (NIC-2147). Escaped, it can't be a link.
         if (linkLabel === undefined && !LINK_START.test(url)) return `&lt;${url}&gt;`;
         const words = linkLabel?.trim() ? `${linkLabel.trim()} ` : "";
-        if (host === undefined) {
-          removedHosts.push(url.toLowerCase().startsWith("mailto:") ? "mailto" : "other");
-          return `${words}(link removed)`;
-        }
-        removedHosts.push(host);
-        return `${words}(link to \`${host}\` removed)`;
+        const other = url.toLowerCase().startsWith("mailto:") ? "mailto" : "other";
+        removedHosts.push(host ?? other);
+        return `${words}${removed(host)}`;
       });
   // A removed link's or token's text holds no `<` or `>`, so removing one nested in another's
   // label can complete the outer one, after its pass has matched. Filter again until nothing
@@ -144,9 +150,13 @@ export function buildReply(
  * The filtered text with every other `<` escaped, so Slack shows it as written and never reads a
  * token the filter didn't match, such as a link with a space in its URL (NIC-2152). For text that
  * has passed `buildReply` for every label: escaping sooner would hide a link from a later pass.
+ * An http(s) link whose label holds a `<` loses its address, which can carry data, as a removed link
+ * does, and keeps its label.
  */
 export function escapeOtherTokens(filtered: string): string {
-  return filtered.replace(OTHER_OPEN, "&lt;");
+  return filtered
+    .replace(UNREAD_LINK, (_match, url: string) => `${removed(hostOf(url))} `)
+    .replace(OTHER_OPEN, "&lt;");
 }
 
 /**
@@ -166,6 +176,11 @@ function special(body: string, label: string | undefined, removedHosts: string[]
     return words === "" ? "(date)" : words;
   }
   return `&lt;!${body}${label === undefined ? "" : `|${label}`}&gt;`;
+}
+
+/** What stands for a removed link: its host, when it has one, and never its path. */
+function removed(host: string | undefined): string {
+  return host === undefined ? "(link removed)" : `(link to \`${host}\` removed)`;
 }
 
 /** The host of an http(s) URL; undefined for any other scheme or a URL that doesn't parse. */

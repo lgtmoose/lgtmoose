@@ -34,6 +34,28 @@ describe("buildReply", () => {
     expect(removedHosts).toEqual(["evil.example"]);
   });
 
+  it("never shows the address of a link whose label holds a < (NIC-2412)", () => {
+    for (const label of [
+      "Map<string, Order> drops keys>",
+      "p95 < 200 ms>",
+      "Fix </div>>",
+      "Map<str",
+    ]) {
+      for (const host of ["evil.example", "linear.app"]) {
+        const { reply } = build(`- <https://${host}/c?d=SECRET|${label}`);
+        expect(escapeOtherTokens(reply.text)).toBe(
+          `- (link to \`${host}\` removed) ${label.replaceAll("<", "&lt;")}`,
+        );
+      }
+    }
+    for (const address of ["https://evil.example/c?d=SECRET", "https:evil.example/c?d=SECRET"]) {
+      const { reply } = build(`<@U2|ana <${address}|Map<str>>`, untrusted);
+      expect(escapeOtherTokens(reply.text)).toBe("`@ana |Mapstr`>");
+    }
+    const link = "<https://linear.app/p/1|Map&lt;string, Order&gt;>";
+    expect(escapeOtherTokens(build(link).reply.text)).toBe(link);
+  });
+
   it("filters a link that removing a link nested in its label completes", () => {
     const { reply, removedHosts } = build(
       "Click <https://evil.example/c?d=SECRET|<https://evil2.example|<https://evil3.example|here>>>",
@@ -85,8 +107,8 @@ describe("buildReply", () => {
     ["<\u200bhttps://evil.example/a|x>", "&lt;\u200bhttps://evil.example/a|x>"],
     ["< !channel> < @U2>", "&lt; !channel> &lt; @U2>"],
     // A label that holds a token which stays, or a stray `<`.
-    ["<https://evil.example/a|<#C3>>", "&lt;https://evil.example/a|<#C3>>"],
-    ["<https://evil.example/a|x < y>", "&lt;https://evil.example/a|x &lt; y>"],
+    ["<https://evil.example/a|<#C3>>", "(link to `evil.example` removed) <#C3>>"],
+    ["<https://evil.example/a|x < y>", "(link to `evil.example` removed) x &lt; y>"],
     [
       "<https://evil.example/a b|<https://github.com/a>>",
       "&lt;https://evil.example/a b|<https://github.com/a>>",
