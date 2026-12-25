@@ -485,6 +485,17 @@ describe("drizzleRunStore", () => {
     expect(await store.headReview?.(first.pullRequestId, "f".repeat(40))).toBeUndefined();
   });
 
+  it("keeps what deciding again on the head needs once its files expire (NIC-2408)", async () => {
+    const kept = { mergeBase: "a".repeat(40), ticketGaps: 2, ticketsInjected: true };
+    const head = "d".repeat(40);
+    const run = await start("arn:exec:2408", 2408, head);
+    // As a version from before the columns records it.
+    await store.succeedRun(run.runId, { ...posted(head, 12), complete: true });
+    expect(await store.headReview?.(run.pullRequestId, head)).not.toHaveProperty("kept");
+    await store.succeedRun(run.runId, { ...posted(head, 12), complete: true, kept });
+    expect(await store.headReview?.(run.pullRequestId, head)).toMatchObject({ kept });
+  });
+
   it("says whether a full review read a head, for a large PR's approval (NIC-1643)", async () => {
     const head = "c".repeat(40);
     const rows = [
@@ -531,6 +542,44 @@ describe("drizzleRunStore", () => {
       first,
     ]);
     expect(await store.fullReviewsAt?.(pullRequestId, "d".repeat(40))).toEqual([]);
+  });
+
+  it("tells whether a later run at the head decided, or may have (NIC-2408)", async () => {
+    const head = "d".repeat(40);
+    const first = await start("arn:exec:2408s-a", 2409, head);
+    const none = "0b6f6d8e-3c1a-4c3e-9a51-000000000000";
+    const after = (runId: string, asking = none) =>
+      store.decidedSince?.(first.pullRequestId, head, runId, asking);
+    const since = () => after(first.runId);
+    const decision = {
+      outcome: "approve" as const,
+      counts: { blocking: 0, should_fix: 0, nit: 0 },
+      holds: [],
+    };
+    await store.succeedRun(first.runId, { ...posted(head, 12), decision });
+    expect(await since()).toBe(false);
+    // One still going, one turned away, one that only answered replies, one at another commit.
+    const going = await start("arn:exec:2408s-b", 2409, head);
+    const away = await start("arn:exec:2408s-c", 2409, head);
+    await store.turnAwayRun(away.runId, "nothing_to_recheck");
+    const answered = await start("arn:exec:2408s-d", 2409, head);
+    await store.succeedRun(answered.runId, posted(head, 12));
+    await start("arn:exec:2408s-e", 2409, "c".repeat(40));
+    await store.failRun("arn:exec:2408s-e", "States.TaskFailed");
+    expect(await since()).toBe(false);
+    // One that failed may have posted its decision first.
+    await store.failRun("arn:exec:2408s-b", "States.TaskFailed");
+    expect(await since()).toBe(true);
+    expect(await after(going.runId)).toBe(false);
+    const again = await start("arn:exec:2408s-f", 2409, head);
+    await store.succeedRun(again.runId, { ...posted(head, 12), decision });
+    expect(await after(going.runId)).toBe(true);
+    expect(await after(again.runId)).toBe(false);
+    // The run that asks isn't later than itself, once its own first attempt recorded it.
+    expect(await after(going.runId, again.runId)).toBe(false);
+    expect(await after(first.runId, again.runId)).toBe(true);
+    // A decision whose run is gone.
+    expect(await after(none, again.runId)).toBe(true);
   });
 
   it("keeps each run's base, and tells whether a later run left the head unsettled (NIC-2363)", async () => {
