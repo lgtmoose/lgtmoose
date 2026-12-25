@@ -820,6 +820,53 @@ describe("runChatTurn", () => {
     expect(log.at(-1)).toEqual({ kind: "dm", to: "U1", texts: ["Done."] });
   });
 
+  it("runs the model when the first read of who can see the thread never ends (NIC-2451)", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { p, log } = poster();
+      const source = audienceSource();
+      let reads = 0;
+      const members: AudienceSource["members"] = async (...args) => {
+        reads += 1;
+        return reads === 1 ? new Promise(() => undefined) : source.members(...args);
+      };
+      const audience = { ...source, members };
+      const running = runChatTurn(job, deps({ poster: p, audience }), live());
+      await vi.advanceTimersByTimeAsync(AUDIENCE_MS + 1000);
+      expect(await running).toMatchObject({ kind: "answered", delivery: "thread" });
+      expect(log.at(-1)).toMatchObject({ kind: "update", text: "Fine." });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    { waitMs: 5000, reads: 3, delivery: "thread" },
+    { waitMs: 25_000, reads: 2, delivery: "dm" },
+  ])(
+    "waits out a rate limit of $waitMs ms on the last read only if it fits (NIC-2451)",
+    async ({ waitMs, reads, delivery }) => {
+      const source = audienceSource();
+      const waited: number[] = [];
+      let read = 0;
+      const members: AudienceSource["members"] = async (...args) => {
+        read += 1;
+        if (read === 2) throw new SlackApiError("users.info", "ratelimited", waitMs / 1000);
+        return source.members(...args);
+      };
+      const turn = deps({
+        audience: { ...source, members },
+        gateway: gateway(workspaceLabel),
+        model: model([callTool("partake__sales"), say("Done.")]),
+        rateLimitMs,
+        sleep: async (ms) => void waited.push(ms),
+      });
+      expect(await runChatTurn(job, turn, live())).toMatchObject({ kind: "answered", delivery });
+      expect(read).toBe(reads);
+      expect(waited).toEqual(delivery === "thread" ? [waitMs] : []);
+    },
+  );
+
   it("answers by DM when reading who can see the thread takes over 25 seconds (NIC-2440)", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
