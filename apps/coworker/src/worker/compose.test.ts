@@ -94,7 +94,10 @@ describe("composeWorker", () => {
       personalSources: [
         { name: "crm", url: new URL("https://crm.example.test/mcp") },
         { name: "wiki", url: new URL("https://wiki.example.test/mcp") },
+        // No allowed tool, so connecting it wouldn't help (NIC-2425).
+        { name: "acme", url: new URL("https://acme.example.test/mcp") },
       ],
+      allowedTools: ["crm__find", "wiki__search"],
       grantKey: Buffer.alloc(32, 1),
     };
     const unconnected = composeWorker(pool, custom).turnDeps.unconnected;

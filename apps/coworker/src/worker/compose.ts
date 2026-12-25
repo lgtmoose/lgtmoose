@@ -404,7 +404,8 @@ export function composeWorker(
     }),
     system: settings.system,
     unanswered: (token) => gateway.unanswered(token),
-    // The model is told which custom sources the asker can't read, so it can say how to connect.
+    // The model is told which custom sources the asker can't read, so it can say how to connect. One
+    // with no allowed tool is left out: connecting it wouldn't help (NIC-2425).
     ...(grants === undefined
       ? {}
       : {
@@ -412,7 +413,11 @@ export function composeWorker(
             unconnectedSources(
               grants,
               personId,
-              settings.personalSources.map((source) => source.name),
+              settings.personalSources
+                .map((source) => source.name)
+                .filter((name) =>
+                  settings.allowedTools.some((tool) => tool.startsWith(`${name}__`)),
+                ),
             ),
         }),
     caps: settings.caps,
