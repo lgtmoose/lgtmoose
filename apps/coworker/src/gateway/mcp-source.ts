@@ -119,16 +119,16 @@ export function createMcpSource(config: McpSourceConfig): ToolSource {
 /**
  * What the model can read of a result: its text, its structured content, then its other blocks, since
  * a long result is cut at the end. MCP asks a server to repeat its structured content as JSON text,
- * so that block is left out; other text, such as "only the first 50 are listed", is kept.
+ * so that text is left out (`repeats`); other text, such as "only the first 50 are listed", is kept.
  */
 function readableResult({ structuredContent, content }: McpCallResult): unknown {
   const blocks = (content ?? []).map(withoutBytes);
   const structured = structuredContent ?? undefined;
   if (structured === undefined) return { content: blocks };
-  const text = blocks.filter((block) => {
-    const own = textOf(block);
-    return own !== undefined && !repeats(own, structured);
-  });
+  const texts = blocks.filter((block) => textOf(block) !== undefined);
+  const text = repeats(texts, structured)
+    ? []
+    : texts.filter((block) => !repeats([block], structured));
   const others = blocks.filter((block) => textOf(block) === undefined);
   if (text.length + others.length === 0) return structured;
   return {
@@ -145,12 +145,35 @@ function textOf(block: unknown): string | undefined {
   return "resource" in block ? textOf(block.resource) : undefined;
 }
 
-/** Whether a text is the structured content again, as JSON. */
-function repeats(text: string, structured: unknown): boolean {
+/**
+ * Whether these blocks' texts are the structured content again, as JSON. Some servers wrap a list or
+ * a string as `{ result }` there, and send the bare value as text, or a block for each item of the
+ * list (NIC-2414).
+ */
+function repeats(blocks: readonly unknown[], structured: unknown): boolean {
+  const { result, ...rest } = Object(structured) as { result?: unknown };
+  const wrapped = result !== undefined && Object.keys(rest).length === 0;
+  const same = (block: unknown, value: unknown): boolean => {
+    const text = textOf(block);
+    return text === value || (text !== undefined && isDeepStrictEqual(parsed(text), value));
+  };
+  if (blocks.length === 1 && (same(blocks[0], structured) || (wrapped && same(blocks[0], result))))
+    return true;
+  return (
+    wrapped &&
+    Array.isArray(result) &&
+    blocks.length > 0 &&
+    blocks.length === result.length &&
+    blocks.every((block, i) => same(block, result[i]))
+  );
+}
+
+/** The value of a JSON text; undefined for any other text. */
+function parsed(text: string): unknown {
   try {
-    return isDeepStrictEqual(JSON.parse(text), structured);
+    return JSON.parse(text);
   } catch {
-    return false;
+    return undefined;
   }
 }
 
