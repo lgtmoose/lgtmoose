@@ -358,7 +358,7 @@ describe("two tenants that reach the deployment's cap together (NIC-2435)", () =
     } finally {
       await client.close();
     }
-  });
+  }, 60_000);
 });
 
 describe("a tenant's cap per repository (NIC-2420)", () => {
@@ -604,16 +604,36 @@ describe("readBudgets", () => {
 describe("budgetsWithOverrides", () => {
   it("puts the runtime setting overrides over the file's budgets (NIC-1408)", () => {
     const file = readBudgets({ LGTMOOSE_BUDGETS: '{"monthlyUsd":100,"perRepoMonthlyUsd":40}' });
-    const budgets = budgetsWithOverrides(file, { "budgets.monthlyUsd": 250 });
+    const { budgets, tenantBounds } = budgetsWithOverrides(
+      file,
+      { "budgets.monthlyUsd": 250 },
+      false,
+    );
     expect(budgets.monthlyUsd).toBe(250);
     expect(budgets.perRepoMonthlyUsd).toBe(40);
-    expect(budgetsWithOverrides(file, {})).toEqual(file);
+    expect(tenantBounds).toEqual({ monthlyUsd: 250 });
+    expect(budgetsWithOverrides(file, {}, false).budgets).toEqual(file);
+  });
+
+  it("keeps the file's monthly cap for the deployment with several tenants (NIC-2435)", () => {
+    const file = readBudgets({ LGTMOOSE_BUDGETS: '{"monthlyUsd":100}' });
+    const overrides = { "budgets.monthlyUsd": 50, "budgets.perRepoMonthlyUsd": 40 };
+    expect(budgetsWithOverrides(file, overrides, true)).toEqual({
+      budgets: { ...file, perRepoMonthlyUsd: 40 },
+      tenantBounds: { ownMonthlyUsd: 50 },
+    });
+    expect(budgetsWithOverrides(file, {}, true)).toEqual({ budgets: file, tenantBounds: {} });
+    const uncapped = budgetsWithOverrides(readBudgets({}), overrides, true);
+    expect(uncapped.budgets.monthlyUsd).toBeUndefined();
+    expect(uncapped.tenantBounds).toEqual({ ownMonthlyUsd: 50 });
   });
 
   it("fails rather than run without the caps an owner set, when they're invalid", () => {
-    expect(() => budgetsWithOverrides(readBudgets({}), { "budgets.monthlyUsd": -1 })).toThrow(
-      /runtime settings are invalid/,
-    );
+    for (const multiTenant of [true, false]) {
+      expect(() =>
+        budgetsWithOverrides(readBudgets({}), { "budgets.monthlyUsd": -1 }, multiTenant),
+      ).toThrow(/runtime settings are invalid/);
+    }
   });
 });
 

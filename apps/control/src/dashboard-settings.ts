@@ -9,14 +9,13 @@ import {
   runtimeSettingRefusal,
   settingAt,
   tierPriceWarnings,
-  type Budgets,
   type TierPriceWarning,
 } from "@lgtmoose/config";
 import { json, type DashboardRequest, type DashboardResponse } from "./dashboard-http.js";
 import type { Asker } from "./dashboard-findings.js";
 import type { DashboardDeps } from "./dashboard.js";
 import { runtimeWithOverrides } from "./runtime-settings.js";
-import { budgetsWithOverrides } from "./spend.js";
+import { budgetsWithOverrides, type ResolvedBudgets } from "./spend.js";
 
 /**
  * Runtime settings (NIC-1408): the deploy file's values with an owner's overrides on top, read
@@ -114,12 +113,11 @@ export async function effectiveShadow(deps: DashboardDeps): Promise<boolean> {
   return runtimeWithOverrides(file, asMap(overrides), { cloud: isCloudSettings(deps) }).shadow;
 }
 
-/** The effective budgets: the file's with the overrides on top, read now. */
-export async function effectiveBudgets(deps: DashboardDeps): Promise<Budgets> {
+/** The budgets reviews run with (`budgetsWithOverrides`), read now. */
+export async function effectiveBudgets(deps: DashboardDeps): Promise<ResolvedBudgets> {
   const file = fileConfig(deps).budgets;
-  return deps.settings === undefined
-    ? file
-    : budgetsWithOverrides(file, asMap(await deps.settings.list()));
+  const overrides = deps.settings === undefined ? [] : await deps.settings.list();
+  return budgetsWithOverrides(file, asMap(overrides), deps.multiTenant === true);
 }
 
 /** The tiers priced for another model (`tierPriceWarnings`) in the effective settings, read now. */

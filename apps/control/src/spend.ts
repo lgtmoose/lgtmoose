@@ -22,6 +22,7 @@ import {
   type BatchOutput,
   type ReportedUsage,
 } from "@lgtmoose/pipeline";
+import type { TenantBudgetBounds } from "@lgtmoose/db";
 import type { ArtifactStore, ControlDeps } from "./ports.js";
 
 /**
@@ -177,18 +178,36 @@ export function readBudgets(env: Readonly<Record<string, string | undefined>>): 
   return parsed.data;
 }
 
+/** The caps in force, and what bounds the tenant's own budget (`budgetsWithOverrides`). */
+export interface ResolvedBudgets {
+  /** `monthlyUsd` here is the deployment's cap, compared with every tenant's spend. */
+  budgets: Budgets;
+  /** For `getTenantBudgetConfig`: compared with the tenant's own spend only. */
+  tenantBounds: TenantBudgetBounds;
+}
+
 /**
  * The budgets a task runs with (NIC-1408): the deploy file's (`readBudgets`) with the runtime
  * setting overrides from the database on top, read when the task starts. Invalid overrides fail
  * the task, as an invalid `LGTMOOSE_BUDGETS` does, rather than running without caps an owner set.
+ *
+ * Overrides are stored per tenant. So with several tenants, one of `monthlyUsd` caps its own
+ * tenant's spend, and only the file sets the deployment's cap (NIC-2435).
  */
 export function budgetsWithOverrides(
   file: Budgets,
   overrides: Readonly<Record<string, unknown>>,
-): Budgets {
+  multiTenant: boolean,
+): ResolvedBudgets {
   const applied = applyRuntimeSettingsTo({ budgets: file }, overrides);
   if (!applied.success) throw new Error(`The runtime settings are invalid: ${applied.message}`);
-  return applied.config.budgets;
+  const { budgets } = applied.config;
+  if (!multiTenant) return { budgets, tenantBounds: { monthlyUsd: budgets.monthlyUsd } };
+  const overridden = overrides["budgets.monthlyUsd"] !== undefined;
+  return {
+    budgets: { ...budgets, monthlyUsd: file.monthlyUsd },
+    tenantBounds: overridden ? { ownMonthlyUsd: budgets.monthlyUsd } : {},
+  };
 }
 
 /** One batch the run would dispatch, in the order it's kept. */

@@ -315,11 +315,11 @@ function withPayers(
  */
 async function spendView(deps: DashboardDeps, session: DashboardSession, now: Date) {
   const totals = await deps.store.spendThisMonth(session.repos, now);
-  const budgets = await effectiveBudgets(deps);
+  const { budgets, tenantBounds } = await effectiveBudgets(deps);
   const [tenantBudget, activeContributors] = await Promise.all([
     deps.store.tenantUsageBudget === undefined
       ? undefined
-      : deps.store.tenantUsageBudget(now, { monthlyUsd: budgets.monthlyUsd }),
+      : deps.store.tenantUsageBudget(now, tenantBounds),
     deps.store.activeContributorCount === undefined
       ? undefined
       : deps.store.activeContributorCount(now),
@@ -331,10 +331,10 @@ async function spendView(deps: DashboardDeps, session: DashboardSession, now: Da
       tenantBudget.monthly.capUsd !== undefined ||
       tenantBudget.daily.capReviewUnits !== undefined ||
       tenantBudget.monthly.capReviewUnits !== undefined);
+  // The total shown is the organization's own with several tenants, so its cap is too: the
+  // deployment's counts what the others spent (NIC-2435).
   const monthlyUsdCap =
-    deps.multiTenant === true
-      ? (tenantBudget?.monthly.capUsd ?? budgets.monthlyUsd)
-      : budgets.monthlyUsd;
+    deps.multiTenant === true ? tenantBudget?.monthly.capUsd : budgets.monthlyUsd;
   // The lower of the two is the one a review is held to (`capsFor`, NIC-2420).
   const perRepoCaps = [
     budgets.perRepoMonthlyUsd,
@@ -1591,18 +1591,19 @@ export async function handleDashboardRequest(
     }
     case "GET /api/usage/budget": {
       const now = deps.now();
-      const budgets = await effectiveBudgets(deps);
+      const { tenantBounds } = await effectiveBudgets(deps);
       const activeContributors =
         deps.store.activeContributorCount === undefined
           ? undefined
           : await deps.store.activeContributorCount(now);
       if (deps.store.tenantUsageBudget !== undefined) {
         return json(200, {
-          ...(await deps.store.tenantUsageBudget(now, { monthlyUsd: budgets.monthlyUsd })),
+          ...(await deps.store.tenantUsageBudget(now, tenantBounds)),
           ...(activeContributors === undefined ? {} : { activeContributors }),
         });
       }
       const totals = await deps.store.spendThisMonth(session.repos, now);
+      const capUsd = tenantBounds.ownMonthlyUsd ?? tenantBounds.monthlyUsd;
       return json(200, {
         plan: deps.multiTenant === true ? "trial" : "self_hosted",
         day: now.toISOString().slice(0, 10),
@@ -1617,12 +1618,12 @@ export async function handleDashboardRequest(
         },
         monthly: {
           costUsd: totals.monthUsd,
-          ...(budgets.monthlyUsd === undefined ? {} : { capUsd: budgets.monthlyUsd }),
+          ...(capUsd === undefined ? {} : { capUsd }),
           reviewUnits: 0,
           resetsAt: new Date(
             Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1),
           ).toISOString(),
-          reached: budgets.monthlyUsd !== undefined && totals.monthUsd >= budgets.monthlyUsd,
+          reached: capUsd !== undefined && totals.monthUsd >= capUsd,
         },
         ...(activeContributors === undefined ? {} : { activeContributors }),
       });

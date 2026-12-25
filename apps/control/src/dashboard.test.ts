@@ -454,6 +454,39 @@ describe("dashboard API", () => {
     );
   });
 
+  it("shows an organization its own monthly cap, not the deployment's, with several tenants (NIC-2435)", async () => {
+    const store = memoryStore();
+    const none = { reviewUnits: 0, resetsAt: "2026-12-01T00:00:00.000Z", reached: false };
+    store.tenantUsageBudget = async (_now, bounds) => ({
+      plan: "enterprise",
+      day: "2026-11-12",
+      month: "2026-11",
+      daily: { costUsd: 0, ...none },
+      monthly: {
+        costUsd: 42.5,
+        ...none,
+        ...(bounds?.ownMonthlyUsd === undefined ? {} : { capUsd: bounds.ownMonthlyUsd }),
+      },
+    });
+    const { deps } = setup({ store, budgets: budgetsSchema.parse({ monthlyUsd: 500 }) });
+    deps.multiTenant = true;
+    const { session } = await signIn(deps);
+    const caps = async () => {
+      const cookies = { [SESSION_COOKIE]: session ?? "" };
+      const usage = await handleDashboardRequest(deps, request("GET", "/api/usage", { cookies }));
+      return (JSON.parse(usage.body) as { spend: { caps: unknown } }).spend.caps;
+    };
+    expect(await caps()).toEqual({});
+    const stored = {
+      key: "budgets.monthlyUsd",
+      value: 50,
+      updatedBy: "olga",
+      updatedAt: new Date(),
+    };
+    deps.settings = { list: async () => [stored], change: async () => ({ before: undefined }) };
+    expect(await caps()).toEqual({ monthlyUsd: 50 });
+  });
+
   it("shows spend against the caps, and the deployment's only to an org owner", async () => {
     const usage = async (deps: DashboardDeps) => {
       const { session } = await signIn(deps);

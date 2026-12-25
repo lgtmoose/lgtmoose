@@ -134,7 +134,7 @@ const LABELS: Readonly<Record<string, string>> = {
   "budgets.perPullRequest.runsPerDay": "Runs per PR per day",
   "budgets.perPullRequest.costPerDayUsd": "Cost per PR per day",
   "budgets.perRepoMonthlyUsd": "Monthly cap per repository",
-  "budgets.monthlyUsd": "Monthly cap for the deployment",
+  "budgets.monthlyUsd": "Monthly cap",
   "budgets.verifyPerRepoMonthlyUsd": "Verify compute per repository per month",
   shadow: "Shadow mode",
   maxReplyJudgements: "Replies judged per run",
@@ -162,7 +162,7 @@ const PROVIDER_FIELDS: Readonly<Record<string, string>> = {
   thinkingTokens: "thinking cap",
 };
 
-/** A setting's name for people, such as "Monthly cap for the deployment"; the key otherwise. */
+/** A setting's name for people, such as "Monthly cap per repository"; the key otherwise. */
 export function settingLabel(key: string): string {
   const provider = PROVIDER_KEY.exec(key);
   if (provider !== null) {
