@@ -200,6 +200,47 @@ describe("running an approved action (NIC-1898)", () => {
     expect(JSON.stringify(logs)).not.toContain("Fix login");
   });
 
+  describe("when a check meets the chat app's rate limit (NIC-2450)", () => {
+    const busy = new Error("ratelimited");
+    const waits = (waitMs: number, more: Parameters<typeof setup>[0] = {}) => {
+      const waited: number[] = [];
+      const run = setup({
+        rateLimitMs: (error) => (error === busy ? waitMs : undefined),
+        wait: async (ms) => waited.push(ms),
+        admitted: async () => {
+          if (waited.length === 0) throw busy;
+          return true;
+        },
+        ...more,
+      });
+      return { ...run, waited };
+    };
+
+    it("waits, checks again and sends the write once", async () => {
+      const { deps, sent, waited } = waits(10_000);
+      expect(await runApprovedAction(action, deps)).toEqual({ state: "done" });
+      expect(waited).toEqual([10_000]);
+      expect(sent).toHaveLength(1);
+    });
+
+    it("sends nothing when writes are turned off during the wait", async () => {
+      const off = async () => run.waited.length > 0;
+      const run = waits(10_000, { writesOff: off });
+      expect(await runApprovedAction(action, run.deps)).toMatchObject({ failure: "writes-off" });
+      expect(run.sent).toEqual([]);
+    });
+
+    it("fails once the waits would take over 20 seconds", async () => {
+      const always = async () => {
+        throw busy;
+      };
+      const { deps, sent, waited } = waits(8000, { admitted: always });
+      expect(await runApprovedAction(action, deps)).toMatchObject({ failure: "check-failed" });
+      expect(waited).toEqual([8000, 8000]);
+      expect(sent).toEqual([]);
+    });
+  });
+
   it("fails as source-failed when the source errs or throws, and closes the connection; as not-connected when it can't be reached", async () => {
     const isError = setup({}, async () => ({
       isError: true,
