@@ -32,6 +32,14 @@ describe("blockerText", () => {
     expect(unblock).toContain("push a fix to its file or a related one");
   });
 
+  it("doesn't say whose spend cap was reached (NIC-2427)", () => {
+    for (const detail of ["spend_cap", "review_capped"]) {
+      expect(blockerText({ reason: "not_rechecked", detail }).unblock).toMatch(
+        /^Whoever sets the spend cap that was reached: raise it, or wait /,
+      );
+    }
+  });
+
   // Whoever reads it: `decline.blocking_by` may list the author, for a blocking one only (NIC-1203).
   it("says who can decline it, a listed author included", () => {
     expect(blockerText({ reason: "still_present" }).unblock).toContain(

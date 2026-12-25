@@ -21,7 +21,7 @@ import {
   type BatchOutput,
   type ReportedUsage,
 } from "@lgtmoose/pipeline";
-import type { ArtifactStore } from "./ports.js";
+import type { ArtifactStore, ControlDeps } from "./ports.js";
 
 /**
  * Spend caps (NIC-1079). The prepare step reads what's been spent, keeps the batches that fit
@@ -51,6 +51,8 @@ export interface TenantBudgetCaps {
 export interface SpendPlanCaps extends SpendCaps {
   /** `repoMonthlyUsd` is the tenant's own cap: only its owners can raise it (NIC-2420). */
   repoMonthlyByTenant?: true;
+  /** `repoMonthlyUsd` is the repository's own, `budgets.monthly_usd` in its config (NIC-2427). */
+  repoMonthlyByRepo?: true;
   tenantDailyUsd?: number | undefined;
   tenantMonthlyUsd?: number | undefined;
   tenantDailyReviewUnits?: number | undefined;
@@ -208,6 +210,8 @@ export interface ReachedCap {
   limitReviewUnits?: number;
   /** For `repo_monthly`: the tenant's own cap per repository (NIC-2420). */
   byTenant?: true;
+  /** For `repo_monthly`: the repository's own cap, from `.lgtmoose.yaml` (NIC-2427). */
+  byRepo?: true;
   resetsAt: Date;
 }
 
@@ -282,8 +286,33 @@ export function capsFor(
 ): SpendPlanCaps {
   const caps = { ...effectiveCaps(budgets, repo), ...tenantBudgetCapsFrom(tenant) };
   const perRepo = tenant?.perRepoMonthlyUsd;
-  if (perRepo === undefined || perRepo >= (caps.repoMonthlyUsd ?? Infinity)) return caps;
-  return { ...caps, repoMonthlyUsd: perRepo, repoMonthlyByTenant: true };
+  if (perRepo !== undefined && perRepo < (caps.repoMonthlyUsd ?? Infinity)) {
+    return { ...caps, repoMonthlyUsd: perRepo, repoMonthlyByTenant: true };
+  }
+  const own = repo?.monthly_usd;
+  if (own === undefined || own >= (budgets.perRepoMonthlyUsd ?? Infinity)) return caps;
+  return { ...caps, repoMonthlyByRepo: true };
+}
+
+/**
+ * The caps `spendAlerts` compares with: `capsFor`, so a tenant's cap per repository counts
+ * (NIC-2421). Read it before settling: only the attempt that settles a run alerts. It never
+ * throws: when the tenant's budgets can't be read, that's logged and the other caps are used.
+ */
+export async function alertCaps(
+  spend: Pick<NonNullable<ControlDeps["spend"]>, "budgets" | "tenantBudgets">,
+  log: (message: string, fields?: Record<string, unknown>) => void,
+  repo?: RepoConfig["budgets"],
+): Promise<SpendPlanCaps> {
+  let tenant: TenantBudgetCaps | undefined;
+  try {
+    tenant = await spend.tenantBudgets?.();
+  } catch (error) {
+    log("tenant budgets unread, spend alerts use the other caps", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+  return capsFor(spend.budgets, tenant, repo);
 }
 
 /** Checks pre-call tenant daily & monthly review-unit caps when configured. */
@@ -355,6 +384,7 @@ export function planSpend(input: {
         kind: "repo_monthly",
         limitUsd: caps.repoMonthlyUsd,
         ...(caps.repoMonthlyByTenant === true ? { byTenant: true as const } : {}),
+        ...(caps.repoMonthlyByRepo === true ? { byRepo: true as const } : {}),
         resetsAt: nextUtcMonth(now),
       },
       left: caps.repoMonthlyUsd - snapshot.repoMonthUsd,
@@ -429,6 +459,9 @@ export function capReason(cap: ReachedCap, notRun: number): string {
     case "repo_monthly":
       if (cap.byTenant === true) {
         return `this repository reached its organization's monthly cap of ${dollars(cap.limitUsd ?? 0)} per repository, so ${what}. It resets ${day(cap.resetsAt)} UTC; an organization owner can raise it in the dashboard`;
+      }
+      if (cap.byRepo === true) {
+        return `this repository reached its own monthly cap of ${dollars(cap.limitUsd ?? 0)}, so ${what}. It resets ${day(cap.resetsAt)} UTC; raise budgets.monthly_usd in .lgtmoose.yaml, up to any other cap per repository`;
       }
       return `this repository reached its monthly spend cap of ${dollars(cap.limitUsd ?? 0)}, so ${what}. It resets ${day(cap.resetsAt)} UTC; only the deployment's config can raise it`;
     case "monthly":
@@ -617,8 +650,10 @@ export function crossed(before: number, after: number, cap: number): number[] {
 /**
  * After a run is settled: the `BudgetUsed` metric (percent of the deployment's monthly cap, in
  * CloudWatch's embedded metric format, which the Workflow stack alarms on at 50, 80 and 100),
- * and a log line for each monthly cap, the deployment's or the repository's, that the run took
- * past 50%, 80% or 100%. No cost is logged with anything secret: only totals, caps and the repo.
+ * and a log line for each monthly cap, the deployment's or the repository's (the lowest that
+ * applies, `alertCaps`), that the run took past 50%, 80% or 100%. A tenant's monthly budget has
+ * none: these reach whoever runs the deployment, and it's the tenant's own setting. No cost is
+ * logged with anything secret: only totals, caps and the repo.
  */
 export async function spendAlerts(
   spend: Pick<SpendStore, "monthTotals">,

@@ -1919,16 +1919,28 @@ describe("a tenant's monthly cap per repository (NIC-2420)", () => {
   });
 
   it.each([
-    ["the deployment's", { perRepoMonthlyUsd: 40 }, "", "$40.00"],
-    ["the repository's", {}, "budgets:\n  monthly_usd: 30\n", "$30.00"],
-  ])("keeps %s cap, and its words, when that's lower", async (_, budgets, config, limit) => {
+    [
+      "the deployment's",
+      { perRepoMonthlyUsd: 40 },
+      "",
+      "its monthly spend cap of $40.00",
+      "only the deployment's config can raise it",
+    ],
+    [
+      "the repository's",
+      {},
+      "budgets:\n  monthly_usd: 30\n",
+      "its own monthly cap of $30.00",
+      "raise budgets.monthly_usd in .lgtmoose.yaml",
+    ],
+  ])("keeps %s cap, and its words, when that's lower", async (_, budgets, config, cap, raise) => {
     await git(work, "checkout", "--quiet", "main");
     baseSha = await commit({ ".lgtmoose.yaml": `${WALKTHROUGH_OFF}${config}# caps\n` }, "caps");
     await git(work, "checkout", "--quiet", "feature");
     const { h, reason } = spent({ perRepoMonthlyUsd: 40.5 }, { budgets });
     await prepare(h.deps, job(), EXECUTION, settings());
-    expect(reason()).toContain(`this repository reached its monthly spend cap of ${limit}`);
-    expect(reason()).toContain("only the deployment's config can raise it");
+    expect(reason()).toContain(`this repository reached ${cap}`);
+    expect(reason()).toContain(raise);
   });
 
   it.each([

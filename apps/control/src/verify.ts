@@ -127,7 +127,12 @@ export function applyVerification(
     const got = verdictsByRun.get(run.index);
     if (got !== undefined) verdicts.push(...verdictsForRun(got, run.ids));
   }
-  const settled = settleFindings(findings, verdicts);
+  // `planVerification` leaves a finding out of every run only when a spend cap stopped its run.
+  const planned = new Set(verification.runs.flatMap((run) => run.ids));
+  const capped = new Set(
+    verification.slots.map((slot) => slot.id).filter((id) => !planned.has(id)),
+  );
+  const settled = settleFindings(findings, verdicts, capped);
   const byBatch = new Map<number, Finding[]>();
   for (const outcome of outcomes) {
     if (outcome.findings !== undefined) byBatch.set(outcome.index, []);

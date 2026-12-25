@@ -69,7 +69,9 @@ describe("applyVerification", () => {
       "Names the column",
       "Drops the cents",
     ]);
-    expect(applied?.outcomes[0]?.findings?.[1]?.body).toContain("was not verified");
+    expect(applied?.outcomes[0]?.findings?.[1]?.body).toContain(
+      "was not verified: the check did not finish.",
+    );
     expect(applied?.notice).toBe(
       "Verifier checked 3 findings: dropped 1, changed 0, and kept 1 unverified.",
     );
@@ -406,7 +408,7 @@ describe("planVerification", () => {
     expect(added).toEqual([]);
     const [kept] = applied?.outcomes[0]?.findings ?? [];
     expect(kept?.severity).toBe("blocking");
-    expect(kept?.body).toContain("was not verified");
+    expect(kept?.body).toContain("was not verified: a spend cap stopped the check.");
     expect(applied?.notice).toContain("kept 1 unverified");
     expect(applied?.notice).toContain("A spend cap kept 1 verifier run from starting.");
   });

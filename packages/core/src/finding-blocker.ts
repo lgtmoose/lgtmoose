@@ -102,7 +102,8 @@ const DECLINE =
 
 const NEXT_REVIEW = `Nobody needs to: the next review checks it again; ${DECLINE}.`;
 
-const DEPLOYMENT_CAP = `Whoever runs the deployment: raise the spend cap, or wait for the next run under it; ${DECLINE}.`;
+// The deployment, an organization or the repository may have set it (NIC-2427).
+const RAISE_CAP = `Whoever sets the spend cap that was reached: raise it, or wait for the next run under it; ${DECLINE}.`;
 
 /** Each reason's words, and the words for each of its details that say something more. */
 const TEXT: Record<
@@ -198,11 +199,11 @@ const TEXT: Record<
       },
       spend_cap: {
         why: "Not rechecked: a spend cap left this run's recheck out.",
-        unblock: DEPLOYMENT_CAP,
+        unblock: RAISE_CAP,
       },
       review_capped: {
         why: "Not rechecked: a spend cap left part of this review unread, so it ran no recheck.",
-        unblock: DEPLOYMENT_CAP,
+        unblock: RAISE_CAP,
       },
       plan: {
         why: "Not rechecked: this run's review came out differently from the plan its recheck was made for.",
