@@ -206,6 +206,11 @@ export interface WorkflowInput extends ReviewJob {
 /** A job as the dispatcher starts it: with its head, and any labels it carries. */
 type StartJob = ReviewJob & {
   headSha: string;
+  /**
+   * The `review` queued only to decide again whose place it takes (NIC-2444). It isn't its own
+   * command and never in its run's input: a push that replaces or stops it carries the `review` on.
+   */
+  replaced?: Carried["command"];
   carriedLabels?: WorkflowJob["carriedLabels"];
   answersConversation?: true;
   conversationOnly?: true;
@@ -540,8 +545,9 @@ async function startExecution(
 ): Promise<{ started: boolean; executionArn: string; queued?: QueuedAdmission }> {
   const executionArn = deps.executions.arnOf(name);
   const request = carriedOf(job);
+  const { replaced, ...input } = job;
   const payload: WorkflowInput = {
-    ...job,
+    ...input,
     debounceSeconds: debounceSeconds(debounced, deps.pushDebounceSeconds),
   };
 
@@ -570,6 +576,7 @@ async function startExecution(
       name,
       eventAt,
       carried: request,
+      replaced,
       beside,
     });
     if (!admission.admitted) {
@@ -752,17 +759,44 @@ async function queuedJobs(
   return { entries: [...jobs, ...rest], beside: false };
 }
 
+/** What a job asks for, or else the `review` whose place it took (NIC-2444). */
+function requestOf(job: StartJob): Carried {
+  const asked = carriedOf(job);
+  if (asked.command !== undefined || job.replaced === undefined) return asked;
+  return { ...asked, command: job.replaced };
+}
+
 /**
  * What a queued job asks for that another, for `headSha`, takes on (NIC-2123). On its own head, not
  * the command of one that only decides again: the head was reviewed. On another head that command
- * is a review, as when a push stops its run (NIC-2199).
+ * is a review, as when a push stops its run (NIC-2199), and so is one it took the place of.
  */
 function queuedRequest(job: StartJob, headSha: string): Sourced {
-  const carried = carriedOf(job);
+  const carried = job.headSha === headSha ? carriedOf(job) : requestOf(job);
   return {
     carried: job.claimsOnly === true && job.headSha === headSha ? withoutCommand(carried) : carried,
     source: `queued ${job.deliveryId}`,
   };
+}
+
+/** The entries for `headSha` that are, or hold, a `review` only to decide again. */
+function decidingAgain(entries: readonly QueuedJob[], headSha: string): QueuedJob[] {
+  return entries.filter(
+    (entry) =>
+      entry.headSha === headSha && (entry.claimsOnly === true || entry.replaced !== undefined),
+  );
+}
+
+/**
+ * `job` with the `review` whose place in the queue it takes if it has to wait (NIC-2444). Not a
+ * job that is a command itself: a push carries that one on.
+ */
+function holding(job: StartJob, entries: readonly QueuedJob[]): StartJob {
+  if (carriedOf(job).command !== undefined) return job;
+  const replaced = decidingAgain(entries, job.headSha)
+    .map((entry) => requestOf(entry).command)
+    .find((command) => command !== undefined);
+  return replaced === undefined ? job : { ...job, replaced };
 }
 
 /** What `job` asks for, with what `entries` do. */
@@ -993,6 +1027,7 @@ async function review(
     if (run.requested === undefined && entries.some(({ headSha }) => headSha === job.headSha)) {
       run = { ...run, requested: "review", claimsOnly: true, verifySettled: true };
     }
+    run = holding(run, entries);
   }
   if (asksFor(inherit.carried)) {
     deps.log("carrying a requested review", {
@@ -1103,7 +1138,7 @@ async function review(
   }
   // Only a run that compares the base takes the place of one that decides the head again.
   if (started && comparesBase && !startedConversationOnly) {
-    await carryReplaced(deps, executionArn, job.headSha, entries);
+    await carryReplaced(deps, executionArn, run, entries);
   }
   // A wait for CI on another head is over: what it held is carried by this push's run, or by the
   // executions running for its head, or was done already on a reviewed head (NIC-1204).
@@ -1216,7 +1251,9 @@ async function fullReview(
     const { labels } = withQueued(deps, job, here);
     if (labels.length > 0) taking = { ...taking, carriedLabels: labels };
   }
-  const start = await startExecution(deps, taking, name, eventAt);
+  const replaces = based || job.fullForApproval === true || job.verifySettled === true;
+  const run = replaces ? holding(taking, entries) : taking;
+  const start = await startExecution(deps, run, name, eventAt);
   const { executionArn, queued } = start;
   let { started } = start;
   if (queued === undefined && !started && (await runningAlready(deps, name))) {
@@ -1224,9 +1261,7 @@ async function fullReview(
     await carryOnto(deps, executionArn, taking);
     started = true;
   }
-  if (started && (based || job.fullForApproval === true)) {
-    await carryReplaced(deps, executionArn, job.headSha, entries);
-  }
+  if (started && replaces) await carryReplaced(deps, executionArn, taking, entries);
   if ((started || queued !== undefined) && pushes.length > 0) {
     const by = based ? "a review for the new base" : "a requested full review";
     await stopAll(deps, pushes, `Superseded by ${by} of ${job.headSha}.`);
@@ -1317,7 +1352,8 @@ async function takeable(
  * them: those runs have it. It still takes any they haven't taken, and none is answered twice,
  * since a run claims what it answers (NIC-1210). A duty it would have taken from a run it stops
  * is the PR's replies and explains still waiting: they stay waiting, for the next run that
- * answers them or the reconciler.
+ * answers them or the reconciler. A verify run's decision, or a ready mark's, isn't made that
+ * command: it holds it (`StartJob.replaced`).
  */
 function takenOver<T extends StartJob>(
   deps: DispatchDeps,
@@ -1326,7 +1362,11 @@ function takenOver<T extends StartJob>(
   stopping: readonly DispatchedExecution[],
   alongside: readonly DispatchedExecution[],
 ): T {
-  const carried = stopping.length > 0 ? takeOver(deps, job, asked, stopping) : asked;
+  let carried = stopping.length > 0 ? takeOver(deps, job, asked, stopping) : asked;
+  if (job.verifySettled === true && carried.command?.kind === "review") {
+    job = { ...job, replaced: carried.command };
+    carried = withoutCommand(carried);
+  }
   if (alongside.length === 0) return carrying(job, carried);
   const taking = carrying(job, withoutConversation(carried));
   delete taking.answersConversation;
@@ -1414,18 +1454,27 @@ async function carryOnto(deps: DispatchDeps, executionArn: string, job: StartJob
 }
 
 /**
- * Carries onto `executionArn` each `review` queued for its head only to decide again, whose place it
- * takes: the reconciler's full review (NIC-2354), or a run that compares the base (NIC-2406). It does
- * what the `review` would, but nobody asked for it: a push that stops it carries the `review` on.
+ * Carries onto `job`'s execution, started at once, each `review` queued for its head only to decide
+ * again, whose place it takes: the reconciler's full review (NIC-2354), or a run that compares the
+ * base (NIC-2406). It does what the `review` would, but nobody asked for it: a push that stops it
+ * carries the `review` on. One that has to wait keeps it in its queue entry instead (`holding`). A
+ * verify run's decision, or a ready mark's, leaves the `review` queued, and takes only the place of
+ * another such decision, with the `review` that one holds (NIC-2444).
  */
 async function carryReplaced(
   deps: DispatchDeps,
   executionArn: string,
-  headSha: string,
+  job: StartJob,
   entries: readonly QueuedJob[],
 ): Promise<void> {
-  const replaced = entries.filter((entry) => entry.headSha === headSha && entry.claimsOnly);
-  for (const entry of replaced) await carryOnto(deps, executionArn, entry);
+  const decides = job.verifySettled === true && job.baseChanged !== true;
+  const replaced = decidingAgain(entries, job.headSha).filter(
+    (entry) => !decides || (entry.verifySettled === true && entry.baseChanged !== true),
+  );
+  const held = job.replaced === undefined ? [] : [{ command: job.replaced, labels: [] }];
+  for (const asked of [...held, ...replaced.map(requestOf)]) {
+    if (asksFor(asked)) await deps.store.carry(executionArn, asked);
+  }
 }
 
 /** Stops `executions`, as `stopOlder` does: each run marked superseded first. */
