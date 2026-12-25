@@ -512,6 +512,13 @@
       "when": 1798236591876,
       "tag": "0073_review-runs-earlier-full-review",
       "breakpoints": true
+    },
+    {
+      "idx": 73,
+      "version": "7",
+      "when": 1798240884381,
+      "tag": "0074_spend-own-key",
+      "breakpoints": true
     }
   ]
 }

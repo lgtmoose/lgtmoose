@@ -1724,7 +1724,7 @@ async function settleAttempted(
       if (personal.size > 0) await spend.store.settle(runId, 0, { costUsd: 0, batches: 0 });
       return;
     }
-    const { costUsd, review } = await settledCost(
+    const { costUsd, ownKeyUsd, review } = await settledCost(
       deps.store,
       runId,
       dispatched,
@@ -1736,7 +1736,7 @@ async function settleAttempted(
       (message, fields) => deps.log(message, { runId, ...fields }),
       manifest.review.config.budgets,
     );
-    const settled = await spend.store.settle(runId, costUsd, review);
+    const settled = await spend.store.settle(runId, costUsd, review, ownKeyUsd);
     if (settled === undefined) return;
     deps.log("spend settled", {
       runId,
@@ -1746,7 +1746,7 @@ async function settleAttempted(
     if (settled.wasSettled) return;
     await spendAlerts(
       spend.store,
-      { repo, addedUsd: costUsd },
+      { repo, addedUsd: costUsd, ownKeyUsd },
       caps,
       new Date(),
       (message, fields) => deps.log(message, fields),

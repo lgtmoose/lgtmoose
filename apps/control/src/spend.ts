@@ -16,8 +16,10 @@ import {
 } from "@lgtmoose/config";
 import {
   batchOutputSchema,
-  paidByPerson,
+  onOwnKey,
   outputAttempt,
+  outputOnOwnKey,
+  paidByPerson,
   readAttempts,
   replacedAttempts,
   runKeys,
@@ -41,7 +43,8 @@ import type { ArtifactStore, ControlDeps } from "./ports.js";
  *
  * The ledger is locked and read per tenant. The deployment's monthly cap also counts what the
  * other tenants spent (`otherTenantsUsd`), read just before the lock, so runs of different
- * tenants prepared at the same moment can pass it by what they reserved (NIC-2435).
+ * tenants prepared at the same moment can pass it by what they reserved (NIC-2435). It leaves out
+ * what ran on a tenant's own key, once the run settles (NIC-2447); every other cap counts it.
  */
 
 export type CapKind =
@@ -77,6 +80,8 @@ export interface SpendSnapshot {
   repoMonthUsd: number;
   /** This tenant's month. The deployment's cap adds `otherTenantsMonthUsd` to it. */
   monthUsd: number;
+  /** The part of `monthUsd` on the tenant's own key, which the deployment's cap leaves out. */
+  monthOwnKeyUsd?: number;
   averageBatchUsd: number | undefined;
 }
 
@@ -135,12 +140,14 @@ export interface SpendStore {
   ): Promise<{ reserved: boolean; repoMonthUsd: number }>;
   /**
    * Settles the run at `costUsd`, what the caps count. `review` is its review batches' share,
-   * which the average a review batch is estimated at is taken from (NIC-1672).
+   * which the average a review batch is estimated at is taken from (NIC-1672). `ownKeyUsd` is the
+   * part of `costUsd` on the tenant's own key, which the deployment's cap leaves out (NIC-2447).
    */
   settle(
     runId: string,
     costUsd: number,
     review?: { costUsd: number; batches: number },
+    ownKeyUsd?: number,
   ): Promise<{ repo: string; month: string; reservedUsd: number; wasSettled: boolean } | undefined>;
   /** Reservations made before `before` that no post settled, oldest first. */
   unsettled(
@@ -153,13 +160,13 @@ export interface SpendStore {
     headSha: string,
     exceptRunId: string,
   ): Promise<string | undefined>;
-  /** What every other tenant spent this month, as one total. Never shown to a tenant. */
+  /** What the deployment paid for every other tenant this month. Never shown to a tenant. */
   otherTenantsMonthUsd(now: Date): Promise<number>;
-  /** This month's spend for the ledger's tenant, and for each of `repos`. */
+  /** This month's spend for the ledger's tenant (`ownKeyUsd` of it on its own key) and `repos`. */
   monthTotals(
     repos: readonly string[],
     now: Date,
-  ): Promise<{ monthUsd: number; repos: Map<string, number> }>;
+  ): Promise<{ monthUsd: number; ownKeyUsd?: number; repos: Map<string, number> }>;
 }
 
 /**
@@ -366,8 +373,8 @@ export async function alertCaps(
 }
 
 /**
- * What the other tenants spent this month (NIC-2435), for the deployment's monthly cap: with no
- * such cap it's 0, unread, since it takes a query per tenant. Read it before the ledger's lock.
+ * What the deployment paid for the other tenants this month (NIC-2435), for its monthly cap: with
+ * no such cap it's 0, unread, since it takes a query per tenant. Read it before the ledger's lock.
  */
 export async function otherTenantsUsd(
   store: Pick<SpendStore, "otherTenantsMonthUsd">,
@@ -467,7 +474,10 @@ export function planSpend(input: {
   if (caps.monthlyUsd !== undefined) {
     headroom.push({
       cap: { kind: "monthly", limitUsd: caps.monthlyUsd, resetsAt: nextUtcMonth(now) },
-      left: caps.monthlyUsd - snapshot.monthUsd - input.otherTenantsUsd,
+      left:
+        caps.monthlyUsd -
+        (snapshot.monthUsd - (snapshot.monthOwnKeyUsd ?? 0)) -
+        input.otherTenantsUsd,
     });
   }
   // The tightest cap decides; on a tie, the widest scope (it can't be lifted from a PR).
@@ -574,33 +584,43 @@ export interface DispatchedBatch {
   tier: string;
   /** The provider its output came from (`attemptSpend`). Left out: no attempt says. */
   providerId?: string;
+  /** That output ran on the tenant's own key (`outputOnOwnKey`, NIC-2447). */
+  ownKey?: true;
   /**
    * The usage of the batch's attempts that fell back and whose output a later attempt replaced
    * (`attemptSpend`), each at its own provider's price on top of its output's (NIC-1467).
    */
-  replaced?: readonly { providerId: string; usage: ReportedUsage }[];
+  replaced?: readonly { providerId: string; usage: ReportedUsage; ownKey?: true }[];
 }
 
 /**
  * What a batch's attempts say about its spend: the provider that wrote its output (with no
  * output, the last one tried), and the usage of its attempts on shared providers whose output a
- * later attempt replaced (`replacedAttempts`, NIC-1467): paid for by the deployment, so spend
- * counts it. An attempt on a PR author's own credential was paid for by their plan, so it's left
- * out of that.
+ * later attempt replaced (`replacedAttempts`, NIC-1467), which spend counts too. An attempt on a
+ * PR author's own credential was paid for by their plan, so it's left out of that. One on the
+ * tenant's own key counts, marked `ownKey` (NIC-2447). All of it from the attempts' records, which
+ * only our own code writes.
  */
 export function attemptSpend(
   attempts: readonly BatchAttempt[],
-): Pick<DispatchedBatch, "providerId" | "replaced"> {
+): Pick<DispatchedBatch, "providerId" | "ownKey" | "replaced"> {
   const wrote = attempts[outputAttempt(attempts)] ?? attempts.at(-1);
   const replaced = replacedAttempts(attempts).flatMap((attempt) =>
     attempt.credential.kind === "provider"
-      ? [{ providerId: attempt.credential.providerId, usage: attempt.usage }]
+      ? [
+          {
+            providerId: attempt.credential.providerId,
+            usage: attempt.usage,
+            ...(onOwnKey(attempt) ? { ownKey: true as const } : {}),
+          },
+        ]
       : [],
   );
   return {
     ...(wrote === undefined
       ? {}
       : { providerId: wrote.credential.providerId ?? LEGACY_PERSONAL_PROVIDER_ID }),
+    ...(outputOnOwnKey(attempts) ? { ownKey: true as const } : {}),
     ...(replaced.length === 0 ? {} : { replaced }),
   };
 }
@@ -662,13 +682,24 @@ export function pricedUsage(
   };
 }
 
+/** What batches cost, and the part of it that ran on the tenant's own key (NIC-2447). */
+export interface RunCost {
+  costUsd: number;
+  ownKeyUsd: number;
+}
+
+const sumCosts = (costs: readonly RunCost[]): RunCost => ({
+  costUsd: costs.reduce((sum, cost) => sum + cost.costUsd, 0),
+  ownKeyUsd: costs.reduce((sum, cost) => sum + cost.ownKeyUsd, 0),
+});
+
 /**
  * What the run's dispatched batches cost, from their output objects: each one's reported usage
  * at the price of its tier on the provider that ran it (`tierPrices`), plus the usage of its
  * attempts whose output a later attempt replaced (`DispatchedBatch.replaced`, NIC-1467). A batch
  * with no readable output (it never finished) counts at `missingUsd` when given (the run's
  * reserved estimate per batch), or else the default tokens. It reads only stored objects, so
- * settling a run again on the same settings comes to the same total.
+ * settling a run again on the same settings comes to the same total and the same split.
  */
 export async function runCost(
   store: Pick<ArtifactStore, "getText">,
@@ -676,28 +707,34 @@ export async function runCost(
   batches: readonly DispatchedBatch[],
   spend: SpendPrices,
   missingUsd?: number,
-): Promise<number> {
+): Promise<RunCost> {
   const costs = await Promise.all(
     batches.map(async (batch) => {
       const tier = tierOf(batch.tier);
-      const replaced = (batch.replaced ?? []).reduce(
-        (sum, { providerId, usage }) =>
-          sum + estimateCost(usage, tierPrices(spend, providerId)[tier]),
-        0,
+      const paid = (costUsd: number, ownKey: true | undefined): RunCost => ({
+        costUsd,
+        ownKeyUsd: ownKey === true ? costUsd : 0,
+      });
+      const replaced = (batch.replaced ?? []).map(({ providerId, usage, ownKey }) =>
+        paid(estimateCost(usage, tierPrices(spend, providerId)[tier]), ownKey),
       );
       const output = await readBatchOutput(store, runId, batch.index);
-      if (output === undefined && missingUsd !== undefined) return missingUsd + replaced;
-      return estimateCost(output?.usage, tierPrices(spend, batch.providerId)[tier]) + replaced;
+      const outputUsd =
+        output === undefined && missingUsd !== undefined
+          ? missingUsd
+          : estimateCost(output?.usage, tierPrices(spend, batch.providerId)[tier]);
+      return sumCosts([paid(outputUsd, batch.ownKey), ...replaced]);
     }),
   );
-  return costs.reduce((sum, cost) => sum + cost, 0);
+  return sumCosts(costs);
 }
 
 /**
  * What a run settles at: the whole cost, and its review batches' share apart (NIC-1672). A review
  * batch's estimate is averaged from the share, so the cheap fast-tier batches don't pull it down;
- * the caps count the whole. `batches` are the ones the deployment paid for, so a run on its PR
- * author's own credentials adds nothing to either.
+ * the caps count the whole, and the deployment's monthly cap the whole less `ownKeyUsd`
+ * (NIC-2447). `batches` leave out the ones a PR author's own credentials paid for, so a run on
+ * those adds nothing to any of them.
  */
 export async function settledCost(
   store: Pick<ArtifactStore, "getText">,
@@ -706,16 +743,16 @@ export async function settledCost(
   reviewIndices: ReadonlySet<unknown>,
   spend: SpendPrices,
   missingUsd?: number,
-): Promise<{ costUsd: number; review: { costUsd: number; batches: number } }> {
+): Promise<RunCost & { review: { costUsd: number; batches: number } }> {
   const reviewed = batches.filter((batch) => reviewIndices.has(batch.index));
   const others = batches.filter((batch) => !reviewIndices.has(batch.index));
-  const [reviewUsd, othersUsd] = await Promise.all([
+  const [review, other] = await Promise.all([
     runCost(store, runId, reviewed, spend, missingUsd),
     runCost(store, runId, others, spend, missingUsd),
   ]);
   return {
-    costUsd: reviewUsd + othersUsd,
-    review: { costUsd: reviewUsd, batches: reviewed.length },
+    ...sumCosts([review, other]),
+    review: { costUsd: review.costUsd, batches: reviewed.length },
   };
 }
 
@@ -729,17 +766,18 @@ export function crossed(before: number, after: number, cap: number): number[] {
 }
 
 /**
- * After a run is settled: the `BudgetUsed` metric (percent of the deployment's monthly cap that
- * all its tenants used, in CloudWatch's embedded metric format, which the Workflow stack alarms
- * on at 50, 80 and 100), and a log line for each monthly cap, the deployment's or the
+ * After a run is settled: the `BudgetUsed` metric (what the deployment paid for all its tenants,
+ * as a percent of its monthly cap, in CloudWatch's embedded metric format, which the Workflow
+ * stack alarms on at 50, 80 and 100), and a log line for each monthly cap, the deployment's or the
  * repository's (the lowest that applies, `alertCaps`), that the run took past 50%, 80% or 100%. A tenant's monthly budget has
- * none: these reach whoever runs the deployment, and it's the tenant's own setting. No cost is
+ * none: these reach whoever runs the deployment, and it's the tenant's own setting. What ran on a
+ * tenant's own key (`ownKeyUsd` of this run's) counts for the repository's cap only. No cost is
  * logged with anything secret: only totals, caps and the repo. It never throws: the run is
  * settled by now, so a failure is logged as the alerts' own (NIC-2436).
  */
 export async function spendAlerts(
   spend: Pick<SpendStore, "monthTotals" | "otherTenantsMonthUsd">,
-  settled: { repo: string; addedUsd: number },
+  settled: { repo: string; addedUsd: number; ownKeyUsd?: number },
   caps: Pick<SpendCaps, "monthlyUsd" | "repoMonthlyUsd">,
   now: Date,
   log: (message: string, fields?: Record<string, unknown>) => void,
@@ -749,7 +787,8 @@ export async function spendAlerts(
   let deploymentUsd: number;
   try {
     totals = await spend.monthTotals([settled.repo], now);
-    deploymentUsd = totals.monthUsd + (await otherTenantsUsd(spend, caps, now));
+    deploymentUsd =
+      totals.monthUsd - (totals.ownKeyUsd ?? 0) + (await otherTenantsUsd(spend, caps, now));
   } catch (error) {
     log("spend alerts not checked: this month's totals unread", {
       repo: settled.repo,
@@ -758,9 +797,10 @@ export async function spendAlerts(
     return;
   }
   const repoUsd = totals.repos.get(settled.repo.toLowerCase()) ?? 0;
-  const checks: { scope: string; total: number; cap: number }[] = [];
+  const checks: { scope: string; total: number; added: number; cap: number }[] = [];
   if (caps.monthlyUsd !== undefined) {
-    checks.push({ scope: "deployment", total: deploymentUsd, cap: caps.monthlyUsd });
+    const added = settled.addedUsd - (settled.ownKeyUsd ?? 0);
+    checks.push({ scope: "deployment", total: deploymentUsd, added, cap: caps.monthlyUsd });
     log("spend", {
       _aws: {
         Timestamp: now.getTime(),
@@ -776,10 +816,11 @@ export async function spendAlerts(
     });
   }
   if (caps.repoMonthlyUsd !== undefined) {
-    checks.push({ scope: `repo ${settled.repo}`, total: repoUsd, cap: caps.repoMonthlyUsd });
+    const added = settled.addedUsd;
+    checks.push({ scope: `repo ${settled.repo}`, total: repoUsd, added, cap: caps.repoMonthlyUsd });
   }
   for (const check of checks) {
-    for (const share of crossed(check.total - settled.addedUsd, check.total, check.cap)) {
+    for (const share of crossed(check.total - check.added, check.total, check.cap)) {
       log("spend cap alert", {
         scope: check.scope,
         percent: Math.round(share * 100),
@@ -1037,6 +1078,7 @@ export async function settleStaleSpend(
         const reviews = reviewBatches(manifest);
         let { costUsd } = run;
         let review: { costUsd: number; batches: number } | undefined;
+        let ownKeyUsd: number | undefined;
         if (run.dispatched.length > 0) {
           const cost = await settledCost(
             artifacts,
@@ -1046,8 +1088,8 @@ export async function settleStaleSpend(
             spend,
             perBatch,
           );
-          costUsd = cost.costUsd;
-          // With nothing the deployment paid for, no review batch was its own either.
+          ({ costUsd, ownKeyUsd } = cost);
+          // With every batch on a person's plan, no review batch counts either.
           if (reviews !== undefined || ours.length === 0) review = cost.review;
         }
         const caps = await alertCaps(
@@ -1055,7 +1097,7 @@ export async function settleStaleSpend(
           (message, fields) => log(message, { runId: run.runId, ...fields }),
           recordedRepoBudgets(manifest),
         );
-        const row = await spend.store.settle(run.runId, costUsd, review);
+        const row = await spend.store.settle(run.runId, costUsd, review, ownKeyUsd);
         settled += 1;
         log("spend settled without a post", {
           runId: run.runId,
@@ -1064,7 +1106,8 @@ export async function settleStaleSpend(
           ...(personal === 0 ? {} : { paidByAuthor: personal }),
         });
         if (row !== undefined && !row.wasSettled && row.month === now.toISOString().slice(0, 7)) {
-          await spendAlerts(spend.store, { repo: row.repo, addedUsd: costUsd }, caps, now, log);
+          const added = { repo: row.repo, addedUsd: costUsd, ownKeyUsd: ownKeyUsd ?? 0 };
+          await spendAlerts(spend.store, added, caps, now, log);
         }
       } catch (error) {
         log("stale spend not settled", {

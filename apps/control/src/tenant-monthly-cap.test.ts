@@ -22,7 +22,7 @@ import { alertCaps, capReason, capsFor, reserveSpend, spendAlerts } from "./spen
 
 /**
  * A tenant's `budgets.monthlyUsd` and `budgets.prices` overrides next to the deploy file's (NIC-2435), through the
- * control task's and the reconciler's own setup: stored overrides read from the database as the
+ * control task's and the reconciler's own setup, and what its own key ran (NIC-2447): stored overrides read from the database as the
  * app's login, with row-level security on. Only AWS and GitHub are stand-ins.
  */
 
@@ -494,4 +494,95 @@ describe("a shared pool key's spend, for a batch that reported only tokens (NIC-
     expect(spentUsd).toBe(3);
     expect(log).toContain("commercial pool batch priced at the standard tier's default");
   });
+});
+
+describe("a tenant's own key (NIC-2447), with $60 of the file's $100 spent by another", () => {
+  beforeEach(async () => {
+    await clearAcme();
+    outputs.clear();
+    await override(undefined);
+  });
+  const RUN = "11111111-2222-4333-8444-555555555555";
+  const manifest = {
+    review: { jobs: [0, 1].map((index) => ({ index, prompt: "p" })), config: {} },
+  };
+  const own = { isByo: true, billingSource: "byo" };
+  const pool = { isByo: false, billingSource: "pool" };
+
+  /** Each batch reports 5M input tokens, $15; its attempts are on `credentials`, in order. */
+  const ran = (index: number, ...credentials: object[]) => {
+    const usage = { inputTokens: 5_000_000 };
+    const base = { version: 1, index, transcriptKeys: [], usage };
+    outputs.set(runKeys(RUN).batchOutput(index), JSON.stringify({ ...base, findings: [] }));
+    credentials.forEach((credential, i) => {
+      const last = i === credentials.length - 1;
+      const attempt = {
+        position: i + 1,
+        credential: { kind: "provider", providerId: "claude", ...credential },
+        outcome: last ? "reviewed" : "fell_back",
+        reason: last ? "reviewed" : "shallow",
+        usage,
+        at: NOW.toISOString(),
+      };
+      outputs.set(runKeys(RUN).batchAttempt(index, i + 1), JSON.stringify(attempt));
+    });
+  };
+  const reserveRun = () =>
+    postgresSpend(db, ACME).reserve(RUN, target, NOW, () => ({
+      costUsd: 30,
+      batches: 2,
+      dispatched: [0, 1].map((index) => ({ index, tier: "standard" })),
+    }));
+  const totals = async () => {
+    const { monthUsd, ownKeyUsd } = await postgresSpend(db, ACME).monthTotals([], NOW);
+    // What another tenant's run would count of it.
+    const others = await postgresSpend(db, OTHER).otherTenantsMonthUsd(NOW);
+    return { monthUsd, ownKeyUsd, others };
+  };
+
+  it.each([
+    ["its own key", () => (ran(0, own), ran(1, own)), 30, 30],
+    ["its own key and a pool key", () => (ran(0, own), ran(1, pool)), 30, 15],
+    ["shared providers", () => (ran(0, {}), ran(1, pool)), 30, 0],
+    ["its own key, then a pool key", () => (ran(0, own, pool), ran(1, own)), 45, 30],
+    ["records that don't say", () => (ran(0), ran(1)), 30, 0],
+  ])(
+    "settles a run on %s the same by post, again, and by the reconciler",
+    async (_on, setUp, monthUsd, ownKeyUsd) => {
+      setUp();
+      await reserveRun();
+      // Before it settles, all of it counts.
+      expect(await totals()).toEqual({ monthUsd: 30, ownKeyUsd: 0, others: 30 });
+      const settled = { monthUsd, ownKeyUsd, others: monthUsd - ownKeyUsd };
+      const control = await acmeDeps();
+      await settleSpend(control, RUN, manifest as never, target.repo);
+      expect(await totals()).toEqual(settled);
+      await settleSpend(control, RUN, manifest as never, target.repo);
+      expect(await totals()).toEqual(settled);
+
+      await clearAcme();
+      await reserveRun();
+      outputs.set(runKeys(RUN).prepared, JSON.stringify(manifest));
+      await asOwner("update spend_ledger set created_at = '2026-11-14' where tenant_id = $1");
+      const { counts, lines, logged } = await reconcile();
+      expect(counts.errors, lines.join("")).toBe(0);
+      expect(await totals()).toEqual(settled);
+      expect(logged).toContainEqual(expect.objectContaining({ BudgetUsed: 60 + settled.others }));
+    },
+    60_000,
+  );
+
+  it("uses up the tenant's own cap, and none of the deployment's", async () => {
+    ran(0, own);
+    ran(1, own);
+    await reserveRun();
+    await settleSpend(await acmeDeps(), RUN, manifest as never, target.repo);
+    // $40 of the deployment's $100 is still there: the next run takes that, not $10.
+    expect(await acmeRun()).toMatchObject({ cap: "monthly", budgetUsed: 100 });
+    expect((await totals()).monthUsd).toBeCloseTo(70, 0);
+
+    await asOwner(`delete from spend_ledger where tenant_id = $1 and run_id <> '${RUN}'`);
+    await override(35);
+    expect(await acmeRun()).toMatchObject({ cap: "tenant_monthly", limitUsd: 35, budgetUsed: 65 });
+  }, 60_000);
 });

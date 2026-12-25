@@ -2001,8 +2001,12 @@ describe.skipIf(adminUrl === undefined)(
       for (const pool of [appPool, ownerPool]) {
         const db = drizzle({ client: pool }) as unknown as Database;
         const before = await postgresSpend(db, TENANT_A).otherTenantsMonthUsd(now);
-        await postgresSpend(db, TENANT_B).reserve(randomUUID(), target, now, () => spent);
+        const runId = randomUUID();
+        await postgresSpend(db, TENANT_B).reserve(runId, target, now, () => spent);
         expect(await postgresSpend(db, TENANT_A).otherTenantsMonthUsd(now)).toBe(before + 4);
+        // Less what ran on the other's own key, once it settles (NIC-2447).
+        await postgresSpend(db, TENANT_B).settle(runId, 4, undefined, 3);
+        expect(await postgresSpend(db, TENANT_A).otherTenantsMonthUsd(now)).toBe(before + 1);
         expect((await postgresSpend(db, TENANT_A).snapshot(target, now)).monthUsd).toBe(0);
       }
     });
