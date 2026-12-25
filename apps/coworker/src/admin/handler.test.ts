@@ -914,6 +914,7 @@ describe("handleAdmin", () => {
       expect(shown.body).toContain("<h2>Paused</h2>");
       expect(shown.body).toContain("Paused by <code>U0ADMIN</code> at 2026-12-01T12:00:00.000Z");
       expect(shown.body).toContain("starts no new turn anywhere");
+      expect(shown.body).toContain("A write approved meanwhile fails"); // NIC-2429
       expect(shown.body).toContain(`action="${ADMIN_ROUTES.resume}"`);
       expect(shown.body).not.toContain(`action="${ADMIN_ROUTES.pause}"`);
 
