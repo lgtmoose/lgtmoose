@@ -74,6 +74,12 @@ const ExportSecretSchema = z.object({
   slack: z.object({ botToken: z.string().min(1), botUserId: z.string().catch("") }),
 });
 
+/**
+ * How long one of its statements may run. An export or forget of a person scans the audit log and
+ * the spend table, which can outlast the default limit once they are large (NIC-2441).
+ */
+export const EXPORT_QUERY_TIMEOUT_MS = 60_000;
+
 export interface ExportDeps extends DeployedDeps {
   slackCall(token: string): SlackCall;
   upload: SlackUpload;
@@ -147,6 +153,7 @@ export function createExportHandler(deps: ExportDeps) {
       deps,
       await readRequiredSecret(deps, databaseArn, "database secret"),
       database,
+      { queryMs: EXPORT_QUERY_TIMEOUT_MS },
     );
     const budget = createSpendBudget(pool, { capUsd: config.monthlyCapUsd });
     const people = createPersonData(pool);

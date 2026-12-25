@@ -41,7 +41,7 @@ import {
   type RefreshQueueDeps,
 } from "./priority-queue.js";
 import type { Db } from "./database.js";
-import type { Carried } from "./job.js";
+import { workflowJobSchema, type Carried } from "./job.js";
 import { drizzleVerifyFindingStore } from "./verify-runs-aws.js";
 
 const TENANT_ID = "11111111-1111-4111-8111-111111111111";
@@ -1105,6 +1105,234 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
         },
       );
 
+      const waiting: [string, () => Promise<DispatchJob>][] = [
+        ...replacing,
+        ...settles.map(([name, settle]): [string, () => Promise<DispatchJob>] => [
+          name,
+          async () => settle(),
+        ]),
+      ];
+      const bobs = { kind: "review", actor: "bob" };
+      const carriesOn = () => {
+        expect(inputs().at(-1)).toMatchObject({
+          headSha: next(),
+          requested: "review",
+          actor: "bob",
+        });
+        expect(inputs().at(-1)).not.toHaveProperty("claimsOnly");
+      };
+      const store = (tenantId: string) => drizzleDispatchStore(db, now, tenantId);
+
+      it.each(
+        waiting.flatMap(([name, replace]) => [
+          [name, "while it waits", replace, false] as const,
+          [name, "once it started from the queue", replace, true] as const,
+        ]),
+      )(
+        "carries on a review that only decides again past %s that is queued, for a push %s (NIC-2444)",
+        async (_, _when, replace, starts) => {
+          await dispatch(deps, again());
+          const [before] = await rows();
+          const other = await replace();
+          // Each delivered twice.
+          for (let delivery = 0; delivery < 2; delivery += 1) await dispatch(deps, other);
+          // It keeps the place, and is its own job: nothing of it counts toward the review's asker.
+          const { id, seq, lane } = before!;
+          expect(await rows()).toMatchObject([
+            { id, seq, lane, actor: other.actor, jobPayload: { __replaced: bobs } },
+          ]);
+          await capacity(10);
+          if (starts) {
+            await drain();
+            expect(ran()).toEqual([other.deliveryId]);
+            expect(inputs()[0]).toMatchObject({
+              actor: other.actor,
+              claimsOnly: true,
+              verifySettled: true,
+            });
+            expect(inputs()[0]).not.toHaveProperty("__replaced");
+            expect(inputs()[0]).not.toHaveProperty("replaced");
+          }
+          for (let delivery = 0; delivery < 2; delivery += 1) await dispatch(deps, nextPush());
+          await drain();
+          expect(inputs()).toHaveLength(starts ? 2 : 1);
+          carriesOn();
+        },
+      );
+
+      it.each(waiting)(
+        "carries it on once past %s delivered again as there's capacity (NIC-2444)",
+        async (_, replace) => {
+          await dispatch(deps, again());
+          const other = await replace();
+          await dispatch(deps, other);
+          await capacity(10);
+          await dispatch(deps, other);
+          await drain();
+          expect(ran()).toEqual([other.deliveryId]);
+          await dispatch(deps, nextPush());
+          expect(inputs()).toHaveLength(2);
+          carriesOn();
+        },
+      );
+
+      it.each(waiting)(
+        "carries it on past %s that a base change then replaces in the queue (NIC-2444)",
+        async (_, replace) => {
+          await dispatch(deps, again());
+          await dispatch(deps, await replace());
+          const base = { ...at2, eventAt: "2026-12-11T15:00:03Z", baseChanged: true } as const;
+          await dispatch(deps, job("base", base));
+          expect(await rows()).toMatchObject([
+            { actor: "carol", jobPayload: { baseChanged: true, __replaced: bobs } },
+          ]);
+          await capacity(10);
+          await drain();
+          expect(ran()).toEqual([`base-${prNumber}`]);
+          await dispatch(deps, nextPush());
+          carriesOn();
+        },
+      );
+
+      it("carries it on past two verify results, the second starting at once (NIC-2444)", async () => {
+        await dispatch(deps, again());
+        await dispatch(deps, settles[0]![1]());
+        await capacity(10);
+        await dispatch(deps, { ...settles[0]![1](), deliveryId: "second" });
+        await drain();
+        expect(ran()).toEqual(["second"]);
+        await dispatch(deps, nextPush());
+        carriesOn();
+      });
+
+      it("leaves it with a queued base change when a verify result starts at once (NIC-2444)", async () => {
+        await dispatch(deps, again());
+        const base = await replacing[0]![1]();
+        await dispatch(deps, base);
+        await capacity(10);
+        await dispatch(deps, settles[0]![1]());
+        expect(await rows()).toMatchObject([{ jobPayload: { __replaced: bobs } }]);
+        await drain();
+        await deps.executions.stop(deps.executions.arnOf(started[1]!.name), "done");
+        expect(ran()).toEqual([settles[0]![1]().deliveryId, base.deliveryId]);
+        // The base change's run did it.
+        await dispatch(deps, nextPush());
+        expect(inputs()[2]).not.toHaveProperty("requested");
+      });
+
+      it.each(settles)(
+        "decides for %s as its own job when it stops a run that holds the review (NIC-2444)",
+        async (_, settle) => {
+          await dispatch(deps, again());
+          await dispatch(deps, await replacing[0]![1]());
+          await capacity(10);
+          await drain();
+          const decision = { ...settle(), actor: "alice" };
+          if (decision.kind === "pr_ready") decision.eventAt = "2026-12-11T15:00:03Z";
+          await dispatch(deps, decision);
+          expect(inputs()[1]).toMatchObject({ actor: "alice", verifySettled: true });
+          await dispatch(deps, nextPush());
+          expect(inputs()).toHaveLength(3);
+          carriesOn();
+        },
+      );
+
+      it("holds nothing in someone's own review, which is carried on as theirs (NIC-2444)", async () => {
+        await dispatch(deps, again());
+        await dispatch(deps, settles[0]![1]());
+        await dispatch(deps, { ...again(), actor: "zoe", deliveryId: "zoe" });
+        const [row] = await rows();
+        expect(row).toMatchObject({ actor: "zoe" });
+        expect(row?.jobPayload).not.toHaveProperty("__replaced");
+      });
+
+      it.each(waiting)(
+        "carries on nothing past %s that ended, or on a PR closed since (NIC-2444)",
+        async (_, replace) => {
+          for (const end of ["ended", "closed"]) {
+            await dispatch(deps, again());
+            await dispatch(deps, await replace());
+            if (end === "closed") {
+              await dispatch(deps, nextPush());
+              await dispatch(deps, push({ kind: "pr_closed", eventAt: "2026-12-11T15:00:05Z" }));
+              expect(await rows()).toEqual([]);
+            }
+            await capacity(10);
+            await drain();
+            if (end === "ended") {
+              await deps.executions.stop(deps.executions.arnOf(started[0]!.name), "done");
+            }
+            await dispatch(deps, push({ kind: "pr_opened", eventAt: "2026-12-11T15:00:06Z" }));
+            expect(inputs().at(-1)).toMatchObject({ headSha: next(), actor: "carol" });
+            expect(inputs().at(-1)).not.toHaveProperty("requested");
+            prNumber += 1000;
+            started.length = 0;
+            await capacity(0);
+          }
+        },
+      );
+
+      it.each([
+        ["the first try to record it", 1, "started"],
+        ["its start", 0, "not started"],
+      ])("carries it on when %s fails in the drain (NIC-2444)", async (_, failures, state) => {
+        await dispatch(deps, again());
+        const other = await replacing[0]![1]();
+        await dispatch(deps, other);
+        await capacity(10);
+        let left = failures;
+        await drain({
+          storeForTenant: (tenantId) => ({
+            ...store(tenantId),
+            async carry(...args) {
+              left -= 1;
+              if (left >= 0) throw new Error("the database is away");
+              await store(tenantId).carry(...args);
+            },
+          }),
+          ...(state === "started"
+            ? {}
+            : {
+                executions: {
+                  ...deps.executions,
+                  start: () => Promise.reject(new Error("throttled")),
+                },
+              }),
+        });
+        expect(ran()).toEqual(state === "started" ? [other.deliveryId] : []);
+        await dispatch(deps, nextPush());
+        await dispatch(deps, nextPush());
+        await drain();
+        expect(inputs()).toHaveLength(state === "started" ? 2 : 1);
+        carriesOn();
+      });
+
+      it("reads an entry with and without the field, in an older version and this one (NIC-2444)", async () => {
+        // An older version passes the field on to the run, whose job parser drops it.
+        const older = { ...again(), __replaced: bobs };
+        expect(workflowJobSchema.parse(older)).toEqual(workflowJobSchema.parse(again()));
+        await dispatch(deps, again());
+        await dispatch(deps, await replacing[0]![1]());
+        for (const stored of [undefined, { kind: "other" }]) {
+          const [row] = await rows();
+          const jobPayload = { ...row!.jobPayload, __replaced: stored };
+          await withTenant(db as unknown as Database, TENANT_K, (tx) =>
+            tx
+              .update(priorityReviewQueue)
+              .set({ jobPayload })
+              .where(eq(priorityReviewQueue.id, row!.id)),
+          );
+          const pull = { tenantId: TENANT_K, repo: "acme/app", prNumber, actor: "carol" };
+          const read = await deps.priorityQueue!.queuedForPr!(pull);
+          expect(read.jobs).toMatchObject([{ baseChanged: true }]);
+          expect(read.jobs[0]).not.toHaveProperty("replaced");
+        }
+        await capacity(10);
+        await dispatch(deps, nextPush());
+        expect(inputs()).toMatchObject([{ headSha: next(), actor: "carol" }]);
+        expect(inputs()[0]).not.toHaveProperty("requested");
+      });
+
       it("carries nothing on a paused PR, and leaves the request for the first push once resumed", async () => {
         await dispatch(deps, fullReview());
         await setPaused("bob");
@@ -1669,6 +1897,27 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
         expect(inputs()).toHaveLength(2);
         expect(inputs()[1]).not.toHaveProperty("requested");
       });
+
+      it.each(["when it's replaced", "when the push comes", "when the run starts"])(
+        "carries on no review a queued base change replaced, its asker at the limit %s (NIC-2444)",
+        async (when) => {
+          const again = { requested: "review", claimsOnly: true, actor: "bob" } as const;
+          const base = { baseChanged: true, actor: "carol", eventAt: push().eventAt } as const;
+          if (when !== "when it's replaced") await daily(null, 0);
+          await dispatch(deps, job("again", again));
+          await dispatch(deps, job("base", base));
+          const [row] = await rows();
+          const held = row?.jobPayload.__replaced;
+          expect(held).toEqual(
+            when === "when it's replaced" ? undefined : { kind: "review", actor: "bob" },
+          );
+          await daily(5);
+          if (when === "when the run starts") await drain();
+          await dispatch(deps, push({ eventAt: "2026-12-11T15:00:04Z" }));
+          expect(inputs().at(-1)).toMatchObject({ headSha: next(), actor: "carol" });
+          expect(inputs().at(-1)).not.toHaveProperty("requested");
+        },
+      );
 
       it.each([
         ["full review", full, 5],
