@@ -164,6 +164,31 @@ describe("drizzleLearningStore", () => {
     expect(await store.get(a.learning.id)).not.toHaveProperty("embedding");
   });
 
+  it("finds every learning asked for when others are nearer, whatever plan is cheapest", async () => {
+    const row = (sourceCommentId: number, mix: number) => ({
+      ...learning({ sourceCommentId }),
+      embedding: unit(0, mix),
+      embeddingModel: "m3",
+    });
+    // More than the 40 candidates an HNSW index scan reads by default, all nearer the query.
+    await db
+      .insert(learnings)
+      .values(Array.from({ length: 100 }, (_, i) => row(10_000 + i, i / 1000)));
+    const asked = await db
+      .insert(learnings)
+      .values(Array.from({ length: 20 }, (_, i) => row(20_000 + i, 1 + i / 10)))
+      .returning({ id: learnings.id });
+    const ids = asked.map(({ id }) => id);
+    // On a large table the planner prefers the index by itself; here the other plans are turned off.
+    const others = ["enable_seqscan", "enable_bitmapscan", "enable_sort"];
+    for (const name of others) await client.exec(`set ${name} = off`);
+    try {
+      expect(await store.nearest(ids, "m3", unit(0), 15)).toEqual(ids.slice(0, 15));
+    } finally {
+      for (const name of others) await client.exec(`reset ${name}`);
+    }
+  });
+
   it("counts uses, and lists active learnings unused since a time", async () => {
     const used = await store.insert(learning({ sourceCommentId: 300 }), []);
     const idle = await store.insert(learning({ sourceCommentId: 301 }), []);
