@@ -4979,6 +4979,8 @@ describe("later runs", { timeout: 30_000 }, () => {
           const { prepared, manifest, posted } = await judgedRun(h, 2, declines, [], asked);
           expect(prepared.batches).toEqual([]);
           expect(manifest.judgements).toBeUndefined();
+          // What the reconciler tells it by, to keep asking for the reply (`pendingReply`).
+          expect(h.runs.runs.get(prepared.runId)?.reviewsCode).toBe(false);
           expect(posted).toMatchObject({ event: "REQUEST_CHANGES" });
           expect(lastCheck(h)).toMatchObject({ conclusion: "failure" });
           expect(lastCheck(h)?.title).not.toBe(SPEND_CAP_TITLE);

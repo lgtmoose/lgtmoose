@@ -9,6 +9,7 @@ import {
   pullRequestDispatches,
   pullRequests,
   reviewRuns,
+  spendLedger,
   withTenant,
 } from "@lgtmoose/db";
 import {
@@ -20,7 +21,20 @@ import {
   repoPath,
 } from "@lgtmoose/poster";
 import { syncStatusLabel } from "@lgtmoose/summary";
-import { and, asc, desc, eq, inArray, isNotNull, lt, notInArray, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  exists,
+  inArray,
+  isNotNull,
+  lt,
+  ne,
+  notInArray,
+  or,
+  sql,
+} from "drizzle-orm";
 import { z } from "zod";
 import {
   decidesCredentialsWait,
@@ -194,11 +208,28 @@ export function drizzleReconcileStore(
           .limit(1);
         if (row === undefined) return undefined;
         // Only the newest run: one that failed, or found nothing to judge, isn't asked for daily.
+        // Not one that only decided again with no batch reserved: past a cap, it left the reply
+        // waiting too (NIC-2407).
         const [run] = await tx
           .select({ status: reviewRuns.status, turnedAway: reviewRuns.turnedAway })
           .from(reviewRuns)
           .where(
-            and(eq(reviewRuns.tenantId, tenantId), eq(reviewRuns.pullRequestId, pullRequestId)),
+            and(
+              eq(reviewRuns.tenantId, tenantId),
+              eq(reviewRuns.pullRequestId, pullRequestId),
+              or(
+                ne(reviewRuns.status, "succeeded"),
+                sql`coalesce(${reviewRuns.reviewsCode}, true)`,
+                exists(
+                  tx
+                    .select({ one: sql`1` })
+                    .from(spendLedger)
+                    .where(
+                      and(eq(spendLedger.tenantId, tenantId), eq(spendLedger.runId, reviewRuns.id)),
+                    ),
+                ),
+              ),
+            ),
           )
           .orderBy(desc(reviewRuns.createdAt))
           .limit(1);

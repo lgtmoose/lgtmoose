@@ -167,7 +167,8 @@ export interface ReconcileStore {
    * The PR's oldest reply still waiting for the reply judge, and how many runs failed to judge
    * it: a run for replies is queued for it (one for each attempt, so a failed one is retried).
    * An `explain` waiting (`kind`) asks for a run for explains instead. `capped` when a spend cap
-   * turned away the PR's newest run: a run is then asked for once a UTC day (NIC-2389).
+   * turned away the PR's newest run, but for those that only decided again with nothing reserved
+   * (NIC-2407): a run is then asked for once a UTC day (NIC-2389).
    */
   pendingReply?(
     pullRequestId: string,
