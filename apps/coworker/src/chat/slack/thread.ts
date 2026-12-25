@@ -61,7 +61,8 @@ interface SlackMessage {
  *   how many earlier messages, and how many from other apps, were left out (NIC-2215).
  * - A person's message with a file says so: the file itself isn't read (NIC-2214). So does one that
  *   forwards another message (NIC-2232).
- * - A table a person pasted follows their text, a line for each row (NIC-2382).
+ * - A table a person pasted follows their text, a line for each row (NIC-2382), in what their text
+ *   leaves of the message's length.
  * - A thread the coworker started, such as a routine's header, starts with the message
  *   `threadStart` gives for it, in place of its first message, so the coworker's answer to it is
  *   kept (NIC-1960). Without one, a line says that the coworker wrote first, so a reply under an
@@ -157,10 +158,9 @@ export function createSlackThreadReader(
       const turns: Anthropic.MessageParam[] =
         opening.length === 0 ? [] : [{ role: "user", content: opening.join("\n\n") }];
       for (const { message, side } of kept) {
-        const text = cut(
-          textOf(message, side),
-          message === last ? options.maxQuestionChars : options.maxMessageChars,
-        );
+        const max = message === last ? options.maxQuestionChars : options.maxMessageChars;
+        const typed = cut(textOf(message, side), max);
+        const text = side === "user" ? typed + tableText(message, max - typed.length) : typed;
         const line =
           side === "user"
             ? `<@${String(message.user)}>: ${text}${fileNote(message)}${forwardNote(message)}`
@@ -265,18 +265,20 @@ function forwardNote(message: SlackMessage): string {
     : "";
 }
 
-/**
- * A message's text: what people typed as typed, with the tables they pasted, and the coworker's own
- * as it wrote it.
- */
+/** A message's text: what people typed as typed, and the coworker's own as it wrote it. */
 function textOf(message: SlackMessage, side: "user" | "assistant"): string {
-  const text = typeof message.text === "string" ? message.text : "";
-  if (side === "assistant") return text;
-  return [text, ...tablesOf(message)]
-    .filter((part) => part !== "")
-    .map(asTyped)
-    .join("\n");
+  if (typeof message.text !== "string") return "";
+  return side === "user" ? asTyped(message.text) : message.text;
 }
+
+/** The tables in a person's message, within `max` characters, or nothing without one. */
+function tableText(message: SlackMessage, max: number): string {
+  const tables = tablesOf(message).map(asTyped).join("\n[Table:]\n");
+  return tables === "" ? "" : `\n[Table:]\n${cut(tables, Math.max(max, 0))}`;
+}
+
+/** The fields that mark an attachment as a forwarded message, a link's preview or an app's. */
+const NOT_PASTED = ["is_share", "from_url", "is_app_unfurl", "app_unfurl_url", "bot_id"];
 
 const listOf = (value: unknown): unknown[] => (Array.isArray(value) ? (value as unknown[]) : []);
 
@@ -287,8 +289,8 @@ const listOf = (value: unknown): unknown[] => (Array.isArray(value) ? (value as 
  */
 function tablesOf(message: SlackMessage): string[] {
   const pasted = listOf(message.attachments).filter((one) => {
-    const { is_share: shared, from_url: url } = (one ?? {}) as Record<string, unknown>;
-    return shared !== true && url === undefined;
+    const marks = (one ?? {}) as Record<string, unknown>;
+    return !NOT_PASTED.some((mark) => Boolean(marks[mark]));
   });
   return [message, ...pasted]
     .flatMap((holder) => listOf((holder as { blocks?: unknown } | null)?.blocks))
@@ -304,21 +306,43 @@ function tablesOf(message: SlackMessage): string[] {
     );
 }
 
-/** What a table's cell shows, from its raw or its rich text. */
+/** What a table's cell shows, from its raw or its rich text, as Slack writes it in a text. */
 function cellText(node: unknown): string {
   if (typeof node !== "object" || node === null) return "";
   const part = node as Record<string, unknown>;
-  if (part.type === "user" && /^[UW][A-Z0-9]+$/.test(String(part.user_id))) {
-    return `<@${String(part.user_id)}>`;
+  const of = (key: string) => (typeof part[key] === "string" ? escaped(part[key]) : "");
+  const text = of("text");
+  switch (part.type) {
+    case "user":
+      return `<@${of("user_id")}>`;
+    case "channel":
+      return `<#${of("channel_id")}>`;
+    case "usergroup":
+      return `<!subteam^${of("usergroup_id")}>`;
+    case "broadcast":
+      return `<!${of("range")}>`;
+    case "emoji":
+      return `:${of("name")}:`;
+    case "date":
+      return of("fallback") || String(part.timestamp);
+    case "color":
+      return of("value");
+    case "link":
+      return `<${of("url").replaceAll("|", "%7C")}${text === "" ? "" : `|${text}`}>`;
   }
-  if (part.type === "emoji" && typeof part.name === "string") return `:${part.name}:`;
-  const shown = part.text ?? part.url;
-  if (typeof shown === "string") {
-    return shown.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+  if (text !== "") {
+    return (part.style as { strike?: unknown } | null | undefined)?.strike === true
+      ? `~${text}~`
+      : text;
   }
   // Rich text holds sections and lists, one a line.
   const between = part.type === "rich_text" || part.type === "rich_text_list" ? " " : "";
   return listOf(part.elements).map(cellText).join(between);
+}
+
+/** As Slack escapes what people type. */
+function escaped(text: string): string {
+  return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
 
 /** What shows as nothing, or as a space. */
