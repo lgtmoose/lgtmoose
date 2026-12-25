@@ -220,7 +220,8 @@ function routineState(routine: Routine, capped: boolean): string {
   return `next due ${localTime(routine.nextRunAt, routine.timeZone)}`;
 }
 
-const SKIPPED_TEXT = "A run is skipped while I'm paused, or off in its channel.";
+const SKIPPED_TEXT =
+  "A run is skipped while I'm paused, off in its channel, or at my own monthly spending limit, which `/coworker spend` shows.";
 /** Its prompt is listed whole, so the admin can add it again. */
 const PAUSED_ROUTINE_TEXT =
   "A paused routine doesn't start again. Once its reason is fixed, add it again in its own channel, set up its webhook again if it had one, then delete the old one.";
@@ -284,13 +285,20 @@ export async function routineCommand(
     if (id === undefined || (option !== undefined && !off && !readsBody)) return ROUTINE_USAGE_TEXT;
     if (webhooks === undefined) return WEBHOOKS_UNAVAILABLE_TEXT;
     const missing = `There's no routine ${String(id)} here, so nothing changed.`;
+    const routines = await store.list("slack", request.workspaceId);
+    const routine = routines.find((listed) => listed.id === id);
+    const paused = routine?.pausedAt !== undefined;
     if (off) {
       if (!(await webhooks.turnOff("slack", request.workspaceId, id))) return missing;
       console.warn("coworker: an admin turned a routine's webhook off", {
         by: request.userId,
         routine: id,
       });
-      return `Routine ${String(id)} has no webhook now. It still runs on its schedule.`;
+      return `Routine ${String(id)} has no webhook now. ${paused ? "It is paused, so it doesn't run on its schedule either." : "It still runs on its schedule."}`;
+    }
+    // A paused routine never starts again, so a webhook would only be refused (NIC-2433).
+    if (paused) {
+      return `I made no webhook: routine ${String(id)} is paused: ${routine?.pausedReason ?? "no reason recorded"}. ${PAUSED_ROUTINE_TEXT}`;
     }
     const made = await webhooks.turnOn("slack", request.workspaceId, id, readsBody);
     if (made === undefined) return missing;
