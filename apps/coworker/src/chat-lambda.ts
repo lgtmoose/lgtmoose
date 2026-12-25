@@ -1,4 +1,4 @@
-import { SendMessageCommand, SQSClient } from "@aws-sdk/client-sqs";
+import { SQSClient } from "@aws-sdk/client-sqs";
 import { coworkerSchema } from "@lgtmoose/config";
 import type { APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2 } from "aws-lambda";
 import { z } from "zod";
@@ -97,6 +97,7 @@ import {
   type RoutineWebhookDeps,
   type RoutineWebhooks,
 } from "./routines/index.js";
+import { CHAT_QUEUE_SEND_TIMEOUT_MS, queueSender } from "./queue-sender.js";
 import { createTurnQueue } from "./queue/index.js";
 import { logWrongBotUserId, TURN_QUEUE_OPTIONS } from "./worker/index.js";
 
@@ -957,14 +958,10 @@ function readSigningSecret(chatValue: string): string {
 }
 
 /** The Lambda entry point. */
-const sqs = new SQSClient({});
+const sendToQueue = queueSender(new SQSClient({}), CHAT_QUEUE_SEND_TIMEOUT_MS);
 export const handler = createChatHandler({
   ...awsDeps(),
-  sendWake: async (queueUrl) => {
-    await sqs.send(new SendMessageCommand({ QueueUrl: queueUrl, MessageBody: "wake" }));
-  },
-  sendExport: async (queueUrl, body) => {
-    await sqs.send(new SendMessageCommand({ QueueUrl: queueUrl, MessageBody: body }));
-  },
+  sendWake: (queueUrl) => sendToQueue(queueUrl, "wake"),
+  sendExport: sendToQueue,
   now: () => new Date(),
 });

@@ -1,4 +1,4 @@
-import { SendMessageCommand, SQSClient } from "@aws-sdk/client-sqs";
+import { SQSClient } from "@aws-sdk/client-sqs";
 import { coworkerSchema } from "@lgtmoose/config";
 import type pg from "pg";
 import { z } from "zod";
@@ -24,6 +24,7 @@ import { createFollowUpStore, sendFollowUps, type ChannelMessage } from "./follo
 import { createPersonStore, resolvePrincipal } from "./identity/index.js";
 import { readMonthSpend, readRoutineSpend } from "./model/index.js";
 import { createChannelPauses, createPauseSwitch } from "./pause/index.js";
+import { queueSender } from "./queue-sender.js";
 import { createTurnQueue } from "./queue/index.js";
 import {
   createRoutineStore,
@@ -247,7 +248,7 @@ function readBotToken(chatValue: string): string {
   return parsed.data.slack.botToken;
 }
 
-const sqs = new SQSClient({});
+const sendToQueue = queueSender(new SQSClient({}));
 
 /** The Lambda entry point. */
 export const handler = createRoutineHandler({
@@ -256,7 +257,7 @@ export const handler = createRoutineHandler({
   wake: async () => {
     const queueUrl = process.env.COWORKER_TURN_QUEUE_URL;
     if (!queueUrl) throw new Error("COWORKER_TURN_QUEUE_URL must be set");
-    await sqs.send(new SendMessageCommand({ QueueUrl: queueUrl, MessageBody: "wake" }));
+    await sendToQueue(queueUrl, "wake");
   },
   now: () => new Date(),
 });
