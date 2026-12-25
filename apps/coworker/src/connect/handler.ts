@@ -297,7 +297,13 @@ async function afterSource(request: AdminRequest, deps: ConnectDeps): Promise<Ad
     step.data.exp <= deps.now().getTime() ||
     !safeEqual(state, step.data.state)
   ) {
-    return failed(`${EXPIRED} ${START_AGAIN}`, clear);
+    // Also the page after a finished sign-in, loaded again: its cookie is cleared (NIC-2460).
+    return page(
+      400,
+      "Sign-in ended",
+      `<p>If this page said before that you're connected, that sign-in worked, and loading the page again changed nothing. Otherwise the sign-in expired or was started in another browser. ${START_AGAIN}</p>`,
+      clear,
+    );
   }
   const target = step.data;
   const label = escapeHtml(target.source);

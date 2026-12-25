@@ -401,6 +401,21 @@ describe("handleConnect", () => {
     expect(done.cookies.some((cookie) => cookie.includes("Max-Age=0"))).toBe(true);
   });
 
+  it("doesn't say that connecting failed when the last page is loaded again (NIC-2460)", async () => {
+    const { deps: connect, stored } = deps();
+    const { state, cookies } = await toSource(connect);
+    const query = `state=${state}&code=source-code`;
+    await handleConnect(request(CONNECT_ROUTES.callback, query, cookies), connect);
+    // The browser has dropped the cookie by now.
+    const again = await handleConnect(request(CONNECT_ROUTES.callback, query), connect);
+    expect(again.status).toBe(400);
+    expect(again.body).toContain(
+      "If this page said before that you're connected, that sign-in worked",
+    );
+    expect(again.body).not.toContain("Couldn't connect");
+    expect(stored).toHaveLength(1);
+  });
+
   it("keeps the verifier out of the cookie's readable payload", async () => {
     const { deps: connect } = deps();
     const { back, state, cookies } = await toSource(connect);
