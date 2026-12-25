@@ -27,6 +27,7 @@ interface Service {
   stop_grace_period?: string;
   depends_on?: Record<string, { condition: string }>;
   volumes?: unknown[];
+  logging?: { driver: string; options: Record<string, string> };
 }
 interface Compose {
   services: Record<string, Service>;
@@ -66,6 +67,15 @@ describe("the coworker's compose file (NIC-1929)", () => {
       expect(found.read_only, name).toBe(true);
       expect(found.security_opt, name).toEqual(["no-new-privileges:true"]);
       expect(found.cap_drop, name).toEqual(["ALL"]);
+    }
+  });
+
+  it("caps every service's logs, which hold Slack user ids (NIC-2465)", () => {
+    for (const [name, found] of Object.entries(compose.services)) {
+      expect(found.logging, name).toEqual({
+        driver: "json-file",
+        options: { "max-size": "10m", "max-file": "5" },
+      });
     }
   });
 

@@ -28,6 +28,14 @@
 #                       sign-ins to custom sources.
 name: coworker
 
+# Logs hold Slack user ids, and Docker keeps them until the container is removed. This caps their
+# size: about 50 MB a service, the oldest dropped first.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "5"
+
 x-hardened: &hardened
   read_only: true
   security_opt:
@@ -35,6 +43,7 @@ x-hardened: &hardened
   cap_drop:
     - ALL
   restart: unless-stopped
+  logging: *logging
   tmpfs:
     - /tmp:size=64m
 
@@ -76,6 +85,7 @@ services:
     # Pinned by digest, as in tools/test-postgres/Dockerfile.
     image: pgvector/pgvector:pg18@sha256:c29f30688a9ad961691bdf0ec1650717cc132a5814619d80f80463d6e4c42e47
     restart: unless-stopped
+    logging: *logging
     environment:
       POSTGRES_USER: coworker
       POSTGRES_DB: coworker
