@@ -202,7 +202,8 @@ function errorMessage(error: unknown): string {
 
 /**
  * The PR's linked tickets for this run, with a checker batch (index and prompt) for each ticket
- * not checked at this head and diff yet. Nothing when no provider is configured or the PR names none.
+ * not checked at this head and diff yet. Nothing when no provider is configured or the PR names
+ * none.
  * `read` has the tickets' text for the verification planner (NIC-1242), only where the summary
  * may show ticket text (`TicketsManifest.details`).
  */

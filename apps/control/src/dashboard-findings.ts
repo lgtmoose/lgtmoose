@@ -459,9 +459,9 @@ async function runsForToken(
 /**
  * `GET /api/verify-plan?repo=owner/name&pr=N` with a token (NIC-1284), for `lgtmoose plan`: the
  * verification plan stored for the PR's head on GitHub now (`headSha`), null when there's none
- * yet for its diff now (NIC-2369). Who may see it is checked as for the findings list (`readablePr`). It's refused (409) where
- * the repo config at the PR's base doesn't turn the plan on. It never starts a run. The plan is
- * model output, validated as stored (`parseStoredPlan`); the CLI renders it escaped.
+ * yet for its diff now (NIC-2369). Who may see it is checked as for the findings list
+ * (`readablePr`). It's refused (409) where the repo config at the PR's base doesn't turn the plan
+ * on. It never starts a run. The plan is model output, validated as stored (`parseStoredPlan`); the CLI renders it escaped.
  */
 async function planForToken(
   deps: DashboardDeps,
