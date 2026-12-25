@@ -60,7 +60,10 @@ function slack(pages: unknown[][] = [], options: { public?: boolean; orgShared?:
     }
     if (method === "users.info") {
       const user = USERS[String(body.user)];
-      if (user === undefined) throw new SlackApiError(method, "user_not_found");
+      if (user === undefined) {
+        const hidden = String(body.user).startsWith("H");
+        throw new SlackApiError(method, hidden ? "user_not_visible" : "user_not_found");
+      }
       return { ok: true, user };
     }
     const index = body.cursor === undefined ? 0 : Number(body.cursor);
@@ -479,7 +482,7 @@ describe("slackMembers", () => {
   });
 
   it("counts a member from another organisation as an unmapped guest", async () => {
-    const { call } = slack([["UBOT", "U1", "E1", "S1", "U4"]]);
+    const { call } = slack([["UBOT", "U1", "E1", "S1", "U4", "H1"]]);
     const users = createSlackUsers(call, { maxAgeMs: 60_000 });
     const identity = {
       profile: slackProfile(users),
@@ -502,6 +505,7 @@ describe("slackMembers", () => {
       ["unmapped:slack:T1:E1", true, []],
       ["unmapped:slack:T1:S1", true, []],
       ["p-ann", false, ["org:1"]],
+      ["unmapped:slack:T1:H1", true, []],
     ]);
   });
 
@@ -605,8 +609,9 @@ describe("slackAsker (NIC-1477)", () => {
     expect(await asker("U2")).toMatchObject({ guest: true });
     expect(await asker("U3")).toMatchObject({ guest: true });
     expect(await asker("E1")).toMatchObject({ account: { workspaceId: "T9" } });
-    // A stranger, a user with no team and one Slack doesn't know have no workspace.
-    for (const id of ["S1", "M1", "X9"]) {
+    // A stranger, a user with no team, and one Slack doesn't know or won't show (NIC-2426) have no
+    // workspace.
+    for (const id of ["S1", "M1", "X9", "H1"]) {
       expect(await asker(id), id).toEqual({
         account: { platform: "slack", workspaceId: "", userId: id },
         guest: false,
