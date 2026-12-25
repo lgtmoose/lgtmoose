@@ -156,8 +156,11 @@ export function personalSources(
         const refused = async (error: unknown): Promise<never> => {
           if (!isUnauthorized(error)) throw error;
           grants.refused?.(principal.personId, config.name, grant.accessToken);
-          // Refreshed or connected again since: only this call's token is out of date.
-          const held = await grants.get(principal.personId, config.name);
+          // Refreshed or connected again since: only this call's token is out of date. When that
+          // can't be read, the 401 stands.
+          const held = await grants
+            .get(principal.personId, config.name)
+            .catch((): undefined => undefined);
           if (held !== undefined && held.accessToken !== grant.accessToken) throw error;
           console.warn(
             "coworker: a custom source refused a person's sign-in; they must connect again",

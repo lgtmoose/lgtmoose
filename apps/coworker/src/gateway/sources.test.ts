@@ -287,6 +287,23 @@ describe("personal sources", () => {
       expect(await unconnectedSources(grants, "p-ana", ["crm"])).toEqual([]);
     });
 
+    it("still asks the person to connect again when the sign-in can't be read again (NIC-2401)", async () => {
+      let reads = 0;
+      const grants = {
+        get: async () => {
+          reads += 1;
+          if (reads > 1) throw new Error("database down");
+          return { accessToken: "at-revoked" };
+        },
+      };
+      const server = refusingServer(new Set(["at-revoked"]), "call");
+      const [crm] = personalSources([{ name: "crm", url }], grants, server.connect);
+      await expect(quietly(async () => crm?.call(ana, "find", {}))).rejects.toBeInstanceOf(
+        NotConnectedError,
+      );
+      expect(reads).toBe(2);
+    });
+
     it("still reports any other refusal as a failure, and keeps the person connected", async () => {
       const held = new Map([["p-ana/crm", { accessToken: "at-ana" }]]);
       const grants = refusableGrants(grantsOf(held));
