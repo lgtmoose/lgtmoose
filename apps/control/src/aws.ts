@@ -368,12 +368,13 @@ export function drizzleRunStore(
             and(eq(reviewRuns.tenantId, tenantId), eq(reviewRuns.executionArn, input.executionArn)),
           );
         if (existing !== undefined) {
-          const run = await record(tx, existing.id);
-          // It goes by the base as it is now.
+          // It goes by the head and the base as they are now: a requested review of a draft takes
+          // the PR's head at each attempt (NIC-2418).
           await tx
             .update(reviewRuns)
-            .set({ baseSha: input.baseSha })
+            .set({ headSha: input.headSha, baseSha: input.baseSha })
             .where(and(eq(reviewRuns.tenantId, tenantId), eq(reviewRuns.id, existing.id)));
+          const run = await record(tx, existing.id);
           if (run !== undefined) return run;
         }
         // The PR's record, however an earlier job spelled the repo (NIC-2132): it keeps its spelling.
@@ -532,12 +533,23 @@ export function drizzleRunStore(
     async lastFullReview(pullRequestId) {
       return withTenant(db, tenantId, async (tx) => {
         const [row] = await tx
-          .select({ id: reviewRuns.id })
+          .select({
+            runId: reviewRuns.id,
+            headSha: reviewRuns.headSha,
+            baseSha: reviewRuns.baseSha,
+            mergeBase: reviewRuns.mergeBase,
+            baseRef: reviewRuns.baseRef,
+            configSha256: reviewRuns.configSha256,
+          })
           .from(reviewRuns)
           .where(completeFullReview(pullRequestId))
           .orderBy(desc(reviewRuns.createdAt))
           .limit(1);
-        return row?.id;
+        if (row === undefined) return undefined;
+        const { runId, headSha, baseSha, mergeBase, baseRef, configSha256 } = row;
+        return baseSha === null || mergeBase === null || baseRef === null || configSha256 === null
+          ? { runId }
+          : { runId, kept: { headSha, baseSha, mergeBase, baseRef, configSha256 } };
       });
     },
     async takingReplies(runId) {

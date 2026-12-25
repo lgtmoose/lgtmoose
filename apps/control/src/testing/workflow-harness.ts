@@ -238,7 +238,10 @@ export function memoryRuns(): RunStore & {
     },
     async startRun(input) {
       for (const run of runs.values())
-        if (run.executionArn === input.executionArn) return current(run);
+        if (run.executionArn === input.executionArn) {
+          // As `drizzleRunStore`: a retried prepare step goes by the head and base as they are now.
+          return current(Object.assign(run, { headSha: input.headSha, baseSha: input.baseSha }));
+        }
       const run: Run = current({
         runId: runId(runs.size),
         pullRequestId: "pr-1",
@@ -343,13 +346,19 @@ export function memoryRuns(): RunStore & {
       );
     },
     async lastFullReview() {
-      return [...runs.values()].findLast(
+      const last = [...runs.values()].findLast(
         (run) =>
           run.status === "succeeded" &&
           run.reviewsCode !== false &&
           run.result?.complete === true &&
           (run.kind === "first" || run.kind === "full"),
-      )?.runId;
+      );
+      if (last === undefined) return undefined;
+      const { runId: id, headSha, baseSha } = last;
+      const { mergeBase, baseRef, configSha256 } = last.result?.kept ?? {};
+      return baseSha === undefined || !mergeBase || !baseRef || !configSha256
+        ? { runId: id }
+        : { runId: id, kept: { headSha, baseSha, mergeBase, baseRef, configSha256 } };
     },
     async reviewedFiles() {
       // The latest posted run's record of each path, with that run's head.
