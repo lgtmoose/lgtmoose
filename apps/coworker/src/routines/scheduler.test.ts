@@ -126,7 +126,7 @@ function deps(
 describe("the routine scheduler (NIC-1961)", () => {
   it("stops a routine at its cap and tells its creator once a month, while another still runs (NIC-1978)", async () => {
     const spentUsd = { 7: 5, 8: 4.99, 9: 6 };
-    const told = due(9, { cappedPeriod: "2027-01" });
+    const told = due(9, { cappedPeriod: "2027-01@5" });
     const { deps: d, log, jobs } = deps([due(7), due(8), told], { spentUsd });
     expect(await startDueRoutines(d)).toEqual({ started: 1, skipped: 2, failed: 0, paused: 0 });
     const text = routineCappedText(due(7));
@@ -135,17 +135,19 @@ describe("the routine scheduler (NIC-1961)", () => {
     expect(routineIdOfHeader(text)).toBeUndefined();
     expect(log.filter((line) => /^(post|told)/.test(line))).toEqual([
       `post C-on ${text}`,
-      "told 7 2027-01",
+      "told 7 2027-01@5",
       `post C-on ${routineHeaderText(due(8))}`,
     ]);
     expect(jobs.map(({ job }) => job.kind === "routine" && job.routineId)).toEqual(["8"]);
   });
 
-  it("tells the creator again in another month, and on the next run when the post failed (NIC-1978)", async () => {
+  it("tells the creator again in another month, under a raised cap (NIC-2428), and on the next run when the post failed (NIC-1978)", async () => {
     const spentUsd = { 7: 5 };
-    const again = deps([due(7, { cappedPeriod: "2026-12" })], { spentUsd });
-    await startDueRoutines(again.deps);
-    expect(again.log).toContain("told 7 2027-01");
+    for (const cappedPeriod of ["2026-12@5", "2027-01@2.5"]) {
+      const again = deps([due(7, { cappedPeriod })], { spentUsd });
+      await startDueRoutines(again.deps);
+      expect(again.log).toContain("told 7 2027-01@5");
+    }
     const failed = deps([due(7)], { spentUsd, failPost: true });
     expect(await startDueRoutines(failed.deps)).toMatchObject({ skipped: 0, failed: 1 });
     expect(failed.log.some((line) => line.startsWith("told"))).toBe(false);
