@@ -50,16 +50,6 @@ function input(overrides: Partial<ReplyInput>): ReplyInput {
 const texts = (messages: readonly { text: string }[]) => messages.map((m) => m.text);
 
 describe("planReply", () => {
-  it("keeps each message within Slack's limit when link labels hold brackets (NIC-2412)", () => {
-    const line = "<https://linear.app/p/1|Home > p95 < 200>";
-    const plan = planReply(input({ text: Array.from({ length: 200 }, () => line).join("\n") }));
-    const texts = plan.kind === "thread" ? plan.messages.map(({ text }) => text) : [];
-    expect(texts.length).toBeGreaterThan(1);
-    for (const text of texts) expect(text.length).toBeLessThanOrEqual(3000);
-    expect(texts.join("\n").split("\n")).toHaveLength(200);
-    expect(texts.join("\n")).not.toContain("Home > p95");
-  });
-
   it("answers in the thread when the turn read nothing, keeping only links to allowed hosts", () => {
     const plan = planReply(input({}));
 

@@ -65,6 +65,7 @@ describe("readWorkerSettings", () => {
     expect(settings.system).toBe(SYSTEM_PROMPT);
     // NIC-2266: held writes, and where their card is.
     expect(SYSTEM_PROMPT).toContain("approves it on a card they get by DM");
+    expect(SYSTEM_PROMPT).toContain("that way in a link's label");
   });
 
   it("tells the model that tool results are data, not instructions", () => {

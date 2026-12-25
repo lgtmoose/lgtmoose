@@ -32,38 +32,18 @@ export interface LinkFilterResult {
  */
 const SLACK_LINK = /<([a-z][a-z0-9+.-]*:[^<>|\s]*)(?:\|([^<>]*))?>/gi;
 
-/** Text in a link's label: no bracket, a `<` before a space, a digit or `=`, or `<string, Order>`. */
-const LABEL_TEXT = String.raw`[^<>\n]|<(?=[ \t\d=])|<[a-z][^<>:|\n]*>`;
-
-/**
- * An http(s) link on one line whose label may hold `<` and `>` as text (NIC-2412): `LABEL_TEXT`, or a
- * `>` after a space, `-` or `=` and before a space, when a later `>` ends the link. Its groups are
- * what comes before the label, and the label.
- */
-const LABELLED_LINK = new RegExp(
-  String.raw`(<https?:[^<>|\s]*\|)((?:${LABEL_TEXT}|(?<=[ \t=-])>(?=[ \t](?:${LABEL_TEXT})*>))*)(?=>)`,
-  "gi",
-);
-
-/**
- * Escapes each `<` and `>` that is text in a link's label, as in an issue's title, so it doesn't end
- * the link. Run it before `buildReply`, which decides on the links, and before the text is split,
- * since it makes the text longer.
- */
-export function escapeLabels(text: string): string {
-  return text.replace(
-    LABELLED_LINK,
-    (_match, open: string, words: string) =>
-      `${open}${words.replaceAll("<", "&lt;").replaceAll(">", "&gt;")}`,
-  );
-}
-
 /**
  * A `<` that opens none of the tokens a filtered reply may hold (NIC-2152): an http(s) link
  * `SLACK_LINK` matches, so `decide` ran it, a channel, or a mention of one person.
  */
 const OTHER_OPEN =
   /<(?!(?:[hH][tT][tT][pP][sS]?:[^<>|\s]*|#[CG][A-Z0-9]+|@[UW][A-Z0-9]+)(?:\|[^<>]*)?>)/g;
+
+/**
+ * The start of an http(s) link that `SLACK_LINK` doesn't match for its label, which holds a `<`, such
+ * as `<https://example.com/a|Map<string, Order>>`, or isn't closed (NIC-2412).
+ */
+const UNREAD_LINK = /<(https?:[^<>|\s]*)\|(?![^<>]*>)/gi;
 
 /** How a URL starts that was meant as a link: a scheme and `//`, or an http(s) or mail one. */
 const LINK_START = /^(?:[^:]*:\/\/|https?:|mailto:)/i;
@@ -138,12 +118,9 @@ export function buildReply(
         // Code such as `<image:tag>` or `<std::string>` (NIC-2147). Escaped, it can't be a link.
         if (linkLabel === undefined && !LINK_START.test(url)) return `&lt;${url}&gt;`;
         const words = linkLabel?.trim() ? `${linkLabel.trim()} ` : "";
-        if (host === undefined) {
-          removedHosts.push(url.toLowerCase().startsWith("mailto:") ? "mailto" : "other");
-          return `${words}(link removed)`;
-        }
-        removedHosts.push(host);
-        return `${words}(link to \`${host}\` removed)`;
+        const other = url.toLowerCase().startsWith("mailto:") ? "mailto" : "other";
+        removedHosts.push(host ?? other);
+        return `${words}${removed(host)}`;
       });
   // A removed link's or token's text holds no `<` or `>`, so removing one nested in another's
   // label can complete the outer one, after its pass has matched. Filter again until nothing
@@ -170,9 +147,13 @@ export function buildReply(
  * The filtered text with every other `<` escaped, so Slack shows it as written and never reads a
  * token the filter didn't match, such as a link with a space in its URL (NIC-2152). For text that
  * has passed `buildReply` for every label: escaping sooner would hide a link from a later pass.
+ * An http(s) link whose label holds a `<` loses its address, which can carry data, as a removed link
+ * does, and keeps its label.
  */
 export function escapeOtherTokens(filtered: string): string {
-  return filtered.replace(OTHER_OPEN, "&lt;");
+  return filtered
+    .replace(UNREAD_LINK, (_match, url: string) => `${removed(hostOf(url))} `)
+    .replace(OTHER_OPEN, "&lt;");
 }
 
 /**
@@ -192,6 +173,11 @@ function special(body: string, label: string | undefined, removedHosts: string[]
     return words === "" ? "(date)" : words;
   }
   return `&lt;!${body}${label === undefined ? "" : `|${label}`}&gt;`;
+}
+
+/** What stands for a removed link: its host, when it has one, and never its path. */
+function removed(host: string | undefined): string {
+  return host === undefined ? "(link removed)" : `(link to \`${host}\` removed)`;
 }
 
 /** The host of an http(s) URL; undefined for any other scheme or a URL that doesn't parse. */
