@@ -98,11 +98,11 @@ function tokenSpans(text: string): Array<[number, number]> {
 
 /**
  * A link still streaming: a `<`, then nothing, the start of a scheme, or an address and maybe a
- * label. Only an address with `//` or a mail one may hold a space, so code such as `while lo<hi:`
+ * label. Only an address with `//`, or a mail or phone one, may hold a space, so code such as `while lo<hi:`
  * isn't a link (NIC-2411). A label may hold a `<`, and ends at a blank line at the latest.
  */
 const OPEN_LINK =
-  /<(?:(?:(?:[a-z][a-z0-9+.-]*:\/\/|mailto:)[^<>|\n]*|[a-z][a-z0-9+.-]*:[^<>|\s]*)(?:\|(?:(?!\n\s*\n)[^>])*)?|[a-z][a-z0-9+.-]*)?$/i;
+  /<(?:(?:(?:[a-z][a-z0-9+.-]*:\/\/|(?:mailto|tel|sms):)[^<>|\n]*|[a-z][a-z0-9+.-]*:[^<>|\s]*)(?:\|(?:(?!\n\s*\n)[^>])*)?|[a-z][a-z0-9+.-]*)?$/i;
 
 /** The text up to a link that is still streaming. */
 export function whole(text: string): string {

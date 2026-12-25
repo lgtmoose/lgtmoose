@@ -112,7 +112,8 @@ describe("whole", () => {
       "<https://x.io/a|Map<string, Or",
       "<mailto:a@x.io|Ana",
       "<https://x.io/my file.pdf|My",
-      "<tel:+15551234|Call us",
+      "<tel:+1 (555) 123-4567|Call us",
+      "<tel:+1 555",
     ]) {
       expect(whole(`See ${open}`)).toBe("See ");
     }
