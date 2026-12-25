@@ -125,10 +125,12 @@ function deps(
 
 describe("the routine scheduler (NIC-1961)", () => {
   it("stops a routine at its cap and tells its creator once a month, while another still runs (NIC-1978)", async () => {
-    const spentUsd = { 7: 5, 8: 4.99, 9: 6 };
+    const spentUsd = { 7: 5, 8: 4.99, 9: 6, 10: 12 };
     const told = due(9, { cappedPeriod: "2027-01@5" });
-    const { deps: d, log, jobs } = deps([due(7), due(8), told], { spentUsd });
-    expect(await startDueRoutines(d)).toEqual({ started: 1, skipped: 2, failed: 0, paused: 0 });
+    // Told at a raised cap that was then put back.
+    const lowered = due(10, { cappedPeriod: "2027-01@10" });
+    const { deps: d, log, jobs } = deps([due(7), due(8), told, lowered], { spentUsd });
+    expect(await startDueRoutines(d)).toEqual({ started: 1, skipped: 3, failed: 0, paused: 0 });
     const text = routineCappedText(due(7));
     expect(text).toContain("<@U-admin>");
     // Not a header, so a reply under it doesn't read the routine's prompt.
@@ -143,7 +145,7 @@ describe("the routine scheduler (NIC-1961)", () => {
 
   it("tells the creator again in another month, under a raised cap (NIC-2428), and on the next run when the post failed (NIC-1978)", async () => {
     const spentUsd = { 7: 5 };
-    for (const cappedPeriod of ["2026-12@5", "2027-01@2.5"]) {
+    for (const cappedPeriod of ["2026-12@5", "2027-01@2.5", "2027-01"]) {
       const again = deps([due(7, { cappedPeriod })], { spentUsd });
       await startDueRoutines(again.deps);
       expect(again.log).toContain("told 7 2027-01@5");

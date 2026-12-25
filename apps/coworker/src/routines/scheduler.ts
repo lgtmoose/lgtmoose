@@ -81,7 +81,7 @@ export function routineCapUsd(config: {
   return config.routineMonthlyCapUsd ?? config.monthlyCapUsd / 4;
 }
 
-/** What a routine that reached its cap says in its channel, once a month for each cap. It is not a header. */
+/** What a routine that reached its cap says in its channel, once a month, and again at a raised cap. It is not a header. */
 export function routineCappedText(routine: Routine): string {
   return `*Routine ${String(routine.id)}* has stopped for this month: it has reached its monthly spend cap. <@${routine.createdBy}>, it runs again on its schedule from the 1st (UTC), or sooner if \`coworker.routineMonthlyCapUsd\` is raised.`;
 }
@@ -221,10 +221,10 @@ async function startOne(
   const { period, spentUsd } = await deps.spend(routine.id);
   if (spentUsd >= deps.capUsd) {
     // With the cap, so a routine that reaches a raised one says so again (NIC-2428).
-    const reached = `${period}@${String(deps.capUsd)}`;
-    if (routine.cappedPeriod !== reached) {
+    const [month, toldUsd] = (routine.cappedPeriod ?? "").split("@");
+    if (month !== period || !(Number(toldUsd) >= deps.capUsd)) {
       await postHeader(deps, routine.channelId, routineCappedText(routine));
-      await deps.store.toldCapped(routine.id, reached);
+      await deps.store.toldCapped(routine.id, `${period}@${String(deps.capUsd)}`);
     }
     return "capped";
   }
