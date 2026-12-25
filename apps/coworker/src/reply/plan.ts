@@ -10,7 +10,10 @@ export interface ReplyInput {
   readonly principal: Principal;
   readonly channelId: string;
   readonly threadId: string;
-  /** Who can read the thread, resolved just before posting (`resolveAudience`). */
+  /**
+   * Who can read the thread, resolved just before posting (`resolveAudience`). Empty when it
+   * couldn't be read: the asker is always in it.
+   */
   readonly audience: readonly AudienceMember[];
   readonly decide: Decide;
 }
@@ -29,6 +32,9 @@ export type ReplyPlan =
 
 export const DM_NOTICE =
   "I've sent you my answer by DM, because someone here may not read all of it. To follow up on it, reply in its thread there.";
+/** `DM_NOTICE` when who can see the thread couldn't be read. */
+export const UNREAD_DM_NOTICE =
+  "I've sent you my answer by DM, because I couldn't check who can see this thread. To follow up on it, reply in its thread there.";
 export const REFUSED_NOTICE = "I can't share this answer here or by DM.";
 const EMPTY_REPLY = "_I have no answer to give._";
 
@@ -55,10 +61,15 @@ export function planReply(input: ReplyInput): ReplyPlan {
     return {
       kind: "dm",
       messages: messagesFor(input, "dm"),
-      threadNotice: plain(DM_NOTICE, input),
+      threadNotice: plain(dmNotice(input.audience), input),
     };
   }
   return { kind: "refused", threadNotice: plain(REFUSED_NOTICE, input) };
+}
+
+/** What the thread is told when the answer goes by DM. */
+export function dmNotice(audience: readonly AudienceMember[]): string {
+  return audience.length === 0 ? UNREAD_DM_NOTICE : DM_NOTICE;
 }
 
 /** Everything about a reply but its text and labels. */

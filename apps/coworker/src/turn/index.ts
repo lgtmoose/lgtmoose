@@ -1,4 +1,5 @@
 export {
+  AUDIENCE_MS,
   runChatTurn,
   type ChatPoster,
   CRASHED_NOTICE,
