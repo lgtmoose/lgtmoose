@@ -514,6 +514,7 @@ describe("a bootstrap's prepare and post steps", () => {
     ["the deployment's monthly cap", { monthlyUsd: 1 }, undefined, false],
     ["the tenant's daily budget", {}, { dailyUsd: 1 }, false],
     ["the tenant's monthly budget", {}, { monthlyUsd: 1 }, false],
+    ["the tenant's cap per repository", {}, { perRepoMonthlyUsd: 1 }, false],
     ["no cap, with room in the tenant's budgets", {}, { dailyUsd: 5, monthlyUsd: 25 }, true],
     ["no cap, without tenants", {}, undefined, true],
   ])("reserves under %s (NIC-2417)", async (_, budgets, tenant, runs) => {

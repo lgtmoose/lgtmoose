@@ -21,7 +21,7 @@ import {
   type BatchOutput,
   type ReportedUsage,
 } from "@lgtmoose/pipeline";
-import type { ArtifactStore, ControlDeps } from "./ports.js";
+import type { ArtifactStore } from "./ports.js";
 
 /**
  * Spend caps (NIC-1079). The prepare step reads what's been spent, keeps the batches that fit
@@ -38,16 +38,19 @@ import type { ArtifactStore, ControlDeps } from "./ports.js";
 export type CapKind =
   "pr_runs" | "pr_cost" | "repo_monthly" | "monthly" | "tenant_daily" | "tenant_monthly";
 
-/** Per-tenant daily & monthly caps (`NIC-1552`). */
+/** Per-tenant daily & monthly caps (`NIC-1552`), and its monthly cap per repository (NIC-2420). */
 export interface TenantBudgetCaps {
   dailyUsd?: number | undefined;
   monthlyUsd?: number | undefined;
+  perRepoMonthlyUsd?: number | undefined;
   dailyReviewUnits?: number | undefined;
   monthlyReviewUnits?: number | undefined;
 }
 
 /** Combined spend caps checked by `planSpend`. */
 export interface SpendPlanCaps extends SpendCaps {
+  /** `repoMonthlyUsd` is the tenant's own cap: only its owners can raise it (NIC-2420). */
+  repoMonthlyByTenant?: true;
   tenantDailyUsd?: number | undefined;
   tenantMonthlyUsd?: number | undefined;
   tenantDailyReviewUnits?: number | undefined;
@@ -203,6 +206,8 @@ export interface ReachedCap {
   limitRuns?: number;
   /** Review units, for a tenant unit cap. */
   limitReviewUnits?: number;
+  /** For `repo_monthly`: the tenant's own cap per repository (NIC-2420). */
+  byTenant?: true;
   resetsAt: Date;
 }
 
@@ -245,7 +250,7 @@ export function isTenantBudgetCap(kind: CapKind): kind is "tenant_daily" | "tena
   return kind === "tenant_daily" || kind === "tenant_monthly";
 }
 
-export function tenantBudgetCapsFrom(
+function tenantBudgetCapsFrom(
   tenant: TenantBudgetCaps | undefined,
 ): Pick<
   SpendPlanCaps,
@@ -267,15 +272,18 @@ export function tenantBudgetCapsFrom(
 /**
  * The caps a reservation is checked against: the deployment's, the repository's own (`repo`) and
  * the tenant's budgets, when it has any. The per-PR ones apply unless `planSpend` overrides them.
+ * The tenant's cap per repository (NIC-2420) takes the place of a higher repository cap, and is
+ * handled as one: it stops one repository's reviews, where a tenant's budget stops them all.
  */
-export async function capsFor(
-  spend: Pick<NonNullable<ControlDeps["spend"]>, "budgets" | "tenantBudgets">,
+export function capsFor(
+  budgets: Budgets,
+  tenant: TenantBudgetCaps | undefined,
   repo?: RepoConfig["budgets"],
-): Promise<SpendPlanCaps> {
-  return {
-    ...effectiveCaps(spend.budgets, repo),
-    ...tenantBudgetCapsFrom(await spend.tenantBudgets?.()),
-  };
+): SpendPlanCaps {
+  const caps = { ...effectiveCaps(budgets, repo), ...tenantBudgetCapsFrom(tenant) };
+  const perRepo = tenant?.perRepoMonthlyUsd;
+  if (perRepo === undefined || perRepo >= (caps.repoMonthlyUsd ?? Infinity)) return caps;
+  return { ...caps, repoMonthlyUsd: perRepo, repoMonthlyByTenant: true };
 }
 
 /** Checks pre-call tenant daily & monthly review-unit caps when configured. */
@@ -343,7 +351,12 @@ export function planSpend(input: {
   }
   if (caps.repoMonthlyUsd !== undefined) {
     headroom.push({
-      cap: { kind: "repo_monthly", limitUsd: caps.repoMonthlyUsd, resetsAt: nextUtcMonth(now) },
+      cap: {
+        kind: "repo_monthly",
+        limitUsd: caps.repoMonthlyUsd,
+        ...(caps.repoMonthlyByTenant === true ? { byTenant: true as const } : {}),
+        resetsAt: nextUtcMonth(now),
+      },
       left: caps.repoMonthlyUsd - snapshot.repoMonthUsd,
     });
   }
@@ -414,6 +427,9 @@ export function capReason(cap: ReachedCap, notRun: number): string {
     case "pr_cost":
       return `this PR reached its spend cap of ${dollars(cap.limitUsd ?? 0)} a day, so ${what}. It resets ${day(cap.resetsAt)} 00:00 UTC; a review command from someone with write access runs once past it`;
     case "repo_monthly":
+      if (cap.byTenant === true) {
+        return `this repository reached its organization's monthly cap of ${dollars(cap.limitUsd ?? 0)} per repository, so ${what}. It resets ${day(cap.resetsAt)} UTC; an organization owner can raise it in the dashboard`;
+      }
       return `this repository reached its monthly spend cap of ${dollars(cap.limitUsd ?? 0)}, so ${what}. It resets ${day(cap.resetsAt)} UTC; only the deployment's config can raise it`;
     case "monthly":
       return `the deployment reached its monthly spend cap of ${dollars(cap.limitUsd ?? 0)}, so ${what}. It resets ${day(cap.resetsAt)} UTC; only the deployment's config can raise it`;

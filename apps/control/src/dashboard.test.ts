@@ -510,6 +510,19 @@ describe("dashboard API", () => {
         monthly: { costUsd: 42.5, capUsd: 150, reviewUnits: 28, reached: false },
       },
     });
+    // The lower cap per repository is the one a review is held to (NIC-2420).
+    const budget = await budgetStore.tenantUsageBudget(new Date());
+    for (const [perRepoCapUsd, perRepoMonthlyUsd] of [
+      [20, 20],
+      [80, 50],
+    ] as const) {
+      const capped = memoryStore();
+      const monthly = { ...budget.monthly, perRepoCapUsd };
+      capped.tenantUsageBudget = async () => ({ ...budget, monthly });
+      const { deps } = setup({ store: capped, budgets });
+      deps.multiTenant = true;
+      expect(await usage(deps)).toMatchObject({ caps: { perRepoMonthlyUsd } });
+    }
     const { session: cloudSession } = await signIn(cloudSetup.deps);
     const budgetResp = await handleDashboardRequest(
       cloudSetup.deps,

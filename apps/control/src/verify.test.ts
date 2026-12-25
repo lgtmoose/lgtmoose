@@ -348,7 +348,7 @@ describe("planVerification", () => {
   // The $1.00 a review reserved, all of the cap, and one blocking finding still to verify.
   async function verifyBlocking(spend: {
     budgets?: unknown;
-    tenant?: { dailyUsd?: number; monthlyUsd?: number };
+    tenant?: { dailyUsd?: number; monthlyUsd?: number; perRepoMonthlyUsd?: number };
   }) {
     const spentUsd = 1;
     const existing = { ...row, costUsd: spentUsd };
@@ -396,6 +396,10 @@ describe("planVerification", () => {
       "a tenant's budget below the deployment's cap",
       { budgets: { monthlyUsd: 100 }, tenant: { monthlyUsd: 1 } },
     ],
+    [
+      "the tenant's cap per repository, below the deployment's",
+      { budgets: { perRepoMonthlyUsd: 100 }, tenant: { perRepoMonthlyUsd: 1 } },
+    ],
   ])("reserves nothing past %s, and keeps the finding blocking (NIC-2417)", async (_, spend) => {
     const { planned, added, applied } = await verifyBlocking(spend);
     expect(planned).toEqual({ run: false, batches: [] });
@@ -409,6 +413,7 @@ describe("planVerification", () => {
 
   it.each([
     ["the tenant's budgets have room", { tenant: { dailyUsd: 5, monthlyUsd: 25 } }],
+    ["the tenant's cap per repository has room", { tenant: { perRepoMonthlyUsd: 5 } }],
     ["the tenant has no budget", { tenant: {} }],
     ["there are no tenants", {}],
   ])("runs the verifier when %s (NIC-2417)", async (_, spend) => {

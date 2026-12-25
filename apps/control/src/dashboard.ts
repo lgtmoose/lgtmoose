@@ -335,10 +335,12 @@ async function spendView(deps: DashboardDeps, session: DashboardSession, now: Da
     deps.multiTenant === true
       ? (tenantBudget?.monthly.capUsd ?? budgets.monthlyUsd)
       : budgets.monthlyUsd;
-  const perRepoMonthlyUsdCap =
-    deps.multiTenant === true
-      ? (tenantBudget?.monthly.perRepoCapUsd ?? budgets.perRepoMonthlyUsd)
-      : budgets.perRepoMonthlyUsd;
+  // The lower of the two is the one a review is held to (`capsFor`, NIC-2420).
+  const perRepoCaps = [
+    budgets.perRepoMonthlyUsd,
+    deps.multiTenant === true ? tenantBudget?.monthly.perRepoCapUsd : undefined,
+  ].filter((cap) => cap !== undefined);
+  const perRepoMonthlyUsdCap = perRepoCaps.length === 0 ? undefined : Math.min(...perRepoCaps);
   const overageCapUsd = deps.multiTenant === true ? tenantBudget?.monthly.overageCapUsd : undefined;
   return {
     month: now.toISOString().slice(0, 7),
