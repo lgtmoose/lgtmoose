@@ -170,7 +170,7 @@ async function removeEmail(deps: PeopleCommandDeps, email: string): Promise<bool
 }
 
 function removedText(who: string): string {
-  return `Removed ${who} from the people list. I won't answer them any more, and their sign-ins to custom sources are deleted here, without telling the sources. Next time, to delete everything I keep about someone, use \`/coworker forget @person\` instead: run after a removal, it can miss their older tool calls, which the audit log's retention deletes.`;
+  return `Removed ${who} from the people list. I won't answer them any more, and their sign-ins to custom sources are deleted here, without telling the sources. Unless the email Slack shows for them then is on the list, each routine they added stops for good the next time it's due. To keep one that will stop, have another admin add it again in its channel, and set up its webhook again if it had one. \`/coworker routine list\` shows its whole prompt once it has stopped. Next time, to delete everything I keep about someone, use \`/coworker forget @person\` instead: run after a removal, it can miss their older tool calls, which the audit log's retention deletes.`;
 }
 
 function listText(everyone: readonly { readonly email: string }[], filter?: string): string {

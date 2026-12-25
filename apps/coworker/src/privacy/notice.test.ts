@@ -21,7 +21,7 @@ describe("the privacy notice's text (NIC-1697)", () => {
     expect(text).toContain(
       "Backups, logs, other copies, and messages and files I post in Slack can keep these longer, and some last until an operator deletes them.",
     );
-    expect(text).toContain("ask a workspace admin");
+    expect(text).toContain("ask one of my admins");
     // A forget doesn't reach those copies or the question ids (NIC-1783).
     expect(text).toContain(
       "A delete doesn't reach those copies, nor the question ids kept for a week; the page below says what it leaves.",

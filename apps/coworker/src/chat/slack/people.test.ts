@@ -66,7 +66,11 @@ describe("peopleCommand (NIC-2056)", () => {
     expect(emails).toEqual(["uana@example.test"]);
     expect(await run("add UANA")).toContain("already on the people list");
     expect(await run("list")).toBe("On the people list: 1.\n• uana@example.test");
-    expect(await run("remove <@UANA>")).toContain("Removed <@UANA>");
+    const removed = await run("remove <@UANA>");
+    expect(removed).toContain("Removed <@UANA>");
+    expect(removed).toContain(
+      "Unless the email Slack shows for them then is on the list, each routine they added stops for good",
+    ); // NIC-2434
     expect(emails).toEqual([]);
     expect(await run("remove UANA")).toContain("nothing changed");
     // Each change is logged by Slack id, for a restore, and never with the email.
