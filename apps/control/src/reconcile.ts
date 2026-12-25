@@ -771,6 +771,8 @@ async function reconcilePull(
   const fields = { repo, prNumber: pull.number, headSha: pull.headSha };
   // A review is queued for this PR once its author stores a credential (`queueCredentialsAdded`).
   let reviewWaits = false;
+  // Whether the reviewed head's base may have changed: comparing it failed.
+  let baseUnread = false;
   if (record === undefined) {
     if (await queueReview(context, pull, "pr_opened")) {
       deps.log("reconcile: queued a review for a PR never recorded", fields);
@@ -805,10 +807,14 @@ async function reconcilePull(
       if (await queueChecks(context, pull, checksWait, MAX_WAIT_TIMEOUT_MS + deps.lookbackMs)) {
         deps.log("reconcile: queued a check of a full review waiting for CI", fields);
       }
-    } else if (
-      await attempt(context, pull, "missed base", () => queueMissedBase(context, pull, record))
-    ) {
-      deps.log("reconcile: queued a review for a missed base change", fields);
+    } else {
+      const queued = await attempt(context, pull, "missed base", () =>
+        queueMissedBase(context, pull, record),
+      );
+      baseUnread = queued === undefined;
+      if (queued === true) {
+        deps.log("reconcile: queued a review for a missed base change", fields);
+      }
     }
   } else {
     const posted = await deps.store.postedRunAt(record.id, pull.headSha);
@@ -866,7 +872,9 @@ async function reconcilePull(
       });
     }
   }
-  // A reply a run never judged (one was running when it came in, say): ask for a run again.
+  // A reply a run never judged (one was running when it came in, say): ask for a run again. Not
+  // while the base couldn't be compared: a run a spend cap turned away on the new base would count
+  // as having the change in hand (`baseInHand`), and the change would never be reviewed.
   const waiting = await deps.store.pendingReply?.(record.id);
   if (
     waiting !== undefined &&
@@ -890,7 +898,7 @@ async function reconcilePull(
         requested,
       });
     }
-  } else if (waiting !== undefined) {
+  } else if (waiting !== undefined && !baseUnread) {
     const requested =
       waiting.kind === "explain" || waiting.kind === "explain_pr" ? "explain" : "replies";
     // A run a spend cap turned away judged nothing, so `attempts` is the same: the day makes the ID
@@ -1077,7 +1085,7 @@ async function queueFullForApproval(context: RepoContext, pull: OpenPull): Promi
  * moved forward from the reviewed one isn't a change here, whatever it holds, and neither is one
  * with the same merge base. The delivery ID names the review and the new merge base, so the
  * dispatcher starts one run for them. A comparison that fails is counted, the PR's other checks go
- * on, and the next sweep tries again.
+ * on but for a run for its replies, and the next sweep tries again.
  */
 async function queueMissedBase(
   context: RepoContext,

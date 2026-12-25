@@ -726,8 +726,9 @@ describe("drizzleReconcileStore.pendingReply", () => {
     // Another PR's runs say nothing about this one.
     await startRun(81, X, "arn:capped-other", at);
     expect(await waiting()).toEqual({ ...plain, capped: true });
-    // Its retry runs, then fails or is turned away for something else: no longer a cap's.
-    await startRun(80, X, "arn:capped-2", at);
+    // Its retry runs, then fails or is turned away for something else: no longer a cap's. Newest by
+    // when it started: a retry's event time can be older.
+    await startRun(80, X, "arn:capped-2", new Date("2026-11-15T09:00:00Z"));
     expect(await waiting()).toEqual(plain);
     await runs.failRun("arn:capped-2", "boom");
     expect(await waiting()).toEqual(plain);

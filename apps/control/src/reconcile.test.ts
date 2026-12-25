@@ -647,15 +647,21 @@ describe("a pull request's check that fails (NIC-2378)", () => {
   });
 
   it.each([
-    ["mergeBase", "missedBases"],
-    ["statusLabels", "labelsResynced"],
-    ["newestHumanComment", "missedComments"],
-  ] as const)("counts a %s that throws once and does the others", async (read, count) => {
+    ["mergeBase", "missed base", { missedBases: 0, pendingReplies: 0 }],
+    ["statusLabels", "status label", { labelsResynced: 0 }],
+    ["newestHumanComment", "missed comment", { missedComments: 0 }],
+  ] as const)("counts a %s that throws once and does the others", async (read, check, not) => {
     const { deps, github, logs } = waiting(true);
+    const checks: unknown[] = [];
+    deps.log = (message, fields) => {
+      if (fields?.check !== undefined) checks.push(fields.check);
+      logs.push(message);
+    };
     github[read] = boom;
     const counts = await reconcile(deps);
-    expect(counts).toMatchObject({ ...all, fullReviewsQueued: 1, [count]: 0, errors: 1 });
+    expect(counts).toMatchObject({ ...all, fullReviewsQueued: 1, ...not, errors: 1 });
     expect(logs.filter((log) => log.endsWith("failed"))).toHaveLength(1);
+    expect(checks).toEqual([check]);
   });
 
   it("goes on past review settings it can't read, with the head still unreviewed", async () => {
