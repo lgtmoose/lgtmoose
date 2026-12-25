@@ -60,7 +60,7 @@ export {
   createThreadOutcomePoster,
   threadOutcomeText,
 } from "./cards.js";
-export { homeEmail, peopleCommand, type PeopleCommandDeps } from "./people.js";
+export { homeEmail, peopleCommand, stillAdminText, type PeopleCommandDeps } from "./people.js";
 export { createSlackPoster } from "./poster.js";
 export { createSlackResponder, type SlackResponderOptions } from "./respond.js";
 export { slackChannel, type SlackChannel } from "./channels.js";

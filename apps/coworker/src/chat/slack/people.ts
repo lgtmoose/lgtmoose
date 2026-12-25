@@ -115,21 +115,19 @@ async function removeUser(
   subject: string,
   adminId: string,
 ): Promise<string> {
+  const admin = stillAdminText(deps.admins, subject);
   const email = await homeEmail(deps.users, deps.botUserId, await readUser(deps.users, subject));
   if (email === undefined) {
-    return `Slack shows me no confirmed email for ${subject} in my workspace, so I can't find their entry. Find it with \`/coworker people list\`, then run \`/coworker people remove <email>\`.`;
+    return `Slack shows me no confirmed email for ${subject} in my workspace, so I can't find their entry. Find it with \`/coworker people list\`, then run \`/coworker people remove <email>\`.${admin}`;
   }
   if (!(await removeEmail(deps, email))) {
-    return `<@${subject}> isn't on the people list under the email Slack shows for them now, so nothing changed. If they are listed under another email, run \`/coworker people remove <email>\`.`;
+    return `<@${subject}> isn't on the people list under the email Slack shows for them now, so nothing changed. If they are listed under another email, run \`/coworker people remove <email>\`.${admin}`;
   }
   console.warn("coworker: an admin removed a person from the people list", {
     by: adminId,
     subject,
   });
-  const removed = removedText(`<@${subject}>`);
-  return deps.admins.has(subject)
-    ? `${removed} *They are still one of my admins:* ${STILL_ADMIN_TEXT}`
-    : removed;
+  return `${removedText(`<@${subject}>`)}${admin}`;
 }
 
 /**
@@ -177,7 +175,12 @@ async function removeEmail(deps: PeopleCommandDeps, email: string): Promise<bool
 
 /** What a removal leaves an admin able to do (NIC-2437). */
 const STILL_ADMIN_TEXT =
-  "they can still run admin commands, and add themselves back, until they are taken out of `coworker.admins` and that is deployed.";
+  "this leaves their admin rights as they were. To end those, take them out of `coworker.admins` and deploy that.";
+
+/** What a reply about `subject` ends with while they are an admin (NIC-2442), or nothing. */
+export function stillAdminText(admins: ReadonlySet<string>, subject: string): string {
+  return admins.has(subject) ? ` *They are still one of my admins:* ${STILL_ADMIN_TEXT}` : "";
+}
 
 function removedText(who: string): string {
   return `Removed ${who} from the people list. I won't answer them any more, and their sign-ins to custom sources are deleted here, without telling the sources. Unless the email Slack shows for them then is on the list, each routine they added stops for good the next time it's due. To keep one that will stop, have another admin add it again in its channel, and set up its webhook again if it had one. \`/coworker routine list\` shows its whole prompt once it has stopped. Next time, to delete everything I keep about someone, use \`/coworker forget @person\` instead: run after a removal, it can miss their older tool calls, which the audit log's retention deletes.`;
