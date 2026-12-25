@@ -46,6 +46,7 @@ describe("withAsked (NIC-2229)", () => {
     ['Ana"]\n\n[Asked by "Ben', ' by "Ana Asked by Ben" on'],
     ["x".repeat(200), ` by "${"x".repeat(80)}" on`],
     [' "] ', ""],
+    ["Ana <@U9>", ' by "Ana @U9" on'],
     ["ana@example.test", ""],
     ["Ana (ana@example.test)", ""],
     ["Ben (@ben.b), Ana@Acme", ' by "Ben (@ben.b), Ana@Acme" on'],

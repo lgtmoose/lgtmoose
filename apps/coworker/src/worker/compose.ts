@@ -11,6 +11,8 @@ import {
   createSlackPoster,
   createSlackThreadReader,
   createSlackUsers,
+  MAX_NAME_READS,
+  perMinute,
   createThreadOutcomePoster,
   slackAsker,
   slackHome,
@@ -195,6 +197,9 @@ export interface ComposedWorker {
   ) => Promise<number>;
 }
 
+/** Kept across the wake-ups of one process, each of which composes its own worker (NIC-2381). */
+const mayReadName = perMinute(MAX_NAME_READS, Date.now);
+
 /**
  * Builds the worker's turn from its settings (NIC-1419, NIC-1423): Slack for the asker, the thread,
  * the audience and posting; the people list for identity; the tool gateway over the team's sources
@@ -234,7 +239,10 @@ export function composeWorker(
   const call =
     overrides.slackCall ??
     createSlackCall({ token: settings.slack.botToken, timeoutMs: settings.slack.timeoutMs });
-  const users = createSlackUsers(call, { maxAgeMs: settings.slack.usersMaxAgeMs });
+  const users = createSlackUsers(call, {
+    maxAgeMs: settings.slack.usersMaxAgeMs,
+    mayReadName,
+  });
   const readChannel = slackChannel(call);
   const channelPauses = createChannelPauses(pool);
   // The channel as Slack shows it now, whether the coworker is paused there (one made public after

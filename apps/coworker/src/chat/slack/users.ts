@@ -29,6 +29,8 @@ export interface SlackUsersOptions {
   /** How long a user read from Slack is reused, so one turn doesn't read the same user twice. */
   readonly maxAgeMs: number;
   readonly now?: () => number;
+  /** Whether `names` may read one more user. One that outlives this object counts across several. */
+  readonly mayReadName?: () => boolean;
 }
 
 export interface SlackUsers {
@@ -57,8 +59,11 @@ export interface SlackDirectory extends SlackUsers {
   readonly names: SlackUsers;
 }
 
-/** How many users a minute `names` reads with `users.info`. */
-export const MAX_NAME_READS = 15;
+/**
+ * How many users a minute `names` reads with `users.info`. Each worker process counts its own, and
+ * up to four may answer at once, so this keeps them all to a small part of what Slack allows.
+ */
+export const MAX_NAME_READS = 5;
 /** Up to this many users are read one at a time with `users.info`, without the bulk list. */
 export const MAX_SINGLE_READS = 50;
 /**
@@ -135,7 +140,7 @@ export function createSlackUsers(call: SlackCall, options: SlackUsersOptions): S
     const entry = listed.get(userId);
     return entry !== undefined && isFresh(entry.at) ? Promise.resolve(entry.user) : fresh(userId);
   };
-  const mayReadName = perMinute(MAX_NAME_READS, now);
+  const mayReadName = options.mayReadName ?? perMinute(MAX_NAME_READS, now);
   return {
     get,
     members: { get: (userId) => known(userId) ?? get(userId) },

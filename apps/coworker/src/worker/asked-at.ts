@@ -31,7 +31,7 @@ export interface Asker {
 const MAX_NAME = 80;
 
 /** At most this many people are named besides the asker, those mentioned last first. */
-export const MAX_NAMED = 10;
+export const MAX_NAMED = 5;
 
 /** Slack's own mentions, which start each person's line too. A typed one keeps its `&lt;`. */
 const MENTION = /<@([UW][A-Z0-9]+)(?:\|[^<>]*)?>/g;
@@ -47,7 +47,7 @@ function quoted(name: string | undefined): string {
   if (/[^\s@()<>,;:]@[^\s@]+\.[^\s@]/u.test(seen)) return "";
   const plain = name
     // Not the two joiners, which some scripts spell names with.
-    .replace(/(?:(?![\u200c\u200d])[\p{C}\s"[\]])+/gu, " ")
+    .replace(/(?:(?![\u200c\u200d])[\p{C}\s"[\]<>])+/gu, " ")
     .trim()
     .slice(0, MAX_NAME)
     .toWellFormed();
