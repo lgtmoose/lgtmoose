@@ -146,6 +146,16 @@ describe.skipIf(adminUrl === undefined)("the spend budget on Postgres", () => {
     expect(await budget.settle(ids[3]!, 0)).toEqual({ alerts: [] });
   });
 
+  it("sends no alert for a month that has ended (NIC-2400)", async () => {
+    const budget = createSpendBudget(pool, { capUsd: 10 });
+    const reservation = await budget.reserve(general, 1);
+    if (!reservation.ok) throw new Error("expected a reservation");
+    await pool.query(
+      `update coworker_spend set period = '2020-01', created_at = '2020-01-31T23:59:30Z'`,
+    );
+    expect(await budget.settle(reservation.id, 9.5)).toEqual({ alerts: [] });
+  });
+
   it("alerts again under a raised cap, once each (NIC-2136)", async () => {
     const spend = async (capUsd: number, costUsd: number) => {
       const budget = createSpendBudget(pool, { capUsd });

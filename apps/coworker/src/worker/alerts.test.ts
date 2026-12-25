@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { SlackCall } from "../chat/slack/index.js";
+import { SlackApiError, type SlackCall } from "../chat/slack/index.js";
 import { createSpendAlert, spendAlertText } from "./alerts.js";
 
 function recorder(fail = false) {
@@ -71,10 +71,38 @@ describe("createSpendAlert", () => {
     expect(written).toEqual([]);
   });
 
+  it("posts again once after a short wait, but not after a timeout or for a long one (NIC-2400)", async () => {
+    for (const [code, retryAfter, tries] of [
+      ["ratelimited", 2, 2],
+      ["http_503", undefined, 2],
+      ["ratelimited", 30, 1],
+      ["timeout", undefined, 1],
+    ] as const) {
+      let calls = 0;
+      const waits: number[] = [];
+      const call = (async (method: string) => {
+        calls += 1;
+        if (calls === 1) throw new SlackApiError(method, code, retryAfter);
+        return { ok: true };
+      }) as SlackCall;
+      const { log, logs } = recorder();
+      const sleep = async (ms: number) => void waits.push(ms);
+      await createSpendAlert(call, { channel: "C0ALERTS", capUsd: 100, log, sleep })([75]);
+      expect(calls).toBe(tries);
+      expect(waits).toEqual(tries === 2 ? [(retryAfter ?? 1) * 1000] : []);
+      expect(logs).toHaveLength(tries === 2 ? 1 : 2);
+    }
+  });
+
   it("logs a failed post instead of throwing", async () => {
     const r = recorder(true);
     await expect(
-      createSpendAlert(r.call, { channel: "C0ALERTS", capUsd: 100, log: r.log })([75]),
+      createSpendAlert(r.call, {
+        channel: "C0ALERTS",
+        capUsd: 100,
+        log: r.log,
+        sleep: async () => undefined,
+      })([75]),
     ).resolves.toBeUndefined();
     expect(r.logs[1]).toEqual({
       message: "coworker: couldn't post the spend alert",

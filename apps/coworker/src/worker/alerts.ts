@@ -1,4 +1,4 @@
-import type { SlackCall } from "../chat/slack/index.js";
+import { SlackApiError, type SlackCall } from "../chat/slack/index.js";
 import { METRIC_NAMES, type MetricSink } from "../metrics/index.js";
 
 export interface SpendAlertOptions {
@@ -8,8 +8,13 @@ export interface SpendAlertOptions {
   readonly capUsd: number;
   /** Where the highest percent is written as a metric, for the stack's alarm (NIC-1669). */
   readonly metrics?: MetricSink | undefined;
+  /** For tests: the wait before the post is sent again. */
+  readonly sleep?: (ms: number) => Promise<void>;
   readonly log?: (message: string, detail: Readonly<Record<string, unknown>>) => void;
 }
+
+/** The longest the post waits for Slack: the turn isn't finished in the queue until it is done. */
+const MAX_ALERT_WAIT_S = 5;
 
 /** What the alert says when a month's spend first reaches `percent` of the cap. */
 export function spendAlertText(percent: number, capUsd: number): string {
@@ -23,7 +28,9 @@ export function spendAlertText(percent: number, capUsd: number): string {
  * Sends the month's spend alerts (NIC-1491). It logs every threshold a turn reached and, when a
  * channel is set, posts one message there naming the highest: a turn's cost can pass both at
  * once. With `metrics`, it also writes that percent as a metric, whether or not a channel is set.
- * A failed post is logged, not thrown.
+ * A post that failed is sent once more (NIC-2400), except after a timeout, when Slack may have it,
+ * or when Slack asks to wait longer than `MAX_ALERT_WAIT_S`. One that fails for good is logged, not
+ * thrown.
  */
 export function createSpendAlert(
   call: SlackCall,
@@ -31,6 +38,7 @@ export function createSpendAlert(
     channel,
     capUsd,
     metrics,
+    sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     log = (message, detail) => console.warn(message, detail),
   }: SpendAlertOptions,
 ): (percents: readonly number[]) => Promise<void> {
@@ -41,7 +49,14 @@ export function createSpendAlert(
     metrics?.({ [METRIC_NAMES.spendAlertPercent]: { value: percent, unit: "Percent" } });
     if (channel === undefined) return;
     try {
-      await call("chat.postMessage", { channel, text: spendAlertText(percent, capUsd) });
+      const post = () =>
+        call("chat.postMessage", { channel, text: spendAlertText(percent, capUsd) });
+      await post().catch(async (error: unknown) => {
+        const { code, retryAfter = 1 } = error instanceof SlackApiError ? error : { code: "" };
+        if (code === "timeout" || retryAfter > MAX_ALERT_WAIT_S) throw error;
+        await sleep(retryAfter * 1000);
+        return post();
+      });
     } catch (error) {
       log("coworker: couldn't post the spend alert", {
         percent,
