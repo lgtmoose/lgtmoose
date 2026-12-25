@@ -277,7 +277,10 @@ const BUILDERS: Builder[] = [
     lines: async () => {
       const { lines, emit } = emitted();
       await spendAlerts(
-        { monthTotals: async () => ({ monthUsd: 82, repos: new Map([["acme/web", 55]]) }) },
+        {
+          monthTotals: async () => ({ monthUsd: 82, repos: new Map([["acme/web", 55]]) }),
+          otherTenantsMonthUsd: async () => 0,
+        },
         { repo: "acme/web", addedUsd: 1 },
         { monthlyUsd: 100 },
         NOW,

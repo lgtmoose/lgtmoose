@@ -141,6 +141,8 @@ budgets:
 
 On a deployment with tenants, an organization's owner can also set a monthly cap per repository in the dashboard's settings. The lowest of it, the deployment's and the repository's own applies, and it stops a run as they do.
 
+There, `monthlyUsd` counts what all the tenants spent together, and once it's reached it stops every tenant's runs. An organization's own daily and monthly budgets count only its own spend. The summary names `monthlyUsd` and its amount, never what other tenants spent.
+
 ### How the cost is estimated
 
 Each batch's cost is the tokens its harness reported (input, output, cache reads and cache writes) times its model tier's price, in USD per million tokens. A batch that fell back after a `shallow` answer on a shared provider also counts that answer's tokens, at the same price. The defaults are the list prices of the Claude models the tiers map to by default:
@@ -163,7 +165,7 @@ The prepare step checks the caps before any batch is dispatched:
 2. It estimates each review batch at the deployment's average settled cost per review batch over 30 days, once it has 10 review batches of history, and at the tier's default before that. The average is taken from review batches only, so the small fast-tier batches (reply judgements, ticket checks, the verification plan, the walkthrough) don't pull it down. Those, and the verifier, are estimated at their tier's default. A review batch its PR author's own credentials paid for isn't in it. A run settled before this average was kept, a run the reconciler settles without a readable manifest, and a bootstrap count all their batches in it. The caps still count each run's whole settled cost.
 3. It keeps the batches that fit under every cap, in this order: replies to judge, `explain`s, linked tickets, then the review's batches in plan order (riskiest files first), then the recheck, the verification plan and the walkthrough. It reserves their estimate. The last three are dropped quietly: with only those left out, the review isn't a capped one, and with any review batch left out, they don't run.
 
-Checking and reserving happen under one database lock, so two runs prepared at once can't both use the same headroom. A run can still end a little past a cap, by the difference between its estimate and what its batches used. A batch that's already running always finishes.
+Checking and reserving happen under one database lock per tenant, so two of a tenant's runs prepared at once can't both use the same headroom. Runs of different tenants don't wait for each other: those prepared at the same moment can together pass `monthlyUsd` by up to what they reserve, and every later run counts them. A run can still end a little past a cap, by the difference between its estimate and what its batches used. A batch that's already running always finishes.
 
 Batches that don't fit aren't dispatched. The run posts an incomplete review:
 
@@ -180,9 +182,9 @@ A run that would run nothing at all, on a head whose last posted run was already
 
 ### Alerts
 
-After each run settles, the control task logs `spend cap alert` as the deployment's or a repository's monthly spend passes 50%, 80% and 100% of its cap. A repository's cap is the lowest that applies: the deployment's, its own or its organization's cap per repository. These alerts are for whoever runs the deployment, so an organization's own daily and monthly budgets have none. On AWS it also writes the `BudgetUsed` metric (percent of `monthlyUsd`, namespace `LGTMoose`), and with `monthlyUsd` set the Workflow stack alarms at 50, 80 and 100. Those alarms notify the topic in `alarms`, like the others.
+After each run settles, the control task logs `spend cap alert` as the deployment's or a repository's monthly spend passes 50%, 80% and 100% of its cap. The reconciler logs it for the runs it settles. The deployment's spend is all its tenants' together. A repository's cap is the lowest that applies: the deployment's, its own or its organization's cap per repository. These alerts are for whoever runs the deployment, so an organization's own daily and monthly budgets have none. On AWS it also writes the `BudgetUsed` metric (percent of `monthlyUsd`, namespace `LGTMoose`), and with `monthlyUsd` set the Workflow stack alarms at 50, 80 and 100. Those alarms notify the topic in `alarms`, like the others.
 
-The dashboard's Usage page shows this month's spend in your repositories against the caps, and the deployment's total to org owners.
+The dashboard's Usage page shows this month's spend in your repositories against the caps, and the deployment's total to org owners. On a deployment with tenants, that total is the organization's own spend, not the deployment's.
 
 ## What you can change
 

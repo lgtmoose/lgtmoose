@@ -534,7 +534,7 @@ describe("a bootstrap's prepare and post steps", () => {
       return { snapshot, decision };
     };
     t.deps.spend = {
-      store: { reserve } as SpendStore,
+      store: { reserve, otherTenantsMonthUsd: async () => 0 } as Partial<SpendStore> as SpendStore,
       budgets: budgetsSchema.parse(budgets),
       ...(tenant === undefined ? {} : { tenantBudgets: async () => tenant }),
     };

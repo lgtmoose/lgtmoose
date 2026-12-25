@@ -32,6 +32,7 @@ import {
 import {
   DEFAULT_TENANT_ID,
   STALE_RESERVATION_MS,
+  getTenantBudgetConfig,
   listActiveInstallationTenants,
   listTenantRepositories,
   postgresSpend,
@@ -62,7 +63,7 @@ import { drizzleReconcileStore, githubReconcile, sqsReconcileQueue } from "./rec
 import { kmsPutEncryption, s3ArtifactStore } from "./s3-store.js";
 import { runTenantRetentionSweep } from "./retention-sweep.js";
 import { RUNTIME_READS, readRuntimeFile, runtimeWithOverrides } from "./runtime-settings.js";
-import { settleStaleSpend, type SpendStore } from "./spend.js";
+import { settleStaleSpend, type SpendStore, type TenantBudgetCaps } from "./spend.js";
 
 /**
  * The reconciler Lambda, run on a schedule (EventBridge Scheduler). It runs in the VPC with the
@@ -86,7 +87,12 @@ type LambdaDeps = ReconcileDeps & {
    * The spend ledger and the batch outputs (read-only), to settle runs post never reached
    * (NIC-1079). Without a bucket, such runs settle at their estimate.
    */
-  spend: { store: SpendStore; budgets: RuntimeConfig["budgets"]; firstShared: number };
+  spend: {
+    store: SpendStore;
+    budgets: RuntimeConfig["budgets"];
+    firstShared: number;
+    tenantBudgets: () => Promise<TenantBudgetCaps>;
+  };
   runOutputs: { getText(key: string): Promise<string | undefined> };
   /** Findings declined from the CLI or the dashboard, for outcome learning (NIC-1140). */
   answers: AnswerLearningDeps;
@@ -282,6 +288,8 @@ function reconcileDeps(): Promise<LambdaParts> {
         spend: {
           store: postgresSpend(db, tenantId),
           budgets: runtime.budgets,
+          tenantBudgets: () =>
+            getTenantBudgetConfig(db, tenantId, { monthlyUsd: runtime.budgets.monthlyUsd }),
           firstShared: firstSharedFor(
             readChainConfig(process.env[PERSONAL_PROVIDERS_ENV], {
               cloud: env.multiTenant === true,

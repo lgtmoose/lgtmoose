@@ -7,6 +7,8 @@ import { eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { ensureAppRole } from "./app-role.js";
+import { ensureDashboardRole } from "./dashboard-role.js";
 import { MIGRATIONS_FOLDER } from "./migrate.js";
 import { pullRequests, reviewRuns, spendLedger, tenants } from "./schema.js";
 import { MIN_HISTORY_BATCHES, STALE_RESERVATION_MS, postgresSpend, spendPeriod } from "./spend.js";
@@ -381,5 +383,74 @@ describe("postgresSpend", () => {
       dayUsd: 2.25,
     });
     expect(totalsDay2.monthUsd).toBeGreaterThanOrEqual(3.75);
+  });
+});
+
+describe("otherTenantsMonthUsd (NIC-2435)", () => {
+  const A = "11111111-1111-4111-8111-1111111124a1";
+  const B = "11111111-1111-4111-8111-1111111124b1";
+  const run = (n: number) => `00000000-0000-4000-8000-0000000025${n}0`;
+  const target = { repo: "acme/web", prNumber: 1 };
+  const reserve = (costUsd: number) => () => ({ costUsd, batches: 1 });
+  const alone = new PGlite({ extensions: { vector } });
+  const fresh = drizzle(alone);
+
+  beforeAll(async () => {
+    await migrate(fresh, { migrationsFolder: MIGRATIONS_FOLDER });
+    // The logins' own grants, with row-level security on: PGlite's own user is a superuser.
+    const query = async (text: string, values?: unknown[]) => {
+      const result = await alone.query(text, values);
+      return { ...result, rowCount: result.rows.length };
+    };
+    const admin = { query } as unknown as Parameters<typeof ensureAppRole>[0];
+    await ensureAppRole(admin, "a-password-for-this-test");
+    await ensureDashboardRole(admin, "a-password-for-this-test", { reportKey: "report.json" });
+    await alone.exec("set role lgtmoose_app");
+  }, 60_000);
+
+  afterAll(async () => {
+    await alone.close();
+  });
+
+  it("is nothing for a deployment's only tenant", async () => {
+    const only = postgresSpend(fresh);
+    await only.reserve(run(1), target, NOW, reserve(2));
+    expect(await only.otherTenantsMonthUsd(NOW)).toBe(0);
+  });
+
+  it("adds up the others' model spend this month, and leaves the tenant's own totals alone", async () => {
+    await fresh.insert(tenants).values([
+      { id: A, login: "a", accountType: "Organization", plan: "pro", status: "active" },
+      { id: B, login: "b", accountType: "Organization", plan: "pro", status: "suspended" },
+    ]);
+    const [a, b] = [postgresSpend(fresh, A), postgresSpend(fresh, B)];
+    await a.reserve(run(2), target, NOW, reserve(3));
+    await b.reserve(run(3), target, NOW, reserve(4.5));
+    await b.settle(run(3), 5);
+    // Neither last month's spend nor runner compute counts.
+    await b.reserve(run(4), target, new Date("2026-10-31T23:59:59Z"), reserve(100));
+    await b.reserveVerify(run(5), target, 100, 1000, NOW);
+
+    // The default tenant's 2, A's 3 and B's 5, less the reader's own.
+    expect(await postgresSpend(fresh).otherTenantsMonthUsd(NOW)).toBe(8);
+    expect(await a.otherTenantsMonthUsd(NOW)).toBe(7);
+    expect(await b.otherTenantsMonthUsd(NOW)).toBe(5);
+    expect((await a.snapshot(target, NOW)).monthUsd).toBe(3);
+    expect((await a.monthTotals([], NOW)).monthUsd).toBe(3);
+  });
+
+  it("gives a login no way past row-level security, and none to the dashboard's", async () => {
+    // Each tenant's transaction still reads its own rows only; with no tenant, none.
+    expect(await fresh.select().from(spendLedger)).toEqual([]);
+    await alone.exec("reset role; set role lgtmoose_dashboard");
+    try {
+      const dashboard = postgresSpend(fresh, A);
+      expect((await dashboard.monthTotals([], NOW)).monthUsd).toBe(3);
+      await expect(dashboard.otherTenantsMonthUsd(NOW)).rejects.toMatchObject({
+        cause: { code: "42501" },
+      });
+    } finally {
+      await alone.exec("reset role; set role lgtmoose_app");
+    }
   });
 });

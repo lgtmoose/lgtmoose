@@ -12,8 +12,10 @@ import {
   type RuntimeConfig,
 } from "@lgtmoose/config";
 import {
+  DEFAULT_TENANT_ID,
   ensureDashboardRole,
   ensureGatewayRole,
+  getTenantBudgetConfig,
   PostgresQueue,
   postgresArtifactStore,
   postgresExecutions,
@@ -444,7 +446,15 @@ async function main(): Promise<void> {
     // Spend caps (NIC-1079): settle runs post never reached, from their batches' outputs.
     try {
       await settleStaleSpend(
-        { store: postgresSpend(db), budgets: values.budgets, firstShared: firstSharedFor(config) },
+        {
+          store: postgresSpend(db),
+          budgets: values.budgets,
+          tenantBudgets: () =>
+            getTenantBudgetConfig(db, DEFAULT_TENANT_ID, {
+              monthlyUsd: values.budgets.monthlyUsd,
+            }),
+          firstShared: firstSharedFor(config),
+        },
         store,
         new Date(),
         log,

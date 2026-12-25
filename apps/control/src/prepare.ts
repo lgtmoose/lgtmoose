@@ -131,6 +131,7 @@ import {
   checkTenantReviewUnitsCap,
   isTenantBudgetCap,
   liftsPrCaps,
+  otherTenantsUsd,
   planSpend,
   quietlyCapped,
   reserveSpend,
@@ -2243,10 +2244,13 @@ async function prepareRun(
         ? { index: 0, kind: "judge", tier: REPLY_JUDGE_TIER as Tier }
         : { index: 0, kind: "review", tier: "standard" };
     };
+    const caps = capsFor(budgets, tenantBudgets);
+    const others = await otherTenantsUsd(store, caps, spendAt);
     const probe = (answering: boolean) =>
       planSpend({
-        caps: capsFor(budgets, tenantBudgets),
+        caps,
         snapshot,
+        otherTenantsUsd: others,
         override: liftPr,
         wanted: [probeBatch(answering)],
         prices: tierPrices(budgets),

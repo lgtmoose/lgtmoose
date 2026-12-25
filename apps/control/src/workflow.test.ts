@@ -7548,6 +7548,7 @@ function memorySpend(spent: Partial<SpendSnapshot> = {}, lastCapped?: string) {
           dispatched: [...(row.dispatched ?? [])],
         })),
     monthTotals: async () => ({ monthUsd: 0, repos: new Map() }),
+    otherTenantsMonthUsd: async () => 0,
   };
   return { store, reserved, capped };
 }

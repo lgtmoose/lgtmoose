@@ -23,6 +23,11 @@ import {
 } from "./prepare.js";
 
 const RUN = "0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab";
+/** This month's totals, which no test here is about. */
+const noTotals = {
+  monthTotals: async () => ({ monthUsd: 0, repos: new Map<string, number>() }),
+  otherTenantsMonthUsd: async () => 0,
+};
 
 /** A run whose batch 0 fell back from the author's token to Bedrock, and batch 3 ran on it. */
 function run(
@@ -372,6 +377,7 @@ describe("the post step's record of batch credentials (NIC-1230)", () => {
       await settleStaleSpend(
         {
           store: {
+            ...noTotals,
             unsettled: async () => [
               { runId: RUN, costUsd: 1, batches: 1, dispatched: [{ index: 0, tier: "standard" }] },
             ],
@@ -553,6 +559,7 @@ describe("a batch reviewed on a personal provider after a wait round", () => {
     await settleStaleSpend(
       {
         store: {
+          ...noTotals,
           unsettled: async () => [
             { runId: RUN, costUsd: 1, batches: 1, dispatched: [{ index: 0, tier: "standard" }] },
           ],
@@ -651,6 +658,7 @@ describe("reading a run's attempts as the run recorded them", () => {
     await settleStaleSpend(
       {
         store: {
+          ...noTotals,
           unsettled: async () => [
             { runId: RUN, costUsd: 1, batches: 1, dispatched: [{ index: 0, tier: "standard" }] },
           ],
