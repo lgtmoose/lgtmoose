@@ -86,8 +86,9 @@ jobs:
   test-control:
     name: test control
     runs-on: ubuntu-latest
-    # The limit dates from when those tests were one file, which took from 7 to 18 minutes over 23
-    # runs, depending on the runner.
+    # 6.5 minutes on the first run after that split, with control not cached. Before it, the 13 runs of
+    # this job took 7 to 16 minutes (median 12), and the one file from 7 to 18 over an earlier 23,
+    # depending on the runner. The limit is from then: lower it once more runs show how slow this gets.
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
