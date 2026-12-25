@@ -894,25 +894,26 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
         ["a verify result", () => ({ ...decisions[0]![1](), actor: "alice" })],
         ["marking it ready", () => job("decision", { kind: "pr_ready" })],
       ];
-      it.each(settles)(
-        "keeps a review that only decides again when %s starts at once (NIC-2354)",
-        async (_, settle) => {
-          for (const pushed of [false, true]) {
-            await dispatch(deps, again());
-            await capacity(10);
-            await dispatch(deps, settle());
-            expect(await rows()).toMatchObject([{ actor: "bob", deliveryId: again().deliveryId }]);
-            if (pushed) await dispatch(deps, push());
-            await drain();
-            expect(ran()).toEqual([
-              settle().deliveryId,
-              pushed ? push().deliveryId : again().deliveryId,
-            ]);
-            expect(inputs()[1]).toMatchObject({ requested: "review", actor: "bob" });
-            prNumber += 1000;
-            started.length = 0;
-            await capacity(0);
-          }
+      it.each(
+        settles.flatMap(([name, settle]) => [
+          [name, "", settle, false] as const,
+          [name, " and a push follows", settle, true] as const,
+        ]),
+      )(
+        "keeps a review that only decides again when %s starts at once%s (NIC-2354)",
+        async (_name, _then, settle, pushed) => {
+          await dispatch(deps, again());
+          await capacity(10);
+          await dispatch(deps, settle());
+          expect(inputs()[0]).toMatchObject({ claimsOnly: true, verifySettled: true });
+          expect(await rows()).toMatchObject([{ actor: "bob", deliveryId: again().deliveryId }]);
+          if (pushed) await dispatch(deps, push());
+          await drain();
+          expect(ran()).toEqual([
+            settle().deliveryId,
+            pushed ? push().deliveryId : again().deliveryId,
+          ]);
+          expect(inputs()[1]).toMatchObject({ requested: "review", actor: "bob" });
         },
       );
 
