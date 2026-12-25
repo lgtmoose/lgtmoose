@@ -53,6 +53,7 @@ import {
   handleConnect,
   LINK_MINUTES,
   type ConnectDeps,
+  type Connector,
 } from "./connect/index.js";
 import type { TurnJob } from "./contracts/index.js";
 import {
@@ -543,17 +544,25 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
     homeCall === undefined ? undefined : createSlackUsers(homeCall, { maxAgeMs: 60_000 });
   const personStore = createPersonStore(pool);
   // What the Home tab says about this person's sources, or why the coworker doesn't answer them,
-  // which it says also when there is no source to connect (NIC-2459).
+  // which it says also when there is no source to connect (NIC-2459). With nothing to connect, a
+  // lookup that fails doesn't keep the rest of the page from being published.
   const homeSources = async (origin: string, userId: string): Promise<HomeSources> => {
-    const found =
-      homeUsers === undefined || botUserId === undefined
-        ? undefined
-        : await connectingPerson(
-            homeUsers,
-            (email) => personStore.personByEmail(email),
-            botUserId,
-            userId,
-          );
+    let found: Connector | undefined;
+    if (homeUsers !== undefined && botUserId !== undefined) {
+      try {
+        found = await connectingPerson(
+          homeUsers,
+          (email) => personStore.personByEmail(email),
+          botUserId,
+          userId,
+        );
+      } catch (error) {
+        if (connecting !== undefined) throw error;
+        console.warn("coworker: couldn't look up who opened the App Home", {
+          error: error instanceof Error ? error.name : typeof error,
+        });
+      }
+    }
     if (found?.ok === false) return { kind: "refused", reply: found.reply };
     if (customSources.size === 0) return { kind: "unset" };
     if (connecting === undefined || found === undefined) return { kind: "none" };

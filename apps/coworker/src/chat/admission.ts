@@ -54,7 +54,7 @@ const REPLIES: Record<RefusalReason, string> = {
  * The refusal for an install the coworker doesn't support (NIC-1681), such as an Enterprise Grid
  * org-wide install. Asking again won't help, so its reply says an admin must fix the install.
  */
-export function refuseUnsupportedInstall(): Admission {
+export function refuseUnsupportedInstall(): Extract<Admission, { readonly admit: false }> {
   const reason = "unsupported-install";
   return { admit: false, reason, reply: REPLIES[reason] };
 }

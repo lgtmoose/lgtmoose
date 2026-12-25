@@ -1200,6 +1200,8 @@ describe("createChatHandler", () => {
         notionGrant?: Buffer;
         allowedTools?: string[];
         sources?: typeof sources;
+        /** Makes `users.info` fail with this error. */
+        usersError?: string;
       } = {},
     ) {
       const published: { user_id: string | null; view: Record<string, unknown> }[] = [];
@@ -1245,6 +1247,9 @@ describe("createChatHandler", () => {
               view: JSON.parse(body.get("view") ?? "{}") as Record<string, unknown>,
             });
             return new Response(JSON.stringify({ ok: true }));
+          }
+          if (options.usersError !== undefined) {
+            return new Response(JSON.stringify({ ok: false, error: options.usersError }));
           }
           return new Response(JSON.stringify({ ok: true, user: slackUser(body.get("user")) }));
         },
@@ -1390,6 +1395,24 @@ describe("createChatHandler", () => {
       expect(ana).not.toContain("source");
       expect(guest).toContain("I only answer staff here");
       expect(guest).not.toContain("How to ask me");
+    });
+
+    it("still publishes with nothing to connect when the opener can't be looked up (NIC-2459)", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      try {
+        const { handle, published } = homeHandler({
+          sources: [],
+          allowedTools: [],
+          usersError: "internal_error",
+        });
+        expect(await handle(opened("U0ANA", "home"))).toMatchObject({ statusCode: 200 });
+        expect(allText(published[0]!.view)).toContain("How to ask me");
+        expect(warn).toHaveBeenCalledWith("coworker: couldn't look up who opened the App Home", {
+          error: "SlackApiError",
+        });
+      } finally {
+        warn.mockRestore();
+      }
     });
 
     it("refuses a guest also when connecting isn't set up (NIC-2459)", async () => {
