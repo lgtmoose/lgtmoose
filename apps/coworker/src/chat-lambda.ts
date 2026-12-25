@@ -590,6 +590,7 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
                 users: createSlackUsers(homeCall, { maxAgeMs: 60_000 }),
                 store: createPersonStore(pool),
                 botUserId,
+                admins: new Set(config.admins),
               },
               words,
               adminId,
