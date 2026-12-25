@@ -235,6 +235,33 @@ describe("handleAdmin", () => {
     expect(back.headers.location).toBe(`${ADMIN_ROUTES.page}${tab}`);
   });
 
+  it("keeps the tab in the link to sign in again after a sign-in that expired or failed (NIC-2461)", async () => {
+    const admin = deps();
+    const { cookies, state } = await startSignIn(admin, "tab=live");
+    const late = { ...admin, now: () => new Date(NOW.getTime() + 11 * 60_000) };
+    const refusing = {
+      ...admin,
+      exchange: vi.fn(async () => {
+        throw new SignInError("timed out");
+      }),
+    };
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    for (const [use, jar, code] of [
+      [late, cookies, "&code=c"],
+      // A browser drops the expired cookie.
+      [late, {}, "&code=c"],
+      [admin, cookies, ""],
+      [refusing, cookies, "&code=c"],
+    ] as const) {
+      const back = await handleAdmin(
+        request("GET", ADMIN_ROUTES.callback, jar, `state=${state}${code}`),
+        use,
+      );
+      expect(back.status).toBe(400);
+      expect(back.body).toContain(`href="${ADMIN_ROUTES.signIn}?tab=live"`);
+    }
+  });
+
   it("sends sign-in to Slack with a state and nonce kept in a signed cookie", async () => {
     const { location, name, cookies, state, nonce } = await startSignIn(deps());
     expect(`${location.origin}${location.pathname}`).toBe(

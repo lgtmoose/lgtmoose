@@ -110,12 +110,7 @@ const SessionSchema = z.object({ userId: z.string(), exp: z.number() });
 /** The tabs besides Usage. Signing in opens the one that was asked for (NIC-2461). */
 const TabSchema = z.enum(["live", "writes"]).optional().catch(undefined);
 type Tab = z.infer<typeof TabSchema>;
-const SignInSchema = z.object({
-  state: z.string(),
-  nonce: z.string(),
-  exp: z.number(),
-  tab: TabSchema,
-});
+const SignInSchema = z.object({ state: z.string(), nonce: z.string(), exp: z.number() });
 
 /**
  * The admin page (NIC-1636), behind "Sign in with Slack". Only `coworker.admins` get a session,
@@ -427,12 +422,15 @@ async function exportCsv(request: AdminRequest, deps: AdminDeps): Promise<AdminR
 }
 
 function startSignIn(request: AdminRequest, deps: AdminDeps): AdminResponse {
-  const state = randomToken();
+  // The tab goes in the state, not the cookie: Slack sends it back however long the sign-in takes,
+  // so the page for one that expired can still link to the tab.
+  const tab = askedTab(request);
+  const state = tab === undefined ? randomToken() : `${tab}.${randomToken()}`;
   const nonce = randomToken();
   const exp = deps.now().getTime() + SIGN_IN_MINUTES * 60_000;
   const cookie = setCookie(
     signInCookieName(state),
-    sign(deps.key, { state, nonce, exp, tab: askedTab(request) }),
+    sign(deps.key, { state, nonce, exp }),
     SIGN_IN_MINUTES * 60,
   );
   return redirect(authorizeUrl(deps.client, redirectUri(request), state, nonce), [cookie]);
@@ -443,6 +441,7 @@ async function finishSignIn(request: AdminRequest, deps: AdminDeps): Promise<Adm
   if (state === null || state === "") {
     return failed("The sign-in expired or was started in another browser.", []);
   }
+  const tab = TabSchema.parse(state.split(".")[0]);
   const name = signInCookieName(state);
   const clear = [clearCookie(name)];
   const started = SignInSchema.safeParse(verify(deps.key, request.cookies[name]));
@@ -452,21 +451,21 @@ async function finishSignIn(request: AdminRequest, deps: AdminDeps): Promise<Adm
     started.data.exp <= deps.now().getTime() ||
     !safeEqual(state, started.data.state)
   ) {
-    return failed("The sign-in expired or was started in another browser.", clear);
+    return failed("The sign-in expired or was started in another browser.", clear, tab);
   }
-  if (code === null || code === "") return failed("Slack didn't sign you in.", clear);
+  if (code === null || code === "") return failed("Slack didn't sign you in.", clear, tab);
   let person: SignedInPerson;
   try {
     person = await deps.exchange(code, redirectUri(request), started.data.nonce);
   } catch (error) {
     if (!(error instanceof SignInError)) throw error;
     console.error("coworker: an admin sign-in failed:", error.message);
-    return failed("Slack didn't confirm who you are.", clear);
+    return failed("Slack didn't confirm who you are.", clear, tab);
   }
   if (!deps.admins.has(person.userId)) return refused(person.userId, clear);
   const exp = deps.now().getTime() + SESSION_HOURS * 3_600_000;
   const session = sign(deps.key, { userId: person.userId, exp });
-  return redirect(withTab(ADMIN_ROUTES.page, started.data.tab), [
+  return redirect(withTab(ADMIN_ROUTES.page, tab), [
     ...clear,
     setCookie(SESSION_COOKIE, session, SESSION_HOURS * 3600),
   ]);
@@ -521,8 +520,8 @@ function filterNeedsSignIn(): AdminResponse {
   );
 }
 
-function failed(message: string, cookies: string[]): AdminResponse {
-  return page(400, "Sign-in failed", `<p>${escapeHtml(message)}</p>${signInLink()}`, cookies);
+function failed(message: string, cookies: string[], tab?: Tab): AdminResponse {
+  return page(400, "Sign-in failed", `<p>${escapeHtml(message)}</p>${signInLink(tab)}`, cookies);
 }
 
 function signInLink(tab?: Tab): string {
