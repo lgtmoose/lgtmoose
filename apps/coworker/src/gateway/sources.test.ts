@@ -146,7 +146,7 @@ describe("personal sources", () => {
     const held = new Map([["p-ana/crm", { accessToken: "at-ana" }]]);
     const server = fakeServer();
     const [crm] = personalSources([{ name: "crm", url }], grantsOf(held), server.connect);
-    await expect(crm?.listTools(ben)).resolves.toEqual([]);
+    await expect(crm?.listTools(ben)).rejects.toBeInstanceOf(NotConnectedError);
     await expect(crm?.call(ben, "find", {})).rejects.toBeInstanceOf(NotConnectedError);
     expect(server.connections).toEqual([]);
   });
@@ -157,7 +157,7 @@ describe("personal sources", () => {
     const [crm] = personalSources([{ name: "crm", url }], grantsOf(held), server.connect);
     await expect(crm?.listTools(ana)).resolves.toHaveLength(1);
     held.delete("p-ana/crm");
-    await expect(crm?.listTools(ana)).resolves.toEqual([]);
+    await expect(crm?.listTools(ana)).rejects.toBeInstanceOf(NotConnectedError);
     await expect(crm?.call(ana, "find", {})).rejects.toBeInstanceOf(NotConnectedError);
     expect(server.connections).toHaveLength(1);
   });
@@ -230,16 +230,18 @@ describe("personal sources", () => {
       return run().finally(() => warn.mockRestore());
     }
 
-    it("tells the person to connect again, and offers none of the source's tools after it", async () => {
+    it("tells the person to connect again, and sends the source nothing after it", async () => {
       const held = new Map([["p-ana/crm", { accessToken: "at-revoked" }]]);
       const grants = refusableGrants(grantsOf(held));
       const server = refusingServer(new Set(["at-revoked"]), "list");
       const [crm] = personalSources([{ name: "crm", url }], grants, server.connect);
       expect(await unconnectedSources(grants, "p-ana", ["crm"])).toEqual([]);
 
-      await expect(quietly(async () => crm?.listTools(ana))).resolves.toEqual([]);
+      await expect(quietly(async () => crm?.listTools(ana))).rejects.toBeInstanceOf(
+        NotConnectedError,
+      );
       expect(await unconnectedSources(grants, "p-ana", ["crm"])).toEqual(["crm"]);
-      await expect(crm?.listTools(ana)).resolves.toEqual([]);
+      await expect(crm?.listTools(ana)).rejects.toBeInstanceOf(NotConnectedError);
       await expect(crm?.call(ana, "find", {})).rejects.toBeInstanceOf(NotConnectedError);
       // Only the call that got the 401 reached the source.
       expect(server.connections).toHaveLength(1);
@@ -265,7 +267,7 @@ describe("personal sources", () => {
       const grants = refusableGrants(grantsOf(held));
       const server = refusingServer(new Set(["at-revoked"]), "list");
       const [crm] = personalSources([{ name: "crm", url }], grants, server.connect);
-      await quietly(async () => crm?.listTools(ana));
+      await quietly(async () => crm?.listTools(ana)).catch(() => undefined);
       expect(held.has("p-ana/crm")).toBe(true);
 
       held.set("p-ana/crm", { accessToken: "at-new" });
