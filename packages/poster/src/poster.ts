@@ -121,12 +121,14 @@ export interface Poster {
    * Dismisses our standing approvals (NIC-2000), for a run that leaves the approval to a person
    * (`gate.human_approval`): every review of the App's own in APPROVED state posted before
    * `supersededBy`, our review that says so. Also for one that doesn't approve a diff that changed
-   * at the same commit (`diffChanged`, NIC-2363). Otherwise as `dismissChangesRequested`.
+   * at the same commit (`diffChanged`, NIC-2363). With `commitId`, only those of that commit, for
+   * a run that no longer approves it (NIC-2453). Otherwise as `dismissChangesRequested`.
    */
   dismissApprovals(
     pull: PullRef,
     supersededBy: number | undefined,
     diffChanged?: boolean,
+    commitId?: string,
   ): Promise<number[]>;
 }
 
@@ -358,20 +360,28 @@ export const APPROVAL_DISMISSAL_MESSAGE =
 export const DIFF_CHANGED_DISMISSAL_MESSAGE =
   "This pull request's diff changed with its base since LGTMoose approved it, and the newer review doesn't approve.";
 
+/** The same, when a newer decision doesn't approve the commit (NIC-2453); its review says why. */
+export function withdrawnApprovalMessage(url: string | undefined): string {
+  const latest = url === undefined ? "its latest review" : `its latest review (${url})`;
+  return `LGTMoose no longer approves this commit: ${latest} doesn't approve it.`;
+}
+
 /**
  * The IDs of our approvals to dismiss for `supersededBy` (see `Poster.dismissApprovals`), from the
  * PR's reviews oldest first: every one by `bot` before it that's still APPROVED, newest first, so
- * the one GitHub goes by is dismissed even if a later request fails. None when `supersededBy`
- * isn't listed, as in `changesRequestedBefore`.
+ * the one GitHub goes by is dismissed even if a later request fails. Only those of `commitId`, if
+ * given. None when `supersededBy` isn't listed, as in `changesRequestedBefore`.
  */
 export function approvalsBefore(
   reviews: readonly ListedReview[],
   bot: string,
   supersededBy: number,
+  commitId?: string,
 ): number[] {
   const at = reviews.findIndex((review) => review.id === supersededBy);
   return reviews
     .slice(0, Math.max(at, 0))
+    .filter((review) => commitId === undefined || review.commit_id === commitId)
     .flatMap(({ id, state, user }) =>
       user?.type === "Bot" && user.login === bot && state === "APPROVED" && id !== undefined
         ? [id]
@@ -499,7 +509,13 @@ export class GitHubPoster implements Poster {
     pull: PullRef,
     supersededBy: number | undefined,
     diffChanged = false,
+    commitId?: string,
   ): Promise<number[]> {
+    if (commitId !== undefined) {
+      const ofCommit: typeof approvalsBefore = (reviews, bot, by) =>
+        approvalsBefore(reviews, bot, by, commitId);
+      return this.dismiss(pull, supersededBy, ofCommit, withdrawnApprovalMessage);
+    }
     const message = diffChanged ? DIFF_CHANGED_DISMISSAL_MESSAGE : APPROVAL_DISMISSAL_MESSAGE;
     return this.dismiss(pull, supersededBy, approvalsBefore, () => message);
   }
