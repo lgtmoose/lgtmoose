@@ -78,19 +78,52 @@ jobs:
         run: node tools/coworker/check-scope.mjs "$BASE"
       - run: pnpm turbo run typecheck lint $AFFECTED
 
-  test:
+  # The control app's tests have a job of their own, since they take longer than every other
+  # package's together. Nearly all of that is one file, src/workflow.test.ts, and vitest runs a
+  # file's tests one after another. Shards (`--shard`) divide the files, so they can't shorten this
+  # job while that file is whole: of three, one took 571 s and the others 74 s each.
+  test-control:
+    name: test control
     runs-on: ubuntu-latest
-    # About 7 minutes with most tasks cached, and over 10 with a cold cache.
-    timeout-minutes: 20
+    # Usually 8 to 15 minutes when control isn't cached. It depends on the runner: that one file took from
+    # 7 to 18 minutes over 23 runs of the single job this replaced, however busy the runner was.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
       - uses: ./.github/actions/setup
-      # Every package's tests run at once here, so tests that do real git and file work, about 3 s
+      # On a pull request that doesn't affect control, turbo finds no task to run and this passes.
+      # The timeout is explained in test-packages.
+      - run: pnpm turbo run test $AFFECTED --filter=@lgtmoose/control -- --testTimeout=30000
+
+  test-packages:
+    name: test other packages
+    runs-on: ubuntu-latest
+    # About 5 to 6 minutes with a cold cache.
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
+      - uses: ./.github/actions/setup
+      # These packages' tests run at once, so tests that do real git and file work, about 3 s
       # on a quiet run, can pass vitest's 5 s default on a busy runner. 30 s, as evals and cdk set for
       # themselves, fails a test that hangs but not one that is only slow.
-      - run: pnpm turbo run test $AFFECTED -- --testTimeout=30000
+      - run: pnpm turbo run test $AFFECTED --filter='!@lgtmoose/control' -- --testTimeout=30000
+
+  # The required check for the two jobs above. `always()` runs it when one failed, was cancelled or
+  # was skipped too: otherwise it would be skipped, and a skipped job passes a required check.
+  test:
+    if: always()
+    needs: [test-control, test-packages]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Both test jobs succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: jq -e 'all(.[]; .result == "success")' <<< "$NEEDS"
 
   test-integration:
     runs-on: ubuntu-latest
@@ -141,7 +174,7 @@ jobs:
       - uses: ./.github/actions/setup
       - run: pnpm turbo run test:integration --filter=@lgtmoose/control
 
-  # The verify runner's tests in headless Chromium. The test job above skips them, since it has no
+  # The verify runner's tests in headless Chromium. The test-packages job skips them, since it has no
   # browser; here Playwright installs its pinned Chromium headless shell, and
   # LGTMOOSE_TEST_BROWSER=1 turns a browser that won't start into a failure instead of a skip.
   # Like the other jobs, a pull request runs it only when it changes the runner or something it
