@@ -1,5 +1,5 @@
 import type { AudienceMember, Decide, Label, Principal } from "../contracts/index.js";
-import { buildReply, escapeOtherTokens, type SlackReply } from "../links/index.js";
+import { buildReply, escapeLabels, escapeOtherTokens, type SlackReply } from "../links/index.js";
 import { splitReply } from "../loop/index.js";
 
 export interface ReplyInput {
@@ -139,6 +139,7 @@ export function filterLinks(
   const all = [replyLabel(context.principal), ...labels];
   for (let before = ""; text !== before;) {
     before = text;
+    text = escapeLabels(text);
     for (const label of all) {
       text = buildReply(text, label, principal, within, context.decide, askerOnly).reply.text;
     }

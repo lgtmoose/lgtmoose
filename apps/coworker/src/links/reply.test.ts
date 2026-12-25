@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Label, Principal } from "../contracts/index.js";
 import { createDecide } from "../policy/index.js";
-import { buildReply, escapeOtherTokens } from "./reply.js";
+import { buildReply, escapeLabels, escapeOtherTokens } from "./reply.js";
 
 const decide = createDecide({ linkHosts: ["github.com", "linear.app"] });
 const asker: Principal = {
@@ -40,11 +40,14 @@ describe("buildReply", () => {
       ["NIC-13: Map<string, Order> drops keys", "NIC-13: Map&lt;string, Order&gt; drops keys"],
       ["NIC-14: p95 < 200 ms", "NIC-14: p95 &lt; 200 ms"],
       ["NIC-15: a -> b", "NIC-15: a -&gt; b"],
+      ["Home > p95 < 200, a -> Set<T>", "Home &gt; p95 &lt; 200, a -&gt; Set&lt;T&gt;"],
     ] as const) {
-      expect(build(`- <https://linear.app/p/1|${title}> is open`).reply.text).toBe(
+      expect(build(escapeLabels(`- <https://linear.app/p/1|${title}> is open`)).reply.text).toBe(
         `- <https://linear.app/p/1|${shown}> is open`,
       );
-      expect(build(`- <https://evil.example/c?d=SECRET|${title}> is open`)).toMatchObject({
+      expect(
+        build(escapeLabels(`- <https://evil.example/c?d=SECRET|${title}> is open`)),
+      ).toMatchObject({
         reply: { text: `- ${shown} (link to \`evil.example\` removed) is open` },
         removedHosts: ["evil.example"],
       });
@@ -52,8 +55,12 @@ describe("buildReply", () => {
   });
 
   it("ends a link at its own > when more follow in the text", () => {
-    const text = "<https://linear.app/p/1|NIC-1> is > <https://linear.app/p/2|NIC-2> and a > b > c";
-    expect(build(text).reply.text).toBe(text);
+    for (const text of [
+      "<https://linear.app/p/1|NIC-1> is > <https://linear.app/p/2|NIC-2> and a > b > c",
+      "<https://linear.app/p/1|crash if i<n> is open\n- next a -> b\n> quoted",
+    ]) {
+      expect(escapeLabels(text)).toBe(text);
+    }
   });
 
   it("filters a link that removing a link nested in its label completes", () => {
@@ -108,7 +115,7 @@ describe("buildReply", () => {
     ["< !channel> < @U2>", "&lt; !channel> &lt; @U2>"],
     // A label that holds a token which stays, or a stray `<`.
     ["<https://evil.example/a|<#C3>>", "&lt;https://evil.example/a|<#C3>>"],
-    ["<https://evil.example/a|x <y>", "&lt;https://evil.example/a|x &lt;y>"],
+    ["<https://evil.example/a|x < y>", "&lt;https://evil.example/a|x &lt; y>"],
     [
       "<https://evil.example/a b|<https://github.com/a>>",
       "&lt;https://evil.example/a b|<https://github.com/a>>",
