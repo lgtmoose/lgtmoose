@@ -87,6 +87,8 @@ describe("peopleCommand (NIC-2056)", () => {
     await run("add UBOSS");
     expect(await run("remove UANA")).not.toContain("coworker.admins");
     expect(await run("remove UBOSS")).toContain("They are still one of my admins:");
+    // Not on the list, so nothing is removed, but they are an admin all the same (NIC-2442).
+    expect(await run("remove UBOSS")).toMatch(/nothing changed.*They are still one of my admins:/s);
     // By email, whose Slack account it is isn't known.
     await run("add UBOSS");
     expect(await run("remove uboss@example.test")).toContain("If they are in `coworker.admins`,");

@@ -13,6 +13,7 @@ import {
   type SlackCall,
   type SlackUpload,
   type SlackUser,
+  stillAdminText,
 } from "./chat/slack/index.js";
 import {
   awsDeps,
@@ -166,7 +167,9 @@ export function createExportHandler(deps: ExportDeps) {
           continue;
         }
         if (request.kind === "person-export" || request.kind === "person-forget") {
-          outcomes.push(await personJob(call, slack.botUserId, deps.upload, people, request));
+          outcomes.push(
+            await personJob(call, slack.botUserId, deps.upload, people, admins, request),
+          );
           continue;
         }
         try {
@@ -217,6 +220,7 @@ async function personJob(
   botUserId: string,
   upload: SlackUpload,
   people: PersonData,
+  admins: ReadonlySet<string>,
   request: PersonRequest,
 ): Promise<ExportOutcome> {
   const forget = request.kind === "person-forget";
@@ -295,7 +299,7 @@ async function personJob(
       try {
         await call("chat.postMessage", {
           channel: request.userId,
-          text: forgetText(request.subject, result, lookup),
+          text: `${forgetText(request.subject, result, lookup)}${stillAdminText(admins, request.subject)}`,
         });
       } catch (error) {
         console.error(

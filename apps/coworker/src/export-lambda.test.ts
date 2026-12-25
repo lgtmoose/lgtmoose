@@ -345,6 +345,15 @@ describe("a person's export and forget (NIC-1698)", () => {
     });
   });
 
+  it("says when the person forgotten is still an admin (NIC-2442)", async () => {
+    const { all, calls } = personDeps();
+    const run = createExportHandler(all);
+    await run(event(person("person-forget", "U0ADMIN", "U0ADMIN")));
+    expect(calls.at(-1)?.body.text).toMatch(/\*They are still one of my admins:\* .+$/);
+    await run(event(person("person-forget", "U0ADMIN", "U0ANA")));
+    expect(calls.at(-1)?.body.text).not.toContain("one of my admins");
+  });
+
   it("exports nothing for a user id Slack doesn't know, and says so", async () => {
     const { all, calls, statements } = personDeps({ unknown: true });
     await expect(
