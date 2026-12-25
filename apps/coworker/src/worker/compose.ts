@@ -504,6 +504,7 @@ export function composeWorker(
         paused: async () => (await pause.state()) !== undefined,
         writesOff,
         writers,
+        rateLimitMs,
       },
       tell: (action, outcome, abandoned) =>
         tellAskerThenThread(

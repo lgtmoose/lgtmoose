@@ -1,5 +1,6 @@
+import { parseRepoConfigYaml, type RepoConfig } from "@lgtmoose/config";
 import { describe, expect, it } from "vitest";
-import { fullReviewRequired, isLargePr } from "./full-before-approval.js";
+import { configSha256, fullReviewRequired, isLargePr } from "./full-before-approval.js";
 
 describe("isLargePr", () => {
   it("counts a PR at or over the limit as large, never one GitHub gave no count for", () => {
@@ -38,5 +39,27 @@ describe("fullReviewRequired (NIC-1643)", () => {
         readBefore: false,
       }),
     ).toBe(false);
+  });
+});
+
+describe("configSha256 (NIC-2418)", () => {
+  const config = parseRepoConfigYaml('skip: ["docs/**", "*.lock"]');
+
+  it("goes by the values, as the manifest keeps them, not by the order of the keys", () => {
+    const turned = Object.fromEntries(Object.entries(config).reverse()) as unknown as RepoConfig;
+    expect(Object.keys(turned)).not.toEqual(Object.keys(config));
+    const stored = JSON.parse(JSON.stringify(config)) as RepoConfig;
+    for (const same of [turned, stored, { ...config, later: undefined }]) {
+      expect(configSha256(same)).toBe(configSha256(config));
+    }
+  });
+
+  it.each([
+    ["a value", { ...config, skip: ["docs/**"] }],
+    ["the order of a list", { ...config, skip: [...config.skip].reverse() }],
+    ["a nested value", { ...config, review: { ...config.review, full_before_approval_lines: 1 } }],
+    ["a key a later version adds", { ...config, later: false }],
+  ])("changes with %s", (_name, other) => {
+    expect(configSha256(other)).not.toBe(configSha256(config));
   });
 });

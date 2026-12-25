@@ -391,7 +391,13 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     it("keeps no ticket text, and says how many requirements were missing", async () => {
       const of: Case = { before: withTicket, missing: 2, expected: {}, conclusion: "", label: "" };
       const { kept, summary } = await decideAgain(asked, of, "all");
-      expect(kept).toEqual({ mergeBase: baseSha, ticketGaps: 2, ticketsInjected: false });
+      expect(kept).toEqual({
+        mergeBase: baseSha,
+        ticketGaps: 2,
+        ticketsInjected: false,
+        baseRef: "main",
+        configSha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+      });
       expect(summary).toContain("2 of the linked tickets' core requirements look missing");
       expect(summary).toContain("Linked tickets");
       expect(summary).not.toContain("Secret requirement");
