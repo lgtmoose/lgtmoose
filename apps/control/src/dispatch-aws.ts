@@ -427,6 +427,8 @@ export function drizzleDispatchStore(
               inArray(reviewRuns.status, ["succeeded", "covered"]),
               // A run a spend cap kept batches from didn't review all of its head (NIC-1079).
               isNull(reviewRuns.spendCap),
+              // Nor did one that only decided again (NIC-1206). Runs from before it was kept did.
+              sql`coalesce(${reviewRuns.reviewsCode}, true)`,
             ),
           )
           .limit(1);

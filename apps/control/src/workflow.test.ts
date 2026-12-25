@@ -4222,6 +4222,7 @@ describe("later runs", { timeout: 30_000 }, () => {
       found: Finding[] = [],
       job: WorkflowJob = { ...JOB, requested: "replies" },
       options?: Parameters<typeof post>[2],
+      beforePost: () => Promise<unknown> = async () => {},
     ) {
       const prepared = await prepare(h.deps, job, exec(n), {
         ...SETTINGS,
@@ -4239,6 +4240,7 @@ describe("later runs", { timeout: 30_000 }, () => {
           ),
         );
       }
+      await beforePost();
       return { prepared, manifest, posted: await post(h.deps, prepared.runId, options) };
     }
 
@@ -4722,6 +4724,92 @@ describe("later runs", { timeout: 30_000 }, () => {
         expect(lastCheck(pushed)).toMatchObject({ ...WAITS, head_sha: headSha });
       });
 
+      /** A push that's reviewed as run `n`, then a force-push back to the commit before it. */
+      const backToEarlier = async (h: ReturnType<typeof harness>, n = 2) => {
+        const earlier = headSha;
+        await touchTotal("items[i].price!");
+        const waits = h.deps.checksWaits;
+        delete h.deps.checksWaits;
+        await review(h, n, []);
+        if (waits !== undefined) h.deps.checksWaits = waits;
+        await git(work, "reset", "--quiet", "--hard", earlier);
+        headSha = earlier;
+      };
+
+      describe("when the base changes while it runs", () => {
+        const edited: WorkflowJob = { ...JOB, kind: "pr_updated", actor: "dev", baseChanged: true };
+        const COMMAND = "review:\n  trigger: command\n";
+        const otherBase = async () => {
+          baseSha = await git(work, "rev-parse", `${baseSha}~1`);
+        };
+
+        it.each([
+          ["a trigger", COMMAND, undefined, WAITS.title],
+          ["CI", "review:\n  wait_for_checks: [build]\n", "in_progress", "Waiting for CI"],
+        ])(
+          "leaves the base change's check, waiting for %s",
+          async (_name, config, status, title) => {
+            const runs = [{ name: "build", status: status ?? "", conclusion: undefined }];
+            const h = await reviewed(config, [finding()], "lead", {
+              checks: () => ({ runs, statuses: [] }),
+            });
+            h.deps.checksWaits = memoryChecksWaits().store;
+            const live = liveCheckRuns(h).runs;
+            const { manifest, posted } = await judgedRun(
+              h,
+              2,
+              declines,
+              [],
+              undefined,
+              undefined,
+              async () => {
+                await otherBase();
+                await prepare(h.deps, edited, exec(3), SETTINGS);
+              },
+            );
+            expect(manifest.reviewedBefore).toBeDefined();
+            expect(posted).toMatchObject({ posted: false, stale: "base_changed", reviewed: false });
+            expect(live).toMatchObject([{ conclusion: "action_required", output: { title } }]);
+            expect(reviews(h)).toBe(1);
+            // The decline stands, and is answered.
+            expect(h.findings.rows).toMatchObject([{ status: "declined" }]);
+          },
+        );
+
+        it("posts nothing when no other run came yet, and the base change's run still reviews", async () => {
+          const h = await reviewed(COMMAND, [finding()]);
+          const before = shadowRecords(h.objects, "check-run");
+          const { prepared, posted } = await judgedRun(
+            h,
+            2,
+            declines,
+            [],
+            undefined,
+            undefined,
+            otherBase,
+          );
+          expect(posted).toMatchObject({ posted: false, stale: "base_changed" });
+          expect(h.runs.runs.get(prepared.runId)?.status).toBe("superseded");
+          expect(shadowRecords(h.objects, "check-run")).toEqual(before);
+          await prepare(h.deps, edited, exec(3), SETTINGS);
+          expect(lastCheck(h)).toMatchObject(WAITS);
+        });
+
+        it.each([
+          ["keeps its decision when the base only moved forward", {}, true],
+          ["posts nothing when GitHub can't compare the bases", { noMergeBase: true }, false],
+        ])("%s", async (_name, setup, counts) => {
+          const h = await reviewed(COMMAND, [finding()], "lead", setup);
+          const forward = async () => {
+            await git(work, "checkout", "--quiet", "--detach", baseSha);
+            baseSha = await commit({ "src/other.ts": "export const other = 1;\n" }, "on the base");
+          };
+          const { posted } = await judgedRun(h, 2, declines, [], undefined, undefined, forward);
+          expect(posted.posted).toBe(counts);
+          expect(lastCheck(h)?.conclusion).toBe(counts ? "success" : "failure");
+        });
+      });
+
       describe("while a CI job runs again, with wait_for_checks (NIC-2379)", () => {
         const CI = "review:\n  wait_for_checks: [build]\n";
         const CI_WAITS = { conclusion: "action_required", title: "Waiting for CI" };
@@ -4791,6 +4879,14 @@ describe("later runs", { timeout: 30_000 }, () => {
           expect((await judgedRun(rebased.h, 2, declines)).manifest.conversationOnly).toBe(true);
           expect(lastCheck(rebased.h)).toMatchObject(CI_WAITS);
           expect(rebased.waits.row).toMatchObject({ headSha });
+        });
+
+        it("still waits on an earlier reviewed commit a force-push went back to", async () => {
+          const { h, waits } = await rerun();
+          await backToEarlier(h);
+          expect((await judgedRun(h, 3, declines)).manifest.conversationOnly).toBe(true);
+          expect(lastCheck(h)).toMatchObject({ ...CI_WAITS, head_sha: headSha });
+          expect(waits.row).toMatchObject({ headSha });
         });
 
         it("still waits with a full review that waits for CI there", async () => {
@@ -4866,6 +4962,18 @@ describe("later runs", { timeout: 30_000 }, () => {
           nearCap(rebased);
           baseSha = await git(work, "rev-parse", `${baseSha}~1`);
           await turnedAway(rebased, 2);
+        });
+
+        it("keeps the review's price on an earlier reviewed commit, and for an explain", async () => {
+          const h = await reviewed("", [finding()]);
+          nearCap(h);
+          const explain: WorkflowJob = { ...JOB, requested: "explain" };
+          const { runId } = await prepare(h.deps, explain, exec(2), SETTINGS);
+          expect(h.runs.runs.get(runId)).toMatchObject(CAPPED);
+          delete h.deps.spend;
+          await backToEarlier(h, 3);
+          nearCap(h);
+          await turnedAway(h, 4);
         });
 
         it("leaves the reply waiting when no judge batch fits, and judges it once one does", async () => {
@@ -8200,6 +8308,33 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       expect(settled.manifest.diffChanged).toBeUndefined();
       expect(h.runs.runs.get(first.prepared.runId)?.status).toBe("succeeded");
     });
+
+    it.each([false, true])(
+      "closes a run that only decides again without a pass when the base changes under it, queued: %s",
+      async (queued) => {
+        const { h, runs, live } = await approved();
+        const job: WorkflowJob = { ...JOB, ...decides, actor: "dev" };
+        if (queued) {
+          const PULL = { owner: "acme", repo: "shop", pull: 7 };
+          h.deps.runs.headLeftByQueue = async () => ({
+            installationId: 99,
+            repo: "acme/shop",
+            pull: 7,
+            headSha,
+          });
+          const starting = { headSha, status: "in_progress", title: "", summary: "" } as const;
+          await live.upsertQueuedCheckRun(PULL, starting);
+        }
+        const { runId } = await prepare(h.deps, job, exec(2), SETTINGS);
+        // Not started by the run itself: the queue's is still the head's.
+        if (queued) h.objects.delete(runKeys(runId).checkRun);
+        expect(latest(runs)).toMatchObject({ status: "in_progress" });
+        baseSha = main;
+        expect(await post(h.deps, runId)).toMatchObject({ posted: false, stale: "base_changed" });
+        expect(runs.every((check) => check.status === "completed")).toBe(true);
+        expect(latest(runs)).toMatchObject({ conclusion: "action_required" });
+      },
+    );
 
     it.each([
       ["GitHub can't compare the commits", { noMergeBase: true }],
