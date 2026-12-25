@@ -1,4 +1,4 @@
-import { admit } from "../chat/admission.js";
+import { admit, refuseUnsupportedInstall } from "../chat/admission.js";
 import {
   slackAsker,
   slackHome,
@@ -11,9 +11,6 @@ import { resolvePrincipal } from "../identity/index.js";
 /** Who runs `/coworker connect` or `/coworker disconnect`, or the reply that refuses them. */
 export type Connector =
   { readonly ok: true; readonly personId: string } | { readonly ok: false; readonly reply: string };
-
-const UNSUPPORTED_INSTALL_TEXT =
-  "Sorry, I can't connect anyone: my Slack app is installed across a whole Enterprise Grid org, which I don't support. An admin needs to install me in one workspace.";
 
 /**
  * The person a Slack user connects sources for (NIC-1871), by the same rules as asking the
@@ -31,8 +28,9 @@ export async function connectingPerson(
   try {
     home = await slackHome(users, botUserId);
   } catch (error) {
-    if (error instanceof UnsupportedInstallError)
-      return { ok: false, reply: UNSUPPORTED_INSTALL_TEXT };
+    if (error instanceof UnsupportedInstallError) {
+      return { ok: false, reply: refuseUnsupportedInstall().reply };
+    }
     throw error;
   }
   const asker = await slackAsker(users, userId);

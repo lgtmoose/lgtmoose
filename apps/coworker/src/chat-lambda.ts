@@ -53,6 +53,7 @@ import {
   handleConnect,
   LINK_MINUTES,
   type ConnectDeps,
+  type Connector,
 } from "./connect/index.js";
 import type { TurnJob } from "./contracts/index.js";
 import {
@@ -498,6 +499,13 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
       "auth" in source ? [[source.name, new URL(source.url)] as const] : [],
     ),
   );
+  // A source none of whose tools are allowed can't be read, so no one is asked to connect it
+  // (NIC-2458), and the model isn't told about it either (`composeWorker`).
+  const withoutTools = new Set(
+    [...customSources.keys()].filter(
+      (name) => !config.allowedTools.some((tool) => tool.startsWith(`${name}__`)),
+    ),
+  );
   const botUserId = readBotUserId(chatValue);
   if (botUserId !== undefined) logWrongBotUserId(botUserId);
   const canConnect =
@@ -520,6 +528,7 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
           botUserId,
           grantArn,
           customSources,
+          withoutTools,
           pool,
         })
       : undefined;
@@ -531,6 +540,34 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
           timeoutMs: CONNECT_SLACK_TIMEOUT_MS,
           ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),
         });
+  const homeUsers =
+    homeCall === undefined ? undefined : createSlackUsers(homeCall, { maxAgeMs: 60_000 });
+  const personStore = createPersonStore(pool);
+  // What the Home tab says about this person's sources, or why the coworker doesn't answer them,
+  // which it says also when there is no source to connect (NIC-2459). With nothing to connect, a
+  // lookup that fails doesn't keep the rest of the page from being published.
+  const homeSources = async (origin: string, userId: string): Promise<HomeSources> => {
+    let found: Connector | undefined;
+    if (homeUsers !== undefined && botUserId !== undefined) {
+      try {
+        found = await connectingPerson(
+          homeUsers,
+          (email) => personStore.personByEmail(email),
+          botUserId,
+          userId,
+        );
+      } catch (error) {
+        if (connecting !== undefined) throw error;
+        console.warn("coworker: couldn't look up who opened the App Home", {
+          error: error instanceof Error ? error.name : typeof error,
+        });
+      }
+    }
+    if (found?.ok === false) return { kind: "refused", reply: found.reply };
+    if (customSources.size === 0) return { kind: "unset" };
+    if (connecting === undefined || found === undefined) return { kind: "none" };
+    return connecting.homeSources(origin, userId, found.personId);
+  };
   const privacyText = privacyNoticeText(config.auditRetentionDays);
   const decisions = createActionDecisions(pool);
   const undos = createActionUndos(pool);
@@ -653,13 +690,9 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
         ? undefined
         : (origin) =>
             async ({ userId }) => {
-              const sources: HomeSources =
-                connecting === undefined
-                  ? { kind: "none" }
-                  : await connecting.homeSources(origin, userId);
               const view = homeView({
                 privacyText,
-                sources,
+                sources: await homeSources(origin, userId),
                 noSourcesText: NO_SOURCES_TEXT,
                 linkMinutes: LINK_MINUTES,
               });
@@ -750,12 +783,13 @@ async function connectSettings(
     readonly botUserId: string;
     readonly grantArn: string;
     readonly customSources: ReadonlyMap<string, URL>;
+    readonly withoutTools: ReadonlySet<string>;
     readonly pool: ReturnType<typeof openDatabase>;
   },
 ): Promise<{
   connect: Omit<ConnectDeps, "now">;
   connections: (origin: string) => SourceConnections;
-  homeSources: (origin: string, userId: string) => Promise<HomeSources>;
+  homeSources: (origin: string, userId: string, personId: string) => Promise<HomeSources>;
   deactivated: (userId: string) => Promise<{ deleted: number; revoked: number }>;
 }> {
   const { client, pool } = settings;
@@ -810,6 +844,7 @@ async function connectSettings(
     },
     connections: (origin) => ({
       sources: [...settings.customSources.keys()],
+      withoutTools: settings.withoutTools,
       async link(userId, source) {
         const found = await person(userId);
         if (!found.ok) return found;
@@ -833,20 +868,19 @@ async function connectSettings(
     // (`GrantStore.get`), or whose token expired with no refresh token (`hasLapsed`), shows as not
     // connected, as the tool gateway treats it. One the source refuses still shows as signed
     // in, also after a question found that out: the tab asks no source, and no refusal is stored.
-    async homeSources(origin, userId) {
-      const found = await person(userId);
-      if (!found.ok) return { kind: "refused", reply: found.reply };
+    async homeSources(origin, userId, personId) {
       const sources = [];
       for (const name of settings.customSources.keys()) {
-        const grant = await grants.get(found.personId, name);
-        const target = { personId: found.personId, slackUserId: userId, source: name };
+        if (settings.withoutTools.has(name)) continue;
+        const grant = await grants.get(personId, name);
+        const target = { personId, slackUserId: userId, source: name };
         sources.push({
           name,
           connected: grant !== undefined && !hasLapsed(grant, deps.now()),
           connectUrl: connectLink(origin, key, target, deps.now()),
         });
       }
-      return { kind: "listed", sources };
+      return { kind: "listed", sources, withoutTools: [...settings.withoutTools] };
     },
     // A deactivated Slack account (NIC-1919): every sign-in it connected is deleted first, then
     // each that opens is revoked at its source, all at once, so the event is still acknowledged

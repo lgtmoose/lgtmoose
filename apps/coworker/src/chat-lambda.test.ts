@@ -917,7 +917,12 @@ describe("createChatHandler", () => {
     const ready = {
       env: {
         ...env,
-        COWORKER_CONFIG: JSON.stringify({ monthlyCapUsd: 50, admins: ["U0ADMIN"], sources }),
+        COWORKER_CONFIG: JSON.stringify({
+          monthlyCapUsd: 50,
+          admins: ["U0ADMIN"],
+          sources,
+          allowedTools: ["notion__search"],
+        }),
         COWORKER_GRANT_KEY_SECRET_ARN: "arn:grant",
       },
       secrets: {
@@ -1141,7 +1146,13 @@ describe("createChatHandler", () => {
       { name: "notion", url: "https://mcp.notion.test/mcp", auth: "per-person" },
       { name: "acme", url: "https://mcp.acme.test/mcp", auth: "per-person" },
     ];
-    const config = { monthlyCapUsd: 50, admins: ["U0ADMIN"], sources, auditRetentionDays: 30 };
+    const config = {
+      monthlyCapUsd: 50,
+      admins: ["U0ADMIN"],
+      sources,
+      allowedTools: ["notion__search", "acme__list_orders"],
+      auditRetentionDays: 30,
+    };
     const homeEnv = {
       ...env,
       COWORKER_CONFIG: JSON.stringify(config),
@@ -1183,7 +1194,15 @@ describe("createChatHandler", () => {
      * `views.publish` body, and `users.info`; `publishError` makes `views.publish` fail.
      */
     function homeHandler(
-      options: { publishError?: string; grantKeyArn?: string; notionGrant?: Buffer } = {},
+      options: {
+        publishError?: string;
+        grantKeyArn?: string;
+        notionGrant?: Buffer;
+        allowedTools?: string[];
+        sources?: typeof sources;
+        /** Makes `users.info` fail with this error. */
+        usersError?: string;
+      } = {},
     ) {
       const published: { user_id: string | null; view: Record<string, unknown> }[] = [];
       const base = deps(secrets, {
@@ -1194,10 +1213,17 @@ describe("createChatHandler", () => {
       });
       const handle = createChatHandler({
         ...base.all,
-        env:
-          options.grantKeyArn === undefined
-            ? homeEnv
-            : { ...homeEnv, COWORKER_GRANT_KEY_SECRET_ARN: options.grantKeyArn },
+        env: {
+          ...homeEnv,
+          ...(options.grantKeyArn === undefined
+            ? {}
+            : { COWORKER_GRANT_KEY_SECRET_ARN: options.grantKeyArn }),
+          COWORKER_CONFIG: JSON.stringify({
+            ...config,
+            allowedTools: options.allowedTools ?? config.allowedTools,
+            sources: options.sources ?? config.sources,
+          }),
+        },
         makePool: (poolConfig) => {
           const inner = base.all.makePool(poolConfig);
           return {
@@ -1221,6 +1247,9 @@ describe("createChatHandler", () => {
               view: JSON.parse(body.get("view") ?? "{}") as Record<string, unknown>,
             });
             return new Response(JSON.stringify({ ok: true }));
+          }
+          if (options.usersError !== undefined) {
+            return new Response(JSON.stringify({ ok: false, error: options.usersError }));
           }
           return new Response(JSON.stringify({ ok: true, user: slackUser(body.get("user")) }));
         },
@@ -1298,6 +1327,16 @@ describe("createChatHandler", () => {
       }
     });
 
+    it("offers no sign-in to a source with no allowed tool (NIC-2458)", async () => {
+      const { handle, published } = homeHandler({
+        allowedTools: ["notion__search", "acmeplus__x"],
+      });
+      expect(await handle(opened("U0ANA", "home"))).toMatchObject({ statusCode: 200 });
+      const view = published[0]!.view;
+      expect(sourceLines(view).map((line) => line.text.split(":")[0])).toEqual(["*notion*"]);
+      expect(allText(view)).toContain("*acme*: I can't read it yet");
+    });
+
     it("shows a sign-in whose token expired with no refresh token as not connected, as the gateway does", async () => {
       const lapsed = sealGrant(grantKey, anaPersonId, "notion", "https://mcp.notion.test/mcp", {
         accessToken: "at-ana",
@@ -1344,6 +1383,45 @@ describe("createChatHandler", () => {
       expect(await handle(opened("U0ANA", "home"))).toMatchObject({ statusCode: 200 });
       expect(sourceLines(published[0]!.view)).toEqual([]);
       expect(allText(published[0]!.view)).toContain(JSON.stringify(NO_SOURCES_TEXT).slice(1, -1));
+    });
+
+    it("mentions no source when there is none to connect, and still refuses a guest (NIC-2459)", async () => {
+      const { handle, published } = homeHandler({ sources: [], allowedTools: [] });
+      for (const user of ["U0ANA", "U0GUEST"]) {
+        expect(await handle(opened(user, "home"))).toMatchObject({ statusCode: 200 });
+      }
+      const [ana, guest] = published.map((p) => allText(p.view));
+      expect(ana).toContain("How to ask me");
+      expect(ana).not.toContain("source");
+      expect(guest).toContain("I only answer staff here");
+      expect(guest).not.toContain("How to ask me");
+    });
+
+    it("still publishes with nothing to connect when the opener can't be looked up (NIC-2459)", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      try {
+        const { handle, published } = homeHandler({
+          sources: [],
+          allowedTools: [],
+          usersError: "internal_error",
+        });
+        expect(await handle(opened("U0ANA", "home"))).toMatchObject({ statusCode: 200 });
+        expect(allText(published[0]!.view)).toContain("How to ask me");
+        expect(warn).toHaveBeenCalledWith("coworker: couldn't look up who opened the App Home", {
+          error: "SlackApiError",
+        });
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it("refuses a guest also when connecting isn't set up (NIC-2459)", async () => {
+      const { handle, published } = homeHandler({ grantKeyArn: "" });
+      expect(await handle(opened("U0GUEST", "home"))).toMatchObject({ statusCode: 200 });
+      expect(allText(published[0]!.view)).toContain("I only answer staff here");
+      expect(allText(published[0]!.view)).not.toContain(
+        JSON.stringify(NO_SOURCES_TEXT).slice(1, -1),
+      );
     });
 
     it("publishes nothing when the Messages tab is opened", async () => {

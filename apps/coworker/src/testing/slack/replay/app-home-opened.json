@@ -1,5 +1,5 @@
 {
-  "description": "Opening the app's Home tab publishes the opener's App Home with views.publish while Slack waits, and queues nothing. Opening the Messages tab does nothing.",
+  "description": "Opening the app's Home tab looks up the bot's workspace and the opener, as a question does, and publishes the opener's App Home with views.publish while Slack waits. It queues nothing. The replay's person list is empty, so the page says why the coworker doesn't answer. Opening the Messages tab does nothing.",
   "steps": [
     {
       "note": "the Home tab",
@@ -50,6 +50,18 @@
         "body": "",
         "slack": [
           {
+            "method": "users.info",
+            "params": {
+              "user": "U0BOT"
+            }
+          },
+          {
+            "method": "users.info",
+            "params": {
+              "user": "U0ASKER"
+            }
+          },
+          {
             "method": "views.publish",
             "params": {
               "user_id": "U0ASKER",
@@ -57,6 +69,12 @@
                 "type": "home"
               }
             }
+          }
+        ],
+        "database": [
+          {
+            "table": "coworker_people",
+            "params": ["u0asker@example.test"]
           }
         ]
       }

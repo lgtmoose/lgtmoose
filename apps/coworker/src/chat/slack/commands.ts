@@ -84,6 +84,11 @@ export const ROUTINES_UNAVAILABLE_TEXT = "Routines aren't set up here.";
 export interface SourceConnections {
   /** The custom sources' names. */
   readonly sources: readonly string[];
+  /**
+   * Those of `sources` with no tool in `coworker.allowedTools`. The coworker can't read them, so
+   * it doesn't offer to connect them (NIC-2458). A sign-in made before can still be disconnected.
+   */
+  readonly withoutTools: ReadonlySet<string>;
   /** A connect link for this Slack user and source, or the reply that refuses them. */
   link(
     userId: string,
@@ -118,6 +123,11 @@ export function sourceUsageText(
   sources: readonly string[],
 ): string {
   return `Name a source: \`/coworker ${verb} <source>\`. The sources are ${sources.map((name) => `\`${name}\``).join(", ")}.`;
+}
+
+/** The reply when none of a source's tools are allowed, so a sign-in wouldn't help (NIC-2458). */
+export function withoutToolsText(source: string): string {
+  return `I can't read ${source} yet, so there's nothing to connect: an admin hasn't allowed any of its tools for me. They do that in \`coworker.allowedTools\`.`;
 }
 
 /** The reply with a connect link, which only the person who asked sees. */
@@ -425,6 +435,7 @@ export async function handleSlackCommands(
       return ephemeral(sourceUsageText(verb, connections.sources));
     }
     if (verb === "connect") {
+      if (connections.withoutTools.has(source)) return ephemeral(withoutToolsText(source));
       const link = await connections.link(userId, source);
       return ephemeral(link.ok ? connectLinkText(source, link.url, LINK_MINUTES) : link.reply);
     }

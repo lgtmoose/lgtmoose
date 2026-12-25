@@ -196,8 +196,8 @@ function session(userId: string, exp = NOW.getTime() + 60_000): Record<string, s
 }
 
 /** Starts a sign-in and returns its cookie and the state sent to Slack. */
-async function startSignIn(admin: AdminDeps) {
-  const started = await handleAdmin(request("GET", ADMIN_ROUTES.signIn), admin);
+async function startSignIn(admin: AdminDeps, query = "") {
+  const started = await handleAdmin(request("GET", ADMIN_ROUTES.signIn, {}, query), admin);
   const location = new URL(started.headers.location!);
   const state = location.searchParams.get("state")!;
   const name = signInCookieName(state);
@@ -215,6 +215,51 @@ describe("handleAdmin", () => {
     const response = await handleAdmin(request("GET", ADMIN_ROUTES.page), deps());
     expect(response.status).toBe(302);
     expect(response.headers.location).toBe(ADMIN_ROUTES.signIn);
+  });
+
+  it.each([
+    ["tab=live", "?tab=live"],
+    ["tab=live&refresh=off", "?tab=live"],
+    ["tab=writes&format=csv", "?tab=writes"],
+    ["done=paused", ""],
+    ["tab=https://evil.example", ""],
+  ])("opens the tab that was asked for after signing in: %s (NIC-2461)", async (query, tab) => {
+    const admin = deps();
+    const asked = await handleAdmin(request("GET", ADMIN_ROUTES.page, {}, query), admin);
+    expect(asked.headers.location).toBe(`${ADMIN_ROUTES.signIn}${tab}`);
+    const { cookies, state } = await startSignIn(admin, tab.slice(1));
+    const back = await handleAdmin(
+      request("GET", ADMIN_ROUTES.callback, cookies, `code=c&state=${state}`),
+      admin,
+    );
+    expect(back.headers.location).toBe(`${ADMIN_ROUTES.page}${tab}`);
+  });
+
+  it("keeps the tab in the link to sign in again after a sign-in that expired or failed (NIC-2461)", async () => {
+    const admin = deps();
+    const { cookies, state } = await startSignIn(admin, "tab=live");
+    const late = { ...admin, now: () => new Date(NOW.getTime() + 11 * 60_000) };
+    const refusing = {
+      ...admin,
+      exchange: vi.fn(async () => {
+        throw new SignInError("timed out");
+      }),
+    };
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    for (const [use, jar, code] of [
+      [late, cookies, "&code=c"],
+      // A browser drops the expired cookie.
+      [late, {}, "&code=c"],
+      [admin, cookies, ""],
+      [refusing, cookies, "&code=c"],
+    ] as const) {
+      const back = await handleAdmin(
+        request("GET", ADMIN_ROUTES.callback, jar, `state=${state}${code}`),
+        use,
+      );
+      expect(back.status).toBe(400);
+      expect(back.body).toContain(`href="${ADMIN_ROUTES.signIn}?tab=live"`);
+    }
   });
 
   it("sends sign-in to Slack with a state and nonce kept in a signed cookie", async () => {
@@ -436,7 +481,7 @@ describe("handleAdmin", () => {
       const read = vi.fn(async () => LIVE);
       const response = await handleAdmin(live({}), deps({ live: read }));
       expect(response.status).toBe(302);
-      expect(response.headers.location).toBe(ADMIN_ROUTES.signIn);
+      expect(response.headers.location).toBe(`${ADMIN_ROUTES.signIn}?tab=live`);
       expect(read).not.toHaveBeenCalled();
     });
 
@@ -544,12 +589,12 @@ describe("handleAdmin", () => {
         expect(response.status).toBe(401);
         expect(response.headers.location).toBeUndefined();
         expect(response.body).toContain("Your session has ended.");
-        expect(response.body).toContain(`href="${ADMIN_ROUTES.signIn}"`);
+        expect(response.body).toContain(`href="${ADMIN_ROUTES.signIn}?tab=writes"`);
       }
       expect(w.read).not.toHaveBeenCalled();
       // A link to the tab isn't a form, so it still goes straight to sign-in.
       const link = await handleAdmin(tab({}), deps({ writes: w }));
-      expect(link.headers.location).toBe(ADMIN_ROUTES.signIn);
+      expect(link.headers.location).toBe(`${ADMIN_ROUTES.signIn}?tab=writes`);
     });
 
     it("shows which writes are off, everywhere and for each source", async () => {
@@ -711,7 +756,7 @@ describe("handleAdmin", () => {
       const w = writes();
       const response = await handleAdmin(tab({}, "tab=writes&format=csv"), deps({ writes: w }));
       expect(response.status).toBe(302);
-      expect(response.headers.location).toBe(ADMIN_ROUTES.signIn);
+      expect(response.headers.location).toBe(`${ADMIN_ROUTES.signIn}?tab=writes`);
       expect(w.read).not.toHaveBeenCalled();
     });
 
