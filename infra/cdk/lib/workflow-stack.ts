@@ -318,6 +318,30 @@ export interface WorkflowStackProps extends StackProps {
 }
 
 /**
+ * What a Lambda prices spend by (`tierPrices`): the deploy file's prices, and the shared
+ * providers' models (NIC-2449). Without the personal ones, whose runs cost the deployment
+ * nothing: a function's variables have a 4 KB limit.
+ */
+function priceEnv(
+  props: Pick<WorkflowStackProps, "budgets" | "runtimeProviders">,
+): Record<string, string> {
+  return {
+    LGTMOOSE_BUDGETS: JSON.stringify(props.budgets ?? {}),
+    ...(props.runtimeProviders === undefined
+      ? {}
+      : {
+          [RUNTIME_PROVIDERS_ENV]: JSON.stringify(
+            Object.fromEntries(
+              Object.entries(props.runtimeProviders).filter(
+                ([, provider]) => provider.credentials !== "personal",
+              ),
+            ),
+          ),
+        }),
+  };
+}
+
+/**
  * The review workflow: an ECS cluster, the control task, one sandbox task per model provider,
  * the Step Functions state machine that runs them (`ReviewWorkflow`), and the dispatcher Lambda
  * that starts and supersedes its executions from the job queue.
@@ -837,6 +861,7 @@ export class WorkflowStack extends Stack {
             vpc: props.vpc,
             databaseSecret: props.databaseSecret,
             databaseName: props.databaseName,
+            priceEnv: priceEnv(props),
             ...(byoHandoffKey === undefined ? {} : { byoHandoffKey }),
           }
         : {}),
@@ -1414,20 +1439,7 @@ export class WorkflowStack extends Stack {
         // The schedule's interval, which an overridden lookback must cover (NIC-1408).
         RECONCILE_INTERVAL_MINUTES: String(props.reconcileIntervalMinutes),
         // Spend caps' prices, to settle runs post never reached (NIC-1079).
-        LGTMOOSE_BUDGETS: JSON.stringify(props.budgets ?? {}),
-        // The shared providers' models, which those prices go by (NIC-2449). Without the personal
-        // ones, whose runs it settles at nothing: this function's variables have a 4 KB limit.
-        ...(props.runtimeProviders === undefined
-          ? {}
-          : {
-              [RUNTIME_PROVIDERS_ENV]: JSON.stringify(
-                Object.fromEntries(
-                  Object.entries(props.runtimeProviders).filter(
-                    ([, provider]) => provider.credentials !== "personal",
-                  ),
-                ),
-              ),
-            }),
+        ...priceEnv(props),
         // Where a batch's shared attempts start, after its personal providers' (NIC-1230).
         ...(props.chain === undefined || personalProviders(props.chain).length === 0
           ? {}

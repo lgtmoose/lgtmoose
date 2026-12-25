@@ -66,6 +66,8 @@ export const RUNTIME_READS = {
     "learnings",
   ],
   learningsSync: ["shadow", "commandAliases"],
+  // The models that price a shared pool key's batches (`poolTokenPricer`, NIC-2455).
+  broker: ["providers"],
 } as const;
 
 /** `file`'s sections among `sections`. */

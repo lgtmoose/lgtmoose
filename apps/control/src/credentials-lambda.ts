@@ -13,6 +13,7 @@ import {
   commercialPoolFromEnv,
   type CommercialPoolBrokerDeps,
 } from "./commercial-pool.js";
+import { poolTokenPricer } from "./commercial-pool-price.js";
 import { databasePool } from "./database.js";
 import {
   CloudBrokerAuthError,
@@ -50,7 +51,8 @@ const sts = new STSClient({});
 
 let cachedDb: Promise<ReturnType<typeof drizzle>> | undefined;
 
-async function optionalByoDeps(kmsKeyId: string | undefined): Promise<ByoBrokerDeps | undefined> {
+/** The database, when the broker is given one: in Cloud mode. */
+async function optionalDb(): Promise<ReturnType<typeof drizzle> | undefined> {
   const secretArn = process.env.DATABASE_SECRET_ARN?.trim();
   const dbName = process.env.DATABASE_NAME?.trim();
   if (!secretArn || !dbName) return undefined;
@@ -65,7 +67,10 @@ async function optionalByoDeps(kmsKeyId: string | undefined): Promise<ByoBrokerD
       cachedDb = undefined;
       throw error;
     });
-  const db = await cachedDb;
+  return cachedDb;
+}
+
+function byoDeps(db: ReturnType<typeof drizzle>, kmsKeyId: string | undefined): ByoBrokerDeps {
   const byoHandoffKeyId = process.env.LGTMOOSE_BYO_HANDOFF_KMS_KEY?.trim() || undefined;
   const secretStore = awsByoSecretStore({
     secrets,
@@ -96,7 +101,8 @@ async function deps(tenantId?: string): Promise<BrokerDeps> {
       "Cloud mode disallows personal providers in the credential broker.",
     );
   }
-  const byo = cloud ? await optionalByoDeps(kmsKeyId) : undefined;
+  const db = cloud ? await optionalDb() : undefined;
+  const byo = db === undefined ? undefined : byoDeps(db, kmsKeyId);
   const secretStore = secretsManagerCredentials(secrets);
   const poolKeys = cloud ? commercialPoolFromEnv(process.env) : undefined;
   const byoHandoffKeyId = process.env.LGTMOOSE_BYO_HANDOFF_KMS_KEY?.trim() || undefined;
@@ -110,6 +116,7 @@ async function deps(tenantId?: string): Promise<BrokerDeps> {
             sts,
           }),
           ...(byoHandoffKeyId === undefined ? {} : { seal: kmsByoSeal(kms, byoHandoffKeyId) }),
+          ...(db === undefined ? {} : { priceTokens: poolTokenPricer(db, process.env) }),
           emitMetric: reportCommercialPoolMetric,
         };
   const poolStore =

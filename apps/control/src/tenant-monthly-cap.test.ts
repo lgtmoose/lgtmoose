@@ -12,6 +12,7 @@ import { migrate } from "drizzle-orm/pglite/migrator";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { awsControlDeps } from "./aws.js";
+import { commercialPoolSpendKey } from "./commercial-pool.js";
 import type * as Database from "./database.js";
 import { settleSpend } from "./post.js";
 import type * as ReconcileAws from "./reconcile-aws.js";
@@ -34,7 +35,17 @@ vi.mock("./database.js", async (actual) => ({
 }));
 vi.mock("./s3-store.js", async (actual) => ({
   ...(await actual<typeof S3Store>()),
-  s3ArtifactStore: () => ({ getText: async (key: string) => outputs.get(key) }),
+  s3ArtifactStore: () => ({
+    getText: async (key: string) => outputs.get(key),
+    getTagged: async (key: string) => {
+      const text = outputs.get(key);
+      return text === undefined ? undefined : { text, etag: "e" };
+    },
+    createText: async (key: string, text: string) => {
+      outputs.set(key, text);
+      return "e";
+    },
+  }),
 }));
 vi.mock("./reconcile-aws.js", async (actual) => ({
   ...(await actual<typeof ReconcileAws>()),
@@ -379,5 +390,108 @@ describe("a tenant's own models (NIC-2449)", () => {
     const { counts, lines } = await reconcile();
     expect(counts.errors, lines.join("")).toBe(0);
     expect(await spent()).toBe(settled);
+  });
+});
+
+describe("a shared pool key's spend, for a batch that reported only tokens (NIC-2455)", () => {
+  beforeEach(clearAcme);
+  const RUN = "22222222-2222-4333-8444-555555555555";
+  const TOKENS = { inputTokens: 1_000_000 };
+  const OPUS = { "providers.codex.models.standard": "claude-opus-5-5" };
+
+  /** Releases a pool key's lease through the broker's handler, and returns what the key spent. */
+  async function keySpend(options: {
+    /** The batch's tier in the ledger; left out, the run has no row. */
+    tier?: string;
+    usage?: Record<string, number>;
+    overrides?: Record<string, unknown>;
+  }) {
+    vi.stubEnv("DATABASE_SECRET_ARN", "arn:db");
+    vi.stubEnv("DATABASE_NAME", "lgtmoose");
+    vi.stubEnv("ARTIFACT_BUCKET", "artifacts");
+    vi.stubEnv("LGTMOOSE_LEASE_TTL_SECONDS", "600");
+    vi.stubEnv("LGTMOOSE_CREDENTIALS", "{}");
+    vi.stubEnv(
+      "LGTMOOSE_COMMERCIAL_POOL",
+      '[{"id":"openai-1","vendor":"openai","secretId":"s","spendCapUsd":100}]',
+    );
+    vi.stubEnv(
+      "LGTMOOSE_RUNTIME_PROVIDERS",
+      '{"codex":{"harness":"codex","auth":"api-key","credentials":"shared"}}',
+    );
+    const settings = postgresSettings(db as never, ACME);
+    for (const [key, value] of Object.entries(options.overrides ?? {})) {
+      await settings.change(key, value, who, () => undefined);
+    }
+    const { tier } = options;
+    if (tier !== undefined) {
+      await postgresSpend(db, ACME).reserve(RUN, target, NOW, () => ({
+        costUsd: 1,
+        batches: 2,
+        dispatched: [
+          { index: 0, tier: tier === "fast" ? "deep" : "fast" },
+          { index: 1, tier },
+        ],
+      }));
+    }
+    outputs.set(
+      runKeys(RUN, ACME).batchOutput(1),
+      JSON.stringify({ version: 1, index: 1, transcriptKeys: [], usage: options.usage ?? TOKENS }),
+    );
+    const spendKey = commercialPoolSpendKey("openai-1", NOW.getTime());
+    outputs.delete(spendKey);
+    const lines: string[] = [];
+    const stdout = vi.spyOn(process.stdout, "write").mockImplementation((line) => {
+      lines.push(String(line));
+      return true;
+    });
+    const { handler } = await import("./credentials-lambda.js");
+    await handler({
+      action: "release",
+      tenantId: ACME,
+      providerId: "codex",
+      runId: RUN,
+      index: 1,
+      lease: { slot: 0, holder: "a-holder-of-the-lease", poolKeyId: "openai-1" },
+    });
+    stdout.mockRestore();
+    for (const key of Object.keys(options.overrides ?? {})) {
+      await settings.change(key, undefined, who, () => undefined);
+    }
+    const { spentUsd } = JSON.parse(outputs.get(spendKey) ?? "{}") as { spentUsd?: number };
+    return { spentUsd, log: lines.join("") };
+  }
+
+  it.each([
+    ["fast", {}, 1],
+    ["standard", {}, 3],
+    ["deep", {}, 5],
+    // The tenant's own model for the provider that ran it.
+    ["standard", OPUS, 5],
+  ])("prices a %s batch with overrides %j at $%d", async (tier, overrides, usd) => {
+    expect((await keySpend({ tier, overrides })).spentUsd).toBe(usd);
+  });
+
+  it("uses the deploy file's prices, never the tenant's", async () => {
+    vi.stubEnv("LGTMOOSE_BUDGETS", '{"prices":{"deep":{"input":7}}}');
+    expect((await keySpend({ tier: "deep" })).spentUsd).toBe(7);
+    const overrides = { "budgets.prices.deep.input": 0.01 };
+    expect((await keySpend({ tier: "deep", overrides })).spentUsd).toBe(7);
+  });
+
+  it("keeps the dollar figure the CLI reported", async () => {
+    const usage = { ...TOKENS, costUsd: 0.25 };
+    expect((await keySpend({ tier: "deep", usage })).spentUsd).toBe(0.25);
+  });
+
+  it("counts a batch the ledger doesn't have as standard", async () => {
+    expect((await keySpend({})).spentUsd).toBe(3);
+  });
+
+  it("still counts the tokens, and says so, when the settings can't be read", async () => {
+    vi.stubEnv("LGTMOOSE_BUDGETS", "{broken");
+    const { spentUsd, log } = await keySpend({ tier: "deep" });
+    expect(spentUsd).toBe(3);
+    expect(log).toContain("commercial pool batch priced at the standard tier's default");
   });
 });

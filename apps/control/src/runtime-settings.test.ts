@@ -126,13 +126,14 @@ describe("RUNTIME_READS", () => {
       ],
     ],
     ["learningsSync", ["shadow", "commandAliases"]],
+    ["broker", ["providers"]],
   ] as const)("has the %s reader read exactly its sections", (reader, sections) => {
     expect([...RUNTIME_READS[reader]].sort()).toEqual([...sections].sort());
   });
 
   it("has no reader the table above leaves out", () => {
     expect(Object.keys(RUNTIME_READS).sort()).toEqual(
-      ["control", "conversation", "dispatch", "learningsSync", "reconcile"].sort(),
+      ["broker", "control", "conversation", "dispatch", "learningsSync", "reconcile"].sort(),
     );
   });
 

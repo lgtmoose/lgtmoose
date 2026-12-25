@@ -10,7 +10,7 @@ import {
   type Harness,
 } from "@lgtmoose/config";
 import { DEFAULT_BYO_AWS_REGION, redactByoError, validateByoRoleArn } from "@lgtmoose/db";
-import { byoHandoffPayload, handoffKey } from "@lgtmoose/pipeline";
+import { byoHandoffPayload, handoffKey, type ReportedUsage } from "@lgtmoose/pipeline";
 import { z } from "zod";
 import type { ArtifactStore } from "./ports.js";
 import { errorName } from "./sfn.js";
@@ -198,6 +198,14 @@ export interface CommercialPoolBrokerDeps {
   keys: readonly CommercialPoolKey[];
   spend?: CommercialPoolSpendStore | undefined;
   materialize?(entry: CommercialPoolKey): Promise<MaterializedPoolCredential>;
+  /**
+   * What a batch's tokens cost, in USD (`poolTokenPricer`), for one whose CLI reported no dollar
+   * figure, as Codex's never does. Left out: the standard tier's default price.
+   */
+  priceTokens?(
+    batch: Pick<CommercialPoolReleaseInput, "tenantId" | "runId" | "index" | "providerId">,
+    usage: ReportedUsage,
+  ): Promise<number>;
   seal?:
     | ((
         payload: string,
@@ -508,27 +516,43 @@ export function classifyCommercialPoolFailure(
   return undefined;
 }
 
-function reportedCostUsd(outputText: string | undefined): number {
-  if (outputText === undefined) return 0;
+function reportedUsage(outputText: string | undefined): ReportedUsage | undefined {
+  if (outputText === undefined) return undefined;
   try {
     const parsed = batchResultEnvelopeSchema.safeParse(JSON.parse(outputText));
-    const usage = parsed.success ? parsed.data.usage : undefined;
-    if (usage === undefined) return 0;
-    if (usage.costUsd !== undefined && Number.isFinite(usage.costUsd) && usage.costUsd > 0) {
-      return usage.costUsd;
-    }
-    const tokens =
-      (usage.inputTokens ?? 0) +
-      (usage.outputTokens ?? 0) +
-      (usage.cacheReadTokens ?? 0) +
-      (usage.cacheWriteTokens ?? 0);
-    if (tokens > 0) {
-      return estimateCost(usage, DEFAULT_TIER_PRICES.standard);
-    }
-    return 0;
+    return parsed.success ? parsed.data.usage : undefined;
   } catch {
-    return 0;
+    return undefined;
   }
+}
+
+/** What the batch cost its key: the dollar figure its CLI reported, else its tokens' price. */
+async function reportedCostUsd(input: CommercialPoolReleaseInput): Promise<number> {
+  const usage = reportedUsage(input.output);
+  if (usage === undefined) return 0;
+  if (usage.costUsd !== undefined && Number.isFinite(usage.costUsd) && usage.costUsd > 0) {
+    return usage.costUsd;
+  }
+  const tokens =
+    (usage.inputTokens ?? 0) +
+    (usage.outputTokens ?? 0) +
+    (usage.cacheReadTokens ?? 0) +
+    (usage.cacheWriteTokens ?? 0);
+  if (tokens === 0) return 0;
+  try {
+    const priced = await input.pool.priceTokens?.(input, usage);
+    if (priced !== undefined) return priced;
+  } catch (error) {
+    // The lease is still given back, and the key's spend still counted.
+    input.audit("commercial pool batch priced at the standard tier's default", {
+      providerId: input.providerId,
+      keyId: input.lease.poolKeyId,
+      runId: input.runId,
+      index: input.index,
+      error: errorName(error),
+    });
+  }
+  return estimateCost(usage, DEFAULT_TIER_PRICES.standard);
 }
 
 async function recordPoolCooldown(
@@ -967,7 +991,7 @@ export async function releaseCommercialPoolLease(
 
   const entry = input.pool.keys.find((item) => item.id === input.lease.poolKeyId);
   const now = input.now();
-  const costUsd = reportedCostUsd(input.output);
+  const costUsd = await reportedCostUsd(input);
   if (costUsd > 0) {
     const spendStore = input.pool.spend ?? s3CommercialPoolSpendStore(input.poolStore);
     const totalSpent = await spendStore.recordSpend(input.lease.poolKeyId, costUsd, now);
