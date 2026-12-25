@@ -61,6 +61,8 @@ The admin page shows people's and public channels' Slack names beside their ids.
 
 Its logs in CloudWatch name Slack user and channel ids in some lines, never message text. They expire after `logRetentionDays` when it is set. Otherwise the functions' logs expire after a week on the `lean` profile and a month otherwise, and the database's after a week. A longer `logRetentionDays` keeps these ids longer, and `/coworker forget` doesn't delete them.
 
+Under Docker Compose the logs name the same ids and don't expire by age. `compose.yaml` caps them at about 50 MB a service, and removing the containers with `docker compose down` deletes them ([Running it day to day](coworker-self-hosting.md#running-it-day-to-day)).
+
 ## Export and delete
 
 An admin (`coworker.admins`) answers a person's request with two commands. Slack shows each reply only to the admin.
