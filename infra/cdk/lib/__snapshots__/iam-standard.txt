@@ -224,7 +224,7 @@ Lgtmoose-Coworker/ChatApiServerErrorAlarm7C8B10F7 Threshold 0
 Lgtmoose-Coworker/ChatApiServerErrorAlarm7C8B10F7 TreatMissingData "notBreaching"
 Lgtmoose-Coworker/ChatApiStage71526182 ApiId "⟪Ref:ChatApiD29796E1⟫"
 Lgtmoose-Coworker/ChatApiStage71526182 AutoDeploy true
-Lgtmoose-Coworker/ChatApiStage71526182 DefaultRouteSettings {"ThrottlingBurstLimit":40,"ThrottlingRateLimit":20}
+Lgtmoose-Coworker/ChatApiStage71526182 DefaultRouteSettings {"ThrottlingBurstLimit":200,"ThrottlingRateLimit":100}
 Lgtmoose-Coworker/ChatApiStage71526182 StageName "$default"
 Lgtmoose-Coworker/ChatEndpoint1D8C3852 Architectures ["arm64"]
 Lgtmoose-Coworker/ChatEndpoint1D8C3852 Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Coworker/ChatEndpoint/Code⟫.zip"}

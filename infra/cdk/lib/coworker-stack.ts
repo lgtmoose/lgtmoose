@@ -730,7 +730,10 @@ export class CoworkerStack extends Stack {
     });
 
     // Slack signs each request, as does whatever calls a routine's webhook, and the endpoint refuses
-    // any it can't verify; the admin page needs a session from signing in with Slack. The throttle caps what other traffic can cost.
+    // any it can't verify; the admin page needs a session from signing in with Slack. The throttle
+    // caps what other traffic can cost. All routes share it, so it leaves room for a burst of
+    // events, such as a directory sync that changes many people at once (NIC-2439): Slack sends an
+    // event again later, but a click or a command it refuses is lost.
     const api = new HttpApi(this, "ChatApi", {
       description:
         "LGTMoose coworker: Slack events, interactivity and commands, and the admin page",
@@ -740,7 +743,7 @@ export class CoworkerStack extends Stack {
       httpApi: api,
       stageName: "$default",
       autoDeploy: true,
-      throttle: { rateLimit: 20, burstLimit: 40 },
+      throttle: { rateLimit: 100, burstLimit: 200 },
     });
     const integration = new HttpLambdaIntegration("ChatIntegration", chatEndpoint);
     for (const path of Object.values(SLACK_ROUTES)) {
