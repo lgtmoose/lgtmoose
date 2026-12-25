@@ -63,7 +63,7 @@ curl -sS -X POST "$COWORKER_WEBHOOK_URL" \
 | `404`             | The path is wrong, or the coworker has no grant key.                                                                                                                            |
 | `500`             | Something went wrong. Send the same request again: it still starts at most one run.                                                                                             |
 
-`202 started` comes before the run does. If Slack or the database fails just as the run starts, that run is lost: nothing tries it again, and only the log says so (`coworker: a routine couldn't start`). So if nothing appears in the channel within a couple of minutes, send a new request, with a new timestamp and signature, once five minutes have passed since the first. Before that, the answer is `202 not started`.
+`202 started` comes before the run does. If Slack or the database fails just as the run starts, that run is lost: nothing tries it again. The scheduler's log says so (`coworker: a routine couldn't start`), and on AWS `RoutineErrorAlarm` is raised too. A lost run may still leave the routine's message in the channel, with no reply under it. So if that message doesn't appear within a couple of minutes, or nothing follows it, look for that log line, as a run can also be slow. If the line is there, send a new request, with a new timestamp and signature, once five minutes have passed since the first. Before that, the answer is `202 not started`.
 
 A webhook's runs count toward the routine's monthly spend cap, `coworker.routineMonthlyCapUsd`, as its scheduled runs do.
 
