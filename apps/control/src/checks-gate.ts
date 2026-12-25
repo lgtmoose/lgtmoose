@@ -10,7 +10,8 @@ import { midLine } from "@lgtmoose/summary";
  * time.
  *
  * - The checks are the names listed, or with `required` the base branch's required status
- *   checks. Each may be a check run or a commit status. LGTMoose's own check is never one.
+ *   checks (in a stack, the stack's base's: `requiredChecksBranch`). Each may be a check run or
+ *   a commit status. LGTMoose's own check is never one.
  * - All passed (success, neutral or skipped): the review starts.
  * - One failed: the review waits until it passes, however long that takes. A failed check is
  *   what's about to change.

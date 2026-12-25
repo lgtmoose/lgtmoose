@@ -143,7 +143,13 @@ import {
   type TextInjection,
 } from "./injection.js";
 import { humanApprovalMatch } from "./human-approval.js";
-import type { PullComment, PullReader, PullRequest, PullTarget } from "./pull.js";
+import {
+  requiredChecksBranch,
+  type PullComment,
+  type PullReader,
+  type PullRequest,
+  type PullTarget,
+} from "./pull.js";
 import {
   isOwnComment,
   reviewerMisses,
@@ -1848,7 +1854,7 @@ async function readCiEvidence(
   if (deps.github.ciEvidence === undefined) return [];
   let required: string[] = [];
   try {
-    required = (await deps.github.requiredChecks?.(target, pr.baseRef)) ?? [];
+    required = (await deps.github.requiredChecks?.(target, requiredChecksBranch(pr))) ?? [];
   } catch (error) {
     deps.progress(
       `Required checks unread (${errorText(error)}); CI evidence uses failed checks only.`,

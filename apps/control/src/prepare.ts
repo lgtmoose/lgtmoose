@@ -37,6 +37,7 @@ import {
   invalidBaseConfigSummary,
   prepareReview,
   REPO_CONFIG_PATH,
+  requiredChecksBranch,
   runKeys,
   WALKTHROUGH_TIMEOUT_MS,
   walkthroughPrompt,
@@ -1717,7 +1718,7 @@ async function waitForChecks(
   }
   const required =
     setting === "required" && reader.requiredChecks !== undefined
-      ? await reader.requiredChecks(target, pr.baseRef)
+      ? await reader.requiredChecks(target, requiredChecksBranch(pr))
       : undefined;
   const wanted = checksToWaitFor(setting, required);
   if (wanted === undefined) return clear();

@@ -47,6 +47,11 @@ const pullSchema = z.object({
       })
       .nullish(),
   }),
+  // Missing or null outside a stack. Anything unexpected counts as no stack, never a failed read.
+  stack: z
+    .object({ base: z.object({ ref: z.string().regex(/\S/) }) })
+    .nullish()
+    .catch(undefined),
   labels: z.array(z.object({ name: z.string() })).optional(),
   draft: z.boolean().optional(),
   additions: z.number().int().nonnegative().optional(),
@@ -297,6 +302,7 @@ export function githubPullReader(get: GitHubGet): PullReader {
         headRef: pr.head.ref,
         baseSha: pr.base.sha,
         baseRef: pr.base.ref,
+        ...(pr.stack === null || pr.stack === undefined ? {} : { stackBaseRef: pr.stack.base.ref }),
         state: pr.state,
         ...(pr.labels === undefined ? {} : { labels: pr.labels.map((label) => label.name) }),
         // Unsaid counts as a draft, which is never approved (NIC-2113).

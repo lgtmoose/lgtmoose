@@ -1,5 +1,5 @@
 import { ConfigError } from "@lgtmoose/config";
-import type { PullReader, PullRequest } from "@lgtmoose/pipeline";
+import { githubPullReader, type PullReader, type PullRequest } from "@lgtmoose/pipeline";
 import { describe, expect, it, vi } from "vitest";
 import {
   authorMayDeclineBlocking,
@@ -306,6 +306,34 @@ describe("the list, validated on its own (NIC-1203)", () => {
       reason: "invalid",
       keys: ["decline.blocking_by[0]"],
     });
+  });
+});
+
+describe("a stacked pull request (NIC-2367)", () => {
+  it("can't use the list when only its stack's base is the default branch", async () => {
+    const sha = "1".repeat(40);
+    const text = Buffer.from("decline:\n  blocking_by: [dev]\n").toString("base64");
+    const check = (ref: string) => {
+      const reader = githubPullReader(async (path) => {
+        if (path.includes("/contents/")) return { type: "file", encoding: "base64", content: text };
+        if (path.includes("/git/ref/")) return { object: { sha } };
+        return {
+          title: "Fix",
+          body: "",
+          state: "open",
+          user: { login: "dev" },
+          head: { sha, ref: "child" },
+          base: { sha, ref, repo: { private: false, default_branch: "main" } },
+          stack: { id: 1, number: 3, size: 2, position: 2, base: { ref: "main", sha } },
+        };
+      });
+      const target = { owner: "acme", repo: "shop", number: 1 };
+      const source = readerDeclineSource(reader, target);
+      return authorMayDeclineBlocking(source, "acme/shop", 1, "dev");
+    };
+    expect(await check("parent")).toEqual({ allowed: false, reason: "other_base" });
+    // The stack's first pull request is based on the default branch itself.
+    expect(await check("main")).toEqual({ allowed: true });
   });
 });
 
