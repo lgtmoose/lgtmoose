@@ -454,6 +454,194 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       },
     );
 
+    describe("a run that only decides again, ending after the base change's review (NIC-2392)", () => {
+      const job: WorkflowJob = { ...JOB, ...decides, actor: "dev" };
+      const NOT_PASSING = { conclusion: "action_required", output: { title: "Stopped" } };
+
+      /** Run 2 still going while run 3 reviews the new base's diff and finds `found`. */
+      const overtaken = async (found: Finding[] = []) => {
+        const { h, runs, live } = await approved();
+        const older = await prepare(h.deps, job, exec(2), SETTINGS);
+        setBaseSha(main);
+        const newer = await run(h, 3, found, undefined, edited);
+        expect(runs).toMatchObject([
+          { conclusion: "success" },
+          { external_id: older.runId, status: "in_progress" },
+          { external_id: newer.prepared.runId, status: "completed" },
+        ]);
+        const end = async () => {
+          const posted = await post(h.deps, older.runId);
+          expect(posted).toMatchObject({ posted: false, stale: "base_changed" });
+        };
+        return { h, runs, live, older, newer, end };
+      };
+      /** What the commit shows, by each order GitHub may go by. */
+      const shown = (runs: LiveCheckRun[]) => ({
+        byId: runs.toSorted((a, b) => b.id - a.id)[0]?.conclusion,
+        byCompletion: runs.toSorted((a, b) =>
+          (b.completed_at ?? "").localeCompare(a.completed_at ?? ""),
+        )[0]?.conclusion,
+      });
+      const PULL = { owner: "acme", repo: "shop", pull: 7 };
+
+      it("shows the approval on its check run too, as completed then", async () => {
+        const { h, runs, end } = await overtaken();
+        const reviews = shadowRecords(h.objects, "review").length;
+        await end();
+        expect(runs[1]).toMatchObject({
+          conclusion: "success",
+          completed_at: runs[2]?.completed_at,
+        });
+        expect(shown(runs)).toEqual({ byId: "success", byCompletion: "success" });
+        expect(shadowRecords(h.objects, "review")).toHaveLength(reviews);
+      });
+
+      it("shows the newer request for changes", async () => {
+        const { runs, end } = await overtaken([onParent()]);
+        await end();
+        expect(runs[1]).toMatchObject({ conclusion: "failure" });
+        expect(shown(runs)).toEqual({ byId: "failure", byCompletion: "failure" });
+      });
+
+      it("never covers a request for changes that lands after it read the approval", async () => {
+        const { h, runs, live, end } = await overtaken();
+        const github = h.deps.github.bind(h.deps);
+        h.deps.github = async (id) => {
+          const real = await github(id);
+          return {
+            ...real,
+            poster: (runId, pull) => {
+              const poster = real.poster(runId, pull);
+              const close = poster.closeCheckRun.bind(poster);
+              return Object.assign(poster, {
+                closeCheckRun: async (...args: Parameters<typeof close>) => {
+                  // The list as it was before the other run's result, which lands before the write.
+                  const before = structuredClone(runs);
+                  await live.completeCheckRun(PULL, {
+                    headSha,
+                    conclusion: "failure",
+                    title: "Changes requested",
+                    summary: "",
+                    annotations: [],
+                    externalId: "later",
+                  });
+                  const later = runs.pop();
+                  expect(runs).toEqual(before);
+                  const done = await close(...args);
+                  if (later !== undefined) runs.push(later);
+                  return done;
+                },
+              });
+            },
+          };
+        };
+        await end();
+        expect(runs[1]).toMatchObject({ conclusion: "success" });
+        expect(shown(runs)).toEqual({ byId: "failure", byCompletion: "failure" });
+      });
+
+      it("doesn't pass once the base changed the diff again", async () => {
+        const { runs, end } = await overtaken();
+        // Neither the older run's base nor the newer one's.
+        setBaseSha(headSha);
+        await end();
+        expect(runs[1]).toMatchObject(NOT_PASSING);
+      });
+
+      it.each(["failed", "superseded"] as const)(
+        "doesn't pass when a later run there %s: it may have decided",
+        async (status) => {
+          const { h, runs, end } = await overtaken();
+          const { runId } = await prepare(h.deps, job, exec(4), SETTINGS);
+          if (status === "failed") await h.deps.runs.failRun(exec(4), "died");
+          else await h.deps.runs.supersedeRun(runId);
+          await end();
+          expect(runs[1]).toMatchObject(NOT_PASSING);
+        },
+      );
+
+      it("doesn't pass when the approval is out of date, as after a verify result", async () => {
+        const { h, runs, end } = await overtaken();
+        vi.spyOn(h.deps.runs, "decisionStale").mockResolvedValue(true);
+        await end();
+        expect(runs[1]).toMatchObject(NOT_PASSING);
+      });
+
+      it("doesn't pass when the approving run failed after it wrote its check run", async () => {
+        const { h, runs, newer, end } = await overtaken();
+        Object.assign(h.runs.runs.get(newer.prepared.runId) ?? {}, { status: "failed" });
+        await end();
+        expect(runs[1]).toMatchObject(NOT_PASSING);
+      });
+
+      it.each([
+        ["shows the approval on", false, "success"],
+        ["doesn't pass, once the head moved,", true, "action_required"],
+      ])("%s a base change's own run that was stopped", async (_name, moved, conclusion) => {
+        const setup: Setup = {};
+        const { h, runs } = await approved(setup);
+        setBaseSha(main);
+        const { runId } = await prepare(h.deps, edited, exec(2), SETTINGS);
+        await run(h, 3, [], undefined, edited);
+        if (moved) setup.head = "f".repeat(40);
+        await post(h.deps, runId, { running: async () => false });
+        expect(runs[1]).toMatchObject({ external_id: runId, status: "completed", conclusion });
+      });
+
+      it.each(["headReview", "decidedSince"] as const)(
+        "doesn't pass when %s can't be read",
+        async (read) => {
+          const { h, runs, end } = await overtaken();
+          vi.spyOn(h.deps.runs, read).mockRejectedValue(new Error("502"));
+          await end();
+          expect(runs[1]).toMatchObject(NOT_PASSING);
+        },
+      );
+    });
+
+    it("keeps an ordinary review's result when the base changes under it", async () => {
+      const { h, runs } = await approved();
+      setHeadSha(await commit({ "src/child.ts": "export const child = 2;\n" }, "a push"));
+      const prepared = await prepare(h.deps, JOB, exec(2), SETTINGS);
+      expect(prepared.batches).not.toHaveLength(0);
+      for (const { index } of prepared.batches) {
+        h.objects.set(
+          runKeys(prepared.runId).batchOutput(index),
+          JSON.stringify(output({ index, findings: [] })),
+        );
+      }
+      setBaseSha(headSha);
+      const posted = await post(h.deps, prepared.runId);
+      expect(posted).toMatchObject({ posted: true, event: "APPROVE" });
+      expect(posted).not.toHaveProperty("stale");
+      expect(latest(runs)).toMatchObject({ head_sha: headSha, conclusion: "success" });
+    });
+
+    it("isn't stale on a retry once its review is out, whatever the base did since", async () => {
+      const { h, runs, live } = await approved();
+      const found = finding({ path: "src/child.ts", line: 1, evidence: "child = 1" });
+      await run(h, 2, [found], undefined, { ...JOB, requested: "full_review", actor: "dev" });
+      expect(h.findings.rows).toHaveLength(1);
+      Object.assign(h.findings.rows[0] ?? {}, { status: "declined" });
+      const { runId } = await prepare(
+        h.deps,
+        { ...JOB, ...decides, actor: "dev" },
+        exec(3),
+        SETTINGS,
+      );
+      const complete = live.completeCheckRun.bind(live);
+      live.completeCheckRun = async () => Promise.reject(new Error("GitHub 502"));
+      await expect(post(h.deps, runId, offEcs("a1"))).rejects.toThrow("GitHub 502");
+      live.completeCheckRun = complete;
+      const reviews = shadowRecords(h.objects, "review").length;
+      setBaseSha(main);
+      const posted = await post(h.deps, runId, offEcs("a2"));
+      expect(posted).toMatchObject({ posted: true });
+      expect(posted).not.toHaveProperty("stale");
+      expect(shadowRecords(h.objects, "review")).toHaveLength(reviews);
+      expect(latest(runs)).toMatchObject({ status: "completed", conclusion: "success" });
+    });
+
     describe("the kept checklist and verification plan (NIC-2369)", () => {
       /** What run `n`'s planner and ticket checker write. */
       const planOf = (n: number) => ({
