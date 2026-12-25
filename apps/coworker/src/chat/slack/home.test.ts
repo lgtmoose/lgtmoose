@@ -34,6 +34,7 @@ describe("the App Home view (NIC-1887)", () => {
           { name: "acme", connected: true, connectUrl: "https://chat.example.com/connect?link=a" },
           { name: "a<b>", connected: false, connectUrl: "https://chat.example.com/connect?link=b" },
         ],
+        withoutTools: [],
       },
     });
     expect(view.type).toBe("home");
@@ -55,6 +56,17 @@ describe("the App Home view (NIC-1887)", () => {
       "https://chat.example.com/connect?link=a",
       "https://chat.example.com/connect?link=b",
     ]);
+  });
+
+  it("offers no sign-in to a source with no allowed tool (NIC-2458)", () => {
+    const view = homeView({
+      ...base,
+      sources: { kind: "listed", sources: [], withoutTools: ["acme"] },
+    });
+    expect(texts(view).at(-1)).toBe(
+      "*acme*: I can't read it yet, because an admin hasn't allowed any of its tools for me. If you signed in to it before, `/coworker disconnect acme` removes that.",
+    );
+    expect(JSON.stringify(view)).not.toContain("accessory");
   });
 
   it("says there's nothing to connect, or why the person can't, with no buttons", () => {

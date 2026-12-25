@@ -498,6 +498,13 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
       "auth" in source ? [[source.name, new URL(source.url)] as const] : [],
     ),
   );
+  // A source none of whose tools are allowed can't be read, so no one is asked to connect it
+  // (NIC-2458), and the model isn't told about it either (`composeWorker`).
+  const withoutTools = new Set(
+    [...customSources.keys()].filter(
+      (name) => !config.allowedTools.some((tool) => tool.startsWith(`${name}__`)),
+    ),
+  );
   const botUserId = readBotUserId(chatValue);
   if (botUserId !== undefined) logWrongBotUserId(botUserId);
   const canConnect =
@@ -520,6 +527,7 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
           botUserId,
           grantArn,
           customSources,
+          withoutTools,
           pool,
         })
       : undefined;
@@ -750,6 +758,7 @@ async function connectSettings(
     readonly botUserId: string;
     readonly grantArn: string;
     readonly customSources: ReadonlyMap<string, URL>;
+    readonly withoutTools: ReadonlySet<string>;
     readonly pool: ReturnType<typeof openDatabase>;
   },
 ): Promise<{
@@ -810,6 +819,7 @@ async function connectSettings(
     },
     connections: (origin) => ({
       sources: [...settings.customSources.keys()],
+      withoutTools: settings.withoutTools,
       async link(userId, source) {
         const found = await person(userId);
         if (!found.ok) return found;
@@ -838,6 +848,7 @@ async function connectSettings(
       if (!found.ok) return { kind: "refused", reply: found.reply };
       const sources = [];
       for (const name of settings.customSources.keys()) {
+        if (settings.withoutTools.has(name)) continue;
         const grant = await grants.get(found.personId, name);
         const target = { personId: found.personId, slackUserId: userId, source: name };
         sources.push({
@@ -846,7 +857,7 @@ async function connectSettings(
           connectUrl: connectLink(origin, key, target, deps.now()),
         });
       }
-      return { kind: "listed", sources };
+      return { kind: "listed", sources, withoutTools: [...settings.withoutTools] };
     },
     // A deactivated Slack account (NIC-1919): every sign-in it connected is deleted first, then
     // each that opens is revoked at its source, all at once, so the event is still acknowledged

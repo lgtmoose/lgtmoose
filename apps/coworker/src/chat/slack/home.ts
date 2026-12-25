@@ -4,12 +4,17 @@ import type { SlackCall } from "./web.js";
  * The custom sources on a person's App Home (NIC-1887):
  * - `none`: nothing to connect, because no custom source is set up or connecting isn't;
  * - `refused`: the person can't connect, with the reply a question would get (`connectingPerson`);
- * - `listed`: each custom source, whether this person is signed in to it, and their connect link.
+ * - `listed`: each custom source, whether this person is signed in to it, and their connect link;
+ *   `withoutTools` names those the coworker can't read, whoever signs in (NIC-2458).
  */
 export type HomeSources =
   | { readonly kind: "none" }
   | { readonly kind: "refused"; readonly reply: string }
-  | { readonly kind: "listed"; readonly sources: readonly HomeSource[] };
+  | {
+      readonly kind: "listed";
+      readonly sources: readonly HomeSource[];
+      readonly withoutTools: readonly string[];
+    };
 
 export interface HomeSource {
   readonly name: string;
@@ -81,15 +86,25 @@ export function homeView(content: HomeContent): Record<string, unknown> {
         },
       });
     }
-    blocks.push({
-      type: "context",
-      elements: [
-        {
-          type: "mrkdwn",
-          text: `A connect link works for ${String(content.linkMinutes)} minutes and only for you. Open this tab again for a new one.`,
-        },
-      ],
-    });
+    for (const source of sources.withoutTools) {
+      const name = escapeMrkdwn(source);
+      blocks.push(
+        section(
+          `*${name}*: I can't read it yet, because an admin hasn't allowed any of its tools for me. If you signed in to it before, \`/coworker disconnect ${name}\` removes that.`,
+        ),
+      );
+    }
+    if (sources.sources.length > 0) {
+      blocks.push({
+        type: "context",
+        elements: [
+          {
+            type: "mrkdwn",
+            text: `A connect link works for ${String(content.linkMinutes)} minutes and only for you. Open this tab again for a new one.`,
+          },
+        ],
+      });
+    }
   }
   return { type: "home", blocks };
 }
