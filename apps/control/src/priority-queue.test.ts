@@ -669,7 +669,7 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
         await setPaused("bob");
         await starts(job("base", { baseChanged: true, eventAt: "2026-12-11T15:00:02Z" }));
         expect(ran()).toEqual([`base-${prNumber}`]);
-        // Its run waits (`workflow.test.ts` has the run itself).
+        // Its run waits (`workflow-recheck-claims.test.ts` has it).
         const executionArn = deps.executions.arnOf(started[0]!.name);
         const run = await runs.startRun({
           installationId: 990,
