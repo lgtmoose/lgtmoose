@@ -175,7 +175,7 @@ async function removeEmail(deps: PeopleCommandDeps, email: string): Promise<bool
 
 /** What a removal leaves an admin able to do (NIC-2437). */
 const STILL_ADMIN_TEXT =
-  "they can still run admin commands, and add themselves back, until they are taken out of `coworker.admins` and that is deployed.";
+  "this leaves their admin rights as they were. To end those, take them out of `coworker.admins` and deploy that.";
 
 /** What a reply about `subject` ends with while they are an admin (NIC-2442), or nothing. */
 export function stillAdminText(admins: ReadonlySet<string>, subject: string): string {
