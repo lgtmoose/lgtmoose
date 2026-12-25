@@ -16,7 +16,7 @@
     "start": "node dist/index.js"
   },
   "dependencies": {
-    "@aws-sdk/client-kms": "^3.1179.0",
+    "@aws-sdk/client-kms": "^3.1195.0",
     "@lgtmoose/config": "workspace:*",
     "@lgtmoose/harness": "workspace:*",
     "@lgtmoose/pipeline": "workspace:*"
