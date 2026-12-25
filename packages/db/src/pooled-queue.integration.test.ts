@@ -949,6 +949,26 @@ describe.skipIf(adminUrl === undefined)(
         expect(await listed({ headSha: "a".repeat(40), since: now })).toEqual([]);
       });
 
+      it("keeps a review that only decides again when a verify result starts, not when one is queued (NIC-2354)", async () => {
+        const start = (job: Record<string, unknown>) =>
+          cancelQueuedReviewsForPr(db, {
+            tenantId: TENANT_2,
+            repo: "acme/app",
+            prNumber,
+            reason: "superseded",
+            keepStronger: { headSha, job },
+            now,
+          });
+        await enqueue("again", again);
+        expect(await start(verify)).toEqual([]);
+        await enqueue("verify", verify);
+        expect(await queued()).toEqual([["verify", "verify"]]);
+        // Another decision nobody asked for, or a base change, still takes an entry's place.
+        expect(await start(verify)).toHaveLength(1);
+        await enqueue("again", again);
+        expect(await start({ ...verify, baseChanged: true })).toHaveLength(1);
+      });
+
       it("cancels all but what does more for the head with keepStronger", async () => {
         const cancel = (head: string) =>
           cancelQueuedReviewsForPr(db, {
