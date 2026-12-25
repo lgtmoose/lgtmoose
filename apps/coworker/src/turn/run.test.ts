@@ -820,7 +820,7 @@ describe("runChatTurn", () => {
     expect(log.at(-1)).toEqual({ kind: "dm", to: "U1", texts: ["Done."] });
   });
 
-  it("answers by DM when reading who can see the thread takes over 15 seconds (NIC-2440)", async () => {
+  it("answers by DM when reading who can see the thread takes over 25 seconds (NIC-2440)", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       const { p, log } = poster();

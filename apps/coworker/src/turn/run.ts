@@ -786,9 +786,10 @@ function logFailure(stage: Stage, error: unknown): void {
 /**
  * How long the finished reply may wait for who can see the thread. In a very large channel the read
  * can take minutes while Slack is slow, and what is left of the worker's time after the turn's cap
- * is for posting the answer (NIC-2440).
+ * is for posting the answer (NIC-2440). A slow listing of the accounts may take `MAX_LIST_MS` and
+ * one request (25 seconds in all), and still answer.
  */
-export const AUDIENCE_MS = 15_000;
+export const AUDIENCE_MS = 25_000;
 
 class AudienceTimeoutError extends Error {
   override name = "AudienceTimeoutError";
