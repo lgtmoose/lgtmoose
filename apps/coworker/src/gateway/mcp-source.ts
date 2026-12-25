@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from "node:util";
+
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import {
   StreamableHTTPClientTransport,
@@ -68,8 +70,8 @@ export const MAX_TOOL_PAGES = 20;
  * A tool is read-only only when the server marks it `readOnlyHint: true` and not
  * `destructiveHint: true`; anything else, an unmarked tool included, is treated as a write, which
  * the gateway refuses. A call the server answers with `isError` throws, so the gateway reports it
- * as `tool-failed`. A result is the server's `structuredContent` when it sends one, else its
- * `content` blocks, as `{ content }`.
+ * as `tool-failed`. A result is the server's `structuredContent` when it sends only that, else its
+ * `content` blocks, as `{ content }`, with any `structuredContent` beside them (NIC-2397).
  *
  * A tool that doesn't fit MCP's schema is left out, and its name logged once, so it doesn't hide
  * the source's other tools (NIC-2240).
@@ -105,12 +107,52 @@ export function createMcpSource(config: McpSourceConfig): ToolSource {
       return withConnection(config, principal, async (connection) => {
         const result = await connection.callTool(tool, args);
         if (result.isError === true) throw new Error(`The tool ${tool} reported an error.`);
-        return result.structuredContent ?? { content: result.content ?? [] };
+        return readableResult(result);
       });
     },
 
     label: (principal, tool, result) => config.label(principal, tool, result),
   };
+}
+
+/**
+ * What the model can read of a result. MCP asks a server to repeat its structured content as JSON
+ * text, so that block is left out; other text, such as "only the first 50 are listed", is kept. The
+ * bytes of a picture or file are replaced by their size: as text they would crowd out the rest.
+ */
+function readableResult({ structuredContent, content = [] }: McpCallResult): unknown {
+  const blocks = content
+    .filter((block) => structuredContent === undefined || !repeats(block, structuredContent))
+    .map(withoutBytes);
+  if (structuredContent === undefined) return { content: blocks };
+  return blocks.length === 0 ? structuredContent : { structuredContent, content: blocks };
+}
+
+/** Whether a block is the structured content again, as JSON text. */
+function repeats(block: unknown, structuredContent: unknown): boolean {
+  if (!isRecord(block) || typeof block.text !== "string") return false;
+  try {
+    return isDeepStrictEqual(JSON.parse(block.text), structuredContent);
+  } catch {
+    return false;
+  }
+}
+
+/** The block with an image's or sound's `data`, or an embedded file's `blob`, as its size only. */
+function withoutBytes(block: unknown): unknown {
+  if (!isRecord(block)) return block;
+  if (typeof block.data === "string") return { ...block, data: sizeOf(block.data) };
+  const { resource } = block;
+  if (!isRecord(resource) || typeof resource.blob !== "string") return block;
+  return { ...block, resource: { ...resource, blob: sizeOf(resource.blob) } };
+}
+
+function sizeOf(base64: string): string {
+  return `[${String(Buffer.byteLength(base64, "base64"))} bytes, not shown]`;
+}
+
+function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === "object" && value !== null;
 }
 
 async function withConnection<T>(
@@ -153,6 +195,15 @@ const ListedToolSchema = ToolSchema.pick({
 const ListedPageSchema = z.object({
   tools: z.array(z.unknown()),
   nextCursor: z.string().optional(),
+});
+/**
+ * A call's result, its blocks unchecked: the SDK's `callTool` refuses the whole result for one block
+ * that doesn't fit, such as a link whose date has no time zone (NIC-2397).
+ */
+const CallResultSchema = z.object({
+  isError: z.boolean().optional(),
+  structuredContent: z.record(z.string(), z.unknown()).optional(),
+  content: z.array(z.unknown()).optional(),
 });
 const ToolNameSchema = z.object({ name: z.string().regex(/^[\w.-]{1,128}$/) });
 
@@ -223,11 +274,18 @@ export async function connectHttp(options: HttpConnectionOptions): Promise<McpCo
       return { tools, unreadable, nextCursor: page.nextCursor };
     },
     async callTool(name, args, meta) {
-      return (await client.callTool(
-        { name, arguments: { ...args }, ...(meta === undefined ? {} : { _meta: { ...meta } }) },
-        undefined,
+      return client.request(
+        {
+          method: "tools/call",
+          params: {
+            name,
+            arguments: { ...args },
+            ...(meta === undefined ? {} : { _meta: { ...meta } }),
+          },
+        },
+        CallResultSchema,
         request,
-      )) as McpCallResult;
+      );
     },
     async close() {
       // Ends the server's session (an HTTP DELETE) before the client aborts its requests. The

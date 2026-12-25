@@ -86,9 +86,12 @@ describe("an MCP tool source", () => {
     expect(await looping.listTools(principal)).toHaveLength(MAX_TOOL_PAGES);
   });
 
-  it("returns structured content, else the content blocks, and throws on an error result", async () => {
+  it("returns structured content alone when the text repeats it, else the blocks, and throws on an error", async () => {
     const results = [
-      { structuredContent: { id: "NIC-1" }, content: [{ type: "text", text: "ignored" }] },
+      {
+        structuredContent: { id: "NIC-1" },
+        content: [{ type: "text", text: '{ "id": "NIC-1" }' }],
+      },
       { content: [{ type: "text", text: "hello" }] },
       { isError: true, content: [{ type: "text", text: "boom" }] },
     ];
@@ -100,6 +103,33 @@ describe("an MCP tool source", () => {
     });
     await expect(source.call(principal, "t", {})).rejects.toThrow("reported an error");
     expect(opened).toEqual({ count: 3, closed: 3 });
+  });
+
+  it("keeps text beside structured content, and only the size of a picture or file (NIC-2397)", async () => {
+    const note = { type: "text", text: "Only the first 1 is listed." };
+    const results = [
+      { structuredContent: { orders: [1] }, content: [note] },
+      {
+        content: [
+          { type: "image", mimeType: "image/png", data: "AAAA" },
+          { type: "resource", resource: { uri: "file:///a.pdf", blob: "AAAAAAAA" } },
+          note,
+        ],
+      },
+    ];
+    const { connect } = fakeConnection({ callTool: async () => results.shift()! });
+    const source = createMcpSource({ name: "s", connect, label: () => [] });
+    expect(await source.call(principal, "t", {})).toEqual({
+      structuredContent: { orders: [1] },
+      content: [note],
+    });
+    expect(await source.call(principal, "t", {})).toEqual({
+      content: [
+        { type: "image", mimeType: "image/png", data: "[3 bytes, not shown]" },
+        { type: "resource", resource: { uri: "file:///a.pdf", blob: "[6 bytes, not shown]" } },
+        note,
+      ],
+    });
   });
 
   it("closes the connection when a call throws, and a failed close doesn't hide the result", async () => {
@@ -140,7 +170,13 @@ describe("connecting over Streamable HTTP", () => {
   /** Stateless by default; with a session id generator, one session at a time. */
   async function serve(
     sessionIds?: () => string,
-    { hangOnDelete = false, badOutputSchema = false, busyCalls = 0, oddTools = [] as never[] } = {},
+    {
+      hangOnDelete = false,
+      badOutputSchema = false,
+      busyCalls = 0,
+      oddTools = [] as never[],
+      oddResult = false,
+    } = {},
   ): Promise<{ url: URL; seen: { method: string; headers: IncomingHttpHeaders }[] }> {
     const seen: { method: string; headers: IncomingHttpHeaders }[] = [];
     let session: StreamableHTTPServerTransport | undefined;
@@ -178,6 +214,23 @@ describe("connecting over Streamable HTTP", () => {
             return { content: [{ type: "text", text: `issue ${id}` }] };
           },
         );
+        if (oddResult) {
+          // Written by hand: the SDK's server checks a result as its client does.
+          const call = body as { method?: string; id?: number } | undefined;
+          if (call?.method === "tools/call") {
+            const link = {
+              type: "resource_link",
+              uri: "https://x.test/1",
+              name: "one",
+              annotations: { lastModified: "2026-12-24T10:00:00" },
+            };
+            const result = { content: [link, { type: "text", text: "issue 1" }] };
+            res
+              .writeHead(200, { "content-type": "application/json" })
+              .end(JSON.stringify({ jsonrpc: "2.0", id: call.id, result }));
+            return;
+          }
+        }
         if (badOutputSchema) {
           // A second tool whose output schema refers to a definition it doesn't have.
           mcp.server.removeRequestHandler("tools/list");
@@ -379,6 +432,15 @@ describe("connecting over Streamable HTTP", () => {
         hanging.closeAllConnections();
       });
     }
+  });
+
+  it("reads a result with a block that doesn't fit MCP's schema (NIC-2397)", async () => {
+    const { url } = await serve(undefined, { oddResult: true });
+    const connection = await connectHttp({ url, headers: {}, timeoutMs: 5000 });
+    const result = await connection.callTool("get_issue", { id: "1" });
+    await connection.close();
+    expect(result.content).toHaveLength(2);
+    expect(result.content?.[1]).toEqual({ type: "text", text: "issue 1" });
   });
 
   it("gives up on ending the session after one request's time", async () => {
