@@ -546,7 +546,9 @@ interface PostProgress {
    * before it was kept.
    */
   owesDismissal?: boolean;
-  /** Dismissing our earlier approvals was tried, for a run that leaves it to a person (NIC-2000). */
+  /** Whether our approval of this commit goes (`withdrawsApproval`), saved with `decided`. */
+  withdrawsApproval?: boolean;
+  /** Dismissing our earlier approvals was tried, for a run whose decision calls for it (NIC-2000). */
   approvalsDismissed?: boolean;
   /**
    * What it decided, saved with its review: a retry goes by it, also once the PR's head has moved
@@ -595,6 +597,7 @@ const postProgressSchema = z.object({
   reviewId: z.number().int().positive().optional(),
   quiet: z.boolean().optional(),
   owesDismissal: z.boolean().optional(),
+  withdrawsApproval: z.boolean().optional(),
   approvalsDismissed: z.boolean().optional(),
   // Unreadable (another version's), it counts as missing: the check run then never passes.
   decided: decidedSchema.optional().catch(undefined),
@@ -2240,6 +2243,29 @@ export function clearsChangesRequested(decision: ReviewDecision): boolean {
 }
 
 /**
+ * Whether our approval of this same commit goes (NIC-2453): the decision is a comment, for
+ * something LGTMoose knows now that means it wouldn't approve. Not when the run only waits (a
+ * draft, a full review), didn't finish, or couldn't tell: an inconclusive check, or another
+ * reviewer's comment whose thread may be resolved. Nor for `gate.approve: false` alone, whose clean
+ * decision still passes. A request for changes replaces the approval on GitHub by itself.
+ */
+export function withdrawsApproval(
+  report: Pick<ReviewReport, "decision" | "openCounts" | "others" | "ticketGaps">,
+  checks: readonly Pick<SettledCheck, "effect" | "result">[] = [],
+  threadsUnread = false,
+): boolean {
+  const { decision, openCounts, others, ticketGaps } = report;
+  if (decision.outcome !== "comment") return false;
+  return (
+    decision.holds.includes("prompt_injection") ||
+    // Nothing blocks, so other reviewers' comments counted here are all should-fix ones.
+    openCounts.should_fix > (threadsUnread ? others : 0) ||
+    ticketGaps > 0 ||
+    checks.some(({ effect, result }) => effect === "should_fix" && result === "fail")
+  );
+}
+
+/**
  * The post step: reads the prepared review and every batch's output, finishes the review
  * (placement, duplicates, decision, summary) and posts it: one review, the check run, the
  * summary comment and the status label. In shadow mode the poster records instead.
@@ -2499,6 +2525,9 @@ async function postRun(
   let stillOpen: (EarlierFinding & { id: string })[] = [];
   // The named checks the decision settled (NIC-1241), recorded once it's posted.
   let settledChecks: SettledCheck[] | undefined;
+  // Whether an other reviewer's comment may be resolved after all: no thread was read, or its own
+  // is among those a partial read left out (NIC-2295).
+  let threadsUnread: "all" | "some" | undefined;
   // What a later decision at this head needs of a review of the code (NIC-2408).
   let kept: KeptReview | undefined;
   let finishWith:
@@ -2638,10 +2667,7 @@ async function postRun(
         ),
       ),
     });
-    // Whether one of them may be resolved after all: no thread was read, or its own is among those
-    // a partial read left out (NIC-2295).
     const readThreads = new Set((threads ?? []).map((thread) => thread.firstCommentId));
-    let threadsUnread: "all" | "some" | undefined;
     if (threads === undefined) {
       threadsUnread = "all";
     } else if (
@@ -3165,6 +3191,7 @@ async function postRun(
     }
   }
   const { decision } = report;
+  const withdraws = withdrawsApproval(report, settledChecks, threadsUnread !== undefined);
   // This run's review is out: what it said goes on the record, and its result on the commit's check
   // run, whatever has changed since: the PR's head moved (NIC-2099), or the threads read
   // differently (NIC-2294). Not its result when the fixes it counted weren't closed, just above:
@@ -3793,11 +3820,12 @@ async function postRun(
     });
   /**
    * Our earlier approvals, dismissed once this run's review leaves the approval to a person
-   * (NIC-2000). A quiet run goes by the PR's last review, which said the same. Best effort, as
+   * (NIC-2000), or only those of `commitId`, once it no longer approves that commit (NIC-2453).
+   * A quiet run goes by the PR's last review, which said the same. Best effort, as
    * `dismissStaleRequest`: a retry dismisses what's left. Not once a newer run approves: at the
    * same head, it may count on an approval from before.
    */
-  const dismissApprovals = () =>
+  const dismissApprovals = (commitId?: string) =>
     dismissing("our earlier approval", async () => {
       if (
         (await deps.runs.newerRunPosted(run)) &&
@@ -3806,11 +3834,12 @@ async function postRun(
         deps.log("our earlier approval left as it is: a newer run approves", { runId });
         return;
       }
-      const leftToPerson = quiet ? run.lastReviewId : progress.reviewId;
+      const supersededBy = quiet ? run.lastReviewId : progress.reviewId;
       const dismissed = await poster.dismissApprovals(
         pull,
-        leftToPerson,
+        supersededBy,
         !(progress.decided ?? decision).holds.includes("human_approval_required"),
+        commitId,
       );
       if (dismissed.length > 0) {
         deps.log("dismissed our earlier approval", { runId, reviews: dismissed });
@@ -3862,7 +3891,12 @@ async function postRun(
           ? coveringReviews(await headReviews(), report.complete)
           : [];
       const leavesToPerson = decision.holds.includes("human_approval_required");
-      for (const review of coverable) {
+      // Nor is a run that takes our approval of the head back, while one stands there (NIC-2453).
+      const overApproval =
+        withdraws &&
+        coverable.length > 0 &&
+        (await headReviews()).some((review) => review.state === "APPROVED");
+      for (const review of overApproval ? [] : coverable) {
         // Nor is a run that leaves the approval to a person by our approval of the head, standing
         // or dismissed (NIC-2000): its summary and label say LGTMoose approved.
         if (leavesToPerson && ["APPROVED", "DISMISSED"].includes(review.state)) continue;
@@ -3875,11 +3909,13 @@ async function postRun(
         deps.log("the PR's review already says this; not posting another", { runId });
         progress.quiet = true;
         progress.decided = decidedNow();
+        progress.withdrawsApproval = withdraws;
         if (decision.label !== undefined) progress.decisionLabel = decision.label;
       } else if (coveredBy === undefined) {
         // Saved with it, for a retry that finds the review by its marker.
         progress.owesDismissal = clearsChangesRequested(decision);
         progress.decided = decidedNow();
+        progress.withdrawsApproval = withdraws;
         await saveIntent(true);
         try {
           const review = await poster.submitReview(pull, pr.headSha, payload);
@@ -3939,12 +3975,14 @@ async function postRun(
     const said = progress.decided ?? decision;
     const outdatedApproval =
       manifest.diffChanged === true && said.outcome !== "approve" && said.outcome !== "skipped";
+    const everyApproval = said.holds.includes("human_approval_required") || outdatedApproval;
     if (
       progress.coveredBy === undefined &&
       progress.approvalsDismissed !== true &&
-      (said.holds.includes("human_approval_required") || outdatedApproval)
+      (everyApproval || (progress.withdrawsApproval ?? withdraws))
     ) {
-      await dismissApprovals();
+      // An approval of an earlier commit stays, except for the first two reasons.
+      await dismissApprovals(everyApproval ? undefined : pr.headSha);
       progress.approvalsDismissed = true;
       await save();
     }

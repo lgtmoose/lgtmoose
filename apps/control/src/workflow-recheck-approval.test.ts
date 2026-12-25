@@ -996,8 +996,9 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
                 h.addReview(commitId, markerIn(payload.body), state, false, mine);
                 return { ...(await submit(ref, commitId, payload)), id: mine };
               };
-              poster.dismissApprovals = async (_ref, supersededBy) => {
-                calls.push(`dismiss before ${supersededBy}`);
+              poster.dismissApprovals = async (_ref, supersededBy, _diffChanged, commitId) => {
+                const which = commitId === undefined ? "" : " on its commit";
+                calls.push(`dismiss before ${supersededBy}${which}`);
                 return github.dismiss();
               };
               return poster;
@@ -1090,13 +1091,13 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
         expect(calls).toEqual(["COMMENT 101", "dismiss before 101"]);
       });
 
-      it("leaves it for any other hold, an approval, or a run that's superseded", async () => {
+      it("leaves an earlier commit's for a should-fix finding, and any for a superseded run", async () => {
         await requirePerson(infraOnly);
         // A should-fix finding, on a PR that matches too.
         await touchInfra();
         const other = live();
         await run(other.h, 1, [finding({ severity: "should_fix" })]);
-        expect(other.calls).toEqual(["COMMENT 101"]);
+        expect(other.calls).toEqual(["COMMENT 101", "dismiss before 101 on its commit"]);
         // The head moves before the post.
         const setup: Setup = {};
         const moved = live(setup);

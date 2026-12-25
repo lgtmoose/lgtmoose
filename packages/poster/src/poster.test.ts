@@ -1243,6 +1243,23 @@ describe("GitHubPoster", () => {
       });
     });
 
+    it("dismisses only those of the commit it no longer approves (NIC-2453)", async () => {
+      const at = reviewsOf().map((review) => ({
+        ...review,
+        commit_id: review.id === 1 ? "old" : "head",
+        html_url: `https://github.com/r/${review.id}`,
+      }));
+      const { fake, p } = posterWith([
+        { status: 200, body: at },
+        { status: 200, body: {} },
+      ]);
+      expect(await p.dismissApprovals(PULL, 9, false, "head")).toEqual([7]);
+      expect(fake.calls[1]?.body).toMatchObject({
+        message:
+          "LGTMoose no longer approves this commit: its latest review (https://github.com/r/9) doesn't approve it.",
+      });
+    });
+
     it("sends nothing for approvals already dismissed, or a review that isn't listed", async () => {
       const gone = reviewsOf().map((review) =>
         review.id === 1 || review.id === 7 ? { ...review, state: "DISMISSED" } : review,
