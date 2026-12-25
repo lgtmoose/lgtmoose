@@ -314,7 +314,10 @@ export function drizzleLearningStore(
     },
     async nearest(ids, model, embedding, limit) {
       if (ids.length === 0 || limit <= 0) return [];
-      const distance = cosineDistance(learnings.embedding, [...embedding]);
+      // `+ 0` keeps the HNSW index (`learnings_embedding_idx`) out of this query. An index scan
+      // takes a fixed number of candidates from every tenant and repository, then filters, so it
+      // can miss learnings in `ids`. Ranking only the rows `ids` selects is exact.
+      const distance = sql`(${cosineDistance(learnings.embedding, [...embedding])}) + 0`;
       return withTenant(db, tenantId, async (tx) => {
         const rows = await tx
           .select({ id: learnings.id })
