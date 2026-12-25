@@ -111,9 +111,15 @@ describe("an MCP tool source", () => {
     const bytes = "QUJD".repeat(500);
     const shown = "[2000 characters of data, not shown]";
     const long = { type: "text", text: bytes };
+    const ids = { type: "list", data: "NIC-1001\n".repeat(200) };
+    const about = {
+      type: "resource_link",
+      description: `data: the orders, ${"and more ".repeat(200)}`,
+    };
+    const wrapped = `${"QUJD".repeat(19)}\n`.repeat(20);
     const json = { type: "json", data: JSON.stringify({ status: "open ".repeat(300) }) };
     const results: McpCallResult[] = [
-      { structuredContent: { orders: [1] }, content: [note] },
+      { structuredContent: { orders: [1] }, content: [about, note] },
       { structuredContent: null, isError: null, content: [note] },
       { structuredContent: [1], content: null },
       {
@@ -122,6 +128,8 @@ describe("an MCP tool source", () => {
           { type: "image", source: { data: bytes } },
           { type: "resource", resource: { uri: "file:///a.pdf", blob: bytes } },
           { type: "resource_link", icons: [{ src: `data:image/png;base64,${bytes}` }] },
+          { type: "file", data: wrapped },
+          ids,
           json,
           long,
         ],
@@ -131,7 +139,11 @@ describe("an MCP tool source", () => {
     const source = createMcpSource({ name: "s", connect, label: () => [] });
     const read = async () => JSON.stringify(await source.call(principal, "t", {}));
     expect(await read()).toBe(
-      JSON.stringify({ content: [note], structuredContent: { orders: [1] } }),
+      JSON.stringify({
+        content: [note],
+        structuredContent: { orders: [1] },
+        otherContent: [about],
+      }),
     );
     expect(await read()).toBe(JSON.stringify({ content: [note] }));
     expect(await read()).toBe("[1]");
@@ -141,6 +153,8 @@ describe("an MCP tool source", () => {
         { type: "image", source: { data: shown } },
         { type: "resource", resource: { uri: "file:///a.pdf", blob: shown } },
         { type: "resource_link", icons: [{ src: "[2022 characters of data, not shown]" }] },
+        { type: "file", data: `[${String(wrapped.length)} characters of data, not shown]` },
+        ids,
         json,
         long,
       ],

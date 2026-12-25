@@ -116,31 +116,42 @@ export function createMcpSource(config: McpSourceConfig): ToolSource {
 }
 
 /**
- * What the model can read of a result, its text first, since a long result is cut at the end. MCP
- * asks a server to repeat its structured content as JSON text, so that block is left out; other
- * text, such as "only the first 50 are listed", is kept.
+ * What the model can read of a result: its text, its structured content, then its other blocks, since
+ * a long result is cut at the end. MCP asks a server to repeat its structured content as JSON text,
+ * so that block is left out; other text, such as "only the first 50 are listed", is kept.
  */
 function readableResult({ structuredContent, content }: McpCallResult): unknown {
+  const blocks = (content ?? []).map(withoutBytes);
   const structured = structuredContent ?? undefined;
-  const blocks = (content ?? [])
-    .filter((block) => structured === undefined || !repeats(block, structured))
-    .map(withoutBytes);
   if (structured === undefined) return { content: blocks };
-  return blocks.length === 0 ? structured : { content: blocks, structuredContent: structured };
+  const text = blocks.filter((block) => isText(block) && !repeats(block, structured));
+  const others = blocks.filter((block) => !isText(block));
+  if (text.length + others.length === 0) return structured;
+  return {
+    ...(text.length > 0 && { content: text }),
+    structuredContent: structured,
+    ...(others.length > 0 && { otherContent: others }),
+  };
 }
 
-/** Whether a block is the structured content again, as JSON text. */
-function repeats(block: unknown, structured: unknown): boolean {
-  if (typeof block !== "object" || block === null || !("text" in block)) return false;
+function isText(block: unknown): block is { readonly text: unknown } {
+  return typeof block === "object" && block !== null && "text" in block;
+}
+
+/** Whether a text is the structured content again, as JSON. */
+function repeats({ text }: { readonly text: unknown }, structured: unknown): boolean {
   try {
-    return isDeepStrictEqual(JSON.parse(String(block.text)), structured);
+    return isDeepStrictEqual(JSON.parse(String(text)), structured);
   } catch {
     return false;
   }
 }
 
-/** A picture's or file's bytes, in base64 or as a `data:` address. A shorter one does no harm. */
-const BYTES = /^(?:data:.|[\w+/=\r\n-]*$)/;
+/**
+ * A picture's or file's bytes: a `data:` address, or base64, in one run or in the long lines it is
+ * wrapped to, so a list of ids isn't taken for it. A shorter one does no harm.
+ */
+const BYTES = /^(?:data:[\w.+/-]*(?:;[^,\s]*)?,|(?:[\w+/=-]{60,}\r?\n)*[\w+/=-]+\s*$)/;
 const MIN_BYTES_CHARS = 1000;
 
 /** The block with any bytes in it, wherever they are, replaced by a note: they'd crowd out the text. */
