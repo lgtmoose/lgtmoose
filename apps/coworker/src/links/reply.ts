@@ -105,7 +105,10 @@ export function buildReply(
         special(body, linkLabel, removedHosts),
       )
       .replace(SLACK_MENTION, (match, id: string, name: string | undefined) =>
-        keepMentions ? match : `\`@${(name?.trim() || id).replace(/[`<]/g, "")}\``,
+        keepMentions
+          ? match
+          : // A name that holds an address isn't one: it would show the address.
+            `\`@${((name?.includes("://") ? "" : name?.trim()) || id).replace(/[`<]/g, "")}\``,
       )
       .replace(SLACK_LINK, (match, url: string, linkLabel: string | undefined) => {
         const host = hostOf(url);
