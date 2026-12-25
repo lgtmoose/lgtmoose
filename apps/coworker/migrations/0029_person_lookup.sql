@@ -1,0 +1,2 @@
+CREATE INDEX "coworker_spend_user_id" ON "coworker_spend" USING btree ("user_id");--> statement-breakpoint
+CREATE INDEX "coworker_tool_audit_person_id" ON "coworker_tool_audit" USING btree ("person_id");

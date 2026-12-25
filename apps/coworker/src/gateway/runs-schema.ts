@@ -48,6 +48,10 @@ export const toolAudit = pgTable(
     outcome: text().notNull(),
     resultBytes: integer(),
   },
-  // Pruning deletes rows past the retention period (`pruneGatewayRecords`).
-  (table) => [index("coworker_tool_audit_at").on(table.at)],
+  (table) => [
+    // Pruning deletes rows past the retention period (`pruneGatewayRecords`).
+    index("coworker_tool_audit_at").on(table.at),
+    // An export or forget finds one person's calls (`createPersonData`, NIC-2441).
+    index("coworker_tool_audit_person_id").on(table.personId),
+  ],
 );
