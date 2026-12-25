@@ -258,13 +258,16 @@ export function createSpendBudget(pool: pg.Pool, options: SpendOptions) {
         throw new RangeError("costUsd must be a number of 0 or more");
       }
       return inTransaction(async (client) => {
-        const updated = await client.query<{ period: string }>(
+        const updated = await client.query<{ period: string; current: boolean }>(
           `update coworker_spend set cost_usd = $2, settled_at = now()
-           where id = $1 and cost_usd is null returning period`,
+           where id = $1 and cost_usd is null returning period,
+             period = to_char(clock_timestamp() at time zone 'UTC', 'YYYY-MM') as current`,
           [id, costUsd],
         );
-        const period = updated.rows[0]?.period;
-        if (period === undefined) return { alerts: [] };
+        const { period, current } = updated.rows[0] ?? {};
+        // An alert speaks of "this month", so a turn that ran past the month's end sends none. By
+        // the clock, not `now()`, which is when this began to wait for its turn.
+        if (period === undefined || current !== true) return { alerts: [] };
         const settled = await monthSpend(client, period, false);
         const reached = alertPercentsReached(settled, options.capUsd);
         if (reached.length === 0) return { alerts: [] };
