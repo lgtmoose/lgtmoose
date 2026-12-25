@@ -4,6 +4,7 @@ import type { Principal, RunToken, ToolDescriptor } from "../contracts/index.js"
 import {
   checkArguments,
   createGateway,
+  NotConnectedError,
   type AuditEntry,
   type GatewayConfig,
   type ToolSource,
@@ -77,6 +78,47 @@ describe("the tool gateway", () => {
     const { gateway } = setup();
     const names = (await gateway.listTools(token)).map((offered) => offered.name);
     expect(names).toEqual(["linear__get_issue"]);
+  });
+
+  it("tells the model to have the asker connect again when their sign-in stops working (NIC-2401)", async () => {
+    let connected = true;
+    const logs: string[] = [];
+    const crm: ToolSource = {
+      name: "crm",
+      listTools: async () => {
+        if (!connected) throw new NotConnectedError("crm");
+        return [tool("find")];
+      },
+      call: async () => {
+        connected = false;
+        throw new NotConnectedError("crm");
+      },
+      label: () => [],
+    };
+    const run = { ...token, allowedTools: ["crm__find"] };
+    const gateway = createGateway({
+      sources: [crm],
+      runs: { get: async () => run },
+      audit: { record: async () => undefined },
+      excluded: [],
+      now: () => NOW,
+      log: (message) => logs.push(message),
+    });
+    // The first call hears of it from the source, the second before anything is sent.
+    for (let i = 0; i < 2; i += 1) {
+      expect(await gateway.call(run, { name: "crm__find", args: {} })).toEqual({
+        ok: false,
+        error: {
+          code: "tool-failed",
+          message:
+            "The tool crm__find failed: the asker's sign-in to `crm` is missing or no longer works. Tell them to run `/coworker connect crm`.",
+        },
+      });
+    }
+    // It isn't a source that couldn't be reached: the turn's note names what isn't connected.
+    expect(await gateway.listTools(run)).toEqual([]);
+    expect(gateway.unanswered(run)).toEqual([]);
+    expect(logs).toEqual([]);
   });
 
   it("still offers other sources' tools when one source fails to list", async () => {

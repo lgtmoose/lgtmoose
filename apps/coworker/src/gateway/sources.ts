@@ -129,8 +129,8 @@ export class NotConnectedError extends Error {
 
 /**
  * Custom MCP sources, each read with the asker's own grant, looked up at every call (NIC-1871).
- * There is no shared credential: a person who hasn't connected a source is offered none of its
- * tools, and a call for them fails before anything reaches the server. A grant is never sent for
+ * There is no shared credential: for a person who hasn't connected a source, listing its tools and
+ * calling one throw `NotConnectedError` before anything reaches the server. A grant is never sent for
  * anyone but its own person. Results are labelled for the asker alone (`askerOnly`).
  *
  * Refreshing is the lookup's job (`freshGrants`): a grant it can't refresh comes back missing, so
@@ -147,15 +147,21 @@ export function personalSources(
   return configs.map((config) => {
     if (names.has(config.name)) throw new Error(`The source ${config.name} is configured twice.`);
     names.add(config.name);
-    const mcp = createMcpSource({
+    return createMcpSource({
       name: config.name,
       connect: async (principal) => {
         const grant = await grants.get(principal.personId, config.name);
         if (grant === undefined) throw new NotConnectedError(config.name);
         // A 401, when connecting or on any request after, means the source refused this sign-in.
-        const refused = (error: unknown): never => {
+        const refused = async (error: unknown): Promise<never> => {
           if (!isUnauthorized(error)) throw error;
           grants.refused?.(principal.personId, config.name, grant.accessToken);
+          // Refreshed or connected again since: only this call's token is out of date. When that
+          // can't be read, the 401 stands.
+          const held = await grants
+            .get(principal.personId, config.name)
+            .catch((): undefined => undefined);
+          if (held !== undefined && held.accessToken !== grant.accessToken) throw error;
           console.warn(
             "coworker: a custom source refused a person's sign-in; they must connect again",
             {
@@ -182,16 +188,5 @@ export function personalSources(
       },
       label: askerOnly(config.name),
     });
-    return {
-      ...mcp,
-      async listTools(principal) {
-        try {
-          return await mcp.listTools(principal);
-        } catch (error) {
-          if (error instanceof NotConnectedError) return [];
-          throw error;
-        }
-      },
-    };
   });
 }

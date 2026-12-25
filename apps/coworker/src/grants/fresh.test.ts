@@ -364,7 +364,7 @@ describe("a grant with no refresh token (NIC-1879)", () => {
       personId: "p-ana",
       chat: { platform: "slack", workspaceId: "T1", userId: "U-ana" },
     };
-    await expect(crm?.listTools(ana)).resolves.toEqual([]);
+    await expect(crm?.listTools(ana)).rejects.toMatchObject({ name: "NotConnectedError" });
     await expect(crm?.call(ana, "find", {})).rejects.toMatchObject({ name: "NotConnectedError" });
     expect(connections).toEqual([]);
   });
