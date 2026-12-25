@@ -148,20 +148,25 @@ function repeats({ text }: { readonly text: unknown }, structured: unknown): boo
   }
 }
 
-/**
- * A picture's or file's bytes: a `data:` address, or base64, in one run or in the long lines it is
- * wrapped to, so a list of ids isn't taken for it. A shorter one does no harm.
- */
-const BYTES = /^(?:data:[\w.+/-]*(?:;[^,\s]*)?,|(?:[\w+/=-]{60,}\r?\n)*[\w+/=-]+\s*$)/;
+/** Bytes shorter than this do no harm. */
 const MIN_BYTES_CHARS = 1000;
+
+/**
+ * Whether a string is a picture's or file's bytes: a `data:` address, or base64, in one run or in the
+ * long lines it is wrapped to, so a list of ids isn't taken for it. No pattern here can backtrack
+ * over the whole string, which may be many megabytes.
+ */
+function isBytes(value: string): boolean {
+  if (value.length < MIN_BYTES_CHARS) return false;
+  if (/^data:[\w.+/-]*(?:;[^,\s]*)?,/.test(value.slice(0, MIN_BYTES_CHARS))) return true;
+  const firstLine = value.search(/[\r\n]/);
+  return (firstLine === -1 || firstLine >= 60) && !/[^\w+/=\r\n-]/.test(value);
+}
 
 /** The block with any bytes in it, wherever they are, replaced by a note: they'd crowd out the text. */
 function withoutBytes(block: unknown): unknown {
   return JSON.parse(JSON.stringify(block), (key, value: unknown) =>
-    key !== "text" &&
-    typeof value === "string" &&
-    value.length >= MIN_BYTES_CHARS &&
-    BYTES.test(value)
+    key !== "text" && typeof value === "string" && isBytes(value)
       ? `[${String(value.length)} characters of data, not shown]`
       : value,
   );

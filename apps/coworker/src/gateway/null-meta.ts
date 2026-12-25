@@ -16,7 +16,7 @@ export function withoutNullMeta(fetchFn: typeof fetch): typeof fetch {
     const lines = new TransformStream<string, string>({
       transform(chunk, controller) {
         // Only the new part is searched, so a long line that comes in many parts stays quick.
-        const end = chunk.lastIndexOf("\n") + 1;
+        const end = Math.max(chunk.lastIndexOf("\n"), chunk.lastIndexOf("\r")) + 1;
         if (end === 0) {
           rest += chunk;
           return;

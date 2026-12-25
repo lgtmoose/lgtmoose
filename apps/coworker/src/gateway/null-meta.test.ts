@@ -44,8 +44,13 @@ describe("withoutNullMeta (NIC-2397)", () => {
     const headers = { "content-type": "text/event-stream" };
     const wrapped = withoutNullMeta(async () => new Response(body, { headers }));
     const reader = (await wrapped("https://x.test/mcp")).body!.getReader();
-    send('data: {"_meta":null}\n\n');
-    expect(new TextDecoder().decode((await reader.read()).value)).toBe('data: {"_meta":{}}\n\n');
+    // An event stream's lines may end in either.
+    for (const end of ["\n", "\r"]) {
+      send(`data: {"_meta":null}${end}${end}`);
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe(
+        `data: {"_meta":{}}${end}${end}`,
+      );
+    }
     await reader.cancel();
   });
 });

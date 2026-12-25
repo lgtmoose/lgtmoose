@@ -161,6 +161,17 @@ describe("an MCP tool source", () => {
     });
   });
 
+  it("leaves out the bytes of a very large picture (NIC-2397)", async () => {
+    const data = "QUJD".repeat(2_500_000);
+    const { connect } = fakeConnection({
+      callTool: async () => ({ content: [{ type: "image", data }] }),
+    });
+    const source = createMcpSource({ name: "s", connect, label: () => [] });
+    expect(await source.call(principal, "t", {})).toEqual({
+      content: [{ type: "image", data: "[10000000 characters of data, not shown]" }],
+    });
+  });
+
   it("closes the connection when a call throws, and a failed close doesn't hide the result", async () => {
     const { connect, opened } = fakeConnection({
       callTool: async () => {
