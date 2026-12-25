@@ -48,8 +48,9 @@ interface SlackMessage {
  * - What the coworker itself posted after the asker's message goes just before it (NIC-2258): the
  *   turn may have waited for a colleague's, whose answer that is. It stops at the next question someone else asked it. Not for a `retry`. Everything
  *   other people wrote after the asker is left out.
- * - A message of the coworker's own that is still being written, before the question or after it, is
- *   left out (NIC-2415).
+ * - A message of the coworker's own that is still being written is left out after the question. One
+ *   from before it is left out when a whole message of the coworker's own follows (NIC-2415), and
+ *   else kept, since the question may be about it.
  * - The coworker's own messages are the assistant's; everyone else's are the user's, each line
  *   starting with who wrote it (`<@U123>:`), so the model can tell people apart. Other apps'
  *   messages are left out, and so are joins, leaves and other system messages.
@@ -136,10 +137,15 @@ export function createSlackThreadReader(
           : undefined;
 
       // The asker's message is always a user turn, whatever its subtype (a file, a `/me`).
-      const spoken = [...upTo.slice(0, -1), ...meanwhile, last].flatMap((message) => {
+      const read = [...upTo.slice(0, -1), ...meanwhile, last];
+      const answered = read.findLastIndex(
+        (message) => message.user === options.botUserId && !isBeingWritten(message),
+      );
+      const spoken = read.flatMap((message, i) => {
         if (start !== undefined && message === root) return [];
-        // Before the question, it may be one that was replaced and couldn't be deleted (NIC-2415).
-        if (message.user === options.botUserId && isBeingWritten(message)) return [];
+        // A whole answer after it: this one was replaced and couldn't be deleted (NIC-2415).
+        if (i < answered && message.user === options.botUserId && isBeingWritten(message))
+          return [];
         const side = message === last ? ("user" as const) : sideOf(message, options.botUserId);
         return side === undefined ? [] : [{ message, side }];
       });
@@ -212,7 +218,7 @@ function postedSince(
   for (const message of messages) {
     if (typeof message.ts !== "string" || compareTs(message.ts, String(asked.ts)) <= 0) continue;
     if (message.user === botUserId) {
-      posted.push(message);
+      if (!isBeingWritten(message)) posted.push(message);
     } else if (
       message.user !== asked.user &&
       typeof message.text === "string" &&

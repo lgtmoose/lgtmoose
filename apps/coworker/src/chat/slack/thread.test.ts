@@ -403,20 +403,21 @@ describe("createSlackThreadReader", () => {
 
   it("leaves out a half-written message from before the question (NIC-2415)", async () => {
     const stop = { type: "actions", elements: [{ type: "button", action_id: "coworker_stop" }] };
-    const { read } = reader([
-      {
-        messages: [
-          { ts: "100.000100", user: "U1", text: "refunds?" },
-          { ts: "100.000200", user: "UBOT", text: "There are 3 fail", blocks: [stop] },
-          { ts: "100.000300", user: "UBOT", text: "There are 5." },
-          { ts: "100.000500", user: "U1", text: "whose?" },
-        ],
-      },
-    ]);
-    await expect(read.read(job)).resolves.toEqual([
-      { role: "user", content: "<@U1>: refunds?" },
-      { role: "assistant", content: "There are 5." },
-      { role: "user", content: "<@U1>: whose?" },
+    const refunds = { ts: "100.000100", user: "U1", text: "refunds?" };
+    const half = { ts: "100.000200", user: "UBOT", text: "There are 3 fail", blocks: [stop] };
+    const whole = { ts: "100.000300", user: "UBOT", text: "There are 5." };
+    const whose = { ts: "100.000500", user: "U1", text: "whose?" };
+    const answerTo = async (...messages: object[]) =>
+      (await reader([{ messages }]).read.read(job)).map(({ content }) => content);
+    const asked = ["<@U1>: refunds?", "There are 5.", "<@U1>: whose?"];
+    expect(await answerTo(refunds, half, whole, whose)).toEqual(asked);
+    // The whole answer may come after the question.
+    expect(await answerTo(refunds, half, whose, { ...whole, ts: "100.000600" })).toEqual(asked);
+    // With no whole answer yet, the question may be about this one.
+    expect(await answerTo(refunds, half, whose)).toEqual([
+      "<@U1>: refunds?",
+      "There are 3 fail",
+      "<@U1>: whose?",
     ]);
   });
 
