@@ -10425,10 +10425,22 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       // The failing check is overridden: the head is approved.
       await checks.saveOverride("acme/shop", 7, { ...CHECK, login: "lead" }, [CHECK, SECOND]);
       expect((await checked(h, 1)).posted).toMatchObject({ event: "APPROVE" });
-      // The head's kept result has expired with the bucket's objects, so a claims-only run (an
-      // override's, say) asks the checks again, and that batch fails.
+      // The head's kept result has expired with the bucket's objects: the last decision's stand, so
+      // a claims-only run asks nothing and leaves the approval alone (NIC-2408).
       h.objects.delete(headKeys("acme/shop", 7, headSha).namedChecks);
-      const again = await checked(h, 2, claimsOnlyJob, false);
+      const expired = await checked(h, 2, claimsOnlyJob, false);
+      expect(h.runs.runs.get(expired.prepared.runId)).toMatchObject({
+        turnedAway: "nothing_to_recheck",
+      });
+      // The overridden check was inconclusive there: both are asked again, and that batch fails.
+      await checks.recordDecision(
+        "acme/shop",
+        7,
+        (await checks.decided("acme/shop", 7)).map((row) =>
+          row.name === CHECK.name ? { ...row, result: "inconclusive" as const } : row,
+        ),
+      );
+      const again = await checked(h, 3, claimsOnlyJob, false);
       expect(again.manifest?.checks?.index).toBeDefined();
       expect(again.posted).toMatchObject({ event: "APPROVE" });
     });
@@ -10930,14 +10942,15 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
         },
       ],
     ];
+    // The same answer with every file there, all of them gone, and only the batches' outputs gone.
     describe.each(jobs)("for %s", (_, job) => {
-      it.each(cases)("decides the same with the files there or gone: %s", async (_name, of) => {
-        for (const expired of ["none", "all", "outputs"] as const) {
+      describe.each(["none", "all", "outputs"] as const)("with files expired: %s", (expired) => {
+        it.each(cases)("decides the same after %s", async (_name, of) => {
           const again = await decideAgain(job, of, expired);
-          expect(again.posted, expired).toMatchObject(of.expected);
-          expect(again.conclusion, expired).toBe(of.conclusion);
-          expect(again.label, expired).toBe(of.label);
-        }
+          expect(again.posted).toMatchObject(of.expected);
+          expect(again.conclusion).toBe(of.conclusion);
+          expect(again.label).toBe(of.label);
+        });
       });
     });
 
