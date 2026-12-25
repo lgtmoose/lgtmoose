@@ -81,6 +81,7 @@ export interface FakeCheckRun {
   status: string;
   conclusion: string | null;
   completed_at?: string | undefined;
+  html_url?: string;
   check_suite?: { id: number };
   output: { title?: string; summary?: string; text?: string; annotations_count: number };
 }

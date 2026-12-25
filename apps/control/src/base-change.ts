@@ -9,7 +9,7 @@ import { readManifest } from "./prepare.js";
  * result never stands on a guess.
  */
 export async function sameDiff(
-  deps: Pick<ControlDeps, "store" | "log">,
+  deps: Pick<ControlDeps, "log"> & { store: Pick<ControlDeps["store"], "getText"> },
   reader: Pick<PullReader, "mergeBase">,
   target: PullTarget,
   earlier: HeadRun,
@@ -35,7 +35,7 @@ export async function sameDiff(
 
 /** The base of a run from before `review_runs.base_sha`, while its manifest is kept. */
 async function baseInManifest(
-  deps: Pick<ControlDeps, "store">,
+  deps: { store: Pick<ControlDeps["store"], "getText"> },
   runId: string,
 ): Promise<string | undefined> {
   const text = await deps.store.getText(runKeys(runId).prepared);

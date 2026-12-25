@@ -3,6 +3,7 @@ import type { CheckConclusion } from "@lgtmoose/core";
 import { runKeys, type PullReader } from "@lgtmoose/pipeline";
 import type { Poster, PullRef } from "@lgtmoose/poster";
 import { z } from "zod";
+import { sameDiff } from "./base-change.js";
 import type { ControlDeps, EndedRun, RunStore } from "./ports.js";
 
 /**
@@ -192,6 +193,57 @@ async function uncompared(
   return baseChanged ? true : "unknown";
 }
 
+type EndDeps = Pick<ControlDeps, "log"> & {
+  store: Pick<ControlDeps["store"], "getText">;
+  runs: Pick<RunStore, "headLeftByQueue"> &
+    Partial<Pick<RunStore, "getRun" | "headReview" | "decidedSince" | "decisionStale">>;
+  github(installationId: number): Promise<{
+    reader?: Pick<PullReader, "pull" | "fileAt" | "mergeBase">;
+    poster(runId: string, pull: PullRef): Pick<Poster, "closeCheckRun">;
+  }>;
+};
+
+/**
+ * The head's last posted review, when its decision still stands (NIC-2392): the commit is the PR's
+ * head, the PR's diff is the one it read, no later run there decided or may have (`decidedSince`),
+ * and nothing it counted changed since (`decisionStale`). The poster shows its result only if its
+ * check run is also the newest one with a result, and passes. A read that fails says no.
+ */
+async function standingReview(
+  deps: EndDeps,
+  reader: Pick<PullReader, "pull" | "mergeBase"> | undefined,
+  runId: string,
+  pull: PullRef,
+  headSha: string,
+): Promise<string | undefined> {
+  const { runs } = deps;
+  if (reader === undefined || runs.decidedSince === undefined) return undefined;
+  try {
+    const run = await runs.getRun?.(runId);
+    if (run === undefined) return undefined;
+    const review = await runs.headReview?.(run.pullRequestId, headSha);
+    if (review === undefined) return undefined;
+    const target = { owner: pull.owner, repo: pull.repo, number: pull.pull };
+    const pr = await reader.pull(target);
+    if (pr.headSha !== headSha || !(await sameDiff(deps, reader, target, review, pr))) {
+      return undefined;
+    }
+    if (
+      (await runs.decidedSince(run.pullRequestId, headSha, review.runId, runId)) ||
+      (await runs.decisionStale?.(run.pullRequestId, headSha, false)) === true
+    ) {
+      return undefined;
+    }
+    return review.runId;
+  } catch (error) {
+    deps.log("newer review not read: its approval isn't shown", {
+      runId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return undefined;
+  }
+}
+
 /** For the queue's check run in a repo that turned the check run off: its reviews may be done. */
 const CHECK_OFF = {
   title: "Check run off",
@@ -205,9 +257,11 @@ const CHECK_OFF = {
  * writing its decision. It shows the head's earlier result again when there is one (see
  * `Poster.closeCheckRun`); otherwise a result that doesn't pass a required check, whether or not
  * the PR's head moved on. A passing result isn't shown again once the PR's diff changed since with
- * its base (NIC-2363), nor may it be on the queue's check run (`uncompared`). A failed run whose review is out (`posted`), stopped or not, never shows
- * the earlier result: its own, or one that doesn't pass when its own isn't known (NIC-2106), unless
- * a newer run has decided the head since: then that run's (NIC-2108). The queue's check run, when
+ * its base (NIC-2363), nor may it be on the queue's check run (`uncompared`), unless it's a newer
+ * review's of the diff as it is now (`standingReview`). A failed run whose review is out
+ * (`posted`), stopped or not, never shows the earlier result: its own, or one that doesn't pass
+ * when its own isn't known (NIC-2106), unless a newer run has decided the head since: then that
+ * run's (NIC-2108). The queue's check run, when
  * no run took it over, is closed with it once no other review of the head is queued or running
  * (NIC-1758): so call this after the run's status says it ended. `baseChanged`: the diff changed
  * after the run compared it, so no earlier pass is shown. Nothing for a run with neither.
@@ -215,14 +269,7 @@ const CHECK_OFF = {
  * whether it went through, for a caller that tries again.
  */
 export async function endCheckRun(
-  deps: Pick<ControlDeps, "log"> & {
-    store: Pick<ControlDeps["store"], "getText">;
-    runs: Pick<RunStore, "headLeftByQueue">;
-    github(installationId: number): Promise<{
-      reader?: Pick<PullReader, "pull" | "fileAt">;
-      poster(runId: string, pull: PullRef): Pick<Poster, "closeCheckRun">;
-    }>;
-  },
+  deps: EndDeps,
   ended: EndedRun,
   end: CheckRunEnd,
   posted?: PostedResult,
@@ -257,6 +304,11 @@ export async function endCheckRun(
     const gate = text === undefined ? await checkRunGate(github.reader, pull) : undefined;
     const conclusion: CheckConclusion =
       gate === undefined || gate === "required" ? started.standIn : "neutral";
+    // Not for a run whose own review is out: it shows its own result, as before.
+    const newerApproval =
+      diffChanged === undefined || text === undefined || posted !== undefined
+        ? undefined
+        : await standingReview(deps, github.reader, runId, pull, started.headSha);
     await github.poster(runId, pull).closeCheckRun(pull, {
       headSha: started.headSha,
       externalId: "runId" in ended ? runId : undefined,
@@ -274,6 +326,7 @@ export async function endCheckRun(
             note: "A newer run on this commit decided after this run posted its review. This is the newer run's result.",
           }),
       ...(diffChanged === undefined ? {} : { diffChanged }),
+      ...(newerApproval === undefined ? {} : { newerApproval }),
       queued: left !== undefined,
     });
     return true;

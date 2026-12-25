@@ -628,6 +628,71 @@ describe("GitHubPoster", () => {
       },
     );
 
+    describe("an older run whose base changed the diff, with a newer result there (NIC-2392)", () => {
+      const at = "2026-12-02T00:00:00Z";
+      const newer = {
+        ...decided,
+        externalId: "run-2",
+        conclusion: "success" as const,
+        title: "OK",
+      };
+      /** Run 1 still going, and run 2's result on the commit, completed at `at`. */
+      const both = async (conclusion: "success" | "neutral" | "failure" = "success") => {
+        const { api, poster: p } = live();
+        await p.startCheckRun(PULL, start);
+        await p.completeCheckRun(PULL, { ...newer, conclusion });
+        Object.assign(api.runs[1] ?? {}, { completed_at: at, html_url: "https://gh.test/runs/2" });
+        return { api, p };
+      };
+      const stale = { ...close, title: "Stopped", diffChanged: true as const };
+
+      it("shows the newer approval, with its time and a link, as no decision of its own", async () => {
+        const { api, p } = await both();
+        await p.closeCheckRun(PULL, { ...stale, newerApproval: "run-2" });
+        expect(api.runs[0]).toMatchObject({
+          status: "completed",
+          conclusion: "success",
+          completed_at: at,
+          output: { title: "OK" },
+        });
+        expect(api.runs[0]?.output.text).toContain("(https://gh.test/runs/2)");
+        expect(await p.checkRunsOn(PULL, sha)).toMatchObject([{ externalId: "run-2" }]);
+      });
+
+      it.each([
+        ["no approval is known to stand", "success", at, undefined],
+        ["another run's approval stands", "success", at, "run-0"],
+        ["its completion time isn't known", "success", undefined, "run-2"],
+        ["it's no approval", "neutral", at, "run-2"],
+      ] as const)("doesn't pass when %s", async (_name, conclusion, time, newerApproval) => {
+        const { api, p } = await both(conclusion);
+        Object.assign(api.runs[1] ?? {}, { completed_at: time });
+        await p.closeCheckRun(PULL, {
+          ...stale,
+          ...(newerApproval === undefined ? {} : { newerApproval }),
+        });
+        expect(api.runs[0]).toMatchObject({
+          conclusion: "action_required",
+          output: { title: "Stopped" },
+        });
+      });
+
+      it("shows a newer request for changes with its time, whatever is said to stand", async () => {
+        const { api, p } = await both("failure");
+        await p.closeCheckRun(PULL, stale);
+        expect(api.runs[0]).toMatchObject({ conclusion: "failure", completed_at: at });
+      });
+
+      it("never passes an older check run with an approval from before it", async () => {
+        const { api, poster: p } = live();
+        await p.completeCheckRun(PULL, { ...newer, externalId: "run-0" });
+        Object.assign(api.runs[0] ?? {}, { completed_at: at });
+        await p.startCheckRun(PULL, start);
+        await p.closeCheckRun(PULL, { ...stale, newerApproval: "run-0" });
+        expect(api.runs[1]).toMatchObject({ conclusion: "action_required" });
+      });
+    });
+
     it("leaves a completed run as it is when started again", async () => {
       const { api, poster: p } = live();
       await p.startCheckRun(PULL, start);

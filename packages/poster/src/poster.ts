@@ -64,9 +64,10 @@ export interface Poster {
    * without writing its decision. It shows the result of our newest other completed check run on
    * the head again, with the note, so a run that decided nothing never changes what the head's
    * check says; on a head with none, or with `posted`, the input's conclusion. Nothing when the run's
-   * check run isn't in progress (never started, or already completed). With `queued`, the queue's
-   * check run on the head is completed the same way when it's still open, whether or not the run
-   * had one.
+   * check run isn't in progress (never started, or already completed). A newer check run's result
+   * is shown with its completion time, so this one never completes after a result that came since
+   * (NIC-2392). With `queued`, the queue's check run on the head is completed the same way when
+   * it's still open, whether or not the run had one.
    */
   closeCheckRun(pull: PullRef, input: CloseCheckRunInput): Promise<number | undefined>;
   /**
@@ -209,6 +210,7 @@ interface ListedCheckRun {
   status?: string | null;
   conclusion?: string | null;
   completed_at?: string | null;
+  html_url?: string | null;
   check_suite?: { id?: number } | null;
   /** The App that created it. */
   app?: { id?: number } | null;
@@ -238,6 +240,15 @@ const WRITABLE: ReadonlySet<string> = new Set([
   "skipped",
   "timed_out",
 ]);
+
+/** Under a newer check run's result on an older one: whose it is, and where. */
+function newerNote(newer: ListedCheckRun): string {
+  const result =
+    typeof newer.html_url === "string"
+      ? `[the newer run's result](${newer.html_url})`
+      : "the newer run's result";
+  return `A newer run on this commit wrote its result before this one ended. This is ${result}.`;
+}
 
 type RepoRef = Pick<PullRef, "owner" | "repo">;
 
@@ -609,38 +620,51 @@ export class GitHubPoster implements Poster {
       )
       .sort((a, b) => b.id - a.id)[0];
     const passes = newest?.conclusion === "success" || newest?.conclusion === "neutral";
-    const earlier = input.diffChanged !== undefined && passes ? undefined : newest;
     // A pass kept back for a changed diff is kept back by later closes too: this result is the one
     // they show again. When it isn't known, a later run that finds the diff the same shows the pass.
     const keptBack = input.diffChanged === true && passes;
     const marker =
       input.posted === true || keptBack ? CLOSED_AS_POSTED_MARKER : CLOSED_CHECK_MARKER;
-    const fields =
-      earlier === undefined
-        ? {
-            status: "completed",
-            conclusion: input.conclusion,
-            output: checkOutput({ ...input, text: marker }, []),
-          }
-        : {
-            status: "completed",
-            conclusion: earlier.conclusion,
-            output: checkOutput(
-              {
-                title: earlier.output?.title ?? input.title,
-                summary: earlier.output?.summary ?? input.summary,
-                text: `${input.note}\n\n${CLOSED_CHECK_MARKER}`,
-              },
-              [],
-            ),
-          };
+    const fieldsFor = (run: ListedCheckRun) => {
+      const newer = newest !== undefined && newest.id > run.id ? newest : undefined;
+      // GitHub doesn't document whether the newest of a commit's check runs counts, or the last
+      // completed. With the newer one's time, this copy outranks no result written after `runs`
+      // was read, either way. Without that time, a pass that needs `newerApproval` isn't shown.
+      const completedAt = newer?.completed_at ?? undefined;
+      const stands =
+        newer?.conclusion === "success" &&
+        newer.external_id === input.newerApproval &&
+        completedAt !== undefined;
+      const shown = input.diffChanged !== undefined && passes && !stands ? undefined : newest;
+      if (shown === undefined) {
+        return {
+          status: "completed",
+          conclusion: input.conclusion,
+          output: checkOutput({ ...input, text: marker }, []),
+        };
+      }
+      const note = newer === undefined || input.posted === true ? input.note : newerNote(newer);
+      return {
+        status: "completed",
+        conclusion: shown.conclusion,
+        ...(completedAt === undefined ? {} : { completed_at: completedAt }),
+        output: checkOutput(
+          {
+            title: shown.output?.title ?? input.title,
+            summary: shown.output?.summary ?? input.summary,
+            text: `${note}\n\n${CLOSED_CHECK_MARKER}`,
+          },
+          [],
+        ),
+      };
+    };
     let closed: number | undefined;
     for (const run of open) {
       // The queue's ID is freed: the head's next queued review gets a new check run, so the
       // newest one keeps showing the newest result.
       const freed =
         run.external_id === queueId ? { external_id: closedCheckExternalId(input.headSha) } : {};
-      closed = await this.updateCheckRun(pull, run.id, { ...fields, ...freed });
+      closed = await this.updateCheckRun(pull, run.id, { ...fieldsFor(run), ...freed });
     }
     return closed;
   }
