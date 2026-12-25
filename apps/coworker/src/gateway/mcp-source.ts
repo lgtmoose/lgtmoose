@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from "node:util";
+
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import {
   StreamableHTTPClientTransport,
@@ -8,6 +10,7 @@ import { z } from "zod";
 
 import type { LabelledField, Principal, ToolDescriptor } from "../contracts/index.js";
 import type { ToolSource } from "./gateway.js";
+import { withoutNullMeta } from "./null-meta.js";
 import { retryOn429, type RetryOn429Options } from "./rate-limit.js";
 
 /** A tool as an MCP server lists it: the parts the gateway reads. */
@@ -25,9 +28,9 @@ export interface McpTool {
 
 /** A tool call's result as an MCP server sends it: the parts the gateway reads. */
 export interface McpCallResult {
-  readonly isError?: boolean | undefined;
-  readonly structuredContent?: Readonly<Record<string, unknown>> | undefined;
-  readonly content?: readonly unknown[] | undefined;
+  readonly isError?: boolean | null | undefined;
+  readonly structuredContent?: unknown;
+  readonly content?: readonly unknown[] | null | undefined;
 }
 
 /** One open connection to an MCP server, for one person. */
@@ -68,8 +71,8 @@ export const MAX_TOOL_PAGES = 20;
  * A tool is read-only only when the server marks it `readOnlyHint: true` and not
  * `destructiveHint: true`; anything else, an unmarked tool included, is treated as a write, which
  * the gateway refuses. A call the server answers with `isError` throws, so the gateway reports it
- * as `tool-failed`. A result is the server's `structuredContent` when it sends one, else its
- * `content` blocks, as `{ content }`.
+ * as `tool-failed`. A result is the server's `structuredContent` when it sends only that, else its
+ * `content` blocks, as `{ content }`, with any `structuredContent` beside them (NIC-2397).
  *
  * A tool that doesn't fit MCP's schema is left out, and its name logged once, so it doesn't hide
  * the source's other tools (NIC-2240).
@@ -105,12 +108,75 @@ export function createMcpSource(config: McpSourceConfig): ToolSource {
       return withConnection(config, principal, async (connection) => {
         const result = await connection.callTool(tool, args);
         if (result.isError === true) throw new Error(`The tool ${tool} reported an error.`);
-        return result.structuredContent ?? { content: result.content ?? [] };
+        return readableResult(result);
       });
     },
 
     label: (principal, tool, result) => config.label(principal, tool, result),
   };
+}
+
+/**
+ * What the model can read of a result: its text, its structured content, then its other blocks, since
+ * a long result is cut at the end. MCP asks a server to repeat its structured content as JSON text,
+ * so that block is left out; other text, such as "only the first 50 are listed", is kept.
+ */
+function readableResult({ structuredContent, content }: McpCallResult): unknown {
+  const blocks = (content ?? []).map(withoutBytes);
+  const structured = structuredContent ?? undefined;
+  if (structured === undefined) return { content: blocks };
+  const text = blocks.filter((block) => {
+    const own = textOf(block);
+    return own !== undefined && !repeats(own, structured);
+  });
+  const others = blocks.filter((block) => textOf(block) === undefined);
+  if (text.length + others.length === 0) return structured;
+  return {
+    ...(text.length > 0 && { content: text }),
+    structuredContent: structured,
+    ...(others.length > 0 && { otherContent: others }),
+  };
+}
+
+/** The text of a text block, or of a text file embedded in one. */
+function textOf(block: unknown): string | undefined {
+  if (typeof block !== "object" || block === null) return undefined;
+  if ("text" in block && typeof block.text === "string") return block.text;
+  return "resource" in block ? textOf(block.resource) : undefined;
+}
+
+/** Whether a text is the structured content again, as JSON. */
+function repeats(text: string, structured: unknown): boolean {
+  try {
+    return isDeepStrictEqual(JSON.parse(text), structured);
+  } catch {
+    return false;
+  }
+}
+
+/** Bytes shorter than this do no harm. */
+const MIN_BYTES_CHARS = 1000;
+
+/**
+ * Whether a string is a picture's or file's bytes: a `data:` address, or base64, in one run or in the
+ * long lines it is wrapped to, so a list of ids isn't taken for it. No pattern here can backtrack
+ * over the whole string, which may be many megabytes.
+ */
+function isBytes(value: string): boolean {
+  if (value.length < MIN_BYTES_CHARS) return false;
+  const start = value.slice(0, MIN_BYTES_CHARS);
+  if (/^data:(?:[\w.+/-]*(?:;[^,\s]*)?|[^,]*;\s*base64),/i.test(start)) return true;
+  const firstLine = value.search(/[\r\n]/);
+  return (firstLine === -1 || firstLine >= 60) && !/[^\w+/=\r\n-]/.test(value);
+}
+
+/** The block with any bytes in it, wherever they are, replaced by a note: they'd crowd out the text. */
+function withoutBytes(block: unknown): unknown {
+  return JSON.parse(JSON.stringify(block), (key, value: unknown) =>
+    key !== "text" && typeof value === "string" && isBytes(value)
+      ? `[${String(value.length)} characters of data, not shown]`
+      : value,
+  );
 }
 
 async function withConnection<T>(
@@ -154,6 +220,15 @@ const ListedPageSchema = z.object({
   tools: z.array(z.unknown()),
   nextCursor: z.string().optional(),
 });
+/**
+ * A call's result, its blocks unchecked: the SDK's `callTool` refuses the whole result for one block
+ * that doesn't fit, such as a link whose date has no time zone, or for a null (NIC-2397).
+ */
+const CallResultSchema = z.object({
+  isError: z.boolean().nullish(),
+  structuredContent: z.unknown().optional(),
+  content: z.array(z.unknown()).nullish(),
+});
 const ToolNameSchema = z.object({ name: z.string().regex(/^[\w.-]{1,128}$/) });
 
 export interface HttpConnectionOptions {
@@ -181,7 +256,9 @@ export async function connectHttp(options: HttpConnectionOptions): Promise<McpCo
   const transport = new StreamableHTTPClientTransport(options.url, {
     requestInit: { headers: { ...options.headers } },
     redirectPolicy: "same-origin",
-    fetch: retryOn429(fetch, { budgetMs: options.timeoutMs, ...options.rateLimit }),
+    fetch: withoutNullMeta(
+      retryOn429(fetch, { budgetMs: options.timeoutMs, ...options.rateLimit }),
+    ),
   });
   const client = new Client({ name: "lgtmoose-coworker", version: "0.0.0" });
   const request = { timeout: options.timeoutMs };
@@ -223,11 +300,18 @@ export async function connectHttp(options: HttpConnectionOptions): Promise<McpCo
       return { tools, unreadable, nextCursor: page.nextCursor };
     },
     async callTool(name, args, meta) {
-      return (await client.callTool(
-        { name, arguments: { ...args }, ...(meta === undefined ? {} : { _meta: { ...meta } }) },
-        undefined,
+      return client.request(
+        {
+          method: "tools/call",
+          params: {
+            name,
+            arguments: { ...args },
+            ...(meta === undefined ? {} : { _meta: { ...meta } }),
+          },
+        },
+        CallResultSchema,
         request,
-      )) as McpCallResult;
+      );
     },
     async close() {
       // Ends the server's session (an HTTP DELETE) before the client aborts its requests. The
