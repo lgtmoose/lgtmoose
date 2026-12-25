@@ -1303,21 +1303,19 @@ export async function prHasInitialCompletedReview(
 }
 
 /**
- * How much a queued job does for its head (NIC-2122, NIC-2124): 5 a full review, 4 a `review`
- * command, 3 a `review` that only decides again (`claimsOnly`), 2 that decision when nobody asked
- * for it (`verifySettled`, NIC-2354: a push carries on only what someone asked for), 1 an
- * `override`'s (NIC-2196: any of those decides with it), 0 the rest (a plain push or label, or
- * replies). A base change is 4 (NIC-2363): it may review. A job never replaces or cancels one for
- * its head that does more.
+ * How much a queued job does for its head (NIC-2122, NIC-2124): 4 a full review, 3 a `review`
+ * command, 2 only the decision again (`claimsOnly`: a `review` of a reviewed head, a verify
+ * result), 1 an `override`'s (NIC-2196: any of those decides with it), 0 the rest (a plain push or
+ * label, or replies). A base change is 3 (NIC-2363): it may review. A job never replaces or
+ * cancels one for its head that does more.
  */
 function jobRank(payload: SQL | typeof priorityReviewQueue.jobPayload): SQL<number> {
   return sql<number>`(case
-    when ${payload}->>'requested' = 'full_review' or ${payload}->'fullForApproval' is not null then 5
-    when ${payload}->'baseChanged' is not null then 4
-    when ${payload}->>'requested' = 'review' and ${payload}->'claimsOnly' is null then 4
+    when ${payload}->>'requested' = 'full_review' or ${payload}->'fullForApproval' is not null then 4
+    when ${payload}->'baseChanged' is not null then 3
+    when ${payload}->>'requested' = 'review' and ${payload}->'claimsOnly' is null then 3
     when ${payload}->'overrideDecision' is not null then 1
-    when ${payload}->'verifySettled' is not null then 2
-    when ${payload}->>'requested' = 'review' then 3
+    when ${payload}->>'requested' = 'review' then 2
     else 0 end)`;
 }
 
@@ -1325,6 +1323,17 @@ function jobRank(payload: SQL | typeof priorityReviewQueue.jobPayload): SQL<numb
 function doesMoreThan(job: Record<string, unknown>): SQL {
   const rank = jobRank(sql`${JSON.stringify(job)}::jsonb`);
   return sql`${jobRank(priorityReviewQueue.jobPayload)} > ${rank}`;
+}
+
+/**
+ * Whether a queued entry is a person's `review` that only decides again, and `job` that decision
+ * when nobody asked for it (`verifySettled`, NIC-2354): as strong, but a push carries only the
+ * `review` on.
+ */
+function askedUnlike(job: Record<string, unknown>): SQL {
+  const [entry, started] = [priorityReviewQueue.jobPayload, sql`${JSON.stringify(job)}::jsonb`];
+  return sql`(${jobRank(entry)} = 2 and ${jobRank(started)} = 2
+    and ${entry}->'verifySettled' is null and ${started}->'verifySettled' is not null)`;
 }
 
 /**
@@ -1860,7 +1869,8 @@ export async function headLeftByQueue(
 
 /**
  * Cancels queued entries for a closed or superseded PR and returns the canceled rows. Leaves those
- * for `keepHeadSha`, and those that do more for the head than `keepStronger`'s job (`jobRank`).
+ * for `keepHeadSha`, and those that do more for the head than `keepStronger`'s job, which started
+ * (`jobRank`), or that someone asked for when nobody asked for that job (`askedUnlike`).
  */
 export async function cancelQueuedReviewsForPr(
   db: Database,
@@ -1904,7 +1914,10 @@ export async function cancelQueuedReviewsForPr(
             : [
                 or(
                   ne(priorityReviewQueue.headSha, input.keepStronger.headSha),
-                  not(doesMoreThan(input.keepStronger.job)),
+                  and(
+                    not(doesMoreThan(input.keepStronger.job)),
+                    not(askedUnlike(input.keepStronger.job)),
+                  ),
                 ),
               ]),
         ),
