@@ -182,6 +182,23 @@ describe("routine commands (NIC-1943)", () => {
     expect(await say("list")).toContain("add it again in its own channel");
   });
 
+  it("says in a DM that it can't join one between two people (NIC-2422)", async () => {
+    const { store } = memoryStore();
+    const add = () =>
+      routineCommand(store, undefined, {
+        ...request,
+        channelId: "D1",
+        text: "add daily at 08:00 | hi",
+      });
+    // The first reply, and the one when it's there already.
+    for (const reply of [await add(), await add()]) {
+      expect(reply).toContain("I can't join a DM between two people");
+      expect(reply).toContain("add it in a channel, or in your DM with me");
+      expect(reply).toContain("you're on my people list");
+      expect(reply).not.toContain("invite me here");
+    }
+  });
+
   it("lists each routine's spend this month, and one stopped at its cap (NIC-1979)", async () => {
     const { spent, store } = memoryStore();
     for (const prompt of ["one", "two", "three"]) {

@@ -117,10 +117,19 @@ export function localTime(at: Date, timeZone: string): string {
   return `${text} ${timeZone}`;
 }
 
-/** What the first run needs (NIC-2252): without it the run pauses the routine, which nothing undoes. */
-const FIRST_RUN_TEXT =
-  "Before its first run, invite me here if I'm not in yet, and check that you're on my people list with `/coworker people list`. " +
-  "Without both, the routine stops for good, and you'd have to add it again.";
+/**
+ * What the first run needs (NIC-2252): without it the run pauses the routine, which nothing undoes.
+ * Slack lets nobody add an app to a DM between two people (NIC-2422), and a DM's id doesn't say
+ * whose it is, so in any DM the text says where to add the routine instead.
+ */
+function firstRunText(channelId: string): string {
+  const people = "check that you're on my people list with `/coworker people list`";
+  const stops = "the routine stops for good, and you'd have to add it again.";
+  return channelId.startsWith("D")
+    ? `Before its first run, ${people}. Without that, ${stops} ` +
+        "It only works in a DM with me: I can't join a DM between two people. If this is one, delete the routine and add it in a channel, or in your DM with me."
+    : `Before its first run, invite me here if I'm not in yet, and ${people}. Without both, ${stops}`;
+}
 
 /** The reply to a routine added. */
 export function routineAddedText(
@@ -129,13 +138,14 @@ export function routineAddedText(
   timeZone: string,
   next: Date,
   cost: string,
+  channelId: string,
 ): string {
   return (
     `Added routine ${String(id)}: \`${schedule}\` in ${timeZone}, first at ${localTime(next, timeZone)}. ` +
     "Each run asks me the prompt here, with your rights as they are then, and only while I'm on and not paused here. " +
     "When a run looks something up with a tool, its answer goes to you by DM, unless only you can read this channel. " +
     `${cost} ` +
-    `${FIRST_RUN_TEXT} ` +
+    `${firstRunText(channelId)} ` +
     `Delete it with \`/coworker routine delete ${String(id)}\`.`
   );
 }
@@ -307,7 +317,7 @@ export async function routineCommand(
     });
     if (!stored.ok) return ROUTINES_FULL_TEXT;
     if (stored.existed) {
-      return `You already have this routine here: routine ${String(stored.id)}. I didn't add another. \`/coworker routine list\` shows when it runs next. ${FIRST_RUN_TEXT}`;
+      return `You already have this routine here: routine ${String(stored.id)}. I didn't add another. \`/coworker routine list\` shows when it runs next. ${firstRunText(request.channelId)}`;
     }
     console.warn("coworker: an admin added a routine", {
       by: request.userId,
@@ -320,6 +330,7 @@ export async function routineCommand(
       added.timeZone,
       added.nextRunAt,
       routineCostText(added.monthlyRuns, store),
+      request.channelId,
     );
   }
   return ROUTINE_USAGE_TEXT;
