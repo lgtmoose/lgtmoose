@@ -510,6 +510,19 @@ describe("a bootstrap's prepare and post steps", () => {
     expect(t.bootstraps.row()).toMatchObject({ capped: true, prsRead: 0 });
   });
 
+  it("plans its batches at the price of the model they run (NIC-2449)", async () => {
+    // $0.10 is room for one Haiku batch ($0.09), and none on Opus ($0.45).
+    const t = setup({ row: { maxCostUsd: 0.1 } });
+    const shared = { harness: "claude-code", auth: "api-key", credentials: "shared" } as const;
+    t.deps.spend = {
+      store: {} as SpendStore,
+      budgets: budgetsSchema.parse({}),
+      providers: { claude: { ...shared, models: { fast: "opus" } } },
+    };
+    const job = { bootstrapId: ID, installationId: 1, repo: "acme/shop" };
+    expect((await prepareBootstrap(t.deps, job, settings)).batches).toEqual([]);
+  });
+
   it.each([
     ["the deployment's monthly cap", { monthlyUsd: 1 }, undefined, false],
     ["the tenant's daily budget", {}, { dailyUsd: 1 }, false],
@@ -577,6 +590,43 @@ describe("a bootstrap's prepare and post steps", () => {
       spentUsd: 5,
       capUsd: 5,
     });
+  });
+
+  it("settles at the price of the model that ran it, not the dearest it might have (NIC-2449)", async () => {
+    const t = setup();
+    await prepareBootstrap(
+      t.deps,
+      { bootstrapId: ID, installationId: 1, repo: "acme/shop" },
+      settings,
+    );
+    const settle = vi.fn(async () => undefined);
+    const shared = { harness: "claude-code", auth: "api-key", credentials: "shared" } as const;
+    t.deps.spend = {
+      store: { settle } as Partial<SpendStore> as SpendStore,
+      budgets: budgetsSchema.parse({}),
+      providers: {
+        claude: { ...shared, models: { fast: "sonnet" } },
+        other: { ...shared, models: { fast: "opus" } },
+      },
+    };
+    const keys = runKeys(ID);
+    const usage = { inputTokens: 1_000_000 };
+    await t.deps.store.putText(
+      keys.batchOutput(0),
+      JSON.stringify({ version: 1, index: 0, candidates: [], transcriptKeys: [], usage }),
+    );
+    await t.deps.store.putText(
+      keys.batchAttempt(0, 1),
+      JSON.stringify({
+        position: 1,
+        credential: { kind: "provider", providerId: "claude" },
+        outcome: "reviewed",
+        reason: "reviewed",
+        at: "2026-11-15T12:00:00.000Z",
+      }),
+    );
+    await postBootstrap(t.deps, ID);
+    expect(settle).toHaveBeenCalledWith(ID, 3);
   });
 
   it("resumes below the PR it was asked to", async () => {

@@ -5,8 +5,8 @@ import {
   effectiveCaps,
   estimateCost,
   repoBudgetsSchema,
-  tierPrices,
 } from "./budgets.js";
+import { tierPrices } from "./price-warnings.js";
 import { parseRepoConfigYaml } from "./repo.js";
 
 const deploy = (input: unknown) => budgetsSchema.parse(input);
@@ -104,7 +104,7 @@ describe("estimateCost", () => {
 
 describe("tierPrices", () => {
   it("keeps the defaults for fields the config leaves out", () => {
-    const prices = tierPrices(deploy({ prices: { standard: { input: 1 } } }));
+    const prices = tierPrices({ budgets: deploy({ prices: { standard: { input: 1 } } }) });
     expect(prices.standard).toEqual({ ...DEFAULT_TIER_PRICES.standard, input: 1 });
     expect(prices.fast).toEqual(DEFAULT_TIER_PRICES.fast);
   });

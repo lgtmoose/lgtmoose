@@ -2235,6 +2235,7 @@ async function prepareRun(
       }
     }
     const { budgets, store } = deps.spend;
+    const prices = tierPrices(deps.spend);
     const snapshot = await store.snapshot({ repo: job.repo, prNumber: job.prNumber }, spendAt);
     // A conversation-only run has judge and explainer batches only: probe with one of those. So is
     // a run for replies that decides again on a reviewed head (NIC-2370). A run for `verify-plan`
@@ -2254,7 +2255,7 @@ async function prepareRun(
         otherTenantsUsd: others,
         override: liftPr,
         wanted: [probeBatch(answering)],
-        prices: tierPrices(budgets),
+        prices,
         now: spendAt,
       }).cap;
     let cap = probe(conversationOnly || mode === "decide");

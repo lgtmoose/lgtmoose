@@ -290,7 +290,7 @@ describe("renderSummary", () => {
     const lines = text.trimEnd().split("\n");
     expect(lines.at(-1)).toBe("</details>");
     expect(lines.at(-3)).toBe(
-      "_Model usage, costs estimated at the configured tier prices: " +
+      "_Model usage, costs estimated at configured or list prices: " +
         "claude-max (0 in, 0 out, est. \\$0.00, person's plan, 1 limit hit, 3 fallbacks) · " +
         "api\\_key\\* (123.5k in (100.0k cached), 7.9k out, est. \\$0.42, billed by the vendor) · " +
         "gone (10 in, 2 out, est. < \\$0.01, payer unknown) · " +

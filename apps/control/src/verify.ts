@@ -327,7 +327,7 @@ export async function planVerification(
   let keep = new Set(wanted.map((batch) => batch.index));
   if (deps.spend !== undefined) {
     const spend = deps.spend;
-    const prices = tierPrices(spend.budgets);
+    const prices = tierPrices(spend);
     const caps = capsFor(spend.budgets, await spend.tenantBudgets?.(), prepared.config.budgets);
     const now = new Date();
     const others = await otherTenantsUsd(spend.store, caps, now);

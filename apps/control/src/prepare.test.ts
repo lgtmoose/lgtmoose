@@ -1755,6 +1755,17 @@ describe("pre-call tenant daily & monthly review budgets (NIC-1552)", () => {
     expect(fourth).toEqual({ runId: runId(4), superseded: true, batches: [] });
     expect([...h.comments.values()]).toHaveLength(1);
     expect([...h.comments.values()][0]?.body).toContain("daily review budget ($35.00)");
+
+    // Room for a Sonnet batch ($0.27) but not the Opus one it runs ($0.45): stopped before the clone.
+    const shared = { harness: "claude-code", auth: "api-key", credentials: "shared" } as const;
+    h.deps.spend = {
+      ...h.deps.spend,
+      store: { ...h.deps.spend.store, snapshot: async () => ({ ...bumpedSnap, dayUsd: 34.7 }) },
+      providers: { claude: { ...shared, models: { standard: "opus" } } },
+    };
+    const fifth = job({ eventAt: "2026-12-11T10:04:00Z" });
+    expect(await prepare(h.deps, fifth, EXECUTION, settings())).toMatchObject({ batches: [] });
+    expect(cloned).toBe(false);
   });
 
   it("keeps self-hosted budgets.monthlyUsd on the standard monthly spend-cap path without posting tenant notices", async () => {

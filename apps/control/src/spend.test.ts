@@ -11,6 +11,7 @@ import { describe, expect, it, vi } from "vitest";
 import { settleSpend } from "./post.js";
 import type { ControlDeps } from "./ports.js";
 import {
+  attemptSpend,
   batchEstimate,
   budgetsWithOverrides,
   capReason,
@@ -31,7 +32,7 @@ import {
 } from "./spend.js";
 
 const NOW = new Date("2026-11-15T13:00:00Z");
-const prices = tierPrices(budgetsSchema.parse({}));
+const prices = tierPrices({ budgets: budgetsSchema.parse({}) });
 const nothingSpent: SpendSnapshot = {
   prDayRuns: 0,
   prDayUsd: 0,
@@ -535,10 +536,57 @@ describe("runCost", () => {
         { index: 1, tier: "fast" },
         { index: 2, tier: "fast" },
       ],
-      budgetsSchema.parse({}),
+      { budgets: budgetsSchema.parse({}) },
     );
     // 3 (standard) + 1 (fast) + the fast default for the unreadable one.
     expect(cost).toBeCloseTo(3 + 1 + (60_000 * 1 + 6_000 * 5) / 1e6, 6);
+  });
+
+  it("prices each attempt by the model of the provider that ran it (NIC-2449)", async () => {
+    const RUN = "11111111-2222-4333-8444-555555555555";
+    const usage = { inputTokens: 1_000_000 };
+    const output = JSON.stringify({
+      version: 1,
+      index: 0,
+      findings: [],
+      transcriptKeys: [],
+      usage,
+    });
+    const store = { getText: async () => output } as never;
+    const shared = {
+      harness: "claude-code",
+      auth: "api-key",
+      credentials: "shared",
+    } as const;
+    const spend = {
+      budgets: budgetsSchema.parse({}),
+      providers: {
+        dear: { ...shared, models: { standard: "opus" } },
+        cheap: { ...shared, models: { standard: "haiku" } },
+        codex: { ...shared, harness: "codex", models: { standard: "gpt-5-codex" } } as const,
+      },
+    };
+    const attempt = (position: number, providerId: string, reason: string) => ({
+      position,
+      credential: { kind: "provider" as const, providerId },
+      outcome: reason === "reviewed" ? ("reviewed" as const) : ("fell_back" as const),
+      reason,
+      usage,
+      at: NOW.toISOString(),
+    });
+    const cost = (attempts: Parameters<typeof attemptSpend>[0]) =>
+      runCost(store, RUN, [{ index: 0, tier: "standard", ...attemptSpend(attempts) }], spend);
+    expect(await cost([attempt(1, "dear", "reviewed")])).toBe(5);
+    expect(await cost([attempt(1, "cheap", "reviewed")])).toBe(1);
+    expect(await cost([attempt(1, "codex", "reviewed")])).toBe(3);
+    // The one it fell back from, at its own model, and the one that reviewed at its own.
+    expect(await cost([attempt(1, "dear", "shallow"), attempt(2, "cheap", "reviewed")])).toBe(6);
+    // A provider the config no longer has: the tier's price. No record: as it was estimated.
+    expect(await cost([attempt(1, "gone", "reviewed")])).toBe(3);
+    expect(await cost([])).toBe(5);
+    expect(batchEstimate({ kind: "review", tier: "standard" }, tierPrices(spend), undefined)).toBe(
+      (60_000 * 5 + 6_000 * 25) / 1e6,
+    );
   });
 });
 
@@ -604,7 +652,7 @@ describe("readBudgets", () => {
 describe("budgetsWithOverrides", () => {
   it("puts the runtime setting overrides over the file's budgets (NIC-1408)", () => {
     const file = readBudgets({ LGTMOOSE_BUDGETS: '{"monthlyUsd":100,"perRepoMonthlyUsd":40}' });
-    const { budgets, tenantBounds } = budgetsWithOverrides(
+    const { budgets, tenantBounds, multiTenant } = budgetsWithOverrides(
       file,
       { "budgets.monthlyUsd": 250 },
       false,
@@ -612,6 +660,7 @@ describe("budgetsWithOverrides", () => {
     expect(budgets.monthlyUsd).toBe(250);
     expect(budgets.perRepoMonthlyUsd).toBe(40);
     expect(tenantBounds).toEqual({ monthlyUsd: 250 });
+    expect(multiTenant).toBe(false);
     const own = budgetsWithOverrides(file, { "budgets.prices.fast.input": 2 }, false);
     expect(own.budgets.prices).toEqual({ fast: { input: 2 } });
     expect(budgetsWithOverrides(file, {}, false).budgets).toEqual(file);
@@ -625,8 +674,13 @@ describe("budgetsWithOverrides", () => {
     expect(budgetsWithOverrides(file, priced, true)).toEqual({
       budgets: { ...file, perRepoMonthlyUsd: 40 },
       tenantBounds: { ownMonthlyUsd: 50 },
+      multiTenant: true,
     });
-    expect(budgetsWithOverrides(file, {}, true)).toEqual({ budgets: file, tenantBounds: {} });
+    expect(budgetsWithOverrides(file, {}, true)).toEqual({
+      budgets: file,
+      tenantBounds: {},
+      multiTenant: true,
+    });
     const uncapped = budgetsWithOverrides(readBudgets({}), overrides, true);
     expect(uncapped.budgets.monthlyUsd).toBeUndefined();
     expect(uncapped.tenantBounds).toEqual({ ownMonthlyUsd: 50 });

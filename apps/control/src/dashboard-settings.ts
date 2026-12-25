@@ -36,7 +36,7 @@ import { budgetsWithOverrides, type ResolvedBudgets } from "./spend.js";
  *   or one for a provider since removed, can always be removed. So can a stored override of a
  *   setting a later release dropped (NIC-2102); any other key that isn't a setting is a 404.
  * - Both answer with `priceWarnings` (NIC-1501, `tierPriceWarnings`): each billed provider's tier
- *   that runs a model its tier's default price isn't for, with no price of its own. A change's
+ *   that runs a model whose name says no family with a default price, with no price of its own. A change's
  *   answer marks the ones it caused `created`, for the CLI to print.
  * - Every change is recorded in `setting_events` (in the same transaction, with the overrides
  *   before and after, who, and whether by session or token) and logged (`dashboard setting

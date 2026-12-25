@@ -452,6 +452,7 @@ async function main(): Promise<void> {
         {
           store: postgresSpend(db),
           budgets,
+          providers: values.providers,
           tenantBudgets: () => getTenantBudgetConfig(db, DEFAULT_TENANT_ID, tenantBounds),
           firstShared: firstSharedFor(config),
         },

@@ -154,7 +154,7 @@ export function Usage({
       <SpendSection spend={spend} isCloud={isCloud} />
       <Section
         title="Providers"
-        description="Each cost is an estimate at the configured tier prices (Claude's list prices by default), whoever pays. A person's plan use counts against that plan's limits, and any usage the plan itself bills. Input tokens count cache reads and writes."
+        description="Each cost is an estimate at the configured prices, or else Claude's list prices, whoever pays. A person's plan use counts against that plan's limits, and any usage the plan itself bills. Input tokens count cache reads and writes."
       >
         {providers.length === 0 ? (
           <EmptyState title="No provider use yet" />
@@ -266,7 +266,7 @@ function SpendSection({ spend, isCloud }: { spend: Spend; isCloud: boolean }): R
   return (
     <Section
       title={`Spend in ${spend.month}`}
-      description={`Estimated model cost, from each batch's tokens at its tier's price (UTC month). ${
+      description={`Estimated model cost, from each batch's tokens at its model's price, or its tier's (UTC month). ${
         perPr.length === 0 ? "No per-PR cap." : `Per PR: ${perPr.join(", ")}.`
       } A repository's .lgtmoose.yaml can lower its own caps; those aren't shown.`}
     >

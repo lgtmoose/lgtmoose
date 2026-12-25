@@ -1863,7 +1863,7 @@ describe("spend caps (NIC-1079)", () => {
       await post(h.deps, RUN_ID);
       // At the standard tier's prices, as the spend ledger settles them, not what the CLI said.
       expect(usageLine(h)).toBe(
-        "_Model usage, costs estimated at the configured tier prices: " +
+        "_Model usage, costs estimated at configured or list prices: " +
           "claude (100.0k in, 10.0k out, est. \\$0.45, billed by the vendor, 1 fallback) · " +
           "bedrock (200.0k in, 20.0k out, est. \\$0.90, billed to AWS)_",
       );
@@ -1892,7 +1892,7 @@ describe("spend caps (NIC-1079)", () => {
       await post(h.deps, RUN_ID);
       // What the author stored, and on which provider, isn't said: the summary may be public.
       expect(usageLine(h)).toBe(
-        "_Model usage, costs estimated at the configured tier prices: " +
+        "_Model usage, costs estimated at configured or list prices: " +
           "author's credential (100.0k in, 10.0k out, est. \\$0.45, 1 fallback) · " +
           "gone (200.0k in, 20.0k out, est. \\$0.90, payer unknown)_",
       );
@@ -1918,7 +1918,7 @@ describe("spend caps (NIC-1079)", () => {
       await post(h.deps, RUN_ID);
       // At the standard tier: 10 × $3 + 2,600 × $15 + 100k × $0.30 + 20k × $3.75 per million.
       expect(usageLine(h)).toBe(
-        "_Model usage, costs estimated at the configured tier prices: " +
+        "_Model usage, costs estimated at configured or list prices: " +
           "claude (120.0k in (120.0k cached), 2.6k out, est. $0.14, billed by the vendor)_",
       );
     });

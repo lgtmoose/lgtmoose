@@ -36,8 +36,8 @@ stagger, the next review); work already running doesn't.
                 config's schema and rules, and refused if invalid.
   unset <key>   Remove the override: the deploy config's value applies again.
 
-set and unset warn when the change causes a billed provider's tier to run a model of another
-family than its price is for (the default prices are Haiku's, Sonnet's and Opus's), with no
+set and unset warn when the change causes a billed provider's tier to run a model whose name
+doesn't say it's a Haiku, Sonnet or Opus one (the families with a default price), with no
 budgets.prices.<tier> of its own: set that tier's price, or the spend caps count it wrongly. On
 LGTMoose Cloud only the deployment sets prices, so budgets.prices.* is refused there. A warning
 the change didn't cause isn't repeated here; the dashboard shows it.

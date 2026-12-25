@@ -775,6 +775,15 @@ describe("review state machine", () => {
     expect(providers.claude).toMatchObject({ harness: "claude-code", credentials: "shared" });
     // Never a credential.
     expect(String(env.LGTMOOSE_RUNTIME_PROVIDERS)).not.toMatch(/secret|arn:/i);
+    // The reconciler prices the runs it settles by the same models (NIC-2449).
+    const [reconcile] = Object.entries(resources).flatMap(([id, resource]) =>
+      id.startsWith("ReconcileFunction") && resource.Type === "AWS::Lambda::Function"
+        ? [resource.Properties as { Environment: { Variables: Record<string, unknown> } }]
+        : [],
+    );
+    expect(JSON.parse(String(reconcile?.Environment.Variables.LGTMOOSE_RUNTIME_PROVIDERS))).toEqual(
+      providers,
+    );
   });
 
   it("passes the spend caps to the control task, and alarms only with a monthly cap", () => {
