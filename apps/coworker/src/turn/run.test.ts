@@ -820,6 +820,26 @@ describe("runChatTurn", () => {
     expect(log.at(-1)).toEqual({ kind: "dm", to: "U1", texts: ["Done."] });
   });
 
+  it("runs the model when the first read of who can see the thread never ends (NIC-2451)", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { p, log } = poster();
+      const source = audienceSource();
+      let reads = 0;
+      const members: AudienceSource["members"] = async (...args) => {
+        reads += 1;
+        return reads === 1 ? new Promise(() => undefined) : source.members(...args);
+      };
+      const audience = { ...source, members };
+      const running = runChatTurn(job, deps({ poster: p, audience }), live());
+      await vi.advanceTimersByTimeAsync(AUDIENCE_MS + 1000);
+      expect(await running).toMatchObject({ kind: "answered", delivery: "thread" });
+      expect(log.at(-1)).toMatchObject({ kind: "update", text: "Fine." });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("answers by DM when reading who can see the thread takes over 25 seconds (NIC-2440)", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {

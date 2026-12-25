@@ -625,7 +625,7 @@ async function answer(
   try {
     // Resources aren't known yet: a field labelled for one stops the stream, and the finished
     // reply reads the audience again with its resources.
-    startAudience = await resolveAudience(deps.audience, workspace, job.channelId, []);
+    startAudience = await inTime(resolveAudience(deps.audience, workspace, job.channelId, []));
   } catch (error) {
     logUnreadAudience(error);
     // Unknown, as after the turn: with an empty audience the stream stops at the first label, and
@@ -784,8 +784,9 @@ function logFailure(stage: Stage, error: unknown): void {
 }
 
 /**
- * How long the finished reply may wait for who can see the thread. In a very large channel the read
- * can take minutes while Slack is slow, and what is left of the worker's time after the turn's cap
+ * How long a turn may wait for who can see the thread, before the model runs (NIC-2451) and again for
+ * the finished reply. In a very large channel the read can take minutes while Slack is slow. The
+ * first read only decides what may stream. After the second, what is left of the worker's time after the turn's cap
  * is for posting the answer (NIC-2440). A slow listing of the accounts may take `MAX_LIST_MS` and
  * one request (25 seconds in all), and still answer.
  */
