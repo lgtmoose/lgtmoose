@@ -5,8 +5,12 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import type { S3Client } from "@aws-sdk/client-s3";
+import { PGlite } from "@electric-sql/pglite";
+import { vector } from "@electric-sql/pglite-pgvector";
 import { budgetsSchema, parseDeployConfig } from "@lgtmoose/config";
 import { blockerText, severityRank, type Finding, type ReviewDecision } from "@lgtmoose/core";
+import { findings as findingRows, reviewRuns, verifyRuns } from "@lgtmoose/db";
+import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
 import { cloneAtSha } from "@lgtmoose/git";
 import {
   headKeys,
@@ -30,8 +34,11 @@ import {
   type MarkedReview,
   type Poster,
 } from "@lgtmoose/poster";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { tarArchive } from "./aws.js";
+import { eq } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/pglite";
+import { migrate } from "drizzle-orm/pglite/migrator";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { drizzleFindingStore, drizzleRunStore, tarArchive } from "./aws.js";
 import { endCheckRun } from "./check-run-lifecycle.js";
 import type { WorkflowJob } from "./job.js";
 import { added, asksFor, carrying, parseJob } from "./job.js";
@@ -73,6 +80,8 @@ import { CHECK_SPEND_CAP_NOTE, memoryNamedCheckStore } from "./named-checks.js";
 import { SPEND_CAP_TITLE, settleStaleSpend, type SpendSnapshot, type SpendStore } from "./spend.js";
 import { POST_FAILED, PREPARE_FAILED, runCommand, type StepDeps } from "./run.js";
 import { planVerification } from "./verify.js";
+import { recordVerifyFindings } from "./verify-findings.js";
+import { drizzleVerifyFindingStore } from "./verify-runs-aws.js";
 
 const exec = promisify(execFile);
 /** Hooks that set up real repositories (clones, commits, pushes) can be slow under load. */
@@ -6603,6 +6612,128 @@ describe("later runs", { timeout: 30_000 }, () => {
       expect(h.runs.pr.reviewLive).toBeUndefined();
     });
   });
+});
+
+/** Runs, findings and verify results in the database, so what counts as a new result is real. */
+describe("a review of a reviewed head after a verify result nobody decided on (NIC-2403)", () => {
+  const client = new PGlite({ extensions: { vector } });
+  const db = drizzle(client);
+  const ASKED: WorkflowJob = { ...JOB, requested: "review", actor: "dev", claimsOnly: true };
+  let runs = 0;
+
+  beforeAll(async () => {
+    await migrate(db, { migrationsFolder: MIGRATIONS_FOLDER });
+  }, 60_000);
+  afterAll(async () => {
+    await client.close();
+  });
+
+  /** A PR of its own, on a reviewed and approved head with an open nit. */
+  async function reviewed(prNumber: number) {
+    const h = harness();
+    h.deps.runs = drizzleRunStore(db);
+    h.deps.findings = drizzleFindingStore(db);
+    h.deps.shadow = true;
+    const decide = async (job: WorkflowJob, found: Finding[] = []) => {
+      const execution = `${EXECUTION}-${(runs += 1)}`;
+      const prepared = await prepare(h.deps, { ...job, prNumber }, execution, SETTINGS);
+      for (const batch of prepared.batches) {
+        const key = runKeys(prepared.runId).batchOutput(batch.index);
+        h.objects.set(key, JSON.stringify(output({ index: batch.index, findings: found })));
+      }
+      const posted = prepared.superseded ? undefined : await post(h.deps, prepared.runId);
+      return { prepared, posted };
+    };
+    /** `review` with the nit marked fixed, though nothing was pushed: a claim that's settled. */
+    const review = async () => {
+      await db
+        .update(findingRows)
+        .set({ fixClaimedAt: new Date(), fixClaimCheckedSha: null })
+        .where(eq(findingRows.source, "self"));
+      const { prepared, posted } = await decide(ASKED);
+      const [row] = await db.select().from(reviewRuns).where(eq(reviewRuns.id, prepared.runId));
+      expect(prepared.batches).toEqual([]);
+      return row?.turnedAway ?? posted?.event;
+    };
+    /** A verify run of the head that ended, recorded as its finish step does. */
+    const verified = async (verdict: "pass" | "fail", blocking = true) => {
+      const of = { repo: "acme/shop", prNumber, headSha, app: "", blocking };
+      const [run] = await db
+        .insert(verifyRuns)
+        .values({
+          ...of,
+          environment: "staging",
+          baseRef: "main",
+          configSha: baseSha,
+          requestedBy: "dev",
+          requestKey: String((runs += 1)),
+          setup: {},
+          status: "running",
+        })
+        .returning({ id: verifyRuns.id });
+      await recordVerifyFindings(
+        { verifyFindings: drizzleVerifyFindingStore(db), log: () => undefined },
+        { ...of, id: run?.id ?? "" },
+        {
+          version: 1,
+          status: "completed",
+          scenarios: [
+            { id: "cart", verdict, steps: [], evidence: { consoleErrors: [], failedRequests: [] } },
+          ],
+        },
+      );
+    };
+    const first = await decide(JOB, [finding({ severity: "nit" })]);
+    expect(first.posted).toMatchObject({ event: "APPROVE" });
+    const check = () => shadowRecords(h.objects, "check-run").at(-1)?.conclusion;
+    return { review, verified, check };
+  }
+
+  // Each step is a whole run, so they have more than the default time under load.
+  it(
+    "blocks for a scenario that failed, decided once",
+    async () => {
+      const { review, verified, check } = await reviewed(2403);
+      await verified("fail");
+      expect(await review()).toBe("REQUEST_CHANGES");
+      expect(check()).toBe("failure");
+      expect(await review()).toBe("nothing_to_recheck");
+      expect(await review()).toBe("nothing_to_recheck");
+    },
+    HOOK_TIMEOUT,
+  );
+
+  it.each([
+    ["passes", "pass", true],
+    ["fails in a run that doesn't block", "fail", false],
+  ] as const)(
+    "clears it once the scenario %s, decided once",
+    async (_, verdict, blocking) => {
+      const { review, verified, check } = await reviewed(blocking ? 2404 : 2405);
+      await verified("fail");
+      expect(await review()).toBe("REQUEST_CHANGES");
+      await verified(verdict, blocking);
+      expect(await review()).toBe("APPROVE");
+      expect(check()).toBe("success");
+      expect(await review()).toBe("nothing_to_recheck");
+    },
+    HOOK_TIMEOUT,
+  );
+
+  it(
+    "is still turned away for results no decision counts",
+    async () => {
+      const { review, verified, check } = await reviewed(2406);
+      expect(await review()).toBe("nothing_to_recheck");
+      await verified("fail", false);
+      expect(await review()).toBe("nothing_to_recheck");
+      // A blocking run that closes one that never blocked.
+      await verified("pass");
+      expect(await review()).toBe("nothing_to_recheck");
+      expect(check()).toBe("success");
+    },
+    HOOK_TIMEOUT,
+  );
 });
 
 describe("the verifier's view of the repository's own rules (NIC-2073)", () => {

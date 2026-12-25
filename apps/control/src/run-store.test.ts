@@ -1274,12 +1274,35 @@ describe("drizzleFindingStore", () => {
       .set({ type: "declined" })
       .where(eq(findingEvents.findingId, findingId));
     expect(await stale()).toBe(true);
-    // Another PR's decision at the same head isn't touched, and a verify finding doesn't count.
+    // Another PR's decision at the same head isn't touched, and declining a verify finding
+    // doesn't count (docs/verify.md).
     const other = await decide("other-pr", 2371);
     expect(await store.decisionStale?.(other.pullRequestId, head, false)).toBe(false);
     await db.update(findings).set({ source: "verify" }).where(eq(findings.id, findingId));
     expect(await stale()).toBe(false);
-    await db.update(findings).set({ source: "self" }).where(eq(findings.id, findingId));
+    // A verify run that raised or closed a blocking one at that head does (NIC-2403).
+    for (const [type, sha, severity, expected] of [
+      ["raised", head, "blocking", true],
+      ["fixed", head, "blocking", true],
+      ["raised", head, "should_fix", false],
+      ["fixed", head, "should_fix", false],
+      ["raised", "c".repeat(40), "blocking", false],
+    ] as const) {
+      await db.update(findings).set({ severity }).where(eq(findings.id, findingId));
+      await db
+        .update(findingEvents)
+        .set({ type, sha })
+        .where(eq(findingEvents.findingId, findingId));
+      expect(await stale(), `${type} ${severity} at ${sha}`).toBe(expected);
+    }
+    await db
+      .update(findings)
+      .set({ source: "self", severity: "blocking" })
+      .where(eq(findings.id, findingId));
+    await db
+      .update(findingEvents)
+      .set({ type: "declined" })
+      .where(eq(findingEvents.findingId, findingId));
     // Decided again since: up to date.
     const again = await decide("2");
     await db

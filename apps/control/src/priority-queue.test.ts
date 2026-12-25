@@ -11,6 +11,7 @@ import {
   tenants,
   tryAcquirePoolDispatchSlot,
   upsertTenantPoolAllowance,
+  verifyRuns,
   withTenant,
   type Database,
 } from "@lgtmoose/db";
@@ -41,6 +42,7 @@ import {
 } from "./priority-queue.js";
 import type { Db } from "./database.js";
 import type { Carried } from "./job.js";
+import { drizzleVerifyFindingStore } from "./verify-runs-aws.js";
 
 const TENANT_ID = "11111111-1111-4111-8111-111111111111";
 
@@ -558,6 +560,76 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
       expect(ran()).toEqual([`full-${prNumber}`]);
       expect(started[0]?.input).toMatchObject({ requested: "full_review", actor: "bob" });
     });
+
+    // The `review` that runs has no `verifySettled`, so it must see the result itself.
+    // On a bot's PR, the result's own job is in a later lane, and dropped.
+    it.each([
+      ["takes the place of", "alice", false],
+      ["is kept over", "renovate[bot]", true],
+    ])(
+      "tells a review that %s a verify result's run of the result (NIC-2403)",
+      async (_, actor, reviewFirst) => {
+        const runs = drizzleRunStore(db, now, TENANT_K);
+        const last = await runs.startRun({
+          installationId: 990,
+          repo: "acme/app",
+          number: prNumber,
+          author: "alice",
+          headSha: head,
+          baseSha: "0".repeat(40),
+          executionArn: `decided-${prNumber}`,
+        });
+        await runs.recordShadow?.(last.runId, false);
+        const counts = { blocking: 0, should_fix: 0, nit: 0 };
+        await runs.succeedRun(last.runId, {
+          filesDone: 1,
+          costUsd: undefined,
+          headSha: head,
+          statusLabel: undefined,
+          summaryCommentId: undefined,
+          decision: { outcome: "approve", counts, holds: [] },
+        });
+        const [[, verifyResult] = [], , [, again] = []] = decisions;
+        const review = () => dispatch(deps, { ...again!(), deliveryId: `again-${prNumber}` });
+        const stale = async () => runs.decisionStale?.(last.pullRequestId, head, false);
+        expect(await stale()).toBe(false);
+        if (reviewFirst) await review();
+        const [verify] = await withTenant(db as unknown as Database, TENANT_K, (tx) =>
+          tx
+            .insert(verifyRuns)
+            .values({
+              tenantId: TENANT_K,
+              repo: "acme/app",
+              prNumber,
+              headSha: head,
+              baseRef: "main",
+              configSha: "0".repeat(40),
+              requestedBy: "bob",
+              requestKey: "1",
+              environment: "staging",
+              setup: {},
+              blocking: true,
+              status: "running",
+            })
+            .returning({ id: verifyRuns.id }),
+        );
+        await drizzleVerifyFindingStore(db, now, TENANT_K).raiseVerifyFindings(
+          last.pullRequestId,
+          verify?.id ?? "",
+          head,
+          [{ scenarioId: "cart", fingerprint: "verify:cart", title: "Cart", body: "Failed." }],
+          "blocking",
+        );
+        // Its actor is the PR's author, as `decideAfterVerifyRun` queues it.
+        await dispatch(deps, { ...verifyResult!(), actor, deliveryId: `verify-${prNumber}` });
+        if (!reviewFirst) await review();
+        await capacity(10);
+        await drain();
+        expect(ran()).toEqual([`again-${prNumber}`]);
+        expect(started[0]?.input).not.toHaveProperty("verifySettled");
+        expect(await stale()).toBe(true);
+      },
+    );
 
     it.each([10, 0])(
       "compares the base of a reviewed head, with %i units left (NIC-2363)",

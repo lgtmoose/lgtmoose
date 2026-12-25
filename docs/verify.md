@@ -294,7 +294,7 @@ Not covered:
 - **An older head, or one not reviewed yet.** A verify run for a commit that's no longer the pull request's head changes nothing. On a head that isn't reviewed yet, the review counts the findings when it posts.
 - **A spend cap.** A reached spend cap can stop the decision run, and the check then stays as it was until the next review. The run never lifts the pull request's own caps.
 - **An author with no personal credential any more.** When the access policy needs the author's own credential and they've removed it since the review, the decision run is turned away. The check stays as it was, and the pull request gets [the credentials comment](access.md#the-credentials-comment), though nobody asked for that run.
-- **`@lgtmoose review`** on a head that's already reviewed only says so, and doesn't decide again for verify findings.
+- **`@lgtmoose review` for other changes.** On a head that's already reviewed, it decides again when a verify run of that head raised, closed or lowered a blocking finding since the last decision, say because the decision run didn't start. It doesn't for a declined verify finding, or for a run of an older head. A reached spend cap can stop it too, and a head reviewed in shadow mode needs `@lgtmoose full review` once live.
 - **No review thread.** A verify finding has no inline comment, so it can't be resolved on GitHub. [Decline it](#declining-a-finding) instead.
 - **Renamed scenarios.** Findings match by scenario ID only. If the planner renames a scenario, its finding stays open until a person declines it.
 

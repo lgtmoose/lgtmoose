@@ -389,8 +389,8 @@ export interface RunStore {
   headReview?(pullRequestId: string, headSha: string): Promise<HeadReview | undefined>;
   /**
    * Whether the PR's newest decision at `headSha` counted another reviewer's comment (NIC-2270),
-   * or a finding of ours was answered since (NIC-2370): a claims-only run then has a decision to
-   * make again. Out of `shadow` mode, never on a head with a decision made in it
+   * or a finding of ours was answered (NIC-2370) or a verify run changed what blocks (NIC-2403)
+   * since: a claims-only run then has a decision to make again. Out of `shadow` mode, never on a head with a decision made in it
    * (`decisionStaleAt`). Optional: without it, never.
    */
   decisionStale?(pullRequestId: string, headSha: string, shadow: boolean): Promise<boolean>;
