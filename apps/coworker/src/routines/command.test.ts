@@ -89,7 +89,7 @@ describe("routine commands (NIC-1943)", () => {
     });
     expect(readRoutineAdd("* * * * * | hi", now)).toMatchObject({ ok: false });
     // An abbreviation names another zone than people mean, so it is refused.
-    for (const zone of ["BST", "EST", "IST", "GMT"]) {
+    for (const zone of ["BST", "EST", "IST", "GMT", "Etc/GMT+2", "etc/gmt-2"]) {
       expect(readRoutineAdd(`daily at 08:00 in ${zone} | hi`, now)).toMatchObject({
         ok: false,
         reason: expect.stringContaining("Europe/London"),
