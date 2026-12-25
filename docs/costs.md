@@ -170,7 +170,7 @@ Batches that don't fit aren't dispatched. The run posts an incomplete review:
 - the status label is the pending one, and nothing is approved;
 - the files that weren't reviewed are reviewed by the next run, and the head doesn't count as reviewed.
 
-A run that would run nothing at all, on a head whose last posted run was already stopped by the same cap, posts nothing: the PR already says why. A run for replies or an `explain` that a cap stops entirely also posts nothing, so the PR's review isn't replaced; the replies wait for the next run. On a commit that's already reviewed, with the same diff, a reply is judged and the decision made again when a judge batch still fits, without reviewing code.
+A run that would run nothing at all, on a head whose last posted run was already stopped by the same cap, posts nothing: the PR already says why. A run for replies or an `explain` that a cap stops entirely also posts nothing, so the PR's review isn't replaced; the replies wait for the next run. The reconciler asks for one once a day (UTC) while the PR's newest run was turned away for a cap. While the cap stays full, each one ends without a model call. On a commit that's already reviewed, with the same diff, a reply is judged and the decision made again when a judge batch still fits, without reviewing code.
 
 `@lgtmoose review` or `@lgtmoose full review` from someone with write access, as GitHub says now, runs once past the PR's own caps. The monthly caps always apply, whoever asks.
 
