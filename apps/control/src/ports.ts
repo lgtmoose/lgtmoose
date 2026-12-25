@@ -366,6 +366,21 @@ export interface KeptReview {
   ticketsInjected: boolean;
 }
 
+/**
+ * What tells whether a full review still counts at a later head (`earlierFullReview`), from its
+ * manifest or, once that expired, from the database (NIC-2418).
+ */
+export interface FullReviewFacts {
+  headSha: string;
+  /** The base commit its config and rules were read at. */
+  baseSha: string;
+  mergeBase: string;
+  /** The PR's base branch. */
+  baseRef: string;
+  /** Of the repository's config it went by (`configSha256`). */
+  configSha256: string;
+}
+
 /** A head's latest posted review (`RunStore.headReview`). */
 export interface HeadReview extends HeadRun {
   complete: boolean;
@@ -436,10 +451,13 @@ export interface RunStore {
   fullReviewsAt?(pullRequestId: string, headSha: string): Promise<HeadRun[]>;
   /**
    * The PR's latest run that counts as a full review of its own head, by the same test as
-   * `fullReviewsAt` (NIC-2116): what a later head is compared with (`earlierFullReview`). Optional:
-   * without it, only a full review of the head itself counts.
+   * `fullReviewsAt` (NIC-2116): what a later head is compared with (`earlierFullReview`). `kept`
+   * is undefined unless it recorded every fact (NIC-2418). Optional: without it, only a full
+   * review of the head itself counts.
    */
-  lastFullReview?(pullRequestId: string): Promise<string | undefined>;
+  lastFullReview?(
+    pullRequestId: string,
+  ): Promise<{ runId: string; kept?: FullReviewFacts } | undefined>;
   /** Records what the run reviews: how many files, and whether only since `fromSha`. */
   setPlan(
     runId: string,
@@ -503,8 +521,12 @@ export interface RunStore {
       decision?: RunDecisionRecord | undefined;
       /** How many other reviewers' comments the decision counted (NIC-2270). */
       others?: number;
-      /** For a run that reviewed code: kept for a later decision at this head (NIC-2408). */
-      kept?: KeptReview;
+      /**
+       * For a run that reviewed code: kept for a later decision at this head (NIC-2408), or at a
+       * later one (NIC-2418). The run's head and base are those its last prepare attempt found
+       * (`startRun`), which its manifest has too.
+       */
+      kept?: KeptReview & Pick<FullReviewFacts, "baseRef" | "configSha256">;
     },
   ): Promise<void>;
   /**

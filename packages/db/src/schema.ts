@@ -365,6 +365,14 @@ export const reviewRuns = pgTable(
     mergeBase: text("merge_base"),
     ticketGaps: integer("ticket_gaps"),
     ticketsInjected: boolean("tickets_injected"),
+    /**
+     * With `head_sha`, `base_sha` and `merge_base`, what tells whether this full review still counts
+     * at a later head once its files expired (NIC-2418): the PR's base branch, and a SHA-256 of the
+     * repository's config the review went by, never the config itself. Null as for those above:
+     * approval then waits for a full review.
+     */
+    baseRef: text("base_ref"),
+    configSha256: text("config_sha256"),
     startedAt: timestamp("started_at", { withTimezone: true }),
     finishedAt: timestamp("finished_at", { withTimezone: true }),
     createdAt: createdAt(),

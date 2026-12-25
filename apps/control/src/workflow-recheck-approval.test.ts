@@ -304,8 +304,194 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
           h.objects.set(key, JSON.stringify(earlier));
           await waits(h, 2 + i);
         }
+        // Expired, of a version from before the database kept anything of it (NIC-2418).
         h.objects.delete(key);
+        delete h.runs.runs.get(first.prepared.runId)?.result?.kept;
         await waits(h, 5);
+      });
+
+      // Decided again after the stored files expired: 30 days, or 1 to 3 on a multi-tenant deployment.
+      describe("once its files expired (NIC-2418)", () => {
+        const manifestKey = (id: string) => runKeys(id).prepared;
+        const expire = (h: ReturnType<typeof harness>) => {
+          for (const key of h.objects.keys()) {
+            if (!key.startsWith("shadow/")) h.objects.delete(key);
+          }
+        };
+        /** Reads of the run's manifest fail, as S3 can. */
+        const unreadable = (h: ReturnType<typeof harness>, id: string) => {
+          const getText = h.deps.store.getText.bind(h.deps.store);
+          h.deps.store.getText = async (key) => {
+            if (key === manifestKey(id)) throw new Error("503 SlowDown");
+            return getText(key);
+          };
+        };
+        const keptOf = (h: ReturnType<typeof harness>, id: string) => {
+          const kept = h.runs.runs.get(id)?.result?.kept;
+          if (kept === undefined) throw new Error("nothing kept");
+          return kept;
+        };
+
+        /** Approved at a later head because the first, full review of the same change counts. */
+        async function approvedLater() {
+          const { h, first, reviewed } = await approved();
+          h.deps.runs.decisionStale = async () => true;
+          await updateBranch({ "docs/new.md": "Unrelated.\n" });
+          const later = await run(h, 2);
+          expect(later.manifest.fullReviewOf?.headSha).toBe(reviewed);
+          expect(later.posted).toMatchObject({ event: "APPROVE" });
+          return { h, first: first.prepared.runId, reviewed };
+        }
+
+        async function decideAgain(h: ReturnType<typeof harness>, job = settled) {
+          const { runId: id } = await prepare(h.deps, job, exec(3), SETTINGS);
+          const posted = await post(h.deps, id);
+          const holds = h.runs.runs.get(id)?.result?.decision?.holds;
+          return { event: posted.event, holds, conclusion: checkRun(h)?.conclusion };
+        }
+        const APPROVES = { event: "APPROVE", holds: [], conclusion: "success" };
+        const WAITS = {
+          event: "COMMENT",
+          holds: ["full_review_required"],
+          conclusion: "action_required",
+        };
+
+        describe.each<[string, WorkflowJob]>([
+          ["review", { ...JOB, requested: "review", actor: "dev", claimsOnly: true }],
+          ["override", { ...settled, overrideDecision: true }],
+          ["a verify run", settled],
+        ])("for %s", (_name, job) => {
+          it.each(["there", "expired"])("approves again with the files %s", async (files) => {
+            const { h, reviewed } = await approvedLater();
+            if (files === "expired") expire(h);
+            expect(await decideAgain(h, job)).toEqual(APPROVES);
+            expect(summary(h)).toContain(`review of ${reviewed.slice(0, 7)} still counts`);
+          });
+
+          it("waits for a full review when the manifest can't be read", async () => {
+            const { h, first } = await approvedLater();
+            unreadable(h, first);
+            expect(await decideAgain(h, job)).toEqual(WAITS);
+          });
+        });
+
+        it("counts at a new commit too, while the change is the same", async () => {
+          const { h, reviewed } = await approved();
+          expire(h);
+          await updateBranch({ "docs/new.md": "Unrelated.\n" });
+          const { manifest, posted } = await run(h, 2);
+          expect(manifest.fullReviewOf?.headSha).toBe(reviewed);
+          expect(posted).toMatchObject({ event: "APPROVE" });
+        });
+
+        it("goes by the files while they are there, when what was kept would say no", async () => {
+          const { h, first } = await approvedLater();
+          keptOf(h, first).baseRef = "release";
+          expect(await decideAgain(h)).toEqual(APPROVES);
+        });
+
+        it("goes by the files while they are there, when what was kept would approve", async () => {
+          const { h, first } = await approvedLater();
+          const stored = readManifest(h.objects.get(manifestKey(first)) ?? "");
+          stored.review.pr.baseRef = "release";
+          h.objects.set(manifestKey(first), JSON.stringify(stored));
+          expect(await decideAgain(h)).toEqual(WAITS);
+        });
+
+        type Kept = Partial<ReturnType<typeof keptOf>>;
+        it.each<[string, (kept: Kept) => void]>([
+          ["the base branch", (kept) => delete kept.baseRef],
+          ["the config", (kept) => delete kept.configSha256],
+          ["the merge base", (kept) => delete kept.mergeBase],
+        ])("waits for a full review when %s wasn't kept", async (_name, forget) => {
+          const { h, first } = await approvedLater();
+          expire(h);
+          forget(keptOf(h, first));
+          expect(await decideAgain(h)).toEqual(WAITS);
+        });
+
+        it.each<[string, (kept: ReturnType<typeof keptOf>) => void]>([
+          ["another base branch", (kept) => (kept.baseRef = "release")],
+          ["another config", (kept) => (kept.configSha256 = "0".repeat(64))],
+          ["another merge base", (kept) => (kept.mergeBase = headSha)],
+          ["a merge base that is gone", (kept) => (kept.mergeBase = "e".repeat(40))],
+        ])("waits for a full review with %s", async (_name, change) => {
+          const { h, first } = await approvedLater();
+          expire(h);
+          change(keptOf(h, first));
+          expect(await decideAgain(h)).toEqual(WAITS);
+        });
+
+        it.each<[string, Record<string, string>]>([
+          ["the config", { ".lgtmoose.yaml": `${WALKTHROUGH_OFF}skip: ["docs/**"]\n` }],
+          ["a rules file", { "src/AGENTS.md": "Money is in cents.\n" }],
+        ])("waits for a full review when the base changed %s", async (_name, files) => {
+          const { h } = await approved();
+          expire(h);
+          await updateBranch(files);
+          await waits(h);
+        });
+
+        it("waits for a full review when the change isn't the same", async () => {
+          const { h } = await approved();
+          expire(h);
+          setHeadSha(await commit({ "src/new.ts": "export const a = 1;\n" }, "add"));
+          await waits(h);
+        });
+
+        // The author pushes to a draft between two attempts of the full review's prepare step.
+        describe.each(["a new commit", "its very commit"])(
+          "when the change the first attempt found is back in %s",
+          (back) => {
+            it.each(["there", "expired"])("waits, with the files %s", async (files) => {
+              const { h } = rechecking({ changedLines: LARGE });
+              h.deps.shadow = true;
+              const github = h.deps.github.bind(h.deps);
+              const clone = h.deps.clone.bind(h.deps);
+              h.deps.github = async (id) => {
+                const client = await github(id);
+                const pull = client.reader.pull.bind(client.reader);
+                const draft = async (target: Parameters<typeof pull>[0]) => ({
+                  ...(await pull(target)),
+                  draft: true,
+                });
+                return { ...client, reader: { ...client.reader, pull: draft } };
+              };
+              const added = { "src/new.ts": "export const a = 1;\n" };
+              const found = await commit(added, "add");
+              setHeadSha(found);
+              h.deps.clone = () => Promise.reject(new Error("fatal: early EOF"));
+              await expect(prepare(h.deps, FULL_REVIEW, exec(1), SETTINGS)).rejects.toThrow("EOF");
+              h.deps.clone = clone;
+              await rm(join(work, "src/new.ts"));
+              setHeadSha(await commit({}, "drop"));
+              const retried = await run(h, 1, [], undefined, FULL_REVIEW);
+              expect(retried.manifest.review.pr.headSha).toBe(headSha);
+              expect(retried.posted).toMatchObject({ complete: true });
+              expect(h.runs.runs.size).toBe(1);
+
+              h.deps.github = github;
+              if (files === "expired") expire(h);
+              if (back === "a new commit") {
+                setHeadSha(await commit(added, "add again"));
+              } else {
+                await git(work, "reset", "--quiet", "--hard", found);
+                await git(work, "push", "--quiet", "--force", "--all", "origin");
+                setHeadSha(found);
+              }
+              await waits(h);
+            });
+          },
+        );
+
+        it("waits for a full review when that one wasn't complete", async () => {
+          const { h, first } = await approvedLater();
+          expire(h);
+          const result = h.runs.runs.get(first)?.result;
+          if (result === undefined) throw new Error("no result");
+          result.complete = false;
+          expect(await decideAgain(h)).toEqual(WAITS);
+        });
       });
 
       it("doesn't count one that failed, and holds for open findings as before", async () => {

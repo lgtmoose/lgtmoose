@@ -121,7 +121,7 @@ import {
 } from "./named-checks.js";
 import { ticketGapCount, ticketReview } from "./tickets.js";
 import { verifyPlanFor, verifyPlanReply } from "./verify-plan.js";
-import type { ControlDeps, FindingRecord, KeptReview, RunRecord } from "./ports.js";
+import type { ControlDeps, FindingRecord, RunRecord } from "./ports.js";
 import { endCheckRun, type CheckRunEnd, type PostedResult } from "./check-run-lifecycle.js";
 import {
   commandHandle,
@@ -140,7 +140,12 @@ import { runBlockers, withRecheckReasons, type RunBlocker } from "./finding-bloc
 import { GraphQlError } from "./threads.js";
 import { assignReviewUnits } from "./review-units.js";
 import { fullReviewOfDiff, sameDiff } from "./base-change.js";
-import { approvalStands, fullReviewRequired, isLargePr } from "./full-before-approval.js";
+import {
+  approvalStands,
+  configSha256,
+  fullReviewRequired,
+  isLargePr,
+} from "./full-before-approval.js";
 import { emitRunTimingMetrics } from "./scheduler-metrics.js";
 import { relinkFindings } from "./relink.js";
 
@@ -2528,8 +2533,9 @@ async function postRun(
   // Whether an other reviewer's comment may be resolved after all: no thread was read, or its own
   // is among those a partial read left out (NIC-2295).
   let threadsUnread: "all" | "some" | undefined;
-  // What a later decision at this head needs of a review of the code (NIC-2408).
-  let kept: KeptReview | undefined;
+  // What a later decision needs of a review of the code, here (NIC-2408) or at a later head
+  // (NIC-2418).
+  let kept: Parameters<ControlDeps["runs"]["succeedRun"]>[1]["kept"];
   let finishWith:
     | ((
         open: (EarlierFinding & { id: string })[],
@@ -2700,6 +2706,8 @@ async function postRun(
         mergeBase: prepared.mergeBase,
         ticketGaps: ticketGapCount(tickets?.tickets ?? []),
         ticketsInjected: (tickets?.injected ?? []).length > 0,
+        baseRef: prepared.pr.baseRef,
+        configSha256: configSha256(prepared.config),
       };
     }
     const checks =
