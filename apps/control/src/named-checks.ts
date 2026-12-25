@@ -352,7 +352,8 @@ export async function namedCheckReview(
  * before that: the rows are then an earlier decision's, whose pass the later one may have failed.
  * So any later run there that failed or was superseded stops the fallback, also one that decided
  * nothing (it only made a verification plan, say): an `error` check then asks for changes until
- * a `full review` gets it answered. False when the run that made the decision isn't known.
+ * a `full review` gets it answered, or `review` if a spend cap left it out. False when the run
+ * that made the decision isn't known.
  */
 export async function lastDecisionStands(
   checks: NamedCheckStore | undefined,
