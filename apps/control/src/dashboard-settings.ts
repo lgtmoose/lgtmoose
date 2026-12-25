@@ -32,7 +32,7 @@ import { budgetsWithOverrides, type ResolvedBudgets } from "./spend.js";
  *   GitHub shows can administer orgs (NIC-1414). A `PUT` is checked against the merged config
  *   before it's stored, and refused with zod's message if it's invalid, or with why the
  *   deployment has no such setting (`runtimeSettingRefusal`: a provider setting for a provider the
- *   deploy file doesn't have, say). A `DELETE` isn't, so an override a later release made invalid,
+ *   deploy file doesn't have, or a price in Cloud mode). A `DELETE` isn't, so an override a later release made invalid,
  *   or one for a provider since removed, can always be removed. So can a stored override of a
  *   setting a later release dropped (NIC-2102); any other key that isn't a setting is a 404.
  * - Both answer with `priceWarnings` (NIC-1501, `tierPriceWarnings`): each billed provider's tier
@@ -135,7 +135,7 @@ function priceWarningsWith(
   cloud = false,
 ): TierPriceWarning[] {
   const applied = applyRuntimeSettings(file, overrides, { cloud });
-  return applied.success ? tierPriceWarnings(applied.config) : [];
+  return applied.success ? tierPriceWarnings(applied.config, { cloud }) : [];
 }
 
 function asMap(rows: readonly { key: string; value: unknown }[]): Record<string, unknown> {
@@ -185,10 +185,12 @@ function ignoredReason(
   file: Readonly<Record<string, unknown>>,
   key: string,
   active: Readonly<Record<string, unknown>>,
+  cloud: boolean,
 ): string | undefined {
   if (isDroppedSettingKey(key)) return "no longer a setting";
   if (!isRuntimeSettingKey(key)) return undefined;
   if (!Object.hasOwn(active, key)) return "Linear isn't connected";
+  if (cloud && key.startsWith("budgets.prices.")) return "the deploy file sets the prices";
   const setting = providerSettingOf(key);
   const { providers } = file;
   if (setting === undefined || typeof providers !== "object" || providers === null) {
@@ -206,9 +208,10 @@ function ignoredOverrides(
   file: Readonly<Record<string, unknown>>,
   rows: Awaited<ReturnType<SettingsStore["list"]>>,
   active: Readonly<Record<string, unknown>>,
+  cloud: boolean,
 ) {
   return rows.flatMap(({ key, value, updatedBy, updatedAt }) => {
-    const reason = ignoredReason(file, key, active);
+    const reason = ignoredReason(file, key, active, cloud);
     return reason === undefined
       ? []
       : [{ key, value, reason, updatedBy, updatedAt: updatedAt.toISOString() }];
@@ -236,7 +239,7 @@ async function listSettings(
     });
   }
   return json(200, {
-    priceWarnings: tierPriceWarnings(applied.config),
+    priceWarnings: tierPriceWarnings(applied.config, { cloud }),
     settings: runtimeSettingKeys(file, { cloud }).map((key) => {
       // An override left over from a removed Linear connection is in `ignored`, not here.
       const row = rows.find((stored) => stored.key === key && Object.hasOwn(overrides, key));
@@ -252,7 +255,7 @@ async function listSettings(
           : { updatedBy: row.updatedBy, updatedAt: row.updatedAt.toISOString() }),
       };
     }),
-    ...(owner ? { ignored: ignoredOverrides(file, rows, overrides) } : {}),
+    ...(owner ? { ignored: ignoredOverrides(file, rows, overrides, cloud) } : {}),
   });
 }
 

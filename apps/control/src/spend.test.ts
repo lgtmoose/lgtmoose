@@ -612,13 +612,17 @@ describe("budgetsWithOverrides", () => {
     expect(budgets.monthlyUsd).toBe(250);
     expect(budgets.perRepoMonthlyUsd).toBe(40);
     expect(tenantBounds).toEqual({ monthlyUsd: 250 });
+    const own = budgetsWithOverrides(file, { "budgets.prices.fast.input": 2 }, false);
+    expect(own.budgets.prices).toEqual({ fast: { input: 2 } });
     expect(budgetsWithOverrides(file, {}, false).budgets).toEqual(file);
   });
 
   it("keeps the file's monthly cap for the deployment with several tenants (NIC-2435)", () => {
     const file = readBudgets({ LGTMOOSE_BUDGETS: '{"monthlyUsd":100}' });
     const overrides = { "budgets.monthlyUsd": 50, "budgets.perRepoMonthlyUsd": 40 };
-    expect(budgetsWithOverrides(file, overrides, true)).toEqual({
+    // The file's prices, even over a stored one that a later release would refuse.
+    const priced = { ...overrides, "budgets.prices.fast.input": -1 };
+    expect(budgetsWithOverrides(file, priced, true)).toEqual({
       budgets: { ...file, perRepoMonthlyUsd: 40 },
       tenantBounds: { ownMonthlyUsd: 50 },
     });

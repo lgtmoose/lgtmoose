@@ -2,28 +2,39 @@ import { randomUUID } from "node:crypto";
 import { PGlite, types } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
 import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
+import { S3Client } from "@aws-sdk/client-s3";
+import { budgetsSchema, tierPrices } from "@lgtmoose/config";
 import { APP_ROLE, ensureAppRole, postgresSettings, postgresSpend, tenants } from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
+import { runKeys } from "@lgtmoose/pipeline";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { awsControlDeps } from "./aws.js";
 import type * as Database from "./database.js";
+import { settleSpend } from "./post.js";
 import type * as ReconcileAws from "./reconcile-aws.js";
 import { RUNTIME_READS, readRuntimeFile } from "./runtime-settings.js";
+import type * as S3Store from "./s3-store.js";
 import { alertCaps, capReason, capsFor, reserveSpend, spendAlerts } from "./spend.js";
 
 /**
- * A tenant's `budgets.monthlyUsd` override next to the deploy file's (NIC-2435), through the
+ * A tenant's `budgets.monthlyUsd` and `budgets.prices` overrides next to the deploy file's (NIC-2435), through the
  * control task's and the reconciler's own setup: stored overrides read from the database as the
  * app's login, with row-level security on. Only AWS and GitHub are stand-ins.
  */
 
 const databasePool = vi.hoisted(() => vi.fn());
+/** The artifact bucket's objects, by key. */
+const outputs = vi.hoisted(() => new Map<string, string>());
 vi.mock("./database.js", async (actual) => ({
   ...(await actual<typeof Database>()),
   databasePool,
+}));
+vi.mock("./s3-store.js", async (actual) => ({
+  ...(await actual<typeof S3Store>()),
+  s3ArtifactStore: () => ({ getText: async (key: string) => outputs.get(key) }),
 }));
 vi.mock("./reconcile-aws.js", async (actual) => ({
   ...(await actual<typeof ReconcileAws>()),
@@ -88,6 +99,7 @@ beforeEach(() => {
       password: "unused",
     }),
   })) as never);
+  vi.spyOn(S3Client.prototype, "send").mockImplementation((async () => ({})) as never);
   vi.spyOn(pg, "Pool").mockImplementation(function () {
     return pool as never;
   });
@@ -105,17 +117,12 @@ async function spend(tenantId: string, costUsd: number) {
   await postgresSpend(db, tenantId).reserve(randomUUID(), target, NOW, () => row);
 }
 
-async function override(value: number | undefined) {
-  await postgresSettings(db as never, ACME).change(
-    "budgets.monthlyUsd",
-    value,
-    who,
-    () => undefined,
-  );
+async function override(value: number | undefined, key = "budgets.monthlyUsd") {
+  await postgresSettings(db as never, ACME).change(key, value, who, () => undefined);
 }
 
 /** ACME's control task, as prepare, verify, bootstrap and post get it. */
-async function acmeSpend() {
+async function acmeDeps() {
   const deps = await awsControlDeps(
     {
       artifactBucket: "artifacts",
@@ -125,8 +132,29 @@ async function acmeSpend() {
     },
     { runtimeFile: readRuntimeFile(process.env, RUNTIME_READS.control), tenantId: ACME },
   );
-  if (deps.spend === undefined) throw new Error("no spend");
-  return deps.spend;
+  const { spend } = deps;
+  if (spend === undefined) throw new Error("no spend");
+  return { ...deps, spend };
+}
+const acmeSpend = async () => (await acmeDeps()).spend;
+
+/** Runs the reconciler's handler, and returns its counts and what it logged. */
+async function reconcile() {
+  vi.stubEnv("JOB_QUEUE_URL", "https://sqs/jobs.fifo");
+  vi.stubEnv("DATABASE_SECRET_ARN", "arn:db");
+  vi.stubEnv("DATABASE_NAME", "lgtmoose");
+  vi.stubEnv("GITHUB_APP_SECRET_ARN", "arn:app");
+  vi.stubEnv("ARTIFACT_BUCKET", "artifacts");
+  const lines: string[] = [];
+  const stdout = vi.spyOn(process.stdout, "write").mockImplementation((line) => {
+    lines.push(String(line));
+    return true;
+  });
+  const { handler } = await import("./reconcile-lambda.js");
+  const counts = await handler();
+  stdout.mockRestore();
+  const logged = lines.map((line) => JSON.parse(line) as Record<string, unknown>);
+  return { counts, lines, logged };
 }
 
 /** What ACME's next run comes to, and what settling $1 of it logs. */
@@ -225,23 +253,51 @@ describe("a tenant's own monthly cap, with $60 of the file's $100 spent by anoth
     await spend(ACME, 25);
     // The database's clock isn't the test's: old enough for the reconciler to settle.
     await asOwner("update spend_ledger set created_at = '2026-11-14' where tenant_id = $1");
-    vi.stubEnv("JOB_QUEUE_URL", "https://sqs/jobs.fifo");
-    vi.stubEnv("DATABASE_SECRET_ARN", "arn:db");
-    vi.stubEnv("DATABASE_NAME", "lgtmoose");
-    vi.stubEnv("GITHUB_APP_SECRET_ARN", "arn:app");
-    const lines: string[] = [];
-    const stdout = vi.spyOn(process.stdout, "write").mockImplementation((line) => {
-      lines.push(String(line));
-      return true;
-    });
-    const { handler } = await import("./reconcile-lambda.js");
-    const counts = await handler();
-    stdout.mockRestore();
-    const logged = lines.map((line) => JSON.parse(line) as Record<string, unknown>);
+    const { counts, lines, logged } = await reconcile();
     expect(counts.errors, lines.join("")).toBe(0);
     expect(logged).toContainEqual(expect.objectContaining({ BudgetUsed: 85 }));
     expect(logged.filter((line) => line.message === "spend cap alert")).toEqual([
       expect.objectContaining({ scope: "deployment", percent: 80, spentUsd: 85, capUsd: 100 }),
     ]);
   }, 60_000);
+});
+
+describe("a tenant's own prices", () => {
+  beforeEach(clearAcme);
+  const RUN = "11111111-2222-4333-8444-555555555555";
+  const dispatched = [{ index: 0, tier: "standard" }];
+  const manifest = { review: { jobs: [{ index: 0, prompt: "p" }], config: {} } };
+
+  // $3 at the file's price, on a deployment at $60 of $100. As stored it would be $300 or $0.
+  it.each([30, 0])("don't price its spend, at %d for cache reads", async (price) => {
+    await override(price, "budgets.prices.standard.cacheRead");
+    await override(price, "budgets.prices.fast.input");
+    outputs.set(
+      runKeys(RUN).batchOutput(0),
+      JSON.stringify({
+        version: 1,
+        index: 0,
+        findings: [],
+        transcriptKeys: [],
+        usage: { cacheReadTokens: 10_000_000 },
+      }),
+    );
+    const reserve = { costUsd: 1, batches: 1, dispatched };
+    const spent = async () =>
+      (await postgresSpend(db, ACME).monthTotals([target.repo], NOW)).monthUsd;
+
+    const control = await acmeDeps();
+    expect(tierPrices(control.spend.budgets)).toEqual(tierPrices(budgetsSchema.parse({})));
+    await control.spend.store.reserve(RUN, target, NOW, () => reserve);
+    await settleSpend(control, RUN, manifest as never, target.repo);
+    expect(await spent()).toBe(3);
+
+    await clearAcme();
+    await postgresSpend(db, ACME).reserve(RUN, target, NOW, () => reserve);
+    await asOwner("update spend_ledger set created_at = '2026-11-14' where tenant_id = $1");
+    const { counts, lines, logged } = await reconcile();
+    expect(counts.errors, lines.join("")).toBe(0);
+    expect(await spent()).toBe(3);
+    expect(logged).toContainEqual(expect.objectContaining({ BudgetUsed: 63 }));
+  });
 });

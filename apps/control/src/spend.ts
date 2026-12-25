@@ -192,14 +192,19 @@ export interface ResolvedBudgets {
  * the task, as an invalid `LGTMOOSE_BUDGETS` does, rather than running without caps an owner set.
  *
  * Overrides are stored per tenant. So with several tenants, one of `monthlyUsd` caps its own
- * tenant's spend, and only the file sets the deployment's cap (NIC-2435).
+ * tenant's spend, and only the file sets the deployment's cap (NIC-2435). The prices are the
+ * file's too, a tenant's stored ones ignored: every tenant's spend counts toward that cap.
  */
 export function budgetsWithOverrides(
   file: Budgets,
   overrides: Readonly<Record<string, unknown>>,
   multiTenant: boolean,
 ): ResolvedBudgets {
-  const applied = applyRuntimeSettingsTo({ budgets: file }, overrides);
+  const applied = applyRuntimeSettingsTo(
+    { budgets: file },
+    Object.fromEntries(Object.entries(overrides).filter(([key]) => key.startsWith("budgets."))),
+    { cloud: multiTenant },
+  );
   if (!applied.success) throw new Error(`The runtime settings are invalid: ${applied.message}`);
   const { budgets } = applied.config;
   if (!multiTenant) return { budgets, tenantBounds: { monthlyUsd: budgets.monthlyUsd } };
