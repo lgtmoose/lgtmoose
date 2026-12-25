@@ -461,7 +461,6 @@ export async function runChatTurn(
       replaced,
       firstWorking,
       patiently,
-      sleep,
     });
   } finally {
     await settle(deps, reservation.id, spent.usd, sleep);
@@ -521,7 +520,6 @@ function unlessAborted(wait: Promise<void>, signal: AbortSignal): Promise<void> 
 }
 
 interface Started {
-  readonly sleep: (ms: number) => Promise<void>;
   /** Runs a read, again after a rate limit (`runChatTurn`). */
   readonly patiently: <T>(read: () => Promise<T>) => Promise<T>;
   readonly principal: RunToken["principal"];
@@ -549,18 +547,7 @@ async function answer(
   job: TurnRequest,
   deps: TurnDeps,
   interrupt: AbortSignal,
-  {
-    principal,
-    account,
-    where,
-    now,
-    startedAt,
-    spent,
-    replaced,
-    firstWorking,
-    patiently,
-    sleep,
-  }: Started,
+  { principal, account, where, now, startedAt, spent, replaced, firstWorking, patiently }: Started,
 ): Promise<TurnResult> {
   const workspace = { platform: job.platform, workspaceId: job.workspaceId };
   let workingId = await firstWorking(workingMessage(job.messageId));
@@ -712,27 +699,11 @@ async function answer(
   await stream.finish(deps.previewSettleMs);
   if (gaveUp(interrupt)) return giveUp();
 
-  const readBy = now() + AUDIENCE_MS;
-  const readers = async (): Promise<AudienceMember[]> => {
-    try {
-      const resources = resourcesOf(outcome.labels);
-      return await resolveAudience(deps.audience, workspace, job.channelId, resources);
-    } catch (error) {
-      const waitMs = deps.rateLimitMs?.(error);
-      // Without labels the reply may go in the thread whoever reads it, so nothing waits.
-      if (waitMs === undefined || outcome.labels.length === 0) throw error;
-      if (now() + waitMs >= readBy) throw error;
-      console.warn("coworker: an answer waits for a rate limit", {
-        waitMs,
-        ...failureDetail(error),
-      });
-      await sleep(waitMs);
-      return readers();
-    }
-  };
   let audience: AudienceMember[] = [];
   try {
-    audience = await inTime(readers());
+    audience = await inTime(
+      resolveAudience(deps.audience, workspace, job.channelId, resourcesOf(outcome.labels)),
+    );
   } catch (error) {
     logUnreadAudience(error);
     // Unknown: `decide` refuses the thread for an empty audience, so the reply goes by DM or not
@@ -814,8 +785,8 @@ function logFailure(stage: Stage, error: unknown): void {
 
 /**
  * How long a turn may wait for who can see the thread, before the model runs (NIC-2451) and again for
- * the finished reply, rate limits included. In a very large channel the read can take minutes while
- * Slack is slow. The first only decides what may stream. After the second, what is left of the worker's time after the turn's cap
+ * the finished reply. In a very large channel the read can take minutes while Slack is slow. The
+ * first read only decides what may stream. After the second, what is left of the worker's time after the turn's cap
  * is for posting the answer (NIC-2440). A slow listing of the accounts may take `MAX_LIST_MS` and
  * one request (25 seconds in all), and still answer.
  */
