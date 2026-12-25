@@ -26,7 +26,6 @@ import {
 } from "@lgtmoose/roles";
 import {
   DEFAULT_CONVENTIONS,
-  effectiveCaps,
   estimateCost,
   parseRepoConfigYaml,
   tierPrices,
@@ -36,7 +35,7 @@ import { z } from "zod";
 import type { BootstrapStore } from "./bootstrap-store.js";
 import { DOCS_HANDLE, hasWholeCommand, parseCommand } from "./commands.js";
 import type { ControlDeps } from "./ports.js";
-import { capsFor, reserveSpend, runCost, spendAlerts } from "./spend.js";
+import { alertCaps, capsFor, reserveSpend, runCost, spendAlerts } from "./spend.js";
 import { batchModel, type PrepareOutput, type PrepareSettings } from "./prepare.js";
 import type { Permission } from "./thread-policy.js";
 
@@ -2599,12 +2598,15 @@ export async function postBootstrap(deps: ControlDeps, bootstrapId: string): Pro
         manifest.batches.map((batch) => ({ index: batch.index, tier: "fast" as const })),
         spend.budgets,
       );
+      const caps = await alertCaps(spend, (message, fields) =>
+        deps.log(message, { bootstrapId, ...fields }),
+      );
       const settled = await spend.store.settle(bootstrapId, costUsd);
       if (settled !== undefined && !settled.wasSettled) {
         await spendAlerts(
           spend.store,
           { repo: manifest.repo, addedUsd: costUsd },
-          effectiveCaps(spend.budgets),
+          caps,
           new Date(),
           (message, fields) => deps.log(message, fields),
         );

@@ -6,7 +6,7 @@ import { budgetsSchema } from "@lgtmoose/config";
 import { memoryLearningStore } from "@lgtmoose/learnings";
 import { GitHubError, formatComment } from "@lgtmoose/poster";
 import { batchInputSchema, runKeys } from "@lgtmoose/pipeline";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   BOOTSTRAP_BATCH_ESTIMATE_USD,
   botName,
@@ -546,6 +546,37 @@ describe("a bootstrap's prepare and post steps", () => {
     expect(prepared.batches).toEqual(runs ? [{ index: 0 }] : []);
     expect(reserved).toEqual([runs ? 1 : 0]);
     expect(t.bootstraps.row()).toMatchObject({ capped: !runs });
+  });
+
+  it("alerts at the tenant's cap per repository once it's settled (NIC-2421)", async () => {
+    const t = setup();
+    await prepareBootstrap(
+      t.deps,
+      { bootstrapId: ID, installationId: 1, repo: "acme/shop" },
+      settings,
+    );
+    const log = vi.fn();
+    t.deps.log = log;
+    t.deps.spend = {
+      store: {
+        settle: async () => ({
+          repo: "acme/shop",
+          month: "2026-11",
+          reservedUsd: 1,
+          wasSettled: false,
+        }),
+        monthTotals: async () => ({ monthUsd: 5, repos: new Map([["acme/shop", 5]]) }),
+      } as Partial<SpendStore> as SpendStore,
+      budgets: budgetsSchema.parse({ perRepoMonthlyUsd: 100 }),
+      tenantBudgets: async () => ({ perRepoMonthlyUsd: 5 }),
+    };
+    await postBootstrap(t.deps, ID);
+    expect(log).toHaveBeenCalledWith("spend cap alert", {
+      scope: "repo acme/shop",
+      percent: 100,
+      spentUsd: 5,
+      capUsd: 5,
+    });
   });
 
   it("resumes below the PR it was asked to", async () => {

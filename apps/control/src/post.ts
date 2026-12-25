@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
   DEFAULT_COOLDOWN_MS,
-  effectiveCaps,
   isCooldownReason,
   LEGACY_PERSONAL_PROVIDER_ID,
   payerOf,
@@ -81,6 +80,7 @@ import { TASK_MISSING } from "./ecs.js";
 import { answerExplanations } from "./explain.js";
 import {
   SPEND_CAP_TITLE,
+  alertCaps,
   authorOnlyBatches,
   batchUsage,
   deploymentReplacedUsage,
@@ -1719,6 +1719,11 @@ async function settleAttempted(
       new Set(manifest.review.jobs.map((job) => job.index)),
       spend.budgets,
     );
+    const caps = await alertCaps(
+      spend,
+      (message, fields) => deps.log(message, { runId, ...fields }),
+      manifest.review.config.budgets,
+    );
     const settled = await spend.store.settle(runId, costUsd, review);
     if (settled === undefined) return;
     deps.log("spend settled", {
@@ -1727,7 +1732,6 @@ async function settleAttempted(
       estimateUsd: Number(settled.reservedUsd.toFixed(4)),
     });
     if (settled.wasSettled) return;
-    const caps = effectiveCaps(spend.budgets, manifest.review.config.budgets);
     await spendAlerts(
       spend.store,
       { repo, addedUsd: costUsd },

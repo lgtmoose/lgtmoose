@@ -139,7 +139,7 @@ budgets:
   monthly_usd: 40
 ```
 
-On a deployment with tenants, an organization's owner can also set a monthly cap per repository in the dashboard's settings. The lowest of it, the deployment's and the repository's own applies, and it stops a run as they do. The alerts below don't compare with it.
+On a deployment with tenants, an organization's owner can also set a monthly cap per repository in the dashboard's settings. The lowest of it, the deployment's and the repository's own applies, and it stops a run as they do.
 
 ### How the cost is estimated
 
@@ -180,7 +180,7 @@ A run that would run nothing at all, on a head whose last posted run was already
 
 ### Alerts
 
-After each run settles, the control task logs `spend cap alert` as the deployment's or a repository's monthly spend passes 50%, 80% and 100% of its cap. On AWS it also writes the `BudgetUsed` metric (percent of `monthlyUsd`, namespace `LGTMoose`), and with `monthlyUsd` set the Workflow stack alarms at 50, 80 and 100. Those alarms notify the topic in `alarms`, like the others.
+After each run settles, the control task logs `spend cap alert` as the deployment's or a repository's monthly spend passes 50%, 80% and 100% of its cap. A repository's cap is the lowest that applies: the deployment's, its own or its organization's cap per repository. These alerts are for whoever runs the deployment, so an organization's own daily and monthly budgets have none. On AWS it also writes the `BudgetUsed` metric (percent of `monthlyUsd`, namespace `LGTMoose`), and with `monthlyUsd` set the Workflow stack alarms at 50, 80 and 100. Those alarms notify the topic in `alarms`, like the others.
 
 The dashboard's Usage page shows this month's spend in your repositories against the caps, and the deployment's total to org owners.
 

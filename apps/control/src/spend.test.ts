@@ -19,6 +19,7 @@ import {
   type PlannedBatch,
   type SpendSnapshot,
   type SpendStore,
+  type TenantBudgetCaps,
 } from "./spend.js";
 
 const NOW = new Date("2026-11-15T13:00:00Z");
@@ -243,6 +244,7 @@ describe("a tenant's cap per repository (NIC-2420)", () => {
     for (const perRepoMonthlyUsd of [30, 40, undefined]) {
       expect(capsFor(deploy, { perRepoMonthlyUsd }, repo)).toEqual({
         repoMonthlyUsd: 30,
+        repoMonthlyByRepo: true,
         monthlyUsd: 500,
       });
     }
@@ -269,6 +271,37 @@ describe("a tenant's cap per repository (NIC-2420)", () => {
       "this repository reached its organization's monthly cap of $1000000.00 per repository, so 100 batches weren't run. It resets 2026-12-01 UTC; an organization owner can raise it in the dashboard",
     );
     // The most a summary bullet holds.
+    expect(reason.length).toBeLessThanOrEqual(200);
+  });
+});
+
+describe("a repository's own monthly cap (NIC-2427)", () => {
+  const own = (monthly_usd: number) => ({ per_pull_request: {}, monthly_usd });
+
+  it("is the repository's only when it's lower than the deployment's", () => {
+    const deploy = budgetsSchema.parse({ perRepoMonthlyUsd: 50 });
+    expect(capsFor(deploy, undefined, own(30))).toEqual({
+      repoMonthlyUsd: 30,
+      repoMonthlyByRepo: true,
+    });
+    for (const usd of [50, 60]) {
+      expect(capsFor(deploy, undefined, own(usd))).toEqual({ repoMonthlyUsd: 50 });
+    }
+  });
+
+  it("says where to raise it, within a summary bullet", () => {
+    const { cap } = planSpend({
+      caps: capsFor(budgetsSchema.parse({}), undefined, own(1_000_000)),
+      snapshot: { ...nothingSpent, repoMonthUsd: 1_000_000, monthUsd: 1_000_000 },
+      override: true,
+      wanted: [review(0)],
+      prices,
+      now: NOW,
+    });
+    const reason = cap === undefined ? "" : capReason(cap, 100);
+    expect(reason).toBe(
+      "this repository reached its own monthly cap of $1000000.00, so 100 batches weren't run. It resets 2026-12-01 UTC; raise budgets.monthly_usd in .lgtmoose.yaml, up to any other cap per repository",
+    );
     expect(reason.length).toBeLessThanOrEqual(200);
   });
 });
@@ -861,5 +894,82 @@ describe("settleSpend (NIC-1672)", () => {
     await settleSpend(deps, RUN, manifest as never, "acme/shop");
     // The caps count the whole run; the average takes the two review batches only.
     expect(settle).toHaveBeenCalledWith(RUN, 5.375, { costUsd: 5, batches: 2 });
+  });
+
+  // A run that costs $5 and takes its repository to $20 this month.
+  async function settleOnce(
+    tenantBudgets: () => Promise<TenantBudgetCaps>,
+    { wasSettled = false } = {},
+  ) {
+    const order: string[] = [];
+    const log = vi.fn();
+    const deps = {
+      store: {
+        getText: async () =>
+          JSON.stringify({
+            version: 1,
+            index: 0,
+            findings: [],
+            transcriptKeys: [],
+            usage: { costUsd: 5 },
+          }),
+      },
+      runs: { recordBatchCredentials: async () => undefined },
+      spend: {
+        budgets: budgetsSchema.parse({ perRepoMonthlyUsd: 40 }),
+        store: {
+          settle: async () => {
+            order.push("settle");
+            return { repo: "acme/shop", month: "2026-11", reservedUsd: 1, wasSettled };
+          },
+          monthTotals: async () => ({ monthUsd: 20, repos: new Map([["acme/shop", 20]]) }),
+        },
+        tenantBudgets: () => {
+          order.push("budgets");
+          return tenantBudgets();
+        },
+      },
+      log,
+    } as unknown as ControlDeps;
+    const manifest = { review: { jobs: [{ index: 0, prompt: "p" }], config: {} } };
+    await settleSpend(deps, RUN, manifest as never, "acme/shop");
+    const messages = log.mock.calls.map(([message]) => String(message));
+    const alerts = log.mock.calls
+      .filter(([message]) => message === "spend cap alert")
+      .map(([, fields]) => fields as unknown);
+    return { order, messages, alerts };
+  }
+  const repoAlert = (percent: number, capUsd: number) => ({
+    scope: "repo acme/shop",
+    percent,
+    spentUsd: 20,
+    capUsd,
+  });
+
+  it("alerts at a tenant's lower cap per repository, and not at its budget (NIC-2421)", async () => {
+    const { order, alerts } = await settleOnce(async () => ({
+      perRepoMonthlyUsd: 25,
+      monthlyUsd: 20,
+    }));
+    expect(order).toEqual(["budgets", "settle"]);
+    expect(alerts).toEqual([repoAlert(80, 25)]);
+  });
+
+  it("settles and alerts at the other caps when the tenant's can't be read", async () => {
+    const { order, messages, alerts } = await settleOnce(async () => {
+      throw new Error("timeout");
+    });
+    expect(order).toEqual(["budgets", "settle"]);
+    expect(messages).toContain("spend settled");
+    expect(messages).toContain("tenant budgets unread, spend alerts use the other caps");
+    expect(messages).not.toContain("spend not settled");
+    expect(alerts).toEqual([repoAlert(50, 40)]);
+  });
+
+  it("alerts nothing for a run that was already settled", async () => {
+    const { alerts } = await settleOnce(async () => ({ perRepoMonthlyUsd: 25 }), {
+      wasSettled: true,
+    });
+    expect(alerts).toEqual([]);
   });
 });

@@ -290,6 +290,20 @@ describe("applyVerdicts", () => {
     expect(settled.stats).toEqual({ checked: 2, dropped: 1, changed: 0, unverified: 1 });
   });
 
+  it("marks a finding whose check a spend cap stopped, and never marks one twice (NIC-2421)", () => {
+    const failed = "This finding was not verified: the check did not finish.";
+    const capped = "This finding was not verified: a spend cap stopped the check.";
+    const { body } = finding();
+    const bodies = (items: Finding[]) =>
+      settleFindings(items, [], new Set(["F2"])).findings.map((item) => item?.body);
+    const marked = [`${body}\n\n${failed}`, `${body}\n\n${capped}`];
+    expect(bodies([finding(), finding()])).toEqual(marked);
+    // Carried from an earlier run, with the mark it got then.
+    for (const old of marked) {
+      expect(bodies([finding({ body: old }), finding({ body: old })])).toEqual([old, old]);
+    }
+  });
+
   it("ignores a severity change on a rejected finding", () => {
     const result = applyVerdicts(targets.slice(0, 1), [
       { id: "F1", confirmed: false, reason: "Guarded.", adjusted_severity: "nit" },

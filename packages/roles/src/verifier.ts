@@ -298,10 +298,19 @@ function verifierKeeps(category: string): boolean {
 /** The sentence appended to a finding whose verifier run didn't finish. */
 export const UNVERIFIED_MARK = "This finding was not verified: the check did not finish.";
 
-/** The finding, with the unverified mark on its body when the body has room for it. */
-export function markUnverified(finding: Finding): Finding {
-  if (finding.body.includes(UNVERIFIED_MARK)) return finding;
-  const next = `${finding.body}\n\n${UNVERIFIED_MARK}`;
+/** The same, for a finding whose verifier run a spend cap kept from starting (NIC-2421). */
+export const UNVERIFIED_CAPPED_MARK =
+  "This finding was not verified: a spend cap stopped the check.";
+
+/**
+ * The finding, with the unverified mark on its body when the body has room for it. One that has
+ * either mark already, such as a carried finding, stays as it is.
+ */
+export function markUnverified(finding: Finding, mark = UNVERIFIED_MARK): Finding {
+  if ([UNVERIFIED_MARK, UNVERIFIED_CAPPED_MARK].some((known) => finding.body.includes(known))) {
+    return finding;
+  }
+  const next = `${finding.body}\n\n${mark}`;
   if (next.length > FINDING_LIMITS.body) return finding;
   return { ...finding, body: next };
 }
@@ -334,16 +343,21 @@ export function verdictsForRun(verdicts: readonly Verdict[], ids: readonly strin
  * The findings to post, in input order, after verdicts. An id with no verdict is kept and
  * marked unverified. Ids are `F1`, `F2`, … in input order, the same ids `verifierRuns` gives,
  * so verdicts from those runs apply here. A hole (`undefined`) is a finding the verifier rejected.
+ * `capped` are the ids whose run a spend cap kept from starting: their mark says so.
  */
 export function settleFindings(
   findings: readonly Finding[],
   verdicts: readonly Verdict[],
+  capped: ReadonlySet<string> = new Set(),
 ): { findings: (Finding | undefined)[]; stats: VerificationStats } {
   const targets = findings.map((finding, index) => ({ id: `F${index + 1}`, finding }));
   const applied = applyVerdicts(targets, verdicts);
   const byId = new Map<string, Finding>();
   for (const kept of applied.kept) byId.set(kept.id, kept.finding);
-  for (const item of applied.unverified) byId.set(item.id, markUnverified(item.finding));
+  for (const item of applied.unverified) {
+    const mark = capped.has(item.id) ? UNVERIFIED_CAPPED_MARK : UNVERIFIED_MARK;
+    byId.set(item.id, markUnverified(item.finding, mark));
+  }
   let changed = 0;
   const settled = targets.map((target) => {
     const finding = byId.get(target.id);
