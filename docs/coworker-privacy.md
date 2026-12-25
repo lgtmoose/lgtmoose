@@ -12,11 +12,12 @@ The coworker reads when someone asks it, with a mention in a channel or a DM, an
 It reads these before it checks whether an admin turned it on in the channel. So a mention in a channel where it is off is read this far, then refused. When it may answer, it also reads:
 
 - the question and its thread, from Slack, by the message's id: the latest 50 messages, without files or other apps' messages, which it only counts or notes;
+- the Slack display names of up to 5 people who wrote or are mentioned in what it read, for the model;
 - everyone in the channel, and each member's profile (email, guest or not, workspace), to check that everyone who can see the thread may see the answer. In a channel with more than 50 members it reads these profiles from the workspace's account list, so it also receives those of people outside the channel, up to 5,000 accounts.
 
-It reuses a profile it read for up to a minute, only in memory while the worker runs, and never stores it in its database.
+It reuses a profile it read for up to a minute, and a display name it read for the model for up to an hour, only in memory while the worker runs, and never stores either in its database.
 
-The question and its thread, with the asker's Slack display name (unless it holds an email address) and when it was asked in their Slack time zone, go to the model provider for that turn (`coworker.model.provider`: Anthropic's API or Amazon Bedrock), under that provider's terms. A tool the model calls gets the arguments the model gives it. The coworker's own database and logs never hold the text. A write it holds for approval keeps the arguments the model gave, which can quote it (`coworker.writes`).
+The question and its thread, with the Slack display names of the asker and of up to 5 other people who wrote or are mentioned in it (unless a name holds an email address) and when it was asked in the asker's Slack time zone, go to the model provider for that turn (`coworker.model.provider`: Anthropic's API or Amazon Bedrock), under that provider's terms. A tool the model calls gets the arguments the model gives it. The coworker's own database and logs never hold the text. A write it holds for approval keeps the arguments the model gave, which can quote it (`coworker.writes`).
 
 ### Follow-ups
 

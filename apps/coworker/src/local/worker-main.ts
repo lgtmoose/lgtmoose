@@ -14,7 +14,7 @@ import { MIGRATIONS_FOLDER, runMigrations } from "../queue/index.js";
 import { createRoutineHandler } from "../routine-lambda.js";
 import { createSummaryHandler } from "../summary-lambda.js";
 import { wakeWorker } from "../turn/index.js";
-import { readWorkerSettings } from "../worker/index.js";
+import { readWorkerSettings, workerNames } from "../worker/index.js";
 import { deployedWakeDeps, FINISH_MS, type WorkerRuntime } from "../worker-lambda.js";
 import { DEFAULT_SECRETS_DIR } from "./chat-main.js";
 import { fileSecretReader } from "./secrets.js";
@@ -101,6 +101,7 @@ export async function startWorkerService(
       maxConnections: DATABASE_POOL_MAX * MAX_WAKES,
     }),
     settings,
+    names: workerNames(settings),
     functionName: "TurnWorker",
     queueUrl: "",
   };
