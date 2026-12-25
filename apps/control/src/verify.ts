@@ -41,7 +41,7 @@ import {
   type PrepareSettings,
   type RunManifest,
 } from "./prepare.js";
-import { capsFor, planSpend, type PlannedBatch } from "./spend.js";
+import { capsFor, otherTenantsUsd, planSpend, type PlannedBatch } from "./spend.js";
 
 /**
  * The verifier step (NIC-1239). Review batches have finished, so their findings exist. This
@@ -330,6 +330,7 @@ export async function planVerification(
     const prices = tierPrices(spend.budgets);
     const caps = capsFor(spend.budgets, await spend.tenantBudgets?.(), prepared.config.budgets);
     const now = new Date();
+    const others = await otherTenantsUsd(spend.store, caps, now);
     const extended = await spend.store.extend(
       runId,
       { repo, prNumber: target.number },
@@ -349,6 +350,7 @@ export async function planVerification(
             existing !== undefined && existing.day === today
               ? { ...snapshot, prDayRuns: Math.max(0, snapshot.prDayRuns - 1) }
               : snapshot,
+          otherTenantsUsd: others,
           override: manifest.liftPrCaps === true,
           wanted: fresh,
           prices,

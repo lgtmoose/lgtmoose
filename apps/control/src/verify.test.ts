@@ -278,7 +278,10 @@ describe("planVerification", () => {
           objects.set(key, body);
         },
       },
-      spend: { store: { extend } as SpendStore, budgets: budgetsSchema.parse(budgets) },
+      spend: {
+        store: { extend, otherTenantsMonthUsd: async () => 0 } as Partial<SpendStore> as SpendStore,
+        budgets: budgetsSchema.parse(budgets),
+      },
       log: () => undefined,
     } as unknown as ControlDeps;
   }
@@ -290,6 +293,23 @@ describe("planVerification", () => {
     settled: false,
     day: new Date().toISOString().slice(0, 10),
   };
+
+  it("counts the other tenants' spend against the deployment's cap (NIC-2435)", async () => {
+    const snapshot: SpendSnapshot = {
+      prDayRuns: 1,
+      prDayUsd: 0.2,
+      repoMonthUsd: 0.2,
+      monthUsd: 0.2,
+      averageBatchUsd: undefined,
+    };
+    const verify = (othersUsd: number) => {
+      const given = deps(ledger(snapshot, row), { monthlyUsd: 100 });
+      given.spend!.store.otherTenantsMonthUsd = async () => othersUsd;
+      return planVerification(given, RUN, { model: "sonnet", batchTimeoutMs: 1000 });
+    };
+    expect((await verify(0)).run).toBe(true);
+    expect((await verify(99.8)).run).toBe(false);
+  });
 
   it("still verifies when this run is what filled the per-PR runs cap", async () => {
     const snapshot: SpendSnapshot = {

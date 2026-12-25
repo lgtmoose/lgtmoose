@@ -614,6 +614,15 @@ function minDefined(a: number | undefined, b: number | undefined): number | unde
   return Math.min(a, b);
 }
 
+/** What bounds a tenant's budgets from outside its plan and `limits`. */
+export interface TenantBudgetBounds {
+  dailyUsd?: number | undefined;
+  /** Lowers the tenant's monthly budget. A tenant with none stays without one. */
+  monthlyUsd?: number | undefined;
+  /** A monthly cap the tenant set for itself: its budget when it has no other, or a lower one. */
+  ownMonthlyUsd?: number | undefined;
+}
+
 /**
  * Resolves effective per-tenant daily & monthly budgets from plan defaults, `tenants.limits`
  * overrides, and optional deployment-wide budget bounds.
@@ -621,12 +630,15 @@ function minDefined(a: number | undefined, b: number | undefined): number | unde
 export function resolveTenantBudgets(input: {
   plan: TenantPlan;
   limits?: Readonly<Record<string, unknown>>;
-  deployBudgets?: { dailyUsd?: number | undefined; monthlyUsd?: number | undefined };
+  deployBudgets?: TenantBudgetBounds;
 }): TenantBudgetCaps {
   const base = DEFAULT_TENANT_PLAN_BUDGETS[input.plan];
   const limits = input.limits ?? {};
   const tenantDaily = validNonNegative(limits.dailyUsd) ?? base.dailyUsd;
-  const tenantMonthly = validNonNegative(limits.monthlyUsd) ?? base.monthlyUsd;
+  const tenantMonthly = minDefined(
+    validNonNegative(limits.monthlyUsd) ?? base.monthlyUsd,
+    validNonNegative(input.deployBudgets?.ownMonthlyUsd),
+  );
   const dailyUsd =
     tenantDaily === undefined
       ? undefined
@@ -668,7 +680,7 @@ export async function getTenantBudgetConfig<
 >(
   db: PgDatabase<TQueryResult, TSchema>,
   tenantId: string,
-  deployBudgets?: { dailyUsd?: number | undefined; monthlyUsd?: number | undefined },
+  deployBudgets?: TenantBudgetBounds,
 ): Promise<TenantBudgetConfig> {
   const client = db as unknown as AnyPgDb;
   let plan: TenantPlan = "self_hosted";

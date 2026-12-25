@@ -1,5 +1,12 @@
+import { randomUUID } from "node:crypto";
+import { PGlite } from "@electric-sql/pglite";
+import { vector } from "@electric-sql/pglite-pgvector";
 import { budgetsSchema, tierPrices } from "@lgtmoose/config";
+import { APP_ROLE, DEFAULT_TENANT_ID, ensureAppRole, postgresSpend, tenants } from "@lgtmoose/db";
+import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
 import { runKeys } from "@lgtmoose/pipeline";
+import { drizzle } from "drizzle-orm/pglite";
+import { migrate } from "drizzle-orm/pglite/migrator";
 import { describe, expect, it, vi } from "vitest";
 import { settleSpend } from "./post.js";
 import type { ControlDeps } from "./ports.js";
@@ -10,9 +17,10 @@ import {
   capsFor,
   crossed,
   liftsPrCaps,
-  planSpend,
+  planSpend as planSpendWith,
   quietlyCapped,
   readBudgets,
+  reserveSpend,
   runCost,
   settleStaleSpend,
   spendAlerts,
@@ -30,6 +38,17 @@ const nothingSpent: SpendSnapshot = {
   repoMonthUsd: 0,
   monthUsd: 0,
   averageBatchUsd: 1,
+};
+/** `planSpend` for a deployment's only tenant, unless a test says what the others spent. */
+const planSpend = (
+  input: Omit<Parameters<typeof planSpendWith>[0], "otherTenantsUsd"> & {
+    otherTenantsUsd?: number;
+  },
+) => planSpendWith({ otherTenantsUsd: 0, ...input });
+/** This month's totals, for stores whose test isn't about them. */
+const noTotals = {
+  monthTotals: async () => ({ monthUsd: 0, repos: new Map<string, number>() }),
+  otherTenantsMonthUsd: async () => 0,
 };
 const review = (index: number): PlannedBatch => ({ index, kind: "review", tier: "standard" });
 const judge = (index: number): PlannedBatch => ({ index, kind: "judge", tier: "fast" });
@@ -233,6 +252,115 @@ describe("capReason", () => {
   });
 });
 
+describe("the deployment's monthly cap with several tenants (NIC-2435)", () => {
+  const input = {
+    caps: { monthlyUsd: 50, tenantMonthlyUsd: 30 },
+    snapshot: { ...nothingSpent, monthUsd: 10 },
+    override: true,
+    wanted: [review(0), review(1)],
+    prices,
+    now: NOW,
+  };
+
+  it("counts what the other tenants spent, and the summary doesn't say what that is", () => {
+    const partly = planSpend({ ...input, otherTenantsUsd: 38.5 });
+    expect([...partly.keep]).toEqual([0]);
+    const { keep, cap } = planSpend({ ...input, otherTenantsUsd: 41.25 });
+    expect(keep.size).toBe(0);
+    expect(cap).toEqual({
+      kind: "monthly",
+      limitUsd: 50,
+      resetsAt: new Date("2026-12-01T00:00:00Z"),
+    });
+    const reason = cap === undefined ? "" : capReason(cap, 2);
+    expect(reason).toContain("the deployment reached its monthly spend cap of $50.00");
+    expect(reason.match(/\$[\d.]+/g)).toEqual(["$50.00"]);
+  });
+
+  it("holds a tenant's own budget to its own spend", () => {
+    const caps = { tenantMonthlyUsd: 30 };
+    expect(planSpend({ ...input, caps, otherTenantsUsd: 1000 }).cap).toBeUndefined();
+  });
+
+  it("names the deployment's cap when a tenant's budget, lowered to it, is reached too", () => {
+    const caps = { monthlyUsd: 50, tenantMonthlyUsd: 50 };
+    const snapshot = { ...nothingSpent, monthUsd: 50 };
+    for (const otherTenantsUsd of [0, 20]) {
+      expect(planSpend({ ...input, caps, snapshot, otherTenantsUsd }).cap?.kind).toBe("monthly");
+    }
+  });
+
+  it("reads the others before the ledger's lock, and only for the deployment's cap", async () => {
+    const calls: string[] = [];
+    const store = {
+      otherTenantsMonthUsd: async () => {
+        calls.push("others");
+        return 41;
+      },
+      reserve: async (_run, _target, _now, decide) => {
+        calls.push("reserve");
+        const snapshot = { ...nothingSpent, monthUsd: 10 };
+        return { snapshot, decision: decide(snapshot) };
+      },
+    } as Partial<SpendStore> as SpendStore;
+    const reserve = (budgets: { monthlyUsd?: number }) =>
+      reserveSpend(
+        { store, budgets: budgetsSchema.parse(budgets) },
+        { runId: "r", repo: "acme/web", prNumber: 1 },
+        { caps: budgets, override: false, wanted: [review(0)], now: NOW },
+        () => undefined,
+      );
+    expect((await reserve({ monthlyUsd: 50 })).cap?.kind).toBe("monthly");
+    expect((await reserve({})).cap).toBeUndefined();
+    expect(calls).toEqual(["others", "reserve", "reserve"]);
+  });
+});
+
+describe("two tenants that reach the deployment's cap together (NIC-2435)", () => {
+  it("are both stopped, reading the ledger as the app's login", async () => {
+    const client = new PGlite({ extensions: { vector } });
+    try {
+      const db = drizzle(client);
+      await migrate(db, { migrationsFolder: MIGRATIONS_FOLDER });
+      const query = async (text: string, values?: unknown[]) => {
+        const result = await client.query(text, values);
+        return { ...result, rowCount: result.rows.length };
+      };
+      await ensureAppRole({ query } as never, "a-password-for-this-test");
+      await client.exec(`set role ${APP_ROLE}`);
+      const other = randomUUID();
+      const tenant = { login: "other", accountType: "Organization" as const, plan: "pro" as const };
+      await db.insert(tenants).values({ id: other, ...tenant });
+
+      const budgets = budgetsSchema.parse({ monthlyUsd: 10 });
+      const reserve = async (tenantId: string, batches: number, tenantCap?: number) => {
+        const wanted = Array.from({ length: batches }, (_, index) => judge(index));
+        const decision = await reserveSpend(
+          { store: postgresSpend(db, tenantId), budgets },
+          { runId: randomUUID(), repo: "acme/web", prNumber: 1 },
+          { caps: capsFor(budgets, { monthlyUsd: tenantCap }), override: false, wanted, now: NOW },
+          () => undefined,
+        );
+        return {
+          ran: wanted.filter((batch) => decision.runs(batch.index)).length,
+          cap: decision.cap?.kind,
+        };
+      };
+      // Each judge batch is estimated at $0.09, so $10 is room for 111 of them.
+      expect(await reserve(DEFAULT_TENANT_ID, 60)).toEqual({ ran: 60, cap: undefined });
+      expect(await reserve(other, 60)).toEqual({ ran: 51, cap: "monthly" });
+      expect(await reserve(DEFAULT_TENANT_ID, 1)).toEqual({ ran: 0, cap: "monthly" });
+      expect(await reserve(other, 1)).toEqual({ ran: 0, cap: "monthly" });
+      // A tenant's own budget still counts its own $4.59 only.
+      budgets.monthlyUsd = 100;
+      expect(await reserve(other, 1, 5)).toEqual({ ran: 1, cap: undefined });
+      expect(await reserve(other, 10, 5)).toEqual({ ran: 3, cap: "tenant_monthly" });
+    } finally {
+      await client.close();
+    }
+  }, 60_000);
+});
+
 describe("a tenant's cap per repository (NIC-2420)", () => {
   const deploy = budgetsSchema.parse({ perRepoMonthlyUsd: 50, monthlyUsd: 500 });
   const repo = { per_pull_request: {}, monthly_usd: 30 };
@@ -425,7 +553,10 @@ describe("crossed and spendAlerts", () => {
   it("logs BudgetUsed and one alert per threshold passed, with no more than totals", async () => {
     const log = vi.fn();
     await spendAlerts(
-      { monthTotals: async () => ({ monthUsd: 82, repos: new Map([["acme/web", 55]]) }) },
+      {
+        monthTotals: async () => ({ monthUsd: 12, repos: new Map([["acme/web", 55]]) }),
+        otherTenantsMonthUsd: async () => 70,
+      },
       { repo: "acme/web", addedUsd: 10 },
       { monthlyUsd: 100, repoMonthlyUsd: 100 },
       NOW,
@@ -442,8 +573,19 @@ describe("crossed and spendAlerts", () => {
 
   it("does nothing without a monthly cap", async () => {
     const monthTotals = vi.fn();
-    await spendAlerts({ monthTotals }, { repo: "acme/web", addedUsd: 1 }, {}, NOW, () => undefined);
+    const otherTenantsMonthUsd = vi.fn();
+    const store = { monthTotals, otherTenantsMonthUsd };
+    await spendAlerts(store, { repo: "acme/web", addedUsd: 1 }, {}, NOW, () => undefined);
     expect(monthTotals).not.toHaveBeenCalled();
+    expect(otherTenantsMonthUsd).not.toHaveBeenCalled();
+  });
+
+  it("reads no other tenant's spend for a repository's cap alone (NIC-2435)", async () => {
+    const otherTenantsMonthUsd = vi.fn();
+    const store = { ...noTotals, otherTenantsMonthUsd };
+    const caps = { repoMonthlyUsd: 5 };
+    await spendAlerts(store, { repo: "acme/web", addedUsd: 1 }, caps, NOW, () => undefined);
+    expect(otherTenantsMonthUsd).not.toHaveBeenCalled();
   });
 });
 
@@ -462,16 +604,40 @@ describe("readBudgets", () => {
 describe("budgetsWithOverrides", () => {
   it("puts the runtime setting overrides over the file's budgets (NIC-1408)", () => {
     const file = readBudgets({ LGTMOOSE_BUDGETS: '{"monthlyUsd":100,"perRepoMonthlyUsd":40}' });
-    const budgets = budgetsWithOverrides(file, { "budgets.monthlyUsd": 250 });
+    const { budgets, tenantBounds } = budgetsWithOverrides(
+      file,
+      { "budgets.monthlyUsd": 250 },
+      false,
+    );
     expect(budgets.monthlyUsd).toBe(250);
     expect(budgets.perRepoMonthlyUsd).toBe(40);
-    expect(budgetsWithOverrides(file, {})).toEqual(file);
+    expect(tenantBounds).toEqual({ monthlyUsd: 250 });
+    const own = budgetsWithOverrides(file, { "budgets.prices.fast.input": 2 }, false);
+    expect(own.budgets.prices).toEqual({ fast: { input: 2 } });
+    expect(budgetsWithOverrides(file, {}, false).budgets).toEqual(file);
+  });
+
+  it("keeps the file's monthly cap for the deployment with several tenants (NIC-2435)", () => {
+    const file = readBudgets({ LGTMOOSE_BUDGETS: '{"monthlyUsd":100}' });
+    const overrides = { "budgets.monthlyUsd": 50, "budgets.perRepoMonthlyUsd": 40 };
+    // The file's prices, even over a stored one that a later release would refuse.
+    const priced = { ...overrides, "budgets.prices.fast.input": -1 };
+    expect(budgetsWithOverrides(file, priced, true)).toEqual({
+      budgets: { ...file, perRepoMonthlyUsd: 40 },
+      tenantBounds: { ownMonthlyUsd: 50 },
+    });
+    expect(budgetsWithOverrides(file, {}, true)).toEqual({ budgets: file, tenantBounds: {} });
+    const uncapped = budgetsWithOverrides(readBudgets({}), overrides, true);
+    expect(uncapped.budgets.monthlyUsd).toBeUndefined();
+    expect(uncapped.tenantBounds).toEqual({ ownMonthlyUsd: 50 });
   });
 
   it("fails rather than run without the caps an owner set, when they're invalid", () => {
-    expect(() => budgetsWithOverrides(readBudgets({}), { "budgets.monthlyUsd": -1 })).toThrow(
-      /runtime settings are invalid/,
-    );
+    for (const multiTenant of [true, false]) {
+      expect(() =>
+        budgetsWithOverrides(readBudgets({}), { "budgets.monthlyUsd": -1 }, multiTenant),
+      ).toThrow(/runtime settings are invalid/);
+    }
   });
 });
 
@@ -490,6 +656,7 @@ describe("settleStaleSpend", () => {
     const settled = await settleStaleSpend(
       {
         store: {
+          ...noTotals,
           unsettled: async () => [
             {
               runId: RUN,
@@ -522,6 +689,7 @@ describe("settleStaleSpend", () => {
       await settleStaleSpend(
         {
           store: {
+            ...noTotals,
             unsettled: async () => [{ runId: RUN, costUsd: 2, batches: 2, dispatched }],
             settle,
           },
@@ -605,6 +773,7 @@ describe("settleStaleSpend", () => {
     await settleStaleSpend(
       {
         store: {
+          ...noTotals,
           unsettled: async () => [
             {
               runId: RUN,
@@ -633,6 +802,7 @@ describe("settleStaleSpend", () => {
     await settleStaleSpend(
       {
         store: {
+          ...noTotals,
           unsettled: async () => [
             { runId: RUN, costUsd: 2, batches: 2, dispatched: [{ index: 0, tier: "standard" }] },
           ],
@@ -693,6 +863,7 @@ describe("settleStaleSpend", () => {
       await settleStaleSpend(
         {
           store: {
+            ...noTotals,
             unsettled: async () => [
               { runId: RUN, costUsd: 9, batches: dispatched.length, dispatched },
             ],
@@ -758,6 +929,7 @@ describe("settleStaleSpend", () => {
     const settled = await settleStaleSpend(
       {
         store: {
+          ...noTotals,
           unsettled,
           settle: async () => {
             throw new Error("database down");
@@ -773,6 +945,90 @@ describe("settleStaleSpend", () => {
     expect(unsettled).toHaveBeenCalledWith(new Date(NOW.getTime() - 60_000), expect.any(Number));
     expect(settled).toBe(0);
     expect(log).toHaveBeenCalledWith("stale spend not settled", expect.anything());
+  });
+});
+
+describe("settleStaleSpend's alerts (NIC-2436)", () => {
+  const RUN = "11111111-2222-4333-8444-555555555555";
+
+  // A $5 run that takes its repository to $20 this month, and the deployment to $80 of $100.
+  async function settle(options: {
+    row?: { month?: string; wasSettled?: boolean };
+    config?: unknown;
+    totals?: () => Promise<number>;
+  }) {
+    const log = vi.fn();
+    const settled = await settleStaleSpend(
+      {
+        store: {
+          unsettled: async () => [{ runId: RUN, costUsd: 5, batches: 1, dispatched: [] }],
+          settle: async () => ({
+            repo: "acme/shop",
+            month: "2026-11",
+            reservedUsd: 5,
+            wasSettled: false,
+            ...options.row,
+          }),
+          monthTotals: async () => ({ monthUsd: 20, repos: new Map([["acme/shop", 20]]) }),
+          otherTenantsMonthUsd: options.totals ?? (async () => 60),
+        },
+        budgets: budgetsSchema.parse({ monthlyUsd: 100, perRepoMonthlyUsd: 40 }),
+        tenantBudgets: async () => ({ perRepoMonthlyUsd: 25 }),
+      },
+      { getText: async () => JSON.stringify({ review: { config: options.config } }) },
+      NOW,
+      log,
+      0,
+    );
+    const alerts = log.mock.calls
+      .filter(([message]) => message === "spend cap alert")
+      .map(([, fields]) => fields as unknown);
+    const metric = log.mock.calls.find(([message]) => message === "spend")?.[1] as unknown;
+    return {
+      settled,
+      alerts,
+      metric,
+      messages: log.mock.calls.map(([message]) => String(message)),
+    };
+  }
+  const deployment = { scope: "deployment", percent: 80, spentUsd: 80, capUsd: 100 };
+
+  it("alerts at the lowest caps, as post does", async () => {
+    const tenants = await settle({});
+    expect(tenants.metric).toMatchObject({ BudgetUsed: 80 });
+    const repo = { scope: "repo acme/shop", spentUsd: 20 };
+    expect(tenants.alerts).toEqual([deployment, { ...repo, percent: 80, capUsd: 25 }]);
+    // The repository's own cap, as the run's manifest has it. A malformed one is no cap.
+    const own = await settle({ config: { budgets: { monthly_usd: 20 } } });
+    expect(own.alerts).toEqual([
+      deployment,
+      { ...repo, percent: 80, capUsd: 20 },
+      { ...repo, percent: 100, capUsd: 20 },
+    ]);
+    const malformed = await settle({ config: { budgets: { monthly_usd: "20" } } });
+    expect(malformed.alerts).toEqual(tenants.alerts);
+  });
+
+  it("leaves a run post settled first, or one of an earlier month, without alerts", async () => {
+    for (const row of [{ wasSettled: true }, { month: "2026-10" }]) {
+      const { settled, alerts, metric } = await settle({ row });
+      expect(settled).toBe(1);
+      expect(alerts).toEqual([]);
+      expect(metric).toBeUndefined();
+    }
+  });
+
+  it("counts the run as settled when the totals can't be read", async () => {
+    const { settled, messages } = await settle({
+      totals: async () => {
+        throw new Error("timeout");
+      },
+    });
+    expect(settled).toBe(1);
+    expect(messages).toEqual([
+      "spend settled without a post",
+      "spend alerts not checked: this month's totals unread",
+    ]);
   });
 });
 
@@ -899,7 +1155,7 @@ describe("settleSpend (NIC-1672)", () => {
   // A run that costs $5 and takes its repository to $20 this month.
   async function settleOnce(
     tenantBudgets: () => Promise<TenantBudgetCaps>,
-    { wasSettled = false } = {},
+    { wasSettled = false, totalsUnread = false } = {},
   ) {
     const order: string[] = [];
     const log = vi.fn();
@@ -922,7 +1178,10 @@ describe("settleSpend (NIC-1672)", () => {
             order.push("settle");
             return { repo: "acme/shop", month: "2026-11", reservedUsd: 1, wasSettled };
           },
-          monthTotals: async () => ({ monthUsd: 20, repos: new Map([["acme/shop", 20]]) }),
+          monthTotals: async () => {
+            if (totalsUnread) throw new Error("timeout");
+            return { monthUsd: 20, repos: new Map([["acme/shop", 20]]) };
+          },
         },
         tenantBudgets: () => {
           order.push("budgets");
@@ -971,5 +1230,13 @@ describe("settleSpend (NIC-1672)", () => {
       wasSettled: true,
     });
     expect(alerts).toEqual([]);
+  });
+
+  it("doesn't say a settled run wasn't when the alerts' totals can't be read (NIC-2436)", async () => {
+    const { messages } = await settleOnce(async () => ({}), { totalsUnread: true });
+    expect(messages).toEqual([
+      "spend settled",
+      "spend alerts not checked: this month's totals unread",
+    ]);
   });
 });

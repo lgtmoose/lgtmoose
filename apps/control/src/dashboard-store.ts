@@ -6,6 +6,7 @@ import {
   dashboardSessions,
   findings,
   getTenantBudgetConfig,
+  type TenantBudgetBounds,
   getTenantUsageHeadroomSnapshot,
   postgresSpend,
   providerCooldowns,
@@ -395,7 +396,7 @@ export interface DashboardStore {
    */
   tenantUsageBudget?(
     now: Date,
-    deployBudgets?: { dailyUsd?: number | undefined; monthlyUsd?: number | undefined },
+    deployBudgets?: TenantBudgetBounds,
   ): Promise<TenantUsageBudgetStatus>;
   /** Distinct human active contributor count for `(tenantId, YYYY-MM)` (`NIC-1553`). */
   activeContributorCount?(now: Date): Promise<{ billingPeriod: string; count: number }>;

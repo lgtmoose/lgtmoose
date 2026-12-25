@@ -89,7 +89,7 @@ describe("the settings page", () => {
     // A jump link per section.
     const toc = screen.getByRole("navigation", { name: "Settings sections" });
     expect(within(toc).getByRole("button", { name: "Budgets and prices" })).toBeTruthy();
-    expect(within(row(MONTHLY)).getByText("Monthly cap for the deployment")).toBeTruthy();
+    expect(within(row(MONTHLY)).getByText("Monthly cap")).toBeTruthy();
     expect(within(row(MONTHLY)).getByText(MONTHLY)).toBeTruthy();
     expect(shown(MONTHLY)).toEqual({
       current: "100",

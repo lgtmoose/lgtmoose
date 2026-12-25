@@ -857,4 +857,44 @@ describe("price warnings (NIC-1501)", () => {
     });
     expect(await recorded()).toHaveLength(0);
   });
+
+  it("leaves prices to the deploy file in Cloud mode, and lets a stored one go (NIC-2435)", async () => {
+    const KEY = "budgets.prices.standard.input";
+    // Stored before Cloud mode refused it, beside a model its tier's price isn't for.
+    await call(OWNER, "PUT", `/api/settings/${KEY}`, { value: 30 });
+    await call(OWNER, "PUT", "/api/settings/providers.claude-api.models.standard", {
+      value: "opus",
+    });
+    const cloud = async (method: string, path: string, value?: number) => {
+      const response = await handleDashboardRequest(
+        { ...deps, multiTenant: true },
+        request(method, path, {
+          headers: { [TOKEN_HEADER]: OWNER },
+          ...(value === undefined ? {} : { body: JSON.stringify({ value }) }),
+        }),
+      );
+      return {
+        status: response.status,
+        body: JSON.parse(response.body) as {
+          error?: string;
+          settings: Listed;
+          ignored: { key: string; reason: string }[];
+          priceWarnings: { message: string }[];
+        },
+      };
+    };
+    const { body } = await cloud("GET", "/api/settings");
+    expect(body.settings.filter(({ key }) => key.startsWith("budgets.prices."))).toEqual([]);
+    expect(body.ignored).toMatchObject([{ key: KEY, reason: "the deploy file sets the prices" }]);
+    expect(body.priceWarnings).toHaveLength(1);
+    expect(body.priceWarnings[0]?.message).not.toContain("budgets.prices");
+
+    const put = await cloud("PUT", `/api/settings/${KEY}`, 3);
+    expect(put.status).toBe(400);
+    expect(put.body.error).toContain("prices are set in the deploy config only");
+    // It doesn't get in the way of another change.
+    expect((await cloud("PUT", "/api/settings/budgets.monthlyUsd", 50)).status).toBe(200);
+    expect((await cloud("DELETE", `/api/settings/${KEY}`)).status).toBe(200);
+    expect((await cloud("GET", "/api/settings")).body.ignored).toEqual([]);
+  });
 });

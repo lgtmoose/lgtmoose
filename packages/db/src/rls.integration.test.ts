@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
@@ -56,6 +56,7 @@ import {
   verifyRuns,
 } from "./schema.js";
 import { TENANT_SETTING, withTenant } from "./tenant.js";
+import { postgresSpend } from "./spend.js";
 import {
   listTenantRepositories,
   syncInstallationRepositories,
@@ -1990,6 +1991,19 @@ describe.skipIf(adminUrl === undefined)(
         expect(afterRollback.prCount).toBe(0);
       } finally {
         await singlePool.end();
+      }
+    });
+
+    it("reads the other tenants' month as one total, as the app's login and the owner (NIC-2435)", async () => {
+      const now = new Date("2031-05-10T00:00:00Z");
+      const spent = { costUsd: 4, batches: 1 };
+      const target = { repo: "acme/web", prNumber: 1 };
+      for (const pool of [appPool, ownerPool]) {
+        const db = drizzle({ client: pool }) as unknown as Database;
+        const before = await postgresSpend(db, TENANT_A).otherTenantsMonthUsd(now);
+        await postgresSpend(db, TENANT_B).reserve(randomUUID(), target, now, () => spent);
+        expect(await postgresSpend(db, TENANT_A).otherTenantsMonthUsd(now)).toBe(before + 4);
+        expect((await postgresSpend(db, TENANT_A).snapshot(target, now)).monthUsd).toBe(0);
       }
     });
 

@@ -245,6 +245,17 @@ describe("tenant usage rollups, budget configs, and margin report under RLS", ()
         deployBudgets: { dailyUsd: 10, monthlyUsd: 50 },
       }),
     ).toEqual({});
+    // A tenant's cap on itself is its budget when it has no other, and never raises one.
+    for (const [plan, ownMonthlyUsd, monthlyUsd] of [
+      ["enterprise", 40, 40],
+      ["pro", 40, 40],
+      ["pro", 400, 150],
+    ] as const) {
+      expect(resolveTenantBudgets({ plan, deployBudgets: { ownMonthlyUsd } })).toEqual({
+        ...DEFAULT_TENANT_PLAN_BUDGETS[plan],
+        monthlyUsd,
+      });
+    }
     expect(resolveTenantBudgets({ plan: "trial" })).toEqual(DEFAULT_TENANT_PLAN_BUDGETS.trial);
 
     // Cost-per-review margin report computes p50/p95/avg strictly for succeeded code reviews under RLS.

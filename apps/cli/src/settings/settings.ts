@@ -38,8 +38,9 @@ stagger, the next review); work already running doesn't.
 
 set and unset warn when the change causes a billed provider's tier to run a model of another
 family than its price is for (the default prices are Haiku's, Sonnet's and Opus's), with no
-budgets.prices.<tier> of its own: set that tier's price, or the spend caps count it wrongly. A
-warning the change didn't cause isn't repeated here; the dashboard shows it.
+budgets.prices.<tier> of its own: set that tier's price, or the spend caps count it wrongly. On
+LGTMoose Cloud only the deployment sets prices, so budgets.prices.* is refused there. A warning
+the change didn't cause isn't repeated here; the dashboard shows it.
 
 A provider's settings are providers.<id>.<models|effort|thinkingTokens>.<fast|standard|deep>,
 with <id> as in the deploy config's providers. Adding a provider, or changing its harness, auth

@@ -36,6 +36,16 @@ describe("modelIsFamily", () => {
 });
 
 describe("tierPriceWarnings", () => {
+  it("doesn't ask an organization to set a price in Cloud mode (NIC-2435)", () => {
+    const [warning] = tierPriceWarnings(
+      { budgets: budgets(), providers: { claude: provider({ models: { standard: "opus" } }) } },
+      { cloud: true },
+    );
+    expect(warning?.message).toBe(
+      "claude's standard tier runs opus, but its spend is priced as sonnet ($3 input, $15 output per million tokens). The spend caps count it at that price, which only the deployment can change.",
+    );
+  });
+
   it("is quiet for the default models", () => {
     expect(warned({ claude: provider({}), bedrock: provider({ auth: "bedrock" }) })).toEqual([]);
   });

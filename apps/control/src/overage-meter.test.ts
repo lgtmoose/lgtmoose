@@ -55,6 +55,7 @@ describe("overage metering reporter and hard spend cap guard (NIC-1571)", () => 
         monthUsd: 25,
         averageBatchUsd: 0,
       },
+      otherTenantsUsd: 0,
       override: true,
       wanted: [{ index: 0, kind: "review", tier: "standard" }],
       prices: {
