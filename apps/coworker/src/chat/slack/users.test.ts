@@ -11,7 +11,13 @@ import {
   slackProfile,
   type SlackCall,
 } from "./index.js";
-import { MAX_LIST_MS, MAX_LIST_PAGES, MAX_SINGLE_READS, MAX_UNLISTED_READS } from "./users.js";
+import {
+  MAX_LIST_MS,
+  MAX_LIST_PAGES,
+  MAX_NAME_READS,
+  MAX_SINGLE_READS,
+  MAX_UNLISTED_READS,
+} from "./users.js";
 
 const workspace = { platform: "slack" as const, workspaceId: "T1" };
 
@@ -378,6 +384,24 @@ describe("createSlackUsers", () => {
     clock = 1000;
     await users.get("U1");
     expect(log).toHaveLength(2);
+  });
+
+  it("reads only so many names a minute, and those it knows at any time (NIC-2381)", async () => {
+    let now = 0;
+    const asked: unknown[] = [];
+    const call = (async (_method: string, body: { user: string }) => {
+      asked.push(body.user);
+      return { ok: true, user: { id: body.user, team_id: "T1", profile: {} } };
+    }) as unknown as SlackCall;
+    const users = createSlackUsers(call, { maxAgeMs: 60_000, now: () => now });
+    for (let i = 0; i < MAX_NAME_READS + 1; i += 1) await users.names.get(`U${String(i)}`);
+    expect(asked).toHaveLength(MAX_NAME_READS);
+    expect(await users.names.get("U0")).toMatchObject({ id: "U0" });
+    await users.get("U99");
+    expect(await users.names.get("U99")).toMatchObject({ id: "U99" });
+    now = 60_000;
+    await users.names.get("U98");
+    expect(asked).toHaveLength(MAX_NAME_READS + 2);
   });
 
   it("answers undefined for a user Slack doesn't know, and doesn't keep a failed lookup", async () => {

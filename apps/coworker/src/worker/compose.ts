@@ -340,8 +340,7 @@ export function composeWorker(
       },
       {
         botUserId: settings.slack.botUserId,
-        // From the account list where it has them, which leaves `users.info` for the checks.
-        nameOf: async (userId) => (await users.members.get(userId))?.name,
+        nameOf: async (userId) => (await users.names.get(userId))?.name,
       },
     );
   const turnDeps: TurnDeps = {

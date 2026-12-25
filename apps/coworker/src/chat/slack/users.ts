@@ -3,7 +3,7 @@ import type { Asker } from "../admission.js";
 import type { ChatAccount, WorkspaceRef } from "../../contracts/index.js";
 import type { ChatProfile } from "../../identity/index.js";
 import { slackChannel } from "./channels.js";
-import { displayName, type NamedUser } from "./names.js";
+import { displayName, perMinute, type NamedUser } from "./names.js";
 import { SlackApiError, type SlackCall } from "./web.js";
 
 /** The parts of Slack's `users.info` user that the coworker reads. */
@@ -50,8 +50,15 @@ export interface SlackDirectory extends SlackUsers {
    * who may read less. So who asked is always read with `get`.
    */
   readonly members: SlackUsers;
+  /**
+   * The same for a name an answer can do without: undefined, too, once `MAX_NAME_READS` were asked
+   * of Slack in the last minute, so the checks can still ask it (NIC-2381).
+   */
+  readonly names: SlackUsers;
 }
 
+/** How many users a minute `names` reads with `users.info`. */
+export const MAX_NAME_READS = 15;
 /** Up to this many users are read one at a time with `users.info`, without the bulk list. */
 export const MAX_SINGLE_READS = 50;
 /**
@@ -124,13 +131,16 @@ export function createSlackUsers(call: SlackCall, options: SlackUsersOptions): S
     });
     return user;
   };
+  const known = (userId: string) => {
+    const entry = listed.get(userId);
+    return entry !== undefined && isFresh(entry.at) ? Promise.resolve(entry.user) : fresh(userId);
+  };
+  const mayReadName = perMinute(MAX_NAME_READS, now);
   return {
     get,
-    members: {
-      get: (userId) => {
-        const entry = listed.get(userId);
-        return entry !== undefined && isFresh(entry.at) ? Promise.resolve(entry.user) : get(userId);
-      },
+    members: { get: (userId) => known(userId) ?? get(userId) },
+    names: {
+      get: (userId) => known(userId) ?? (mayReadName() ? get(userId) : Promise.resolve(undefined)),
     },
 
     async prefetch(userIds) {

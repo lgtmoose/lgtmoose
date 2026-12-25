@@ -76,7 +76,7 @@ interface Lookup {
 }
 
 /** Whether one more may start, for at most `limit` in any minute. */
-function perMinute(limit: number, now: () => number): () => boolean {
+export function perMinute(limit: number, now: () => number): () => boolean {
   let started: number[] = [];
   return () => {
     started = started.filter((at) => at > now() - 60_000);
