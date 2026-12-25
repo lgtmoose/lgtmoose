@@ -1934,8 +1934,8 @@ export interface ControlParts {
   commandAliases?: readonly string[];
   /** Where a batch's shared attempts start (`firstSharedFor`). Left out, 1. */
   firstShared?: number;
-  /** The runtime settings' `providers`, for who pays for each (`ControlDeps.providers`). */
-  providers?: ControlDeps["providers"];
+  /** The runtime settings' `providers`: who pays for each, and the models that price its spend. */
+  providers?: RuntimeConfig["providers"];
   /** Tenant ID scoping database operations; defaults to `DEFAULT_TENANT_ID`. */
   tenantId?: string;
   /** True when running in multi-tenant Cloud mode (`NIC-1569`). */
@@ -2164,6 +2164,7 @@ export function controlDepsFor(parts: ControlParts): ControlDeps {
     spend: {
       store: postgresSpend(db as unknown as Parameters<typeof postgresSpend>[0], tenantId),
       budgets: parts.budgets?.budgets ?? budgetsSchema.parse({}),
+      ...(parts.providers === undefined ? {} : { providers: parts.providers }),
       ...(parts.firstShared === undefined ? {} : { firstShared: parts.firstShared }),
       tenantBudgets: () => getTenantBudgetConfig(db, tenantId, parts.budgets?.tenantBounds),
       tenantUsage: async (at) => {

@@ -117,6 +117,7 @@ describe("RUNTIME_READS", () => {
       "reconcile",
       [
         "budgets",
+        "providers",
         "shadow",
         "reconcileIntervalMinutes",
         "reconcileLookbackHours",

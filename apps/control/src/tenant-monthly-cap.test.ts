@@ -287,7 +287,7 @@ describe("a tenant's own prices", () => {
       (await postgresSpend(db, ACME).monthTotals([target.repo], NOW)).monthUsd;
 
     const control = await acmeDeps();
-    expect(tierPrices(control.spend.budgets)).toEqual(tierPrices(budgetsSchema.parse({})));
+    expect(tierPrices(control.spend)).toEqual(tierPrices({ budgets: budgetsSchema.parse({}) }));
     await control.spend.store.reserve(RUN, target, NOW, () => reserve);
     await settleSpend(control, RUN, manifest as never, target.repo);
     expect(await spent()).toBe(3);
@@ -299,5 +299,81 @@ describe("a tenant's own prices", () => {
     expect(counts.errors, lines.join("")).toBe(0);
     expect(await spent()).toBe(3);
     expect(logged).toContainEqual(expect.objectContaining({ BudgetUsed: 63 }));
+  });
+});
+
+describe("a tenant's own models (NIC-2449)", () => {
+  beforeEach(clearAcme);
+  const RUN = "11111111-2222-4333-8444-555555555555";
+  const manifest = { review: { jobs: [{ index: 0, prompt: "p" }], config: {} } };
+  const PRICED = '{"monthlyUsd":100,"prices":{"standard":{"input":2}}}';
+
+  it.each([
+    ["sonnet", undefined, 3],
+    ["claude-opus-5-5", undefined, 5],
+    ["claude-haiku-5-5", undefined, 1],
+    ["claude-fable-5-2", undefined, 3],
+    // The deploy file's price, whatever the tenant sets.
+    ["claude-opus-5-5", PRICED, 2],
+    ["claude-haiku-5-5", PRICED, 2],
+  ])("price %s with file budgets %s at $%d a million", async (model, file, perMillion) => {
+    if (file !== undefined) vi.stubEnv("LGTMOOSE_BUDGETS", file);
+    vi.stubEnv(
+      "LGTMOOSE_RUNTIME_PROVIDERS",
+      '{"claude":{"harness":"claude-code","auth":"api-key","credentials":"shared"}}',
+    );
+    const key = "providers.claude.models.standard";
+    await postgresSettings(db as never, ACME).change(key, model, who, () => undefined);
+    outputs.set(
+      runKeys(RUN).batchOutput(0),
+      JSON.stringify({
+        version: 1,
+        index: 0,
+        findings: [],
+        transcriptKeys: [],
+        usage: { inputTokens: 1_000_000 },
+      }),
+    );
+    outputs.set(
+      runKeys(RUN).batchAttempt(0, 1),
+      JSON.stringify({
+        position: 1,
+        credential: { kind: "provider", providerId: "claude" },
+        outcome: "reviewed",
+        reason: "reviewed",
+        at: NOW.toISOString(),
+      }),
+    );
+    const spent = async () =>
+      (await postgresSpend(db, ACME).monthTotals([target.repo], NOW)).monthUsd;
+    const control = await acmeDeps();
+    const reserve = () =>
+      reserveSpend(
+        control.spend,
+        { runId: RUN, ...target },
+        {
+          caps: {},
+          override: false,
+          wanted: [{ index: 0, kind: "review", tier: "standard" }],
+          now: NOW,
+        },
+        () => undefined,
+      );
+
+    // Reserved at the same price: 60,000 input and 6,000 output tokens.
+    const { input, output } = tierPrices(control.spend, "claude").standard;
+    expect(input).toBe(perMillion);
+    await reserve();
+    expect(await spent()).toBeCloseTo((60_000 * input + 6_000 * output) / 1e6, 4);
+    await settleSpend(control, RUN, manifest as never, target.repo);
+    expect(await spent()).toBe(perMillion);
+
+    await clearAcme();
+    await postgresSettings(db as never, ACME).change(key, model, who, () => undefined);
+    await reserve();
+    await asOwner("update spend_ledger set created_at = '2026-11-14' where tenant_id = $1");
+    const { counts, lines } = await reconcile();
+    expect(counts.errors, lines.join("")).toBe(0);
+    expect(await spent()).toBe(perMillion);
   });
 });

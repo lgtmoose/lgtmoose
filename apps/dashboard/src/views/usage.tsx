@@ -266,7 +266,7 @@ function SpendSection({ spend, isCloud }: { spend: Spend; isCloud: boolean }): R
   return (
     <Section
       title={`Spend in ${spend.month}`}
-      description={`Estimated model cost, from each batch's tokens at its tier's price (UTC month). ${
+      description={`Estimated model cost, from each batch's tokens at its model's price, or its tier's (UTC month). ${
         perPr.length === 0 ? "No per-PR cap." : `Per PR: ${perPr.join(", ")}.`
       } A repository's .lgtmoose.yaml can lower its own caps; those aren't shown.`}
     >

@@ -107,8 +107,8 @@ export interface Spend {
 }
 
 /**
- * A billed provider's tier that runs a model of another family than its tier's default price is
- * for, with no `budgets.prices.<tier>` of its own (NIC-1501, `tierPriceWarnings`).
+ * A billed provider's tier that runs a model whose name says no family with a default price,
+ * with no `budgets.prices.<tier>` of its own (NIC-1501, `tierPriceWarnings`).
  */
 export interface PriceWarning {
   providerId: string;

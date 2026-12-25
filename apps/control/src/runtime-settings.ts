@@ -57,6 +57,8 @@ export const RUNTIME_READS = {
   dispatch: ["reviewDebounceSeconds"],
   reconcile: [
     "budgets",
+    // The models that price the runs it settles (`tierPrices`, NIC-2449).
+    "providers",
     "shadow",
     "reconcileIntervalMinutes",
     "reconcileLookbackHours",

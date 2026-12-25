@@ -368,9 +368,19 @@ describe("planVerification", () => {
   });
 
   // The $1.00 a review reserved, all of the cap, and one blocking finding still to verify.
+  it.each([
+    ["opus", (60_000 * 5 + 6_000 * 25) / 1e6],
+    ["claude-sonnet-5-6", (60_000 * 3 + 6_000 * 15) / 1e6],
+  ])("reserves the verifier at the price of its model, %s (NIC-2449)", async (deep, costUsd) => {
+    const { added } = await verifyBlocking({ deep });
+    expect(added).toMatchObject([{ batches: 1, costUsd: expect.closeTo(costUsd, 6) }]);
+  });
+
   async function verifyBlocking(spend: {
     budgets?: unknown;
     tenant?: { dailyUsd?: number; monthlyUsd?: number; perRepoMonthlyUsd?: number };
+    /** The model the shared provider runs for the verifier's tier. */
+    deep?: string;
   }) {
     const spentUsd = 1;
     const existing = { ...row, costUsd: spentUsd };
@@ -389,6 +399,10 @@ describe("planVerification", () => {
       return result;
     };
     const d = deps(extend, spend.budgets ?? {});
+    if (spend.deep !== undefined && d.spend !== undefined) {
+      const shared = { harness: "claude-code", auth: "api-key", credentials: "shared" } as const;
+      d.spend.providers = { claude: { ...shared, models: { deep: spend.deep } } };
+    }
     const { tenant } = spend;
     if (tenant !== undefined && d.spend !== undefined) d.spend.tenantBudgets = async () => tenant;
     const blocking = finding({ severity: "blocking" });

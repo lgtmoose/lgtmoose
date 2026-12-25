@@ -97,6 +97,7 @@ type LambdaDeps = ReconcileDeps & {
   spend: {
     store: SpendStore;
     budgets: RuntimeConfig["budgets"];
+    providers: RuntimeConfig["providers"];
     firstShared: number;
     tenantBudgets: () => Promise<TenantBudgetCaps>;
   };
@@ -301,6 +302,7 @@ function reconcileDeps(): Promise<LambdaParts> {
         spend: {
           store: postgresSpend(db, tenantId),
           budgets,
+          providers: runtime.providers,
           tenantBudgets: () => getTenantBudgetConfig(db, tenantId, tenantBounds),
           firstShared: firstSharedFor(
             readChainConfig(process.env[PERSONAL_PROVIDERS_ENV], {

@@ -6,7 +6,6 @@ import {
   payerOf,
   personChainCooldownKey,
   statusLabels,
-  type Budgets,
 } from "@lgtmoose/config";
 import {
   isMoneyOrSecurity,
@@ -82,8 +81,8 @@ import {
   SPEND_CAP_TITLE,
   alertCaps,
   authorOnlyBatches,
+  attemptSpend,
   batchUsage,
-  deploymentReplacedUsage,
   pricedUsage,
   settledCost,
   spendAlerts,
@@ -1401,11 +1400,11 @@ type AttemptedBatch = {
 
 /**
  * A batch as `recordBatchCredentials` records it (NIC-1467): each attempt carries what it cost,
- * priced at the batch's tier. The output's usage goes on the attempt that wrote it
+ * priced as spend is (`pricedUsage`). The output's usage goes on the attempt that wrote it
  * (`outputAttempt`), each attempt whose output a later one replaced keeps its own
  * (`replacedAttempts`), and the rest carry none, so no attempt's usage counts twice.
  */
-function usageRecord(batch: AttemptedBatch, budgets: Pick<Budgets, "prices"> | undefined) {
+function usageRecord(batch: AttemptedBatch, spend: ControlDeps["spend"]) {
   const output = outputAttempt(batch.attempts);
   const replaced = new Set<BatchAttempt>(replacedAttempts(batch.attempts));
   return {
@@ -1415,7 +1414,8 @@ function usageRecord(batch: AttemptedBatch, budgets: Pick<Budgets, "prices"> | u
       const { usage, ...rest } = attempt;
       if (i === output) return batch.usage === undefined ? rest : { ...rest, usage: batch.usage };
       if (usage !== undefined && replaced.has(attempt)) {
-        return { ...rest, usage: pricedUsage(usage, batch.tier, budgets) };
+        const providerId = attempt.credential.providerId ?? LEGACY_PERSONAL_PROVIDER_ID;
+        return { ...rest, usage: pricedUsage(usage, batch.tier, spend, providerId) };
       }
       return rest;
     }),
@@ -1424,8 +1424,7 @@ function usageRecord(batch: AttemptedBatch, budgets: Pick<Budgets, "prices"> | u
 
 /**
  * The run's model usage per provider, for the summary (NIC-1507): each attempt's usage as
- * `recordCredentialUse` records it (`usageRecord`, priced at the batch's tier), so no attempt
- * counts twice. A shared provider says who pays for it (`payerOf` its harness and auth in the
+ * `recordCredentialUse` records it (`usageRecord`), so no attempt counts twice. A shared provider says who pays for it (`payerOf` its harness and auth in the
  * deploy config; unknown for one the config no longer has). The PR author's own credentials are
  * one entry with no provider id or payer (`ProviderUsage.authorCredential`): the summary may be
  * public, and the payer would say what they stored. An attempt that never ran (`busy`) is left
@@ -1434,7 +1433,7 @@ function usageRecord(batch: AttemptedBatch, budgets: Pick<Budgets, "prices"> | u
 function summaryUsage(deps: ControlDeps, attempted: readonly AttemptedBatch[]): ProviderUsage[] {
   const usage = new Map<string, ProviderUsage>();
   for (const batch of attempted) {
-    for (const attempt of usageRecord(batch, deps.spend?.budgets).attempts) {
+    for (const attempt of usageRecord(batch, deps.spend).attempts) {
       if (attempt.reason === "busy") continue;
       const { credential } = attempt;
       // Provider ids match `/^[a-z]/`, so this key is never one of theirs.
@@ -1509,7 +1508,12 @@ async function attemptedBatches(
               wantsFallback(await getText(runKeys(runId).batchOutput(index))).reason !== "reviewed",
           )
         : read;
-      const usage = await batchUsage(deps.store, runId, batch, deps.spend?.budgets);
+      const usage = await batchUsage(
+        deps.store,
+        runId,
+        { ...batch, ...attemptSpend(read) },
+        deps.spend,
+      );
       batches.push({
         index,
         role: roles.get(index) ?? "reviewer",
@@ -1619,7 +1623,7 @@ export async function recordCredentialUse(
   const runs = deps.runs;
   if (runs.recordBatchCredentials === undefined) return;
   try {
-    const usageBatches = batches.map((batch) => usageRecord(batch, deps.spend?.budgets));
+    const usageBatches = batches.map((batch) => usageRecord(batch, deps.spend));
     await runs.recordBatchCredentials(runId, assignReviewUnits(manifest, usageBatches));
     const people = new Set(
       batches.flatMap((batch) =>
@@ -1645,9 +1649,10 @@ export async function recordCredentialUse(
 
 /**
  * Settles the run in the spend ledger (NIC-1079) at what its dispatched batches reported, priced
- * by tier, and raises the monthly caps' alerts. A batch reviewed on its PR author's own token
- * (NIC-1230) is left out: the author's plan paid for it, not the deployment. A failure here is
- * logged, not thrown: the review is posted either way, and the reservation still counts for a day.
+ * by `tierPrices`, and raises the monthly caps' alerts. A batch reviewed on its PR author's own
+ * token (NIC-1230) is left out: the author's plan paid for it, not the deployment. A failure here
+ * is logged, not thrown: the review is posted either way, and the reservation still counts for a
+ * day.
  */
 export async function settleSpend(
   deps: ControlDeps,
@@ -1697,8 +1702,7 @@ async function settleAttempted(
       .filter((batch) => !personal.has(batch.index))
       .map((batch): DispatchedBatch => {
         // Attempts whose output a later one replaced were paid for too (NIC-1467).
-        const replaced = deploymentReplacedUsage(attemptsOf.get(batch.index) ?? []);
-        return replaced.length === 0 ? batch : { ...batch, replaced };
+        return { ...batch, ...attemptSpend(attemptsOf.get(batch.index) ?? []) };
       });
     if (personal.size > 0) {
       deps.log("spend leaves out batches on a PR author's own token", {
@@ -1717,7 +1721,7 @@ async function settleAttempted(
       runId,
       dispatched,
       new Set(manifest.review.jobs.map((job) => job.index)),
-      spend.budgets,
+      spend,
     );
     const caps = await alertCaps(
       spend,

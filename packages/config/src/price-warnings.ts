@@ -1,4 +1,4 @@
-import { tierPrices, type Budgets } from "./budgets.js";
+import { DEFAULT_TIER_PRICES, type Budgets, type TierPrice } from "./budgets.js";
 import { TIERS, modelFor, type Tier } from "./deploy.js";
 import { MODEL_ALIAS_FAMILIES, MODEL_MODIFIER } from "./models.js";
 import { payerOf } from "./payer.js";
@@ -13,7 +13,10 @@ export const TIER_PRICE_FAMILIES: Readonly<Record<Tier, string>> = {
   deep: "opus",
 };
 
-/** A billed provider's tier that runs a model its tier's default price isn't for (NIC-1501). */
+/** The tiers, the most expensive default price first. */
+const DEAREST_FIRST = ["deep", "standard", "fast"] as const satisfies readonly Tier[];
+
+/** A billed provider's tier that runs a model LGTMoose has no price for (NIC-1501). */
 export interface TierPriceWarning {
   providerId: string;
   tier: Tier;
@@ -42,10 +45,50 @@ function tierModel(provider: RuntimeProvider, tier: Tier): string | undefined {
   return modelFor(provider, tier) ?? (tier === "deep" ? modelFor(provider, "standard") : undefined);
 }
 
+/** Whether `budgets.prices.<tier>` sets any of the tier's prices. */
+const priceSet = (budgets: Pick<Budgets, "prices">, tier: Tier): boolean =>
+  Object.values(budgets.prices[tier] ?? {}).some((value) => value !== undefined);
+
+/**
+ * What a batch of each tier costs per million tokens: the one place spend is priced, before a
+ * batch runs and after (NIC-2449). `providerId` is the provider that ran it. Left out, before it
+ * runs or with no record of what ran it, any shared provider may be: the most expensive counts.
+ *
+ * A tier with a price set in `budgets.prices` costs that, and its unset fields its default. With
+ * none set, it costs the default price of the family its model's name says (`modelIsFamily`), the
+ * most expensive of them when it says more than one. A name that says none, a tier on the CLI's
+ * own model and a provider the config doesn't have cost the tier's default.
+ */
+export function tierPrices(
+  config: {
+    budgets: Pick<Budgets, "prices">;
+    providers?: Readonly<Record<string, RuntimeProvider>>;
+  },
+  providerId?: string,
+): Record<Tier, TierPrice> {
+  const running = Object.entries(config.providers ?? {}).flatMap(([id, provider]) =>
+    (providerId === undefined ? provider.credentials !== "personal" : id === providerId)
+      ? [provider]
+      : [],
+  );
+  const priceOf = (tier: Tier): TierPrice => {
+    if (priceSet(config.budgets, tier)) {
+      return { ...DEFAULT_TIER_PRICES[tier], ...config.budgets.prices[tier] } as TierPrice;
+    }
+    const families = running.map((provider) => {
+      const model = tierModel(provider, tier) ?? "";
+      return DEAREST_FIRST.find((of) => modelIsFamily(model, TIER_PRICE_FAMILIES[of])) ?? tier;
+    });
+    return DEFAULT_TIER_PRICES[DEAREST_FIRST.find((of) => families.includes(of)) ?? tier];
+  };
+  return { fast: priceOf("fast"), standard: priceOf("standard"), deep: priceOf("deep") };
+}
+
 /**
  * Each shared provider's tier that is billed per token (`payerOf`: not a person's plan), runs a
- * model of another family than its tier's default price is for (`TIER_PRICE_FAMILIES`), and has
- * no `budgets.prices.<tier>` set. The spend caps price that tier's batches at the wrong price.
+ * model whose name says none of the families LGTMoose has a price for (`TIER_PRICE_FAMILIES`), and
+ * has no `budgets.prices.<tier>` set. The spend caps count that tier at its default price, which
+ * is another model's (`tierPrices`).
  * Skipped: personal providers (each person's credential decides who pays), and a tier whose
  * model is the CLI's own or Claude Code's `default`, which the config doesn't name. In Cloud mode
  * an organization can't set prices, so the message doesn't ask it to.
@@ -57,17 +100,14 @@ export function tierPriceWarnings(
   },
   options: { cloud?: boolean } = {},
 ): TierPriceWarning[] {
-  const prices = tierPrices(config.budgets);
-  const priced = (tier: Tier) =>
-    Object.values(config.budgets.prices[tier] ?? {}).some((value) => value !== undefined);
   return Object.entries(config.providers).flatMap(([providerId, provider]) => {
     if (provider.credentials === "personal" || payerOf(provider).key === "plan") return [];
     return TIERS.flatMap((tier): TierPriceWarning[] => {
       const model = tierModel(provider, tier);
       const family = TIER_PRICE_FAMILIES[tier];
-      if (model === undefined || model === "default" || priced(tier)) return [];
-      if (modelIsFamily(model, family)) return [];
-      const price = prices[tier];
+      if (model === undefined || model === "default" || priceSet(config.budgets, tier)) return [];
+      if (TIERS.some((of) => modelIsFamily(model, TIER_PRICE_FAMILIES[of]))) return [];
+      const price = DEFAULT_TIER_PRICES[tier];
       const remedy =
         options.cloud === true
           ? "The spend caps count it at that price, which only the deployment can change."

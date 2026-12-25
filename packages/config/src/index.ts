@@ -8,7 +8,6 @@ export {
   overageUnitsFromCapUsd,
   overageUsdFromUnits,
   repoBudgetsSchema,
-  tierPrices,
   type Budgets,
   type BudgetsInput,
   type RepoBudgets,
@@ -31,6 +30,7 @@ export {
   TIER_PRICE_FAMILIES,
   modelIsFamily,
   tierPriceWarnings,
+  tierPrices,
   type TierPriceWarning,
 } from "./price-warnings.js";
 export {

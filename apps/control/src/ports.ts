@@ -793,6 +793,8 @@ export interface ControlDeps {
   spend?: {
     store: SpendStore;
     budgets: Budgets;
+    /** The runtime settings' providers: their models price the batches (`tierPrices`). */
+    providers?: Readonly<Record<string, RuntimeProvider>>;
     firstShared?: number;
     tenantBudgets?: () => Promise<{
       dailyUsd?: number | undefined;

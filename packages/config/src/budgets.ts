@@ -7,8 +7,8 @@ const TIERS: readonly Tier[] = ["fast", "standard", "deep"];
 /**
  * Spend caps (NIC-1079): the most model time a PR, a repository and the whole deployment may use.
  * The deploy config sets them; a repository's `.lgtmoose.yaml` (read at the PR's base) can only
- * lower its own. Cost is an estimate: the tokens each batch's harness reported, priced by its
- * model tier (`prices`), the same way for API keys and subscription plans, so a cap means the
+ * lower its own. Cost is an estimate: the tokens each batch's harness reported, at the price of its
+ * model tier (`tierPrices`), the same way for API keys and subscription plans, so a cap means the
  * same whichever provider ran.
  */
 
@@ -23,6 +23,7 @@ export interface TierPrice {
 /**
  * What each tier costs by default: the list prices of the Claude models the tiers map to by
  * default (Haiku, Sonnet, Opus), with cache reads at a tenth of input and cache writes at 1.25×.
+ * A tier on a model of another of these families gets that family's (`tierPrices`).
  * Set `budgets.prices` for other models or negotiated prices.
  */
 export const DEFAULT_TIER_PRICES: Readonly<Record<Tier, TierPrice>> = {
@@ -99,7 +100,7 @@ export const budgetsSchema = z
       .strict()
       .prefault({})
       .describe(
-        "USD per million tokens by model tier, for the cost estimate. Unset fields keep the defaults (Claude list prices).",
+        "USD per million tokens by model tier, for the cost estimate. A tier with none set costs the Claude list price of its model's family (Haiku, Sonnet or Opus) when the model's name says which, else of its default model. A tier with only some set keeps its default model's for the rest.",
       ),
   })
   .strict()
@@ -175,13 +176,6 @@ export function effectiveCaps(deploy: Budgets, repo?: RepoBudgets): SpendCaps {
   return caps;
 }
 
-/** The price of each tier: the defaults, with the deploy config's fields over them. */
-export function tierPrices(budgets: Pick<Budgets, "prices">): Record<Tier, TierPrice> {
-  return Object.fromEntries(
-    TIERS.map((tier) => [tier, { ...DEFAULT_TIER_PRICES[tier], ...budgets.prices[tier] }]),
-  ) as Record<Tier, TierPrice>;
-}
-
 /** Token usage as a harness reports it. */
 export interface TokenUsage {
   inputTokens?: number | undefined;
@@ -192,7 +186,7 @@ export interface TokenUsage {
 }
 
 /**
- * One batch's estimated cost in USD: its tokens at its tier's price. A harness that reported a
+ * One batch's estimated cost in USD: its tokens at its price (`tierPrices`). A harness that reported a
  * cost but no tokens is taken at its word; one that reported nothing is assumed to have used
  * `DEFAULT_BATCH_TOKENS`, so a provider that doesn't report usage still counts.
  */

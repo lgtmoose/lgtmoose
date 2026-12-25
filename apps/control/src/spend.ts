@@ -1,5 +1,6 @@
 import {
   DEFAULT_TIER_PRICES,
+  LEGACY_PERSONAL_PROVIDER_ID,
   applyRuntimeSettingsTo,
   budgetsSchema,
   effectiveCaps,
@@ -8,6 +9,7 @@ import {
   tierPrices,
   type Budgets,
   type RepoConfig,
+  type RuntimeProvider,
   type SpendCaps,
   type Tier,
   type TierPrice,
@@ -15,6 +17,7 @@ import {
 import {
   batchOutputSchema,
   paidByPerson,
+  outputAttempt,
   readAttempts,
   replacedAttempts,
   runKeys,
@@ -178,6 +181,13 @@ export function readBudgets(env: Readonly<Record<string, string | undefined>>): 
   return parsed.data;
 }
 
+/** What a batch's price comes from (`tierPrices`): the prices set, and each provider's models. */
+export interface SpendPrices {
+  budgets: Budgets;
+  /** The runtime settings' providers, by id. Left out, every batch is at its tier's price. */
+  providers?: Readonly<Record<string, RuntimeProvider>>;
+}
+
 /** The caps in force, and what bounds the tenant's own budget (`budgetsWithOverrides`). */
 export interface ResolvedBudgets {
   /** `monthlyUsd` here is the deployment's cap, compared with every tenant's spend. */
@@ -260,7 +270,7 @@ export interface SpendPlan {
 
 /**
  * A batch's estimated cost before it runs: a review batch at the deployment's average review
- * batch, once it has one; any other batch at its tier's default. The average is over review
+ * batch, once it has one; any other batch at the default tokens. The average is over review
  * batches only (NIC-1672), so it says nothing about the small fast-tier ones (judge, explain,
  * ticket, plan, walkthrough) or the verifier.
  */
@@ -551,26 +561,41 @@ export function tenantBudgetCommentBody(cap: ReachedCap): string {
 /** The check run's title for a run a cap kept batches from. */
 export const SPEND_CAP_TITLE = "Spend cap reached";
 
-/** A dispatched batch's index and tier, to price what it reported. */
+/** A dispatched batch's index and tier, and what ran it, to price what it reported. */
 export interface DispatchedBatch {
   index: number;
   tier: string;
+  /** The provider its output came from (`attemptSpend`). Left out: no attempt says. */
+  providerId?: string;
   /**
    * The usage of the batch's attempts that fell back and whose output a later attempt replaced
-   * (`deploymentReplacedUsage`), priced at the batch's tier on top of its output's (NIC-1467).
+   * (`attemptSpend`), each at its own provider's price on top of its output's (NIC-1467).
    */
-  replaced?: readonly ReportedUsage[];
+  replaced?: readonly { providerId: string; usage: ReportedUsage }[];
 }
 
 /**
- * The usage of a batch's attempts on shared providers whose output a later attempt replaced
- * (`replacedAttempts`, NIC-1467): paid for by the deployment, so spend counts it. An attempt on a
- * PR author's own credential was paid for by their plan, so it's left out.
+ * What a batch's attempts say about its spend: the provider that wrote its output (with no
+ * output, the last one tried), and the usage of its attempts on shared providers whose output a
+ * later attempt replaced (`replacedAttempts`, NIC-1467): paid for by the deployment, so spend
+ * counts it. An attempt on a PR author's own credential was paid for by their plan, so it's left
+ * out of that.
  */
-export function deploymentReplacedUsage(attempts: readonly BatchAttempt[]): ReportedUsage[] {
-  return replacedAttempts(attempts)
-    .filter((attempt) => attempt.credential.kind === "provider")
-    .map((attempt) => attempt.usage);
+export function attemptSpend(
+  attempts: readonly BatchAttempt[],
+): Pick<DispatchedBatch, "providerId" | "replaced"> {
+  const wrote = attempts[outputAttempt(attempts)] ?? attempts.at(-1);
+  const replaced = replacedAttempts(attempts).flatMap((attempt) =>
+    attempt.credential.kind === "provider"
+      ? [{ providerId: attempt.credential.providerId, usage: attempt.usage }]
+      : [],
+  );
+  return {
+    ...(wrote === undefined
+      ? {}
+      : { providerId: wrote.credential.providerId ?? LEGACY_PERSONAL_PROVIDER_ID }),
+    ...(replaced.length === 0 ? {} : { replaced }),
+  };
 }
 
 const tierOf = (tier: string): Tier => (tier === "fast" || tier === "deep" ? tier : "standard");
@@ -590,7 +615,7 @@ async function readBatchOutput(
   }
 }
 
-/** What a batch reported in its output: its tokens, and its cost at its tier's price. */
+/** What a batch reported in its output: its tokens, and its cost (`tierPrices`). */
 export interface BatchUsage {
   inputTokens?: number;
   outputTokens?: number;
@@ -607,19 +632,20 @@ export async function batchUsage(
   store: Pick<ArtifactStore, "getText">,
   runId: string,
   batch: DispatchedBatch,
-  budgets: Pick<Budgets, "prices"> | undefined,
+  spend: SpendPrices | undefined,
 ): Promise<BatchUsage | undefined> {
   const usage = (await readBatchOutput(store, runId, batch.index))?.usage;
-  return usage === undefined ? undefined : pricedUsage(usage, batch.tier, budgets);
+  return usage === undefined ? undefined : pricedUsage(usage, batch.tier, spend, batch.providerId);
 }
 
-/** Reported usage with its cost at a tier's price, as `runCost` prices it. */
+/** Reported usage with its cost on the provider that ran it, as `runCost` prices it. */
 export function pricedUsage(
   usage: ReportedUsage,
   tier: string,
-  budgets: Pick<Budgets, "prices"> | undefined,
+  spend: SpendPrices | undefined,
+  providerId: string | undefined,
 ): BatchUsage {
-  const prices = budgets === undefined ? DEFAULT_TIER_PRICES : tierPrices(budgets);
+  const prices = spend === undefined ? DEFAULT_TIER_PRICES : tierPrices(spend, providerId);
   return {
     ...(usage.inputTokens === undefined ? {} : { inputTokens: usage.inputTokens }),
     ...(usage.outputTokens === undefined ? {} : { outputTokens: usage.outputTokens }),
@@ -631,29 +657,30 @@ export function pricedUsage(
 
 /**
  * What the run's dispatched batches cost, from their output objects: each one's reported usage
- * at its tier's price, plus the usage of its attempts whose output a later attempt replaced
- * (`DispatchedBatch.replaced`, NIC-1467). A batch with no readable output (it never finished)
- * counts at `missingUsd` when given (the run's reserved estimate per batch), or else the default
- * tokens. It reads only stored objects, so settling a run again comes to the same total.
+ * at the price of its tier on the provider that ran it (`tierPrices`), plus the usage of its
+ * attempts whose output a later attempt replaced (`DispatchedBatch.replaced`, NIC-1467). A batch
+ * with no readable output (it never finished) counts at `missingUsd` when given (the run's
+ * reserved estimate per batch), or else the default tokens. It reads only stored objects, so
+ * settling a run again on the same settings comes to the same total.
  */
 export async function runCost(
   store: Pick<ArtifactStore, "getText">,
   runId: string,
   batches: readonly DispatchedBatch[],
-  budgets: Budgets,
+  spend: SpendPrices,
   missingUsd?: number,
 ): Promise<number> {
-  const prices = tierPrices(budgets);
   const costs = await Promise.all(
     batches.map(async (batch) => {
-      const price = prices[tierOf(batch.tier)];
+      const tier = tierOf(batch.tier);
       const replaced = (batch.replaced ?? []).reduce(
-        (sum, usage) => sum + estimateCost(usage, price),
+        (sum, { providerId, usage }) =>
+          sum + estimateCost(usage, tierPrices(spend, providerId)[tier]),
         0,
       );
       const output = await readBatchOutput(store, runId, batch.index);
       if (output === undefined && missingUsd !== undefined) return missingUsd + replaced;
-      return estimateCost(output?.usage, price) + replaced;
+      return estimateCost(output?.usage, tierPrices(spend, batch.providerId)[tier]) + replaced;
     }),
   );
   return costs.reduce((sum, cost) => sum + cost, 0);
@@ -670,14 +697,14 @@ export async function settledCost(
   runId: string,
   batches: readonly DispatchedBatch[],
   reviewIndices: ReadonlySet<unknown>,
-  budgets: Budgets,
+  spend: SpendPrices,
   missingUsd?: number,
 ): Promise<{ costUsd: number; review: { costUsd: number; batches: number } }> {
   const reviewed = batches.filter((batch) => reviewIndices.has(batch.index));
   const others = batches.filter((batch) => !reviewIndices.has(batch.index));
   const [reviewUsd, othersUsd] = await Promise.all([
-    runCost(store, runId, reviewed, budgets, missingUsd),
-    runCost(store, runId, others, budgets, missingUsd),
+    runCost(store, runId, reviewed, spend, missingUsd),
+    runCost(store, runId, others, spend, missingUsd),
   ]);
   return {
     costUsd: reviewUsd + othersUsd,
@@ -822,13 +849,13 @@ export const RUN_ALL: SpendDecision = { runs: () => true };
  * and reserves their estimate, under the ledger's lock.
  */
 export async function reserveSpend(
-  spend: { store: SpendStore; budgets: Budgets },
+  spend: SpendPrices & { store: SpendStore },
   run: { runId: string; repo: string; prNumber: number },
   input: { caps: SpendPlanCaps; override: boolean; wanted: readonly PlannedBatch[]; now: Date },
   log: (message: string, fields?: Record<string, unknown>) => void,
 ): Promise<SpendDecision> {
   if (input.wanted.length === 0) return RUN_ALL;
-  const prices = tierPrices(spend.budgets);
+  const prices = tierPrices(spend);
   const others = await otherTenantsUsd(spend.store, input.caps, input.now);
   const { decision } = await spend.store.reserve(
     run.runId,
@@ -964,9 +991,8 @@ function recordedRepoBudgets(
  * never thrown, and the rest wait for the next run. Returns how many it settled.
  */
 export async function settleStaleSpend(
-  spend: {
+  spend: SpendPrices & {
     store: Pick<SpendStore, "unsettled" | "settle" | "monthTotals" | "otherTenantsMonthUsd">;
-    budgets: Budgets;
     /** The tenant's budgets, for the alerts' caps (`alertCaps`). */
     tenantBudgets?: () => Promise<TenantBudgetCaps>;
     /** Where a batch's shared attempts start (`firstSharedFor`); left out, 1. */
@@ -998,8 +1024,7 @@ export async function settleStaleSpend(
             firstShared,
           );
           if (paidByPerson(attempts, authorOnly.has(batch.index))) continue;
-          const replaced = deploymentReplacedUsage(attempts);
-          ours.push(replaced.length === 0 ? batch : { ...batch, replaced });
+          ours.push({ ...batch, ...attemptSpend(attempts) });
         }
         const personal = dispatched.length - ours.length;
         const reviews = reviewBatches(manifest);
@@ -1011,7 +1036,7 @@ export async function settleStaleSpend(
             run.runId,
             ours,
             reviews ?? new Set(),
-            spend.budgets,
+            spend,
             perBatch,
           );
           costUsd = cost.costUsd;

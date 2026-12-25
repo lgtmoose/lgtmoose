@@ -1415,6 +1415,19 @@ export class WorkflowStack extends Stack {
         RECONCILE_INTERVAL_MINUTES: String(props.reconcileIntervalMinutes),
         // Spend caps' prices, to settle runs post never reached (NIC-1079).
         LGTMOOSE_BUDGETS: JSON.stringify(props.budgets ?? {}),
+        // The shared providers' models, which those prices go by (NIC-2449). Without the personal
+        // ones, whose runs it settles at nothing: this function's variables have a 4 KB limit.
+        ...(props.runtimeProviders === undefined
+          ? {}
+          : {
+              [RUNTIME_PROVIDERS_ENV]: JSON.stringify(
+                Object.fromEntries(
+                  Object.entries(props.runtimeProviders).filter(
+                    ([, provider]) => provider.credentials !== "personal",
+                  ),
+                ),
+              ),
+            }),
         // Where a batch's shared attempts start, after its personal providers' (NIC-1230).
         ...(props.chain === undefined || personalProviders(props.chain).length === 0
           ? {}

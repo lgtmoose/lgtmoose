@@ -466,7 +466,7 @@ describe("drizzleDashboardStore", () => {
         // Every token cached: the harness reported no plain input.
         { attempts: [reviewed(1)], usage: { outputTokens: 0, cacheReadTokens: 7 } },
       ]);
-      const prices = tierPrices(budgets).standard;
+      const prices = tierPrices({ budgets }).standard;
       const expected =
         estimateCost({ inputTokens: 1000, outputTokens: 200 }, prices) +
         estimateCost(
@@ -567,7 +567,7 @@ describe("drizzleDashboardStore", () => {
           usage: output,
         },
       ]);
-      const prices = tierPrices(budgets).standard;
+      const prices = tierPrices({ budgets }).standard;
       const use = await store.providerUse(["acme/shallow"], new Date("2000-01-01T00:00:00Z"));
       expect(use).toMatchObject([
         { providerId: "anthropic", inputTokens: 900, outputTokens: 90, fallbacks: 1 },

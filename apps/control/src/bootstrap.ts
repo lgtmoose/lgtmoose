@@ -14,6 +14,7 @@ import {
   batchInputSchema,
   batchOutputSchema,
   isTenantKeyId,
+  readAttempts,
   runKeys,
   scanText,
   type BatchInput,
@@ -35,7 +36,7 @@ import { z } from "zod";
 import type { BootstrapStore } from "./bootstrap-store.js";
 import { DOCS_HANDLE, hasWholeCommand, parseCommand } from "./commands.js";
 import type { ControlDeps } from "./ports.js";
-import { alertCaps, capsFor, reserveSpend, runCost, spendAlerts } from "./spend.js";
+import { alertCaps, attemptSpend, capsFor, reserveSpend, runCost, spendAlerts } from "./spend.js";
 import { batchModel, type PrepareOutput, type PrepareSettings } from "./prepare.js";
 import type { Permission } from "./thread-policy.js";
 
@@ -1579,7 +1580,7 @@ export async function prepareBootstrap(
   const estimate =
     deps.spend === undefined
       ? BOOTSTRAP_BATCH_ESTIMATE_USD
-      : estimateCost(undefined, tierPrices(deps.spend.budgets).fast);
+      : estimateCost(undefined, tierPrices(deps.spend).fast);
   const planned = planBatches(
     prs,
     estimate > 0 ? Math.floor(maxCostUsd / estimate) : maxBatchesFree,
@@ -2587,16 +2588,27 @@ export async function postBootstrap(deps: ControlDeps, bootstrapId: string): Pro
       [{ file: hint.file }],
     );
   }
-  // Settled in the spend ledger (NIC-1079) at what the batches reported, priced by tier, as a
-  // review's run is: that's the cost the bootstrap records too.
+  // Settled in the spend ledger (NIC-1079) at what the batches reported, priced as a review's run
+  // is: that's the cost the bootstrap records too.
   if (deps.spend !== undefined && manifest.batches.length > 0) {
     const spend = deps.spend;
     try {
       costUsd = await runCost(
         deps.store,
         bootstrapId,
-        manifest.batches.map((batch) => ({ index: batch.index, tier: "fast" as const })),
-        spend.budgets,
+        await Promise.all(
+          manifest.batches.map(async ({ index }) => {
+            const attempts = await readAttempts(
+              (key) => deps.store.getText(key),
+              bootstrapId,
+              index,
+              deps.firstShared,
+            );
+            const { providerId } = attemptSpend(attempts);
+            return { index, tier: "fast", ...(providerId === undefined ? {} : { providerId }) };
+          }),
+        ),
+        spend,
       );
       const caps = await alertCaps(spend, (message, fields) =>
         deps.log(message, { bootstrapId, ...fields }),

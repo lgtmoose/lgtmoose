@@ -200,7 +200,10 @@ export function runtimeFileOf(config: DeployConfig): Record<string, unknown> {
 /** The dashboard's variable holding `runtimeFileOf`, as JSON. */
 export const RUNTIME_FILE_ENV = "LGTMOOSE_RUNTIME_FILE";
 
-/** The control task's variable holding `runtimeProvidersOf`, as JSON: what prepare tunes. */
+/**
+ * The control task's variable holding `runtimeProvidersOf`, as JSON: what prepare tunes. The
+ * reconciler has the shared ones, whose models price the runs it settles.
+ */
 export const RUNTIME_PROVIDERS_ENV = "LGTMOOSE_RUNTIME_PROVIDERS";
 
 export type RuntimeConfig = z.output<typeof runtimeConfigSchema>;

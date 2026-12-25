@@ -790,34 +790,36 @@ describe("price warnings (NIC-1501)", () => {
   it("warns when a change prices a billed tier for another model, and marks what it caused", async () => {
     expect(warningsOf((await call(MEMBER, "GET", "/api/settings")).body)).toEqual([]);
     const put = await call(OWNER, "PUT", "/api/settings/providers.claude-api.models.standard", {
-      value: "opus",
+      value: "claude-fable-5-2",
     });
-    expect(warningsOf(put.body)).toEqual(["claude-api standard opus created=true"]);
+    expect(warningsOf(put.body)).toEqual(["claude-api standard claude-fable-5-2 created=true"]);
     expect((put.body.priceWarnings as { message: string }[])[0]?.message).toMatch(
-      /claude-api's standard tier runs opus, .*\$3 input, \$15 output.*budgets\.prices\.standard/,
+      /claude-api's standard tier runs claude-fable-5-2, .*\$3 input, \$15 output.*budgets\.prices\.standard/,
     );
     expect(warningsOf((await call(MEMBER, "GET", "/api/settings")).body)).toEqual([
-      "claude-api standard opus",
+      "claude-api standard claude-fable-5-2",
     ]);
     // A later change that doesn't cause it still reports it, not as its own.
     const other = await call(OWNER, "PUT", "/api/settings/budgets.monthlyUsd", { value: 200 });
-    expect(warningsOf(other.body)).toEqual(["claude-api standard opus created=false"]);
+    expect(warningsOf(other.body)).toEqual(["claude-api standard claude-fable-5-2 created=false"]);
   });
 
   it("is quiet once the tier has a price, and warns again when the price is removed", async () => {
     await call(OWNER, "PUT", "/api/settings/providers.claude-api.models.standard", {
-      value: "opus",
+      value: "claude-fable-5-2",
     });
     const priced = await call(OWNER, "PUT", "/api/settings/budgets.prices.standard.input", {
       value: 5,
     });
     expect(warningsOf(priced.body)).toEqual([]);
     const removed = await call(OWNER, "DELETE", "/api/settings/budgets.prices.standard.input");
-    expect(warningsOf(removed.body)).toEqual(["claude-api standard opus created=true"]);
+    expect(warningsOf(removed.body)).toEqual(["claude-api standard claude-fable-5-2 created=true"]);
   });
 
   it("shows them in the Usage page's spend", async () => {
-    await call(OWNER, "PUT", "/api/settings/providers.claude-api.models.fast", { value: "sonnet" });
+    await call(OWNER, "PUT", "/api/settings/providers.claude-api.models.fast", {
+      value: "claude-fable-5-2",
+    });
     await deps.store.createSession(sha256Hex("session-usage"), {
       login: "Mo",
       orgs: ["acme"],
@@ -831,7 +833,7 @@ describe("price warnings (NIC-1501)", () => {
       request("GET", "/api/usage", { cookies: { [SESSION_COOKIE]: "session-usage" } }),
     );
     const spend = (JSON.parse(usage.body) as { spend: Record<string, unknown> }).spend;
-    expect(warningsOf(spend)).toEqual(["claude-api fast sonnet"]);
+    expect(warningsOf(spend)).toEqual(["claude-api fast claude-fable-5-2"]);
   });
 
   it("omits and refuses access overrides in Cloud mode (NIC-1551)", async () => {
@@ -860,10 +862,10 @@ describe("price warnings (NIC-1501)", () => {
 
   it("leaves prices to the deploy file in Cloud mode, and lets a stored one go (NIC-2435)", async () => {
     const KEY = "budgets.prices.standard.input";
-    // Stored before Cloud mode refused it, beside a model its tier's price isn't for.
+    // Stored before Cloud mode refused it, beside a model with no default price.
     await call(OWNER, "PUT", `/api/settings/${KEY}`, { value: 30 });
     await call(OWNER, "PUT", "/api/settings/providers.claude-api.models.standard", {
-      value: "opus",
+      value: "claude-fable-5-2",
     });
     const cloud = async (method: string, path: string, value?: number) => {
       const response = await handleDashboardRequest(
