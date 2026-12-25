@@ -27,10 +27,13 @@ const CONTINUED = "(continued) ";
 export type CardOutcome = "approved" | "denied" | "expired" | "done" | "failed";
 
 /**
- * The message's own `text`, which Slack reads as mrkdwn for notifications: fixed wording, so no
- * summary string is ever drawn there.
+ * What the message's own `text` calls the change. Slack reads that text as mrkdwn for notifications,
+ * and it is all a turn asked under the card reads of it (NIC-2432). So it names the tool, with only
+ * characters that mrkdwn can't draw, and no string of the summary.
  */
-const APPROVAL_TEXT = "A change you asked for waits for your approval.";
+function changeName(action: PendingAction): string {
+  return `A change you asked for (\`${action.tool.replaceAll(/[^\w.-]/g, "")}\`)`;
+}
 
 /** A Slack message: its notification text and its blocks. */
 export interface CardMessage {
@@ -48,7 +51,7 @@ export interface CardMessage {
 export function approvalCard(action: PendingAction): CardMessage {
   const value = `${action.id}:${String(action.revision)}`;
   return {
-    text: APPROVAL_TEXT,
+    text: `${changeName(action)} waits for your approval.`,
     blocks: [
       ...summaryBlocks(action),
       {
@@ -78,7 +81,8 @@ export function approvalCard(action: PendingAction): CardMessage {
 }
 
 const OUTCOME_TEXT: Record<CardOutcome, string> = {
-  approved: "Approved. Nothing has run yet.",
+  // The card never changes again, so this must stay true once the write has run (NIC-2432).
+  approved: "Approved. How it went comes in a separate message here, not on this card.",
   denied: "Denied. Nothing was sent.",
   expired: "Expired: no one approved it in time. Nothing was sent.",
   done: "Approved, and it ran.",
@@ -114,7 +118,7 @@ export function decidedCard(
   const said = OUTCOME_TEXT[outcome];
   const why = outcome === "failed" && failure !== undefined ? ` ${FAILURE_TEXT[failure]}` : "";
   return {
-    text: `A change you asked for: ${said}`,
+    text: `${changeName(action)}: ${said}`,
     blocks: [
       ...summaryBlocks(action),
       { type: "context", elements: [{ type: "plain_text", text: `${said}${why}` }] },

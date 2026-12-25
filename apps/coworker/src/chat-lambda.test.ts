@@ -525,7 +525,7 @@ describe("createChatHandler", () => {
     );
     expect(answered).toHaveLength(1);
     expect(answered[0]?.url).toBe("https://hooks.slack.com/actions/T1/1/undo");
-    expect(answered[0]?.body).toContain("Approved. Nothing has run yet.");
+    expect(answered[0]?.body).toContain("Approved. How it went comes in a separate message here");
     expect(wakes).toEqual([env.COWORKER_TURN_QUEUE_URL]);
   });
 

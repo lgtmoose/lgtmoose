@@ -44,7 +44,9 @@ describe("an approval click's answer (NIC-1891)", () => {
   it("replaces the card with its outcome once decided", async () => {
     const { answers } = await answer({ kind: "decided", action });
     expect(answers[0]?.kind).toBe("replace");
-    expect(JSON.stringify(answers[0])).toContain("Approved. Nothing has run yet.");
+    expect(JSON.stringify(answers[0])).toContain(
+      "Approved. How it went comes in a separate message here",
+    );
   });
 
   it("replaces the card with the stored outcome on a double click", async () => {
@@ -151,7 +153,7 @@ describe("an Undo click's answer (NIC-1912)", () => {
       expect(answers[0]?.kind).toBe("replace");
       const text = JSON.stringify(answers[0]);
       expect(text).toContain("Undo: Run linear__save_issue");
-      expect(text).toContain("Approved. Nothing has run yet.");
+      expect(text).toContain("Approved. How it went comes in a separate message here");
       expect(text).not.toContain('"button"');
     }
   });
