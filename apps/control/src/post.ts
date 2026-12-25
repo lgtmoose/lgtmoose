@@ -134,7 +134,7 @@ import { authorDeclineDetail, resolutionHeld, type Permission } from "./thread-p
 import { runBlockers, withRecheckReasons, type RunBlocker } from "./finding-blockers.js";
 import { GraphQlError } from "./threads.js";
 import { assignReviewUnits } from "./review-units.js";
-import { fullReviewOfDiff } from "./base-change.js";
+import { fullReviewOfDiff, sameDiff } from "./base-change.js";
 import { approvalStands, fullReviewRequired, isLargePr } from "./full-before-approval.js";
 import { emitRunTimingMetrics } from "./scheduler-metrics.js";
 import { relinkFindings } from "./relink.js";
@@ -399,11 +399,11 @@ export interface PostOutput {
   posted: boolean;
   /**
    * Why `posted` is false, for a run that no longer counts (NIC-1755): the PR's head moved on
-   * (`head_moved`), or the run stopped counting on the PR's head: its execution was stopped or
-   * the PR closed (`stopped`). Left out
-   * for a run that only answered.
+   * (`head_moved`), its base changed the diff under a run that only decides again
+   * (`base_changed`), or the run stopped counting on the PR's head: its execution was stopped or
+   * the PR closed (`stopped`). Left out for a run that only answered.
    */
-  stale?: "head_moved" | "stopped";
+  stale?: "head_moved" | "base_changed" | "stopped";
   /**
    * The marker of another run's review that already covers this head, when this run posted
    * nothing because of it. Then it wrote nothing to the PR, and left the PR's record alone.
@@ -2259,8 +2259,8 @@ export async function post(
   // covered by another run's review, or one that posts no decision (it only answered).
   let end: CheckRunEnd = "no_decision";
   if (output.stale === "head_moved") end = "superseded";
-  else if (output.stale === "stopped") end = "stopped";
-  await endCheckRun(deps, { runId }, end);
+  else if (output.stale !== undefined) end = "stopped";
+  await endCheckRun(deps, { runId }, end, undefined, output.stale === "base_changed");
   // Ended, after every write: what this run took and left unanswered is free for the next run
   // (NIC-1210). Until now a retry of this step could still answer it. Best effort: left held,
   // the claim lapses (`CLAIM_LAPSES_AFTER_MS`).
@@ -3083,6 +3083,16 @@ async function postRun(
   if (!progress.review) {
     stale = (await running()) ? staleReason(latest, pr.headSha) : "its execution was stopped";
   }
+  // A base change leaves a run that only decides again going, as one that reviews no code. Its
+  // decision is for the diff that was reviewed: it doesn't count for another one, nor when
+  // GitHub can't say whether it is. The base change's own run, or the reconciler's, decides.
+  const baseChanged =
+    !progress.review &&
+    stale === undefined &&
+    manifest.reviewedBefore !== undefined &&
+    latest.baseSha !== pr.baseSha &&
+    !(await sameDiff(deps, github.reader, target, { runId, baseSha: pr.baseSha }, latest));
+  if (baseChanged) stale = "the PR's base changed its diff";
   if (stale !== undefined) {
     // Its replies' findings are closed already (settled above), so the replies still go out.
     // Superseded and its head let go whatever: a write that fails fails the step, and its
@@ -3094,11 +3104,13 @@ async function postRun(
       await releaseLogged(headClaim, head.etag);
     }
     deps.log("not posted", { runId, reason: stale });
+    let staleKind: PostOutput["stale"] = baseChanged ? "base_changed" : "stopped";
+    if (latest.headSha !== pr.headSha) staleKind = "head_moved";
     const findings = report.inline.length + report.body.length;
     return {
       runId,
       posted: false,
-      stale: latest.headSha === pr.headSha ? "stopped" : "head_moved",
+      stale: staleKind,
       event: report.decision.event,
       complete: false,
       findings,

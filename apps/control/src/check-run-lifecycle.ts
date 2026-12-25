@@ -209,7 +209,8 @@ const CHECK_OFF = {
  * the earlier result: its own, or one that doesn't pass when its own isn't known (NIC-2106), unless
  * a newer run has decided the head since: then that run's (NIC-2108). The queue's check run, when
  * no run took it over, is closed with it once no other review of the head is queued or running
- * (NIC-1758): so call this after the run's status says it ended. Nothing for a run with neither.
+ * (NIC-1758): so call this after the run's status says it ended. `baseChanged`: the diff changed
+ * after the run compared it, so no earlier pass is shown. Nothing for a run with neither.
  * Best effort: a failure is logged, never thrown, so it can't fail the step that ends the run. Says
  * whether it went through, for a caller that tries again.
  */
@@ -225,6 +226,7 @@ export async function endCheckRun(
   ended: EndedRun,
   end: CheckRunEnd,
   posted?: PostedResult,
+  baseChanged = false,
 ): Promise<boolean> {
   const runId = "runId" in ended ? ended.runId : ended.executionArn;
   try {
@@ -237,10 +239,11 @@ export async function endCheckRun(
       // Not started: `checkRunGate` says below whether it may be neutral.
       text === undefined ? { ...left, owner, repo, standIn: "action_required" } : JSON.parse(text),
     );
-    const diffChanged =
-      text === undefined
-        ? await uncompared(deps.store, ended, end, left?.baseChanged === true)
-        : started.diffChanged;
+    let diffChanged: true | "unknown" | undefined = started.diffChanged;
+    if (baseChanged) diffChanged = true;
+    else if (text === undefined) {
+      diffChanged = await uncompared(deps.store, ended, end, left?.baseChanged === true);
+    }
     const pull = { owner: started.owner, repo: started.repo, pull: started.pull };
     const github = await deps.github(started.installationId);
     const { title, summary, reason } =

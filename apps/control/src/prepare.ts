@@ -80,6 +80,7 @@ import {
   asksFor,
   carriedOf,
   jobTarget,
+  waitsOnReviewedHead,
   withoutConversation,
   type Carried,
   type WorkflowJob,
@@ -1346,9 +1347,10 @@ async function dashboardOrigin(deps: ControlDeps, runId: string): Promise<string
  *   beside another run on the head (`conversationOnly`, NIC-1209) is one too, without a check
  *   run: the other run has the head's.
  *
- * - `decide`: a run for replies whose code would wait for a trigger, on a head reviewed with the
- *   same diff (`reviewed`, NIC-2370). Nothing waits there: it answers and decides again, as a
- *   claims-only recheck does, reviewing no code. One for `explain` only answers, with no check run.
+ * - `decide`: a run for replies whose code would wait for a trigger, or for CI (NIC-2379), on a
+ *   head reviewed with the same diff (`reviewed`, NIC-2370). Nothing waits there: it answers and
+ *   decides again, as a claims-only recheck does, reviewing no code. One for `explain` only
+ *   answers, with no check run. A full review that waits for CI on the head still waits.
  *
  * The approval gate's own full review is turned away too when its head was fully reviewed since it
  * was queued (`gateReviewDone`, NIC-1738), or only answers when it has that duty.
@@ -1522,9 +1524,11 @@ async function triggered(
     delete push.pausedPr;
     job = push;
   }
+  // A run for replies or `explain`, not one let through as a label's.
+  const answersReviewed = reviewed && (job.requested === "replies" || job.requested === "explain");
   // Its trigger says the review may start: it may still wait for the head's CI (NIC-1078).
   const ci = gate.review
-    ? await waitForChecks(deps, github, job, target, pr, runId, config)
+    ? await waitForChecks(deps, github, job, target, pr, runId, config, answersReviewed)
     : undefined;
   if (gate.review && ci?.wait !== true) {
     // Its check run shows in progress from here (NIC-1755). A run that waits for CI writes the
@@ -1566,7 +1570,7 @@ async function triggered(
       ? { mode: "review", gate: repoGate, pushReviews, gated: job }
       : { mode: "review", notices: [ci.notice], gate: repoGate, pushReviews, gated: job };
   }
-  if (conversation && reviewed && !gate.review && gate.waiting) {
+  if (answersReviewed && (gate.review ? ci?.nothingWaits === true : gate.waiting)) {
     deps.log("not triggered", { runId, reason: "the head is reviewed: nothing waits" });
     return { mode: job.requested === "replies" ? "decide" : "conversation", gate: repoGate };
   }
@@ -1667,6 +1671,8 @@ const SKIPS_CI_WAIT: ReadonlySet<string> = new Set(["admin", "maintain", "write"
  * A person's `review` or `full review` from someone with write access, by GitHub's
  * collaborators API, starts the review now. The PR's author without write access, or a trusted
  * bot, waits like a push. A run for replies or `explain` waits too: it only judges and explains.
+ * With `answersReviewed`, one on a head reviewed with the same diff, `nothingWaits` (NIC-2379): no
+ * wait is recorded or shown, unless a full review or a base change waits there already.
  */
 async function waitForChecks(
   deps: ControlDeps,
@@ -1676,7 +1682,8 @@ async function waitForChecks(
   pr: PullRequest,
   runId: string,
   config: ReturnType<typeof parseRepoConfigYaml>,
-): Promise<{ wait: boolean; notice?: string }> {
+  answersReviewed: boolean,
+): Promise<{ wait: boolean; notice?: string; nothingWaits?: true }> {
   const waits = deps.checksWaits;
   const { reader } = github;
   const setting = config.review.wait_for_checks;
@@ -1724,6 +1731,8 @@ async function waitForChecks(
     deps.log("CI wait timed out", { runId, pending: decision.timedOut.pending.length });
     return { wait: false, notice: timedOutNotice(decision.timedOut) };
   }
+  const held = before?.headSha === pr.headSha ? before.request : undefined;
+  if (answersReviewed && !waitsOnReviewedHead(held)) return { wait: true, nothingWaits: true };
   const said = waitState(decision.checks);
   // A review someone asked for waits with it, for a push that supersedes the wait (NIC-1204).
   // The review that waits, not a run for replies' duty: this run answers those now (NIC-1204).
@@ -2021,6 +2030,7 @@ async function prepareRun(
             invalidConfig,
             diffChanged,
           );
+  const reviewedSameDiff = earlier !== undefined && !diffChanged && lastReviewed === pr.headSha;
   const {
     mode,
     notices,
@@ -2037,7 +2047,7 @@ async function prepareRun(
     lastReviewed !== undefined,
     showInProgress,
     diffChanged && job.baseChanged === true,
-    earlier !== undefined && !diffChanged && lastReviewed === pr.headSha,
+    reviewedSameDiff,
   );
   if (mode === "skip") return { runId: run.runId, superseded: true, batches: [] };
   let conversationOnly = mode === "conversation";
@@ -2056,7 +2066,8 @@ async function prepareRun(
   // A claims-only recheck (NIC-1206): `review` on a reviewed head with fix claims to check. Only
   // the claimed findings are rechecked (the recheck's `noSince` build), with no review batches;
   // post records what it found and makes the decision again. So does a run for replies there whose
-  // code would wait for a trigger (NIC-2370).
+  // code would wait for a trigger (NIC-2370) or for CI (NIC-2379), or with room under a spend cap
+  // for a judge batch only (NIC-2380, below).
   let claimsOnly = (job.claimsOnly === true && !conversationOnly) || mode === "decide";
   // An override's decision (NIC-2197) lifts no spend cap, but needs no batch: past one, it's still
   // made. A tenant's budget turns it away when that's the cap found below, before the clone.
@@ -2235,7 +2246,19 @@ async function prepareRun(
         prices: tierPrices(budgets),
         now: spendAt,
       }).cap;
-    const cap = probe(conversationOnly || mode === "decide");
+    let cap = probe(conversationOnly || mode === "decide");
+    // On a head reviewed with the same diff, a reply needs a judge batch only (NIC-2380): with no
+    // room for a review's, the run answers and decides again, and reviews no code.
+    if (
+      cap !== undefined &&
+      job.requested === "replies" &&
+      reviewedSameDiff &&
+      probe(true) === undefined
+    ) {
+      deps.log("spend capped: answering and deciding again", { runId: run.runId, cap: cap.kind });
+      claimsOnly = true;
+      cap = undefined;
+    }
     pastCap = (repoCaps) => probe(false, repoCaps) !== undefined;
     if (cap !== undefined && isTenantBudgetCap(cap.kind)) {
       await noPlan(tenantBudgetCommentBody(cap));

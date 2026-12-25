@@ -250,6 +250,24 @@ describe("drizzleDispatchStore", () => {
     expect(await store.reviewed("Acme/Shop", 20, "h20")).toBe(true);
   });
 
+  it("counts a head by the run that reviewed it, not one that only decided again", async () => {
+    const first = await run(21, "arn:d1", "h21", "succeeded");
+    const [row] = await db.select().from(reviewRuns).where(eq(reviewRuns.id, first));
+    if (row === undefined) throw new Error("no run");
+    await db.insert(reviewRuns).values({
+      pullRequestId: row.pullRequestId,
+      headSha: "h21",
+      kind: "incremental",
+      status: "succeeded",
+      executionArn: "arn:d2",
+      reviewsCode: false,
+    });
+    expect(await store.reviewed("Acme/Shop", 21, "h21")).toBe(true);
+    // A spend cap cut its review short: deciding again doesn't finish it.
+    await db.update(reviewRuns).set({ spendCap: "monthly" }).where(eq(reviewRuns.id, first));
+    expect(await store.reviewed("Acme/Shop", 21, "h21")).toBe(false);
+  });
+
   async function threadPr(number: number) {
     const [pull] = await db
       .insert(pullRequests)
