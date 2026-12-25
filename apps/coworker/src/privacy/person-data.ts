@@ -358,8 +358,10 @@ export function createPersonData(pool: pg.Pool): PersonData {
           ids,
           userId,
         ]);
-        const spend = await client.query(
-          "update coworker_spend set user_id = null, routine_id = null where user_id = $1",
+        // Found here and blanked last, by id: a turn of theirs that ends meanwhile waits for its row
+        // while it holds the lock every turn's reservation takes (NIC-2441).
+        const spendRows = await client.query<{ id: string }>(
+          "select id from coworker_spend where user_id = $1",
           [userId],
         );
         const notice = await client.query(
@@ -395,6 +397,10 @@ export function createPersonData(pool: pg.Pool): PersonData {
           person === undefined
             ? undefined
             : await client.query("delete from coworker_people where id = $1::uuid", [person.id]);
+        const spend = await client.query(
+          "update coworker_spend set user_id = null, routine_id = null where id = any($1::bigint[])",
+          [spendRows.rows.map((row) => row.id)],
+        );
         await client.query("commit");
         return {
           personRemoved: removed?.rowCount === 1,

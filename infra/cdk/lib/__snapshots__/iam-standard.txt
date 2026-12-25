@@ -341,7 +341,7 @@ Lgtmoose-Coworker/ExportQueueC5F748C5 DeletionPolicy "Delete"
 Lgtmoose-Coworker/ExportQueueC5F748C5 MessageRetentionPeriod 3600
 Lgtmoose-Coworker/ExportQueueC5F748C5 SqsManagedSseEnabled true
 Lgtmoose-Coworker/ExportQueueC5F748C5 UpdateReplacePolicy "Delete"
-Lgtmoose-Coworker/ExportQueueC5F748C5 VisibilityTimeout 120
+Lgtmoose-Coworker/ExportQueueC5F748C5 VisibilityTimeout 360
 Lgtmoose-Coworker/ExportQueuePolicy9A115DCD PolicyDocument {"Action":"sqs:*","Condition":{"Bool":{"aws:SecureTransport":"false"}},"Effect":"Deny","Principal":{"AWS":"*"},"Resource":"⟪GetAtt:ExportQueueC5F748C5.Arn⟫"}
 Lgtmoose-Coworker/ExportQueuePolicy9A115DCD Queues ["⟪Ref:ExportQueueC5F748C5⟫"]
 Lgtmoose-Coworker/GrantKeySecret743B62E5 DeletionPolicy "Delete"

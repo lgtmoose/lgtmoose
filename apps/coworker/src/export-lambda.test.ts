@@ -6,6 +6,7 @@ import { SlackApiError, type SlackCall } from "./chat/slack/index.js";
 import {
   createExportHandler,
   exportCaveat,
+  EXPORT_QUERY_TIMEOUT_MS,
   forgetText,
   notVisiblePersonText,
   PERSON_EXPORT_FAILED_TEXT,
@@ -317,6 +318,21 @@ describe("a person's export and forget (NIC-1698)", () => {
     expect(String(calls.at(-1)?.body.text)).toContain("I couldn't check the people list");
   });
 
+  it("lets a statement on a large table run for a minute (NIC-2441)", async () => {
+    const { all } = personDeps();
+    let config: pg.PoolConfig | undefined;
+    const makePool = (given: pg.PoolConfig) => {
+      config = given;
+      return all.makePool(given);
+    };
+    const run = createExportHandler({ ...all, makePool });
+    await run(event(person("person-export", "U0ADMIN", "U0ANA")));
+    expect(config).toMatchObject({
+      statement_timeout: EXPORT_QUERY_TIMEOUT_MS,
+      query_timeout: EXPORT_QUERY_TIMEOUT_MS + 1000,
+    });
+  });
+
   it("forgets a person in one transaction and tells the admin what changed", async () => {
     const { all, calls, statements } = personDeps();
     await expect(
@@ -376,9 +392,11 @@ describe("a person's export and forget (NIC-1698)", () => {
     // No email, so no people-list entry is looked up or removed.
     expect(texts.join("\n")).not.toContain("select id, email");
     expect(texts.join("\n")).not.toContain("delete from coworker_people");
-    expect(statements.find((s) => s.text.includes("update coworker_spend"))?.values).toEqual([
+    expect(statements.find((s) => s.text.includes("from coworker_spend"))?.values).toEqual([
       "U0GONE",
     ]);
+    // Last, so its locks are held only until the commit (NIC-2441).
+    expect(texts.at(-2)).toMatch(/^update coworker_spend/);
     expect(calls.at(-1)).toEqual({
       method: "chat.postMessage",
       body: {
