@@ -1,6 +1,11 @@
 import { syncStatusLabel } from "@lgtmoose/summary";
 import { describe, expect, it } from "vitest";
-import { CLOSED_CHECK_MARKER, annotationsFor, queuedCheckExternalId } from "./check-run.js";
+import {
+  CLOSED_CHECK_MARKER,
+  annotationsFor,
+  type CloseCheckRunInput,
+  queuedCheckExternalId,
+} from "./check-run.js";
 import { MAX_MARKER_LENGTH, SUMMARY_MARKER_ROOM } from "@lgtmoose/summary";
 import { GitHubClient, GitHubError } from "./github.js";
 import {
@@ -681,6 +686,121 @@ describe("GitHubPoster", () => {
         const { api, p } = await both("failure");
         await p.closeCheckRun(PULL, stale);
         expect(api.runs[0]).toMatchObject({ conclusion: "failure", completed_at: at });
+      });
+
+      describe("checks the time GitHub kept", () => {
+        const exact = "2026-12-02T00:00:00.750Z";
+        const LATER = "2026-12-04T00:00:00Z";
+        const NOT_CONFIRMED = "a newer pass isn't shown: its completion time wasn't confirmed";
+        /**
+         * Runs 0 and 1 going when run 2 approves; run 0 then requests changes, and run 1 closes.
+         * The API keeps `stored` of a time it's sent; `fails` says whether the nth update fails.
+         */
+        const closes = async (
+          stored: (sent: string) => string | undefined,
+          fails: (update: number) => boolean = () => false,
+          input: CloseCheckRunInput = { ...stale, newerApproval: "run-2" },
+        ) => {
+          const api = fakeCheckRunsApi(stored);
+          const logs: string[] = [];
+          let updates: number | undefined;
+          const fetchFn = (async (url: string, init?: RequestInit) => {
+            if (init?.method === "PATCH" && updates !== undefined) {
+              updates += 1;
+              if (fails(updates)) return new Response("{}", { status: 502 });
+            }
+            return api.fetch(url, init);
+          }) as typeof fetch;
+          const github = new GitHubClient({ token: async () => TOKEN, fetch: fetchFn });
+          const p = new GitHubPoster(github, { log: (message) => logs.push(message) });
+          await p.startCheckRun(PULL, { ...start, externalId: "run-0" });
+          await p.startCheckRun(PULL, start);
+          await p.completeCheckRun(PULL, newer);
+          await p.completeCheckRun(PULL, { ...decided, externalId: "run-0" });
+          Object.assign(api.runs[2] ?? {}, { completed_at: exact });
+          Object.assign(api.runs[0] ?? {}, { completed_at: "2026-12-03T00:00:00Z" });
+          updates = 0;
+          const done = p.closeCheckRun(PULL, input);
+          const failed = await done.then(
+            () => false,
+            () => true,
+          );
+          return { runs: api.runs, logs, failed, updates };
+        };
+        const STOPPED = { conclusion: "action_required", output: { title: "Stopped" } };
+
+        it("takes the pass back when GitHub ignores it, with a request for changes since", async () => {
+          const { runs, logs, updates } = await closes(() => LATER);
+          expect(runs).toMatchObject([
+            { conclusion: "failure" },
+            STOPPED,
+            { external_id: "run-2" },
+          ]);
+          // The approval is the only pass, and it completed before the request for changes.
+          expect(runs.filter((run) => run.conclusion === "success")).toMatchObject([
+            { external_id: "run-2", completed_at: exact },
+          ]);
+          expect(updates).toBe(2);
+          expect(logs).toEqual([NOT_CONFIRMED]);
+        });
+
+        it("takes it back when the answer has no time", async () => {
+          const { runs, logs } = await closes(() => undefined);
+          expect(runs[1]).toMatchObject(STOPPED);
+          expect(logs).toEqual([NOT_CONFIRMED]);
+        });
+
+        it.each([
+          ["as sent", (sent: string) => sent],
+          ["without fractions of a second", (sent: string) => sent.replace(/\.\d+Z$/, "Z")],
+          ["in another format", (sent: string) => sent.replace("Z", "+00:00")],
+        ])("keeps the pass when the time is kept %s", async (_name, stored) => {
+          const { runs, logs, updates } = await closes(stored);
+          expect(runs[1]).toMatchObject({ conclusion: "success", completed_at: stored(exact) });
+          expect(updates).toBe(1);
+          expect(logs).toEqual([]);
+        });
+
+        it("tries again when taking it back fails", async () => {
+          const { runs, logs, failed } = await closes(
+            () => LATER,
+            (update) => update === 2 || update === 3,
+          );
+          expect(runs[1]).toMatchObject(STOPPED);
+          expect(failed).toBe(false);
+          expect(logs).toEqual([NOT_CONFIRMED]);
+        });
+
+        it("fails and logs it when taking it back keeps failing", async () => {
+          const { runs, logs, failed, updates } = await closes(
+            () => LATER,
+            (update) => update > 1,
+          );
+          expect(runs[1]).toMatchObject({ conclusion: "success" });
+          expect(failed).toBe(true);
+          expect(updates).toBe(4);
+          expect(logs).toEqual([
+            NOT_CONFIRMED,
+            "check run may pass wrongly: a pass couldn't be taken back",
+          ]);
+        });
+
+        it("doesn't pass when the first write fails: it may have gone through", async () => {
+          const { runs } = await closes(
+            (sent) => sent,
+            (update) => update === 1,
+          );
+          expect(runs[1]).toMatchObject(STOPPED);
+        });
+
+        it("doesn't put a run's own pass there instead", async () => {
+          const own = { ...close, conclusion: "success" as const, posted: true };
+          const { runs } = await closes(() => LATER, undefined, own);
+          expect(runs[1]).toMatchObject({
+            conclusion: "action_required",
+            output: { title: "Result not confirmed" },
+          });
+        });
       });
 
       it("never passes an older check run with an approval from before it", async () => {

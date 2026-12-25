@@ -2049,6 +2049,7 @@ export function controlDepsFor(parts: ControlParts): ControlDeps {
                 appId: app.appId,
                 // Its bot is `<slug>[bot]`: how its own reviews are told from others'.
                 appSlug: slug,
+                log,
               }),
       };
     },

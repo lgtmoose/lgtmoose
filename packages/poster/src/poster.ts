@@ -65,9 +65,11 @@ export interface Poster {
    * the head again, with the note, so a run that decided nothing never changes what the head's
    * check says; on a head with none, or with `posted`, the input's conclusion. Nothing when the run's
    * check run isn't in progress (never started, or already completed). A newer check run's result
-   * is shown with its completion time, so this one never completes after a result that came since
-   * (NIC-2392). With `queued`, the queue's check run on the head is completed the same way when
-   * it's still open, whether or not the run had one.
+   * is shown with its completion time, so this one doesn't count as completed after a result that
+   * came since (NIC-2392). GitHub's answer is checked for a pass: when it kept no time or a later
+   * one, the check run is written again at once with a result that doesn't pass. With `queued`,
+   * the queue's check run on the head is completed the same way when it's still open, whether or
+   * not the run had one.
    */
   closeCheckRun(pull: PullRef, input: CloseCheckRunInput): Promise<number | undefined>;
   /**
@@ -250,6 +252,14 @@ function newerNote(newer: ListedCheckRun): string {
   return `A newer run on this commit wrote its result before this one ended. This is ${result}.`;
 }
 
+/** For a run whose own result passes, when a newer pass can't be shown on its check run. */
+const NOT_CONFIRMED = {
+  conclusion: "action_required",
+  title: "Result not confirmed",
+  summary:
+    "A newer run on this commit wrote its result before this one ended. See the newest LGTMoose check run on this commit.",
+} as const;
+
 type RepoRef = Pick<PullRef, "owner" | "repo">;
 
 /** A check run or a check suite someone asked GitHub to run again (NIC-2114). */
@@ -280,7 +290,12 @@ export interface GitHubPosterOptions {
   appId?: number;
   /** Asked only when a review is looked up, so steps that never do skip the request. */
   appSlug?: () => Promise<string>;
+  /** A log line with fields. Never passed secrets. */
+  log?: (message: string, fields: Record<string, unknown>) => void;
 }
+
+/** How often a check run that may pass wrongly is written again (`closeCheckRun`). */
+const UNKEPT_ATTEMPTS = 3;
 
 /** A marker found in one of our reviews, and that review's state. */
 export interface MarkedReview {
@@ -628,8 +643,9 @@ export class GitHubPoster implements Poster {
     const fieldsFor = (run: ListedCheckRun) => {
       const newer = newest !== undefined && newest.id > run.id ? newest : undefined;
       // GitHub doesn't document whether the newest of a commit's check runs counts, or the last
-      // completed. With the newer one's time, this copy outranks no result written after `runs`
-      // was read, either way. Without that time, a pass that needs `newerApproval` isn't shown.
+      // completed. If GitHub keeps the newer one's time, this copy outranks no result written after
+      // `runs` was read, either way; `copyPass` checks that it did. Without that time, a pass that
+      // needs `newerApproval` isn't shown.
       const completedAt = newer?.completed_at ?? undefined;
       const stands =
         newer?.conclusion === "success" &&
@@ -664,9 +680,63 @@ export class GitHubPoster implements Poster {
       // newest one keeps showing the newest result.
       const freed =
         run.external_id === queueId ? { external_id: closedCheckExternalId(input.headSha) } : {};
-      closed = await this.updateCheckRun(pull, run.id, { ...fieldsFor(run), ...freed });
+      const fields = { ...fieldsFor(run), ...freed };
+      if (fields.conclusion === "success" && fields.completed_at !== undefined) {
+        // Its own result may be a pass too, when its review is out: that isn't shown here either.
+        const own =
+          input.posted === true && ["success", "neutral"].includes(input.conclusion)
+            ? { ...input, ...NOT_CONFIRMED }
+            : input;
+        closed = await this.copyPass(pull, run.id, fields, fields.completed_at, {
+          status: "completed",
+          conclusion: own.conclusion,
+          output: checkOutput({ ...own, text: marker }, []),
+          ...freed,
+        });
+      } else closed = await this.updateCheckRun(pull, run.id, fields);
     }
     return closed;
+  }
+
+  /**
+   * Writes a newer check run's pass on an older one (NIC-2392), then checks that GitHub kept the
+   * completion time sent, or an earlier one (it may drop fractions of a second). If it didn't, or
+   * the write failed and may have gone through, `instead` is written at once.
+   */
+  private async copyPass(
+    pull: RepoRef,
+    id: number,
+    pass: Record<string, unknown>,
+    sent: string,
+    instead: Record<string, unknown>,
+  ): Promise<number> {
+    const where = { repo: `${pull.owner}/${pull.repo}`, checkRun: id };
+    const reason = (error: unknown) => (error instanceof Error ? error.message : String(error));
+    let problem: Record<string, unknown>;
+    try {
+      const kept = (await this.patchCheckRun(pull, id, pass)).completed_at;
+      // Not `>`: a time that's missing or can't be read isn't kept.
+      if (Date.parse(kept ?? "") <= Date.parse(sent)) return id;
+      problem = { sent, kept };
+    } catch (error) {
+      problem = { error: reason(error) };
+    }
+    this.options.log?.("a newer pass isn't shown: its completion time wasn't confirmed", {
+      ...where,
+      ...problem,
+    });
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        return await this.updateCheckRun(pull, id, instead);
+      } catch (error) {
+        if (attempt < UNKEPT_ATTEMPTS) continue;
+        this.options.log?.("check run may pass wrongly: a pass couldn't be taken back", {
+          ...where,
+          error: reason(error),
+        });
+        throw error;
+      }
+    }
   }
 
   private async updateCheckRun(
@@ -674,12 +744,15 @@ export class GitHubPoster implements Poster {
     id: number,
     fields: Record<string, unknown>,
   ): Promise<number> {
-    const updated = await this.github.request<{ id: number }>(
-      "PATCH",
-      `${repoPath(pull)}/check-runs/${id}`,
-      fields,
-    );
-    return updated.id;
+    return (await this.patchCheckRun(pull, id, fields)).id;
+  }
+
+  private patchCheckRun(
+    pull: RepoRef,
+    id: number,
+    fields: Record<string, unknown>,
+  ): Promise<ListedCheckRun> {
+    return this.github.request("PATCH", `${repoPath(pull)}/check-runs/${id}`, fields);
   }
 
   /** Whether the check run or suite someone asked to run again on the commit is ours (NIC-2114). */

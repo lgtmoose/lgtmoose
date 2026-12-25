@@ -88,9 +88,13 @@ export interface FakeCheckRun {
 
 /**
  * GitHub's check-runs endpoints, with state: create, update and list a commit's runs. What a
- * sequence of calls leaves on a commit can be read back from `runs`.
+ * sequence of calls leaves on a commit can be read back from `runs`. `stored`: the completion time
+ * it keeps of one it's sent.
  */
-export function fakeCheckRunsApi(): { fetch: typeof fetch; runs: FakeCheckRun[] } {
+export function fakeCheckRunsApi(stored: (sent: string) => string | undefined = (sent) => sent): {
+  fetch: typeof fetch;
+  runs: FakeCheckRun[];
+} {
   const runs: FakeCheckRun[] = [];
   const json = (body: unknown, status = 200) =>
     new Response(JSON.stringify(body), {
@@ -108,7 +112,8 @@ export function fakeCheckRunsApi(): { fetch: typeof fetch; runs: FakeCheckRun[] 
     // GitHub's docs don't say what completing a run without `completed_at` does to the time it
     // had, so the fake drops it: a caller that needs the time must send it.
     if (body.status !== undefined || body.conclusion !== undefined) {
-      run.completed_at = typeof body.completed_at === "string" ? body.completed_at : undefined;
+      run.completed_at =
+        typeof body.completed_at === "string" ? stored(body.completed_at) : undefined;
     }
     if (run.status !== "completed") run.conclusion = null;
     if (typeof body.external_id === "string") run.external_id = body.external_id;
