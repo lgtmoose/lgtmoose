@@ -1358,9 +1358,14 @@ describe("drizzleFindingStore", () => {
       ["declined", 20, "should_fix", true],
       ["resolved", 20, "blocking", true],
       ["dispute_answered", 20, "should_fix", true],
+      // Open again since (NIC-2448).
+      ["unresolved", 20, "blocking", true],
+      ["unresolved", 20, "should_fix", true],
       // Before that decision's run; a nit, which never counted; not an answer that closes one.
       ["declined", 5, "blocking", false],
       ["declined", 20, "nit", false],
+      ["unresolved", 5, "blocking", false],
+      ["unresolved", 20, "nit", false],
       ["replied", 20, "blocking", false],
     ];
     for (const [type, minute, severity, expected] of cases) {

@@ -296,8 +296,9 @@ export interface ConversationStore {
   ): Promise<boolean>;
   /**
    * Whether the PR's newest decision at `headSha` counted another reviewer's comment (NIC-2270),
-   * whose thread may be resolved now, or a finding of ours was answered since (NIC-2370):
-   * `review` there decides again. Out of `shadow` mode, never on a head with a decision made in it
+   * whose thread may be resolved now, or a finding of ours was answered (NIC-2370) or
+   * reopened (NIC-2448) since: `review` there decides again. Out of `shadow` mode, never on a head
+   * with a decision made in it
    * (`decisionStaleAt`). Optional: without it, never.
    */
   decisionStale?(repo: string, number: number, headSha: string, shadow: boolean): Promise<boolean>;
@@ -807,7 +808,8 @@ async function reviewCommand(context: Context, full: boolean): Promise<Outcome> 
     if (!claimsOnly) claimsOnly = await overridesUndecided(context, pull);
     // Or a decision that counted another reviewer's comment (NIC-2270): its thread may be
     // resolved now, which starts nothing by itself. The run reads the threads and comments again.
-    // Or one of our findings was declined or resolved since (NIC-2370), which may start nothing.
+    // Or one of our findings was declined, resolved (NIC-2370) or reopened (NIC-2448) since, which
+    // may start nothing.
     // Or a verify run changed what blocks (NIC-2403), and its own decision run never decided.
     if (!claimsOnly) {
       const shadow = context.deps.shadow === true;

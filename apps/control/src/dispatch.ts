@@ -1678,7 +1678,8 @@ async function conversation(
  * takes the finding out of the decision, unresolving puts it back. The bot never reopens a
  * finding a person resolved on its own. A blocking or protected finding isn't cleared here at
  * all (see `DispatchStore.followThread`): the conversation handler reads its author's as a fix
- * claim (`handleResolve`). The decision on GitHub catches up on the next run.
+ * claim (`handleResolve`). The decision on GitHub catches up on the next run that decides, which
+ * `review` starts on a reviewed head too (`decisionStaleAt`).
  */
 async function threadJob(deps: DispatchDeps, job: DispatchJob): Promise<DispatchResult> {
   if (job.commentId === undefined) {
