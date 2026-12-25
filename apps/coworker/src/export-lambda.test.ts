@@ -383,9 +383,11 @@ describe("a person's export and forget (NIC-1698)", () => {
     // No email, so no people-list entry is looked up or removed.
     expect(texts.join("\n")).not.toContain("select id, email");
     expect(texts.join("\n")).not.toContain("delete from coworker_people");
-    expect(statements.find((s) => s.text.includes("update coworker_spend"))?.values).toEqual([
+    expect(statements.find((s) => s.text.includes("from coworker_spend"))?.values).toEqual([
       "U0GONE",
     ]);
+    // Last, so its locks are held only until the commit (NIC-2441).
+    expect(texts.at(-2)).toMatch(/^update coworker_spend/);
     expect(calls.at(-1)).toEqual({
       method: "chat.postMessage",
       body: {
