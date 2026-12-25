@@ -254,6 +254,7 @@ describe("connecting over Streamable HTTP", () => {
               annotations: { lastModified: "2026-12-24T10:00:00" },
             };
             const result = {
+              _meta: null,
               structuredContent: null,
               content: [link, { type: "text", text: "issue 1" }],
             };
