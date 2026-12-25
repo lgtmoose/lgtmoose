@@ -79,8 +79,11 @@ export class UpdateLimitedError extends Error {
 }
 
 export interface ChatPoster {
-  /** Deletes a message the coworker posted. */
-  remove(channelId: string, messageId: string): Promise<void>;
+  /**
+   * Deletes a message the coworker posted. `once`: with one request, which waits for no rate limit,
+   * so it takes nothing from the time other posts may wait.
+   */
+  remove(channelId: string, messageId: string, tries?: "once"): Promise<void>;
   /** Posts in the thread and resolves with the new message's id. */
   post(thread: ThreadRef, message: SlackReply | WorkingMessage): Promise<string>;
   /**
@@ -398,6 +401,8 @@ export async function runChatTurn(
   }
   // What the turn spent, recorded once it has answered, so a slow database can't hold the reply.
   const spent = { usd: 0 };
+  // Deleted last, so a slow deletion can't hold the answer (NIC-2383).
+  const replaced: string[] = [];
   try {
     return await answer(job, deps, interrupt, {
       principal,
@@ -406,10 +411,19 @@ export async function runChatTurn(
       now,
       startedAt,
       spent,
+      replaced,
       firstWorking,
     });
   } finally {
     await settle(deps, reservation.id, spent.usd);
+    for (const old of replaced) {
+      await deps.poster.remove(job.channelId, old, "once").catch((error: unknown) => {
+        console.warn(
+          "coworker: couldn't delete a message that its answer replaced",
+          failureDetail(error),
+        );
+      });
+    }
   }
 }
 
@@ -439,6 +453,8 @@ interface Started {
   readonly startedAt: number;
   /** What the turn spent, which `runChatTurn` records against its reservation at the end. */
   readonly spent: { usd: number };
+  /** The messages the turn posted its outcome in place of, for `runChatTurn` to delete. */
+  readonly replaced: string[];
   /** Posts the working message, and resolves with its id. */
   readonly firstWorking: (message: WorkingMessage) => Promise<string>;
 }
@@ -452,21 +468,24 @@ async function answer(
   job: TurnRequest,
   deps: TurnDeps,
   interrupt: AbortSignal,
-  { principal, account, where, now, startedAt, spent, firstWorking }: Started,
+  { principal, account, where, now, startedAt, spent, replaced, firstWorking }: Started,
 ): Promise<TurnResult> {
   const workspace = { platform: job.platform, workspaceId: job.workspaceId };
   let workingId = await firstWorking(workingMessage(job.messageId));
   /**
    * Shows the outcome in place of the working message, or as a new one if that was deleted
    * (NIC-2182) or can't be updated for a rate limit, which Slack has apart for new messages
-   * (NIC-2283).
+   * (NIC-2283). In the second case the old one, whose Stop button does nothing by then, is deleted
+   * once the turn ends (NIC-2383).
    */
   const replaceWorking = async (message: SlackReply): Promise<void> => {
     try {
       await deps.poster.update(job.channelId, workingId, message);
     } catch (error) {
       if (!(error instanceof MessageGoneError || error instanceof UpdateLimitedError)) throw error;
+      const old = workingId;
       workingId = await deps.poster.post(where, message);
+      if (error instanceof UpdateLimitedError) replaced.push(old);
     }
   };
   const fail = async (stage: Stage, error: unknown): Promise<TurnResult> => {

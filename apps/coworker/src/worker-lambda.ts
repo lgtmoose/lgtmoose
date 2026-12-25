@@ -45,7 +45,7 @@ export function createWorkerHandler(depsFor: WakeDepsFor) {
  * its first posted outcome for them (NIC-1697), and tell the queue how it ended. It also holds the
  * poster's waits for Slack's rate limit, 15 seconds before the cap starts and 15 after it ends
  * (`RATE_LIMIT_WAIT_MS`, NIC-2061). An update that Slack failed is sent again once (NIC-2247), which
- * takes one more request. Not covered: Slack slow enough on all of these to use it up, so the turn
+ * takes one more request, as does deleting a message that the answer replaced (NIC-2383). Not covered: Slack slow enough on all of these to use it up, so the turn
  * isn't marked finished and runs again.
  */
 export const FINISH_MS = 45_000;

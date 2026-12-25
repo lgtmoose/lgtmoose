@@ -259,6 +259,17 @@ describe("createSlackPoster", () => {
     expect(log).toEqual([sent, sent]);
   });
 
+  it("deletes with one request, and no wait, when asked to try once (NIC-2383)", async () => {
+    const { call, log } = recorder(async (method) => {
+      throw new SlackApiError(method, "ratelimited", 1);
+    });
+    const sleep = vi.fn();
+    const poster = createSlackPoster(call, { sleep });
+    await expect(poster.remove("C1", "5.0", "once")).rejects.toThrow();
+    expect(log).toHaveLength(1);
+    expect(sleep).not.toHaveBeenCalled();
+  });
+
   it("says when the message to update is gone, and not for another failure (NIC-2182)", async () => {
     for (const [code, gone] of [
       ["message_not_found", true],
