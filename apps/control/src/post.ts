@@ -2676,7 +2676,7 @@ async function postRun(
             claimsOnly:
               manifest.reviewedBefore !== undefined &&
               manifest.checks.results === undefined &&
-              (await lastDecisionStands(deps.namedChecks, deps.runs, prepared, run.pullRequestId)),
+              (await lastDecisionStands(deps.namedChecks, deps.runs, prepared, run)),
           });
     settledChecks = checks;
     // The head's verification plan (NIC-1242), on a repository that opted in: advice for the

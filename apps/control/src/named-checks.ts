@@ -12,7 +12,7 @@ import {
 import { headKeys, runKeys, type PreparedReview } from "@lgtmoose/pipeline";
 import { buildNamedChecksPrompt } from "@lgtmoose/roles";
 import { z } from "zod";
-import type { ArtifactStore, RunStore } from "./ports.js";
+import type { ArtifactStore, RunRecord, RunStore } from "./ports.js";
 
 /**
  * Named checks in the review workflow (NIC-1241).
@@ -350,19 +350,21 @@ export async function namedCheckReview(
  * Whether the decision stored at the run's head is the last one made there, so `namedCheckReview`
  * may fall back on it (NIC-2408). Recording one can fail once it's posted, and so can the run
  * before that: the rows are then an earlier decision's, whose pass the later one may have failed.
- * False when the run that made it isn't known.
+ * So any later run there that failed or was superseded stops the fallback, also one that decided
+ * nothing (it only made a verification plan, say): an `error` check then asks for changes until
+ * a `full review` gets it answered. False when the run that made the decision isn't known.
  */
 export async function lastDecisionStands(
   checks: NamedCheckStore | undefined,
   runs: Pick<RunStore, "decidedSince">,
   prepared: PreparedReview,
-  pullRequestId: string,
+  run: Pick<RunRecord, "runId" | "pullRequestId">,
 ): Promise<boolean> {
   const { headSha } = prepared.pr;
   const rows = (await checks?.decided(repoOf(prepared), prepared.target.number)) ?? [];
   const runId = rows.find((row) => row.headSha === headSha)?.runId;
   if (runId === undefined || runs.decidedSince === undefined) return false;
-  return !(await runs.decidedSince(pullRequestId, headSha, runId));
+  return !(await runs.decidedSince(run.pullRequestId, headSha, runId, run.runId));
 }
 
 /**

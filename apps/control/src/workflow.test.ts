@@ -349,17 +349,22 @@ function memoryRuns(): RunStore & {
       if (!shadow && decided.some((run) => run.shadow !== false)) return false;
       return (decided.at(-1)?.result?.others ?? 0) > 0;
     },
-    async decidedSince(_pr, headSha, runId) {
+    async decidedSince(_pr, headSha, runId, askingRunId) {
       const all = [...runs.values()];
-      return all
-        .slice(all.findIndex((run) => run.runId === runId) + 1)
-        .some(
-          (run) =>
-            run.headSha === headSha &&
-            (run.status === "failed" ||
-              run.status === "superseded" ||
-              (run.status === "succeeded" && run.result?.decision !== undefined)),
-        );
+      const at = all.findIndex((run) => run.runId === runId);
+      return (
+        at === -1 ||
+        all
+          .slice(at + 1)
+          .some(
+            (run) =>
+              run.runId !== askingRunId &&
+              run.headSha === headSha &&
+              (run.status === "failed" ||
+                run.status === "superseded" ||
+                (run.status === "succeeded" && run.result?.decision !== undefined)),
+          )
+      );
     },
     async fullReviewsAt(_pr, headSha) {
       // The posted, complete first or full runs at the head that reviewed code, as
@@ -10443,6 +10448,40 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       const again = await checked(h, 2, claimsOnlyJob, false);
       expect(again.manifest?.checks?.index).toBeDefined();
       expect(again.posted).toMatchObject({ event: "APPROVE" });
+    });
+
+    // A write failing after the review is out records the run as succeeded, with its decision.
+    it("doesn't take a run's own first attempt for a later decision (NIC-2408)", async () => {
+      await withCheck([SECOND]);
+      const { h } = rechecking();
+      const checks = memoryNamedCheckStore();
+      h.deps.namedChecks = checks;
+      expect((await checked(h, 1)).posted).toMatchObject({ event: "APPROVE" });
+      // The kept result is gone, and the batch that asks again fails.
+      h.objects.delete(headKeys("acme/shop", 7, headSha).namedChecks);
+      const github = h.deps.github.bind(h.deps);
+      h.deps.github = async (installationId) => {
+        const real = await github(installationId);
+        const completeCheckRun = async () => {
+          throw new Error("GitHub 502");
+        };
+        return {
+          ...real,
+          poster: (id, pull) => Object.assign(real.poster(id, pull), { completeCheckRun }),
+        };
+      };
+      await expect(checked(h, 2, claimsOnlyJob, false)).rejects.toThrow("GitHub 502");
+      expect(h.runs.runs.get(runId(1))).toMatchObject({ status: "succeeded" });
+      h.deps.github = github;
+      const retried = await post(h.deps, runId(1), { attempt: { id: "a2", taskArn: undefined } });
+      expect(retried).toMatchObject({ event: "APPROVE" });
+      expect(await checks.decided("acme/shop", 7)).toMatchObject([
+        { result: "pass", runId: runId(1) },
+      ]);
+      const next = await checked(h, 3, claimsOnlyJob, false);
+      expect(next.manifest?.checks?.index).toBeDefined();
+      expect(next.posted).toMatchObject({ event: "APPROVE" });
+      expect(await checks.decided("acme/shop", 7)).toMatchObject([{ result: "pass" }]);
     });
 
     it("records an empty decision for a head once the base turns every check off", async () => {

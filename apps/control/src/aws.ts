@@ -489,18 +489,19 @@ export function drizzleRunStore(
         decisionStaleAt(tx, tenantId, eq(reviewRuns.pullRequestId, pullRequestId), headSha, shadow),
       );
     },
-    async decidedSince(pullRequestId, headSha, runId) {
+    async decidedSince(pullRequestId, headSha, runId, askingRunId) {
       return withTenant(db, tenantId, async (tx) => {
         const decider = alias(reviewRuns, "decider");
-        const [later] = await tx
-          .select({ id: reviewRuns.id })
-          .from(reviewRuns)
-          .innerJoin(decider, and(eq(decider.tenantId, tenantId), eq(decider.id, runId)))
-          .where(
+        const [row] = await tx
+          .select({ later: reviewRuns.id })
+          .from(decider)
+          .leftJoin(
+            reviewRuns,
             and(
               eq(reviewRuns.tenantId, tenantId),
               eq(reviewRuns.pullRequestId, pullRequestId),
               eq(reviewRuns.headSha, headSha),
+              ne(reviewRuns.id, askingRunId),
               gt(reviewRuns.createdAt, decider.createdAt),
               or(
                 inArray(reviewRuns.status, ["failed", "superseded"]),
@@ -508,8 +509,10 @@ export function drizzleRunStore(
               ),
             ),
           )
+          .where(and(eq(decider.tenantId, tenantId), eq(decider.id, runId)))
           .limit(1);
-        return later !== undefined;
+        // No row: `runId` itself is gone, so what came after it isn't known.
+        return row === undefined || row.later !== null;
       });
     },
     async fullReviewsAt(pullRequestId, headSha) {

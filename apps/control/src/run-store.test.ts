@@ -547,7 +547,10 @@ describe("drizzleRunStore", () => {
   it("tells whether a later run at the head decided, or may have (NIC-2408)", async () => {
     const head = "d".repeat(40);
     const first = await start("arn:exec:2408s-a", 2409, head);
-    const since = () => store.decidedSince?.(first.pullRequestId, head, first.runId);
+    const none = "0b6f6d8e-3c1a-4c3e-9a51-000000000000";
+    const after = (runId: string, asking = none) =>
+      store.decidedSince?.(first.pullRequestId, head, runId, asking);
+    const since = () => after(first.runId);
     const decision = {
       outcome: "approve" as const,
       counts: { blocking: 0, should_fix: 0, nit: 0 },
@@ -567,11 +570,16 @@ describe("drizzleRunStore", () => {
     // One that failed may have posted its decision first.
     await store.failRun("arn:exec:2408s-b", "States.TaskFailed");
     expect(await since()).toBe(true);
-    expect(await store.decidedSince?.(first.pullRequestId, head, going.runId)).toBe(false);
+    expect(await after(going.runId)).toBe(false);
     const again = await start("arn:exec:2408s-f", 2409, head);
     await store.succeedRun(again.runId, { ...posted(head, 12), decision });
-    expect(await store.decidedSince?.(first.pullRequestId, head, going.runId)).toBe(true);
-    expect(await store.decidedSince?.(first.pullRequestId, head, again.runId)).toBe(false);
+    expect(await after(going.runId)).toBe(true);
+    expect(await after(again.runId)).toBe(false);
+    // The run that asks isn't later than itself, once its own first attempt recorded it.
+    expect(await after(going.runId, again.runId)).toBe(false);
+    expect(await after(first.runId, again.runId)).toBe(true);
+    // A decision whose run is gone.
+    expect(await after(none, again.runId)).toBe(true);
   });
 
   it("keeps each run's base, and tells whether a later run left the head unsettled (NIC-2363)", async () => {
