@@ -10633,6 +10633,45 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       expect(again.posted).toMatchObject({ event: "APPROVE" });
     });
 
+    // NIC-2407 leaves a check a cap skipped unrecorded; NIC-2408 says when the last decision stands.
+    it.each([
+      { between: "nothing", event: "APPROVE", kept: [{ result: "pass", runId: runId(2) }] },
+      { between: "a superseded run", event: "REQUEST_CHANGES", kept: [] },
+    ])("decides past a cap twice, with $between between, once the result is gone", async (row) => {
+      await withCheck([SECOND]);
+      const { h } = rechecking();
+      const checks = memoryNamedCheckStore();
+      h.deps.namedChecks = checks;
+      expect((await checked(h, 1)).posted).toMatchObject({ event: "APPROVE" });
+      h.objects.delete(headKeys("acme/shop", 7, headSha).namedChecks);
+      h.deps.runs.decisionStale = async () => true;
+      const spend = memorySpend({ monthUsd: 100 }, "monthly");
+      h.deps.spend = { store: spend.store, budgets: budgetsSchema.parse({ monthlyUsd: 100 }) };
+      expect((await checked(h, 2, claimsOnlyJob)).posted).toMatchObject({ event: "APPROVE" });
+      expect(await checks.decided("acme/shop", 7)).toMatchObject([
+        { result: "pass", runId: runId(1) },
+      ]);
+      if (row.between === "a superseded run") {
+        const { runId: id } = await prepare(h.deps, claimsOnlyJob, exec(9), SETTINGS);
+        const run = h.runs.runs.get(id);
+        if (run === undefined) throw new Error("no run between");
+        run.status = "superseded";
+      }
+      const second = await checked(h, 3, claimsOnlyJob);
+      expect(second.prepared.batches).toEqual([]);
+      expect(second.posted).toMatchObject({ event: row.event });
+      expect(await checks.decided("acme/shop", 7)).toMatchObject(row.kept);
+      expect(spend.reserved.size).toBe(0);
+      if (row.between === "nothing") return;
+      // Nothing else is stale now, and the cap has room: `review` asks the check again.
+      h.deps.runs.decisionStale = async () => false;
+      delete h.deps.spend;
+      const later = await checked(h, 4, claimsOnlyJob);
+      expect(later.manifest?.checks?.index).toBeDefined();
+      expect(later.posted).toMatchObject({ event: "APPROVE" });
+      expect(await checks.decided("acme/shop", 7)).toMatchObject([{ result: "pass" }]);
+    });
+
     // A write failing after the review is out records the run as succeeded, with its decision.
     it("doesn't take a run's own first attempt for a later decision (NIC-2408)", async () => {
       await withCheck([SECOND]);
