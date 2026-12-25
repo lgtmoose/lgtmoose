@@ -339,11 +339,11 @@ function elementText(part: Record<string, unknown>): string {
       return of("fallback") || String(part.timestamp);
     case "color":
       return of("value");
-    case "link":
-      return `<${of("url").replaceAll("|", "%7C")}${text === "" ? "" : `|${text}`}>`;
-    default:
-      return text;
   }
+  // A link, and what else has an address, such as a canvas, a file or a message.
+  const url = of("url").replaceAll("|", "%7C");
+  if (url === "") return text;
+  return text === "" ? `<${url}>` : `<${url}|${text}>`;
 }
 
 /** As Slack escapes what people type. */
