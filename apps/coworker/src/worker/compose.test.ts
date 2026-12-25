@@ -89,11 +89,9 @@ describe("composeWorker", () => {
       }) as SlackCall;
       const users = workerUsers(settings, slackCall);
       const account = { platform: "slack", workspaceId: "T1", userId: "U1" } as const;
-      for (const _wake of [1, 2]) {
-        await composeWorker(pool, settings, { slackCall, users }).turnDeps.identity.profile(
-          account,
-        );
-      }
+      const wake = () => composeWorker(pool, settings, { slackCall, users }).turnDeps.identity;
+      await wake().profile(account);
+      await wake().profile(account);
       expect(reads).toBe(1);
     });
   });
