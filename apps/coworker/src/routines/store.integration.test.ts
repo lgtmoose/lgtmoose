@@ -84,7 +84,12 @@ describe.skipIf(adminUrl === undefined)("the routine store on Postgres (NIC-1943
       channelId: "C-done",
       nextRunAt: dueAt,
     });
-    await store.add({ ...routine, workspaceId, nextRunAt: new Date("2020-01-06T10:00:00.000Z") });
+    await store.add({
+      ...routine,
+      workspaceId,
+      prompt: "Later",
+      nextRunAt: new Date("2020-01-06T10:00:00.000Z"),
+    });
     if (!one.ok || !done.ok) throw new Error("not added");
     const next = new Date("2020-01-07T09:00:00.000Z");
     const nextOf = (row: { id: number }) => (row.id === done.id ? undefined : next);
@@ -140,14 +145,14 @@ describe.skipIf(adminUrl === undefined)("the routine store on Postgres (NIC-1943
 
   it("pauses every routine a deactivated account created, and no one else's (NIC-1969)", async () => {
     const store = createRoutineStore(pool);
-    const add = async (workspaceId: string, createdBy: string) => {
-      const added = await store.add({ ...routine, workspaceId, createdBy });
+    const add = async (workspaceId: string, createdBy: string, prompt = "Any?") => {
+      const added = await store.add({ ...routine, workspaceId, createdBy, prompt });
       if (!added.ok) throw new Error("not added");
       return added.id;
     };
     const first = await add("T-leaver", "U-leaver");
     const elsewhere = await add("T-leaver-2", "U-leaver");
-    const already = await add("T-leaver", "U-leaver");
+    const already = await add("T-leaver", "U-leaver", "Another?");
     await store.pause(already, CREATOR_REFUSED_REASON);
     const other = await add("T-leaver", "U-stays");
     const pause = () => store.pauseCreatedBy("slack", "U-leaver", CREATOR_DEACTIVATED_REASON);
@@ -299,9 +304,32 @@ describe.skipIf(adminUrl === undefined)("the routine store on Postgres (NIC-1943
     const store = createRoutineStore(pool);
     const workspaceId = "T-full";
     for (let i = 0; i < MAX_ROUTINES; i += 1) {
-      expect((await store.add({ ...routine, workspaceId })).ok).toBe(true);
+      expect((await store.add({ ...routine, workspaceId, prompt: String(i) })).ok).toBe(true);
     }
     expect(await store.add({ ...routine, workspaceId })).toEqual({ ok: false });
+    // One that is there is still found.
+    expect(await store.add({ ...routine, workspaceId, prompt: "0" })).toMatchObject({ ok: true });
     expect(await store.list("slack", workspaceId)).toHaveLength(MAX_ROUTINES);
+  });
+
+  it("adds the same routine once, unless it is paused (NIC-2388)", async () => {
+    const store = createRoutineStore(pool);
+    const same = { ...routine, workspaceId: "T-same" };
+    const first = await store.add(same);
+    if (!first.ok) throw new Error("not added");
+    expect(first.existed).toBe(false);
+    const again = await store.add({ ...same, nextRunAt: new Date("2027-01-05T09:00:00.000Z") });
+    expect(again).toEqual({ ok: true, id: first.id, existed: true });
+    for (const other of [
+      { channelId: "C2" },
+      { createdBy: "U2" },
+      { schedule: "daily at 09:00" },
+      { timeZone: "UTC" },
+      { prompt: "Else?" },
+    ]) {
+      expect(await store.add({ ...same, ...other })).toMatchObject({ ok: true, existed: false });
+    }
+    await store.pause(first.id, CREATOR_REFUSED_REASON);
+    expect(await store.add(same)).toMatchObject({ ok: true, existed: false });
   });
 });

@@ -303,6 +303,9 @@ export async function routineCommand(
       nextRunAt: added.nextRunAt,
     });
     if (!stored.ok) return ROUTINES_FULL_TEXT;
+    if (stored.existed) {
+      return `You already have this routine here: routine ${String(stored.id)}. I didn't add another. \`/coworker routine list\` shows when it runs next. ${FIRST_RUN_TEXT}`;
+    }
     console.warn("coworker: an admin added a routine", {
       by: request.userId,
       routine: stored.id,
