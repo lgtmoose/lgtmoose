@@ -241,8 +241,9 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
     usage.add(response.usage);
     unansweredUsd = 0;
     messages.push({ role: "assistant", content: response.content });
-    const cut = response.stop_reason === "max_tokens";
-    const text = cut ? whole(textOf(response)).trimEnd() : textOf(response);
+    // Any other reason, such as a refusal or a full context, may stop the text part-way.
+    const ended = ["end_turn", "stop_sequence", "tool_use"].includes(response.stop_reason ?? "");
+    const text = ended ? textOf(response) : whole(textOf(response)).trimEnd();
     if (text.length > 0) texts.push(text);
 
     switch (response.stop_reason) {

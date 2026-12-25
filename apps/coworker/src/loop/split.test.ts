@@ -111,6 +111,8 @@ describe("whole", () => {
       "<https://x.io/a|two\nwords",
       "<https://x.io/a|Map<string, Or",
       "<mailto:a@x.io|Ana",
+      "<https://x.io/my file.pdf|My",
+      "<tel:+15551234|Call us",
     ]) {
       expect(whole(`See ${open}`)).toBe("See ");
     }
@@ -120,6 +122,7 @@ describe("whole", () => {
     for (const text of [
       "while lo<hi:\n  step()\n\nDone.",
       "a<b ? c : d",
+      "See <https://x.io/a|One\n\nThen a<b and more.\nDone.",
       "See <https://x.io|One>.",
     ]) {
       expect(whole(text)).toBe(text);
