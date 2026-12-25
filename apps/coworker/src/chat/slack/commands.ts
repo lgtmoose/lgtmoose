@@ -547,9 +547,9 @@ function ephemeral(text: string): SlackResponse {
  *
  * DMs are added up in one line, not listed as channels (NIC-2265).
  *
- * With `final`, the report is of a month that has ended (NIC-1645): it says "final", and with
- * `breakdown` gives the turn count and the average a day over the whole month, with no projection
- * and no line on unfinished turns.
+ * With `final`, the report is of a month that has ended (NIC-1645): it says "final" and leaves out
+ * the limit, since `capUsd` is today's and may not be the one that month had (NIC-2430). With
+ * `breakdown` it gives the average a day over the whole month, with no projection.
  */
 export function spendReportText(
   report: SpendReport,
@@ -561,13 +561,17 @@ export function spendReportText(
   const percent = Math.round((usedUsd / capUsd) * 100);
   const lines = [
     `*The coworker's ${final ? "final " : ""}spend for ${monthName(report.period)}*`,
-    `Used ${usd(usedUsd)} of the ${usd(capUsd)} monthly limit (${percent}%).`,
+    final
+      ? `Used ${usd(usedUsd)}.`
+      : `Used ${usd(usedUsd)} of the ${usd(capUsd)} monthly limit (${percent}%).`,
   ];
   if (!breakdown) return lines.join("\n");
 
   const { elapsedDays, daysInMonth } = monthProgress(report.period, report.asOf);
   const turns = `${report.turns} ${report.turns === 1 ? "turn" : "turns"} (each try counts)`;
   if (final) {
+    if (report.openUsd > 0)
+      lines.push(`${usd(report.openUsd)} of it is held by turns that never recorded their cost.`);
     lines.push(`${turns}, about ${usd(usedUsd / daysInMonth)} a day.`);
   } else {
     const perDayUsd = usedUsd / Math.max(1, elapsedDays);

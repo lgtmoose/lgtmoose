@@ -183,9 +183,8 @@ describe("createSummaryHandler in a month's first week (NIC-1645)", () => {
     const text = posts[0]!.body.text as string;
     const final = "*The coworker's final spend for November 2026*";
     expect(text.startsWith(`${WEEKLY_SUMMARY_HEADING}\n${final}`)).toBe(true);
-    expect(text).toContain(
-      "Used $61.50 of the $100.00 monthly limit (62%).\n40 turns (each try counts), about $2.05 a day.",
-    );
+    expect(text).toContain("Used $61.50.\n");
+    expect(text).toContain("40 turns (each try counts), about $2.05 a day.");
     expect(text).toContain("<#C-random> $61.50");
     expect(text.indexOf(final)).toBeLessThan(
       text.indexOf("*The coworker's spend for December 2026*"),
