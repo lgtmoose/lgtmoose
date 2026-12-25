@@ -52,7 +52,9 @@ interface Review {
 function fakeReviews() {
   const reviews: Review[] = [];
   const comments: Record<string, unknown>[] = [];
-  /** Every write, such as "APPROVE 1" and "dismiss 1". */
+  /** LGTMoose's check runs on every commit, in the order they were started. */
+  const checks: Record<string, unknown>[] = [];
+  /** Every write to the reviews, such as "APPROVE 1" and "dismiss 1". */
   const writes: string[] = [];
   /** The status the next dismissals are refused with. */
   const refuse: number[] = [];
@@ -68,6 +70,16 @@ function fakeReviews() {
     REQUEST_CHANGES: "CHANGES_REQUESTED",
   };
   const answer = (method: string, path: string, body: unknown): [unknown, number?] => {
+    if (path.includes("/check-runs")) {
+      if (method === "GET") {
+        const sha = /commits\/([^/]+)\//.exec(path)?.[1];
+        return [{ check_runs: checks.filter((check) => check["head_sha"] === sha) }];
+      }
+      const id = method === "POST" ? checks.length + 1 : Number(path.split("/").at(-1));
+      const completed_at = new Date().toISOString();
+      checks[id - 1] = { ...checks[id - 1], completed_at, ...(body as object), id };
+      return [checks[id - 1]];
+    }
     const dismissed = /\/reviews\/(\d+)\/dismissals$/.exec(path);
     if (dismissed !== null) {
       const status = refuse.shift();
@@ -102,7 +114,7 @@ function fakeReviews() {
   const poster = new GitHubPoster(new GitHubClient({ token: async () => "", fetch: fetchFn }), {
     appSlug: async () => "lgtmoose",
   });
-  return { reviews, writes, refuse, add, poster };
+  return { reviews, checks, writes, refuse, add, poster };
 }
 
 describe(
@@ -152,6 +164,10 @@ describe(
               markersAt: on.markersAt.bind(on),
               dismissChangesRequested: on.dismissChangesRequested.bind(on),
               dismissApprovals: on.dismissApprovals.bind(on),
+              startCheckRun: on.startCheckRun.bind(on),
+              completeCheckRun: on.completeCheckRun.bind(on),
+              closeCheckRun: on.closeCheckRun.bind(on),
+              checkRunsOn: on.checkRunsOn.bind(on),
             });
           },
         };
@@ -178,8 +194,31 @@ describe(
         threads[0] = { resolved, firstCommentId: 1000, ...(resolved && { resolvedBy: "lead" }) };
         await drizzleDispatchStore(db).followThread("acme/shop", number, 1000, resolved, "lead");
       };
-      const check = () => shadowRecords(h.objects, "check-run").at(-1)?.conclusion;
-      return { h, ...github, plan, start, run, follow, check };
+      const check = () => github.checks.at(-1)?.["conclusion"];
+      /** Automatic runs of the commit with these findings, planned before any of them posts. */
+      const sideBySide = async (...found: Finding[][]) => {
+        const plans = [];
+        while (plans.length < found.length) plans.push(await plan(JOB));
+        const ids: string[] = [];
+        for (const [i, planned] of plans.entries()) {
+          ids.push((await start(JOB, found[i], Promise.resolve(planned))).runId);
+        }
+        return ids;
+      };
+      /** Posts `runId`, and `other` in full once `runId` has decided, before it looks at GitHub. */
+      const postDuring = async (runId: string, other: string) => {
+        const create = h.deps.store.createText.bind(h.deps.store);
+        h.deps.store.createText = async (key, body) => {
+          if (key === runKeys(runId).reviewClaim) {
+            h.deps.store.createText = create;
+            await post(h.deps, other);
+          }
+          return create(key, body);
+        };
+        return post(h.deps, runId);
+      };
+      const summary = () => shadowRecords(h.objects, "summary-comment").at(-1)?.["body"];
+      return { h, ...github, plan, start, run, follow, check, sideBySide, postDuring, summary };
     }
 
     it("goes when its should-fix finding is reopened, and comes back once that's resolved", async () => {
@@ -320,6 +359,118 @@ describe(
         expect(writes).toEqual(["APPROVE 1", "COMMENT 2", ...(approves ? [] : ["dismiss 1"])]);
       },
     );
+
+    describe("and side-by-side automatic reviews of a commit (NIC-2457)", () => {
+      const BLOCKING = finding();
+      const conclusions = (checks: Record<string, unknown>[]) =>
+        checks.map((check) => check["conclusion"]);
+      const open = async (h: ReturnType<typeof harness>, runId: string) => {
+        const { pullRequestId } = (await h.deps.runs.getRun(runId)) ?? { pullRequestId: "" };
+        const rows = await h.deps.findings.trackedFindings(pullRequestId);
+        return rows.filter(({ status }) => status === "open").length;
+      };
+
+      it.each([
+        { third: "finds it too", found: [BLOCKING] },
+        { third: "finds nothing", found: [] },
+      ])("doesn't cover a request for changes, posted once; a third $third", async ({ found }) => {
+        const { h, sideBySide, writes, checks } = live();
+        const [first = "", second = "", third = ""] = await sideBySide([], [BLOCKING], found);
+        expect(await post(h.deps, first)).toMatchObject({ event: "APPROVE" });
+        expect(await post(h.deps, second)).toMatchObject({
+          posted: true,
+          event: "REQUEST_CHANGES",
+        });
+        expect(await open(h, second)).toBe(1);
+        expect(await post(h.deps, third)).toMatchObject({
+          coveredBy: reviewMarker(second, true),
+        });
+        expect(writes).toEqual(["APPROVE 1", "REQUEST_CHANGES 2"]);
+        expect(conclusions(checks)).toEqual(["success", "failure", "failure"]);
+      });
+
+      it("a standing request for changes covers one that approves", async () => {
+        const { h, sideBySide, postDuring, writes, checks } = live();
+        const [first = "", second = ""] = await sideBySide([BLOCKING], []);
+        expect(await postDuring(second, first)).toMatchObject({
+          event: "APPROVE",
+          coveredBy: reviewMarker(first, true),
+        });
+        expect(await open(h, first)).toBe(1);
+        expect(writes).toEqual(["REQUEST_CHANGES 1"]);
+        expect(conclusions(checks)).toEqual(["failure", "failure"]);
+      });
+
+      it("covers no run once we requested changes over it", async () => {
+        const { h, sideBySide, postDuring, writes, checks, summary } = live();
+        const [first = "", second = "", third = ""] = await sideBySide([], [BLOCKING], []);
+        await post(h.deps, first);
+        // The covering run is done, so the covered one writes its summary again.
+        h.execution.status = "SUCCEEDED";
+        expect(await postDuring(third, second)).toMatchObject({
+          event: "APPROVE",
+          coveredBy: reviewMarker(second, true),
+        });
+        expect(writes).toEqual(["APPROVE 1", "REQUEST_CHANGES 2"]);
+        expect(conclusions(checks)).toEqual(["success", "failure", "failure"]);
+        expect(summary()).toContain("Changes requested");
+      });
+
+      it("isn't hidden by a request for changes from before it", async () => {
+        const { h, sideBySide, run, follow, writes } = live();
+        const other = finding({ title: "Another problem", evidence: BLOCKING.evidence, line: 2 });
+        const [first = "", second = ""] = await sideBySide([BLOCKING], [other]);
+        await post(h.deps, first);
+        await follow(true);
+        expect(await run(REVIEW)).toBe("APPROVE");
+        expect(await post(h.deps, second)).toMatchObject({ posted: true });
+        expect(writes).toEqual(["REQUEST_CHANGES 1", "APPROVE 2", "REQUEST_CHANGES 3"]);
+      });
+
+      it("doesn't cover a request for changes once someone dismissed it", async () => {
+        const { h, sideBySide, reviews, writes } = live();
+        const [first = "", second = ""] = await sideBySide([], [BLOCKING]);
+        await post(h.deps, first);
+        Object.assign(reviews[0] ?? {}, { state: "DISMISSED" });
+        expect(await post(h.deps, second)).toMatchObject({ posted: true });
+        expect(writes).toEqual(["APPROVE 1", "REQUEST_CHANGES 2"]);
+      });
+
+      it("doesn't request changes again over a request someone dismissed", async () => {
+        const { h, sideBySide, reviews, writes } = live();
+        const [first = "", second = ""] = await sideBySide([BLOCKING], [BLOCKING]);
+        await post(h.deps, first);
+        Object.assign(reviews[0] ?? {}, { state: "DISMISSED" });
+        expect(await post(h.deps, second)).toMatchObject({
+          coveredBy: reviewMarker(first, true),
+        });
+        expect(writes).toEqual(["REQUEST_CHANGES 1"]);
+      });
+
+      it("a retry of a post that died after its review doesn't post it again", async () => {
+        const { h, sideBySide, poster, writes, checks } = live();
+        const [first = "", second = "", third = ""] = await sideBySide([], [BLOCKING], [BLOCKING]);
+        await post(h.deps, first);
+        const attempt = (id: string) =>
+          post(h.deps, second, { attempt: { id, taskArn: undefined } });
+        const submit = poster.submitReview.bind(poster);
+        // Killed once the review is on GitHub: nothing after it runs or is saved.
+        await new Promise<void>((resolve) => {
+          poster.submitReview = async (...args) => {
+            await submit(...args);
+            resolve();
+            return new Promise<never>(() => undefined);
+          };
+          void attempt("a1");
+        });
+        poster.submitReview = submit;
+        expect(await attempt("a2")).toMatchObject({ posted: true, event: "REQUEST_CHANGES" });
+        expect(await post(h.deps, third)).toMatchObject({ posted: false });
+        await attempt("a3");
+        expect(writes).toEqual(["APPROVE 1", "REQUEST_CHANGES 2"]);
+        expect(conclusions(checks)).toEqual(["success", "failure", "failure"]);
+      });
+    });
 
     it("stays in shadow mode", async () => {
       const { h, run, writes } = live();
