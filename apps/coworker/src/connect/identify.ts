@@ -24,16 +24,16 @@ export async function connectingPerson(
   botUserId: string,
   userId: string,
 ): Promise<Connector> {
-  let home;
+  let home, asker;
   try {
-    home = await slackHome(users, botUserId);
+    // At the same time: `/coworker disconnect` has three seconds for this and a revoke (NIC-2464).
+    [home, asker] = await Promise.all([slackHome(users, botUserId), slackAsker(users, userId)]);
   } catch (error) {
     if (error instanceof UnsupportedInstallError) {
       return { ok: false, reply: refuseUnsupportedInstall().reply };
     }
     throw error;
   }
-  const asker = await slackAsker(users, userId);
   // No channel is involved: a link goes only to the person who asked for it.
   const admission = admit(home, asker, { shared: false, enabled: true, paused: false });
   if (!admission.admit) return { ok: false, reply: admission.reply };

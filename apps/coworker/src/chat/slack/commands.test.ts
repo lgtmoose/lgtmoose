@@ -829,7 +829,7 @@ describe("/coworker connect and disconnect (NIC-1871)", () => {
     expect(await say("U-ana", "disconnect linear")).toBe(disconnectedText("linear", true, false));
     expect(await say("U-ana", "disconnect linear")).toBe(disconnectedText("linear", false, false));
     expect(disconnectedText("linear", false, false)).toBe(
-      "You weren't connected to linear, so nothing changed.",
+      "You aren't connected to linear, so there was nothing to disconnect. If Slack said that an earlier try failed, it may have worked: to be sure, remove my access in your linear account's settings.",
     );
     expect(calls).toEqual(["disconnect U-ana linear", "disconnect U-ana linear"]);
   });

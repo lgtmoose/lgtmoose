@@ -136,7 +136,10 @@ export function connectLinkText(source: string, url: string, minutes: number): s
 }
 
 export function disconnectedText(source: string, removed: boolean, revoked: boolean): string {
-  if (!removed) return `You weren't connected to ${source}, so nothing changed.`;
+  // Slack shows a disconnect that took over three seconds as failed, though it was done (NIC-2464).
+  if (!removed) {
+    return `You aren't connected to ${source}, so there was nothing to disconnect. If Slack said that an earlier try failed, it may have worked: to be sure, remove my access in your ${source} account's settings.`;
+  }
   return revoked
     ? `Disconnected ${source}. I no longer read it as you, and ${source} has ended my latest sign-in. If you connected it more than once, an earlier one may still work: to be sure, remove my access in your ${source} account's settings.`
     : `Disconnected ${source}. I no longer read it as you. ${source} didn't confirm it ended my sign-in, so to be sure, remove my access in your ${source} account's settings.`;
