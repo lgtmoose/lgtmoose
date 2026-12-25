@@ -151,7 +151,7 @@ export interface TurnDeps {
   readonly paused: () => Promise<boolean>;
   /**
    * How long the chat app asked to wait, in milliseconds, or undefined when `error` isn't its rate
-   * limit. The admission check and the thread read wait it out (NIC-2438). Without it, neither does.
+   * limit. The admission check, the asker check and the thread read wait it out (NIC-2438). Without it, neither does.
    */
   readonly rateLimitMs?: (error: unknown) => number | undefined;
   /**
@@ -271,7 +271,7 @@ export const OVER_BUDGET_NOTICE =
  *    in a channel shared with another workspace, a channel no admin has turned on, or a paused
  *    channel gets the refusal in the thread and nothing more.
  *    When the asker or the channel can't be read, it says the turn failed. A rate limit is waited
- *    out first, here and when the thread is read, while half of `caps.maxMs` lasts (NIC-2438).
+ *    out first, here, in step 2 and when the thread is read, while half of `caps.maxMs` lasts (NIC-2438).
  * 2. Finds who asked (`resolvePrincipal`). Anyone it refuses gets its reply in the thread, and
  *    nothing is read.
  * 3. Reserves the turn's cost cap (`caps.maxCostUsd`) from the month's spend cap. When that would
@@ -319,6 +319,8 @@ export async function runChatTurn(
     userId: job.userId,
   };
   const where: ThreadRef = { channelId: job.channelId, threadId: job.threadId };
+  /** How long the turn has waited for rate limits (`patiently`). */
+  let waitedMs = 0;
 
   /** Posts the turn's first message, and deletes those that crashed tries left. */
   const first = async (
@@ -354,7 +356,7 @@ export async function runChatTurn(
       // Stopped, or another worker may have the turn now.
       if (interrupt.aborted) throw error;
       // A slow failure used too much of the turn's time: the queue's retry has all of it again.
-      if (now() - startedAt > deps.caps.maxMs / 4) throw error;
+      if (now() - startedAt - waitedMs > deps.caps.maxMs / 4) throw error;
       return first(message, true);
     }
   };
@@ -376,6 +378,7 @@ export async function runChatTurn(
           ...failureDetail(error),
         });
         await unlessAborted(sleep(waitMs), interrupt);
+        waitedMs += waitMs;
         if (interrupt.aborted) throw error;
       }
     }
@@ -409,7 +412,8 @@ export async function runChatTurn(
     return { kind: "refused-admission", reason: admission.reason };
   }
 
-  const asker = await resolvePrincipal(deps.identity, account);
+  // What admission read of the asker may have expired since, so this can meet the limit too.
+  const asker = await patiently(() => resolvePrincipal(deps.identity, account));
   if (!asker.ok) {
     await first(noticeReply(asker.reply));
     return { kind: "refused-asker", reason: asker.reason };

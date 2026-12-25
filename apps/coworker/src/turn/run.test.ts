@@ -472,6 +472,40 @@ describe("runChatTurn", () => {
       expect(log.at(-1)).toMatchObject({ kind: "update", text: "Fine." });
     });
 
+    it("reads the asker again after the limit, and still posts its working message twice", async () => {
+      const { timing } = limited(0);
+      const { p, log } = poster();
+      let looks = 0;
+      let posts = 0;
+      const result = await runChatTurn(
+        job,
+        deps({
+          ...timing,
+          caps,
+          identity: {
+            ...identity,
+            profile: async (account) => {
+              looks += 1;
+              if (looks === 1) throw new SlackApiError("users.info", "ratelimited", 40);
+              return identity.profile(account);
+            },
+          },
+          poster: {
+            ...p,
+            post: async (thread, message) => {
+              posts += 1;
+              if (posts === 1) throw new SlackApiError("chat.postMessage", "http_503");
+              return p.post(thread, message);
+            },
+          },
+        }),
+        live(),
+      );
+      expect(result.kind).toBe("answered");
+      expect(posts).toBe(2);
+      expect(log.at(-1)).toMatchObject({ kind: "update", text: "Fine." });
+    });
+
     it("says it failed when the wait would take over half of the turn's time", async () => {
       const { clock, timing } = limited(0);
       vi.spyOn(console, "error").mockImplementation(() => undefined);
