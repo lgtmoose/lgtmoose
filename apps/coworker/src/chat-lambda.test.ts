@@ -917,7 +917,12 @@ describe("createChatHandler", () => {
     const ready = {
       env: {
         ...env,
-        COWORKER_CONFIG: JSON.stringify({ monthlyCapUsd: 50, admins: ["U0ADMIN"], sources }),
+        COWORKER_CONFIG: JSON.stringify({
+          monthlyCapUsd: 50,
+          admins: ["U0ADMIN"],
+          sources,
+          allowedTools: ["notion__search"],
+        }),
         COWORKER_GRANT_KEY_SECRET_ARN: "arn:grant",
       },
       secrets: {
@@ -1141,7 +1146,13 @@ describe("createChatHandler", () => {
       { name: "notion", url: "https://mcp.notion.test/mcp", auth: "per-person" },
       { name: "acme", url: "https://mcp.acme.test/mcp", auth: "per-person" },
     ];
-    const config = { monthlyCapUsd: 50, admins: ["U0ADMIN"], sources, auditRetentionDays: 30 };
+    const config = {
+      monthlyCapUsd: 50,
+      admins: ["U0ADMIN"],
+      sources,
+      allowedTools: ["notion__search", "acme__list_orders"],
+      auditRetentionDays: 30,
+    };
     const homeEnv = {
       ...env,
       COWORKER_CONFIG: JSON.stringify(config),
@@ -1183,7 +1194,12 @@ describe("createChatHandler", () => {
      * `views.publish` body, and `users.info`; `publishError` makes `views.publish` fail.
      */
     function homeHandler(
-      options: { publishError?: string; grantKeyArn?: string; notionGrant?: Buffer } = {},
+      options: {
+        publishError?: string;
+        grantKeyArn?: string;
+        notionGrant?: Buffer;
+        allowedTools?: string[];
+      } = {},
     ) {
       const published: { user_id: string | null; view: Record<string, unknown> }[] = [];
       const base = deps(secrets, {
@@ -1194,10 +1210,17 @@ describe("createChatHandler", () => {
       });
       const handle = createChatHandler({
         ...base.all,
-        env:
-          options.grantKeyArn === undefined
-            ? homeEnv
-            : { ...homeEnv, COWORKER_GRANT_KEY_SECRET_ARN: options.grantKeyArn },
+        env: {
+          ...homeEnv,
+          ...(options.grantKeyArn === undefined
+            ? {}
+            : { COWORKER_GRANT_KEY_SECRET_ARN: options.grantKeyArn }),
+          ...(options.allowedTools === undefined
+            ? {}
+            : {
+                COWORKER_CONFIG: JSON.stringify({ ...config, allowedTools: options.allowedTools }),
+              }),
+        },
         makePool: (poolConfig) => {
           const inner = base.all.makePool(poolConfig);
           return {
@@ -1296,6 +1319,16 @@ describe("createChatHandler", () => {
           `https://chat.example.com${CONNECT_ROUTES.start}`,
         );
       }
+    });
+
+    it("offers no sign-in to a source with no allowed tool (NIC-2458)", async () => {
+      const { handle, published } = homeHandler({
+        allowedTools: ["notion__search", "acmeplus__x"],
+      });
+      expect(await handle(opened("U0ANA", "home"))).toMatchObject({ statusCode: 200 });
+      const view = published[0]!.view;
+      expect(sourceLines(view).map((line) => line.text.split(":")[0])).toEqual(["*notion*"]);
+      expect(allText(view)).toContain("*acme*: I can't read it yet");
     });
 
     it("shows a sign-in whose token expired with no refresh token as not connected, as the gateway does", async () => {

@@ -29,6 +29,7 @@ import {
   RESUMED_TEXT,
   ROUTINES_UNAVAILABLE_TEXT,
   NO_SOURCES_TEXT,
+  withoutToolsText,
   connectLinkText,
   disconnectedText,
   FOLLOWUPS_ALREADY_OFF_TEXT,
@@ -776,6 +777,7 @@ describe("/coworker connect and disconnect (NIC-1871)", () => {
   function connections(granted: Set<string>, calls: string[]): SourceConnections {
     return {
       sources: ["notion", "linear"],
+      withoutTools: new Set(),
       async link(userId, source) {
         calls.push(`link ${userId} ${source}`);
         if (userId !== "U-ana") return { ok: false, reply: "not on the list" };
@@ -892,6 +894,16 @@ describe("/coworker connect and disconnect (NIC-1871)", () => {
     expect(await say("U-ana", "disconnect")).toBe(NO_SOURCES_TEXT);
     const empty = sayer({ ...connections(new Set(), []), sources: [] });
     expect(await empty("U-ana", "connect notion")).toBe(NO_SOURCES_TEXT);
+  });
+
+  it("doesn't connect a source with no allowed tool, but still disconnects it (NIC-2458)", async () => {
+    const calls: string[] = [];
+    const all = connections(new Set(["linear"]), calls);
+    const say = sayer({ ...all, withoutTools: new Set(["linear"]) });
+    expect(await say("U-ana", "connect linear")).toBe(withoutToolsText("linear"));
+    expect(calls).toEqual([]);
+    expect(await say("U-ana", "disconnect linear")).toBe(disconnectedText("linear", true, false));
+    expect(await say("U-ana", "connect notion")).toContain("Connect notion");
   });
 
   it("tells everyone about connect in the help text", () => {
