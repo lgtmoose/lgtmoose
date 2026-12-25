@@ -539,6 +539,26 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
           timeoutMs: CONNECT_SLACK_TIMEOUT_MS,
           ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),
         });
+  const homeUsers =
+    homeCall === undefined ? undefined : createSlackUsers(homeCall, { maxAgeMs: 60_000 });
+  const personStore = createPersonStore(pool);
+  // What the Home tab says about this person's sources, or why the coworker doesn't answer them,
+  // which it says also when there is no source to connect (NIC-2459).
+  const homeSources = async (origin: string, userId: string): Promise<HomeSources> => {
+    const found =
+      homeUsers === undefined || botUserId === undefined
+        ? undefined
+        : await connectingPerson(
+            homeUsers,
+            (email) => personStore.personByEmail(email),
+            botUserId,
+            userId,
+          );
+    if (found?.ok === false) return { kind: "refused", reply: found.reply };
+    if (customSources.size === 0) return { kind: "unset" };
+    if (connecting === undefined || found === undefined) return { kind: "none" };
+    return connecting.homeSources(origin, userId, found.personId);
+  };
   const privacyText = privacyNoticeText(config.auditRetentionDays);
   const decisions = createActionDecisions(pool);
   const undos = createActionUndos(pool);
@@ -661,13 +681,9 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
         ? undefined
         : (origin) =>
             async ({ userId }) => {
-              const sources: HomeSources =
-                connecting === undefined
-                  ? { kind: "none" }
-                  : await connecting.homeSources(origin, userId);
               const view = homeView({
                 privacyText,
-                sources,
+                sources: await homeSources(origin, userId),
                 noSourcesText: NO_SOURCES_TEXT,
                 linkMinutes: LINK_MINUTES,
               });
@@ -764,7 +780,7 @@ async function connectSettings(
 ): Promise<{
   connect: Omit<ConnectDeps, "now">;
   connections: (origin: string) => SourceConnections;
-  homeSources: (origin: string, userId: string) => Promise<HomeSources>;
+  homeSources: (origin: string, userId: string, personId: string) => Promise<HomeSources>;
   deactivated: (userId: string) => Promise<{ deleted: number; revoked: number }>;
 }> {
   const { client, pool } = settings;
@@ -843,14 +859,12 @@ async function connectSettings(
     // (`GrantStore.get`), or whose token expired with no refresh token (`hasLapsed`), shows as not
     // connected, as the tool gateway treats it. One the source refuses still shows as signed
     // in, also after a question found that out: the tab asks no source, and no refusal is stored.
-    async homeSources(origin, userId) {
-      const found = await person(userId);
-      if (!found.ok) return { kind: "refused", reply: found.reply };
+    async homeSources(origin, userId, personId) {
       const sources = [];
       for (const name of settings.customSources.keys()) {
         if (settings.withoutTools.has(name)) continue;
-        const grant = await grants.get(found.personId, name);
-        const target = { personId: found.personId, slackUserId: userId, source: name };
+        const grant = await grants.get(personId, name);
+        const target = { personId, slackUserId: userId, source: name };
         sources.push({
           name,
           connected: grant !== undefined && !hasLapsed(grant, deps.now()),

@@ -195,7 +195,8 @@ function replayEndpoint(now: Date) {
       exports.push(queueUrl);
     },
     now: () => now,
-    // The fake Slack Web API: every method answers `ok`.
+    // The fake Slack Web API: every method answers `ok`, and `users.info` a member of the workspace
+    // whose confirmed email is their user id's.
     fetch: async (input, init) => {
       const url = input instanceof Request ? input.url : input.toString();
       const method = /^https:\/\/slack\.com\/api\/([\w.]+)$/.exec(url)?.[1];
@@ -205,7 +206,15 @@ function replayEndpoint(now: Date) {
       }
       const body = init?.body instanceof URLSearchParams ? init.body : new URLSearchParams();
       slack.push({ method, params: Object.fromEntries(body) });
-      return new Response(JSON.stringify({ ok: true }));
+      const id = body.get("user") ?? "";
+      const user = {
+        id,
+        team_id: "T0COWORK",
+        is_bot: id === "U0BOT",
+        is_email_confirmed: true,
+        profile: { email: `${id.toLowerCase()}@example.test` },
+      };
+      return new Response(JSON.stringify({ ok: true, ...(method === "users.info" && { user }) }));
     },
   };
   return {
