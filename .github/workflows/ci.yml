@@ -79,14 +79,15 @@ jobs:
       - run: pnpm turbo run typecheck lint $AFFECTED
 
   # The control app's tests have a job of their own, since they take longer than every other
-  # package's together. Nearly all of that is one file, src/workflow.test.ts (527 of 571 s with a
-  # cold cache), and vitest runs a file's tests one after another. Shards (`--shard`) divide files,
-  # so they can't shorten this job until that file is split: in three, the other two took 74 s each.
+  # package's together. Nearly all of that is one file, src/workflow.test.ts, and vitest runs a
+  # file's tests one after another. Shards (`--shard`) divide the files, so they can't shorten this
+  # job while that file is whole: of three, one took 571 s and the others 74 s each.
   test-control:
     name: test control
     runs-on: ubuntu-latest
-    # About 10 minutes with a cold cache; the same tests can take half as long again on a slow runner.
-    timeout-minutes: 20
+    # Usually 8 to 15 minutes when control isn't cached. It depends on the runner: that one file took from
+    # 7 to 18 minutes over 23 runs of the single job this replaced, however busy the runner was.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
         with:
@@ -99,7 +100,7 @@ jobs:
   test-packages:
     name: test other packages
     runs-on: ubuntu-latest
-    # About 6 minutes with a cold cache.
+    # About 5 to 6 minutes with a cold cache.
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
