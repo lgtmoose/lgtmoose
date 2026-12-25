@@ -53,7 +53,13 @@ export {
   type SignedRequest,
   type VerifyResult,
 } from "./verify.js";
-export { createSlackCall, SlackApiError, type SlackCall, type SlackWebOptions } from "./web.js";
+export {
+  createSlackCall,
+  rateLimitMs,
+  SlackApiError,
+  type SlackCall,
+  type SlackWebOptions,
+} from "./web.js";
 export {
   createActionResultSender,
   createApprovalCardSender,
@@ -74,6 +80,7 @@ export {
   slackHome,
   slackMembers,
   slackProfile,
+  type SlackDirectory,
   type SlackMembersOptions,
   type SlackUser,
   type SlackUsers,

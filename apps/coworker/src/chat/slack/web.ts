@@ -12,6 +12,15 @@ export class SlackApiError extends Error {
   }
 }
 
+/** How long to wait after a rate limit that didn't say. */
+const DEFAULT_RETRY_AFTER_S = 30;
+
+/** How long Slack asked to wait, in milliseconds, or undefined when `error` isn't its rate limit. */
+export function rateLimitMs(error: unknown): number | undefined {
+  if (!(error instanceof SlackApiError) || error.code !== "ratelimited") return undefined;
+  return Math.max(error.retryAfter ?? DEFAULT_RETRY_AFTER_S, 1) * 1000;
+}
+
 export interface SlackWebOptions {
   /** The bot token (`xoxb-…`). */
   readonly token: string;

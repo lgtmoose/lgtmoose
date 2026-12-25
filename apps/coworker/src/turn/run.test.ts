@@ -1,8 +1,13 @@
 import type Anthropic from "@anthropic-ai/sdk";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AudienceSource, ChannelMember } from "../audience/index.js";
-import { SlackApiError } from "../chat/slack/index.js";
+import {
+  createSlackUsers,
+  rateLimitMs,
+  SlackApiError,
+  type SlackCall,
+} from "../chat/slack/index.js";
 import type { ChatAccount, Label, RunToken, ToolGateway, TurnJob } from "../contracts/index.js";
 import type { IdentitySource } from "../identity/index.js";
 import type { SlackReply } from "../links/index.js";
@@ -399,6 +404,131 @@ describe("runChatTurn", () => {
         stop: false,
       },
     ]);
+  });
+
+  describe("waits out the chat app's rate limit (NIC-2438)", () => {
+    beforeEach(() => void vi.spyOn(console, "warn").mockImplementation(() => undefined));
+    afterEach(() => vi.restoreAllMocks());
+
+    /** Slack's `users.info`, `limit` times a minute, on a clock that only `sleep` moves. */
+    function limited(limit: number) {
+      const clock = { ms: 0 };
+      let calls: number[] = [];
+      const call = (async (method: string, { user }: { user: string }) => {
+        calls = calls.filter((at) => clock.ms - at < 60_000);
+        if (calls.length >= limit) {
+          throw new SlackApiError(method, "ratelimited", (calls[0]! + 60_000 - clock.ms) / 1000);
+        }
+        calls.push(clock.ms);
+        return { ok: true, user: { id: user, team_id: "T1", profile: {} } };
+      }) as unknown as SlackCall;
+      const now = () => clock.ms;
+      const sleep = async (ms: number) => void (clock.ms += ms);
+      return { clock, call, timing: { now, sleep, rateLimitMs } };
+    }
+    const caps = { maxToolCalls: 5, maxTokens: 100_000, maxMs: 120_000, maxCostUsd: 1 };
+
+    it("answers every question of a busy minute, reading each member once", async () => {
+      const { clock, call, timing } = limited(20);
+      const users = createSlackUsers(call, { maxAgeMs: 60_000, now: () => clock.ms });
+      const kinds: string[] = [];
+      for (let question = 0; question < 8; question += 1) {
+        const result = await runChatTurn(
+          job,
+          deps({
+            ...timing,
+            caps,
+            // Each asker is new, and the channel's other 10 members are the same.
+            admission: async () => {
+              for (const id of [`UNEW${question}A`, `UNEW${question}B`]) await users.get(id);
+              for (let member = 0; member < 10; member += 1) await users.get(`UMEMBER${member}`);
+              return { admit: true };
+            },
+          }),
+          live(),
+        );
+        kinds.push(result.kind);
+        clock.ms += 5000;
+      }
+      expect(kinds).toEqual(Array.from({ length: 8 }, () => "answered"));
+      expect(clock.ms).toBeGreaterThan(40_000); // It did have to wait.
+    });
+
+    it("reads the thread again after the limit", async () => {
+      const { timing } = limited(0);
+      const { p, log } = poster();
+      let reads = 0;
+      const read = async () => {
+        reads += 1;
+        if (reads === 1) throw new SlackApiError("conversations.replies", "ratelimited", 20);
+        return [{ role: "user" as const, content: "How are sales?" }];
+      };
+      const result = await runChatTurn(
+        job,
+        deps({ ...timing, caps, poster: p, thread: { read } }),
+        live(),
+      );
+      expect(result.kind).toBe("answered");
+      expect(log.at(-1)).toMatchObject({ kind: "update", text: "Fine." });
+    });
+
+    it("says it failed when the wait would take over half of the turn's time", async () => {
+      const { clock, timing } = limited(0);
+      vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const admission = async () => {
+        throw new SlackApiError("users.info", "ratelimited", 61);
+      };
+      expect(await runChatTurn(job, deps({ ...timing, caps, admission }), live())).toEqual({
+        kind: "failed",
+        stage: "admission",
+      });
+      expect(clock.ms).toBe(0);
+    });
+
+    it("posts nothing when it is stopped while admission waits", async () => {
+      const { p, log } = poster();
+      const stop = new AbortController();
+      const error = new SlackApiError("users.info", "ratelimited", 30);
+      const turn = runChatTurn(
+        job,
+        deps({
+          rateLimitMs,
+          caps,
+          poster: p,
+          admission: async () => Promise.reject(error),
+          // Never ends: only the stop can end the wait.
+          sleep: () => (setTimeout(() => stop.abort()), new Promise(() => undefined)),
+        }),
+        stop.signal,
+      );
+      await expect(turn).rejects.toBe(error);
+      expect(log).toEqual([]);
+    });
+
+    it.each([
+      ["stopped", new Error("stopped"), "answered"],
+      ["given up", new LeaseGivenUp("gone"), "gave-up"],
+    ])("doesn't say it failed when it is %s while the thread waits", async (_how, reason, kind) => {
+      const { p, log } = poster();
+      const stop = new AbortController();
+      const result = await runChatTurn(
+        job,
+        deps({
+          rateLimitMs,
+          caps,
+          poster: p,
+          thread: {
+            read: async () => {
+              throw new SlackApiError("conversations.replies", "ratelimited", 30);
+            },
+          },
+          sleep: () => (setTimeout(() => stop.abort(reason)), new Promise(() => undefined)),
+        }),
+        stop.signal,
+      );
+      expect(result.kind).toBe(kind);
+      expect(JSON.stringify(log)).not.toContain("Something went wrong");
+    });
   });
 
   it("fails closed when admission can't be read", async () => {

@@ -4,7 +4,7 @@ import type { ChatAccount, WorkspaceRef } from "../../contracts/index.js";
 import type { ChatProfile } from "../../identity/index.js";
 import { slackChannel } from "./channels.js";
 import { displayName, type NamedUser } from "./names.js";
-import { SlackApiError, type SlackCall } from "./web.js";
+import { rateLimitMs, SlackApiError, type SlackCall } from "./web.js";
 
 /** The parts of Slack's `users.info` user that the coworker reads. */
 export interface SlackUser {
@@ -70,8 +70,6 @@ export const MAX_LIST_PAGES = 10;
 export const MAX_LIST_MS = 15_000;
 /** The code of a listing stopped at `MAX_LIST_MS`. A request that timed out has `timeout`. */
 const LIST_TOO_LONG = "list_too_long";
-/** How long to wait after a rate limit that didn't say. */
-const DEFAULT_RETRY_AFTER_S = 30;
 
 /**
  * Reads users with `users.info` (NIC-1504), keeping each answer for `maxAgeMs`. A lookup that
@@ -80,7 +78,7 @@ const DEFAULT_RETRY_AFTER_S = 30;
  *
  * Slack limits `users.info` to about 100 calls a minute, so a large channel's members are read with
  * `prefetch` first (NIC-2062). It pages `users.list` and keeps the accounts for `maxAgeMs` too, for
- * every turn that uses this object. The worker makes one object each time it wakes, so questions
+ * every turn that uses this object. A worker keeps one object while it lasts (NIC-2438), so questions
  * minutes, or a worker, apart each list again.
  */
 export function createSlackUsers(call: SlackCall, options: SlackUsersOptions): SlackDirectory {
@@ -105,8 +103,7 @@ export function createSlackUsers(call: SlackCall, options: SlackUsersOptions): S
       for await (const entry of listUsers(call, now)) listed.set(entry.user.id, entry);
     } catch (error) {
       if (!(error instanceof SlackApiError) || error.code === LIST_TOO_LONG) return;
-      const wait = error.code === "ratelimited" ? (error.retryAfter ?? DEFAULT_RETRY_AFTER_S) : 0;
-      listAgainAt = now() + wait * 1000;
+      listAgainAt = now() + (rateLimitMs(error) ?? 0);
     }
   };
   const fresh = (userId: string) => {

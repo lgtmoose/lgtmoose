@@ -15,12 +15,14 @@ import {
   createThreadOutcomePoster,
   slackAsker,
   slackHome,
+  rateLimitMs,
   UnsupportedInstallError,
   slackChannel,
   slackMembers,
   slackProfile,
   NAME_TIMEOUT_MS,
   type SlackCall,
+  type SlackDirectory,
   type SlackNames,
 } from "../chat/slack/index.js";
 import {
@@ -167,6 +169,8 @@ export interface ComposeOverrides {
   readonly slackCall?: SlackCall;
   /** `workerNames` made once for the process, so its limit and the names it keeps outlive a wake-up. */
   readonly names?: SlackNames;
+  /** `workerUsers` made once for the process, so what one question read serves the next (NIC-2438). */
+  readonly users?: SlackDirectory;
   readonly modelClient?: MessagesClient;
   /** Where each answered turn's reply time and length go (NIC-1669). None without it. */
   readonly metrics?: MetricSink;
@@ -187,6 +191,14 @@ export function workerNames(settings: WorkerSettings, slackCall?: SlackCall): Sl
     peoplePerMinute: NAMES_PER_MINUTE,
     firstMatters: true,
   });
+}
+
+/** Reads Slack's users for the access checks, keeping each for the settings' `usersMaxAgeMs`. */
+export function workerUsers(settings: WorkerSettings, slackCall?: SlackCall): SlackDirectory {
+  const call =
+    slackCall ??
+    createSlackCall({ token: settings.slack.botToken, timeoutMs: settings.slack.timeoutMs });
+  return createSlackUsers(call, { maxAgeMs: settings.slack.usersMaxAgeMs });
 }
 
 /** What a worker wake-up uses: the queue and how to run one turn. */
@@ -255,7 +267,7 @@ export function composeWorker(
   const call =
     overrides.slackCall ??
     createSlackCall({ token: settings.slack.botToken, timeoutMs: settings.slack.timeoutMs });
-  const users = createSlackUsers(call, { maxAgeMs: settings.slack.usersMaxAgeMs });
+  const users = overrides.users ?? workerUsers(settings, call);
   const readChannel = slackChannel(call);
   const channelPauses = createChannelPauses(pool);
   // The channel as Slack shows it now, whether the coworker is paused there (one made public after
@@ -365,6 +377,7 @@ export function composeWorker(
       },
     );
   const turnDeps: TurnDeps = {
+    rateLimitMs,
     paused: async () => (await pause.state()) !== undefined,
     // Askers are compared with the workspace the coworker is installed in, not the event's, which
     // can name another workspace in Slack Connect. A failed check is logged, and the turn fails;

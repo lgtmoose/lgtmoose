@@ -4,7 +4,13 @@ import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import type { SlackCall } from "../chat/slack/index.js";
 
 import { CHANNEL_SHARED_REASON, CREATOR_REFUSED_REASON } from "../routines/index.js";
-import { composeWorker, countsAsReply, pauseRefusedRoutine, type WorkerSettings } from "./index.js";
+import {
+  composeWorker,
+  countsAsReply,
+  pauseRefusedRoutine,
+  workerUsers,
+  type WorkerSettings,
+} from "./index.js";
 
 const settings: WorkerSettings = {
   slack: {
@@ -73,6 +79,22 @@ describe("composeWorker", () => {
       vi.advanceTimersByTime(1);
       await identity.profile(account);
       expect(reads).toBe(2);
+    });
+
+    it("serves the next wake-up what an earlier one read (NIC-2438)", async () => {
+      let reads = 0;
+      const slackCall = (async () => {
+        reads++;
+        return { ok: true, user: { id: "U1", team_id: "T1", profile: {} } };
+      }) as SlackCall;
+      const users = workerUsers(settings, slackCall);
+      const account = { platform: "slack", workspaceId: "T1", userId: "U1" } as const;
+      for (const _wake of [1, 2]) {
+        await composeWorker(pool, settings, { slackCall, users }).turnDeps.identity.profile(
+          account,
+        );
+      }
+      expect(reads).toBe(1);
     });
   });
 
