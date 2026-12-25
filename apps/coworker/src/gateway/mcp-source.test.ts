@@ -108,6 +108,7 @@ describe("an MCP tool source", () => {
 
   it("puts text before structured content, and leaves out bytes wherever they are (NIC-2397)", async () => {
     const note = { type: "text", text: "Only the first 1 is listed." };
+    const file = { type: "resource", resource: { uri: "file:///a.md", text: "Overdue." } };
     const bytes = "QUJD".repeat(500);
     const shown = "[2000 characters of data, not shown]";
     const long = { type: "text", text: bytes };
@@ -119,7 +120,7 @@ describe("an MCP tool source", () => {
     const wrapped = `${"QUJD".repeat(19)}\n`.repeat(20);
     const json = { type: "json", data: JSON.stringify({ status: "open ".repeat(300) }) };
     const results: McpCallResult[] = [
-      { structuredContent: { orders: [1] }, content: [about, note] },
+      { structuredContent: { orders: [1] }, content: [about, note, file] },
       { structuredContent: null, isError: null, content: [note] },
       { structuredContent: [1], content: null },
       {
@@ -129,6 +130,7 @@ describe("an MCP tool source", () => {
           { type: "resource", resource: { uri: "file:///a.pdf", blob: bytes } },
           { type: "resource_link", icons: [{ src: `data:image/png;base64,${bytes}` }] },
           { type: "file", data: wrapped },
+          { type: "file", url: `data:image/png; base64,${bytes}` },
           ids,
           json,
           long,
@@ -140,7 +142,7 @@ describe("an MCP tool source", () => {
     const read = async () => JSON.stringify(await source.call(principal, "t", {}));
     expect(await read()).toBe(
       JSON.stringify({
-        content: [note],
+        content: [note, file],
         structuredContent: { orders: [1] },
         otherContent: [about],
       }),
@@ -154,6 +156,7 @@ describe("an MCP tool source", () => {
         { type: "resource", resource: { uri: "file:///a.pdf", blob: shown } },
         { type: "resource_link", icons: [{ src: "[2022 characters of data, not shown]" }] },
         { type: "file", data: `[${String(wrapped.length)} characters of data, not shown]` },
+        { type: "file", url: "[2023 characters of data, not shown]" },
         ids,
         json,
         long,

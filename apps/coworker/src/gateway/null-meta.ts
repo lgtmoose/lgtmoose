@@ -1,5 +1,5 @@
-/** The start of a line, or what comes before a key, then `"_meta": null`. Never inside a JSON string. */
-const NULL_META = /(^|[{,])([ \t]*"_meta"[ \t]*:[ \t]*)null/gm;
+/** The start of a line, after an event stream's `data:`, or what comes before a key, then `"_meta": null`. Never inside a JSON string. */
+const NULL_META = /(^(?:data:)?|[{,])([ \t]*"_meta"[ \t]*:[ \t]*)null/gm;
 
 /**
  * Wraps `fetch` so a null `_meta` in an MCP server's answer reads as an empty one (NIC-2397). The

@@ -125,8 +125,11 @@ function readableResult({ structuredContent, content }: McpCallResult): unknown 
   const blocks = (content ?? []).map(withoutBytes);
   const structured = structuredContent ?? undefined;
   if (structured === undefined) return { content: blocks };
-  const text = blocks.filter((block) => isText(block) && !repeats(block, structured));
-  const others = blocks.filter((block) => !isText(block));
+  const text = blocks.filter((block) => {
+    const own = textOf(block);
+    return own !== undefined && !repeats(own, structured);
+  });
+  const others = blocks.filter((block) => textOf(block) === undefined);
   if (text.length + others.length === 0) return structured;
   return {
     ...(text.length > 0 && { content: text }),
@@ -135,14 +138,17 @@ function readableResult({ structuredContent, content }: McpCallResult): unknown 
   };
 }
 
-function isText(block: unknown): block is { readonly text: unknown } {
-  return typeof block === "object" && block !== null && "text" in block;
+/** The text of a text block, or of a text file embedded in one. */
+function textOf(block: unknown): string | undefined {
+  if (typeof block !== "object" || block === null) return undefined;
+  if ("text" in block && typeof block.text === "string") return block.text;
+  return "resource" in block ? textOf(block.resource) : undefined;
 }
 
 /** Whether a text is the structured content again, as JSON. */
-function repeats({ text }: { readonly text: unknown }, structured: unknown): boolean {
+function repeats(text: string, structured: unknown): boolean {
   try {
-    return isDeepStrictEqual(JSON.parse(String(text)), structured);
+    return isDeepStrictEqual(JSON.parse(text), structured);
   } catch {
     return false;
   }
@@ -158,7 +164,8 @@ const MIN_BYTES_CHARS = 1000;
  */
 function isBytes(value: string): boolean {
   if (value.length < MIN_BYTES_CHARS) return false;
-  if (/^data:[\w.+/-]*(?:;[^,\s]*)?,/.test(value.slice(0, MIN_BYTES_CHARS))) return true;
+  const start = value.slice(0, MIN_BYTES_CHARS);
+  if (/^data:(?:[\w.+/-]*(?:;[^,\s]*)?|[^,]*;\s*base64),/i.test(start)) return true;
   const firstLine = value.search(/[\r\n]/);
   return (firstLine === -1 || firstLine >= 60) && !/[^\w+/=\r\n-]/.test(value);
 }

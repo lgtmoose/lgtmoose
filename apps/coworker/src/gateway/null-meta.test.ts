@@ -21,6 +21,10 @@ describe("withoutNullMeta (NIC-2397)", () => {
     expect((await read(['{\n  "a": 1,\n  "_meta": null\n}'])).text).toBe(
       '{\n  "a": 1,\n  "_meta": {}\n}',
     );
+    const pretty = ['data: {\ndata:   "_meta": null,\ndata:   "a": 1\ndata: }\n\n'];
+    expect((await read(pretty, "text/event-stream")).text).toBe(
+      'data: {\ndata:   "_meta": {},\ndata:   "a": 1\ndata: }\n\n',
+    );
     const events = ['event: message\ndata: {"a":1,"_meta":', "null}\n\ndata: {}\n\n"];
     expect((await read(events, "text/event-stream; charset=utf-8")).text).toBe(
       'event: message\ndata: {"a":1,"_meta":{}}\n\ndata: {}\n\n',
