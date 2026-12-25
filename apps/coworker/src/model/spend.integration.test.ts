@@ -141,7 +141,10 @@ describe.skipIf(adminUrl === undefined)("the spend budget on Postgres", () => {
     // Alerts follow settled spend only: four dollars reserved is not four dollars spent.
     expect(await budget.settle(ids[0]!, 1)).toEqual({ alerts: [] });
     expect(await budget.settle(ids[1]!, 7)).toEqual({ alerts: [75] });
-    expect(await budget.settle(ids[1]!, 9)).toEqual({ alerts: [] });
+    // Again, as when the first answer never arrived (NIC-2416): the same alerts, at the same cost.
+    expect(await budget.settle(ids[1]!, 9)).toEqual({ alerts: [75] });
+    expect(await budget.settle(ids[0]!, 9)).toEqual({ alerts: [] });
+    expect(await readMonthSpend(pool)).toBe(10);
     expect(await budget.settle(ids[2]!, 1.5)).toEqual({ alerts: [90] });
     expect(await budget.settle(ids[3]!, 0)).toEqual({ alerts: [] });
   });

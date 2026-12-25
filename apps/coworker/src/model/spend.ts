@@ -222,6 +222,22 @@ export function createSpendBudget(pool: pg.Pool, options: SpendOptions) {
     return result.rows[0]?.spent ?? 0;
   }
 
+  /**
+   * The alerts that settling this turn made, while its month lasts. Both rows got their time from
+   * the `now()` of one transaction, so it says which are its own.
+   */
+  async function alertsOf(client: pg.PoolClient, id: number): Promise<number[]> {
+    const { rows } = await client.query<{ percent: number }>(
+      `select a.percent from coworker_spend s
+         join coworker_spend_alerts a on a.period = s.period and a.created_at = s.settled_at
+       where s.id = $1 and a.cap_usd = $2
+         and s.period = to_char(clock_timestamp() at time zone 'UTC', 'YYYY-MM')
+       order by a.percent`,
+      [id, options.capUsd],
+    );
+    return rows.map((row) => row.percent);
+  }
+
   return {
     async reserve(place: SpendPlace, reserveUsd: number): Promise<Reservation> {
       if (!(Number.isFinite(reserveUsd) && reserveUsd >= 0)) {
@@ -250,8 +266,9 @@ export function createSpendBudget(pool: pg.Pool, options: SpendOptions) {
     },
 
     /**
-     * Records what the turn cost. Settling twice changes nothing. Returns the alert percents the
-     * month's settled spend reached for the first time under this cap, which the caller sends.
+     * Records what the turn cost. Returns the alert percents the month's settled spend reached for
+     * the first time under this cap, which the caller sends. Settling twice changes nothing, and
+     * returns the same alerts: the first answer may not have arrived (NIC-2416).
      */
     async settle(id: number, costUsd: number): Promise<{ readonly alerts: readonly number[] }> {
       if (!(Number.isFinite(costUsd) && costUsd >= 0)) {
@@ -267,7 +284,8 @@ export function createSpendBudget(pool: pg.Pool, options: SpendOptions) {
         const { period, current } = updated.rows[0] ?? {};
         // An alert speaks of "this month", so a turn that ran past the month's end sends none. By
         // the clock, not `now()`, which is when this began to wait for its turn.
-        if (period === undefined || current !== true) return { alerts: [] };
+        if (period === undefined) return { alerts: await alertsOf(client, id) };
+        if (current !== true) return { alerts: [] };
         const settled = await monthSpend(client, period, false);
         const reached = alertPercentsReached(settled, options.capUsd);
         if (reached.length === 0) return { alerts: [] };
