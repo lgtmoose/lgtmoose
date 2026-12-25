@@ -1352,8 +1352,8 @@ async function takeable(
  * them: those runs have it. It still takes any they haven't taken, and none is answered twice,
  * since a run claims what it answers (NIC-1210). A duty it would have taken from a run it stops
  * is the PR's replies and explains still waiting: they stay waiting, for the next run that
- * answers them or the reconciler. A verify run's decision, or a ready mark's, isn't made that
- * command: it holds it (`StartJob.replaced`).
+ * answers them or the reconciler. With the priority queue, a verify run's decision, or a ready
+ * mark's, isn't made that command: it holds it (`StartJob.replaced`).
  */
 function takenOver<T extends StartJob>(
   deps: DispatchDeps,
@@ -1363,7 +1363,8 @@ function takenOver<T extends StartJob>(
   alongside: readonly DispatchedExecution[],
 ): T {
   let carried = stopping.length > 0 ? takeOver(deps, job, asked, stopping) : asked;
-  if (job.verifySettled === true && carried.command?.kind === "review") {
+  const decides = deps.priorityQueue !== undefined && job.verifySettled === true;
+  if (decides && carried.command?.kind === "review") {
     job = { ...job, replaced: carried.command };
     carried = withoutCommand(carried);
   }
