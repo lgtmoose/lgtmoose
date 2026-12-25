@@ -1127,6 +1127,7 @@ export function memorySpend(spent: Partial<SpendSnapshot> = {}, lastCapped?: str
           dispatched: [...(row.dispatched ?? [])],
         })),
     monthTotals: async () => ({ monthUsd: 0, repos: new Map() }),
+    otherTenantsMonthUsd: async () => 0,
   };
   return { store, reserved, capped };
 }
@@ -1138,6 +1139,7 @@ export interface LiveCheckRun {
   external_id: string | null;
   status: string;
   conclusion: string | null;
+  completed_at?: string;
   output: {
     title?: string | undefined;
     summary?: string | undefined;
@@ -1152,6 +1154,7 @@ export interface LiveCheckRun {
  */
 export function liveCheckRuns(h: ReturnType<typeof harness>) {
   const runs: LiveCheckRun[] = [];
+  let completions = 0;
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
   const fetchFn = (async (url: string | URL | Request, init?: RequestInit) => {
     const parsed = new URL(url instanceof Request ? url.url : url);
@@ -1160,11 +1163,18 @@ export function liveCheckRuns(h: ReturnType<typeof harness>) {
       external_id?: string;
       status?: string;
       conclusion?: string;
+      completed_at?: string;
       output?: { title?: string; summary?: string; text?: string; annotations?: unknown[] };
     };
     const apply = (run: LiveCheckRun) => {
       if (body.status !== undefined) run.status = body.status;
-      if (body.conclusion !== undefined) run.conclusion = body.conclusion;
+      if (body.conclusion !== undefined) {
+        run.conclusion = body.conclusion;
+        // Each completion a second after the one before, unless the caller gives the time.
+        completions += 1;
+        run.completed_at =
+          body.completed_at ?? new Date(Date.UTC(2026, 0, 1, 0, 0, completions)).toISOString();
+      }
       if (body.external_id !== undefined) run.external_id = body.external_id;
       if (body.output !== undefined) {
         run.output = {

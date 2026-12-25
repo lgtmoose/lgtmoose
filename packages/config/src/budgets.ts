@@ -83,7 +83,7 @@ export const budgetsSchema = z
     monthlyUsd: usd
       .optional()
       .describe(
-        "Most estimated model cost for the whole deployment per UTC calendar month, in USD.",
+        "Most estimated model cost for the whole deployment per UTC calendar month, in USD. With several tenants, an organization's runtime setting caps only its own cost, and only the deploy config caps the deployment.",
       ),
     verifyPerRepoMonthlyUsd: usd
       .default(DEFAULT_VERIFY_PER_REPO_MONTHLY_USD)

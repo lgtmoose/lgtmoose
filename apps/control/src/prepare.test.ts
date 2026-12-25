@@ -1696,6 +1696,7 @@ describe("pre-call tenant daily & monthly review budgets (NIC-1552)", () => {
         markCapped: async () => undefined,
         lastCapped: async () => undefined,
         monthTotals: async () => ({ monthUsd: 25, repos: new Map() }),
+        otherTenantsMonthUsd: async () => 0,
       },
       tenantBudgets: async () => ({ dailyUsd: 25, monthlyUsd: 150 }),
     };
@@ -1783,6 +1784,7 @@ describe("pre-call tenant daily & monthly review budgets (NIC-1552)", () => {
         markCapped: async (_runId, kind) => void marked.push(kind),
         lastCapped: async () => undefined,
         monthTotals: async () => ({ monthUsd: 50, repos: new Map() }),
+        otherTenantsMonthUsd: async () => 0,
       },
       tenantBudgets: async () => ({}),
     };
@@ -1824,6 +1826,7 @@ describe("pre-call tenant daily & monthly review budgets (NIC-1552)", () => {
         markCapped: async () => undefined,
         lastCapped: async () => undefined,
         monthTotals: async () => ({ monthUsd: 0, repos: new Map() }),
+        otherTenantsMonthUsd: async () => 0,
       },
       tenantBudgets: async () => ({ monthlyReviewUnits: 100 }),
       tenantUsage: async () => ({
@@ -1890,7 +1893,7 @@ describe("a tenant's monthly cap per repository (NIC-2420)", () => {
       };
       return manifest.spendCap?.reason;
     };
-    return { h, marked, reserved, reads, reason };
+    return { h, store, marked, reserved, reads, reason };
   }
 
   it.each([
@@ -1941,6 +1944,18 @@ describe("a tenant's monthly cap per repository (NIC-2420)", () => {
     await prepare(h.deps, job(), EXECUTION, settings());
     expect(reason()).toContain(`this repository reached ${cap}`);
     expect(reason()).toContain(raise);
+  });
+
+  it("ends before the clone at the deployment's cap, reached with other tenants (NIC-2435)", async () => {
+    const { h, store, reserved } = spent(
+      { monthlyUsd: 100 },
+      { budgets: { monthlyUsd: 100 }, lastCapped: "monthly" },
+    );
+    store.otherTenantsMonthUsd = async () => 55;
+    const output = await prepare(h.deps, job(), EXECUTION, settings());
+    expect(output).toMatchObject({ superseded: true, batches: [] });
+    expect(h.clones.count).toBe(0);
+    expect(reserved).toEqual([]);
   });
 
   it.each([

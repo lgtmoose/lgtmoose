@@ -1,5 +1,5 @@
 import { and, asc, desc, eq, gt, inArray, lt, ne, sql } from "drizzle-orm";
-import { DEFAULT_TENANT_ID, reviewRuns, spendLedger } from "./schema.js";
+import { DEFAULT_TENANT_ID, reviewRuns, spendLedger, tenants } from "./schema.js";
 import { assertTenantId, withTenant } from "./tenant.js";
 import type { Database } from "./usage.js";
 
@@ -13,6 +13,12 @@ import type { Database } from "./usage.js";
  * dispatched, so it stands for spend that happened (or is happening) even when the run never
  * gets to post, such as one a newer push stopped. The post step settles a run; the reconciler
  * settles those post never reached (`unsettled`), at what their batches reported.
+ *
+ * The lock is one tenant's, and so is every total but `otherTenantsMonthUsd`, which the
+ * deployment's monthly cap adds to the tenant's own (NIC-2435). It's read before the lock is
+ * taken, so runs of different tenants prepared at the same moment don't see each other's
+ * reservations: together they can pass that cap by at most what those runs reserved. That's
+ * accepted, rather than have every tenant wait on one lock.
  *
  * A verify run's runner task (NIC-1381) has rows of its own kind (`VERIFY_COMPUTE`), which only
  * the verify cap counts: every read for the model caps, the history and the reconciler takes
@@ -51,6 +57,7 @@ export interface SpendSnapshot {
   /** Total model cost spent by this tenant during the current UTC day. */
   dayUsd?: number;
   repoMonthUsd: number;
+  /** This tenant's month, not the deployment's (`otherTenantsMonthUsd`). */
   monthUsd: number;
   /**
    * The deployment's average settled cost per review batch over 30 days, once it has enough. A
@@ -432,7 +439,39 @@ export function postgresSpend(db: Database, tenantId: string = DEFAULT_TENANT_ID
         return latest?.spendCap ?? undefined;
       });
     },
-    /** This month's spend for the deployment and for each of `repos` (lower-cased keys). */
+    /**
+     * What every other tenant of the deployment spent this month, as one total: with this
+     * tenant's own `monthUsd`, what the deployment's monthly cap counts (NIC-2435). It names no
+     * tenant, and neither it nor the sum may be shown to one. The ledger's row-level security
+     * lets a transaction read one tenant, so each is read in its own, as `countGlobalActiveRuns`
+     * does; one at a time, to leave a small pool its other connections. Call it outside a tenant
+     * transaction. Tenants of any status count: a suspended one's spend was still paid for.
+     */
+    async otherTenantsMonthUsd(now: Date): Promise<number> {
+      const { month } = spendPeriod(now);
+      const others = await db
+        .select({ id: tenants.id })
+        .from(tenants)
+        .where(ne(tenants.id, tenantId));
+      let total = 0;
+      for (const { id } of others) {
+        const [row] = await withTenant(db, id, (tx) =>
+          tx
+            .select({ cost: sql<string>`coalesce(sum(${spendLedger.costUsd}), 0)` })
+            .from(spendLedger)
+            .where(
+              and(
+                eq(spendLedger.tenantId, id),
+                eq(spendLedger.month, month),
+                eq(spendLedger.kind, MODEL),
+              ),
+            ),
+        );
+        total += money(row?.cost);
+      }
+      return total;
+    },
+    /** This month's spend for this tenant and for each of `repos` (lower-cased keys). */
     async monthTotals(
       repos: readonly string[],
       now: Date,

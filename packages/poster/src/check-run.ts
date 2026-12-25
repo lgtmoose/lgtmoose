@@ -114,6 +114,11 @@ export interface CloseCheckRunInput {
    * again, by later closes either. `unknown` when the run didn't find out: not shown by this close.
    */
   diffChanged?: true | "unknown";
+  /**
+   * The run whose approval still stands on the head, by the caller's records (NIC-2392). With
+   * `diffChanged`, its pass is still shown on the check run of a run older than it.
+   */
+  newerApproval?: string;
   /** Also closes the queue's check run on the head when it's still open: no run took it over. */
   queued?: boolean;
 }

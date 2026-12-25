@@ -236,6 +236,13 @@ function modelsAtDeploy(provider: unknown): boolean {
 }
 
 /**
+ * Keys an organization can't set in Cloud mode: `access.*`, for people's own credentials, and
+ * `budgets.prices.*`, since every organization's spend counts toward one cap (NIC-2435). A stored
+ * price is ignored (`applyRuntimeSettings`), where a stored `access.*` fails the task.
+ */
+const CLOUD_DEPLOY_ONLY = ["access.", "budgets.prices."] as const;
+
+/**
  * The runtime settings `file` (as `applyRuntimeSettings` takes it) has: `RUNTIME_SETTING_KEYS`,
  * then each of its providers' fields per tier, but `models` for one on Bedrock or Vertex.
  */
@@ -245,7 +252,9 @@ export function runtimeSettingKeys(
 ): RuntimeSettingKey[] {
   const baseKeys =
     options.cloud === true
-      ? RUNTIME_SETTING_KEYS.filter((key) => !key.startsWith("access."))
+      ? RUNTIME_SETTING_KEYS.filter(
+          (key) => !CLOUD_DEPLOY_ONLY.some((prefix) => key.startsWith(prefix)),
+        )
       : [...RUNTIME_SETTING_KEYS];
   const providers = Object.entries(providersIn(file)).flatMap(([id, provider]) =>
     PROVIDER_SETTING_FIELDS.filter(
@@ -270,6 +279,9 @@ export function runtimeSettingRefusal(
   if (!isRuntimeSettingKey(key)) return `no runtime setting ${key}`;
   if (options.cloud === true && key.startsWith("access.")) {
     return `Cloud mode disallows personal-credentials runtime setting "${key}".`;
+  }
+  if (options.cloud === true && key.startsWith("budgets.prices.")) {
+    return `Cloud mode disallows runtime setting "${key}": prices are set in the deploy config only, since every organization's spend counts toward the deployment's cap.`;
   }
   const setting = providerSettingOf(key);
   if (setting === undefined) return undefined;
@@ -350,8 +362,8 @@ export function cloudRuntimeRefusal(
 /**
  * The effective runtime config: `file` (the deploy file's values, as the control tasks get them)
  * with each override on top, parsed by `runtimeConfigSchema`. An override for a key `file` has
- * no setting for (`runtimeSettingKeys`: one a later release dropped, or a provider the deploy
- * file no longer has) is ignored. Invalid: zod's message.
+ * no setting for (`runtimeSettingKeys`: one a later release dropped, a provider the deploy file no
+ * longer has, or in Cloud mode a price) is ignored. Invalid: zod's message.
  */
 export function applyRuntimeSettings(
   file: unknown,
@@ -366,7 +378,7 @@ export function applyRuntimeSettings(
   if (options.cloud === true && merged.shadow === undefined) {
     merged = { ...merged, shadow: false };
   }
-  const known = new Set<string>(runtimeSettingKeys(file));
+  const known = new Set<string>(runtimeSettingKeys(file, options));
   for (const [key, value] of Object.entries(overrides)) {
     if (known.has(key)) merged = withSetting(merged, key, value);
   }

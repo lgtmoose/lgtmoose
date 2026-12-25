@@ -4,6 +4,7 @@ import {
   budgetsSchema,
   effectiveCaps,
   estimateCost,
+  repoBudgetsSchema,
   tierPrices,
   type Budgets,
   type RepoConfig,
@@ -21,6 +22,7 @@ import {
   type BatchOutput,
   type ReportedUsage,
 } from "@lgtmoose/pipeline";
+import type { TenantBudgetBounds } from "@lgtmoose/db";
 import type { ArtifactStore, ControlDeps } from "./ports.js";
 
 /**
@@ -33,6 +35,10 @@ import type { ArtifactStore, ControlDeps } from "./ports.js";
  * Caps are checked before any model call, never during one: a batch already running finishes.
  * Costs are estimates (see `estimateCost`), so a run can end a little past a cap, by at most the
  * difference between its estimate and what it used.
+ *
+ * The ledger is locked and read per tenant. The deployment's monthly cap also counts what the
+ * other tenants spent (`otherTenantsUsd`), read just before the lock, so runs of different
+ * tenants prepared at the same moment can pass it by what they reserved (NIC-2435).
  */
 
 export type CapKind =
@@ -66,6 +72,7 @@ export interface SpendSnapshot {
   /** Total model cost spent by this tenant during the current UTC day. */
   dayUsd?: number;
   repoMonthUsd: number;
+  /** This tenant's month. The deployment's cap adds `otherTenantsMonthUsd` to it. */
   monthUsd: number;
   averageBatchUsd: number | undefined;
 }
@@ -143,6 +150,9 @@ export interface SpendStore {
     headSha: string,
     exceptRunId: string,
   ): Promise<string | undefined>;
+  /** What every other tenant spent this month, as one total. Never shown to a tenant. */
+  otherTenantsMonthUsd(now: Date): Promise<number>;
+  /** This month's spend for the ledger's tenant, and for each of `repos`. */
   monthTotals(
     repos: readonly string[],
     now: Date,
@@ -168,18 +178,41 @@ export function readBudgets(env: Readonly<Record<string, string | undefined>>): 
   return parsed.data;
 }
 
+/** The caps in force, and what bounds the tenant's own budget (`budgetsWithOverrides`). */
+export interface ResolvedBudgets {
+  /** `monthlyUsd` here is the deployment's cap, compared with every tenant's spend. */
+  budgets: Budgets;
+  /** For `getTenantBudgetConfig`: compared with the tenant's own spend only. */
+  tenantBounds: TenantBudgetBounds;
+}
+
 /**
  * The budgets a task runs with (NIC-1408): the deploy file's (`readBudgets`) with the runtime
  * setting overrides from the database on top, read when the task starts. Invalid overrides fail
  * the task, as an invalid `LGTMOOSE_BUDGETS` does, rather than running without caps an owner set.
+ *
+ * Overrides are stored per tenant. So with several tenants, one of `monthlyUsd` caps its own
+ * tenant's spend, and only the file sets the deployment's cap (NIC-2435). The prices are the
+ * file's too, a tenant's stored ones ignored: every tenant's spend counts toward that cap.
  */
 export function budgetsWithOverrides(
   file: Budgets,
   overrides: Readonly<Record<string, unknown>>,
-): Budgets {
-  const applied = applyRuntimeSettingsTo({ budgets: file }, overrides);
+  multiTenant: boolean,
+): ResolvedBudgets {
+  const applied = applyRuntimeSettingsTo(
+    { budgets: file },
+    Object.fromEntries(Object.entries(overrides).filter(([key]) => key.startsWith("budgets."))),
+    { cloud: multiTenant },
+  );
   if (!applied.success) throw new Error(`The runtime settings are invalid: ${applied.message}`);
-  return applied.config.budgets;
+  const { budgets } = applied.config;
+  if (!multiTenant) return { budgets, tenantBounds: { monthlyUsd: budgets.monthlyUsd } };
+  const overridden = overrides["budgets.monthlyUsd"] !== undefined;
+  return {
+    budgets: { ...budgets, monthlyUsd: file.monthlyUsd },
+    tenantBounds: overridden ? { ownMonthlyUsd: budgets.monthlyUsd } : {},
+  };
 }
 
 /** One batch the run would dispatch, in the order it's kept. */
@@ -315,6 +348,18 @@ export async function alertCaps(
   return capsFor(spend.budgets, tenant, repo);
 }
 
+/**
+ * What the other tenants spent this month (NIC-2435), for the deployment's monthly cap: with no
+ * such cap it's 0, unread, since it takes a query per tenant. Read it before the ledger's lock.
+ */
+export async function otherTenantsUsd(
+  store: Pick<SpendStore, "otherTenantsMonthUsd">,
+  caps: Pick<SpendCaps, "monthlyUsd">,
+  now: Date,
+): Promise<number> {
+  return caps.monthlyUsd === undefined ? 0 : store.otherTenantsMonthUsd(now);
+}
+
 /** Checks pre-call tenant daily & monthly review-unit caps when configured. */
 export function checkTenantReviewUnitsCap(
   caps: TenantBudgetCaps | undefined,
@@ -349,6 +394,8 @@ export function checkTenantReviewUnitsCap(
 export function planSpend(input: {
   caps: SpendPlanCaps;
   snapshot: SpendSnapshot;
+  /** `otherTenantsUsd`: only the deployment's monthly cap counts it. */
+  otherTenantsUsd: number;
   override: boolean;
   wanted: readonly PlannedBatch[];
   prices: Readonly<Record<Tier, TierPrice>>;
@@ -403,7 +450,7 @@ export function planSpend(input: {
   if (caps.monthlyUsd !== undefined) {
     headroom.push({
       cap: { kind: "monthly", limitUsd: caps.monthlyUsd, resetsAt: nextUtcMonth(now) },
-      left: caps.monthlyUsd - snapshot.monthUsd,
+      left: caps.monthlyUsd - snapshot.monthUsd - input.otherTenantsUsd,
     });
   }
   // The tightest cap decides; on a tie, the widest scope (it can't be lifted from a PR).
@@ -648,26 +695,38 @@ export function crossed(before: number, after: number, cap: number): number[] {
 }
 
 /**
- * After a run is settled: the `BudgetUsed` metric (percent of the deployment's monthly cap, in
- * CloudWatch's embedded metric format, which the Workflow stack alarms on at 50, 80 and 100),
- * and a log line for each monthly cap, the deployment's or the repository's (the lowest that
- * applies, `alertCaps`), that the run took past 50%, 80% or 100%. A tenant's monthly budget has
+ * After a run is settled: the `BudgetUsed` metric (percent of the deployment's monthly cap that
+ * all its tenants used, in CloudWatch's embedded metric format, which the Workflow stack alarms
+ * on at 50, 80 and 100), and a log line for each monthly cap, the deployment's or the
+ * repository's (the lowest that applies, `alertCaps`), that the run took past 50%, 80% or 100%. A tenant's monthly budget has
  * none: these reach whoever runs the deployment, and it's the tenant's own setting. No cost is
- * logged with anything secret: only totals, caps and the repo.
+ * logged with anything secret: only totals, caps and the repo. It never throws: the run is
+ * settled by now, so a failure is logged as the alerts' own (NIC-2436).
  */
 export async function spendAlerts(
-  spend: Pick<SpendStore, "monthTotals">,
+  spend: Pick<SpendStore, "monthTotals" | "otherTenantsMonthUsd">,
   settled: { repo: string; addedUsd: number },
   caps: Pick<SpendCaps, "monthlyUsd" | "repoMonthlyUsd">,
   now: Date,
   log: (message: string, fields?: Record<string, unknown>) => void,
 ): Promise<void> {
   if (caps.monthlyUsd === undefined && caps.repoMonthlyUsd === undefined) return;
-  const totals = await spend.monthTotals([settled.repo], now);
+  let totals: Awaited<ReturnType<SpendStore["monthTotals"]>>;
+  let deploymentUsd: number;
+  try {
+    totals = await spend.monthTotals([settled.repo], now);
+    deploymentUsd = totals.monthUsd + (await otherTenantsUsd(spend, caps, now));
+  } catch (error) {
+    log("spend alerts not checked: this month's totals unread", {
+      repo: settled.repo,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return;
+  }
   const repoUsd = totals.repos.get(settled.repo.toLowerCase()) ?? 0;
   const checks: { scope: string; total: number; cap: number }[] = [];
   if (caps.monthlyUsd !== undefined) {
-    checks.push({ scope: "deployment", total: totals.monthUsd, cap: caps.monthlyUsd });
+    checks.push({ scope: "deployment", total: deploymentUsd, cap: caps.monthlyUsd });
     log("spend", {
       _aws: {
         Timestamp: now.getTime(),
@@ -679,7 +738,7 @@ export async function spendAlerts(
           },
         ],
       },
-      BudgetUsed: caps.monthlyUsd > 0 ? (100 * totals.monthUsd) / caps.monthlyUsd : 100,
+      BudgetUsed: caps.monthlyUsd > 0 ? (100 * deploymentUsd) / caps.monthlyUsd : 100,
     });
   }
   if (caps.repoMonthlyUsd !== undefined) {
@@ -770,12 +829,13 @@ export async function reserveSpend(
 ): Promise<SpendDecision> {
   if (input.wanted.length === 0) return RUN_ALL;
   const prices = tierPrices(spend.budgets);
+  const others = await otherTenantsUsd(spend.store, input.caps, input.now);
   const { decision } = await spend.store.reserve(
     run.runId,
     { repo: run.repo, prNumber: run.prNumber },
     input.now,
     (snapshot) => {
-      const plan = planSpend({ ...input, snapshot, prices });
+      const plan = planSpend({ ...input, snapshot, otherTenantsUsd: others, prices });
       return {
         costUsd: plan.reserveUsd,
         batches: plan.keep.size,
@@ -884,20 +944,31 @@ function reviewBatches(
   return new Set((jobs as ({ index?: unknown } | null)[]).map((job) => job?.index));
 }
 
+/** The repository's own caps the run was planned with. Read as stored: malformed counts as none. */
+function recordedRepoBudgets(
+  manifest: Record<string, unknown> | undefined,
+): RepoConfig["budgets"] | undefined {
+  const review = manifest?.review as { config?: { budgets?: unknown } | null } | null | undefined;
+  return repoBudgetsSchema.safeParse(review?.config?.budgets).data;
+}
+
 /**
  * Settles reservations the post step never did (NIC-1079): runs a newer push stopped, and runs
  * that failed after their batches ran. Each is priced from its batches' outputs as post would,
  * with a batch that left no output kept at the run's estimate, so the ledger comes to what was
  * spent. A batch prepare left out after reserving it (`leftOutBatches`) never ran: it's nothing.
  * Until then a reservation counts at its estimate. The review batches' share is settled apart, as
- * post does (`settledCost`), unless the manifest can't say which they were. Runs from the
- * reconciler; a failure is logged, never thrown, and the rest wait for the next run. Returns how
- * many it settled.
+ * post does (`settledCost`), unless the manifest can't say which they were. A run it settles
+ * raises the alerts post would have (`spendAlerts`, NIC-2436), unless its cost is an earlier
+ * month's, which this month's totals don't count. Runs from the reconciler; a failure is logged,
+ * never thrown, and the rest wait for the next run. Returns how many it settled.
  */
 export async function settleStaleSpend(
   spend: {
-    store: Pick<SpendStore, "unsettled" | "settle">;
+    store: Pick<SpendStore, "unsettled" | "settle" | "monthTotals" | "otherTenantsMonthUsd">;
     budgets: Budgets;
+    /** The tenant's budgets, for the alerts' caps (`alertCaps`). */
+    tenantBudgets?: () => Promise<TenantBudgetCaps>;
     /** Where a batch's shared attempts start (`firstSharedFor`); left out, 1. */
     firstShared?: number;
   },
@@ -947,7 +1018,12 @@ export async function settleStaleSpend(
           // With nothing the deployment paid for, no review batch was its own either.
           if (reviews !== undefined || ours.length === 0) review = cost.review;
         }
-        await spend.store.settle(run.runId, costUsd, review);
+        const caps = await alertCaps(
+          spend,
+          (message, fields) => log(message, { runId: run.runId, ...fields }),
+          recordedRepoBudgets(manifest),
+        );
+        const row = await spend.store.settle(run.runId, costUsd, review);
         settled += 1;
         log("spend settled without a post", {
           runId: run.runId,
@@ -955,6 +1031,9 @@ export async function settleStaleSpend(
           estimateUsd: Number(run.costUsd.toFixed(4)),
           ...(personal === 0 ? {} : { paidByAuthor: personal }),
         });
+        if (row !== undefined && !row.wasSettled && row.month === now.toISOString().slice(0, 7)) {
+          await spendAlerts(spend.store, { repo: row.repo, addedUsd: costUsd }, caps, now, log);
+        }
       } catch (error) {
         log("stale spend not settled", {
           runId: run.runId,

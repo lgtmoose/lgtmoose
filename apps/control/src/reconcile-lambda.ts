@@ -32,6 +32,7 @@ import {
 import {
   DEFAULT_TENANT_ID,
   STALE_RESERVATION_MS,
+  getTenantBudgetConfig,
   listActiveInstallationTenants,
   listTenantRepositories,
   postgresSpend,
@@ -62,7 +63,14 @@ import { drizzleReconcileStore, githubReconcile, sqsReconcileQueue } from "./rec
 import { kmsPutEncryption, s3ArtifactStore } from "./s3-store.js";
 import { runTenantRetentionSweep } from "./retention-sweep.js";
 import { RUNTIME_READS, readRuntimeFile, runtimeWithOverrides } from "./runtime-settings.js";
-import { settleStaleSpend, type SpendStore } from "./spend.js";
+import {
+  budgetsWithOverrides,
+  readBudgets,
+  settleStaleSpend,
+  type ResolvedBudgets,
+  type SpendStore,
+  type TenantBudgetCaps,
+} from "./spend.js";
 
 /**
  * The reconciler Lambda, run on a schedule (EventBridge Scheduler). It runs in the VPC with the
@@ -86,7 +94,12 @@ type LambdaDeps = ReconcileDeps & {
    * The spend ledger and the batch outputs (read-only), to settle runs post never reached
    * (NIC-1079). Without a bucket, such runs settle at their estimate.
    */
-  spend: { store: SpendStore; budgets: RuntimeConfig["budgets"]; firstShared: number };
+  spend: {
+    store: SpendStore;
+    budgets: RuntimeConfig["budgets"];
+    firstShared: number;
+    tenantBudgets: () => Promise<TenantBudgetCaps>;
+  };
   runOutputs: { getText(key: string): Promise<string | undefined> };
   /** Findings declined from the CLI or the dashboard, for outcome learning (NIC-1140). */
   answers: AnswerLearningDeps;
@@ -100,7 +113,12 @@ interface LambdaParts {
   multiTenant: boolean;
   github: ReconcileGitHub;
   dsarPorts: DsarPurgePorts;
-  deps(runtime: RuntimeConfig, tenantId?: string, githubOverride?: ReconcileGitHub): LambdaDeps;
+  deps(
+    runtime: RuntimeConfig,
+    budgets: ResolvedBudgets,
+    tenantId?: string,
+    githubOverride?: ReconcileGitHub,
+  ): LambdaDeps;
 }
 
 let deps: Promise<LambdaParts> | undefined;
@@ -184,6 +202,7 @@ function reconcileDeps(): Promise<LambdaParts> {
     const sfn = new SFNClient({});
     const forRuntime = (
       runtime: RuntimeConfig,
+      { budgets, tenantBounds }: ResolvedBudgets,
       tenantId: string = DEFAULT_TENANT_ID,
       githubOverride?: ReconcileGitHub,
     ): LambdaDeps => {
@@ -281,7 +300,8 @@ function reconcileDeps(): Promise<LambdaParts> {
         ...(bootstraps === undefined ? {} : { bootstraps }),
         spend: {
           store: postgresSpend(db, tenantId),
-          budgets: runtime.budgets,
+          budgets,
+          tenantBudgets: () => getTenantBudgetConfig(db, tenantId, tenantBounds),
           firstShared: firstSharedFor(
             readChainConfig(process.env[PERSONAL_PROVIDERS_ENV], {
               cloud: env.multiTenant === true,
@@ -458,10 +478,14 @@ export async function reconcileMultiTenant(deps: {
 export async function handler(): Promise<ReconcileCounts> {
   const parts = await reconcileDeps();
   const runtimeFile = readRuntimeFile(process.env, RUNTIME_READS.reconcile);
+  const budgets = readBudgets(process.env);
   if (!parts.multiTenant) {
     // Runtime settings (NIC-1408): read as each run starts, so a change applies to the next.
-    const runtime = runtimeWithOverrides(runtimeFile, await readSettingOverrides(parts.db));
-    const counts = await runReconcilePass(parts.deps(runtime));
+    const overrides = await readSettingOverrides(parts.db);
+    const runtime = runtimeWithOverrides(runtimeFile, overrides);
+    const counts = await runReconcilePass(
+      parts.deps(runtime, budgetsWithOverrides(budgets, overrides, false)),
+    );
     process.stdout.write(`${metricsLine(counts, new Date())}\n`);
     return counts;
   }
@@ -485,11 +509,12 @@ export async function handler(): Promise<ReconcileCounts> {
           };
         },
       };
-      const tenantRuntime = runtimeWithOverrides(
-        runtimeFile,
-        await readSettingOverrides(parts.db, tenant.tenantId),
+      const overrides = await readSettingOverrides(parts.db, tenant.tenantId);
+      const tenantRuntime = runtimeWithOverrides(runtimeFile, overrides);
+      const tenantBudgets = budgetsWithOverrides(budgets, overrides, true);
+      return runReconcilePass(
+        parts.deps(tenantRuntime, tenantBudgets, tenant.tenantId, tenantGithub),
       );
-      return runReconcilePass(parts.deps(tenantRuntime, tenant.tenantId, tenantGithub));
     },
     log,
   });

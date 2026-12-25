@@ -46,7 +46,7 @@ import {
   withTenant,
   type Database,
 } from "@lgtmoose/db";
-import { budgetsSchema, isCloudModeEnv, type Budgets, type RuntimeConfig } from "@lgtmoose/config";
+import { budgetsSchema, isCloudModeEnv, type RuntimeConfig } from "@lgtmoose/config";
 import { cloneAtSha, githubCloneUrl } from "@lgtmoose/git";
 import { githubPullReader } from "@lgtmoose/pipeline";
 import { graphQlThreadReader, resolveReviewThread } from "./threads.js";
@@ -98,6 +98,7 @@ import { readTenantTicketSecret, resolveRunTicketSettings } from "./ticket-crede
 import { embedderFor, learningsRetriever } from "./learnings.js";
 import { buildOverageMeterEvent, emfOverageMeterReporter } from "./overage-meter.js";
 import type { ControlDeps, FindingStore, RunRecord, RunStore, TaskTokens } from "./ports.js";
+import { budgetsWithOverrides, type ResolvedBudgets } from "./spend.js";
 import { collaboratorPermission, orgRole } from "./github-access.js";
 import { outcomeLearner } from "./outcome-learning-aws.js";
 import { assumeTenantRole, s3ArtifactStore } from "./s3-store.js";
@@ -1849,7 +1850,11 @@ export async function awsControlDeps(
         ? {}
         : { bootstrapMaxCostUsd: options.bootstrapMaxCostUsd }),
       repeatThreshold: runtime.learnings.repeatThreshold,
-      budgets: runtime.budgets,
+      budgets: budgetsWithOverrides(
+        budgetsSchema.parse(options.runtimeFile.budgets ?? {}),
+        overrides,
+        cloud,
+      ),
       // Check runs that name the handle, and a bootstrap's handles (NIC-1470: a runtime setting).
       commandAliases: runtime.commandAliases,
       ...(options.firstShared === undefined ? {} : { firstShared: options.firstShared }),
@@ -1931,8 +1936,11 @@ export interface ControlParts {
   bootstrapMaxCostUsd?: number;
   /** `learnings.repeatThreshold` (NIC-1081); left out, the default. */
   repeatThreshold?: number;
-  /** The deploy config's `budgets` (NIC-1079); left out, no caps, but spend is still recorded. */
-  budgets?: Budgets;
+  /**
+   * The deploy config's `budgets` with their overrides (NIC-1079, NIC-1408); left out, no caps,
+   * but spend is still recorded.
+   */
+  budgets?: ResolvedBudgets;
   /** `commandAliases` (NIC-1119): a check run names the first when the App's slug can't be read. */
   commandAliases?: readonly string[];
   /** Where a batch's shared attempts start (`firstSharedFor`). Left out, 1. */
@@ -2060,6 +2068,7 @@ export function controlDepsFor(parts: ControlParts): ControlDeps {
                 appId: app.appId,
                 // Its bot is `<slug>[bot]`: how its own reviews are told from others'.
                 appSlug: slug,
+                log,
               }),
       };
     },
@@ -2165,12 +2174,9 @@ export function controlDepsFor(parts: ControlParts): ControlDeps {
     },
     spend: {
       store: postgresSpend(db as unknown as Parameters<typeof postgresSpend>[0], tenantId),
-      budgets: parts.budgets ?? budgetsSchema.parse({}),
+      budgets: parts.budgets?.budgets ?? budgetsSchema.parse({}),
       ...(parts.firstShared === undefined ? {} : { firstShared: parts.firstShared }),
-      tenantBudgets: () =>
-        getTenantBudgetConfig(db, tenantId, {
-          monthlyUsd: (parts.budgets ?? budgetsSchema.parse({})).monthlyUsd,
-        }),
+      tenantBudgets: () => getTenantBudgetConfig(db, tenantId, parts.budgets?.tenantBounds),
       tenantUsage: async (at) => {
         const pgDb = db as unknown as Database;
         const [ledger, rollups] = await Promise.all([

@@ -12,8 +12,10 @@ import {
   type RuntimeConfig,
 } from "@lgtmoose/config";
 import {
+  DEFAULT_TENANT_ID,
   ensureDashboardRole,
   ensureGatewayRole,
+  getTenantBudgetConfig,
   PostgresQueue,
   postgresArtifactStore,
   postgresExecutions,
@@ -65,7 +67,7 @@ import {
   sectionsOf,
   ticketsWith,
 } from "../runtime-settings.js";
-import { settleStaleSpend } from "../spend.js";
+import { budgetsWithOverrides, settleStaleSpend } from "../spend.js";
 import { firstSharedFor } from "../env.js";
 import { drizzleReplyStore } from "../replies-aws.js";
 import { ticketSourceFor } from "../tickets.js";
@@ -181,6 +183,8 @@ async function main(): Promise<void> {
   const source = composeRuntimeSource(config);
   const runtime = async (reads: readonly string[]) =>
     runtimeWithOverrides(sectionsOf(source, reads), await readSettingOverrides(db));
+  // The compose runner has one tenant, so an override caps the deployment.
+  const budgetsOf = (values: RuntimeConfig) => budgetsWithOverrides(values.budgets, {}, false);
   const controlFor = (values: RuntimeConfig) => {
     const tickets = ticketSourceFor(ticketsWith(settings.tickets, values), secret);
     return {
@@ -196,7 +200,7 @@ async function main(): Promise<void> {
         maxPendingLearnings: values.learnings.maxPendingPerAuthor,
         bootstrapMaxCostUsd: config.learnings.bootstrapMaxCostUsd,
         repeatThreshold: values.learnings.repeatThreshold,
-        budgets: values.budgets,
+        budgets: budgetsOf(values),
         commandAliases: values.commandAliases,
         firstShared: firstSharedFor(config),
         providers: values.providers,
@@ -443,8 +447,14 @@ async function main(): Promise<void> {
     }
     // Spend caps (NIC-1079): settle runs post never reached, from their batches' outputs.
     try {
+      const { budgets, tenantBounds } = budgetsOf(values);
       await settleStaleSpend(
-        { store: postgresSpend(db), budgets: values.budgets, firstShared: firstSharedFor(config) },
+        {
+          store: postgresSpend(db),
+          budgets,
+          tenantBudgets: () => getTenantBudgetConfig(db, DEFAULT_TENANT_ID, tenantBounds),
+          firstShared: firstSharedFor(config),
+        },
         store,
         new Date(),
         log,

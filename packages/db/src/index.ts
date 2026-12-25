@@ -87,6 +87,7 @@ export {
   type InstallationRepositoryInput,
   type SyncInstallationRepositoriesInput,
   type SyncInstallationRepositoriesResult,
+  type TenantBudgetBounds,
   type TenantBudgetCaps,
   type TenantBudgetConfig,
   type TenantGateDecision,

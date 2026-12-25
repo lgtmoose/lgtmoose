@@ -97,7 +97,7 @@ export async function handler(event: unknown = {}): Promise<RefreshQueueCounts> 
     executions: parts.executions,
     storeForTenant: (tenantId: string) => drizzleDispatchStore(parts.db, undefined, tenantId),
     posterForInstallation: async (installationId, signal) =>
-      new GitHubPoster(clientFor(installationId, signal), { appId: parts.app.appId }),
+      new GitHubPoster(clientFor(installationId, signal), { appId: parts.app.appId, log }),
     readerForInstallation: async (installationId, signal) => {
       const github = clientFor(installationId, signal);
       return githubPullReader((path) => github.request("GET", path));
