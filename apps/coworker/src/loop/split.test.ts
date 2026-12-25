@@ -1,8 +1,15 @@
 import { describe, expect, it } from "vitest";
 
-import { MAX_REPLY_CHARS, splitReply } from "./index.js";
+import { MAX_REPLY_CHARS, splitReply, whole } from "./index.js";
 
 describe("splitReply", () => {
+  it("never cuts an emoji in two (NIC-2411)", () => {
+    const text = `${"a".repeat(9)}\u{1F600}${"b".repeat(9)}`;
+    const parts = splitReply(text, 10);
+    expect(parts).toEqual(["a".repeat(9), `\u{1F600}${"b".repeat(8)}`, "b"]);
+    expect(splitReply("\u{1F600}\u{1F600}", 2)).toEqual(["\u{1F600}", "\u{1F600}"]);
+  });
+
   it("leaves a short reply whole", () => {
     expect(splitReply("  Hello there.  ")).toEqual(["Hello there."]);
     expect(splitReply("")).toEqual([]);
@@ -92,5 +99,30 @@ describe("splitReply", () => {
 
   it("refuses a limit below one", () => {
     expect(() => splitReply("a", 0)).toThrow(RangeError);
+  });
+});
+
+describe("whole", () => {
+  it("drops a link that is still being written", () => {
+    for (const open of [
+      "<",
+      "<htt",
+      "<https://x.io/a?t=1",
+      "<https://x.io/a|two\nwords",
+      "<https://x.io/a|Map<string, Or",
+      "<mailto:a@x.io|Ana",
+    ]) {
+      expect(whole(`See ${open}`)).toBe("See ");
+    }
+  });
+
+  it("keeps text after code that only looks like the start of a link (NIC-2411)", () => {
+    for (const text of [
+      "while lo<hi:\n  step()\n\nDone.",
+      "a<b ? c : d",
+      "See <https://x.io|One>.",
+    ]) {
+      expect(whole(text)).toBe(text);
+    }
   });
 });

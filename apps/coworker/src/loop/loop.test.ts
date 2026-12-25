@@ -530,6 +530,18 @@ describe("runTurn", () => {
     expect(outcome.status).toEqual({ kind: "done" });
   });
 
+  it("drops a half-written link from a reply cut at max_tokens (NIC-2411)", async () => {
+    const { model } = scripted([
+      message(
+        [{ type: "text", text: "- One\n- <https://x.io/2?token=abc|Tw", citations: null }],
+        "max_tokens",
+      ),
+    ]);
+    const outcome = await runTurn(turn({ model, gateway: gateway().gw }));
+    expect(outcome.status).toEqual({ kind: "capped", cap: "reply-length" });
+    expect(outcome.text).toBe("- One\n-");
+  });
+
   it("runs no tools when the reply was cut at max_tokens", async () => {
     const { model } = scripted([
       message(

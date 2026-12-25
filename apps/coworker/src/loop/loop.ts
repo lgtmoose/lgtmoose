@@ -241,7 +241,8 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
     usage.add(response.usage);
     unansweredUsd = 0;
     messages.push({ role: "assistant", content: response.content });
-    const text = textOf(response);
+    const cut = response.stop_reason === "max_tokens";
+    const text = cut ? whole(textOf(response)).trimEnd() : textOf(response);
     if (text.length > 0) texts.push(text);
 
     switch (response.stop_reason) {
