@@ -3,6 +3,7 @@ export {
   WAITING_TEXT,
   countsAsReply,
   pauseRefusedRoutine,
+  workerNames,
   type ComposedWorker,
   type ComposeOverrides,
   type WorkerSettings,

@@ -22,13 +22,18 @@ export const NAME_TIMEOUT_MS = 2_000;
 const NOT_SHOWN = new Set(["channel_not_found", "user_not_found", "user_not_visible"]);
 
 /**
- * Reads people's and public channels' names for the admin page (NIC-2221) with `users.info` and
- * `conversations.info`. A private channel or a group DM gets no name: its name can say what it is
- * about, and the page doesn't know whether the admin may see it.
+ * Reads people's and public channels' names, for the admin page (NIC-2221) and for the people in a
+ * thread (NIC-2381), with `users.info` and `conversations.info`. A private channel or a group DM
+ * gets no name: its name can say what it is about, and the page doesn't know whether the admin may
+ * see it.
  */
-export function createSlackNames(call: SlackCall, now: () => number = Date.now): SlackNames {
+export function createSlackNames(
+  call: SlackCall,
+  now: () => number = Date.now,
+  peoplePerMinute = PEOPLE_PER_MINUTE,
+): SlackNames {
   const kept = new Map<string, Lookup>();
-  const people = perMinute(PEOPLE_PER_MINUTE, now);
+  const people = perMinute(peoplePerMinute, now);
   const channels = perMinute(CHANNELS_PER_MINUTE, now);
 
   const lookUp = (id: string): Lookup => {
@@ -38,7 +43,7 @@ export function createSlackNames(call: SlackCall, now: () => number = Date.now):
         if (error instanceof SlackApiError && NOT_SHOWN.has(error.code)) return undefined;
         lookup.until = now() + NAME_RETRY_MS;
         console.warn(
-          "coworker: couldn't read a name from Slack for the admin page",
+          "coworker: couldn't read a name from Slack",
           error instanceof SlackApiError ? error.code : "failed",
         );
         return undefined;
@@ -76,7 +81,7 @@ interface Lookup {
 }
 
 /** Whether one more may start, for at most `limit` in any minute. */
-export function perMinute(limit: number, now: () => number): () => boolean {
+function perMinute(limit: number, now: () => number): () => boolean {
   let started: number[] = [];
   return () => {
     started = started.filter((at) => at > now() - 60_000);

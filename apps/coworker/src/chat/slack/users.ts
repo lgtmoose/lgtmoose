@@ -3,7 +3,7 @@ import type { Asker } from "../admission.js";
 import type { ChatAccount, WorkspaceRef } from "../../contracts/index.js";
 import type { ChatProfile } from "../../identity/index.js";
 import { slackChannel } from "./channels.js";
-import { displayName, perMinute, type NamedUser } from "./names.js";
+import { displayName, type NamedUser } from "./names.js";
 import { SlackApiError, type SlackCall } from "./web.js";
 
 /** The parts of Slack's `users.info` user that the coworker reads. */
@@ -29,8 +29,6 @@ export interface SlackUsersOptions {
   /** How long a user read from Slack is reused, so one turn doesn't read the same user twice. */
   readonly maxAgeMs: number;
   readonly now?: () => number;
-  /** Whether `names` may read one more user. One that outlives this object counts across several. */
-  readonly mayReadName?: () => boolean;
 }
 
 export interface SlackUsers {
@@ -52,18 +50,8 @@ export interface SlackDirectory extends SlackUsers {
    * who may read less. So who asked is always read with `get`.
    */
   readonly members: SlackUsers;
-  /**
-   * The same for a name an answer can do without: undefined, too, once `MAX_NAME_READS` were asked
-   * of Slack in the last minute, so the checks can still ask it (NIC-2381).
-   */
-  readonly names: SlackUsers;
 }
 
-/**
- * How many users a minute `names` reads with `users.info`. Each worker process counts its own, and
- * up to four may answer at once, so this keeps them all to a small part of what Slack allows.
- */
-export const MAX_NAME_READS = 5;
 /** Up to this many users are read one at a time with `users.info`, without the bulk list. */
 export const MAX_SINGLE_READS = 50;
 /**
@@ -136,16 +124,13 @@ export function createSlackUsers(call: SlackCall, options: SlackUsersOptions): S
     });
     return user;
   };
-  const known = (userId: string) => {
-    const entry = listed.get(userId);
-    return entry !== undefined && isFresh(entry.at) ? Promise.resolve(entry.user) : fresh(userId);
-  };
-  const mayReadName = options.mayReadName ?? perMinute(MAX_NAME_READS, now);
   return {
     get,
-    members: { get: (userId) => known(userId) ?? get(userId) },
-    names: {
-      get: (userId) => known(userId) ?? (mayReadName() ? get(userId) : Promise.resolve(undefined)),
+    members: {
+      get: (userId) => {
+        const entry = listed.get(userId);
+        return entry !== undefined && isFresh(entry.at) ? Promise.resolve(entry.user) : get(userId);
+      },
     },
 
     async prefetch(userIds) {

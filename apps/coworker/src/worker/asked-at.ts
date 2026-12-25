@@ -1,4 +1,5 @@
 import { isTimeZone, localTime } from "../routines/index.js";
+import type { SlackNames } from "../chat/slack/index.js";
 import type { ThreadReader } from "../turn/index.js";
 
 type TurnJob = Parameters<ThreadReader["read"]>[0];
@@ -58,15 +59,14 @@ function quoted(name: string | undefined): string {
 export interface ThreadPeople {
   /** The coworker's own bot user, which every mention of it holds. */
   readonly botUserId: string;
-  /** The name Slack shows for a user. */
-  readonly nameOf: (userId: string) => Promise<string | undefined>;
+  readonly names: SlackNames;
 }
 
 /** ` <@U2> is "Ben".` for each person the messages mention or quote, but the asker (NIC-2381). */
 async function others(
   messages: Awaited<ReturnType<ThreadReader["read"]>>,
   asker: string,
-  { botUserId, nameOf }: ThreadPeople,
+  { botUserId, names }: ThreadPeople,
 ): Promise<string> {
   const ids = messages.flatMap(({ content }) =>
     typeof content === "string" ? Array.from(content.matchAll(MENTION), ([, id = ""]) => id) : [],
@@ -74,12 +74,11 @@ async function others(
   const latest = [...new Set(ids.toReversed())]
     .filter((id) => id !== asker && id !== botUserId)
     .slice(0, MAX_NAMED);
-  const named = await Promise.all(
-    latest.map(async (id) => {
-      const name = quoted(await nameOf(id).catch(() => undefined));
-      return name === "" ? "" : ` <@${id}> is ${name}.`;
-    }),
-  );
+  const known = await names(latest);
+  const named = latest.map((id) => {
+    const name = quoted(known.get(id));
+    return name === "" ? "" : ` <@${id}> is ${name}.`;
+  });
   return named.join("");
 }
 

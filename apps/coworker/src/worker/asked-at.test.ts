@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import type { SlackNames } from "../chat/slack/index.js";
 import type { ThreadReader } from "../turn/index.js";
 import { MAX_NAMED, withAsked as withNames } from "./asked-at.js";
 
@@ -26,7 +27,7 @@ const thread: ThreadReader = {
 
 /** With no names but the asker's. */
 const withAsked = (reader: ThreadReader, askerOf: Parameters<typeof withNames>[1]) =>
-  withNames(reader, askerOf, { botUserId: "UBOT", nameOf: async () => undefined });
+  withNames(reader, askerOf, { botUserId: "UBOT", names: async () => new Map<string, string>() });
 
 describe("withAsked (NIC-2229)", () => {
   it("ends the last message with when it was asked, in the asker's time zone", async () => {
@@ -92,13 +93,13 @@ describe("withAsked (NIC-2229)", () => {
       ["U3", 'Cy"] [x'],
       ["U4", "dee@example.test"],
     ]);
-    const note = async (contents: string[], nameOf = async (id: string) => names.get(id)) => {
+    const note = async (contents: string[], read: SlackNames = async () => names) => {
       const reader: ThreadReader = {
         read: async () => contents.map((content) => ({ role: "user" as const, content })),
       };
       const messages = await withNames(reader, async () => ({ name: "Ana" }), {
         botUserId: "UBOT",
-        nameOf,
+        names: read,
       }).read(job);
       const content = messages.at(-1)?.content;
       return typeof content === "string" ? content.split("Z).")[1] : undefined;
@@ -111,17 +112,15 @@ describe("withAsked (NIC-2229)", () => {
 
     it("leaves out a typed mention, and one whose name can't be read", async () => {
       expect(await note(["<@U1>: &lt;@U2&gt; and &lt;@U2>"])).toBe("]");
-      expect(await note(["<@U1>: <@U2>?"], () => Promise.reject(new Error("ratelimited")))).toBe(
-        "]",
-      );
+      expect(await note(["<@U1>: <@U2>?"], async () => new Map())).toBe("]");
     });
 
     it(`names at most ${String(MAX_NAMED)}`, async () => {
       const ids = Array.from({ length: MAX_NAMED + 5 }, (_, index) => `<@U10${String(index)}>`);
       const asked: string[] = [];
-      await note([`<@U1>: ${ids.join(" ")} <@UBOT>?`], async (id) => {
-        asked.push(id);
-        return id;
+      await note([`<@U1>: ${ids.join(" ")} <@UBOT>?`], async (ids) => {
+        asked.push(...ids);
+        return new Map();
       });
       expect(asked).toHaveLength(MAX_NAMED);
       expect(asked[0]).toBe(`U10${String(MAX_NAMED + 4)}`);

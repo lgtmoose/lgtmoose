@@ -8,11 +8,10 @@ import {
   createApprovalCardSender,
   createLeftoverFinder,
   createSlackCall,
+  createSlackNames,
   createSlackPoster,
   createSlackThreadReader,
   createSlackUsers,
-  MAX_NAME_READS,
-  perMinute,
   createThreadOutcomePoster,
   slackAsker,
   slackHome,
@@ -20,7 +19,9 @@ import {
   slackChannel,
   slackMembers,
   slackProfile,
+  NAME_TIMEOUT_MS,
   type SlackCall,
+  type SlackNames,
 } from "../chat/slack/index.js";
 import {
   createAuditLog,
@@ -164,10 +165,25 @@ export interface WorkerSettings {
 /** Test seams: the parts that would reach Slack or the model provider, and where metrics go. */
 export interface ComposeOverrides {
   readonly slackCall?: SlackCall;
+  /** `workerNames` made once for the process, so its limit and the names it keeps outlive a wake-up. */
+  readonly names?: SlackNames;
   readonly modelClient?: MessagesClient;
   /** Where each answered turn's reply time and length go (NIC-1669). None without it. */
   readonly metrics?: MetricSink;
   readonly now?: () => number;
+}
+
+/**
+ * How many people's names one worker process reads in a minute. Up to four may answer at once, so
+ * this keeps them all to a small part of the `users.info` calls the access checks use too.
+ */
+const NAMES_PER_MINUTE = 5;
+
+/** Reads the names of the people in a thread (NIC-2381). */
+export function workerNames(settings: WorkerSettings, slackCall?: SlackCall): SlackNames {
+  const call =
+    slackCall ?? createSlackCall({ token: settings.slack.botToken, timeoutMs: NAME_TIMEOUT_MS });
+  return createSlackNames(call, Date.now, NAMES_PER_MINUTE);
 }
 
 /** What a worker wake-up uses: the queue and how to run one turn. */
@@ -196,9 +212,6 @@ export interface ComposedWorker {
     finishMs?: () => number,
   ) => Promise<number>;
 }
-
-/** Kept across the wake-ups of one process, each of which composes its own worker (NIC-2381). */
-const mayReadName = perMinute(MAX_NAME_READS, Date.now);
 
 /**
  * Builds the worker's turn from its settings (NIC-1419, NIC-1423): Slack for the asker, the thread,
@@ -239,10 +252,7 @@ export function composeWorker(
   const call =
     overrides.slackCall ??
     createSlackCall({ token: settings.slack.botToken, timeoutMs: settings.slack.timeoutMs });
-  const users = createSlackUsers(call, {
-    maxAgeMs: settings.slack.usersMaxAgeMs,
-    mayReadName,
-  });
+  const users = createSlackUsers(call, { maxAgeMs: settings.slack.usersMaxAgeMs });
   const readChannel = slackChannel(call);
   const channelPauses = createChannelPauses(pool);
   // The channel as Slack shows it now, whether the coworker is paused there (one made public after
@@ -348,7 +358,7 @@ export function composeWorker(
       },
       {
         botUserId: settings.slack.botUserId,
-        nameOf: async (userId) => (await users.names.get(userId))?.name,
+        names: overrides.names ?? workerNames(settings, overrides.slackCall),
       },
     );
   const turnDeps: TurnDeps = {
