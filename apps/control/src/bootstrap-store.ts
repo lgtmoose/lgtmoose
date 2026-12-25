@@ -70,8 +70,11 @@ export interface BootstrapStore {
   finish(id: string, result: { proposed: number; costUsd: number }): Promise<void>;
   /** Fails a requested or running bootstrap. */
   fail(id: string, error: string): Promise<void>;
-  /** Fails the running bootstrap of an execution, if it is one (the workflow's failure path). */
-  failByExecution(executionArn: string, error: string): Promise<boolean>;
+  /**
+   * Fails the running bootstrap of an execution, if it is one (the workflow's failure path), and
+   * returns its ID.
+   */
+  failByExecution(executionArn: string, error: string): Promise<string | undefined>;
   /** Fails bootstraps running since before `before`: their execution was lost. */
   failStale(before: Date): Promise<number>;
   /** Records a learning the bootstrap proposed, with its sources. */
@@ -278,7 +281,7 @@ export function drizzleBootstrapStore(
             ),
           )
           .returning({ id: learningBootstraps.id });
-        return rows.length > 0;
+        return rows[0]?.id;
       });
     },
     async failStale(before) {

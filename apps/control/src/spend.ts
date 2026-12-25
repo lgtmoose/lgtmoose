@@ -1007,6 +1007,9 @@ function leftOutBatches(manifest: Record<string, unknown> | undefined): Readonly
   return new Set<unknown>(Array.isArray(indices) ? indices : []);
 }
 
+/** What `runKeys().batchNeverStarted` holds (NIC-2469). */
+export const NEVER_STARTED = JSON.stringify({ version: 1, neverStarted: true });
+
 /**
  * The run's review batches (`RunManifest.review.jobs`). Read as stored: undefined when the
  * manifest is missing or malformed, and nothing says which batches were the review's.
@@ -1031,7 +1034,8 @@ function recordedRepoBudgets(
  * Settles reservations the post step never did (NIC-1079): runs a newer push stopped, and runs
  * that failed after their batches ran. Each is priced from its batches' outputs as post would,
  * with a batch that left no output kept at the run's estimate, so the ledger comes to what was
- * spent. A batch prepare left out after reserving it (`leftOutBatches`) never ran: it's nothing.
+ * spent. A batch prepare left out after reserving it (`leftOutBatches`), or the fail step recorded
+ * as never started (`runKeys().batchNeverStarted`), never ran: it's nothing.
  * Until then a reservation counts at its estimate. The review batches' share is settled apart, as
  * post does (`settledCost`), unless the manifest can't say which they were. A run it settles
  * raises the alerts post would have (`spendAlerts`, NIC-2436), unless its cost is an earlier
@@ -1064,7 +1068,14 @@ export async function settleStaleSpend(
         const authorOnly = authorOnlyBatches(manifest);
         const leftOut = leftOutBatches(manifest);
         const dispatched = run.dispatched.filter((batch) => !leftOut.has(batch.index));
+        let neverStarted = 0;
         for (const batch of dispatched) {
+          // Only the exact record our own code writes: missing or damaged, the batch counts.
+          const record = runKeys(run.runId).batchNeverStarted(batch.index);
+          if ((await artifacts.getText(record)) === NEVER_STARTED) {
+            neverStarted += 1;
+            continue;
+          }
           const attempts = await readAttempts(
             (key) => artifacts.getText(key),
             run.runId,
@@ -1074,7 +1085,7 @@ export async function settleStaleSpend(
           if (paidByPerson(attempts, authorOnly.has(batch.index))) continue;
           ours.push({ ...batch, ...attemptSpend(attempts) });
         }
-        const personal = dispatched.length - ours.length;
+        const personal = dispatched.length - ours.length - neverStarted;
         const reviews = reviewBatches(manifest);
         let { costUsd } = run;
         let review: { costUsd: number; batches: number } | undefined;
@@ -1091,6 +1102,8 @@ export async function settleStaleSpend(
           ({ costUsd, ownKeyUsd } = cost);
           // With every batch on a person's plan, no review batch counts either.
           if (reviews !== undefined || ours.length === 0) review = cost.review;
+          // Nothing says which are the review's: all count for the average, but not these.
+          else if (neverStarted > 0) review = { costUsd, batches: ours.length };
         }
         const caps = await alertCaps(
           spend,

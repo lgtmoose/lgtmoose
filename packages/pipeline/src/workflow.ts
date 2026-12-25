@@ -46,6 +46,8 @@ import { tenantKeyPrefix } from "./tenant-keys.js";
  *   (`BatchAttempt`)
  * - `runs/<id>/batches/<n>/waited-on-author.json`: the batch ended on its author's credentials,
  *   every one limited or unusable, without a review (`recordWaitedOnAuthor`)
+ * - `runs/<id>/batches/<n>/attempts/never-started.json`: the batch never started, in a run that
+ *   stopped on an organization's own paused key
  */
 export const RUN_PREFIX = "runs/";
 
@@ -127,6 +129,13 @@ export function runKeys(runId: string, tenantId?: string) {
       }
       return `${batch(index)}attempts/${position}.json`;
     },
+    /**
+     * Written when a batch never started because its run stopped on an organization's own paused
+     * key (NIC-2469), by the control task's fail step once the workflow has stopped: it costs
+     * nothing. Without it, a batch with no output counts at its estimate. It's with the attempts
+     * because the reconciler, which settles such a run, may read only those and the output.
+     */
+    batchNeverStarted: (index: number) => `${batch(index)}attempts/never-started.json`,
     /**
      * Written when a batch that runs on its PR author's credentials only (`access.whenLimited` of
      * `next-personal` or `wait`) ended with every one limited or unusable: by trusted code (the
@@ -663,7 +672,7 @@ export function paidByPerson(attempts: readonly BatchAttempt[], authorOnly = fal
 
 /**
  * Whether an attempt ran on the tenant's own provider key or AWS role (NIC-2447), as the
- * credential broker's lease said. Without that, such as on an attempt that failed outright, the
+ * credential broker's lease said. Without that, such as on an attempt that never got a lease, the
  * deployment paid.
  */
 export function onOwnKey(attempt: BatchAttempt): boolean {

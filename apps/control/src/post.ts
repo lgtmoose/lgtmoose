@@ -1282,7 +1282,7 @@ function staleReason(now: { state: string; headSha: string }, headSha: string): 
 }
 
 /** The run's batches the workflow ran: every batch with a prompt that no spend cap kept back. */
-function dispatchedBatches(manifest: RunManifest): DispatchedBatch[] {
+export function dispatchedBatches(manifest: RunManifest): DispatchedBatch[] {
   const capped = new Set(manifest.spendCap?.batches ?? []);
   return [
     ...manifest.review.jobs.flatMap((job) =>

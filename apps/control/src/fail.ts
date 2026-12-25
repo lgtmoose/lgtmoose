@@ -1,6 +1,10 @@
+import { runKeys } from "@lgtmoose/pipeline";
 import { endCheckRun } from "./check-run-lifecycle.js";
+import { BYO_CREDENTIAL_PAUSED } from "./credentials.js";
 import type { ControlDeps } from "./ports.js";
-import { postedResult } from "./post.js";
+import { dispatchedBatches, postedResult } from "./post.js";
+import { readManifest } from "./prepare.js";
+import { NEVER_STARTED } from "./spend.js";
 
 /** Longest error kept on the run. */
 const MAX_ERROR = 500;
@@ -29,6 +33,38 @@ export async function fail(deps: ControlDeps, executionArn: string, error: strin
     });
   }
   // A bootstrap's execution (NIC-1080) has no review run: its bootstrap is failed instead.
-  await deps.bootstrap?.store.failByExecution(executionArn, text);
+  const bootstrap = await deps.bootstrap?.store.failByExecution(executionArn, text);
+  const runId = failed ?? bootstrap;
+  if (error === BYO_CREDENTIAL_PAUSED && runId !== undefined) await recordNeverStarted(deps, runId);
   deps.log("failed", { executionArn, error: text });
+}
+
+/**
+ * Records which batches never started in a run that stopped because an organization's own key is
+ * paused (NIC-2469), so the reconciler settles them at nothing. The workflow has stopped by now,
+ * so none can start later. A batch started if it ever had its sandbox task's URLs written
+ * (`batchUrls`), which the workflow does before each task: one with them isn't recorded, whatever
+ * came of it. A failure is logged, and a batch without a record counts at its estimate.
+ */
+async function recordNeverStarted(deps: ControlDeps, runId: string): Promise<void> {
+  try {
+    const keys = runKeys(runId);
+    const text = await deps.store.getText(keys.prepared);
+    if (text === undefined) return;
+    const stored = JSON.parse(text) as { kind?: unknown; batches?: { index: number }[] };
+    const dispatched =
+      stored.kind === "bootstrap" ? (stored.batches ?? []) : dispatchedBatches(readManifest(text));
+    let batches = 0;
+    for (const { index } of dispatched) {
+      if ((await deps.store.getText(keys.batchUrls(index))) !== undefined) continue;
+      await deps.store.putText(keys.batchNeverStarted(index), NEVER_STARTED);
+      batches += 1;
+    }
+    deps.log("batches never started", { runId, batches });
+  } catch (error) {
+    deps.log("batches that never started not recorded", {
+      runId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
 }

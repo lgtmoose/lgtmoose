@@ -2604,16 +2604,13 @@ export async function postBootstrap(deps: ControlDeps, bootstrapId: string): Pro
               index,
               deps.firstShared,
             );
-            const { providerId, ownKey } = attemptSpend(attempts);
-            return {
-              index,
-              tier: "fast",
-              ...(providerId === undefined ? {} : { providerId }),
-              ...(ownKey === undefined ? {} : { ownKey }),
-            };
+            return { index, tier: "fast", ...attemptSpend(attempts) };
           }),
         ),
         spend,
+        // What prepare reserved for each, which a batch with no output keeps when the reconciler
+        // settles the bootstrap (NIC-2467).
+        estimateCost(undefined, tierPrices(spend).fast),
       );
       costUsd = cost.costUsd;
       const { ownKeyUsd } = cost;

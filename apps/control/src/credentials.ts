@@ -284,6 +284,9 @@ export function personalProvidersOf(
   );
 }
 
+/** The error name of `ByoCredentialPausedError`, which ends the workflow and names the failure. */
+export const BYO_CREDENTIAL_PAUSED = "Lgtmoose.ByoCredentialPaused";
+
 /** The error name of `PersonReleaseLimitedError`, which the workflow catches. */
 export const PERSON_RELEASE_LIMITED = "Lgtmoose.PersonReleaseLimited";
 
@@ -323,7 +326,7 @@ export class ByoCredentialPausedError extends Error {
     super(
       `Tenant BYO credential ${credentialId} for ${providerId} is paused: ${redactByoError(reason)}`,
     );
-    this.name = "Lgtmoose.ByoCredentialPaused";
+    this.name = BYO_CREDENTIAL_PAUSED;
   }
 }
 
