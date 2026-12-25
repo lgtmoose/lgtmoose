@@ -148,14 +148,14 @@ function textOf(block: unknown): string | undefined {
 /**
  * Whether these blocks' texts are the structured content again, as JSON. Some servers wrap a list or
  * a string as `{ result }` there, and send the bare value as text, or a block for each item of the
- * list (NIC-2414).
+ * list (NIC-2414). A file's text never counts: its block also has the file's address.
  */
 function repeats(blocks: readonly unknown[], structured: unknown): boolean {
   const { result, ...rest } = Object(structured) as { result?: unknown };
   const wrapped = result !== undefined && Object.keys(rest).length === 0;
   const same = (block: unknown, value: unknown): boolean => {
-    const text = textOf(block);
-    return text === value || (text !== undefined && isDeepStrictEqual(parsed(text), value));
+    const text = Object(block).resource === undefined ? textOf(block) : undefined;
+    return text !== undefined && (text === value || isDeepStrictEqual(parsed(text), value));
   };
   if (blocks.length === 1 && (same(blocks[0], structured) || (wrapped && same(blocks[0], result))))
     return true;

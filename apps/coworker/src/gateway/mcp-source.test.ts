@@ -179,8 +179,10 @@ describe("an MCP tool source", () => {
     expect(await read({ result: list }, [text(list)])).toEqual({ result: list });
     expect(await read({ result: list }, list.map(text))).toEqual({ result: list });
     expect(await read({ result: "Done." }, [text("Done.")])).toEqual({ result: "Done." });
-    // Not all of it again, or not the only field: the model gets both.
+    // Not all of it again, not the only field, or a file: the model gets both.
+    const file = { type: "resource", resource: { uri: "file:///a.md", text: "two" } };
     for (const [structured, content] of [
+      [{ result: ["two"] }, [file]],
       [{ result: list }, list.slice(1).map(text)],
       [{ result: list, total: 9 }, [text(list)]],
     ] as const) {
