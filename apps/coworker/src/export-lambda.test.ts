@@ -609,6 +609,11 @@ describe("a person's export and forget (NIC-1698)", () => {
       ),
     ).resolves.toEqual(["failed", "refused", "invalid"]);
     expect(statements.map((s) => s.text)).toContain("rollback");
+    // The delete may have worked, so its line is there for a restore (NIC-2387).
+    expect(vi.mocked(console.warn)).toHaveBeenCalledWith(
+      "coworker: forgetting a person for an admin",
+      { by: "U0ADMIN", subject: "U0ANA", lookup: "email" },
+    );
     expect(calls.at(-1)).toEqual({
       method: "chat.postMessage",
       body: { channel: "U0ADMIN", text: PERSON_FORGET_FAILED_TEXT },
