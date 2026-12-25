@@ -2158,6 +2158,14 @@ async function prepareRun(
     }
   }
 
+  // With what it was asked for: one that only answers leaves a base change to be reviewed
+  // (`baseInHand`, NIC-2390).
+  const turnAwayCapped = () =>
+    deps.runs.turnAwayRun(
+      run.runId,
+      "spend_cap",
+      job.requested === undefined ? undefined : { requested: job.requested },
+    );
   const spendAt = new Date();
   const tenantBudgets: TenantBudgetCaps | undefined =
     deps.spend?.tenantBudgets === undefined ? undefined : await deps.spend.tenantBudgets();
@@ -2216,7 +2224,7 @@ async function prepareRun(
       const unitCap = checkTenantReviewUnitsCap(tenantBudgets, usage, spendAt);
       if (unitCap !== undefined) {
         await noPlan(tenantBudgetCommentBody(unitCap));
-        await deps.runs.turnAwayRun(run.runId, "spend_cap");
+        await turnAwayCapped();
         await notifyTenantBudgetOnce(unitCap);
         deps.log("tenant budget reached before model calls", {
           runId: run.runId,
@@ -2262,7 +2270,7 @@ async function prepareRun(
     pastCap = (repoCaps) => probe(false, repoCaps) !== undefined;
     if (cap !== undefined && isTenantBudgetCap(cap.kind)) {
       await noPlan(tenantBudgetCommentBody(cap));
-      await deps.runs.turnAwayRun(run.runId, "spend_cap");
+      await turnAwayCapped();
       await notifyTenantBudgetOnce(cap);
       deps.log("tenant budget reached before model calls", {
         runId: run.runId,
@@ -2289,7 +2297,7 @@ async function prepareRun(
         deps.log("spend capped: only answering", { runId: run.runId, cap: cap.kind });
       } else {
         await noPlan("a spend cap was reached");
-        await deps.runs.turnAwayRun(run.runId, "spend_cap");
+        await turnAwayCapped();
         deps.log("spend capped, nothing new to post", { runId: run.runId, cap: cap.kind });
         return { runId: run.runId, superseded: true, batches: [] };
       }
@@ -2752,7 +2760,7 @@ async function prepareRun(
         notRunBatches === wanted.filter((batch) => !optional(batch.kind)).length;
       if (allNonOptionalStopped && isTenantBudgetCap(cap.kind)) {
         await noPlan(tenantBudgetCommentBody(cap));
-        await deps.runs.turnAwayRun(run.runId, "spend_cap");
+        await turnAwayCapped();
         await notifyTenantBudgetOnce(cap);
         deps.log("tenant budget reached before model calls", {
           runId: run.runId,
@@ -2765,7 +2773,7 @@ async function prepareRun(
         allNonOptionalStopped &&
         (await quietlyCapped(deps.spend.store, run, job.requested, pr.headSha, cap))
       ) {
-        await deps.runs.turnAwayRun(run.runId, "spend_cap");
+        await turnAwayCapped();
         deps.log("spend capped, nothing new to post", { runId: run.runId, cap: cap.kind });
         return { runId: run.runId, superseded: true, batches: [] };
       }
@@ -2843,7 +2851,7 @@ async function prepareRun(
       // A spend cap that left out its recheck or its checks batch turned it away, not a lack of
       // work: it says so, with the checks' note.
       const reason = capStopped ? "spend_cap" : "nothing_to_recheck";
-      await deps.runs.turnAwayRun(run.runId, reason);
+      await (capStopped ? turnAwayCapped() : deps.runs.turnAwayRun(run.runId, reason));
       deps.log("claims-only recheck: nothing to recheck", {
         runId: run.runId,
         reason,

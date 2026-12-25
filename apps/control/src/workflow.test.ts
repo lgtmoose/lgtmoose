@@ -183,6 +183,8 @@ interface Run extends RunRecord {
   status: string;
   /** Why a turned-away run never reviewed (NIC-1221). */
   turnedAway?: string;
+  /** What a turned-away run was asked for (`review_runs.turned_away_requested`). */
+  turnedAwayRequested?: string;
   baseSha?: string;
   executionArn: string;
   filesTotal?: number;
@@ -458,10 +460,11 @@ function memoryRuns(): RunStore & {
       const run = runs.get(runId);
       if (run?.status === "running") run.status = "superseded";
     },
-    async turnAwayRun(runId, reason) {
+    async turnAwayRun(runId, reason, job) {
       const run = runs.get(runId);
-      if (run?.status === "running")
-        Object.assign(run, { status: "turned_away", turnedAway: reason });
+      if (run?.status !== "running") return;
+      Object.assign(run, { status: "turned_away", turnedAway: reason });
+      if (job?.requested !== undefined) run.turnedAwayRequested = job.requested;
     },
   };
 }
@@ -3576,6 +3579,7 @@ describe("later runs", { timeout: 30_000 }, () => {
       expect(h.runs.runs.get(capped.runId)).toMatchObject({
         status: "turned_away",
         turnedAway: "spend_cap",
+        turnedAwayRequested: "verify_plan",
       });
       expect(posted).toEqual([
         expect.stringContaining(
@@ -4926,7 +4930,10 @@ describe("later runs", { timeout: 30_000 }, () => {
             ...SETTINGS,
             maxReplyJudgements: 10,
           });
-          expect(h.runs.runs.get(runId)).toMatchObject(CAPPED);
+          expect(h.runs.runs.get(runId)).toMatchObject({
+            ...CAPPED,
+            turnedAwayRequested: "replies",
+          });
         };
 
         it("judges the reply and decides again when a judge batch fits", async () => {
@@ -4961,7 +4968,10 @@ describe("later runs", { timeout: 30_000 }, () => {
           const rebased = await reviewed("", [finding()]);
           nearCap(rebased);
           baseSha = await git(work, "rev-parse", `${baseSha}~1`);
+          const checks = shadowRecords(rebased.objects, "check-run").length;
           await turnedAway(rebased, 2);
+          // It says nothing of the new base on the commit (NIC-2390).
+          expect(shadowRecords(rebased.objects, "check-run")).toHaveLength(checks);
         });
 
         it("keeps the review's price on an earlier reviewed commit, and for an explain", async () => {
@@ -4969,7 +4979,10 @@ describe("later runs", { timeout: 30_000 }, () => {
           nearCap(h);
           const explain: WorkflowJob = { ...JOB, requested: "explain" };
           const { runId } = await prepare(h.deps, explain, exec(2), SETTINGS);
-          expect(h.runs.runs.get(runId)).toMatchObject(CAPPED);
+          expect(h.runs.runs.get(runId)).toMatchObject({
+            ...CAPPED,
+            turnedAwayRequested: "explain",
+          });
           delete h.deps.spend;
           await backToEarlier(h, 3);
           nearCap(h);
@@ -7813,6 +7826,8 @@ describe("spend caps (NIC-1079)", () => {
       status: "turned_away",
       turnedAway: "spend_cap",
     });
+    // Nobody asked for it, so nothing says so (NIC-2390).
+    expect(h.runs.runs.get(RUN_ID)?.turnedAwayRequested).toBeUndefined();
     // Before the clone: no checkout was written.
     expect(h.files.size).toBe(0);
   });

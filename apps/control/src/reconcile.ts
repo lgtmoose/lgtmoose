@@ -873,7 +873,7 @@ async function reconcilePull(
     }
   }
   // A reply a run never judged (one was running when it came in, say): ask for a run again. Not
-  // while the base couldn't be compared: a run a spend cap turned away on the new base would count
+  // while the base couldn't be compared: a run turned away on the new base for its size would count
   // as having the change in hand (`baseInHand`), and the change would never be reviewed.
   const waiting = await deps.store.pendingReply?.(record.id);
   if (

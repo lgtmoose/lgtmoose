@@ -1706,11 +1706,13 @@ describe("pre-call tenant daily & monthly review budgets (NIC-1552)", () => {
     // Redelivery / subsequent run hits S3 notice cache -> zero new comments or GitHub mutations.
     const second = await prepare(
       h.deps,
-      job({ eventAt: "2026-12-11T10:01:00Z" }),
+      job({ eventAt: "2026-12-11T10:01:00Z", requested: "explain" }),
       EXECUTION,
       settings(),
     );
     expect(second).toEqual({ runId: runId(2), superseded: true, batches: [] });
+    // One that only answers says so (NIC-2390).
+    expect(h.turnedAwayJobs).toEqual([{ requested: "explain" }]);
     expect(cloned).toBe(false);
     expect([...h.comments.values()]).toHaveLength(1);
     expect(h.commentWrites).toHaveLength(1);
@@ -1832,6 +1834,11 @@ describe("pre-call tenant daily & monthly review budgets (NIC-1552)", () => {
     expect(h.turnedAway).toEqual(["spend_cap"]);
     expect([...h.comments.values()]).toHaveLength(1);
     expect([...h.comments.values()][0]?.body).toContain("monthly review budget (100 review units)");
+
+    // One that only answers says so (NIC-2390).
+    await prepare(h.deps, job({ requested: "replies" }), EXECUTION, settings());
+    expect(h.turnedAway).toEqual(["spend_cap", "spend_cap"]);
+    expect(h.turnedAwayJobs).toContainEqual({ requested: "replies" });
   });
 });
 
