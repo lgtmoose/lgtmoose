@@ -42,6 +42,16 @@ function store() {
       objects.set(key, body);
       return "etag";
     },
+    /** An object's ETag is its text. */
+    async getTagged(key: string) {
+      const text = objects.get(key);
+      return text === undefined ? undefined : { text, etag: text };
+    },
+    async replaceText(key: string, body: string, etag: string) {
+      if (objects.get(key) !== etag) return undefined;
+      objects.set(key, body);
+      return body;
+    },
   } as unknown as ArtifactStore & { objects: Map<string, string> };
 }
 
@@ -554,7 +564,7 @@ describe("verifyPlanFor", () => {
     const s = store();
     s.objects.set(runKeys(RUN_ID).batchOutput(4), output({ plan }));
     expect(await verifyPlanFor(s, RUN_ID, prepared(true), { index: 4 })).toEqual(plan);
-    expect(JSON.parse(s.objects.get(KEY) ?? "")).toEqual({ version: 1, plan });
+    expect(JSON.parse(s.objects.get(KEY) ?? "")).toEqual({ version: 1, mergeBase: BASE, plan });
   });
 
   it("keeps the scenarios with the plan, checked again, where the base has a verify block (NIC-1322)", async () => {
@@ -569,18 +579,23 @@ describe("verifyPlanFor", () => {
     const s = store();
     s.objects.set(runKeys(RUN_ID).batchOutput(4), output({ plan, scenarios }));
     expect(await verifyPlanFor(s, RUN_ID, prepared(true, true), { index: 4 })).toEqual(plan);
-    expect(JSON.parse(s.objects.get(KEY) ?? "")).toEqual({ version: 1, plan, scenarios });
+    expect(JSON.parse(s.objects.get(KEY) ?? "")).toEqual({
+      version: 1,
+      mergeBase: BASE,
+      plan,
+      scenarios,
+    });
     expect(parseStoredPlan(s.objects.get(KEY))).toEqual(plan);
     // Without a verify block at the base, none are kept, even if the planner wrote some.
     const t = store();
     t.objects.set(runKeys(RUN_ID).batchOutput(4), output({ plan, scenarios }));
     expect(await verifyPlanFor(t, RUN_ID, prepared(true), { index: 4 })).toEqual(plan);
-    expect(JSON.parse(t.objects.get(KEY) ?? "")).toEqual({ version: 1, plan });
+    expect(JSON.parse(t.objects.get(KEY) ?? "")).toEqual({ version: 1, mergeBase: BASE, plan });
     // Nor single-app scenarios with a verify.apps block at the base (NIC-1873).
     const a = store();
     a.objects.set(runKeys(RUN_ID).batchOutput(4), output({ plan, scenarios }));
     expect(await verifyPlanFor(a, RUN_ID, prepared(true, "apps"), { index: 4 })).toEqual(plan);
-    expect(JSON.parse(a.objects.get(KEY) ?? "")).toEqual({ version: 1, plan });
+    expect(JSON.parse(a.objects.get(KEY) ?? "")).toEqual({ version: 1, mergeBase: BASE, plan });
     // Scenarios that slipped past the sandbox's screening fail the output: nothing is kept.
     const u = store();
     const hostile = {
@@ -611,6 +626,7 @@ describe("verifyPlanFor", () => {
     // admin isn't one of the base's apps, and the planner wrote none for api.
     expect(JSON.parse(s.objects.get(KEY) ?? "")).toEqual({
       version: 1,
+      mergeBase: BASE,
       plan,
       scenariosByApp: { web: screened("web-home") },
     });
@@ -622,12 +638,12 @@ describe("verifyPlanFor", () => {
       output({ plan, scenariosByApp: { admin: screened("admin-home") } }),
     );
     await verifyPlanFor(t, RUN_ID, prepared(true, "apps"), { index: 4 });
-    expect(JSON.parse(t.objects.get(KEY) ?? "")).toEqual({ version: 1, plan });
+    expect(JSON.parse(t.objects.get(KEY) ?? "")).toEqual({ version: 1, mergeBase: BASE, plan });
     // A single-app block keeps none of them.
     const u = store();
     u.objects.set(runKeys(RUN_ID).batchOutput(4), output({ plan, scenariosByApp }));
     await verifyPlanFor(u, RUN_ID, prepared(true, true), { index: 4 });
-    expect(JSON.parse(u.objects.get(KEY) ?? "")).toEqual({ version: 1, plan });
+    expect(JSON.parse(u.objects.get(KEY) ?? "")).toEqual({ version: 1, mergeBase: BASE, plan });
   });
 
   it("keeps an app's scenarios that sign in, in format 2, beside the other app's in format 1 (NIC-1885)", async () => {
@@ -661,13 +677,18 @@ describe("verifyPlanFor", () => {
     const s = store();
     s.objects.set(runKeys(RUN_ID).batchOutput(4), output({ plan, scenariosByApp }));
     expect(await verifyPlanFor(s, RUN_ID, prepared(true, "apps"), { index: 4 })).toEqual(plan);
-    expect(JSON.parse(s.objects.get(KEY) ?? "")).toEqual({ version: 1, plan, scenariosByApp });
+    expect(JSON.parse(s.objects.get(KEY) ?? "")).toEqual({
+      version: 1,
+      mergeBase: BASE,
+      plan,
+      scenariosByApp,
+    });
   });
 
   it("shows the plan another run kept first, so the head's plan stays the same", async () => {
     const s = store();
     const first: VerifyPlan = { scenarios: [{ ...plan.scenarios[0]!, goal: "First" }] };
-    s.objects.set(KEY, JSON.stringify({ version: 1, plan: first }));
+    s.objects.set(KEY, JSON.stringify({ version: 1, mergeBase: BASE, plan: first }));
     s.objects.set(runKeys(RUN_ID).batchOutput(4), output({ plan }));
     expect(await verifyPlanFor(s, RUN_ID, prepared(true), { index: 4 })).toEqual(first);
     expect(await verifyPlanFor(s, RUN_ID, prepared(true), { plan: first })).toEqual(first);
@@ -678,7 +699,7 @@ describe("verifyPlanFor", () => {
     const first: VerifyPlan = { scenarios: [{ ...plan.scenarios[0]!, goal: "First" }] };
     s.objects.set(runKeys(RUN_ID).batchOutput(4), output({ plan }));
     s.createText = async (key: string) => {
-      s.objects.set(key, JSON.stringify({ version: 1, plan: first }));
+      s.objects.set(key, JSON.stringify({ version: 1, mergeBase: BASE, plan: first }));
       throw new Error("409 Conflict");
     };
     expect(await verifyPlanFor(s, RUN_ID, prepared(true), { index: 4 })).toEqual(first);
@@ -703,6 +724,26 @@ describe("verifyPlanFor", () => {
       throw new Error("S3 is down");
     };
     expect(await verifyPlanFor(u, RUN_ID, prepared(true), { index: 4 })).toEqual(plan);
+  });
+
+  it("replaces a plan for another diff, unless another run replaced it first (NIC-2369)", async () => {
+    const old = JSON.stringify({ version: 1, mergeBase: "d".repeat(40), plan });
+    const mine: VerifyPlan = { scenarios: [{ ...plan.scenarios[0]!, goal: "Mine" }] };
+    const theirs: VerifyPlan = { scenarios: [{ ...plan.scenarios[0]!, goal: "Theirs" }] };
+    const s = store();
+    s.objects.set(KEY, old);
+    s.objects.set(runKeys(RUN_ID).batchOutput(4), output({ plan: mine }));
+    expect(await verifyPlanFor(s, RUN_ID, prepared(true), { index: 4 })).toEqual(mine);
+    expect(parseStoredPlan(s.objects.get(KEY))).toEqual(mine);
+
+    s.objects.set(KEY, old);
+    const replace = s.replaceText.bind(s);
+    s.replaceText = async (key, body, etag) => {
+      s.objects.set(key, JSON.stringify({ version: 1, mergeBase: BASE, plan: theirs }));
+      return replace(key, body, etag);
+    };
+    expect(await verifyPlanFor(s, RUN_ID, prepared(true), { index: 4 })).toEqual(theirs);
+    expect(parseStoredPlan(s.objects.get(KEY))).toEqual(theirs);
   });
 
   it("has no plan when the batch failed or its output doesn't validate", async () => {

@@ -39,7 +39,12 @@ import {
 } from "./commands.js";
 import { decisionChangedBy, type NamedCheckStore } from "./named-checks.js";
 import { describeFinding } from "./explain.js";
-import { VERIFY_PLAN_OFF, parseStoredPlan, verifyPlanReply } from "./verify-plan.js";
+import {
+  VERIFY_PLAN_OFF,
+  parseStoredPlan,
+  planOfOtherDiff,
+  verifyPlanReply,
+} from "./verify-plan.js";
 import { answerFinding, type AnswerDeps } from "./dashboard-findings.js";
 import { verifyFingerprint } from "./verify-findings.js";
 import { verifyRunCommand, type VerifyRunRecord } from "./verify-run.js";
@@ -1106,6 +1111,9 @@ async function verifyPlanCommand(context: Context): Promise<Outcome> {
   let stored: string | undefined;
   try {
     stored = await deps.storedPlan(headKeys(job.repo, job.prNumber, pull.headSha).verifyPlan);
+    // Not one made for another diff (NIC-2369): a run makes another.
+    const now = () => github.mergeBase?.(job.repo, baseSha, pull.headSha);
+    if (await planOfOtherDiff(stored, now)) stored = undefined;
   } catch (error) {
     return cantRead("stored verification plan", error instanceof Error ? error : String(error));
   }

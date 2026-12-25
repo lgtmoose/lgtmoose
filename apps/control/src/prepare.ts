@@ -2559,6 +2559,7 @@ async function prepareRun(
         prepared,
         Math.max(-1, ...prepared.jobs.map((batch) => batch.index), ...judges.map((j) => j.index)) +
           1,
+        diffChanged,
       );
     }
     // A run for `verify-plan` (NIC-1284) checks no tickets, but its planner reads the linked
@@ -2647,6 +2648,7 @@ async function prepareRun(
         : await prepareVerifyPlan(deps, repo, prepared, {
             index: planIndex,
             answersOnly: !planAsked && (answersOnly || claimsOnly),
+            diffChanged,
             ...verifyRunsProp(settings.verifyRuns),
             ...(planTickets === undefined ? {} : { tickets: planTickets }),
           });

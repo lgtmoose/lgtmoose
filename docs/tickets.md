@@ -52,7 +52,7 @@ Whoever opens a PR chooses which ticket keys it names, and the summary comment i
 3. **The ticket checker runs in the sandbox**, on the fast tier, with the ticket's text in untrusted blocks and the PR's checkout. It lists the ticket's requirements, marks which are core, and says for each whether the PR's code at head meets it: met, partial, missing or unclear. It can't do anything else: its answer is a checklist, validated against a schema.
 4. **The post step decides what follows**, in plain code.
 
-A checklist is kept for the commit it was made at. Later runs at the same commit (a retry, or a run for replies) reuse it until the ticket changes, so each ticket costs one fast-tier run per commit reviewed.
+A checklist is kept for the commit it was made at. Later runs at the same commit (a retry, or a run for replies) reuse it until the ticket changes, or the PR's diff does because its [base branch changed](commands.md#when-the-base-branch-changes), so each ticket costs one fast-tier run per commit reviewed, and one more for each such change.
 
 ## What it changes
 
