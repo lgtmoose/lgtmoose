@@ -537,6 +537,42 @@ describe("runChatTurn", () => {
       expect(log.at(-1)).toMatchObject({ kind: "update", text: PAUSED_NOTICE });
     });
 
+    it.each(["users.info", "conversations.replies"])(
+      "calls no model when the channel is turned off during a wait for %s (NIC-2443)",
+      async (method) => {
+        const { clock, timing } = limited(0);
+        const { p, log } = poster();
+        const limit = () => {
+          if (clock.ms === 0) throw new SlackApiError(method, "ratelimited", 50);
+        };
+        const read = async () => {
+          if (method === "conversations.replies") limit();
+          return [{ role: "user" as const, content: "Hi" }];
+        };
+        const profile: TurnDeps["identity"]["profile"] = async (account) => {
+          if (method === "users.info") limit();
+          return identity.profile(account);
+        };
+        const admission = async () =>
+          clock.ms === 0
+            ? { admit: true as const }
+            : { admit: false as const, reason: "channel-off" as const, reply: "I'm off here." };
+        const sent = vi.fn<TurnDeps["model"]["send"]>();
+        const turn = deps({
+          ...timing,
+          caps,
+          admission,
+          identity: { ...identity, profile },
+          thread: { read },
+          model: { send: sent },
+          poster: p,
+        });
+        expect(await runChatTurn(job, turn, live())).toMatchObject({ kind: "refused-admission" });
+        expect(sent).not.toHaveBeenCalled();
+        expect(log.at(-1)).toMatchObject({ text: "I'm off here." });
+      },
+    );
+
     it("says it failed when the wait would take over half of the turn's time", async () => {
       const { clock, timing } = limited(0);
       vi.spyOn(console, "error").mockImplementation(() => undefined);

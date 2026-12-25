@@ -419,10 +419,24 @@ export async function runChatTurn(
     return { kind: "refused-asker", reason: asker.reason };
   }
   const principal = asker.principal;
-  // An admin may have paused the coworker during a wait. When this can't be read, the queue retries.
-  if (waitedMs > 0 && (await deps.paused())) {
-    await first(noticeReply(PAUSED_NOTICE));
-    return { kind: "paused" };
+  /**
+   * Why the turn may not go on after a wait, during which an admin may have paused the coworker or
+   * turned the channel off, or the channel may have been shared (NIC-2443). Undefined when it may.
+   */
+  const stoppedSince = async (): Promise<StoppedSince | undefined> => {
+    const again = await patiently(() => deps.admission(job));
+    if (!again.admit) {
+      return { reply: again.reply, result: { kind: "refused-admission", reason: again.reason } };
+    }
+    // Last, since the check above can wait too.
+    if (await deps.paused()) return { reply: PAUSED_NOTICE, result: { kind: "paused" } };
+    return undefined;
+  };
+  // When this can't be read, the queue retries: nothing is posted yet.
+  const stopped = waitedMs > 0 ? await stoppedSince() : undefined;
+  if (stopped !== undefined) {
+    await first(noticeReply(stopped.reply));
+    return stopped.result;
   }
 
   let reservation: Reservation;
@@ -461,6 +475,7 @@ export async function runChatTurn(
       replaced,
       firstWorking,
       patiently,
+      stoppedSince,
     });
   } finally {
     await settle(deps, reservation.id, spent.usd, sleep);
@@ -519,7 +534,15 @@ function unlessAborted(wait: Promise<void>, signal: AbortSignal): Promise<void> 
   });
 }
 
+/** What a turn that may not go on after a wait says, and how it ended. */
+interface StoppedSince {
+  readonly reply: string;
+  readonly result: TurnResult;
+}
+
 interface Started {
+  /** Why the turn may not go on after a wait (`runChatTurn`). */
+  readonly stoppedSince: () => Promise<StoppedSince | undefined>;
   /** Runs a read, again after a rate limit (`runChatTurn`). */
   readonly patiently: <T>(read: () => Promise<T>) => Promise<T>;
   readonly principal: RunToken["principal"];
@@ -547,7 +570,18 @@ async function answer(
   job: TurnRequest,
   deps: TurnDeps,
   interrupt: AbortSignal,
-  { principal, account, where, now, startedAt, spent, replaced, firstWorking, patiently }: Started,
+  {
+    principal,
+    account,
+    where,
+    now,
+    startedAt,
+    spent,
+    replaced,
+    firstWorking,
+    patiently,
+    stoppedSince,
+  }: Started,
 ): Promise<TurnResult> {
   const workspace = { platform: job.platform, workspaceId: job.workspaceId };
   let workingId = await firstWorking(workingMessage(job.messageId));
@@ -602,9 +636,10 @@ async function answer(
       throw error;
     });
     // As in step 2: nothing has gone to the model yet.
-    if (reads > 1 && (await deps.paused())) {
-      await replaceWorking(noticeReply(PAUSED_NOTICE));
-      return { kind: "paused" };
+    const stopped = reads > 1 ? await stoppedSince() : undefined;
+    if (stopped !== undefined) {
+      await replaceWorking(noticeReply(stopped.reply));
+      return stopped.result;
     }
     attached = await deps.attached?.(job);
   } catch (error) {
