@@ -5,8 +5,11 @@ import { MAX_WEBHOOK_BODY_CHARS, WEBHOOK_WINDOW_MS, type RoutineWebhooks } from 
 /** The longest a routine's prompt may be. */
 export const MAX_PROMPT_CHARS = 2000;
 
-/** An IANA `Area/Location` name, such as `Europe/London` or `America/Argentina/Salta`. */
-const ZONE_NAME = /^[A-Za-z]+(?:\/[A-Za-z0-9_+-]+)+$/;
+/**
+ * An IANA `Area/Location` name, such as `Europe/London` or `America/Argentina/Salta`. Not one such as
+ * `Etc/GMT+2`: its sign is reversed, so it is two hours behind UTC (NIC-2402).
+ */
+const ZONE_NAME = /^(?!Etc\/GMT[+-])[A-Za-z]+(?:\/[A-Za-z0-9_+-]+)+$/i;
 
 /** How much of a prompt `/coworker routine list` shows, unless the routine is paused. */
 const LIST_PROMPT_CHARS = 80;
