@@ -20,6 +20,13 @@ updates:
       # types would let code use Node APIs that the runtime doesn't have. Move it with the runtime.
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
+      # The unit tests stay on the pgvector major that deployments run: pglite-pgvector 0.2.0 bundles
+      # pgvector 1.0.0, and deployments run 0.8.x. pglite 0.6.4 goes with it, as each
+      # pglite-pgvector release needs one exact pglite version. Move the pair with the deployments.
+      - dependency-name: "@electric-sql/pglite-pgvector"
+        versions: [">=0.2.0"]
+      - dependency-name: "@electric-sql/pglite"
+        versions: [">=0.6.4"]
   # The Postgres image the integration tests use.
   - package-ecosystem: docker
     directory: /tools/test-postgres
