@@ -46,8 +46,10 @@ interface SlackMessage {
  * including the asker's message, as the model's messages.
  *
  * - What the coworker itself posted after the asker's message goes just before it (NIC-2258): the
- *   turn may have waited for a colleague's, whose answer that is. It stops at the next question someone else asked it. Not for a `retry`. A reply still being written is
- *   left out, and so is everything other people wrote after the asker.
+ *   turn may have waited for a colleague's, whose answer that is. It stops at the next question someone else asked it. Not for a `retry`. Everything
+ *   other people wrote after the asker is left out.
+ * - A message of the coworker's own that is still being written, before the question or after it, is
+ *   left out (NIC-2415).
  * - The coworker's own messages are the assistant's; everyone else's are the user's, each line
  *   starting with who wrote it (`<@U123>:`), so the model can tell people apart. Other apps'
  *   messages are left out, and so are joins, leaves and other system messages.
@@ -136,6 +138,8 @@ export function createSlackThreadReader(
       // The asker's message is always a user turn, whatever its subtype (a file, a `/me`).
       const spoken = [...upTo.slice(0, -1), ...meanwhile, last].flatMap((message) => {
         if (start !== undefined && message === root) return [];
+        // Before the question, it may be one that was replaced and couldn't be deleted (NIC-2415).
+        if (message.user === options.botUserId && isBeingWritten(message)) return [];
         const side = message === last ? ("user" as const) : sideOf(message, options.botUserId);
         return side === undefined ? [] : [{ message, side }];
       });
@@ -208,7 +212,7 @@ function postedSince(
   for (const message of messages) {
     if (typeof message.ts !== "string" || compareTs(message.ts, String(asked.ts)) <= 0) continue;
     if (message.user === botUserId) {
-      if (!isBeingWritten(message)) posted.push(message);
+      posted.push(message);
     } else if (
       message.user !== asked.user &&
       typeof message.text === "string" &&

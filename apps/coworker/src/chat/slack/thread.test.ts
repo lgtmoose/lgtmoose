@@ -401,6 +401,25 @@ describe("createSlackThreadReader", () => {
     expect(again.bodies[0]).toMatchObject({ latest: "100.000500", inclusive: true });
   });
 
+  it("leaves out a half-written message from before the question (NIC-2415)", async () => {
+    const stop = { type: "actions", elements: [{ type: "button", action_id: "coworker_stop" }] };
+    const { read } = reader([
+      {
+        messages: [
+          { ts: "100.000100", user: "U1", text: "refunds?" },
+          { ts: "100.000200", user: "UBOT", text: "There are 3 fail", blocks: [stop] },
+          { ts: "100.000300", user: "UBOT", text: "There are 5." },
+          { ts: "100.000500", user: "U1", text: "whose?" },
+        ],
+      },
+    ]);
+    await expect(read.read(job)).resolves.toEqual([
+      { role: "user", content: "<@U1>: refunds?" },
+      { role: "assistant", content: "There are 5." },
+      { role: "user", content: "<@U1>: whose?" },
+    ]);
+  });
+
   it("leaves out later answers under the asker's own first message (NIC-2258)", async () => {
     const { read } = reader([
       {
