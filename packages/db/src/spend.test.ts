@@ -253,13 +253,17 @@ describe("postgresSpend", () => {
         values (${OLD_RUN}, 'acme/old', 1, '2026-11', '2026-11-15', 6, 12, true)`);
       await migrate(fresh, { migrationsFolder: MIGRATIONS_FOLDER });
       const [row] = await fresh
-        .select({ review: spendLedger.reviewCostUsd, batches: spendLedger.reviewBatches })
+        .select({
+          review: spendLedger.reviewCostUsd,
+          batches: spendLedger.reviewBatches,
+          ownKey: spendLedger.ownKeyCostUsd,
+        })
         .from(spendLedger)
         .where(eq(spendLedger.runId, OLD_RUN));
-      expect(row).toEqual({ review: null, batches: null });
+      expect(row).toEqual({ review: null, batches: null, ownKey: null });
       const snapshot = await postgresSpend(fresh).snapshot({ repo: "acme/old", prNumber: 1 }, NOW);
       expect(snapshot.averageBatchUsd).toBeCloseTo(6 / 12);
-      expect(snapshot.monthUsd).toBeCloseTo(6);
+      expect(snapshot).toMatchObject({ monthUsd: 6, monthOwnKeyUsd: 0 });
     } finally {
       rmSync(before, { recursive: true, force: true });
     }
@@ -437,6 +441,36 @@ describe("otherTenantsMonthUsd (NIC-2435)", () => {
     expect(await b.otherTenantsMonthUsd(NOW)).toBe(5);
     expect((await a.snapshot(target, NOW)).monthUsd).toBe(3);
     expect((await a.monthTotals([], NOW)).monthUsd).toBe(3);
+  });
+
+  it("leaves out what ran on a tenant's own key, which its own totals count (NIC-2447)", async () => {
+    const [a, b] = [postgresSpend(fresh, A), postgresSpend(fresh, B)];
+    const [others, before] = [await a.otherTenantsMonthUsd(NOW), await b.snapshot(target, NOW)];
+    const totals = async () => {
+      const { monthUsd, monthOwnKeyUsd, repoMonthUsd, dayUsd } = await b.snapshot(target, NOW);
+      const month = await b.monthTotals([target.repo], NOW);
+      expect(month.monthUsd).toBe(monthUsd);
+      expect(month.ownKeyUsd).toBe(monthOwnKeyUsd);
+      expect(month.repos.get(target.repo)).toBe(repoMonthUsd);
+      const added = [monthUsd - before.monthUsd, repoMonthUsd - before.repoMonthUsd];
+      expect(added).toEqual([added[0], added[0]]);
+      expect((dayUsd ?? 0) - (before.dayUsd ?? 0)).toBe(added[0]);
+      return [added[0], monthOwnKeyUsd, (await a.otherTenantsMonthUsd(NOW)) - others];
+    };
+    // Reserved, it counts in full.
+    await b.reserve(run(6), target, NOW, reserve(4));
+    expect(await totals()).toEqual([4, 0, 4]);
+    await b.settle(run(6), 10, { costUsd: 9, batches: 1 }, 7.5);
+    expect(await totals()).toEqual([10, 7.5, 2.5]);
+    // Settled again, by a task that knows nothing of it.
+    await alone.exec("reset role");
+    await alone.query("update spend_ledger set cost_usd = 6 where run_id = $1", [run(6)]);
+    await alone.exec("set role lgtmoose_app");
+    expect(await totals()).toEqual([6, 6, 0]);
+    // With no split, the deployment paid.
+    await b.settle(run(6), 10);
+    expect(await totals()).toEqual([10, 0, 10]);
+    await b.settle(run(6), 0);
   });
 
   it("gives a login no way past row-level security, and none to the dashboard's", async () => {

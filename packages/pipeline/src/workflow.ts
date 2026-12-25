@@ -662,6 +662,27 @@ export function paidByPerson(attempts: readonly BatchAttempt[], authorOnly = fal
 }
 
 /**
+ * Whether an attempt ran on the tenant's own provider key or AWS role (NIC-2447), as the
+ * credential broker's lease said. Without that, such as on an attempt that failed outright, the
+ * deployment paid.
+ */
+export function onOwnKey(attempt: BatchAttempt): boolean {
+  return attempt.credential.kind === "provider" && attempt.credential.isByo === true;
+}
+
+/**
+ * Whether the tenant's own key paid for the output a batch ended with (NIC-2447): the attempt that
+ * wrote it (`outputAttempt`) ran on it, and so did every later one. With no such output, every
+ * attempt did. A batch whose last record fell back may have gone on to a shared provider that
+ * replaced the output and was never recorded (a run stopped then), so the deployment paid.
+ */
+export function outputOnOwnKey(attempts: readonly BatchAttempt[]): boolean {
+  const last = attempts.at(-1);
+  if (last === undefined || last.outcome === "fell_back") return false;
+  return attempts.slice(Math.max(outputAttempt(attempts), 0)).every(onOwnKey);
+}
+
+/**
  * The planner's screened scenarios for each app of a `verify.apps` block (NIC-1873), by app name:
  * names in the form `verify.apps` allows, at most as many as it allows.
  */

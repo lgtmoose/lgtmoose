@@ -592,42 +592,49 @@ describe("a bootstrap's prepare and post steps", () => {
     });
   });
 
-  it("settles at the price of the model that ran it, not the dearest it might have (NIC-2449)", async () => {
-    const t = setup();
-    await prepareBootstrap(
-      t.deps,
-      { bootstrapId: ID, installationId: 1, repo: "acme/shop" },
-      settings,
-    );
-    const settle = vi.fn(async () => undefined);
-    const shared = { harness: "claude-code", auth: "api-key", credentials: "shared" } as const;
-    t.deps.spend = {
-      store: { settle } as Partial<SpendStore> as SpendStore,
-      budgets: budgetsSchema.parse({}),
-      providers: {
-        claude: { ...shared, models: { fast: "sonnet" } },
-        other: { ...shared, models: { fast: "opus" } },
-      },
-    };
-    const keys = runKeys(ID);
-    const usage = { inputTokens: 1_000_000 };
-    await t.deps.store.putText(
-      keys.batchOutput(0),
-      JSON.stringify({ version: 1, index: 0, candidates: [], transcriptKeys: [], usage }),
-    );
-    await t.deps.store.putText(
-      keys.batchAttempt(0, 1),
-      JSON.stringify({
-        position: 1,
-        credential: { kind: "provider", providerId: "claude" },
-        outcome: "reviewed",
-        reason: "reviewed",
-        at: "2026-11-15T12:00:00.000Z",
-      }),
-    );
-    await postBootstrap(t.deps, ID);
-    expect(settle).toHaveBeenCalledWith(ID, 3);
-  });
+  it.each([
+    [{}, 0],
+    [{ isByo: true, billingSource: "byo" }, 3],
+    [{ isByo: false, billingSource: "pool" }, 0],
+  ])(
+    "settles at the price of the model that ran it, paid by %j (NIC-2449, NIC-2447)",
+    async (payer, ownKeyUsd) => {
+      const t = setup();
+      await prepareBootstrap(
+        t.deps,
+        { bootstrapId: ID, installationId: 1, repo: "acme/shop" },
+        settings,
+      );
+      const settle = vi.fn(async () => undefined);
+      const shared = { harness: "claude-code", auth: "api-key", credentials: "shared" } as const;
+      t.deps.spend = {
+        store: { settle } as Partial<SpendStore> as SpendStore,
+        budgets: budgetsSchema.parse({}),
+        providers: {
+          claude: { ...shared, models: { fast: "sonnet" } },
+          other: { ...shared, models: { fast: "opus" } },
+        },
+      };
+      const keys = runKeys(ID);
+      const usage = { inputTokens: 1_000_000 };
+      await t.deps.store.putText(
+        keys.batchOutput(0),
+        JSON.stringify({ version: 1, index: 0, candidates: [], transcriptKeys: [], usage }),
+      );
+      await t.deps.store.putText(
+        keys.batchAttempt(0, 1),
+        JSON.stringify({
+          position: 1,
+          credential: { kind: "provider", providerId: "claude", ...payer },
+          outcome: "reviewed",
+          reason: "reviewed",
+          at: "2026-11-15T12:00:00.000Z",
+        }),
+      );
+      await postBootstrap(t.deps, ID);
+      expect(settle).toHaveBeenCalledWith(ID, 3, undefined, ownKeyUsd);
+    },
+  );
 
   it("resumes below the PR it was asked to", async () => {
     const t = setup({ row: { beforePr: 12 }, pulls: [12, 11, 10] });

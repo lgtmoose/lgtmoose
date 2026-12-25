@@ -528,7 +528,7 @@ describe("runCost", () => {
       [keys.batchOutput(2), "not json"],
     ]);
     const store = { getText: async (key: string) => objects.get(key) } as never;
-    const cost = await runCost(
+    const { costUsd, ownKeyUsd } = await runCost(
       store,
       "11111111-2222-4333-8444-555555555555",
       [
@@ -539,7 +539,8 @@ describe("runCost", () => {
       { budgets: budgetsSchema.parse({}) },
     );
     // 3 (standard) + 1 (fast) + the fast default for the unreadable one.
-    expect(cost).toBeCloseTo(3 + 1 + (60_000 * 1 + 6_000 * 5) / 1e6, 6);
+    expect(costUsd).toBeCloseTo(3 + 1 + (60_000 * 1 + 6_000 * 5) / 1e6, 6);
+    expect(ownKeyUsd).toBe(0);
   });
 
   it("prices each attempt by the model of the provider that ran it (NIC-2449)", async () => {
@@ -574,8 +575,10 @@ describe("runCost", () => {
       usage,
       at: NOW.toISOString(),
     });
-    const cost = (attempts: Parameters<typeof attemptSpend>[0]) =>
+    const split = (attempts: Parameters<typeof attemptSpend>[0]) =>
       runCost(store, RUN, [{ index: 0, tier: "standard", ...attemptSpend(attempts) }], spend);
+    const cost = async (attempts: Parameters<typeof attemptSpend>[0]) =>
+      (await split(attempts)).costUsd;
     expect(await cost([attempt(1, "dear", "reviewed")])).toBe(5);
     expect(await cost([attempt(1, "cheap", "reviewed")])).toBe(1);
     expect(await cost([attempt(1, "codex", "reviewed")])).toBe(3);
@@ -587,6 +590,20 @@ describe("runCost", () => {
     expect(batchEstimate({ kind: "review", tier: "standard" }, tierPrices(spend), undefined)).toBe(
       (60_000 * 5 + 6_000 * 25) / 1e6,
     );
+
+    // The same costs, with what the tenant's own key paid for apart (NIC-2447).
+    const own = (position: number, providerId: string, reason: string) => {
+      const { credential, ...rest } = attempt(position, providerId, reason);
+      return { ...rest, credential: { ...credential, isByo: true } };
+    };
+    const paid = (costUsd: number, ownKeyUsd: number) => ({ costUsd, ownKeyUsd });
+    expect(await split([own(1, "dear", "reviewed")])).toEqual(paid(5, 5));
+    const fellBack = [own(1, "dear", "shallow"), attempt(2, "cheap", "reviewed")];
+    expect(await split(fellBack)).toEqual(paid(6, 5));
+    const ontoOwn = [attempt(1, "dear", "shallow"), own(2, "cheap", "reviewed")];
+    expect(await split(ontoOwn)).toEqual(paid(6, 1));
+    // Stopped after its own key's limit: the output may be a shared provider's by now.
+    expect(await split([own(1, "dear", "shallow")])).toEqual(paid(5, 0));
   });
 });
 
@@ -617,6 +634,35 @@ describe("crossed and spendAlerts", () => {
       { scope: "deployment", percent: 80, spentUsd: 82, capUsd: 100 },
       { scope: "repo acme/web", percent: 50, spentUsd: 55, capUsd: 100 },
     ]);
+  });
+
+  it("leaves a tenant's own key out of the deployment's total only (NIC-2447)", async () => {
+    const alerts = async (ownKeyUsd: number, added: number) => {
+      const log = vi.fn();
+      await spendAlerts(
+        {
+          monthTotals: async () => ({
+            monthUsd: 60,
+            ownKeyUsd,
+            repos: new Map([["acme/web", 55]]),
+          }),
+          otherTenantsMonthUsd: async () => 30,
+        },
+        { repo: "acme/web", addedUsd: 20, ownKeyUsd: added },
+        { monthlyUsd: 100, repoMonthlyUsd: 100 },
+        NOW,
+        log,
+      );
+      return log.mock.calls.map(([, fields]) => fields as unknown);
+    };
+    const repo = { scope: "repo acme/web", percent: 50, spentUsd: 55, capUsd: 100 };
+    // $90 of $100 with it, $52 without: this run took the deployment there by $5, not $20.
+    expect(await alerts(38, 15)).toEqual([
+      expect.objectContaining({ BudgetUsed: 52 }),
+      { scope: "deployment", percent: 50, spentUsd: 52, capUsd: 100 },
+      repo,
+    ]);
+    expect(await alerts(38, 20)).toEqual([expect.objectContaining({ BudgetUsed: 52 }), repo]);
   });
 
   it("does nothing without a monthly cap", async () => {
@@ -733,7 +779,7 @@ describe("settleStaleSpend", () => {
     );
     expect(settled).toBe(1);
     // $3 for the batch that reported, $1 (the estimate) for the one that didn't.
-    expect(settle).toHaveBeenCalledWith(RUN, 4, undefined);
+    expect(settle).toHaveBeenCalledWith(RUN, 4, undefined, 0);
   });
 
   it("counts nothing for a batch prepare reserved and then left out (NIC-1671)", async () => {
@@ -846,7 +892,7 @@ describe("settleStaleSpend", () => {
       6 * 3600 * 1000,
     );
     // Only batches 2 and 3, at $1 each.
-    expect(settle).toHaveBeenCalledWith(RUN, 2, undefined);
+    expect(settle).toHaveBeenCalledWith(RUN, 2, undefined, 0);
     expect(log).toHaveBeenCalledWith(
       "spend settled without a post",
       expect.objectContaining({ paidByAuthor: 2 }),
@@ -869,7 +915,7 @@ describe("settleStaleSpend", () => {
       () => undefined,
       6 * 3600 * 1000,
     );
-    expect(settle).toHaveBeenCalledWith(RUN, 0, { costUsd: 0, batches: 0 });
+    expect(settle).toHaveBeenCalledWith(RUN, 0, { costUsd: 0, batches: 0 }, 0);
   });
 
   it("settles the review batches' share apart, only those the deployment paid for (NIC-2109)", async () => {
@@ -1203,7 +1249,7 @@ describe("settleSpend (NIC-1672)", () => {
     };
     await settleSpend(deps, RUN, manifest as never, "acme/shop");
     // The caps count the whole run; the average takes the two review batches only.
-    expect(settle).toHaveBeenCalledWith(RUN, 5.375, { costUsd: 5, batches: 2 });
+    expect(settle).toHaveBeenCalledWith(RUN, 5.375, { costUsd: 5, batches: 2 }, 0);
   });
 
   // A run that costs $5 and takes its repository to $20 this month.

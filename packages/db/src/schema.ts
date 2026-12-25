@@ -1160,6 +1160,12 @@ export const spendLedger = pgTable(
      */
     reviewCostUsd: numeric("review_cost_usd", { precision: 12, scale: 4 }),
     reviewBatches: integer("review_batches"),
+    /**
+     * The part of the settled `cost_usd` that ran on the tenant's own provider key or AWS role
+     * (NIC-2447), which the deployment's monthly cap leaves out. Null: the deployment paid for all
+     * of it, as for a reservation and a row settled before this.
+     */
+    ownKeyCostUsd: numeric("own_key_cost_usd", { precision: 12, scale: 4 }),
     /** Which batches, and their tiers: to settle the run from their outputs if post never does. */
     dispatched: jsonb("dispatched")
       .$type<{ index: number; tier: string }[]>()
