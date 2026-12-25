@@ -294,7 +294,7 @@ export async function routineCommand(
         by: request.userId,
         routine: id,
       });
-      return `Routine ${String(id)} has no webhook now. ${paused ? "It is paused, so it doesn't run on its schedule either." : "It still runs on its schedule."}`;
+      return `Routine ${String(id)} has no webhook now. ${paused ? "It is paused, so it doesn't run on its schedule either." : "Its schedule is unchanged: `/coworker routine list` shows when it runs next."}`;
     }
     // A paused routine never starts again, so a webhook would only be refused (NIC-2433).
     if (paused) {
