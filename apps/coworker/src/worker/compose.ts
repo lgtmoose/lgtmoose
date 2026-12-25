@@ -23,6 +23,7 @@ import {
   NAME_TIMEOUT_MS,
   type SlackCall,
   type SlackDirectory,
+  type SlackUser,
   type SlackNames,
 } from "../chat/slack/index.js";
 import {
@@ -347,6 +348,8 @@ export function composeWorker(
     auditRetentionDays: settings.auditRetentionDays,
   });
   const routineStore = createRoutineStore(pool);
+  /** The askers admission read on this wake-up, for their name and time zone only. */
+  const admitted = new Map<string, SlackUser>();
   // A routine's run reads its prompt from the routine store (NIC-1959), and so does a reply in
   // its thread, before the run's answer (NIC-1960). Each ends with who asked and when: a run by its
   // creator, in its routine's time zone (NIC-2229), a question in the asker's.
@@ -365,7 +368,8 @@ export function composeWorker(
       ),
       async (job) => {
         // Without the name, a routine still has its zone, and a question is still answered.
-        const user = await users.get(job.userId).catch(() => undefined);
+        // Slack's limit may refuse it now, so what admission read serves too (NIC-2438).
+        const user = await users.get(job.userId).catch(() => admitted.get(job.userId));
         if (job.kind !== "routine") return { name: user?.name, timeZone: user?.timeZone };
         const id = Number(job.routineId);
         const routine = await routineStore.get(job.platform, job.workspaceId, id);
@@ -389,6 +393,8 @@ export function composeWorker(
           slackAsker(users, job.userId),
           channelState(job.channelId),
         ]);
+        const read = await users.get(job.userId).catch(() => undefined);
+        if (read !== undefined) admitted.set(job.userId, read);
         return admit(home, asker, channel);
       } catch (error) {
         console.error(

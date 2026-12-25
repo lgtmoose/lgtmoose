@@ -94,7 +94,7 @@ export function createSlackUsers(call: SlackCall, options: SlackUsersOptions): S
   >();
   /** The accounts listings read, each with when Slack was asked for it. */
   const listed = new Map<string, ListedUser>();
-  let listing: Promise<void> | undefined;
+  let listing: { readonly at: number; readonly done: Promise<void> } | undefined;
   /**
    * No listing starts before this. One that ran its course isn't repeated within half `maxAgeMs`,
    * since it would leave out the same members, and after a rate limit Slack says when to come back.
@@ -146,12 +146,15 @@ export function createSlackUsers(call: SlackCall, options: SlackUsersOptions): S
       const lasts = (entry: { readonly at: number } | undefined) =>
         entry !== undefined && isFresh(entry.at - options.maxAgeMs / 2);
       const leftOut = () => userIds.filter((id) => !lasts(listed.get(id)) && !lasts(kept.get(id)));
+      // As with a lookup: an older one may have been frozen since an earlier wake-up.
+      if (listing !== undefined && now() - listing.at >= MAX_LIST_MS + SHARE_PENDING_MS) {
+        listing = undefined;
+      }
       const mayList = listing !== undefined || now() >= listAgainAt;
       if (mayList && leftOut().length > MAX_SINGLE_READS) {
-        listing ??= list().finally(() => {
-          listing = undefined;
-        });
-        await listing;
+        const current = (listing ??= { at: now(), done: list() });
+        await current.done;
+        if (listing === current) listing = undefined;
       }
       const left = leftOut();
       if (left.length > MAX_UNLISTED_READS) {

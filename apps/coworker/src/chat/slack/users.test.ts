@@ -142,6 +142,22 @@ describe("a large channel (NIC-2062)", () => {
     expect(count("users.list")).toBe(4);
   });
 
+  it("lists again instead of waiting for a listing frozen since an earlier wake-up (NIC-2438)", async () => {
+    let clock = 0;
+    const ids = Array.from({ length: 100 }, (_, i) => `W${i}`);
+    let lists = 0;
+    const call = (async () => {
+      lists += 1;
+      if (lists === 1) return new Promise(() => undefined);
+      return { ok: true, members: ids.map((id) => ({ ...USERS.U1, id })) };
+    }) as SlackCall;
+    const users = createSlackUsers(call, { maxAgeMs: 60_000, now: () => clock });
+    void users.prefetch(ids);
+    clock = 120_000;
+    await users.prefetch(ids);
+    expect(lists).toBe(2);
+  });
+
   it("reads a smaller channel's members one at a time", async () => {
     const { read, count } = large(MAX_SINGLE_READS, {
       infos: MAX_SINGLE_READS,

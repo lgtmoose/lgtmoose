@@ -419,6 +419,11 @@ export async function runChatTurn(
     return { kind: "refused-asker", reason: asker.reason };
   }
   const principal = asker.principal;
+  // An admin may have paused the coworker during a wait. When this can't be read, the queue retries.
+  if (waitedMs > 0 && (await deps.paused())) {
+    await first(noticeReply(PAUSED_NOTICE));
+    return { kind: "paused" };
+  }
 
   let reservation: Reservation;
   try {

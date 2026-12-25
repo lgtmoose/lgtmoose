@@ -506,6 +506,19 @@ describe("runChatTurn", () => {
       expect(log.at(-1)).toMatchObject({ kind: "update", text: "Fine." });
     });
 
+    it("spends nothing when an admin pauses the coworker during the wait", async () => {
+      const { clock, timing } = limited(0);
+      const { gate, reserved } = spendGate();
+      const paused = async () => clock.ms > 0;
+      const admission = async () => {
+        if (clock.ms === 0) throw new SlackApiError("users.info", "ratelimited", 50);
+        return { admit: true as const };
+      };
+      const turn = deps({ ...timing, caps, paused, admission, spend: gate });
+      expect(await runChatTurn(job, turn, live())).toEqual({ kind: "paused" });
+      expect(reserved).toEqual([]);
+    });
+
     it("says it failed when the wait would take over half of the turn's time", async () => {
       const { clock, timing } = limited(0);
       vi.spyOn(console, "error").mockImplementation(() => undefined);
