@@ -153,7 +153,11 @@ describe("a large channel (NIC-2062)", () => {
     }) as SlackCall;
     const users = createSlackUsers(call, { maxAgeMs: 60_000, now: () => clock });
     void users.prefetch(ids);
-    clock = 120_000;
+    // Not while it may still end by itself.
+    clock = 29_999;
+    void users.prefetch(ids);
+    expect(lists).toBe(1);
+    clock = 30_000;
     await users.prefetch(ids);
     expect(lists).toBe(2);
   });

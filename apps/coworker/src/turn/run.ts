@@ -589,13 +589,23 @@ async function answer(
   let token: RunToken;
   let tools: readonly ToolDescriptor[];
   let system: string;
+  let reads = 0;
+  const readThread = () => {
+    reads += 1;
+    return deps.thread.read(job);
+  };
   try {
-    messages = await patiently(() => deps.thread.read(job)).catch((error: unknown) => {
+    messages = await patiently(readThread).catch((error: unknown) => {
       // Stopped while it waited: the loop, which reads nothing then, says so.
       const waited = interrupt.aborted && deps.rateLimitMs?.(error) !== undefined;
       if (waited && !gaveUp(interrupt)) return [];
       throw error;
     });
+    // As in step 2: nothing has gone to the model yet.
+    if (reads > 1 && (await deps.paused())) {
+      await replaceWorking(noticeReply(PAUSED_NOTICE));
+      return { kind: "paused" };
+    }
     attached = await deps.attached?.(job);
   } catch (error) {
     if (gaveUp(interrupt) && !(error instanceof QuestionGoneError)) return giveUp();

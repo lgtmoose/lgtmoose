@@ -519,6 +519,24 @@ describe("runChatTurn", () => {
       expect(reserved).toEqual([]);
     });
 
+    it("calls no model when an admin pauses the coworker during the thread read's wait", async () => {
+      const { clock, timing } = limited(0);
+      const { p, log } = poster();
+      const read = async () => {
+        if (clock.ms === 0) throw new SlackApiError("conversations.replies", "ratelimited", 50);
+        return [{ role: "user" as const, content: "Hi" }];
+      };
+      const paused = async () => clock.ms > 0;
+      const model: TurnDeps["model"] = {
+        send: async () => {
+          throw new Error("called while paused");
+        },
+      };
+      const turn = deps({ ...timing, caps, paused, thread: { read }, model, poster: p });
+      expect(await runChatTurn(job, turn, live())).toEqual({ kind: "paused" });
+      expect(log.at(-1)).toMatchObject({ kind: "update", text: PAUSED_NOTICE });
+    });
+
     it("says it failed when the wait would take over half of the turn's time", async () => {
       const { clock, timing } = limited(0);
       vi.spyOn(console, "error").mockImplementation(() => undefined);
