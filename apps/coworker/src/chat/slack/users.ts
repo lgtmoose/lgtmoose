@@ -199,6 +199,20 @@ async function lookUp(call: SlackCall, userId: string): Promise<SlackUser | unde
   return toSlackUser(user, userId);
 }
 
+/**
+ * A user as admission, identity and the audience read them: one Slack won't show the app
+ * (`user_not_visible`, as it may for a Slack Connect user) is unknown, like one it doesn't know
+ * (NIC-2426). The people list and the export tell the two apart, so they use `get` itself.
+ */
+async function known(users: SlackUsers, userId: string): Promise<SlackUser | undefined> {
+  try {
+    return await users.get(userId);
+  } catch (error) {
+    if (error instanceof SlackApiError && error.code === "user_not_visible") return undefined;
+    throw error;
+  }
+}
+
 function toSlackUser(user: SlackUserJson, userId: string): SlackUser {
   const email = user.profile?.email;
   return {
@@ -266,11 +280,11 @@ export class UnsupportedInstallError extends Error {
 
 /**
  * The admission check's asker for Slack (NIC-1477): the user's own workspace, as Slack gives it,
- * and whether they are a guest. A user Slack doesn't know, a stranger and one with no `team_id`
+ * and whether they are a guest. A user Slack doesn't know or won't show, a stranger and one with no `team_id`
  * get no workspace, so admission refuses them as from another workspace.
  */
 export async function slackAsker(users: SlackUsers, userId: string): Promise<Asker> {
-  const user = await users.get(userId);
+  const user = await known(users, userId);
   const workspaceId = user === undefined || user.stranger ? undefined : user.teamId;
   return {
     account: { platform: "slack", workspaceId: workspaceId ?? "", userId },
@@ -286,7 +300,7 @@ export async function slackAsker(users: SlackUsers, userId: string): Promise<Ask
 export function slackProfile(users: SlackUsers) {
   return async (account: ChatAccount): Promise<ChatProfile | undefined> => {
     if (account.platform !== "slack") return undefined;
-    const user = await users.get(account.userId);
+    const user = await known(users, account.userId);
     if (user === undefined || !isHome(user, account.workspaceId)) return undefined;
     return {
       email: user.isBot ? undefined : user.email,
@@ -352,7 +366,7 @@ export function slackMembers(call: SlackCall, users: SlackDirectory, options: Sl
         members.push({ account, kind: "self" });
         continue;
       }
-      const user = await users.members.get(userId);
+      const user = await known(users.members, userId);
       if (user?.deleted === true) continue;
       members.push({ account, kind: kindOf(user, workspace.workspaceId) });
     }
