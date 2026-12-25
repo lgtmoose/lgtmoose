@@ -1384,14 +1384,29 @@ describe("runChatTurn", () => {
     );
     expect(alerts).toEqual([[75, 90]]);
 
-    const broken = spendGate({
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const sleep = async () => undefined;
+    const broken = spendGate({ settle: () => Promise.reject(new Error("database down")) });
+    const result = await runChatTurn(job, deps({ spend: broken.gate, sleep }), live());
+    expect(result.kind).toBe("answered");
+    expect(broken.settled).toHaveLength(2);
+    expect(error).toHaveBeenCalledOnce();
+    error.mockClear();
+
+    // One that fails once is recorded by the second try, with its alerts (NIC-2399).
+    let failed = false;
+    const once = spendGate({
       settle: async () => {
-        throw new Error("database down");
+        if (failed) return { alerts: [90] };
+        failed = true;
+        throw new Error("connection lost");
       },
     });
-    const result = await runChatTurn(job, deps({ spend: broken.gate }), live());
-    expect(result.kind).toBe("answered");
-    expect(broken.settled).toHaveLength(1);
+    const spendAlert = (percents: readonly number[]) => void alerts.push(percents);
+    await runChatTurn(job, deps({ spend: once.gate, spendAlert, sleep }), live());
+    expect(alerts).toEqual([[75, 90], [90]]);
+    expect(error).not.toHaveBeenCalled();
+    error.mockRestore();
   });
 
   it("records the most a request that was stopped can have cost (NIC-2087)", async () => {

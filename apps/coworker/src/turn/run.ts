@@ -163,7 +163,7 @@ export interface TurnDeps {
   readonly leftover?: (job: TurnRequest) => Promise<readonly string[]>;
   /** Whether the turn started before, so a crashed try may have left messages. */
   readonly retry?: boolean;
-  /** For tests: the wait before the working message is posted again. */
+  /** For tests: the wait before the working message is posted, or the cost recorded, again. */
   readonly sleep?: (ms: number) => Promise<void>;
   readonly runs: RunIssuer;
   readonly gateway: ToolGateway;
@@ -415,7 +415,7 @@ export async function runChatTurn(
       firstWorking,
     });
   } finally {
-    await settle(deps, reservation.id, spent.usd);
+    await settle(deps, reservation.id, spent.usd, sleep);
     for (const old of replaced) {
       await deps.poster.remove(job.channelId, old, "once").catch((error: unknown) => {
         console.warn(
@@ -427,13 +427,28 @@ export async function runChatTurn(
   }
 }
 
-/** Records a turn's cost and passes on the alerts it reached. Never throws. */
-async function settle(deps: TurnDeps, id: number, costUsd: number): Promise<void> {
+/**
+ * Records a turn's cost, with a second try when the first fails (NIC-2399), and passes on the alerts
+ * it reached. Never throws.
+ */
+async function settle(
+  deps: TurnDeps,
+  id: number,
+  costUsd: number,
+  sleep: (ms: number) => Promise<void>,
+): Promise<void> {
   let alerts: readonly number[];
   try {
-    ({ alerts } = await deps.spend.settle(id, costUsd));
-  } catch {
+    ({ alerts } = await deps.spend.settle(id, costUsd).catch(async () => {
+      await sleep(SETTLE_RETRY_MS);
+      return deps.spend.settle(id, costUsd);
+    }));
+  } catch (error) {
     // The reservation keeps counting in full, so the cap errs toward spending less.
+    console.error(
+      "coworker: couldn't record what a turn cost, so its whole reservation counts this month",
+      failureDetail(error),
+    );
     return;
   }
   if (alerts.length === 0 || deps.spendAlert === undefined) return;
@@ -461,6 +476,8 @@ interface Started {
 
 /** The wait before a working message that couldn't be posted is posted again. */
 const FIRST_RETRY_MS = 1000;
+/** The wait before a cost that couldn't be recorded is sent again. */
+const SETTLE_RETRY_MS = 1000;
 /** Ends a crashed try's message that can't be deleted. */
 const MOVED_NOTICE = "_I started again below._";
 
