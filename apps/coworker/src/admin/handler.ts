@@ -107,7 +107,15 @@ export interface AdminDeps {
 }
 
 const SessionSchema = z.object({ userId: z.string(), exp: z.number() });
-const SignInSchema = z.object({ state: z.string(), nonce: z.string(), exp: z.number() });
+/** The tabs besides Usage. Signing in opens the one that was asked for (NIC-2461). */
+const TabSchema = z.enum(["live", "writes"]).optional().catch(undefined);
+type Tab = z.infer<typeof TabSchema>;
+const SignInSchema = z.object({
+  state: z.string(),
+  nonce: z.string(),
+  exp: z.number(),
+  tab: TabSchema,
+});
 
 /**
  * The admin page (NIC-1636), behind "Sign in with Slack". Only `coworker.admins` get a session,
@@ -168,7 +176,8 @@ export function sessionUser(request: AdminRequest, deps: AdminDeps): string | un
 async function showPage(request: AdminRequest, deps: AdminDeps): Promise<AdminResponse> {
   const userId = sessionUser(request, deps);
   if (userId === undefined) {
-    return isWritesFilter(request) ? filterNeedsSignIn() : redirect(ADMIN_ROUTES.signIn);
+    if (isWritesFilter(request)) return filterNeedsSignIn();
+    return redirect(withTab(ADMIN_ROUTES.signIn, askedTab(request)));
   }
   if (!deps.admins.has(userId)) return refused(userId, [clearCookie(SESSION_COOKIE)]);
   if (request.query.get("tab") === "live") return showLive(request, deps, userId);
@@ -423,7 +432,7 @@ function startSignIn(request: AdminRequest, deps: AdminDeps): AdminResponse {
   const exp = deps.now().getTime() + SIGN_IN_MINUTES * 60_000;
   const cookie = setCookie(
     signInCookieName(state),
-    sign(deps.key, { state, nonce, exp }),
+    sign(deps.key, { state, nonce, exp, tab: askedTab(request) }),
     SIGN_IN_MINUTES * 60,
   );
   return redirect(authorizeUrl(deps.client, redirectUri(request), state, nonce), [cookie]);
@@ -457,10 +466,19 @@ async function finishSignIn(request: AdminRequest, deps: AdminDeps): Promise<Adm
   if (!deps.admins.has(person.userId)) return refused(person.userId, clear);
   const exp = deps.now().getTime() + SESSION_HOURS * 3_600_000;
   const session = sign(deps.key, { userId: person.userId, exp });
-  return redirect(ADMIN_ROUTES.page, [
+  return redirect(withTab(ADMIN_ROUTES.page, started.data.tab), [
     ...clear,
     setCookie(SESSION_COOKIE, session, SESSION_HOURS * 3600),
   ]);
+}
+
+/** The tab the request names, or undefined for Usage and for any other name. */
+function askedTab(request: AdminRequest): Tab {
+  return TabSchema.parse(request.query.get("tab") ?? undefined);
+}
+
+function withTab(path: string, tab: Tab): string {
+  return tab === undefined ? path : `${path}?tab=${tab}`;
 }
 
 function redirectUri(request: AdminRequest): string {
@@ -499,7 +517,7 @@ function filterNeedsSignIn(): AdminResponse {
   return page(
     401,
     "Session ended",
-    `<p>Your session has ended. Sign in, then filter the writes again.</p>${signInLink()}`,
+    `<p>Your session has ended. Sign in, then filter the writes again.</p>${signInLink("writes")}`,
   );
 }
 
@@ -507,8 +525,8 @@ function failed(message: string, cookies: string[]): AdminResponse {
   return page(400, "Sign-in failed", `<p>${escapeHtml(message)}</p>${signInLink()}`, cookies);
 }
 
-function signInLink(): string {
-  return `<p><a class="button main" href="${ADMIN_ROUTES.signIn}">Sign in with Slack</a></p>`;
+function signInLink(tab?: Tab): string {
+  return `<p><a class="button main" href="${withTab(ADMIN_ROUTES.signIn, tab)}">Sign in with Slack</a></p>`;
 }
 
 function exportForm(): string {
