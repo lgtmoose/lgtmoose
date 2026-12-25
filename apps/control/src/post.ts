@@ -113,7 +113,7 @@ import {
   type RecheckWrites,
 } from "./recheck.js";
 import { JUDGE_REPLY_MARKER } from "./replies.js";
-import { namedCheckReview, recordNamedCheckDecision } from "./named-checks.js";
+import { lastDecisionStands, namedCheckReview, recordNamedCheckDecision } from "./named-checks.js";
 import { ticketGapCount, ticketReview } from "./tickets.js";
 import { verifyPlanFor, verifyPlanReply } from "./verify-plan.js";
 import type { ControlDeps, FindingRecord, KeptReview, RunRecord } from "./ports.js";
@@ -2672,8 +2672,11 @@ async function postRun(
         ? undefined
         : await namedCheckReview(deps.store, deps.namedChecks, runId, prepared, manifest.checks, {
             // A claims-only recheck (NIC-1206) keeps the head's last decision for a check its
-            // batch didn't answer.
-            claimsOnly: manifest.reviewedBefore !== undefined,
+            // batch didn't answer, unless a later one there wasn't recorded (NIC-2408).
+            claimsOnly:
+              manifest.reviewedBefore !== undefined &&
+              manifest.checks.results === undefined &&
+              (await lastDecisionStands(deps.namedChecks, deps.runs, prepared, run.pullRequestId)),
           });
     settledChecks = checks;
     // The head's verification plan (NIC-1242), on a repository that opted in: advice for the
@@ -4108,9 +4111,10 @@ async function postRun(
   }
   // What the decision settled for the named checks (NIC-1241), only now it's posted (or recorded
   // in shadow mode): a run that failed, went stale or was superseded never gets here. Not
-  // recorded (a failed write is only logged: the decision is already posted), the head has no
-  // rows, so `review` and a claims-only run at this head count any check the base asks as a
-  // change, with or without an override (`decisionChangedBy`), and decide again.
+  // recorded (a failed write is only logged: the decision is already posted), the head keeps the
+  // rows of an earlier decision there, which no later run falls back on (`lastDecisionStands`).
+  // With none there, `review` and a claims-only run at this head count any check the base asks as
+  // a change, with or without an override (`decisionChangedBy`), and decide again.
   // A run that asked no checks (the base branch turned them all off) records that too, so the
   // head's last decision has none. A conversation-only run never posts a decision, so it's left
   // out.

@@ -2607,7 +2607,7 @@ async function prepareRun(
             ...tickets.batches.map((ticket) => ticket.index),
           ) + 1,
           // A full review asks every question again, as it reviews every file again.
-          { full, ...(claimsOnly ? { decided: deps.namedChecks } : {}) },
+          { full },
         );
     // Findings someone asked to have explained, after the tickets' batches.
     const explains = await explainJobs(deps, {

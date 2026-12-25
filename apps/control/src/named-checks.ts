@@ -12,7 +12,7 @@ import {
 import { headKeys, runKeys, type PreparedReview } from "@lgtmoose/pipeline";
 import { buildNamedChecksPrompt } from "@lgtmoose/roles";
 import { z } from "zod";
-import type { ArtifactStore } from "./ports.js";
+import type { ArtifactStore, RunStore } from "./ports.js";
 
 /**
  * Named checks in the review workflow (NIC-1241).
@@ -70,6 +70,8 @@ export interface DecidedCheck {
   mode: "warning" | "error";
   result: CheckResult;
   overridden: boolean;
+  /** The run that posted the decision, as read back. Undefined when it isn't known. */
+  runId?: string;
 }
 
 /**
@@ -129,8 +131,11 @@ export function memoryNamedCheckStore(): NamedCheckStore & {
     },
     decided: async (repo, prNumber) => decisions.get(key(repo, prNumber)) ?? [],
     // In memory, runs have no start times: the last write wins.
-    async recordDecision(repo, prNumber, checks) {
-      decisions.set(key(repo, prNumber), [...checks]);
+    async recordDecision(repo, prNumber, checks, runId) {
+      decisions.set(
+        key(repo, prNumber),
+        checks.map((check) => (runId === undefined ? check : { ...check, runId })),
+      );
     },
   };
 }
@@ -178,41 +183,15 @@ async function cachedResults(
 }
 
 /**
- * What the head's last posted decision settled for `defined`: a row counts only for the same
- * question, asked at this head against the same base. One made before the PR was retargeted, or
- * before its merge base moved, answered another question.
- */
-async function lastDecided(
-  checks: Pick<NamedCheckStore, "decided">,
-  prepared: PreparedReview,
-  defined: readonly DefinedCheck[],
-): Promise<NamedCheckResult[]> {
-  const base = baseOf(prepared);
-  const decided = (await checks.decided(repoOf(prepared), prepared.target.number)).filter(
-    (check) => check.headSha === prepared.pr.headSha && check.base === base,
-  );
-  return defined.flatMap((check) => {
-    const row = decided.find(
-      (candidate) => candidate.name === check.name && candidate.instruction === check.instruction,
-    );
-    return row === undefined
-      ? []
-      : [{ name: check.name, result: row.result, reason: CHECK_FROM_LAST_DECISION }];
-  });
-}
-
-/**
  * The pull request's named checks for this run, with one batch when they haven't been judged at
- * this head for the current questions and base. A full review (`full`) always asks again. A run
- * that only decides again gives `decided`: once the kept result expired (NIC-2408), the passes and
- * failures of the head's last decision stand when it has one for every check, with no batch.
+ * this head for the current questions and base. A full review (`full`) always asks again.
  * Nothing when the base branch configures none that run.
  */
 export async function prepareNamedChecks(
   deps: { store: ArtifactStore; log(message: string, fields?: Record<string, unknown>): void },
   prepared: PreparedReview,
   index: number,
-  options: { full?: boolean; decided?: Pick<NamedCheckStore, "decided"> | undefined } = {},
+  options: { full?: boolean } = {},
 ): Promise<{ manifest?: ChecksManifest; batch?: { index: number; prompt: string } }> {
   const defined: DefinedCheck[] = [];
   for (const check of prepared.config.checks) {
@@ -233,13 +212,6 @@ export async function prepareNamedChecks(
   if (cached !== undefined) {
     deps.log("named checks reused", { checks: defined.length });
     return { manifest: { defined, results: cached } };
-  }
-  if (options.decided !== undefined) {
-    const last = await lastDecided(options.decided, prepared, defined);
-    if (last.length === defined.length && last.every((row) => row.result !== "inconclusive")) {
-      deps.log("named checks taken from the last decision", { checks: defined.length });
-      return { manifest: { defined, results: last } };
-    }
   }
   const prompt = buildNamedChecksPrompt({
     checks: defined.map((check) => ({ name: check.name, instruction: check.instruction })),
@@ -342,11 +314,25 @@ export async function namedCheckReview(
     checks !== undefined &&
     !answersAll(manifest.defined, results ?? [])
   ) {
-    fromDecision.push(
-      ...(await lastDecided(checks, prepared, manifest.defined)).filter(
-        (row) => !answered.has(row.name),
-      ),
+    // That decision's rows at this head, asked against the same base: one made before the PR
+    // was retargeted, or before its merge base moved, answered another question.
+    const base = baseOf(prepared);
+    const decided = (await checks.decided(repoOf(prepared), target.number)).filter(
+      (check) => check.headSha === pr.headSha && check.base === base,
     );
+    for (const check of manifest.defined) {
+      if (answered.has(check.name)) continue;
+      const row = decided.find(
+        (candidate) => candidate.name === check.name && candidate.instruction === check.instruction,
+      );
+      if (row !== undefined) {
+        fromDecision.push({
+          name: check.name,
+          result: row.result,
+          reason: CHECK_FROM_LAST_DECISION,
+        });
+      }
+    }
   }
   const settledFrom = fromDecision.length === 0 ? results : [...(results ?? []), ...fromDecision];
   // A check the batch didn't finish, and no decision settled: the manifest's note (a spend cap),
@@ -358,6 +344,25 @@ export async function namedCheckReview(
       ? { ...check, reason: manifest.note ?? CHECK_UNFINISHED }
       : check,
   );
+}
+
+/**
+ * Whether the decision stored at the run's head is the last one made there, so `namedCheckReview`
+ * may fall back on it (NIC-2408). Recording one can fail once it's posted, and so can the run
+ * before that: the rows are then an earlier decision's, whose pass the later one may have failed.
+ * False when the run that made it isn't known.
+ */
+export async function lastDecisionStands(
+  checks: NamedCheckStore | undefined,
+  runs: Pick<RunStore, "decidedSince">,
+  prepared: PreparedReview,
+  pullRequestId: string,
+): Promise<boolean> {
+  const { headSha } = prepared.pr;
+  const rows = (await checks?.decided(repoOf(prepared), prepared.target.number)) ?? [];
+  const runId = rows.find((row) => row.headSha === headSha)?.runId;
+  if (runId === undefined || runs.decidedSince === undefined) return false;
+  return !(await runs.decidedSince(pullRequestId, headSha, runId));
 }
 
 /**

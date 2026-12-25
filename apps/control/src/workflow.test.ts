@@ -349,6 +349,18 @@ function memoryRuns(): RunStore & {
       if (!shadow && decided.some((run) => run.shadow !== false)) return false;
       return (decided.at(-1)?.result?.others ?? 0) > 0;
     },
+    async decidedSince(_pr, headSha, runId) {
+      const all = [...runs.values()];
+      return all
+        .slice(all.findIndex((run) => run.runId === runId) + 1)
+        .some(
+          (run) =>
+            run.headSha === headSha &&
+            (run.status === "failed" ||
+              run.status === "superseded" ||
+              (run.status === "succeeded" && run.result?.decision !== undefined)),
+        );
+    },
     async fullReviewsAt(_pr, headSha) {
       // The posted, complete first or full runs at the head that reviewed code, as
       // `drizzleRunStore` reads them.
@@ -10425,22 +10437,10 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       // The failing check is overridden: the head is approved.
       await checks.saveOverride("acme/shop", 7, { ...CHECK, login: "lead" }, [CHECK, SECOND]);
       expect((await checked(h, 1)).posted).toMatchObject({ event: "APPROVE" });
-      // The head's kept result has expired with the bucket's objects: the last decision's stand, so
-      // a claims-only run asks nothing and leaves the approval alone (NIC-2408).
+      // The head's kept result has expired with the bucket's objects, so a claims-only run (an
+      // override's, say) asks the checks again, and that batch fails.
       h.objects.delete(headKeys("acme/shop", 7, headSha).namedChecks);
-      const expired = await checked(h, 2, claimsOnlyJob, false);
-      expect(h.runs.runs.get(expired.prepared.runId)).toMatchObject({
-        turnedAway: "nothing_to_recheck",
-      });
-      // The overridden check was inconclusive there: both are asked again, and that batch fails.
-      await checks.recordDecision(
-        "acme/shop",
-        7,
-        (await checks.decided("acme/shop", 7)).map((row) =>
-          row.name === CHECK.name ? { ...row, result: "inconclusive" as const } : row,
-        ),
-      );
-      const again = await checked(h, 3, claimsOnlyJob, false);
+      const again = await checked(h, 2, claimsOnlyJob, false);
       expect(again.manifest?.checks?.index).toBeDefined();
       expect(again.posted).toMatchObject({ event: "APPROVE" });
     });
@@ -10576,35 +10576,91 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       ]);
     });
 
-    it("reuses the last decision's results once the kept ones expired (NIC-2408)", async () => {
-      await withCheck();
-      const { h } = rechecking();
-      const checks = memoryNamedCheckStore();
-      h.deps.namedChecks = checks;
-      const expire = () => {
-        for (const key of h.objects.keys()) {
-          if (!key.startsWith("shadow/")) h.objects.delete(key);
-        }
-      };
-      await checked(h, 1);
-      expire();
-      // Nothing to decide again: no batch asks the question a second time.
-      const same = await prepare(h.deps, claimsOnlyJob, exec(2), SETTINGS);
-      expect(h.runs.runs.get(same.runId)).toMatchObject({ turnedAway: "nothing_to_recheck" });
-      await checks.saveOverride("acme/shop", 7, { ...CHECK, login: "lead" }, [CHECK]);
-      const again = await checked(h, 3, { ...claimsOnlyJob, overrideDecision: true });
-      expect(again.prepared.batches).toEqual([]);
-      expect(again.posted).toMatchObject({ event: "APPROVE", complete: true });
-      // An inconclusive one is asked again, and so is every check in a full review.
-      const [row] = await checks.decided("acme/shop", 7);
-      if (row === undefined) throw new Error("no decision");
-      await checks.recordDecision("acme/shop", 7, [{ ...row, result: "inconclusive" }]);
-      expire();
-      expect((await checked(h, 4, claimsOnlyJob)).prepared.batches).toHaveLength(1);
-      expire();
-      const full = await checked(h, 5, { ...JOB, requested: "full_review" });
-      expect(full.manifest?.checks?.index).toBeDefined();
-    });
+    // NIC-2408: a later decision at the head failed the check, but it isn't the one stored.
+    describe.each(["check run", "decision"] as const)(
+      "after a later review failed the check and its %s write failed",
+      (failed) => {
+        it.each([
+          { files: "kept", batch: "answers" },
+          { files: "expired", batch: "answers" },
+          { files: "expired", batch: "fails" },
+          { files: "expired", batch: "is left out by a cap" },
+        ])("doesn't approve with files $files when the batch $batch", async ({ files, batch }) => {
+          await withCheck();
+          const { h } = rechecking();
+          const checks = memoryNamedCheckStore();
+          h.deps.namedChecks = checks;
+          // The first review passes the check.
+          const first = await prepare(h.deps, JOB, exec(1), SETTINGS);
+          const manifest = readManifest(h.objects.get(runKeys(first.runId).prepared) ?? "");
+          for (const { index } of first.batches) {
+            const asked = index === manifest.checks?.index;
+            const results = [{ name: CHECK.name, result: "pass", reason: "Has a down." }];
+            h.objects.set(
+              runKeys(first.runId).batchOutput(index),
+              JSON.stringify(
+                asked
+                  ? { version: 1, index, checks: { results }, transcriptKeys: [] }
+                  : output({ index, findings: [] }),
+              ),
+            );
+          }
+          expect(await post(h.deps, first.runId)).toMatchObject({ event: "APPROVE" });
+          // A full review of the same commit fails it.
+          const github = h.deps.github.bind(h.deps);
+          const recordDecision = checks.recordDecision.bind(checks);
+          const full: WorkflowJob = { ...JOB, requested: "full_review", actor: "lead" };
+          if (failed === "decision") {
+            checks.recordDecision = async () => {
+              throw new Error("connection reset");
+            };
+            expect((await checked(h, 2, full)).posted).toMatchObject({ event: "REQUEST_CHANGES" });
+          } else {
+            h.deps.github = async (installationId) => {
+              const real = await github(installationId);
+              const completeCheckRun = async () => {
+                throw new Error("GitHub 502");
+              };
+              return {
+                ...real,
+                poster: (id, pull) => Object.assign(real.poster(id, pull), { completeCheckRun }),
+              };
+            };
+            await expect(checked(h, 2, full)).rejects.toThrow("GitHub 502");
+            const run = h.runs.runs.get(runId(1));
+            if (run === undefined) throw new Error("no second run");
+            run.status = "failed";
+          }
+          h.deps.github = github;
+          checks.recordDecision = recordDecision;
+          expect(await checks.decided("acme/shop", 7)).toMatchObject([{ result: "pass" }]);
+          if (files === "expired") {
+            for (const key of h.objects.keys()) {
+              if (!key.startsWith("shadow/")) h.objects.delete(key);
+            }
+          }
+          if (batch === "is left out by a cap") {
+            const spend = memorySpend({ monthUsd: 100 });
+            h.deps.spend = {
+              store: spend.store,
+              budgets: budgetsSchema.parse({ monthlyUsd: 100 }),
+            };
+          }
+          const again = await checked(
+            h,
+            3,
+            { ...claimsOnlyJob, overrideDecision: true },
+            batch === "answers",
+          );
+          // Turned away, the review that asked for changes stands.
+          if (files === "expired") expect(again.posted).toMatchObject({ event: "REQUEST_CHANGES" });
+          else expect(again.posted?.event ?? "REQUEST_CHANGES").toBe("REQUEST_CHANGES");
+          expect(shadowRecords(h.objects, "review").at(-1)).toMatchObject({
+            event: "REQUEST_CHANGES",
+          });
+        });
+      },
+    );
 
     it("decides again on a claims-only run when an override changes which checks count, once", async () => {
       await withCheck();

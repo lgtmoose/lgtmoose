@@ -69,9 +69,11 @@ import {
   getTableColumns,
   gt,
   inArray,
+  isNotNull,
   isNull,
   max,
   ne,
+  or,
   sql,
 } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
@@ -486,6 +488,29 @@ export function drizzleRunStore(
       return withTenant(db, tenantId, (tx) =>
         decisionStaleAt(tx, tenantId, eq(reviewRuns.pullRequestId, pullRequestId), headSha, shadow),
       );
+    },
+    async decidedSince(pullRequestId, headSha, runId) {
+      return withTenant(db, tenantId, async (tx) => {
+        const decider = alias(reviewRuns, "decider");
+        const [later] = await tx
+          .select({ id: reviewRuns.id })
+          .from(reviewRuns)
+          .innerJoin(decider, and(eq(decider.tenantId, tenantId), eq(decider.id, runId)))
+          .where(
+            and(
+              eq(reviewRuns.tenantId, tenantId),
+              eq(reviewRuns.pullRequestId, pullRequestId),
+              eq(reviewRuns.headSha, headSha),
+              gt(reviewRuns.createdAt, decider.createdAt),
+              or(
+                inArray(reviewRuns.status, ["failed", "superseded"]),
+                and(eq(reviewRuns.status, "succeeded"), isNotNull(reviewRuns.decision)),
+              ),
+            ),
+          )
+          .limit(1);
+        return later !== undefined;
+      });
     },
     async fullReviewsAt(pullRequestId, headSha) {
       return withTenant(db, tenantId, async (tx) => {

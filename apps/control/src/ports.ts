@@ -410,6 +410,11 @@ export interface RunStore {
    */
   decisionStale?(pullRequestId: string, headSha: string, shadow: boolean): Promise<boolean>;
   /**
+   * Whether a run that started after `runId` at `headSha` made a decision there, or may have: one
+   * that failed or was superseded can have posted it first (NIC-2408).
+   */
+  decidedSince?(pullRequestId: string, headSha: string, runId: string): Promise<boolean>;
+  /**
    * Records that the run's prepare step is about to take the PR's pending replies and explains
    * (NIC-1288). It takes no more after, so the dispatcher answers a later one beside it.
    */
