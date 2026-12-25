@@ -1,6 +1,6 @@
 import { parseRepoConfig, type RepoConfig } from "@lgtmoose/config";
 import type { ReviewJob } from "@lgtmoose/core";
-import { parseQueuedJob, runsWhenPaused } from "./dispatch.js";
+import { executionName, parseQueuedJob, runsWhenPaused } from "./dispatch.js";
 import { describe, expect, it } from "vitest";
 import { carriedOf } from "./job.js";
 import { liftsPrCaps } from "./spend.js";
@@ -611,6 +611,104 @@ describe("reconcile", () => {
   it("counts a repository it can't read as an error and goes on", async () => {
     const { deps } = setup({ failPulls: true, repos: ["acme/a", "acme/b"] });
     expect(await reconcile(deps)).toMatchObject({ errors: 2 });
+  });
+});
+
+describe("a pull request's check that fails (NIC-2378)", () => {
+  const boom = () => Promise.reject(new Error("502"));
+
+  /** A PR with a reply, a comment and a full review waiting, whose head was reviewed or not. */
+  function waiting(reviewed: boolean) {
+    const context = setup({
+      records: new Map([
+        [
+          7,
+          recorded({
+            lastReviewedSha: reviewed ? HEAD : OLD,
+            statusLabel: "LGTM",
+            commentsThrough: new Date("2026-11-14T09:00:00Z"),
+          }),
+        ],
+      ]),
+      comment: { id: 555, kind: "comment", author: "alice" },
+    });
+    const { store } = context.deps;
+    store.pendingReply = async () => ({ id: "r-1", attempts: 0 });
+    store.heldForFullReview = async () => new Map([[7, HEAD]]);
+    store.baseBefore = async () => ({ runId: "run-1", baseSha: OLD });
+    context.github.mergeBase = async () => undefined;
+    return context;
+  }
+  const all = { missedBases: 1, labelsResynced: 1, pendingReplies: 1, missedComments: 1 };
+
+  it("queues everything with none failing", async () => {
+    const counts = await reconcile(waiting(true).deps);
+    expect(counts).toMatchObject({ ...all, fullReviewsQueued: 1, errors: 0 });
+  });
+
+  it.each([
+    ["mergeBase", "missed base", { missedBases: 0, pendingReplies: 0 }],
+    ["statusLabels", "status label", { labelsResynced: 0 }],
+    ["newestHumanComment", "missed comment", { missedComments: 0 }],
+  ] as const)("counts a %s that throws once and does the others", async (read, check, not) => {
+    const { deps, github, logs } = waiting(true);
+    const checks: unknown[] = [];
+    deps.log = (message, fields) => {
+      if (fields?.check !== undefined) checks.push(fields.check);
+      logs.push(message);
+    };
+    github[read] = boom;
+    const counts = await reconcile(deps);
+    expect(counts).toMatchObject({ ...all, fullReviewsQueued: 1, ...not, errors: 1 });
+    expect(logs.filter((log) => log.endsWith("failed"))).toHaveLength(1);
+    expect(checks).toEqual([check]);
+  });
+
+  it("goes on past review settings it can't read, with the head still unreviewed", async () => {
+    const { deps, github } = waiting(false);
+    github.reviewSettings = boom;
+    deps.store.heldForFullReview = async () => new Map();
+    const counts = await reconcile(deps);
+    expect(counts).toMatchObject({ unreviewed: 1, pendingReplies: 1, missedComments: 1 });
+    expect(counts).toMatchObject({ missedLabels: 0, errors: 1 });
+  });
+
+  it("still queues the review that waits for credentials, not a run for its replies", async () => {
+    const { deps, github, sent } = waiting(true);
+    github.statusLabels = boom;
+    deps.store.heldForFullReview = async () => new Map();
+    deps.store.waitingOnCredentials = async () =>
+      new Map([
+        [7, { runId: "run-2", headSha: HEAD, authorId: 1, since: new Date(), waitsFor: "review" }],
+      ]);
+    deps.credentials = { personalIds: ["claude"], lookup: { stored: async () => ["claude"] } };
+    expect(await reconcile(deps)).toMatchObject({ credentialsAdded: 1, errors: 1 });
+    expect(sent.some(({ job }) => job.requested === "replies")).toBe(false);
+  });
+});
+
+describe("a reply a spend cap turned away (NIC-2389)", () => {
+  /** The executions named after the runs asked for by a sweep at each of `times`. */
+  async function sweeps(waiting: { capped?: boolean; kind?: string }, times: string[]) {
+    const { deps, sent } = setup({ records: new Map([[7, recorded()]]) });
+    deps.store.pendingReply = async () => ({ id: "r-1", attempts: 0, ...waiting });
+    for (const time of times) {
+      deps.now = () => new Date(time);
+      await reconcile(deps);
+    }
+    for (const { job, dedupeId } of sent) expect(dedupeId).toBe(job.deliveryId);
+    return new Set(sent.map(({ job }) => executionName("acme/shop", 7, HEAD, job.deliveryId)));
+  }
+  const day = (n: number) => [`2026-11-${n}T00:10:00Z`, `2026-11-${n}T23:40:00Z`];
+
+  it.each(["reply", "explain"])("starts one run a UTC day while capped (%s)", async (kind) => {
+    expect((await sweeps({ capped: true, kind }, day(29))).size).toBe(1);
+    const reset = [...day(29), ...day(30), "2026-12-01T00:10:00Z"];
+    expect((await sweeps({ capped: true, kind }, reset)).size).toBe(3);
+  });
+
+  it("starts one run in all for a reply no cap keeps waiting", async () => {
+    expect((await sweeps({}, [...day(14), ...day(15), ...day(16)])).size).toBe(1);
   });
 });
 

@@ -192,7 +192,18 @@ export function drizzleReconcileStore(
           )
           .orderBy(asc(pendingReplies.createdAt))
           .limit(1);
-        return row;
+        if (row === undefined) return undefined;
+        // Only the newest run: one that failed, or found nothing to judge, isn't asked for daily.
+        const [run] = await tx
+          .select({ status: reviewRuns.status, turnedAway: reviewRuns.turnedAway })
+          .from(reviewRuns)
+          .where(
+            and(eq(reviewRuns.tenantId, tenantId), eq(reviewRuns.pullRequestId, pullRequestId)),
+          )
+          .orderBy(desc(reviewRuns.createdAt))
+          .limit(1);
+        const capped = run?.status === "turned_away" && run.turnedAway === "spend_cap";
+        return { ...row, ...(capped ? { capped } : {}) };
       });
     },
     async waitingOnCredentials(repo, numbers) {
