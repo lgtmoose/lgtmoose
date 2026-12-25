@@ -439,6 +439,51 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
           await waits(h);
         });
 
+        // The author pushes to a draft between two attempts of the full review's prepare step.
+        describe.each(["a new commit", "its very commit"])(
+          "when the change the first attempt found is back in %s",
+          (back) => {
+            it.each(["there", "expired"])("waits, with the files %s", async (files) => {
+              const { h } = rechecking({ changedLines: LARGE });
+              h.deps.shadow = true;
+              const github = h.deps.github.bind(h.deps);
+              const clone = h.deps.clone.bind(h.deps);
+              h.deps.github = async (id) => {
+                const client = await github(id);
+                const pull = client.reader.pull.bind(client.reader);
+                const draft = async (target: Parameters<typeof pull>[0]) => ({
+                  ...(await pull(target)),
+                  draft: true,
+                });
+                return { ...client, reader: { ...client.reader, pull: draft } };
+              };
+              const added = { "src/new.ts": "export const a = 1;\n" };
+              const found = await commit(added, "add");
+              setHeadSha(found);
+              h.deps.clone = () => Promise.reject(new Error("fatal: early EOF"));
+              await expect(prepare(h.deps, FULL_REVIEW, exec(1), SETTINGS)).rejects.toThrow("EOF");
+              h.deps.clone = clone;
+              await rm(join(work, "src/new.ts"));
+              setHeadSha(await commit({}, "drop"));
+              const retried = await run(h, 1, [], undefined, FULL_REVIEW);
+              expect(retried.manifest.review.pr.headSha).toBe(headSha);
+              expect(retried.posted).toMatchObject({ complete: true });
+              expect(h.runs.runs.size).toBe(1);
+
+              h.deps.github = github;
+              if (files === "expired") expire(h);
+              if (back === "a new commit") {
+                setHeadSha(await commit(added, "add again"));
+              } else {
+                await git(work, "reset", "--quiet", "--hard", found);
+                await git(work, "push", "--quiet", "--force", "--all", "origin");
+                setHeadSha(found);
+              }
+              await waits(h);
+            });
+          },
+        );
+
         it("waits for a full review when that one wasn't complete", async () => {
           const { h, first } = await approvedLater();
           expire(h);

@@ -522,7 +522,8 @@ export interface RunStore {
       others?: number;
       /**
        * For a run that reviewed code: kept for a later decision at this head (NIC-2408), or at a
-       * later one (NIC-2418). The run's head and base are recorded when it starts.
+       * later one (NIC-2418). The run's head and base are those its last prepare attempt found
+       * (`startRun`), which its manifest has too.
        */
       kept?: KeptReview & Pick<FullReviewFacts, "baseRef" | "configSha256">;
     },

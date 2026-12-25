@@ -368,12 +368,13 @@ export function drizzleRunStore(
             and(eq(reviewRuns.tenantId, tenantId), eq(reviewRuns.executionArn, input.executionArn)),
           );
         if (existing !== undefined) {
-          const run = await record(tx, existing.id);
-          // It goes by the base as it is now.
+          // It goes by the head and the base as they are now: a requested review of a draft takes
+          // the PR's head at each attempt (NIC-2418).
           await tx
             .update(reviewRuns)
-            .set({ baseSha: input.baseSha })
+            .set({ headSha: input.headSha, baseSha: input.baseSha })
             .where(and(eq(reviewRuns.tenantId, tenantId), eq(reviewRuns.id, existing.id)));
+          const run = await record(tx, existing.id);
           if (run !== undefined) return run;
         }
         // The PR's record, however an earlier job spelled the repo (NIC-2132): it keeps its spelling.

@@ -238,7 +238,10 @@ export function memoryRuns(): RunStore & {
     },
     async startRun(input) {
       for (const run of runs.values())
-        if (run.executionArn === input.executionArn) return current(run);
+        if (run.executionArn === input.executionArn) {
+          // As `drizzleRunStore`: a retried prepare step goes by the head and base as they are now.
+          return current(Object.assign(run, { headSha: input.headSha, baseSha: input.baseSha }));
+        }
       const run: Run = current({
         runId: runId(runs.size),
         pullRequestId: "pr-1",
