@@ -286,7 +286,7 @@ describe("createSlackPoster", () => {
     }
   });
 
-  it("opens the DM and posts each message in order", async () => {
+  it("opens the DM and posts each message in order, all in one thread (NIC-2424)", async () => {
     const { call, log } = recorder(async (method) =>
       method === "conversations.open" ? { ok: true, channel: { id: "D1" } } : { ok: true, ts: "1" },
     );
@@ -295,6 +295,13 @@ describe("createSlackPoster", () => {
     await poster.dm({ platform: "slack", workspaceId: "T1", userId: "U1" }, [
       noticeReply("one"),
       noticeReply("two"),
+      noticeReply("three"),
+    ]);
+    const posts = log.filter((entry) => entry.method === "chat.postMessage");
+    expect(posts.map(({ body }) => [body.thread_ts, body.reply_broadcast])).toEqual([
+      [undefined, undefined],
+      ["1", true],
+      ["1", true],
     ]);
     expect(
       log.map((entry) => [entry.method, entry.body.channel ?? entry.body.users, entry.body.text]),
@@ -302,6 +309,7 @@ describe("createSlackPoster", () => {
       ["conversations.open", "U1", undefined],
       ["chat.postMessage", "D1", "one"],
       ["chat.postMessage", "D1", "two"],
+      ["chat.postMessage", "D1", "three"],
     ]);
   });
 });

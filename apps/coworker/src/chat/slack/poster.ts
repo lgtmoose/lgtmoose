@@ -171,9 +171,18 @@ export function createSlackPoster(call: SlackCall, options: SlackPosterOptions =
       const channel = opened.channel?.id;
       if (typeof channel !== "string")
         throw new Error("Slack conversations.open returned no channel");
+      // Later messages go in the first one's thread, so a reply to any of them reads them all, and
+      // are shown in the DM too (NIC-2424).
+      let later = {};
       for (const [index, message] of messages.entries()) {
-        await send("chat.postMessage", { channel, ...message });
-        if (index === 0) onBegun?.();
+        const { ts } = await send<{ ts?: unknown }>("chat.postMessage", {
+          channel,
+          ...later,
+          ...message,
+        });
+        if (index > 0) continue;
+        onBegun?.();
+        if (typeof ts === "string") later = { thread_ts: ts, reply_broadcast: true };
       }
     },
   };

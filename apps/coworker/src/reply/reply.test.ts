@@ -88,6 +88,8 @@ describe("planReply", () => {
     expect(plan.kind).toBe("dm");
     if (plan.kind !== "dm") return;
     expect(plan.threadNotice.text).toBe(DM_NOTICE);
+    // NIC-2423: only the DM's thread holds the answer.
+    expect(DM_NOTICE).toContain("reply in its thread there");
     expect(texts(plan.messages)[0]).toContain("<https://github.com/o/r/pull/1|the PR>");
   });
 
