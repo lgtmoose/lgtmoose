@@ -24,15 +24,15 @@
     "lint:root": "oxlint --deny-warnings --no-error-on-unmatched-pattern -c .oxlintrc.json --ignore-pattern \"apps/**\" --ignore-pattern \"packages/**\" --ignore-pattern \"infra/**\" ."
   },
   "devDependencies": {
-    "@changesets/cli": "3.1.0",
+    "@changesets/cli": "3.2.0",
     "@lgtmoose/config": "workspace:*",
-    "@types/node": "^24.19.4",
+    "@types/node": "^24.19.5",
     "esbuild": "^0.28.2",
-    "oxlint": "1.95.0",
-    "oxlint-tsgolint": "7.0.2009",
-    "prettier": "^3.10.1",
-    "tsx": "^4.23.15",
-    "turbo": "^2.11.13",
+    "oxlint": "1.98.0",
+    "oxlint-tsgolint": "7.1.2000",
+    "prettier": "^3.10.3",
+    "tsx": "^4.23.16",
+    "turbo": "^2.11.17",
     "typescript": "catalog:",
     "vitest": "^5.1.2"
   }
