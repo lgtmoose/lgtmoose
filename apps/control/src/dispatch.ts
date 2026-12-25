@@ -1101,6 +1101,10 @@ async function review(
       }
     }
   }
+  // Only a run that compares the base takes the place of one that decides the head again.
+  if (started && comparesBase && !startedConversationOnly) {
+    await carryReplaced(deps, executionArn, job.headSha, entries);
+  }
   // A wait for CI on another head is over: what it held is carried by this push's run, or by the
   // executions running for its head, or was done already on a reviewed head (NIC-1204).
   if (inherit.waitElsewhere) await deps.checksWaits?.clear?.(job.repo, job.prNumber);
@@ -1220,11 +1224,8 @@ async function fullReview(
     await carryOnto(deps, executionArn, taking);
     started = true;
   }
-  if (started && job.fullForApproval === true) {
-    // It does what a `review` queued for the head to decide again would, and takes its place, but
-    // nobody asked for it: a push that stops it carries that `review` on (NIC-2354).
-    const replaced = entries.filter((entry) => entry.headSha === job.headSha && entry.claimsOnly);
-    for (const entry of replaced) await carryOnto(deps, executionArn, entry);
+  if (started && (based || job.fullForApproval === true)) {
+    await carryReplaced(deps, executionArn, job.headSha, entries);
   }
   if ((started || queued !== undefined) && pushes.length > 0) {
     const by = based ? "a review for the new base" : "a requested full review";
@@ -1410,6 +1411,21 @@ async function runningAlready(deps: DispatchDeps, name: string): Promise<boolean
 async function carryOnto(deps: DispatchDeps, executionArn: string, job: StartJob): Promise<void> {
   const asked = carriedOf(job);
   if (asksFor(asked)) await deps.store.carry(executionArn, asked);
+}
+
+/**
+ * Carries onto `executionArn` each `review` queued for its head only to decide again, whose place it
+ * takes: the reconciler's full review (NIC-2354), or a run that compares the base (NIC-2406). It does
+ * what the `review` would, but nobody asked for it: a push that stops it carries the `review` on.
+ */
+async function carryReplaced(
+  deps: DispatchDeps,
+  executionArn: string,
+  headSha: string,
+  entries: readonly QueuedJob[],
+): Promise<void> {
+  const replaced = entries.filter((entry) => entry.headSha === headSha && entry.claimsOnly);
+  for (const entry of replaced) await carryOnto(deps, executionArn, entry);
 }
 
 /** Stops `executions`, as `stopOlder` does: each run marked superseded first. */

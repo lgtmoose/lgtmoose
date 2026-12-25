@@ -1022,6 +1022,89 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
         },
       );
 
+      const at2 = { eventAt: "2026-12-11T15:00:02Z", actor: "carol" };
+      const nextPush = () => push({ eventAt: "2026-12-11T15:00:04Z" });
+      const replacing: [string, () => Promise<DispatchJob>][] = [
+        ["a base change", async () => job("other", { ...at2, baseChanged: true })],
+        [
+          "`resume`, which queues a reopen's job",
+          async () => {
+            // The review was asked for while the PR was paused.
+            await setPaused("bob");
+            await setPaused(undefined);
+            return job("other", { ...at2, kind: "pr_opened", commentId: 6 });
+          },
+        ],
+        [
+          "a push back to the commit",
+          async () => {
+            // The push off it came on a paused PR, and left the review queued.
+            await setPaused("bob");
+            expect(await dispatch(deps, push())).toEqual({ action: "paused" });
+            await setPaused(undefined);
+            return job("other", { ...at2, eventAt: "2026-12-11T15:00:03Z" });
+          },
+        ],
+      ];
+
+      it.each(replacing)(
+        "carries on a review that only decides again past %s that starts at once (NIC-2406)",
+        async (_, replace) => {
+          await dispatch(deps, again());
+          const other = await replace();
+          await capacity(10);
+          // Each delivered twice.
+          for (let delivery = 0; delivery < 2; delivery += 1) await dispatch(deps, other);
+          await drain();
+          // It decides again itself: only one of them runs.
+          expect(ran()).toEqual([other.deliveryId]);
+          expect(inputs()[0]).toMatchObject({
+            baseChanged: true,
+            claimsOnly: true,
+            verifySettled: true,
+          });
+          expect(await rows()).toEqual([]);
+          for (let delivery = 0; delivery < 2; delivery += 1) await dispatch(deps, nextPush());
+          await drain();
+          expect(inputs()).toHaveLength(2);
+          expect(inputs()[1]).toMatchObject({
+            headSha: next(),
+            requested: "review",
+            actor: "bob",
+          });
+          expect(inputs()[1]).not.toHaveProperty("claimsOnly");
+        },
+      );
+
+      it.each(replacing)(
+        "carries on no review past %s when nobody asked for the queued decision (NIC-2406)",
+        async (_, replace) => {
+          await dispatch(deps, { ...decisions[0]![1](), actor: "alice" });
+          const other = await replace();
+          await capacity(10);
+          await dispatch(deps, other);
+          await dispatch(deps, nextPush());
+          await drain();
+          expect(ran()).toEqual([other.deliveryId, nextPush().deliveryId]);
+          expect(inputs()[1]).not.toHaveProperty("requested");
+        },
+      );
+
+      it.each(replacing)(
+        "carries on nothing past %s that ended before the push (NIC-2406)",
+        async (_, replace) => {
+          await dispatch(deps, again());
+          const other = await replace();
+          await capacity(10);
+          await dispatch(deps, other);
+          await deps.executions.stop(deps.executions.arnOf(started[0]!.name), "done");
+          await dispatch(deps, nextPush());
+          await drain();
+          expect(inputs()).toHaveLength(2);
+          expect(inputs()[1]).not.toHaveProperty("requested");
+        },
+      );
+
       it("carries nothing on a paused PR, and leaves the request for the first push once resumed", async () => {
         await dispatch(deps, fullReview());
         await setPaused("bob");
@@ -1581,6 +1664,10 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
         expect(inputs()).toEqual([
           expect.objectContaining({ baseChanged: true, claimsOnly: true, verifySettled: true }),
         ]);
+        // Its asker is at their daily limit: a push after it carries nothing on (NIC-2406).
+        await dispatch(deps, push({ eventAt: "2026-12-11T15:00:04Z" }));
+        expect(inputs()).toHaveLength(2);
+        expect(inputs()[1]).not.toHaveProperty("requested");
       });
 
       it.each([
