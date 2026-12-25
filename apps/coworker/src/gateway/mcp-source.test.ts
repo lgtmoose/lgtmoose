@@ -490,9 +490,9 @@ describe("connecting over Streamable HTTP", () => {
     expect(result.content?.[1]).toEqual({ type: "text", text: "issue 1" });
   });
 
-  it("gives up on ending the session after one request's time", async () => {
+  it("gives up on ending the session after a second, however long a request may take (NIC-2398)", async () => {
     const { url, seen } = await serve(randomUUID, { hangOnDelete: true });
-    const connection = await connectHttp({ url, headers: {}, timeoutMs: 200 });
+    const connection = await connectHttp({ url, headers: {}, timeoutMs: 30_000 });
     const started = Date.now();
     await connection.close();
     expect(Date.now() - started).toBeLessThan(2000);

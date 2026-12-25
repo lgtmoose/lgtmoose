@@ -231,6 +231,12 @@ const CallResultSchema = z.object({
 });
 const ToolNameSchema = z.object({ name: z.string().regex(/^[\w.-]{1,128}$/) });
 
+/**
+ * How long ending a session may take. The result is there by then, and waits for it, once for the
+ * tool list and once for the call (NIC-2398). A session not ended is left to the server's expiry.
+ */
+const MAX_CLOSE_MS = 1000;
+
 export interface HttpConnectionOptions {
   /** The server's Streamable HTTP endpoint. */
   readonly url: URL;
@@ -245,7 +251,7 @@ export interface HttpConnectionOptions {
 /**
  * Opens a connection over Streamable HTTP with the MCP SDK. Redirects are followed only within the
  * server's origin (the SDK's default), so the credential isn't sent to another host. Closing it ends
- * the server's session, waiting at most `timeoutMs` for the server. A connect that fails leaves its
+ * the server's session, waiting at most `MAX_CLOSE_MS` for the server. A connect that fails leaves its
  * session to the server's own expiry. `timeoutMs` bounds connecting as a whole, since the SDK sends
  * a notification after `initialize` with no time limit of its own (NIC-2181), and then each request. A request the server answers 429 is sent again after
  * a short wait, at most twice (`retryOn429`, NIC-1906). A wait that would end past `timeoutMs` isn't
@@ -315,11 +321,11 @@ export async function connectHttp(options: HttpConnectionOptions): Promise<McpCo
     },
     async close() {
       // Ends the server's session (an HTTP DELETE) before the client aborts its requests. The
-      // DELETE gets one request's time; then closing the client aborts it.
+      // DELETE gets `MAX_CLOSE_MS`; then closing the client aborts it, or its wait after a 429.
       let timer: NodeJS.Timeout | undefined;
       await Promise.race([
         transport.terminateSession().catch(() => undefined),
-        new Promise((done) => (timer = setTimeout(done, options.timeoutMs))),
+        new Promise((done) => (timer = setTimeout(done, MAX_CLOSE_MS))),
       ]);
       clearTimeout(timer);
       await client.close();
