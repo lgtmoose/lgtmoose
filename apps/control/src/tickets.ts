@@ -19,6 +19,7 @@ import {
 } from "@lgtmoose/tickets";
 import { z } from "zod";
 import type { TicketSettings } from "./env.js";
+import { madeForDiff } from "./merge-base.js";
 import type { ArtifactStore, ControlDeps } from "./ports.js";
 
 /**
@@ -61,7 +62,7 @@ export function ticketSourceFor(
  *   reads each ticket from the provider with the provider's credential (which only the control
  *   task holds), scans its text with the prompt-injection detector, and adds a ticket checker
  *   batch per ticket with its text in the prompt. A checklist an earlier run at this head made
- *   from the same version of the ticket (its `updatedAt`) is reused instead.
+ *   from the same version of the ticket (its `updatedAt`) and the same diff is reused instead.
  * - **The sandbox** runs the checker on the fast tier, with the checkout and no ticket-system
  *   credential, and writes a checklist (`ticketCoverageSchema`).
  * - **Post** (`ticketReview`) reads the checklists, keeps each for later runs at this head, and
@@ -134,6 +135,8 @@ export const COVERAGE_CACHE_VERSION = 2;
 const cachedSchema = z.object({
   version: z.literal(COVERAGE_CACHE_VERSION),
   updatedAt: z.string(),
+  /** The merge base it was checked against (NIC-2369). Missing in ones kept before it was added. */
+  mergeBase: z.string().optional(),
   coverage: ticketCoverageSchema,
 });
 
@@ -179,12 +182,15 @@ async function cachedCoverage(
   store: ArtifactStore,
   key: string,
   updatedAt: string,
+  sameDiff: (mergeBase: string | undefined) => boolean,
 ): Promise<TicketCoverageResult | undefined> {
   const text = await store.getText(key);
   if (text === undefined) return undefined;
   try {
     const parsed = cachedSchema.safeParse(JSON.parse(text));
-    return parsed.success && parsed.data.updatedAt === updatedAt ? parsed.data.coverage : undefined;
+    return parsed.success && parsed.data.updatedAt === updatedAt && sameDiff(parsed.data.mergeBase)
+      ? parsed.data.coverage
+      : undefined;
   } catch {
     return undefined;
   }
@@ -196,7 +202,8 @@ function errorMessage(error: unknown): string {
 
 /**
  * The PR's linked tickets for this run, with a checker batch (index and prompt) for each ticket
- * not checked at this head yet. Nothing when no provider is configured or the PR names none.
+ * not checked at this head and diff yet. Nothing when no provider is configured or the PR names
+ * none.
  * `read` has the tickets' text for the verification planner (NIC-1242), only where the summary
  * may show ticket text (`TicketsManifest.details`).
  */
@@ -213,6 +220,7 @@ export async function prepareTickets(
   repo: Repo,
   prepared: PreparedReview,
   firstIndex: number,
+  diffChanged = false,
 ): Promise<{
   manifest?: TicketsManifest;
   batches: { index: number; prompt: string }[];
@@ -255,6 +263,7 @@ export async function prepareTickets(
     path: file.path,
     status: file.status,
   }));
+  const sameDiff = (made?: string) => madeForDiff(made, prepared.mergeBase, diffChanged);
   const jobs: TicketJob[] = [];
   const batches: { index: number; prompt: string }[] = [];
   const read: PlannedTicket[] = [];
@@ -291,7 +300,7 @@ export async function prepareTickets(
     const cached =
       cacheKey === undefined
         ? undefined
-        : await cachedCoverage(deps.store, cacheKey, ticket.updatedAt);
+        : await cachedCoverage(deps.store, cacheKey, ticket.updatedAt, sameDiff);
     if (cached !== undefined) {
       jobs.push({ ...job, coverage: cached });
       continue;
@@ -370,7 +379,7 @@ export async function ticketsOfRun(
 /**
  * The run's ticket review for `finishReview`: each linked ticket with its checklist (this run's,
  * or one reused from an earlier run at this head). A checklist made this run is kept for later
- * runs at this head, until the ticket changes.
+ * runs at this head, until the ticket or the merge base changes.
  */
 export async function ticketReview(
   store: ArtifactStore,
@@ -394,7 +403,12 @@ export async function ticketReview(
             keys.ticketCoverage(job.key),
             // The version its batch was built for: a run an older build prepared, posted by
             // this one, keeps its checklist under the older version.
-            JSON.stringify({ version: job.cacheVersion ?? 1, updatedAt: job.updatedAt, coverage }),
+            JSON.stringify({
+              version: job.cacheVersion ?? 1,
+              updatedAt: job.updatedAt,
+              mergeBase: prepared.mergeBase,
+              coverage,
+            }),
           );
         } catch {
           // Not kept: the next run at this head checks the ticket again.

@@ -159,7 +159,8 @@ export function headKeys(repo: string, prNumber: number, headSha: string, tenant
     reviewClaim: `${root}review-claim.json`,
     /**
      * The ticket checker's checklist for one linked ticket at this head, with the ticket's
-     * `updatedAt` it was made from: reused by later runs at this head until the ticket changes.
+     * `updatedAt` and the merge base it was made from: reused by later runs at this head until
+     * either changes.
      */
     ticketCoverage: (key: string) => {
       if (!/^[A-Z][A-Z0-9]{0,9}-\d{1,7}$/.test(key)) throw new Error("Not a ticket key.");
@@ -173,7 +174,8 @@ export function headKeys(repo: string, prNumber: number, headSha: string, tenant
     namedChecks: `${root}named-checks.json`,
     /**
      * The verification planner's plan for this head (NIC-1242): later runs at this head, those
-     * that only answer replies included, show it again instead of making a new one.
+     * that only answer replies included, show it again instead of making a new one. It holds the
+     * merge base it was made against (NIC-2369): one for another diff is made again.
      */
     verifyPlan: `${root}verify-plan.json`,
     /**

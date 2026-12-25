@@ -26,7 +26,7 @@ import {
   type DeclineSource,
 } from "./author-decline.js";
 import { authorNeverClears, resolutionHeld, withHint } from "./thread-policy.js";
-import { VERIFY_PLAN_OFF, parseStoredPlan } from "./verify-plan.js";
+import { VERIFY_PLAN_OFF, parseStoredPlan, planOfOtherDiff } from "./verify-plan.js";
 import { handleSettingsRequest, isSettingsRequest } from "./dashboard-settings.js";
 
 /**
@@ -118,7 +118,10 @@ export interface Asker {
    * The PR's head and base commits now, and the repo config at a commit, read with the person's
    * own token, for `lgtmoose plan` (NIC-1284): the CLI's. A dashboard session has neither.
    */
-  pullCommits?: (repo: string, number: number) => Promise<{ headSha: string; baseSha: string }>;
+  pullCommits?: (
+    repo: string,
+    number: number,
+  ) => Promise<{ headSha: string; baseSha: string; mergeBase: string }>;
   repoConfig?: (repo: string, sha: string) => Promise<string | undefined>;
   /** The person's role in an allowed org (or `admin` for their own account), for settings. */
   orgRole(org: string): Promise<"admin" | "member" | "none">;
@@ -456,9 +459,9 @@ async function runsForToken(
 /**
  * `GET /api/verify-plan?repo=owner/name&pr=N` with a token (NIC-1284), for `lgtmoose plan`: the
  * verification plan stored for the PR's head on GitHub now (`headSha`), null when there's none
- * yet. Who may see it is checked as for the findings list (`readablePr`). It's refused (409) where
- * the repo config at the PR's base doesn't turn the plan on. It never starts a run. The plan is
- * model output, validated as stored (`parseStoredPlan`); the CLI renders it escaped.
+ * yet for its diff now (NIC-2369). Who may see it is checked as for the findings list
+ * (`readablePr`). It's refused (409) where the repo config at the PR's base doesn't turn the plan
+ * on. It never starts a run. The plan is model output, validated as stored (`parseStoredPlan`); the CLI renders it escaped.
  */
 async function planForToken(
   deps: DashboardDeps,
@@ -474,7 +477,7 @@ async function planForToken(
   ) {
     return json(501, { error: "this dashboard can't read verification plans" });
   }
-  const { headSha, baseSha } = await asker.pullCommits(pr.repo, pr.number);
+  const { headSha, baseSha, mergeBase } = await asker.pullCommits(pr.repo, pr.number);
   let enabled: boolean;
   try {
     enabled = parseRepoConfigYaml(await asker.repoConfig(pr.repo, baseSha)).verify_plan.enabled;
@@ -485,10 +488,9 @@ async function planForToken(
     });
   }
   if (!enabled) return json(409, { error: VERIFY_PLAN_OFF });
-  const plan = parseStoredPlan(
-    await deps.verifyPlan(headKeys(pr.repo, pr.number, headSha).verifyPlan),
-  );
-  return json(200, { headSha, plan: plan ?? null });
+  const stored = await deps.verifyPlan(headKeys(pr.repo, pr.number, headSha).verifyPlan);
+  const otherDiff = await planOfOtherDiff(stored, async () => mergeBase);
+  return json(200, { headSha, plan: otherDiff ? null : (parseStoredPlan(stored) ?? null) });
 }
 
 /**

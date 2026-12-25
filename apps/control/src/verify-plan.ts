@@ -25,6 +25,7 @@ import {
 } from "@lgtmoose/verify-environments";
 import { VERIFY_LOGIN_NAME, type PlannedScenarios } from "@lgtmoose/verify-scenarios";
 import { z } from "zod";
+import { madeForDiff } from "./merge-base.js";
 import type { ArtifactStore, VerifyVariableSources } from "./ports.js";
 
 /**
@@ -32,7 +33,8 @@ import type { ArtifactStore, VerifyVariableSources } from "./ports.js";
  * (`verify_plan.enabled` in `.lgtmoose.yaml` at the PR's base).
  *
  * - **Prepare** (`prepareVerifyPlan`), in the control task: a plan an earlier run made at this
- *   head is reused. Otherwise a run that reviews code adds one planner batch, its prompt built
+ *   head is reused, if the PR's diff is still the same (`madeForDiff`, NIC-2369). Otherwise a
+ *   run that reviews code adds one planner batch, its prompt built
  *   from the PR, the conventions and the linked tickets' text where the summary may show it. A
  *   run that only answers replies never makes one: it shows the head's plan, if there is one.
  * - **The sandbox** runs the planner on the fast tier, with the checkout, and writes a plan
@@ -74,25 +76,41 @@ export interface VerifyPlanJob {
   plan?: VerifyPlan;
 }
 
-const cachedSchema = z.object({ version: z.literal(1), plan: verifyPlanSchema });
+const cachedSchema = z.object({
+  version: z.literal(1),
+  plan: verifyPlanSchema,
+  /** The merge base it was made against (NIC-2369). Missing in ones kept before it was added. */
+  mergeBase: z.string().optional(),
+});
+
+function parseStored(text: string | undefined): z.infer<typeof cachedSchema> | undefined {
+  if (text === undefined) return undefined;
+  try {
+    return cachedSchema.safeParse(JSON.parse(text)).data;
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * A head's plan from its stored text (`headKeys().verifyPlan`). One that doesn't validate counts
  * as none: it's model output.
  */
 export function parseStoredPlan(text: string | undefined): VerifyPlan | undefined {
-  if (text === undefined) return undefined;
-  try {
-    const parsed = cachedSchema.safeParse(JSON.parse(text));
-    return parsed.success ? parsed.data.plan : undefined;
-  } catch {
-    return undefined;
-  }
+  return parseStored(text)?.plan;
 }
 
-/** The plan kept for this head, if any. A plan that doesn't validate counts as none. */
-async function cachedPlan(store: ArtifactStore, key: string): Promise<VerifyPlan | undefined> {
-  return parseStoredPlan(await store.getText(key));
+/**
+ * Whether a head's stored plan was made for another diff than the PR has now (NIC-2369), for a
+ * reader outside a review run: `mergeBase` is the PR's now. A plan kept before its own was
+ * recorded is taken as the PR's.
+ */
+export async function planOfOtherDiff(
+  text: string | undefined,
+  mergeBase: () => Promise<string | undefined> | undefined,
+): Promise<boolean> {
+  const made = parseStored(text)?.mergeBase;
+  return made !== undefined && made !== (await mergeBase());
 }
 
 /** What `verify-plan` says on a repository that hasn't turned the plan on (NIC-1284). */
@@ -319,6 +337,7 @@ export async function prepareVerifyPlan(
     answersOnly: boolean;
     tickets?: readonly PlannedTicket[];
     verifyRuns?: VerifyRunsPolicy;
+    diffChanged?: boolean;
   },
 ): Promise<{
   job?: VerifyPlanJob;
@@ -332,10 +351,13 @@ export async function prepareVerifyPlan(
   if (!prepared.config.verify_plan.enabled) return {};
   const { target, pr } = prepared;
   const key = headKeys(`${target.owner}/${target.repo}`, target.number, pr.headSha).verifyPlan;
-  const cached = await cachedPlan(deps.store, key);
-  if (cached !== undefined) {
-    deps.log("verification plan reused", { scenarios: cached.scenarios.length });
-    return { job: { plan: cached } };
+  const cached = parseStored(await deps.store.getText(key));
+  if (
+    cached !== undefined &&
+    madeForDiff(cached.mergeBase, prepared.mergeBase, options.diffChanged === true)
+  ) {
+    deps.log("verification plan reused", { scenarios: cached.plan.scenarios.length });
+    return { job: { plan: cached.plan } };
   }
   if (options.answersOnly) return {};
   const runs = options.verifyRuns;
@@ -403,7 +425,8 @@ async function readPlan(
 /**
  * The run's verification plan for the summary: the head's, so every run at one head shows the
  * same plan. A plan this run made is kept for later runs at this head, unless another run kept
- * one first: then that one is shown. Scenarios for verify runs (NIC-1322) are kept with the plan
+ * one first: then that one is shown. A plan prepare didn't reuse, for another diff, is replaced
+ * (NIC-2369). Scenarios for verify runs (NIC-1322) are kept with the plan
  * they were written from, and only on a repository whose base has a `verify:` block: for a single
  * app as `scenarios`, and with `verify.apps` (NIC-1873) as `scenariosByApp`, only for the base's
  * apps. The stored version stays 1: a plan stored before either reads as it did.
@@ -418,23 +441,31 @@ export async function verifyPlanFor(
   if (job.index === undefined) return undefined;
   const { target, pr } = prepared;
   const key = headKeys(`${target.owner}/${target.repo}`, target.number, pr.headSha).verifyPlan;
-  const kept = await cachedPlan(store, key);
+  const { mergeBase } = prepared;
+  const planOf = (text: string | undefined) => {
+    const stored = parseStored(text);
+    return stored?.mergeBase === mergeBase ? stored.plan : undefined;
+  };
+  const before = await store.getTagged(key);
+  const kept = planOf(before?.text);
   if (kept !== undefined) return kept;
   const made = await readPlan(store, runId, job.index);
   if (made === undefined) return undefined;
   const { plan } = made;
   try {
-    const created = await store.createText(
-      key,
-      JSON.stringify({ version: 1, plan, ...keptScenarios(prepared.config.verify, made) }),
-    );
-    if (created !== undefined) return plan;
+    const scenarios = keptScenarios(prepared.config.verify, made);
+    const body = JSON.stringify({ version: 1, mergeBase, plan, ...scenarios });
+    const written =
+      before === undefined
+        ? await store.createText(key, body)
+        : await store.replaceText(key, body, before.etag);
+    if (written !== undefined) return plan;
   } catch {
     // A write racing another run's (a conflict, say), or one that failed: if a plan is kept
     // now, it's the head's. If none is, the next run at this head makes another.
   }
   try {
-    return (await cachedPlan(store, key)) ?? plan;
+    return planOf(await store.getText(key)) ?? plan;
   } catch {
     // Advice never fails a post: this run's plan.
     return plan;
