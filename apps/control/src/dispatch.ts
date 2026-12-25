@@ -1220,6 +1220,12 @@ async function fullReview(
     await carryOnto(deps, executionArn, taking);
     started = true;
   }
+  if (started && job.fullForApproval === true) {
+    // It does what a `review` queued for the head to decide again would, and takes its place, but
+    // nobody asked for it: a push that stops it carries that `review` on (NIC-2354).
+    const replaced = entries.filter((entry) => entry.headSha === job.headSha && entry.claimsOnly);
+    for (const entry of replaced) await carryOnto(deps, executionArn, entry);
+  }
   if ((started || queued !== undefined) && pushes.length > 0) {
     const by = based ? "a review for the new base" : "a requested full review";
     await stopAll(deps, pushes, `Superseded by ${by} of ${job.headSha}.`);

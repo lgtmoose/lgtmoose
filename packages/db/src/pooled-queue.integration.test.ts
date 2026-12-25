@@ -890,6 +890,7 @@ describe.skipIf(adminUrl === undefined)(
         ["replies", { requested: "replies" }],
         ["override", override],
         ["decision", verify],
+        ["review that only decides again", again],
         ["review", { requested: "review" }],
         ["full", full],
       ] as const;

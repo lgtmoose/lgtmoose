@@ -890,6 +890,54 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
         },
       );
 
+      // Nobody asked for these, and they do no more than the review that waits.
+      const settles: [string, () => DispatchJob][] = [
+        ["a verify result", () => ({ ...decisions[0]![1](), actor: "alice" })],
+        ["marking it ready", () => job("decision", { kind: "pr_ready" })],
+      ];
+      it.each(settles.flatMap((row) => [10, 0].map((units) => [...row, units] as const)))(
+        "keeps a review that only decides again when %s follows, with %i units left (NIC-2354)",
+        async (_, settle, units) => {
+          for (const pushed of [false, true]) {
+            await dispatch(deps, again());
+            await capacity(units);
+            await dispatch(deps, settle());
+            expect(await rows()).toMatchObject([{ actor: "bob", deliveryId: again().deliveryId }]);
+            await capacity(10);
+            if (pushed) await dispatch(deps, push());
+            await drain();
+            expect(ran()).toEqual([
+              ...(units === 0 ? [] : [settle().deliveryId]),
+              pushed ? push().deliveryId : again().deliveryId,
+            ]);
+            expect(inputs().at(-1)).toMatchObject({ requested: "review", actor: "bob" });
+            prNumber += 1000;
+            started.length = 0;
+            await capacity(0);
+          }
+        },
+      );
+
+      it.each([10, 0])(
+        "carries on a review that only decides again past the reconciler's full review, with %i units left (NIC-2354)",
+        async (units) => {
+          await dispatch(deps, again());
+          await capacity(units);
+          await dispatch(deps, job("approval", { fullForApproval: true }));
+          await capacity(10);
+          await drain();
+          // The full review does what was asked too: only one of them runs.
+          expect(ran()).toEqual([units === 0 ? again().deliveryId : `approval-${prNumber}`]);
+          await dispatch(deps, push());
+          expect(inputs()).toHaveLength(2);
+          expect(inputs()[1]).toMatchObject({
+            headSha: next(),
+            requested: "review",
+            actor: "bob",
+          });
+        },
+      );
+
       it("carries nothing on a paused PR, and leaves the request for the first push once resumed", async () => {
         await dispatch(deps, fullReview());
         await setPaused("bob");
