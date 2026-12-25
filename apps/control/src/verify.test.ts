@@ -345,6 +345,78 @@ describe("planVerification", () => {
     expect(planned).toEqual({ run: false, batches: [] });
   });
 
+  // The $1.00 a review reserved, all of the cap, and one blocking finding still to verify.
+  async function verifyBlocking(spend: {
+    budgets?: unknown;
+    tenant?: { dailyUsd?: number; monthlyUsd?: number };
+  }) {
+    const spentUsd = 1;
+    const existing = { ...row, costUsd: spentUsd };
+    const snapshot: SpendSnapshot = {
+      prDayRuns: 1,
+      prDayUsd: spentUsd,
+      dayUsd: spentUsd,
+      repoMonthUsd: spentUsd,
+      monthUsd: spentUsd,
+      averageBatchUsd: undefined,
+    };
+    const added: unknown[] = [];
+    const extend: SpendStore["extend"] = async (...args) => {
+      const result = await ledger(snapshot, existing)(...args);
+      if (result.added !== undefined) added.push(result.added);
+      return result;
+    };
+    const d = deps(extend, spend.budgets ?? {});
+    const { tenant } = spend;
+    if (tenant !== undefined && d.spend !== undefined) d.spend.tenantBudgets = async () => tenant;
+    const blocking = finding({ severity: "blocking" });
+    await d.store.putText(
+      runKeys(RUN).batchOutput(0),
+      JSON.stringify({ version: 1, index: 0, transcriptKeys: [], findings: [blocking] }),
+    );
+    const planned = await planVerification(d, RUN, { model: "sonnet", batchTimeoutMs: 1000 });
+    const manifest = JSON.parse(
+      (await d.store.getText(runKeys(RUN).prepared)) ?? "{}",
+    ) as RunManifest;
+    if (manifest.verification === undefined) throw new Error("no verification planned");
+    const applied = applyVerification(
+      [outcome([blocking])],
+      [],
+      manifest.verification,
+      new Map<number, readonly Verdict[] | undefined>(),
+    );
+    return { planned, added, applied };
+  }
+
+  it.each([
+    ["the deployment's monthly cap", { budgets: { monthlyUsd: 1 } }],
+    ["the tenant's daily budget", { tenant: { dailyUsd: 1 } }],
+    ["the tenant's monthly budget", { tenant: { monthlyUsd: 1 } }],
+    [
+      "a tenant's budget below the deployment's cap",
+      { budgets: { monthlyUsd: 100 }, tenant: { monthlyUsd: 1 } },
+    ],
+  ])("reserves nothing past %s, and keeps the finding blocking (NIC-2417)", async (_, spend) => {
+    const { planned, added, applied } = await verifyBlocking(spend);
+    expect(planned).toEqual({ run: false, batches: [] });
+    expect(added).toEqual([]);
+    const [kept] = applied?.outcomes[0]?.findings ?? [];
+    expect(kept?.severity).toBe("blocking");
+    expect(kept?.body).toContain("was not verified");
+    expect(applied?.notice).toContain("kept 1 unverified");
+    expect(applied?.notice).toContain("A spend cap kept 1 verifier run from starting.");
+  });
+
+  it.each([
+    ["the tenant's budgets have room", { tenant: { dailyUsd: 5, monthlyUsd: 25 } }],
+    ["the tenant has no budget", { tenant: {} }],
+    ["there are no tenants", {}],
+  ])("runs the verifier when %s (NIC-2417)", async (_, spend) => {
+    const { planned, added } = await verifyBlocking(spend);
+    expect(planned).toEqual({ run: true, batches: [{ index: 1 }] });
+    expect(added).toHaveLength(1);
+  });
+
   it("reserves the verifier under an index of its own when prepare left out a reserved batch (NIC-1671)", async () => {
     const snapshot: SpendSnapshot = {
       prDayRuns: 1,

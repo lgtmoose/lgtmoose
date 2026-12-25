@@ -2,6 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BootstrapSource } from "@lgtmoose/db";
+import { budgetsSchema } from "@lgtmoose/config";
 import { memoryLearningStore } from "@lgtmoose/learnings";
 import { GitHubError, formatComment } from "@lgtmoose/poster";
 import { batchInputSchema, runKeys } from "@lgtmoose/pipeline";
@@ -37,6 +38,7 @@ import {
 } from "./bootstrap.js";
 import type { Bootstrap, BootstrapStore } from "./bootstrap-store.js";
 import type { ControlDeps } from "./ports.js";
+import type { SpendSnapshot, SpendStore } from "./spend.js";
 import type { Permission } from "./thread-policy.js";
 
 const ID = "11111111-2222-4333-8444-555555555555";
@@ -506,6 +508,43 @@ describe("a bootstrap's prepare and post steps", () => {
     );
     expect(prepared.batches).toEqual([]);
     expect(t.bootstraps.row()).toMatchObject({ capped: true, prsRead: 0 });
+  });
+
+  it.each([
+    ["the deployment's monthly cap", { monthlyUsd: 1 }, undefined, false],
+    ["the tenant's daily budget", {}, { dailyUsd: 1 }, false],
+    ["the tenant's monthly budget", {}, { monthlyUsd: 1 }, false],
+    ["no cap, with room in the tenant's budgets", {}, { dailyUsd: 5, monthlyUsd: 25 }, true],
+    ["no cap, without tenants", {}, undefined, true],
+  ])("reserves under %s (NIC-2417)", async (_, budgets, tenant, runs) => {
+    const t = setup();
+    const reserved: number[] = [];
+    const reserve: SpendStore["reserve"] = async (_runId, _target, _now, decide) => {
+      const snapshot: SpendSnapshot = {
+        prDayRuns: 0,
+        prDayUsd: 0,
+        dayUsd: 1,
+        repoMonthUsd: 1,
+        monthUsd: 1,
+        averageBatchUsd: undefined,
+      };
+      const decision = decide(snapshot);
+      reserved.push(decision?.batches ?? 0);
+      return { snapshot, decision };
+    };
+    t.deps.spend = {
+      store: { reserve } as SpendStore,
+      budgets: budgetsSchema.parse(budgets),
+      ...(tenant === undefined ? {} : { tenantBudgets: async () => tenant }),
+    };
+    const prepared = await prepareBootstrap(
+      t.deps,
+      { bootstrapId: ID, installationId: 1, repo: "acme/shop" },
+      settings,
+    );
+    expect(prepared.batches).toEqual(runs ? [{ index: 0 }] : []);
+    expect(reserved).toEqual([runs ? 1 : 0]);
+    expect(t.bootstraps.row()).toMatchObject({ capped: !runs });
   });
 
   it("resumes below the PR it was asked to", async () => {

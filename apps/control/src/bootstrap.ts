@@ -36,7 +36,7 @@ import { z } from "zod";
 import type { BootstrapStore } from "./bootstrap-store.js";
 import { DOCS_HANDLE, hasWholeCommand, parseCommand } from "./commands.js";
 import type { ControlDeps } from "./ports.js";
-import { reserveSpend, runCost, spendAlerts } from "./spend.js";
+import { capsFor, reserveSpend, runCost, spendAlerts } from "./spend.js";
 import { batchModel, type PrepareOutput, type PrepareSettings } from "./prepare.js";
 import type { Permission } from "./thread-policy.js";
 
@@ -1585,9 +1585,9 @@ export async function prepareBootstrap(
     prs,
     estimate > 0 ? Math.floor(maxCostUsd / estimate) : maxBatchesFree,
   );
-  // The deployment's spend caps (NIC-1079): the batches are reserved in the spend ledger like a
-  // review's, under the repository's and the deployment's monthly caps. A bootstrap is no PR's,
-  // so per-PR caps don't apply. Those that don't fit aren't run.
+  // The spend caps (NIC-1079): the batches are reserved in the spend ledger like a review's, under
+  // the repository's and the deployment's monthly caps and the tenant's own budgets. A bootstrap is
+  // no PR's, so per-PR caps don't apply. Those that don't fit aren't run.
   const fitting =
     deps.spend === undefined
       ? planned.batches.length
@@ -1597,7 +1597,7 @@ export async function prepareBootstrap(
             spend,
             { runId: job.bootstrapId, repo, prNumber: 0 },
             {
-              caps: effectiveCaps(spend.budgets),
+              caps: await capsFor(spend),
               override: true,
               wanted: planned.batches.map((_, index) => ({
                 index,
