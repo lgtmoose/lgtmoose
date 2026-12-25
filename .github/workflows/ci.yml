@@ -78,19 +78,52 @@ jobs:
         run: node tools/coworker/check-scope.mjs "$BASE"
       - run: pnpm turbo run typecheck lint $AFFECTED
 
-  test:
+  # The tests run in parallel parts: the control app's, which take longer than all the others
+  # together, in shards, and every other package's in one job. The `test` job below needs them all.
+  test-control:
+    name: test control (${{ matrix.shard }}/3)
     runs-on: ubuntu-latest
-    # About 7 minutes with most tasks cached, and over 10 with a cold cache.
+    timeout-minutes: 20
+    strategy:
+      # A failure in one shard doesn't hide another's.
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
+      - uses: ./.github/actions/setup
+      # Turbo hashes the arguments after `--`, so each shard has its own cache entry. On a pull
+      # request that doesn't affect control, turbo finds no task to run and the shards pass.
+      - run: pnpm turbo run test $AFFECTED --filter=@lgtmoose/control -- --testTimeout=30000 --shard=${{ matrix.shard }}/3
+
+  test-packages:
+    name: test other packages
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
       - uses: ./.github/actions/setup
-      # Every package's tests run at once here, so tests that do real git and file work, about 3 s
+      # These packages' tests run at once, so tests that do real git and file work, about 3 s
       # on a quiet run, can pass vitest's 5 s default on a busy runner. 30 s, as evals and cdk set for
       # themselves, fails a test that hangs but not one that is only slow.
-      - run: pnpm turbo run test $AFFECTED -- --testTimeout=30000
+      - run: pnpm turbo run test $AFFECTED --filter=!@lgtmoose/control -- --testTimeout=30000
+
+  # The one check to require for the tests. `always()` runs it when a part failed, was cancelled or
+  # was skipped too: a skipped job would count as passing a required check.
+  test:
+    if: always()
+    needs: [test-control, test-packages]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every part succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: jq -e 'all(.[]; .result == "success")' <<< "$NEEDS"
 
   test-integration:
     runs-on: ubuntu-latest
@@ -141,7 +174,7 @@ jobs:
       - uses: ./.github/actions/setup
       - run: pnpm turbo run test:integration --filter=@lgtmoose/control
 
-  # The verify runner's tests in headless Chromium. The test job above skips them, since it has no
+  # The verify runner's tests in headless Chromium. The test jobs above skip them, having no
   # browser; here Playwright installs its pinned Chromium headless shell, and
   # LGTMOOSE_TEST_BROWSER=1 turns a browser that won't start into a failure instead of a skip.
   # Like the other jobs, a pull request runs it only when it changes the runner or something it
