@@ -409,7 +409,9 @@ describe("handleConnect", () => {
     // The browser has dropped the cookie by now.
     const again = await handleConnect(request(CONNECT_ROUTES.callback, query), connect);
     expect(again.status).toBe(400);
-    expect(again.body).toContain("If this page said before that you're connected, you still are");
+    expect(again.body).toContain(
+      "If this page said before that you're connected, that sign-in worked",
+    );
     expect(again.body).not.toContain("Couldn't connect");
     expect(stored).toHaveLength(1);
   });

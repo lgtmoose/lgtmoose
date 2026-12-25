@@ -301,7 +301,7 @@ async function afterSource(request: AdminRequest, deps: ConnectDeps): Promise<Ad
     return page(
       400,
       "Sign-in ended",
-      `<p>If this page said before that you're connected, you still are, and you can close this tab. Otherwise the sign-in expired or was started in another browser. ${START_AGAIN}</p>`,
+      `<p>If this page said before that you're connected, that sign-in worked, and loading the page again changed nothing. Otherwise the sign-in expired or was started in another browser. ${START_AGAIN}</p>`,
       clear,
     );
   }
