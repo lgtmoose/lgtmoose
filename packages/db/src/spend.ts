@@ -59,6 +59,8 @@ export interface SpendSnapshot {
   repoMonthUsd: number;
   /** This tenant's month, not the deployment's (`otherTenantsMonthUsd`). */
   monthUsd: number;
+  /** The part of `monthUsd` that ran on the tenant's own key: the deployment didn't pay for it. */
+  monthOwnKeyUsd?: number;
   /**
    * The deployment's average settled cost per review batch over 30 days, once it has enough. A
    * row settled without its review batches' cost (`SettledReview`) counts all its batches.
@@ -102,6 +104,12 @@ export interface UnsettledRun {
 
 const money = (value: unknown) => Number(value ?? 0);
 
+/**
+ * The part of a row's cost the deployment didn't pay for (NIC-2447). Never more than the cost: a
+ * task from before the column settles a row again without changing it.
+ */
+const ownKeyCost = sql`least(coalesce(${spendLedger.ownKeyCostUsd}, 0), ${spendLedger.costUsd})`;
+
 async function snapshotOf(
   db: Database,
   tenantId: string,
@@ -113,6 +121,7 @@ async function snapshotOf(
   const [totals] = await db
     .select({
       monthUsd: sql<string>`coalesce(sum(${spendLedger.costUsd}), 0)`,
+      monthOwnKeyUsd: sql<string>`coalesce(sum(${ownKeyCost}), 0)`,
       dayUsd: sql<string>`coalesce(sum(${spendLedger.costUsd}) filter (where ${spendLedger.day} = ${day}), 0)`,
       repoMonthUsd: sql<string>`coalesce(sum(${spendLedger.costUsd}) filter (where ${spendLedger.repo} = ${repo}), 0)`,
       prDayUsd: sql<string>`coalesce(sum(${spendLedger.costUsd}) filter (where ${spendLedger.repo} = ${repo} and ${spendLedger.prNumber} = ${target.prNumber} and ${spendLedger.day} = ${day}), 0)`,
@@ -149,6 +158,7 @@ async function snapshotOf(
     dayUsd: money(totals?.dayUsd),
     repoMonthUsd: money(totals?.repoMonthUsd),
     monthUsd: money(totals?.monthUsd),
+    monthOwnKeyUsd: money(totals?.monthOwnKeyUsd),
     averageBatchUsd: batches >= MIN_HISTORY_BATCHES ? money(history?.cost) / batches : undefined,
   };
 }
@@ -333,11 +343,14 @@ export function postgresSpend(db: Database, tenantId: string = DEFAULT_TENANT_ID
      * Repeating it (a retried post) writes the same cost again. Returns the run's reserved estimate and its row, or undefined without one.
      * `review` is what its review batches cost, for the average (NIC-1672); `costUsd` stays the
      * total the caps count. Without it the row keeps none, and averages over all its batches.
+     * `ownKeyUsd` is the part of `costUsd` that ran on the tenant's own key (NIC-2447): only the
+     * deployment's monthly cap leaves it out. Without it, the deployment paid for all of it.
      */
     async settle(
       runId: string,
       costUsd: number,
       review?: SettledReview,
+      ownKeyUsd?: number,
     ): Promise<
       { repo: string; month: string; reservedUsd: number; wasSettled: boolean } | undefined
     > {
@@ -359,6 +372,7 @@ export function postgresSpend(db: Database, tenantId: string = DEFAULT_TENANT_ID
             costUsd: costUsd.toFixed(4),
             reviewCostUsd: review === undefined ? null : review.costUsd.toFixed(4),
             reviewBatches: review === undefined ? null : review.batches,
+            ownKeyCostUsd: ownKeyUsd === undefined ? null : ownKeyUsd.toFixed(4),
             settled: true,
             updatedAt: sql`now()`,
           })
@@ -440,8 +454,9 @@ export function postgresSpend(db: Database, tenantId: string = DEFAULT_TENANT_ID
       });
     },
     /**
-     * What every other tenant of the deployment spent this month, as one total: with this
-     * tenant's own `monthUsd`, what the deployment's monthly cap counts (NIC-2435). It names no
+     * What the deployment paid for every other tenant this month, as one total, so without what
+     * ran on their own keys (NIC-2447): with this tenant's own `monthUsd` less `monthOwnKeyUsd`,
+     * what the deployment's monthly cap counts (NIC-2435). It names no
      * tenant, and neither it nor the sum may be shown to one. The ledger's row-level security
      * lets a transaction read one tenant, so each is read in its own, as `countGlobalActiveRuns`
      * does; one at a time, to leave a small pool its other connections. Call it outside a tenant
@@ -457,7 +472,9 @@ export function postgresSpend(db: Database, tenantId: string = DEFAULT_TENANT_ID
       for (const { id } of others) {
         const [row] = await withTenant(db, id, (tx) =>
           tx
-            .select({ cost: sql<string>`coalesce(sum(${spendLedger.costUsd}), 0)` })
+            .select({
+              cost: sql<string>`coalesce(sum(${spendLedger.costUsd} - ${ownKeyCost}), 0)`,
+            })
             .from(spendLedger)
             .where(
               and(
@@ -471,15 +488,21 @@ export function postgresSpend(db: Database, tenantId: string = DEFAULT_TENANT_ID
       }
       return total;
     },
-    /** This month's spend for this tenant and for each of `repos` (lower-cased keys). */
+    /**
+     * This month's spend for this tenant, the part of it that ran on its own key, and its spend
+     * for each of `repos` (lower-cased keys).
+     */
     async monthTotals(
       repos: readonly string[],
       now: Date,
-    ): Promise<{ monthUsd: number; repos: Map<string, number> }> {
+    ): Promise<{ monthUsd: number; ownKeyUsd: number; repos: Map<string, number> }> {
       return withTenant(db, tenantId, async (tx) => {
         const { month } = spendPeriod(now);
         const [all] = await tx
-          .select({ cost: sql<string>`coalesce(sum(${spendLedger.costUsd}), 0)` })
+          .select({
+            cost: sql<string>`coalesce(sum(${spendLedger.costUsd}), 0)`,
+            ownKey: sql<string>`coalesce(sum(${ownKeyCost}), 0)`,
+          })
           .from(spendLedger)
           .where(
             and(
@@ -509,6 +532,7 @@ export function postgresSpend(db: Database, tenantId: string = DEFAULT_TENANT_ID
                 .groupBy(spendLedger.repo);
         return {
           monthUsd: money(all?.cost),
+          ownKeyUsd: money(all?.ownKey),
           repos: new Map(rows.map((row) => [row.repo, money(row.cost)])),
         };
       });

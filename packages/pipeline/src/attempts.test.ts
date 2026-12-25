@@ -9,6 +9,7 @@ import {
   attemptOutcome,
   claudePlanLimitCooldownMs,
   outputAttempt,
+  outputOnOwnKey,
   paidByPerson,
   parseAttempt,
   readAttempts,
@@ -231,6 +232,37 @@ describe("batch attempts (NIC-1230)", () => {
     expect(paidByPerson([], true)).toBe(true);
     expect(paidByPerson([provider])).toBe(false);
     expect(paidByPerson([])).toBe(false);
+  });
+
+  it("says an output ran on the tenant's own key only when nothing else can have written it (NIC-2447)", () => {
+    const at = (credential: object, outcome: BatchAttempt["outcome"], reason: string) =>
+      ({ position: 1, credential, outcome, reason, at: AT }) as BatchAttempt;
+    const own = { kind: "provider", providerId: "claude", isByo: true, billingSource: "byo" };
+    const pool = { ...own, isByo: false, billingSource: "pool" };
+    const shared = { kind: "provider", providerId: "bedrock" };
+    const person = { kind: "person", userId: 42 };
+    const limited = at(own, "fell_back", "plan_limit");
+    const reviewed = (credential: object) => at(credential, "reviewed", "reviewed");
+    expect(outputOnOwnKey([reviewed(own)])).toBe(true);
+    // One that failed on it, with an output or without.
+    expect(outputOnOwnKey([at(own, "failed", "shallow")])).toBe(true);
+    expect(outputOnOwnKey([at(own, "failed", "no output")])).toBe(true);
+    // Whatever came before the output, a shared provider's answer included.
+    expect(outputOnOwnKey([at(shared, "fell_back", "shallow"), reviewed(own)])).toBe(true);
+    expect(outputOnOwnKey([at(person, "fell_back", "plan_limit"), reviewed(own)])).toBe(true);
+
+    expect(outputOnOwnKey([])).toBe(false);
+    expect(outputOnOwnKey([reviewed(pool)])).toBe(false);
+    expect(outputOnOwnKey([reviewed(shared)])).toBe(false);
+    expect(outputOnOwnKey([reviewed({ ...shared, billingSource: "byo" })])).toBe(false);
+    expect(outputOnOwnKey([reviewed(person)])).toBe(false);
+    expect(outputOnOwnKey([limited, reviewed(shared)])).toBe(false);
+    // The next provider may have run unrecorded, or failed outright after writing one.
+    expect(outputOnOwnKey([limited])).toBe(false);
+    expect(outputOnOwnKey([limited, at(shared, "failed", "attempt failed")])).toBe(false);
+    // Neither left an output, so its estimate is either's.
+    const none = [at(shared, "fell_back", "no output"), at(own, "failed", "no output")];
+    expect(outputOnOwnKey(none)).toBe(false);
   });
 
   it("keeps records under the batch, by position", () => {

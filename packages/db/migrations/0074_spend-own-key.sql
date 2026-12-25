@@ -1,0 +1,1 @@
+ALTER TABLE "spend_ledger" ADD COLUMN "own_key_cost_usd" numeric(12, 4);

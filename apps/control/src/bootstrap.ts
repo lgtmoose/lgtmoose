@@ -2593,7 +2593,7 @@ export async function postBootstrap(deps: ControlDeps, bootstrapId: string): Pro
   if (deps.spend !== undefined && manifest.batches.length > 0) {
     const spend = deps.spend;
     try {
-      costUsd = await runCost(
+      const cost = await runCost(
         deps.store,
         bootstrapId,
         await Promise.all(
@@ -2604,20 +2604,27 @@ export async function postBootstrap(deps: ControlDeps, bootstrapId: string): Pro
               index,
               deps.firstShared,
             );
-            const { providerId } = attemptSpend(attempts);
-            return { index, tier: "fast", ...(providerId === undefined ? {} : { providerId }) };
+            const { providerId, ownKey } = attemptSpend(attempts);
+            return {
+              index,
+              tier: "fast",
+              ...(providerId === undefined ? {} : { providerId }),
+              ...(ownKey === undefined ? {} : { ownKey }),
+            };
           }),
         ),
         spend,
       );
+      costUsd = cost.costUsd;
+      const { ownKeyUsd } = cost;
       const caps = await alertCaps(spend, (message, fields) =>
         deps.log(message, { bootstrapId, ...fields }),
       );
-      const settled = await spend.store.settle(bootstrapId, costUsd);
+      const settled = await spend.store.settle(bootstrapId, costUsd, undefined, ownKeyUsd);
       if (settled !== undefined && !settled.wasSettled) {
         await spendAlerts(
           spend.store,
-          { repo: manifest.repo, addedUsd: costUsd },
+          { repo: manifest.repo, addedUsd: costUsd, ownKeyUsd },
           caps,
           new Date(),
           (message, fields) => deps.log(message, fields),
