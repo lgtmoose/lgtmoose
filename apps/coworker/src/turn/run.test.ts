@@ -741,10 +741,12 @@ describe("runChatTurn", () => {
     let sends = 0;
     const flaky: ChatPoster = {
       ...p,
-      dm: async (account, messages, onBegun) => {
+      dm: async (account, messages, onBegun, under) => {
         sends += 1;
+        // The notice goes in the answer's own thread (NIC-2424).
+        expect(under).toBe(sends > 1 ? "d1" : undefined);
         if (sends > 1 && noticed) return p.dm(account, messages);
-        if (landed) onBegun?.();
+        if (landed) onBegun?.("d1");
         throw new Error("http_503");
       },
     };

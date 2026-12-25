@@ -28,7 +28,7 @@ export type ReplyPlan =
   | { readonly kind: "refused"; readonly threadNotice: SlackReply };
 
 export const DM_NOTICE =
-  "I've sent you my answer by DM, because someone here may not read all of it.";
+  "I've sent you my answer by DM, because someone here may not read all of it. To follow up on it, reply in its thread there.";
 export const REFUSED_NOTICE = "I can't share this answer here or by DM.";
 const EMPTY_REPLY = "_I have no answer to give._";
 
