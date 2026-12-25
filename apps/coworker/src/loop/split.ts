@@ -86,7 +86,9 @@ function cutPoint(text: string, max: number): number {
   }
   // No break fits: cut at max, or before the token that max falls in, if that leaves something.
   const covering = tokens.find(([start, end]) => max > start && max < end);
-  return covering !== undefined && covering[0] > 0 ? covering[0] : max;
+  const cut = covering !== undefined && covering[0] > 0 ? covering[0] : max;
+  // An emoji is two units: never leave half of one on each side.
+  return cut > 1 && /[\uD800-\uDBFF]/.test(text.charAt(cut - 1)) ? cut - 1 : cut;
 }
 
 /** The [start, end) of each token in `text`. */
@@ -94,8 +96,14 @@ function tokenSpans(text: string): Array<[number, number]> {
   return [...text.matchAll(TOKEN)].map((match) => [match.index, match.index + match[0].length]);
 }
 
-/** A `<` then nothing, or a scheme or the start of one: a link still streaming. */
-const OPEN_LINK = /<([a-z][a-z0-9+.-]*(:[^<>]*)?)?$/i;
+/**
+ * A link still streaming: a `<`, then nothing, the start of a scheme, or an address and maybe a
+ * label. Only an address with `//`, or a mail or phone one, may hold a space or have a label, so code
+ * such as `while lo<hi:` isn't a link (NIC-2411). A label may hold a `<`, and ends at a blank line at
+ * the latest.
+ */
+const OPEN_LINK =
+  /<(?:(?:[a-z][a-z0-9+.-]*:\/\/|(?:mailto|tel|sms):)[^<>|\n]*(?:\|(?:(?!\n\s*\n)[^>])*)?|[a-z][a-z0-9+.-]*(?::[^<>|\s]*)?)?$/i;
 
 /** The text up to a link that is still streaming. */
 export function whole(text: string): string {
