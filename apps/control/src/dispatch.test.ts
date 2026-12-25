@@ -968,6 +968,11 @@ describe("dispatch: pause and requested reviews", () => {
       executionArn: arn(nameOf(NEW, "replies-501")),
     });
     expect(f.executions.get(nameOf(NEW, "replies-501"))?.input.requested).toBe("replies");
+    // Once it ended, only another delivery ID starts one: the reconciler's next day (NIC-2389).
+    must(f.executions.get(nameOf(NEW, "replies-501"))).status = "SUCCEEDED";
+    expect(await dispatch(f.deps, replies)).toMatchObject({ action: "duplicate" });
+    const nextDay = { ...replies, deliveryId: "replies-501-next" };
+    expect(await dispatch(f.deps, nextDay)).toMatchObject({ action: "retried" });
 
     const paused = fakeDeps();
     paused.pausedPrs.add("acme/shop#12");

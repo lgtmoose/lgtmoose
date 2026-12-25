@@ -1,6 +1,13 @@
 import { PGlite } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
-import { pullRequestDispatches, pullRequests, reviewRuns, tenants } from "@lgtmoose/db";
+import {
+  findings,
+  pendingReplies,
+  pullRequestDispatches,
+  pullRequests,
+  reviewRuns,
+  tenants,
+} from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
 import { GitHubClient } from "@lgtmoose/poster";
 import { eq } from "drizzle-orm";
@@ -678,6 +685,55 @@ describe("drizzleReconcileStore.heldForFullReview", () => {
         [1, 20],
       ),
     ).toEqual(new Map([[20, X]]));
+  });
+});
+
+describe("drizzleReconcileStore.pendingReply", () => {
+  it("is capped only while the PR's newest run was turned away for a spend cap (NIC-2389)", async () => {
+    const at = new Date("2026-11-15T10:00:00Z");
+    const first = await startRun(80, X, "arn:capped-1", at);
+    const [finding] = await db
+      .insert(findings)
+      .values({
+        pullRequestId: first.pullRequestId,
+        fingerprint: "capped",
+        raisedAtSha: X,
+        severity: "should_fix",
+        ruleCategory: "correctness",
+        path: "a.ts",
+        line: 1,
+        title: "T",
+        body: "B",
+      })
+      .returning();
+    const [reply] = await db
+      .insert(pendingReplies)
+      .values({
+        pullRequestId: first.pullRequestId,
+        findingId: finding?.id ?? "",
+        githubCommentId: 8001,
+        author: "dev",
+        body: "Intended.",
+      })
+      .returning();
+    const later = drizzleReconcileStore(db, () => new Date(Date.now() + 3_600_000));
+    const waiting = () => later.pendingReply?.(first.pullRequestId);
+    const plain = { id: reply?.id, attempts: 0, kind: "reply" };
+
+    expect(await waiting()).toEqual(plain);
+    await runs.turnAwayRun(first.runId, "spend_cap");
+    expect(await waiting()).toEqual({ ...plain, capped: true });
+    // Another PR's runs say nothing about this one.
+    await startRun(81, X, "arn:capped-other", at);
+    expect(await waiting()).toEqual({ ...plain, capped: true });
+    // Its retry runs, then fails or is turned away for something else: no longer a cap's.
+    await startRun(80, X, "arn:capped-2", at);
+    expect(await waiting()).toEqual(plain);
+    await runs.failRun("arn:capped-2", "boom");
+    expect(await waiting()).toEqual(plain);
+    const other = await startRun(80, X, "arn:capped-3", at);
+    await runs.turnAwayRun(other.runId, "checks");
+    expect(await waiting()).toEqual(plain);
   });
 });
 

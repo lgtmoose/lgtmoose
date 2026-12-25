@@ -166,11 +166,12 @@ export interface ReconcileStore {
   /**
    * The PR's oldest reply still waiting for the reply judge, and how many runs failed to judge
    * it: a run for replies is queued for it (one for each attempt, so a failed one is retried).
-   * An `explain` waiting (`kind`) asks for a run for explains instead.
+   * An `explain` waiting (`kind`) asks for a run for explains instead. `capped` when a spend cap
+   * turned away the PR's newest run: a run is then asked for once a UTC day (NIC-2389).
    */
   pendingReply?(
     pullRequestId: string,
-  ): Promise<{ id: string; attempts: number; kind?: string } | undefined>;
+  ): Promise<{ id: string; attempts: number; kind?: string; capped?: boolean } | undefined>;
   /**
    * The repository's PRs whose review waits for CI (NIC-1078), by number: the head, since when,
    * and what its check run last said. Optional: without it, no wait is checked again.
@@ -402,7 +403,7 @@ export interface ReconcileCounts {
   categoriesFlagged: number;
   /** Bootstraps from review history started (NIC-1080). */
   bootstrapsStarted: number;
-  /** Installations, repositories or PRs that couldn't be checked, and failed label syncs. */
+  /** Installations, repositories, PRs or a PR's checks that failed, and failed label syncs. */
   errors: number;
 }
 
@@ -713,6 +714,30 @@ async function readClosed(
   return failure === undefined ? { closed } : { closed, error: failure.error };
 }
 
+/**
+ * One of a PR's checks that reads GitHub. When it throws, that's counted and logged, and the PR's
+ * other checks go on (NIC-2378); the next sweep tries it again.
+ */
+async function attempt<T>(
+  { deps, counts, repo }: RepoContext,
+  pull: OpenPull,
+  check: string,
+  run: () => Promise<T>,
+): Promise<T | undefined> {
+  try {
+    return await run();
+  } catch (error) {
+    counts.errors += 1;
+    deps.log("reconcile: pull request check failed", {
+      repo,
+      prNumber: pull.number,
+      check,
+      error: reason(error),
+    });
+    return undefined;
+  }
+}
+
 interface RepoContext {
   deps: ReconcileDeps;
   github: InstallationGitHub;
@@ -780,7 +805,9 @@ async function reconcilePull(
       if (await queueChecks(context, pull, checksWait, MAX_WAIT_TIMEOUT_MS + deps.lookbackMs)) {
         deps.log("reconcile: queued a check of a full review waiting for CI", fields);
       }
-    } else if (await queueMissedBase(context, pull, record)) {
+    } else if (
+      await attempt(context, pull, "missed base", () => queueMissedBase(context, pull, record))
+    ) {
       deps.log("reconcile: queued a review for a missed base change", fields);
     }
   } else {
@@ -825,7 +852,9 @@ async function reconcilePull(
         } else {
           counts.unreviewed += 1;
         }
-      } else if (await queueMissedLabel(context, pull)) {
+      } else if (
+        await attempt(context, pull, "missed label", () => queueMissedLabel(context, pull))
+      ) {
         deps.log("reconcile: queued a review for a PR with its review label", fields);
       } else {
         counts.unreviewed += 1;
@@ -864,8 +893,12 @@ async function reconcilePull(
   } else if (waiting !== undefined) {
     const requested =
       waiting.kind === "explain" || waiting.kind === "explain_pr" ? "explain" : "replies";
+    // A run a spend cap turned away judged nothing, so `attempts` is the same: the day makes the ID
+    // new, for one run a day until one has room. Every cap resets at 00:00 UTC, monthly ones too.
+    const day =
+      waiting.capped === true ? `:${(deps.now?.() ?? new Date()).toISOString().slice(0, 10)}` : "";
     const deliveryId = reconcileDeliveryId(
-      `${repo.toLowerCase()}#${pull.number}:${requested}:${waiting.id}:${waiting.attempts}`,
+      `${repo.toLowerCase()}#${pull.number}:${requested}:${waiting.id}:${waiting.attempts}${day}`,
     );
     await deps.queue.send(
       {
@@ -879,11 +912,10 @@ async function reconcilePull(
     );
     counts.pendingReplies += 1;
   }
-  if (record.commentsThrough !== undefined) {
-    const comment = await context.github.newestHumanComment(
-      repo,
-      pull.number,
-      record.commentsThrough,
+  const { commentsThrough } = record;
+  if (commentsThrough !== undefined) {
+    const comment = await attempt(context, pull, "missed comment", () =>
+      context.github.newestHumanComment(repo, pull.number, commentsThrough),
     );
     if (comment !== undefined) {
       await context.deps.queue.send(
@@ -1044,8 +1076,8 @@ async function queueFullForApproval(context: RepoContext, pull: OpenPull): Promi
  * missed head: changing the base updates the PR. A push to the base never counts: a base that only
  * moved forward from the reviewed one isn't a change here, whatever it holds, and neither is one
  * with the same merge base. The delivery ID names the review and the new merge base, so the
- * dispatcher starts one run for them. A comparison that fails is counted, and the next sweep tries
- * again.
+ * dispatcher starts one run for them. A comparison that fails is counted, the PR's other checks go
+ * on, and the next sweep tries again.
  */
 async function queueMissedBase(
   context: RepoContext,
@@ -1358,6 +1390,10 @@ async function queueChecks(
 }
 
 async function resyncLabel(context: RepoContext, pull: OpenPull, target: string): Promise<void> {
+  await attempt(context, pull, "status label", () => syncDrifted(context, pull, target));
+}
+
+async function syncDrifted(context: RepoContext, pull: OpenPull, target: string): Promise<void> {
   if (context.deps.shadow) return;
   const statusLabels = await context.statusLabels(pull.baseSha);
   // A label that isn't one of this config's status labels (the config changed since) can't
