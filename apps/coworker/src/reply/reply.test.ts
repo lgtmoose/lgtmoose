@@ -50,6 +50,22 @@ function input(overrides: Partial<ReplyInput>): ReplyInput {
 const texts = (messages: readonly { text: string }[]) => messages.map((m) => m.text);
 
 describe("planReply", () => {
+  it("shows no language name on a code block (NIC-2413)", () => {
+    const text = [
+      "```sql\nselect 1;\n``` then ```SQL \nselect 2;\n```",
+      "```SELECT\n  1\n``` ends in ```\nsql\n```",
+      "```json",
+    ].join("\n");
+    const plan = planReply(input({ text }));
+    expect(plan.kind === "thread" && plan.messages[0]?.text).toBe(
+      [
+        "```\nselect 1;\n``` then ```\nselect 2;\n```",
+        "```SELECT\n  1\n``` ends in ```\nsql\n```",
+        "```json",
+      ].join("\n"),
+    );
+  });
+
   it("answers in the thread when the turn read nothing, keeping only links to allowed hosts", () => {
     const plan = planReply(input({}));
 

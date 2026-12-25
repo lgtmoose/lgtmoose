@@ -117,6 +117,18 @@ export function wrap(
     .reply;
 }
 
+/** A code block, or one still open at the end of the text. */
+const CODE_BLOCK = /```[^]*?(?:```|$)/g;
+
+/** A language name on a line of its own after the fence, as Markdown has it. */
+const LANGUAGE =
+  /^```(?:bash|c|console|cpp|csharp|css|csv|diff|dockerfile|go|graphql|hcl|html|http|ini|java|javascript|js|json|jsonc|jsx|kotlin|kt|markdown|md|mermaid|php|plaintext|py|python|rb|ruby|rs|rust|sh|shell|sql|swift|terraform|text|toml|ts|tsx|txt|typescript|xml|yaml|yml|zsh)[ \t]*(?=\n)/i;
+
+/** Slack has no language names on code blocks and shows one as the code's first line (NIC-2413). */
+function withoutLanguages(text: string): string {
+  return text.replace(CODE_BLOCK, (block) => block.replace(LANGUAGE, "```"));
+}
+
 /**
  * The text with every link that `decide` doesn't run for one of `labels`, or for the reply's own
  * label, written out as plain text. Every `<` that then opens no allowed token is escaped.
@@ -127,7 +139,7 @@ export function filterLinks(
   context: ReplyContext,
   within: "thread-reply" | "dm",
 ): string {
-  let text = input;
+  let text = withoutLanguages(input);
   // A question asked in a DM is answered in that DM, as a thread only the asker reads.
   const { audience, principal } = context;
   const askerOnly =

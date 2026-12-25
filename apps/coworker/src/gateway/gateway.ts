@@ -21,6 +21,7 @@ import type {
   ToolGateway,
   ToolResult,
 } from "../contracts/index.js";
+import { NotConnectedError } from "./sources.js";
 
 /** One place tools come from: GitHub, Linear, Sentry or a custom MCP server. */
 export interface ToolSource {
@@ -200,7 +201,7 @@ export function createGateway(config: GatewayConfig): TurnGateway {
    * source doesn't list them, as when it renamed one, or doesn't mark them read-only and `writes`
    * names them for no one. The line gives the names that would work. A custom source may list
    * different tools for each person, so the line speaks of this asker only. An empty list says
-   * nothing: a custom source lists no tools for a person who hasn't connected it.
+   * nothing: a custom source may have no tools for this person.
    */
   function reportUnusable(source: ToolSource, tools: readonly ToolDescriptor[], run: RunToken) {
     if (tools.length === 0) return;
@@ -263,7 +264,8 @@ export function createGateway(config: GatewayConfig): TurnGateway {
       const failed: string[] = [];
       config.sources.forEach(({ name }, index) => {
         const list = lists[index];
-        if (list?.status !== "rejected") return;
+        // One the asker hasn't connected isn't a failure: the turn's own note names it.
+        if (list?.status !== "rejected" || list.reason instanceof NotConnectedError) return;
         log("coworker: a tool source failed to list its tools", {
           source: name,
           ...errorKind(list.reason),
@@ -301,6 +303,16 @@ export function createGateway(config: GatewayConfig): TurnGateway {
         return { ok: false, error: { code, message } };
       };
 
+      // A sign-in that stopped working during the turn (NIC-2401): the note on what to connect was
+      // written before it. The source's name comes from the deploy config.
+      const failed = (error: unknown) =>
+        refuse(
+          "tool-failed",
+          error instanceof NotConnectedError
+            ? `The tool ${call.name} failed: the asker's sign-in to \`${error.source}\` is missing or no longer works. Tell them to run \`/coworker connect ${error.source}\`.`
+            : `The tool ${call.name} failed.`,
+        );
+
       if (run === undefined) {
         return refuse("token-invalid", "This run's token is missing, expired or not valid.");
       }
@@ -311,8 +323,8 @@ export function createGateway(config: GatewayConfig): TurnGateway {
       let offered;
       try {
         offered = await readTools(source, run);
-      } catch {
-        return refuse("tool-failed", `The tool ${call.name} failed.`);
+      } catch (error) {
+        return failed(error);
       }
       const tool = offered.find((candidate) => candidate.name === call.name);
       if (tool === undefined) {
@@ -359,8 +371,8 @@ export function createGateway(config: GatewayConfig): TurnGateway {
         // A result the source can't label is a failure: nothing unlabelled reaches the model.
         fields = source.label(run.principal, tool.own, result);
         resultBytes = byteLength(result);
-      } catch {
-        return refuse("tool-failed", `The tool ${call.name} failed.`);
+      } catch (error) {
+        return failed(error);
       }
       await audit("ok", resultBytes);
       return { ok: true, fields };

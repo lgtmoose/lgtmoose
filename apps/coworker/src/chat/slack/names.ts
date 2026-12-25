@@ -21,14 +21,25 @@ export const NAME_TIMEOUT_MS = 2_000;
  */
 const NOT_SHOWN = new Set(["channel_not_found", "user_not_found", "user_not_visible"]);
 
+export interface SlackNamesOptions {
+  readonly peoplePerMinute?: number;
+  /** Looks ids up in the order given, for a caller that gives the one that matters most first. */
+  readonly firstMatters?: boolean;
+}
+
 /**
- * Reads people's and public channels' names for the admin page (NIC-2221) with `users.info` and
- * `conversations.info`. A private channel or a group DM gets no name: its name can say what it is
- * about, and the page doesn't know whether the admin may see it.
+ * Reads people's and public channels' names, for the admin page (NIC-2221) and for the people in a
+ * thread (NIC-2381), with `users.info` and `conversations.info`. A private channel or a group DM
+ * gets no name: its name can say what it is about, and the page doesn't know whether the admin may
+ * see it.
  */
-export function createSlackNames(call: SlackCall, now: () => number = Date.now): SlackNames {
+export function createSlackNames(
+  call: SlackCall,
+  now: () => number = Date.now,
+  { peoplePerMinute = PEOPLE_PER_MINUTE, firstMatters = false }: SlackNamesOptions = {},
+): SlackNames {
   const kept = new Map<string, Lookup>();
-  const people = perMinute(PEOPLE_PER_MINUTE, now);
+  const people = perMinute(peoplePerMinute, now);
   const channels = perMinute(CHANNELS_PER_MINUTE, now);
 
   const lookUp = (id: string): Lookup => {
@@ -38,7 +49,7 @@ export function createSlackNames(call: SlackCall, now: () => number = Date.now):
         if (error instanceof SlackApiError && NOT_SHOWN.has(error.code)) return undefined;
         lookup.until = now() + NAME_RETRY_MS;
         console.warn(
-          "coworker: couldn't read a name from Slack for the admin page",
+          "coworker: couldn't read a name from Slack",
           error instanceof SlackApiError ? error.code : "failed",
         );
         return undefined;
@@ -49,19 +60,24 @@ export function createSlackNames(call: SlackCall, now: () => number = Date.now):
 
   return async (ids) => {
     const wanted = [...new Set(ids)].filter((id) => /^[CGUW][A-Z0-9]+$/.test(id));
-    // Ids never asked for first, then the longest expired, so the limits leave none out for good.
+    // One time for all of them, so no name grows old while another is read.
+    const at = now();
     const due = wanted
       .map((id) => ({ id, until: kept.get(id)?.until ?? 0 }))
-      .filter(({ until }) => until <= now())
-      .sort((a, b) => a.until - b.until);
+      .filter(({ until }) => until <= at);
+    // Ids never asked for first, then the longest expired, so the limits leave none out for good.
+    if (!firstMatters) due.sort((a, b) => a.until - b.until);
     for (const { id } of due) {
       if (isChannel(id) ? channels() : people()) kept.set(id, lookUp(id));
     }
-    const names = new Map<string, string>();
-    for (const id of wanted) {
-      // Also one another page started, which may still be running.
+    // Also those another page started, which may still be running.
+    const usable = wanted.flatMap((id) => {
       const lookup = kept.get(id);
-      const name = lookup !== undefined && lookup.until > now() ? await lookup.name : undefined;
+      return lookup !== undefined && lookup.until > at ? [{ id, lookup }] : [];
+    });
+    const names = new Map<string, string>();
+    for (const { id, lookup } of usable) {
+      const name = await lookup.name;
       if (name !== undefined) names.set(id, name);
     }
     return names;
