@@ -135,10 +135,16 @@ export function connectLinkText(source: string, url: string, minutes: number): s
   return `<${url}|Connect ${source}> within ${minutes} minutes. The link asks you to sign in with Slack, then with ${source}, and works only for you. After that, I read ${source} as you when you ask me something.`;
 }
 
+/**
+ * Ends each reply to a disconnect that found nothing to delete. Slack shows one that took over
+ * three seconds as failed, though the sign-in was deleted (NIC-2464).
+ */
+export const EARLIER_DISCONNECT_TEXT =
+  "If Slack said that an earlier disconnect failed, it may have worked: to be sure, remove my access in your account's settings at the source.";
+
 export function disconnectedText(source: string, removed: boolean, revoked: boolean): string {
-  // Slack shows a disconnect that took over three seconds as failed, though it was done (NIC-2464).
   if (!removed) {
-    return `You aren't connected to ${source}, so there was nothing to disconnect. If Slack said that an earlier try failed, it may have worked: to be sure, remove my access in your ${source} account's settings.`;
+    return `You aren't connected to ${source}, so there was nothing to disconnect. ${EARLIER_DISCONNECT_TEXT}`;
   }
   return revoked
     ? `Disconnected ${source}. I no longer read it as you, and ${source} has ended my latest sign-in. If you connected it more than once, an earlier one may still work: to be sure, remove my access in your ${source} account's settings.`
@@ -431,11 +437,14 @@ export async function handleSlackCommands(
       logDisconnect(userId, source);
       return ephemeral(disconnectedText(source, true, false));
     }
+    // It names a source that isn't set up, or isn't any more.
+    const earlier =
+      verb === "disconnect" && words.length === 2 ? ` ${EARLIER_DISCONNECT_TEXT}` : "";
     if (connections === undefined || connections.sources.length === 0) {
-      return ephemeral(NO_SOURCES_TEXT);
+      return ephemeral(NO_SOURCES_TEXT + earlier);
     }
     if (words.length !== 2 || !connections.sources.includes(source)) {
-      return ephemeral(sourceUsageText(verb, connections.sources));
+      return ephemeral(sourceUsageText(verb, connections.sources) + earlier);
     }
     if (verb === "connect") {
       if (connections.withoutTools.has(source)) return ephemeral(withoutToolsText(source));
@@ -445,7 +454,9 @@ export async function handleSlackCommands(
     const result = await connections.disconnect(userId, source);
     if (result.ok && result.removed) logDisconnect(userId, source);
     return ephemeral(
-      result.ok ? disconnectedText(source, result.removed, result.revoked) : result.reply,
+      result.ok
+        ? disconnectedText(source, result.removed, result.revoked)
+        : `${result.reply} ${EARLIER_DISCONNECT_TEXT}`,
     );
   }
   if (text === "spend csv") {
