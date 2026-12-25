@@ -10,11 +10,12 @@ export interface SpendAlertOptions {
   readonly metrics?: MetricSink | undefined;
   /** For tests: the wait before the post is sent again. */
   readonly sleep?: (ms: number) => Promise<void>;
+  readonly now?: () => number;
   readonly log?: (message: string, detail: Readonly<Record<string, unknown>>) => void;
 }
 
-/** The longest the post waits for Slack: the turn isn't finished in the queue until it is done. */
-const MAX_ALERT_WAIT_S = 5;
+/** How late the second post may start: the turn isn't finished in the queue until it is done. */
+const MAX_ALERT_WAIT_MS = 5000;
 
 /** What the alert says when a month's spend first reaches `percent` of the cap. */
 export function spendAlertText(percent: number, capUsd: number): string {
@@ -29,8 +30,8 @@ export function spendAlertText(percent: number, capUsd: number): string {
  * channel is set, posts one message there naming the highest: a turn's cost can pass both at
  * once. With `metrics`, it also writes that percent as a metric, whether or not a channel is set.
  * A post that failed is sent once more (NIC-2400), except after a timeout, when Slack may have it,
- * or when Slack asks to wait longer than `MAX_ALERT_WAIT_S`. One that fails for good is logged, not
- * thrown.
+ * when that would start later than `MAX_ALERT_WAIT_MS` after the first, or in the next month, which
+ * the text would be wrong about. One that fails for good is logged, not thrown.
  */
 export function createSpendAlert(
   call: SlackCall,
@@ -39,6 +40,7 @@ export function createSpendAlert(
     capUsd,
     metrics,
     sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    now = Date.now,
     log = (message, detail) => console.warn(message, detail),
   }: SpendAlertOptions,
 ): (percents: readonly number[]) => Promise<void> {
@@ -51,9 +53,12 @@ export function createSpendAlert(
     try {
       const post = () =>
         call("chat.postMessage", { channel, text: spendAlertText(percent, capUsd) });
+      const startedAt = now();
       await post().catch(async (error: unknown) => {
         const { code, retryAfter = 1 } = error instanceof SlackApiError ? error : { code: "" };
-        if (code === "timeout" || retryAfter > MAX_ALERT_WAIT_S) throw error;
+        const again = now() + retryAfter * 1000;
+        const late = again > startedAt + MAX_ALERT_WAIT_MS || monthOf(again) !== monthOf(startedAt);
+        if (code === "timeout" || late) throw error;
         await sleep(retryAfter * 1000);
         return post();
       });
@@ -64,6 +69,11 @@ export function createSpendAlert(
       });
     }
   };
+}
+
+/** The month in UTC, as the spend is counted: `2026-12`. */
+function monthOf(ms: number): string {
+  return new Date(ms).toISOString().slice(0, 7);
 }
 
 function formatUsd(usd: number): string {

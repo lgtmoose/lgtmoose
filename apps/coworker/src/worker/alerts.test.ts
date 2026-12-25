@@ -71,23 +71,34 @@ describe("createSpendAlert", () => {
     expect(written).toEqual([]);
   });
 
-  it("posts again once after a short wait, but not after a timeout or for a long one (NIC-2400)", async () => {
-    for (const [code, retryAfter, tries] of [
+  it("posts again once after a short wait, but not after a timeout, late or in the next month (NIC-2400)", async () => {
+    const noon = "2026-12-25T12:00:00Z";
+    for (const [code, retryAfter, tries, at = noon, tookMs = 0] of [
       ["ratelimited", 2, 2],
       ["http_503", undefined, 2],
       ["ratelimited", 30, 1],
       ["timeout", undefined, 1],
+      ["http_503", undefined, 1, noon, 4500],
+      ["ratelimited", 5, 1, "2026-12-31T23:59:58Z"],
     ] as const) {
       let calls = 0;
+      let clock = Date.parse(at);
       const waits: number[] = [];
       const call = (async (method: string) => {
         calls += 1;
+        clock += tookMs;
         if (calls === 1) throw new SlackApiError(method, code, retryAfter);
         return { ok: true };
       }) as SlackCall;
       const { log, logs } = recorder();
       const sleep = async (ms: number) => void waits.push(ms);
-      await createSpendAlert(call, { channel: "C0ALERTS", capUsd: 100, log, sleep })([75]);
+      await createSpendAlert(call, {
+        channel: "C0ALERTS",
+        capUsd: 100,
+        log,
+        sleep,
+        now: () => clock,
+      })([75]);
       expect(calls).toBe(tries);
       expect(waits).toEqual(tries === 2 ? [(retryAfter ?? 1) * 1000] : []);
       expect(logs).toHaveLength(tries === 2 ? 1 : 2);
