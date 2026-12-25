@@ -89,7 +89,10 @@ describe("connectingPerson", () => {
       "U-BOT",
       "U-ANA",
     );
-    expect(found).toMatchObject({ ok: false, reply: expect.stringContaining("Enterprise Grid") });
+    expect(found).toMatchObject({
+      ok: false,
+      reply: expect.stringContaining("answer anyone here"),
+    });
   });
 
   it("throws when it can't read the coworker's own workspace", async () => {

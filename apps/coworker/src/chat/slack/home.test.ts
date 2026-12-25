@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { escapeMrkdwn, homeView, publishHome, type HomeContent } from "./home.js";
+import { escapeMrkdwn, HOME_ASK_TEXT, homeView, publishHome, type HomeContent } from "./home.js";
 import type { SlackCall } from "./web.js";
 
 const base: Omit<HomeContent, "sources"> = {
@@ -49,6 +49,8 @@ describe("the App Home view (NIC-1887)", () => {
       "*a&lt;b&gt;*: not connected. I can't read it for you until you connect it.",
     );
     expect(all.at(-1)).toContain("10 minutes");
+    // The tab isn't updated by itself after a sign-in (NIC-2459).
+    expect(all.at(-1)).toContain("to see a change after you connect or disconnect");
     const buttons = (view.blocks as { accessory?: { url: string } }[]).flatMap((block) =>
       block.accessory === undefined ? [] : [block.accessory.url],
     );
@@ -69,18 +71,21 @@ describe("the App Home view (NIC-1887)", () => {
     expect(JSON.stringify(view)).not.toContain("accessory");
   });
 
-  it("says there's nothing to connect, or why the person can't, with no buttons", () => {
-    for (const [sources, expected] of [
-      [{ kind: "none" }, "Nothing to connect."],
-      [
-        { kind: "refused", reply: "Sorry, I only answer staff here." },
-        "Sorry, I only answer staff here.",
-      ],
-    ] as const) {
-      const view = homeView({ ...base, sources });
-      expect(texts(view).at(-1)).toBe(expected);
-      expect(JSON.stringify(view)).not.toContain("accessory");
-    }
+  it("says that connecting isn't set up, with no buttons", () => {
+    const view = homeView({ ...base, sources: { kind: "none" } });
+    expect(texts(view).at(-1)).toBe("Nothing to connect.");
+    expect(JSON.stringify(view)).not.toContain("accessory");
+  });
+
+  it("doesn't mention sources when no custom source is set up (NIC-2459)", () => {
+    const view = homeView({ ...base, sources: { kind: "unset" } });
+    expect(texts(view)).toEqual([HOME_ASK_TEXT, base.privacyText]);
+  });
+
+  it("tells someone the coworker doesn't answer why, in place of how to ask (NIC-2459)", () => {
+    const reply = "Sorry, I only answer staff here.";
+    const view = homeView({ ...base, sources: { kind: "refused", reply } });
+    expect(texts(view)).toEqual([reply, base.privacyText]);
   });
 
   it("publishes the view as the user's App Home", async () => {
