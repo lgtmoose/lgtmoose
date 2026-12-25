@@ -33,6 +33,15 @@ export interface LinkFilterResult {
 const SLACK_LINK = /<([a-z][a-z0-9+.-]*:[^<>|\s]*)(?:\|([^<>]*))?>/gi;
 
 /**
+ * An http(s) link whose label may hold `<` and `>` as text (NIC-2412): a `<` before a space, a digit
+ * or `=`, a pair such as `<string, Order>`, or a `>` after a space, `-` or `=` and before a space,
+ * when another `>` ends the link on the same line. Its groups are what comes before the label, and
+ * the label.
+ */
+const LABELLED_LINK =
+  /(<https?:[^<>|\s]*\|)((?:[^<>]|<(?=[\s\d=])|<[a-z][^<>:|\n]*>|(?<=[\s=-])>(?=\s[^<>\n]*>))*)(?=>)/gi;
+
+/**
  * A `<` that opens none of the tokens a filtered reply may hold (NIC-2152): an http(s) link
  * `SLACK_LINK` matches, so `decide` ran it, a channel, or a mention of one person.
  */
@@ -67,6 +76,8 @@ const BROADCASTS = new Set(["here", "channel", "everyone"]);
  *   path or query can carry data.
  * - Text in angle brackets that only looks like a link, such as `<image:tag>`, has no label and no
  *   `//`: it is shown as written, escaped so Slack doesn't read it as one (NIC-2147).
+ * - A `<` or `>` that is text in a link's label, as in an issue's title, is escaped first, so it
+ *   doesn't end the link (NIC-2412).
  * - A link nested in another's label is filtered too: it filters until nothing changes, so no link
  *   is left that `decide` didn't run.
  * - Slack's special tokens go out as plain text: a broadcast (`@here`, `@channel`, `@everyone`)
@@ -95,6 +106,11 @@ export function buildReply(
   const keepMentions = label.trusted || askerOnly;
   const filterOnce = (input: string): string =>
     input
+      .replace(
+        LABELLED_LINK,
+        (_match, open: string, words: string) =>
+          `${open}${words.replaceAll("<", "&lt;").replaceAll(">", "&gt;")}`,
+      )
       .replace(SLACK_SPECIAL, (_match, body: string, linkLabel: string | undefined) =>
         special(body, linkLabel, removedHosts),
       )
@@ -121,7 +137,7 @@ export function buildReply(
       });
   // A removed link's or token's text holds no `<` or `>`, so removing one nested in another's
   // label can complete the outer one, after its pass has matched. Filter again until nothing
-  // changes: each pass that changes the text removes a `<`, so this ends.
+  // changes: each pass that changes the text removes a `<` or a `>`, so this ends.
   let filtered = filterOnce(text);
   for (let previous = text; filtered !== previous;) {
     previous = filtered;
