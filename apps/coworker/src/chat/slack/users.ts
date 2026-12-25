@@ -100,15 +100,20 @@ export function createSlackUsers(call: SlackCall, options: SlackUsersOptions): S
    * since it would leave out the same members, and after a rate limit Slack says when to come back.
    */
   let listAgainAt = 0;
+  /** Whether `listAgainAt` is when Slack's rate limit on the listing ends. */
+  let listLimited = false;
   const isFresh = (at: number) => now() - at < options.maxAgeMs;
   /** Lists the accounts. One that fails keeps the accounts it read before. */
   const list = async () => {
     listAgainAt = now() + options.maxAgeMs / 2;
+    listLimited = false;
     try {
       for await (const entry of listUsers(call, now)) listed.set(entry.user.id, entry);
     } catch (error) {
       if (!(error instanceof SlackApiError) || error.code === LIST_TOO_LONG) return;
-      listAgainAt = now() + (rateLimitMs(error) ?? 0);
+      const waitMs = rateLimitMs(error);
+      listAgainAt = now() + (waitMs ?? 0);
+      listLimited = waitMs !== undefined;
     }
   };
   const fresh = (userId: string) => {
@@ -157,6 +162,11 @@ export function createSlackUsers(call: SlackCall, options: SlackUsersOptions): S
       }
       const left = leftOut();
       if (left.length > MAX_UNLISTED_READS) {
+        // The caller may wait for a rate limit to end (NIC-2451).
+        const waitMs = listAgainAt - now();
+        if (listLimited && waitMs > 0) {
+          throw new SlackApiError("users.list", "ratelimited", waitMs / 1000);
+        }
         throw new Error(`${left.length} of the channel's members aren't in Slack's account list`);
       }
     },

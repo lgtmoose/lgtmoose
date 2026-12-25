@@ -712,24 +712,27 @@ async function answer(
   await stream.finish(deps.previewSettleMs);
   if (gaveUp(interrupt)) return giveUp();
 
-  const readers = async (leftMs: number): Promise<AudienceMember[]> => {
+  const readBy = now() + AUDIENCE_MS;
+  const readers = async (): Promise<AudienceMember[]> => {
     try {
       const resources = resourcesOf(outcome.labels);
       return await resolveAudience(deps.audience, workspace, job.channelId, resources);
     } catch (error) {
       const waitMs = deps.rateLimitMs?.(error);
-      if (waitMs === undefined || waitMs >= leftMs) throw error;
+      // Without labels the reply may go in the thread whoever reads it, so nothing waits.
+      if (waitMs === undefined || outcome.labels.length === 0) throw error;
+      if (now() + waitMs >= readBy) throw error;
       console.warn("coworker: an answer waits for a rate limit", {
         waitMs,
         ...failureDetail(error),
       });
       await sleep(waitMs);
-      return readers(leftMs - waitMs);
+      return readers();
     }
   };
   let audience: AudienceMember[] = [];
   try {
-    audience = await inTime(readers(AUDIENCE_MS));
+    audience = await inTime(readers());
   } catch (error) {
     logUnreadAudience(error);
     // Unknown: `decide` refuses the thread for an empty audience, so the reply goes by DM or not

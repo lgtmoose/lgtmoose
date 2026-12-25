@@ -4,6 +4,7 @@ import { resolveAudience } from "../../audience/index.js";
 import { resolvePrincipal } from "../../identity/index.js";
 import {
   createSlackUsers,
+  rateLimitMs,
   SlackApiError,
   slackAsker,
   slackHome,
@@ -383,7 +384,13 @@ describe("a large channel (NIC-2062)", () => {
     clock = 29_000;
     await expect(slackOf.read()).resolves.toHaveLength(100);
     clock = 58_000;
-    await expect(slackOf.read()).rejects.toThrow("aren't in Slack's account list");
+    // Slack's limit, with what is left of it, so the caller can wait (NIC-2451).
+    const limit = (ms: number) =>
+      expect(slackOf.read()).rejects.toSatisfy((error) => rateLimitMs(error) === ms);
+    await limit(30_000);
+    clock = 70_000;
+    await limit(18_000);
+    expect(slackOf.count("users.list")).toBe(2);
     expect(slackOf.count("users.info")).toBe(0);
   });
 });

@@ -841,29 +841,39 @@ describe("runChatTurn", () => {
   });
 
   it.each([
-    { waitMs: 5000, reads: 3, delivery: "thread" },
-    { waitMs: 25_000, reads: 2, delivery: "dm" },
+    { waitMs: 5000, tookMs: 0, tool: true, reads: 3, delivery: "thread" },
+    { waitMs: 25_000, tookMs: 0, tool: true, reads: 2, delivery: "dm" },
+    // The read itself took too long for the wait to end in time.
+    { waitMs: 5000, tookMs: 20_000, tool: true, reads: 2, delivery: "dm" },
+    // An answer that read nothing may go in the thread whoever sees it.
+    { waitMs: 5000, tookMs: 0, tool: false, reads: 2, delivery: "thread" },
   ])(
-    "waits out a rate limit of $waitMs ms on the last read only if it fits (NIC-2451)",
-    async ({ waitMs, reads, delivery }) => {
+    "waits out a rate limit on the last read only if that helps the answer (NIC-2451): $waitMs ms after $tookMs ms, tool $tool",
+    async ({ waitMs, tookMs, tool, reads, delivery }) => {
       const source = audienceSource();
       const waited: number[] = [];
+      let clock = Date.now();
       let read = 0;
       const members: AudienceSource["members"] = async (...args) => {
         read += 1;
-        if (read === 2) throw new SlackApiError("users.info", "ratelimited", waitMs / 1000);
-        return source.members(...args);
+        if (read !== 2) return source.members(...args);
+        clock += tookMs;
+        throw new SlackApiError("users.info", "ratelimited", waitMs / 1000);
       };
       const turn = deps({
         audience: { ...source, members },
         gateway: gateway(workspaceLabel),
-        model: model([callTool("partake__sales"), say("Done.")]),
+        model: model(tool ? [callTool("partake__sales"), say("Done.")] : [say("Done.")]),
         rateLimitMs,
-        sleep: async (ms) => void waited.push(ms),
+        now: () => clock,
+        sleep: async (ms) => {
+          waited.push(ms);
+          clock += ms;
+        },
       });
       expect(await runChatTurn(job, turn, live())).toMatchObject({ kind: "answered", delivery });
       expect(read).toBe(reads);
-      expect(waited).toEqual(delivery === "thread" ? [waitMs] : []);
+      expect(waited).toEqual(reads === 3 ? [waitMs] : []);
     },
   );
 
