@@ -9,9 +9,15 @@ import {
   readRequiredSecret,
   type DeployedDeps,
 } from "./deployed.js";
+import type { SlackNames } from "./chat/slack/index.js";
 import { stdoutMetrics } from "./metrics/index.js";
 import { wakeWorker, type WakeDeps } from "./turn/index.js";
-import { composeWorker, readWorkerSettings, type WorkerSettings } from "./worker/index.js";
+import {
+  composeWorker,
+  readWorkerSettings,
+  workerNames,
+  type WorkerSettings,
+} from "./worker/index.js";
 
 /** Builds a wake-up's deps for this invocation; `context` gives its remaining time. */
 export type WakeDepsFor = (context: Pick<Context, "getRemainingTimeInMillis">) => WakeDeps;
@@ -55,6 +61,8 @@ export const FINISH_MS = 45_000;
 export interface WorkerRuntime {
   readonly pool: pg.Pool;
   readonly settings: WorkerSettings;
+  /** `workerNames`, kept while the container lasts (NIC-2381). */
+  readonly names?: SlackNames;
   /** The function's name, the `Function` dimension of its metrics (NIC-1669). */
   readonly functionName: string;
   /** The turn queue, where a worker short of time sends a fresh wake-up (NIC-1676). */
@@ -106,6 +114,7 @@ export function deployedWakeDeps(
 ): WakeDeps {
   const composed = composeWorker(loaded.pool, loaded.settings, {
     metrics: stdoutMetrics(loaded.functionName),
+    ...(loaded.names === undefined ? {} : { names: loaded.names }),
   });
   const timeLeft = () => invocation.getRemainingTimeInMillis();
   const remainingMs = () => (invocation.stopping?.() === true ? 0 : timeLeft());
@@ -147,6 +156,7 @@ async function loadRuntime(deps: DeployedDeps): Promise<WorkerRuntime> {
   return {
     pool: openDatabase(deps, databaseValue, database),
     settings,
+    names: workerNames(settings),
     functionName: env.AWS_LAMBDA_FUNCTION_NAME ?? "TurnWorker",
     queueUrl,
   };
