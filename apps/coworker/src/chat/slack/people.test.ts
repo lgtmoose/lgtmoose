@@ -39,6 +39,7 @@ function setup(users: SlackUser[], bot: Partial<SlackUser> = {}) {
       },
     },
     botUserId: "UBOT",
+    admins: new Set(["UADMIN", "UBOSS"]),
     store: {
       personByEmail: async (email) => (emails.includes(email) ? `id:${email}` : undefined),
       add: async ({ email }) => {
@@ -78,6 +79,17 @@ describe("peopleCommand (NIC-2056)", () => {
       { by: "UADMIN", subject: "UANA" },
       { by: "UADMIN", subject: "UANA" },
     ]);
+  });
+
+  it("says that a removed admin is still an admin (NIC-2437)", async () => {
+    const { run } = setup([user("UANA"), user("UBOSS")]);
+    await run("add UANA");
+    await run("add UBOSS");
+    expect(await run("remove UANA")).not.toContain("coworker.admins");
+    expect(await run("remove UBOSS")).toContain("They are still one of my admins:");
+    // By email, whose Slack account it is isn't known.
+    await run("add UBOSS");
+    expect(await run("remove uboss@example.test")).toContain("If they are in `coworker.admins`,");
   });
 
   it("adds nobody the coworker would still refuse", async () => {

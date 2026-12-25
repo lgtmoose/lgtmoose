@@ -38,6 +38,8 @@ export interface PeopleCommandDeps {
   readonly store: Pick<PersonStore, "personByEmail" | "add" | "remove" | "list">;
   /** The bot's own user id, which names the workspace the coworker is installed in. */
   readonly botUserId: string;
+  /** `coworker.admins`, which the people list doesn't change. */
+  readonly admins: ReadonlySet<string>;
 }
 
 /**
@@ -74,7 +76,8 @@ export async function peopleCommand(
     by: adminId,
     subject: "an email",
   });
-  return removedText(escapeMrkdwn(email));
+  // The list doesn't say whose Slack account an email is.
+  return `${removedText(escapeMrkdwn(email))} If they are in \`coworker.admins\`, ${STILL_ADMIN_TEXT}`;
 }
 
 async function add(deps: PeopleCommandDeps, subject: string, adminId: string): Promise<string> {
@@ -123,7 +126,10 @@ async function removeUser(
     by: adminId,
     subject,
   });
-  return removedText(`<@${subject}>`);
+  const removed = removedText(`<@${subject}>`);
+  return deps.admins.has(subject)
+    ? `${removed} *They are still one of my admins:* ${STILL_ADMIN_TEXT}`
+    : removed;
 }
 
 /**
@@ -168,6 +174,10 @@ async function removeEmail(deps: PeopleCommandDeps, email: string): Promise<bool
   const id = await deps.store.personByEmail(email);
   return id !== undefined && (await deps.store.remove(id));
 }
+
+/** What a removal leaves an admin able to do (NIC-2437). */
+const STILL_ADMIN_TEXT =
+  "they can still run admin commands, and add themselves back, until they are taken out of `coworker.admins` and that is deployed.";
 
 function removedText(who: string): string {
   return `Removed ${who} from the people list. I won't answer them any more, and their sign-ins to custom sources are deleted here, without telling the sources. Unless the email Slack shows for them then is on the list, each routine they added stops for good the next time it's due. To keep one that will stop, have another admin add it again in its channel, and set up its webhook again if it had one. \`/coworker routine list\` shows its whole prompt once it has stopped. Next time, to delete everything I keep about someone, use \`/coworker forget @person\` instead: run after a removal, it can miss their older tool calls, which the audit log's retention deletes.`;

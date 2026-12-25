@@ -54,7 +54,11 @@ describe.skipIf(adminUrl === undefined)("the person list on Postgres", () => {
     const known = [slackUser("UBOT", undefined), slackUser("UANA", "Ana@Partake.Test")];
     const users = { get: async (id: string) => known.find((user) => user.id === id) };
     const say = (text: string) =>
-      peopleCommand({ users, store, botUserId: "UBOT" }, text.split(" "), "UANA");
+      peopleCommand(
+        { users, store, botUserId: "UBOT", admins: new Set() },
+        text.split(" "),
+        "UANA",
+      );
     const asks = () =>
       resolvePrincipal(
         {
