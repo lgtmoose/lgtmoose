@@ -304,7 +304,11 @@ A COMMENT review doesn't replace an approval on GitHub either. So when LGTMoose 
 - a named check with `mode: warning` that failed;
 - a flagged prompt injection.
 
-The dismissal says "LGTMoose no longer approves this commit: its latest review (link) doesn't approve it." Once nothing holds approval any more, the next decision approves the commit again. On a large PR, that can wait for [a full review](#a-large-prs-approval-waits-for-a-full-review), as any approval does.
+The dismissal says "LGTMoose no longer approves this commit: its latest review (link) doesn't approve it." Once nothing holds approval any more, the next decision approves the commit again. In these cases that takes a new review of the code, so comment `@lgtmoose full review`:
+
+- the commit's last review was incomplete (a failed batch, a spend cap), on a PR of any size: resolving its finding isn't enough;
+- a review of the code counted a ticket's missing requirement: `@lgtmoose review` doesn't read the ticket again;
+- a large PR whose approval rested on [an earlier commit's full review](#a-large-prs-approval-waits-for-a-full-review), once a finding is closed as fixed or answered as a mistake. A person resolving the finding doesn't cause this.
 
 The approval stays when the decision only waits or couldn't tell: a draft, a large PR's full review, a review that's incomplete (a failed batch, a spend cap), a check that was inconclusive, or another reviewer's comment when GitHub didn't say whether its thread is resolved. It also stays with `gate.approve: false` when nothing else holds approval, and when it was given on an earlier commit. For `gate.human_approval` and a base change that changed the diff, LGTMoose dismisses its approvals of every commit instead (see [A person's approval by path or size](#a-persons-approval-by-path-or-size) and [When the base branch changes](#when-the-base-branch-changes)).
 

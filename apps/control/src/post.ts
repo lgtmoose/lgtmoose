@@ -3908,6 +3908,8 @@ async function postRun(
         // Nor is a run that leaves the approval to a person by our approval of the head, standing
         // or dismissed (NIC-2000): its summary and label say LGTMoose approved.
         if (leavesToPerson && ["APPROVED", "DISMISSED"].includes(review.state)) continue;
+        // Nor is one that takes our approval back by one dismissed already (NIC-2453).
+        if (withdraws && review.state === "DISMISSED") continue;
         if (await finishedHead(review.marker)) {
           coveredBy = review.marker;
           break;

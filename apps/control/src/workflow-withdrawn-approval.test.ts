@@ -11,7 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { drizzleFindingStore, drizzleRunStore } from "./aws.js";
 import { drizzleDispatchStore } from "./dispatch-aws.js";
 import type { WorkflowJob } from "./job.js";
-import { post, withdrawsApproval } from "./post.js";
+import { post, reviewMarker, withdrawsApproval } from "./post.js";
 import { prepare } from "./prepare.js";
 import type { ReviewThread } from "./threads.js";
 import {
@@ -256,51 +256,70 @@ describe(
       expect(writes.slice(2)).toEqual(["dismiss 1"]);
     });
 
-    it("isn't what covers a second review of the commit that raises a finding", async () => {
+    it.each([
+      { third: "raises it too", found: [SHOULD_FIX] },
+      { third: "finds nothing", found: [] },
+    ])("doesn't cover later reviews of the commit; the third $third", async ({ found }) => {
       const { plan, start, h, writes } = live();
       // Planned side by side, so none reuses another's batches.
       const plans = [await plan(JOB), await plan(JOB), await plan(JOB)].map((planned, i) =>
-        start(JOB, i === 0 ? [] : [SHOULD_FIX], Promise.resolve(planned)),
+        start(JOB, [[], [SHOULD_FIX], found][i], Promise.resolve(planned)),
       );
       const [first, second, third] = (await Promise.all(plans)).map(({ runId }) => runId);
       expect(await post(h.deps, first ?? "")).toMatchObject({ event: "APPROVE" });
       expect(await post(h.deps, second ?? "")).toMatchObject({ posted: true, event: "COMMENT" });
       // Dismissed, it's the comment that covers the next one.
-      expect(await post(h.deps, third ?? "")).toMatchObject({ posted: false });
+      expect(await post(h.deps, third ?? "")).toMatchObject({
+        posted: false,
+        coveredBy: reviewMarker(second ?? "", true),
+      });
       expect(writes).toEqual(["APPROVE 1", "COMMENT 2", "dismiss 1"]);
     });
 
     it.each([
-      { by: "what its review said", approves: false },
-      { by: "a newer run's approval", approves: true },
-    ])("a retry of a post that died before dismissing it goes by $by", async ({ approves }) => {
-      const { h, start, run, follow, writes, poster } = live();
-      await run(JOB);
-      const { runId } = await start(FULL, [SHOULD_FIX]);
-      const attempt = (id: string) => post(h.deps, runId, { attempt: { id, taskArn: undefined } });
-      const dismiss = poster.dismissApprovals.bind(poster);
-      // The task is killed as it dismisses: nothing after it runs or is saved.
-      await new Promise<void>((resolve) => {
-        poster.dismissApprovals = () => {
-          resolve();
-          return new Promise<never>(() => undefined);
-        };
-        void attempt("a1");
-      });
-      poster.dismissApprovals = dismiss;
-      await follow(true);
-      if (approves) {
-        h.deps.runs.newerRunPosted = async () => true;
-        const getRun = h.deps.runs.getRun.bind(h.deps.runs);
-        h.deps.runs.getRun = async (id) => {
-          const found = await getRun(id);
-          return found && { ...found, lastReviewEvent: "APPROVE" };
-        };
-      }
-      await attempt("a2");
-      await attempt("a3");
-      expect(writes).toEqual(["APPROVE 1", "COMMENT 2", ...(approves ? [] : ["dismiss 1"])]);
-    });
+      { what: "a post", by: "what its review said", quiet: false, approves: false },
+      { what: "a quiet post", by: "what it decided", quiet: true, approves: false },
+      { what: "a post", by: "a newer run's approval", quiet: false, approves: true },
+    ])(
+      "a retry of $what that died before dismissing it goes by $by",
+      async ({ quiet, approves }) => {
+        const { h, start, run, refuse, writes, poster } = live();
+        await run(JOB);
+        if (quiet) {
+          // Refused, so the approval is left for the next run, which has no review to post.
+          refuse.push(403);
+          await run(FULL, [SHOULD_FIX]);
+        }
+        const { runId } = quiet
+          ? await start({ ...REVIEW, verifySettled: true })
+          : await start(FULL, [SHOULD_FIX]);
+        const attempt = (id: string) =>
+          post(h.deps, runId, { attempt: { id, taskArn: undefined } });
+        const dismiss = poster.dismissApprovals.bind(poster);
+        // The task is killed as it dismisses: nothing after it runs or is saved.
+        await new Promise<void>((resolve) => {
+          poster.dismissApprovals = () => {
+            resolve();
+            return new Promise<never>(() => undefined);
+          };
+          void attempt("a1");
+        });
+        poster.dismissApprovals = dismiss;
+        // Once the head has moved, the retry can't decide again: it goes by what was saved.
+        setHeadSha(await commit({ "src/other.ts": "export const other = 1;\n" }, "push"));
+        if (approves) {
+          h.deps.runs.newerRunPosted = async () => true;
+          const getRun = h.deps.runs.getRun.bind(h.deps.runs);
+          h.deps.runs.getRun = async (id) => {
+            const found = await getRun(id);
+            return found && { ...found, lastReviewEvent: "APPROVE" };
+          };
+        }
+        await attempt("a2");
+        await attempt("a3");
+        expect(writes).toEqual(["APPROVE 1", "COMMENT 2", ...(approves ? [] : ["dismiss 1"])]);
+      },
+    );
 
     it("stays in shadow mode", async () => {
       const { h, run, writes } = live();
