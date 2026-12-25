@@ -9,13 +9,14 @@ import {
   readRequiredSecret,
   type DeployedDeps,
 } from "./deployed.js";
-import type { SlackNames } from "./chat/slack/index.js";
+import type { SlackDirectory, SlackNames } from "./chat/slack/index.js";
 import { stdoutMetrics } from "./metrics/index.js";
 import { wakeWorker, type WakeDeps } from "./turn/index.js";
 import {
   composeWorker,
   readWorkerSettings,
   workerNames,
+  workerUsers,
   type WorkerSettings,
 } from "./worker/index.js";
 
@@ -63,6 +64,8 @@ export interface WorkerRuntime {
   readonly settings: WorkerSettings;
   /** `workerNames`, kept while the container lasts (NIC-2381). */
   readonly names?: SlackNames;
+  /** `workerUsers`, kept while the container lasts (NIC-2438). */
+  readonly users?: SlackDirectory;
   /** The function's name, the `Function` dimension of its metrics (NIC-1669). */
   readonly functionName: string;
   /** The turn queue, where a worker short of time sends a fresh wake-up (NIC-1676). */
@@ -79,7 +82,7 @@ export interface WorkerDeployedDeps extends DeployedDeps {
  * The deployed worker (NIC-1419, NIC-1423). On its first message, a container reads the database
  * secret and the chat secret, opens a pool and reads its settings (`readWorkerSettings`, from the
  * deploy config in `COWORKER_CONFIG`). Each wake-up then builds its turn afresh (`composeWorker`),
- * so the Slack users cache lasts one wake-up (NIC-1627). If loading fails, every message in the
+ * but the Slack users cache lasts as long as the container (NIC-2438). If loading fails, every message in the
  * batch is reported failed and the next message tries again; the error never quotes a secret.
  *
  * A changed chat secret is read by new containers only.
@@ -115,6 +118,7 @@ export function deployedWakeDeps(
   const composed = composeWorker(loaded.pool, loaded.settings, {
     metrics: stdoutMetrics(loaded.functionName),
     ...(loaded.names === undefined ? {} : { names: loaded.names }),
+    ...(loaded.users === undefined ? {} : { users: loaded.users }),
   });
   const timeLeft = () => invocation.getRemainingTimeInMillis();
   const remainingMs = () => (invocation.stopping?.() === true ? 0 : timeLeft());
@@ -157,6 +161,7 @@ async function loadRuntime(deps: DeployedDeps): Promise<WorkerRuntime> {
     pool: openDatabase(deps, databaseValue, database),
     settings,
     names: workerNames(settings),
+    users: workerUsers(settings),
     functionName: env.AWS_LAMBDA_FUNCTION_NAME ?? "TurnWorker",
     queueUrl,
   };

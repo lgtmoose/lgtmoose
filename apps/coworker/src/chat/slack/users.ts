@@ -4,7 +4,7 @@ import type { ChatAccount, WorkspaceRef } from "../../contracts/index.js";
 import type { ChatProfile } from "../../identity/index.js";
 import { slackChannel } from "./channels.js";
 import { displayName, type NamedUser } from "./names.js";
-import { SlackApiError, type SlackCall } from "./web.js";
+import { rateLimitMs, SlackApiError, type SlackCall } from "./web.js";
 
 /** The parts of Slack's `users.info` user that the coworker reads. */
 export interface SlackUser {
@@ -68,26 +68,29 @@ export const MAX_LIST_PAGES = 10;
  * whole list takes longer, the accounts on its later pages are never listed.
  */
 export const MAX_LIST_MS = 15_000;
+/**
+ * How long a lookup still under way is shared. An older one may have been frozen with its Lambda
+ * container since an earlier wake-up, and would fail the question that waits for it (NIC-2438).
+ */
+const SHARE_PENDING_MS = 5000;
 /** The code of a listing stopped at `MAX_LIST_MS`. A request that timed out has `timeout`. */
 const LIST_TOO_LONG = "list_too_long";
-/** How long to wait after a rate limit that didn't say. */
-const DEFAULT_RETRY_AFTER_S = 30;
 
 /**
  * Reads users with `users.info` (NIC-1504), keeping each answer for `maxAgeMs`. A lookup that
  * fails is not kept, so the next call asks Slack again. Two calls for the same user at once share
- * one request.
+ * one request, for up to `SHARE_PENDING_MS`.
  *
  * Slack limits `users.info` to about 100 calls a minute, so a large channel's members are read with
  * `prefetch` first (NIC-2062). It pages `users.list` and keeps the accounts for `maxAgeMs` too, for
- * every turn that uses this object. The worker makes one object each time it wakes, so questions
+ * every turn that uses this object. A worker keeps one object while it lasts (NIC-2438), so questions
  * minutes, or a worker, apart each list again.
  */
 export function createSlackUsers(call: SlackCall, options: SlackUsersOptions): SlackDirectory {
   const now = options.now ?? Date.now;
   const kept = new Map<
     string,
-    { readonly at: number; readonly user: Promise<SlackUser | undefined> }
+    { readonly at: number; readonly user: Promise<SlackUser | undefined>; pending: boolean }
   >();
   /** The accounts listings read, each with when Slack was asked for it. */
   const listed = new Map<string, ListedUser>();
@@ -105,23 +108,26 @@ export function createSlackUsers(call: SlackCall, options: SlackUsersOptions): S
       for await (const entry of listUsers(call, now)) listed.set(entry.user.id, entry);
     } catch (error) {
       if (!(error instanceof SlackApiError) || error.code === LIST_TOO_LONG) return;
-      const wait = error.code === "ratelimited" ? (error.retryAfter ?? DEFAULT_RETRY_AFTER_S) : 0;
-      listAgainAt = now() + wait * 1000;
+      listAgainAt = now() + (rateLimitMs(error) ?? 0);
     }
   };
   const fresh = (userId: string) => {
     const entry = kept.get(userId);
-    return entry !== undefined && isFresh(entry.at) ? entry.user : undefined;
+    if (entry === undefined || !isFresh(entry.at)) return undefined;
+    return entry.pending && now() - entry.at >= SHARE_PENDING_MS ? undefined : entry.user;
   };
   const get = (userId: string): Promise<SlackUser | undefined> => {
     const known = fresh(userId);
     if (known !== undefined) return known;
     const user = lookUp(call, userId);
-    const entry = { at: now(), user };
+    const entry = { at: now(), user, pending: true };
     kept.set(userId, entry);
-    user.catch(() => {
-      if (kept.get(userId) === entry) kept.delete(userId);
-    });
+    user.then(
+      () => (entry.pending = false),
+      () => {
+        if (kept.get(userId) === entry) kept.delete(userId);
+      },
+    );
     return user;
   };
   return {
@@ -140,12 +146,14 @@ export function createSlackUsers(call: SlackCall, options: SlackUsersOptions): S
       const lasts = (entry: { readonly at: number } | undefined) =>
         entry !== undefined && isFresh(entry.at - options.maxAgeMs / 2);
       const leftOut = () => userIds.filter((id) => !lasts(listed.get(id)) && !lasts(kept.get(id)));
+      // As with a lookup: an older one may have been frozen since an earlier wake-up.
+      // `list` runs for at most `MAX_LIST_MS` and one request, which ends before `listAgainAt`.
+      if (now() >= listAgainAt) listing = undefined;
       const mayList = listing !== undefined || now() >= listAgainAt;
       if (mayList && leftOut().length > MAX_SINGLE_READS) {
-        listing ??= list().finally(() => {
-          listing = undefined;
-        });
-        await listing;
+        const current = (listing ??= list());
+        await current;
+        if (listing === current) listing = undefined;
       }
       const left = leftOut();
       if (left.length > MAX_UNLISTED_READS) {

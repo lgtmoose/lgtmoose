@@ -4,7 +4,7 @@ import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { createPendingActionStore, summarizeCall } from "../approvals/index.js";
-import type { SlackCall } from "../chat/slack/index.js";
+import { SlackApiError, type SlackCall } from "../chat/slack/index.js";
 import type { TurnJob } from "../contracts/index.js";
 import { createPersonStore } from "../identity/index.js";
 import type { MetricValue } from "../metrics/index.js";
@@ -359,6 +359,20 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     expect(JSON.stringify(posts[0]?.args)).toContain(
       "If there's no complete answer above, ask again.",
     );
+  });
+
+  it("still names the asker when Slack's limit refuses the second read (NIC-2438)", async () => {
+    let limited = false;
+    const slackCall = (async (method: string, args: Record<string, unknown>) => {
+      if (method !== "users.info") return fakeSlack().call(method, args);
+      if (limited) throw new SlackApiError(method, "ratelimited", 30);
+      return { ok: true, user: { id: args.user, team_id: "T1", profile: { display_name: "Ana" } } };
+    }) as SlackCall;
+    const slack = { ...settings.slack, usersMaxAgeMs: 0 };
+    const { turnDeps } = composeWorker(pool, { ...settings, slack }, { slackCall });
+    await turnDeps.admission(job);
+    limited = true;
+    expect(JSON.stringify(await turnDeps.thread.read(job))).toContain("Ana");
   });
 
   it("tells an asker once, alone, that their question waits for others (NIC-2355)", async () => {

@@ -15,12 +15,15 @@ import {
   createThreadOutcomePoster,
   slackAsker,
   slackHome,
+  rateLimitMs,
   UnsupportedInstallError,
   slackChannel,
   slackMembers,
   slackProfile,
   NAME_TIMEOUT_MS,
   type SlackCall,
+  type SlackDirectory,
+  type SlackUser,
   type SlackNames,
 } from "../chat/slack/index.js";
 import {
@@ -167,6 +170,8 @@ export interface ComposeOverrides {
   readonly slackCall?: SlackCall;
   /** `workerNames` made once for the process, so its limit and the names it keeps outlive a wake-up. */
   readonly names?: SlackNames;
+  /** `workerUsers` made once for the process, so what one question read serves the next (NIC-2438). */
+  readonly users?: SlackDirectory;
   readonly modelClient?: MessagesClient;
   /** Where each answered turn's reply time and length go (NIC-1669). None without it. */
   readonly metrics?: MetricSink;
@@ -187,6 +192,14 @@ export function workerNames(settings: WorkerSettings, slackCall?: SlackCall): Sl
     peoplePerMinute: NAMES_PER_MINUTE,
     firstMatters: true,
   });
+}
+
+/** Reads Slack's users for the access checks, keeping each for the settings' `usersMaxAgeMs`. */
+export function workerUsers(settings: WorkerSettings, slackCall?: SlackCall): SlackDirectory {
+  const call =
+    slackCall ??
+    createSlackCall({ token: settings.slack.botToken, timeoutMs: settings.slack.timeoutMs });
+  return createSlackUsers(call, { maxAgeMs: settings.slack.usersMaxAgeMs });
 }
 
 /** What a worker wake-up uses: the queue and how to run one turn. */
@@ -255,7 +268,7 @@ export function composeWorker(
   const call =
     overrides.slackCall ??
     createSlackCall({ token: settings.slack.botToken, timeoutMs: settings.slack.timeoutMs });
-  const users = createSlackUsers(call, { maxAgeMs: settings.slack.usersMaxAgeMs });
+  const users = overrides.users ?? workerUsers(settings, call);
   const readChannel = slackChannel(call);
   const channelPauses = createChannelPauses(pool);
   // The channel as Slack shows it now, whether the coworker is paused there (one made public after
@@ -335,6 +348,8 @@ export function composeWorker(
     auditRetentionDays: settings.auditRetentionDays,
   });
   const routineStore = createRoutineStore(pool);
+  /** The askers admission read on this wake-up, for their name and time zone only. */
+  const admitted = new Map<string, SlackUser>();
   // A routine's run reads its prompt from the routine store (NIC-1959), and so does a reply in
   // its thread, before the run's answer (NIC-1960). Each ends with who asked and when: a run by its
   // creator, in its routine's time zone (NIC-2229), a question in the asker's.
@@ -353,7 +368,8 @@ export function composeWorker(
       ),
       async (job) => {
         // Without the name, a routine still has its zone, and a question is still answered.
-        const user = await users.get(job.userId).catch(() => undefined);
+        // Slack's limit may refuse it now, so what admission read serves too (NIC-2438).
+        const user = await users.get(job.userId).catch(() => admitted.get(job.userId));
         if (job.kind !== "routine") return { name: user?.name, timeZone: user?.timeZone };
         const id = Number(job.routineId);
         const routine = await routineStore.get(job.platform, job.workspaceId, id);
@@ -365,6 +381,7 @@ export function composeWorker(
       },
     );
   const turnDeps: TurnDeps = {
+    rateLimitMs,
     paused: async () => (await pause.state()) !== undefined,
     // Askers are compared with the workspace the coworker is installed in, not the event's, which
     // can name another workspace in Slack Connect. A failed check is logged, and the turn fails;
@@ -376,6 +393,8 @@ export function composeWorker(
           slackAsker(users, job.userId),
           channelState(job.channelId),
         ]);
+        const read = await users.get(job.userId).catch(() => undefined);
+        if (read !== undefined) admitted.set(job.userId, read);
         return admit(home, asker, channel);
       } catch (error) {
         console.error(

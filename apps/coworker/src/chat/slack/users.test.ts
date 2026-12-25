@@ -142,6 +142,26 @@ describe("a large channel (NIC-2062)", () => {
     expect(count("users.list")).toBe(4);
   });
 
+  it("lists again instead of waiting for a listing frozen since an earlier wake-up (NIC-2438)", async () => {
+    let clock = 0;
+    const ids = Array.from({ length: 100 }, (_, i) => `W${i}`);
+    let lists = 0;
+    const call = (async () => {
+      lists += 1;
+      if (lists === 1) return new Promise(() => undefined);
+      return { ok: true, members: ids.map((id) => ({ ...USERS.U1, id })) };
+    }) as SlackCall;
+    const users = createSlackUsers(call, { maxAgeMs: 60_000, now: () => clock });
+    void users.prefetch(ids);
+    // Not while it may still end by itself.
+    clock = 29_999;
+    void users.prefetch(ids);
+    expect(lists).toBe(1);
+    clock = 30_000;
+    await users.prefetch(ids);
+    expect(lists).toBe(2);
+  });
+
   it("reads a smaller channel's members one at a time", async () => {
     const { read, count } = large(MAX_SINGLE_READS, {
       infos: MAX_SINGLE_READS,
@@ -381,6 +401,26 @@ describe("createSlackUsers", () => {
     clock = 1000;
     await users.get("U1");
     expect(log).toHaveLength(2);
+  });
+
+  it("asks again instead of waiting for a lookup that began 5 seconds ago (NIC-2438)", async () => {
+    let clock = 0;
+    let calls = 0;
+    const call = (async () => {
+      calls += 1;
+      // The first request never answers, as one frozen with its container.
+      if (calls === 1) return new Promise(() => undefined);
+      return { ok: true, user: USERS.U1 };
+    }) as SlackCall;
+    const users = createSlackUsers(call, { maxAgeMs: 60_000, now: () => clock });
+    void users.get("U1");
+    clock = 4999;
+    void users.get("U1");
+    expect(calls).toBe(1);
+    clock = 5000;
+    await expect(users.get("U1")).resolves.toMatchObject({ id: "U1" });
+    await users.get("U1");
+    expect(calls).toBe(2);
   });
 
   it("answers undefined for a user Slack doesn't know, and doesn't keep a failed lookup", async () => {
