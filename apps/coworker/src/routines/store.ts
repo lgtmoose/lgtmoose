@@ -24,7 +24,7 @@ export interface Routine extends NewRoutine {
   readonly webhook?: boolean | undefined;
   /** Whether a run its webhook starts reads that request's body (NIC-1980). */
   readonly webhookReadsBody?: boolean | undefined;
-  /** The month its creator was last told it reached its cap (NIC-1978). */
+  /** The month and cap (`2027-01@5`) its creator was last told it reached (NIC-1978, NIC-2428). */
   readonly cappedPeriod?: string | undefined;
 }
 
@@ -84,8 +84,8 @@ export interface RoutineStore {
    * stays).
    */
   pause(id: number, reason: string): Promise<boolean>;
-  /** Records that routine `id`'s creator was told it reached its cap in `period` (NIC-1978). */
-  toldCapped(id: number, period: string): Promise<void>;
+  /** Records that routine `id`'s creator was told it reached its cap: its new `cappedPeriod`. */
+  toldCapped(id: number, reached: string): Promise<void>;
   /**
    * Pauses every routine this account created, in any workspace, with `reason`, as `pause` does.
    * Returns how many it paused: one paused already keeps its first reason and isn't counted.
@@ -276,10 +276,10 @@ export function createRoutineStore(pool: pg.Pool): RoutineStore {
       );
       return rowCount === 1;
     },
-    async toldCapped(id, period) {
+    async toldCapped(id, reached) {
       await pool.query("update coworker_routines set capped_period = $2 where id = $1", [
         id,
-        period,
+        reached,
       ]);
     },
     async pauseCreatedBy(platform, createdBy, reason) {
