@@ -21,6 +21,12 @@ export const NAME_TIMEOUT_MS = 2_000;
  */
 const NOT_SHOWN = new Set(["channel_not_found", "user_not_found", "user_not_visible"]);
 
+export interface SlackNamesOptions {
+  readonly peoplePerMinute?: number;
+  /** Looks ids up in the order given, for a caller that gives the one that matters most first. */
+  readonly firstMatters?: boolean;
+}
+
 /**
  * Reads people's and public channels' names, for the admin page (NIC-2221) and for the people in a
  * thread (NIC-2381), with `users.info` and `conversations.info`. A private channel or a group DM
@@ -30,7 +36,7 @@ const NOT_SHOWN = new Set(["channel_not_found", "user_not_found", "user_not_visi
 export function createSlackNames(
   call: SlackCall,
   now: () => number = Date.now,
-  peoplePerMinute = PEOPLE_PER_MINUTE,
+  { peoplePerMinute = PEOPLE_PER_MINUTE, firstMatters = false }: SlackNamesOptions = {},
 ): SlackNames {
   const kept = new Map<string, Lookup>();
   const people = perMinute(peoplePerMinute, now);
@@ -54,11 +60,11 @@ export function createSlackNames(
 
   return async (ids) => {
     const wanted = [...new Set(ids)].filter((id) => /^[CGUW][A-Z0-9]+$/.test(id));
-    // Ids never asked for first, then the longest expired, so the limits leave none out for good.
     const due = wanted
       .map((id) => ({ id, until: kept.get(id)?.until ?? 0 }))
-      .filter(({ until }) => until <= now())
-      .sort((a, b) => a.until - b.until);
+      .filter(({ until }) => until <= now());
+    // Ids never asked for first, then the longest expired, so the limits leave none out for good.
+    if (!firstMatters) due.sort((a, b) => a.until - b.until);
     for (const { id } of due) {
       if (isChannel(id) ? channels() : people()) kept.set(id, lookUp(id));
     }

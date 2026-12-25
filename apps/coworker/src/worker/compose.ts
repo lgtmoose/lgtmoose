@@ -183,7 +183,10 @@ const NAMES_PER_MINUTE = 5;
 export function workerNames(settings: WorkerSettings, slackCall?: SlackCall): SlackNames {
   const call =
     slackCall ?? createSlackCall({ token: settings.slack.botToken, timeoutMs: NAME_TIMEOUT_MS });
-  return createSlackNames(call, Date.now, NAMES_PER_MINUTE);
+  return createSlackNames(call, Date.now, {
+    peoplePerMinute: NAMES_PER_MINUTE,
+    firstMatters: true,
+  });
 }
 
 /** What a worker wake-up uses: the queue and how to run one turn. */

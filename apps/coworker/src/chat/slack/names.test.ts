@@ -100,6 +100,16 @@ describe("createSlackNames (NIC-2221)", () => {
     expect(new Set([...first.keys(), ...second.keys()]).size).toBe(ids.length);
   });
 
+  it("looks up the first id first when told that it matters most (NIC-2381)", async () => {
+    let now = 1;
+    const { asked, call } = slack();
+    const names = createSlackNames(call, () => now, { peoplePerMinute: 1, firstMatters: true });
+    await names(["U0ANA"]);
+    now += NAME_MAX_AGE_MS;
+    expect([...(await names(["U0ANA", "U0BEN"])).keys()]).toEqual(["U0ANA"]);
+    expect(asked).toEqual(["U0ANA", "U0ANA"]);
+  });
+
   it("doesn't let ids Slack won't show use up the lookups each minute", async () => {
     let now = 1;
     const { asked, call } = slack((id) => {
