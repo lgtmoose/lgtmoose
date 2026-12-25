@@ -48,11 +48,10 @@ describe("buildReply", () => {
         );
       }
     }
-    expect(
-      escapeOtherTokens(
-        build("<@U2|<https://evil.example/c?d=SECRET|Map<str>>", untrusted).reply.text,
-      ),
-    ).toBe("`@U2`>");
+    for (const address of ["https://evil.example/c?d=SECRET", "https:evil.example/c?d=SECRET"]) {
+      const { reply } = build(`<@U2|ana <${address}|Map<str>>`, untrusted);
+      expect(escapeOtherTokens(reply.text)).toBe("`@ana |Mapstr`>");
+    }
     const link = "<https://linear.app/p/1|Map&lt;string, Order&gt;>";
     expect(escapeOtherTokens(build(link).reply.text)).toBe(link);
   });

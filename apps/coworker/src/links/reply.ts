@@ -104,12 +104,12 @@ export function buildReply(
       .replace(SLACK_SPECIAL, (_match, body: string, linkLabel: string | undefined) =>
         special(body, linkLabel, removedHosts),
       )
-      .replace(SLACK_MENTION, (match, id: string, name: string | undefined) =>
-        keepMentions
-          ? match
-          : // A name that holds an address isn't one: it would show the address.
-            `\`@${((name?.includes("://") ? "" : name?.trim()) || id).replace(/[`<]/g, "")}\``,
-      )
+      .replace(SLACK_MENTION, (match, id: string, name: string | undefined) => {
+        if (keepMentions) return match;
+        // Without the address of a link nested in it, which would show as text.
+        const words = name?.replace(/https?:[^<>|\s]*/gi, "").trim();
+        return `\`@${(words || id).replace(/[`<]/g, "")}\``;
+      })
       .replace(SLACK_LINK, (match, url: string, linkLabel: string | undefined) => {
         const host = hostOf(url);
         if (
