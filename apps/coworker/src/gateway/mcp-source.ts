@@ -119,16 +119,16 @@ export function createMcpSource(config: McpSourceConfig): ToolSource {
 /**
  * What the model can read of a result: its text, its structured content, then its other blocks, since
  * a long result is cut at the end. MCP asks a server to repeat its structured content as JSON text,
- * so that block is left out; other text, such as "only the first 50 are listed", is kept.
+ * so that text is left out (`repeats`); other text, such as "only the first 50 are listed", is kept.
  */
 function readableResult({ structuredContent, content }: McpCallResult): unknown {
   const blocks = (content ?? []).map(withoutBytes);
   const structured = structuredContent ?? undefined;
   if (structured === undefined) return { content: blocks };
-  const text = blocks.filter((block) => {
-    const own = textOf(block);
-    return own !== undefined && !repeats(own, structured);
-  });
+  const texts = blocks.filter((block) => textOf(block) !== undefined);
+  const text = repeats(texts, structured)
+    ? []
+    : texts.filter((block) => !repeats([block], structured));
   const others = blocks.filter((block) => textOf(block) === undefined);
   if (text.length + others.length === 0) return structured;
   return {
@@ -145,12 +145,35 @@ function textOf(block: unknown): string | undefined {
   return "resource" in block ? textOf(block.resource) : undefined;
 }
 
-/** Whether a text is the structured content again, as JSON. */
-function repeats(text: string, structured: unknown): boolean {
+/**
+ * Whether these blocks' texts are the structured content again, as JSON. Some servers wrap a list or
+ * a string as `{ result }` there, and send the bare value as text, or a block for each item of the
+ * list (NIC-2414). A file's text never counts: its block also has the file's address.
+ */
+function repeats(blocks: readonly unknown[], structured: unknown): boolean {
+  const { result, ...rest } = Object(structured) as { result?: unknown };
+  const wrapped = result !== undefined && Object.keys(rest).length === 0;
+  const same = (block: unknown, value: unknown): boolean => {
+    const text = Object(block).resource === undefined ? textOf(block) : undefined;
+    return text !== undefined && (text === value || isDeepStrictEqual(parsed(text), value));
+  };
+  if (blocks.length === 1 && (same(blocks[0], structured) || (wrapped && same(blocks[0], result))))
+    return true;
+  return (
+    wrapped &&
+    Array.isArray(result) &&
+    blocks.length > 0 &&
+    blocks.length === result.length &&
+    blocks.every((block, i) => same(block, result[i]))
+  );
+}
+
+/** The value of a JSON text; undefined for any other text. */
+function parsed(text: string): unknown {
   try {
-    return isDeepStrictEqual(JSON.parse(text), structured);
+    return JSON.parse(text);
   } catch {
-    return false;
+    return undefined;
   }
 }
 
@@ -231,6 +254,12 @@ const CallResultSchema = z.object({
 });
 const ToolNameSchema = z.object({ name: z.string().regex(/^[\w.-]{1,128}$/) });
 
+/**
+ * How long ending a session may take. The result is there by then, and waits for it, once for the
+ * tool list and once for the call (NIC-2398). A session not ended is left to the server's expiry.
+ */
+const MAX_CLOSE_MS = 1000;
+
 export interface HttpConnectionOptions {
   /** The server's Streamable HTTP endpoint. */
   readonly url: URL;
@@ -245,7 +274,7 @@ export interface HttpConnectionOptions {
 /**
  * Opens a connection over Streamable HTTP with the MCP SDK. Redirects are followed only within the
  * server's origin (the SDK's default), so the credential isn't sent to another host. Closing it ends
- * the server's session, waiting at most `timeoutMs` for the server. A connect that fails leaves its
+ * the server's session, waiting at most `MAX_CLOSE_MS` for the server. A connect that fails leaves its
  * session to the server's own expiry. `timeoutMs` bounds connecting as a whole, since the SDK sends
  * a notification after `initialize` with no time limit of its own (NIC-2181), and then each request. A request the server answers 429 is sent again after
  * a short wait, at most twice (`retryOn429`, NIC-1906). A wait that would end past `timeoutMs` isn't
@@ -315,11 +344,11 @@ export async function connectHttp(options: HttpConnectionOptions): Promise<McpCo
     },
     async close() {
       // Ends the server's session (an HTTP DELETE) before the client aborts its requests. The
-      // DELETE gets one request's time; then closing the client aborts it.
+      // DELETE gets `MAX_CLOSE_MS`; then closing the client aborts it, or its wait after a 429.
       let timer: NodeJS.Timeout | undefined;
       await Promise.race([
         transport.terminateSession().catch(() => undefined),
-        new Promise((done) => (timer = setTimeout(done, options.timeoutMs))),
+        new Promise((done) => (timer = setTimeout(done, MAX_CLOSE_MS))),
       ]);
       clearTimeout(timer);
       await client.close();

@@ -2,9 +2,11 @@ import {
   DEFAULT_TIER_PRICES,
   applyRuntimeSettingsTo,
   budgetsSchema,
+  effectiveCaps,
   estimateCost,
   tierPrices,
   type Budgets,
+  type RepoConfig,
   type SpendCaps,
   type Tier,
   type TierPrice,
@@ -19,7 +21,7 @@ import {
   type BatchOutput,
   type ReportedUsage,
 } from "@lgtmoose/pipeline";
-import type { ArtifactStore } from "./ports.js";
+import type { ArtifactStore, ControlDeps } from "./ports.js";
 
 /**
  * Spend caps (NIC-1079). The prepare step reads what's been spent, keeps the batches that fit
@@ -259,6 +261,20 @@ export function tenantBudgetCapsFrom(
     ...(tenant.monthlyReviewUnits === undefined
       ? {}
       : { tenantMonthlyReviewUnits: tenant.monthlyReviewUnits }),
+  };
+}
+
+/**
+ * The caps a reservation is checked against: the deployment's, the repository's own (`repo`) and
+ * the tenant's budgets, when it has any. The per-PR ones apply unless `planSpend` overrides them.
+ */
+export async function capsFor(
+  spend: Pick<NonNullable<ControlDeps["spend"]>, "budgets" | "tenantBudgets">,
+  repo?: RepoConfig["budgets"],
+): Promise<SpendPlanCaps> {
+  return {
+    ...effectiveCaps(spend.budgets, repo),
+    ...tenantBudgetCapsFrom(await spend.tenantBudgets?.()),
   };
 }
 

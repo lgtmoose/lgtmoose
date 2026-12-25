@@ -126,7 +126,7 @@ budgets: {
 
 An owner of an allowed org can change any of `budgets` without a redeploy, with [`lgtmoose settings`](commands.md#runtime-settings-lgtmoose-settings). The deploy config stays the default, and a value set with `lgtmoose settings` overrides it until it's unset. The next task uses the change.
 
-A [bootstrap from review history](learning.md#starting-with-your-history) counts against the monthly caps, the repository's and the deployment's, like a review run. It belongs to no PR, so the per-PR caps don't apply to it. It also has its own cap, `learnings.bootstrapMaxCostUsd` (5 USD by default).
+A [bootstrap from review history](learning.md#starting-with-your-history) counts against the monthly caps, the repository's and the deployment's, and a tenant's own daily and monthly budgets, like a review run. It belongs to no PR, so the per-PR caps don't apply to it. It also has its own cap, `learnings.bootstrapMaxCostUsd` (5 USD by default).
 
 A repository can set lower caps for itself in `.lgtmoose.yaml`, never higher ones. The file is read at the PR's base, like the rest of it, so a PR can't change its own caps:
 

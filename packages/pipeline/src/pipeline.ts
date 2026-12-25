@@ -3039,7 +3039,7 @@ export async function finishReview(
     ...(decision.holds.includes("prompt_injection")
       ? ticketsInjected.map(
           (hit) =>
-            `${HOLD_TEXT.prompt_injection} in ${TICKET_KEY.test(hit.key) ? `ticket ${hit.key}` : "a linked ticket"}: ${describeKinds(hit.kinds)}`,
+            `${HOLD_TEXT.prompt_injection} in ${TICKET_KEY.test(hit.key) ? `ticket ${hit.key}` : "a linked ticket"}${hit.kinds.length === 0 ? "" : `: ${describeKinds(hit.kinds)}`}`,
         )
       : []),
     ...(tickets.gaps > 0

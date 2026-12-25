@@ -164,6 +164,32 @@ describe("an MCP tool source", () => {
     });
   });
 
+  it("leaves out text that repeats a wrapped list or string (NIC-2414)", async () => {
+    const text = (value: unknown) => ({
+      type: "text",
+      text: typeof value === "string" ? value : JSON.stringify(value),
+    });
+    const list = [{ id: 1 }, "two", 3];
+    const read = async (structuredContent: unknown, content: readonly unknown[]) => {
+      const { connect } = fakeConnection({
+        callTool: async () => ({ structuredContent, content }),
+      });
+      return createMcpSource({ name: "s", connect, label: () => [] }).call(principal, "t", {});
+    };
+    expect(await read({ result: list }, [text(list)])).toEqual({ result: list });
+    expect(await read({ result: list }, list.map(text))).toEqual({ result: list });
+    expect(await read({ result: "Done." }, [text("Done.")])).toEqual({ result: "Done." });
+    // Not all of it again, not the only field, or a file: the model gets both.
+    const file = { type: "resource", resource: { uri: "file:///a.md", text: "two" } };
+    for (const [structured, content] of [
+      [{ result: ["two"] }, [file]],
+      [{ result: list }, list.slice(1).map(text)],
+      [{ result: list, total: 9 }, [text(list)]],
+    ] as const) {
+      expect(await read(structured, content)).toEqual({ content, structuredContent: structured });
+    }
+  });
+
   it("leaves out the bytes of a very large picture (NIC-2397)", async () => {
     const data = "QUJD".repeat(2_500_000);
     const { connect } = fakeConnection({
@@ -490,9 +516,9 @@ describe("connecting over Streamable HTTP", () => {
     expect(result.content?.[1]).toEqual({ type: "text", text: "issue 1" });
   });
 
-  it("gives up on ending the session after one request's time", async () => {
+  it("gives up on ending the session after a second, however long a request may take (NIC-2398)", async () => {
     const { url, seen } = await serve(randomUUID, { hangOnDelete: true });
-    const connection = await connectHttp({ url, headers: {}, timeoutMs: 200 });
+    const connection = await connectHttp({ url, headers: {}, timeoutMs: 30_000 });
     const started = Date.now();
     await connection.close();
     expect(Date.now() - started).toBeLessThan(2000);

@@ -69,9 +69,11 @@ import {
   getTableColumns,
   gt,
   inArray,
+  isNotNull,
   isNull,
   max,
   ne,
+  or,
   sql,
 } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
@@ -439,6 +441,9 @@ export function drizzleRunStore(
             id: reviewRuns.id,
             complete: reviewRuns.complete,
             baseSha: reviewRuns.baseSha,
+            mergeBase: reviewRuns.mergeBase,
+            ticketGaps: reviewRuns.ticketGaps,
+            ticketsInjected: reviewRuns.ticketsInjected,
             createdAt: reviewRuns.createdAt,
           })
           .from(reviewRuns)
@@ -455,6 +460,7 @@ export function drizzleRunStore(
           .orderBy(desc(reviewRuns.createdAt))
           .limit(1);
         if (row === undefined) return undefined;
+        const { mergeBase, ticketGaps, ticketsInjected } = row;
         const later = await tx
           .select({ status: reviewRuns.status, turnedAway: reviewRuns.turnedAway })
           .from(reviewRuns)
@@ -471,6 +477,9 @@ export function drizzleRunStore(
           runId: row.id,
           complete: row.complete === true,
           ...(row.baseSha === null ? {} : { baseSha: row.baseSha }),
+          ...(mergeBase === null || ticketGaps === null || ticketsInjected === null
+            ? {}
+            : { kept: { mergeBase, ticketGaps, ticketsInjected } }),
           ...(leftUnsettled(later) ? { unsettled: true as const } : {}),
         };
       });
@@ -479,6 +488,32 @@ export function drizzleRunStore(
       return withTenant(db, tenantId, (tx) =>
         decisionStaleAt(tx, tenantId, eq(reviewRuns.pullRequestId, pullRequestId), headSha, shadow),
       );
+    },
+    async decidedSince(pullRequestId, headSha, runId, askingRunId) {
+      return withTenant(db, tenantId, async (tx) => {
+        const decider = alias(reviewRuns, "decider");
+        const [row] = await tx
+          .select({ later: reviewRuns.id })
+          .from(decider)
+          .leftJoin(
+            reviewRuns,
+            and(
+              eq(reviewRuns.tenantId, tenantId),
+              eq(reviewRuns.pullRequestId, pullRequestId),
+              eq(reviewRuns.headSha, headSha),
+              ne(reviewRuns.id, askingRunId),
+              gt(reviewRuns.createdAt, decider.createdAt),
+              or(
+                inArray(reviewRuns.status, ["failed", "superseded"]),
+                and(eq(reviewRuns.status, "succeeded"), isNotNull(reviewRuns.decision)),
+              ),
+            ),
+          )
+          .where(and(eq(decider.tenantId, tenantId), eq(decider.id, runId)))
+          .limit(1);
+        // No row: `runId` itself is gone, so what came after it isn't known.
+        return row === undefined || row.later !== null;
+      });
     },
     async fullReviewsAt(pullRequestId, headSha) {
       return withTenant(db, tenantId, async (tx) => {
@@ -693,6 +728,7 @@ export function drizzleRunStore(
             filesDone: result.filesDone,
             costUsd: result.costUsd === undefined ? null : result.costUsd.toFixed(4),
             ...(result.complete === undefined ? {} : { complete: result.complete }),
+            ...result.kept,
             // What it decided (NIC-1145), quiet or not. In this same write, so a retry of the
             // post sets the same values again.
             ...(result.decision === undefined

@@ -121,7 +121,7 @@ Every sweep pass emits the CloudWatch Embedded Metric Format proof metric `Reten
 
 ### What is retained
 
-- **Findings & run metadata (PostgreSQL):** finding titles, bodies, file paths, cited diff snippets, review run history, team learnings, active contributor counts, and token/spend usage rollups stay in tenant-isolated RLS PostgreSQL tables until deleted via DSAR workspace purge (`DELETE` lifecycle / confirmed deletion workflow).
+- **Findings & run metadata (PostgreSQL):** finding titles, bodies, file paths, cited diff snippets, review run history (with the merge base, the number of ticket gaps and whether a ticket's text was flagged, but no ticket text), team learnings, active contributor counts, and token/spend usage rollups stay in tenant-isolated RLS PostgreSQL tables until deleted via DSAR workspace purge (`DELETE` lifecycle / confirmed deletion workflow).
 - **Non-code S3 objects:** aggregated feedback summaries (`reports/feedback/latest.json`) and unexpired DSAR exports (`exports/<exportId>.json`) are excluded from the 24–72h code-bearing purge and follow their own refresh/export lifecycle.
 
 ### Logs and redaction

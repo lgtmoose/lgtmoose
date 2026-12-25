@@ -129,6 +129,7 @@ export function drizzleNamedCheckStore(
                   mode: row.mode as DecidedCheck["mode"],
                   result: row.result as CheckResult,
                   overridden: row.overridden,
+                  ...(row.runId === null ? {} : { runId: row.runId }),
                 },
               ]
             : [],
