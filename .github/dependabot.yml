@@ -27,6 +27,10 @@ updates:
         versions: [">=0.2.0"]
       - dependency-name: "@electric-sql/pglite"
         versions: [">=0.6.4"]
+      # aws-cdk-lib 2.279.0 drops the aws:SourceAccount condition from the trust policies of the
+      # state machines' roles. Only that version is ignored: check the policies in a later one.
+      - dependency-name: "aws-cdk-lib"
+        versions: ["2.279.0"]
   # The Postgres image the integration tests use.
   - package-ecosystem: docker
     directory: /tools/test-postgres
