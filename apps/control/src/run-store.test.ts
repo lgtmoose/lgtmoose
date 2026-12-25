@@ -485,6 +485,17 @@ describe("drizzleRunStore", () => {
     expect(await store.headReview?.(first.pullRequestId, "f".repeat(40))).toBeUndefined();
   });
 
+  it("keeps what deciding again on the head needs once its files expire (NIC-2408)", async () => {
+    const kept = { mergeBase: "a".repeat(40), ticketGaps: 2, ticketsInjected: true };
+    const head = "d".repeat(40);
+    const run = await start("arn:exec:2408", 2408, head);
+    // As a version from before the columns records it.
+    await store.succeedRun(run.runId, { ...posted(head, 12), complete: true });
+    expect(await store.headReview?.(run.pullRequestId, head)).not.toHaveProperty("kept");
+    await store.succeedRun(run.runId, { ...posted(head, 12), complete: true, kept });
+    expect(await store.headReview?.(run.pullRequestId, head)).toMatchObject({ kept });
+  });
+
   it("says whether a full review read a head, for a large PR's approval (NIC-1643)", async () => {
     const head = "c".repeat(40);
     const rows = [

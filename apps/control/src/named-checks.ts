@@ -178,15 +178,41 @@ async function cachedResults(
 }
 
 /**
+ * What the head's last posted decision settled for `defined`: a row counts only for the same
+ * question, asked at this head against the same base. One made before the PR was retargeted, or
+ * before its merge base moved, answered another question.
+ */
+async function lastDecided(
+  checks: Pick<NamedCheckStore, "decided">,
+  prepared: PreparedReview,
+  defined: readonly DefinedCheck[],
+): Promise<NamedCheckResult[]> {
+  const base = baseOf(prepared);
+  const decided = (await checks.decided(repoOf(prepared), prepared.target.number)).filter(
+    (check) => check.headSha === prepared.pr.headSha && check.base === base,
+  );
+  return defined.flatMap((check) => {
+    const row = decided.find(
+      (candidate) => candidate.name === check.name && candidate.instruction === check.instruction,
+    );
+    return row === undefined
+      ? []
+      : [{ name: check.name, result: row.result, reason: CHECK_FROM_LAST_DECISION }];
+  });
+}
+
+/**
  * The pull request's named checks for this run, with one batch when they haven't been judged at
- * this head for the current questions and base. A full review (`full`) always asks again.
+ * this head for the current questions and base. A full review (`full`) always asks again. A run
+ * that only decides again gives `decided`: once the kept result expired (NIC-2408), the passes and
+ * failures of the head's last decision stand when it has one for every check, with no batch.
  * Nothing when the base branch configures none that run.
  */
 export async function prepareNamedChecks(
   deps: { store: ArtifactStore; log(message: string, fields?: Record<string, unknown>): void },
   prepared: PreparedReview,
   index: number,
-  options: { full?: boolean } = {},
+  options: { full?: boolean; decided?: Pick<NamedCheckStore, "decided"> | undefined } = {},
 ): Promise<{ manifest?: ChecksManifest; batch?: { index: number; prompt: string } }> {
   const defined: DefinedCheck[] = [];
   for (const check of prepared.config.checks) {
@@ -207,6 +233,13 @@ export async function prepareNamedChecks(
   if (cached !== undefined) {
     deps.log("named checks reused", { checks: defined.length });
     return { manifest: { defined, results: cached } };
+  }
+  if (options.decided !== undefined) {
+    const last = await lastDecided(options.decided, prepared, defined);
+    if (last.length === defined.length && last.every((row) => row.result !== "inconclusive")) {
+      deps.log("named checks taken from the last decision", { checks: defined.length });
+      return { manifest: { defined, results: last } };
+    }
   }
   const prompt = buildNamedChecksPrompt({
     checks: defined.map((check) => ({ name: check.name, instruction: check.instruction })),
@@ -309,25 +342,11 @@ export async function namedCheckReview(
     checks !== undefined &&
     !answersAll(manifest.defined, results ?? [])
   ) {
-    // That decision's rows at this head, asked against the same base: one made before the PR
-    // was retargeted, or before its merge base moved, answered another question.
-    const base = baseOf(prepared);
-    const decided = (await checks.decided(repoOf(prepared), target.number)).filter(
-      (check) => check.headSha === pr.headSha && check.base === base,
+    fromDecision.push(
+      ...(await lastDecided(checks, prepared, manifest.defined)).filter(
+        (row) => !answered.has(row.name),
+      ),
     );
-    for (const check of manifest.defined) {
-      if (answered.has(check.name)) continue;
-      const row = decided.find(
-        (candidate) => candidate.name === check.name && candidate.instruction === check.instruction,
-      );
-      if (row !== undefined) {
-        fromDecision.push({
-          name: check.name,
-          result: row.result,
-          reason: CHECK_FROM_LAST_DECISION,
-        });
-      }
-    }
   }
   const settledFrom = fromDecision.length === 0 ? results : [...(results ?? []), ...fromDecision];
   // A check the batch didn't finish, and no decision settled: the manifest's note (a spend cap),

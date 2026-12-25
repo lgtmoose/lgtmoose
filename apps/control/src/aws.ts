@@ -439,6 +439,9 @@ export function drizzleRunStore(
             id: reviewRuns.id,
             complete: reviewRuns.complete,
             baseSha: reviewRuns.baseSha,
+            mergeBase: reviewRuns.mergeBase,
+            ticketGaps: reviewRuns.ticketGaps,
+            ticketsInjected: reviewRuns.ticketsInjected,
             createdAt: reviewRuns.createdAt,
           })
           .from(reviewRuns)
@@ -455,6 +458,7 @@ export function drizzleRunStore(
           .orderBy(desc(reviewRuns.createdAt))
           .limit(1);
         if (row === undefined) return undefined;
+        const { mergeBase, ticketGaps, ticketsInjected } = row;
         const later = await tx
           .select({ status: reviewRuns.status, turnedAway: reviewRuns.turnedAway })
           .from(reviewRuns)
@@ -471,6 +475,9 @@ export function drizzleRunStore(
           runId: row.id,
           complete: row.complete === true,
           ...(row.baseSha === null ? {} : { baseSha: row.baseSha }),
+          ...(mergeBase === null || ticketGaps === null || ticketsInjected === null
+            ? {}
+            : { kept: { mergeBase, ticketGaps, ticketsInjected } }),
           ...(leftUnsettled(later) ? { unsettled: true as const } : {}),
         };
       });
@@ -693,6 +700,7 @@ export function drizzleRunStore(
             filesDone: result.filesDone,
             costUsd: result.costUsd === undefined ? null : result.costUsd.toFixed(4),
             ...(result.complete === undefined ? {} : { complete: result.complete }),
+            ...result.kept,
             // What it decided (NIC-1145), quiet or not. In this same write, so a retry of the
             // post sets the same values again.
             ...(result.decision === undefined

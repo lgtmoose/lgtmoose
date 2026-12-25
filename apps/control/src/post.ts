@@ -114,9 +114,9 @@ import {
 } from "./recheck.js";
 import { JUDGE_REPLY_MARKER } from "./replies.js";
 import { namedCheckReview, recordNamedCheckDecision } from "./named-checks.js";
-import { ticketReview } from "./tickets.js";
+import { ticketGapCount, ticketReview } from "./tickets.js";
 import { verifyPlanFor, verifyPlanReply } from "./verify-plan.js";
-import type { ControlDeps, FindingRecord, RunRecord } from "./ports.js";
+import type { ControlDeps, FindingRecord, KeptReview, RunRecord } from "./ports.js";
 import { endCheckRun, type CheckRunEnd, type PostedResult } from "./check-run-lifecycle.js";
 import {
   commandHandle,
@@ -2490,6 +2490,8 @@ async function postRun(
   let stillOpen: (EarlierFinding & { id: string })[] = [];
   // The named checks the decision settled (NIC-1241), recorded once it's posted.
   let settledChecks: SettledCheck[] | undefined;
+  // What a later decision at this head needs of a review of the code (NIC-2408).
+  let kept: KeptReview | undefined;
   let finishWith:
     | ((
         open: (EarlierFinding & { id: string })[],
@@ -2658,6 +2660,13 @@ async function postRun(
       manifest.tickets === undefined
         ? undefined
         : await ticketReview(deps.store, runId, prepared, manifest.tickets);
+    if (manifest.reviewedBefore === undefined) {
+      kept = {
+        mergeBase: prepared.mergeBase,
+        ticketGaps: ticketGapCount(tickets?.tickets ?? []),
+        ticketsInjected: (tickets?.injected ?? []).length > 0,
+      };
+    }
     const checks =
       manifest.checks === undefined
         ? undefined
@@ -3258,6 +3267,7 @@ async function postRun(
       // A skipped decision is recorded as `skipped`, which they never show as one.
       decision: { outcome, counts: decidedCounts, holds },
       ...(sameCounts ? { others: report.others } : {}),
+      ...(kept === undefined ? {} : { kept }),
     });
   /**
    * Records the run's findings once its review is out (or skipped as quiet): outdated first (a

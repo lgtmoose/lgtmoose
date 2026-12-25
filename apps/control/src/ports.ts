@@ -353,9 +353,24 @@ export interface HeadRun {
   baseSha?: string;
 }
 
+/**
+ * What a run that only decides again needs from the head's review once its files expired
+ * (NIC-2408). Counts, flags and commits only: the files are deleted early because they hold code
+ * and ticket text.
+ */
+export interface KeptReview {
+  mergeBase: string;
+  /** The missing core ticket requirements it counted (`ticketGapCount`). */
+  ticketGaps: number;
+  /** Whether the prompt-injection detector flagged a linked ticket's text. */
+  ticketsInjected: boolean;
+}
+
 /** A head's latest posted review (`RunStore.headReview`). */
 export interface HeadReview extends HeadRun {
   complete: boolean;
+  /** Undefined when it recorded none: it's from before they were kept. */
+  kept?: KeptReview;
   /**
    * A later run at the head may have left its own check run there (NIC-2363): it failed, was
    * superseded, or was turned away to wait or by a limit, and none has posted since.
@@ -476,6 +491,8 @@ export interface RunStore {
       decision?: RunDecisionRecord | undefined;
       /** How many other reviewers' comments the decision counted (NIC-2270). */
       others?: number;
+      /** For a run that reviewed code: kept for a later decision at this head (NIC-2408). */
+      kept?: KeptReview;
     },
   ): Promise<void>;
   /**

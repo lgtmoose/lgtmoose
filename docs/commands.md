@@ -43,6 +43,10 @@ A commit that is the head of two PRs is one check, so Re-run asks on both, by ea
 
 The App needs no new permission or event: GitHub sends a re-run to every App that may write checks, and only to the App whose check it is. If yours doesn't get it, the button does nothing, as before, and `@lgtmoose review` still works.
 
+### A check GitHub removed
+
+GitHub may delete the checks of a pull request that stays open for months, following the repository's retention for Actions. If a required `LGTMoose` check is gone, `@lgtmoose review` still says that the commit is reviewed and posts no check. `@lgtmoose full review` or a new commit brings it back.
+
 ### Your App's handle
 
 Commands use your App's own handle: for an App called `lgtmoose-acme`, that's `@lgtmoose-acme review`. `lgtmoose setup` prints the handle when it's done, and `help`, the wrong-handle hint and the summary comment's footer show it too. When neither the slug nor an alias is known, the footer leaves the pointer out.
