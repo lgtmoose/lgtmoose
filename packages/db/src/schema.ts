@@ -298,9 +298,10 @@ export const reviewRuns = pgTable(
      * For a run the access gate turned away for its author's credentials (`credentials_required`):
      * what its job was, so the review the reconciler queues once they store one is the same: the
      * job's kind (`pr_updated`, `pr_labeled`, ...) and what a person asked for (`review`,
-     * `full_review`, ...). For a run a spend cap turned away (`spend_cap`), only what was asked for,
-     * if anything: one that only answers leaves a base change to be reviewed (NIC-2390). Null for
-     * every other run, and for runs from before they were kept.
+     * `full_review`, ...). For a run a spend cap or a plan's size limit turned away (`spend_cap`,
+     * `size_limit`), only what was asked for, if anything: one that only answers leaves a base
+     * change to be reviewed (NIC-2390, NIC-2404). Null for every other run, and for runs from
+     * before they were kept.
      */
     turnedAwayKind: text("turned_away_kind"),
     turnedAwayRequested: text("turned_away_requested"),

@@ -172,6 +172,8 @@ Batches that don't fit aren't dispatched. The run posts an incomplete review:
 
 A run that would run nothing at all, on a head whose last posted run was already stopped by the same cap, posts nothing: the PR already says why. A run for replies or an `explain` that a cap stops entirely also posts nothing, so the PR's review isn't replaced; the replies wait for the next run. The reconciler asks for one once a day (UTC) while the PR's newest run was turned away for a cap. While the cap stays full, each one ends without a model call. On a commit that's already reviewed, with the same diff, a reply is judged and the decision made again when a judge batch still fits, without reviewing code.
 
+`@lgtmoose review` on a commit that's already reviewed still decides again past a cap when the last decision is out of date: a finding was answered since, a verify run changed what blocks, or that decision counted another reviewer's comment. So does a verify run's own decision. It calls no model. Work that would, such as rechecking a fix claim, judging a reply or asking a named check, still needs room under the cap: a finding stays open, and a named check with no result for the commit doesn't pass and says it wasn't checked. A workspace's own budget, in dollars or review units, stops these runs like any other.
+
 `@lgtmoose review` or `@lgtmoose full review` from someone with write access, as GitHub says now, runs once past the PR's own caps. The monthly caps always apply, whoever asks.
 
 ### Alerts

@@ -34,7 +34,7 @@ import {
   type MarkedReview,
   type Poster,
 } from "@lgtmoose/poster";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -4965,6 +4965,31 @@ describe("later runs", { timeout: 30_000 }, () => {
           expect(lastCheck(h)?.conclusion).not.toBe("success");
         });
 
+        it("decides again for `review` with no judge, and leaves the reply waiting (NIC-2407)", async () => {
+          const h = await reviewed("", [finding()]);
+          const r = withReplies(h, { body: "We keep it.", author: "lead" });
+          const spend = nearCap(h, 10);
+          h.deps.runs.decisionStale = async () => true;
+          const asked: WorkflowJob = {
+            ...JOB,
+            requested: "review",
+            actor: "dev",
+            claimsOnly: true,
+          };
+          const { prepared, manifest, posted } = await judgedRun(h, 2, declines, [], asked);
+          expect(prepared.batches).toEqual([]);
+          expect(manifest.judgements).toBeUndefined();
+          expect(posted).toMatchObject({ event: "REQUEST_CHANGES" });
+          expect(lastCheck(h)).toMatchObject({ conclusion: "failure" });
+          expect(lastCheck(h)?.title).not.toBe(SPEND_CAP_TITLE);
+          expect(h.findings.rows).toMatchObject([{ status: "open" }]);
+          expect(Object.values(r.marked).flat()).toEqual([]);
+          expect(r.writes).toEqual([]);
+          expect([spend.reserved.size, spend.capped.size]).toEqual([0, 0]);
+          // The reply's own run is still turned away: it only answers.
+          await turnedAway(h, 3);
+        });
+
         it("keeps the review's price for an unreviewed push, and for a changed diff", async () => {
           const pushed = await reviewed("", [finding()]);
           const reviewedHead = headSha;
@@ -6686,7 +6711,13 @@ describe("a review of a reviewed head after a verify result nobody decided on (N
     const first = await decide(JOB, [finding({ severity: "nit" })]);
     expect(first.posted).toMatchObject({ event: "APPROVE" });
     const check = () => shadowRecords(h.objects, "check-run").at(-1)?.conclusion;
-    return { review, verified, check };
+    /** The month's budget is spent, and the last posted run was stopped by it, if `said`. */
+    const capped = (said: boolean) => {
+      const spend = memorySpend({ monthUsd: 100 }, said ? "monthly" : undefined);
+      h.deps.spend = { store: spend.store, budgets: budgetsSchema.parse({ monthlyUsd: 100 }) };
+      return spend;
+    };
+    return { h, decide, review, verified, check, capped };
   }
 
   // Each step is a whole run, so they have more than the default time under load.
@@ -6716,6 +6747,53 @@ describe("a review of a reviewed head after a verify result nobody decided on (N
       expect(await review()).toBe("APPROVE");
       expect(check()).toBe("success");
       expect(await review()).toBe("nothing_to_recheck");
+    },
+    HOOK_TIMEOUT,
+  );
+
+  it.each([false, true])(
+    "decides past a spend cap, once, with nothing spent (NIC-2407; the cap said already: %s)",
+    async (said) => {
+      const { h, review, verified, check, capped } = await reviewed(said ? 2407 : 2408);
+      const spend = capped(said);
+      await verified("fail");
+      expect(await review()).toBe("REQUEST_CHANGES");
+      expect(check()).toBe("failure");
+      const last = said ? "spend_cap" : "nothing_to_recheck";
+      expect(await review()).toBe(last);
+      await verified("pass");
+      expect(await review()).toBe("APPROVE");
+      expect(check()).toBe("success");
+      expect(await review()).toBe(last);
+      expect([spend.reserved.size, spend.capped.size]).toEqual([0, 0]);
+      expect([...h.objects.keys()].filter((key) => key.includes("/input"))).toHaveLength(1);
+    },
+    HOOK_TIMEOUT,
+  );
+
+  it.each([false, true])(
+    "decides on an answered finding past a spend cap (NIC-2407; another one open: %s)",
+    async (another) => {
+      const { h, decide, check, capped } = await reviewed(another ? 2409 : 2410);
+      const other = finding({ title: "Total is a float", line: 2, evidence: "sum = 0" });
+      const full: WorkflowJob = { ...JOB, requested: "full_review", actor: "dev" };
+      await decide(full, [finding(), ...(another ? [other] : [])]);
+      expect(check()).toBe("failure");
+      const [row] = await db
+        .update(findingRows)
+        .set({ status: "declined" })
+        .where(and(eq(findingRows.title, finding().title), eq(findingRows.severity, "blocking")))
+        .returning({ id: findingRows.id });
+      if (row === undefined) throw new Error("no finding");
+      await h.deps.findings.recordReply?.(row.id, "dispute_answered", 2407, headSha);
+      const spend = capped(true);
+      const { prepared, posted } = await decide(ASKED);
+      expect(prepared.batches).toEqual([]);
+      expect(posted?.event).toBe(another ? "REQUEST_CHANGES" : "APPROVE");
+      expect(check()).toBe(another ? "failure" : "success");
+      expect((await decide(ASKED)).posted).toBeUndefined();
+      expect(spend.reserved.size).toBe(0);
+      await db.delete(findingRows);
     },
     HOOK_TIMEOUT,
   );
@@ -8932,6 +9010,27 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       expect(latest(runs)).toMatchObject({ conclusion: "success" });
     });
 
+    it("writes no check run for a reply a size limit turns away, and keeps what it was for (NIC-2404)", async () => {
+      const { h, runs } = await approved();
+      h.deps.runs.tenantPlan = async () => ({ plan: "trial", limits: { maxChangedLines: 10 } });
+      const { reader } = await h.deps.github(1);
+      const real = reader.pull.bind(reader);
+      reader.pull = async (target) => ({ ...(await real(target)), changedLines: 50 });
+      baseSha = main;
+      const before = structuredClone(runs);
+      const { runId: over } = await prepare(
+        h.deps,
+        { ...JOB, requested: "replies" },
+        exec(2),
+        SETTINGS,
+      );
+      expect(h.runs.runs.get(over)).toMatchObject({
+        turnedAway: "size_limit",
+        turnedAwayRequested: "replies",
+      });
+      expect(runs).toEqual(before);
+    });
+
     it("leaves the label out of what a changed diff waits for: it starts nothing there", async () => {
       const { h, runs } = await approved();
       const { reader } = await h.deps.github(1);
@@ -9406,20 +9505,72 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     it.each([
       ["the deployment's", { perPullRequest: { runsPerDay: 5 } }, ""],
       ["the repository's", {}, "budgets:\n  per_pull_request:\n    runs_per_day: 5\n"],
-    ])("is turned away past %s spend cap, as a claim's recheck is", async (_, budgets, config) => {
+    ])("decides again past %s spend cap, with no model (NIC-2407)", async (_, budgets, config) => {
       await git(work, "checkout", "--quiet", "main");
       baseSha = await commit({ ".lgtmoose.yaml": `${WALKTHROUGH_OFF}\n${config}# caps\n` }, "caps");
       await git(work, "checkout", "--quiet", "feature");
       const { h, setup } = counting();
       await run(h, 1);
       setThread(setup, true);
-      h.deps.spend = {
-        store: memorySpend({ prDayRuns: 5 }).store,
-        budgets: budgetsSchema.parse(budgets),
-      };
-      const capped = await prepare(h.deps, asked, exec(2), SETTINGS);
-      expect(h.runs.runs.get(capped.runId)).toMatchObject({ turnedAway: "spend_cap" });
+      const spend = memorySpend({ prDayRuns: 5 }, "pr_runs");
+      h.deps.spend = { store: spend.store, budgets: budgetsSchema.parse(budgets) };
+      const again = await run(h, 2, [], undefined, asked);
+      expect(again.prepared.batches).toEqual([]);
+      expect(await planVerification(h.deps, again.prepared.runId, SETTINGS)).toMatchObject({
+        run: false,
+      });
+      expect(spend.reserved.size).toBe(0);
+      expect(again.posted).toMatchObject({ event: "APPROVE", complete: true });
+      const last = await prepare(h.deps, asked, exec(3), SETTINGS);
+      expect(h.runs.runs.get(last.runId)?.status).toBe("turned_away");
     });
+
+    it("runs no verifier past a cap for what a run that never posted found", async () => {
+      const { h, setup } = counting();
+      // Its review batch wrote no output, so the next run reviews the file again.
+      const first = await prepare(h.deps, JOB, exec(1), SETTINGS);
+      await post(h.deps, first.runId);
+      const full = { ...asked, requested: "full_review" as const, claimsOnly: undefined };
+      const { runId: stopped, batches } = await prepare(h.deps, full, exec(2), SETTINGS);
+      for (const { index } of batches) {
+        const found = JSON.stringify(output({ index, findings: [finding()] }));
+        h.objects.set(runKeys(stopped).batchOutput(index), found);
+      }
+      await h.runs.failRun(exec(2), "stopped");
+      setThread(setup, true);
+      const spend = memorySpend({ monthUsd: 100 });
+      h.deps.spend = { store: spend.store, budgets: budgetsSchema.parse({ monthlyUsd: 100 }) };
+      const { runId, batches: none } = await prepare(h.deps, asked, exec(3), SETTINGS);
+      expect(none).toEqual([]);
+      const carried = readManifest(h.objects.get(runKeys(runId).prepared) ?? "").review.carried;
+      expect(carried.flatMap((batch) => batch.findings)).toHaveLength(1);
+      expect(await planVerification(h.deps, runId, SETTINGS)).toMatchObject({ batches: [] });
+      expect(spend.reserved.size).toBe(0);
+      expect(await post(h.deps, runId)).toMatchObject({ event: "REQUEST_CHANGES" });
+    });
+
+    it.each(["dollars", "review units"])(
+      "is turned away by a tenant's budget in %s",
+      async (of) => {
+        const { h, setup } = counting();
+        await run(h, 1);
+        setThread(setup, true);
+        const units = of === "review units";
+        h.deps.spend = {
+          store: memorySpend({ monthUsd: 100 }).store,
+          budgets: budgetsSchema.parse({}),
+          tenantBudgets: async () => (units ? { monthlyReviewUnits: 100 } : { monthlyUsd: 100 }),
+          tenantUsage: async () => ({
+            dayUsd: 0,
+            monthUsd: 0,
+            dayReviewUnits: 0,
+            monthReviewUnits: units ? 100 : 0,
+          }),
+        };
+        const { runId } = await prepare(h.deps, asked, exec(2), SETTINGS);
+        expect(h.runs.runs.get(runId)).toMatchObject({ turnedAway: "spend_cap" });
+      },
+    );
   });
 
   it("doesn't count its own comment on a fixed finding whose thread is open (NIC-2275)", async () => {
@@ -10334,6 +10485,36 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       expect(spend.reserved.has(prepared.runId)).toBe(false);
     });
 
+    it("decides again past a cap that leaves out its checks batch, and asks them later (NIC-2407)", async () => {
+      const { h } = rechecking();
+      const checks = memoryNamedCheckStore();
+      h.deps.namedChecks = checks;
+      expect((await checked(h, 1)).posted).toMatchObject({ event: "APPROVE" });
+      // The base branch adds a check, which leaves the diff as it was, and a decision goes stale.
+      await git(work, "checkout", "--quiet", "main");
+      baseSha = await commit({ ".lgtmoose.yaml": yamlOf([SECOND]) }, "add a check");
+      await git(work, "checkout", "--quiet", "feature");
+      h.deps.runs.decisionStale = async () => true;
+      const spend = memorySpend({ monthUsd: 100 }, "monthly");
+      h.deps.spend = { store: spend.store, budgets: budgetsSchema.parse({ monthlyUsd: 100 }) };
+      const capped = await checked(h, 2, claimsOnlyJob);
+      expect(capped.prepared.batches).toEqual([]);
+      expect(spend.reserved.size).toBe(0);
+      // Not checked, so it doesn't pass, and it says why.
+      expect(capped.posted).toMatchObject({ event: "REQUEST_CHANGES" });
+      expect(h.objects.get(runKeys(capped.prepared.runId).posted)).toContain(CHECK_SPEND_CAP_NOTE);
+      // Not recorded as asked: `review` queues a run that asks it, turned away until there's room.
+      expect(await checks.decided("acme/shop", 7)).toEqual([]);
+      h.deps.runs.decisionStale = async () => false;
+      const still = await checked(h, 3, claimsOnlyJob);
+      expect(h.runs.runs.get(still.prepared.runId)).toMatchObject({ turnedAway: "spend_cap" });
+      delete h.deps.spend;
+      const later = await checked(h, 4, claimsOnlyJob);
+      expect(later.manifest?.checks?.index).toBeDefined();
+      expect(later.posted).toMatchObject({ event: "APPROVE" });
+      expect(await checks.decided("acme/shop", 7)).toMatchObject([{ result: "pass" }]);
+    });
+
     describe("an override's own run (NIC-2197)", () => {
       const override: WorkflowJob = { ...claimsOnlyJob, actor: "lead", overrideDecision: true };
       const PR_CAP = { perPullRequest: { runsPerDay: 1 } };
@@ -10688,6 +10869,35 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
   const namedFix = [
     { id: "F1", confirmed: false, reason: "src/checkout.ts line 1 now adds the missing item." },
   ];
+
+  it("decides past a spend cap without the recheck, whose claim waits (NIC-2407)", async () => {
+    const { h, writes } = rechecking();
+    const { row } = await claimedOnReviewedHead(h);
+    const claimedAt = row.fixClaimedAt;
+    const spend = memorySpend({ monthUsd: 100 }, "monthly");
+    h.deps.spend = { store: spend.store, budgets: budgetsSchema.parse({ monthlyUsd: 100 }) };
+    h.deps.runs.decisionStale = async () => true;
+    const said = writes.length;
+    const capped = await run(h, 3, [], undefined, claimsOnlyJob);
+    expect(capped.prepared.batches).toEqual([]);
+    expect(capped.manifest.recheck).toBeUndefined();
+    expect(capped.manifest.blockers).toContainEqual({
+      findingId: row.id,
+      reason: "not_rechecked",
+      detail: "spend_cap",
+    });
+    expect(capped.posted).toMatchObject({ event: "REQUEST_CHANGES" });
+    expect(shadowRecords(h.objects, "check-run").at(-1)).toMatchObject({ conclusion: "failure" });
+    expect(row).toMatchObject({ status: "open", fixClaimedAt: claimedAt });
+    expect(row.fixClaimCheckedSha).toBeUndefined();
+    expect([writes.length, spend.reserved.size]).toEqual([said, 0]);
+    // With room again, the claim is checked.
+    delete h.deps.spend;
+    expect((await run(h, 4, [], namedFix, claimsOnlyJob)).posted).toMatchObject({
+      event: "APPROVE",
+    });
+    expect(row.status).toBe("fixed");
+  });
 
   it("doesn't approve past the head's incomplete review when the claims-only recheck closes its finding", async () => {
     const { h } = rechecking();

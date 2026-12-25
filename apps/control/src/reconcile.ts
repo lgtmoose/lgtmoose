@@ -873,8 +873,8 @@ async function reconcilePull(
     }
   }
   // A reply a run never judged (one was running when it came in, say): ask for a run again. Not
-  // while the base couldn't be compared: a run turned away on the new base for its size would count
-  // as having the change in hand (`baseInHand`), and the change would never be reviewed.
+  // while the base couldn't be compared: a run on the new base may have the change in hand
+  // (`baseInHand`), so the change's own review is queued first, once it can be.
   const waiting = await deps.store.pendingReply?.(record.id);
   if (
     waiting !== undefined &&

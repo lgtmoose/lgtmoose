@@ -616,19 +616,26 @@ describe("drizzleReconcileStore.heldForFullReview", () => {
       return { reviewed, before: () => store.baseBefore?.(run.pullRequestId, X, NOW) };
     };
 
-    for (const [i, requested] of ["replies", "explain", "verify_plan"].entries()) {
-      const { reviewed, before } = await reviewedThen(70 + i, "spend_cap", requested);
-      expect(await before(), requested).toEqual({ runId: reviewed.runId, baseSha: "b".repeat(40) });
-      // The review of the change, turned away for the cap too, has it in hand.
-      const review = await start(70 + i, X);
-      await db.update(reviewRuns).set({ baseSha: NOW }).where(eq(reviewRuns.id, review.runId));
-      await runs.turnAwayRun(review.runId, "spend_cap");
-      expect(await before(), requested).toBeUndefined();
-    }
-    // A review does, whoever asked, and so does a run from before the request was kept.
-    for (const [i, requested] of [undefined, "review", "full_review"].entries()) {
-      const { before } = await reviewedThen(75 + i, "spend_cap", requested);
-      expect(await before(), requested).toBeUndefined();
+    // A size limit too (NIC-2404).
+    for (const [first, reason] of [
+      [700, "spend_cap"],
+      [710, "size_limit"],
+    ] as const) {
+      for (const [i, requested] of ["replies", "explain", "verify_plan"].entries()) {
+        const { reviewed, before } = await reviewedThen(first + i, reason, requested);
+        const was = { runId: reviewed.runId, baseSha: "b".repeat(40) };
+        expect(await before(), `${reason} ${requested}`).toEqual(was);
+        // The review of the change, turned away for the cap too, has it in hand.
+        const review = await start(first + i, X);
+        await db.update(reviewRuns).set({ baseSha: NOW }).where(eq(reviewRuns.id, review.runId));
+        await runs.turnAwayRun(review.runId, reason);
+        expect(await before(), `${reason} ${requested}`).toBeUndefined();
+      }
+      // A review does, whoever asked, and so does a run from before the request was kept.
+      for (const [i, requested] of [undefined, "review", "full_review"].entries()) {
+        const { before } = await reviewedThen(first + 5 + i, reason, requested);
+        expect(await before(), `${reason} ${requested}`).toBeUndefined();
+      }
     }
     // Turned away for something else, the request changes nothing.
     const { before } = await reviewedThen(78, "credentials_required", "replies");

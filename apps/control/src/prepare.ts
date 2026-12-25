@@ -2100,6 +2100,9 @@ async function prepareRun(
     return { runId: run.runId, superseded: true, batches: [] };
   }
 
+  // Kept with a run a limit turns away: one that only answers leaves a base change to be reviewed
+  // (`baseInHand`, NIC-2390, NIC-2404).
+  const askedFor = job.requested === undefined ? undefined : { requested: job.requested };
   const tenantTier = deps.multiTenant === false ? undefined : await deps.runs.tenantPlan?.();
   if (tenantTier !== undefined && tenantTier.plan !== "self_hosted") {
     const sizeLimits = resolveRepoSizeLimits(tenantTier.plan, tenantTier.limits);
@@ -2111,7 +2114,7 @@ async function prepareRun(
     if (sizeViolation !== undefined) {
       const commentBody = freeTierSizeLimitCommentBody(tenantTier.plan, sizeViolation);
       await noPlan(commentBody);
-      await deps.runs.turnAwayRun(run.runId, "size_limit");
+      await deps.runs.turnAwayRun(run.runId, "size_limit", askedFor);
       const noticeKey = freeTierSizeNoticeKey(job.repo, job.prNumber);
       const noticeState = JSON.stringify({
         kind: sizeViolation.kind,
@@ -2158,14 +2161,11 @@ async function prepareRun(
     }
   }
 
-  // With what it was asked for: one that only answers leaves a base change to be reviewed
-  // (`baseInHand`, NIC-2390).
-  const turnAwayCapped = () =>
-    deps.runs.turnAwayRun(
-      run.runId,
-      "spend_cap",
-      job.requested === undefined ? undefined : { requested: job.requested },
-    );
+  const turnAwayCapped = () => deps.runs.turnAwayRun(run.runId, "spend_cap", askedFor);
+  // Whether the head's last decision is out of date, for a run that decides again.
+  const staleDecision = async () =>
+    claimsOnly &&
+    (await deps.runs.decisionStale?.(run.pullRequestId, pr.headSha, deps.shadow === true)) === true;
   const spendAt = new Date();
   const tenantBudgets: TenantBudgetCaps | undefined =
     deps.spend?.tenantBudgets === undefined ? undefined : await deps.spend.tenantBudgets();
@@ -2212,8 +2212,6 @@ async function prepareRun(
           permission === undefined ? undefined : (login) => permission(target, login),
           (message, fields) => deps.log(message, fields),
         );
-  // Whether a cap, the repository's own (`repoCaps`) too, leaves this run no room for a batch.
-  let pastCap = (_repoCaps: RepoConfig["budgets"]) => false;
   if (deps.spend !== undefined) {
     if (
       (tenantBudgets?.dailyReviewUnits !== undefined ||
@@ -2245,9 +2243,9 @@ async function prepareRun(
         ? { index: 0, kind: "judge", tier: REPLY_JUDGE_TIER as Tier }
         : { index: 0, kind: "review", tier: "standard" };
     };
-    const probe = (answering: boolean, repoCaps?: RepoConfig["budgets"]) =>
+    const probe = (answering: boolean) =>
       planSpend({
-        caps: { ...effectiveCaps(budgets, repoCaps), ...tenantCaps },
+        caps: { ...effectiveCaps(budgets), ...tenantCaps },
         snapshot,
         override: liftPr,
         wanted: [probeBatch(answering)],
@@ -2267,7 +2265,6 @@ async function prepareRun(
       claimsOnly = true;
       cap = undefined;
     }
-    pastCap = (repoCaps) => probe(false, repoCaps) !== undefined;
     if (cap !== undefined && isTenantBudgetCap(cap.kind)) {
       await noPlan(tenantBudgetCommentBody(cap));
       await turnAwayCapped();
@@ -2280,11 +2277,13 @@ async function prepareRun(
       return { runId: run.runId, superseded: true, batches: [] };
     }
     // A run for `verify-plan` (NIC-1284) has nothing to post but the plan: any cap stops it, and
-    // it says so. An override's decision goes on: what was posted doesn't count the override.
+    // it says so. An override's decision goes on: what was posted doesn't count the override. So
+    // does a `review` that only decides again, when the decision is out of date (NIC-2407).
     if (
       cap !== undefined &&
       !overrideOnly &&
-      (planAsked || (await quietlyCapped(store, run, job.requested, pr.headSha, cap)))
+      (planAsked || (await quietlyCapped(store, run, job.requested, pr.headSha, cap))) &&
+      !(job.requested === "review" && (await staleDecision()))
     ) {
       // With a duty to answer, it answers when a judge batch still fits (NIC-1209).
       if (
@@ -2740,9 +2739,13 @@ async function prepareRun(
     const notRun = wanted.filter((batch) => !spent.runs(batch.index));
     // A cap that left out only the recheck (NIC-1120), the plan or the walkthrough (NIC-1641)
     // doesn't make the review a capped one: its carried findings stay open, as before the
-    // recheck, and the review says nothing about it. Every batch of an override's decision is.
+    // recheck, and the review says nothing about it. Every batch of an override's decision is,
+    // and of a `review` that decides again because the last decision is out of date (NIC-2407):
+    // what the cap left out stays undone, and the decision is still made.
+    const decisionStale = await staleDecision();
+    const decidesPastCap = overrideOnly || (decisionStale && job.requested === "review");
     const optional = (kind: PlannedBatch["kind"]) =>
-      overrideOnly || kind === "recheck" || kind === "plan" || kind === "walkthrough";
+      decidesPastCap || kind === "recheck" || kind === "plan" || kind === "walkthrough";
     const optionalOnly = notRun.length > 0 && notRun.every((batch) => optional(batch.kind));
     if (optionalOnly) {
       deps.log("left out by a spend cap", {
@@ -2823,15 +2826,10 @@ async function prepareRun(
     // and left out for a reason that holds at this head (`settledClaims`) are marked checked here, so the next `review` says the head is reviewed
     // instead of asking for another run like this one. One the spend cap left out stays
     // unchecked, for later. An override whose checks batch the cap left out still decides
-    // (NIC-2197), from the head's last decision's results.
+    // (NIC-2197), from the head's last decision's results, and so does any run whose last decision
+    // is out of date (NIC-2407).
     const checksCapped = checksManifest?.note === CHECK_SPEND_CAP_NOTE;
-    const decisionStale =
-      claimsOnly &&
-      (await deps.runs.decisionStale?.(run.pullRequestId, pr.headSha, deps.shadow === true)) ===
-        true;
-    // Past a cap, `review` doesn't decide again for them, as it doesn't recheck claims.
-    const capStopped =
-      recheck !== undefined || checksCapped || (decisionStale && pastCap(prepared.config.budgets));
+    const capStopped = recheck !== undefined || checksCapped;
     if (
       claimsOnly &&
       !(overrideOnly && checksCapped) &&
@@ -2842,7 +2840,7 @@ async function prepareRun(
       keptExplains.length === 0 &&
       checksManifest?.index === undefined &&
       !(await overridesChanged(deps.namedChecks, prepared, checksManifest)) &&
-      (capStopped || !decisionStale)
+      !decisionStale
     ) {
       if (recheck === undefined && firstBuild !== undefined) {
         const claims = settledClaims(firstBuild, pr.headSha);

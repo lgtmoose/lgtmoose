@@ -1,6 +1,6 @@
 import type { ReviewRequest } from "@lgtmoose/core";
 import { pullRequests, reviewRuns } from "@lgtmoose/db";
-import { and, desc, eq, gt, inArray, isNull, ne, notInArray, or, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNull, notInArray, or, sql, type SQL } from "drizzle-orm";
 import type { Db } from "./database.js";
 import type { HeadRun } from "./ports.js";
 
@@ -37,9 +37,10 @@ export async function reviewedBaseAt(
 
 /**
  * Whether a run after `reviewed` at the same head has a base change in hand: one still going, or
- * one turned away at `baseSha` to wait or by a cap, whose check says so. Not one a spend cap turned
- * away that only answers (`ONLY_ANSWERS`, NIC-2390): it writes no check run. One from before its
- * request was kept can't be told from a review, and has the change in hand.
+ * one turned away at `baseSha` to wait or by a cap, whose check says so. Not one a spend cap or
+ * a size limit turned away that only answers (`ONLY_ANSWERS`, NIC-2390, NIC-2404): it writes no
+ * check run. One from before its request was kept can't be told from a review, and has the change in
+ * hand.
  */
 export async function baseInHand(
   tx: Pick<Db, "select">,
@@ -77,7 +78,7 @@ export async function baseInHand(
             inArray(reviewRuns.turnedAway, [...LEAVES_CHECK]),
             eq(reviewRuns.baseSha, baseSha),
             or(
-              ne(reviewRuns.turnedAway, "spend_cap"),
+              notInArray(reviewRuns.turnedAway, ["spend_cap", "size_limit"]),
               isNull(reviewRuns.turnedAwayRequested),
               notInArray(reviewRuns.turnedAwayRequested, ONLY_ANSWERS),
             ),
