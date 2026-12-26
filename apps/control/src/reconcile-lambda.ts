@@ -104,6 +104,8 @@ type LambdaDeps = ReconcileDeps & {
     multiTenant: boolean;
     firstShared: number;
     tenantBudgets: () => Promise<TenantBudgetCaps>;
+    /** As `settleStaleSpend` takes it: docker compose only. */
+    manifests?: boolean;
   };
   runOutputs: { getText(key: string): Promise<string | undefined> };
   /** Findings declined from the CLI or the dashboard, for outcome learning (NIC-1140). */
