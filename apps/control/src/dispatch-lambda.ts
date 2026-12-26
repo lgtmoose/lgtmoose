@@ -2,7 +2,7 @@ import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { SFNClient } from "@aws-sdk/client-sfn";
 import { SendMessageCommand, SQSClient } from "@aws-sdk/client-sqs";
 import { readSettingOverrides, resolveTenantForInstallation } from "@lgtmoose/db";
-import { withPrintableErrors } from "@lgtmoose/db/errors";
+import { onDroppedConnection, withPrintableErrors } from "@lgtmoose/db/errors";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { databasePool } from "./database.js";
 import {
@@ -47,7 +47,9 @@ function dispatchDeps(): Promise<{ db: ReturnType<typeof drizzle>; deps: Dispatc
     );
     // An idle connection can drop while the container is frozen. Without a listener, the
     // pool's error event would crash the process; the next query reconnects instead.
-    pool.on("error", (error) => log("database connection dropped", { error: error.message }));
+    onDroppedConnection(pool, (error) =>
+      log("database connection dropped", { error: error.message }),
+    );
     const sqs = new SQSClient({});
     const db = drizzle({ client: pool });
     const nudgeRefresh =

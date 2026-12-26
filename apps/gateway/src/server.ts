@@ -1,6 +1,6 @@
 import { PostgresQueue } from "@lgtmoose/db";
 import { isCloudModeEnv } from "@lgtmoose/config";
-import { logLineOf, printUncaughtErrors } from "@lgtmoose/db/errors";
+import { logLineOf, onDroppedConnection, printUncaughtErrors } from "@lgtmoose/db/errors";
 import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
 import { createCloudAbuseGuard, readCloudAbuseGuardConfig } from "./abuse-guard.js";
@@ -68,8 +68,10 @@ let pool: pg.Pool | undefined;
 let queue: JobQueue = logJobQueue();
 if (databaseUrl !== undefined && databaseUrl !== "") {
   pool = new pg.Pool({ connectionString: databaseUrl, max: 4 });
-  // A dropped idle connection would otherwise crash the process; the next query reconnects.
-  pool.on("error", (error) => console.error(`Database connection dropped: ${error.message}`));
+  // A dropped connection would otherwise crash the process; the next query reconnects.
+  onDroppedConnection(pool, (error) =>
+    console.error(`Database connection dropped: ${error.message}`),
+  );
   queue = postgresJobQueue(new PostgresQueue(drizzle({ client: pool }), JOBS_QUEUE));
 }
 

@@ -5,7 +5,7 @@ import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { SFNClient } from "@aws-sdk/client-sfn";
 import { STSClient } from "@aws-sdk/client-sts";
 import { isCloudModeEnv } from "@lgtmoose/config";
-import { withPrintableErrors } from "@lgtmoose/db/errors";
+import { onDroppedConnection, withPrintableErrors } from "@lgtmoose/db/errors";
 import { runKeys } from "@lgtmoose/pipeline";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { awsByoSecretStore, drizzleByoBrokerDeps, type ByoBrokerDeps } from "./byo-credentials.js";
@@ -59,7 +59,7 @@ async function optionalDb(): Promise<ReturnType<typeof drizzle> | undefined> {
   if (!secretArn || !dbName) return undefined;
   cachedDb ??= databasePool(secrets, secretArn, dbName, 1)
     .then((pool) => {
-      pool.on("error", (error) =>
+      onDroppedConnection(pool, (error) =>
         logLine("byo database connection dropped", { audit: true, error: error.message }),
       );
       return drizzle({ client: pool });

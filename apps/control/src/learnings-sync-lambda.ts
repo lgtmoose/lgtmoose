@@ -6,7 +6,7 @@ import {
   readSettingOverrides,
   resolveTenantForInstallation,
 } from "@lgtmoose/db";
-import { withPrintableErrors } from "@lgtmoose/db/errors";
+import { onDroppedConnection, withPrintableErrors } from "@lgtmoose/db/errors";
 import { drizzleLearningStore } from "@lgtmoose/learnings";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { z } from "zod";
@@ -67,7 +67,9 @@ function syncDeps(): Promise<SyncParts> {
     );
     const pool = await databasePool(secrets, env.databaseSecretArn, env.databaseName, 1);
     // An idle connection can drop while the container is frozen; the next query reconnects.
-    pool.on("error", (error) => log("database connection dropped", { error: error.message }));
+    onDroppedConnection(pool, (error) =>
+      log("database connection dropped", { error: error.message }),
+    );
     const db = drizzle({ client: pool });
     const baseGithub = githubLearningsSync(app, { timeoutMs: GITHUB_TIMEOUT_MS, log });
     return {

@@ -2,7 +2,8 @@ import { randomBytes } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { onDroppedConnection } from "./errors.js";
 import { ensureGatewayRole } from "./gateway-role.js";
 import {
   localExecutionArn,
@@ -384,6 +385,92 @@ describe.skipIf(adminUrl === undefined)("local stand-ins on Postgres", () => {
       expect(await t.look()).toBe(false);
       await t.pass(MINUTE);
       expect([await t.look(), await t.look()]).toEqual([true, false]);
+    });
+  });
+
+  describe("a database connection that drops (NIC-2548)", () => {
+    let own: pg.Pool;
+    let dropped: string[];
+    /** The next drop reported. */
+    let next: () => Promise<void>;
+
+    beforeEach(() => {
+      dropped = [];
+      let tell = () => undefined as void;
+      next = () => new Promise<void>((resolve) => (tell = resolve));
+      own = new pg.Pool({ connectionString: databaseUrl(), max: 2 });
+      onDroppedConnection(own, (error) => {
+        dropped.push(error.message);
+        tell();
+      });
+    });
+    afterEach(() => own.end());
+
+    const pidOf = async (client: { query: pg.Pool["query"] }) =>
+      (await client.query<{ pid: number }>("select pg_backend_pid() as pid")).rows[0]?.pid;
+    /** Ends a connection from the server's side, as a database that stops does. */
+    const end = (pid: number | undefined) =>
+      pool.query("select pg_terminate_backend($1, 5000)", [pid]);
+    const ENDED = "terminating connection due to administrator command";
+
+    it("is reported once when idle, and the pool goes on", async () => {
+      const pid = await pidOf(own);
+      const reported = next();
+      await end(pid);
+      await reported;
+      expect(await pidOf(own)).not.toBe(pid);
+      expect(dropped).toEqual([ENDED]);
+    });
+
+    it("is reported once between two queries of a transaction, whose next query fails", async () => {
+      const client = await own.connect();
+      await client.query("begin");
+      const pid = await pidOf(client);
+      const reported = next();
+      await end(pid);
+      await reported;
+      await expect(client.query("select 1")).rejects.toThrow("not queryable");
+      client.release();
+      expect(await pidOf(own)).not.toBe(pid);
+      expect(dropped).toEqual([ENDED]);
+    });
+
+    it("fails the query that was running, as before", async () => {
+      const client = await own.connect();
+      const pid = await pidOf(client);
+      const reported = next();
+      const running = expect(client.query("select pg_sleep(600)")).rejects.toThrow(ENDED);
+      await end(pid);
+      await running;
+      await reported;
+      client.release();
+      expect(dropped).toEqual(["Connection terminated unexpectedly"]);
+    });
+
+    it("fails the job whose lock it held, which then runs again once", async () => {
+      const name = "dropped-lock";
+      const day = 24 * 3_600_000;
+      let runs = 0;
+      const first = runExclusive(own, name, day / 2, async () => {
+        runs += 1;
+        const { rows } = await pool.query<{ pid: number }>(
+          "select pid from pg_locks where locktype = 'advisory' and database = (select oid from pg_database where datname = current_database())",
+        );
+        expect(rows).toHaveLength(1);
+        const reported = next();
+        await end(rows[0]?.pid);
+        await reported;
+      });
+      await expect(first).rejects.toThrow("not queryable");
+      expect(dropped).toEqual([ENDED]);
+      const look = () => retryExclusive(own, name, day, 300_000, async () => void (runs += 1));
+      expect(await look()).toBe(false);
+      await pool.query(
+        "update local_schedules set last_run_at = last_run_at - interval '5 minutes' where starts_with(name, $1)",
+        [name],
+      );
+      expect([await look(), await look()]).toEqual([true, false]);
+      expect(runs).toBe(2);
     });
   });
 
