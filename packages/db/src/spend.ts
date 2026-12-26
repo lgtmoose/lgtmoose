@@ -14,7 +14,7 @@ import type { Database } from "./usage.js";
  * gets to post, such as one a newer push stopped. The post step settles a run; the reconciler
  * settles those post never reached (`unsettled`), at what their batches reported.
  *
- * The lock is one tenant's, and so is every total but `otherTenantsMonthUsd`, which the
+ * The lock is one tenant's, and so is every total but `otherTenantsMonthUsd` and `tenantMonthsUsd`, which the
  * deployment's monthly cap adds to the tenant's own (NIC-2435). It's read before the lock is
  * taken, so runs of different tenants prepared at the same moment don't see each other's
  * reservations: together they can pass that cap by at most what those runs reserved. That's
