@@ -40,12 +40,17 @@ export function createGrantStore(pool: pg.Pool, key: Buffer, servers: ReadonlyMa
     return stored !== undefined && sameGrant(stored, grant) ? sealed : undefined;
   };
   return {
-    /** This person's grant for this source, or undefined when they haven't connected it. */
-    async get(personId: string, source: string): Promise<Grant | undefined> {
+    /**
+     * This person's grant for this source, or undefined when this Slack account hasn't connected it.
+     * A people entry is found by the email Slack shows now, so another account can take over the
+     * address, and must not get the sign-in the first one made (NIC-2534).
+     */
+    async get(personId: string, source: string, slackUserId: string): Promise<Grant | undefined> {
       if (!UUID.test(personId)) return undefined;
       const result = await pool.query<{ sealed: Buffer }>(
-        "select sealed from coworker_source_grants where person_id = $1::uuid and source = $2",
-        [personId, source],
+        `select sealed from coworker_source_grants
+         where person_id = $1::uuid and source = $2 and slack_user_id = $3`,
+        [personId, source, slackUserId],
       );
       const row = result.rows[0];
       return row === undefined ? undefined : open(personId, source, row.sealed);
@@ -53,7 +58,8 @@ export function createGrantStore(pool: pg.Pool, key: Buffer, servers: ReadonlyMa
 
     /**
      * Stores this person's grant for this source, replacing the one they had. `slackUserId` is the
-     * Slack account that connected it: deactivating that account deletes it (`deleteSlackUserGrants`).
+     * Slack account that connected it: only that account can use it (`get`), and deactivating it
+     * deletes the grant (`deleteSlackUserGrants`).
      */
     async put(personId: string, source: string, slackUserId: string, grant: Grant): Promise<void> {
       if (!UUID.test(personId)) throw new RangeError("Not a person id");

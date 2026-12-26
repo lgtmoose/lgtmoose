@@ -131,7 +131,7 @@ export class NotConnectedError extends Error {
  * Custom MCP sources, each read with the asker's own grant, looked up at every call (NIC-1871).
  * There is no shared credential: for a person who hasn't connected a source, listing its tools and
  * calling one throw `NotConnectedError` before anything reaches the server. A grant is never sent for
- * anyone but its own person. Results are labelled for the asker alone (`askerOnly`).
+ * anyone but its own person, asking from the Slack account that connected it. Results are labelled for the asker alone (`askerOnly`).
  *
  * Refreshing is the lookup's job (`freshGrants`): a grant it can't refresh comes back missing, so
  * the person counts as not connected. So does one whose access token the source answered with 401
@@ -150,7 +150,8 @@ export function personalSources(
     return createMcpSource({
       name: config.name,
       connect: async (principal) => {
-        const grant = await grants.get(principal.personId, config.name);
+        const stored = () => grants.get(principal.personId, config.name, principal.chat.userId);
+        const grant = await stored();
         if (grant === undefined) throw new NotConnectedError(config.name);
         // A 401, when connecting or on any request after, means the source refused this sign-in.
         const refused = async (error: unknown): Promise<never> => {
@@ -158,9 +159,7 @@ export function personalSources(
           grants.refused?.(principal.personId, config.name, grant.accessToken);
           // Refreshed or connected again since: only this call's token is out of date. When that
           // can't be read, the 401 stands.
-          const held = await grants
-            .get(principal.personId, config.name)
-            .catch((): undefined => undefined);
+          const held = await stored().catch((): undefined => undefined);
           if (held !== undefined && held.accessToken !== grant.accessToken) throw error;
           console.warn(
             "coworker: a custom source refused a person's sign-in; they must connect again",

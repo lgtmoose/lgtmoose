@@ -1361,11 +1361,13 @@ describe("createChatHandler", () => {
         "*acme*: not connected. I can't read it for you until you connect it.",
       ]);
       expect(lines.map((line) => line.button)).toEqual(["Connect", "Connect"]);
-      // Grants are read one person and one source at a time, by the opener's person id.
+      // Grants are read one person and one source at a time, by the opener's person id and account.
       const reads = statements.filter((text) => text.includes("from coworker_source_grants"));
       expect(reads).toHaveLength(2);
       expect(
-        reads.every((text) => text.includes("where person_id = $1::uuid and source = $2")),
+        reads.every((text) =>
+          text.includes("where person_id = $1::uuid and source = $2 and slack_user_id = $3"),
+        ),
       ).toBe(true);
     });
 

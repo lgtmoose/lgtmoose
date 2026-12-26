@@ -1,5 +1,6 @@
 import { setTimeout } from "node:timers/promises";
 
+import type { Principal } from "../contracts/index.js";
 import type { SourceClientStore } from "./clients.js";
 import {
   hasLapsed,
@@ -75,17 +76,18 @@ export function freshGrants(deps: FreshGrantDeps): GrantLookup {
     { readonly token: string; readonly until: number; readonly error: unknown }
   >();
   return {
-    async get(personId, source) {
-      const grant = await deps.grants.get(personId, source);
+    async get(personId, source, slackUserId) {
+      const grant = await deps.grants.get(personId, source, slackUserId);
       if (grant === undefined || hasLapsed(grant, deps.now())) return undefined;
       if (!needsRefresh(grant, deps.now())) return grant;
-      const key = `${personId}\n${source}`;
+      // By account too: another one under the same person entry has its own grant (NIC-2534).
+      const key = `${personId}\n${source}\n${slackUserId}`;
       const started = running.get(key);
       if (started !== undefined) return started;
       const failure = failed.get(key);
       const token = digest(grant.accessToken);
       if (failure?.token === token && deps.now().getTime() < failure.until) throw failure.error;
-      const refreshing = refreshed(deps, personId, source, grant, (error) => {
+      const refreshing = refreshed(deps, personId, source, slackUserId, grant, (error) => {
         failed.set(key, { token, until: deps.now().getTime() + REFRESH_RETRY_MS, error });
       }).finally(() => {
         running.delete(key);
@@ -100,6 +102,7 @@ async function refreshed(
   deps: FreshGrantDeps,
   personId: string,
   source: string,
+  slackUserId: string,
   grant: Grant,
   onSlowFailure: (error: unknown) => void,
 ): Promise<Grant | undefined> {
@@ -114,9 +117,9 @@ async function refreshed(
   for (;;) {
     claim = await deps.grants.claimRefresh(personId, source, grant, REFRESH_CLAIM_SECONDS);
     if (claim !== undefined) break;
-    const current = await deps.grants.get(personId, source);
+    const current = await deps.grants.get(personId, source, slackUserId);
     if (current === undefined || !sameGrant(current, grant)) {
-      return usableReplacement(deps, personId, source, grant);
+      return usableReplacement(deps, personId, source, slackUserId, grant);
     }
     if (deps.now().getTime() - asked >= REFRESH_WAIT_MS) {
       const error = new Error("another worker is still refreshing this grant");
@@ -136,7 +139,7 @@ async function refreshed(
     await release();
     if (error instanceof SourceClientError) await markRefused(deps, source, server, client);
     // It may have been connected again meanwhile.
-    const current = await usableReplacement(deps, personId, source, grant);
+    const current = await usableReplacement(deps, personId, source, slackUserId, grant);
     if (current === undefined) {
       if (!(error instanceof SourceAuthError)) throw error;
       console.warn("coworker: a source refused to refresh a grant; its person must connect again", {
@@ -155,7 +158,7 @@ async function refreshed(
   }
   if (stored) return fresh;
   // Deleted or replaced while this refresh ran: use only what is stored now.
-  return usableReplacement(deps, personId, source, grant);
+  return usableReplacement(deps, personId, source, slackUserId, grant);
 }
 
 /** Ends this worker's claim. Never throws: one that can't be ended runs out by itself. */
@@ -205,9 +208,10 @@ async function usableReplacement(
   deps: FreshGrantDeps,
   personId: string,
   source: string,
+  slackUserId: string,
   grant: Grant,
 ): Promise<Grant | undefined> {
-  const current = await deps.grants.get(personId, source);
+  const current = await deps.grants.get(personId, source, slackUserId);
   return current !== undefined &&
     !sameGrant(current, grant) &&
     !needsRefresh(current, deps.now()) &&
@@ -217,7 +221,7 @@ async function usableReplacement(
 }
 
 /**
- * The named sources this person can't read now: no grant, one the source refused to refresh, or
+ * The named sources the asker can't read now: no grant of their account's, one the source refused to refresh, or
  * one expired with no refresh token (`freshGrants`). Read one source at a time, in the given order.
  *
  * A source whose grant can't be read now (its token endpoint or the database fails) isn't named:
@@ -225,14 +229,14 @@ async function usableReplacement(
  */
 export async function unconnectedSources(
   grants: GrantLookup,
-  personId: string,
+  { personId, chat }: Principal,
   sources: readonly string[],
 ): Promise<string[]> {
   const missing: string[] = [];
   for (const source of sources) {
     let grant: Grant | undefined;
     try {
-      grant = await grants.get(personId, source);
+      grant = await grants.get(personId, source, chat.userId);
     } catch (error) {
       // The error's kind only: its message could quote the source's answer (NIC-1678).
       console.warn("coworker: couldn't read a grant to check it", {

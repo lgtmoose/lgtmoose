@@ -1,4 +1,4 @@
-import type { TurnJob } from "../contracts/index.js";
+import type { Principal, TurnJob } from "../contracts/index.js";
 import type pg from "pg";
 
 import type { AudienceSource } from "../audience/index.js";
@@ -428,10 +428,10 @@ export function composeWorker(
     ...(grants === undefined
       ? {}
       : {
-          unconnected: (personId: string) =>
+          unconnected: (principal: Principal) =>
             unconnectedSources(
               grants,
-              personId,
+              principal,
               settings.personalSources
                 .map((source) => source.name)
                 .filter((name) =>

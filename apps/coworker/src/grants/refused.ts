@@ -23,8 +23,8 @@ export const MAX_REFUSED = 1_000;
 export function refusableGrants(inner: GrantLookup, max = MAX_REFUSED): RefusableGrantLookup {
   const refused = new Map<string, string>();
   return {
-    async get(personId, source) {
-      const grant = await inner.get(personId, source);
+    async get(personId, source, slackUserId) {
+      const grant = await inner.get(personId, source, slackUserId);
       const key = keyOf(personId, source);
       const mark = refused.get(key);
       if (grant === undefined || mark === undefined) return grant;

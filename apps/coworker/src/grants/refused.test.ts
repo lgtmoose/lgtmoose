@@ -15,9 +15,9 @@ describe("refusableGrants (NIC-1881)", () => {
     ]);
     const grants = refusableGrants(lookupOf(held));
     grants.refused("p-ana", "crm", "at-1");
-    await expect(grants.get("p-ana", "crm")).resolves.toBeUndefined();
+    await expect(grants.get("p-ana", "crm", "U-ana")).resolves.toBeUndefined();
     // Another source's grant is untouched, even with the same token.
-    await expect(grants.get("p-ana", "wiki")).resolves.toEqual({ accessToken: "at-1" });
+    await expect(grants.get("p-ana", "wiki", "U-ana")).resolves.toEqual({ accessToken: "at-1" });
   });
 
   it("uses a new access token, and forgets the refusal", async () => {
@@ -25,10 +25,10 @@ describe("refusableGrants (NIC-1881)", () => {
     const grants = refusableGrants(lookupOf(held));
     grants.refused("p-ana", "crm", "at-1");
     held.set("p-ana/crm", { accessToken: "at-2" });
-    await expect(grants.get("p-ana", "crm")).resolves.toEqual({ accessToken: "at-2" });
+    await expect(grants.get("p-ana", "crm", "U-ana")).resolves.toEqual({ accessToken: "at-2" });
     // The old token stored again, as by another worker's stale write, is used again too.
     held.set("p-ana/crm", { accessToken: "at-1" });
-    await expect(grants.get("p-ana", "crm")).resolves.toEqual({ accessToken: "at-1" });
+    await expect(grants.get("p-ana", "crm", "U-ana")).resolves.toEqual({ accessToken: "at-1" });
   });
 
   it("remembers at most `max` refusals, forgetting the oldest first", async () => {
@@ -41,8 +41,8 @@ describe("refusableGrants (NIC-1881)", () => {
     grants.refused("p-ana", "crm", "at-a");
     grants.refused("p-ben", "crm", "at-b");
     grants.refused("p-cy", "crm", "at-c");
-    await expect(grants.get("p-ana", "crm")).resolves.toEqual({ accessToken: "at-a" });
-    await expect(grants.get("p-ben", "crm")).resolves.toBeUndefined();
-    await expect(grants.get("p-cy", "crm")).resolves.toBeUndefined();
+    await expect(grants.get("p-ana", "crm", "U-ana")).resolves.toEqual({ accessToken: "at-a" });
+    await expect(grants.get("p-ben", "crm", "U-ben")).resolves.toBeUndefined();
+    await expect(grants.get("p-cy", "crm", "U-cy")).resolves.toBeUndefined();
   });
 });

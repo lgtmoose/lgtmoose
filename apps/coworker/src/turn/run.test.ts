@@ -1805,7 +1805,7 @@ describe("runChatTurn", () => {
         job,
         deps({
           model: port,
-          unconnected: async (personId) => {
+          unconnected: async ({ personId }) => {
             asked.push(personId);
             return ["crm", "billing"];
           },
