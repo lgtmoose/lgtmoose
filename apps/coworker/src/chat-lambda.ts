@@ -824,12 +824,14 @@ async function connectSettings(
   const grants = createGrantStore(pool, grantKey, settings.customSources);
   const clients = createSourceClientStore(pool, grantKey);
   const people = createPersonStore(pool);
-  const call = createSlackCall({
-    token: settings.botToken,
-    timeoutMs: CONNECT_SLACK_TIMEOUT_MS,
-    ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),
-  });
-  const users = createSlackUsers(call, { maxAgeMs: 60_000 });
+  const users = createSlackUsers(
+    createSlackCall({
+      token: settings.botToken,
+      timeoutMs: CONNECT_SLACK_TIMEOUT_MS,
+      ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),
+    }),
+    { maxAgeMs: 60_000 },
+  );
   const person = (userId: string) =>
     connectingPerson(users, (email) => people.personByEmail(email), settings.botUserId, userId);
   // Asks the source to revoke a deleted grant. Best effort: the grant is already gone, so a source
@@ -873,9 +875,15 @@ async function connectSettings(
       finish: (source, code, verifier, redirectUri, now) =>
         finishSignIn(source, code, verifier, redirectUri, now, deps.fetch),
       // Reads Slack anew: `users` may hold the answer from before the deactivation.
+      // A page isn't held to Slack's three seconds, so this may take longer than a command's.
       async endIfDeactivated(userId) {
+        const patient = createSlackCall({
+          token: settings.botToken,
+          timeoutMs: NAME_TIMEOUT_MS,
+          ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),
+        });
         try {
-          const user = await createSlackUsers(call, { maxAgeMs: 0 }).get(userId);
+          const user = await createSlackUsers(patient, { maxAgeMs: 0 }).get(userId);
           if (user?.deleted !== true) return false;
         } catch (error) {
           console.warn(
