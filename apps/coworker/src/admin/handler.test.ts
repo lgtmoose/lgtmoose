@@ -276,6 +276,31 @@ describe("handleAdmin", () => {
     expect(cookies[name]).toContain(".");
   });
 
+  it("gives a sign-in ten minutes, and the session it starts twelve hours (NIC-2553)", async () => {
+    const minutes = (count: number) => new Date(NOW.getTime() + count * 60_000);
+    const started = await handleAdmin(request("GET", ADMIN_ROUTES.signIn), deps());
+    const state = new URL(started.headers.location!).searchParams.get("state")!;
+    const name = signInCookieName(state);
+    expect(setCookies(started)[name]).toContain("Max-Age=600;");
+    const back = (at: Date) =>
+      handleAdmin(
+        request(
+          "GET",
+          ADMIN_ROUTES.callback,
+          { [name]: cookieValue(started, name) },
+          `code=the-code&state=${state}`,
+        ),
+        deps({ now: () => at }),
+      );
+    expect(setCookies(await back(minutes(10)))[SESSION_COOKIE]).toBeUndefined();
+    const signedIn = await back(minutes(9));
+    const cookies = { [SESSION_COOKIE]: cookieValue(signedIn, SESSION_COOKIE) };
+    const page = (at: Date) =>
+      handleAdmin(request("GET", ADMIN_ROUTES.page, cookies), deps({ now: () => at }));
+    expect((await page(minutes(9 + 12 * 60 - 1))).status).toBe(200);
+    expect((await page(minutes(9 + 12 * 60))).status).toBe(302);
+  });
+
   it("signs an admin in and shows them the page", async () => {
     const admin = deps();
     const { name, cookies, state, nonce } = await startSignIn(admin);

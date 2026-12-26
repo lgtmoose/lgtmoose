@@ -4,11 +4,11 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import type { PendingAction, Principal } from "../contracts/index.js";
 import { runMigrations } from "../queue/index.js";
-import { dropTestDatabase } from "../testing/database.js";
+import { dropTestDatabase, interruptedPool } from "../testing/database.js";
 import type { McpConnection } from "../gateway/index.js";
 import { createActionDecisions } from "./decide.js";
 import { runApprovedActions, type ApprovedActionsDeps } from "./drain.js";
-import { CLAIM_TIMEOUT_MS, createActionRuns, type ActionOutcome } from "./runs.js";
+import { CLAIM_LOCK, CLAIM_TIMEOUT_MS, createActionRuns, type ActionOutcome } from "./runs.js";
 import { createPendingActionStore } from "./store.js";
 import { summarizeCall } from "./summary.js";
 
@@ -224,6 +224,21 @@ describe.skipIf(adminUrl === undefined)("running approved actions on Postgres (N
     // The second waits, unclaimed, until then.
     expect(await runs.waiting()).toBe(true);
     expect((await runs.claim(at(7)))?.id).toBe(second.id);
+  });
+
+  it("lets no other runner claim until its own claim is stored (NIC-2553)", async () => {
+    const action = await held("Fix login", "approved");
+    const free: boolean[] = [];
+    const watched = interruptedPool(pool, async (statement) => {
+      if (!statement.includes("set claimed_at") && statement !== "commit") return;
+      const { rows } = await pool.query<{ free: boolean }>(
+        "select pg_try_advisory_xact_lock($1) as free",
+        [CLAIM_LOCK],
+      );
+      free.push(rows[0]?.free ?? true);
+    });
+    expect((await createActionRuns(watched).claim(at(5)))?.id).toBe(action.id);
+    expect(free).toEqual([false, false]);
   });
 
   it("says whether an approved action waits unclaimed (NIC-1907)", async () => {

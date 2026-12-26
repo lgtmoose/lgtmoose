@@ -3,7 +3,7 @@ import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { runMigrations } from "../queue/index.js";
-import { dropTestDatabase } from "../testing/database.js";
+import { dropTestDatabase, interruptedPool } from "../testing/database.js";
 import {
   createRoutineStore,
   CREATOR_DEACTIVATED_REASON,
@@ -115,6 +115,47 @@ describe.skipIf(adminUrl === undefined)("the routine store on Postgres (NIC-1943
       pausedReason: NO_MORE_RUNS_REASON,
     });
     expect(listed.find((row) => row.id === one.id)?.nextRunAt).toEqual(next);
+  });
+
+  it("gives a due routine to one of two passes at once (NIC-2553)", async () => {
+    const workspaceId = "T-twice";
+    const dueAt = new Date("2018-01-08T09:00:00.000Z");
+    const added = await createRoutineStore(pool).add({ ...routine, workspaceId, nextRunAt: dueAt });
+    if (!added.ok) throw new Error("not added");
+    const next = new Date("2030-01-07T09:00:00.000Z");
+    const ids = (due: readonly { readonly id: number }[]) => due.map(({ id }) => id);
+    let other: number[] | undefined;
+    // The other pass looks once this one has read the routine, before it moves the next run.
+    const interrupted = interruptedPool(pool, async (statement) => {
+      if (!statement.includes("set next_run_at") || other !== undefined) return;
+      other = ids(await createRoutineStore(pool).claimDue(dueAt, 10, () => next));
+    });
+    expect(ids(await createRoutineStore(interrupted).claimDue(dueAt, 10, () => next))).toEqual([
+      added.id,
+    ]);
+    expect(other).toEqual([]);
+  });
+
+  it("keeps a routine's webhook as it was when changing it fails part-way (NIC-2553)", async () => {
+    const workspaceId = "T-part";
+    const store = createRoutineStore(pool);
+    const added = await store.add({ ...routine, workspaceId });
+    if (!added.ok) throw new Error("not added");
+    const sealed = Buffer.from("first");
+    await store.setWebhook("slack", workspaceId, added.id, sealed);
+    const failing = interruptedPool(pool, async (statement) => {
+      if (statement.startsWith("delete")) throw new Error("connection lost");
+    });
+    await expect(
+      createRoutineStore(failing).setWebhook(
+        "slack",
+        workspaceId,
+        added.id,
+        Buffer.from("second"),
+        true,
+      ),
+    ).rejects.toThrow("connection lost");
+    expect(await store.webhook(added.id)).toEqual({ sealed, readsBody: false });
   });
 
   it("pauses a routine once, keeping its first reason, so a claim skips it (NIC-1962)", async () => {

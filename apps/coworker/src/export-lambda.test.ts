@@ -342,6 +342,12 @@ describe("a person's export and forget (NIC-1698)", () => {
     expect(texts[0]).toBe("begin");
     expect(texts.at(-1)).toBe("commit");
     expect(texts).toContain("delete from coworker_people");
+    // A restore of an older database is told from these lines whom to forget again (NIC-2553).
+    const logged = expect.objectContaining({ by: "U0ADMIN", subject: "U0ANA" }) as unknown;
+    expect(vi.mocked(console.warn).mock.calls).toEqual([
+      ["coworker: forgetting a person for an admin", logged],
+      ["coworker: an admin forgot a person", logged],
+    ]);
     expect(calls.at(-1)).toEqual({
       method: "chat.postMessage",
       body: {

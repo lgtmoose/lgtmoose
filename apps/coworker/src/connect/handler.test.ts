@@ -150,6 +150,47 @@ describe("handleConnect", () => {
     expect(opened.headers["referrer-policy"]).toBe("no-referrer");
   });
 
+  it("gives the link, Slack's step and the source's step ten minutes each (NIC-2553)", async () => {
+    const { deps: base, stored } = deps();
+    let minute = 0;
+    const connect = { ...base, now: () => new Date(NOW.getTime() + minute * 60_000) };
+    const link = linkQuery();
+    const cookieOf = (response: AdminResponse) => {
+      const state = new URL(response.headers.location!).searchParams.get("state")!;
+      const name = connectCookieName(state);
+      const set = response.cookies.find((cookie) => cookie.startsWith(`${name}=`))!;
+      expect(set).toContain("Max-Age=600;");
+      return { state, cookies: { [name]: cookieValue(response, name)! } };
+    };
+
+    minute = 10;
+    expect((await handleConnect(request(CONNECT_ROUTES.start, link), connect)).status).not.toBe(
+      302,
+    );
+    minute = 9;
+    const slack = cookieOf(await handleConnect(request(CONNECT_ROUTES.start, link), connect));
+    const fromSlack = request(
+      CONNECT_ROUTES.slack,
+      `state=${slack.state}&code=slack-code`,
+      slack.cookies,
+    );
+    minute = 19;
+    expect((await handleConnect(fromSlack, connect)).status).not.toBe(302);
+    minute = 18;
+    const source = cookieOf(await handleConnect(fromSlack, connect));
+    const fromSource = request(
+      CONNECT_ROUTES.callback,
+      `state=${source.state}&code=source-code`,
+      source.cookies,
+    );
+    minute = 28;
+    await handleConnect(fromSource, connect);
+    expect(stored).toEqual([]);
+    minute = 27;
+    await handleConnect(fromSource, connect);
+    expect(stored).toHaveLength(1);
+  });
+
   it("refuses a link that was changed, expired, or signed with another key", async () => {
     const { deps: connect } = deps();
     const good = new URLSearchParams(linkQuery()).get("link")!;
