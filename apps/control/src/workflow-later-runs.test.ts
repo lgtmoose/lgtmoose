@@ -729,6 +729,27 @@ describe("later runs", { timeout: 30_000 }, () => {
       expect(again.writes[0]).toContain("The bound stops one short");
     });
 
+    it("says in the summary and the check run that it reviewed no code (NIC-2559)", async () => {
+      const h = harness({ commentIds: true });
+      await review(h, 1, [finding()]);
+      withExplain(h, "explain");
+
+      const { manifest } = await explainedRun(h, 2, { text: "It stops early.", line: 3 });
+
+      // It compared the reviewed commit with itself, and isn't a claims-only run.
+      expect(manifest.fromSha).toBe(headSha);
+      expect(manifest.reviewedBefore).toBeUndefined();
+      const written = [
+        String(shadowRecords(h.objects, "summary-comment").at(-1)?.body),
+        String(shadowRecords(h.objects, "check-run").at(-1)?.summary),
+      ];
+      for (const text of written) {
+        expect(text).toContain("· decided again on a commit reviewed before, no code reviewed");
+        expect(text).not.toContain("the changes since");
+        expect(text).not.toContain("0 files changed");
+      }
+    });
+
     describe("a review that took over a run for explain (NIC-1204)", () => {
       const running: HeadChecks = {
         runs: [{ name: "build", status: "in_progress", conclusion: undefined }],

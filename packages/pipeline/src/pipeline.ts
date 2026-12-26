@@ -527,13 +527,23 @@ function prWalkthrough(
 
 /**
  * What a run covered, for the summary and the review body (NIC-1639): no code on a claims-only
- * recheck, else the prepared kind, with the commit an incremental review compared with.
+ * recheck, or on a run that compared the reviewed commit with itself and planned no files, such
+ * as one for a reply or an `explain` (NIC-2559); else the prepared kind, with the commit an
+ * incremental review compared with.
  */
 function runCoverage(
-  prepared: Pick<PreparedReview, "kind" | "prFiles" | "jobs">,
+  prepared: Pick<PreparedReview, "kind" | "prFiles" | "jobs" | "plan" | "pr">,
   options: Pick<FinishOptions, "reviewedBefore" | "since">,
 ): SummaryCoverage {
-  if (options.reviewedBefore !== undefined) return { kind: "recheck" };
+  const prFiles = prepared.prFiles === undefined ? {} : { prFiles: prepared.prFiles.length };
+  if (
+    options.reviewedBefore !== undefined ||
+    (prepared.kind === "incremental" &&
+      options.since === prepared.pr.headSha &&
+      prepared.plan.files.length === 0)
+  ) {
+    return { kind: "recheck", ...prFiles };
+  }
   if (prepared.kind === "full") return { kind: "full" };
   // The related code its prompts had (NIC-1657).
   const relatedFunctions = prepared.jobs.reduce(
@@ -543,7 +553,7 @@ function runCoverage(
   return {
     kind: "incremental",
     ...(options.since === undefined ? {} : { since: options.since }),
-    ...(prepared.prFiles === undefined ? {} : { prFiles: prepared.prFiles.length }),
+    ...prFiles,
     ...(relatedFunctions === 0 ? {} : { relatedFunctions }),
   };
 }
