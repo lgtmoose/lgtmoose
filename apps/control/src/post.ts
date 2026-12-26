@@ -2797,7 +2797,7 @@ async function postRun(
     // One that finishes a first or full review counts as that review once it's complete (NIC-2568).
     const fullRun =
       manifest.reviewedBefore === undefined &&
-      (prepared.kind === "full" || manifest.restOf?.root !== undefined);
+      (prepared.kind === "full" || manifest.restOf !== undefined);
     const needsFull = fullReviewRequired({
       changedLines: prepared.pr.changedLines,
       largeLines,
@@ -3405,9 +3405,9 @@ async function postRun(
       // A skipped decision is recorded as `skipped`, which they never show as one.
       decision: { outcome, counts: decidedCounts, holds },
       ...(sameCounts ? { others: report.others } : {}),
-      // Without them no later run finishes this one, when the review it stood on no longer counts.
-      ...(kept === undefined || earlierGone ? {} : { kept }),
-      ...(restOf?.root === undefined || earlierGone ? {} : { restOf: restOf.root }),
+      ...(kept === undefined ? {} : { kept }),
+      // Without it no later run finishes this one, when the review it stood on no longer counts.
+      ...(restOf === undefined || earlierGone ? {} : { restOf: restOf.root }),
     });
   /**
    * Records the run's findings once its review is out (or skipped as quiet): outdated first (a

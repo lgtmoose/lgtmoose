@@ -20,17 +20,15 @@ import type { ControlDeps, NewestReview, RunRecord } from "./ports.js";
 /** The review a run finishes, as its manifest keeps it for the post step (`stillFinishes`). */
 export interface RestOf {
   runId: string;
-  /**
-   * The first or full review its chain started from: with one, the run counts as a full review once
-   * it's complete. Left out when the chain started from another kind, which may have counted
-   * reviews of earlier commits.
-   */
-  root?: string;
+  /** The first or full review its chain started from: once it's complete, the run counts as it. */
+  root: string;
 }
 
 /** An incomplete review that may be finished, and what it read. */
 export interface Unfinished {
   review: NewestReview;
+  /** `RestOf.root`. */
+  root: string;
   files: ReviewedBlob[];
 }
 
@@ -41,7 +39,8 @@ export interface StartOver {
 
 /**
  * The first or full review a run that finishes `review` stands on. A chain that starts from any
- * other kind, or from one a spend cap kept from trying the whole pull request, has none.
+ * other kind has none: that one counted reviews of earlier commits, by the rules of their time.
+ * Nor does one that starts from a review a spend cap kept from trying the whole pull request.
  */
 export function rootOf(review: NewestReview): string | undefined {
   if (review.restOf !== undefined) return review.restOf;
@@ -52,9 +51,12 @@ export function rootOf(review: NewestReview): string | undefined {
 /**
  * The PR's newest review, when a run at `pr`'s head may finish it. It must be of this very head,
  * with no run for another head since: findings on the files it read may have been closed there.
+ * No finding of an earlier commit may be waiting on whether this one fixed it, since a run that
+ * reads only what's left doesn't check those again. One of this commit isn't: nothing changed
+ * since it was raised.
  */
 export async function unfinishedReview(
-  deps: Pick<ControlDeps, "runs" | "shadow" | "log">,
+  deps: Pick<ControlDeps, "runs" | "findings" | "shadow" | "log">,
   run: Pick<RunRecord, "runId" | "pullRequestId">,
   pr: Pick<PullRequest, "headSha" | "baseRef">,
 ): Promise<Unfinished | StartOver> {
@@ -70,10 +72,26 @@ export async function unfinishedReview(
     if (review.shadow !== (deps.shadow === true)) {
       return { because: "shadow mode was turned on or off since" };
     }
+    const root = rootOf(review);
+    if (root === undefined) {
+      return {
+        because: review.capped
+          ? "a spend cap stopped the last review of this commit"
+          : "the last review of this commit wasn't a first or full review",
+      };
+    }
+    const waiting = (await deps.findings.trackedFindings(run.pullRequestId)).some(
+      (finding) =>
+        finding.severity !== "nit" &&
+        finding.raisedAtSha !== pr.headSha &&
+        // A live run retires these before it decides, as the recheck knows.
+        (deps.shadow === true || finding.unpostedShadow !== true),
+    );
+    if (waiting) return { because: "a finding of an earlier commit may be fixed since" };
     if (review.baseRef !== pr.baseRef) return { because: "the base branch is another one" };
     const files = (await deps.runs.filesOf?.(review.runId)) ?? [];
     if (files.length === 0) return { because: "the last review of this commit read no file" };
-    return { review, files: files.map((file) => ({ ...file, reviewedAt: review.headSha })) };
+    return { review, root, files: files.map((file) => ({ ...file, reviewedAt: review.headSha })) };
   } catch (error) {
     return unread(deps, run, error);
   }

@@ -124,13 +124,7 @@ import { firstSharedFor } from "./env.js";
 import type { ControlDeps, FindingRecord, RunRecord } from "./ports.js";
 import { sameDiff } from "./base-change.js";
 import { earlierFullReview, gateReviewDone } from "./full-before-approval.js";
-import {
-  restDiffers,
-  rootOf,
-  unfinishedReview,
-  type RestOf,
-  type StartOver,
-} from "./rest-of-review.js";
+import { restDiffers, unfinishedReview, type RestOf, type StartOver } from "./rest-of-review.js";
 import { endCheckRun, noteSameDiff, startCheckRun } from "./check-run-lifecycle.js";
 import { inline } from "@lgtmoose/summary";
 import { JUDGE_REPLY_MARKER, type PendingReply } from "./replies.js";
@@ -3204,7 +3198,6 @@ async function prepareRun(
       });
     }
 
-    const root = rest === undefined ? undefined : rootOf(rest.review);
     const said =
       finishes && startOver !== undefined
         ? [
@@ -3225,9 +3218,7 @@ async function prepareRun(
       ...(job.fullForApproval === true ? { fullForApproval: true } : {}),
       ...(diffChanged ? { diffChanged: true } : {}),
       ...(fullReviewOf === undefined ? {} : { fullReviewOf }),
-      ...(rest === undefined
-        ? {}
-        : { restOf: { runId: rest.review.runId, ...(root === undefined ? {} : { root }) } }),
+      ...(rest === undefined ? {} : { restOf: { runId: rest.review.runId, root: rest.root } }),
       ...(liftPr ? { liftPrCaps: true } : {}),
       ...(keptJudges.length === 0
         ? {}

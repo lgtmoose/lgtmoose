@@ -378,8 +378,8 @@ export const reviewRuns = pgTable(
      * For a run that read only the files an incomplete review of its head missed (NIC-2568): the
      * first or full review that chain of runs started from. Once such a run is complete, they read
      * the whole pull request between them, so it counts as a full review. Null for every other run,
-     * when the chain started from an incremental review, and for a run recorded by code from before
-     * it was kept: that one doesn't count as a full review.
+     * for one whose earlier review no longer counted when it posted, and for one recorded by code
+     * from before it was kept: neither counts as a full review.
      */
     restOfRunId: uuid("rest_of_run_id").references((): AnyPgColumn => reviewRuns.id, {
       onDelete: "set null",
