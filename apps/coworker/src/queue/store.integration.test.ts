@@ -449,9 +449,9 @@ describe.skipIf(adminUrl === undefined)("the turn queue on Postgres", () => {
     await queue.enqueue(turn("m1", 1), "Ev1");
     // Its worker crashed.
     expect((await queue.schedule()).started).toHaveLength(1);
-    await age("lease_until", 18);
+    await age("lease_until", 34);
     expect(await queue.unwoken()).toBe(false);
-    await age("lease_until", 21);
+    await age("lease_until", 36);
     expect(await queue.unwoken()).toBe(true);
     // The worker it wakes starts it again.
     expect((await queue.schedule()).started).toHaveLength(1);
@@ -461,13 +461,13 @@ describe.skipIf(adminUrl === undefined)("the turn queue on Postgres", () => {
     await queue.enqueue(turn("m3", 3), "Ev3");
     const { started } = await queue.schedule();
     expect(await queue.fail(started[0]!)).toBe(true);
-    await age("run_after", 18);
+    await age("run_after", 34);
     expect(await queue.unwoken()).toBe(false);
-    await age("run_after", 21);
+    await age("run_after", 36);
     expect(await queue.unwoken()).toBe(true);
     // Another turn runs, whose worker looks for more when it ends.
     await queue.enqueue(turn("m2", 2, { userId: "U-ben", threadId: "m2" }), "Ev2");
-    await age("run_after", 21);
+    await age("run_after", 36);
     expect((await queue.schedule()).started.length).toBeGreaterThan(0);
     expect(await queue.unwoken()).toBe(false);
   });

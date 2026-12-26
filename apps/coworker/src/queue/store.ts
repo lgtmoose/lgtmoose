@@ -90,11 +90,12 @@ function isReadTimeout(error: unknown): error is Error {
 }
 
 /**
- * How long a turn with attempts left waits before its wake-up counts as lost. SQS sends a wake-up
- * again after the worker's visibility timeout, at most 17 minutes (Lambda's 15 and two leases), so
- * a shorter wait would use up the attempts of a turn whose own wake-up still comes (NIC-2248).
+ * How long a turn with attempts left waits before its wake-up counts as lost. SQS delivers a wake-up
+ * 3 times, each a visibility timeout after the last: at most 17 minutes (Lambda's 15 and two
+ * leases), so the third comes at most 34 after the first. A shorter wait would use up the attempts
+ * of a turn whose own wake-up still comes (NIC-2248).
  */
-const RETRY_LOST_AFTER = "20 minutes";
+const RETRY_LOST_AFTER = "35 minutes";
 
 /**
  * The turn queue on Postgres (NIC-1419). The pure rules are `dedupeKeys` and `plan`; this applies
