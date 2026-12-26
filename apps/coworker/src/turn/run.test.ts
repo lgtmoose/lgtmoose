@@ -1801,6 +1801,34 @@ describe("runChatTurn", () => {
     expect(dm).toHaveBeenCalledOnce();
   });
 
+  it("points the asker to a held change instead of asking for the question again (NIC-2567)", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const { p, log } = poster();
+    const refuse: ChatPoster["update"] = async (_channel, _id, _message, kind) => {
+      if (kind === "draft") return;
+      // An update refused for its text, then the notice, in a channel archived meanwhile.
+      const code = refusals.shift() ?? "is_inactive";
+      throw new SlackApiError("chat.update", code);
+    };
+    const refusals = ["msg_too_long"];
+    const error = { code: "held-for-approval", message: "Held.", actionId: "a1" } as const;
+    const holding = { ...gateway(anaOnly), call: async () => ({ ok: false as const, error }) };
+    await runChatTurn(
+      job,
+      deps({
+        poster: { ...p, update: refuse },
+        gateway: holding,
+        model: model([callTool("partake__sales"), say("It waits for your approval.")]),
+      }),
+      live(),
+    );
+    vi.restoreAllMocks();
+    const [sent] = log.filter((entry) => entry.kind === "dm");
+    expect(sent).toMatchObject({ texts: [unpostedNotice("C1", true)] });
+    expect(unpostedNotice("C1", true)).toContain("approve by DM may still be waiting");
+    expect(unpostedNotice("C1", true)).not.toContain("Ask me again");
+  });
+
   it("answers before it records the cost", async () => {
     const order: string[] = [];
     const { p } = poster();
