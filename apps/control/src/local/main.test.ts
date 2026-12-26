@@ -180,8 +180,8 @@ const github = {
     })),
   pullOpen: async () => true,
   statusLabels: async () => ["LGTM"],
-  newestHumanComment: async (_repo: string, number: number) =>
-    number === 3 ? { id: 6, author: "dev", kind: "issue_comment" as const } : undefined,
+  humanComments: async (_repo: string, number: number) =>
+    number === 3 ? [{ id: 6, author: "dev", kind: "issue_comment" as const }] : [],
   syncLabel: fakes.syncLabel,
 } as unknown as Reconcile.InstallationGitHub;
 

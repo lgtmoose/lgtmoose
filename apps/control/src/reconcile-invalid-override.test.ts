@@ -96,8 +96,8 @@ function github(repo: string): Reconcile.InstallationGitHub {
       })),
     pullOpen: async () => true,
     statusLabels: async () => ["LGTM"],
-    newestHumanComment: async (_repo, number) =>
-      number === 3 ? { id: 6, author: "dev", kind: "issue_comment" as const } : undefined,
+    humanComments: async (_repo, number) =>
+      number === 3 ? [{ id: 6, author: "dev", kind: "comment" as const, createdAt: "" }] : [],
     syncLabel: fakes.syncLabel,
   } as Reconcile.InstallationGitHub;
 }

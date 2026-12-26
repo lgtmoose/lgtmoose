@@ -1212,7 +1212,7 @@ describe("the reconciler after a stop (NIC-2521)", () => {
       ],
       pullOpen: async () => true,
       statusLabels: async () => [],
-      newestHumanComment: async () => undefined,
+      humanComments: async () => [],
       syncLabel: async () => ({ ok: true }),
     };
     const { openPullRequests, missedHeads } = await reconcile({

@@ -8,11 +8,22 @@ import {
   learningProposal,
   repeatedTagReply,
   MAX_COMMANDS,
+  mayMention,
   mentions,
   parseCommand,
   parseCommands,
   withoutCodeAndQuotes,
 } from "./commands.js";
+
+describe("mayMention", () => {
+  it("is true of whatever names a handle, and false of talk without one", () => {
+    for (const body of ["@lgtmoose review", "hey @moose[bot], help", "@LGTMoose pause"]) {
+      expect(mentions(body, ["lgtmoose", "moose"]), body).toHaveLength(1);
+      expect(mayMention(body), body).toBe(true);
+    }
+    expect(mayMention("any update? lgtmoose review")).toBe(false);
+  });
+});
 
 describe("mentions", () => {
   it("finds the bot's mentions and the text after each", () => {

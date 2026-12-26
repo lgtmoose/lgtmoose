@@ -334,6 +334,14 @@ export function parseCommands(body: string, handles: string | readonly string[])
 }
 
 /**
+ * Whether a comment may be more than talk: `mentions` finds nothing in a body without an `@`,
+ * whatever the App is called. For the reconciler, which knows neither its slug nor its aliases.
+ */
+export function mayMention(body: string): boolean {
+  return body.includes("@");
+}
+
+/**
  * Whether any mention of `handles` in the body is followed by a whole command
  * (`isWholeCommand`), `override` with its name in a code span included, and an `override` the
  * raw line disagrees with excluded. `verify` counts only as `parseCommands` reads it: alone on

@@ -51,9 +51,10 @@ import { settingsForTarget } from "./trigger.js";
  *   The only one of these that a bot's PR gets when `autoReviewBots` doesn't list the bot: no webhook has it done when a bot marks it ready.
  * - It's a draft: only what someone asked for goes on (NIC-2113): a requested review waiting for
  *   CI, replies and missed comments.
- * - A human comment newer than the comments the PR's record has been through (`commentsThrough`)
- *   is queued as a comment job. While none was handled, that's one written since the PR was
- *   recorded and within the lookback window (`commentsSince`, NIC-2527).
+ * - Human comments newer than the comments the PR's record has been through (`commentsThrough`)
+ *   are queued as comment jobs, oldest first (`queueMissedComments`, NIC-2533). While none was
+ *   handled, those are ones written since the PR was recorded and within the lookback window
+ *   (`commentsSince`, NIC-2527).
  *
  * Of a repository someone turned off (`turnedOff`, NIC-2511) it only records which PRs are drafts,
  * skip-labelled or closed, since the dispatcher drops the webhooks that would say so. It queues
@@ -77,11 +78,13 @@ export interface OpenPull {
   updatedAt: string;
 }
 
-/** The newest human comment on a PR since a time. */
+/** A person's comment on a PR that LGTMoose may have to act on. */
 export interface HumanComment {
   id: number;
   kind: "comment" | "review_comment";
   author: string;
+  /** When it was written, as GitHub says: in whole seconds. */
+  createdAt: string;
 }
 
 /** GitHub for one installation, as the reconciler uses it. `repo` is "owner/name". */
@@ -106,8 +109,11 @@ export interface InstallationGitHub {
    * Optional: without it, no missed base change is looked for.
    */
   mergeBase?(repo: string, baseSha: string, headSha: string): Promise<string | undefined>;
-  /** The newest comment by a person created after `since`, issue or review comment. */
-  newestHumanComment(repo: string, number: number, since: Date): Promise<HumanComment | undefined>;
+  /**
+   * The comments by people created after `since`, issue and review comments, oldest first. Only
+   * those that may mention LGTMoose or reply in a review thread: it does nothing with the rest.
+   */
+  humanComments(repo: string, number: number, since: Date): Promise<HumanComment[]>;
   /** Sets `target` as the PR's one status label. */
   syncLabel(
     repo: string,
@@ -302,6 +308,9 @@ const CLOSED_CHECK_CONCURRENCY = 5;
  * installations: a full review reads the whole PR. The rest are queued by the next reconciles.
  */
 export const MAX_FULL_REVIEWS_QUEUED = 10;
+
+/** The most missed comments one reconcile queues for a PR (`queueMissedComments`). */
+export const MAX_COMMENTS_QUEUED = 20;
 
 /** The most authors whose credentials one reconcile looks up, across installations. */
 export const MAX_CREDENTIAL_LOOKUPS = 25;
@@ -944,27 +953,42 @@ async function reconcilePull(
     );
     counts.pendingReplies += 1;
   }
+  await queueMissedComments(context, pull, record);
+}
+
+/**
+ * Queues the PR's missed comments, oldest first (NIC-2533). Handling one moves `commentsThrough` up
+ * to it, so none may be queued before an older one: a send that fails ends it, and past
+ * `MAX_COMMENTS_QUEUED` the newest wait for the next sweep. Those written in the same second as the
+ * last one queued go with it, since `commentsThrough` can't tell them apart.
+ */
+async function queueMissedComments(
+  context: RepoContext,
+  pull: OpenPull,
+  record: RecordedPull,
+): Promise<void> {
+  const { deps, github, repo, counts } = context;
   const since = commentsSince(deps, pull, record);
-  if (since !== undefined) {
-    const comment = await attempt(context, pull, "missed comment", () =>
-      context.github.newestHumanComment(repo, pull.number, since),
+  if (since === undefined) return;
+  const missed =
+    (await attempt(context, pull, "missed comment", () =>
+      github.humanComments(repo, pull.number, since),
+    )) ?? [];
+  const last = missed[MAX_COMMENTS_QUEUED - 1];
+  for (const [index, comment] of missed.entries()) {
+    if (index >= MAX_COMMENTS_QUEUED && comment.createdAt !== last?.createdAt) break;
+    const deliveryId = reconcileDeliveryId(`${repo.toLowerCase()}#comment:${comment.id}`);
+    await deps.queue.send(
+      {
+        ...jobBase(context, pull),
+        kind: comment.kind,
+        deliveryId,
+        actor: comment.author,
+        commentId: comment.id,
+      },
+      { groupId: reviewJobGroupId({ repo, prNumber: pull.number }), dedupeId: deliveryId },
     );
-    if (comment !== undefined) {
-      await context.deps.queue.send(
-        {
-          ...jobBase(context, pull),
-          kind: comment.kind,
-          deliveryId: reconcileDeliveryId(`${repo.toLowerCase()}#comment:${comment.id}`),
-          actor: comment.author,
-          commentId: comment.id,
-        },
-        {
-          groupId: reviewJobGroupId({ repo, prNumber: pull.number }),
-          dedupeId: reconcileDeliveryId(`${repo.toLowerCase()}#comment:${comment.id}`),
-        },
-      );
-      counts.missedComments += 1;
-    }
+    counts.missedComments += 1;
   }
 }
 
