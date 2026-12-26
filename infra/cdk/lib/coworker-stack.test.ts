@@ -354,6 +354,9 @@ describe("the coworker stack", () => {
     template.hasOutput("SlackAppManifestUrl", Match.anyValue());
     template.hasOutput("SlackInteractionsUrl", Match.anyValue());
     template.hasOutput("SlackCommandsUrl", Match.anyValue());
+    template.hasOutput("TurnDeadLetterQueueUrl", {
+      Value: { Ref: Match.stringLikeRegexp("^TurnDeadLetterQueue") },
+    });
     template.hasResourceProperties("AWS::Lambda::Function", {
       Timeout: 29,
       VpcConfig: Match.objectLike({ SubnetIds: Match.anyValue() }),

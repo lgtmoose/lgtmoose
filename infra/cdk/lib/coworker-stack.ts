@@ -237,7 +237,8 @@ export class CoworkerStack extends Stack {
       deadLetterQueue: { queue: this.deadLetterQueue, maxReceiveCount: MAX_TURN_ATTEMPTS },
     });
     new Alarm(this, "TurnDeadLetterAlarm", {
-      alarmDescription: "Coworker turns failed every attempt and are in the dead-letter queue.",
+      alarmDescription:
+        "Wake-ups of the coworker's turn worker failed every attempt and are in the dead-letter queue, so questions may wait or have failed: read the turn worker's log. The alarm stays on until the queue is empty. Its messages only wake the worker, so once the cause is fixed, purge the queue in the stack's TurnDeadLetterQueueUrl output; no question is lost.",
       metric: this.deadLetterQueue.metricApproximateNumberOfMessagesVisible({
         period: Duration.minutes(5),
       }),
@@ -245,6 +246,12 @@ export class CoworkerStack extends Stack {
       comparisonOperator: ComparisonOperator.GREATER_THAN_THRESHOLD,
       evaluationPeriods: 1,
       treatMissingData: TreatMissingData.NOT_BREACHING,
+    });
+
+    new CfnOutput(this, "TurnDeadLetterQueueUrl", {
+      value: this.deadLetterQueue.queueUrl,
+      description:
+        "The queue behind TurnDeadLetterAlarm. Purge it once the cause is fixed: its messages only wake the worker.",
     });
 
     // Created with a random value; the chat app's credentials replace it when one is connected.
@@ -845,7 +852,7 @@ export class CoworkerStack extends Stack {
     }
     new Alarm(this, "ChatApiServerErrorAlarm", {
       alarmDescription:
-        "The coworker's chat endpoint answered with a 5xx: a Slack event is retried or dropped, or an admin page request failed.",
+        "The coworker's chat endpoint answered with a 5xx: a Slack event is retried or dropped, or a request to the admin page, a connect page or a routine's webhook failed. The chat endpoint's log says why.",
       metric: parts.api.metricServerError({ period: Duration.minutes(5) }),
       threshold: 0,
       comparisonOperator: ComparisonOperator.GREATER_THAN_THRESHOLD,

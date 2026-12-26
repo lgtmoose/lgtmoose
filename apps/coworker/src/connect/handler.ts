@@ -261,10 +261,9 @@ async function afterSlack(request: AdminRequest, deps: ConnectDeps): Promise<Adm
   } catch (error) {
     if (!(error instanceof SourceAuthError)) throw error;
     console.error(`coworker: couldn't start a sign-in to ${target.source}:`, error.message);
-    return page(
-      502,
-      "Couldn't connect",
-      `<p>The coworker couldn't start a sign-in to ${escapeHtml(target.source)}. ${LATER}</p>`,
+    // Not a 5xx, which would raise the chat endpoint's alarm: the source is at fault (NIC-2515).
+    return failed(
+      `The coworker couldn't start a sign-in to ${escapeHtml(target.source)}. ${LATER}`,
       clear,
     );
   }
