@@ -65,6 +65,9 @@ describe("readWorkerSettings", () => {
     expect(settings.system).toBe(SYSTEM_PROMPT);
     // NIC-2266: held writes, and where their card is.
     expect(SYSTEM_PROMPT).toContain("approves it on a card they get by DM");
+    // NIC-2588: a later turn sees only that the change was held, not what became of it.
+    expect(SYSTEM_PROMPT).toContain("tells how it stood then");
+    expect(SYSTEM_PROMPT).toContain("Don't make the same call again unless a later message says");
     // NIC-2423: a follow-up in a thread whose answer went by DM.
     expect(SYSTEM_PROMPT).toContain(
       "only the person who asked for it has it, and you can't see that answer here",
