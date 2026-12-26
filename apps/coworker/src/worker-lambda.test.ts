@@ -169,7 +169,10 @@ describe("createDeployedHandler", () => {
         ssl: { rejectUnauthorized: true },
       }),
     ]);
-    expect(error).toHaveBeenCalledWith("coworker: a wake-up failed", expect.any(Error));
+    expect(error).toHaveBeenCalledWith(
+      "coworker: a wake-up failed",
+      expect.objectContaining({ error: "Error" }),
+    );
     error.mockRestore();
   });
 

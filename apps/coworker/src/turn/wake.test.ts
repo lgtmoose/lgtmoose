@@ -250,7 +250,7 @@ describe("wakeWorker", () => {
     ).resolves.toBe("again");
     expect(error).toHaveBeenCalledWith(
       "coworker: the worker couldn't send a fresh wake-up",
-      expect.any(Error),
+      expect.objectContaining({ error: "Error" }),
     );
     error.mockRestore();
   });
