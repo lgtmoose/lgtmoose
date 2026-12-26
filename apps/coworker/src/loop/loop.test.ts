@@ -248,6 +248,11 @@ describe("runTurn", () => {
       ["linear__get_issue", "sentry__get_issue"],
     ]);
     expect(requests[0]!.tools).toEqual(requests[1]!.tools);
+    expect(requests[0]!.tools[0]).toEqual({
+      name: "linear__get_issue",
+      description: "does linear__get_issue",
+      input_schema: { type: "object" },
+    });
   });
 
   it("leaves out and logs a tool the model API would refuse, and answers with the rest (NIC-2063)", async () => {
@@ -421,6 +426,63 @@ describe("runTurn", () => {
 
     expect(outcome.status).toEqual({ kind: "interrupted" });
     expect(requests).toHaveLength(1);
+  });
+
+  it("calls no tool when it is stopped as the model asks for one (NIC-2552)", async () => {
+    const stop = new AbortController();
+    const { model } = scripted([
+      async () => {
+        stop.abort();
+        return callTools(["a", "linear__get_issue", {}]);
+      },
+    ]);
+    const { gw, calls } = gateway();
+
+    const outcome = await runTurn(turn({ model, gateway: gw, interrupt: stop.signal }));
+
+    expect(outcome.status).toEqual({ kind: "interrupted" });
+    expect(calls).toEqual([]);
+  });
+
+  it("allows as many tool calls as the cap (NIC-2552)", async () => {
+    const { model } = scripted([
+      callTools(["a", "linear__get_issue", {}], ["b", "sentry__get_issue", {}]),
+      say("Done."),
+    ]);
+    const { gw, calls } = gateway();
+
+    const outcome = await runTurn(turn({ model, gateway: gw, caps: { ...CAPS, maxToolCalls: 2 } }));
+
+    expect(outcome.status).toEqual({ kind: "done" });
+    expect(calls).toHaveLength(2);
+  });
+
+  it("counts every kind of token toward the cap, and says which cap it met (NIC-2552)", async () => {
+    const run = async (caps: Partial<TurnCaps>, use: Partial<Anthropic.Usage>) => {
+      const { model } = scripted([
+        message([{ type: "tool_use", id: "a", name: "linear__get_issue", input: {} }], "tool_use", {
+          ...usage(0, 0),
+          ...use,
+        }),
+        say("Done."),
+      ]);
+      return runTurn(turn({ model, gateway: gateway().gw, caps: { ...CAPS, ...caps } }));
+    };
+    for (const kind of [
+      "input_tokens",
+      "output_tokens",
+      "cache_read_input_tokens",
+      "cache_creation_input_tokens",
+    ] as const) {
+      const outcome = await run({ maxTokens: 1000 }, { [kind]: 1100 });
+      expect(outcome.status, kind).toEqual({ kind: "capped", cap: "tokens" });
+      expect(statusNotice(outcome)).toContain("needed more reading than one turn allows");
+    }
+    const dear = await run({ maxCostUsd: 0.001 }, { output_tokens: 1000 });
+    expect(statusNotice(dear)).toContain("would cost more than one turn allows");
+    expect(statusNotice({ status: { kind: "capped", cap: "time" }, held: false })).toContain(
+      "took longer than one turn allows",
+    );
   });
 
   it("refuses a round of calls that would pass the tool-call cap, and runs none of it", async () => {
@@ -660,9 +722,18 @@ describe("runTurn", () => {
       const revoked = () => Object.assign(new Error("invalid x-api-key"), { status: 401 });
       expect((await cutShort("", revoked)).unansweredUsd).toBe(0);
       expect((await cutShort("Sales", busy())).unansweredUsd).toBeGreaterThan(0);
-      expect((await cutShort("", () => new Error("socket hang up"))).unansweredUsd).toBeGreaterThan(
-        0,
+      // At least 1,000 reply tokens at $20 a million, and the input at the dearest input price, $5.
+      const broken = (await cutShort("", () => new Error("socket hang up"))).unansweredUsd;
+      expect(broken).toBeGreaterThan(0.02);
+      const long = await runTurn(
+        turn({
+          model: { send: async () => Promise.reject(new Error("socket hang up")) },
+          gateway: gateway().gw,
+          system: "x".repeat(100_000),
+        }),
       );
+      expect(long.unansweredUsd).toBeGreaterThan(0.52);
+      expect(long.unansweredUsd).toBeLessThan(0.53);
     });
   });
 

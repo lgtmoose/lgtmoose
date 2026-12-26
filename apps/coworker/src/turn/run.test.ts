@@ -820,6 +820,32 @@ describe("runChatTurn", () => {
     expect(log.at(-1)).toEqual({ kind: "dm", to: "U1", texts: ["Done."] });
   });
 
+  it.each([
+    { when: "the answer", breaks: false },
+    { when: "the notice of a turn that broke", breaks: true },
+  ])("waits for a slow preview before it posts $when (NIC-2552)", async ({ breaks }) => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const { p, log } = poster();
+    const update: ChatPoster["update"] = async (channel, id, slackMessage) => {
+      // Only a preview has the Stop button.
+      if (slackMessage.blocks.some((b) => b.type === "actions")) {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+      }
+      await p.update(channel, id, slackMessage);
+    };
+    const writes: ModelPort = {
+      send: async (_request, { onText }) => {
+        onText("Sales were 12.");
+        return breaks ? (undefined as unknown as Anthropic.Message) : say("Sales were 12.");
+      },
+    };
+    await runChatTurn(job, deps({ poster: { ...p, update }, model: writes }), live());
+    vi.restoreAllMocks();
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    const updates = log.filter(({ kind }) => kind === "update");
+    expect(updates.map((u) => "stop" in u && u.stop)).toEqual([true, false]);
+  });
+
   it("runs the model when the first read of who can see the thread never ends (NIC-2451)", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {

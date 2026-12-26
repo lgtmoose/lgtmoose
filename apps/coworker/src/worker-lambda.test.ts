@@ -233,9 +233,15 @@ describe("createDeployedHandler", () => {
 
   it("sends its fresh wake-up to the turn queue's URL (NIC-1676)", async () => {
     const wakes: string[] = [];
+    const asked: string[] = [];
+    const query = async (text: string) => {
+      asked.push(text);
+      return { rows: [], rowCount: 0 };
+    };
+    const client = { query, release: () => {} };
     const wake = deployedWakeDeps(
       {
-        pool: { on: () => {} } as unknown as pg.Pool,
+        pool: { on: () => {}, query, connect: async () => client } as unknown as pg.Pool,
         settings: readWorkerSettings(JSON.stringify(config), secrets["arn:chat"]!, "eu-west-1"),
         functionName: "TurnWorker",
         queueUrl: "https://sqs.test/turns",
@@ -254,7 +260,9 @@ describe("createDeployedHandler", () => {
     // It counts the startable turns before it sends one (NIC-1680).
     expect(wake.startableWork).toBeTypeOf("function");
     // It runs the approved writes on each wake-up (NIC-1899).
-    expect(wake.actions).toBeTypeOf("function");
+    asked.length = 0;
+    await wake.actions?.();
+    expect(asked.join("\n")).toContain("set claimed_at");
   });
 
   it("leaves a stopping worker no time to start anything (NIC-2269)", () => {

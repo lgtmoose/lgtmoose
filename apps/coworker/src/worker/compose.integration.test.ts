@@ -9,6 +9,7 @@ import type { TurnJob } from "../contracts/index.js";
 import { createPersonStore } from "../identity/index.js";
 import type { MetricValue } from "../metrics/index.js";
 import { createChannelPauses, createPauseSwitch } from "../pause/index.js";
+import { createRoutineStore, CREATOR_REFUSED_REASON } from "../routines/index.js";
 import { createSpendBudget, type MessagesClient } from "../model/index.js";
 import { createTurnQueue, runMigrations } from "../queue/index.js";
 import { workingMessage } from "../reply/index.js";
@@ -418,6 +419,126 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     expect(JSON.stringify(posts[0]?.args)).toContain(
       "If there's no complete answer above, ask again.",
     );
+  });
+
+  it("waits for a crashed turn's notice when it starts nothing, and else only at the end (NIC-2552)", async () => {
+    await pool.query("truncate coworker_turn_jobs, coworker_turn_job_keys");
+    const queue = createTurnQueue(pool, settings.queue);
+    const slack = fakeSlack();
+    let posts = 0;
+    const slackCall = (async (method: string, args: Record<string, unknown>) => {
+      if (method === "chat.postMessage") {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        posts += 1;
+      }
+      return slack.call(method, args);
+    }) as SlackCall;
+    const worker = composeWorker(pool, settings, {
+      slackCall,
+      modelClient: fakeModel("Hello Ana"),
+    });
+    const crash = async (id: string) => {
+      await queue.enqueue({ ...job, threadId: id, messageId: id }, `Ev-${id}`);
+      await pool.query(
+        `update coworker_turn_jobs set state = 'running', attempts = $1, lease_until = now()
+         where state = 'queued'`,
+        [settings.queue.maxAttempts],
+      );
+    };
+
+    await crash("750.1");
+    expect((await worker.leases.schedule()).started).toEqual([]);
+    expect(posts).toBe(1);
+
+    await crash("751.1");
+    await queue.enqueue({ ...job, threadId: "752.1", messageId: "752.1" }, "Ev-752.1");
+    expect((await worker.leases.schedule()).started).toHaveLength(1);
+    expect(posts).toBe(1);
+    await worker.settled();
+    expect(posts).toBe(2);
+    await pool.query("truncate coworker_turn_jobs, coworker_turn_job_keys");
+  });
+
+  it("measures a reply and its turn in seconds (NIC-2552)", async () => {
+    await createPersonStore(pool).add({ email: "ana@example.com", name: "Ana" });
+    // The turn starts 3 seconds after its question came, and the model takes 2.
+    let clock = Date.parse(job.receivedAt) + 3000;
+    const model = fakeModel("Hello Ana");
+    const stream = ((...args: Parameters<typeof model.messages.stream>) => {
+      clock += 2000;
+      return model.messages.stream(...args);
+    }) as typeof model.messages.stream;
+    const metrics: Record<string, MetricValue>[] = [];
+    const worker = composeWorker(pool, settings, {
+      slackCall: fakeSlack().call,
+      modelClient: { messages: { stream } },
+      metrics: (written) => metrics.push({ ...written }),
+      now: () => clock,
+    });
+    const asked = { ...job, kind: "turn" as const, threadId: "760.1", messageId: "760.1" };
+    expect(await worker.run(asked, new AbortController().signal, false)).toMatchObject({
+      kind: "answered",
+    });
+    expect(metrics.filter((m) => "ReplySeconds" in m)).toEqual([
+      {
+        ReplySeconds: { value: 5, unit: "Seconds" },
+        TurnSeconds: { value: 2, unit: "Seconds" },
+      },
+    ]);
+  });
+
+  it("pauses a routine whose run is refused (NIC-2552)", async () => {
+    const routines = createRoutineStore(pool);
+    const added = await routines.add({
+      platform: "slack",
+      workspaceId: "T1",
+      channelId: "C1",
+      createdBy: ASKER,
+      schedule: "daily at 09:00",
+      timeZone: "UTC",
+      prompt: "Say hello",
+      nextRunAt: new Date(Date.now() + 86_400_000),
+    });
+    if (!added.ok) throw new Error("not added");
+    const { id } = added;
+    const worker = composeWorker(pool, settings, {
+      slackCall: fakeSlack({ guest: true }).call,
+      modelClient: fakeModel("Hello Ana"),
+    });
+    const routine = { ...job, kind: "routine" as const, routineId: String(id), channelId: "C1" };
+    expect(await worker.run(routine, new AbortController().signal, false)).toEqual({
+      kind: "refused-admission",
+      reason: "guest",
+    });
+    expect((await routines.get("slack", "T1", id))?.pausedReason).toBe(CREATOR_REFUSED_REASON);
+  });
+
+  it("reads a custom source for the asker (NIC-2552)", async () => {
+    const tool = "crm__find";
+    const { turnDeps } = composeWorker(
+      pool,
+      {
+        ...settings,
+        personalSources: [{ name: "crm", url: new URL("https://crm.example.test/mcp") }],
+        allowedTools: [tool],
+        grantKey: Buffer.alloc(32, 1),
+      },
+      { slackCall: fakeSlack().call, modelClient: fakeModel("Hello Ana") },
+    );
+    const token = await turnDeps.runs.issue(
+      {
+        personId: randomUUID(),
+        chat: { platform: "slack", workspaceId: "T1", userId: ASKER },
+      },
+      new Date(Date.now() + 60_000),
+      { channelId: "D1", threadId: "770.1" },
+      randomUUID(),
+    );
+    // Nobody signed in to it, so the call stops there, and nothing is sent to the source.
+    expect(await turnDeps.gateway.call(token, { name: tool, args: {} })).toMatchObject({
+      ok: false,
+      error: { message: expect.stringContaining("/coworker connect crm") },
+    });
   });
 
   it("still names the asker when Slack's limit refuses the second read (NIC-2438)", async () => {
