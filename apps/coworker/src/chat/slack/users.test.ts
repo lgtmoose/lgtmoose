@@ -142,6 +142,29 @@ describe("a large channel (NIC-2062)", () => {
     expect(count("users.list")).toBe(4);
   });
 
+  it("reads a listed account again once its details are too old (NIC-2591)", async () => {
+    let clock = 0;
+    let guest = false;
+    const all = Array.from({ length: 100 }, (_, i) => `W${i}`);
+    const account = (id: string) => ({ ...USERS.U1, id, is_restricted: guest && id === "W1" });
+    const call = (async (method: string, args: Record<string, unknown>) => {
+      if (method === "conversations.info") return { ok: true, channel: { is_private: true } };
+      if (method === "conversations.members") {
+        return { ok: true, members: args.channel === "C1" ? all : ["W0", "W1"] };
+      }
+      if (method === "users.info") return { ok: true, user: account(String(args.user)) };
+      return { ok: true, members: all.map(account) };
+    }) as SlackCall;
+    const users = createSlackUsers(call, { maxAgeMs: 60_000, now: () => clock });
+    const read = slackMembers(call, users, { botUserId: "UBOT" });
+    await read(workspace, "C1");
+    guest = true;
+    clock = 60_001;
+    // Too small a channel to list everyone again.
+    const members = await read(workspace, "C2");
+    expect(members.map((member) => member.kind)).toEqual(["person", "guest"]);
+  });
+
   it("lists again instead of waiting for a listing frozen since an earlier wake-up (NIC-2438)", async () => {
     let clock = 0;
     const ids = Array.from({ length: 100 }, (_, i) => `W${i}`);

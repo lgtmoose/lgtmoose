@@ -560,6 +560,49 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     expect(JSON.stringify(await turnDeps.thread.read(job))).toContain("Ana");
   });
 
+  it("reads a large channel's members from the listing alone (NIC-2591)", async () => {
+    const ids = Array.from({ length: 200 }, (_, i) => `W${i}`);
+    let lookups = 0;
+    const slackCall = (async (method: string, args: Record<string, unknown>) => {
+      if (method === "conversations.members") return { ok: true, members: ids };
+      if (method === "users.list") {
+        return { ok: true, members: ids.map((id) => ({ id, team_id: "T1", profile: {} })) };
+      }
+      if (method !== "users.info") return fakeSlack().call(method, args);
+      lookups += 1;
+      throw new SlackApiError(method, "ratelimited", 30);
+    }) as SlackCall;
+    const { audience } = composeWorker(pool, settings, { slackCall }).turnDeps;
+    const workspace = { platform: "slack" as const, workspaceId: "T1" };
+    await audience.members(workspace, "C1");
+    await audience.personFor({ ...workspace, userId: "W5" });
+    expect(lookups).toBe(0);
+  });
+
+  it("tells a routine's run the time in the routine's zone, not its creator's (NIC-2591)", async () => {
+    const added = await createRoutineStore(pool).add({
+      platform: "slack",
+      workspaceId: "T1",
+      channelId: "C1",
+      createdBy: ASKER,
+      schedule: "daily at 09:00",
+      timeZone: "Asia/Tokyo",
+      prompt: "Say hello",
+      nextRunAt: new Date(Date.now() + 86_400_000),
+    });
+    if (!added.ok) throw new Error("the routine wasn't added");
+    const slackCall = (async (method: string, args: Record<string, unknown>) =>
+      method === "users.info"
+        ? { ok: true, user: { id: args.user, team_id: "T1", tz: "America/New_York" } }
+        : fakeSlack().call(method, args)) as SlackCall;
+    const { turnDeps } = composeWorker(pool, settings, { slackCall });
+    const run: TurnJob = { ...job, kind: "routine", routineId: String(added.id), channelId: "C1" };
+    const text = JSON.stringify(await turnDeps.thread.read(run));
+    expect(text).toContain("Asia/Tokyo");
+    expect(text).not.toContain("America/New_York");
+    await pool.query("delete from coworker_routines where id = $1", [added.id]);
+  });
+
   it("dates a thread's older messages in the asker's time zone (NIC-2540)", async () => {
     const [asked, sent] = ["2026-12-23T14:00Z", "2026-12-22T11:30Z"].map(
       (time) => `${String(Date.parse(time) / 1000)}.000100`,
