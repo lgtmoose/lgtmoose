@@ -49,6 +49,7 @@ import { recordFirst } from "./pull-record.js";
 import { repoConfigAt } from "./repo-config.js";
 import { mergeBaseOf } from "./merge-base.js";
 import { baseInHand, reviewedBaseAt } from "./reviewed-base.js";
+import { ownHolds } from "./skipped-unread.js";
 
 /** How long a recorded reply is left to the run its comment asked for before the reconciler asks again. */
 export const PENDING_REPLY_GRACE_MS = 30 * 60_000;
@@ -389,7 +390,8 @@ export function drizzleReconcileStore(
           .orderBy(reviewRuns.pullRequestId, ...newestRunFirst);
         // `approve_disabled` (`gate.approve: false`) comes with every decision there: it isn't
         // another hold on the approval.
-        const holdsOf = (holds: string[]) => holds.filter((hold) => hold !== "approve_disabled");
+        const holdsOf = (holds: string[]) =>
+          ownHolds(holds).filter((hold) => hold !== "approve_disabled");
         const held = newest.filter(
           (row) =>
             row.status === "succeeded" &&

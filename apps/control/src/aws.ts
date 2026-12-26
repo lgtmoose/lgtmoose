@@ -94,6 +94,7 @@ import { githubBootstrap } from "./bootstrap-github.js";
 import { drizzleBootstrapStore } from "./bootstrap-store.js";
 import { databaseTls } from "./database.js";
 import { decisionStaleAt } from "./decision-stale.js";
+import { SKIPPED_UNREAD, skippedUnreadAt } from "./skipped-unread.js";
 import { LEAVES_CHECK } from "./reviewed-base.js";
 import { retiredSinceFullReview, unpostedShadow } from "./shadow-findings.js";
 import type { ControlEnv, EmbeddingsSettings, TicketSettings } from "./env.js";
@@ -572,6 +573,38 @@ export function drizzleRunStore(
         return (await fullReviewsTried(tx, tenantId, repo, at)).size > 0;
       });
     },
+    async reviewsAt(pullRequestId, headSha) {
+      return withTenant(db, tenantId, async (tx) => {
+        const rows = await tx
+          .select({
+            runId: reviewRuns.id,
+            complete: reviewRuns.complete,
+            holds: reviewRuns.decisionHolds,
+          })
+          .from(reviewRuns)
+          .where(
+            and(
+              eq(reviewRuns.tenantId, tenantId),
+              eq(reviewRuns.pullRequestId, pullRequestId),
+              eq(reviewRuns.headSha, headSha),
+              eq(reviewRuns.status, "succeeded"),
+              // As in `headReview`.
+              sql`coalesce(${reviewRuns.reviewsCode}, true)`,
+            ),
+          )
+          .orderBy(desc(reviewRuns.createdAt));
+        return rows.map(({ runId, complete, holds }) => ({
+          runId,
+          complete: complete === true,
+          ...(holds?.includes(SKIPPED_UNREAD) === true ? { skippedUnread: true as const } : {}),
+        }));
+      });
+    },
+    async skippedUnread(pullRequestId, headSha) {
+      return withTenant(db, tenantId, (tx) =>
+        skippedUnreadAt(tx, tenantId, eq(reviewRuns.pullRequestId, pullRequestId), headSha),
+      );
+    },
     async filesOf(runId) {
       return withTenant(db, tenantId, async (tx) => {
         const rows = await tx
@@ -862,7 +895,10 @@ export function drizzleRunStore(
                   decisionBlocking: result.decision.counts.blocking,
                   decisionShouldFix: result.decision.counts.should_fix,
                   decisionNits: result.decision.counts.nit,
-                  decisionHolds: [...result.decision.holds],
+                  decisionHolds: [
+                    ...result.decision.holds,
+                    ...(result.skippedUnread === true ? [SKIPPED_UNREAD] : []),
+                  ],
                   ...(result.others === undefined ? {} : { decisionOthers: result.others }),
                 }),
             // The database's clock, as the retire events' (NIC-1141): what a full review finished

@@ -796,6 +796,14 @@ describe("handleConversation", () => {
       expect(f.queued[0]?.baseChanged).toBeUndefined();
       expect(f.replies).toEqual([]);
     }
+    // So too for a file its review skipped and the config no longer does (NIC-2604).
+    for (const options of waiting) {
+      const f = fakeDeps(from("author", "@lgtmoose review"), { reviewed: true, ...options });
+      f.deps.store.skippedUnread = async (_repo, _number, headSha) => headSha === HEAD;
+      await handleConversation(f.deps, job());
+      expect(f.queued).toMatchObject([{ requested: "full_review", restOnly: true }]);
+      expect(f.queued[0]?.claimsOnly).toBeUndefined();
+    }
     // Every file read: as before, also when the review is held as incomplete for another reason.
     const read = await ask({ decisionStale: true }, false);
     expect(read.queued).toMatchObject([{ requested: "review", claimsOnly: true }]);
@@ -3645,6 +3653,13 @@ describe("a re-run of our check (NIC-2114)", () => {
     await handleCheckRerun(capped.deps, rerun());
     expect(capped.queued).toMatchObject([{ requested: "review" }]);
     expect(capped.queued[0]?.restOnly).toBeUndefined();
+  });
+
+  it("reads a file the commit's review skipped, also where that review's approval stands", async () => {
+    const f = await setup({ reviewed: true, incomplete: false });
+    f.deps.store.skippedUnread = async () => true;
+    await handleCheckRerun(f.deps, rerun());
+    expect(f.queued).toMatchObject([{ requested: "full_review", restOnly: true }]);
   });
 
   it("refuses who and what the comment would, and still restores the check", async () => {

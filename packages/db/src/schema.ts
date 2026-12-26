@@ -348,7 +348,8 @@ export const reviewRuns = pgTable(
     /**
      * What kept the decision from approving, apart from findings: `incomplete`,
      * `prompt_injection`, `approve_disabled`, `draft` (NIC-2113), `full_review_required` (NIC-1643) or
-     * `human_approval_required` (NIC-1983). Empty when nothing did; null when not kept.
+     * `human_approval_required` (NIC-1983). Empty when nothing did; null when not kept. Beside them,
+     * also on an approval, `skipped_file_unread` (NIC-2604) is a mark for the next `review`, no hold.
      */
     decisionHolds: text("decision_holds").array(),
     /**

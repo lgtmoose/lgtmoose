@@ -23,6 +23,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { recheckReasons, type RecheckEntry } from "./recheck.js";
 import { drizzleFindingStore, drizzleRunStore } from "./aws.js";
 import { drizzleConversationStore } from "./conversation-aws.js";
+import { SKIPPED_UNREAD } from "./skipped-unread.js";
 
 // The migrations create the vector extension (for learnings).
 const client = new PGlite({ extensions: { vector } });
@@ -720,6 +721,53 @@ describe("drizzleRunStore", () => {
     expect(await store.filesOf?.(first.runId)).toEqual(expect.arrayContaining(files));
     expect(await store.filesOf?.(first.runId)).toHaveLength(2);
     expect(await store.filesOf?.(failed.runId)).toEqual([]);
+  });
+
+  it("lists a commit's reviews, and marks a decision that left a skipped file unread (NIC-2604)", async () => {
+    const head = "c".repeat(40);
+    const result = {
+      filesDone: 1,
+      costUsd: undefined,
+      headSha: head,
+      statusLabel: undefined,
+      summaryCommentId: 10,
+    };
+    const counts = { blocking: 0, should_fix: 0, nit: 0 };
+    const first = await start("arn:exec:2604-a", 2604, head);
+    const { pullRequestId } = first;
+    expect(await store.reviewsAt?.(pullRequestId, head)).toEqual([]);
+    expect(await store.skippedUnread?.(pullRequestId, head)).toBe(false);
+    await store.succeedRun(first.runId, {
+      ...result,
+      complete: true,
+      decision: { outcome: "approve", counts, holds: [] },
+    });
+    // One that only decided again is no review, but its decision is the newest.
+    const again = await start("arn:exec:2604-b", 2604, head);
+    await store.setPlan(again.runId, {
+      filesTotal: 0,
+      kind: "incremental",
+      fromSha: undefined,
+      reviewsCode: false,
+    });
+    const decision = { outcome: "comment" as const, counts, holds: ["incomplete" as const] };
+    await store.succeedRun(again.runId, { ...result, decision, skippedUnread: true });
+    expect((await runRow(again.runId))?.decisionHolds).toEqual(["incomplete", SKIPPED_UNREAD]);
+    expect(await store.skippedUnread?.(pullRequestId, head)).toBe(true);
+    expect(await store.reviewsAt?.(pullRequestId, head)).toEqual([
+      { runId: first.runId, complete: true },
+    ]);
+    // Nor one that failed, or was of another commit.
+    await start("arn:exec:2604-c", 2604, head);
+    await store.failRun("arn:exec:2604-c", "States.TaskFailed");
+    await start("arn:exec:2604-d", 2604, "d".repeat(40));
+    const read = await start("arn:exec:2604-e", 2604, head);
+    await store.succeedRun(read.runId, { ...result, decision, skippedUnread: true });
+    expect(await store.reviewsAt?.(pullRequestId, head)).toEqual([
+      { runId: read.runId, complete: false, skippedUnread: true },
+      { runId: first.runId, complete: true },
+    ]);
+    expect(await store.reviewsAt?.(pullRequestId, "d".repeat(40))).toEqual([]);
   });
 
   it("counts a complete run that finished a full review as one, only once it says so (NIC-2568)", async () => {
