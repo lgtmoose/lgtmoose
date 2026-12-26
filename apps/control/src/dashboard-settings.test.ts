@@ -931,3 +931,47 @@ describe("price warnings (NIC-1501)", () => {
     expect((await cloud("GET", "/api/settings")).body.ignored).toEqual([]);
   });
 });
+
+describe("the push wait in Cloud mode (NIC-2493)", () => {
+  it("is left to the deploy file, and a stored one is ignored until it's unset", async () => {
+    const KEY = "reviewDebounceSeconds";
+    const owner = { login: "octocat", source: "session" } as const;
+    const cloud = async (method: string, path: string, value?: number) => {
+      const response = await handleDashboardRequest(
+        { ...deps, multiTenant: true },
+        request(method, path, {
+          headers: { [TOKEN_HEADER]: OWNER },
+          ...(value === undefined ? {} : { body: JSON.stringify({ value }) }),
+        }),
+      );
+      return {
+        status: response.status,
+        body: JSON.parse(response.body) as {
+          error?: string;
+          settings: Listed;
+          ignored: { key: string; reason: string }[];
+        },
+      };
+    };
+    // Stored before Cloud mode refused it. The second is one the schema no longer takes.
+    for (const stored of [5, 9999]) {
+      await deps.settings?.change(KEY, stored, owner, () => undefined);
+      const { status, body } = await cloud("GET", "/api/settings");
+      expect(status).toBe(200);
+      expect(body.settings.map(({ key }) => key)).not.toContain(KEY);
+      expect(body.ignored).toMatchObject([
+        { key: KEY, reason: "the deploy file sets the push wait" },
+      ]);
+      // It doesn't get in the way of another change.
+      expect((await cloud("PUT", "/api/settings/maxExplanations", 4)).status).toBe(200);
+    }
+    const put = await cloud("PUT", `/api/settings/${KEY}`, 30);
+    expect(put.status).toBe(400);
+    expect(put.body.error).toContain("the push wait is set in the deploy config only");
+    expect((await cloud("DELETE", `/api/settings/${KEY}`)).status).toBe(200);
+    expect((await cloud("GET", "/api/settings")).body.ignored).toEqual([]);
+
+    // Outside Cloud mode it's a setting as before.
+    expect((await call(OWNER, "PUT", `/api/settings/${KEY}`, { value: 30 })).status).toBe(200);
+  });
+});

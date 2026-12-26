@@ -239,11 +239,13 @@ function modelsAtDeploy(provider: unknown): boolean {
 }
 
 /**
- * Keys an organization can't set in Cloud mode: `access.*`, for people's own credentials, and
- * `budgets.prices.*`, since every organization's spend counts toward one cap (NIC-2435). A stored
- * price is ignored (`applyRuntimeSettings`), where a stored `access.*` fails the task.
+ * Keys an organization can't set in Cloud mode: `access.*`, for people's own credentials,
+ * `budgets.prices.*`, since every organization's spend counts toward one cap (NIC-2435), and
+ * `reviewDebounceSeconds`, since the dispatcher has one push wait for all of them (NIC-2493). A
+ * stored price or push wait is ignored (`applyRuntimeSettings`), where a stored `access.*` fails
+ * the task.
  */
-const CLOUD_DEPLOY_ONLY = ["access.", "budgets.prices."] as const;
+const CLOUD_DEPLOY_ONLY = ["access.", "budgets.prices.", "reviewDebounceSeconds"] as const;
 
 /**
  * The runtime settings `file` (as `applyRuntimeSettings` takes it) has: `RUNTIME_SETTING_KEYS`,
@@ -285,6 +287,9 @@ export function runtimeSettingRefusal(
   }
   if (options.cloud === true && key.startsWith("budgets.prices.")) {
     return `Cloud mode disallows runtime setting "${key}": prices are set in the deploy config only, since every organization's spend counts toward the deployment's cap.`;
+  }
+  if (options.cloud === true && key === "reviewDebounceSeconds") {
+    return `Cloud mode disallows runtime setting "${key}": the push wait is set in the deploy config only, since it's the same for every organization.`;
   }
   const setting = providerSettingOf(key);
   if (setting === undefined) return undefined;
@@ -366,7 +371,7 @@ export function cloudRuntimeRefusal(
  * The effective runtime config: `file` (the deploy file's values, as the control tasks get them)
  * with each override on top, parsed by `runtimeConfigSchema`. An override for a key `file` has
  * no setting for (`runtimeSettingKeys`: one a later release dropped, a provider the deploy file no
- * longer has, or in Cloud mode a price) is ignored. Invalid: zod's message.
+ * longer has, or in Cloud mode a price or the push wait) is ignored. Invalid: zod's message.
  */
 export function applyRuntimeSettings(
   file: unknown,

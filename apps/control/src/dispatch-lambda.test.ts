@@ -67,4 +67,27 @@ describe("dispatcher handler", () => {
     expect(lines[0]).toContain('"sections":["reviewDebounceSeconds"]');
     expect(lines[0]).not.toContain("not-valid");
   });
+
+  it("waits the deploy file's seconds in Cloud mode, whatever is stored (NIC-2493)", async () => {
+    vi.stubEnv("DATABASE_SECRET_ARN", "arn:secret");
+    vi.stubEnv("DATABASE_NAME", "lgtmoose");
+    vi.stubEnv("STATE_MACHINE_ARN", "arn:sfn");
+    vi.stubEnv("DEAD_LETTER_QUEUE_URL", "https://sqs/dlq");
+    vi.stubEnv("MULTI_TENANT", "true");
+    vi.stubEnv("LGTMOOSE_REVIEW_DEBOUNCE_SECONDS", "90");
+    databasePool.mockResolvedValue({ on: vi.fn() });
+    dispatchBatch.mockClear().mockResolvedValue({ batchItemFailures: [] });
+    const { handler } = await import("./dispatch-lambda.js");
+    const stdout = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+
+    for (const stored of [5, "not-valid"]) {
+      readSettingOverrides.mockResolvedValueOnce({ reviewDebounceSeconds: stored });
+      await handler({ Records: [] });
+    }
+    const lines = stdout.mock.calls.length;
+    stdout.mockRestore();
+
+    expect(dispatchBatch.mock.calls.map(([deps]) => deps.pushDebounceSeconds)).toEqual([90, 90]);
+    expect(lines).toBe(0);
+  });
 });
