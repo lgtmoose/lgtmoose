@@ -315,11 +315,11 @@ export function createGateway(config: GatewayConfig): TurnGateway {
         }
         // Names the source or a tool it offers, never `call.name`, which the model wrote (NIC-2573).
         log("coworker: a tool call failed", { ...from, ...errorKind(error) });
-        // The source is up and answered with an error, as MCP servers do for an unknown id or a value
-        // they don't take (NIC-2589). Its text is untrusted and stays out.
+        // The source answered with an error, as MCP servers do for an unknown id or a value they don't
+        // take, and often for no access or trouble of their own (NIC-2589). Its text stays out.
         const reported =
           error instanceof ToolReportedError
-            ? " Its source answered with an error, whose text isn't shown: the item may not exist, or a value may be wrong. Check the arguments before you call it again."
+            ? " Its source answered with an error, whose text isn't shown: the item may not exist, a value may be wrong, or the source may not allow it or may have trouble of its own. You can't tell which, so don't say which it was. Check the arguments before you call it again."
             : "";
         return refuse("tool-failed", `The tool ${call.name} failed.${reported}`);
       };

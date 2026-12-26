@@ -387,7 +387,9 @@ describe("the tool gateway", () => {
     expect(result).toMatchObject({
       error: {
         code: "tool-failed",
-        message: expect.stringContaining("the item may not exist, or a value may be wrong"),
+        message: expect.stringContaining(
+          "the item may not exist, a value may be wrong, or the source may not allow it",
+        ),
       },
     });
     expect(JSON.stringify(result)).not.toContain("No issue");
