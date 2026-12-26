@@ -1,5 +1,5 @@
 import { SendMessageCommand, type SQSClient } from "@aws-sdk/client-sqs";
-import { statusLabels, type RepoConfig } from "@lgtmoose/config";
+import { isBotUser, statusLabels, type RepoConfig } from "@lgtmoose/config";
 import { fifoId } from "@lgtmoose/core";
 import {
   DEFAULT_TENANT_ID,
@@ -83,6 +83,7 @@ export function drizzleReconcileStore(
             lastReviewedSha: pullRequests.lastReviewedSha,
             statusLabel: pullRequests.statusLabel,
             commentsThrough: pullRequests.commentsThrough,
+            recordedAt: pullRequests.createdAt,
             reviewShadow: pullRequests.reviewShadow,
             outOfReview: pullRequests.outOfReview,
           })
@@ -106,6 +107,7 @@ export function drizzleReconcileStore(
               lastReviewedSha: row.lastReviewedSha ?? undefined,
               statusLabel: row.statusLabel ?? undefined,
               commentsThrough: row.commentsThrough ?? undefined,
+              recordedAt: row.recordedAt,
               ...(row.reviewShadow === false ? { reviewLive: true } : {}),
               ...(row.outOfReview ? { outOfReview: true } : {}),
             },
@@ -744,7 +746,8 @@ export function installationGitHub(github: GitHubClient): InstallationGitHub {
         github.list(`${base}/issues/${number}/comments?${query}`),
         github.list(`${base}/pulls/${number}/comments?${query}`),
       ]);
-      // `since` filters by last update; only comments made after it are new.
+      // `since` filters by last update; only comments made after it are new. A bot is whom the
+      // gateway takes for one: it drops their webhooks.
       const candidates = [
         ...commentsReply.parse(issue).map((comment) => ({ ...comment, kind: "comment" as const })),
         ...commentsReply
@@ -753,7 +756,7 @@ export function installationGitHub(github: GitHubClient): InstallationGitHub {
       ].filter(
         (comment) =>
           comment.user !== null &&
-          !isBot(comment.user) &&
+          !isBotUser(comment.user) &&
           Date.parse(comment.created_at) > since.getTime(),
       );
       const newest = candidates.reduce<(typeof candidates)[number] | undefined>(

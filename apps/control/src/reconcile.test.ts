@@ -648,13 +648,78 @@ describe("reconcile", () => {
     });
   });
 
-  it("asks for no comments while the record has none through", async () => {
-    const { deps, sent } = setup({
-      records: new Map([[7, recorded()]]),
-      comment: { id: 555, kind: "comment", author: "alice" },
+  describe("a PR none of whose comments was handled (NIC-2527)", () => {
+    const comment: HumanComment = { id: 555, kind: "comment", author: "alice" };
+
+    /** A sweep at 12:00 with a 24-hour lookback, and the times comments were read since. */
+    async function sweep(record: Partial<RecordedPull>, options: Setup = {}, lookbackMs?: number) {
+      const context = setup({
+        records: new Map([[7, recorded(record)]]),
+        comment,
+        ...options,
+      });
+      const since: string[] = [];
+      context.github.newestHumanComment = async (_repo, _number, after) => {
+        since.push(after.toISOString());
+        return comment;
+      };
+      if (lookbackMs !== undefined) context.deps.lookbackMs = lookbackMs;
+      const counts = await reconcile(context.deps);
+      expect(counts.errors).toBe(0);
+      return { since, counts, comments: context.sent.filter(({ job }) => job.commentId === 555) };
+    }
+
+    it("queues one written since the PR was recorded, as a handled PR's", async () => {
+      const recordedAt = new Date("2026-11-14T09:00:00Z");
+      const { since, counts, comments } = await sweep({ recordedAt });
+      expect(since).toEqual(["2026-11-14T09:00:00.000Z"]);
+      expect(counts).toMatchObject({ missedComments: 1 });
+      const handled = await sweep({ recordedAt, commentsThrough: recordedAt });
+      expect(comments).toHaveLength(1);
+      expect(comments).toEqual(handled.comments);
     });
-    expect(await reconcile(deps)).toMatchObject({ missedComments: 0 });
-    expect(sent).toEqual([]);
+
+    it("reads no further back than the lookback window on a PR recorded before it", async () => {
+      const { since } = await sweep({ recordedAt: new Date("2026-10-01T00:00:00Z") });
+      expect(since).toEqual(["2026-11-13T12:00:00.000Z"]);
+    });
+
+    it("goes by the time comments were handled through once there is one, however old", async () => {
+      const { since } = await sweep({
+        recordedAt: new Date("2026-11-14T09:00:00Z"),
+        commentsThrough: new Date("2026-10-02T00:00:00Z"),
+      });
+      expect(since).toEqual(["2026-10-02T00:00:00.000Z"]);
+    });
+
+    it("asks GitHub nothing for a PR not updated since", async () => {
+      const recordedAt = new Date("2026-11-14T10:00:00Z");
+      expect((await sweep({ recordedAt })).since).toEqual([]);
+      const stale = { pulls: [pull({ updatedAt: "2026-11-13T12:00:00Z" })] };
+      const old = { recordedAt: new Date("2026-10-01T00:00:00Z") };
+      expect((await sweep(old, stale)).since).toEqual([]);
+    });
+
+    it("asks nothing without the time it was recorded, or with an invalid lookback", async () => {
+      expect((await sweep({})).since).toEqual([]);
+      const recordedAt = new Date("2026-11-14T09:00:00Z");
+      expect((await sweep({ recordedAt }, {}, LOOKBACK_UNKNOWN)).since).toEqual([]);
+    });
+
+    it("reads a draft's too, and none of a skip-labelled PR or an unlisted bot's", async () => {
+      const recordedAt = new Date("2026-11-14T09:00:00Z");
+      const read = async (overrides: Partial<OpenPull>) =>
+        (await sweep({ recordedAt }, { pulls: [pull(overrides)] })).comments.length;
+      expect(await read({ draft: true })).toBe(1);
+      expect(await read({ labels: ["skip-lgtmoose"] })).toBe(0);
+      expect(await read({ author: "renovate[bot]", authorIsBot: true })).toBe(0);
+    });
+
+    it("queues only the review of a PR opened during the outage, never recorded", async () => {
+      const { since, counts } = await sweep({}, { records: new Map() });
+      expect(since).toEqual([]);
+      expect(counts).toMatchObject({ missedHeads: 1, missedComments: 0 });
+    });
   });
 
   it("asks again for a run for a reply no run judged, once per attempt", async () => {
