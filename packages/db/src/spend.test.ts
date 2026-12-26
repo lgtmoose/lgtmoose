@@ -10,8 +10,14 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ensureAppRole } from "./app-role.js";
 import { ensureDashboardRole } from "./dashboard-role.js";
 import { MIGRATIONS_FOLDER } from "./migrate.js";
-import { pullRequests, reviewRuns, spendLedger, tenants } from "./schema.js";
-import { MIN_HISTORY_BATCHES, STALE_RESERVATION_MS, postgresSpend, spendPeriod } from "./spend.js";
+import { DEFAULT_TENANT_ID, pullRequests, reviewRuns, spendLedger, tenants } from "./schema.js";
+import {
+  MIN_HISTORY_BATCHES,
+  STALE_RESERVATION_MS,
+  postgresSpend,
+  spendPeriod,
+  tenantMonthsUsd,
+} from "./spend.js";
 
 const client = new PGlite({ extensions: { vector } });
 const db = drizzle(client);
@@ -493,6 +499,13 @@ describe("otherTenantsMonthUsd (NIC-2435)", () => {
     expect(await postgresSpend(fresh).otherTenantsMonthUsd(NOW)).toBe(8);
     expect(await a.otherTenantsMonthUsd(NOW)).toBe(7);
     expect(await b.otherTenantsMonthUsd(NOW)).toBe(5);
+    expect(await tenantMonthsUsd(fresh, NOW)).toEqual(
+      new Map([
+        [DEFAULT_TENANT_ID, 2],
+        [A, 3],
+        [B, 5],
+      ]),
+    );
     expect((await a.snapshot(target, NOW)).monthUsd).toBe(3);
     expect((await a.monthTotals([], NOW)).monthUsd).toBe(3);
   });
@@ -509,7 +522,9 @@ describe("otherTenantsMonthUsd (NIC-2435)", () => {
       const added = [monthUsd - before.monthUsd, repoMonthUsd - before.repoMonthUsd];
       expect(added).toEqual([added[0], added[0]]);
       expect((dayUsd ?? 0) - (before.dayUsd ?? 0)).toBe(added[0]);
-      return [added[0], monthOwnKeyUsd, (await a.otherTenantsMonthUsd(NOW)) - others];
+      const paid = (await a.otherTenantsMonthUsd(NOW)) - others;
+      expect((await tenantMonthsUsd(fresh, NOW)).get(B)).toBe(monthUsd - (monthOwnKeyUsd ?? 0));
+      return [added[0], monthOwnKeyUsd, paid];
     };
     // Reserved, it counts in full.
     await b.reserve(run(6), target, NOW, reserve(4));

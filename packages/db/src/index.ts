@@ -47,6 +47,7 @@ export {
   STALE_RESERVATION_MS,
   postgresSpend,
   spendPeriod,
+  tenantMonthsUsd,
   type DispatchedBatchRow,
   type PostgresSpend,
   type SpendReservation,

@@ -4,9 +4,17 @@ import { vector } from "@electric-sql/pglite-pgvector";
 import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { ListObjectsV2Command, S3Client } from "@aws-sdk/client-s3";
 import { budgetsSchema, tierPrices } from "@lgtmoose/config";
-import { APP_ROLE, ensureAppRole, postgresSettings, postgresSpend, tenants } from "@lgtmoose/db";
+import {
+  APP_ROLE,
+  ensureAppRole,
+  postgresSettings,
+  postgresSpend,
+  tenantMonthsUsd,
+  tenants,
+} from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
 import { RECONCILER_OBJECTS, runKeys } from "@lgtmoose/pipeline";
+import { drizzle as drizzlePool } from "drizzle-orm/node-postgres";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import pg from "pg";
@@ -27,7 +35,9 @@ import {
   capsFor,
   reserveSpend,
   settleFactsOf,
+  settleStaleSpend,
   spendAlerts,
+  sweepStores,
 } from "./spend.js";
 
 /**
@@ -39,6 +49,8 @@ import {
 const databasePool = vi.hoisted(() => vi.fn());
 /** The artifact bucket's objects, by key. */
 const outputs = vi.hoisted(() => new Map<string, string>());
+/** The App's installations, as the reconciler lists them. */
+const installations = vi.hoisted(() => [{ id: 1, account: "acme" }]);
 /** While the reconciler runs: each call it makes on the artifact bucket (`callAsReconciler`). */
 const asReconciler = vi.hoisted(() => ({ on: false, refused: [] as string[] }));
 /** Refuses a call that `RECONCILER_OBJECTS` doesn't list, as the reconciler's role would. */
@@ -87,7 +99,7 @@ vi.mock("./s3-store.js", async (actual) => ({
 vi.mock("./reconcile-aws.js", async (actual) => ({
   ...(await actual<typeof ReconcileAws>()),
   githubReconcile: () => ({
-    installations: async () => [{ id: 1, account: "acme" }],
+    installations: async () => installations,
     forInstallation: async () => ({ repositories: async () => [] }),
   }),
 }));
@@ -263,7 +275,7 @@ async function acmeRun() {
   return {
     cap: cap?.kind,
     limitUsd: cap?.limitUsd,
-    reason: cap === undefined ? "" : capReason(cap, 2),
+    reason: cap === undefined ? "" : capReason(cap, 2, deps.multiTenant === true),
     budgetUsed: metric === undefined ? undefined : Math.round(metric.BudgetUsed),
   };
 }
@@ -301,7 +313,7 @@ describe("a tenant's own monthly cap, with $60 of the file's $100 spent by anoth
       expect(await acmeRun()).toEqual({
         cap: "monthly",
         limitUsd: 100,
-        reason: expect.stringMatching(/^the deployment reached its monthly spend cap of \$100.00/),
+        reason: expect.stringMatching(/^the deployment reached its monthly spend cap, so/),
         budgetUsed: 100,
       });
     }
@@ -1021,5 +1033,137 @@ describe("what the reconciler settles a run by (NIC-2472)", () => {
     expect(logged.filter((line) => line.message === "stale spend records not read")).toEqual([
       expect.objectContaining({ records: [0, 1, 2].map((n) => `batches/${n}/output.json`) }),
     ]);
+  }, 60_000);
+});
+
+describe("the reconciler's sweep over several tenants, $60 of the file's $100 spent (NIC-2445)", () => {
+  const RUNS = 4;
+  const MORE = Array.from({ length: 3 }, (_, index) => ({ id: randomUUID(), install: 11 + index }));
+  const SWEPT = [ACME, ...MORE.map(({ id }) => id)];
+
+  beforeAll(async () => {
+    await db.insert(tenants).values(
+      MORE.map(({ id, install }) => ({
+        id,
+        login: `org-${install}`,
+        accountType: "Organization" as const,
+        status: "active" as const,
+        plan: "enterprise" as const,
+        githubInstallationId: install,
+      })),
+    );
+    installations.push(...MORE.map(({ install }) => ({ id: install, account: `org-${install}` })));
+  });
+  afterAll(() => void installations.splice(1));
+
+  /**
+   * Each swept tenant has $4 reserved over 4 stale runs, which settle at $3 each. One of each
+   * tenant's ran on its own key. The deployment goes from $76 to $96, over both marks at 80%.
+   */
+  async function staleRuns() {
+    await client.exec("reset role");
+    await client.query("delete from spend_ledger where tenant_id = any($1)", [SWEPT]);
+    await client.exec(`set role ${APP_ROLE}`);
+    outputs.clear();
+    for (const [t, tenant] of SWEPT.entries()) {
+      for (let n = 0; n < RUNS; n += 1) {
+        const run = `00000000-0000-4000-8000-0000000${t}000${n}`;
+        const usage = { inputTokens: 1_000_000 };
+        const output = { version: 1, index: 0, findings: [], transcriptKeys: [], usage };
+        outputs.set(runKeys(run).batchOutput(0), JSON.stringify(output));
+        const attempt = {
+          position: 1,
+          credential: { kind: "provider", providerId: "claude", isByo: n === 1 },
+          outcome: "reviewed",
+          reason: "reviewed",
+          at: NOW.toISOString(),
+        };
+        outputs.set(runKeys(run).batchAttempt(0, 1), JSON.stringify(attempt));
+        await postgresSpend(db, tenant).reserve(run, target, NOW, () => ({
+          costUsd: 1,
+          batches: 1,
+          dispatched: [{ index: 0, tier: "standard" }],
+        }));
+      }
+    }
+    await client.exec("reset role");
+    await client.query(
+      `update spend_ledger set created_at = '2026-11-14'::timestamptz + right(run_id::text, 1)::int * interval '1 minute' where tenant_id = any($1)`,
+      [SWEPT],
+    );
+    await client.exec(`set role ${APP_ROLE}`);
+  }
+
+  const alertsIn = (logged: readonly Record<string, unknown>[]) =>
+    logged
+      .filter(({ message }) => message === "spend cap alert" || message === "spend")
+      .map(({ scope, percent, spentUsd, BudgetUsed }) => ({
+        scope,
+        percent,
+        spentUsd,
+        BudgetUsed,
+      }));
+
+  /** Settles every tenant's stale runs, and counts the statements sent to the database. */
+  async function sweep(once: boolean) {
+    await staleRuns();
+    const pooled = drizzlePool({ client: pool as never });
+    const logged: Record<string, unknown>[] = [];
+    const query = vi.spyOn(pool, "query");
+    const storeOf = sweepStores((now) => tenantMonthsUsd(pooled, now));
+    for (const tenant of SWEPT) {
+      const store = postgresSpend(pooled, tenant);
+      const settled = await settleStaleSpend(
+        {
+          store: once ? storeOf(tenant, store) : store,
+          budgets: budgetsSchema.parse({ monthlyUsd: 100 }),
+          multiTenant: true,
+        },
+        { getText: async (key) => outputs.get(key) },
+        NOW,
+        (message, fields) => logged.push({ message, ...fields }),
+        0,
+      );
+      expect(settled).toBe(RUNS);
+    }
+    const statements = query.mock.calls.length;
+    query.mockRestore();
+    return { statements, alerts: alertsIn(logged) };
+  }
+
+  it("raises the same alerts with one reading of the other tenants, and fewer statements", async () => {
+    const [before, after] = [await sweep(false), await sweep(true)];
+    expect(after.alerts).toEqual(before.alerts);
+    // As they settle, a run at a time: $2 more each, or $1 less for one on a tenant's own key.
+    expect(after.alerts.filter(({ scope }) => scope !== undefined)).toEqual(
+      expect.arrayContaining([
+        { scope: "deployment", percent: 80, spentUsd: 81, BudgetUsed: undefined },
+      ]),
+    );
+    expect(after.alerts.at(-1)?.BudgetUsed).toBe(96);
+
+    // A reading is the list of tenants, then 4 statements (a transaction) for each one read.
+    const all = (await db.select({ id: tenants.id }).from(tenants)).length;
+    const settledRuns = SWEPT.length * RUNS;
+    const perRun = settledRuns * (1 + 4 * (all - 1));
+    const perSweep = 1 + 4 * all;
+    expect(before.statements - after.statements).toBe(perRun - perSweep);
+    expect([perRun, perSweep]).toEqual([336, 25]);
+  }, 60_000);
+
+  it("is what the reconciler's handler runs, a new one each time", async () => {
+    const { alerts } = await sweep(false);
+    for (let pass = 0; pass < 2; pass += 1) {
+      await staleRuns();
+      const query = vi.spyOn(pool, "query");
+      const { counts, lines, logged } = await reconcile();
+      const readings = query.mock.calls.filter(([{ text }]) =>
+        /^select "id" from "tenants"( where "tenants"."id" <> \$1)?$/.test(text),
+      );
+      query.mockRestore();
+      expect(counts.errors, lines.join("")).toBe(0);
+      expect(readings).toHaveLength(1);
+      expect(alertsIn(logged)).toEqual(alerts);
+    }
   }, 60_000);
 });

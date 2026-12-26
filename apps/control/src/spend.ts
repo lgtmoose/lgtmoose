@@ -552,8 +552,10 @@ const day = (at: Date) => at.toISOString().slice(0, 10);
  * What the summary says about a cap: which one, what didn't run, when it resets, and what can
  * lift it. Kept under the summary's 200-character bullet. Plain text; the summary escapes it,
  * all but the `$` of its one amount (NIC-1756), so it must hold no text from users or GitHub.
+ * With several tenants, the deployment's cap is named without its amount: an organization could
+ * take its own spend off it and know what the others spent (NIC-2446).
  */
-export function capReason(cap: ReachedCap, notRun: number): string {
+export function capReason(cap: ReachedCap, notRun: number, multiTenant: boolean): string {
   const what = notRun === 1 ? "1 batch wasn't run" : `${notRun} batches weren't run`;
   switch (cap.kind) {
     case "pr_runs":
@@ -569,7 +571,7 @@ export function capReason(cap: ReachedCap, notRun: number): string {
       }
       return `this repository reached its monthly spend cap of ${dollars(cap.limitUsd ?? 0)}, so ${what}. It resets ${day(cap.resetsAt)} UTC; only the deployment's config can raise it`;
     case "monthly":
-      return `the deployment reached its monthly spend cap of ${dollars(cap.limitUsd ?? 0)}, so ${what}. It resets ${day(cap.resetsAt)} UTC; only the deployment's config can raise it`;
+      return `the deployment reached its monthly spend cap${multiTenant ? "" : ` of ${dollars(cap.limitUsd ?? 0)}`}, so ${what}. It resets ${day(cap.resetsAt)} UTC; only the deployment's config can raise it`;
     case "tenant_daily":
       return `this workspace reached its daily review budget${cap.limitUsd === undefined ? "" : ` (${dollars(cap.limitUsd)})`}, so ${what}. It resets ${day(cap.resetsAt)} 00:00 UTC`;
     case "tenant_monthly":
@@ -965,6 +967,46 @@ export async function reserveSpend(
   };
 }
 
+/** What `settleStaleSpend` needs of the ledger: nothing that checks a cap or reserves. */
+export type SettleStore = Pick<
+  SpendStore,
+  "unsettled" | "settle" | "monthTotals" | "otherTenantsMonthUsd"
+>;
+
+/**
+ * Each tenant's `SettleStore` for one reconciler sweep over all of them (NIC-2445), with
+ * `otherTenantsMonthUsd` from one reading of every tenant's month (`tenantMonthsUsd` in
+ * @lgtmoose/db) instead of one per run settled. It's read when the first alert needs it, and
+ * again if the month turns. A tenant's own month is still read after each of its runs settles, and
+ * takes its place in the reading, so the next tenants' totals have what the sweep settled. What
+ * others spend or settle meanwhile isn't in it. Make one per sweep, never one that outlives it.
+ */
+export function sweepStores(
+  readMonths: (now: Date) => Promise<Map<string, number>>,
+): (tenantId: string, store: SettleStore) => SettleStore {
+  let reading: { month: string; usd: Map<string, number> } | undefined;
+  const monthOf = (now: Date) => now.toISOString().slice(0, 7);
+  return (tenantId, store) => ({
+    unsettled: (before, limit) => store.unsettled(before, limit),
+    settle: (...run) => store.settle(...run),
+    async monthTotals(repos, now) {
+      const totals = await store.monthTotals(repos, now);
+      if (reading?.month === monthOf(now)) {
+        reading.usd.set(tenantId, totals.monthUsd - (totals.ownKeyUsd ?? 0));
+      }
+      return totals;
+    },
+    async otherTenantsMonthUsd(now) {
+      if (reading?.month !== monthOf(now)) {
+        reading = { month: monthOf(now), usd: await readMonths(now) };
+      }
+      let total = 0;
+      for (const [id, usd] of reading.usd) if (id !== tenantId) total += usd;
+      return total;
+    },
+  });
+}
+
 /** How many stale reservations one reconcile settles. */
 export const SETTLE_BATCH = 50;
 
@@ -1151,7 +1193,7 @@ async function settlingFacts(
  */
 export async function settleStaleSpend(
   spend: SpendPrices & {
-    store: Pick<SpendStore, "unsettled" | "settle" | "monthTotals" | "otherTenantsMonthUsd">;
+    store: SettleStore;
     /** The tenant's budgets, for the alerts' caps (`alertCaps`). */
     tenantBudgets?: () => Promise<TenantBudgetCaps>;
     /** Where a batch's shared attempts start (`firstSharedFor`); left out, 1. */
