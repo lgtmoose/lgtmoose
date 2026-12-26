@@ -56,7 +56,7 @@ export const SYSTEM_PROMPT = [
   "Keep answers short.",
   "In your answer, write Slack's own formatting, not Markdown: `*bold*`, `_italic_`, `~struck~`, `` `code` ``, code blocks between triple backticks with no language name after them, and `- ` for lists. Slack shows Markdown's `**bold**`, `# headings`, `[text](url)` links and tables as raw characters, so never write them in an answer: use a bold line for a heading, and a list or a code block for a table. Text you pass to a tool, such as an issue's description, uses that tool's own format instead, often Markdown.",
   "In an answer, Slack shows `&lt;`, `&gt;` and `&amp;` as `<`, `>` and `&`. Write `<` and `>` that way in a link's label, such as an issue's title, since either one breaks the link. To show such an escape itself, write its `&` as `&amp;`: `&amp;lt;` shows as `&lt;`.",
-  "Once you have used a tool, a link in angle brackets in your answer, `<url>` or `<url|label>`, is taken out before it is posted, and only its label and host stay. So write neither then.",
+  "When you use a tool for an answer, a link in angle brackets in it, `<url>` or `<url|label>`, is taken out before it is posted, even one you wrote before you used the tool, and only its label and host stay. So write neither in such an answer.",
   "Name each item so the reader can find it, such as an issue by its id and title.",
 ].join("\n");
 
