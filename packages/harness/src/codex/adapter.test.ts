@@ -495,6 +495,63 @@ describe("CodexHarness", () => {
       expect(handed).toEqual([REFRESHED]);
     });
 
+    it("hands a refresh back while Codex is still running (NIC-2520)", async () => {
+      const release = join(tmpRoot, "release");
+      const handed: string[] = [];
+      let ended = false;
+      const harness = await harnessFor(
+        [
+          {
+            lines: codexTurn(ANSWER),
+            lastMessage: ANSWER,
+            writeAuth: REFRESHED,
+            waitForFile: release,
+          },
+        ],
+        {
+          env: { PATH: process.env.PATH, CODEX_AUTH_JSON: AUTH },
+          // Codex ends only once this was called: a stop from here on loses nothing.
+          onAuthRefreshed: async (json) => {
+            handed.push(json);
+            expect(ended).toBe(false);
+            await writeFile(release, "");
+          },
+        },
+      );
+      await run(harness).finally(() => (ended = true));
+      expect(handed).toEqual([REFRESHED]);
+    });
+
+    it("redacts a token written and replaced during the run", async () => {
+      const release = join(tmpRoot, "release");
+      const later = REFRESHED.replaceAll("refreshed", "later");
+      const leak = "at-refreshed-0123456789 at-later-0123456789";
+      const harness = await harnessFor(
+        [
+          {
+            lines: [codexCommand("cat auth.json", leak, 0), ...codexTurn(ANSWER)],
+            lastMessage: ANSWER,
+            writeAuth: REFRESHED,
+            waitForFile: release,
+          },
+        ],
+        {
+          env: { PATH: process.env.PATH, CODEX_AUTH_JSON: AUTH },
+          onAuthRefreshed: async (json) => {
+            if (json !== REFRESHED) return;
+            const [call] = (await fake?.calls()) ?? [];
+            await writeFile(join(call!.env.CODEX_HOME!, "auth.json"), later);
+            await writeFile(release, "");
+          },
+        },
+      );
+      await run(harness);
+      const transcript = store.objects.get("transcripts/run-1/1.jsonl");
+      expect(transcript).toContain("cat auth.json");
+      expect(transcript).not.toContain("at-refreshed");
+      expect(transcript).not.toContain("at-later");
+    });
+
     it("marks the run's error when a refreshed token couldn't be handed back", async () => {
       const leak = JSON.stringify({ findings: [{ title: "at-refreshed-0123456789" }] });
       const harness = await harnessFor(

@@ -13,6 +13,8 @@ export interface FakeCodexResponse {
   exitCode?: number;
   /** Replaces `$CODEX_HOME/auth.json`, like a token refresh. */
   writeAuth?: string;
+  /** Keep running, after everything above, until this file exists. */
+  waitForFile?: string;
   /** Ignore SIGTERM and never exit. */
   hang?: boolean;
 }
@@ -99,6 +101,11 @@ process.stdin.on("end", () => {
     return;
   }
   process.exitCode = r.exitCode ?? 0;
+  if (r.waitForFile) {
+    const waiting = setInterval(() => {
+      if (fs.existsSync(r.waitForFile)) clearInterval(waiting);
+    }, 20);
+  }
 });
 `;
     await writeFile(binaryPath, script);
