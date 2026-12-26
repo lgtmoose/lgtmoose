@@ -1,8 +1,17 @@
 import type { FileDiff } from "@lgtmoose/git";
 import type { Finding } from "@lgtmoose/core";
 import { describe, expect, it } from "vitest";
-import { trimOwnComment } from "./own-comment.js";
-import { renderSummary } from "./render.js";
+import { FULL_REVIEW_LAST, trimOwnComment } from "./own-comment.js";
+import { renderSummary, type SummaryInput } from "./render.js";
+
+const INPUT: SummaryInput = {
+  headSha: "c".repeat(40),
+  files: [],
+  plan: { files: [], skipped: [] },
+  decision: { event: "COMMENT", reasons: ["a reason"] },
+  findings: [],
+  commandHandle: "moose-bot",
+};
 
 /** Each piece of text here can look like the HTML the summary is made of. */
 const HOSTILE = ["Opens `<!--` here", "Ends `</details>` here", "Opens `<details>` here"];
@@ -46,6 +55,13 @@ function summary(): string {
 }
 
 describe("trimOwnComment", () => {
+  // NIC-2607: advice for people and their agents, which no later prompt gets.
+  it("drops the whole line that says a large PR's full review comes last", () => {
+    const last = { ...INPUT, fullReviewLast: { queued: "this_commit" as const } };
+    expect(renderSummary(last)).toContain(FULL_REVIEW_LAST);
+    expect(trimOwnComment(renderSummary(last))).toBe(trimOwnComment(renderSummary(INPUT)));
+  });
+
   it("drops only the summary's own blocks and marker, whatever paths and titles hold", () => {
     const body = summary();
     for (const name of ["Files", "Walkthrough", "Run details"]) {

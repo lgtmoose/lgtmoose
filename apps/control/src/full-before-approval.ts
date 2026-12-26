@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { matchesGlob } from "node:path";
 import type { RepoConfig } from "@lgtmoose/config";
+import { SKIP_LABEL } from "@lgtmoose/core";
 import type { Repo } from "@lgtmoose/git";
 import {
   runKeys,
@@ -53,6 +54,46 @@ export interface FullReviewInput {
 export function fullReviewRequired(input: FullReviewInput): boolean {
   if (!isLargePr(input.changedLines, input.largeLines) || input.fullRun) return false;
   return input.readBefore === false;
+}
+
+/**
+ * Whether the reconciler would queue this large PR's full review once nothing else holds approval
+ * (`queueFullForApproval`), so the summary promises one only then (NIC-2607). `byHand`: not for this
+ * PR. A bot's is one only when `autoReviewBots` lists the bot, which the post step can't see.
+ * While reviews are paused, a spend cap stopped this run, or it can't be read, only `queues` is
+ * false: that may be over by then.
+ */
+export async function fullReviewQueued(
+  deps: Pick<ControlDeps, "runs" | "log">,
+  {
+    repo,
+    number,
+    pr,
+    settings,
+    capped,
+  }: {
+    repo: string;
+    number: number;
+    pr: Pick<PullRequest, "author" | "labels">;
+    settings: RepoConfig["review"];
+    capped: boolean;
+  },
+): Promise<{ queues: boolean; byHand?: true }> {
+  const has = (label: string) =>
+    (pr.labels ?? []).some((name) => name.toLowerCase() === label.toLowerCase());
+  const unlabelled = settings.trigger === "label" && !settings.label_once && !has(settings.label);
+  if (pr.author.endsWith("[bot]") || has(SKIP_LABEL) || unlabelled) {
+    return { queues: false, byHand: true };
+  }
+  if (capped) return { queues: false };
+  try {
+    return { queues: !(await deps.runs.paused(repo, number)) };
+  } catch (error) {
+    deps.log("the pause unread, no full review promised", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return { queues: false };
+  }
 }
 
 /** `git diff-tree` with modes and whole IDs, whatever a `.gitmodules` in the checkout ignores. */

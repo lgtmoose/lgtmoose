@@ -147,6 +147,7 @@ import {
   approvalStands,
   configSha256,
   fullReviewRequired,
+  fullReviewQueued,
   isLargePr,
 } from "./full-before-approval.js";
 import { emitRunTimingMetrics } from "./scheduler-metrics.js";
@@ -2811,6 +2812,15 @@ async function postRun(
     const tried =
       needsFull &&
       (await deps.runs.fullReviewTried?.(run.pullRequestId, prepared.pr.headSha)) === true;
+    const largePr = isLargePr(prepared.pr.changedLines, largeLines)
+      ? await fullReviewQueued(deps, {
+          repo: `${target.owner}/${target.repo}`,
+          number: target.number,
+          pr: latest,
+          settings: prepared.config.review,
+          capped: manifest.spendCap !== undefined,
+        })
+      : undefined;
     // The last full review counts while the PR's change is the same (NIC-2116, prepare compared)
     // and no finding stopped counting since: read after `records`; `finish` adds what this run closes.
     const earlierFull = needsFull ? manifest.fullReviewOf : undefined;
@@ -2837,6 +2847,7 @@ async function postRun(
         ...(isDraft ? { draft: true } : {}),
         ...(waitsForFull ? { fullReviewRequired: true } : {}),
         ...(tried ? { fullReviewTried: true } : {}),
+        ...(largePr === undefined ? {} : { largePr }),
         ...(tickets === undefined ? {} : { tickets }),
         ...(checks === undefined ? {} : { checks }),
         ...(verifyBlocking === 0 ? {} : { verifyBlocking }),

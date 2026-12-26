@@ -846,9 +846,13 @@ async function reviewCommand(
       full = (await store.incompleteReview?.(repo, prNumber, pull.headSha)) === true;
     }
     if (!claimsOnly && !full) {
+      const open = await holdingFindings(context);
       return {
         ok: true,
-        reply: `${short(pull.headSha)} is already reviewed. \`@${context.slug} full review\` reviews the whole PR again.`,
+        reply:
+          open === undefined
+            ? `${short(pull.headSha)} is already reviewed. \`@${context.slug} full review\` reads the whole PR again, say after its rules or settings changed.`
+            : `${short(pull.headSha)} is already reviewed, and ${open} open. Fix and push, or answer in the thread.`,
       };
     }
   }
@@ -867,7 +871,32 @@ async function reviewCommand(
       ...(context.commentId === undefined ? {} : { commentId: context.commentId }),
     },
   );
-  return { ok: true };
+  // Never refused, but someone who asks for one after each fix is told what costs less (NIC-2607).
+  const open = askedFull && rest !== true ? await holdingFindings(context) : undefined;
+  if (open === undefined) return { ok: true };
+  return {
+    ok: true,
+    reply: `Asked for a review of the whole PR. ${open} open as of the last review. After fixes, a push or \`@${context.slug} review\` reads only the changes; leave the full review for last.`,
+  };
+}
+
+/**
+ * Our open blocking and should-fix findings on the PR, as "2 blocking or should-fix findings are
+ * still". Undefined with none, or when they can't be read: it's only for a reply.
+ */
+async function holdingFindings(context: Context): Promise<string | undefined> {
+  const { deps, job } = context;
+  try {
+    const open = (await deps.store.openFindings?.(job.repo, job.prNumber, deps.shadow)) ?? [];
+    const holding = open.filter((finding) => finding.severity !== "nit").length;
+    if (holding === 0) return undefined;
+    return `${holding} blocking or should-fix ${holding === 1 ? "finding is" : "findings are"} still`;
+  } catch (error) {
+    deps.log("open findings not read for a reply", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return undefined;
+  }
 }
 
 /**

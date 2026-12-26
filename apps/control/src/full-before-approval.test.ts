@@ -5,6 +5,7 @@ import type { PreparedReview } from "@lgtmoose/pipeline";
 import {
   configSha256,
   earlierFullReview,
+  fullReviewQueued,
   fullReviewRequired,
   isLargePr,
   rulesDiffer,
@@ -17,6 +18,44 @@ describe("isLargePr", () => {
     expect(isLargePr(399, 400)).toBe(false);
     expect(isLargePr(undefined, 400)).toBe(false);
     expect(isLargePr(10_000, 0)).toBe(false);
+  });
+});
+
+describe("fullReviewQueued (NIC-2607)", () => {
+  const ask = (
+    pr: { author?: string; labels?: string[] } = {},
+    { review = "{}", capped = false, paused = async () => false } = {},
+  ) =>
+    fullReviewQueued(
+      { runs: { paused } as unknown as ControlDeps["runs"], log: () => {} },
+      {
+        repo: "acme/shop",
+        number: 7,
+        pr: { author: "dev", ...pr },
+        settings: parseRepoConfigYaml(`review: ${review}`).review,
+        capped,
+      },
+    );
+
+  it("promises a full review only where the reconciler queues one", async () => {
+    expect(await ask()).toEqual({ queues: true });
+    const never = { queues: false, byHand: true };
+    expect(await ask({ author: "agent[bot]" })).toEqual(never);
+    expect(await ask({ labels: ["skip-lgtmoose"] })).toEqual(never);
+    const label = "{ trigger: label, label: review-me }";
+    expect(await ask({}, { review: label })).toEqual(never);
+    expect(await ask({ labels: ["Review-Me"] }, { review: label })).toEqual({ queues: true });
+    const once = "{ trigger: label, label: review-me, label_once: true }";
+    expect(await ask({}, { review: once })).toEqual({ queues: true });
+  });
+
+  it("promises none while paused, capped, or when the pause can't be read", async () => {
+    expect(await ask({}, { capped: true })).toEqual({ queues: false });
+    expect(await ask({}, { paused: async () => true })).toEqual({ queues: false });
+    const down = async () => {
+      throw new Error("down");
+    };
+    expect(await ask({}, { paused: down })).toEqual({ queues: false });
   });
 });
 

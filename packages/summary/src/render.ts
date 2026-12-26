@@ -22,7 +22,7 @@ import {
   type SkippedFile,
 } from "@lgtmoose/planner";
 import { clip, codeSpan, inline, inlineWithCode, link, midLine } from "./markdown.js";
-import { RECHECK_SAID } from "./own-comment.js";
+import { FULL_REVIEW_LAST, RECHECK_SAID } from "./own-comment.js";
 
 /** GitHub refuses issue and PR comments longer than this. */
 export const GITHUB_COMMENT_LIMIT = 65_536;
@@ -222,6 +222,14 @@ export interface SummaryInput {
    * LGTMoose queues no other by itself (NIC-2581).
    */
   fullReviewTried?: boolean;
+  /** With `awaitsFullReview`: LGTMoose queues none for this PR (a bot opened it, say, NIC-2607). */
+  fullReviewByHand?: boolean;
+  /**
+   * A large PR that something else keeps from approval (NIC-2607): the header says to settle that
+   * first, and that the full review comes last. `queued`: whether LGTMoose then queues one by
+   * itself, for this commit or only for a new one. Left out of it: not said.
+   */
+  fullReviewLast?: { queued?: "this_commit" | "new_commit" };
   /**
    * The run left files unread that another review may read (NIC-2560): the header names the
    * `review` command. `author`: some waited on the PR author's own credentials, so it helps only
@@ -339,19 +347,34 @@ function reviewAgainText(
  * reconciler queues that full review itself, unless automatic reviews are paused (NIC-1659), but
  * may not finish it (it waits for CI, say): then a person asks.
  */
-function fullReviewWaitText(slug: string | undefined, tried: boolean): string {
-  return `Approval waits for a full review: a large PR is approved only after a full review of its head. ${fullReviewStartText(slug, tried)}`;
+function fullReviewWaitText(slug: string | undefined, tried: boolean, byHand: boolean): string {
+  return `Approval waits for a full review: a large PR is approved only after a full review of its head. ${fullReviewStartText(slug, tried, byHand)}`;
 }
 
 /** How the full review an approval waits for starts, for the summary and the review body. */
-function fullReviewStartText(slug: string | undefined, tried: boolean): string {
+function fullReviewStartText(slug: string | undefined, tried: boolean, byHand: boolean): string {
   const command =
     slug !== undefined && SLUG.test(slug)
       ? `comment \`@${slug} full review\``
       : "ask for a full review";
-  return tried
-    ? `This commit already had one queued or started, so LGTMoose starts no other: if it isn't still running or waiting for CI, ${command}, which reads every file again.`
-    : `LGTMoose queues one automatically unless reviews are paused; if none starts, ${command}.`;
+  if (tried) {
+    return `This commit already had one queued or started, so LGTMoose starts no other: if it isn't still running or waiting for CI, ${command}, which reads every file again.`;
+  }
+  if (byHand) return `LGTMoose may not queue one here by itself: if none starts, ${command}.`;
+  return `LGTMoose queues one automatically unless reviews are paused; if none starts, ${command}.`;
+}
+
+/** What a large PR's summary says while something else holds approval (`fullReviewLast`). */
+function fullReviewLastText(
+  { queued }: NonNullable<SummaryInput["fullReviewLast"]>,
+  slug: string | undefined,
+): string {
+  const command =
+    slug !== undefined && SLUG.test(slug) ? `\`@${slug} review\`` : "the `review` command";
+  const text = `${FULL_REVIEW_LAST} First settle what holds approval above: a push, or ${command}, reads only the changes.`;
+  if (queued === undefined) return text;
+  const where = queued === "new_commit" ? " on a new commit" : "";
+  return `${text} Once nothing else holds approval${where}, LGTMoose queues the full review itself, once per commit.`;
 }
 
 /**
@@ -457,6 +480,7 @@ export function renderHeld(
   slug: string | undefined,
   humanApproval?: HumanApprovalMatch,
   fullReviewTried = false,
+  fullReviewByHand = false,
 ): string | undefined {
   if (holds.length === 0) return undefined;
   const sentence = `Approval is held: ${holds.map((hold) => HELD_TEXT[hold]).join("; ")}.`;
@@ -464,7 +488,7 @@ export function renderHeld(
     return `${sentence} ${humanApprovalText(humanApproval)}`;
   }
   if (!holds.includes("full_review_required")) return sentence;
-  return `${sentence} ${fullReviewStartText(slug, fullReviewTried)}`;
+  return `${sentence} ${fullReviewStartText(slug, fullReviewTried, fullReviewByHand)}`;
 }
 
 /** The most learning IDs listed in the summary; the rest are counted. */
@@ -795,8 +819,13 @@ function renderHeader(input: SummaryInput): string {
   if (input.reviewAgain !== undefined) {
     lines.push(`- ${reviewAgainText(input.reviewAgain, input.commandHandle)}`);
   }
-  if (input.awaitsFullReview === true)
-    lines.push(`- ${fullReviewWaitText(input.commandHandle, input.fullReviewTried === true)}`);
+  if (input.awaitsFullReview === true) {
+    const [tried, byHand] = [input.fullReviewTried === true, input.fullReviewByHand === true];
+    lines.push(`- ${fullReviewWaitText(input.commandHandle, tried, byHand)}`);
+  }
+  if (input.fullReviewLast !== undefined) {
+    lines.push(fullReviewLastText(input.fullReviewLast, input.commandHandle));
+  }
   // Our own text with its paths as code spans, so not escaped again.
   if (input.humanApproval !== undefined) {
     lines.push(`- ${humanApprovalText(input.humanApproval)}`);

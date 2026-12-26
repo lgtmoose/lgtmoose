@@ -127,6 +127,24 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       expect((await run(h, 6, [], undefined, FULL_REVIEW)).manifest.fullReviewOf).toBeUndefined();
     });
 
+    // NIC-2607
+    it("says the full review comes last while a finding is open, and promises one only when due", async () => {
+      const last = (h: ReturnType<typeof harness>) =>
+        summary(h)
+          .split("\n")
+          .find((line) => line.includes("full review comes last"));
+      const { h } = rechecking({ changedLines: LARGE });
+      h.deps.shadow = true;
+      await run(h, 1, [finding()]);
+      expect(last(h)).toContain("on a new commit, LGTMoose queues the full review itself");
+      expect(String(checkRun(h)?.summary)).toContain("full review comes last");
+      setHeadSha(await commit({ "src/other.ts": "export const other = 1;\n" }, "a push"));
+      h.runs.pause.pr = true;
+      await run(h, 2, []);
+      expect(last(h)).toBeDefined();
+      expect(last(h)).not.toContain("queues");
+    });
+
     // NIC-1659: the reconciler queues that full review itself.
     it("approves after the full review the reconciler queues, which restarts no count", async () => {
       const { h } = rechecking({ changedLines: LARGE });

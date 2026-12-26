@@ -462,7 +462,7 @@ export interface RunManifest {
    * complete (`RunStore.headReview`). It reviews no code, so post keeps that: an incomplete
    * review stays incomplete. Its tickets are that review's (`ticketsOfRun`).
    */
-  reviewedBefore?: { complete: boolean };
+  reviewedBefore?: { complete: boolean; baseChanged?: true };
   /**
    * An incremental review only: the PR's last reviewed head, which it compared with. The summary
    * and the review body say the run reviewed the changes since it (NIC-1639). Left out by
@@ -2619,7 +2619,7 @@ async function prepareRun(
     // itself. It does settle the base branch's named checks (NIC-1241, below), so its decision
     // still counts them and the PR's overrides. With that review or its tickets unreadable, the
     // head's review counts as incomplete.
-    let reviewedBefore: { complete: boolean } | undefined;
+    let reviewedBefore: RunManifest["reviewedBefore"];
     let ticketsBefore: Awaited<ReturnType<typeof prepareTickets>> = { batches: [] };
     if (claimsOnly) {
       const before = await deps.runs.headReview?.(run.pullRequestId, pr.headSha);
@@ -2641,7 +2641,7 @@ async function prepareRun(
             readFrom !== planned.mergeBase &&
             planned.prFiles?.every((file) => seen.has(JSON.stringify(file))) !== true
           ) {
-            reviewedBefore = { complete: false };
+            reviewedBefore = { complete: false, baseChanged: true };
           }
           if (kept !== undefined) {
             ticketsBefore = {

@@ -757,6 +757,43 @@ describe("handleConversation", () => {
     for (const queued of full.queued) expect(queued.restOnly).toBeUndefined();
   });
 
+  it("says findings are still open, and never refuses a full review (NIC-2607)", async () => {
+    const open = [
+      { id: "a", severity: "blocking" as const },
+      { id: "b", status: "outdated" },
+      { id: "c", severity: "nit" as const },
+      { id: "d", status: "fixed" },
+    ];
+    const ask = async (said: string, rows: Partial<StoredFinding>[], fails = false) => {
+      const f = fakeDeps(from("author", `@lgtmoose ${said}`), { reviewed: true });
+      f.deps.store.openFindings = async () => {
+        if (fails) throw new Error("down");
+        return rows
+          .map((row) => finding(row))
+          .filter((row) => row.status === "open" || row.status === "outdated");
+      };
+      expect(await handleConversation(f.deps, job())).toMatchObject({ ok: true });
+      expect(f.reactions).toEqual(["500:+1"]);
+      return { reply: f.replies[0]?.body, queued: f.queued.length };
+    };
+    const full = await ask("full review", open);
+    expect(full.queued).toBe(1);
+    expect(full.reply).toContain(
+      "2 blocking or should-fix findings are still open as of the last review. After fixes, a push or `@lgtmoose review` reads only the changes; leave the full review for last.",
+    );
+    expect(await ask("full review", [{ severity: "nit" }])).toEqual({ queued: 1 });
+    expect(await ask("full review", open, true)).toEqual({ queued: 1 });
+
+    // `review` on a reviewed head doesn't send them to a full review either.
+    const again = await ask("review", open.slice(0, 1));
+    expect(again.queued).toBe(0);
+    expect(again.reply).toContain(
+      "is already reviewed, and 1 blocking or should-fix finding is still open. Fix and push, or answer in the thread.",
+    );
+    expect(again.reply).not.toContain("full review");
+    expect((await ask("review", [])).reply).toContain("`@lgtmoose full review` reads the whole PR");
+  });
+
   it("reviews a head again whose review left files unread, whatever else is waiting (NIC-2560)", async () => {
     const ask = async (
       options: Parameters<typeof fakeDeps>[1],
@@ -3632,7 +3669,7 @@ describe("a re-run of our check (NIC-2114)", () => {
     await handleCheckRerun(f.deps, rerun());
     expect(f.queued).toEqual([]);
     expect(f.restored).toEqual([
-      "ccccccc is already reviewed. `@lgtmoose full review` reviews the whole PR again.",
+      "ccccccc is already reviewed. `@lgtmoose full review` reads the whole PR again, say after its rules or settings changed.",
     ]);
   });
 
