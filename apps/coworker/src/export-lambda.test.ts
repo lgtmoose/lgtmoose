@@ -730,8 +730,11 @@ describe("a person's export and forget (NIC-1698)", () => {
     );
     // Accounts that used the same entry (NIC-2281).
     expect(forgetText("U0ANA", { ...result, otherAccounts: ["U0JAN"] })).toContain(
-      "• <@U0JAN> used their people-list entry too. I left those accounts' held writes",
+      "• <@U0JAN> used their people-list entry too. I left those accounts' held writes and recent tool calls, and their sign-ins to sources under any other entry (those under the one I removed went with it): if one",
     );
+    expect(
+      forgetText("U0ANA", { ...result, personRemoved: false, otherAccounts: ["U0BEN"] }),
+    ).toContain("and recent tool calls, and their sign-ins to sources: if one");
     expect(exportCaveat({ person: null, otherEntries: [], otherAccounts: ["U0JAN"] })).toContain(
       "The accounts in `otherAccounts` used their people-list entry too",
     );

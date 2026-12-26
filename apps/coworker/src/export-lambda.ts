@@ -355,7 +355,7 @@ export function exportCaveat(
   const accounts =
     record.otherAccounts.length === 0
       ? ""
-      : " The accounts in `otherAccounts` used their people-list entry too, so some tool calls here may be those accounts', and any held writes of those accounts are left out: export them on their own if they are the same person's.";
+      : " The accounts in `otherAccounts` used their people-list entry too, so some tool calls here may be those accounts', and any sign-ins and held writes of those accounts are left out: export them on their own if they are the same person's.";
   return `${entryCaveat(record)}${accounts}`;
 }
 
@@ -420,7 +420,7 @@ export function forgetText(
   const accountsLine =
     result.otherAccounts.length === 0
       ? undefined
-      : `• ${result.otherAccounts.map((id) => `<@${id}>`).join(", ")} used their people-list entry too. I left those accounts' held writes and recent tool calls: if one is the same person, forget it too, with \`/coworker forget <user id>\`, today: tomorrow I may no longer find those tool calls;`;
+      : `• ${result.otherAccounts.map((id) => `<@${id}>`).join(", ")} used their people-list entry too. I left those accounts' held writes and recent tool calls, and ${result.personRemoved ? "their sign-ins to sources under any other entry (those under the one I removed went with it)" : "their sign-ins to sources"}: if one is the same person, forget it too, with \`/coworker forget <user id>\`, today: tomorrow I may no longer find those tool calls;`;
   const matched =
     result.otherEntries.length > 0 ||
     result.toolCallsDeleted > 0 ||
