@@ -125,7 +125,7 @@ async function conditionalPut(
   }
 }
 
-async function getTagged(
+export async function getTagged(
   client: Pick<S3Client, "send">,
   bucket: string,
   key: string,
