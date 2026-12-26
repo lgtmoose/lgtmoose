@@ -784,17 +784,20 @@ describe("settleStaleSpend", () => {
   });
 
   it("counts nothing for a batch prepare reserved and then left out (NIC-1671)", async () => {
-    const settledAt = async (authorBudgetLeftOut: unknown) => {
+    const settledAt = async (authorBudgetLeftOut: unknown, settleFacts?: unknown) => {
       const settle = vi.fn(async (_runId: string, _costUsd: number) => undefined);
       const dispatched = [0, 1].map((index) => ({ index, tier: "standard" }));
       await settleStaleSpend(
         {
           store: {
             ...noTotals,
-            unsettled: async () => [{ runId: RUN, costUsd: 2, batches: 2, dispatched }],
+            unsettled: async () => [
+              { runId: RUN, costUsd: 2, batches: 2, dispatched, settleFacts },
+            ],
             settle,
           },
           budgets: budgetsSchema.parse({}),
+          manifests: true,
         },
         {
           getText: async (key) =>
@@ -811,6 +814,10 @@ describe("settleStaleSpend", () => {
     // A manifest from before, or a malformed one: every reserved batch counts.
     expect(await settledAt(undefined)).toBe(2);
     expect(await settledAt("1")).toBe(2);
+    // The row's facts come first (NIC-2472). Damaged, the manifest docker compose can read does.
+    const facts = { version: 1, firstShared: 1, review: [0], authorOnly: [], leftOut: [] };
+    expect(await settledAt([1], facts)).toBe(2);
+    expect(await settledAt([1], { ...facts, leftOut: [-1] })).toBe(1);
   });
 
   it("leaves out a superseded run's batches its PR author's own plan paid for (NIC-1230)", async () => {
@@ -974,6 +981,7 @@ describe("settleStaleSpend", () => {
             settle,
           },
           budgets: budgetsSchema.parse({}),
+          manifests: true,
         },
         { getText: async (key) => objects.get(key) },
         NOW,
@@ -1078,6 +1086,7 @@ describe("settleStaleSpend's alerts (NIC-2436)", () => {
         },
         budgets: budgetsSchema.parse({ monthlyUsd: 100, perRepoMonthlyUsd: 40 }),
         tenantBudgets: async () => ({ perRepoMonthlyUsd: 25 }),
+        manifests: true,
       },
       { getText: async () => JSON.stringify({ review: { config: options.config } }) },
       NOW,

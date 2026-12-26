@@ -1,5 +1,6 @@
 import { Template } from "aws-cdk-lib/assertions";
 import { SECRET_NAMES, isGitHubHost, parseDeployConfig } from "@lgtmoose/config";
+import { RECONCILER_OBJECTS, runKeys } from "@lgtmoose/pipeline";
 import { beforeAll, describe, expect, it } from "vitest";
 import { buildApp } from "./app.js";
 import { appWithoutBundling } from "./test-utils.js";
@@ -83,6 +84,36 @@ function grants(id: string): { statements: Statement[]; managed: unknown[] } {
 
 const actionsOf = (statement: Statement) =>
   Array.isArray(statement.Action) ? statement.Action : [statement.Action];
+
+/** Whether statements allow `action` on `key` of the artifact bucket (a prefix, for a listing). */
+function allowsObject(
+  statements: (Statement & { Condition?: unknown })[],
+  action: string,
+  key: string,
+): boolean {
+  const like = (pattern: string, value: string) =>
+    new RegExp(`^${pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*")}$`).test(
+      value,
+    );
+  // An ARN's text after the bucket's own, which is a reference: "/runs/*", or "" for the bucket.
+  const path = (arn: unknown) => {
+    const parts = (arn as { "Fn::Join"?: [string, unknown[]] })["Fn::Join"]?.[1] ?? [arn];
+    return parts.filter((part) => typeof part === "string").join("");
+  };
+  return statements.some((statement) => {
+    if (statement.Effect !== "Allow") return false;
+    if (!actionsOf(statement).some((granted) => like(granted, action))) return false;
+    const paths = [statement.Resource].flat().map(path);
+    if (action !== "s3:ListBucket") {
+      return statement.Condition === undefined && paths.some((p) => like(p, `/${key}`));
+    }
+    if (!paths.includes("")) return false;
+    const condition = statement.Condition as
+      { StringLike?: { "s3:prefix"?: string[] } } | undefined;
+    if (condition === undefined) return true;
+    return [condition.StringLike?.["s3:prefix"] ?? []].flat().some((p) => like(p, key));
+  });
+}
 
 describe("sandbox controls", () => {
   it("has a sandbox task for every provider", () => {
@@ -583,6 +614,23 @@ describe("multi-tenant S3, KMS, and STS session-tag isolation (NIC-1549)", () =>
     const stdReconcileRole = findRoleId(workflow, "ReconcileFunctionServiceRole");
     const stdReconcileStmts = grantsIn(workflow, stdReconcileRole);
     expect(JSON.stringify(stdReconcileStmts)).not.toContain("tenants/*");
+  });
+
+  it("lets the reconciler make every call it makes on the artifact bucket (NIC-2472)", () => {
+    for (const several of [false, true]) {
+      const resources = several ? mtWorkflow : workflow;
+      const role = grantsIn(resources, findRoleId(resources, "ReconcileFunctionServiceRole"));
+      const tenant = several ? "tenants/11111111-1111-4111-8111-111111111111/" : "";
+      const calls = RECONCILER_OBJECTS.filter((call) => several || call.severalTenants !== true);
+      const refused = calls.filter(
+        ({ action, key }) =>
+          !allowsObject(role, action, `${tenant}${key.replaceAll("*", "sample")}`),
+      );
+      expect(refused, several ? "several tenants" : "one tenant").toEqual([]);
+      // Nor a run's manifest, which holds the pull request's details.
+      const { prepared } = runKeys("11111111-2222-4333-8444-555555555555");
+      expect(allowsObject(role, "s3:GetObject", `${tenant}${prepared}`)).toBe(false);
+    }
   });
 
   it("adds GatewayApiAvailabilityAlarm and ReviewSuccessRateSloAlarm in multiTenant mode without expanding Gateway IAM (NIC-1072)", () => {

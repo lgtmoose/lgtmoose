@@ -13,7 +13,7 @@ import { runKeys, type BatchAttempt } from "@lgtmoose/pipeline";
 import { describe, expect, it } from "vitest";
 import type { ControlDeps } from "./ports.js";
 import { settleSpend } from "./post.js";
-import { recordedFirstShared, settleStaleSpend } from "./spend.js";
+import { settleStaleSpend } from "./spend.js";
 import {
   capPersonalBatches,
   notCoolingDown,
@@ -387,6 +387,7 @@ describe("the post step's record of batch credentials (NIC-1230)", () => {
             },
           },
           budgets: budgetsSchema.parse({}),
+          manifests: true,
         },
         { getText: async (key) => objects.get(key) },
         new Date(),
@@ -639,10 +640,6 @@ describe("reading a run's attempts as the run recorded them", () => {
   it("uses it when a stale run is settled too", async () => {
     const withManifest = new Map(objects);
     withManifest.set(runKeys(RUN).prepared, JSON.stringify({ ...jobs, firstShared: 3 }));
-    expect(await recordedFirstShared({ getText: async (k) => withManifest.get(k) }, RUN)).toBe(3);
-    expect(
-      await recordedFirstShared({ getText: async (k) => objects.get(k) }, RUN),
-    ).toBeUndefined();
     // Settled by what the shared provider cost, not left at the estimate as a person's batch.
     withManifest.set(
       runKeys(RUN).batchOutput(0),
@@ -669,6 +666,7 @@ describe("reading a run's attempts as the run recorded them", () => {
         },
         budgets: budgetsSchema.parse({}),
         firstShared: 1,
+        manifests: true,
       },
       { getText: async (key) => withManifest.get(key) },
       new Date(),

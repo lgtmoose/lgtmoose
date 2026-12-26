@@ -136,6 +136,7 @@ import {
   planSpend,
   quietlyCapped,
   reserveSpend,
+  settleFactsOf,
   tenantBudgetCommentBody,
   tenantBudgetNoticeKey,
   type CapKind,
@@ -3143,11 +3144,12 @@ async function prepareRun(
       });
     }
 
+    const firstShared = deps.firstShared ?? firstSharedFor(settings.chain);
     const manifest: RunManifest = {
       version: MANIFEST_VERSION,
       installationId: job.installationId,
       review: prepared,
-      firstShared: deps.firstShared ?? firstSharedFor(settings.chain),
+      firstShared,
       ...(job.requested === undefined ? {} : { requested: job.requested }),
       ...(job.requested === undefined || job.receivedAt === undefined
         ? {}
@@ -3213,6 +3215,13 @@ async function prepareRun(
           }),
     };
     await deps.store.putText(keys.prepared, JSON.stringify(manifest));
+    // For the reconciler, which can't read the manifest (NIC-2472). A failure fails the step, as
+    // its other writes do: facts an earlier try left mustn't outlive its plan.
+    await deps.spend?.store.recordFacts(
+      run.runId,
+      wanted.filter((batch) => spent.runs(batch.index)),
+      settleFactsOf({ ...manifest, firstShared }),
+    );
     await deps.runs.setPlan(run.runId, {
       reviewsCode: !conversationOnly && !claimsOnly,
       filesTotal: conversationOnly || claimsOnly ? 0 : prepared.plan.files.length,

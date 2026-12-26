@@ -113,6 +113,7 @@ export {
   type PlannedScenariosByApp,
   type ReportedUsage,
 } from "./workflow.js";
+export { RECONCILER_OBJECTS } from "./reconciler-objects.js";
 export {
   DEFAULT_TENANT_ID,
   TENANT_ID_PATTERN,

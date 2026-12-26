@@ -156,6 +156,7 @@ describe("postgresSpend", () => {
           { index: 0, tier: "standard" },
           { index: 1, tier: "fast" },
         ],
+        settleFacts: null,
       },
     ]);
     // Settled at what it really cost, the totals follow, and it's listed no more.
@@ -316,6 +317,59 @@ describe("postgresSpend", () => {
     const after = await spend.extend(runId, target, NOW, () => extra);
     expect(after.settled).toBe(true);
     expect((await spend.snapshot(target, NOW)).prDayUsd).toBeCloseTo(1.1);
+  });
+
+  it("keeps the facts a run settles by only while they describe its batches (NIC-2472)", async () => {
+    const target = { repo: "acme/facts", prNumber: 12 };
+    const batches = [
+      { index: 0, tier: "standard" },
+      { index: 1, tier: "fast" },
+    ];
+    const settleFacts = { version: 1, firstShared: 2, review: [0], authorOnly: [], leftOut: [1] };
+    const facts = { ...settleFacts, version: 1 as const };
+    const { runId } = await newRun("acme/facts", 12);
+    const stored = async (id = runId) =>
+      (await db.select().from(spendLedger).where(eq(spendLedger.runId, id)))[0]?.settleFacts;
+    const reserve = () => ({ costUsd: 1, batches: 2, dispatched: batches });
+    const extra = (index: number, authorOnly: number[]) => () => ({
+      costUsd: 1,
+      batches: 1,
+      dispatched: [{ index, tier: "deep" }],
+      settleFacts: { ...facts, authorOnly },
+    });
+    await spend.recordFacts(runId, batches, facts);
+    expect(await stored()).toBeUndefined();
+    await spend.reserve(runId, target, NOW, reserve);
+    expect(await stored()).toBeNull();
+    // A verifier's batches on a row with none: still none, since prepare's aren't described.
+    await spend.extend(runId, target, NOW, extra(2, [2]));
+    expect(await stored()).toBeNull();
+
+    const next = await newRun("acme/facts", 12);
+    await spend.reserve(next.runId, target, NOW, reserve);
+    await spend.recordFacts(next.runId, batches.toReversed(), facts);
+    expect(await stored(next.runId)).toEqual(facts);
+    const listed = await spend.unsettled(new Date(Date.now() + 60_000), 1000);
+    expect(listed.find((row) => row.runId === next.runId)?.settleFacts).toEqual(facts);
+    // An older task extends it without facts, then a new one with them.
+    await spend.extend(next.runId, target, NOW, () => ({
+      ...extra(2, [])(),
+      settleFacts: undefined as never,
+    }));
+    expect(await stored(next.runId)).toEqual(facts);
+    await spend.extend(next.runId, target, NOW, extra(3, [3]));
+    expect(await stored(next.runId)).toEqual({ ...facts, authorOnly: [3] });
+    // A retried prepare that plans other batches than the row reserves clears them.
+    await spend.recordFacts(next.runId, batches.slice(0, 1), facts);
+    expect(await stored(next.runId)).toBeNull();
+
+    // No batch until the verifier's: its row starts with them.
+    const only = await newRun("acme/facts", 12);
+    await spend.extend(only.runId, target, NOW, extra(0, [0]));
+    expect(await stored(only.runId)).toEqual({ ...facts, authorOnly: [0] });
+    await spend.settle(only.runId, 1);
+    await spend.recordFacts(only.runId, [], facts);
+    expect(await stored(only.runId)).toEqual({ ...facts, authorOnly: [0] });
   });
 
   it("totals the month for the deployment and the repositories asked about", async () => {

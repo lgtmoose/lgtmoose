@@ -1731,6 +1731,7 @@ describe("spend caps (NIC-1079)", () => {
       costUsd: 1,
       batches: 1,
       dispatched: [{ index: 0, tier: "standard" }],
+      settleFacts: { version: 1, firstShared: 1, review: [0], authorOnly: [], leftOut: [] },
     });
     h.objects.set(
       runKeys(RUN_ID).batchOutput(0),

@@ -1124,6 +1124,21 @@ export const dashboardSessions = pgTable(
   (t) => [index("dashboard_sessions_expires_idx").on(t.tenantId, t.expiresAt)],
 );
 
+/** What `spend_ledger.settle_facts` holds: only batch indices, a position and a cap. */
+export interface SettleFacts {
+  version: 1;
+  /** Where the run's batches recorded their first shared attempt. */
+  firstShared: number;
+  /** The review batches, whose share the average is taken from. */
+  review: number[];
+  /** The batches kept to the pull request author's own credentials. */
+  authorOnly: number[];
+  /** The batches reserved and then never dispatched. */
+  leftOut: number[];
+  /** The repository's own monthly cap, in USD, for the alerts. */
+  repoMonthlyUsd?: number;
+}
+
 /**
  * Model spend per review run (NIC-1079), for the spend caps. Prepare reserves a run's estimated
  * cost here before any batch is dispatched; post settles it with what the batches reported, and
@@ -1155,8 +1170,8 @@ export const spendLedger = pgTable(
      * The settled cost of the run's review batches alone, and how many there were (NIC-1672): the
      * average a review batch is estimated at is taken from these, so cheap fast-tier batches
      * don't pull it down. `cost_usd` stays the run's total, which the caps count. Null on a row
-     * settled without them (before NIC-1672, by the reconciler with no readable manifest, or by a
-     * bootstrap), which averages over all its batches.
+     * settled without them (before NIC-1672, by the reconciler with nothing that says which they
+     * were, or by a bootstrap), which averages over all its batches.
      */
     reviewCostUsd: numeric("review_cost_usd", { precision: 12, scale: 4 }),
     reviewBatches: integer("review_batches"),
@@ -1171,6 +1186,13 @@ export const spendLedger = pgTable(
       .$type<{ index: number; tier: string }[]>()
       .notNull()
       .default([]),
+    /**
+     * What the reconciler needs to settle the run as post would (NIC-2472, `SettleFacts`): it may
+     * not read the run's manifest. Prepare writes it once it knows which batches run. Null on a
+     * bootstrap, a run prepared before this, and one whose last prepare planned other batches than
+     * `dispatched`: every batch in it counts then, unless its attempts show the author paid.
+     */
+    settleFacts: jsonb("settle_facts").$type<SettleFacts>(),
     settled: boolean("settled").notNull().default(false),
     /**
      * What the row pays for (NIC-1381): `model`, a run's model time, which the model caps count;

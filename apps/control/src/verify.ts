@@ -41,7 +41,7 @@ import {
   type PrepareSettings,
   type RunManifest,
 } from "./prepare.js";
-import { capsFor, otherTenantsUsd, planSpend, type PlannedBatch } from "./spend.js";
+import { capsFor, otherTenantsUsd, planSpend, settleFactsOf, type PlannedBatch } from "./spend.js";
 
 /**
  * The verifier step (NIC-1239). Review batches have finished, so their findings exist. This
@@ -362,6 +362,14 @@ export async function planVerification(
           costUsd: plan.reserveUsd,
           batches: kept.length,
           dispatched: kept.map((batch) => ({ index: batch.index, tier: batch.tier })),
+          ...(manifest.firstShared === undefined
+            ? {}
+            : {
+                settleFacts: settleFactsOf(
+                  { ...manifest, firstShared: manifest.firstShared },
+                  wanted.map((batch) => batch.index),
+                ),
+              }),
         };
       },
     );
