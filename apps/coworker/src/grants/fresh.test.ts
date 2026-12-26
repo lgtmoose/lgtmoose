@@ -380,6 +380,37 @@ describe("a grant with no refresh token (NIC-1879)", () => {
   });
 });
 
+it("never gives one account's refresh to another under the same person entry (NIC-2534)", async () => {
+  let finish: (() => void) | undefined;
+  const held = new Map([
+    ["U-ana", grant("at-ana", 1)],
+    ["U-ben", grant("at-ben", 1)],
+  ]);
+  const grants = freshGrants({
+    grants: {
+      get: async (_personId, _source, slackUserId) => held.get(slackUserId),
+      replace: async () => true,
+      claimRefresh: async () => "claim-1",
+      releaseRefresh: async () => undefined,
+    },
+    clients: { get: async () => client, put: async () => undefined },
+    servers: new Map([["crm", url]]),
+    refresh: async (_client, old) => {
+      // Ana's refresh is still going when Ben asks.
+      if (old.accessToken === "at-ana") await new Promise<void>((done) => (finish = done));
+      return grant(`${old.accessToken}-new`, 60);
+    },
+    now: () => now,
+  });
+  const first = grants.get("p-sales", "crm", "U-ana");
+  await vi.waitFor(() => expect(finish).toBeDefined());
+  await expect(grants.get("p-sales", "crm", "U-ben")).resolves.toMatchObject({
+    accessToken: "at-ben-new",
+  });
+  finish?.();
+  await expect(first).resolves.toMatchObject({ accessToken: "at-ana-new" });
+});
+
 describe("a refresh another worker has claimed (NIC-2356)", () => {
   /** Another worker has the refresh of Ana's grant, and each wait takes its time. */
   function claimed(refresh: FreshGrantDeps["refresh"]) {

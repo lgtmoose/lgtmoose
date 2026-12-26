@@ -80,7 +80,8 @@ export function freshGrants(deps: FreshGrantDeps): GrantLookup {
       const grant = await deps.grants.get(personId, source, slackUserId);
       if (grant === undefined || hasLapsed(grant, deps.now())) return undefined;
       if (!needsRefresh(grant, deps.now())) return grant;
-      const key = `${personId}\n${source}`;
+      // By account too: another one under the same person entry has its own grant (NIC-2534).
+      const key = `${personId}\n${source}\n${slackUserId}`;
       const started = running.get(key);
       if (started !== undefined) return started;
       const failure = failed.get(key);
