@@ -345,6 +345,14 @@ export function createGateway(config: GatewayConfig): TurnGateway {
       }
 
       if (!tool.readOnly) {
+        // A source drops a name it doesn't know, so the approver would approve what never happens.
+        const taken = namesTaken(tool.inputSchema);
+        if (taken !== undefined && !Object.keys(args).every((name) => taken.has(name))) {
+          return refuse(
+            "invalid-arguments",
+            `The arguments don't match ${call.name}: it doesn't take every name you gave. It takes: ${[...taken].join(", ")}.`,
+          );
+        }
         // Offered only with `writes` (`readTools`), so `config.writes` is set here.
         const writes = config.writes;
         if (writes === undefined) {
@@ -627,6 +635,35 @@ function decodeSegment(segment: string): string {
     // Left as it is; it is shown only if the schema names it.
   }
   return decoded.replaceAll("~1", "/").replaceAll("~0", "~");
+}
+
+/** Keywords that can declare more of the arguments' names than `properties` does. */
+const COMPOSING_KEYWORDS = [
+  "$ref",
+  "allOf",
+  "anyOf",
+  "oneOf",
+  "if",
+  "then",
+  "else",
+  "dependentSchemas",
+  "dependencies",
+];
+
+/**
+ * The argument names a tool takes, or undefined when its schema names none or allows others
+ * (NIC-2505). A schema that is put together from parts gives every name declared anywhere in it, so
+ * a name that belongs elsewhere may pass, but none that the tool takes is left out.
+ */
+function namesTaken(schema: Readonly<Record<string, unknown>>): ReadonlySet<string> | undefined {
+  const { properties, additionalProperties, patternProperties } = schema;
+  const allowsOthers =
+    patternProperties !== undefined ||
+    (additionalProperties !== undefined && additionalProperties !== false);
+  if (allowsOthers || !isObject(properties)) return undefined;
+  return COMPOSING_KEYWORDS.some((keyword) => schema[keyword] !== undefined)
+    ? declaredNames(schema)
+    : new Set(Object.keys(properties));
 }
 
 /** Every property name declared anywhere in the schema. */

@@ -40,8 +40,12 @@ const schema = {
   required: ["title"],
 };
 
-function tool(name: string, readOnly: boolean): ToolDescriptor {
-  return { name, description: name, inputSchema: schema, readOnly };
+function tool(
+  name: string,
+  readOnly: boolean,
+  inputSchema: ToolDescriptor["inputSchema"] = schema,
+): ToolDescriptor {
+  return { name, description: name, inputSchema, readOnly };
 }
 
 /** An in-memory store that dedupes as the Postgres one does: by run, tool and canonical arguments. */
@@ -85,6 +89,8 @@ interface Options {
   readonly runs?: RunToken[];
   readonly writes?: "none" | Partial<WriteHold>;
   readonly storeFails?: boolean;
+  /** `save_issue`'s input schema. */
+  readonly inputSchema?: ToolDescriptor["inputSchema"];
 }
 
 function setup(options: Options = {}) {
@@ -96,7 +102,7 @@ function setup(options: Options = {}) {
     name: "linear",
     listTools: async () => [
       tool("get_issue", true),
-      tool("save_issue", false),
+      tool("save_issue", false, options.inputSchema),
       tool("delete_issue", false),
     ],
     call: async (_principal, name, args) => {
@@ -143,6 +149,43 @@ async function offered(gateway: ReturnType<typeof setup>["gateway"], run = token
 describe("holding a write at the gateway (NIC-1890)", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("holds no write with an argument its tool doesn't take, and says what it takes (NIC-2505)", async () => {
+    const { gateway, store } = setup();
+    const refused = await gateway.call(token, {
+      name: "linear__save_issue",
+      args: { title: "Fix login", "ana@example.test": true },
+    });
+    expect(refused).toEqual({
+      ok: false,
+      error: {
+        code: "invalid-arguments",
+        message:
+          "The arguments don't match linear__save_issue: it doesn't take every name you gave. It takes: title, team.",
+      },
+    });
+    expect(store.held).toEqual([]);
+  });
+
+  it.each([
+    ["allows any other", { ...schema, additionalProperties: true }],
+    ["allows others of one type", { ...schema, additionalProperties: { type: "boolean" } }],
+    ["allows others by pattern", { ...schema, patternProperties: { "^is": {} } }],
+    ["names none", { type: "object" }],
+    [
+      "names it in a part",
+      { ...schema, anyOf: [{ properties: { isDraft: { type: "boolean" } } }, { required: ["x"] }] },
+    ],
+  ])("holds a write with another argument when the schema %s", async (_case, inputSchema) => {
+    const { gateway, store } = setup({ inputSchema });
+    await gateway.call(token, {
+      name: "linear__save_issue",
+      args: { title: "Fix login", isDraft: true },
+    });
+    expect(store.held.map((action) => action.args)).toEqual([
+      { title: "Fix login", isDraft: true },
+    ]);
   });
 
   it("is off by default: with no writes, a write tool is neither offered nor callable", async () => {
