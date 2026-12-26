@@ -603,6 +603,48 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     await pool.query("delete from coworker_routines where id = $1", [added.id]);
   });
 
+  it("tells a question in a DM what became of a change held earlier there (NIC-2588)", async () => {
+    const hold = (createdAt: Date) =>
+      createPendingActionStore(pool).hold({
+        runId: randomUUID(),
+        principal: {
+          personId: "p-ana",
+          chat: { platform: "slack", workspaceId: "T1", userId: ASKER },
+        },
+        place: { channelId: "D1", threadId: job.threadId },
+        tool: "linear__save_issue",
+        args: { title: "Fix login" },
+        summary: summarizeCall("linear__save_issue", { title: "Fix login" }),
+        approvers: ["p-ana"],
+        createdAt,
+        expiresAt: new Date(createdAt.getTime() + 3_600_000),
+      });
+    const asked = Date.parse(job.receivedAt);
+    await hold(new Date(asked - 60_000));
+    await pool.query("update coworker_pending_actions set state = 'denied'");
+    // As a try of this turn that a crash ended would have.
+    await hold(new Date(asked + 60_000));
+    const model = fakeModel("No, it was denied.");
+    const stream = model.messages.stream;
+    const sent: string[] = [];
+    model.messages.stream = ((...args: Parameters<typeof stream>) => {
+      sent.push(JSON.stringify(args[0].messages));
+      return stream(...args);
+    }) as typeof stream;
+    await createPersonStore(pool).add({ email: "ana@example.com", name: "Ana" });
+    const { run } = composeWorker(pool, settings, {
+      slackCall: fakeSlack().call,
+      modelClient: model,
+      now: () => asked + 120_000,
+    });
+    for (const retry of [false, true]) await run(job, new AbortController().signal, retry);
+    expect(sent).toHaveLength(2);
+    for (const messages of sent) expect(messages).toContain("denied, so it wasn't made");
+    expect(sent[0]).toContain("still waits for approval");
+    expect(sent[1]).not.toContain("still waits for approval");
+    await pool.query("delete from coworker_pending_actions");
+  });
+
   it("dates a thread's older messages in the asker's time zone (NIC-2540)", async () => {
     const [asked, sent] = ["2026-12-23T14:00Z", "2026-12-22T11:30Z"].map(
       (time) => `${String(Date.parse(time) / 1000)}.000100`,
