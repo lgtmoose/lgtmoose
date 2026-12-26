@@ -348,12 +348,13 @@ describe("runTurn", () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const { model, requests } = scripted([callTools(["a", "linear__get_issue", {}]), say("sorry")]);
     const { gw } = gateway(() => {
-      throw new Error("boom");
+      throw Object.assign(new Error("boom"), { code: "53300" });
     });
 
     const outcome = await runTurn(turn({ model, gateway: gw }));
 
-    expect(error.mock.calls).toEqual([["coworker: the tool gateway failed", { error: "Error" }]]);
+    const detail = { error: "Error", sqlState: "53300" };
+    expect(error.mock.calls).toEqual([["coworker: the tool gateway failed", detail]]);
     error.mockRestore();
     expect(outcome.status).toEqual({ kind: "done" });
     expect(requests[1]!.messages.at(-1)).toMatchObject({
