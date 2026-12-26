@@ -255,6 +255,13 @@ describe("CodexHarness", () => {
     expect(modelOf(calls[1]?.argv)).toBe("explicit-model");
   });
 
+  it("reads an unfenced answer after prose without a repair run (NIC-2565)", async () => {
+    const answer = `I read the callers.\n\n${ANSWER}`;
+    const harness = await harnessFor([{ lines: codexTurn(answer), lastMessage: answer }]);
+    expect((await run(harness)).output).toEqual({ findings: [{ title: "Off by one" }] });
+    expect(await fake?.calls()).toHaveLength(1);
+  });
+
   it("resumes the thread once to repair invalid output", async () => {
     const harness = await harnessFor([
       { lines: codexTurn("not json", "thread-9"), lastMessage: "not json" },

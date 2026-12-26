@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { spanForest } from "./status.js";
 
 /** Longest error or problem text kept in a HarnessError message or a repair prompt. */
 const MAX_MESSAGE = 2000;
@@ -34,9 +35,32 @@ function fences(text: string): { info: string; body: string }[] {
   return found;
 }
 
+/** A line that starts with an object, or with the marker of a Markdown code fence. */
+const OBJECT_LINE = /^\{/m;
+const FENCE_LINES = /^[ \t]*(?:```|~~~)/gm;
+
+/**
+ * The JSON object an answer ends with, after prose and outside a code fence (NIC-2565).
+ * An object in the prose may be quoted from the code under review, and a quoted
+ * `{"findings": []}` would read as a clean review. So only the answer's end counts: the object
+ * starts a line, nothing but white space follows it, and no line before it starts with another.
+ */
+function objectAtEnd(answer: string): string | undefined {
+  const text = answer.trimEnd();
+  const last = spanForest(text).at(-1);
+  if (last === undefined) return undefined;
+  const before = text.slice(0, last.start);
+  if (!before.endsWith("\n") || OBJECT_LINE.test(before)) return undefined;
+  // An odd number: it's in a fence that was never closed.
+  if ((before.match(FENCE_LINES)?.length ?? 0) % 2 === 1) return undefined;
+  // To the very end: with anything after the object, this isn't JSON.
+  return text.slice(last.start);
+}
+
 /**
  * The model's final message as JSON: the whole message, or else the last code fence in it that
- * holds valid JSON, untagged or tagged `json`, with or without prose around it.
+ * holds valid JSON, untagged or tagged `json`, with or without prose around it, or else the
+ * object it ends with (`objectAtEnd`).
  */
 export function parseAnswer(
   answer: string | undefined,
@@ -57,6 +81,14 @@ export function parseAnswer(
       return { ok: true, value: JSON.parse(text) };
     } catch (error) {
       errors.push(error instanceof Error ? error.message : String(error));
+    }
+  }
+  const object = objectAtEnd(answer);
+  if (object !== undefined) {
+    try {
+      return { ok: true, value: JSON.parse(object) };
+    } catch {
+      // Not JSON either: said as below.
     }
   }
   // The last fence's error when there is one (what the model most likely meant as its answer),
