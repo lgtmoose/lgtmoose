@@ -97,7 +97,7 @@ Run it for each function from step 2. The worker and the chat endpoint need it; 
 
 A message sent to the coworker between revoking the bot token and step 4 can fail until the worker reads the new token. If it fails every try, it goes to the dead-letter queue, which can be after check 5, and the dead-letter alarm stays on until that queue is emptied. Check 5 then fails for that reason alone.
 
-If a check fails, pause again and compare each value in the secret with its source. Then read the log of the function that served the check: the chat endpoint for checks 1 and 2, the worker for check 4. The worker's log names a missing or empty key, and the chat endpoint's names a missing signing secret, never their values. A missing client id or client secret isn't logged: the admin page answers 404. A wrong value isn't always logged.
+If a check fails, pause again and compare each value in the secret with its source. Then read the log of the function that served the check: the chat endpoint for checks 1 and 2, the worker for check 4. The worker's log names a missing or empty key, and the chat endpoint's names a missing signing secret, never their values. When Slack's requests don't match the signing secret, the chat endpoint logs `coworker: refused a request with a Slack signature` with the reason `bad-signature`, at most once a minute. The reason `stale` means that the clock of the machine it runs on is more than five minutes off. A missing client id or client secret isn't logged: the admin page answers 404. A wrong value isn't always logged.
 
 ## The database password
 

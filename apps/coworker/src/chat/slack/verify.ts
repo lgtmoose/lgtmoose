@@ -16,6 +16,30 @@ export type VerifyResult =
   | { readonly ok: true }
   | { readonly ok: false; readonly reason: "missing-headers" | "stale" | "bad-signature" };
 
+/** The least time between two log lines of `signedBySlack` with one reason: anyone can send it a request. */
+const REFUSAL_LOG_MS = 60_000;
+/** When each reason was last logged, so a stranger's old timestamp can't hide a wrong secret. */
+const refusalLoggedAt = new Map<string, number>();
+
+/**
+ * Whether Slack signed the request (`verifySlackRequest`). A refused request that carries a
+ * signature is logged with the reason, at most once a minute for each reason: `bad-signature` when the signing
+ * secret isn't the app's, `stale` when this machine's clock is wrong (NIC-2514). Nothing from the
+ * request is logged. One with no signature isn't from Slack, and isn't logged.
+ */
+export function signedBySlack(request: SignedRequest, signingSecret: string, now: Date): boolean {
+  const result = verifySlackRequest(request, signingSecret, now);
+  if (result.ok) return true;
+  if (
+    result.reason !== "missing-headers" &&
+    Math.abs(now.getTime() - (refusalLoggedAt.get(result.reason) ?? -Infinity)) >= REFUSAL_LOG_MS
+  ) {
+    refusalLoggedAt.set(result.reason, now.getTime());
+    console.warn("coworker: refused a request with a Slack signature", { reason: result.reason });
+  }
+  return false;
+}
+
 /**
  * Checks that Slack signed the request with the app's signing secret, as Slack's "verifying
  * requests" guide describes: `v0=` and the hex HMAC-SHA256 of `v0:<timestamp>:<body>`.

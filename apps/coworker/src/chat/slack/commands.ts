@@ -11,7 +11,7 @@ import {
 } from "../../routines/index.js";
 import type { SlackHandlerDeps, SlackResponse } from "./handler.js";
 import { PEOPLE_REFUSED_TEXT, PEOPLE_UNAVAILABLE_TEXT, SLACK_SUBJECT } from "./people.js";
-import { verifySlackRequest, type SignedRequest } from "./verify.js";
+import { signedBySlack, type SignedRequest } from "./verify.js";
 
 export interface SlackCommandDeps extends SlackHandlerDeps {
   /** The month's spend so far (`SpendBudget.report`). */
@@ -338,7 +338,7 @@ export async function handleSlackCommands(
   request: SignedRequest,
   deps: SlackCommandDeps,
 ): Promise<SlackResponse> {
-  if (!verifySlackRequest(request, deps.signingSecret, deps.now()).ok) {
+  if (!signedBySlack(request, deps.signingSecret, deps.now())) {
     return { status: 401, body: "" };
   }
   const form = new URLSearchParams(request.rawBody);
