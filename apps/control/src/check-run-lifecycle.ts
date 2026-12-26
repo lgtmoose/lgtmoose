@@ -1,5 +1,6 @@
 import { parseRepoConfigYaml, type RepoConfig } from "@lgtmoose/config";
 import type { CheckConclusion } from "@lgtmoose/core";
+import type { HeadLeft } from "@lgtmoose/db";
 import { runKeys, type PullReader } from "@lgtmoose/pipeline";
 import type { Poster, PullRef } from "@lgtmoose/poster";
 import { z } from "zod";
@@ -154,11 +155,16 @@ export async function startCheckRun(
 
 /**
  * Notes that the run compared the PR's diff with the one its head's earlier result is for, and
- * that they're the same (NIC-2363): `endCheckRun` may show that result again. Best effort.
+ * that they're the same (NIC-2363): `endCheckRun` may show that result again. Names the head, since
+ * a retry may be on another (NIC-2471). Best effort.
  */
-export async function noteSameDiff(deps: ControlDeps, runId: string): Promise<void> {
+export async function noteSameDiff(
+  deps: ControlDeps,
+  runId: string,
+  headSha: string,
+): Promise<void> {
   try {
-    await deps.store.putText(runKeys(runId).sameDiff, "true");
+    await deps.store.putText(runKeys(runId).sameDiff, headSha);
   } catch (error) {
     deps.log("compared diff not noted", {
       runId,
@@ -189,14 +195,15 @@ async function checkRunGate(
 /**
  * Whether the queue's check run may show an earlier result that passes, when the run that closes it
  * never started its own (NIC-2363). It may once the run noted that the diff is the same
- * (`noteSameDiff`). It isn't known (`unknown`) when a run ended before that: a later one that
- * compares may show the pass. A base change's (`baseChanged`) keeps the pass back from later closes
+ * at `headSha` (`noteSameDiff`). It isn't known (`unknown`) when a run ended before that: a later
+ * one that compares may show the pass. A base change's (`baseChanged`) keeps the pass back from later closes
  * too. A canceled entry never ran: it goes by its own job.
  */
 async function uncompared(
   store: Pick<ControlDeps["store"], "getText">,
   ended: EndedRun,
   end: CheckRunEnd,
+  headSha: string,
   baseChanged: boolean,
 ): Promise<true | "unknown" | undefined> {
   if (end === "canceled") return baseChanged ? "unknown" : undefined;
@@ -204,7 +211,7 @@ async function uncompared(
     "runId" in ended
       ? await store.getText(runKeys(ended.runId).sameDiff).catch(() => undefined)
       : undefined;
-  if (noted !== undefined) return undefined;
+  if (noted === headSha) return undefined;
   return baseChanged ? true : "unknown";
 }
 
@@ -278,7 +285,9 @@ const CHECK_OFF = {
  * when its own isn't known (NIC-2106), unless a newer run has decided the head since: then that
  * run's (NIC-2108). The queue's check run, when
  * no run took it over, is closed with it once no other review of the head is queued or running
- * (NIC-1758): so call this after the run's status says it ended. `baseChanged`: the diff changed
+ * (NIC-1758): so call this after the run's status says it ended. That goes for the queue's on an
+ * older commit too, when a retried run started its own on a newer one (NIC-2471): it's closed as
+ * superseded. `baseChanged`: the diff changed
  * after the run compared it, so no earlier pass is shown. `goesOn`: the run reviews another commit
  * now, and may come back to this one, with a new check run. Nothing for a run with neither.
  * Best effort: a failure is logged, never thrown, so it can't fail the step that ends the run. Says
@@ -298,6 +307,37 @@ export async function endCheckRun(
     const left = await deps.runs.headLeftByQueue?.(ended).catch(() => undefined);
     const text = "runId" in ended ? await deps.store.getText(runKeys(runId).checkRun) : undefined;
     if (text === undefined && left === undefined) return true;
+    if (
+      text !== undefined &&
+      left !== undefined &&
+      startedSchema.parse(JSON.parse(text)).headSha !== left.headSha
+    ) {
+      const own = await closeOn(deps, ended, end, text, undefined, posted, baseChanged, goesOn);
+      // A run that goes on may come back to the queue's commit, and take its check run over then.
+      if (goesOn) return own;
+      const queues = closeOn(deps, ended, "superseded", undefined, left, undefined, baseChanged);
+      return (await queues) && own;
+    }
+    return await closeOn(deps, ended, end, text, left, posted, baseChanged, goesOn);
+  } catch (error) {
+    notClosed(deps, runId, end, error);
+    return false;
+  }
+}
+
+/** Closes the check runs of one commit: the run's own (`text`), the queue's (`left`), or both. */
+async function closeOn(
+  deps: EndDeps,
+  ended: EndedRun,
+  end: CheckRunEnd,
+  text: string | undefined,
+  left: HeadLeft | undefined,
+  posted?: PostedResult,
+  baseChanged = false,
+  goesOn = false,
+): Promise<boolean> {
+  const runId = "runId" in ended ? ended.runId : ended.executionArn;
+  try {
     const [owner, repo] = left?.repo.split("/") ?? [];
     const started = startedSchema.parse(
       // Not started: `checkRunGate` says below whether it may be neutral.
@@ -306,7 +346,13 @@ export async function endCheckRun(
     let diffChanged: true | "unknown" | undefined = started.diffChanged;
     if (baseChanged) diffChanged = true;
     else if (text === undefined) {
-      diffChanged = await uncompared(deps.store, ended, end, left?.baseChanged === true);
+      diffChanged = await uncompared(
+        deps.store,
+        ended,
+        end,
+        started.headSha,
+        left?.baseChanged === true,
+      );
     }
     const pull = { owner: started.owner, repo: started.repo, pull: started.pull };
     const github = await deps.github(started.installationId);
@@ -349,11 +395,20 @@ export async function endCheckRun(
     });
     return true;
   } catch (error) {
-    deps.log("check run not closed", {
-      runId,
-      end,
-      error: error instanceof Error ? error.message : String(error),
-    });
+    notClosed(deps, runId, end, error);
     return false;
   }
+}
+
+function notClosed(
+  deps: Pick<ControlDeps, "log">,
+  runId: string,
+  end: CheckRunEnd,
+  error: unknown,
+): void {
+  deps.log("check run not closed", {
+    runId,
+    end,
+    error: error instanceof Error ? error.message : String(error),
+  });
 }

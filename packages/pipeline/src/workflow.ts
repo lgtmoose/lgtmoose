@@ -105,6 +105,7 @@ export function runKeys(runId: string, tenantId?: string) {
     /**
      * Written once the run found the PR's diff the same as at its head's earlier result
      * (NIC-2363): a check run that this run ends without a decision may show that result again.
+     * Holds that head (NIC-2471).
      */
     sameDiff: `${root}same-diff.json`,
     batchInput: (index: number) => `${batch(index)}input.json`,

@@ -1945,7 +1945,9 @@ async function prepareRun(
     }
   }
   // Only for closing the priority queue's check run.
-  if (!diffChanged && deps.runs.headLeftByQueue !== undefined) await noteSameDiff(deps, run.runId);
+  if (!diffChanged && deps.runs.headLeftByQueue !== undefined) {
+    await noteSameDiff(deps, run.runId, pr.headSha);
+  }
   if (rebased === undefined) {
     await deps.runs.turnAwayRun(run.runId, "not_a_trigger");
     deps.log("the base changed, not the diff: nothing to review", { runId: run.runId });
