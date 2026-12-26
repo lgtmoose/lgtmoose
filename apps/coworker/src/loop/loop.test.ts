@@ -345,6 +345,7 @@ describe("runTurn", () => {
   });
 
   it("reports a gateway that throws as a failed tool, not a failed turn", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const { model, requests } = scripted([callTools(["a", "linear__get_issue", {}]), say("sorry")]);
     const { gw } = gateway(() => {
       throw new Error("boom");
@@ -352,6 +353,8 @@ describe("runTurn", () => {
 
     const outcome = await runTurn(turn({ model, gateway: gw }));
 
+    expect(error.mock.calls).toEqual([["coworker: the tool gateway failed", { error: "Error" }]]);
+    error.mockRestore();
     expect(outcome.status).toEqual({ kind: "done" });
     expect(requests[1]!.messages.at(-1)).toMatchObject({
       content: [{ is_error: true, content: "tool-failed: The tool gateway failed." }],

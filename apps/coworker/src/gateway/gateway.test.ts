@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { Principal, RunToken, ToolDescriptor } from "../contracts/index.js";
 import {
@@ -39,7 +39,7 @@ function setup(options: { runs?: RunToken[]; fail?: boolean; listFails?: boolean
     },
     call: async (principal, name, args) => {
       calls.push({ principal, tool: name, args });
-      if (options.fail) throw new Error("linear down");
+      if (options.fail) throw Object.assign(new Error("linear down"), { code: 403 });
       return { title: "Fix login" };
     },
     label: (_principal, _tool, result) => [
@@ -60,6 +60,7 @@ function setup(options: { runs?: RunToken[]; fail?: boolean; listFails?: boolean
     call: async () => ({}),
     label: () => [],
   };
+  const log = vi.fn<NonNullable<GatewayConfig["log"]>>();
   const runs = new Map((options.runs ?? [token]).map((run) => [run.runId, run]));
   const gateway = createGateway({
     sources: [linear, sentry],
@@ -67,8 +68,9 @@ function setup(options: { runs?: RunToken[]; fail?: boolean; listFails?: boolean
     audit: { record: async (entry) => void audit.push(entry) },
     excluded: ["sentry__get_replay"],
     now: () => NOW,
+    log,
   });
-  return { gateway, calls, audit };
+  return { gateway, calls, audit, log };
 }
 
 const getIssue = { name: "linear__get_issue", args: { id: "NIC-1" } };
@@ -350,19 +352,23 @@ describe("the tool gateway", () => {
     },
   );
 
-  it("reports a source failure without its message, and audits it", async () => {
-    const { gateway, audit } = setup({ fail: true });
+  it("reports a source failure without its message, audits it and logs its kind (NIC-2573)", async () => {
+    const { gateway, audit, log } = setup({ fail: true });
     const result = await gateway.call(token, getIssue);
     expect(result).toEqual({
       ok: false,
       error: { code: "tool-failed", message: "The tool linear__get_issue failed." },
     });
     expect(audit[0]).toMatchObject({ outcome: "tool-failed" });
+    const detail = { tool: "linear__get_issue", error: "Error", code: 403 };
+    expect(log.mock.calls).toEqual([["coworker: a tool call failed", detail]]);
   });
 
   it("audits a call whose source can't list its tools", async () => {
-    const { gateway, calls, audit } = setup({ listFails: true });
+    const { gateway, calls, audit, log } = setup({ listFails: true });
     expect(await gateway.call(token, getIssue)).toMatchObject({ error: { code: "tool-failed" } });
+    const detail = { source: "linear", error: "Error" };
+    expect(log.mock.calls).toEqual([["coworker: a tool call failed", detail]]);
     expect(calls).toEqual([]);
     expect(audit[0]).toMatchObject({ outcome: "tool-failed", tool: "linear__get_issue" });
   });
