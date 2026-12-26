@@ -30,8 +30,17 @@ const WRITTEN_SUBTYPES: readonly unknown[] = [
   "me_message",
   "thread_broadcast",
 ];
-/** Shorter than this, such as "lunch?", isn't a question to help with. */
+/**
+ * Shorter than this, such as "lunch?", isn't a question to help with. A Chinese, Japanese or Korean
+ * character counts as two, as it says more (NIC-2519).
+ */
 const QUESTION_MIN_CHARS = 10;
+const CJK = /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}]/gu;
+/**
+ * A question mark that ends a sentence. Chinese and Japanese put no space after theirs, so the
+ * full-width one counts whatever follows it (NIC-2519).
+ */
+const QUESTION_MARK = /？|[?؟](?=[\s?!)"'*_~]|$)/;
 
 /**
  * The unanswered questions in a channel's messages, oldest first (NIC-1982). Plain
@@ -79,5 +88,6 @@ function asks(text: string): boolean {
     .replace(/^&gt;.*$/gm, " ")
     .replace(/<[^>]*>/g, " ")
     .trim();
-  return said.length >= QUESTION_MIN_CHARS && /[?？؟](?=[\s?!)"'*_~]|$)/.test(said);
+  const length = said.length + (said.match(CJK)?.length ?? 0);
+  return length >= QUESTION_MIN_CHARS && QUESTION_MARK.test(said);
 }

@@ -235,7 +235,8 @@ export function routineListText(
   const lines = routines.map((routine) => {
     const prompt =
       routine.pausedAt === undefined && routine.prompt.length > LIST_PROMPT_CHARS
-        ? `${routine.prompt.slice(0, LIST_PROMPT_CHARS)}…`
+        ? // Without the first half of an emoji the cut splits, which isn't valid text (NIC-2518).
+          `${routine.prompt.slice(0, LIST_PROMPT_CHARS).replace(/[\uD800-\uDBFF]$/, "")}…`
         : routine.prompt;
     const cost = spent.get(routine.id) ?? 0;
     const state = routineState(routine, cost >= capUsd);
