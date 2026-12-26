@@ -66,7 +66,9 @@ describe("readWorkerSettings", () => {
     // NIC-2266: held writes, and where their card is.
     expect(SYSTEM_PROMPT).toContain("approves it on a card they get by DM");
     // NIC-2588: a later turn may see only that the change was held, not what became of it.
-    expect(SYSTEM_PROMPT).toContain("about a held change may be out of date");
+    expect(SYSTEM_PROMPT).toContain(
+      "says a held change waits for approval, its card included, may be out of date",
+    );
     expect(SYSTEM_PROMPT).toContain(
       "Hold the same change again only when the asker asks for that.",
     );
