@@ -154,7 +154,7 @@ function filterForm(view: WritesView): string {
   return [
     '<form class="filters" method="get" action="/admin">',
     '<input type="hidden" name="tab" value="writes">',
-    `<label>Asked by (Slack user id) <input name="person" value="${escapeHtml(view.filter.person ?? "")}" pattern="[UW][A-Z0-9]{2,}"></label> `,
+    `<label>Asked by (Slack user id) <input name="person" value="${escapeHtml(view.filter.person ?? "")}" pattern="\\s*[UW][A-Z0-9]{2,}\\s*" title="A Slack user id, such as U0123ABCD"></label> `,
     `<label>Source <select name="source">${options.join("")}</select></label> `,
     '<button type="submit">Filter</button>',
     "</form>",

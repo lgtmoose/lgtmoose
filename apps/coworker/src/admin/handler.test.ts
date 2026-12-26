@@ -514,7 +514,7 @@ describe("handleAdmin", () => {
     const live = (cookies: Record<string, string>, query = "tab=live") =>
       request("GET", ADMIN_ROUTES.page, cookies, query);
 
-    it("shows an admin the running turn, its tool calls and spend, and reloads itself", async () => {
+    it("shows an admin the running turn, its tool calls and spend", async () => {
       const read = vi.fn(async () => LIVE);
       const response = await handleAdmin(live(session("U0ADMIN")), deps({ live: read }));
       expect(response.status).toBe(200);
@@ -523,19 +523,21 @@ describe("handleAdmin", () => {
       expect(response.body).toContain("<code>linear__get_issue</code>");
       expect(response.body).toContain("59s / 120s");
       expect(response.body).toContain("$0.00 + $1.00 held");
-      expect(response.body).toContain(
-        `<meta http-equiv="refresh" content="${LIVE_REFRESH_SECONDS}; url=${LIVE_TAB}">`,
-      );
       // The same headers as the rest of the page: no script, no framing, no caching.
       expect(response.headers["content-security-policy"]).toContain("default-src 'none'");
       expect(response.headers["content-security-policy"]).not.toContain("script-src");
       expect(response.headers["cache-control"]).toBe("no-store");
     });
 
-    it("stops reloading when asked, and still offers a reload link", async () => {
-      const response = await handleAdmin(live(session("U0ADMIN"), "tab=live&refresh=off"), deps());
-      expect(response.body).not.toContain("http-equiv");
-      expect(response.body).toContain(`<a href="${LIVE_TAB}&amp;refresh=off">Reload now</a>`);
+    it("stays still until asked to reload itself, so a keyboard can reach it all (NIC-2579)", async () => {
+      const still = await handleAdmin(live(session("U0ADMIN")), deps());
+      expect(still.body).not.toContain("http-equiv");
+      expect(still.body).toContain(`<a href="${LIVE_TAB}&amp;refresh=on">Reload every`);
+      const response = await handleAdmin(live(session("U0ADMIN"), "tab=live&refresh=on"), deps());
+      expect(response.body).toContain(
+        `<meta http-equiv="refresh" content="${LIVE_REFRESH_SECONDS}; url=${LIVE_TAB}&amp;refresh=on">`,
+      );
+      expect(response.body).toContain(`<a href="${LIVE_TAB}">Stop reloading</a>`);
     });
 
     it("links the two tabs", async () => {
@@ -649,6 +651,10 @@ describe("handleAdmin", () => {
       const shown = await handleAdmin(tab(session("U0ADMIN")), deps({ writes: writes() }));
       // The form always sends both fields, empty for no filter.
       expect(shown.body).toContain('<input name="person"');
+      // The browser adds the title to its refusal, and lets the spaces the server trims through.
+      expect(shown.body).toContain(
+        String.raw`pattern="\s*[UW][A-Z0-9]{2,}\s*" title="A Slack user id, such as U0123ABCD"`,
+      );
       expect(shown.body).toContain('<select name="source">');
       const w = writes();
       for (const query of ["tab=writes&person=&source=", "tab=writes&person=U0ANA&source=crm"]) {
