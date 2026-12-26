@@ -354,13 +354,18 @@ function toolRefusal(tool: ToolDescriptor): string | undefined {
 
 /**
  * Gateway descriptors as model tools, sorted by name. The API refuses a whole request for one tool
- * it can't take, so such a tool is left out and logged (NIC-2063).
+ * it can't take, so such a tool is left out and logged (NIC-2063). So is a second tool of the same
+ * name, as from a source that lists one twice (NIC-2541).
  */
 function toModelTools(descriptors: readonly ToolDescriptor[]): Anthropic.Tool[] {
+  const names = new Set<string>();
   return descriptors
     .filter((tool) => {
-      const reason = toolRefusal(tool);
-      if (reason === undefined) return true;
+      const reason = names.has(tool.name) ? "its name is taken" : toolRefusal(tool);
+      if (reason === undefined) {
+        names.add(tool.name);
+        return true;
+      }
       console.error("coworker: a tool the model API can't take was left out", {
         tool: tool.name,
         reason,
