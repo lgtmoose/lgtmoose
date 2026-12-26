@@ -1194,7 +1194,11 @@ describe("createChatHandler", () => {
     it("shows a page, never the cause, when it fails (NIC-2557)", async () => {
       const failed = {
         statusCode: 500,
-        headers: { "content-type": "text/html; charset=utf-8" },
+        // The connect pages' own headers: their addresses carry codes.
+        headers: {
+          "content-type": "text/html; charset=utf-8",
+          "referrer-policy": "no-referrer",
+        },
         body: expect.stringContaining(escapeHtml(CONNECT_FAILED_TEXT)) as unknown,
       };
       const error = vi.spyOn(console, "error").mockImplementation(() => undefined);

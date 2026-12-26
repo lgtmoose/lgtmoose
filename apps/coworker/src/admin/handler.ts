@@ -574,7 +574,7 @@ function page(
 }
 
 /**
- * The page a browser gets when the admin or connect page isn't set up (404), or failed to load
+ * The page a browser gets when the admin page isn't set up (404), or failed to load
  * (500), in place of a blank one (NIC-2557). `text` never says why it failed: that is logged.
  */
 export function brokenPage(status: 404 | 500, text: string): AdminResponse {
