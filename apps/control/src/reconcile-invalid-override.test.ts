@@ -87,6 +87,7 @@ function github(repo: string): Reconcile.InstallationGitHub {
         number,
         headSha: sha(number),
         baseSha: "c".repeat(40),
+        baseRef: "main",
         author: "dev",
         authorIsBot: false,
         draft: false,
