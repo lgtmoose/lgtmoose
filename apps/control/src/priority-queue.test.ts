@@ -2085,13 +2085,13 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
         },
         TENANT_D,
       );
-    const run = (prNumber: number, executionArn: string) =>
+    const run = (prNumber: number, executionArn: string, headSha = headOf(prNumber)) =>
       runs.startRun({
         installationId: 555,
         repo: "acme/app",
         number: prNumber,
         author: "alice",
-        headSha: headOf(prNumber),
+        headSha,
         baseSha: "0".repeat(40),
         executionArn,
       });
@@ -2187,6 +2187,9 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
       expect(await asked("arn:one")).toEqual(left);
       expect(await runs.headLeftByQueue?.({ runId: one.runId })).toEqual(left);
       expect(await asked("arn:unknown")).toBeUndefined();
+      // Still the commit the queue had it for once a retry reviews a newer one (NIC-2471).
+      await run(54, "arn:one", headOf(59));
+      expect(await runs.headLeftByQueue?.({ runId: one.runId })).toEqual(left);
 
       // Another execution for the head, before and once it has a run.
       await record(54, "arn:two");

@@ -4,7 +4,7 @@ import type { Finding, ReviewDecision } from "@lgtmoose/core";
 import { headKeys, runKeys } from "@lgtmoose/pipeline";
 import { DismissalError, GitHubError, type Poster, queuedCheckExternalId } from "@lgtmoose/poster";
 import { describe, expect, it } from "vitest";
-import { startCheckRun } from "./check-run-lifecycle.js";
+import { endCheckRun, startCheckRun } from "./check-run-lifecycle.js";
 import { parseJob, type WorkflowJob } from "./job.js";
 import {
   clearsChangesRequested,
@@ -1828,6 +1828,151 @@ describe("the check run while a review runs (NIC-1755)", () => {
       await startCheckRun(d.h.deps, github, RUN_ID, 99, PULL, d.a, gate);
       expect(d.runs).toEqual(before);
       expect(d.h.objects.get(key)).toBe(saved);
+    });
+
+    describe("with the queue's check run still on the older commit (NIC-2471)", () => {
+      /** The queue dispatched the review at the first commit; no other review of it is going. */
+      async function dequeued(config?: string, approved = false) {
+        const d = await drafted(config);
+        const at = { installationId: 99, repo: "acme/shop", pull: 7 };
+        d.h.deps.runs.headLeftByQueue = async () => ({ ...at, headSha: d.a });
+        const dequeue = async (sha: string) =>
+          d.live.upsertQueuedCheckRun(PULL, {
+            headSha: sha,
+            status: "in_progress",
+            title: "Review starting",
+            summary: "Dequeued.",
+          });
+        if (approved) {
+          await d.live.completeCheckRun(PULL, {
+            headSha: d.a,
+            conclusion: "success",
+            title: "Approved",
+            summary: "Reviewed.",
+            annotations: [],
+            externalId: "earlier-run",
+          });
+        }
+        await dequeue(d.a);
+        /** Fails an attempt before its check run starts: before or after it compared the diff. */
+        const failEarly = async (sha: string, compared = false) => {
+          const { runs } = d.h.deps;
+          const what = compared ? "armRequestedReview" : "headReview";
+          const down = () => Promise.reject(new Error("database down"));
+          const before = { [what]: runs[what] };
+          Object.assign(runs, { [what]: down });
+          await expect(d.prepareAt(sha)).rejects.toThrow("database down");
+          Object.assign(runs, before);
+        };
+        const on = (sha: string) => d.runs.filter((run) => run.head_sha === sha);
+        return { ...d, dequeue, failEarly, on };
+      }
+
+      it.each([
+        ["required", "action_required"],
+        ["optional", "neutral"],
+      ])("closes it when the run ends, with gate.check_run: %s as %s", async (gate, conclusion) => {
+        const d = await dequeued(`gate:\n  check_run: ${gate}\n`);
+        await d.failEarly(d.a);
+        const retried = await d.prepareAt(d.b);
+        expect(d.on(d.a)).toMatchObject([{ status: "in_progress" }]);
+        await d.finish(retried);
+        expect(d.on(d.a)).toMatchObject([{ ...SUPERSEDED, conclusion }]);
+        expect(d.on(d.b)).toMatchObject([{ status: "completed", external_id: RUN_ID }]);
+        expect(d.on(d.b)[0]?.output.title).not.toBe("Superseded");
+      });
+
+      it("closes it when the author pushed while the review waited, with no retry", async () => {
+        const d = await dequeued();
+        await d.finish(await d.prepareAt(d.b));
+        expect(d.on(d.a)).toMatchObject([{ ...SUPERSEDED, conclusion: "action_required" }]);
+        expect(d.on(d.b)).toMatchObject([{ status: "completed", external_id: RUN_ID }]);
+      });
+
+      it("closes it when the run fails", async () => {
+        const d = await dequeued();
+        await d.failEarly(d.a);
+        await d.failAt(d.b);
+        const command = { command: "fail", executionArn: EXECUTION, error: "States.TaskFailed" };
+        await runCommand(d.h.deps, command as Parameters<typeof runCommand>[1], {
+          ...SETTINGS,
+          shadow: false,
+        });
+        expect(d.on(d.a)).toMatchObject([{ ...SUPERSEDED, conclusion: "action_required" }]);
+        expect(d.on(d.b)).toMatchObject([{ output: { title: "Review failed" } }]);
+      });
+
+      it("leaves it while another review of the commit is queued or running", async () => {
+        const d = await dequeued();
+        d.h.deps.runs.headLeftByQueue = async () => undefined;
+        await d.failEarly(d.a);
+        await d.finish(await d.prepareAt(d.b));
+        expect(d.on(d.a)).toMatchObject([{ status: "in_progress" }]);
+      });
+
+      it("leaves the queue's check run on the newer commit to its own review", async () => {
+        const d = await dequeued();
+        await d.failEarly(d.a);
+        const retried = await d.prepareAt(d.b);
+        await d.dequeue(d.b);
+        await d.finish(retried);
+        expect(d.on(d.a)).toMatchObject([SUPERSEDED]);
+        expect(d.on(d.b).map((run) => run.status)).toEqual(["completed", "in_progress"]);
+      });
+
+      it("doesn't take the retry's comparison for one of the older commit's diff", async () => {
+        const d = await dequeued("gate:\n  check_run: required\n", true);
+        await d.failEarly(d.a);
+        const retried = await d.prepareAt(d.b);
+        expect(d.h.objects.get(runKeys(RUN_ID).sameDiff)).toBe(d.b);
+        await d.finish(retried);
+        expect(d.on(d.a)[1]).toMatchObject({ ...SUPERSEDED, conclusion: "action_required" });
+      });
+
+      it("shows the older commit's approval once its own diff was compared", async () => {
+        const d = await dequeued("gate:\n  check_run: required\n", true);
+        await d.failEarly(d.a, true);
+        // The retry didn't get to note its own.
+        const putText = d.h.deps.store.putText.bind(d.h.deps.store);
+        d.h.deps.store.putText = async (key, body) => {
+          if (key.endsWith("/same-diff.json")) throw new Error("S3 503");
+          return putText(key, body);
+        };
+        await d.finish(await d.prepareAt(d.b));
+        expect(d.on(d.a)[1]).toMatchObject({
+          status: "completed",
+          conclusion: "success",
+          output: { title: "Approved" },
+        });
+      });
+
+      it("is taken over when the branch goes back to the older commit", async () => {
+        const d = await dequeued();
+        await d.failEarly(d.a);
+        await d.failAt(d.b);
+        await d.finish(await d.prepareAt(d.a));
+        expect(d.on(d.a)).toMatchObject([{ status: "completed", external_id: RUN_ID }]);
+        expect(d.on(d.a)[0]?.output.title).not.toBe("Superseded");
+        expect(d.on(d.b)).toMatchObject([SUPERSEDED]);
+      });
+
+      it.each(["a", "b"] as const)("closes the other when commit %s's can't be", async (fails) => {
+        const d = await dequeued();
+        await d.failEarly(d.a);
+        await d.failAt(d.b);
+        const close = d.live.closeCheckRun.bind(d.live);
+        d.live.closeCheckRun = async (pull, input) => {
+          if (input.headSha === d[fails]) throw new Error("GitHub 502");
+          // The base change goes for both commits.
+          expect(input.diffChanged).toBe(true);
+          return close(pull, input);
+        };
+        const ended = { runId: RUN_ID };
+        expect(await endCheckRun(d.h.deps, ended, "failed", undefined, true)).toBe(false);
+        const open = d.runs.filter((run) => run.status === "in_progress");
+        expect(open.map((run) => run.head_sha)).toEqual([d[fails]]);
+        expect(d.h.logs).toContain("check run not closed");
+      });
     });
   });
 
