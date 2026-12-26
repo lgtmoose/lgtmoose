@@ -219,6 +219,94 @@ describe("prepare", () => {
       }
     });
 
+    describe("into a skipped target (review.skip_target_branches)", () => {
+      const SKIPS = "review:\n  skip_target_branches: [staging, release/*]\n";
+      const into = async (baseRef: string, setup: Setup = {}, stackBaseRef?: string) => {
+        const h = harness({ config: SKIPS, ...setup });
+        const { reader } = await h.deps.github(1);
+        const pull = reader.pull.bind(reader);
+        reader.pull = async (target) => ({
+          ...(await pull(target)),
+          baseRef,
+          ...(stackBaseRef === undefined ? {} : { stackBaseRef }),
+        });
+        return h;
+      };
+
+      it("starts no review by itself, reads only the config, and says why", async () => {
+        for (const kind of ["pr_opened", "pr_updated", "pr_ready"] as const) {
+          const h = await into("staging");
+          const result = await prepare(h.deps, { ...push, kind }, EXECUTION, SETTINGS);
+          expect(result).toEqual({ runId: RUN_ID, superseded: true, batches: [] });
+          expect(h.runs.runs.get(RUN_ID)).toMatchObject({ turnedAway: "trigger" });
+          expect(h.clones.count).toBe(0);
+          expect(h.fileReads).toEqual([`${baseSha}:.lgtmoose.yaml`]);
+          const [check] = shadowRecords(h.objects, "check-run");
+          expect(check).toMatchObject({
+            conclusion: "action_required",
+            title: "Waiting for a trigger",
+          });
+          expect(String(check?.summary)).toContain("Pull requests into staging are reviewed only");
+        }
+      });
+
+      it("reviews when asked, and PRs into other branches as ever", async () => {
+        for (const requested of ["review", "full_review"] as const) {
+          const h = await into("staging");
+          const result = await prepare(h.deps, { ...push, requested }, EXECUTION, SETTINGS);
+          expect(result).toMatchObject({ superseded: false, batches: [{ index: 0 }] });
+        }
+        const h = await into("main");
+        expect(await prepare(h.deps, push, EXECUTION, SETTINGS)).toMatchObject({
+          superseded: false,
+        });
+      });
+
+      it("goes by the PR's own target, not its stack's base", async () => {
+        const middle = await into("parent", {}, "staging");
+        expect(await prepare(middle.deps, push, EXECUTION, SETTINGS)).toMatchObject({
+          superseded: false,
+        });
+        const bottom = await into("staging", {}, "staging");
+        expect(await prepare(bottom.deps, push, EXECUTION, SETTINGS)).toMatchObject({
+          superseded: true,
+        });
+      });
+
+      it("starts nothing for a carried review label", async () => {
+        const h = await into("staging", {
+          config: `${SKIPS}  trigger: label\n`,
+          labels: ["lgtmoose:review"],
+        });
+        const carriedLabels = [{ label: "lgtmoose:review", actor: "dev" }];
+        const result = await prepare(h.deps, { ...push, carriedLabels }, EXECUTION, SETTINGS);
+        expect(result).toMatchObject({ superseded: true });
+        expect(h.clones.count).toBe(0);
+      });
+
+      it("ends a wait for CI from before the PR was retargeted, but keeps a request's", async () => {
+        const config = `${SKIPS}  wait_for_checks: [build]\n`;
+        const checks = () => ({
+          runs: [{ name: "build", status: "completed", conclusion: "success" }],
+          statuses: [],
+        });
+        for (const requested of [undefined, "review"] as const) {
+          const h = await into("staging", { config, checks });
+          const waits = memoryChecksWaits();
+          waits.row = { headSha, since: new Date(), state: "pending" };
+          h.deps.checksWaits = waits.store;
+          const checked = {
+            ...push,
+            kind: "pr_checks" as const,
+            ...(requested === undefined ? {} : { requested }),
+          };
+          const result = await prepare(h.deps, checked, EXECUTION, SETTINGS);
+          expect(result).toMatchObject({ superseded: requested === undefined });
+          expect(waits.row).toBeUndefined();
+        }
+      });
+    });
+
     it("reviews a command's run whatever the trigger", async () => {
       const h = harness({ config: "review:\n  trigger: command\n" });
       const result = await prepare(h.deps, { ...push, requested: "review" }, EXECUTION, SETTINGS);

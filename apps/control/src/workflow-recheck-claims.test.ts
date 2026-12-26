@@ -1274,6 +1274,34 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       });
     });
 
+    it.each([
+      ["a skipped target", "review:\n  skip_target_branches: [staging]\n"],
+      ["`trigger: command`", "review:\n  trigger: command\n"],
+    ])("never keeps the pass for a changed diff into %s, until changed back", async (_, config) => {
+      const { h, runs } = await approved();
+      const { reader } = await h.deps.github(1);
+      const pull = reader.pull.bind(reader);
+      let baseRef = "staging";
+      reader.pull = async (target) => ({ ...(await pull(target)), baseRef });
+      reader.fileAt = async () => `${WALKTHROUGH_OFF}${config}`;
+      const clones = h.clones.count;
+      setBaseSha(main);
+      const waits = await prepare(h.deps, edited, exec(2), SETTINGS);
+      expect(waits).toMatchObject({ superseded: true, batches: [] });
+      const HELD = { conclusion: "action_required", output: { title: "Waiting for a trigger" } };
+      expect(latest(runs)).toMatchObject(HELD);
+      // Replies there review nothing either.
+      const replies = { ...edited, requested: "replies" as const };
+      expect((await prepare(h.deps, replies, exec(3), SETTINGS)).batches).toEqual([]);
+      expect(latest(runs)).toMatchObject(HELD);
+      expect(h.clones.count - clones).toBeLessThanOrEqual(1);
+      baseRef = "parent";
+      setBaseSha(parent);
+      const back = await run(h, 4, [], undefined, edited);
+      expect(back.prepared.batches).toEqual([]);
+      expect(latest(runs)).toMatchObject({ conclusion: "success" });
+    });
+
     it("does the review someone asked for after a change that started none", async () => {
       const { h, runs } = await approved();
       setBaseSha(main);

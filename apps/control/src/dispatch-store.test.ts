@@ -245,6 +245,18 @@ describe("drizzleDispatchStore", () => {
     expect(await store.reviewed("Acme/Shop", 6, "other")).toBe(false);
   });
 
+  it("knows which heads a trigger turned away, not another gate", async () => {
+    const waits = await run(930, "arn:t1", "h30", "turned_away");
+    const why = (turnedAway: "trigger" | "checks") =>
+      db.update(reviewRuns).set({ turnedAway }).where(eq(reviewRuns.id, waits));
+    await why("checks");
+    expect(await store.waitedForTrigger("Acme/Shop", 930, "h30")).toBe(false);
+    await why("trigger");
+    expect(await store.waitedForTrigger("acme/shop", 930, "h30")).toBe(true);
+    expect(await store.waitedForTrigger("Acme/Shop", 930, "other")).toBe(false);
+    expect(await store.waitedForTrigger("Acme/Shop", 931, "h30")).toBe(false);
+  });
+
   it("counts a covered run's head as reviewed: another run's review is on it", async () => {
     await run(20, "arn:c1", "h20", "covered");
     expect(await store.reviewed("Acme/Shop", 20, "h20")).toBe(true);

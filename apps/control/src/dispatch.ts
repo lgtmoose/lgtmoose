@@ -65,7 +65,8 @@ import type {
  * - A changed base (`baseChanged`, NIC-2363) starts an execution of its own, without the wait, for
  *   a head that was reviewed or is being: its prepare step ends it when the diff is the same. The
  *   runs reviewing the head are stopped and their requests carried on. A push otherwise: it starts
- *   nothing for a head with no review. On a paused PR it starts for a reviewed head, where its
+ *   nothing for a head with no review, unless its trigger turned a run for it away: then it's a
+ *   push, gated by the new base's settings. On a paused PR it starts for a reviewed head, where its
  *   prepare step reviews nothing: a changed diff's check run waits (NIC-2373). A push, an open or
  *   a reopen on a reviewed head is run as one too (`mayHaveNewBase`), but stops nothing.
  * - Closing a PR stops the executions of jobs up to the close. A reopen with the same time as
@@ -380,6 +381,8 @@ export interface DispatchStore {
    * step never submits a second review for a head that has one of ours.
    */
   reviewed(repo: string, prNumber: number, headSha: string): Promise<boolean>;
+  /** Whether a run for the PR at this head was turned away by its trigger (`turnedAway`). */
+  waitedForTrigger(repo: string, prNumber: number, headSha: string): Promise<boolean>;
   /** Whether automatic reviews of the PR are paused (`@lgtmoose pause`). */
   paused(repo: string, prNumber: number): Promise<boolean>;
   /**
@@ -966,7 +969,14 @@ async function review(
   // The run that first reviews this head reads the base as it is then. Nothing is recorded, so the
   // push of a head not seen yet isn't stale when it arrives after.
   if (job.baseChanged === true && !(await hasReview(deps, job))) {
-    return { action: "ignored", reason: "the base changed on a head with no review" };
+    if (!(await deps.store.waitedForTrigger(job.repo, job.prNumber, job.headSha))) {
+      return { action: "ignored", reason: "the base changed on a head with no review" };
+    }
+    // Its trigger turned it away on the old base: gated again on the new one, as a push, whose
+    // settings may review it (`review.skip_target_branches`).
+    const push = { ...job };
+    delete push.baseChanged;
+    job = push;
   }
   await deps.store.advance(job.repo, job.prNumber, eventAt, false, job.headSha);
   // The head's result may be of another diff now (NIC-2373): the prepare step compares them, and

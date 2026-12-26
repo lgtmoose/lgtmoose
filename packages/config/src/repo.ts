@@ -288,6 +288,15 @@ export const repoConfigSchema = z
           .describe(
             "Bot logins, such as claude[bot], whose review.label or @lgtmoose review starts a review. They can do nothing else.",
           ),
+        // Optional, not `[]` by default, so the config's hash stays the same without it
+        // (`configSha256` in apps/control/src/full-before-approval.ts).
+        skip_target_branches: z
+          .array(glob)
+          .max(50)
+          .optional()
+          .describe(
+            "Target branches, as globs such as [staging, release/*], whose pull requests start no automatic review: into them, only @lgtmoose review or full review starts one, as with trigger: command. For promotion PRs, whose changes were reviewed on the way in. The check waits; it never passes on its own. Read from the target branch, like the rest of this file, so each branch listed needs the setting too.",
+          ),
         wait_for_checks: z
           .union([
             z.enum(["off", "required"]),

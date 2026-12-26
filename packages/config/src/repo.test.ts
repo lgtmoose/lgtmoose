@@ -157,6 +157,20 @@ labels: { pending: "Ready for Review", changes: "Requires Changes", approved: "A
     expect(() => parseRepoConfigYaml("rulepack: [generic]\n")).toThrow(/rulepack/);
   });
 
+  it("takes target branches whose PRs start no automatic review", () => {
+    const parse = (text: string) => parseRepoConfigYaml(text).review;
+    // No key without it: the config's hash, which an earlier full review is matched by, stays.
+    expect(parse("")).not.toHaveProperty("skip_target_branches");
+    expect(
+      parse("review:\n  skip_target_branches: [staging, release/*]\n").skip_target_branches,
+    ).toEqual(["staging", "release/*"]);
+    for (const value of ["staging", '[""]', "[1]"]) {
+      expect(() => parse(`review:\n  skip_target_branches: ${value}\n`)).toThrow(
+        /skip_target_branches/,
+      );
+    }
+  });
+
   it("pauses after a set number of automatic reviews, and never when unset", () => {
     expect(parseRepoConfigYaml("").review.auto_pause_after).toBeUndefined();
     expect(parseRepoConfigYaml("review:\n  auto_pause_after: 3\n").review.auto_pause_after).toBe(3);

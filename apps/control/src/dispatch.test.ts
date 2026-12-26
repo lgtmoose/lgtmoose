@@ -71,6 +71,8 @@ function fakeDeps() {
   /** Run status by execution ARN, as `review_runs` would have it. */
   const runs = new Map<string, string>();
   const reviewedHeads = new Set<string>();
+  /** Heads whose run its trigger turned away. */
+  const waitingHeads = new Set<string>();
   /** PRs whose automatic reviews are paused. */
   const pausedPrs = new Set<string>();
   /** Jobs forwarded to the conversation queue. */
@@ -177,6 +179,9 @@ function fakeDeps() {
       async reviewed(_repo, _n, headSha) {
         return reviewedHeads.has(headSha);
       },
+      async waitedForTrigger(_repo, _n, headSha) {
+        return waitingHeads.has(headSha);
+      },
       async paused(repo, n) {
         return pausedPrs.has(pr(repo, n));
       },
@@ -213,6 +218,7 @@ function fakeDeps() {
     runs,
     latest,
     reviewedHeads,
+    waitingHeads,
     pausedPrs,
     forwarded,
     threadFindings,
@@ -698,6 +704,25 @@ describe("dispatch: pause and requested reviews", () => {
       expect(await dispatch(f.deps, edited())).toMatchObject({ action: "ignored" });
       expect(f.executions.size).toBe(0);
       expect(await dispatch(f.deps, job())).toMatchObject({ action: "started" });
+    });
+
+    it("gates a head its trigger turned away again on the new base, as a push", async () => {
+      const f = fakeDeps();
+      await dispatch(f.deps, job());
+      f.waitingHeads.add(NEW);
+      // Still ending: its run read the base as it was, or reads the new one.
+      expect(must(f.executions.get(nameOf(NEW))).status).toBe("RUNNING");
+      must(f.executions.get(nameOf(NEW))).status = "SUCCEEDED";
+      expect(await dispatch(f.deps, edited())).toMatchObject({ action: "retried", stopped: [] });
+      expect(started(f, "edit-1").baseChanged).toBeUndefined();
+      expect(started(f, "edit-1").requested).toBeUndefined();
+      must(f.executions.get(nameOf(NEW, "edit-1"))).status = "SUCCEEDED";
+      expect(await dispatch(f.deps, edited())).toMatchObject({ action: "duplicate" });
+      f.pausedPrs.add("acme/shop#12");
+      expect(await dispatch(f.deps, edited({ deliveryId: "edit-2" }))).toEqual({
+        action: "paused",
+      });
+      expect(f.executions.size).toBe(2);
     });
 
     it("is compared on a paused PR too, once per delivery (NIC-2373)", async () => {
