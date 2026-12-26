@@ -11,6 +11,7 @@ import { WEBHOOKS_UNAVAILABLE_TEXT } from "./routines/index.js";
 import { CONNECT_ROUTES } from "./connect/index.js";
 import { grantKeyFrom, sealGrant, sealValue } from "./grants/index.js";
 import {
+  ADMIN_BUTTON_FAILED_TEXT,
   ADMIN_FAILED_TEXT,
   ADMIN_NOT_SET_UP_TEXT,
   CHAT_ROUTES,
@@ -874,6 +875,13 @@ describe("createChatHandler", () => {
       const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
       const unset = createChatHandler(deps({ "arn:chat": undefined }).all);
       expect(await unset(page(ADMIN_ROUTES.page))).toMatchObject(failed);
+      // An admin who pressed a button isn't left to think that it worked.
+      const pressed = page(ADMIN_ROUTES.pause);
+      pressed.requestContext.http.method = "POST";
+      expect(await unset(pressed)).toMatchObject({
+        statusCode: 500,
+        body: expect.stringContaining(escapeHtml(ADMIN_BUTTON_FAILED_TEXT)) as unknown,
+      });
       const { all } = deps(withClient);
       const handle = createChatHandler(all);
       expect(await handle(page(ADMIN_ROUTES.signIn))).toMatchObject({ statusCode: 302 });

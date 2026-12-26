@@ -290,7 +290,7 @@ export function createChatHandler(deps: ChatEndpointDeps) {
       runtime = undefined;
       console.error("coworker: the chat endpoint couldn't load its settings", errorText(error));
       if (isConnect) return pageResult(brokenPage(500, CONNECT_FAILED_TEXT));
-      if (isAdmin) return pageResult(brokenPage(500, ADMIN_FAILED_TEXT));
+      if (isAdmin) return adminFailed(event);
       return { statusCode: 500, body: "" };
     }
     if (webhook !== undefined) return webhookResponse(webhook, event, loaded, deps);
@@ -345,6 +345,9 @@ export const ADMIN_NOT_SET_UP_TEXT =
   "The admin page isn't set up. It needs the Slack app's client id and client secret in the coworker's chat secret.";
 export const ADMIN_FAILED_TEXT =
   "The admin page couldn't be loaded. Try again in a minute. If it keeps failing, check the coworker's logs.";
+/** For a button on the admin page: whether it took effect isn't known here. */
+export const ADMIN_BUTTON_FAILED_TEXT =
+  "Something failed, so what you asked for may not have happened. Open the admin page again to check. To pause the coworker, you can also run /coworker pause in Slack.";
 export const CONNECT_NOT_SET_UP_TEXT =
   "The coworker has nothing to connect right now. If it should, ask an admin to check its sources.";
 export const CONNECT_FAILED_TEXT =
@@ -380,8 +383,13 @@ async function adminResponse(
     return pageResult(response);
   } catch (error) {
     console.error("coworker: couldn't handle an admin page request", errorText(error));
-    return pageResult(brokenPage(500, ADMIN_FAILED_TEXT));
+    return adminFailed(event);
   }
+}
+
+function adminFailed(event: APIGatewayProxyEventV2): APIGatewayProxyStructuredResultV2 {
+  const pressed = event.requestContext.http.method === "POST";
+  return pageResult(brokenPage(500, pressed ? ADMIN_BUTTON_FAILED_TEXT : ADMIN_FAILED_TEXT));
 }
 
 async function webhookResponse(
