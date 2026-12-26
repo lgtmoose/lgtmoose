@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { CATEGORY_ID, readCategoryId } from "./categories.js";
 import { SEVERITIES, severityRank } from "./severity.js";
 
 /** Which version of the file a line number refers to. Matches `Side` in @lgtmoose/git. */
@@ -35,12 +36,17 @@ export const FINDING_LIMITS = {
  */
 export const findingSchema = z
   .object({
-    rule_category: z
-      .string()
-      .regex(/^[a-z][a-z0-9_]*$/)
-      .describe(
-        "The rule category this finding falls under, such as correctness or tests. Use a category id from the rule packs, or convention for a rule from the repo's convention files.",
-      ),
+    // Read before it's checked, so another style doesn't lose the batch's findings. The JSON Schema
+    // the model sees stays the inner one's.
+    rule_category: z.preprocess(
+      (written) => (typeof written === "string" ? readCategoryId(written) : written),
+      z
+        .string()
+        .regex(CATEGORY_ID)
+        .describe(
+          "The rule category this finding falls under, such as correctness or tests. Use a category id from the rule packs, or convention for a rule from the repo's convention files.",
+        ),
+    ),
     severity: z
       .enum(SEVERITIES)
       .describe("blocking, should_fix or nit, as the instructions define them."),
