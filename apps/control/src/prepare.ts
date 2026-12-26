@@ -3185,7 +3185,7 @@ async function prepareRun(
             spendCap: {
               kind: cap.kind,
               batches: cappedReview,
-              reason: capReason(cap, notRunBatches),
+              reason: capReason(cap, notRunBatches, deps.spend?.multiTenant === true),
             },
           }),
       ...(conversationOnly ? { conversationOnly: true as const } : {}),

@@ -14,7 +14,7 @@ import type { Database } from "./usage.js";
  * gets to post, such as one a newer push stopped. The post step settles a run; the reconciler
  * settles those post never reached (`unsettled`), at what their batches reported.
  *
- * The lock is one tenant's, and so is every total but `otherTenantsMonthUsd`, which the
+ * The lock is one tenant's, and so is every total but `otherTenantsMonthUsd` and `tenantMonthsUsd`, which the
  * deployment's monthly cap adds to the tenant's own (NIC-2435). It's read before the lock is
  * taken, so runs of different tenants prepared at the same moment don't see each other's
  * reservations: together they can pass that cap by at most what those runs reserved. That's
@@ -119,6 +119,41 @@ const money = (value: unknown) => Number(value ?? 0);
  * task from before the column settles a row again without changing it.
  */
 const ownKeyCost = sql`least(coalesce(${spendLedger.ownKeyCostUsd}, 0), ${spendLedger.costUsd})`;
+
+/**
+ * What the deployment paid for one tenant's model time in a month, so without what ran on its own
+ * key (NIC-2447), read in that tenant's own transaction.
+ */
+async function paidMonthUsd(db: Database, tenantId: string, month: string): Promise<number> {
+  const [row] = await withTenant(db, tenantId, (tx) =>
+    tx
+      .select({ cost: sql<string>`coalesce(sum(${spendLedger.costUsd} - ${ownKeyCost}), 0)` })
+      .from(spendLedger)
+      .where(
+        and(
+          eq(spendLedger.tenantId, tenantId),
+          eq(spendLedger.month, month),
+          eq(spendLedger.kind, MODEL),
+        ),
+      ),
+  );
+  return money(row?.cost);
+}
+
+/**
+ * What the deployment paid for each tenant this month, by tenant id: what `otherTenantsMonthUsd`
+ * adds up, read once for a whole reconciler sweep (NIC-2445). Only for the reconciler's alerts:
+ * it's never shown to a tenant, and a cap check reads a fresh total. Call it outside a tenant
+ * transaction.
+ */
+export async function tenantMonthsUsd(db: Database, now: Date): Promise<Map<string, number>> {
+  const { month } = spendPeriod(now);
+  const months = new Map<string, number>();
+  for (const { id } of await db.select({ id: tenants.id }).from(tenants)) {
+    months.set(id, await paidMonthUsd(db, id, month));
+  }
+  return months;
+}
 
 async function snapshotOf(
   db: Database,
@@ -515,23 +550,7 @@ export function postgresSpend(db: Database, tenantId: string = DEFAULT_TENANT_ID
         .from(tenants)
         .where(ne(tenants.id, tenantId));
       let total = 0;
-      for (const { id } of others) {
-        const [row] = await withTenant(db, id, (tx) =>
-          tx
-            .select({
-              cost: sql<string>`coalesce(sum(${spendLedger.costUsd} - ${ownKeyCost}), 0)`,
-            })
-            .from(spendLedger)
-            .where(
-              and(
-                eq(spendLedger.tenantId, id),
-                eq(spendLedger.month, month),
-                eq(spendLedger.kind, MODEL),
-              ),
-            ),
-        );
-        total += money(row?.cost);
-      }
+      for (const { id } of others) total += await paidMonthUsd(db, id, month);
       return total;
     },
     /**
