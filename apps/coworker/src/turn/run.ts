@@ -244,8 +244,11 @@ export type TurnResult =
   | { readonly kind: "question-gone" }
   /** Its routine was deleted or paused before the run read it, and the thread says so. */
   | { readonly kind: "routine-gone" }
-  /** Something failed outside the model loop: the working message says so. */
-  | { readonly kind: "failed"; readonly stage: Stage };
+  /**
+   * Something failed outside the model loop: the working message says so. With `untold` it doesn't,
+   * since Slack failed that too, so the queue runs the turn again (`driveTurn`, NIC-2598).
+   */
+  | { readonly kind: "failed"; readonly stage: Stage; readonly untold?: true };
 
 /**
  * Where a turn failed: checking the kill switch, checking admission, checking the spend cap,
@@ -612,6 +615,10 @@ async function answer(
         await deps.poster
           .dm(account, [noticeReply(unpostedNotice(job.channelId, held))])
           .catch(() => undefined);
+      }
+      if (isOutage(refused) || deps.rateLimitMs?.(refused) !== undefined) {
+        logFailure(stage, refused);
+        return { kind: "failed", stage, untold: true };
       }
     }
     return { kind: "failed", stage };

@@ -1207,6 +1207,21 @@ describe("runChatTurn", () => {
       expect(log[1]).toMatchObject({ kind: "post", stop: false });
     });
 
+    it("says so when neither the answer nor the failure notice could be posted (NIC-2598)", async () => {
+      const failures = [
+        [new SlackApiError("chat.update", "http_503"), true],
+        [new SlackApiError("chat.update", "ratelimited", 30), true],
+        [new SlackApiError("chat.update", "is_archived"), undefined],
+      ] as const;
+      for (const [failure, untold] of failures) {
+        const { gone } = deleted(failure);
+        const rateLimitMs = (error: unknown) =>
+          error instanceof SlackApiError && error.code === "ratelimited" ? 30_000 : undefined;
+        const result = await runChatTurn(job, deps({ poster: gone, rateLimitMs }), live());
+        expect(result).toEqual({ kind: "failed", stage: "deliver", untold });
+      }
+    });
+
     it("posts nothing new when the update failed for another reason", async () => {
       const { gone, log } = deleted(new Error("http_503"));
       const result = await runChatTurn(job, deps({ poster: gone }), live());
@@ -1823,7 +1838,8 @@ describe("runChatTurn", () => {
         live(),
       );
       vi.restoreAllMocks();
-      expect(result).toEqual({ kind: "failed", stage: "deliver" });
+      const untold = code === "timeout" ? true : undefined;
+      expect(result).toEqual({ kind: "failed", stage: "deliver", untold });
       const sent = { kind: "dm", to: job.userId, texts: [unpostedNotice(channelId)] };
       expect(log.filter((entry) => entry.kind === "dm")).toEqual(dms === 1 ? [sent] : []);
     },
