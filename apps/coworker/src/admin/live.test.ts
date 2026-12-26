@@ -37,6 +37,7 @@ function job(id: string, fields: Partial<JobRow>): JobRow {
     workspaceId: "T1",
     channelId: "C1",
     userId: "U1",
+    receivedAt: fields.enqueuedAt ?? at("10:00:00"),
     enqueuedAt: at("10:00:00"),
     runAfter: at("10:00:00"),
     leaseUntil: null,
@@ -272,6 +273,31 @@ describe("liveHtml (NIC-1867)", () => {
     expect(html).toContain("U&quot;&#39;&amp;");
   });
 
+  it("gives each start to its own turn when a newer one took an older one's place (NIC-2571)", () => {
+    const enqueuedAt = at("10:00:00");
+    const view = assembleLive(
+      {
+        ...ROWS,
+        jobs: [
+          job("1", { state: "dropped", dropReason: "superseded", enqueuedAt }),
+          job("2", { enqueuedAt, receivedAt: at("10:02:00") }),
+        ],
+        spend: [
+          spend({ costUsd: 0.1, createdAt: at("10:00:01"), settledAt: at("10:00:09") }),
+          spend({ costUsd: 0.5, createdAt: at("10:03:00"), settledAt: at("10:03:20") }),
+        ],
+        runs: [],
+        calls: [],
+      },
+      NOW,
+      OPTIONS,
+    );
+    expect(Object.fromEntries(view.finished.map((turn) => [turn.id, turn.costUsd]))).toEqual({
+      "1": 0.1,
+      "2": 0.5,
+    });
+  });
+
   it("holds no message text: a turn's view has only ids, states, times and amounts", () => {
     const view = assembleLive(ROWS, NOW, OPTIONS);
     for (const turn of [...view.open, ...view.finished]) {
@@ -416,6 +442,7 @@ describe("readLiveRows's turn reads (NIC-1886)", () => {
       workspace_id: "T1",
       channel_id: "C1",
       user_id: "U1",
+      received_at: enqueuedAt,
       enqueued_at: enqueuedAt,
       run_after: enqueuedAt,
       lease_until: null,

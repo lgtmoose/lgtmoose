@@ -174,7 +174,7 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
         }>(
           `select id::text, state, job, run_after <= now() as due, attempts > 0 as retry
            from coworker_turn_jobs
-           where state in ('queued', 'running') order by id`,
+           where state in ('queued', 'running') order by enqueued_at, id`,
         );
         const crashed = outOfAttempts.filter(
           (job) => !open.rows.some((row) => movedOn(job, row.job)),
@@ -201,6 +201,18 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
               `update coworker_turn_jobs set state = 'dropped', drop_reason = $2 where id = $1`,
               [step.id, step.reason],
             );
+            if (step.reason === "superseded") {
+              // The asker's newer message keeps the older one's place in the queue (NIC-2571).
+              await client.query(
+                `update coworker_turn_jobs newer
+                 set enqueued_at = least(newer.enqueued_at, older.enqueued_at)
+                 from coworker_turn_jobs older
+                 where older.id = $1 and newer.state = 'queued' and newer.kind <> 'stop'
+                   and newer.thread_key = older.thread_key
+                   and newer.job->>'userId' = older.job->>'userId'`,
+                [step.id],
+              );
+            }
             const dropped = queued.find((entry) => entry.id === step.id);
             if (dropped?.retry === true && isRunJob(dropped.job)) abandoned.push(dropped.job);
           } else if (step.kind === "interrupt") {
