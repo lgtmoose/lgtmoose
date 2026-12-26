@@ -12,6 +12,7 @@ import {
 import { DEFAULT_BYO_AWS_REGION, redactByoError, validateByoRoleArn } from "@lgtmoose/db";
 import { byoHandoffPayload, handoffKey, type ReportedUsage } from "@lgtmoose/pipeline";
 import { z } from "zod";
+import { ownOutput, type StoredOutput } from "./batch-output.js";
 import type { ArtifactStore } from "./ports.js";
 import { errorName } from "./sfn.js";
 
@@ -267,7 +268,8 @@ export interface CommercialPoolReleaseInput {
     poolKeyId: string;
     poolVendor?: CommercialPoolVendor | undefined;
   };
-  output: string | undefined;
+  /** The batch's output: a stored one counts only when this attempt wrote it (`ownOutput`). */
+  output: string | StoredOutput | undefined;
 }
 
 export function commercialPoolLeaseKey(keyId: string, slot: number): string {
@@ -529,8 +531,11 @@ function reportedUsage(outputText: string | undefined): ReportedUsage | undefine
 }
 
 /** What the batch cost its key: the dollar figure its CLI reported, else its tokens' price. */
-async function reportedCostUsd(input: CommercialPoolReleaseInput): Promise<number> {
-  const usage = reportedUsage(input.output);
+async function reportedCostUsd(
+  input: CommercialPoolReleaseInput,
+  output: string | undefined,
+): Promise<number> {
+  const usage = reportedUsage(output);
   if (usage === undefined) return 0;
   if (usage.costUsd !== undefined && Number.isFinite(usage.costUsd) && usage.costUsd > 0) {
     return usage.costUsd;
@@ -1003,7 +1008,8 @@ export async function releaseCommercialPoolLease(
 
   const entry = input.pool.keys.find((item) => item.id === input.lease.poolKeyId);
   const now = input.now();
-  const costUsd = await reportedCostUsd(input);
+  const output = ownOutput(input.output, ours ? held : undefined);
+  const costUsd = await reportedCostUsd(input, output);
   if (costUsd > 0) {
     const spendStore = input.pool.spend ?? s3CommercialPoolSpendStore(input.poolStore);
     const totalSpent = await spendStore.recordSpend(input.lease.poolKeyId, costUsd, now);
@@ -1027,7 +1033,7 @@ export async function releaseCommercialPoolLease(
     }
   }
 
-  const failure = classifyCommercialPoolFailure(input.output, entry);
+  const failure = classifyCommercialPoolFailure(output, entry);
   if (failure !== undefined) {
     await recordPoolCooldown(
       input.poolStore,

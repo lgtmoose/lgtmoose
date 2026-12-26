@@ -12,7 +12,7 @@ import { migrate } from "drizzle-orm/pglite/migrator";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { awsControlDeps } from "./aws.js";
-import { commercialPoolSpendKey } from "./commercial-pool.js";
+import { commercialPoolLeaseKey, commercialPoolSpendKey } from "./commercial-pool.js";
 import { BYO_CREDENTIAL_PAUSED } from "./credentials.js";
 import type * as Database from "./database.js";
 import { fail } from "./fail.js";
@@ -50,8 +50,9 @@ vi.mock("./s3-store.js", async (actual) => ({
     putText: async (key: string, body: string) => void outputs.set(key, body),
     getTagged: async (key: string) => {
       const text = outputs.get(key);
-      return text === undefined ? undefined : { text, etag: "e" };
+      return text === undefined ? undefined : { text, etag: "e", modifiedAt: Date.now() };
     },
+    deleteIfMatch: async (key: string) => void outputs.delete(key),
     createText: async (key: string, text: string) => {
       outputs.set(key, text);
       return "e";
@@ -417,6 +418,8 @@ describe("a shared pool key's spend, for a batch that reported only tokens (NIC-
     tier?: string;
     usage?: Record<string, number>;
     overrides?: Record<string, unknown>;
+    /** When the lease was taken, from the output's write time: before it, or after for a stale one. */
+    takenMs?: number;
   }) {
     vi.stubEnv("DATABASE_SECRET_ARN", "arn:db");
     vi.stubEnv("DATABASE_NAME", "lgtmoose");
@@ -452,6 +455,21 @@ describe("a shared pool key's spend, for a batch that reported only tokens (NIC-
     );
     const spendKey = commercialPoolSpendKey("openai-1", NOW.getTime());
     outputs.delete(spendKey);
+    const holder = "a-holder-of-the-lease";
+    const takenAt = Date.now() + (options.takenMs ?? -60_000);
+    outputs.set(
+      commercialPoolLeaseKey("openai-1", 0),
+      JSON.stringify({
+        holder,
+        runId: RUN,
+        index: 1,
+        executionArn: "e",
+        versionId: "v",
+        takenAt,
+        expiresAt: takenAt + 600_000,
+        poolKeyId: "openai-1",
+      }),
+    );
     const lines: string[] = [];
     const stdout = vi.spyOn(process.stdout, "write").mockImplementation((line) => {
       lines.push(String(line));
@@ -464,9 +482,10 @@ describe("a shared pool key's spend, for a batch that reported only tokens (NIC-
       providerId: "codex",
       runId: RUN,
       index: 1,
-      lease: { slot: 0, holder: "a-holder-of-the-lease", poolKeyId: "openai-1" },
+      lease: { slot: 0, holder, poolKeyId: "openai-1" },
     });
     stdout.mockRestore();
+    expect(outputs.has(commercialPoolLeaseKey("openai-1", 0))).toBe(false);
     for (const key of Object.keys(options.overrides ?? {})) {
       await settings.change(key, undefined, who, () => undefined);
     }
@@ -494,6 +513,10 @@ describe("a shared pool key's spend, for a batch that reported only tokens (NIC-
   it("keeps the dollar figure the CLI reported", async () => {
     const usage = { ...TOKENS, costUsd: 0.25 };
     expect((await keySpend({ tier: "deep", usage })).spentUsd).toBe(0.25);
+  });
+
+  it("leaves out an output from before the lease, and gives the lease back (NIC-2468)", async () => {
+    expect((await keySpend({ tier: "deep", takenMs: 1 })).spentUsd).toBeUndefined();
   });
 
   it("counts a batch the ledger doesn't have as standard", async () => {

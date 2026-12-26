@@ -129,11 +129,15 @@ async function getTagged(
   client: Pick<S3Client, "send">,
   bucket: string,
   key: string,
-): Promise<{ text: string; etag: string } | undefined> {
+): Promise<{ text: string; etag: string; modifiedAt?: number } | undefined> {
   try {
     const object = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
     if (object.ETag === undefined) throw new Error(`S3 returned no ETag for ${key}.`);
-    return { text: (await object.Body?.transformToString("utf8")) ?? "", etag: object.ETag };
+    return {
+      text: (await object.Body?.transformToString("utf8")) ?? "",
+      etag: object.ETag,
+      ...(object.LastModified === undefined ? {} : { modifiedAt: object.LastModified.getTime() }),
+    };
   } catch (error) {
     if (errorName(error) === "NoSuchKey") return undefined;
     throw error;

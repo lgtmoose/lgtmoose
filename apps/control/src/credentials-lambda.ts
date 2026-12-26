@@ -199,7 +199,8 @@ export async function handler(
       const output = await broker.store.getTagged(
         runKeys(parsed.runId, parsed.tenantId).batchOutput(parsed.index),
       );
-      await releaseLease(broker, parsed, output?.text);
+      // With its write time: a failed attempt may have left an earlier one's (`ownOutput`).
+      await releaseLease(broker, parsed, output);
       return { released: true };
     }
   }
