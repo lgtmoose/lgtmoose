@@ -189,24 +189,31 @@ describe.skipIf(adminUrl === undefined)("the spend budget on Postgres", () => {
     expect(await lowered.reserve(general, 1)).toMatchObject({ ok: false, alerts: [] });
   });
 
-  it("still returns a refusal's alerts when the commit's answer is lost (NIC-2530)", async () => {
+  it("still returns a refusal, and its alerts, when recording them or the commit's answer fails (NIC-2530)", async () => {
     const before = createSpendBudget(pool, { capUsd: 100 });
     const reservation = await before.reserve(general, 1);
     if (!reservation.ok) throw new Error("expected a reservation");
     await before.settle(reservation.id, 60);
-    const lossy = {
-      connect: async () => {
-        const client = await pool.connect();
-        return {
-          query: async (text: string, values?: unknown[]) => {
-            const result = await client.query(text, values);
-            if (text === "commit") throw new Error("Connection terminated unexpectedly");
-            return result;
-          },
-          release: () => client.release(),
-        };
-      },
-    } as unknown as pg.Pool;
+    const failing = (failAt: RegExp) =>
+      ({
+        connect: async () => {
+          const client = await pool.connect();
+          return {
+            query: async (text: string, values?: unknown[]) => {
+              const result = await client.query(text, values);
+              if (failAt.test(text)) throw new Error("Connection terminated unexpectedly");
+              return result;
+            },
+            release: () => client.release(),
+          };
+        },
+      }) as unknown as pg.Pool;
+    const unrecorded = createSpendBudget(failing(/insert into coworker_spend_alerts/), {
+      capUsd: 50,
+    });
+    expect(await unrecorded.reserve(general, 1)).toMatchObject({ ok: false, alerts: [] });
+    // Rolled back, so the next refusal offers them.
+    const lossy = failing(/^commit$/);
     const refused = await createSpendBudget(lossy, { capUsd: 50 }).reserve(general, 1);
     expect(refused).toMatchObject({ ok: false, alerts: [75, 90] });
     // A turn that would have started isn't: its reservation may not be recorded.

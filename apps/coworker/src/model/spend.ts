@@ -269,9 +269,10 @@ export function createSpendBudget(pool: pg.Pool, options: SpendOptions) {
       return inTransaction<Reservation>(async (client) => {
         const spentUsd = await monthSpend(client);
         if (spentUsd + reserveUsd > options.capUsd) {
+          declined = { ok: false, spentUsd, capUsd: options.capUsd, alerts: [] };
           const { rows } = await client.query<{ period: string }>(`select ${PERIOD} as period`);
           const alerts = rows[0] === undefined ? [] : await newAlerts(client, rows[0].period);
-          declined = { ok: false, spentUsd, capUsd: options.capUsd, alerts };
+          declined = { ...declined, alerts };
           return declined;
         }
         const result = await client.query<{ id: number }>(
@@ -289,8 +290,9 @@ export function createSpendBudget(pool: pg.Pool, options: SpendOptions) {
         if (id === undefined) throw new Error("The reservation wasn't recorded");
         return { ok: true, id: Number(id) };
       }).catch((error: unknown) => {
-        // Only the commit's answer was lost. Declining holds no budget, so it stands either way, and
-        // its alerts are sent now: if they were recorded, nothing offers them again.
+        // Declining holds no budget, so it stands. When recording the alerts failed, the next refusal
+        // offers them. When only the commit's answer was lost, they are sent now: if they were
+        // recorded, nothing offers them again.
         if (declined !== undefined) return declined;
         throw error;
       });
