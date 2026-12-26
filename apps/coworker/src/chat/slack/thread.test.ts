@@ -322,6 +322,26 @@ describe("createSlackThreadReader", () => {
       ]);
     });
 
+    it("dates an answer posted before an edit added the mention by its own day", async () => {
+      const messages = [
+        { ts: at("2026-12-23T08:00"), user: "U2", text: "Odd" },
+        { ts: question, user: "U1", text: "Any errors today?" },
+        { ts: at("2026-12-26T09:00"), user: "UBOT", bot_id: "B1", text: "Yes, 14 errors today." },
+      ];
+      expect(await read(messages, "UTC", "2026-12-28T09:00")).toEqual([
+        {
+          role: "user",
+          content:
+            "[From here on, sent on Wed, 23 Dec 2026.]\n\n<@U2>: Odd\n\n[From here on, sent on Sat, 26 Dec 2026.]",
+        },
+        { role: "assistant", content: "Yes, 14 errors today." },
+        {
+          role: "user",
+          content: "[From here on, sent on Wed, 23 Dec 2026.]\n\n<@U1>: Any errors today?",
+        },
+      ]);
+    });
+
     it("goes by the asker's own days", async () => {
       const messages = [
         { ts: at("2026-12-22T23:30"), user: "U2", text: "Odd" },

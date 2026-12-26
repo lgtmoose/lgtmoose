@@ -185,8 +185,8 @@ export function createSlackThreadReader(
       let day = dayOf(at, timeZone);
       for (const { message, side } of kept) {
         // What was posted while the turn waited goes before the question, so it goes by its day.
-        const ts = String(message.ts);
-        const sent = dayOf(sentAt(compareTs(ts, last.ts) > 0 ? last.ts : ts), timeZone);
+        const posted = sentAt(String(message.ts));
+        const sent = dayOf(posted > at ? at : posted, timeZone);
         if (sent !== day) say("user", `[From here on, sent on ${sent}.]`);
         day = sent;
         const max = message === last ? options.maxQuestionChars : options.maxMessageChars;
