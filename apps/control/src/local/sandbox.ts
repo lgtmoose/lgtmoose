@@ -56,9 +56,11 @@ export const SANDBOX_LABEL = "lgtmoose.sandbox";
 export const RUNNER_LABEL = "lgtmoose.runner";
 
 /**
- * Removes the sandboxes a stopped runner left behind: those labelled with `runnerId` or with a
- * runner that isn't `live`. A sandbox with no runner label was started before runners were
- * labelled (NIC-1056), by a runner that has stopped since. A live runner's are never removed.
+ * Removes the sandboxes a stopped runner left behind: those labelled with a runner that isn't
+ * `live`. A sandbox with no runner label was started before runners were labelled (NIC-1056), by a
+ * runner that has stopped since. A live runner's are never removed, nor are `runnerId`'s, the
+ * caller's own: a runner takes a new ID at each start, so they're the batches it's running now,
+ * even while a late heartbeat leaves it out of `live`.
  */
 export async function removeStrandedSandboxes(
   docker: Pick<Docker, "listByLabel" | "remove">,
@@ -68,7 +70,7 @@ export async function removeStrandedSandboxes(
   let removed = 0;
   for (const container of await docker.listByLabel(`${SANDBOX_LABEL}=1`)) {
     const owner = container.labels[RUNNER_LABEL];
-    if (owner !== undefined && owner !== runnerId && live.has(owner)) continue;
+    if (owner !== undefined && (owner === runnerId || live.has(owner))) continue;
     await docker.remove(container.id);
     removed += 1;
   }
