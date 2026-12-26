@@ -142,7 +142,7 @@ export async function verifyRunCommand(request: VerifyRunRequest): Promise<Verif
   if (!pull.open) return refuse("This pull request is closed, so it gets no verify run.");
   if (!verifyRunsAllowRepo(policy, repo)) {
     return refuse(
-      "Verify runs aren't turned on for this repository: the deployment's config doesn't list it, so nothing was run.",
+      "Verify runs aren't turned on for this repository: the deployment's config doesn't list it, so nothing was run. If it was renamed or moved, `verify.repos` needs its new name.",
     );
   }
   if (fromFork(pull, repo)) {

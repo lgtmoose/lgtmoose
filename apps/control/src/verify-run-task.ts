@@ -253,6 +253,19 @@ function errorNameOf(error: unknown): string {
 }
 
 /**
+ * What a run says when nothing is stored for its environment, with how to set it up. A rename
+ * leaves what was stored under the old name (NIC-2524), and nothing here knows of one.
+ */
+function nothingStored(repo: string, environment: string): string {
+  return (
+    `Nothing is stored for environment \`${environment}\` of \`${repo}\`. ` +
+    "Environments are stored by the repository's name, so one that was renamed or moved needs its " +
+    "environment set up again. Whoever runs this deployment does that with " +
+    `\`lgtmoose verify env set ${repo} ${environment}\``
+  );
+}
+
+/**
  * The run's environment (NIC-1910): its own secret (the legacy way), its settings and its secret
  * variables (`verifyVariables`), merged into one set of variables. Unreadable, so the run is
  * blocked: none of the three exists, the environment's own secret isn't an environment, a
@@ -313,7 +326,9 @@ async function readEnvironment(
     if (scheduled !== undefined) {
       throw new Error(`The environment's secret couldn't be read: ${scheduled}`);
     }
-    return missing === undefined ? { env: legacy } : { unreadable: missing };
+    return missing === undefined
+      ? { env: legacy }
+      : { unreadable: `${missing}. ${nothingStored(repo, environment)}` };
   }
   const secrets = await Promise.all(
     secretNames.map(async (name) => {
