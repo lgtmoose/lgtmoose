@@ -265,6 +265,32 @@ describe("batch attempts (NIC-1230)", () => {
     expect(outputOnOwnKey(none)).toBe(false);
   });
 
+  it("looks past the author's own attempts to what ran after them on the tenant's key (NIC-2605)", () => {
+    const at = (credential: object, outcome: BatchAttempt["outcome"], reason: string) =>
+      ({ position: 1, credential, outcome, reason, at: AT }) as BatchAttempt;
+    const own = { kind: "provider", providerId: "claude", isByo: true };
+    const shared = { kind: "provider", providerId: "bedrock" };
+    const person = { kind: "person", userId: 42 };
+    const died = (credential: object) => at(credential, "failed", "attempt failed");
+    const limited = at(person, "fell_back", "plan_limit");
+    const busy = at(person, "fell_back", "busy");
+    // The author's output still stands, or they wrote none: the own key ran either way.
+    expect(outputOnOwnKey([limited, died(own)])).toBe(true);
+    expect(outputOnOwnKey([busy, died(own)])).toBe(true);
+    expect(outputOnOwnKey([limited, busy, died(own)])).toBe(true);
+    // A shared provider after the author's attempt, before or after the own key.
+    for (const first of [limited, busy]) {
+      expect(outputOnOwnKey([first, died(shared)])).toBe(false);
+      expect(outputOnOwnKey([first, at(shared, "fell_back", "no output"), died(own)])).toBe(false);
+      expect(outputOnOwnKey([first, at(own, "fell_back", "no output"), died(shared)])).toBe(false);
+      // What ran after the own key may not be recorded.
+      expect(outputOnOwnKey([first, at(own, "fell_back", "no output")])).toBe(false);
+      expect(outputOnOwnKey([first])).toBe(false);
+    }
+    expect(outputOnOwnKey([died(person)])).toBe(false);
+    expect(outputOnOwnKey([busy, died(person)])).toBe(false);
+  });
+
   it("keeps records under the batch, by position", () => {
     expect(runKeys(RUN).batchAttempt(1, 0)).toBe(`runs/${RUN}/batches/1/attempts/0.json`);
     expect(() => runKeys(RUN).batchAttempt(1, -1)).toThrow();
