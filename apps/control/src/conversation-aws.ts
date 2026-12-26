@@ -395,6 +395,27 @@ export function drizzleConversationStore(
         return newest?.holds?.includes("incomplete") === true;
       });
     },
+    async filesUnread(repo, number, headSha) {
+      return withTenant(db, tenantId, async (tx) => {
+        const [newest] = await tx
+          .select({ total: reviewRuns.filesTotal, done: reviewRuns.filesDone })
+          .from(reviewRuns)
+          .innerJoin(pullRequests, eq(reviewRuns.pullRequestId, pullRequests.id))
+          .where(
+            and(
+              eq(reviewRuns.tenantId, tenantId),
+              ofPull(repo, number),
+              eq(reviewRuns.headSha, headSha),
+              eq(reviewRuns.status, "succeeded"),
+              // Not one that only decided again.
+              eq(reviewRuns.reviewsCode, true),
+            ),
+          )
+          .orderBy(desc(reviewRuns.createdAt))
+          .limit(1);
+        return newest !== undefined && newest.done < (newest.total ?? 0);
+      });
+    },
     async decisionStale(repo, number, headSha, shadow) {
       return withTenant(db, tenantId, (tx) =>
         decisionStaleAt(tx, tenantId, ofPull(repo, number), headSha, shadow),

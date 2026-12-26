@@ -564,6 +564,17 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
           timeoutMs: CONNECT_SLACK_TIMEOUT_MS,
           ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),
         });
+  // The admin page isn't held to Slack's three seconds, so its calls may take longer.
+  const adminCall =
+    botToken === undefined
+      ? undefined
+      : createSlackCall({
+          token: botToken,
+          timeoutMs: NAME_TIMEOUT_MS,
+          ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),
+        });
+  const adminUsers =
+    adminCall === undefined ? undefined : createSlackUsers(adminCall, { maxAgeMs: 60_000 });
   const homeUsers =
     homeCall === undefined ? undefined : createSlackUsers(homeCall, { maxAgeMs: 60_000 });
   const personStore = createPersonStore(pool);
@@ -676,6 +687,10 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
             client,
             key: cookieKey(client.clientSecret),
             admins: new Set(config.admins),
+            deactivated:
+              adminUsers === undefined
+                ? undefined
+                : async (userId) => (await adminUsers.get(userId))?.deleted === true,
             exchange: (code, redirectUri, nonce) =>
               exchangeCode(client, code, redirectUri, nonce, deps.now(), deps.fetch),
             capUsd: config.monthlyCapUsd,
@@ -695,16 +710,7 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
               off: () => writesSwitch.state(),
             },
             // People's and public channels' names (NIC-2221).
-            names:
-              botToken === undefined
-                ? undefined
-                : createSlackNames(
-                    createSlackCall({
-                      token: botToken,
-                      timeoutMs: NAME_TIMEOUT_MS,
-                      ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),
-                    }),
-                  ),
+            names: adminCall === undefined ? undefined : createSlackNames(adminCall),
           },
     connect: connecting?.connect,
     connections: connecting?.connections,

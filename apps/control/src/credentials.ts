@@ -1531,6 +1531,27 @@ function isLimit(reason: string): boolean {
 }
 
 /**
+ * When the first of the person's limited credentials is used again (NIC-2560), as the broker
+ * recorded it: the reset its limit stated, or a default wait. Undefined when none sits out a limit
+ * now, or that can't be read.
+ */
+export async function limitedUntil(
+  store: Pick<ArtifactStore, "getText">,
+  person: { userId: number; providers: readonly string[] },
+  now: number,
+): Promise<Date | undefined> {
+  const cooldowns = await Promise.all(
+    person.providers.map((id) => brokerCooldown(store, person.userId, id).catch(() => undefined)),
+  );
+  const ends = cooldowns.flatMap((cooldown) =>
+    cooldown !== undefined && isLimit(cooldown.reason) && cooldown.until > now
+      ? [cooldown.until]
+      : [],
+  );
+  return ends.length === 0 ? undefined : new Date(Math.min(...ends));
+}
+
+/**
  * Whether the person's credential is cooling down now, and why. A missing or unreadable
  * cooldown object reads as no cooldown.
  */
