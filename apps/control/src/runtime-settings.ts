@@ -37,6 +37,29 @@ export function runtimeWithOverrides(
 }
 
 /**
+ * `runtimeWithOverrides` for a component that goes on without an `invalid` section (NIC-1457): that
+ * section's overrides are left out. What it holds then is the file's, not what an owner chose, so
+ * the caller must skip what reads it. Throws when no section alone is to blame.
+ */
+export function runtimeWithValidOverrides(
+  file: Readonly<Record<string, unknown>>,
+  overrides: Readonly<Record<string, unknown>>,
+): { runtime: RuntimeConfig; overrides: Record<string, unknown>; invalid: string[] } {
+  const cloud = isCloudModeEnv(process.env);
+  const sectionOf = (key: string) => key.split(".")[0] ?? "";
+  const sectionsIn = (sections: readonly string[]) =>
+    Object.fromEntries(
+      Object.entries(overrides).filter(([key]) => sections.includes(sectionOf(key))),
+    );
+  const valid = (sections: readonly string[]) =>
+    applyRuntimeSettingsTo(file, sectionsIn(sections), { cloud }).success;
+  const sections = [...new Set(Object.keys(overrides).map(sectionOf))];
+  const invalid = valid(sections) ? [] : sections.filter((section) => !valid([section]));
+  const kept = sectionsIn(sections.filter((section) => !invalid.includes(section)));
+  return { runtime: runtimeWithOverrides(file, kept, { cloud }), overrides: kept, invalid };
+}
+
+/**
  * The runtime config's sections each component reads. Only their overrides apply to it, so one
  * that a later release made invalid fails only the components that read it.
  */
