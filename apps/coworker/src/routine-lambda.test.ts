@@ -323,9 +323,18 @@ describe("the routine scheduler Lambda (NIC-1961)", () => {
   });
 
   it("wakes a worker for a turn whose wake-up was lost (NIC-2385)", async () => {
+    const marked = (d: ReturnType<typeof deps>) =>
+      d.queries.some((text) => text.startsWith("update coworker_turn_jobs set run_after"));
     const d = deps({ due: false, unwoken: true });
     await createRoutineHandler(d.deps)();
-    expect(d.wakes()).toBe(1);
+    expect([d.wakes(), marked(d)]).toEqual([1, true]);
+    // A wake-up that couldn't be sent isn't counted, so the next minute's pass sends it.
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const failing = deps({ due: false, unwoken: true });
+    const wake = async () => Promise.reject(new Error("SQS is down"));
+    await createRoutineHandler({ ...failing.deps, wake })();
+    expect(marked(failing)).toBe(false);
+    error.mockRestore();
   });
 
   it("still runs the routines when the approved writes can't be checked (NIC-2067)", async () => {
