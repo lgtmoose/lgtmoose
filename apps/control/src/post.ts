@@ -1483,14 +1483,13 @@ function summaryUsage(deps: ControlDeps, attempted: readonly AttemptedBatch[]): 
 /**
  * Each of the run's batches' recorded attempts (NIC-1230), from the records only the broker and
  * the outcome check write, with the usage its output reported. A batch with no attempts is left
- * out. A read that fails is logged, and reads as no records: nothing is excluded from spend or
- * recorded then.
+ * out. Undefined, and logged, when a read fails: which batches their author paid for isn't known.
  */
 async function attemptedBatches(
   deps: ControlDeps,
   runId: string,
   manifest: RunManifest,
-): Promise<AttemptedBatch[]> {
+): Promise<AttemptedBatch[] | undefined> {
   try {
     const roles = batchRoles(manifest);
     const authorOnly = authorOnlyBatches(manifest);
@@ -1536,7 +1535,7 @@ async function attemptedBatches(
       runId,
       error: error instanceof Error ? error.message : String(error),
     });
-    return [];
+    return undefined;
   }
 }
 
@@ -1659,8 +1658,9 @@ export async function recordCredentialUse(
  * Settles the run in the spend ledger (NIC-1079) at what its dispatched batches reported, priced
  * by `tierPrices`, and raises the monthly caps' alerts. A batch reviewed on its PR author's own
  * token (NIC-1230) is left out: the author's plan paid for it, not the deployment. A failure here
- * is logged, not thrown: the review is posted either way, and the reservation still counts for a
- * day.
+ * is logged, not thrown: the review is posted either way. A record that couldn't be read is one
+ * (NIC-2479): the reservation then counts until a retry or the reconciler (`settleStaleSpend`)
+ * settles the run.
  */
 export async function settleSpend(
   deps: ControlDeps,
@@ -1672,8 +1672,9 @@ export async function settleSpend(
 }
 
 /**
- * `settleSpend`, returning which credential each batch ran on, for the post step. `read`: the
- * attempts the post step already read (`attemptedBatches`) for the summary's usage line.
+ * `settleSpend` for the post step. `read`: the attempts it already read (`attemptedBatches`) for
+ * the summary's usage line. When it couldn't, they're read again here, and a second failure
+ * leaves the run unsettled.
  */
 async function settleRun(
   deps: ControlDeps,
@@ -1681,12 +1682,12 @@ async function settleRun(
   manifest: RunManifest,
   repo: string,
   read?: AttemptedBatch[],
-): Promise<AttemptedBatch[]> {
+): Promise<void> {
   // Which credential each batch ran on (NIC-1230): recorded whatever the spend ledger does.
   const attempted = read ?? (await attemptedBatches(deps, runId, manifest));
+  if (attempted === undefined) return;
   await recordCredentialUse(deps, runId, attempted, manifest);
   await settleAttempted(deps, runId, manifest, repo, attempted);
-  return attempted;
 }
 
 async function settleAttempted(
@@ -2516,7 +2517,8 @@ async function postRun(
   const records = await deps.findings.trackedFindings(run.pullRequestId);
   // Which credential each batch ran on, read once: the summary's usage line (NIC-1507) and the
   // spend ledger (`settleRun`) both go by it. The batches have all ended by now.
-  const attempted = await attemptedBatches(deps, runId, manifest);
+  const readAttempted = await attemptedBatches(deps, runId, manifest);
+  const attempted = readAttempted ?? [];
   const usage = summaryUsage(deps, attempted);
   const work = await deps.workDir();
   let report: ReviewReport;
@@ -3069,7 +3071,7 @@ async function postRun(
   const postedEarlier = progress.review === true;
 
   // What the run's batches cost, settled in the spend ledger whether it posts or not: they ran.
-  await settleRun(deps, runId, manifest, `${target.owner}/${target.repo}`, attempted);
+  await settleRun(deps, runId, manifest, `${target.owner}/${target.repo}`, readAttempted);
 
   /**
    * Writes what the judged replies led to, once per run: the replies, thread resolutions and

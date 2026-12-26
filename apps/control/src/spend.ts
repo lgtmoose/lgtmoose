@@ -674,14 +674,23 @@ export function attemptSpend(
 
 const tierOf = (tier: string): Tier => (tier === "fast" || tier === "deep" ? tier : "standard");
 
-/** A batch's output object, or undefined when there's none or it isn't valid. */
+/**
+ * A batch's output object, or undefined when there's none or it isn't valid. A read that fails
+ * throws: the output may be there, so its cost isn't known.
+ */
 async function readBatchOutput(
   store: Pick<ArtifactStore, "getText">,
   runId: string,
   index: number,
 ): Promise<BatchOutput | undefined> {
+  let text: string | undefined;
   try {
-    const text = await store.getText(runKeys(runId).batchOutput(index));
+    text = await store.getText(runKeys(runId).batchOutput(index));
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Error(`Batch ${index}'s output couldn't be read: ${reason}`, { cause: error });
+  }
+  try {
     const parsed = text === undefined ? undefined : batchOutputSchema.safeParse(JSON.parse(text));
     return parsed?.success === true ? parsed.data : undefined;
   } catch {
@@ -700,7 +709,8 @@ export interface BatchUsage {
 
 /**
  * The usage a dispatched batch reported in its output object, priced as `runCost` prices it.
- * Undefined when the batch left no readable output, or its output reports no usage.
+ * Undefined when the batch left no readable output, its output reports no usage, or the read
+ * fails.
  */
 export async function batchUsage(
   store: Pick<ArtifactStore, "getText">,
@@ -708,7 +718,8 @@ export async function batchUsage(
   batch: DispatchedBatch,
   spend: SpendPrices | undefined,
 ): Promise<BatchUsage | undefined> {
-  const usage = (await readBatchOutput(store, runId, batch.index))?.usage;
+  const output = await readBatchOutput(store, runId, batch.index).catch(() => undefined);
+  const usage = output?.usage;
   return usage === undefined ? undefined : pricedUsage(usage, batch.tier, spend, batch.providerId);
 }
 
@@ -745,7 +756,8 @@ const sumCosts = (costs: readonly RunCost[]): RunCost => ({
  * at the price of its tier on the provider that ran it (`tierPrices`), plus the usage of its
  * attempts whose output a later attempt replaced (`DispatchedBatch.replaced`, NIC-1467). A batch
  * with no readable output (it never finished) counts at `missingUsd` when given (the run's
- * reserved estimate per batch), or else the default tokens. It reads only stored objects, so
+ * reserved estimate per batch), or else the default tokens. An output read that fails throws, so
+ * post leaves the run to the reconciler (NIC-2479). It reads only stored objects, so
  * settling a run again on the same settings comes to the same total and the same split.
  */
 export async function runCost(
@@ -1287,7 +1299,8 @@ export async function settleStaleSpend(
         let ownKeyUsd: number | undefined;
         if (run.dispatched.length > 0) {
           const cost = await settledCost(
-            stored,
+            // One that can't be read, noted above, counts as missing once the run can't wait.
+            { getText: (key) => stored.getText(key).catch(() => undefined) },
             run.runId,
             ours,
             reviews ?? new Set(),

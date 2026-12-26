@@ -2026,6 +2026,62 @@ describe("spend caps (NIC-1079)", () => {
     ).toBe(0);
   });
 
+  it("posts the same review when only the settling read fails, and leaves its cost to the reconciler (NIC-2479)", async () => {
+    const caps = budgets({ monthlyUsd: 100 });
+    /** Posts a run whose output fails to be read from its `failsAt`th read on, until `up()`. */
+    const posting = async (failsAt: number) => {
+      const h = harness();
+      const spend = memorySpend();
+      h.deps.spend = { store: spend.store, budgets: caps };
+      await prepare(h.deps, JOB, EXECUTION, SETTINGS);
+      const key = runKeys(RUN_ID).batchOutput(0);
+      const usage = { inputTokens: 200_000, outputTokens: 20_000 };
+      h.objects.set(key, JSON.stringify(output({ usage })));
+      const getText = h.deps.store.getText.bind(h.deps.store);
+      let reads = 0;
+      const slow = vi.spyOn(h.deps.store, "getText").mockImplementation(async (name) => {
+        if (name === key && (reads += 1) >= failsAt) throw new Error("SlowDown");
+        return getText(name);
+      });
+      return {
+        h,
+        spend,
+        up: () => slow.mockRestore(),
+        settledAt: () => spend.reserved.get(RUN_ID),
+      };
+    };
+    const written = ({ h }: Awaited<ReturnType<typeof posting>>) =>
+      ["review", "check-run", "summary-comment"].map((what) => shadowRecords(h.objects, what));
+
+    const fine = await posting(Infinity);
+    const result = await post(fine.h.deps, RUN_ID);
+    expect(fine.settledAt()?.settled).toBeCloseTo(0.9, 6);
+
+    // The review's own read is the first: the step fails, and its retry posts and settles.
+    const first = await posting(1);
+    await expect(post(first.h.deps, RUN_ID)).rejects.toThrow("SlowDown");
+    expect(first.settledAt()?.settled).toBeUndefined();
+    first.up();
+    await post(first.h.deps, RUN_ID);
+    expect(first.settledAt()?.settled).toBeCloseTo(0.9, 6);
+
+    // The settling read comes later, on its own.
+    const later = await posting(2);
+    expect(await post(later.h.deps, RUN_ID)).toEqual(result);
+    expect(written(later)).toEqual(written(fine));
+    expect(later.settledAt()?.settled).toBeUndefined();
+    later.up();
+    const { store } = later.spend;
+    const settle = vi.spyOn(store, "settle");
+    const objects = { getText: async (key: string) => later.h.objects.get(key) };
+    for (let pass = 0; pass < 2; pass += 1) {
+      await settleStaleSpend({ store, budgets: caps }, objects, new Date(), () => undefined, 0);
+    }
+    expect(settle.mock.calls).toEqual([
+      [RUN_ID, expect.closeTo(0.9, 6), { costUsd: expect.closeTo(0.9, 6), batches: 1 }, 0],
+    ]);
+  });
+
   it("dispatches nothing past a cap, and posts an incomplete review that says which", async () => {
     const h = harness();
     const spend = memorySpend({ monthUsd: 100 });

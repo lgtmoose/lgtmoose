@@ -2634,7 +2634,8 @@ export async function postBootstrap(deps: ControlDeps, bootstrapId: string): Pro
         );
       }
     } catch (error) {
-      // The reservation still counts, and the reconciler settles it from the batch outputs.
+      // A read that failed, say. The reservation still counts, and the reconciler settles it from
+      // the batch outputs.
       deps.log("bootstrap spend not settled", {
         bootstrapId,
         error: error instanceof Error ? error.message : String(error),

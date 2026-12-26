@@ -1020,6 +1020,83 @@ describe("what the reconciler settles a run by (NIC-2472)", () => {
     expect(logged).toContainEqual(expect.objectContaining({ runId: RUN, noFacts: true }));
   }, 60_000);
 
+  describe("when post can't read what a batch cost (NIC-2479)", () => {
+    const facts = settleFactsOf(base as never);
+    /** Reserves the run; batch 0 ran on the author's plan, 1 on the tenant's key, 2 on a shared one. */
+    const ran = async () => {
+      await reserve();
+      await ledger().recordFacts(RUN, batches, facts);
+      for (const { index } of batches) reported(index);
+      attempt(0, 0, authors, "reviewed");
+      attempt(1, 1, { kind: "provider", providerId: "claude", isByo: true }, "reviewed");
+      attempt(2, 1, { kind: "provider", providerId: "claude" }, "reviewed");
+    };
+    /** Post's settling, with the reads of `name` failing, and what it logged. */
+    const byPost = async (name?: string) => {
+      const get = outputs.get.bind(outputs);
+      const slow = vi.spyOn(outputs, "get").mockImplementation((key) => {
+        if (name !== undefined && key.endsWith(name)) throw new Error("SlowDown");
+        return get(key);
+      });
+      const log = vi.fn();
+      const deps = await acmeDeps();
+      await settleSpend({ ...deps, log }, RUN, base as never, target.repo);
+      slow.mockRestore();
+      return log.mock.calls.map(([message, fields]) => ({
+        ...(fields as Record<string, unknown> | undefined),
+        message: String(message),
+      })) as Record<string, unknown>[];
+    };
+    const alerting = (logged: Record<string, unknown>[]) =>
+      logged.filter(({ message }) => message === "spend" || message === "spend cap alert");
+    // $3 on the tenant's key and $3 on the shared one: $63 of the deployment's $100.
+    const settledRow = costs(6, 6, 2);
+    const metric = [expect.objectContaining({ BudgetUsed: 63 })];
+
+    it.each([
+      ["batches/2/output.json", "spend not settled", "Batch 2's output couldn't be read: SlowDown"],
+      ["batches/2/attempts/1.json", "batch attempts not read", "SlowDown"],
+    ])(
+      "leaves it to the reconciler, which alerts once: %s",
+      async (name, message, error) => {
+        await ran();
+        const logged = await byPost(name);
+        expect(alerting(logged)).toEqual([]);
+        expect(logged).toContainEqual({ message, runId: RUN, error });
+        expect(await row()).toEqual(costs(15, null, null));
+        expect(alerting(await byReconciler())).toEqual(metric);
+        expect(await row()).toEqual(settledRow);
+        expect((await ledger().monthTotals([], NOW)).ownKeyUsd).toBe(3);
+        expect(alerting(await byReconciler())).toEqual([]);
+      },
+      60_000,
+    );
+
+    it("lets a retry of the step settle it, alerting once", async () => {
+      await ran();
+      await byPost("batches/2/output.json");
+      expect(alerting(await byPost())).toEqual(metric);
+      expect(await row()).toEqual(settledRow);
+      // A later try that can't read it leaves the settled cost.
+      expect(alerting(await byPost("batches/2/output.json"))).toEqual([]);
+      expect(await row()).toEqual(settledRow);
+      expect(alerting(await byReconciler())).toEqual([]);
+    }, 60_000);
+
+    it.each([
+      ["missing", undefined],
+      ["damaged", "{"],
+    ])("settles at once when the output is %s", async (_, text) => {
+      await ran();
+      const key = runKeys(RUN).batchOutput(2);
+      if (text === undefined) outputs.delete(key);
+      else outputs.set(key, text);
+      await byPost();
+      // The default tokens: 60,000 input and 6,000 output.
+      expect(await row()).toEqual(costs(3.27, 3.27, 2));
+    });
+  });
+
   it("waits for outputs a brief error kept from it, then settles at their cost (NIC-2474)", async () => {
     await reserve();
     await ledger().recordFacts(RUN, batches, settleFactsOf(base as never));
