@@ -90,6 +90,14 @@ function isReadTimeout(error: unknown): error is Error {
 }
 
 /**
+ * How long a turn with attempts left waits before its wake-up counts as lost. SQS delivers a wake-up
+ * 3 times, each a visibility timeout after the last: at most 17 minutes (Lambda's 15 and two
+ * leases), so the third comes at most 34 after the first. A shorter wait would use up the attempts
+ * of a turn whose own wake-up still comes (NIC-2248).
+ */
+const RETRY_LOST_AFTER = "35 minutes";
+
+/**
  * The turn queue on Postgres (NIC-1419). The pure rules are `dedupeKeys` and `plan`; this applies
  * them to the `coworker_turn_jobs` table.
  *
@@ -360,21 +368,46 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
     },
 
     /**
-     * Whether a turn has waited over a minute for its first start while no turn runs, so that its
-     * wake-up was lost (NIC-2385). While one runs, its worker looks for more when it ends.
+     * Whether a turn's wake-up was lost:
+     * - One has waited over a minute for its first start while no turn runs (NIC-2385). While one
+     *   runs, its worker looks for more when it ends.
+     * - Every turn that was started before has been due, or past its lease, for over
+     *   `RETRY_LOST_AFTER` (NIC-2595). Every one, since the worker this wakes starts them all.
      */
-    async unstarted(): Promise<boolean> {
-      const { rows } = await pool.query<{ unstarted: boolean }>(
-        `select exists (
+    async unwoken(): Promise<boolean> {
+      const { rows } = await pool.query<{ unwoken: boolean }>(
+        `select (exists (
            select 1 from coworker_turn_jobs
            where kind <> 'stop' and state = 'queued' and attempts = 0
              and run_after <= now() - interval '1 minute'
          ) and not exists (
            select 1 from coworker_turn_jobs
            where state in ('running', 'interrupted') and lease_until > now()
-         ) as unstarted`,
+         )) or coalesce((
+           select max(case state when 'queued' then run_after else lease_until end)
+           from coworker_turn_jobs
+           where kind <> 'stop' and state in ('queued', 'running', 'interrupted') and attempts > 0
+         ) <= now() - $1::interval, false) as unwoken`,
+        [RETRY_LOST_AFTER],
       );
-      return rows[0]?.unstarted === true;
+      return rows[0]?.unwoken === true;
+    },
+
+    /**
+     * Before a wake-up is sent: counts `RETRY_LOST_AFTER` again from now for the turns it is sent
+     * for (NIC-2595). Without it, a worker that can't start would get one a minute, and those left
+     * over would use up a turn's attempts once it can.
+     */
+    async waking(): Promise<void> {
+      await pool.query(
+        `update coworker_turn_jobs
+         set run_after = case state when 'queued' then now() else run_after end,
+           lease_until = case state when 'queued' then lease_until else now() end
+         where kind <> 'stop' and state in ('queued', 'running', 'interrupted') and attempts > 0
+           and case state when 'queued' then run_after else lease_until end
+             <= now() - $1::interval`,
+        [RETRY_LOST_AFTER],
+      );
     },
   };
 
