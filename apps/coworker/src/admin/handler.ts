@@ -573,6 +573,15 @@ function page(
   };
 }
 
+/**
+ * The page a browser gets when the admin page isn't set up (404), or failed to load
+ * (500), in place of a blank one (NIC-2557). `text` never says why it failed: that is logged.
+ */
+export function brokenPage(status: 404 | 500, text: string): AdminResponse {
+  const title = status === 404 ? "Not set up" : "Something went wrong";
+  return page(status, title, `<p>${escapeHtml(text)}</p>`);
+}
+
 /** A redirect: 302, or 303 after a POST so the browser follows it with a GET. */
 function redirect(location: string, cookies: string[] = [], status = 302): AdminResponse {
   return { status, headers: { ...PAGE_HEADERS, location }, cookies, body: "" };

@@ -107,6 +107,8 @@ export function alertPercentsReached(spentUsd: number, capUsd: number): number[]
  * `now()`, so none of a month's rows is older than its start.
  */
 const monthStart = (period: string) => `(${period} || '-01')::timestamp at time zone 'UTC'`;
+/** The condition that a spend row is one of a month's, for a read that uses that index. */
+const inMonth = (period: string) => `period = ${period} and created_at >= ${monthStart(period)}`;
 
 const PERIOD = `to_char(now() at time zone 'UTC', 'YYYY-MM')`;
 /** The month before this one (UTC): the last day of the month before this month's first. */
@@ -124,7 +126,7 @@ export interface RoutineMonthSpend {
 export async function readMonthSpend(pool: pg.Pool): Promise<number> {
   const { rows } = await pool.query<{ spent: number | null }>(
     `select sum(coalesce(cost_usd, reserved_usd))::double precision as spent
-     from coworker_spend where period = ${PERIOD} and created_at >= ${monthStart(PERIOD)}`,
+     from coworker_spend where ${inMonth(PERIOD)}`,
   );
   return rows[0]?.spent ?? 0;
 }
@@ -140,7 +142,7 @@ export async function readRoutineSpend(
   const { rows } = await pool.query<{ period: string; spent: number | null }>(
     `select ${PERIOD} as period,
        (select sum(cost_usd)::double precision
-          from coworker_spend where period = ${PERIOD} and routine_id = $1) as spent`,
+          from coworker_spend where ${inMonth(PERIOD)} and routine_id = $1) as spent`,
     [routineId],
   );
   const row = rows[0];
@@ -154,7 +156,7 @@ export async function readRoutinesSpend(
 ): Promise<ReadonlyMap<number, number>> {
   const { rows } = await pool.query<{ routine_id: string; spent: number | null }>(
     `select routine_id, sum(cost_usd)::double precision as spent
-     from coworker_spend where period = ${PERIOD} and routine_id is not null
+     from coworker_spend where ${inMonth(PERIOD)} and routine_id is not null
      group by routine_id`,
   );
   return new Map(rows.map((row) => [Number(row.routine_id), row.spent ?? 0]));
@@ -225,7 +227,7 @@ export function createSpendBudget(pool: pg.Pool, options: SpendOptions) {
     const month = period === undefined ? PERIOD : "$1::text";
     const result = await client.query<{ spent: number | null }>(
       `select sum(${open ? "coalesce(cost_usd, reserved_usd)" : "cost_usd"})::double precision as spent
-       from coworker_spend where period = ${month} and created_at >= ${monthStart(month)}`,
+       from coworker_spend where ${inMonth(month)}`,
       period === undefined ? [] : [period],
     );
     return result.rows[0]?.spent ?? 0;
@@ -332,7 +334,7 @@ export function createSpendBudget(pool: pg.Pool, options: SpendOptions) {
       }>(
         `select workspace_id, channel_id,
            sum(coalesce(cost_usd, reserved_usd))::double precision as cost_usd
-         from coworker_spend where period = ${PERIOD}
+         from coworker_spend where ${inMonth(PERIOD)}
          group by workspace_id, channel_id order by cost_usd desc, channel_id`,
       );
       return result.rows.map((row) => ({
@@ -360,7 +362,7 @@ export function createSpendBudget(pool: pg.Pool, options: SpendOptions) {
         channels: { workspace_id: string; channel_id: string; cost_usd: number }[];
         people: { workspace_id: string; user_id: string; cost_usd: number }[];
       }>(
-        `with month as (select * from coworker_spend where period = ${period}),
+        `with month as (select * from coworker_spend where ${inMonth(period)}),
            channels as (
              select workspace_id, channel_id,
                sum(coalesce(cost_usd, reserved_usd))::double precision as cost_usd
@@ -416,7 +418,7 @@ export function createSpendBudget(pool: pg.Pool, options: SpendOptions) {
         `select to_char(created_at at time zone 'UTC', 'YYYY-MM-DD') as day,
            sum(coalesce(cost_usd, reserved_usd))::double precision as cost_usd,
            count(*) as turns
-         from coworker_spend where period = ${PERIOD}
+         from coworker_spend where ${inMonth(PERIOD)}
          group by day order by day`,
       );
       return result.rows.map((r) => ({ day: r.day, costUsd: r.cost_usd, turns: Number(r.turns) }));
@@ -440,6 +442,7 @@ export function createSpendBudget(pool: pg.Pool, options: SpendOptions) {
          select month.period, s.created_at, s.workspace_id, s.channel_id, s.user_id,
            s.reserved_usd, s.cost_usd
          from month left join coworker_spend s on s.period = month.period
+           and s.created_at >= ${monthStart("month.period")}
          order by s.created_at, s.id`,
         period === undefined ? [] : [period],
       );

@@ -75,6 +75,7 @@ describe.skipIf(adminUrl === undefined)("the spend budget on Postgres", () => {
 
     const client = await pool.connect();
     const plans: string[] = [];
+    const month = await budget.report();
     try {
       // The table is tiny here, so Postgres would read all of it.
       await client.query("set enable_seqscan = off");
@@ -82,14 +83,27 @@ describe.skipIf(adminUrl === undefined)("the spend budget on Postgres", () => {
         query: async (text: string, values?: unknown[]) => {
           const { rows } = await client.query(`explain ${text}`, values);
           plans.push(JSON.stringify(rows));
-          return { rows: [] };
+          return {
+            rows: [{ ...month, turns: "0", channels: [], people: [] }],
+          };
         },
       } as unknown as pg.Pool;
       await readMonthSpend(explained);
+      await readRoutineSpend(explained, 1);
+      await readRoutinesSpend(explained);
+      const reads = createSpendBudget(explained, { capUsd: 1 });
+      await reads.byChannel();
+      await reads.report();
+      await reads.report(5, "previous");
+      await reads.daily();
+      await reads.turns();
+      await reads.turns(month.period);
     } finally {
       client.release(true);
     }
-    expect(plans.join()).toMatch(/Index Cond: \(created_at >= /);
+    // Every read of a month, not only the cap check's (NIC-2561).
+    expect(plans).toHaveLength(9);
+    for (const plan of plans) expect(plan).toMatch(/Index Cond: \((s\.)?created_at >= /);
   });
 
   it("counts a settled turn at what it cost, freeing the rest of its reservation", async () => {

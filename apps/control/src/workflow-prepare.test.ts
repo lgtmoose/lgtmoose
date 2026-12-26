@@ -23,6 +23,7 @@ import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { drizzleFindingStore, drizzleRunStore } from "./aws.js";
+import { personCooldownObject } from "./credentials.js";
 import { drizzleDispatchStore } from "./dispatch-aws.js";
 import type { WorkflowJob } from "./job.js";
 import { post } from "./post.js";
@@ -2229,6 +2230,48 @@ describe("spend caps (NIC-1079)", () => {
     const [summary] = shadowRecords(h.objects, "summary-comment");
     expect(String(summary?.body)).toContain("1 batch waiting on the author");
     expect(String(summary?.body)).not.toContain("1 batch failed");
+  });
+
+  it("says from when the author's credentials are used again, and counts what wasn't read (NIC-2560)", async () => {
+    const HOUR = 3_600_000;
+    const summaryWith = async (cooldowns: Record<string, { in: number; reason: string }>) => {
+      const h = harness();
+      await prepare(h.deps, JOB, EXECUTION, SETTINGS);
+      const key = runKeys(RUN_ID).prepared;
+      const manifest = JSON.parse(h.objects.get(key) ?? "") as RunManifest;
+      const person = { userId: 583231, providers: ["claude", "codex"], waitWhenLimited: true };
+      h.objects.set(
+        key,
+        JSON.stringify({ ...manifest, authorOnly: { author: "dev", batches: [0], person } }),
+      );
+      const now = new Date();
+      await recordWaitedOnAuthor(async (k, body) => void h.objects.set(k, body), RUN_ID, 0, now);
+      for (const [id, { in: ms, reason }] of Object.entries(cooldowns)) {
+        const until = now.getTime() + ms;
+        h.objects.set(personCooldownObject(583231, id), JSON.stringify({ until, reason }));
+      }
+      expect(await post(h.deps, RUN_ID)).toMatchObject({ posted: true, complete: false });
+      expect(h.runs.runs.get(RUN_ID)?.result?.filesDone).toBe(0);
+      const [check] = shadowRecords(h.objects, "check-run");
+      const [summary] = shadowRecords(h.objects, "summary-comment");
+      // The check's details are the summary.
+      expect(String(check?.summary)).toContain("to review this commit again.");
+      const said = /before (\S+ \S+) UTC/.exec(String(summary?.body))?.[1];
+      return said === undefined
+        ? undefined
+        : Date.parse(`${said.replace(" ", "T")}Z`) - now.getTime();
+    };
+    // The first to come back, rounded up to the minute.
+    const both = await summaryWith({
+      claude: { in: 50 * HOUR, reason: "plan_limit" },
+      codex: { in: 5 * HOUR, reason: "rate_limit" },
+    });
+    expect(both).toBeGreaterThanOrEqual(5 * HOUR);
+    expect(both).toBeLessThan(5 * HOUR + 60_000);
+    // Not one that's over, or a refused credential's: time doesn't fix that.
+    expect(await summaryWith({ claude: { in: -HOUR, reason: "plan_limit" } })).toBeUndefined();
+    expect(await summaryWith({ claude: { in: HOUR, reason: "auth" } })).toBeUndefined();
+    expect(await summaryWith({})).toBeUndefined();
   });
 
   it("says the author's credentials were added only once a review on them is posted", async () => {

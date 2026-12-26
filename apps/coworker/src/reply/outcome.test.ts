@@ -5,6 +5,8 @@ import type { PendingAction, RunPlace } from "../contracts/index.js";
 import { createDecide } from "../policy/index.js";
 import {
   createThreadOutcomePost,
+  RESULT_WAIT_MS,
+  tellAskerPatiently,
   tellAskerThenThread,
   THREAD_POST_MS,
   THREAD_POST_SPARE_MS,
@@ -55,6 +57,56 @@ function setup(members: readonly ChannelMember[], admitted = true) {
   });
   return { post, posted, asked };
 }
+
+describe("a result DM the chat app rate-limits (NIC-2556)", () => {
+  /** A DM that fails with each error in turn, then is sent. */
+  function telling(failures: readonly Error[], remainingMs = 10 * 60_000) {
+    const steps: string[] = [];
+    const left = [...failures];
+    const tell = tellAskerPatiently(
+      async () => {
+        steps.push("dm");
+        const failure = left.shift();
+        if (failure !== undefined) throw failure;
+      },
+      (error) =>
+        error instanceof Error && error.message.startsWith("wait ")
+          ? Number(error.message.slice(5))
+          : undefined,
+      () => remainingMs,
+      async (ms) => void steps.push(`wait ${String(ms)}`),
+    );
+    return { steps, tell: () => tell(action, { state: "done" }) };
+  }
+  const limited = (ms: number) => new Error(`wait ${String(ms)}`);
+
+  it("is sent once more after the wait asked for", async () => {
+    const { steps, tell } = telling([limited(RESULT_WAIT_MS)]);
+    await tell();
+    expect(steps).toEqual(["dm", `wait ${String(RESULT_WAIT_MS)}`, "dm"]);
+  });
+
+  it("isn't sent a third time", async () => {
+    const { steps, tell } = telling([limited(1_000), limited(2_000)]);
+    await expect(tell()).rejects.toThrow("wait 2000");
+    expect(steps).toEqual(["dm", "wait 1000", "dm"]);
+  });
+
+  it("isn't sent again after another error, too long a wait, or with too little time left", async () => {
+    const short = THREAD_POST_SPARE_MS + 5_000;
+    for (const { steps, tell } of [
+      telling([new Error("timeout")]),
+      telling([limited(RESULT_WAIT_MS + 1)]),
+      telling([limited(5_001)], short),
+    ]) {
+      await expect(tell()).rejects.toThrow();
+      expect(steps).toEqual(["dm"]);
+    }
+    const { steps, tell } = telling([limited(5_000)], short);
+    await tell();
+    expect(steps).toEqual(["dm", "wait 5000", "dm"]);
+  });
+});
 
 describe("an approved write's outcome in its thread (NIC-1896)", () => {
   it("posts who asked, the tool and how it ended where everyone in the thread is staff", async () => {

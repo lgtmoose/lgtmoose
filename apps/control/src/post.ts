@@ -74,7 +74,7 @@ import {
   WAITING_ON_AUTHOR_TITLE,
   noteCredentialsAdded,
 } from "./access-gate.js";
-import { brokerCooldown } from "./credentials.js";
+import { brokerCooldown, limitedUntil } from "./credentials.js";
 import { TASK_MISSING } from "./ecs.js";
 import { answerExplanations } from "./explain.js";
 import {
@@ -2417,6 +2417,11 @@ async function postRun(
     manifest.authorOnly === undefined
       ? []
       : await waited(manifest.authorOnly.batches.filter((index) => reviewIndexes.has(index)));
+  const person = manifest.authorOnly?.person;
+  const authorLimitedUntil =
+    waitedBatches.length === 0 || person === undefined
+      ? undefined
+      : await limitedUntil(deps.store, person, Date.now());
   // The lookup of the author's credentials failed (`authorOnly.unchecked`): a review that waits
   // on them says so, since they may have stored none.
   const uncheckedNotice =
@@ -2835,7 +2840,14 @@ async function postRun(
             }),
         // Batches recorded as having run out of their author's credentials; any other batch
         // with no output keeps its own error.
-        ...(waitedBatches.length === 0 ? {} : { waitedOnAuthor: { batches: waitedBatches } }),
+        ...(waitedBatches.length === 0
+          ? {}
+          : {
+              waitedOnAuthor: {
+                batches: waitedBatches,
+                ...(authorLimitedUntil === undefined ? {} : { until: authorLimitedUntil }),
+              },
+            }),
         ...(manifest.notices === undefined &&
         earlierFullNotice === undefined &&
         verificationNotice === undefined &&
@@ -3334,7 +3346,11 @@ async function postRun(
     ...(report.held === undefined ? {} : { held: report.held }),
     marker: reviewMarker(runId, report.complete),
   });
-  const counts = { filesDone: report.plan.reviewed, costUsd: costOf(report, attempted) };
+  const counts = {
+    // Only those read: `review` reviews the commit again for the rest (`filesUnread`, NIC-2560).
+    filesDone: report.plan.reviewed - report.filesUnread,
+    costUsd: costOf(report, attempted),
+  };
   const record = () =>
     deps.runs.succeedRun(runId, {
       ...counts,
