@@ -693,9 +693,11 @@ export class GitHubPoster implements Poster {
     let closed: number | undefined;
     for (const run of open) {
       // The queue's ID is freed: the head's next queued review gets a new check run, so the
-      // newest one keeps showing the newest result.
+      // newest one keeps showing the newest result. So is the run's own, when it asks (`freeId`).
       const freed =
-        run.external_id === queueId ? { external_id: closedCheckExternalId(input.headSha) } : {};
+        run.external_id === queueId || input.freeId === true
+          ? { external_id: closedCheckExternalId(input.headSha) }
+          : {};
       const fields = { ...fieldsFor(run), ...freed };
       if (fields.conclusion === "success" && fields.completed_at !== undefined) {
         // Its own result may be a pass too, when its review is out: that isn't shown here either.

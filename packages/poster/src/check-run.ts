@@ -51,7 +51,7 @@ export function annotationsFor(findings: readonly Finding[]): Annotation[] {
 
 export const QUEUED_CHECK_EXTERNAL_ID_PREFIX = "lgtmoose-queue-";
 
-/** The `external_id` of a queued check run on `headSha` once `closeCheckRun` closed it. */
+/** The `external_id` of a check run on `headSha` whose ID `closeCheckRun` freed: the queue's, or by `freeId`. */
 export function closedCheckExternalId(headSha: string): string {
   return `lgtmoose-closed-${headSha}`;
 }
@@ -121,6 +121,11 @@ export interface CloseCheckRunInput {
   newerApproval?: string;
   /** Also closes the queue's check run on the head when it's still open: no run took it over. */
   queued?: boolean;
+  /**
+   * Also frees the run's ID on the check run it closes (NIC-2454): the run goes on at another
+   * commit, and gets a new check run here if it comes back.
+   */
+  freeId?: boolean;
 }
 
 export interface CheckRunInput {

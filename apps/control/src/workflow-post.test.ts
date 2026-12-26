@@ -4,6 +4,7 @@ import type { Finding, ReviewDecision } from "@lgtmoose/core";
 import { headKeys, runKeys } from "@lgtmoose/pipeline";
 import { DismissalError, GitHubError, type Poster, queuedCheckExternalId } from "@lgtmoose/poster";
 import { describe, expect, it } from "vitest";
+import { startCheckRun } from "./check-run-lifecycle.js";
 import { parseJob, type WorkflowJob } from "./job.js";
 import {
   clearsChangesRequested,
@@ -1700,6 +1701,133 @@ describe("the check run while a review runs (NIC-1755)", () => {
       h.objects.set(runKeys(again.runId).batchOutput(0), JSON.stringify(output()));
       expect(await post(h.deps, again.runId)).toMatchObject({ posted: true });
       expect(runs.map((run) => run.conclusion)).toEqual(["action_required", "failure"]);
+    });
+  });
+
+  describe("retried on a draft its author pushed to since (NIC-2454)", () => {
+    const REVIEW: WorkflowJob = { ...JOB, requested: "review", actor: "dev" };
+    const SUPERSEDED = { status: "completed", output: { title: "Superseded" } };
+
+    /** A draft and two of its commits. `failAt` fails at the clone, after the check run started. */
+    async function drafted(config?: string) {
+      const setup: Setup = config === undefined ? {} : { config };
+      const h = harness(setup);
+      const live = liveCheckRuns(h);
+      const github = h.deps.github.bind(h.deps);
+      h.deps.github = async (id) => {
+        const client = await github(id);
+        const pull = client.reader.pull.bind(client.reader);
+        const draft = async (target: Parameters<typeof pull>[0]) => ({
+          ...(await pull(target)),
+          draft: true,
+        });
+        return { ...client, reader: { ...client.reader, pull: draft } };
+      };
+      const clone = h.deps.clone.bind(h.deps);
+      const [a, b] = [headSha, await commit({ "src/new.ts": "export const a = 1;\n" }, "add")];
+      const prepareAt = async (sha: string) => {
+        setup.head = sha;
+        return prepare(h.deps, REVIEW, EXECUTION, SETTINGS);
+      };
+      const failAt = async (sha: string) => {
+        h.deps.clone = () => Promise.reject(new Error("fatal: early EOF"));
+        await expect(prepareAt(sha)).rejects.toThrow("EOF");
+        h.deps.clone = clone;
+      };
+      const finish = async ({ runId, batches }: Awaited<ReturnType<typeof prepare>>) => {
+        for (const { index } of batches) {
+          const none = output({ index, findings: [] });
+          h.objects.set(runKeys(runId).batchOutput(index), JSON.stringify(none));
+        }
+        expect(await post(h.deps, runId)).toMatchObject({ posted: true });
+      };
+      return { h, a, b, failAt, prepareAt, finish, ...live };
+    }
+
+    it.each([
+      ["required", "action_required"],
+      ["optional", "neutral"],
+    ])("closes the older commit's, with gate.check_run: %s as %s", async (gate, conclusion) => {
+      const d = await drafted(`gate:\n  check_run: ${gate}\n`);
+      await d.failAt(d.a);
+      expect(d.runs).toMatchObject([{ status: "in_progress", head_sha: d.a }]);
+      const retried = await d.prepareAt(d.b);
+      expect(d.runs).toMatchObject([
+        { ...SUPERSEDED, head_sha: d.a, conclusion },
+        { status: "in_progress", head_sha: d.b, external_id: RUN_ID },
+      ]);
+      const closed = structuredClone(d.runs[0]);
+      await d.finish(retried);
+      expect(d.runs).toHaveLength(2);
+      expect(d.runs[0]).toEqual(closed);
+      expect(d.runs[1]).toMatchObject({ status: "completed", head_sha: d.b });
+      expect(d.runs[1]?.output.title).not.toBe("Superseded");
+    });
+
+    it("shows the older commit's earlier result again, as any superseded run's does", async () => {
+      const d = await drafted();
+      const approved = { conclusion: "success", title: "Approved", summary: "Reviewed." } as const;
+      const earlier = { headSha: d.a, ...approved, annotations: [], externalId: "earlier-run" };
+      await d.live.completeCheckRun(PULL, earlier);
+      await d.failAt(d.a);
+      await d.prepareAt(d.b);
+      expect(d.runs).toMatchObject([
+        { head_sha: d.a, conclusion: "success" },
+        { head_sha: d.a, conclusion: "success", output: { title: "Approved" } },
+        { head_sha: d.b, status: "in_progress" },
+      ]);
+      expect(d.runs[1]?.output.text).toContain("ended without a new decision: it was superseded");
+    });
+
+    it("reuses its check run on the same commit, for no extra request", async () => {
+      const d = await drafted();
+      await d.failAt(d.a);
+      await d.prepareAt(d.a);
+      expect(d.runs).toMatchObject([{ status: "in_progress", external_id: RUN_ID }]);
+      expect(d.calls).toEqual(["GET list", "POST run", "GET list", "PATCH run"]);
+    });
+
+    it("gets a new one when the branch goes back to the first commit", async () => {
+      const d = await drafted();
+      await d.failAt(d.a);
+      await d.failAt(d.b);
+      await d.finish(await d.prepareAt(d.a));
+      expect(d.runs).toMatchObject([
+        { ...SUPERSEDED, head_sha: d.a },
+        { ...SUPERSEDED, head_sha: d.b },
+        { status: "completed", head_sha: d.a, external_id: RUN_ID },
+      ]);
+      expect(d.runs[2]?.output.title).not.toBe("Superseded");
+    });
+
+    it("reviews the newer commit when the older one's can't be closed, and logs it", async () => {
+      const d = await drafted();
+      await d.failAt(d.a);
+      const close = d.live.closeCheckRun.bind(d.live);
+      d.live.closeCheckRun = () => Promise.reject(new Error("GitHub 502"));
+      const retried = await d.prepareAt(d.b);
+      expect(d.h.logs).toContain("check run not closed");
+      d.live.closeCheckRun = close;
+      await d.finish(retried);
+      // Nothing tries again: the older commit's stays in progress.
+      expect(d.runs).toMatchObject([
+        { status: "in_progress", head_sha: d.a },
+        { status: "completed", head_sha: d.b },
+      ]);
+    });
+
+    it("leaves both alone when the first attempt still runs and gets there late", async () => {
+      const d = await drafted();
+      await d.failAt(d.a);
+      await d.prepareAt(d.b);
+      const before = structuredClone(d.runs);
+      const key = runKeys(RUN_ID).checkRun;
+      const saved = d.h.objects.get(key);
+      const github = await d.h.deps.github(99);
+      const gate = { check_run: "required" } as const;
+      await startCheckRun(d.h.deps, github, RUN_ID, 99, PULL, d.a, gate);
+      expect(d.runs).toEqual(before);
+      expect(d.h.objects.get(key)).toBe(saved);
     });
   });
 
