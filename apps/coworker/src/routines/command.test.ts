@@ -286,6 +286,36 @@ describe("routine commands (NIC-1943)", () => {
     expect(await say("webhook 1 off")).toContain("It is paused");
   });
 
+  it("logs each change of a routine, and no other, for a restore (NIC-2553)", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { store } = memoryStore();
+    const webhooks: RoutineWebhooks = {
+      turnOn: async (_platform, _workspace, id) =>
+        id === 1 ? { url: "https://chat.example.com/routines/1/webhook", secret: "s" } : undefined,
+      turnOff: async (_platform, _workspace, id) => id === 1,
+    };
+    for (const text of [
+      "add daily at 08:00 | hi",
+      "add daily at 08:00 | hi",
+      "webhook 1 body",
+      "webhook 2",
+      "webhook 1 off",
+      "webhook 2 off",
+      "delete 1",
+      "delete 1",
+    ]) {
+      await routineCommand(store, webhooks, { ...request, text });
+    }
+    const change = { by: "U-admin", routine: 1 };
+    expect(warn.mock.calls).toEqual([
+      ["coworker: an admin added a routine", { ...change, channel: "C1" }],
+      ["coworker: an admin made a routine's webhook", { ...change, readsBody: true }],
+      ["coworker: an admin turned a routine's webhook off", change],
+      ["coworker: an admin deleted a routine", change],
+    ]);
+    warn.mockRestore();
+  });
+
   it("reads back the `&`, `<` and `>` Slack escapes, and escapes them again when listing", () => {
     const added = readRoutineAdd("daily at 08:00 | R&amp;D spend &gt; $5k &lt;soon&gt;", now);
     expect(added).toMatchObject({ ok: true, prompt: "R&D spend > $5k <soon>" });

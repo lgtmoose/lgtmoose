@@ -17,3 +17,24 @@ export async function dropTestDatabase(adminUrl: string, database: string): Prom
     await admin.end();
   }
 }
+
+/**
+ * `pool`, running `before` ahead of each statement on a client it connects. A test uses it to act
+ * between two statements of one transaction, or to make one of them fail.
+ */
+export function interruptedPool(
+  pool: pg.Pool,
+  before: (statement: string) => Promise<void>,
+): pg.Pool {
+  const connect = async () => {
+    const client = await pool.connect();
+    return {
+      query: async (statement: string, values?: unknown[]) => {
+        await before(statement);
+        return client.query(statement, values);
+      },
+      release: (error?: Error) => client.release(error),
+    };
+  };
+  return { connect } as unknown as pg.Pool;
+}

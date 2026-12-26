@@ -336,6 +336,42 @@ describe("handleSlackCommands (NIC-1633)", () => {
     expect([...followUps]).toEqual([]);
   });
 
+  it("logs each change an admin makes in a channel, and no other, for a restore (NIC-2553)", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { deps: d } = deps();
+    const say = (text: string, channel: string, user = "U-admin") =>
+      handleSlackCommands(
+        signed({
+          command: "/coworker",
+          text,
+          user_id: user,
+          channel_id: channel,
+          channel_name: "general",
+        }),
+        d,
+      );
+    // Each twice: the second changes nothing.
+    for (const text of ["on", "followups on", "followups off", "off"]) {
+      await say(text, "C-new");
+      await say(text, "C-new");
+    }
+    await say("allow", "C-public");
+    await say("allow", "C-public");
+    await say("on", "C-other", "U-other");
+    const change = { channel: "C-new", by: "U-admin" };
+    expect(warn.mock.calls).toEqual([
+      ["coworker: an admin turned the coworker on in a channel", change],
+      ["coworker: an admin turned follow-ups on in a channel", change],
+      ["coworker: an admin turned follow-ups off in a channel", change],
+      ["coworker: an admin turned the coworker off in a channel", change],
+      [
+        "coworker: an admin ran /coworker allow in a channel",
+        { channel: "C-public", by: "U-admin", result: "lifted" },
+      ],
+    ]);
+    warn.mockRestore();
+  });
+
   it("lets an admin lift the pause in the channel they run allow in (NIC-1673)", async () => {
     const { deps: d, allowed, onChannels } = deps();
     // Turned on, so the replies carry no note that the channel is off (NIC-1689).
@@ -525,6 +561,22 @@ describe("handleSlackCommands (NIC-1633)", () => {
       expect(await say(d, "writes")).toContain("Writes to linear are off");
       expect(await say(d, "writes on linear")).toBe(writesOnText(true, "linear", none));
       expect(calls).toEqual(["off linear U-admin", "on linear"]);
+    });
+
+    it("logs each change of the writes switch, and no other, for a restore (NIC-2553)", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const { deps: d } = writesDeps();
+      for (const text of ["writes off", "writes on", "writes off linear", "writes on linear"]) {
+        await say(d, text);
+        await say(d, text);
+      }
+      expect(warn.mock.calls).toEqual([
+        ["coworker: an admin turned writes off", { by: "U-admin", source: "all" }],
+        ["coworker: an admin turned writes on", { by: "U-admin", source: "all" }],
+        ["coworker: an admin turned writes off", { by: "U-admin", source: "linear" }],
+        ["coworker: an admin turned writes on", { by: "U-admin", source: "linear" }],
+      ]);
+      warn.mockRestore();
     });
 
     it("says what is still off after turning writes on (NIC-2260)", async () => {

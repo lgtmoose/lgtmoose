@@ -321,6 +321,22 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
     expect(mia.sourceSignIns.map((signIn) => signIn.source)).toEqual(["crm"]);
   });
 
+  it("forgets the tool calls of a person whose run records were pruned (NIC-2553)", async () => {
+    const data = createPersonData(pool);
+    const person = await seed("U0PRU", "pru@example.com");
+    await pool.query("delete from coworker_runs where user_id = 'U0PRU'");
+    expect((await data.collect("U0PRU", "pru@example.com")).toolCalls).toHaveLength(2);
+    await expect(data.forget("U0PRU", "pru@example.com")).resolves.toMatchObject({
+      toolCallsDeleted: 2,
+    });
+    const { rows } = await pool.query("select 1 from coworker_tool_audit where person_id = $1", [
+      person.id,
+    ]);
+    expect(rows).toEqual([]);
+    // The seed's call under an earlier entry can't be linked to them without the run record.
+    await pool.query("delete from coworker_tool_audit where person_id = 'old-U0PRU'");
+  });
+
   it("forgets the sign-ins of a person found only through their run records (NIC-1871)", async () => {
     const data = createPersonData(pool);
     await seed("U0DAN", "dan@example.com");

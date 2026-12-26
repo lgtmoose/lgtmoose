@@ -82,7 +82,7 @@ describe("peopleCommand (NIC-2056)", () => {
   });
 
   it("says that a removed admin is still an admin (NIC-2437)", async () => {
-    const { run } = setup([user("UANA"), user("UBOSS")]);
+    const { run, warn } = setup([user("UANA"), user("UBOSS")]);
     await run("add UANA");
     await run("add UBOSS");
     expect(await run("remove UANA")).not.toContain("coworker.admins");
@@ -92,6 +92,11 @@ describe("peopleCommand (NIC-2056)", () => {
     // By email, whose Slack account it is isn't known.
     await run("add UBOSS");
     expect(await run("remove uboss@example.test")).toContain("If they are in `coworker.admins`,");
+    // Logged for a restore, without the email (NIC-2553).
+    expect(warn.mock.lastCall).toEqual([
+      "coworker: an admin removed a person from the people list",
+      { by: "UADMIN", subject: "an email" },
+    ]);
   });
 
   it("adds nobody the coworker would still refuse", async () => {
