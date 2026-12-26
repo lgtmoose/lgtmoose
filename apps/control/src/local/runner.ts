@@ -23,8 +23,9 @@ export const RUNNER_CRASHED = "Lgtmoose.RunnerCrashed";
  *    up to `maxExecutions` at once.
  * Several runners may share one database (NIC-1056). Each beats in `local_runners`; at start and
  * every so often (`recover`), a runner fails the executions of runners whose heartbeat is stale,
- * as a lost ECS task fails its step: the next push or the reconciler reviews the PR again. A
- * live runner's executions are never touched.
+ * as a lost ECS task fails its step: the PR's next push, or a review command, reviews it again. A
+ * live runner's executions are never touched. A runner told to stop ends its own the same way
+ * (`workflow.stopping`), but lets a post that has begun finish.
  */
 
 /** The queue the gateway puts jobs on (`JOBS_QUEUE` in the gateway's server.ts). */
@@ -103,6 +104,7 @@ const RETRY_DELAY_MS = 30_000;
 
 export function createRunner(deps: RunnerDeps) {
   const running = new Map<string, Promise<void>>();
+  const stopping = () => deps.workflow.stopping?.aborted === true;
   /** The latest claim, until each execution it took is in `running`. */
   let starting: Promise<unknown> = Promise.resolve();
   const maxReceives = deps.maxReceives ?? 5;
@@ -155,13 +157,19 @@ export function createRunner(deps: RunnerDeps) {
   /** Starts executions that nobody runs yet, up to the limit. */
   async function startExecutions(): Promise<number> {
     const room = deps.maxExecutions - running.size;
-    if (room <= 0) return 0;
+    if (room <= 0 || stopping()) return 0;
     const claimed = await deps.executions.claim(deps.owner, room);
     for (const execution of claimed) {
       const work = runExecution(
         { ...deps.workflow, executions: deps.executions, owner: deps.owner },
         execution,
       )
+        .then(async () => {
+          // Left where it was as this runner stops: its batches are over and nothing posts.
+          if (stopping() && (await deps.executions.status(execution.arn)) === "RUNNING") {
+            await end(execution.arn, RUNNER_RESTARTED, "the runner restarted");
+          }
+        })
         .catch(async (error: unknown) => {
           // A status it couldn't read between batches, say (NIC-2495). Other batches of it may
           // still run or be about to start: `end` allows for them.

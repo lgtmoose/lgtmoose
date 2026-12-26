@@ -4,13 +4,13 @@ import { join } from "node:path";
 import { PGlite, types } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
 import { egressAllowlist, parseDeployConfig, SECRET_NAMES } from "@lgtmoose/config";
-import { DEFAULT_TENANT_ID, jobQueue, localSchedules, settings } from "@lgtmoose/db";
+import { DEFAULT_TENANT_ID, jobQueue, localRunners, localSchedules, settings } from "@lgtmoose/db";
 import type * as Migrate from "@lgtmoose/db/migrate";
 import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
 import type * as Learnings from "@lgtmoose/learnings";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as ConversationLambda from "../conversation-lambda.js";
 import type * as Feedback from "../feedback.js";
 import type * as FindingAnswers from "../finding-answers.js";
@@ -37,7 +37,14 @@ const fakes = vi.hoisted(() => ({
   settleStaleSpend: vi.fn(),
   retireUnusedLearnings: vi.fn(async () => 0),
   conversationBatch: vi.fn(async () => ({ batchItemFailures: [] })),
-  runner: undefined as { pushDebounceSeconds(): Promise<number> } | undefined,
+  runner: undefined as
+    { pushDebounceSeconds(): Promise<number>; workflow: { stopping?: AbortSignal } } | undefined,
+  batches: undefined as { stopping?: AbortSignal } | undefined,
+  killSandboxes: vi.fn(async () => undefined),
+  /** The `every` timers' interval and first wait. */
+  timers: new Map<string, (number | undefined)[]>(),
+  /** Called when the runner deletes its row, which then never answers. */
+  onRemove: undefined as (() => void) | undefined,
   /** Ends the runner's tick, which stays open until a test does. */
   endTick: () => undefined as void,
   onTick: () => undefined as void,
@@ -73,7 +80,12 @@ vi.mock("./docker.js", () => ({
 }));
 vi.mock("./sandbox.js", async (actual) => ({
   ...(await actual<typeof Sandbox>()),
-  removeStrandedSandboxes: async () => undefined,
+  cleanUpStopped: async () => undefined,
+  killSandboxes: fakes.killSandboxes,
+  dockerBatchRunner: (deps: typeof fakes.batches) => {
+    fakes.batches = deps;
+    return async () => undefined;
+  },
 }));
 vi.mock("./runner.js", () => ({
   JOBS_QUEUE: "jobs",
@@ -85,12 +97,19 @@ vi.mock("./runner.js", () => ({
         fakes.endTick = resolve;
         fakes.onTick();
       });
-    return { recover: async () => undefined, tick };
+    return { recover: async () => undefined, tick, idle: async () => undefined, running: 0 };
   },
 }));
 vi.mock("./services.js", async (actual) => ({
   ...(await actual<typeof Services>()),
-  every: (name: string, _intervalMs: number, task: () => Promise<unknown>) => {
+  every: (
+    name: string,
+    intervalMs: number,
+    task: () => Promise<unknown>,
+    _log: unknown,
+    firstAfterMs?: number,
+  ) => {
+    fakes.timers.set(name, [intervalMs, firstAfterMs]);
     fakes.tasks.set(name, task);
     return async () => undefined;
   },
@@ -171,6 +190,10 @@ const db = drizzle(client);
 const connection = {
   async query(config: string | { text: string; rowMode?: "array" }, values?: unknown[]) {
     const { text, rowMode } = typeof config === "string" ? { text: config } : config;
+    if (fakes.onRemove !== undefined && text.startsWith('delete from "local_runners"')) {
+      fakes.onRemove();
+      return new Promise<never>(() => undefined);
+    }
     const raw = (value: string) => value;
     const result = await client.query(text, values, {
       ...(rowMode === undefined ? {} : { rowMode }),
@@ -239,6 +262,15 @@ beforeEach(async () => {
 /** Stores an override as an earlier release may have: no schema is asked. */
 const store = (key: string, value: unknown) =>
   db.insert(settings).values({ tenantId: DEFAULT_TENANT_ID, key, value, updatedBy: "olga" });
+
+const queueComment = () =>
+  db.insert(jobQueue).values({
+    tenantId: DEFAULT_TENANT_ID,
+    queue: "conversation",
+    groupId: "acme/web#1",
+    dedupeId: "d1",
+    body: "{}",
+  });
 
 /** What `task` returned or threw, and logged. */
 async function watch(task: () => Promise<unknown> | undefined) {
@@ -387,13 +419,7 @@ describe("the runner's jobs with an invalid stored override (NIC-2491)", () => {
   /** The rest of the runner's loop after a tick, with a comment queued: until its next tick. */
   const converse = async () => {
     fakes.conversationBatch.mockClear();
-    await db.insert(jobQueue).values({
-      tenantId: DEFAULT_TENANT_ID,
-      queue: "conversation",
-      groupId: "acme/web#1",
-      dedupeId: "d1",
-      body: "{}",
-    });
+    await queueComment();
     return watch(
       () =>
         new Promise<void>((resolve) => {
@@ -442,4 +468,90 @@ describe("the runner's jobs with an invalid stored override (NIC-2491)", () => {
       { message: "tick failed", error: expect.stringContaining("runtime settings are invalid") },
     ]);
   });
+});
+
+describe("SIGTERM (NIC-2521)", () => {
+  const exit = vi.fn();
+
+  /** Starts the runner afresh, and tells it to stop in its first tick, which stays open. */
+  async function stopInTick() {
+    // The runner started before has its own handler and row.
+    process.removeAllListeners("SIGTERM").removeAllListeners("SIGINT");
+    await db.delete(localRunners);
+    exit.mockReset();
+    vi.spyOn(process, "exit").mockImplementation(exit as never);
+    vi.resetModules();
+    const ticking = new Promise<void>((resolve) => {
+      fakes.onTick = resolve;
+    });
+    await import("./main.js");
+    await ticking;
+    fakes.onTick = () => undefined;
+    const [row] = await db.select().from(localRunners);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { logged } = await watch(async () => process.emit("SIGTERM"));
+    expect(logged).toEqual([{ message: "stopping", signal: "SIGTERM" }]);
+    return row?.id;
+  }
+  /** Lets everything that waits on no timer happen. */
+  const settle = async () => {
+    for (let n = 0; n < 50; n += 1) await new Promise((resolve) => setImmediate(resolve));
+  };
+  const exited = () => vi.waitFor(() => expect(exit.mock.calls).toEqual([[0]]));
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    fakes.onRemove = undefined;
+  });
+
+  it("ends the tick it's in, answers no comments, deletes its row and exits", async () => {
+    await stopInTick();
+    fakes.conversationBatch.mockClear();
+    await queueComment();
+    const { logged } = await watch(async () => {
+      fakes.endTick();
+      await settle();
+      vi.useRealTimers();
+      await exited();
+    });
+    expect(fakes.conversationBatch).not.toHaveBeenCalled();
+    expect(await db.select().from(localRunners)).toEqual([]);
+    expect(logged).toEqual([{ message: "stopped", clean: true, executions: 0 }]);
+  }, 30_000);
+
+  it("tells its workflow and its batches, and kills its own sandboxes at once", async () => {
+    const owner = await stopInTick();
+    expect(fakes.runner?.workflow.stopping?.aborted).toBe(true);
+    expect(fakes.batches?.stopping?.aborted).toBe(true);
+    await settle();
+    expect(fakes.timers.get("stopping sandboxes")).toEqual([250, 0]);
+    await fakes.tasks.get("stopping sandboxes")?.();
+    expect(owner).toBeDefined();
+    expect(fakes.killSandboxes.mock.calls).toEqual([[expect.anything(), owner]]);
+  }, 30_000);
+
+  it("waits 8 seconds for its work, and 1 more to delete its row", async () => {
+    await stopInTick();
+    let removing = 0;
+    fakes.onRemove = () => {
+      removing += 1;
+    };
+    const { logged } = await watch(async () => {
+      await settle();
+      await vi.advanceTimersByTimeAsync(7_999);
+      await settle();
+      expect(removing).toBe(0);
+      await vi.advanceTimersByTimeAsync(1);
+      await settle();
+      expect(removing).toBe(1);
+      await vi.advanceTimersByTimeAsync(999);
+      await settle();
+      expect(exit).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await settle();
+      expect(exit.mock.calls).toEqual([[0]]);
+    });
+    expect(logged).toEqual([{ message: "stopped", clean: false, executions: 0 }]);
+  }, 30_000);
 });

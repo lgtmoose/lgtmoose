@@ -1,5 +1,6 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { Docker, socketTransport, type DockerTransport } from "./docker.js";
+import { cleanUpStopped, killSandboxes } from "./sandbox.js";
 import { readTar, writeTar } from "./tar.js";
 
 /**
@@ -81,5 +82,74 @@ describe.skipIf(!enabled)("sandbox containers on Docker", () => {
     }
     const left = await docker.listByLabel(`lgtmoose.test=${NETWORK}`);
     expect(left.map((container) => container.id)).not.toContain(id);
+  }, 120_000);
+
+  it("kills a runner's sandboxes and copies a refreshed sign-in out of each (NIC-2521)", async () => {
+    const runner = `${NETWORK}-stopped`;
+    const make = async (what: string, script: string) => {
+      const id = await docker.createSandbox({
+        image,
+        network: NETWORK,
+        env: {},
+        batchPath: "/batch",
+        memoryBytes: 256 * 1024 * 1024,
+        cpus: 0.5,
+        name: `lgtmoose-test-${process.pid}-${what}`,
+        labels: {
+          "lgtmoose.test": NETWORK,
+          "lgtmoose.sandbox": "1",
+          "lgtmoose.runner": runner,
+          "lgtmoose.refresh": `runs/${what}/refresh`,
+        },
+        command: ["sh", "-c", `mkdir /batch/io; cd /batch/io; ${script}; echo written; sleep 300`],
+      });
+      await docker.start(id);
+      await vi.waitFor(async () => expect(await docker.logs(id)).toContain("written"), 30_000);
+    };
+    /** How many of them no longer run. */
+    const stopped = async () => {
+      const filters = JSON.stringify({ label: [`lgtmoose.runner=${runner}`], status: ["exited"] });
+      const path = `/v1.43/containers/json?filters=${encodeURIComponent(filters)}`;
+      const { body } = await transport({ method: "GET", path });
+      return (JSON.parse(body.toString()) as unknown[]).length;
+    };
+    const file = (what: string) => `runs%2F${what}%2Frefresh`;
+    await make("plain", `echo signed-in > ${file("plain")}`);
+    await make("link", `ln -s /etc/passwd ${file("link")}`);
+    await make("directory", `mkdir ${file("directory")}; echo x > ${file("directory")}/x`);
+    await make("large", `head -c 50000000 /dev/zero > ${file("large")}`);
+    await make("none", "true");
+
+    // Only its own: another runner's still run.
+    await killSandboxes(docker, `${runner}-other`);
+    expect(await stopped()).toBe(0);
+    await killSandboxes(docker, runner);
+    // They're gone once a kill answers, but the daemon's list may trail by a moment.
+    await expect.poll(stopped).toBe(5);
+    const stored: [string, string][] = [];
+    const logs: string[] = [];
+    await cleanUpStopped(
+      {
+        // Only this test's: other sandboxes on this daemon aren't its to remove.
+        docker: {
+          listByLabel: () => docker.listByLabel(`lgtmoose.runner=${runner}`),
+          kill: (...args) => docker.kill(...args),
+          getArchive: (...args) => docker.getArchive(...args),
+          remove: (id) => docker.remove(id),
+        },
+        store: { putText: async (key, body) => void stored.push([key, body]) },
+        log: (message) => logs.push(message),
+      },
+      "another-runner",
+      new Set(),
+      async () => logs.push("recovered"),
+    );
+    expect(stored).toEqual([["runs/plain/refresh", "signed-in\n"]]);
+    expect(logs.sort()).toEqual([
+      "recovered",
+      "refreshed sign-in copied out of a sandbox",
+      "refreshed sign-in not copied out of a sandbox",
+    ]);
+    expect(await docker.listByLabel(`lgtmoose.runner=${runner}`)).toEqual([]);
   }, 120_000);
 });

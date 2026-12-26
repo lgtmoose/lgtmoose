@@ -1,6 +1,8 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { hostname } from "node:os";
 import { join } from "node:path";
+import { setTimeout as setTimeoutPromise } from "node:timers/promises";
 import {
   FEEDBACK_REPORT_KEY,
   HARNESS_SETUP_TIMEOUT_MS,
@@ -75,7 +77,7 @@ import { ticketSourceFor } from "../tickets.js";
 import { BATCH_TIMEOUT_MS } from "./batch-timeout.js";
 import { Docker, socketTransport } from "./docker.js";
 import { DEAD_QUEUE, JOBS_QUEUE, createRunner } from "./runner.js";
-import { dockerBatchRunner, removeStrandedSandboxes } from "./sandbox.js";
+import { cleanUpStopped, dockerBatchRunner, killSandboxes } from "./sandbox.js";
 import { fileCredentialSecrets, readSecretFile } from "./secrets.js";
 import { consumeConversations, every, queueSender, sweep } from "./services.js";
 import { checkEgressHosts, readLocalSettings } from "./settings.js";
@@ -95,6 +97,13 @@ const TICK_MS = 1_000;
 const HEARTBEAT_MS = 10_000;
 /** How often a runner looks for runners that stopped, to fail their runs. */
 const RECOVER_MS = 60_000;
+/**
+ * How long a runner told to stop waits for its work to end, and then to delete its row. Together
+ * within the 10 s Docker gives a container before it kills it.
+ */
+const STOP_MS = 8_000;
+const LEAVE_MS = 1_000;
+const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 /**
  * The longest a sandbox container runs before it's killed: the model's limit, the harness's own
  * setup limit, which comes before the model's starts, and 10 minutes for the rest, as on AWS.
@@ -232,11 +241,14 @@ async function main(): Promise<void> {
       `The sandbox network ${network} doesn't exist: start the runner with docker compose.`,
     );
   }
+  const stopping = new AbortController();
+  /** `wait`, cut short once this runner is told to stop. */
+  const waitUnlessStopping = async (ms: number) => {
+    await setTimeoutPromise(ms, undefined, { signal: stopping.signal }).catch(() => undefined);
+  };
   const owner = `runner-${randomUUID()}`;
   const host = hostname();
   await runners.register(owner, host);
-  // Sandboxes runners that have stopped left behind; never a live runner's.
-  await removeStrandedSandboxes(docker, owner, await runners.live(staleMs));
 
   const secrets = fileCredentialSecrets(secretsDir, { personDir });
   const personal = personalProvidersOf(config);
@@ -264,7 +276,8 @@ async function main(): Promise<void> {
             leaseWaitMs: 5 * 60_000,
           },
         }),
-    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    stopping: stopping.signal,
+    sleep: waitUnlessStopping,
     log,
     broker: {
       ...(personal === undefined
@@ -314,7 +327,8 @@ async function main(): Promise<void> {
       maxConcurrency: config.maxConcurrency,
       runnerAlive: async (id) => (await runners.live(staleMs)).has(id),
       attempts: 3,
-      sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+      stopping: stopping.signal,
+      sleep: wait,
     },
     owner,
     staleMs,
@@ -531,7 +545,12 @@ async function main(): Promise<void> {
       log,
     });
 
-  await runner.recover();
+  /** Ends what runners that have stopped left: their executions, and their sandboxes. */
+  const cleanUp = async () =>
+    cleanUpStopped({ docker, store, log }, owner, await runners.live(staleMs), () =>
+      runner.recover(),
+    );
+  await cleanUp();
   log("runner started", {
     owner,
     host,
@@ -562,8 +581,7 @@ async function main(): Promise<void> {
       "recovery",
       RECOVER_MS,
       async () => {
-        await runner.recover();
-        await removeStrandedSandboxes(docker, owner, await runners.live(staleMs));
+        await cleanUp();
         await runners.pruneStale(staleMs);
       },
       log,
@@ -589,35 +607,50 @@ async function main(): Promise<void> {
     ),
   ];
 
-  let stopping = false;
   const stop = (signal: string) => {
-    if (stopping) return;
-    stopping = true;
+    if (stopping.signal.aborted) return;
     log("stopping", { signal });
+    stopping.abort();
   };
   process.once("SIGTERM", () => stop("SIGTERM"));
   process.once("SIGINT", () => stop("SIGINT"));
 
-  while (!stopping) {
-    try {
-      await runner.tick();
-      await consumeConversations(conversations, async (records) => {
-        const values = runtimeWithStandIns(
-          sectionsOf(source, RUNTIME_READS.conversation),
-          await readSettingOverrides(db),
-        );
-        return conversationBatch(conversationDeps(values), records);
-      });
-    } catch (error) {
-      log("tick failed", { error: error instanceof Error ? error.message : String(error) });
+  const work = async () => {
+    while (!stopping.signal.aborted) {
+      try {
+        await runner.tick();
+        if (stopping.signal.aborted) return;
+        await consumeConversations(conversations, async (records) => {
+          const values = runtimeWithStandIns(
+            sectionsOf(source, RUNTIME_READS.conversation),
+            await readSettingOverrides(db),
+          );
+          return conversationBatch(conversationDeps(values), records);
+        });
+      } catch (error) {
+        log("tick failed", { error: error instanceof Error ? error.message : String(error) });
+      }
+      await waitUnlessStopping(TICK_MS);
     }
-    await new Promise((resolve) => setTimeout(resolve, TICK_MS));
-  }
-  await Promise.all(stops.map((stopTask) => stopTask()));
-  // Running reviews finish; another runner, or a later start, fails what doesn't (`recover`).
-  await runner.idle();
-  await runners.remove(owner);
-  await pool.end();
+  };
+  const working = work();
+  if (!stopping.signal.aborted) await once(stopping.signal, "abort");
+
+  // Its reviews end here, except a post that has begun, which may finish. Again and again: a
+  // sandbox may have been about to start.
+  every("stopping sandboxes", 250, () => killSandboxes(docker, owner), log, 0);
+  const ended = Promise.all([working, ...stops.map((stopTask) => stopTask())])
+    .then(() => runner.idle())
+    .then(() => true);
+  const clean = await Promise.race([ended, wait(STOP_MS).then(() => false)]);
+  // Without its row, another runner or the next start ends at once what's left (`recover`).
+  const left = runners.remove(owner).catch((error: unknown) => {
+    log("runner not removed", { error: error instanceof Error ? error.message : String(error) });
+  });
+  await Promise.race([left, wait(LEAVE_MS)]);
+  log("stopped", { clean, executions: runner.running });
+  // What's still at work, such as a reconcile, would keep the process alive.
+  process.exit(0);
 }
 
 printUncaughtErrors();

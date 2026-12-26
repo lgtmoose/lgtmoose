@@ -16,6 +16,10 @@ export type DockerTransport = (call: {
   body?: Buffer | string;
   contentType?: string;
   timeoutMs?: number;
+  /** Fails the call once its reply is longer than this. */
+  maxBytes?: number;
+  /** Ends the call, whatever it's doing (`timeoutMs` counts idle time only). */
+  signal?: AbortSignal;
 }) => Promise<{ status: number; body: Buffer }>;
 
 /** A transport over the daemon's unix socket. */
@@ -35,10 +39,17 @@ export function socketTransport(socketPath: string): DockerTransport {
                   "content-length": Buffer.byteLength(call.body),
                 },
           timeout: call.timeoutMs ?? 60_000,
+          ...(call.signal === undefined ? {} : { signal: call.signal }),
         },
         (res) => {
           const chunks: Buffer[] = [];
-          res.on("data", (chunk: Buffer) => chunks.push(chunk));
+          let size = 0;
+          res.on("data", (chunk: Buffer) => {
+            size += chunk.length;
+            if (size > (call.maxBytes ?? Infinity)) {
+              req.destroy(new Error(`Docker's reply is over ${call.maxBytes} bytes.`));
+            } else chunks.push(chunk);
+          });
           res.on("end", () =>
             resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks) }),
           );
@@ -168,12 +179,20 @@ export class Docker {
     });
   }
 
-  /** `path` in the container as an uncompressed tar archive, or undefined when it's not there. */
-  async getArchive(id: string, path: string): Promise<Buffer | undefined> {
+  /**
+   * `path` in the container as an uncompressed tar archive, or undefined when it's not there.
+   * With `limits`, for a small file: a longer archive, or a slower one, fails.
+   */
+  async getArchive(
+    id: string,
+    path: string,
+    limits: { maxBytes?: number; signal?: AbortSignal } = {},
+  ): Promise<Buffer | undefined> {
     const reply = await this.transport({
       method: "GET",
       path: `${API}/containers/${id}/archive?path=${encodeURIComponent(path)}`,
       timeoutMs: 300_000,
+      ...limits,
     });
     if (reply.status === 404) return undefined;
     if (reply.status !== 200) throw failure("copy out", reply.status, reply.body);
@@ -200,8 +219,16 @@ export class Docker {
     }
   }
 
-  async kill(id: string): Promise<void> {
-    await this.call("kill", { method: "POST", path: `/containers/${id}/kill` }, [204, 404, 409]);
+  async kill(id: string, signal?: AbortSignal): Promise<void> {
+    await this.call(
+      "kill",
+      {
+        method: "POST",
+        path: `/containers/${id}/kill`,
+        ...(signal === undefined ? {} : { signal }),
+      },
+      [204, 404, 409],
+    );
   }
 
   /** The container's last output lines (stdout and stderr), for the log. */
