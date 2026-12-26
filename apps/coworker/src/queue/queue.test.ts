@@ -169,6 +169,20 @@ describe("plan", () => {
     ]);
   });
 
+  it("lets only the person who asked stop a question that waits behind someone else's (NIC-2547)", () => {
+    const waiting = q("b", turn("m2", 2, { userId: "U-ben" }));
+    const stopBy = (place: Partial<TurnJob>) =>
+      plan([waiting, q("s", stop("m2", 3, place))], [run(turn("m1", 1))], limits);
+    expect(stopBy({})).toEqual([
+      { kind: "drop", id: "s", reason: "not-asker" },
+      { kind: "wait", id: "b" },
+    ]);
+    expect(stopBy({ userId: "U-ben" })).toEqual([
+      { kind: "drop", id: "s", reason: "stopped" },
+      { kind: "drop", id: "b", reason: "stopped" },
+    ]);
+  });
+
   it("lets only the person who asked stop a running turn", () => {
     expect(
       plan([q("s", stop("m1", 3, { userId: "U-ben" }))], [run(turn("m1", 1))], limits),

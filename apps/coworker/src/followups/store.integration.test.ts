@@ -48,6 +48,8 @@ describe.skipIf(adminUrl === undefined)("the follow-ups store on Postgres (NIC-1
     const channels = createChannelPauses(pool);
     expect(await store.turnOn("C1")).toBe("channel-off");
     await channels.turnOn("C1", "U-admin");
+    // One channel's switch says nothing of another's (NIC-2547).
+    expect(await store.turnOn("C2")).toBe("channel-off");
     // The coworker is on, but only when mentioned: never claimed, so never read.
     expect(await store.claim(now)).toBeUndefined();
     expect(await store.turnOn("C1")).toBe("on");

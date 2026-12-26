@@ -9,7 +9,7 @@ import { createActionDecisions } from "./decide.js";
 import { createActionRuns, type ActionOutcome } from "./runs.js";
 import { createPendingActionStore } from "./store.js";
 import { summarizeCall } from "./summary.js";
-import { createActionUndos, undoSummary, type UndoRequest } from "./undo.js";
+import { createActionUndos, undoSummary, undoToolOf, type UndoRequest } from "./undo.js";
 
 /** Undoing a done write against a real Postgres (NIC-1911). */
 const adminUrl = process.env.LGTMOOSE_TEST_DATABASE_URL;
@@ -25,6 +25,18 @@ const NOW = new Date("2030-01-02T03:04:05.678Z");
 const at = (minutes: number) => new Date(NOW.getTime() + minutes * 60_000);
 const WRITE = "linear__add_label";
 const UNDO = "linear__remove_label";
+
+it("gives each write its own undo tool (NIC-2547)", () => {
+  const people = ["U1"];
+  const undoTool = undoToolOf([
+    { tool: "linear__close_issue", people, undo: "linear__open_issue" },
+    { tool: WRITE, people, undo: UNDO },
+    { tool: "linear__save_comment", people },
+  ]);
+  expect(undoTool(WRITE)).toBe(UNDO);
+  expect(undoTool("linear__save_comment")).toBeUndefined();
+  expect(undoTool("linear__delete_issue")).toBeUndefined();
+});
 
 describe.skipIf(adminUrl === undefined)("undoing a done write on Postgres (NIC-1911)", () => {
   const database = `coworker_test_${randomBytes(4).toString("hex")}`;
@@ -198,6 +210,27 @@ describe.skipIf(adminUrl === undefined)("undoing a done write on Postgres (NIC-1
     });
     expect(await undos.offer(first.undo.id, undoTool, 10)).toBeUndefined();
     expect(await runs.claim(at(9))).toBeUndefined();
+  });
+
+  it("runs again only the failed undo of the write clicked (NIC-2547)", async () => {
+    const runs = createActionRuns(pool);
+    const failedUndo = async () => {
+      const write = await ran();
+      const held = await undo(write);
+      if (held.kind !== "held") throw new Error(held.kind);
+      await runs.claim(at(4));
+      await runs.finish(held.undo.id, { state: "failed", failure: "writes-off" }, at(4));
+      return { write, undoId: held.undo.id };
+    };
+    const [clicked, other] = [await failedUndo(), await failedUndo()];
+    expect(await undo(clicked.write, { now: at(6) })).toMatchObject({
+      kind: "held",
+      undo: { id: clicked.undoId },
+    });
+    const { rows } = await pool.query(
+      "select id from coworker_pending_actions where state = 'failed'",
+    );
+    expect(rows).toEqual([{ id: other.undoId }]);
   });
 
   it("says on the undo what the write sent (NIC-2262)", async () => {

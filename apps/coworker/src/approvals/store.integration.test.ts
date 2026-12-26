@@ -163,6 +163,10 @@ describe.skipIf(adminUrl === undefined)("held writes on Postgres (NIC-1890)", ()
     await expect(store.hold(limited(randomUUID(), { title: "three" }))).rejects.toBeInstanceOf(
       SourceWriteLimitError,
     );
+    // Another call in a run that holds one is refused too, not taken for a repeat (NIC-2547).
+    await expect(store.hold(limited(runId, { title: "three" }))).rejects.toBeInstanceOf(
+      SourceWriteLimitError,
+    );
     // A decided write still counts: the limit is on writes held, whatever became of them.
     await pool.query("update coworker_pending_actions set state = 'denied'");
     await expect(store.hold(limited(randomUUID(), { title: "three" }))).rejects.toBeInstanceOf(
