@@ -9,6 +9,12 @@ import { NEVER_STARTED } from "./spend.js";
 /** The task-token error for a prepare step that failed, as the state machine's catch sees it. */
 export const PREPARE_FAILED = "Lgtmoose.PrepareFailed";
 
+/**
+ * Step Functions' error for a step that stopped sending heartbeats: prepare, the verifier's plan or
+ * post. Each comes before the batches start or after they've all ended.
+ */
+const HEARTBEAT_TIMEOUT = "States.HeartbeatTimeout";
+
 /** Longest error kept on the run. */
 const MAX_ERROR = 500;
 
@@ -42,7 +48,9 @@ export async function fail(deps: ControlDeps, executionArn: string, error: strin
     // The workflow takes this error from its prepare step alone, so it dispatched nothing.
     const inPrepare = error === PREPARE_FAILED;
     await releaseUnstarted(deps, runId, inPrepare);
-    if (inPrepare || error === BYO_CREDENTIAL_PAUSED) await recordNeverStarted(deps, runId);
+    if (inPrepare || error === HEARTBEAT_TIMEOUT || error === BYO_CREDENTIAL_PAUSED) {
+      await recordNeverStarted(deps, runId);
+    }
   }
   deps.log("failed", { executionArn, error: text });
 }
@@ -73,9 +81,10 @@ export async function releaseUnstarted(
 
 /**
  * Records which batches never started in a run that stopped because an organization's own key is
- * paused (NIC-2469), or in its prepare step (NIC-2478), so the reconciler settles them at nothing.
- * The workflow has stopped by now, so none can start later. A batch started if it ever had its sandbox task's URLs written
- * (`batchUrls`), which the workflow does before each task: one with them isn't recorded, whatever
+ * paused (NIC-2469), in its prepare step (NIC-2478), or on docker compose before they all started
+ * (NIC-2480), so whoever settles the run settles them at nothing. Only once the workflow can start
+ * none later. A batch started if it ever had its sandbox task's URLs written (`batchUrls`), which
+ * the workflow does before each task: one with them isn't recorded, whatever
  * came of it. A failure is logged. A batch with no record and no output counts at the run's average
  * estimate per batch.
  */

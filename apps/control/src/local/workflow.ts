@@ -3,7 +3,7 @@ import { z } from "zod";
 import { isBootstrapInput, postBootstrap, prepareBootstrap } from "../bootstrap.js";
 import { workflowJobSchema } from "../job.js";
 import type { ControlDeps } from "../ports.js";
-import { fail } from "../fail.js";
+import { fail, recordNeverStarted } from "../fail.js";
 import { post } from "../post.js";
 import {
   prepare,
@@ -162,6 +162,19 @@ export async function runExecution(
       return;
     }
   }
+  /**
+   * On a stopped execution, records which batches it never started, so post settles them at nothing
+   * (NIC-2480). Called once a stage's batches have all ended: a stopped execution starts no more.
+   */
+  const recordUnstarted = async (runId: string) => {
+    try {
+      if (await running()) return;
+    } catch (error) {
+      control.log("execution status check failed", { executionArn: arn, error: message(error) });
+      return;
+    }
+    await recordNeverStarted(control, runId);
+  };
   /** Tries `step` up to `attempts` times, waiting longer each time; it's told which try it is. */
   const retried = async <T>(name: string, step: (attempt: number) => Promise<T>): Promise<T> => {
     for (let attempt = 1; ; attempt += 1) {
@@ -263,6 +276,8 @@ export async function runExecution(
     }
   });
 
+  await recordUnstarted(prepared.runId);
+
   // The verifier, once the review's findings exist (NIC-1239). A failed batch leaves no verdict,
   // and post keeps that finding. Planning failing for good fails the run, as prepare does.
   let verification: { batches: { index: number; person?: PersonBatch }[] } = { batches: [] };
@@ -293,6 +308,8 @@ export async function runExecution(
       });
     }
   });
+
+  await recordUnstarted(prepared.runId);
 
   // A stopped execution's post still runs, as on AWS (post waits for its task token, so a stop
   // doesn't cut it short): it sees the execution isn't running and marks the run superseded.

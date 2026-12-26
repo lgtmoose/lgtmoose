@@ -11,13 +11,16 @@ import { migrate } from "drizzle-orm/pglite/migrator";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { BootstrapGitHub, HistoryComment } from "./bootstrap.js";
 import type { Bootstrap, BootstrapStore } from "./bootstrap-store.js";
+import { runExecution } from "./local/workflow.js";
 import type { ControlDeps } from "./ports.js";
 import { PREPARE_FAILED, runCommand } from "./run.js";
 import { settleStaleSpend } from "./spend.js";
 import {
   EXECUTION,
+  finding,
   harness,
   JOB,
+  output,
   RUN_ID,
   SETTINGS,
   useRepository,
@@ -183,6 +186,14 @@ describe.each(KINDS)("%s that never got past prepare (NIC-2478)", (_, runId, job
     expect(await t.settledLater()).toBe(0);
   });
 
+  it("costs nothing when prepare finished but never reported, and timed out", async () => {
+    const t = setup(runId, job);
+    await t.prepare();
+    await t.fail(HEARTBEAT);
+    expect(await t.row()).toMatchObject({ settled: false, batches: 1 });
+    expect(await t.settledLater()).toBe(0);
+  });
+
   it("logs a release that failed, and still fails the run", async () => {
     const t = setup(runId, job);
     t.breakUpload();
@@ -253,4 +264,115 @@ it("leaves another run's row, and another tenant's, as they are (NIC-2478)", asy
   await db.insert(spendLedger).values({ ...own, tenantId: OTHER_TENANT });
   await t.fail(PREPARE_FAILED);
   expect(await t.row()).toMatchObject({ tenantId: OTHER_TENANT, settled: false });
+});
+
+describe("a run stopped on docker compose (NIC-2480)", () => {
+  /** A batch whose sandbox started; it leaves an output unless it was cut off. */
+  type Batch = (t: ReturnType<typeof setup>, index: number, stop: () => void) => Promise<void>;
+  const started: Batch = (t, index) => t.deps.store.putText(t.keys.batchUrls(index), "{}");
+
+  /** Runs the compose workflow; `during` may stop it. */
+  async function compose(options: { stopInPrepare?: boolean; batch?: Batch; broken?: string }) {
+    const t = setup();
+    let status = "RUNNING";
+    const stop = () => {
+      status = "ABORTED";
+    };
+    const clone = t.deps.clone.bind(t.deps);
+    if (options.stopInPrepare === true) {
+      t.deps.clone = async (...args) => {
+        // A second push.
+        stop();
+        return clone(...args);
+      };
+    }
+    const getText = t.deps.store.getText.bind(t.deps.store);
+    t.deps.store.getText = async (key) => {
+      if (options.broken !== undefined && key.endsWith(options.broken)) throw new Error("S3");
+      return getText(key);
+    };
+    const batches: number[] = [];
+    await runExecution(
+      {
+        control: t.deps,
+        executions: { status: async () => status, finish: async () => undefined },
+        runBatch: async ({ index }: { index: number }) => {
+          batches.push(index);
+          await options.batch?.(t, index, stop);
+        },
+        settings: SETTINGS,
+        maxConcurrency: 1,
+        attempts: 1,
+        owner: "runner",
+        runnerAlive: async () => false,
+        sleep: async () => undefined,
+      } as unknown as Parameters<typeof runExecution>[0],
+      { arn: EXECUTION, input: JOB },
+    );
+    return { t, batches };
+  }
+
+  it("costs nothing, and adds no batch to the average, when no batch started", async () => {
+    const { t, batches } = await compose({ stopInPrepare: true });
+    expect(batches).toEqual([]);
+    expect(await t.row()).toMatchObject({ settled: true, costUsd: "0.0000", reviewBatches: 0 });
+    expect(t.logs).toContain("not posted");
+  });
+
+  it("costs nothing for a batch that still waited for its credential", async () => {
+    const { t, batches } = await compose({ batch: async (_t, _index, stop) => stop() });
+    expect(batches).toEqual([0]);
+    expect(await t.row()).toMatchObject({ settled: true, costUsd: "0.0000", reviewBatches: 0 });
+  });
+
+  it("counts a batch that was cut off", async () => {
+    const { t } = await compose({
+      batch: async (h, index, stop) => {
+        await started(h, index, stop);
+        stop();
+      },
+    });
+    expect(await t.row()).toMatchObject({ settled: true, costUsd: "0.2700", reviewBatches: 1 });
+  });
+
+  it("leaves out the verifier's batch when only that one never started", async () => {
+    const { t, batches } = await compose({
+      batch: async (h, index, stop) => {
+        await started(h, index, stop);
+        await h.deps.store.putText(
+          h.keys.batchOutput(index),
+          JSON.stringify(output({ findings: [finding({ severity: "blocking" })] })),
+        );
+        const putText = h.deps.store.putText.bind(h.deps.store);
+        h.deps.store.putText = async (key, body) => {
+          // Stopped once the verifier is planned.
+          if (key === h.keys.prepared) stop();
+          return putText(key, body);
+        };
+      },
+    });
+    expect(batches).toEqual([0]);
+    const row = await t.row();
+    expect(row).toMatchObject({ settled: true, batches: 2, reviewBatches: 1 });
+    expect(row?.costUsd).toBe("0.2700");
+  });
+
+  it("costs nothing when the verifier's plan failed, so post never ran", async () => {
+    const options: Parameters<typeof compose>[0] = { stopInPrepare: true, broken: "output.json" };
+    const { t } = await compose(options);
+    expect(t.logs).toContain("failed");
+    expect(await t.row()).toMatchObject({ settled: false });
+    delete options.broken;
+    expect(await t.settledLater()).toBe(0);
+  });
+
+  it("still counts a batch without a record when the run wasn't stopped", async () => {
+    const { t } = await compose({});
+    expect(await t.row()).toMatchObject({ settled: true, costUsd: "0.2700", reviewBatches: 1 });
+  });
+
+  it("leaves the run to the reconciler when the record can't be read", async () => {
+    const { t } = await compose({ stopInPrepare: true, broken: "never-started.json" });
+    expect(await t.row()).toMatchObject({ settled: false, costUsd: "0.2700" });
+  });
 });
