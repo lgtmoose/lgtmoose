@@ -274,6 +274,8 @@ export interface ReviewReport {
    */
   walkthroughUsage?: HarnessUsage;
   plan: { reviewed: number; skipped: number };
+  /** How many planned files the run didn't read: a batch failed, waited or wasn't run. */
+  filesUnread: number;
   /** The summary comment that would be posted. */
   summary: string;
   /**
@@ -457,7 +459,11 @@ export interface FinishOptions {
    * workflow recorded (`runKeys().batchWaitedOnAuthor`): the summary says they wait on the
    * author, and the review is incomplete. Any other batch with no output keeps its own error.
    */
-  waitedOnAuthor?: { batches: readonly number[] };
+  waitedOnAuthor?: {
+    batches: readonly number[];
+    /** From when a limited credential of theirs is used again, when that's known (NIC-2560). */
+    until?: Date;
+  };
   /** Notes for the summary about how the run started (`SummaryInput.notices`), such as CI. */
   notices?: readonly string[];
   /**
@@ -2980,6 +2986,8 @@ export async function finishReview(
   const notReviewed = [
     ...new Set(statuses.flatMap(({ file, status }) => (status === "failed" ? [file.path] : []))),
   ];
+  const until = options.waitedOnAuthor?.until;
+  const waitsUntil = until === undefined ? {} : { until };
   const incompleteBefore = options.reviewedBefore?.complete === false;
   const complete =
     failedBatches === 0 &&
@@ -3126,6 +3134,10 @@ export async function finishReview(
       : { ci: ciForSummary(prepared.ci) }),
     ...(options.commandHandle === undefined ? {} : { commandHandle: options.commandHandle }),
     ...(options.ackOrg === undefined ? {} : { ackOrg: options.ackOrg }),
+    // What to do next (NIC-2560). A spend cap's reason says what helps itself.
+    ...(notReviewed.length > 0 && options.spendCap === undefined && decision.outcome !== "skipped"
+      ? { reviewAgain: waitingBatches > 0 ? { author: waitsUntil } : {} }
+      : {}),
     ...(decision.holds.includes("full_review_required") ? { awaitsFullReview: true } : {}),
     ...(humanApproval !== undefined && decision.holds.includes("human_approval_required")
       ? { humanApproval }
@@ -3185,6 +3197,7 @@ export async function finishReview(
     complete,
     batches,
     plan: { reviewed: plan.files.length, skipped: plan.skipped.length },
+    filesUnread: notReviewed.length,
     summary,
     headline: renderHeadline(
       summaryInput,

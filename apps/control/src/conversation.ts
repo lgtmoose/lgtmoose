@@ -283,6 +283,12 @@ export interface ConversationStore {
    */
   incompleteReview?(repo: string, number: number, headSha: string): Promise<boolean>;
   /**
+   * Whether the PR's newest review of `headSha` left planned files unread (NIC-2560): a batch
+   * failed or waited on the author's credentials, say. Not one held as incomplete only for what no
+   * review reads (a lockfile, vendored code). Optional: without it, never.
+   */
+  filesUnread?(repo: string, number: number, headSha: string): Promise<boolean>;
+  /**
    * Whether one of our open or outdated findings on the PR is marked fixed and no recheck has
    * checked that claim at `headSha` (NIC-1206): a `review` of a reviewed head rechecks those.
    * Only claims the recheck can take count. In `shadow` mode an unanswered shadow finding does,
@@ -782,7 +788,7 @@ const needsWrite = (what: string): Outcome => ({
   reply: `\`${what}\` needs write access to this repository.`,
 });
 
-async function reviewCommand(context: Context, full: boolean): Promise<Outcome> {
+async function reviewCommand(context: Context, askedFull: boolean): Promise<Outcome> {
   const pull = await context.pull();
   if (!pull.open) return { ok: false, reply: "This pull request is closed, so it isn't reviewed." };
   // Reviews cost model time: the PR's author or someone with write access may ask for one.
@@ -795,10 +801,16 @@ async function reviewCommand(context: Context, full: boolean): Promise<Outcome> 
   }
   const { store } = context.deps;
   const { repo, prNumber } = context.job;
+  const head = await store.reviewedHead(repo, prNumber, pull.headSha);
+  // A reviewed head whose review left files unread is reviewed whole again (NIC-2560), as "Re-run"
+  // does: neither a claims-only run nor deciding again would read them. A spend-capped one doesn't
+  // count as reviewed: `review` picks it up where it stopped.
+  let full =
+    askedFull || (head && (await store.filesUnread?.(repo, prNumber, pull.headSha)) === true);
   // A reviewed head with findings marked fixed since: only those claims are rechecked (NIC-1206).
   let claimsOnly = false;
   // Or its diff changed with the PR's base since (NIC-2363): it's reviewed again.
-  const reviewed = !full && (await store.reviewedHead(repo, prNumber, pull.headSha));
+  const reviewed = !full && head;
   const baseChanged = reviewed && (await diffChanged(context, pull));
   if (reviewed && !baseChanged) {
     claimsOnly =
@@ -824,7 +836,12 @@ async function reviewCommand(context: Context, full: boolean): Promise<Outcome> 
       const shadow = context.deps.shadow === true;
       claimsOnly = (await store.decisionStale?.(repo, prNumber, pull.headSha, shadow)) === true;
     }
+    // Nothing to decide again, but held as incomplete, also by a review from before unread files
+    // were counted: reviewed whole again too.
     if (!claimsOnly) {
+      full = (await store.incompleteReview?.(repo, prNumber, pull.headSha)) === true;
+    }
+    if (!claimsOnly && !full) {
       return {
         ok: true,
         reply: `${short(pull.headSha)} is already reviewed. \`@${context.slug} full review\` reviews the whole PR again.`,

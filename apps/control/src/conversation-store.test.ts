@@ -141,6 +141,38 @@ describe("drizzleConversationStore", () => {
     expect(await incomplete()).toBe(false);
   });
 
+  it("says whether the newest review of a commit left files unread (NIC-2560)", async () => {
+    const sha = "9".repeat(40);
+    const pullRequestId = await pull(64);
+    let minute = 0;
+    const run = async (over: Partial<typeof reviewRuns.$inferInsert>) => {
+      minute += 1;
+      await db.insert(reviewRuns).values({
+        pullRequestId,
+        headSha: sha,
+        kind: "first",
+        status: "succeeded",
+        reviewsCode: true,
+        createdAt: new Date(T1.getTime() + minute * 60_000),
+        ...over,
+      });
+    };
+    const unread = () => store.filesUnread?.("Acme/Shop", 64, sha);
+    expect(await unread()).toBe(false);
+    await run({ filesTotal: 5, filesDone: 2 });
+    expect(await unread()).toBe(true);
+    // One that only decided again, failed, or was on another commit read nothing here.
+    await run({ filesTotal: 0, filesDone: 0, reviewsCode: false });
+    await run({ filesTotal: 5, filesDone: 5, status: "failed" });
+    await run({ filesTotal: 5, filesDone: 5, headSha: "8".repeat(40) });
+    expect(await unread()).toBe(true);
+    await run({ filesTotal: 5, filesDone: 5 });
+    expect(await unread()).toBe(false);
+    // From before the total was kept.
+    await run({ filesDone: 0 });
+    expect(await unread()).toBe(false);
+  });
+
   it("finds our finding by its comment, or by place within its span", async () => {
     const id = await pull(41);
     const single = await finding(id, 801, { line: 10 });

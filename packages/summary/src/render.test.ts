@@ -377,6 +377,30 @@ describe("renderSummary", () => {
     expect(renderSummary(input())).not.toContain("Approval waits");
   });
 
+  // NIC-2560: a run with failed batches, or ones that waited on the author, says what to do next.
+  it("says how to review the commit again, and when that helps on the author's credentials", () => {
+    const line = (reviewAgain: SummaryInput["reviewAgain"], commandHandle?: string) =>
+      renderSummary(
+        input({
+          ...(reviewAgain === undefined ? {} : { reviewAgain }),
+          ...(commandHandle === undefined ? {} : { commandHandle }),
+        }),
+      )
+        .split("\n")
+        .find((text) => text.includes("review this commit again"));
+    const comment = "- Comment `@moose-bot review` to review this commit again.";
+    expect(line({}, "moose-bot")).toBe(comment);
+    expect(line({}, "not a slug!")).toBe("- Use the `review` command to review this commit again.");
+    expect(line({ author: {} }, "moose-bot")).toBe(
+      `${comment} For what waited on the author's credentials, that helps only once those can be used again.`,
+    );
+    // Rounded up to the minute, so it's never early.
+    expect(line({ author: { until: new Date("2026-12-28T08:59:30Z") } }, "moose-bot")).toBe(
+      `${comment} For what waited on the author's credentials, that helps only once their limit resets: LGTMoose doesn't use them before 2026-12-28 09:00 UTC.`,
+    );
+    expect(line(undefined, "moose-bot")).toBeUndefined();
+  });
+
   it("says an incremental run read only the changes since the last reviewed commit", () => {
     const changed = file("src/total.ts", { hunks: [hunk(41, 3)] });
     const changes = {

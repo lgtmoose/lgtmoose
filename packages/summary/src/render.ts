@@ -211,6 +211,12 @@ export interface SummaryInput {
    */
   awaitsFullReview?: boolean;
   /**
+   * The run left files unread that another review may read (NIC-2560): the header names the
+   * `review` command. `author`: some waited on the PR author's own credentials, so it helps only
+   * once those can be used; `until`, from when a limited one is used again, when that's known.
+   */
+  reviewAgain?: { author?: { until?: Date } };
+  /**
    * What of `gate.human_approval` the PR matched (NIC-1983), when that's what kept the run from
    * approving: the header says a person needs to approve, and why.
    */
@@ -297,6 +303,23 @@ function threadsUnreadText(unread: "all" | "some", slug: string | undefined): st
   return unread === "all"
     ? `_GitHub's review threads couldn't be read, ${counted}; ${command} or the next push reads them again._`
     : `_Not all of GitHub's review threads could be read, ${counted}; ${command} or the next push tries again, but on a pull request with thousands of threads some stay unread._`;
+}
+
+/** What to do about files a run left unread (`SummaryInput.reviewAgain`, NIC-2560). */
+function reviewAgainText(
+  { author }: NonNullable<SummaryInput["reviewAgain"]>,
+  slug: string | undefined,
+): string {
+  const command =
+    slug !== undefined && SLUG.test(slug)
+      ? `Comment \`@${slug} review\``
+      : "Use the `review` command";
+  const again = `${command} to review this commit again.`;
+  if (author === undefined) return again;
+  const helps = `${again} For what waited on the author's credentials, that helps only once`;
+  if (author.until === undefined) return `${helps} those can be used again.`;
+  const minute = new Date(Math.ceil(author.until.getTime() / 60_000) * 60_000).toISOString();
+  return `${helps} their limit resets: LGTMoose doesn't use them before ${minute.slice(0, 10)} ${minute.slice(11, 16)} UTC.`;
 }
 
 /**
@@ -750,6 +773,9 @@ function renderHeader(input: SummaryInput): string {
   for (const reason of reasons.slice(0, REASON_LIMIT)) lines.push(`- ${reasonText(reason)}`);
   if (reasons.length > REASON_LIMIT) lines.push(`- …and ${reasons.length - REASON_LIMIT} more`);
   // Fixed text and a checked slug: not escaped, so the command shows as code.
+  if (input.reviewAgain !== undefined) {
+    lines.push(`- ${reviewAgainText(input.reviewAgain, input.commandHandle)}`);
+  }
   if (input.awaitsFullReview === true) lines.push(`- ${fullReviewWaitText(input.commandHandle)}`);
   // Our own text with its paths as code spans, so not escaped again.
   if (input.humanApproval !== undefined) {
