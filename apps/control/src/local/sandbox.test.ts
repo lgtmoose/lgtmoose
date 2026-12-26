@@ -1,4 +1,5 @@
 import {
+  openHandoff,
   personRefreshKey,
   readAttempts,
   replacedAttempts,
@@ -26,11 +27,15 @@ import { readTar, writeTar } from "./tar.js";
 const RUN = "0f0f0f0f-1111-4222-8333-444455556666";
 const OTHER = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeffff0000";
 
-/** An in-memory artifact store with the conditional writes the broker's leases use. */
+/** An in-memory `postgresArtifactStore`: a failed condition passes when the same body is there. */
 function memoryStore() {
   const objects = new Map<string, { body: Buffer; etag: string }>();
   let n = 0;
   const etag = () => `e${(n += 1)}`;
+  const ifSame = (key: string, body: string) => {
+    const object = objects.get(key);
+    return object?.body.toString("utf8") === body ? object.etag : undefined;
+  };
   return {
     objects,
     async getText(key: string) {
@@ -44,13 +49,13 @@ function memoryStore() {
       return object === undefined ? undefined : { body: object.body };
     },
     async createText(key: string, body: string) {
-      if (objects.has(key)) return undefined;
+      if (objects.has(key)) return ifSame(key, body);
       const tag = etag();
       objects.set(key, { body: Buffer.from(body), etag: tag });
       return tag;
     },
     async replaceText(key: string, body: string, current: string) {
-      if (objects.get(key)?.etag !== current) return undefined;
+      if (objects.get(key)?.etag !== current) return ifSame(key, body);
       const tag = etag();
       objects.set(key, { body: Buffer.from(body), etag: tag });
       return tag;
@@ -123,6 +128,10 @@ function fakeDocker(
     },
   };
 }
+
+let tokens = 0;
+/** A new one each time, so the store never takes one lease for another's. */
+const newToken = () => `token-0123456789abcdef-${(tokens += 1)}`;
 
 const keys = runKeys(RUN);
 const name = (key: string) => encodeURIComponent(key);
@@ -200,7 +209,7 @@ async function setup(
       executionRunning: options?.running ?? (async () => true),
       leaseTtlMs: 60_000,
       now: Date.now,
-      newToken: () => "token-0123456789abcdef",
+      newToken,
       random: () => 0,
       audit: () => undefined,
       problem: () => undefined,
@@ -491,6 +500,355 @@ describe("the docker batch runner", () => {
   });
 });
 
+/**
+ * A batch on one provider, shared or its author's own, whose slot take meets database errors
+ * (NIC-2502). `fault` says what a call does: `lost` lands and then throws, `refused` only throws.
+ */
+describe("when the database fails while a batch takes a slot (NIC-2502)", () => {
+  const USER = 583231;
+  const OLD_RUN = OTHER;
+  const signIn = (refresh: string) =>
+    JSON.stringify({
+      tokens: { access_token: `access-${refresh}`, refresh_token: refresh, account_id: "acct" },
+    });
+  type Fault = "lost" | "refused" | undefined;
+
+  async function taking(options: {
+    person: boolean;
+    limit?: number;
+    auth?: "api-key" | "chatgpt-login";
+    stored?: boolean;
+    message?: string;
+    fault?: (call: string, key: string) => Fault;
+  }) {
+    const { person, limit = 2, auth = "api-key", stored = true, fault } = options;
+    const store = Object.assign(memoryStore(), {
+      async delete(key: string) {
+        store.objects.delete(key);
+      },
+    });
+    await store.putText(keys.batchInput(0), '{"input":true}');
+    await store.putText(keys.checkout, "tarball");
+    const slot = (n: number) => (person ? personLeaseKey(USER, n, "p") : leaseKey("p", n));
+    const calls: string[] = [];
+    const failing =
+      <A extends [string, ...string[]], T>(call: string, inner: (...args: A) => Promise<T>) =>
+      async (...args: A): Promise<T> => {
+        calls.push(call);
+        const now = fault?.(call, args[0]);
+        if (now === "lost") await inner(...args);
+        if (now !== undefined) throw new Error(options.message ?? "the database went away");
+        return inner(...args);
+      };
+    const secret = { value: auth === "chatgpt-login" ? signIn("old") : "sk-key-0123456789" };
+    const version = () => `v-${secret.value.length}-${secret.value.includes('"old"')}`;
+    const written: string[] = [];
+    const provider = {
+      id: "p",
+      harness: "codex" as const,
+      auth,
+      model: "default",
+      fastModel: "default",
+    };
+    // While the container runs: the leases held, and the credential the secret holds.
+    const during: { leases: string[]; versions: unknown[]; secret: string }[] = [];
+    const fake = fakeDocker(() => {
+      const leases = leasesIn(store).filter((key) => /\/\d+\.json$/.test(key));
+      during.push({
+        leases,
+        versions: leases.map(
+          (key) =>
+            (JSON.parse(String(store.objects.get(key)?.body)) as { versionId: unknown }).versionId,
+        ),
+        secret: secret.value,
+      });
+      return { [name(keys.batchOutput(0))]: output({ findings: [] }) };
+    });
+    const logs: { message: string; fields: Record<string, unknown> }[] = [];
+    const sleeps: number[] = [];
+    const runner = dockerBatchRunner({
+      docker: fake.docker,
+      store,
+      secrets: {
+        describe: async () => ({
+          exists: stored,
+          deleting: false,
+          currentVersion: stored ? version() : undefined,
+          currentSince: new Date(0),
+          auth,
+        }),
+        read: async () => secret.value,
+        write: async (_id, value) => {
+          written.push(value);
+          secret.value = value;
+          return version();
+        },
+      },
+      broker: {
+        store: {
+          getTagged: failing("getTagged", (key) => store.getTagged(key)),
+          createText: failing("createText", (key: string, body: string) =>
+            store.createText(key, body),
+          ),
+          replaceText: failing("replaceText", (key: string, body: string, etag: string) =>
+            store.replaceText(key, body, etag),
+          ),
+          deleteIfMatch: failing("deleteIfMatch", (key: string, etag: string) =>
+            store.deleteIfMatch(key, etag),
+          ),
+          putText: failing("putText", (key: string, body: string) => store.putText(key, body)),
+          delete: failing("delete", (key) => store.delete(key)),
+        },
+        executionRunning: failing("executionRunning", async (arn) => arn !== "stopped"),
+        leaseTtlMs: 3_600_000,
+        now: Date.now,
+        newToken,
+        random: () => 0,
+        audit: () => undefined,
+        problem: () => undefined,
+        personal: {
+          providers: { p: { harness: "codex", authMethods: [auth], concurrency: limit } },
+          problem: () => undefined,
+          seal: sealWithFreshKey,
+        },
+      },
+      providers: person ? [] : [{ ...provider, credential: { secretId: "p-secret", limit } }],
+      personal: { providers: [provider], leaseWaitMs: 0 },
+      image: "lgtmoose-sandbox:test",
+      network: "lgtmoose-sandbox",
+      runnerId: "runner-test",
+      proxyUrl: "http://egress-proxy:3128",
+      timeoutMs: 60_000,
+      memoryBytes: 1 << 30,
+      cpus: 1,
+      leaseWaitMs: 0,
+      sleep: async (ms) => void sleeps.push(ms),
+      log: (event, fields = {}) => void logs.push({ message: event, fields }),
+    });
+    return {
+      store,
+      fake,
+      slot,
+      during,
+      written,
+      calls,
+      sleeps,
+      logs,
+      version,
+      retries: () => logs.filter((line) => line.message === "credential slot call failed"),
+      /** A slot held by a batch of a review that stopped, or still runs. */
+      hold: (n: number, executionArn: string) =>
+        store.putText(
+          slot(n),
+          JSON.stringify({ ...JSON.parse(heldLease()), executionArn, versionId: version(), auth }),
+        ),
+      run: () =>
+        runner({
+          runId: RUN,
+          index: 0,
+          executionArn: ARN,
+          ...(person ? { person: { userId: USER, providers: ["p"] } } : {}),
+        }),
+    };
+  }
+
+  /** The first `times` calls that match do `what`. */
+  const first = (call: string, what: Fault, times = 1) => {
+    let left = times;
+    return (now: string, key: string): Fault => {
+      if (now !== call || (call !== "executionRunning" && !/\/\d+\.json$/.test(key))) {
+        return undefined;
+      }
+      left -= 1;
+      return left >= 0 ? what : undefined;
+    };
+  };
+
+  for (const person of [false, true]) {
+    describe(person ? "on the author's own credential" : "on a shared credential", () => {
+      it("holds exactly one slot when its write landed and the answer was lost", async () => {
+        const t = await taking({ person, limit: 3, fault: first("createText", "lost") });
+        await t.run();
+        expect(t.during.map((at) => at.leases)).toEqual([[t.slot(0)]]);
+        expect(t.sleeps).toEqual([10_000]);
+        expect(leasesIn(t.store)).toEqual([]);
+      });
+
+      it("leaves the slot to another batch that took it before the write is repeated", async () => {
+        let creates = 0;
+        const t: Awaited<ReturnType<typeof taking>> = await taking({
+          person,
+          fault: (call, key) => {
+            if (call !== "createText" || key !== t.slot(0)) return undefined;
+            creates += 1;
+            if (creates === 1) return "lost";
+            t.store.objects.set(key, { body: Buffer.from(heldLease()), etag: "theirs" });
+            return undefined;
+          },
+        });
+        await t.run();
+        expect(creates).toBe(2);
+        expect(t.during.map((at) => at.leases)).toEqual([[t.slot(0), t.slot(1)]]);
+        expect(leasesIn(t.store)).toEqual([t.slot(0)]);
+        expect(t.store.objects.get(t.slot(0))?.etag).toBe("theirs");
+      });
+
+      for (const what of ["lost", "refused"] as const) {
+        it(`stores a stopped batch's refresh and starts on it when the take-over is ${what}`, async () => {
+          const t = await taking({
+            person,
+            limit: 1,
+            auth: "chatgpt-login",
+            fault: first("replaceText", what, 2),
+          });
+          await t.hold(0, "stopped");
+          const refresh = person
+            ? personRefreshKey(OLD_RUN, 0, "p")
+            : runKeys(OLD_RUN).batchCredential(0);
+          await t.store.putText(refresh, signIn("new"));
+          await t.run();
+          expect(t.written).toEqual([signIn("new")]);
+          expect(t.during).toEqual([
+            { leases: [t.slot(0)], versions: [t.version()], secret: signIn("new") },
+          ]);
+          expect(t.store.objects.has(refresh)).toBe(false);
+          expect(t.sleeps).toEqual([10_000, 20_000]);
+          expect(leasesIn(t.store)).toEqual([]);
+        });
+      }
+
+      it("takes a stopped batch's slot when reading whether it still runs fails once", async () => {
+        const t = await taking({
+          person,
+          limit: 1,
+          fault: first("executionRunning", "refused"),
+        });
+        await t.hold(0, "stopped");
+        await t.run();
+        expect(t.during.map((at) => at.leases)).toEqual([[t.slot(0)]]);
+        expect(t.retries().map((line) => line.fields.call)).toEqual(["executionRunning"]);
+      });
+
+      it("ends as before, with no slot held, when the database stays down", async () => {
+        const t = await taking({ person, fault: first("createText", "refused", 99) });
+        await t.run().catch(() => undefined);
+        expect(t.fake.created).toEqual([]);
+        expect(t.sleeps).toEqual([10_000, 20_000]);
+        expect(leasesIn(t.store)).toEqual([]);
+      });
+
+      it("doesn't try a busy credential or a missing one again as a failure", async () => {
+        const busy = await taking({ person, limit: 1 });
+        await busy.hold(0, HOLDER);
+        await busy.run().catch(() => undefined);
+        const missing = await taking({ person, stored: false });
+        await missing.run().catch(() => undefined);
+        for (const t of [busy, missing]) {
+          expect(t.fake.created).toEqual([]);
+          expect(t.sleeps).toEqual([]);
+          expect(t.retries()).toEqual([]);
+        }
+        expect(leasesIn(busy.store)).toEqual([busy.slot(0)]);
+      });
+
+      it("stops trying again once many errors have used up the take's wait", async () => {
+        let call = 0;
+        // Every call fails twice, then works: 16 held slots would wait for 8 minutes and more.
+        const t = await taking({
+          person,
+          limit: 16,
+          fault: () => ((call += 1) % 3 === 0 ? undefined : "refused"),
+        });
+        for (let n = 0; n < 16; n += 1) await t.hold(n, HOLDER);
+        await t.run().catch(() => undefined);
+        expect(t.fake.created).toEqual([]);
+        expect(t.sleeps.reduce((sum, ms) => sum + ms, 0)).toBe(120_000);
+      });
+
+      it("never logs what a failed query carried", async () => {
+        const t = await taking({
+          person,
+          message: "Failed query: insert into artifacts\nparams: SEALED",
+          fault: first("createText", "refused"),
+        });
+        await t.run();
+        expect(t.retries().map((line) => line.fields.error)).toEqual([
+          "Failed query: insert into artifacts",
+        ]);
+        expect(JSON.stringify(t.logs)).not.toContain("SEALED");
+      });
+    });
+  }
+
+  it("reviews on the author's credential when the handoff's write landed and its answer was lost", async () => {
+    let lost = false;
+    const t = await taking({
+      person: true,
+      fault: (call) => {
+        if (call !== "putText" || lost) return undefined;
+        lost = true;
+        return "lost";
+      },
+    });
+    await t.run();
+    const [container] = t.fake.created;
+    const [, sealed] =
+      [...(container?.copiedIn ?? [])].find(([file]) => file.includes("handoffs")) ?? [];
+    const key = container?.spec.env.LGTMOOSE_HANDOFF_KEY ?? "";
+    expect(openHandoff(String(sealed), key, { runId: RUN, index: 0, providerId: "p" })).toContain(
+      "sk-key-0123456789",
+    );
+    expect(leasesIn(t.store)).toEqual([]);
+  });
+
+  it("gives the slot back when that fails once, and never deletes a newer lease", async () => {
+    for (const newer of [false, true]) {
+      let deletes = 0;
+      const t: Awaited<ReturnType<typeof taking>> = await taking({
+        person: true,
+        // The handoff can't be written, so the take gives its slot back.
+        fault: (call, key) => {
+          if (call === "putText") return "refused";
+          if (call !== "deleteIfMatch") return undefined;
+          deletes += 1;
+          if (deletes === 1) return newer ? "lost" : "refused";
+          if (newer) t.store.objects.set(key, { body: Buffer.from(heldLease()), etag: "theirs" });
+          return undefined;
+        },
+      });
+      await t.run();
+      expect(deletes).toBe(2);
+      expect(t.fake.created).toEqual([]);
+      expect(t.sleeps).toEqual([10_000, 20_000, 10_000]);
+      expect(leasesIn(t.store)).toEqual(newer ? [t.slot(0)] : []);
+    }
+  });
+
+  it("tries deleting a stopped batch's handoff once: it may be a newer one by then", async () => {
+    const t = await taking({
+      person: true,
+      limit: 1,
+      fault: (call, key) => (call === "delete" && key.includes(OLD_RUN) ? "refused" : undefined),
+    });
+    await t.hold(0, "stopped");
+    await t.run();
+    expect(t.fake.created).toHaveLength(1);
+    expect(t.sleeps).toEqual([]);
+  });
+
+  it("doesn't change release: a failed one isn't tried as a slot call", async () => {
+    let started = false;
+    const t = await taking({
+      person: false,
+      fault: (call) =>
+        call === "deleteIfMatch" && !started ? ((started = true), "refused") : undefined,
+    });
+    await t.run().catch(() => undefined);
+    expect(started).toBe(true);
+    expect(t.retries()).toEqual([]);
+  });
+});
+
 describe("removeStrandedSandboxes", () => {
   it("removes this runner's and stopped runners' sandboxes, never a live runner's", async () => {
     const containers = [
@@ -605,7 +963,7 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
         executionRunning: options.running ?? (async () => true),
         leaseTtlMs: 60_000,
         now: Date.now,
-        newToken: () => "token-0123456789abcdef",
+        newToken,
         random: () => 0,
         audit: (event, fields) => audit.push(`${event} ${JSON.stringify(fields)}`),
         problem: () => undefined,
