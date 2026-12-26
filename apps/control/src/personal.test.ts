@@ -25,6 +25,7 @@ import {
 const RUN = "0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab";
 /** This month's totals, which no test here is about. */
 const noTotals = {
+  release: async () => undefined,
   monthTotals: async () => ({ monthUsd: 0, repos: new Map<string, number>() }),
   otherTenantsMonthUsd: async () => 0,
 };

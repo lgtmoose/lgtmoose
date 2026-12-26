@@ -195,6 +195,8 @@ export interface SpendStore {
       dispatched: DispatchedBatch[];
       /** As stored, unchecked (`settleFactsSchema`). */
       settleFacts?: unknown;
+      /** No try of its prepare step has finished, so nothing of it has started (NIC-2486). */
+      preparing?: boolean;
       /** When the row was made. Left out, the run never waits for a record (`UNREAD_WAIT_MS`). */
       reservedAt?: Date;
     }[]
@@ -1000,7 +1002,7 @@ export async function reserveSpend(
 /** What `settleStaleSpend` needs of the ledger: nothing that checks a cap or reserves. */
 export type SettleStore = Pick<
   SpendStore,
-  "unsettled" | "settle" | "monthTotals" | "otherTenantsMonthUsd"
+  "unsettled" | "release" | "settle" | "monthTotals" | "otherTenantsMonthUsd"
 >;
 
 /**
@@ -1018,6 +1020,7 @@ export function sweepStores(
   const monthOf = (now: Date) => now.toISOString().slice(0, 7);
   return (tenantId, store) => ({
     unsettled: (before, limit) => store.unsettled(before, limit),
+    release: (runId) => store.release(runId),
     settle: (...run) => store.settle(...run),
     async monthTotals(repos, now) {
       const totals = await store.monthTotals(repos, now);
@@ -1223,7 +1226,10 @@ async function settlingFacts(
  * that failed after their batches ran. Each is priced from its batches' outputs as post would,
  * with a batch that left no output kept at the run's estimate, so the ledger comes to what was
  * spent. A batch prepare left out after reserving it (`leftOutBatches`), or the fail step recorded
- * as never started (`runKeys().batchNeverStarted`), never ran: it's nothing.
+ * as never started (`runKeys().batchNeverStarted`), never ran: it's nothing. A run no try of prepare
+ * finished on (`preparing`) has started nothing, so its reservation is dropped, as `fail` does
+ * (NIC-2486). It isn't settled at nothing: a try that still finishes then fails at its last write,
+ * where a settled row would let its batches start.
  * Until then a reservation counts at its estimate. The review batches' share is settled apart, as
  * post does (`settledCost`), unless nothing says which they were (`settlingFacts`). A run with an
  * output or manifest it couldn't read waits for the next pass until it's `UNREAD_WAIT_MS` old, then
@@ -1232,7 +1238,7 @@ async function settlingFacts(
  * failed read of an attempt or never-started record always leaves the run. A run it settles
  * raises the alerts post would have (`spendAlerts`, NIC-2436), unless its cost is an earlier
  * month's, which this month's totals don't count. Runs from the reconciler; a failure is logged,
- * never thrown, and the rest wait for the next run. Returns how many it settled.
+ * never thrown, and the rest wait for the next run. Returns how many it settled or dropped.
  */
 export async function settleStaleSpend(
   spend: SpendPrices & {
@@ -1255,6 +1261,15 @@ export async function settleStaleSpend(
     for (const run of stale) {
       if (settled >= SETTLE_BATCH) break;
       try {
+        if (run.preparing === true) {
+          await spend.store.release(run.runId);
+          settled += 1;
+          log("reservation dropped, prepare never finished", {
+            runId: run.runId,
+            estimateUsd: Number(run.costUsd.toFixed(4)),
+          });
+          continue;
+        }
         const perBatch = run.batches > 0 ? run.costUsd / run.batches : 0;
         // Batches a PR author's own plan paid for (NIC-1230) aren't the deployment's spend.
         const ours: DispatchedBatch[] = [];

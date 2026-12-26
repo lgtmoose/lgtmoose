@@ -195,6 +195,56 @@ describe("postgresSpend", () => {
     }
   });
 
+  it("lists a run as preparing only on a row this version made, until a try finishes (NIC-2486)", async () => {
+    const target = { repo: "acme/preparing", prNumber: 15 };
+    const plan = (count: number) => () => ({
+      costUsd: count,
+      batches: count,
+      dispatched: Array.from({ length: count }, (_, index) => ({ index, tier: "standard" })),
+    });
+    const facts = { version: 1 as const, firstShared: 1, review: [0], authorOnly: [], leftOut: [] };
+    const verifier = { costUsd: 1, batches: 1, dispatched: [{ index: 9, tier: "deep" }] };
+    const make = async (count = 1) => {
+      const { runId } = await newRun("acme/preparing", 15);
+      await spend.reserve(runId, target, NOW, plan(count));
+      return runId;
+    };
+    const listed = async (runId: string) =>
+      (await spend.unsettled(new Date(Date.now() + 60_000), 1000)).find(
+        (row) => row.runId === runId,
+      );
+
+    const waiting = await make();
+    expect(await listed(waiting)).toMatchObject({ preparing: true, settleFacts: null });
+    await spend.reserve(waiting, target, NOW, plan(2));
+    expect(await listed(waiting)).toMatchObject({ preparing: true, batches: 2 });
+
+    const started: Record<string, (runId: string) => Promise<unknown>> = {
+      facts: (runId) => spend.recordFacts(runId, plan(1)().dispatched, facts),
+      "no facts": (runId) => spend.recordFacts(runId, plan(1)().dispatched, undefined),
+      verifier: (runId) => spend.extend(runId, target, NOW, () => verifier),
+      "verifier with facts": (runId) =>
+        spend.extend(runId, target, NOW, () => ({ ...verifier, settleFacts: facts })),
+    };
+    for (const [how, start] of Object.entries(started)) {
+      const runId = await make();
+      await start(runId);
+      expect((await listed(runId))?.preparing, how).toBe(false);
+      await spend.release(runId);
+      expect(await listed(runId), how).toBeDefined();
+    }
+
+    // As a version before this one, or before NIC-2475, left it: its batches may have started.
+    const old = await make();
+    await db
+      .update(spendLedger)
+      .set({ settleFacts: sql`null` })
+      .where(eq(spendLedger.runId, old));
+    expect(await listed(old)).toMatchObject({ preparing: false, settleFacts: null });
+    await spend.reserve(old, target, NOW, plan(3));
+    expect(await listed(old)).toMatchObject({ preparing: false, batches: 3 });
+  });
+
   it("releases no other tenant's reservation (NIC-2475)", async () => {
     const target = { repo: "acme/released", prNumber: 14 };
     const { runId } = await newRun("acme/released", 14);
@@ -253,6 +303,7 @@ describe("postgresSpend", () => {
           { index: 1, tier: "fast" },
         ],
         settleFacts: null,
+        preparing: true,
         reservedAt: new Date(NOW.getTime() - 30 * 3600 * 1000),
       },
     ]);
@@ -437,6 +488,7 @@ describe("postgresSpend", () => {
     await spend.recordFacts(runId, [], facts);
     expect(await stored()).toBeUndefined();
     await spend.reserve(runId, target, NOW, reserve);
+    await spend.recordFacts(runId, batches, undefined);
     expect(await stored()).toBeNull();
     // A verifier's batches on a row with none: still none, since prepare's aren't described.
     await spend.extend(runId, target, NOW, extra(2, [2]));
