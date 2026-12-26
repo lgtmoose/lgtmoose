@@ -216,6 +216,34 @@ describe("the Overview", () => {
     expect(await card("Learnings waiting for approval")).toBeTruthy();
   });
 
+  it("says that the pull requests waiting on credentials couldn't be loaded, not that nothing needs attention (NIC-2558)", async () => {
+    stubAll({
+      "GET /api/contributors": { body: { ...CONTRIBUTORS, rows: [] } },
+      "GET /api/contributors/waiting": { status: 500 },
+    });
+    renderPage(<Overview loads={loadOverview()} owner />);
+    const credentials = await card("Credentials needing attention");
+    expect(within(credentials).getByRole("alert").textContent).toBe(
+      "Pull requests waiting on credentials: The dashboard API answered 500.",
+    );
+    expect(within(credentials).queryByText("Nothing needs attention.")).toBeNull();
+  });
+
+  it("still shows the credentials needing attention when the waiting list fails (NIC-2558)", async () => {
+    stubAll({ "GET /api/contributors/waiting": { status: 500 } });
+    renderPage(<Overview loads={loadOverview()} owner />);
+    const credentials = await card("Credentials needing attention");
+    expect(within(credentials).getByRole("alert")).toBeTruthy();
+    expect(within(credentials).getByText("bob")).toBeTruthy();
+  });
+
+  it("shows the sign-in when the session ended before the waiting list loaded (NIC-2558)", async () => {
+    stubAll({ "GET /api/contributors/waiting": { status: 401 } });
+    const controls = fakeControls();
+    renderPage(<Overview loads={loadOverview()} owner />, controls);
+    await waitFor(() => expect(controls.reloads).toBe(1));
+  });
+
   it("leaves out a card the viewer can't see: a 403, spend for a member, credentials not set up", async () => {
     stubAll({
       "GET /api/learnings?status=pending": { status: 403 },

@@ -299,7 +299,7 @@ export function drizzleOnboardingService(deps: DrizzleOnboardingServiceDeps): On
   async function buildState(context: OnboardingRequestContext): Promise<OnboardingState> {
     const role = resolveRole(context.session, context.activeRole);
     const tenant = await findTenantById(db, tenantId);
-    const repoRows = await listTenantRepositories(db, tenantId).catch(() => []);
+    const repoRows = await listTenantRepositories(db, tenantId);
     const visibleSet = new Set(context.session.repos.map((repo) => repo.toLowerCase()));
 
     let repositories: OnboardingRepositoryItem[];
@@ -331,9 +331,7 @@ export function drizzleOnboardingService(deps: DrizzleOnboardingServiceDeps): On
       deps.bootstraps !== undefined && enabledRepos.length > 0
         ? await deps.bootstraps.store.recent(enabledRepos, 20)
         : [];
-    const openPulls = await listTenantOpenPullRequests(db, tenantId, enabledRepos, 20).catch(
-      () => [],
-    );
+    const openPulls = await listTenantOpenPullRequests(db, tenantId, enabledRepos, 20);
 
     const orgLogin = tenant?.login ?? context.session.orgs[0] ?? context.session.login;
     return {
@@ -396,7 +394,7 @@ export function drizzleOnboardingService(deps: DrizzleOnboardingServiceDeps): On
       if (!parsed.ok) return parsed.response;
 
       const at = clock();
-      const repoRows = await listTenantRepositories(db, tenantId).catch(() => []);
+      const repoRows = await listTenantRepositories(db, tenantId);
       const knownRepos = new Set(repoRows.map((row) => row.repo.toLowerCase()));
       const visibleSet = new Set(context.session.repos.map((repo) => repo.toLowerCase()));
       const updates = parsed.data.repositories.map((entry) => ({
@@ -534,7 +532,7 @@ export function drizzleOnboardingService(deps: DrizzleOnboardingServiceDeps): On
         return json(403, { error: `Write access or org owner role is required for ${repo}.` });
       }
 
-      const repoRows = await listTenantRepositories(db, tenantId).catch(() => []);
+      const repoRows = await listTenantRepositories(db, tenantId);
       if (repoRows.length > 0 || deps.multiTenant === true) {
         const matched = repoRows.find((r) => r.repo.toLowerCase() === repo);
         if (matched === undefined || !matched.enabled) {
@@ -542,7 +540,7 @@ export function drizzleOnboardingService(deps: DrizzleOnboardingServiceDeps): On
         }
       }
 
-      const openPulls = await listTenantOpenPullRequests(db, tenantId, [repo], 100).catch(() => []);
+      const openPulls = await listTenantOpenPullRequests(db, tenantId, [repo], 100);
       const openPr = openPulls.find((p) => p.repo === repo && p.prNumber === prNumber);
       if (openPr === undefined) {
         return json(404, {
