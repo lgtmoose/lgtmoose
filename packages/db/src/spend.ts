@@ -16,10 +16,11 @@ import type { Database } from "./usage.js";
  *
  * A prepare step that failed after it reserved is retried, and may plan other batches: the retry
  * replaces its run's reservation (NIC-2475), and its caps never count the earlier one. That's
- * safe only while no try of the run has finished, since batches start only after one has. So each
- * try's last write (`recordFacts`) sets `settle_facts`, to a JSON null when it has no facts, and a
- * row where it's SQL null (`replaceable`) belongs to a run that has started nothing, except a row
- * from before this change, whose prepare step may have finished without facts.
+ * safe only while no try of the run has finished, since batches start only after one has. So a row
+ * is made with `PREPARING` in `settle_facts`, and each try's last write (`recordFacts`) replaces
+ * it, with a JSON null when it has no facts. While it's there, the run has started nothing, and
+ * the reconciler drops the row (NIC-2486). A row an older version made has SQL null there instead.
+ * It's `replaceable` too, but its prepare step may have finished without facts, so it's settled.
  *
  * The lock is one tenant's, and so is every total but `otherTenantsMonthUsd` and
  * `tenantMonthsUsd`, which the deployment's monthly cap adds to the tenant's own (NIC-2435). It's
@@ -111,6 +112,8 @@ export interface UnsettledRun {
   dispatched: DispatchedBatchRow[];
   /** The row's `settle_facts`, unchecked; null when it has none. */
   settleFacts: unknown;
+  /** No try of its prepare step has finished, so none of its batches has started (`PREPARING`). */
+  preparing: boolean;
   /** When the row was made: what `unsettled` compares with its cut-off. */
   reservedAt: Date;
 }
@@ -122,11 +125,20 @@ const batchKeys = (batches: readonly DispatchedBatchRow[]) =>
     .join();
 
 /**
- * A row no try of its run's prepare step has finished on, so none of its batches has started,
- * except a row from before this change (NIC-2475): a retry may replace or drop it. False once
- * it's settled, or `recordFacts` wrote.
+ * `settle_facts` of a row no try of its run's prepare step has finished on, so none of its batches
+ * has started (NIC-2486). Only a new row gets it, never one that has something else there.
  */
-const replaceable = sql<boolean>`(not ${spendLedger.settled} and ${spendLedger.settleFacts} is null)`;
+const PREPARING = sql`'"preparing"'::jsonb`;
+
+/** Whether the row has `PREPARING`: never on one an older version made. */
+const preparing = sql<boolean>`coalesce(${spendLedger.settleFacts} = ${PREPARING}, false)`;
+
+/**
+ * A row a retry may replace or drop: one that's `preparing`, or that an older version made and
+ * `recordFacts` didn't write to. On a row from before NIC-2475, a try may have finished all the
+ * same. False once it's settled.
+ */
+const replaceable = sql<boolean>`(not ${spendLedger.settled} and (${spendLedger.settleFacts} is null or ${preparing}))`;
 
 /** `settle_facts` of a finished prepare step with no facts. Reads as null, but isn't SQL null. */
 const NO_FACTS = sql`'null'::jsonb`;
@@ -286,7 +298,7 @@ export function postgresSpend(db: Database, tenantId: string = DEFAULT_TENANT_ID
         if (earlier === undefined) {
           await tx
             .insert(spendLedger)
-            .values({ tenantId, runId, ...values })
+            .values({ tenantId, runId, ...values, settleFacts: PREPARING })
             .onConflictDoNothing({ target: spendLedger.runId });
         } else if (
           money(earlier.costUsd) !== money(values.costUsd) ||
@@ -386,6 +398,7 @@ export function postgresSpend(db: Database, tenantId: string = DEFAULT_TENANT_ID
             settled: spendLedger.settled,
             day: spendLedger.day,
             settleFacts: spendLedger.settleFacts,
+            preparing,
           })
           .from(spendLedger)
           .where(and(eq(spendLedger.tenantId, tenantId), eq(spendLedger.runId, runId)))
@@ -421,6 +434,13 @@ export function postgresSpend(db: Database, tenantId: string = DEFAULT_TENANT_ID
             settleFacts: added.settleFacts ?? NO_FACTS,
           });
         } else {
+          let settleFacts: { settleFacts?: SettleFacts | typeof NO_FACTS } = {};
+          if (before.preparing) {
+            // These batches start, whatever prepare left, and facts would describe only them.
+            settleFacts = { settleFacts: NO_FACTS };
+          } else if (before.settleFacts !== null && added.settleFacts !== undefined) {
+            settleFacts = { settleFacts: added.settleFacts };
+          }
           await tx
             .update(spendLedger)
             .set({
@@ -428,9 +448,7 @@ export function postgresSpend(db: Database, tenantId: string = DEFAULT_TENANT_ID
               batches: before.batches + added.batches,
               dispatched,
               // Left as it is without either: SQL and JSON null both read as null here.
-              ...(before.settleFacts === null || added.settleFacts === undefined
-                ? {}
-                : { settleFacts: added.settleFacts }),
+              ...settleFacts,
               updatedAt: sql`now()`,
             })
             .where(and(eq(spendLedger.tenantId, tenantId), eq(spendLedger.runId, runId)));
@@ -550,6 +568,7 @@ export function postgresSpend(db: Database, tenantId: string = DEFAULT_TENANT_ID
             batches: spendLedger.batches,
             dispatched: spendLedger.dispatched,
             settleFacts: spendLedger.settleFacts,
+            preparing,
             reservedAt: spendLedger.createdAt,
           })
           .from(spendLedger)
@@ -568,7 +587,8 @@ export function postgresSpend(db: Database, tenantId: string = DEFAULT_TENANT_ID
           costUsd: money(row.costUsd),
           batches: row.batches,
           dispatched: row.dispatched,
-          settleFacts: row.settleFacts,
+          settleFacts: row.preparing ? null : row.settleFacts,
+          preparing: row.preparing,
           reservedAt: row.reservedAt,
         }));
       });

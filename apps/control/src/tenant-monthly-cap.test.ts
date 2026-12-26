@@ -192,10 +192,20 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+/** Reserves a run's batches as a prepare step that finished: they may have started. */
+async function reservePrepared(
+  tenantId: string,
+  runId: string,
+  row: { costUsd: number; batches: number; dispatched: { index: number; tier: string }[] },
+) {
+  const ledger = postgresSpend(db, tenantId);
+  await ledger.reserve(runId, target, NOW, () => row);
+  await ledger.recordFacts(runId, row.dispatched, undefined);
+}
+
 /** Records a run's spend in a tenant's ledger, not yet settled. */
 async function spend(tenantId: string, costUsd: number) {
-  const row = { costUsd, batches: 1 };
-  await postgresSpend(db, tenantId).reserve(randomUUID(), target, NOW, () => row);
+  await reservePrepared(tenantId, randomUUID(), { costUsd, batches: 1, dispatched: [] });
 }
 
 async function override(value: number | undefined, key = "budgets.monthlyUsd") {
@@ -378,7 +388,7 @@ describe("a tenant's own prices", () => {
     expect(await spent()).toBe(3);
 
     await clearAcme();
-    await postgresSpend(db, ACME).reserve(RUN, target, NOW, () => reserve);
+    await reservePrepared(ACME, RUN, reserve);
     await asOwner("update spend_ledger set created_at = '2026-11-14' where tenant_id = $1");
     const { counts, lines, logged } = await reconcile();
     expect(counts.errors, lines.join("")).toBe(0);
@@ -460,6 +470,7 @@ describe("a tenant's own models (NIC-2449)", () => {
 
     await clearAcme();
     await reserve();
+    await control.spend.store.recordFacts(RUN, [{ index: 0, tier: "standard" }], undefined);
     await asOwner("update spend_ledger set created_at = '2026-11-14' where tenant_id = $1");
     const { counts, lines } = await reconcile();
     expect(counts.errors, lines.join("")).toBe(0);
@@ -624,11 +635,11 @@ describe("a tenant's own key (NIC-2447), with $60 of the file's $100 spent by an
     });
   };
   const reserveRun = () =>
-    postgresSpend(db, ACME).reserve(RUN, target, NOW, () => ({
+    reservePrepared(ACME, RUN, {
       costUsd: 30,
       batches: 2,
       dispatched: [0, 1].map((index) => ({ index, tier: "standard" })),
-    }));
+    });
   const totals = async () => {
     const { monthUsd, ownKeyUsd } = await postgresSpend(db, ACME).monthTotals([], NOW);
     // What another tenant's run would count of it.
@@ -866,7 +877,7 @@ describe("what the reconciler settles a run by (NIC-2472)", () => {
   };
   const ledger = () => postgresSpend(db, ACME);
   const reserve = () =>
-    ledger().reserve(RUN, target, NOW, () => ({ costUsd: 15, batches: 3, dispatched: batches }));
+    reservePrepared(ACME, RUN, { costUsd: 15, batches: 3, dispatched: batches });
   const byReconciler = async () => {
     await asOwner("update spend_ledger set created_at = '2026-11-14' where tenant_id = $1");
     const { counts, lines, logged } = await reconcile();
@@ -1185,11 +1196,11 @@ describe("the reconciler's sweep over several tenants, $60 of the file's $100 sp
           at: NOW.toISOString(),
         };
         outputs.set(runKeys(run).batchAttempt(0, 1), JSON.stringify(attempt));
-        await postgresSpend(db, tenant).reserve(run, target, NOW, () => ({
+        await reservePrepared(tenant, run, {
           costUsd: 1,
           batches: 1,
           dispatched: [{ index: 0, tier: "standard" }],
-        }));
+        });
       }
     }
     await client.exec("reset role");
