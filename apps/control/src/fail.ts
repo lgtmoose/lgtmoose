@@ -44,7 +44,8 @@ export async function fail(deps: ControlDeps, executionArn: string, error: strin
  * paused (NIC-2469), so the reconciler settles them at nothing. The workflow has stopped by now,
  * so none can start later. A batch started if it ever had its sandbox task's URLs written
  * (`batchUrls`), which the workflow does before each task: one with them isn't recorded, whatever
- * came of it. A failure is logged, and a batch without a record counts at its estimate.
+ * came of it. A failure is logged. A batch with no record and no output counts at the run's average
+ * estimate per batch.
  */
 async function recordNeverStarted(deps: ControlDeps, runId: string): Promise<void> {
   try {
