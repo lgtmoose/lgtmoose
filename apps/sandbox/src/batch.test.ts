@@ -740,6 +740,27 @@ describe("runSandboxBatch", () => {
     expect(s.logs.join("\n")).not.toContain("r2");
   });
 
+  it("fails a hand-back whose URL has expired, without its signature", async () => {
+    const s = setup({ refreshed: '{"tokens":{"refresh_token":"r2"}}', credentialUrl: true });
+    const real = s.deps.fetch;
+    let signal: AbortSignal | null | undefined;
+    s.deps.fetch = (async (url: string, init?: RequestInit) => {
+      if (!url.includes("/credential.json")) return real(url, init);
+      signal = init?.signal;
+      return new Response("Request has expired", { status: 403 });
+    }) as typeof fetch;
+    const error: unknown = await runSandboxBatch(
+      s.deps,
+      `${BASE}/urls.json?X-Amz-Signature=s`,
+    ).catch((e: unknown) => e);
+    const text = `${String(error)}\n${s.logs.join("\n")}\n${[...s.puts.values()].join("\n")}`;
+    expect(text).toContain("PUT /runs/credential.json failed with HTTP 403.");
+    expect(text).not.toContain("X-Amz");
+    expect(text).not.toContain("r2");
+    // The end of a run waits for one in flight, so each has a time limit.
+    expect(signal).toBeInstanceOf(AbortSignal);
+  });
+
   it("drops a refreshed credential when there's no URL for it", async () => {
     const s = setup({ refreshed: '{"tokens":{"refresh_token":"r2"}}' });
     await runSandboxBatch(s.deps, `${BASE}/urls.json?X-Amz-Signature=s`);

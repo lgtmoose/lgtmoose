@@ -43,6 +43,9 @@ describe("local batch I/O", () => {
     const put = await local(`${LOCAL_BATCH_ORIGIN}/output.json`, { method: "PUT", body: "{}" });
     expect(put.ok).toBe(true);
     expect(await readFile(join(dir, "output.json"), "utf8")).toBe("{}");
+    // A second PUT replaces the first, as on S3: a sign-in refreshed twice (NIC-2520).
+    await local(`${LOCAL_BATCH_ORIGIN}/output.json`, { method: "PUT", body: "[]" });
+    expect(await readFile(join(dir, "output.json"), "utf8")).toBe("[]");
 
     expect((await local(`${LOCAL_BATCH_ORIGIN}/missing.json`)).status).toBe(404);
     expect((await local("https://api.github.com/user")).status).toBe(403);
