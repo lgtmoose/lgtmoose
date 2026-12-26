@@ -19,6 +19,8 @@ export interface SlackThreadOptions {
    * may be its own earlier try, or the answer to a later question, which goes before a retry.
    */
   readonly retry?: boolean;
+  /** The time zone for the days in the thread (NIC-2540): a valid one, or UTC without it. */
+  readonly timeZoneOf?: (job: Extract<TurnJob, { kind: "turn" }>) => Promise<string>;
   /**
    * The user message that stands for a thread the coworker started, given its first message, or
    * undefined for none (NIC-1960): a routine's header stands for the routine's prompt, said by its
@@ -58,6 +60,8 @@ interface SlackMessage {
  * - Messages in a row from the same side are joined, so the roles alternate, and the conversation
  *   starts and ends with a user message. A thread that doesn't end with the asker's message
  *   throws: the message is gone or was edited away.
+ * - Where an earlier message was sent on another day than the asker's, and where the day changes after
+ *   that, a line says which day (NIC-2540), so an old "today" isn't read as the asker's.
  * - What people typed is read as typed, not as Slack escapes it (`asTyped`, NIC-2286).
  * - Only the latest `maxMessages` are kept, each with at most `maxMessageChars`, and the asker's own
  *   with at most `maxQuestionChars`: a longer one loses its middle, since a question often comes
@@ -161,23 +165,33 @@ export function createSlackThreadReader(
       }
       const turns: Anthropic.MessageParam[] =
         opening.length === 0 ? [] : [{ role: "user", content: opening.join("\n\n") }];
+      const say = (role: "user" | "assistant", text: string) => {
+        const previous = turns.at(-1);
+        if (previous?.role === role && typeof previous.content === "string") {
+          turns[turns.length - 1] = { role, content: `${previous.content}\n\n${text}` };
+        } else {
+          turns.push({ role, content: text });
+        }
+      };
+      const timeZone = (await options.timeZoneOf?.(job)) ?? "UTC";
+      let day = dayOf(job.messageId, timeZone);
       for (const { message, side } of kept) {
+        // What was posted while the turn waited goes before the question, whose day still holds.
+        if (typeof message.ts === "string" && compareTs(message.ts, job.messageId) <= 0) {
+          const sent = dayOf(message.ts, timeZone);
+          if (sent !== day) say("user", `[From here on, sent on ${sent}.]`);
+          day = sent;
+        }
         const max = message === last ? options.maxQuestionChars : options.maxMessageChars;
         const typed = cut(textOf(message, side), max);
         const text = side === "user" ? typed + tableText(message, max - typed.length) : typed;
-        const line =
+        say(
+          side,
           side === "user"
             ? `<@${String(message.user)}>: ${markMentions(text)}${fileNote(message)}${forwardNote(message)}`
-            : text;
-        const previous = turns.at(-1);
-        if (previous?.role === side && typeof previous.content === "string") {
-          turns[turns.length - 1] = { role: side, content: `${previous.content}\n\n${line}` };
-        } else {
-          turns.push({ role: side, content: line });
-        }
-        if (side === "assistant" && isBeingWritten(message)) {
-          turns.push({ role: "user", content: UNFINISHED });
-        }
+            : text,
+        );
+        if (side === "assistant" && isBeingWritten(message)) say("user", UNFINISHED);
       }
       if (turns.at(-1)?.role !== "user") {
         throw new Error("The thread doesn't end with the asker's message");
@@ -185,6 +199,17 @@ export function createSlackThreadReader(
       return turns;
     },
   };
+}
+
+/** The day a message was sent, as people in `timeZone` read it, such as `Mon, 4 Jan 2027`. */
+function dayOf(ts: string, timeZone: string): string {
+  return new Date(Number(ts) * 1000).toLocaleDateString("en-GB", {
+    timeZone,
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
 }
 
 const UNFINISHED =

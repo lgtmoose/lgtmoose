@@ -270,6 +270,59 @@ describe("createSlackThreadReader", () => {
     },
   );
 
+  describe("the days in a thread (NIC-2540)", () => {
+    // Slack's timestamp for a time in UTC.
+    const at = (time: string) => `${String(Date.parse(`${time}Z`) / 1000)}.000100`;
+    const read = (messages: Array<{ ts: string }>, timeZone: string) =>
+      createSlackThreadReader((async () => ({ ok: true, messages })) as unknown as SlackCall, {
+        botUserId: "UBOT",
+        maxMessages: 50,
+        maxMessageChars: 40,
+        maxQuestionChars: 60,
+        timeZoneOf: async () => timeZone,
+      }).read({ ...job, threadId: messages[0]!.ts, messageId: at("2026-12-23T09:00") });
+
+    it("says which day older messages were sent, and where the asker's day starts", async () => {
+      const messages = [
+        { ts: at("2026-12-14T10:00"), user: "U2", text: "Checkout is down" },
+        { ts: at("2026-12-15T10:00"), user: "U1", text: "Any errors today?" },
+        { ts: at("2026-12-15T10:01"), user: "UBOT", bot_id: "B1", text: "Yes, 14 errors today." },
+        { ts: at("2026-12-16T10:00"), user: "UBOT", bot_id: "B1", text: "And 2 more." },
+        { ts: at("2026-12-23T09:00"), user: "U1", text: "Any new ones?" },
+        // Posted while the turn waited: the question's day still holds.
+        { ts: at("2026-12-24T00:01"), user: "UBOT", bot_id: "B1", text: "For Ben: no." },
+      ];
+      expect(await read(messages, "UTC")).toEqual([
+        {
+          role: "user",
+          content:
+            "[From here on, sent on Mon, 14 Dec 2026.]\n\n<@U2>: Checkout is down\n\n[From here on, sent on Tue, 15 Dec 2026.]\n\n<@U1>: Any errors today?",
+        },
+        { role: "assistant", content: "Yes, 14 errors today." },
+        { role: "user", content: "[From here on, sent on Wed, 16 Dec 2026.]" },
+        { role: "assistant", content: "And 2 more.\n\nFor Ben: no." },
+        {
+          role: "user",
+          content: "[From here on, sent on Wed, 23 Dec 2026.]\n\n<@U1>: Any new ones?",
+        },
+      ]);
+    });
+
+    it("goes by the asker's own days", async () => {
+      const messages = [
+        { ts: at("2026-12-22T23:30"), user: "U2", text: "Odd" },
+        { ts: at("2026-12-23T09:00"), user: "U1", text: "Why?" },
+      ];
+      // One day in Auckland, two in UTC.
+      expect(await read(messages, "Pacific/Auckland")).toEqual([
+        { role: "user", content: "<@U2>: Odd\n\n<@U1>: Why?" },
+      ]);
+      expect((await read(messages, "UTC"))[0]?.content).toBe(
+        "[From here on, sent on Tue, 22 Dec 2026.]\n\n<@U2>: Odd\n\n[From here on, sent on Wed, 23 Dec 2026.]\n\n<@U1>: Why?",
+      );
+    });
+  });
+
   it("says that its own message before the question is still being written (NIC-2539)", async () => {
     const stop = [
       { type: "actions", elements: [{ action_id: STOP_ACTION_ID, value: "100.0001" }] },
