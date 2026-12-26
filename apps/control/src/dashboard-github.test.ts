@@ -225,8 +225,12 @@ describe("accountRole and tokenAccount (NIC-2499)", () => {
       role: "none",
     });
     expect(await ask({ status: 404, body: {} })).toEqual({ role: "none" });
-    expect(await ask({ status: 403, body: {}, headers: { "x-oauth-scopes": "repo" } })).toEqual({
+    const headers = { "x-oauth-scopes": "repo" };
+    expect(await ask({ status: 404, body: {}, headers })).toEqual({ role: "unreadable" });
+    // A 403 says why.
+    expect(await ask({ status: 403, body: { message: "no scope" }, headers })).toEqual({
       role: "unreadable",
+      refusal: "no scope",
     });
   });
 

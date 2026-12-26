@@ -20,6 +20,8 @@ export interface UserInstallation {
 export interface AccountRole {
   /** `unreadable` as in `membership`. */
   role: "admin" | "member" | "none" | "unreadable";
+  /** GitHub's own reason when it answered `unreadable` with a 403; empty when it gave none. */
+  refusal?: string;
   /** The account's numeric ID, which a rename doesn't change; only with a role GitHub gave. */
   accountId?: number;
 }
@@ -352,7 +354,7 @@ export function githubDashboard(
   const readMembership = async (
     token: string,
     org: string,
-  ): Promise<{ body: unknown } | "none" | "unreadable"> => {
+  ): Promise<{ body: unknown } | { role: "none" | "unreadable"; refusal?: string }> => {
     let response: Response;
     try {
       response = await get(
@@ -372,13 +374,13 @@ export function githubDashboard(
           scopes: error.oauthScopes,
         }) === "unreadable"
       ) {
-        return "unreadable";
+        return { role: "unreadable", refusal: error.githubMessage ?? "" };
       }
       throw error;
     }
     if (response.status === 404) {
       // Not a member, or a classic token GitHub won't show it to: its scopes say which.
-      return membershipRefusal(response.headers.get("x-oauth-scopes"));
+      return { role: membershipRefusal(response.headers.get("x-oauth-scopes")) };
     }
     return { body: await response.json() };
   };
@@ -431,13 +433,13 @@ export function githubDashboard(
     },
     async membership(token, org) {
       const read = await readMembership(token, org);
-      if (typeof read === "string") return read;
+      if ("role" in read) return read.role;
       const reply = membershipReply.safeParse(read.body);
       return reply.success && reply.data.state === "active" ? "member" : "none";
     },
     async accountRole(token, org) {
       const read = await readMembership(token, org);
-      if (typeof read === "string") return { role: read };
+      if ("role" in read) return read;
       const reply = membershipReply.safeParse(read.body);
       if (!reply.success || reply.data.state !== "active") return { role: "none" };
       const { id } = membershipOrgReply.parse(read.body).organization;

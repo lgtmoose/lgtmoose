@@ -332,11 +332,11 @@ async function tokenAsker(
     return JSON.parse(entry) as AccountRole;
   };
   /** The role in `org`; with a tenant, only when `org` is the tenant's own GitHub account. */
-  const tenantRole = async (org: string): Promise<AccountRole["role"]> => {
+  const tenantRole = async (org: string): Promise<AccountRole> => {
     const found = await account(org);
-    if (found.role === "none" || found.role === "unreadable") return found.role;
+    if (found.role === "none" || found.role === "unreadable") return found;
     const tenant = deps.tenantAccountId;
-    return tenant === undefined || tenant === found.accountId ? found.role : "none";
+    return tenant === undefined || tenant === found.accountId ? found : { role: "none" };
   };
   const declineSource = tokenDeclineSource(deps, token);
   const { github } = deps;
@@ -345,7 +345,13 @@ async function tokenAsker(
     account,
     async orgRole(org) {
       if (byAccount) {
-        const role = await tenantRole(org);
+        const { role, refusal } = await tenantRole(org);
+        // GitHub's refusal is told as one, as `github.orgRole` does.
+        if (refusal !== undefined) {
+          throw new DashboardGitHubError("reading an org membership", 403, false, false, {
+            ...(refusal === "" ? {} : { githubMessage: refusal }),
+          });
+        }
         return role === "unreadable" ? "none" : role;
       }
       // A user account in allowedOrgs has one member, who owns it, as at sign-in.
@@ -397,7 +403,7 @@ async function tokenAsker(
       // the account itself). A public repository shows anyone `pull`, so that alone isn't enough.
       const owner = repo.split("/")[0] ?? "";
       if (byAccount) {
-        const role = await tenantRole(owner);
+        const { role } = await tenantRole(owner);
         if (role === "unreadable") return "membership-unreadable";
         if (role === "none") return "none";
       } else if (owner !== self) {

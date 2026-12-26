@@ -46,10 +46,10 @@ Migrations only add to the schema, so a review that's running while the Data sta
   from tenants
   where github_account_id is null
     and github_installation_id is not null
-    and status in ('trial', 'active');
+    and status <> 'deleted';
   ```
 
-  `installation.created` carries the ID, so redelivering that event (the GitHub App's settings, then Advanced) stores it and keeps the tenant's plan and status. GitHub redelivers only recent events (the past 3 days). For an older installation, read `account.id` from GitHub's `GET /app/installations/{installation_id}` and store it in that one row's `github_account_id`.
+  `installation.created` carries the ID, so redelivering that event (the GitHub App's settings, then Advanced) stores it and keeps the tenant's plan and status. It also stores the login the event has, which is the old one if the account was renamed since; only requests with the `x-lgtmoose-tenant` header go by the stored login. GitHub redelivers only recent events (the past 3 days). For an older installation, read `account.id` from GitHub's `GET /app/installations/{installation_id}` and store it in that one row's `github_account_id`.
 
 - **A grok-build provider needs six more egress hosts.** The egress proxy now allows the agent hosts Grok Build's server assigns (`agent.*` and `agentn.*` under `api5.cursor.sh`). On AWS, `deploy` updates the proxy. Under docker compose, `LGTMOOSE_EGRESS_HOSTS` in `.env` still holds the old list, so with a grok-build provider in the config the runner refuses to start after the upgrade. Follow [Applying a config change](compose.md#applying-a-config-change): run the egress-hosts command, update `LGTMOOSE_EGRESS_HOSTS`, and recreate the runner and the egress proxy.
 

@@ -695,7 +695,7 @@ async function resolveTokenDeps(
   if (org !== undefined && account.role === "none") {
     return { ok: false, response: settingsRefused(request.method) };
   }
-  if (account.role === "unreadable" && (org !== undefined || !settings)) {
+  if (account.role === "unreadable") {
     const error = membershipUnreadable(settings ? "settings need" : "seeing findings needs");
     return { ok: false, response: json(403, { error }) };
   }

@@ -46,6 +46,8 @@ let calls: string[];
 let reached: string[];
 let logged: { message: string; fields?: Record<string, unknown> }[];
 let now: number;
+/** The status GitHub refuses a membership with when the token lacks `read:org`. */
+let unreadable: 403 | 404 | undefined;
 /** Runs after GitHub answers about a membership. */
 let afterMembership: () => void;
 
@@ -61,6 +63,13 @@ const github = githubDashboard({
     if (pathname === "/user/installations") return reply({ installations });
     if (pathname.startsWith("/user/installations/")) {
       return reply({ total_count: 0, repositories: [] });
+    }
+    if (unreadable !== undefined && pathname.startsWith("/user/memberships/")) {
+      afterMembership();
+      return new Response(JSON.stringify({ message: "You need at least read:org scope" }), {
+        status: unreadable,
+        headers: { "x-oauth-scopes": "repo" },
+      });
     }
     const org = orgs[/^\/user\/memberships\/orgs\/(.+)$/.exec(pathname)?.[1] ?? ""];
     if (org !== undefined) {
@@ -236,6 +245,7 @@ beforeEach(() => {
   logged = [];
   now = Date.parse("2026-12-26T10:00:00Z");
   afterMembership = () => undefined;
+  unreadable = undefined;
 });
 
 describe("a token request's tenant", () => {
@@ -311,6 +321,44 @@ describe("a token request's tenant", () => {
     const refused = await ask(route, HEADER);
     orgs = {};
     expect(refused).toEqual(await ask(route, HEADER));
+  });
+
+  it.each(byRepo.slice(3))(
+    "never gives another account the deployment's own data, its login allowed or not: %s",
+    async (...route) => {
+      orgs = { acme: { id: 9002 } };
+      const refused = await ask(route, {}, { ...deps, allowedOrgs: ["acme"] });
+      expect(refused).toMatchObject({ status: 404, reached: ["list"] });
+    },
+  );
+
+  it("says when the token can't read the membership, before reading the tenants", async () => {
+    for (const status of [403, 404] as const) {
+      unreadable = status;
+      for (const route of [...byOrg, ...byRepo]) {
+        const refused = await ask(route);
+        expect(refused, route[0]).toMatchObject({ status: 403, reached: [] });
+        expect(refused.body).toContain("this token can't read your organization membership");
+      }
+    }
+  });
+
+  it("says so with the tenant header too, and gives GitHub's reason for settings", async () => {
+    unreadable = 403;
+    for (const route of byRepo.slice(0, 3)) {
+      expect(await ask(route, HEADER)).toMatchObject({
+        status: 403,
+        body: JSON.stringify({
+          error: "GitHub refused this token: You need at least read:org scope",
+        }),
+        reached: ["list"],
+      });
+    }
+    for (const route of byRepo.slice(3)) {
+      const refused = await ask(route, HEADER);
+      expect(refused, route[0]).toMatchObject({ status: 403, reached: ["list"] });
+      expect(refused.body).toContain("this token can't read your organization membership");
+    }
   });
 
   it("refuses someone with no role in the named organization before reading the tenants", async () => {
