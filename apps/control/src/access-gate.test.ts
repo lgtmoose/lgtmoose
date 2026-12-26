@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DescribeSecretCommand } from "@aws-sdk/client-secrets-manager";
@@ -8,7 +8,7 @@ import {
   parseDeployConfig,
   parseRepoConfig,
 } from "@lgtmoose/config";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   UNCHECKED_CREDENTIALS_NOTICE,
   accessDecision,
@@ -21,6 +21,11 @@ import {
   composeAuthorCredentials,
   pullAuthorKind,
 } from "./author-credentials.js";
+
+vi.mock("node:fs/promises", async (original) => {
+  const fs = await original<typeof import("node:fs/promises")>();
+  return { ...fs, readFile: vi.fn(fs.readFile) };
+});
 
 const claude = {
   id: "claude",
@@ -313,6 +318,33 @@ describe("awsAuthorCredentials", () => {
 });
 
 describe("composeAuthorCredentials", () => {
+  it("counts one whose files the runner can't read, and the person's others (NIC-2564)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "lgtmoose-person-"));
+    const read = vi.mocked(readFile);
+    const real = read.getMockImplementation()!;
+    // Mocked, since tests that run as root can read anything.
+    read.mockImplementation(async (...args) => {
+      if (String(args[0]).includes("__a")) throw Object.assign(new Error("no"), { code: "EACCES" });
+      return real(...args);
+    });
+    try {
+      for (const id of ["a", "b"]) {
+        await writeFile(join(dir, `lgtmoose__person__7__${id}`), "token\n");
+        await writeFile(join(dir, `lgtmoose__person__7__${id}.auth`), "oauth-token");
+      }
+      const lookup = composeAuthorCredentials(dir);
+      expect(await lookup.stored(7, ["a", "b"])).toEqual(["a", "b"]);
+      expect(await lookup.current(7, "a")).toEqual({ currentSince: expect.any(Date) });
+      expect(await lookup.current(7, "b")).toMatchObject({ auth: "oauth-token" });
+      // Any other failure is still one: the lookup can't tell.
+      read.mockRejectedValueOnce(Object.assign(new Error("I/O"), { code: "EIO" }));
+      await expect(lookup.current(7, "b")).rejects.toThrow("I/O");
+    } finally {
+      read.mockImplementation(real);
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("counts a non-empty file in the person secrets directory", async () => {
     const dir = await mkdtemp(join(tmpdir(), "lgtmoose-person-"));
     try {
