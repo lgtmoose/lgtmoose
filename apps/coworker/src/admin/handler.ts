@@ -75,6 +75,11 @@ export interface AdminDeps {
   readonly key: Buffer;
   /** `coworker.admins`: the Slack user ids that may open the page. */
   readonly admins: ReadonlySet<string>;
+  /**
+   * Whether Slack says the account is deactivated (NIC-2562). Without it, or when it rejects, the
+   * account counts as active: an admin must be able to pause the coworker while Slack is down.
+   */
+  readonly deactivated?: ((userId: string) => Promise<boolean>) | undefined;
   now(): Date;
   /** Trades Slack's code for who signed in (`exchangeCode`). */
   readonly exchange: (code: string, redirectUri: string, nonce: string) => Promise<SignedInPerson>;
@@ -115,7 +120,7 @@ const SignInSchema = z.object({ state: z.string(), nonce: z.string(), exp: z.num
 /**
  * The admin page (NIC-1636), behind "Sign in with Slack". Only `coworker.admins` get a session,
  * and the page checks the list again on every request: taking someone off it locks them out once
- * the change is deployed. The session is a signed cookie holding the Slack user id and its
+ * the change is deployed. It also asks Slack whether the account is deactivated (NIC-2562). The session is a signed cookie holding the Slack user id and its
  * expiry; signing out clears it in that browser only, and the cookie stops working after
  * `SESSION_HOURS` either way.
  *
@@ -168,13 +173,35 @@ export function sessionUser(request: AdminRequest, deps: AdminDeps): string | un
   return session.data.userId;
 }
 
+/** The refusal for a session whose person may no longer use the page, or undefined for an admin. */
+async function refusal(userId: string, deps: AdminDeps): Promise<AdminResponse | undefined> {
+  const clear = [clearCookie(SESSION_COOKIE)];
+  if (!deps.admins.has(userId)) return refused(userId, clear);
+  try {
+    if ((await deps.deactivated?.(userId)) !== true) return undefined;
+  } catch (error) {
+    console.warn(
+      "coworker: the admin page couldn't ask Slack whether an admin's account is active",
+      errorText(error),
+    );
+    return undefined;
+  }
+  return page(
+    403,
+    "Account deactivated",
+    `<p>The Slack account <code>${escapeHtml(userId)}</code> is deactivated, so it can't use this page.</p>`,
+    clear,
+  );
+}
+
 async function showPage(request: AdminRequest, deps: AdminDeps): Promise<AdminResponse> {
   const userId = sessionUser(request, deps);
   if (userId === undefined) {
     if (isWritesFilter(request)) return filterNeedsSignIn();
     return redirect(withTab(ADMIN_ROUTES.signIn, askedTab(request)));
   }
-  if (!deps.admins.has(userId)) return refused(userId, [clearCookie(SESSION_COOKIE)]);
+  const no = await refusal(userId, deps);
+  if (no !== undefined) return no;
   if (request.query.get("tab") === "live") return showLive(request, deps, userId);
   if (request.query.get("tab") === "writes") return showWrites(request, deps, userId);
   // The switch is read on its own, so a failed spend read can't hide it when it is needed most.
@@ -403,7 +430,8 @@ async function setPaused(
 ): Promise<AdminResponse> {
   const userId = sessionUser(request, deps);
   if (userId === undefined) return sessionEnded();
-  if (!deps.admins.has(userId)) return refused(userId, [clearCookie(SESSION_COOKIE)]);
+  const no = await refusal(userId, deps);
+  if (no !== undefined) return no;
   let done: string;
   try {
     if (pause) {
@@ -421,7 +449,8 @@ async function setPaused(
 async function exportCsv(request: AdminRequest, deps: AdminDeps): Promise<AdminResponse> {
   const userId = sessionUser(request, deps);
   if (userId === undefined) return sessionEnded();
-  if (!deps.admins.has(userId)) return refused(userId, [clearCookie(SESSION_COOKIE)]);
+  const no = await refusal(userId, deps);
+  if (no !== undefined) return no;
   try {
     await deps.requestSpendExport(userId);
   } catch (error) {

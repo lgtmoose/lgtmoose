@@ -4,6 +4,7 @@ import type pg from "pg";
 import { describe, expect, it, vi } from "vitest";
 
 import { ADMIN_ROUTES, SESSION_COOKIE, signInCookieName } from "./admin/index.js";
+import { cookieKey, sign } from "./admin/http.js";
 import { NO_SOURCES_TEXT, slackAppManifest } from "./chat/slack/index.js";
 import { privacyNoticeText } from "./privacy/index.js";
 import { WEBHOOKS_UNAVAILABLE_TEXT } from "./routines/index.js";
@@ -958,6 +959,36 @@ describe("createChatHandler", () => {
         },
       ]);
       expect(shown.headers).toMatchObject({ "content-type": "text/html; charset=utf-8" });
+    });
+
+    it("asks Slack whether a signed-in admin's account is deactivated (NIC-2562)", async () => {
+      const { all } = deps({
+        "arn:chat": JSON.stringify({
+          slack: {
+            signingSecret,
+            botToken: "xoxb-secret-value",
+            clientId: "client-id",
+            clientSecret: "client-secret",
+          },
+        }),
+      });
+      let deleted = false;
+      all.fetch = vi.fn(async () => {
+        const user = { id: "U0ADMIN", team_id: "T1", deleted };
+        return new Response(JSON.stringify({ ok: true, user }));
+      });
+      const session = sign(cookieKey("client-secret"), {
+        userId: "U0ADMIN",
+        exp: now.getTime() + 60_000,
+      });
+      const open = () =>
+        createChatHandler(all)(page(ADMIN_ROUTES.page, "", [`${SESSION_COOKIE}=${session}`]));
+      expect(await open()).toMatchObject({ statusCode: 200 });
+      deleted = true;
+      expect(await open()).toMatchObject({
+        statusCode: 403,
+        body: expect.stringContaining("is deactivated") as unknown,
+      });
     });
 
     it("still verifies Slack's requests when the secret has an OAuth client", async () => {

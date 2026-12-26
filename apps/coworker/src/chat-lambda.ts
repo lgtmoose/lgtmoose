@@ -653,6 +653,10 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
             client,
             key: cookieKey(client.clientSecret),
             admins: new Set(config.admins),
+            deactivated:
+              homeUsers === undefined
+                ? undefined
+                : async (userId) => (await homeUsers.get(userId))?.deleted === true,
             exchange: (code, redirectUri, nonce) =>
               exchangeCode(client, code, redirectUri, nonce, deps.now(), deps.fetch),
             capUsd: config.monthlyCapUsd,

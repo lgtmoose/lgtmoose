@@ -351,6 +351,51 @@ describe("handleAdmin", () => {
     expect(setCookies(response)[SESSION_COOKIE]).toContain("Max-Age=0");
   });
 
+  it("refuses an admin whose Slack account is deactivated, and changes nothing (NIC-2562)", async () => {
+    const { pauseSwitch, changes } = switchFake();
+    const requestSpendExport = vi.fn(async () => undefined);
+    const spendReport = vi.fn(async () => REPORT);
+    const live = vi.fn(async () => LIVE);
+    const admin = deps({
+      deactivated: async (userId) => userId === "U0ADMIN",
+      pauseSwitch,
+      requestSpendExport,
+      spendReport,
+      live,
+    });
+    for (const [method, path, query] of [
+      ["GET", ADMIN_ROUTES.page, ""],
+      ["GET", ADMIN_ROUTES.page, "tab=live"],
+      ["GET", ADMIN_ROUTES.page, "tab=writes"],
+      ["POST", ADMIN_ROUTES.pause, ""],
+      ["POST", ADMIN_ROUTES.resume, ""],
+      ["POST", ADMIN_ROUTES.exportCsv, ""],
+    ] as const) {
+      const response = await handleAdmin(request(method, path, session("U0ADMIN"), query), admin);
+      expect(response.status).toBe(403);
+      expect(response.body).toContain("is deactivated");
+      expect(setCookies(response)[SESSION_COOKIE]).toContain("Max-Age=0");
+    }
+    expect(changes).toEqual([]);
+    expect(requestSpendExport).not.toHaveBeenCalled();
+    expect(spendReport).not.toHaveBeenCalled();
+    expect(live).not.toHaveBeenCalled();
+  });
+
+  it("lets an admin pause the coworker when Slack can't say whether they are active (NIC-2562)", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { pauseSwitch, changes } = switchFake();
+    const deactivated = async () => Promise.reject(new Error("timeout"));
+    const response = await handleAdmin(
+      request("POST", ADMIN_ROUTES.pause, session("U0ADMIN")),
+      deps({ deactivated, pauseSwitch }),
+    );
+    expect(response.status).toBe(303);
+    expect(changes).toEqual(["pause U0ADMIN"]);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("couldn't ask Slack"), "timeout");
+    warn.mockRestore();
+  });
+
   it("doesn't take an expired, forged or tampered session", async () => {
     const forged = {
       [SESSION_COOKIE]: sign(cookieKey("another"), {
