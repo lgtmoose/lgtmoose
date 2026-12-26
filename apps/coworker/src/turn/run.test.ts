@@ -1,5 +1,5 @@
 import type Anthropic from "@anthropic-ai/sdk";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 
 import type { AudienceSource, ChannelMember } from "../audience/index.js";
 import {
@@ -976,6 +976,8 @@ describe("runChatTurn", () => {
   ] as const)(
     "keeps the parts of a long answer Slack took, and says some may be missing: %s (NIC-2146)",
     async (stop, status, notice) => {
+      const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      onTestFinished(() => logged.mockRestore());
       const { p, log } = poster();
       let posts = 0;
       const flaky: ChatPoster = {
@@ -1000,6 +1002,10 @@ describe("runChatTurn", () => {
       expect(log.slice(-2)).toEqual([
         { kind: "update", id: "m1", text: "a".repeat(2000), stop: false },
         { kind: "post", text: notice, stop: false },
+      ]);
+      // The turn counts as answered, so only this line says that a part was lost (NIC-2591).
+      expect(logged.mock.calls).toEqual([
+        ["coworker: a turn failed", expect.objectContaining({ stage: "deliver" })],
       ]);
     },
   );

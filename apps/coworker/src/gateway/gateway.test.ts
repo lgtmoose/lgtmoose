@@ -396,6 +396,28 @@ describe("the tool gateway", () => {
     expect(audit[0]).toMatchObject({ outcome: "tool-failed" });
   });
 
+  it("fails a read whose audit row can't be written (NIC-2591)", async () => {
+    const gateway = createGateway({
+      sources: [
+        {
+          name: "linear",
+          listTools: async () => [tool("get_issue")],
+          call: async () => ({}),
+          label: () => [],
+        },
+      ],
+      runs: { get: async () => token },
+      audit: {
+        record: async () => {
+          throw new Error("database down");
+        },
+      },
+      excluded: [],
+      now: () => NOW,
+    });
+    await expect(gateway.call(token, getIssue)).rejects.toThrow("database down");
+  });
+
   it("audits a call whose source can't list its tools", async () => {
     const { gateway, calls, audit, log } = setup({ listFails: true });
     expect(await gateway.call(token, getIssue)).toMatchObject({ error: { code: "tool-failed" } });
