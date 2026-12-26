@@ -606,4 +606,38 @@ describe("Cloud org settings, Linear ticket creds, member roles, and usage headr
     );
     expect(snapB?.queue).toEqual([]);
   });
+
+  it.each([
+    ["getState", undefined],
+    ["saveRepositories", { repositories: [{ repo: "acme/api", enabled: true }] }],
+  ] as const)(
+    "fails instead of saying there are no repositories when %s can't read them",
+    async (action, body) => {
+      const service = drizzleOrgSettingsService({
+        db,
+        tenantId: TENANT_A,
+        multiTenant: true,
+        log: () => undefined,
+      });
+      await client.exec("alter table tenant_repositories rename to unreadable");
+      try {
+        await expect(
+          service[action]({
+            session: {
+              login: "dev",
+              orgs: ["acme"],
+              repos: ["acme/api"],
+              writeRepos: ["acme/api"],
+              ownerOrgs: ["acme"],
+              expiresAt: new Date("2026-12-31T00:00:00Z"),
+            },
+            activeRole: "owner",
+            ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+          }),
+        ).rejects.toThrow("Failed query");
+      } finally {
+        await client.exec("alter table unreadable rename to tenant_repositories");
+      }
+    },
+  );
 });

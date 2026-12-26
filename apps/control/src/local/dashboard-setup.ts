@@ -6,9 +6,15 @@ import {
   DEFAULT_TENANT_ID,
   TENANT_SETTING,
   assertTenantId,
+  postgresSettings,
   withTenant,
 } from "@lgtmoose/db";
+import { drizzleLearningStore } from "@lgtmoose/learnings";
 import { sql } from "drizzle-orm";
+import { drizzleBootstrapStore } from "../bootstrap-store.js";
+import { drizzleContributorStore } from "../dashboard-contributors.js";
+import { drizzleDashboardStore } from "../dashboard-store.js";
+import { drizzleWaitingStore } from "../dashboard-waiting.js";
 import type { Db } from "../database.js";
 import { readSecretFile, secretFile } from "./secrets.js";
 
@@ -156,5 +162,24 @@ export function viewVerifyPlan(
             [key],
           );
     return rows[0]?.body.toString("utf8");
+  };
+}
+
+/**
+ * Everything the compose dashboard reads and writes the database through, on its own login
+ * (`ensureDashboardRole`). The integration test runs each of these as that login, so a query on
+ * something it has no grant for fails there and not on a page (NIC-2558).
+ */
+export function composeStores(db: Db) {
+  return {
+    store: drizzleDashboardStore(db),
+    storeFor: (options: { live: boolean; tenantId?: string }) => drizzleDashboardStore(db, options),
+    learnings: drizzleLearningStore(db),
+    bootstraps: drizzleBootstrapStore(db),
+    waiting: drizzleWaitingStore(db),
+    contributors: drizzleContributorStore(db),
+    feedbackReport: viewFeedbackReport(db),
+    verifyPlan: viewVerifyPlan(db),
+    settings: postgresSettings(db),
   };
 }

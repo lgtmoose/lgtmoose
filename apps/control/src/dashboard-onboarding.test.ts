@@ -484,4 +484,46 @@ describe("Cloud onboarding wizard API & OAuth continuity (NIC-1557)", () => {
     });
     expect(evilCb.headers.location).toBe("/");
   });
+
+  it.each([
+    ["tenant_repositories", "getState", undefined],
+    [
+      "tenant_repositories",
+      "saveRepositories",
+      { repositories: [{ repo: "acme/api", enabled: true }] },
+    ],
+    ["tenant_repositories", "triggerSampleReview", { repo: "acme/api", prNumber: 42 }],
+    ["pull_request_dispatches", "getState", undefined],
+    ["pull_request_dispatches", "triggerSampleReview", { repo: "acme/api", prNumber: 42 }],
+  ] as const)(
+    "fails instead of saying there are none when %s can't be read by %s",
+    async (table, action, body) => {
+      const service = drizzleOnboardingService({
+        db,
+        tenantId: TENANT_A,
+        multiTenant: true,
+        log: () => undefined,
+      });
+      await client.exec(`alter table ${table} rename to unreadable`);
+      try {
+        await expect(
+          service[action]({
+            session: {
+              login: "dev",
+              orgs: ["acme"],
+              repos: ["acme/api"],
+              writeRepos: ["acme/api"],
+              ownerOrgs: ["acme"],
+              expiresAt: new Date("2026-12-31T00:00:00Z"),
+            },
+            activeRole: "owner",
+            shadow: false,
+            ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+          }),
+        ).rejects.toThrow("Failed query");
+      } finally {
+        await client.exec(`alter table unreadable rename to ${table}`);
+      }
+    },
+  );
 });

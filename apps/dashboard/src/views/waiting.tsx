@@ -18,26 +18,35 @@ function PullLink({ repo, number }: { repo: string; number: number }): ReactNode
   return href === undefined ? name : <A href={href}>{name}</A>;
 }
 
-/** The section, or nothing for someone who isn't an owner. */
-export function WaitingSection({ data }: { data: Waiting }): ReactNode {
-  if (data.scope !== "owner" || !data.available) return undefined;
+/** The section, with why its list couldn't be loaded, or nothing for someone who isn't an owner. */
+export function WaitingSection({
+  data,
+  loadError,
+}: {
+  data: Waiting | undefined;
+  loadError: string | undefined;
+}): ReactNode {
+  const pulls = data?.scope === "owner" && data.available ? data.pulls : undefined;
+  if (pulls === undefined && loadError === undefined) return undefined;
+  const list =
+    pulls === undefined || pulls.length === 0 ? (
+      <EmptyState title="None" />
+    ) : (
+      <Table
+        headings={["Pull request", "Author", "Waiting since"]}
+        rows={pulls.map((pull) => [
+          <PullLink repo={pull.repo} number={pull.number} />,
+          pull.author,
+          when(pull.since),
+        ])}
+      />
+    );
   return (
     <Section
       title="Waiting on credentials"
       description="Open pull requests LGTMoose turned away because their author hasn't added their own credentials. Each has a comment saying how. Longest waiting first."
     >
-      {data.pulls.length === 0 ? (
-        <EmptyState title="None" />
-      ) : (
-        <Table
-          headings={["Pull request", "Author", "Waiting since"]}
-          rows={data.pulls.map((pull) => [
-            <PullLink repo={pull.repo} number={pull.number} />,
-            pull.author,
-            when(pull.since),
-          ])}
-        />
-      )}
+      {loadError === undefined ? list : <p role="alert">{loadError}</p>}
     </Section>
   );
 }

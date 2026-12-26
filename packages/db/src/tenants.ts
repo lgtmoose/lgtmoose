@@ -451,7 +451,7 @@ export async function listTenantOpenPullRequests<
       }));
     });
   } catch (error) {
-    // Self-hosted dashboard role has no SELECT on `pull_request_dispatches`: query `pull_requests` directly.
+    // A login without SELECT on `pull_request_dispatches`: query `pull_requests` directly.
     const err = error as { code?: string; cause?: { code?: string } };
     if ((err.code ?? err.cause?.code) !== "42501") throw error;
     return withTenant(db as unknown as Database, tenantId, async (tx) => {
