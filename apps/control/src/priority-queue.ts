@@ -4,6 +4,7 @@ import {
   CLOUD_MAX_GLOBAL_CONCURRENT_RUNS,
   DEFAULT_AVERAGE_RUN_SECONDS,
   PRIORITY_LANE_LABELS,
+  cancelQueuedOfTurnedOffRepositories,
   cancelQueuedReviewsForPr,
   classifyPriorityLane,
   countGlobalActiveRuns,
@@ -627,6 +628,28 @@ function parseStoredPayload(raw: Record<string, unknown>): {
 }
 
 /**
+ * Cancels the queued reviews of repositories turned off since (NIC-2516), before the pass closes
+ * canceled ones' check runs. When that fails, the drain still skips them.
+ */
+async function cancelTurnedOff(deps: RefreshQueueDeps, tenantId: string, now: Date): Promise<void> {
+  try {
+    for (const row of await cancelQueuedOfTurnedOffRepositories(deps.db, tenantId, now)) {
+      deps.log("queued review canceled: its repository is turned off", {
+        tenantId,
+        entryId: row.id,
+        repo: row.repo,
+        prNumber: row.prNumber,
+      });
+    }
+  } catch (error) {
+    deps.log("queued reviews of turned-off repositories not canceled", {
+      tenantId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+/**
  * Closes the check runs canceled entries left, as `endCheckRun` closes any the queue left: never
  * passing on code nobody reviewed (NIC-2090). One that can't be closed now, the next pass closes.
  */
@@ -963,6 +986,7 @@ export async function refreshAndDrainTenantQueue(
   const globalCap = deps.maxGlobalConcurrentRuns ?? readGlobalMaxConcurrentRuns();
   const counts = { drained: 0, checkRunsRefreshed: 0, errors: 0 };
 
+  await cancelTurnedOff(deps, tenantId, now);
   await closeCanceledCheckRunsForTenant(deps, tenantId, now).catch(() => undefined);
 
   const drained = await drainPriorityQueue(deps.db, {
@@ -1056,6 +1080,7 @@ export async function refreshAndDrainAllTenants(
   let currentGlobalActive = await countGlobalActiveRuns(deps.db, now).catch(() => 0);
 
   for (const { tenantId } of pendingTenants) {
+    await cancelTurnedOff(deps, tenantId, now);
     await closeCanceledCheckRunsForTenant(deps, tenantId, now).catch(() => undefined);
   }
 

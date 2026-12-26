@@ -8,6 +8,7 @@ import {
   pullRequests,
   tenantPoolAllowances,
   tenantPoolSubUsage,
+  tenantRepositories,
   tenants,
   tryAcquirePoolDispatchSlot,
   upsertTenantPoolAllowance,
@@ -23,7 +24,7 @@ import {
   type Poster,
   type QueuedCheckRunInput,
 } from "@lgtmoose/poster";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -2551,6 +2552,253 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
         await clear();
       },
     );
+  });
+
+  describe("a queued review of a repository turned off since (NIC-2516)", () => {
+    const TENANT_O = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const NEIGHBOR = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    const now = () => new Date("2026-12-11T18:00:00Z");
+    const database = () => db as unknown as Database;
+    let runner: ReturnType<typeof makeExecutions>;
+    let fake: ReturnType<typeof makeFakePoster>;
+
+    beforeAll(async () => {
+      for (const [id, githubInstallationId] of [
+        [TENANT_O, 670],
+        [NEIGHBOR, 671],
+      ] as const) {
+        await database().insert(tenants).values({
+          id,
+          githubInstallationId,
+          login: "acme",
+          accountType: "Organization",
+          plan: "pro",
+        });
+      }
+      await withTenant(database(), TENANT_O, (tx) =>
+        tx.insert(tenantRepositories).values([
+          { tenantId: TENANT_O, repo: "acme/on" },
+          { tenantId: TENANT_O, repo: "Acme/off" },
+        ]),
+      );
+      // Another tenant's row says nothing about this one's repository.
+      await withTenant(database(), NEIGHBOR, (tx) =>
+        tx
+          .insert(tenantRepositories)
+          .values({ tenantId: NEIGHBOR, repo: "acme/on", enabled: false }),
+      );
+    });
+    const clear = () =>
+      withTenant(database(), TENANT_O, async (tx) => {
+        await tx
+          .delete(priorityReviewQueue)
+          .where(inArray(priorityReviewQueue.tenantId, [TENANT_O, NEIGHBOR]));
+        await tx.delete(dispatchedExecutions).where(eq(dispatchedExecutions.tenantId, TENANT_O));
+        await tx.delete(tenantPoolSubUsage).where(eq(tenantPoolSubUsage.tenantId, TENANT_O));
+        await tx.delete(tenantPoolAllowances).where(eq(tenantPoolAllowances.tenantId, TENANT_O));
+      });
+    beforeEach(async () => {
+      await clear();
+      await turn(true);
+      await upsertTenantPoolAllowance(database(), {
+        tenantId: TENANT_O,
+        now: now(),
+        monthlyUnitsLimit: 50,
+        burstBucketCapacity: 20,
+        burstBucketAvailable: 20,
+        maxConcurrentRuns: 20,
+      });
+      runner = makeExecutions();
+      fake = makeFakePoster();
+    });
+    afterAll(clear);
+
+    const turn = (enabled: boolean) =>
+      withTenant(database(), TENANT_O, (tx) =>
+        tx
+          .update(tenantRepositories)
+          .set({ enabled })
+          .where(
+            and(eq(tenantRepositories.tenantId, TENANT_O), eq(tenantRepositories.repo, "Acme/off")),
+          ),
+      );
+    const jobOf = (repo: string, prNumber: number) =>
+      makeJob({
+        repo,
+        prNumber,
+        installationId: 670,
+        headSha: String(prNumber).padStart(40, "9"),
+        deliveryId: `o-${prNumber}`,
+      });
+    const enqueue = (repo: string, prNumber: number, lane = 3, tenantId = TENANT_O) => {
+      const job = jobOf(repo, prNumber);
+      return withTenant(database(), tenantId, (tx) =>
+        tx.insert(priorityReviewQueue).values({
+          tenantId,
+          lane,
+          installationId: 670,
+          repo,
+          prNumber,
+          headSha: job.headSha!,
+          actor: "alice",
+          deliveryId: job.deliveryId,
+          jobPayload: { ...job, __executionName: `off-${prNumber}` },
+        }),
+      );
+    };
+    const refreshDeps = (): RefreshQueueDeps => ({
+      db,
+      executions: runner.executions,
+      storeForTenant: (tenantId) => drizzleDispatchStore(db, now, tenantId),
+      posterForInstallation: async () => fake.poster,
+      now,
+      log: () => undefined,
+    });
+    const startedPulls = () =>
+      runner.started.map(({ input }) => (input as { prNumber: number }).prNumber);
+    const entries = (tenantId = TENANT_O) =>
+      withTenant(database(), tenantId, (tx) =>
+        tx
+          .select({
+            prNumber: priorityReviewQueue.prNumber,
+            status: priorityReviewQueue.status,
+            reason: priorityReviewQueue.canceledReason,
+          })
+          .from(priorityReviewQueue)
+          .where(eq(priorityReviewQueue.tenantId, tenantId))
+          .orderBy(priorityReviewQueue.prNumber),
+      );
+
+    describe.each([
+      ["one tenant's pass", refreshAndDrainTenantQueue],
+      ["the pass over tenants", refreshAndDrainAllTenants],
+    ] as const)("in %s", (_, pass) => {
+      it("gives its place up while the pool is full, and never starts, unlike one with no row", async () => {
+        await enqueue("ACME/off", 1, 1);
+        await enqueue("acme/on", 2);
+        await enqueue("acme/unlisted", 3);
+        await enqueue("acme/off", 1, 1, NEIGHBOR);
+        const full = { maxGlobalConcurrentRuns: 0 };
+        await pass({ ...refreshDeps(), ...full }, TENANT_O);
+        const titles = () =>
+          fake.queuedCalls.map(({ input }) => /#\d of \d/.exec(input.title)?.[0]);
+        expect(titles()).toEqual(["#1 of 3", "#2 of 3", "#3 of 3"]);
+
+        await turn(false);
+        fake.queuedCalls.length = 0;
+        await pass({ ...refreshDeps(), ...full }, TENANT_O);
+        expect(titles()).toEqual(["#1 of 2", "#2 of 2"]);
+        expect(await entries()).toEqual([
+          { prNumber: 1, status: "canceled", reason: "repository_disabled [check-closed]" },
+          { prNumber: 2, status: "queued", reason: null },
+          { prNumber: 3, status: "queued", reason: null },
+        ]);
+        expect(await entries(NEIGHBOR)).toMatchObject([{ status: "queued" }]);
+        expect(fake.closedCalls).toMatchObject([
+          {
+            pull: { owner: "ACME", repo: "off", pull: 1 },
+            input: { conclusion: "action_required", title: "Removed from priority queue" },
+          },
+        ]);
+
+        await pass(refreshDeps(), TENANT_O);
+        expect(startedPulls()).toEqual([2, 3]);
+        const [pool, person] = await withTenant(database(), TENANT_O, async (tx) => [
+          await tx
+            .select({ units: tenantPoolAllowances.monthlyUnitsReserved })
+            .from(tenantPoolAllowances)
+            .where(eq(tenantPoolAllowances.tenantId, TENANT_O)),
+          await tx
+            .select({ units: tenantPoolSubUsage.unitsUsed })
+            .from(tenantPoolSubUsage)
+            .where(
+              and(
+                eq(tenantPoolSubUsage.tenantId, TENANT_O),
+                eq(tenantPoolSubUsage.scopeKind, "person"),
+              ),
+            ),
+        ]);
+        expect([pool, person].map((rows) => rows.map(({ units }) => Number(units)))).toEqual([
+          [2],
+          [2],
+        ]);
+      });
+
+      it("doesn't start one turned off while the pass closes check runs", async () => {
+        await enqueue("acme/on", 4);
+        await enqueue("ACME/off", 5);
+        await pass({ ...refreshDeps(), maxGlobalConcurrentRuns: 0 }, TENANT_O);
+        await drizzlePriorityQueuePort(db, { now }).cancelForPr?.({
+          tenantId: TENANT_O,
+          repo: "acme/on",
+          prNumber: 4,
+          reason: "pull_request_closed",
+        });
+        const closeCheckRun = fake.poster.closeCheckRun.bind(fake.poster);
+        fake.poster.closeCheckRun = async (pull, input) => {
+          await turn(false);
+          return closeCheckRun(pull, input);
+        };
+        await pass(refreshDeps(), TENANT_O);
+        expect(startedPulls()).toEqual([]);
+        await pass(refreshDeps(), TENANT_O);
+        expect(startedPulls()).toEqual([]);
+        expect(fake.closedCalls.map(({ pull }) => pull)).toMatchObject([{ pull: 4 }, { pull: 5 }]);
+      });
+    });
+
+    it("skips one it couldn't cancel, and starts the others", async () => {
+      await enqueue("acme/off", 8);
+      await enqueue("acme/on", 9);
+      await turn(false);
+      await pg.exec(`
+        create function refuse_cancel() returns trigger language plpgsql as
+          $$ begin raise exception 'refused'; end $$;
+        create trigger refuse_cancel before update on priority_review_queue for each row
+          when (new.status = 'canceled') execute function refuse_cancel();`);
+      try {
+        await refreshAndDrainTenantQueue(refreshDeps(), TENANT_O);
+      } finally {
+        await pg.exec("drop function refuse_cancel cascade");
+      }
+      expect(startedPulls()).toEqual([9]);
+      expect(await entries()).toMatchObject([{ status: "queued" }, { status: "dispatched" }]);
+    });
+
+    it("starts one turned on again before a pass; after it, the next event on the PR starts one", async () => {
+      await enqueue("acme/off", 6);
+      await turn(false);
+      await turn(true);
+      await refreshAndDrainTenantQueue(refreshDeps(), TENANT_O);
+      expect(startedPulls()).toEqual([6]);
+
+      await enqueue("acme/off", 7);
+      await turn(false);
+      await refreshAndDrainTenantQueue(refreshDeps(), TENANT_O);
+      // The one that started before stays as it was.
+      expect(await entries()).toMatchObject([
+        { prNumber: 6, status: "dispatched" },
+        { prNumber: 7, status: "canceled" },
+      ]);
+      await turn(true);
+      await refreshAndDrainTenantQueue(refreshDeps(), TENANT_O);
+      expect(startedPulls()).toEqual([6]);
+
+      const deps: DispatchDeps = {
+        multiTenant: true,
+        resolveTenant: async () => ({ allowed: true, tenantId: TENANT_O, status: "active" }),
+        executions: runner.executions,
+        store: drizzleDispatchStore(db, now),
+        storeForTenant: (tenantId) => drizzleDispatchStore(db, now, tenantId),
+        priorityQueue: drizzlePriorityQueuePort(db, { now }),
+        deadLetter: async () => undefined,
+        now,
+        log: () => undefined,
+      };
+      // As the reconciler queues it: the same head, which no run started for.
+      expect(await dispatch(deps, jobOf("acme/off", 7))).toMatchObject({ action: "started" });
+      expect(startedPulls()).toEqual([6, 7]);
+    });
   });
 
   describe("an execution that fails before it has a run (NIC-2092)", () => {
