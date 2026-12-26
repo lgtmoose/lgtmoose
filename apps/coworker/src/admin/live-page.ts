@@ -11,9 +11,9 @@ const STATE_TEXT: Readonly<Record<LiveState, string>> = {
   running: "a worker is running it",
   stopping: "asked to stop; its worker stops within a minute",
   stalled: "its worker stopped past its lease without finishing; the queue takes it back soon",
-  done: "finished without running out of attempts: it answered, was refused, or told its asker that something went wrong",
+  done: "finished: it answered, was refused, or stopped and told its asker that something went wrong",
   dropped: "removed without finishing: stopped or replaced by a newer message",
-  failed: "out of attempts: it crashed or failed on its last one too",
+  failed: "out of attempts: its last start crashed or failed before it could post an outcome",
 };
 
 const STATE_TONE: Readonly<Record<LiveState, Tone>> = {
