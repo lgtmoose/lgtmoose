@@ -6,6 +6,7 @@ import {
   readSettingOverrides,
   resolveTenantForInstallation,
 } from "@lgtmoose/db";
+import { withPrintableErrors } from "@lgtmoose/db/errors";
 import { drizzleLearningStore } from "@lgtmoose/learnings";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { z } from "zod";
@@ -175,7 +176,7 @@ export async function syncLearningsMultiTenant<TInstallation extends { id: numbe
   return total;
 }
 
-export async function handler(): Promise<LearningsSyncCounts> {
+async function handle(): Promise<LearningsSyncCounts> {
   const parts = await syncDeps();
   const runtimeFile = readRuntimeFile(process.env, RUNTIME_READS.learningsSync);
   if (!parts.multiTenant) {
@@ -222,3 +223,5 @@ export async function handler(): Promise<LearningsSyncCounts> {
     log,
   });
 }
+
+export const handler = withPrintableErrors(handle);

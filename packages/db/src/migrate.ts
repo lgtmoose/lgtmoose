@@ -2,6 +2,7 @@ import { fileURLToPath } from "node:url";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
+import { printableError } from "./errors.js";
 
 /**
  * The migrations folder inside this package, for callers that run from the source tree (tests,
@@ -33,6 +34,9 @@ export async function runMigrations(options: MigrateOptions): Promise<void> {
   await client.connect();
   try {
     await migrate(drizzle(client), { migrationsFolder });
+  } catch (error) {
+    // The migrate Lambda's runtime prints it whole.
+    throw printableError(error);
   } finally {
     await client.end();
   }

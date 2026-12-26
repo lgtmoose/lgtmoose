@@ -2,6 +2,7 @@ import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { SFNClient } from "@aws-sdk/client-sfn";
 import { SendMessageCommand, SQSClient } from "@aws-sdk/client-sqs";
 import { readSettingOverrides, resolveTenantForInstallation } from "@lgtmoose/db";
+import { withPrintableErrors } from "@lgtmoose/db/errors";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { databasePool } from "./database.js";
 import {
@@ -101,7 +102,7 @@ function dispatchDeps(): Promise<{ db: ReturnType<typeof drizzle>; deps: Dispatc
   return deps;
 }
 
-export async function handler(event: {
+async function handle(event: {
   Records: QueueRecord[];
 }): Promise<{ batchItemFailures: { itemIdentifier: string }[] }> {
   const { db, deps: ready } = await dispatchDeps();
@@ -115,3 +116,5 @@ export async function handler(event: {
     event.Records,
   );
 }
+
+export const handler = withPrintableErrors(handle);

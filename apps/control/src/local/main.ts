@@ -24,6 +24,7 @@ import {
   readSettingOverrides,
   runExclusive,
 } from "@lgtmoose/db";
+import { printUncaughtErrors, withoutQueryParams } from "@lgtmoose/db/errors";
 import { MIGRATIONS_FOLDER, runMigrations } from "@lgtmoose/db/migrate";
 import { reconcileCredentials } from "../access-gate.js";
 import { composeAuthorCredentials } from "../author-credentials.js";
@@ -619,7 +620,10 @@ async function main(): Promise<void> {
   await pool.end();
 }
 
+printUncaughtErrors();
 main().catch((error: unknown) => {
-  process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+  process.stderr.write(
+    `${withoutQueryParams(error instanceof Error ? error.message : String(error))}\n`,
+  );
   process.exitCode = 1;
 });

@@ -14,6 +14,7 @@ import {
   PERSONAL_PROVIDERS_ENV,
   readChainConfig,
 } from "@lgtmoose/config";
+import { withPrintableErrors } from "@lgtmoose/db/errors";
 import { reconcileCredentials } from "./access-gate.js";
 import { awsAuthorCredentials } from "./author-credentials.js";
 import { BOOTSTRAP_DEFAULTS } from "./bootstrap.js";
@@ -534,7 +535,7 @@ export async function reconcileMultiTenant(deps: {
 /** The last invocation that failed on invalid settings once its work was done. */
 let failedInvocation: { requestId: string; error: Error } | undefined;
 
-export async function handler(
+async function handle(
   _event?: unknown,
   context?: { awsRequestId: string },
 ): Promise<ReconcileCounts> {
@@ -641,3 +642,5 @@ export async function handler(
   process.stdout.write(`${metricsLine(total, new Date())}\n`);
   return total;
 }
+
+export const handler = withPrintableErrors(handle);

@@ -29,6 +29,15 @@ describe("causeOf", () => {
     expect(text).toContain("host refused the certificate");
   });
 
+  it("leaves out a failed query's parameters, also in the underlying error (NIC-2504)", () => {
+    const query = new Error("Failed query: insert into t values($1)\nparams: FAKE\nparams: VALUE", {
+      cause: new Error("connection terminated"),
+    });
+    expect(causeOf(query)).toBe("connection terminated\nFailed query: insert into t values($1)");
+    const wrapped = causeOf(new Error("the output couldn't be read", { cause: query }));
+    expect(wrapped).toBe("Failed query: insert into t values($1)\nthe output couldn't be read");
+  });
+
   it("redacts a private key in the underlying error", () => {
     const error = new Error("Failed query: select 1");
     error.cause = new Error(

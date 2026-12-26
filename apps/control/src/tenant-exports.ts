@@ -16,6 +16,7 @@ import {
   type TenantExportRow,
   type TenantPlan,
 } from "@lgtmoose/db";
+import { withoutQueryParams } from "@lgtmoose/db/errors";
 import { z } from "zod";
 import type { Db } from "./database.js";
 import { json, type DashboardResponse } from "./dashboard-http.js";
@@ -112,7 +113,9 @@ export function drizzleTenantExportService(input: {
         expiresAt,
       });
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Export build failed.";
+      const message = withoutQueryParams(
+        error instanceof Error ? error.message : "Export build failed.",
+      );
       input.log?.("tenant export failed", {
         tenantId,
         exportId,
