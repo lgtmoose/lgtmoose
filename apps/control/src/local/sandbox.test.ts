@@ -544,11 +544,12 @@ describe("when the database fails while a batch takes a slot (NIC-2502)", () => 
     const secret = { value: auth === "chatgpt-login" ? signIn("old") : "sk-key-0123456789" };
     const version = () => `v-${secret.value.length}-${secret.value.includes('"old"')}`;
     const written: string[] = [];
-    const provider: SandboxProvider = {
-      ...codex,
+    const provider = {
       id: "p",
+      harness: "codex" as const,
       auth,
-      credential: { secretId: "p-secret", limit },
+      model: "default",
+      fastModel: "default",
     };
     // While the container runs: the leases held, and the credential the secret holds.
     const during: { leases: string[]; versions: unknown[]; secret: string }[] = [];
@@ -566,7 +567,6 @@ describe("when the database fails while a batch takes a slot (NIC-2502)", () => 
     });
     const logs: { message: string; fields: Record<string, unknown> }[] = [];
     const sleeps: number[] = [];
-    const { credential: _, ...personalProvider } = provider;
     const runner = dockerBatchRunner({
       docker: fake.docker,
       store,
@@ -613,8 +613,8 @@ describe("when the database fails while a batch takes a slot (NIC-2502)", () => 
           seal: sealWithFreshKey,
         },
       },
-      providers: person ? [] : [provider],
-      personal: { providers: [personalProvider], leaseWaitMs: 0 },
+      providers: person ? [] : [{ ...provider, credential: { secretId: "p-secret", limit } }],
+      personal: { providers: [provider], leaseWaitMs: 0 },
       image: "lgtmoose-sandbox:test",
       network: "lgtmoose-sandbox",
       runnerId: "runner-test",
@@ -673,6 +673,25 @@ describe("when the database fails while a batch takes a slot (NIC-2502)", () => 
         expect(t.during.map((at) => at.leases)).toEqual([[t.slot(0)]]);
         expect(t.sleeps).toEqual([10_000]);
         expect(leasesIn(t.store)).toEqual([]);
+      });
+
+      it("leaves the slot to another batch that took it before the write is repeated", async () => {
+        let creates = 0;
+        const t: Awaited<ReturnType<typeof taking>> = await taking({
+          person,
+          fault: (call, key) => {
+            if (call !== "createText" || key !== t.slot(0)) return undefined;
+            creates += 1;
+            if (creates === 1) return "lost";
+            t.store.objects.set(key, { body: Buffer.from(heldLease()), etag: "theirs" });
+            return undefined;
+          },
+        });
+        await t.run();
+        expect(creates).toBe(2);
+        expect(t.during.map((at) => at.leases)).toEqual([[t.slot(0), t.slot(1)]]);
+        expect(leasesIn(t.store)).toEqual([t.slot(0)]);
+        expect(t.store.objects.get(t.slot(0))?.etag).toBe("theirs");
       });
 
       for (const what of ["lost", "refused"] as const) {
@@ -781,6 +800,29 @@ describe("when the database fails while a batch takes a slot (NIC-2502)", () => 
       "sk-key-0123456789",
     );
     expect(leasesIn(t.store)).toEqual([]);
+  });
+
+  it("gives the slot back when that fails once, and never deletes a newer lease", async () => {
+    for (const newer of [false, true]) {
+      let deletes = 0;
+      const t: Awaited<ReturnType<typeof taking>> = await taking({
+        person: true,
+        // The handoff can't be written, so the take gives its slot back.
+        fault: (call, key) => {
+          if (call === "putText") return "refused";
+          if (call !== "deleteIfMatch") return undefined;
+          deletes += 1;
+          if (deletes === 1) return newer ? "lost" : "refused";
+          if (newer) t.store.objects.set(key, { body: Buffer.from(heldLease()), etag: "theirs" });
+          return undefined;
+        },
+      });
+      await t.run();
+      expect(deletes).toBe(2);
+      expect(t.fake.created).toEqual([]);
+      expect(t.sleeps).toEqual([10_000, 20_000, 10_000]);
+      expect(leasesIn(t.store)).toEqual(newer ? [t.slot(0)] : []);
+    }
   });
 
   it("tries deleting a stopped batch's handoff once: it may be a newer one by then", async () => {
