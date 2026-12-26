@@ -1,5 +1,6 @@
 import {
   DEFAULT_TIER_PRICES,
+  FIRST_REVIEW_BATCH_TOKENS,
   LEGACY_PERSONAL_PROVIDER_ID,
   applyRuntimeSettingsTo,
   budgetsSchema,
@@ -41,8 +42,8 @@ import type { RunManifest } from "./prepare.js";
  * reported, and raises an alert as a monthly cap passes 50%, 80% and 100%.
  *
  * Caps are checked before any model call, never during one: a batch already running finishes.
- * Costs are estimates (see `estimateCost`), so a run can end a little past a cap, by at most the
- * difference between its estimate and what it used.
+ * Costs are estimates (see `batchEstimate`), so a run can end past a cap, by the difference
+ * between its estimate and what it used.
  *
  * The ledger is locked and read per tenant. The deployment's monthly cap also counts what the
  * other tenants spent (`otherTenantsUsd`), read just before the lock, so runs of different
@@ -174,8 +175,9 @@ export interface SpendStore {
   ): Promise<{ reserved: boolean; repoMonthUsd: number }>;
   /**
    * Settles the run at `costUsd`, what the caps count. `review` is its review batches' share,
-   * which the average a review batch is estimated at is taken from (NIC-1672). `ownKeyUsd` is the
-   * part of `costUsd` on the tenant's own key, which the deployment's cap leaves out (NIC-2447).
+   * which the average a review batch is estimated at is taken from (NIC-1672); without it, the run
+   * isn't in the average. `ownKeyUsd` is the part of `costUsd` on the tenant's own key, which the
+   * deployment's cap leaves out (NIC-2447).
    */
   settle(
     runId: string,
@@ -331,17 +333,17 @@ export interface SpendPlan {
 
 /**
  * A batch's estimated cost before it runs: a review batch at the deployment's average review
- * batch, once it has one; any other batch at the default tokens. The average is over review
- * batches only (NIC-1672), so it says nothing about the small fast-tier ones (judge, explain,
- * ticket, plan, walkthrough) or the verifier.
+ * batch, or `FIRST_REVIEW_BATCH_TOKENS` before it has one; any other batch at the default tokens.
+ * The average is over review batches only (NIC-1672), so it says nothing about the small fast-tier
+ * ones (judge, explain, ticket, plan, walkthrough) or the verifier.
  */
 export function batchEstimate(
   batch: Pick<PlannedBatch, "kind" | "tier">,
   prices: Readonly<Record<Tier, TierPrice>>,
   averageBatchUsd: number | undefined,
 ): number {
-  if (batch.kind === "review" && averageBatchUsd !== undefined) return averageBatchUsd;
-  return estimateCost(undefined, prices[batch.tier]);
+  if (batch.kind !== "review") return estimateCost(undefined, prices[batch.tier]);
+  return averageBatchUsd ?? estimateCost(FIRST_REVIEW_BATCH_TOKENS, prices[batch.tier]);
 }
 
 const DAY_MS = 24 * 3600 * 1000;
@@ -769,7 +771,21 @@ export async function runCost(
   spend: SpendPrices,
   missingUsd?: number,
 ): Promise<RunCost> {
-  const costs = await Promise.all(
+  return sumCosts(await batchCosts(store, runId, batches, spend, missingUsd));
+}
+
+/**
+ * `runCost` for each batch. `measured`: the batch's output reported tokens or a cost, so its cost
+ * is what it used, not what's assumed for one that reported nothing.
+ */
+async function batchCosts(
+  store: Pick<ArtifactStore, "getText">,
+  runId: string,
+  batches: readonly DispatchedBatch[],
+  spend: SpendPrices,
+  missingUsd: number | undefined,
+): Promise<(RunCost & { measured: boolean })[]> {
+  return Promise.all(
     batches.map(async (batch) => {
       const tier = tierOf(batch.tier);
       const paid = (costUsd: number, ownKey: true | undefined): RunCost => ({
@@ -784,18 +800,19 @@ export async function runCost(
         output === undefined && missingUsd !== undefined
           ? missingUsd
           : estimateCost(output?.usage, tierPrices(spend, batch.providerId)[tier]);
-      return sumCosts([paid(outputUsd, batch.ownKey), ...replaced]);
+      const measured = Object.values(output?.usage ?? {}).some((value) => (value ?? 0) > 0);
+      return { ...sumCosts([paid(outputUsd, batch.ownKey), ...replaced]), measured };
     }),
   );
-  return sumCosts(costs);
 }
 
 /**
  * What a run settles at: the whole cost, and its review batches' share apart (NIC-1672). A review
- * batch's estimate is averaged from the share, so the cheap fast-tier batches don't pull it down;
- * the caps count the whole, and the deployment's monthly cap the whole less `ownKeyUsd`
- * (NIC-2447). `batches` leave out the ones a PR author's own credentials paid for, so a run on
- * those adds nothing to any of them.
+ * batch's estimate is averaged from the share, so the cheap fast-tier batches don't pull it down.
+ * Nor does a review batch that reported no usage, such as one that failed at once (NIC-2593): it's
+ * in the whole at what `runCost` assumes, not in the share. The caps count the whole, and the
+ * deployment's monthly cap the whole less `ownKeyUsd` (NIC-2447). `batches` leave out the ones a PR
+ * author's own credentials paid for, so a run on those adds nothing to any of them.
  */
 export async function settledCost(
   store: Pick<ArtifactStore, "getText">,
@@ -808,12 +825,13 @@ export async function settledCost(
   const reviewed = batches.filter((batch) => reviewIndices.has(batch.index));
   const others = batches.filter((batch) => !reviewIndices.has(batch.index));
   const [review, other] = await Promise.all([
-    runCost(store, runId, reviewed, spend, missingUsd),
-    runCost(store, runId, others, spend, missingUsd),
+    batchCosts(store, runId, reviewed, spend, missingUsd),
+    batchCosts(store, runId, others, spend, missingUsd),
   ]);
+  const measured = review.filter((batch) => batch.measured);
   return {
-    ...sumCosts([review, other]),
-    review: { costUsd: review.costUsd, batches: reviewed.length },
+    ...sumCosts([...review, ...other]),
+    review: { costUsd: sumCosts(measured).costUsd, batches: measured.length },
   };
 }
 
@@ -1323,10 +1341,9 @@ export async function settleStaleSpend(
             perBatch,
           );
           ({ costUsd, ownKeyUsd } = cost);
-          // With every batch on a person's plan, no review batch counts either.
+          // With every batch on a person's plan, no review batch counts either. When nothing says
+          // which are the review's, the run has no share, so it isn't in the average.
           if (reviews !== undefined || ours.length === 0) review = cost.review;
-          // Nothing says which are the review's: all count for the average, but not these.
-          else if (neverStarted > 0) review = { costUsd, batches: ours.length };
         }
         const age = run.reservedAt === undefined ? Infinity : now.getTime() - +run.reservedAt;
         if (readFailed && age < UNREAD_WAIT_MS) {

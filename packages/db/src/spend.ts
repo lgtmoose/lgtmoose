@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, inArray, lt, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNotNull, lt, ne, sql } from "drizzle-orm";
 import { DEFAULT_TENANT_ID, reviewRuns, spendLedger, tenants, type SettleFacts } from "./schema.js";
 import { assertTenantId, withTenant } from "./tenant.js";
 import type { Database } from "./usage.js";
@@ -70,8 +70,8 @@ export interface SpendSnapshot {
   /** The part of `monthUsd` that ran on the tenant's own key: the deployment didn't pay for it. */
   monthOwnKeyUsd?: number;
   /**
-   * The deployment's average settled cost per review batch over 30 days, once it has enough. A
-   * row settled without its review batches' cost (`SettledReview`) counts all its batches.
+   * The deployment's average settled cost per review batch over 30 days, once it has enough. Only
+   * rows settled with their review batches' cost (`SettledReview`) are in it.
    */
   averageBatchUsd: number | undefined;
 }
@@ -98,7 +98,7 @@ export interface SpendReservation {
   settleFacts?: SettleFacts;
 }
 
-/** What a run's review batches cost, apart from its other batches (NIC-1672). */
+/** What a run's review batches that reported usage cost, and how many did (NIC-1672, NIC-2593). */
 export interface SettledReview {
   costUsd: number;
   batches: number;
@@ -214,12 +214,13 @@ async function snapshotOf(
         exceptRunId === undefined ? undefined : ne(spendLedger.runId, exceptRunId),
       ),
     );
-  // A row settled with its review batches' cost counts only those (NIC-1672), so cheap fast-tier
-  // batches don't pull a review batch's estimate down; one settled without them counts whole.
+  // Only rows settled with their review batches' cost (NIC-1672). One without it doesn't say what
+  // a review batch costs (NIC-2593): it's a bootstrap, its batches may be cheap fast-tier ones, or
+  // it's from before the share was kept, at $0 for all its batches when the author's plan paid.
   const [history] = await db
     .select({
-      cost: sql<string>`coalesce(sum(coalesce(${spendLedger.reviewCostUsd}, ${spendLedger.costUsd})), 0)`,
-      batches: sql<number>`coalesce(sum(coalesce(${spendLedger.reviewBatches}, ${spendLedger.batches})), 0)`,
+      cost: sql<string>`coalesce(sum(${spendLedger.reviewCostUsd}), 0)`,
+      batches: sql<number>`coalesce(sum(${spendLedger.reviewBatches}), 0)`,
     })
     .from(spendLedger)
     .where(
@@ -227,6 +228,7 @@ async function snapshotOf(
         eq(spendLedger.tenantId, tenantId),
         eq(spendLedger.kind, MODEL),
         eq(spendLedger.settled, true),
+        isNotNull(spendLedger.reviewBatches),
         gt(spendLedger.createdAt, new Date(now.getTime() - HISTORY_MS)),
       ),
     );
@@ -512,7 +514,7 @@ export function postgresSpend(db: Database, tenantId: string = DEFAULT_TENANT_ID
      * Settles a run at what its batches reported, or a verify run at its runner task's time.
      * Repeating it (a retried post) writes the same cost again. Returns the run's reserved estimate and its row, or undefined without one.
      * `review` is what its review batches cost, for the average (NIC-1672); `costUsd` stays the
-     * total the caps count. Without it the row keeps none, and averages over all its batches.
+     * total the caps count. Without it the row keeps none, and isn't in the average.
      * `ownKeyUsd` is the part of `costUsd` that ran on the tenant's own key (NIC-2447): only the
      * deployment's monthly cap leaves it out. Without it, the deployment paid for all of it.
      */

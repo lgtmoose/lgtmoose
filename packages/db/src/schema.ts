@@ -1177,11 +1177,11 @@ export const spendLedger = pgTable(
     /** Batches dispatched. */
     batches: integer("batches").notNull(),
     /**
-     * The settled cost of the run's review batches alone, and how many there were (NIC-1672): the
-     * average a review batch is estimated at is taken from these, so cheap fast-tier batches
-     * don't pull it down. `cost_usd` stays the run's total, which the caps count. Null on a row
-     * settled without them (before NIC-1672, by the reconciler with nothing that says which they
-     * were, or by a bootstrap), which averages over all its batches.
+     * The settled cost of the run's review batches that reported usage, and how many did
+     * (NIC-1672, NIC-2593): the average a review batch is estimated at is taken from these alone.
+     * `cost_usd` stays the run's total, which the caps count. Null on a row settled without them
+     * (before NIC-1672, by the reconciler with nothing that says which they were, or by a
+     * bootstrap), which isn't in the average.
      */
     reviewCostUsd: numeric("review_cost_usd", { precision: 12, scale: 4 }),
     reviewBatches: integer("review_batches"),

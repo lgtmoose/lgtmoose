@@ -33,10 +33,18 @@ export const DEFAULT_TIER_PRICES: Readonly<Record<Tier, TierPrice>> = {
 };
 
 /**
- * Tokens assumed for a batch that reported no usage, and for estimating a batch before it runs
- * while the deployment has too little history of its own (`MIN_HISTORY_BATCHES`).
+ * Tokens assumed for a batch that reported no usage, and for estimating any batch but a review's
+ * before it runs.
  */
 export const DEFAULT_BATCH_TOKENS = { input: 60_000, output: 6_000 } as const;
+
+/**
+ * Tokens a review batch is estimated at before it runs, while the deployment has too little
+ * history of its own (`MIN_HISTORY_BATCHES`): $0.60 at Sonnet's price, the most a measured one
+ * cost in docs/costs.md. Only an estimate: a batch that reported no usage is still settled at
+ * `DEFAULT_BATCH_TOKENS`.
+ */
+export const FIRST_REVIEW_BATCH_TOKENS = { inputTokens: 100_000, outputTokens: 20_000 } as const;
 
 /**
  * The most a repository's verify runs (NIC-1381) may spend on runner compute per UTC calendar

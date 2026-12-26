@@ -35,8 +35,8 @@ useRepository();
 const client = new PGlite({ extensions: { vector } });
 const db = drizzle(client) as unknown as Database;
 const ledger = postgresSpend(db);
-/** A standard-tier review batch, at the default tokens: 60k in and 6k out. */
-const BATCH = 0.27;
+/** A standard-tier review batch with no history: 100k tokens in and 20k out. */
+const BATCH = 0.6;
 
 /** The PR's heads: `small` makes one review batch, `big` three. */
 let small: string;
@@ -111,11 +111,11 @@ describe("a prepare step retried after it reserved (NIC-2475)", () => {
 
   it.each([
     ["runs a day", { perPullRequest: { runsPerDay: 1 } }],
-    ["cost a day", { perPullRequest: { costPerDayUsd: 1 } }],
-    ["cost a month for the repository", { perRepoMonthlyUsd: 1 }],
-    ["cost a month", { monthlyUsd: 1 }],
+    ["cost a day", { perPullRequest: { costPerDayUsd: 2 } }],
+    ["cost a month for the repository", { perRepoMonthlyUsd: 2 }],
+    ["cost a month", { monthlyUsd: 2 }],
   ])("doesn't count its first try against the cap on %s", async (_, budgets) => {
-    // Room for one try's three batches ($0.81), not for two tries'.
+    // Room for one try's three batches ($1.80), not for two tries'.
     const h = setup(budgets);
     await failedTry(h, big);
     const retried = await run(h, big);
@@ -125,7 +125,7 @@ describe("a prepare step retried after it reserved (NIC-2475)", () => {
   });
 
   it("still counts other runs against the cap", async () => {
-    const h = setup({ monthlyUsd: 1 });
+    const h = setup({ monthlyUsd: 2 });
     await failedTry(h, big);
     const other = "7d1f0c3e-1a2b-4c5d-8e9f-0a1b2c3d4e5f";
     await ledger.reserve(other, { repo: "acme/shop", prNumber: 8 }, new Date(), () => ({
@@ -133,7 +133,7 @@ describe("a prepare step retried after it reserved (NIC-2475)", () => {
       batches: 1,
     }));
     expect((await run(h, big)).batches).toHaveLength(2);
-    expect(await row()).toMatchObject({ costUsd: 0.54, indices: [0, 1] });
+    expect(await row()).toMatchObject({ costUsd: 1.2, indices: [0, 1] });
   });
 
   it("leaves nothing reserved when the retry ends with nothing to run", async () => {
@@ -245,7 +245,7 @@ describe("a try that overlaps its retry (NIC-2475)", () => {
     await run(h, big);
     late.go();
     await late.done;
-    expect(await row()).toMatchObject({ costUsd: 0.81, indices: [0, 1, 2] });
+    expect(await row()).toMatchObject({ costUsd: 1.8, indices: [0, 1, 2] });
   });
 
   it("can't drop the reservation once the retry has finished", async () => {
@@ -267,14 +267,14 @@ describe("a try that overlaps its retry (NIC-2475)", () => {
   });
 
   it("keeps two tries and another run under a cap together", async () => {
-    const h = setup({ monthlyUsd: 1 });
+    const h = setup({ monthlyUsd: 2 });
     const tries = await Promise.all([held(h, big, "upload"), held(h, big, "upload")]);
     const other = await ledger.reserve(
       "7d1f0c3e-1a2b-4c5d-8e9f-0a1b2c3d4e5f",
       { repo: "acme/shop", prNumber: 8 },
       new Date(),
       (snapshot) => {
-        expect(snapshot.monthUsd).toBeCloseTo(0.81);
+        expect(snapshot.monthUsd).toBeCloseTo(1.8);
         return undefined;
       },
     );
