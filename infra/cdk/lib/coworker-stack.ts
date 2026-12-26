@@ -86,8 +86,11 @@ const COWORKER_METRICS = {
   replySeconds: "ReplySeconds",
   turnSeconds: "TurnSeconds",
   oldestQueuedSeconds: "OldestQueuedSeconds",
+  failedTurns: "FailedTurns",
   spendAlertPercent: "SpendAlertPercent",
 } as const;
+/** How many turns may fail in an hour before it alarms: one or two may be a passing hiccup. */
+const FAILED_TURNS_ALLOWED = 2;
 /**
  * The spend alert percent that pages (`SPEND_ALERT_PERCENTS` in apps/coworker/src/model/spend.ts):
  * the last alert before the monthly cap, where the coworker refuses new questions.
@@ -820,7 +823,7 @@ export class CoworkerStack extends Stack {
    * length come from the worker's own metrics (NIC-1669), since one worker run can answer several
    * turns. Each alarms on the 90th percentile of answered turns in three 5-minute periods in a row;
    * with only a few turns in a period, that is close to the slowest one. The worker's metrics also
-   * page on turns waiting in Postgres and on spend near the monthly cap.
+   * page on turns waiting in Postgres, on turns that failed and on spend near the monthly cap.
    */
   private addAlarms(parts: {
     functions: Record<string, IFunction>;
@@ -901,6 +904,20 @@ export class CoworkerStack extends Stack {
       threshold: parts.maxSeconds + REPLY_TIME_MARGIN_SECONDS,
       comparisonOperator: ComparisonOperator.GREATER_THAN_THRESHOLD,
       evaluationPeriods: 3,
+      treatMissingData: TreatMissingData.NOT_BREACHING,
+    });
+    // A turn that failed told its asker so and ended, so it raises no function error and leaves
+    // nothing in the dead-letter queue (NIC-2513). An hour, so that a quiet workspace's failures
+    // still add up.
+    new Alarm(this, "FailedTurnsAlarm", {
+      alarmDescription: `More than ${String(FAILED_TURNS_ALLOWED)} of the coworker's turns failed within an hour, so their askers got no answer. The turn worker's log says why, in lines that start with "coworker: a turn failed", "coworker: the model call failed" or "coworker: a turn stopped".`,
+      metric: workerMetric(COWORKER_METRICS.failedTurns).with({
+        statistic: "Sum",
+        period: Duration.hours(1),
+      }),
+      threshold: FAILED_TURNS_ALLOWED,
+      comparisonOperator: ComparisonOperator.GREATER_THAN_THRESHOLD,
+      evaluationPeriods: 1,
       treatMissingData: TreatMissingData.NOT_BREACHING,
     });
     // The worker writes the highest percent of the monthly cap a turn's spend passed, when a turn

@@ -6,7 +6,7 @@ import { LeaseGivenUp, type TurnResult } from "./run.js";
 export interface TurnLeases {
   schedule(): Promise<{ readonly started: readonly StartedTurn[] }>;
   heartbeat(turn: TurnStart): Promise<Heartbeat>;
-  finish(turn: TurnStart): Promise<boolean>;
+  finish(turn: StartedTurn): Promise<boolean>;
   /** `told` when the thread already says that the turn stopped. */
   fail(turn: TurnStart, told: boolean): Promise<boolean>;
 }

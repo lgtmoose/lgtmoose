@@ -1,6 +1,7 @@
 export {
   composeWorker,
   WAITING_TEXT,
+  countsAsFailed,
   countsAsReply,
   pauseRefusedRoutine,
   workerNames,

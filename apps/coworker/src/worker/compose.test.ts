@@ -6,6 +6,7 @@ import type { SlackCall } from "../chat/slack/index.js";
 import { CHANNEL_SHARED_REASON, CREATOR_REFUSED_REASON } from "../routines/index.js";
 import {
   composeWorker,
+  countsAsFailed,
   countsAsReply,
   pauseRefusedRoutine,
   workerUsers,
@@ -147,6 +148,29 @@ describe("countsAsReply (NIC-1669)", () => {
     expect(countsAsReply({ kind: "paused" })).toBe(false);
     expect(countsAsReply({ kind: "over-budget" })).toBe(false);
     expect(countsAsReply({ kind: "failed", stage: "deliver" })).toBe(false);
+  });
+});
+
+describe("countsAsFailed (NIC-2513)", () => {
+  const answered = (status: string) =>
+    countsAsFailed({
+      kind: "answered",
+      status: { kind: status },
+      delivery: "thread",
+    } as Parameters<typeof countsAsFailed>[0]);
+
+  it("counts a failed model call, and a failure around it", () => {
+    expect(answered("failed")).toBe(true);
+    expect(countsAsFailed({ kind: "failed", stage: "admission" })).toBe(true);
+  });
+
+  it("doesn't count answers, refusals, interruptions or a try that gave up", () => {
+    for (const status of ["done", "capped", "refused", "interrupted"]) {
+      expect(answered(status)).toBe(false);
+    }
+    expect(countsAsFailed({ kind: "paused" })).toBe(false);
+    expect(countsAsFailed({ kind: "over-budget" })).toBe(false);
+    expect(countsAsFailed({ kind: "gave-up", told: true })).toBe(false);
   });
 });
 
