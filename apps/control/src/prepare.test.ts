@@ -341,6 +341,8 @@ function harness(setup: Setup = {}) {
     {},
     {
       get: (_target, name) => async () => {
+        // Drops what an earlier try reserved: here, nothing.
+        if (name === "release") return;
         spendCalls.push(String(name));
         throw new Error("no spend in this test");
       },
@@ -1701,6 +1703,7 @@ describe("pre-call tenant daily & monthly review budgets (NIC-1552)", () => {
           snapshot: snap,
           decision: decide(snap),
         }),
+        release: async () => undefined,
         recordFacts: async () => undefined,
         reserveVerify: async () => ({ reserved: false, repoMonthUsd: 0 }),
         settle: async () => undefined,
@@ -1801,6 +1804,7 @@ describe("pre-call tenant daily & monthly review budgets (NIC-1552)", () => {
           snapshot: snap,
           decision: decide(snap),
         }),
+        release: async () => undefined,
         recordFacts: async () => undefined,
         reserveVerify: async () => ({ reserved: false, repoMonthUsd: 0 }),
         settle: async () => undefined,
@@ -1844,6 +1848,7 @@ describe("pre-call tenant daily & monthly review budgets (NIC-1552)", () => {
           snapshot: zeroSnap,
           decision: decide(zeroSnap),
         }),
+        release: async () => undefined,
         recordFacts: async () => undefined,
         reserveVerify: async () => ({ reserved: false, repoMonthUsd: 0 }),
         settle: async () => undefined,
@@ -1896,6 +1901,7 @@ describe("a tenant's monthly cap per repository (NIC-2420)", () => {
     };
     const store: Partial<SpendStore> = {
       snapshot: async () => snapshot,
+      release: async () => undefined,
       recordFacts: async () => undefined,
       reserve: async (_runId, _target, _now, decide) => {
         const decision = decide(snapshot);

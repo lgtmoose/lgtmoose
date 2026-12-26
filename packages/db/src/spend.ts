@@ -14,6 +14,12 @@ import type { Database } from "./usage.js";
  * gets to post, such as one a newer push stopped. The post step settles a run; the reconciler
  * settles those post never reached (`unsettled`), at what their batches reported.
  *
+ * A prepare step that failed after it reserved is retried, and may plan other batches: the retry
+ * replaces its run's reservation (NIC-2475), and its caps never count the earlier one. That's
+ * safe only while no try of the run has finished, since batches start only after one has. So each
+ * try's last write (`recordFacts`) sets `settle_facts`, to a JSON null when it has no facts, and a
+ * row where it's SQL null (`replaceable`) belongs to a run that has started nothing.
+ *
  * The lock is one tenant's, and so is every total but `otherTenantsMonthUsd`, which the
  * deployment's monthly cap adds to the tenant's own (NIC-2435). It's read before the lock is
  * taken, so runs of different tenants prepared at the same moment don't see each other's
@@ -112,6 +118,15 @@ const batchKeys = (batches: readonly DispatchedBatchRow[]) =>
     .sort()
     .join();
 
+/**
+ * A row no try of its run's prepare step has finished on, so none of its batches has started: a
+ * retry may replace or drop it. False once it's settled, or `recordFacts` or the verifier wrote.
+ */
+const replaceable = sql<boolean>`(not ${spendLedger.settled} and ${spendLedger.settleFacts} is null)`;
+
+/** `settle_facts` of a finished prepare step with no facts. Reads as null, but isn't SQL null. */
+const NO_FACTS = sql`'null'::jsonb`;
+
 const money = (value: unknown) => Number(value ?? 0);
 
 /**
@@ -125,6 +140,8 @@ async function snapshotOf(
   tenantId: string,
   target: SpendTarget,
   now: Date,
+  /** A run whose own row isn't counted: the one being prepared, whose row an earlier try made. */
+  exceptRunId?: string,
 ): Promise<SpendSnapshot> {
   const repo = target.repo.toLowerCase();
   const { month, day } = spendPeriod(now);
@@ -143,6 +160,7 @@ async function snapshotOf(
         eq(spendLedger.tenantId, tenantId),
         eq(spendLedger.month, month),
         eq(spendLedger.kind, MODEL),
+        exceptRunId === undefined ? undefined : ne(spendLedger.runId, exceptRunId),
       ),
     );
   // A row settled with its review batches' cost counts only those (NIC-1672), so cheap fast-tier
@@ -177,13 +195,18 @@ export function postgresSpend(db: Database, tenantId: string = DEFAULT_TENANT_ID
   assertTenantId(tenantId);
   const lockKey = `${LOCK_KEY}:${tenantId}`;
   return {
-    /** What's spent now, without reserving: for a check before the clone. */
-    snapshot: (target: SpendTarget, now: Date) =>
-      withTenant(db, tenantId, (tx) => snapshotOf(tx, tenantId, target, now)),
+    /**
+     * What's spent now, without reserving: for a check before the clone. Leaves out what an
+     * earlier try of `runId`, the run being prepared, reserved.
+     */
+    snapshot: (target: SpendTarget, now: Date, runId?: string) =>
+      withTenant(db, tenantId, (tx) => snapshotOf(tx, tenantId, target, now, runId)),
     /**
      * Reads what's spent and, if `decide` returns a reservation, records it for `runId`, all
      * under the spend lock: another run's reservation is either seen or waits for this one.
-     * Returns the snapshot `decide` saw. A second reservation for the same run is a no-op.
+     * Returns the snapshot `decide` saw, which leaves out the run's own row. A second reservation
+     * for the same run replaces the first while the row is `replaceable` (NIC-2475), or drops it
+     * when it has no batch. Otherwise, or when both are the same, the row stays as it is.
      */
     async reserve<T extends SpendReservation | undefined>(
       runId: string,
@@ -193,54 +216,98 @@ export function postgresSpend(db: Database, tenantId: string = DEFAULT_TENANT_ID
     ): Promise<{ snapshot: SpendSnapshot; decision: T }> {
       return withTenant(db, tenantId, async (tx) => {
         await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`);
-        const snapshot = await snapshotOf(tx, tenantId, target, now);
+        const snapshot = await snapshotOf(tx, tenantId, target, now, runId);
         const decision = decide(snapshot);
-        if (decision !== undefined && decision.batches > 0) {
-          const { month, day } = spendPeriod(now);
+        const mine = and(eq(spendLedger.tenantId, tenantId), eq(spendLedger.runId, runId));
+        const [earlier] = await tx
+          .select({
+            costUsd: spendLedger.costUsd,
+            batches: spendLedger.batches,
+            dispatched: spendLedger.dispatched,
+            replaceable,
+          })
+          .from(spendLedger)
+          .where(mine)
+          .for("update");
+        if (earlier?.replaceable === false) return { snapshot, decision };
+        if (decision === undefined || decision.batches <= 0) {
+          if (earlier !== undefined) await tx.delete(spendLedger).where(mine);
+          return { snapshot, decision };
+        }
+        const { month, day } = spendPeriod(now);
+        const values = {
+          repo: target.repo.toLowerCase(),
+          prNumber: target.prNumber,
+          month,
+          day,
+          costUsd: decision.costUsd.toFixed(4),
+          batches: decision.batches,
+          dispatched: [...(decision.dispatched ?? [])],
+        };
+        if (earlier === undefined) {
           await tx
             .insert(spendLedger)
-            .values({
-              tenantId,
-              runId,
-              repo: target.repo.toLowerCase(),
-              prNumber: target.prNumber,
-              month,
-              day,
-              costUsd: decision.costUsd.toFixed(4),
-              batches: decision.batches,
-              dispatched: [...(decision.dispatched ?? [])],
-            })
+            .values({ tenantId, runId, ...values })
             .onConflictDoNothing({ target: spendLedger.runId });
+        } else if (
+          money(earlier.costUsd) !== money(values.costUsd) ||
+          earlier.batches !== values.batches ||
+          batchKeys(earlier.dispatched) !== batchKeys(values.dispatched)
+        ) {
+          await tx
+            .update(spendLedger)
+            .set({ ...values, createdAt: sql`now()`, updatedAt: sql`now()` })
+            .where(mine);
         }
         return { snapshot, decision };
       });
     },
     /**
+     * Drops what an earlier try of the run reserved (NIC-2475), for a retry that dispatches
+     * nothing. Only while the row is `replaceable`; a run with no row is left without.
+     */
+    async release(runId: string): Promise<void> {
+      await withTenant(db, tenantId, async (tx) => {
+        await tx
+          .delete(spendLedger)
+          .where(
+            and(eq(spendLedger.tenantId, tenantId), eq(spendLedger.runId, runId), replaceable),
+          );
+      });
+    },
+    /**
      * Records what settling the run without post needs (`SettleFacts`, NIC-2472), once prepare has
-     * decided which batches run. A retried prepare replaces the facts, or, when the row reserves
-     * other batches than `dispatched`, clears them: facts never describe another plan's batches.
+     * decided which batches run. A bootstrap has none. It's the step's last write before its
+     * batches may start: from then on, the row isn't `replaceable`. A prepare retried after that
+     * replaces the facts, or, when the row reserves other batches than `dispatched`, clears them:
+     * facts never describe another plan's batches. Before that, a row that isn't this try's own
+     * reservation is an overlapping try's: it throws, so no batch runs that isn't reserved.
      */
     async recordFacts(
       runId: string,
       dispatched: readonly DispatchedBatchRow[],
-      facts: SettleFacts,
+      facts: SettleFacts | undefined,
     ): Promise<void> {
       await withTenant(db, tenantId, async (tx) => {
-        const mine = and(
-          eq(spendLedger.tenantId, tenantId),
-          eq(spendLedger.runId, runId),
-          eq(spendLedger.settled, false),
-        );
+        const mine = and(eq(spendLedger.tenantId, tenantId), eq(spendLedger.runId, runId));
         const [row] = await tx
-          .select({ dispatched: spendLedger.dispatched })
+          .select({
+            dispatched: spendLedger.dispatched,
+            settled: spendLedger.settled,
+            replaceable,
+          })
           .from(spendLedger)
           .where(mine)
           .for("update");
+        if (row?.settled === true) return;
+        const same = batchKeys(row?.dispatched ?? []) === batchKeys(dispatched);
+        if (!same && row?.replaceable !== false) {
+          throw new Error(`Another try of run ${runId} reserved other batches than this one.`);
+        }
         if (row === undefined) return;
-        const same = batchKeys(row.dispatched) === batchKeys(dispatched);
         await tx
           .update(spendLedger)
-          .set({ settleFacts: same ? facts : null, updatedAt: sql`now()` })
+          .set({ settleFacts: (same ? facts : undefined) ?? NO_FACTS, updatedAt: sql`now()` })
           .where(mine);
       });
     },
@@ -312,7 +379,7 @@ export function postgresSpend(db: Database, tenantId: string = DEFAULT_TENANT_ID
             costUsd: added.costUsd.toFixed(4),
             batches: added.batches,
             dispatched,
-            settleFacts: added.settleFacts ?? null,
+            settleFacts: added.settleFacts ?? NO_FACTS,
           });
         } else {
           await tx
@@ -321,8 +388,10 @@ export function postgresSpend(db: Database, tenantId: string = DEFAULT_TENANT_ID
               costUsd: (money(before.costUsd) + added.costUsd).toFixed(4),
               batches: before.batches + added.batches,
               dispatched,
-              settleFacts:
-                before.settleFacts === null ? null : (added.settleFacts ?? before.settleFacts),
+              // Left as it is without either: SQL and JSON null both read as null here.
+              ...(before.settleFacts === null || added.settleFacts === undefined
+                ? {}
+                : { settleFacts: added.settleFacts }),
               updatedAt: sql`now()`,
             })
             .where(and(eq(spendLedger.tenantId, tenantId), eq(spendLedger.runId, runId)));

@@ -104,7 +104,97 @@ describe("postgresSpend", () => {
     expect((await spend.snapshot(target, NOW)).prDayRuns).toBe(0);
     await spend.reserve(runId, target, NOW, () => ({ costUsd: 2, batches: 1 }));
     await spend.reserve(runId, target, NOW, () => ({ costUsd: 5, batches: 1 }));
-    expect(await spend.snapshot(target, NOW)).toMatchObject({ prDayRuns: 1, prDayUsd: 2 });
+    expect(await spend.snapshot(target, NOW)).toMatchObject({ prDayRuns: 1, prDayUsd: 5 });
+  });
+
+  it("replaces a run's reservation only until its prepare step has finished (NIC-2475)", async () => {
+    const target = { repo: "acme/retried", prNumber: 13 };
+    const batches = (count: number) =>
+      Array.from({ length: count }, (_, index) => ({ index, tier: "standard" }));
+    const plan = (count: number) => ({
+      costUsd: count,
+      batches: count,
+      dispatched: batches(count),
+    });
+    const facts = { version: 1 as const, firstShared: 1, review: [0], authorOnly: [], leftOut: [] };
+    const other = await newRun("acme/retried", 13);
+    await spend.reserve(other.runId, target, NOW, () => plan(1));
+    /** Reserves `count` batches. Neither look at what's spent may count the run's own row. */
+    const reserve = async (runId: string, count: number) => {
+      const { snapshot } = await spend.reserve(runId, target, NOW, () => plan(count));
+      const spent = { prDayRuns: 1, prDayUsd: 1, dayUsd: expect.any(Number), repoMonthUsd: 1 };
+      expect(snapshot).toMatchObject(spent);
+      expect(await spend.snapshot(target, NOW, runId)).toEqual(snapshot);
+    };
+    const row = async (runId: string) =>
+      (await db.select().from(spendLedger).where(eq(spendLedger.runId, runId)))[0];
+    const reserved = async (runId: string) => (await row(runId))?.dispatched.length;
+
+    const { runId } = await newRun("acme/retried", 13);
+    await reserve(runId, 2);
+    const before = await row(runId);
+    await reserve(runId, 2);
+    expect(await row(runId)).toEqual(before);
+    await reserve(runId, 3);
+    expect(await row(runId)).toMatchObject({ costUsd: "3.0000", batches: 3 });
+    // The next UTC day's caps count a retry made then.
+    const tomorrow = new Date("2026-12-01T00:00:01Z");
+    await spend.reserve(runId, target, tomorrow, () => plan(1));
+    expect(await row(runId)).toMatchObject({ batches: 1, month: "2026-12", day: "2026-12-01" });
+    await reserve(runId, 0);
+    expect(await row(runId)).toBeUndefined();
+    await reserve(runId, 2);
+    await spend.release(runId);
+    expect(await row(runId)).toBeUndefined();
+
+    // An overlapping try took its place, or dropped it: this one's batches mustn't run.
+    await expect(spend.recordFacts(runId, batches(2), facts)).rejects.toThrow("other batches");
+    await reserve(runId, 1);
+    await expect(spend.recordFacts(runId, batches(2), facts)).rejects.toThrow("other batches");
+
+    // Finished, with facts, without them as a bootstrap, or with others cleared; or settled.
+    const without = await newRun("acme/retried", 13);
+    const cleared = await newRun("acme/retried", 13);
+    const settled = await newRun("acme/retried", 13);
+    const finished: [string, () => Promise<unknown>][] = [
+      [runId, () => spend.recordFacts(runId, batches(2), facts)],
+      [without.runId, () => spend.recordFacts(without.runId, batches(2), undefined)],
+      [
+        cleared.runId,
+        async () => {
+          await spend.recordFacts(cleared.runId, batches(2), facts);
+          await spend.recordFacts(cleared.runId, batches(1), facts);
+        },
+      ],
+      [settled.runId, () => spend.settle(settled.runId, 2)],
+    ];
+    for (const [id, finish] of finished) {
+      await reserve(id, 2);
+      await finish();
+      // The verifier's batch, on a row without facts: still finished.
+      await spend.extend(id, target, NOW, () => ({
+        costUsd: 1,
+        batches: 1,
+        dispatched: [{ index: 2, tier: "deep" }],
+        settleFacts: facts,
+      }));
+      const count = id === settled.runId ? 2 : 3;
+      for (const again of [1, 5, 0]) {
+        await reserve(id, again);
+        expect(await reserved(id)).toBe(count);
+      }
+      await spend.release(id);
+      expect(await row(id)).toMatchObject({ costUsd: `${count}.0000`, batches: count });
+      await db.delete(spendLedger).where(eq(spendLedger.runId, id));
+    }
+  });
+
+  it("releases no other tenant's reservation (NIC-2475)", async () => {
+    const target = { repo: "acme/released", prNumber: 14 };
+    const { runId } = await newRun("acme/released", 14);
+    await spend.reserve(runId, target, NOW, () => ({ costUsd: 1, batches: 1 }));
+    await postgresSpend(db, "00000000-0000-4000-8000-000000002475").release(runId);
+    expect((await spend.snapshot(target, NOW)).repoMonthUsd).toBe(1);
   });
 
   it("settles at the reported cost, and settling again writes the same", async () => {
@@ -337,7 +427,7 @@ describe("postgresSpend", () => {
       dispatched: [{ index, tier: "deep" }],
       settleFacts: { ...facts, authorOnly },
     });
-    await spend.recordFacts(runId, batches, facts);
+    await spend.recordFacts(runId, [], facts);
     expect(await stored()).toBeUndefined();
     await spend.reserve(runId, target, NOW, reserve);
     expect(await stored()).toBeNull();
