@@ -85,6 +85,10 @@ export type MayReplace = (job: RunJob) => boolean;
  *   others, so a turn that keeps crashing its worker doesn't hold them up.
  * - A turn that would start in a workspace at its cap waits. Replacing a thread's running turn
  *   takes no new place.
+ * - A free place goes to the asker with the fewest turns running in the workspace, then to the
+ *   thread queued first (NIC-2570). All its routines count as one asker, so neither a person's
+ *   many DMs nor the runs due at 9 am hold up someone else's question for longer than a running
+ *   turn takes to end.
  * - A turn waiting out a retry's backoff waits and takes no place, so it can't hold up another
  *   thread (NIC-2207).
  */
@@ -96,11 +100,15 @@ export function plan(
 ): Step[] {
   const steps: Step[] = [];
   const runningByThread = new Map(running.map((turn) => [threadKey(turn.job), turn]));
-  const runningPerWorkspace = new Map<string, number>();
-  for (const turn of running) {
-    const workspace = workspaceKey(turn.job);
-    runningPerWorkspace.set(workspace, (runningPerWorkspace.get(workspace) ?? 0) + 1);
-  }
+  /** Running turns by workspace, and by asker in it. */
+  const counts = new Map<string, number>();
+  const countOf = (key: string): number => counts.get(key) ?? 0;
+  const count = (job: RunJob, change: 1 | -1): void => {
+    for (const key of [workspaceKey(job), askerKey(job)]) counts.set(key, countOf(key) + change);
+  };
+  for (const turn of running) count(turn.job, 1);
+  /** Each thread's next turn that needs a free place, in the order the threads were queued. */
+  const needPlace: { readonly id: string; readonly job: RunJob }[] = [];
 
   const threads = new Map<string, QueuedJob[]>();
   for (const entry of queued) {
@@ -129,8 +137,7 @@ export function plan(
           reason: "stop-pressed",
         });
         steps.push({ kind: "drop", id: stop.id, reason: "stopped" });
-        const workspace = workspaceKey(current.job);
-        runningPerWorkspace.set(workspace, (runningPerWorkspace.get(workspace) ?? 1) - 1);
+        count(current.job, -1);
         current = undefined;
       } else if (entries.some((entry) => isRunJob(entry.job) && entry.job.messageId === target)) {
         stopped.add(target);
@@ -153,7 +160,7 @@ export function plan(
       const best = newest.get(entry.job.userId);
       if (best === undefined || !newer(best.job, entry.job)) newest.set(entry.job.userId, entry);
     }
-    const asked: QueuedJob[] = [];
+    const asked: (QueuedJob & { job: RunJob })[] = [];
     for (const entry of live) {
       const running = current?.job.userId === entry.job.userId ? current.job : undefined;
       const replaced = running !== undefined && !newer(entry.job, running);
@@ -168,7 +175,7 @@ export function plan(
     // The running turn's asker, or with none running, whoever asked first and hasn't started.
     const next =
       current === undefined
-        ? due.reduce<QueuedJob | undefined>(
+        ? due.reduce<(typeof due)[number] | undefined>(
             (first, entry) => (first === undefined || goesFirst(entry, first) ? entry : first),
             undefined,
           )
@@ -177,28 +184,33 @@ export function plan(
       if (entry !== next) steps.push({ kind: "wait", id: entry.id });
     }
     if (next === undefined) continue;
-    if (current !== undefined && isRunJob(next.job) && !mayReplace(next.job)) {
+    if (current === undefined) {
+      needPlace.push(next);
+      continue;
+    }
+    if (!mayReplace(next.job)) {
       steps.push({ kind: "wait", id: next.id });
       continue;
     }
-
-    const workspace = workspaceKey(next.job);
-    const count = runningPerWorkspace.get(workspace) ?? 0;
-    if (current === undefined && count >= limits.maxRunningPerWorkspace) {
-      steps.push({ kind: "wait", id: next.id });
-      continue;
-    }
-    if (current !== undefined) {
-      steps.push({
-        kind: "interrupt",
-        id: current.id,
-        messageId: current.job.messageId,
-        reason: "newer-message",
-      });
-    } else {
-      runningPerWorkspace.set(workspace, count + 1);
-    }
+    steps.push({
+      kind: "interrupt",
+      id: current.id,
+      messageId: current.job.messageId,
+      reason: "newer-message",
+    });
     steps.push({ kind: "start", id: next.id });
+    count(current.job, -1);
+    count(next.job, 1);
+  }
+
+  while (needPlace.length > 0) {
+    const fewest = Math.min(...needPlace.map(({ job }) => countOf(askerKey(job))));
+    const at = needPlace.findIndex(({ job }) => countOf(askerKey(job)) === fewest);
+    for (const { id, job } of needPlace.splice(at, 1)) {
+      const full = countOf(workspaceKey(job)) >= limits.maxRunningPerWorkspace;
+      steps.push({ kind: full ? "wait" : "start", id });
+      if (!full) count(job, 1);
+    }
   }
   return steps;
 }
@@ -224,4 +236,9 @@ export function newer(a: TurnJob, b: TurnJob): boolean {
 
 function workspaceKey(job: TurnJob): string {
   return `${job.platform}:${job.workspaceId}`;
+}
+
+/** Who a turn's place counts for: its asker, or all of the workspace's routines as one. */
+function askerKey(job: RunJob): string {
+  return `${workspaceKey(job)}:${job.kind === "routine" ? "routines" : job.userId}`;
 }
