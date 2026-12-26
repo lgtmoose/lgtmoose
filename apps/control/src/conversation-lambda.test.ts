@@ -1,8 +1,25 @@
 import { Readable } from "node:stream";
 import { S3Client } from "@aws-sdk/client-s3";
 import { DEFAULT_TENANT_ID, headKeys } from "@lgtmoose/pipeline";
-import { describe, expect, it } from "vitest";
-import { storedPlan } from "./conversation-lambda.js";
+import type * as Db from "@lgtmoose/db";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type * as Conversation from "./conversation.js";
+import { handler, storedPlan } from "./conversation-lambda.js";
+
+const fakes = vi.hoisted(() => ({ overrides: vi.fn(), handleConversation: vi.fn() }));
+vi.mock("./database.js", () => ({
+  databasePool: async () => ({ on: () => undefined }),
+  readSecret: async () => "{}",
+  parseSecret: () => ({ appId: 1, privateKey: "k" }),
+}));
+vi.mock("@lgtmoose/db", async (actual) => ({
+  ...(await actual<typeof Db>()),
+  readSettingOverrides: fakes.overrides,
+}));
+vi.mock("./conversation.js", async (actual) => ({
+  ...(await actual<typeof Conversation>()),
+  handleConversation: fakes.handleConversation,
+}));
 
 /** A head's stored plan, read through the real S3 client from canned HTTP answers. */
 
@@ -76,5 +93,56 @@ describe("storedPlan (NIC-2477)", () => {
     const { calls, plan } = read([failure(400, "KMS.DisabledException")]);
     await expect(plan).rejects.toMatchObject({ name: "KMS.DisabledException" });
     expect(calls).toEqual(["get"]);
+  });
+});
+
+describe("handler", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  it("goes on without an invalid commandHint, and fails on an invalid shadow (NIC-2491)", async () => {
+    for (const [name, value] of Object.entries({
+      GITHUB_APP_SECRET_ARN: "arn:app",
+      DATABASE_SECRET_ARN: "arn:secret",
+      DATABASE_NAME: "lgtmoose",
+      JOB_QUEUE_URL: "https://sqs/jobs",
+      AWS_REGION: "us-east-1",
+    })) {
+      vi.stubEnv(name, value);
+    }
+    const lines: string[] = [];
+    vi.spyOn(process.stdout, "write").mockImplementation((line) => {
+      lines.push(String(line));
+      return true;
+    });
+    fakes.handleConversation.mockResolvedValue({ action: "ignored" });
+    const at = "2026-01-01T00:00:00Z";
+    const job = {
+      kind: "comment",
+      deliveryId: "d1",
+      installationId: 1,
+      repo: "acme/shop",
+      prNumber: 7,
+      commentId: 9,
+      actor: "dev",
+      receivedAt: at,
+      eventAt: at,
+    };
+    const event = { Records: [{ messageId: "m1", body: JSON.stringify(job) }] };
+
+    fakes.overrides.mockResolvedValueOnce({ commandHint: "not-valid", maxExplanations: 4 });
+    expect(await handler(event)).toEqual({ batchItemFailures: [] });
+    expect(fakes.handleConversation.mock.calls[0]?.[0]).toMatchObject({
+      commandHint: false,
+      maxExplanations: 4,
+    });
+    expect(lines.filter((line) => line.includes('"sections":["commandHint"]'))).toHaveLength(1);
+    expect(lines.join("")).not.toContain("not-valid");
+
+    fakes.overrides.mockResolvedValueOnce({ commandHint: "not-valid", shadow: "not-valid" });
+    await expect(handler(event)).rejects.toThrow("The runtime settings are invalid");
+    expect(fakes.handleConversation).toHaveBeenCalledTimes(1);
   });
 });

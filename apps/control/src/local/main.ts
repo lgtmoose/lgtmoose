@@ -63,6 +63,7 @@ import {
   composeRuntimeSource,
   reconcileRuntime,
   runtimeWithOverrides,
+  runtimeWithStandIns,
   sectionsOf,
   ticketsWith,
 } from "../runtime-settings.js";
@@ -296,7 +297,11 @@ async function main(): Promise<void> {
     checksWaits: drizzleChecksWaits(db),
     installations: drizzleInstallationStore(db),
     conversation: queueSender(conversations),
-    pushDebounceSeconds: async () => (await runtime(RUNTIME_READS.dispatch)).reviewDebounceSeconds,
+    pushDebounceSeconds: async () =>
+      runtimeWithStandIns(
+        sectionsOf(source, RUNTIME_READS.dispatch),
+        await readSettingOverrides(db),
+      ).reviewDebounceSeconds,
     workflow: {
       control,
       async forExecution() {
@@ -595,9 +600,13 @@ async function main(): Promise<void> {
   while (!stopping) {
     try {
       await runner.tick();
-      await consumeConversations(conversations, async (records) =>
-        conversationBatch(conversationDeps(await runtime(RUNTIME_READS.conversation)), records),
-      );
+      await consumeConversations(conversations, async (records) => {
+        const values = runtimeWithStandIns(
+          sectionsOf(source, RUNTIME_READS.conversation),
+          await readSettingOverrides(db),
+        );
+        return conversationBatch(conversationDeps(values), records);
+      });
     } catch (error) {
       log("tick failed", { error: error instanceof Error ? error.message : String(error) });
     }

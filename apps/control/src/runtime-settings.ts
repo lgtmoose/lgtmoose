@@ -8,6 +8,7 @@ import {
   isCloudModeEnv,
   modelFor,
   readChainConfig,
+  runtimeConfigSchema,
   runtimeProvidersOf,
   runtimeSourceOf,
   type ChainConfig,
@@ -15,8 +16,10 @@ import {
   type RuntimeConfig,
   type Tier,
 } from "@lgtmoose/config";
+import { DEFAULT_TENANT_ID } from "@lgtmoose/db";
 import type { ProviderTuning } from "@lgtmoose/pipeline";
 import { readCommandAliases, readCommandHint, type TicketSettings } from "./env.js";
+import { log } from "./log.js";
 import { readBudgets } from "./spend.js";
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -58,6 +61,36 @@ export function runtimeWithValidOverrides(
   const invalid = valid(sections) ? [] : sections.filter((section) => !valid([section]));
   const kept = sectionsIn(sections.filter((section) => !invalid.includes(section)));
   return { runtime: runtimeWithOverrides(file, kept, { cloud }), overrides: kept, invalid };
+}
+
+/**
+ * What stands in for the sections whose invalid override needn't stop the dispatcher or the
+ * conversation handler (NIC-2491). No hint; and a push waits the schema's default, not its
+ * longest wait: a waiting run holds one of the runner's few execution slots under docker compose.
+ */
+const STAND_INS = {
+  commandHint: false,
+  reviewDebounceSeconds: runtimeConfigSchema.shape.reviewDebounceSeconds.parse(undefined),
+};
+
+/**
+ * `runtimeWithOverrides`, but an invalid override in a section of `STAND_INS` is logged, by name,
+ * and its stand-in used. One in any other section still throws.
+ */
+export function runtimeWithStandIns(
+  file: Readonly<Record<string, unknown>>,
+  overrides: Readonly<Record<string, unknown>>,
+  tenantId: string = DEFAULT_TENANT_ID,
+  emit: (message: string, fields: Record<string, unknown>) => void = log,
+): RuntimeConfig {
+  const { runtime, invalid } = runtimeWithValidOverrides(file, overrides);
+  if (invalid.length === 0) return runtime;
+  if (invalid.some((section) => !Object.hasOwn(STAND_INS, section))) {
+    return runtimeWithOverrides(file, overrides);
+  }
+  emit("runtime settings invalid, going on without them", { tenantId, sections: invalid });
+  const standIns = Object.entries(STAND_INS).filter(([section]) => invalid.includes(section));
+  return { ...runtime, ...Object.fromEntries(standIns) };
 }
 
 /**

@@ -45,4 +45,26 @@ describe("dispatcher handler", () => {
 
     expect(dispatchBatch.mock.calls.map(([deps]) => deps.pushDebounceSeconds)).toEqual([5, 60]);
   });
+
+  it("dispatches with the default wait when the override is invalid (NIC-2491)", async () => {
+    vi.stubEnv("DATABASE_SECRET_ARN", "arn:secret");
+    vi.stubEnv("DATABASE_NAME", "lgtmoose");
+    vi.stubEnv("STATE_MACHINE_ARN", "arn:sfn");
+    vi.stubEnv("DEAD_LETTER_QUEUE_URL", "https://sqs/dlq");
+    vi.stubEnv("LGTMOOSE_REVIEW_DEBOUNCE_SECONDS", "5");
+    databasePool.mockResolvedValue({ on: vi.fn() });
+    dispatchBatch.mockClear().mockResolvedValue({ batchItemFailures: [] });
+    const { handler } = await import("./dispatch-lambda.js");
+    const stdout = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+
+    readSettingOverrides.mockResolvedValueOnce({ reviewDebounceSeconds: "not-valid" });
+    await handler({ Records: [] });
+    const lines = stdout.mock.calls.map(([line]) => String(line));
+    stdout.mockRestore();
+
+    expect(dispatchBatch.mock.calls.map(([deps]) => deps.pushDebounceSeconds)).toEqual([60]);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain('"sections":["reviewDebounceSeconds"]');
+    expect(lines[0]).not.toContain("not-valid");
+  });
 });

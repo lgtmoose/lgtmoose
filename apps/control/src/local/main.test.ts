@@ -11,6 +11,7 @@ import type * as Learnings from "@lgtmoose/learnings";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type * as ConversationLambda from "../conversation-lambda.js";
 import type * as Feedback from "../feedback.js";
 import type * as FindingAnswers from "../finding-answers.js";
 import type * as Reconcile from "../reconcile.js";
@@ -35,6 +36,11 @@ const fakes = vi.hoisted(() => ({
   learnFromAnswers: vi.fn(),
   settleStaleSpend: vi.fn(),
   retireUnusedLearnings: vi.fn(async () => 0),
+  conversationBatch: vi.fn(async () => ({ batchItemFailures: [] })),
+  runner: undefined as { pushDebounceSeconds(): Promise<number> } | undefined,
+  /** Ends the runner's tick, which stays open until a test does. */
+  endTick: () => undefined as void,
+  onTick: () => undefined as void,
 }));
 const { reconcile, syncLabel, collectFeedback, learnFromAnswers, settleStaleSpend } = fakes;
 vi.mock("pg", () => ({
@@ -72,8 +78,15 @@ vi.mock("./sandbox.js", async (actual) => ({
 vi.mock("./runner.js", () => ({
   JOBS_QUEUE: "jobs",
   DEAD_QUEUE: "dead",
-  // The first tick never ends, so the runner's loop stays there.
-  createRunner: () => ({ recover: async () => undefined, tick: () => new Promise(() => {}) }),
+  createRunner: (deps: typeof fakes.runner) => {
+    fakes.runner = deps;
+    const tick = () =>
+      new Promise<void>((resolve) => {
+        fakes.endTick = resolve;
+        fakes.onTick();
+      });
+    return { recover: async () => undefined, tick };
+  },
 }));
 vi.mock("./services.js", async (actual) => ({
   ...(await actual<typeof Services>()),
@@ -87,6 +100,10 @@ vi.mock("../reconcile.js", async (actual) => {
   fakes.reconcile.mockImplementation(real.reconcile);
   return { ...real, reconcile: fakes.reconcile };
 });
+vi.mock("../conversation-lambda.js", async (actual) => ({
+  ...(await actual<typeof ConversationLambda>()),
+  conversationBatch: fakes.conversationBatch,
+}));
 vi.mock("../feedback.js", async (actual) => ({
   ...(await actual<typeof Feedback>()),
   collectFeedback: fakes.collectFeedback,
@@ -223,23 +240,24 @@ beforeEach(async () => {
 const store = (key: string, value: unknown) =>
   db.insert(settings).values({ tenantId: DEFAULT_TENANT_ID, key, value, updatedBy: "olga" });
 
-/** What one firing of the reconcile timer did, returned or thrown, and logged. */
-async function fire() {
+/** What `task` returned or threw, and logged. */
+async function watch(task: () => Promise<unknown> | undefined) {
   const lines: string[] = [];
   const stdout = vi.spyOn(process.stdout, "write").mockImplementation((line) => {
     lines.push(String(line));
     return true;
   });
-  const error = await fakes.tasks
-    .get("reconcile")?.()
-    .then(
-      () => undefined,
-      (thrown: Error) => thrown.message,
-    );
+  const error = await task()?.then(
+    () => undefined,
+    (thrown: Error) => thrown.message,
+  );
   stdout.mockRestore();
   const logged = lines.map((line) => JSON.parse(line) as Record<string, unknown>);
   return { error, logged, text: lines.join("") };
 }
+
+/** What one firing of the reconcile timer did. */
+const fire = () => watch(() => fakes.tasks.get("reconcile")?.());
 
 /** Which parts of the pass ran. */
 async function ran() {
@@ -362,5 +380,66 @@ describe("a step of the compose reconciler that fails", () => {
       error: "database gone",
     });
     expect(logged.at(-1)).toMatchObject({ ReconcileErrors: 1 });
+  });
+});
+
+describe("the runner's jobs with an invalid stored override (NIC-2491)", () => {
+  /** The rest of the runner's loop after a tick, with a comment queued: until its next tick. */
+  const converse = async () => {
+    fakes.conversationBatch.mockClear();
+    await db.insert(jobQueue).values({
+      tenantId: DEFAULT_TENANT_ID,
+      queue: "conversation",
+      groupId: "acme/web#1",
+      dedupeId: "d1",
+      body: "{}",
+    });
+    return watch(
+      () =>
+        new Promise<void>((resolve) => {
+          fakes.onTick = resolve;
+          fakes.endTick();
+        }),
+    );
+  };
+
+  it("waits the default for an invalid reviewDebounceSeconds, else the override", async () => {
+    await store("reviewDebounceSeconds", 900);
+    expect(await fakes.runner?.pushDebounceSeconds()).toBe(900);
+    await db.update(settings).set({ value: SECRET });
+    let seconds: number | undefined;
+    const { logged } = await watch(async () => {
+      seconds = await fakes.runner?.pushDebounceSeconds();
+    });
+    expect(seconds).toBe(60);
+    expect(logged).toEqual([
+      {
+        message: expect.any(String),
+        tenantId: DEFAULT_TENANT_ID,
+        sections: ["reviewDebounceSeconds"],
+      },
+    ]);
+  });
+
+  it("handles comments without the hint for an invalid commandHint", async () => {
+    await store("commandHint", SECRET);
+    const { logged, text } = await converse();
+    expect(fakes.conversationBatch.mock.calls).toMatchObject([
+      [{ commandHint: false, shadow: false }, [{ body: "{}" }]],
+    ]);
+    expect(logged).toEqual([
+      { message: expect.any(String), tenantId: DEFAULT_TENANT_ID, sections: ["commandHint"] },
+    ]);
+    expect(text).not.toContain(SECRET);
+  });
+
+  it("still handles none for an invalid shadow beside it", async () => {
+    await store("commandHint", SECRET);
+    await store("shadow", SECRET);
+    const { logged } = await converse();
+    expect(fakes.conversationBatch).not.toHaveBeenCalled();
+    expect(logged).toEqual([
+      { message: "tick failed", error: expect.stringContaining("runtime settings are invalid") },
+    ]);
   });
 });
