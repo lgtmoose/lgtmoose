@@ -309,7 +309,7 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     // A start whose end the queue didn't take runs again, so it doesn't count.
     metrics.length = 0;
     const lost = { ...job, threadId: "973.1", messageId: "973.1" };
-    await worker.run(lost, new AbortController().signal, false);
+    await worker.run(lost, new AbortController().signal, 1);
     await expect(worker.leases.finish({ id: "0", job: lost, attempt: 1 })).resolves.toBe(false);
     expect(failed()).toEqual([]);
 
@@ -482,7 +482,7 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
       now: () => clock,
     });
     const asked = { ...job, kind: "turn" as const, threadId: "760.1", messageId: "760.1" };
-    expect(await worker.run(asked, new AbortController().signal, false)).toMatchObject({
+    expect(await worker.run(asked, new AbortController().signal, 1)).toMatchObject({
       kind: "answered",
     });
     expect(metrics.filter((m) => "ReplySeconds" in m)).toEqual([
@@ -512,7 +512,7 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
       modelClient: fakeModel("Hello Ana"),
     });
     const routine = { ...job, kind: "routine" as const, routineId: String(id), channelId: "C1" };
-    expect(await worker.run(routine, new AbortController().signal, false)).toEqual({
+    expect(await worker.run(routine, new AbortController().signal, 1)).toEqual({
       kind: "refused-admission",
       reason: "guest",
     });
@@ -638,7 +638,7 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
       modelClient: model,
       now: () => asked + 120_000,
     });
-    for (const retry of [false, true]) await run(job, new AbortController().signal, retry);
+    for (const attempt of [1, 2]) await run(job, new AbortController().signal, attempt);
     expect(sent).toHaveLength(2);
     for (const messages of sent) {
       expect(messages).toContain("denied, so it wasn't made");
@@ -912,12 +912,14 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
   });
 
   it.each([
-    ["", undefined],
-    [" after a rate limit", "ratelimited"],
-    [" after a failed look", "http_503"],
+    ["deletes the old message", undefined, 3, 0, ["999.9"]],
+    ["deletes the old message after a rate limit", "ratelimited", 3, 2, ["999.9"]],
+    ["deletes the old message after a failed look", "http_503", 3, 2, ["999.9"]],
+    ["leaves the old message on its last attempt after a failed look", "http_503", 2, 1, []],
+    ["finds no old message in an empty thread", "thread_not_found", 3, 1, []],
   ])(
-    "answers after Slack failed both the answer and its failure notice, and deletes the old message%s (NIC-2598)",
-    async (_when, code) => {
+    "answers after Slack failed both the answer and its failure notice, and %s (NIC-2598)",
+    async (_what, code, maxAttempts, allLooks, removed) => {
       await pool.query("truncate coworker_turn_jobs, coworker_turn_job_keys");
       const asked: TurnJob = { ...job, threadId: "720.1", messageId: "720.1" };
       await createTurnQueue(pool, settings.queue).enqueue(asked, "Ev-untold");
@@ -934,7 +936,8 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
         return slack.call(method, args);
       }) as SlackCall;
       const metrics: Record<string, MetricValue>[] = [];
-      const worker = composeWorker(pool, settings, {
+      const patient = { ...settings, queue: { ...settings.queue, maxAttempts } };
+      const worker = composeWorker(pool, patient, {
         slackCall: call,
         modelClient: fakeModel("Hello Ana"),
         metrics: (written) => metrics.push({ ...written }),
@@ -953,8 +956,8 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
       expect(await states()).toEqual([{ state: "done", attempts: 2 }]);
       const inThread = slack.calls.filter(({ args }) => args.channel === "D1");
       const deleted = inThread.filter(({ method }) => method === "chat.delete");
-      expect(deleted.map(({ args }) => args.ts)).toEqual(["999.9"]);
-      expect(looks).toBe(code === undefined ? 0 : 2);
+      expect(deleted.map(({ args }) => args.ts)).toEqual(removed);
+      expect(looks).toBe(allLooks);
       expect(JSON.stringify(inThread.findLast(({ method }) => method === "chat.update"))).toContain(
         "Hello Ana",
       );

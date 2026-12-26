@@ -11,8 +11,8 @@ export interface TurnLeases {
   fail(turn: TurnStart, told: boolean): Promise<boolean>;
 }
 
-/** Runs a turn. `retry` when it started before and is tried again. */
-export type RunTurn = (job: RunJob, interrupt: AbortSignal, retry: boolean) => Promise<TurnResult>;
+/** Runs a turn. `attempt` is 1 the first time it starts. */
+export type RunTurn = (job: RunJob, interrupt: AbortSignal, attempt: number) => Promise<TurnResult>;
 
 export interface DriveOptions {
   /** The time between heartbeats, in milliseconds. Less than a third of `leaseMs`. */
@@ -143,7 +143,7 @@ export async function driveTurn(
   /** That notice was written. */
   let told = false;
   try {
-    const result = await run(turn.job, controller.signal, turn.attempt > 1);
+    const result = await run(turn.job, controller.signal, turn.attempt);
     gaveUp = result.kind === "gave-up";
     told = result.kind === "gave-up" && result.told;
     untold = result.kind === "failed" && result.untold === true;

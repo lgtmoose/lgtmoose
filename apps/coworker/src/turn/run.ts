@@ -182,8 +182,8 @@ export interface TurnDeps {
   /**
    * The coworker's messages in the thread that still have this question's stop button, as a crashed
    * try, or a post that failed after the chat app took it, leaves them. They are deleted once the
-   * turn's own first message is there (NIC-2321). When it throws, that message isn't posted, so the
-   * queue runs the turn again and none is left for good (NIC-2598).
+   * turn's own first message is there (NIC-2321). When it throws, that message isn't posted, and the
+   * queue runs the turn again (NIC-2598).
    */
   readonly leftover?: (job: TurnRequest) => Promise<readonly string[]>;
   /** Whether the turn started before, so a crashed try may have left messages. */
@@ -355,7 +355,7 @@ export async function runChatTurn(
     message: SlackReply | WorkingMessage,
     look = deps.retry === true,
   ): Promise<string> => {
-    const leftovers = look ? ((await patiently(async () => deps.leftover?.(job))) ?? []) : [];
+    const leftovers = look ? ((await deps.leftover?.(job)) ?? []) : [];
     const id = await deps.poster.post(where, message);
     for (const left of leftovers) {
       await deps.poster
