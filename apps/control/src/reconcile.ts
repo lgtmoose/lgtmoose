@@ -52,8 +52,8 @@ import { settingsForTarget } from "./trigger.js";
  * - It's a draft: only what someone asked for goes on (NIC-2113): a requested review waiting for
  *   CI, replies and missed comments.
  * - A human comment newer than the comments the PR's record has been through (`commentsThrough`)
- *   is queued as a comment job. Until comment handling arrives (M5) nothing records that time,
- *   so nothing is queued for comments.
+ *   is queued as a comment job. While none was handled, that's one written since the PR was
+ *   recorded and within the lookback window (`commentsSince`, NIC-2527).
  *
  * Of a repository someone turned off (`turnedOff`, NIC-2511) it only records which PRs are drafts,
  * skip-labelled or closed, since the dispatcher drops the webhooks that would say so. It queues
@@ -130,7 +130,10 @@ export interface RecordedPull {
   headSha: string;
   lastReviewedSha: string | undefined;
   statusLabel: string | undefined;
+  /** When the newest comment handled was written; undefined while none was. */
   commentsThrough: Date | undefined;
+  /** When the PR was first recorded. Without it, no comment is looked for until one was handled. */
+  recordedAt?: Date;
   /**
    * The recorded review and label came from a live run, so they're GitHub's (NIC-1141). Left out
    * for a shadow run's, or when it isn't known.
@@ -941,10 +944,10 @@ async function reconcilePull(
     );
     counts.pendingReplies += 1;
   }
-  const { commentsThrough } = record;
-  if (commentsThrough !== undefined) {
+  const since = commentsSince(deps, pull, record);
+  if (since !== undefined) {
     const comment = await attempt(context, pull, "missed comment", () =>
-      context.github.newestHumanComment(repo, pull.number, commentsThrough),
+      context.github.newestHumanComment(repo, pull.number, since),
     );
     if (comment !== undefined) {
       await context.deps.queue.send(
@@ -963,6 +966,27 @@ async function reconcilePull(
       counts.missedComments += 1;
     }
   }
+}
+
+/**
+ * The time after which a human comment on the PR is a missed one; undefined when none needs
+ * looking for. Once a comment was handled, that's the time comments were handled through. Before
+ * (NIC-2527), it's when the PR was recorded, but no further back than the lookback window. A
+ * comment handled before there was a record left no time on it, so an older one may have been
+ * answered; and an upgrade mustn't answer the old comments of every PR recorded before it. A
+ * comment updates its PR, so one not updated since costs no request.
+ */
+function commentsSince(
+  deps: ReconcileDeps,
+  pull: OpenPull,
+  record: RecordedPull,
+): Date | undefined {
+  if (record.commentsThrough !== undefined) return record.commentsThrough;
+  if (record.recordedAt === undefined) return undefined;
+  const now = (deps.now?.() ?? new Date()).getTime();
+  // With `LOOKBACK_UNKNOWN`, no update is recent enough.
+  const since = Math.max(record.recordedAt.getTime(), now - deps.lookbackMs);
+  return Date.parse(pull.updatedAt) > since ? new Date(since) : undefined;
 }
 
 /**

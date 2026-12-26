@@ -20,6 +20,12 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { drizzleRunStore } from "./aws.js";
 import { executionName, parseQueuedJob } from "./dispatch.js";
 import { drizzleDispatchStore, executionArnOf } from "./dispatch-aws.js";
+import { drizzleConversationStore } from "./conversation-aws.js";
+import {
+  handleConversation,
+  type ConversationDeps,
+  type ConversationGitHub,
+} from "./conversation.js";
 import { fullForApprovalDeliveryId, reconcile, type ReconcileQueue } from "./reconcile.js";
 import { drizzleReconcileStore, installationGitHub, sqsReconcileQueue } from "./reconcile-aws.js";
 
@@ -1177,5 +1183,159 @@ describe("installationGitHub", () => {
       kind: "review_comment",
       author: "bob",
     });
+  });
+
+  it("takes for a person's no comment by a login the gateway knows as a bot (NIC-2527)", async () => {
+    const at = (minute: number) => `2026-11-14T11:0${minute}:00Z`;
+    const { fetchFn } = fakeFetch({
+      "/repos/acme/shop/issues/4/comments": {
+        body: [
+          { id: 1, created_at: at(1), user: { login: "alice", type: "User" } },
+          { id: 2, created_at: at(2), user: { login: "snyk-bot", type: "User" } },
+        ],
+      },
+      "/repos/acme/shop/pulls/4/comments": { body: [] },
+    });
+    const github = installationGitHub(new GitHubClient({ token: async () => "t", fetch: fetchFn }));
+    const since = new Date("2026-11-14T10:00:00Z");
+    expect(await github.newestHumanComment("acme/shop", 4, since)).toMatchObject({ id: 1 });
+  });
+});
+
+describe("a missed comment on a PR none of whose comments was handled (NIC-2527)", () => {
+  const REPO = "acme/quiet";
+  const NOW = "2026-11-14T12:00:00Z";
+
+  /**
+   * Sweeps over one open PR, recorded at `recordedAt` with no comment handled, whose comments on
+   * GitHub were written at `issue` (IDs from 1) and, on review threads, `review` (IDs from 101).
+   */
+  async function quiet(
+    number: number,
+    recordedAt: string,
+    comments: { issue?: string[]; review?: string[]; updatedAt?: string },
+  ) {
+    await db.insert(pullRequests).values({
+      installationId: 5,
+      repo: REPO,
+      number,
+      author: "dev",
+      headSha: X,
+      baseSha: Y,
+      lastReviewedSha: X,
+      createdAt: new Date(recordedAt),
+    });
+    const listed = (first: number, times: string[] = []) => ({
+      body: times.map((created_at, i) => ({
+        id: first + i,
+        created_at,
+        user: { login: "alice", type: "User" },
+      })),
+    });
+    const { fetchFn, asked } = fakeFetch({
+      "/installation/repositories": { body: { repositories: [{ id: 1, full_name: REPO }] } },
+      [`/repos/${REPO}/pulls?`]: {
+        body: [
+          {
+            number,
+            head: { sha: X },
+            base: { sha: Y, ref: "main" },
+            user: { login: "dev", type: "User" },
+            updated_at: comments.updatedAt ?? "2026-11-14T11:59:00Z",
+          },
+        ],
+      },
+      [`/repos/${REPO}/issues/${number}/comments`]: listed(1, comments.issue),
+      [`/repos/${REPO}/pulls/${number}/comments`]: listed(101, comments.review),
+    });
+    const github = installationGitHub(new GitHubClient({ token: async () => "t", fetch: fetchFn }));
+    return async () => {
+      const sent: Parameters<ReconcileQueue["send"]>[0][] = [];
+      asked.length = 0;
+      const counts = await reconcile({
+        github: {
+          installations: async () => [{ id: 5, account: "acme" }],
+          forInstallation: async () => github,
+        },
+        store: drizzleReconcileStore(db),
+        queue: { send: async (job) => void sent.push(job) },
+        allowedOrgs: ["acme"],
+        shadow: true,
+        lookbackMs: 86_400_000,
+        now: () => new Date(NOW),
+        log: () => {},
+      });
+      expect(counts.errors).toBe(0);
+      return {
+        sent,
+        jobs: sent.map(({ kind, commentId }) => [kind, commentId]),
+        reads: asked.filter((path) => path.includes("/comments")).length,
+      };
+    };
+  }
+
+  it("queues nothing for the old comments of PRs recorded before an upgrade", async () => {
+    // Long before, with comments older than the lookback window.
+    const old = ["2026-11-02T09:00:00Z", "2026-11-13T11:59:59Z"];
+    const long = await quiet(1, "2026-11-01T09:00:00Z", { issue: old, review: old });
+    expect(await long()).toMatchObject({ jobs: [], reads: 2 });
+    // Within it, with one handled before there was a record to keep its time on.
+    const before = { issue: ["2026-11-14T08:59:59Z"], review: ["2026-11-14T08:00:00Z"] };
+    const recent = await quiet(2, "2026-11-14T09:00:00Z", before);
+    expect(await recent()).toMatchObject({ jobs: [], reads: 2 });
+  });
+
+  it("queues one missed since, of both kinds, until it's handled", async () => {
+    const missed = "2026-11-14T10:00:00Z";
+    const issue = await quiet(3, "2026-11-14T09:00:00Z", { issue: [missed] });
+    expect(await issue()).toMatchObject({ jobs: [["comment", 1]], reads: 2 });
+    const review = await quiet(4, "2026-11-01T09:00:00Z", { review: [missed] });
+    expect(await review()).toMatchObject({ jobs: [["review_comment", 101]], reads: 2 });
+
+    await drizzleConversationStore(db).commentsThrough?.(REPO, 3, new Date(missed));
+    expect((await issue()).jobs).toEqual([]);
+  });
+
+  it("answers one once when the webhook's job answered it but its time wasn't stored", async () => {
+    const createdAt = "2026-11-14T10:00:00Z";
+    const sweep = await quiet(6, "2026-11-14T09:00:00Z", { issue: [createdAt] });
+    const replies: string[] = [];
+    const github: Partial<ConversationGitHub> = {
+      slug: async () => "lgtmoose",
+      comment: async () => ({
+        body: "@lgtmoose help",
+        author: "alice",
+        authorIsBot: false,
+        createdAt,
+      }),
+      react: async () => {},
+      reply: async (_kind, _repo, _number, _id, body) => void replies.push(body),
+    };
+    const conversation = drizzleConversationStore(db);
+    const deps = {
+      github: async () => github,
+      store: conversation,
+      shadow: false,
+      log: () => {},
+    } as unknown as ConversationDeps;
+
+    // The sweep read the PR as the webhook's job was at work: the job it queued runs after it.
+    const [job] = (await sweep()).sent;
+    if (job === undefined) throw new Error("no job queued");
+    const unstored = { ...conversation, commentsThrough: () => Promise.reject(new Error("down")) };
+    const webhook = { ...job, deliveryId: "webhook-1" };
+    await expect(handleConversation({ ...deps, store: unstored }, webhook)).rejects.toThrow("down");
+    expect(replies).toHaveLength(1);
+    // Its time isn't stored, so it's queued again too.
+    expect((await sweep()).jobs).toEqual([["comment", 1]]);
+    expect(await handleConversation(deps, job)).toMatchObject({ action: "ignored" });
+    expect(replies).toHaveLength(1);
+    expect((await sweep()).jobs).toEqual([]);
+  });
+
+  it("makes no request for a PR not updated within the lookback window", async () => {
+    const updatedAt = "2026-11-13T11:00:00Z";
+    const sweep = await quiet(5, "2026-11-01T09:00:00Z", { issue: [updatedAt], updatedAt });
+    expect(await sweep()).toMatchObject({ jobs: [], reads: 0 });
   });
 });
