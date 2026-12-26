@@ -988,6 +988,17 @@ describe("prepareReview and finishReview with earlier runs", () => {
     expect(one.reviewedNow.some((path) => lost.files.includes(path))).toBe(false);
   });
 
+  it("is incomplete when the review it finishes no longer counts (NIC-2568)", async () => {
+    const { repo, prepare } = await setUp();
+    const prepared = await prepare({});
+    const ran = prepared.jobs.map(({ index }) => ({ index, findings: [], transcriptKeys: [] }));
+    expect((await finishReview(repo, prepared, ran, headSha)).complete).toBe(true);
+    const gone = await finishReview(repo, prepared, ran, headSha, { earlierGone: true });
+    expect(gone.complete).toBe(false);
+    expect(gone.decision).toMatchObject({ event: "COMMENT", holds: ["incomplete"] });
+    expect(gone.summary).toContain("read only the files an earlier review of this commit missed");
+  });
+
   // NIC-1206: a claims-only recheck keeps the head's review's completeness, said once.
   it("keeps an incomplete earlier review incomplete, giving its reason only when none other is", async () => {
     const { repo, prepare } = await setUp();

@@ -505,6 +505,11 @@ export interface FinishOptions {
    */
   reviewedBefore?: { complete: boolean };
   /**
+   * The run read only the files an earlier review of this commit missed, and that review no longer
+   * counts (NIC-2568): nothing says the other files were read, so this one is incomplete.
+   */
+  earlierGone?: true;
+  /**
    * The PR's last reviewed head, which an incremental review compared with (NIC-1639): the
    * summary and the review body say the run reviewed the changes since it. Ignored on a full
    * review.
@@ -2994,6 +2999,7 @@ export async function finishReview(
     cappedBatches === 0 &&
     waitingBatches === 0 &&
     unreviewed.length === 0 &&
+    options.earlierGone !== true &&
     !incompleteBefore;
   // Retired from shadow mode and not raised again by this run (NIC-1141); none to mention on a
   // full review that reviewed everything: the one the note asks for. Post records the same test
@@ -3048,6 +3054,11 @@ export async function finishReview(
     options.spendCap === undefined
       ? [
           "the review of this commit was incomplete, or its base changed since, and this run only decided again: ask for a full review",
+        ]
+      : []),
+    ...(options.earlierGone === true && decision.outcome !== "skipped"
+      ? [
+          "this run read only the files an earlier review of this commit missed, and another review was posted or the pull request changed since: ask for a review again",
         ]
       : []),
     ...(waitingBatches > 0

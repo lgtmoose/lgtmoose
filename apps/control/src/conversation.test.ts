@@ -749,6 +749,12 @@ describe("handleConversation", () => {
     expect(full.queued).toEqual([
       expect.objectContaining({ requested: "full_review", deliveryId: "command-500-full" }),
     ]);
+    // It reads everything, also where the last review missed files (NIC-2568).
+    full.deps.store.filesUnread = async () => true;
+    full.deps.store.incompleteReview = async () => true;
+    await handleConversation(full.deps, job());
+    expect(full.queued).toHaveLength(2);
+    for (const queued of full.queued) expect(queued.restOnly).toBeUndefined();
   });
 
   it("reviews a head again whose review left files unread, whatever else is waiting (NIC-2560)", async () => {
@@ -783,6 +789,8 @@ describe("handleConversation", () => {
         deliveryId: "command-500-full",
         headSha: HEAD,
         actor: "author",
+        // Only what that review missed (NIC-2568), when prepare can tell.
+        restOnly: true,
       });
       expect(f.queued[0]?.claimsOnly).toBeUndefined();
       expect(f.queued[0]?.baseChanged).toBeUndefined();
@@ -791,12 +799,13 @@ describe("handleConversation", () => {
     // Every file read: as before, also when the review is held as incomplete for another reason.
     const read = await ask({ decisionStale: true }, false);
     expect(read.queued).toMatchObject([{ requested: "review", claimsOnly: true }]);
+    expect(read.queued[0]?.restOnly).toBeUndefined();
     expect((await ask({}, false)).replies[0]?.body).toContain("already reviewed");
-    // Held as incomplete all the same, with nothing to decide again: reviewed whole, as "Re-run".
+    // Held as incomplete all the same, with nothing to decide again: reviewed again, as "Re-run".
     const held = fakeDeps(from("author", "@lgtmoose review"), { reviewed: true });
     held.deps.store.incompleteReview = async () => true;
     await handleConversation(held.deps, job());
-    expect(held.queued).toMatchObject([{ requested: "full_review" }]);
+    expect(held.queued).toMatchObject([{ requested: "full_review", restOnly: true }]);
     expect(held.queued[0]?.claimsOnly).toBeUndefined();
     expect(held.replies).toEqual([]);
     // A head with no whole review yet (a spend cap stopped it) is picked up where it stopped.
@@ -3627,14 +3636,15 @@ describe("a re-run of our check (NIC-2114)", () => {
     ]);
   });
 
-  it("asks for a full review where the commit's review was incomplete", async () => {
+  it("finishes the commit's review where it was incomplete", async () => {
     const f = await setup({ reviewed: true, incomplete: true });
     await handleCheckRerun(f.deps, rerun());
-    expect(f.queued).toMatchObject([{ requested: "full_review", actor: "author" }]);
+    expect(f.queued).toMatchObject([{ requested: "full_review", restOnly: true, actor: "author" }]);
     // One a spend cap cut short doesn't count as reviewed: `review` picks it up.
     const capped = await setup({ reviewed: false, incomplete: true });
     await handleCheckRerun(capped.deps, rerun());
     expect(capped.queued).toMatchObject([{ requested: "review" }]);
+    expect(capped.queued[0]?.restOnly).toBeUndefined();
   });
 
   it("refuses who and what the comment would, and still restores the check", async () => {
