@@ -636,10 +636,10 @@ describe("handleAdmin", () => {
       expect(response.body).toContain('name="person" value="U0ANA"');
     });
 
-    it("leaves out a filter that isn't a Slack user id or a configured source, and says so", async () => {
+    it("leaves out a filter that isn't a Slack user id or a source's name, and says so", async () => {
       const w = writes();
       const response = await handleAdmin(
-        tab(session("U0ADMIN"), "tab=writes&person=%3Cb%3E&source=crm"),
+        tab(session("U0ADMIN"), "tab=writes&person=%3Cb%3E&source=%3Cb%3E"),
         deps({ writes: w }),
       );
       expect(w.read).toHaveBeenCalledWith(expect.any(Date), NOW, {
@@ -648,6 +648,35 @@ describe("handleAdmin", () => {
       });
       expect(response.body).toContain("The person and source filter isn't one this tab knows");
       expect(response.body).not.toContain("Ana <b>");
+    });
+
+    it("filters by a source that was removed, and offers it while its writes are listed (NIC-2531)", async () => {
+      const row = { ...WRITES[0]!, tool: "crm__save_note", source: "crm" };
+      const w = writes({ read: vi.fn(async () => ({ rows: [row], truncated: false })) });
+      const all = await handleAdmin(tab(session("U0ADMIN")), deps({ writes: w }));
+      expect(all.body).toContain('<option value="crm">crm</option>');
+      for (const format of ["", "&format=csv"]) {
+        const one = await handleAdmin(
+          tab(session("U0ADMIN"), `tab=writes&source=crm${format}`),
+          deps({ writes: w }),
+        );
+        expect(one.status).toBe(200);
+        expect(w.read).toHaveBeenLastCalledWith(expect.any(Date), NOW, {
+          person: undefined,
+          source: "crm",
+        });
+      }
+    });
+
+    it("sends no CSV when it can't take a filter (NIC-2531)", async () => {
+      const w = writes();
+      const response = await handleAdmin(
+        tab(session("U0ADMIN"), "tab=writes&format=csv&person=ana"),
+        deps({ writes: w }),
+      );
+      expect(response.status).toBe(400);
+      expect(response.body).toContain("The person filter isn't one this tab knows");
+      expect(w.read).not.toHaveBeenCalled();
     });
 
     it("escapes a card's title, which is the model's text", async () => {

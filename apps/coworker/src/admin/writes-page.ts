@@ -138,9 +138,15 @@ function offHtml(view: WritesView, names: Names): string {
 }
 
 function filterForm(view: WritesView): string {
+  // With the sources of the writes shown, as one may have been removed since (NIC-2531).
+  const sources = new Set([
+    ...view.sources,
+    ...view.rows.map((row) => row.source).filter((source) => source !== ""),
+    ...(view.filter.source === undefined ? [] : [view.filter.source]),
+  ]);
   const options = [
     `<option value=""${view.filter.source === undefined ? " selected" : ""}>Every source</option>`,
-    ...view.sources.map(
+    ...[...sources].map(
       (source) =>
         `<option value="${escapeHtml(source)}"${view.filter.source === source ? " selected" : ""}>${escapeHtml(source)}</option>`,
     ),
