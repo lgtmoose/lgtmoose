@@ -654,9 +654,12 @@ async function answer(
   } catch (error) {
     if (gaveUp(interrupt) && !(error instanceof QuestionGoneError)) return giveUp();
     if (error instanceof RoutineGoneError) {
-      await replaceWorking(noticeReply(ROUTINE_GONE_NOTICE)).catch((failed: unknown) =>
-        logFailure("thread", failed),
-      );
+      await replaceWorking(noticeReply(ROUTINE_GONE_NOTICE)).catch(async (refused: unknown) => {
+        logFailure("thread", refused);
+        if (!channelRefused(refused) || job.channelId.startsWith("D")) return;
+        const told = `_A routine in <#${job.channelId}> was deleted or paused, so I stopped its run._`;
+        await deps.poster.dm(account, [noticeReply(told)]).catch(() => undefined);
+      });
       return { kind: "routine-gone" };
     }
     if (!(error instanceof QuestionGoneError)) return fail("thread", error);

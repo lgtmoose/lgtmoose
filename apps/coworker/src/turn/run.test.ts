@@ -1515,6 +1515,24 @@ describe("runChatTurn", () => {
     expect(logged).not.toHaveBeenCalled();
   });
 
+  it("sends that by DM when the channel refuses it (NIC-2592)", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    onTestFinished(() => void vi.restoreAllMocks());
+    const read = async () => Promise.reject(new RoutineGoneError());
+    const { p, log } = poster();
+    const update = async () => Promise.reject(new SlackApiError("chat.update", "is_archived"));
+    const refusing = { ...p, update };
+    await expect(
+      runChatTurn(
+        { ...job, channelId: "C1" },
+        deps({ poster: refusing, thread: { read } }),
+        live(),
+      ),
+    ).resolves.toEqual({ kind: "routine-gone" });
+    const text = "_A routine in <#C1> was deleted or paused, so I stopped its run._";
+    expect(log.at(-1)).toEqual({ kind: "dm", to: "U1", texts: [text] });
+  });
+
   it("replaces the working message with a failure notice when the thread can't be read", async () => {
     const { p, log } = poster();
     const result = await runChatTurn(
