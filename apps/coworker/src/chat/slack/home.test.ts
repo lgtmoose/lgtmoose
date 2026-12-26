@@ -80,6 +80,7 @@ describe("the App Home view (NIC-1887)", () => {
   it("doesn't mention sources when no custom source is set up (NIC-2459)", () => {
     const view = homeView({ ...base, sources: { kind: "unset" } });
     expect(texts(view)).toEqual([HOME_ASK_TEXT, base.privacyText]);
+    expect(HOME_ASK_TEXT).toContain("Mention me in each reply too, or I don't see it."); // NIC-2586
   });
 
   it("tells someone the coworker doesn't answer why, in place of how to ask (NIC-2459)", () => {
