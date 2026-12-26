@@ -142,6 +142,7 @@ import { runBlockers, withRecheckReasons, type RunBlocker } from "./finding-bloc
 import { GraphQlError } from "./threads.js";
 import { assignReviewUnits } from "./review-units.js";
 import { fullReviewOfDiff, sameDiff } from "./base-change.js";
+import { stillFinishes } from "./rest-of-review.js";
 import {
   approvalStands,
   configSha256,
@@ -2575,6 +2576,8 @@ async function postRun(
   let outdatedNow = new Set<string>();
   // The report before the recheck's fixes were counted closed: for a run that won't close them.
   let reportOpen: ReviewReport | undefined;
+  /** The review this run finishes no longer counts (`stillFinishes`): it's incomplete. */
+  let earlierGone = false;
   // To make the decision again once the claims are held, should the recheck saved by then
   // differ from this attempt's plan: the findings it can close, and the report from them.
   let stillOpen: (EarlierFinding & { id: string })[] = [];
@@ -2791,7 +2794,10 @@ async function postRun(
     // A large PR is approved only after a full review of its head (NIC-1643). A claims-only run
     // never counts as one. A manifest from before the setting has no limit: no wait, as before.
     const largeLines = prepared.config.review.full_before_approval_lines ?? 0;
-    const fullRun = manifest.reviewedBefore === undefined && prepared.kind === "full";
+    // One that finishes a first or full review counts as that review once it's complete (NIC-2568).
+    const fullRun =
+      manifest.reviewedBefore === undefined &&
+      (prepared.kind === "full" || manifest.restOf !== undefined);
     const needsFull = fullReviewRequired({
       changedLines: prepared.pr.changedLines,
       largeLines,
@@ -2834,6 +2840,8 @@ async function postRun(
         ...(manifest.reviewedBefore === undefined
           ? {}
           : { reviewedBefore: manifest.reviewedBefore }),
+        ...(manifest.restOf === undefined ? {} : { restOnly: true as const }),
+        ...(earlierGone ? { earlierGone } : {}),
         ...(manifest.fromSha === undefined ? {} : { since: manifest.fromSha }),
         ...(manifest.spendCap === undefined
           ? {}
@@ -3073,6 +3081,27 @@ async function postRun(
         savedIds,
       );
     }
+  });
+  // The review this run finishes may have been followed by another one, or the PR may have changed,
+  // since prepare (NIC-2568). Then what it read no longer counts, and this run is incomplete.
+  const { restOf } = manifest;
+  await keepingWork(async () => {
+    if (restOf === undefined || finishWith === undefined) return;
+    const { reader } = github;
+    if (await stillFinishes(deps, reader, target, run, restOf, prepared.pr)) return;
+    deps.log("the review this run finishes no longer counts: posted as incomplete", {
+      runId,
+      earlier: restOf.runId,
+    });
+    earlierGone = true;
+    const closing = new Set(recheckPlan?.writes.fixed.map((fixed) => fixed.findingId));
+    blockers = blockersFor(new Set());
+    reportOpen = await finishWith(stillOpen, new Set());
+    blockers = blockersFor(closing);
+    report = await finishWith(
+      stillOpen.filter((entry) => !closing.has(entry.id)),
+      closing,
+    );
   });
   await removeWork();
   const releaseLogged = (key: string, etag: string) =>
@@ -3377,6 +3406,8 @@ async function postRun(
       decision: { outcome, counts: decidedCounts, holds },
       ...(sameCounts ? { others: report.others } : {}),
       ...(kept === undefined ? {} : { kept }),
+      // Without it no later run finishes this one, when the review it stood on no longer counts.
+      ...(restOf === undefined || earlierGone ? {} : { restOf: restOf.root }),
     });
   /**
    * Records the run's findings once its review is out (or skipped as quiet): outdated first (a

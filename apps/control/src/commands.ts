@@ -20,7 +20,8 @@ export const MAX_COMMANDS = 5;
 
 export type Command =
   | { name: "help" }
-  | { name: "review"; full: boolean }
+  /** `rest`: a "Re-run" of an incomplete review, which may read only what it missed (NIC-2568). */
+  | { name: "review"; full: boolean; rest?: true }
   | { name: "pause" }
   | { name: "resume" }
   /** `explain`: in a finding's thread, or with `path:line`. */

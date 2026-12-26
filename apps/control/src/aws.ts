@@ -354,7 +354,8 @@ export function drizzleRunStore(
       eq(reviewRuns.tenantId, tenantId),
       eq(reviewRuns.pullRequestId, pullRequestId),
       eq(reviewRuns.status, "succeeded"),
-      inArray(reviewRuns.kind, ["first", "full"]),
+      // Or one that read what such a review missed (NIC-2568).
+      or(inArray(reviewRuns.kind, ["first", "full"]), isNotNull(reviewRuns.restOfRunId)),
       // A claims-only run reviewed no code; one a spend cap stopped didn't read it all.
       sql`coalesce(${reviewRuns.reviewsCode}, true)`,
       isNull(reviewRuns.spendCap),
@@ -509,6 +510,74 @@ export function drizzleRunStore(
         };
       });
     },
+    async newestReview(pullRequestId, exceptRunId) {
+      return withTenant(db, tenantId, async (tx) => {
+        const ofPull = and(
+          eq(reviewRuns.tenantId, tenantId),
+          eq(reviewRuns.pullRequestId, pullRequestId),
+          ne(reviewRuns.id, exceptRunId),
+        );
+        const [row] = await tx
+          .select()
+          .from(reviewRuns)
+          .where(
+            and(
+              ofPull,
+              eq(reviewRuns.status, "succeeded"),
+              // Runs from before it was kept reviewed code.
+              sql`coalesce(${reviewRuns.reviewsCode}, true)`,
+            ),
+          )
+          .orderBy(desc(reviewRuns.createdAt))
+          .limit(1);
+        if (row === undefined) return undefined;
+        const [elsewhere] = await tx
+          .select({ id: reviewRuns.id })
+          .from(reviewRuns)
+          .where(
+            and(
+              ofPull,
+              ne(reviewRuns.headSha, row.headSha),
+              gt(reviewRuns.createdAt, row.createdAt),
+            ),
+          )
+          .limit(1);
+        return {
+          runId: row.id,
+          headSha: row.headSha,
+          movedSince: elsewhere !== undefined,
+          kind: row.kind,
+          shadow: row.shadow,
+          capped: row.spendCap !== null,
+          ...(row.complete === null ? {} : { complete: row.complete }),
+          ...(row.reviewsCode === null ? {} : { reviewsCode: row.reviewsCode }),
+          ...(row.baseSha === null ? {} : { baseSha: row.baseSha }),
+          ...(row.mergeBase === null ? {} : { mergeBase: row.mergeBase }),
+          ...(row.baseRef === null ? {} : { baseRef: row.baseRef }),
+          ...(row.configSha256 === null ? {} : { configSha256: row.configSha256 }),
+          ...(row.restOfRunId === null ? {} : { restOf: row.restOfRunId }),
+        };
+      });
+    },
+    async filesOf(runId) {
+      return withTenant(db, tenantId, async (tx) => {
+        const rows = await tx
+          .select({
+            path: filesReviewed.path,
+            blobSha: filesReviewed.blobSha,
+            baseBlobSha: filesReviewed.baseBlobSha,
+            depth: filesReviewed.depth,
+          })
+          .from(filesReviewed)
+          .where(and(eq(filesReviewed.tenantId, tenantId), eq(filesReviewed.runId, runId)));
+        // As in `reviewedFiles`.
+        return rows.flatMap((row) =>
+          row.depth === "skipped"
+            ? []
+            : [{ ...row, baseBlobSha: row.baseBlobSha ?? undefined, depth: row.depth }],
+        );
+      });
+    },
     async decisionStale(pullRequestId, headSha, shadow) {
       return withTenant(db, tenantId, (tx) =>
         decisionStaleAt(tx, tenantId, eq(reviewRuns.pullRequestId, pullRequestId), headSha, shadow),
@@ -563,16 +632,21 @@ export function drizzleRunStore(
             mergeBase: reviewRuns.mergeBase,
             baseRef: reviewRuns.baseRef,
             configSha256: reviewRuns.configSha256,
+            restOfRunId: reviewRuns.restOfRunId,
           })
           .from(reviewRuns)
           .where(completeFullReview(pullRequestId))
           .orderBy(desc(reviewRuns.createdAt))
           .limit(1);
         if (row === undefined) return undefined;
-        const { runId, headSha, baseSha, mergeBase, baseRef, configSha256 } = row;
+        const { headSha, baseSha, mergeBase, baseRef, configSha256 } = row;
+        const run = {
+          runId: row.runId,
+          ...(row.restOfRunId === null ? {} : { restOf: row.restOfRunId }),
+        };
         return baseSha === null || mergeBase === null || baseRef === null || configSha256 === null
-          ? { runId }
-          : { runId, kept: { headSha, baseSha, mergeBase, baseRef, configSha256 } };
+          ? run
+          : { ...run, kept: { headSha, baseSha, mergeBase, baseRef, configSha256 } };
       });
     },
     async takingReplies(runId) {
@@ -765,6 +839,7 @@ export function drizzleRunStore(
             costUsd: result.costUsd === undefined ? null : result.costUsd.toFixed(4),
             ...(result.complete === undefined ? {} : { complete: result.complete }),
             ...result.kept,
+            ...(result.restOf === undefined ? {} : { restOfRunId: result.restOf }),
             // What it decided (NIC-1145), quiet or not. In this same write, so a retry of the
             // post sets the same values again.
             ...(result.decision === undefined

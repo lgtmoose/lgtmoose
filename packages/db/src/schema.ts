@@ -17,6 +17,7 @@ import {
   uniqueIndex,
   uuid,
   vector,
+  type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 
 /**
@@ -373,6 +374,16 @@ export const reviewRuns = pgTable(
      */
     baseRef: text("base_ref"),
     configSha256: text("config_sha256"),
+    /**
+     * For a run that read only the files an incomplete review of its head missed (NIC-2568): the
+     * first or full review that chain of runs started from. Once such a run is complete, they read
+     * the whole pull request between them, so it counts as a full review. Null for every other run,
+     * for one whose earlier review no longer counted when it posted, and for one recorded by code
+     * from before it was kept: neither counts as a full review.
+     */
+    restOfRunId: uuid("rest_of_run_id").references((): AnyPgColumn => reviewRuns.id, {
+      onDelete: "set null",
+    }),
     startedAt: timestamp("started_at", { withTimezone: true }),
     finishedAt: timestamp("finished_at", { withTimezone: true }),
     createdAt: createdAt(),

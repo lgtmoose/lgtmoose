@@ -26,6 +26,8 @@ export const workflowJobSchema = z.object({
   receivedAt: z.iso.datetime().optional(),
   /** Set when a person asked for the review (`ReviewJob.requested`). */
   requested: z.enum(REVIEW_REQUESTS).optional(),
+  /** Only the files an incomplete review of this head missed (`ReviewJob.restOnly`). */
+  restOnly: z.literal(true).optional(),
   /** Only the claimed findings are rechecked, on a reviewed head (`ReviewJob.claimsOnly`). */
   claimsOnly: z.literal(true).optional(),
   /** A verify run settled for this reviewed head: decide again (`ReviewJob.verifySettled`). */
@@ -311,6 +313,8 @@ export function carrying<T extends WorkflowJob>(job: T, carried: Carried): T {
     next.actor = carried.command.actor;
     // An override's decision that takes on a command is that command (NIC-2196).
     delete next.overrideDecision;
+    // Nor does a carried command say which files it's for (NIC-2568): it may be a `full review`.
+    delete next.restOnly;
   }
   if (carried.labels.length > 0) next.carriedLabels = carried.labels;
   else delete next.carriedLabels;

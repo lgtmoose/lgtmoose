@@ -49,6 +49,7 @@ import {
   type ProviderTuning,
   type PullRequest,
   type ResumedWork,
+  type ReviewedBlob,
 } from "@lgtmoose/pipeline";
 import {
   EXPLAINER_TIER,
@@ -123,6 +124,7 @@ import { firstSharedFor } from "./env.js";
 import type { ControlDeps, FindingRecord, RunRecord } from "./ports.js";
 import { sameDiff } from "./base-change.js";
 import { earlierFullReview, gateReviewDone } from "./full-before-approval.js";
+import { restDiffers, unfinishedReview, type RestOf, type StartOver } from "./rest-of-review.js";
 import { endCheckRun, noteSameDiff, startCheckRun } from "./check-run-lifecycle.js";
 import { inline } from "@lgtmoose/summary";
 import { JUDGE_REPLY_MARKER, type PendingReply } from "./replies.js";
@@ -337,6 +339,11 @@ export interface RunManifest {
    * still checks that no finding stopped counting since.
    */
   fullReviewOf?: { runId: string; headSha: string };
+  /**
+   * The incomplete review of this head whose missed files are all this run reads (NIC-2568). The
+   * post step checks that it still counts (`stillFinishes`).
+   */
+  restOf?: RestOf;
   /** The replies the reply judge reads in this run (their batches follow the review's). */
   judgements?: JudgeJob[];
   /** The PR's linked tickets (NIC-839); their checker batches follow the judges'. */
@@ -1879,7 +1886,12 @@ export async function prepare(
   executionArn: string,
   settings: PrepareSettings,
 ): Promise<PrepareOutput> {
-  const output = await prepareRun(deps, job, executionArn, settings);
+  let output = await prepareRun(deps, job, executionArn, settings);
+  if ("because" in output) {
+    // What the plan showed: prepared again from the start, as a retry of this step is.
+    output = await prepareRun(deps, job, executionArn, settings, output);
+    if ("because" in output) throw new Error("A run that reads everything started over.");
+  }
   if (output.superseded) {
     await deps.spend?.store.release(output.runId);
     await endCheckRun(deps, { runId: output.runId }, "not_reviewed");
@@ -1892,7 +1904,9 @@ async function prepareRun(
   job: WorkflowJob,
   executionArn: string,
   settings: PrepareSettings,
-): Promise<PrepareOutput> {
+  /** Why this run reads everything after all, once a first try found it (`ReviewJob.restOnly`). */
+  startOver?: StartOver,
+): Promise<PrepareOutput | StartOver> {
   let target = jobTarget(job);
   const github = await deps.github(job.installationId);
   const pr = await github.reader.pull(target);
@@ -2338,13 +2352,28 @@ async function prepareRun(
   // as on a first review. So does the full review the approval gate waits for, which the
   // reconciler queues (NIC-1659). Duplicates of what earlier reviews posted are still dropped. A
   // conversation-only run reviews nothing, so it picks up no earlier run's batches.
-  const full = job.requested === "full_review" || job.fullForApproval === true;
-  const [resumed, reviewed] = full
-    ? [[], []]
-    : await Promise.all([
-        conversationOnly ? [] : resumableWork(deps, run.pullRequestId, run.runId),
-        deps.runs.reviewedFiles(run.pullRequestId),
-      ]);
+  // Nor is it one that finishes an incomplete review (NIC-2568): that one's record alone counts.
+  const finishes =
+    job.restOnly === true &&
+    job.requested === "full_review" &&
+    job.fullForApproval !== true &&
+    !conversationOnly &&
+    !claimsOnly;
+  const unfinished = finishes ? (startOver ?? (await unfinishedReview(deps, run, pr))) : undefined;
+  const rest = unfinished === undefined || "because" in unfinished ? undefined : unfinished;
+  if (unfinished !== undefined && "because" in unfinished) {
+    startOver = unfinished;
+    deps.log("the whole PR is reviewed again", { runId: run.runId, reason: unfinished.because });
+  }
+  const full =
+    rest === undefined && (job.requested === "full_review" || job.fullForApproval === true);
+  const [resumed, reviewed]: [ResumedBatch[], ReviewedBlob[]] =
+    full || rest !== undefined
+      ? [[], rest?.files ?? []]
+      : await Promise.all([
+          conversationOnly ? [] : resumableWork(deps, run.pullRequestId, run.runId),
+          deps.runs.reviewedFiles(run.pullRequestId),
+        ]);
   // What earlier reviews read, to leave out new nits on it (NIC-2365), also in the approval gate's
   // full review. Not in a full review someone asked for, nor when the last review wasn't on GitHub.
   let earlierReads = reviewed;
@@ -2479,6 +2508,10 @@ async function prepareRun(
         },
       );
     const planned = await review(recheckIds);
+    if (rest !== undefined) {
+      const differs = await restDiffers(deps, repo, run, rest, planned);
+      if (differs !== undefined) return differs;
+    }
     // A conversation-only run keeps the plan (the post step reads the PR from it) but reviews
     // none of it: no review batches. Nor does a claims-only recheck.
     let prepared: PreparedReview =
@@ -3165,6 +3198,13 @@ async function prepareRun(
       });
     }
 
+    const said =
+      finishes && startOver !== undefined
+        ? [
+            ...(notices ?? []),
+            `The whole pull request was reviewed again, not only the files the last review of this commit missed: ${startOver.because}.`,
+          ]
+        : notices;
     const firstShared = deps.firstShared ?? firstSharedFor(settings.chain);
     const manifest: RunManifest = {
       version: MANIFEST_VERSION,
@@ -3178,6 +3218,7 @@ async function prepareRun(
       ...(job.fullForApproval === true ? { fullForApproval: true } : {}),
       ...(diffChanged ? { diffChanged: true } : {}),
       ...(fullReviewOf === undefined ? {} : { fullReviewOf }),
+      ...(rest === undefined ? {} : { restOf: { runId: rest.review.runId, root: rest.root } }),
       ...(liftPr ? { liftPrCaps: true } : {}),
       ...(keptJudges.length === 0
         ? {}
@@ -3217,7 +3258,7 @@ async function prepareRun(
         : {}),
       ...(claimsOnly && job.verifySettled === true ? { verifySettled: true as const } : {}),
       ...(resumedFrom.length === 0 ? {} : { resumedFrom }),
-      ...(notices === undefined ? {} : { notices }),
+      ...(said === undefined ? {} : { notices: said }),
       ...(hasNotice ? { credentialsNotice: { author: pr.author } } : {}),
       // Whenever the run waits on its author, even with no batch of its own to dispatch: the
       // verifier may still check carried findings, and must use their credentials too.
