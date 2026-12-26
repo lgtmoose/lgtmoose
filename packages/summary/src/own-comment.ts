@@ -16,12 +16,18 @@ const BLOCKS: ReadonlySet<string> = new Set([
  * the `*` is escaped, and inside one invisible characters are dropped (`codeText`, `withCode`).
  */
 export const RECHECK_SAID = "**The recheck\u2060 said**";
+/**
+ * Opens the line that says a large PR's full review comes last (NIC-2607). It's for people and
+ * their agents, so later prompts don't get it: `trimOwnComment` drops the whole line.
+ */
+export const FULL_REVIEW_LAST = "- **Large PR, so the full review comes last.**";
+
 const RECHECK_WORDS = / ?\*\*The recheck\u2060 said\*\* \(`[0-9a-f]+`\): .* \|$/;
 
 /**
  * One of LGTMoose's own comments as its models read it back: without its hidden marker, the
- * summary's collapsed tables and the prompt for AI agents (NIC-1640), and without what a recheck
- * said (NIC-2353): a model's words, which no later one should take as fact. The blocks are matched by the
+ * summary's collapsed tables and the prompt for AI agents (NIC-1640), without the line on when to
+ * ask for a full review (`FULL_REVIEW_LAST`), and without what a recheck said (NIC-2353): a model's words, which no later one should take as fact. The blocks are matched by the
  * whole lines the renderers write, since a finding's code spans and a path can hold `<!--` or
  * `</details>` within a line (NIC-1658). The prompt quotes the finding's body, which can have
  * `</details>` on a line of its own, so it ends at the comment's last one (NIC-1655). A block
@@ -42,7 +48,7 @@ export function trimOwnComment(body: string): string {
     const opens = line === "<details>" || line === "<details open>";
     if (opens && i < lastClose && BLOCKS.has(summary)) {
       i = summary === PROMPT ? lastClose : lines.indexOf("</details>", i);
-    } else {
+    } else if (!line.startsWith(FULL_REVIEW_LAST)) {
       kept.push(line.startsWith("| ") ? line.replace(RECHECK_WORDS, " |") : line);
     }
   }

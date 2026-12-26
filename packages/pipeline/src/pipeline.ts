@@ -477,6 +477,13 @@ export interface FinishOptions {
    * none is queued by itself (NIC-2581). The summary and the review body say so.
    */
   fullReviewTried?: boolean;
+  /**
+   * The PR is large (`review.full_before_approval_lines`): while something else holds approval,
+   * the summary says that the full review comes last (NIC-2607). `queues`: LGTMoose would queue
+   * that review by itself, so the summary may say so. `byHand`: it queues none for this PR, also
+   * once nothing else holds approval.
+   */
+  largePr?: { queues: boolean; byHand?: true };
   /** The PR is a draft now, as GitHub says at the decision (`DecisionContext.draft`). */
   draft?: boolean;
   /**
@@ -508,8 +515,9 @@ export interface FinishOptions {
    * For a run that reviews no code at a head reviewed before (a claims-only recheck, NIC-1206):
    * whether that head's review was complete. It changes only findings' states, so an incomplete
    * review stays incomplete: the run neither approves past it nor calls itself complete.
+   * `baseChanged`: it's incomplete because the PR's base gave the diff something it didn't see.
    */
-  reviewedBefore?: { complete: boolean };
+  reviewedBefore?: { complete: boolean; baseChanged?: true };
   /**
    * For such a run: the files of the commit that nobody read, since its review skipped them and the
    * plan no longer does (NIC-2604). The summary names them. `holds`: they're why `reviewedBefore`
@@ -1025,6 +1033,8 @@ function heldOf(
   humanApproval: HumanApprovalMatch | undefined,
   /** `FinishOptions.fullReviewTried`. */
   fullReviewTried: boolean,
+  /** `FinishOptions.largePr.byHand`. */
+  fullReviewByHand: boolean,
 ): { held?: string } {
   if (decision.outcome === "skipped") return {};
   let held: string | undefined;
@@ -1037,7 +1047,7 @@ function heldOf(
         .map((finding) => (outdated.has(finding) ? { ...finding, outdated: true } : finding)),
     );
     const parts = [
-      renderHeld(decision.holds, slug, humanApproval, fullReviewTried),
+      renderHeld(decision.holds, slug, humanApproval, fullReviewTried, fullReviewByHand),
       guarded,
     ].filter((part): part is string => part !== undefined);
     held = parts.length === 0 ? undefined : parts.join(" ");
@@ -3091,6 +3101,19 @@ export async function finishReview(
     },
     config,
   );
+  // A finding on a full review's own commit needs a new commit, so a new full review too. A draft
+  // with nothing else to settle only waits to be marked ready.
+  const fullReviewLast =
+    options.largePr !== undefined &&
+    decision.outcome !== "skipped" &&
+    !decision.holds.includes("full_review_required") &&
+    !decision.holds.includes("draft") &&
+    (options.fullReviewRequired === true ||
+      decision.counts.blocking + decision.counts.should_fix > 0);
+  const queuedOn =
+    options.fullReviewRequired === true && options.fullReviewTried !== true
+      ? ("this_commit" as const)
+      : ("new_commit" as const);
   const verifyReason =
     verifyBlocking > 0
       ? `${verifyBlocking === 1 ? "a failed verify scenario blocks" : `${verifyBlocking} failed verify scenarios block`} the merge: raised by a verify run with verify.blocking: true, see its comment`
@@ -3107,7 +3130,9 @@ export async function finishReview(
     unreviewed.length === 0 &&
     options.spendCap === undefined
       ? [
-          "the review of this commit was incomplete, or its base changed since, and this run only decided again: ask for a full review",
+          options.reviewedBefore?.baseChanged === true
+            ? "the pull request's base changed since this commit's review, and this run only decided again: ask for a full review"
+            : "the review of this commit was incomplete, and this run only decided again: ask for a review",
         ]
       : []),
     ...(options.skippedUnread?.holds === true && decision.outcome !== "skipped"
@@ -3220,7 +3245,11 @@ export async function finishReview(
       ? {
           awaitsFullReview: true,
           ...(options.fullReviewTried === true ? { fullReviewTried: true } : {}),
+          ...(options.largePr?.byHand === true ? { fullReviewByHand: true } : {}),
         }
+      : {}),
+    ...(fullReviewLast
+      ? { fullReviewLast: options.largePr?.queues === true ? { queued: queuedOn } : {} }
       : {}),
     ...(humanApproval !== undefined && decision.holds.includes("human_approval_required")
       ? { humanApproval }
@@ -3245,6 +3274,7 @@ export async function finishReview(
     new Set(outdatedHeld),
     humanApproval,
     options.fullReviewTried === true,
+    options.largePr?.byHand === true,
   );
   // The review body gives the reason itself when no open finding is what blocks or holds
   // approval (NIC-2089). Not in `held`: post compares that to decide whether to post a review.

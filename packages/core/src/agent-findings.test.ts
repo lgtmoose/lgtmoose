@@ -516,6 +516,24 @@ describe("why a decision held (NIC-1145)", () => {
     );
   });
 
+  it("asks for a full review only once nothing else holds approval (NIC-2607)", () => {
+    const notYet = "Don't ask for a `full review` while anything else holds approval";
+    for (const severity of ["blocking", "should_fix"] as const) {
+      const text = markdown(fromDecide([severity]));
+      expect(text).toContain(notYet);
+      // A push may start no review itself (`trigger: command`, `on_push: manual`, a pause).
+      expect(text).toContain("After you push a fix, `review` reads only the changes.");
+    }
+    const last = markdown({
+      ...fromDecide([]),
+      decision: "comment",
+      holds: ["full_review_required"],
+    });
+    expect(last).toContain("only if none starts, ask for a `full review`");
+    expect(last).not.toContain(notYet);
+    expect(markdown(fromDecide([]))).not.toContain("full review");
+  });
+
   it("claims no reason an older run didn't record", () => {
     const old = markdown({
       ...base,

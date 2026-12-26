@@ -480,7 +480,7 @@ export function helpText(slug: string, options: { verifyRuns?: boolean } = {}): 
     "| Command | What it does |",
     "| --- | --- |",
     `| \`${at} review\` | Reviews the latest commit, if it hasn't been reviewed. |`,
-    `| \`${at} full review\` | Reviews the whole PR again, ignoring earlier reviews. |`,
+    `| \`${at} full review\` | Reviews the whole PR again, ignoring earlier reviews. Leave it for last: after a push, \`review\` reads only the changes. |`,
     `| \`${at} pause\` | Stops automatic reviews on this PR (needs write access). |`,
     `| \`${at} resume\` | Starts automatic reviews again (needs write access). |`,
     `| \`${at} explain\` | In a finding's thread, or \`explain path:line\`: explains that finding. For the PR's author or someone with write access, a model answers in a later run. |`,

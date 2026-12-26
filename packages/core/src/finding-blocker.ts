@@ -123,7 +123,7 @@ const TEXT: Record<
   },
   recheck_limit: {
     why: "Not rechecked: this run's recheck limit was reached before it.",
-    unblock: `Nobody needs to: it's checked first on the next review (the next push, or a \`full review\` comment); ${DECLINE}.`,
+    unblock: `Nobody needs to: it's checked first on the next review after a push. Once it's marked fixed, a \`review\` comment checks it too; ${DECLINE}.`,
   },
   still_present: {
     why: "The latest check says the problem is still there.",
@@ -153,7 +153,7 @@ const TEXT: Record<
   },
   fix_not_reviewed: {
     why: "The recheck says it's fixed, but no review read the file that shows it as it is now (a batch failed or was capped, or the review left it out).",
-    unblock: `Whoever can push or comment: push a change to that file, or comment \`full review\` to read every file again; ${DECLINE}.`,
+    unblock: `Whoever can push or comment: push a change to that file, or comment \`review\` to read the files a failed or capped batch left; ${DECLINE}.`,
     details: {
       skipped: {
         why: "The recheck says it's fixed, but its own file is one the review skips (generated, a lockfile or vendored), so the review not raising it again says nothing there.",
@@ -194,7 +194,7 @@ const TEXT: Record<
       unplaced: {
         why: "Not rechecked: its line can't be followed to the pull request's head (its commit is gone), or the pull request no longer changes its file.",
         unblock:
-          "A collaborator with write access: decline it, or resolve its thread, if it no longer applies; a `full review` comment raises it again if it does.",
+          "A collaborator with write access: decline it, or resolve its thread, if it no longer applies; a later full review raises it again if it does.",
       },
       reply: {
         why: "Not rechecked: a reply in its thread was judged this run instead.",
