@@ -307,6 +307,22 @@ describe("attempt usage (NIC-1467)", () => {
     });
   });
 
+  it("records a limit's usage when the next provider takes over, and never falls back for having some (NIC-2596)", () => {
+    const { outcome, reason, usage: reported } = attemptOutcome(withUsage("plan_limit: hit"), true);
+    const limited = attempt(1, outcome, reason, reported);
+    expect(limited).toMatchObject({ outcome: "fell_back", reason: "plan_limit", usage });
+    // The next provider's output replaces its own, so its record is where it's counted.
+    expect(replacedAttempts([limited, attempt(2, "reviewed", "reviewed")])).toEqual([limited]);
+
+    for (const error of ["invalid_output: no JSON", "timeout: Timed out."]) {
+      expect(attemptOutcome(withUsage(error), true)).toMatchObject({
+        fallback: false,
+        outcome: "failed",
+        usage,
+      });
+    }
+  });
+
   it("reads a record without usage, as written before it, and one with it", () => {
     const old = attempt(1, "fell_back", "shallow");
     expect(parseAttempt(JSON.stringify(old))).toEqual(old);

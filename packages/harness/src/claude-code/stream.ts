@@ -5,7 +5,7 @@ import { parseAnswer, repairPrompt, schemaJson, schemaPromptSuffix, truncate } f
 import { success } from "../attempt.js";
 import type { ProcessResult } from "../process.js";
 import { redact, valueContainsSecret } from "../redact.js";
-import { addUsage } from "../usage.js";
+import { addUsage, withEarlierUsage } from "../usage.js";
 import { readRetryPrompt, shallowError } from "./touched.js";
 import {
   classifyFailure,
@@ -323,6 +323,7 @@ export function checkAnswer<T>(
   if (valueContainsSecret(checked.data, secrets)) {
     throw new HarnessError("invalid_output", "The output contained a model credential.", {
       transcriptKeys: keys,
+      usage,
     });
   }
   return { kind: "ok", output: checked.data, usage, key };
@@ -340,12 +341,15 @@ export async function withRepair<T>(
 ): Promise<HarnessResult<T>> {
   const first = await attempt(1, firstPrompt);
   if (first.kind === "ok") return success(first, first.usage, keys);
-  const second = await attempt(2, repairPrompt(first.problems));
-  if (second.kind === "ok") return success(second, resumedUsage(first.usage, second.usage), keys);
+  const second = await attempt(2, repairPrompt(first.problems)).catch((error: unknown) => {
+    throw withEarlierUsage(error, first.usage, resumedUsage);
+  });
+  const usage = resumedUsage(first.usage, second.usage);
+  if (second.kind === "ok") return success(second, usage, keys);
   throw new HarnessError(
     "invalid_output",
     truncate(redact(`The output was invalid after a repair retry: ${second.problems}`, secrets)),
-    { transcriptKeys: keys },
+    { transcriptKeys: keys, usage },
   );
 }
 
@@ -372,8 +376,8 @@ export interface ReadRetry<T> {
  * repair after the retry), or a retry turn that failed, such as a timeout. Only a limit or
  * credential failure on the retry keeps its kind, so the provider cools down.
  *
- * A `shallow` failure carries the usage of the turns that answered (`HarnessError.usage`): every
- * turn's when the retry answered, and the first answer's when the retry turn failed.
+ * Every failure carries the usage of the turns that printed it (`HarnessError.usage`): the first
+ * answer's, and the retry's unless its turn was cut off.
  */
 export async function withReadRetry<T>(
   answered: HarnessResult<T>,
@@ -395,9 +399,11 @@ export async function withReadRetry<T>(
   try {
     retried = await options.retry(readRetryPrompt(mustTouch, deleted));
   } catch (error) {
-    if (error instanceof HarnessError && isCooldownReason(error.kind)) throw error;
+    const failure = withEarlierUsage(error, answered.usage ?? {}, resumedUsage);
+    if (failure instanceof HarnessError && isCooldownReason(failure.kind)) throw failure;
     const detail = error instanceof Error ? error.message : String(error);
-    throw failedRetry(`the turn failed: ${detail}`, answered.usage);
+    const used = failure instanceof HarnessError ? failure.usage : answered.usage;
+    throw failedRetry(`the turn failed: ${detail}`, used);
   }
   const usage = resumedUsage(answered.usage ?? {}, retried.usage);
   const reported = Object.keys(usage).length === 0 ? undefined : usage;
@@ -436,7 +442,8 @@ export function asResult(message: unknown): ResultEvent | undefined {
 /**
  * Throws the right HarnessError when a run didn't produce a usable result: it couldn't start,
  * was stopped (deadline, output limit, credential retries) or ended without a result, or the
- * result is an error (`failIfResultFailed`). `noResult` says why there was no result.
+ * result is an error (`failIfResultFailed`). `noResult` says why there was no result. The error has
+ * the usage of a result that was printed.
  */
 export function failIfUnusable(
   proc: ProcessResult,
@@ -452,7 +459,10 @@ export function failIfUnusable(
 ): asserts result is ResultEvent {
   const { secrets, keys, name } = context;
   const fail = (kind: HarnessError["kind"], message: string): HarnessError =>
-    new HarnessError(kind, truncate(redact(message, secrets)), { transcriptKeys: keys });
+    new HarnessError(kind, truncate(redact(message, secrets)), {
+      transcriptKeys: keys,
+      ...(result === undefined ? {} : { usage: usageOf(result) }),
+    });
   if (proc.spawnError) throw fail("process", `Could not start ${name}: ${proc.spawnError.message}`);
   if (proc.stopped === "timeout") throw fail("timeout", `Timed out after ${context.timeoutMs} ms.`);
   if (proc.stopped === "requested") throw fail("auth", "The model API rejected the credential.");
@@ -475,7 +485,11 @@ export function failIfResultFailed(
   name: string,
 ): void {
   const fail = (kind: HarnessError["kind"], message: string, extra: object = {}): HarnessError =>
-    new HarnessError(kind, truncate(redact(message, secrets)), { transcriptKeys: keys, ...extra });
+    new HarnessError(kind, truncate(redact(message, secrets)), {
+      transcriptKeys: keys,
+      usage: usageOf(result),
+      ...extra,
+    });
   if (result.api_error_status === 401 || result.api_error_status === 403) {
     throw fail("auth", `The model API rejected the credential (HTTP ${result.api_error_status}).`);
   }

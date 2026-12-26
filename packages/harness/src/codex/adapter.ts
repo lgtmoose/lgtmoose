@@ -6,6 +6,7 @@ import { z } from "zod";
 import type { EffortLevel } from "@lgtmoose/config";
 import {
   HarnessError,
+  copyHarnessError,
   fullPrompt,
   type Harness,
   type HarnessResult,
@@ -17,7 +18,7 @@ import {
 import { exitText, saveAttemptTranscript, success } from "../attempt.js";
 import { parseAnswer, repairPrompt, schemaJson, schemaPromptSuffix, truncate } from "../answer.js";
 import { isolatedEnv, networkEnv } from "../env.js";
-import { addUsage } from "../usage.js";
+import { addUsage, withEarlierUsage } from "../usage.js";
 import { runProcess, type ProcessResult } from "../process.js";
 import { redact, valueContainsSecret } from "../redact.js";
 import { transcriptKey, type TranscriptStore } from "../transcript.js";
@@ -288,8 +289,16 @@ export class CodexHarness implements Harness {
         });
         await refreshed?.read();
         const key = transcriptKey(runId, n);
-        await saveAttemptTranscript(this.options.transcripts, key, proc, n, secrets, keys);
         const run = parseCodexEvents(proc.stdout);
+        await saveAttemptTranscript(
+          this.options.transcripts,
+          key,
+          proc,
+          n,
+          secrets,
+          keys,
+          run.usage,
+        );
         threadId = run.threadId ?? threadId;
         failIfUnusable(proc, run, secrets, keys, options.timeoutMs, stopReason);
         const written = await readFile(lastMessagePath, "utf8").catch(() => "");
@@ -312,6 +321,7 @@ export class CodexHarness implements Harness {
         if (valueContainsSecret(checked.data, secrets)) {
           throw new HarnessError("invalid_output", "The output contained a model credential.", {
             transcriptKeys: keys,
+            usage: run.usage,
           });
         }
         return { kind: "ok", output: checked.data, usage: run.usage, key };
@@ -323,22 +333,21 @@ export class CodexHarness implements Harness {
       // started properly) a fresh run with the problems appended is the best there is.
       const repair = repairPrompt(first.problems);
       const resumed = threadId !== undefined;
+      const add = resumed ? threadUsage : addUsage;
       const second = await attempt(
         2,
         resumed ? repair : `${fullPrompt(options)}${schema.promptSuffix}\n\n${repair}`,
-      );
-      if (second.kind === "ok") {
-        // A resumed run's usage is the thread's total: `exec resume` seeds it from the saved
-        // session, so it already counts the first run (whether or not that run reported it).
-        const usage = resumed ? second.usage : addUsage(first.usage, second.usage);
-        return success(second, usage, keys);
-      }
+      ).catch((error: unknown) => {
+        throw withEarlierUsage(error, first.usage, add);
+      });
+      const usage = add(first.usage, second.usage);
+      if (second.kind === "ok") return success(second, usage, keys);
       throw new HarnessError(
         "invalid_output",
         truncate(
           redact(`The output was invalid after a repair retry: ${second.problems}`, secrets),
         ),
-        { transcriptKeys: keys },
+        { transcriptKeys: keys, usage },
       );
     };
 
@@ -398,9 +407,13 @@ function failIfUnusable(
   const fail = (
     kind: HarnessError["kind"],
     message: string,
-    extra: { retryAfterSeconds?: number; resetsAt?: string; usage?: HarnessUsage } = {},
+    extra: { retryAfterSeconds?: number; resetsAt?: string } = {},
   ): HarnessError =>
-    new HarnessError(kind, truncate(redact(message, secrets)), { transcriptKeys: keys, ...extra });
+    new HarnessError(kind, truncate(redact(message, secrets)), {
+      transcriptKeys: keys,
+      usage: run.usage,
+      ...extra,
+    });
   if (proc.spawnError) throw fail("process", `Could not start codex: ${proc.spawnError.message}`);
   if (proc.stopped === "timeout") throw fail("timeout", `Timed out after ${timeoutMs} ms.`);
   if (proc.stopped === "requested" && stopReason === "blocked") {
@@ -414,7 +427,6 @@ function failIfUnusable(
     throw fail(
       "shallow",
       `Codex couldn't start its command sandbox, so it read no files: ${run.sandboxFailure}`,
-      { usage: run.usage },
     );
   }
   const detail = run.failure || proc.stderr.trim() || "no output";
@@ -445,19 +457,19 @@ function schemaFor(schema: z.ZodType): { strict?: unknown; json?: unknown; promp
   return { json, promptSuffix: schemaPromptSuffix(json) };
 }
 
+/**
+ * Usage of a first run plus the run that resumed its thread. A resumed run reports the thread's
+ * total: `exec resume` seeds it from the saved session, so it already counts the first run
+ * (whether or not that run reported it). One that reported nothing leaves the first run's.
+ */
+function threadUsage(first: HarnessUsage, resumed: HarnessUsage): HarnessUsage {
+  return Object.keys(resumed).length === 0 ? first : resumed;
+}
+
 /** The run's error, marked with why the refreshed credential couldn't be handed back. */
 function withHandBackError(error: unknown, handBackError: unknown): HarnessError {
   if (error instanceof HarnessError) {
-    return new HarnessError(error.kind, error.message, {
-      transcriptKeys: error.transcriptKeys,
-      cause: error.cause,
-      ...(error.retryAfterSeconds === undefined
-        ? {}
-        : { retryAfterSeconds: error.retryAfterSeconds }),
-      ...(error.resetsAt === undefined ? {} : { resetsAt: error.resetsAt }),
-      ...(error.usage === undefined ? {} : { usage: error.usage }),
-      authHandBackError: handBackError,
-    });
+    return copyHarnessError(error, { authHandBackError: handBackError });
   }
   return new HarnessError("process", error instanceof Error ? error.message : String(error), {
     cause: error,

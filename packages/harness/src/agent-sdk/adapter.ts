@@ -34,6 +34,7 @@ import {
   claudeSchemaFor,
   failIfUnusable,
   isAuthRetryMessage,
+  usageOf,
   withReadRetry,
   withRepair,
   type ClaudeAttempt,
@@ -181,9 +182,17 @@ export class AgentSdkHarness implements Harness {
         };
         const run = await collect(query, prompt, sdkOptions, timeoutMs, secrets);
         const key = transcriptKey(runId, n);
-        await saveAttemptTranscript(this.options.transcripts, key, run.proc, n, secrets, keys);
-        touched ||= touchesAny(run.proc.stdout, mustTouch, deleted);
         const { result } = run;
+        await saveAttemptTranscript(
+          this.options.transcripts,
+          key,
+          run.proc,
+          n,
+          secrets,
+          keys,
+          result === undefined ? {} : usageOf(result),
+        );
+        touched ||= touchesAny(run.proc.stdout, mustTouch, deleted);
         failIfUnusable(run.proc, result, {
           secrets,
           keys,

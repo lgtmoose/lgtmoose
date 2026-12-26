@@ -869,3 +869,146 @@ describe("ClaudeCodeHarness shallow-answer guard", () => {
     expect(await (fake as FakeClaude).calls()).toHaveLength(2);
   });
 });
+
+describe("ClaudeCodeHarness usage of a failed run (NIC-2596)", () => {
+  const invalid = (cost: number) => resultLine({ result: "not json", total_cost_usd: cost });
+  /** `turns` turns as `resultLine` prints them. */
+  const used = (turns: number, costUsd: number) => ({
+    inputTokens: 100 * turns,
+    outputTokens: 20 * turns,
+    cacheReadTokens: 5 * turns,
+    cacheWriteTokens: 7 * turns,
+    costUsd,
+  });
+  const runShared = (harness: ClaudeCodeHarness, timeoutMs = 10_000) =>
+    harness.run({
+      prompt: "Review the batch.",
+      shared: "Shared conventions.",
+      cwd,
+      schema,
+      model: "sonnet",
+      timeoutMs,
+      runId: "run-1",
+    });
+
+  it.each([
+    // Claude Code restores the session's cost on resume: 0.40 includes the first 0.25.
+    ["the resumed session's cost, which includes the first turn's", 0.4, 0.4],
+    ["both turns' cost when the session's wasn't restored", 0.1, 0.35],
+  ])("adds up both turns when the repair is invalid too: %s", async (_, second, costUsd) => {
+    const harness = await harnessFor([{ lines: [invalid(0.25)] }, { lines: [invalid(second)] }]);
+    const error = await failure(run(harness));
+    expect(error.kind).toBe("invalid_output");
+    expect(error.usage).toEqual(used(2, costUsd));
+  });
+
+  it("keeps an invalid shared-context turn's usage", async () => {
+    const harness = await harnessFor([{ lines: [invalid(0.25)] }]);
+    const error = await failure(runShared(harness));
+    expect(error.kind).toBe("invalid_output");
+    expect(error.message).toContain("The shared-context turn did not match the schema");
+    expect(error.usage).toEqual(used(1, 0.25));
+  });
+
+  it("keeps the shared-context turn's usage when the diff's turn times out", async () => {
+    const harness = await harnessFor([
+      { lines: [resultLine({ structured_output: { findings: [] } })] },
+      { hang: true },
+    ]);
+    const error = await failure(runShared(harness, 5_000));
+    expect(error.kind).toBe("timeout");
+    // The turn that was cut off printed nothing, so it isn't in it.
+    expect(error.usage).toEqual(used(1, 0.25));
+  }, 15_000);
+
+  it("adds up the shared-context, diff and repair turns once each", async () => {
+    const harness = await harnessFor([
+      { lines: [resultLine({ structured_output: { findings: [] }, total_cost_usd: 0.1 })] },
+      { lines: [invalid(0.3)] },
+      { lines: [invalid(0.45)] },
+    ]);
+    const error = await failure(runShared(harness));
+    expect(error.kind).toBe("invalid_output");
+    expect(error.usage).toEqual(used(3, 0.45));
+  });
+
+  it("reports no usage for a run that timed out in its only turn", async () => {
+    const harness = await harnessFor([{ hang: true }]);
+    const error = await failure(
+      harness.run({ prompt: "p", cwd, schema, model: "sonnet", timeoutMs: 1_500 }),
+    );
+    expect(error.kind).toBe("timeout");
+    expect(error.usage).toBeUndefined();
+  }, 15_000);
+
+  const limited = (fields: object) => ({
+    lines: [
+      resultLine({
+        is_error: true,
+        result: "You've hit your limit · resets 3pm (UTC)",
+        ...fields,
+      }),
+    ],
+    exitCode: 1,
+  });
+  const NOTHING = {
+    input_tokens: 0,
+    output_tokens: 0,
+    cache_read_input_tokens: 0,
+    cache_creation_input_tokens: 0,
+  };
+
+  it("keeps the finished turn's usage, the kind and the reset time when the repair hits a limit", async () => {
+    const harness = await harnessFor([
+      { lines: [invalid(0.25)] },
+      limited({ total_cost_usd: 0.25, usage: NOTHING }),
+    ]);
+    const error = await failure(run(harness));
+    expect(error.kind).toBe("plan_limit");
+    expect(error.resetsAt).toBeDefined();
+    expect(error.transcriptKeys).toHaveLength(2);
+    expect(error.usage).toEqual(used(1, 0.25));
+  });
+
+  it("keeps the answer's usage when the read retry hits a limit", async () => {
+    const harness = await harnessFor([
+      { lines: [resultLine({ structured_output: { findings: [] } })] },
+      limited({ total_cost_usd: 0.4 }),
+    ]);
+    const error = await failure(run(harness, { mustTouch: ["src/a.ts"] }));
+    expect(error.kind).toBe("plan_limit");
+    expect(error.usage).toEqual(used(2, 0.4));
+  });
+
+  it("keeps what an error result reports, and nothing for one that reports only zeros", async () => {
+    const ranOut = await harnessFor([
+      { lines: [resultLine({ subtype: "error_max_turns", is_error: true })], exitCode: 1 },
+    ]);
+    const error = await failure(run(ranOut));
+    expect(error.kind).toBe("process");
+    expect(error.usage).toEqual(used(1, 0.25));
+    await fake?.destroy();
+
+    const refused = await harnessFor([limited({ total_cost_usd: 0, usage: NOTHING })]);
+    const atOnce = await failure(run(refused));
+    expect(atOnce.kind).toBe("plan_limit");
+    expect(atOnce.usage).toBeUndefined();
+  });
+
+  it("keeps the usage of an answer that holds the credential, and of one it can't save", async () => {
+    const leak = { findings: [{ ...finding, message: `key is ${API_KEY}` }] };
+    const leaking = await harnessFor([{ lines: [resultLine({ structured_output: leak })] }]);
+    const leaked = await failure(run(leaking));
+    expect(leaked.kind).toBe("invalid_output");
+    expect(leaked.usage).toEqual(used(1, 0.25));
+    await fake?.destroy();
+
+    const unsaved = await harnessFor(
+      [{ lines: [resultLine({ structured_output: { findings: [] } })] }],
+      { transcripts: { put: () => Promise.reject(new Error("no bucket")) } },
+    );
+    const error = await failure(run(unsaved));
+    expect(error.kind).toBe("transcript");
+    expect(error.usage).toEqual(used(1, 0.25));
+  });
+});

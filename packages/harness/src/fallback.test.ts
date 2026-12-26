@@ -104,6 +104,33 @@ describe("FallbackHarness", () => {
     expect(seen[0]?.cooledUntil).toEqual(new Date(NOW.getTime() + MAX_PLAN_LIMIT_COOLDOWN_MS));
   });
 
+  it("records a failure's usage and moves on, or not, by its kind alone (NIC-2596)", async () => {
+    const usage = { inputTokens: 300, outputTokens: 40, costUsd: 0.2 };
+    const limit = chain([
+      {
+        providerId: "a",
+        harness: scripted("a", [new HarnessError("rate_limit", "429", { usage })]),
+      },
+      { providerId: "b", harness: scripted("b", []) },
+    ]);
+    await limit.harness.run(RUN);
+    expect(limit.seen.map((a) => a.outcome)).toEqual(["rate_limit", "ok"]);
+    expect(limit.seen[0]?.usage).toEqual(usage);
+
+    const next = scripted("b", []);
+    const invalid = chain([
+      {
+        providerId: "a",
+        harness: scripted("a", [new HarnessError("invalid_output", "no", { usage })]),
+      },
+      { providerId: "b", harness: next },
+    ]);
+    await expect(invalid.harness.run(RUN)).rejects.toMatchObject({ kind: "invalid_output" });
+    expect(invalid.seen.map((a) => a.outcome)).toEqual(["failed"]);
+    expect(invalid.seen[0]?.usage).toEqual(usage);
+    expect(next.calls).toEqual([]);
+  });
+
   it("uses retry-after, else a default, when there's no reset time", async () => {
     const store = new MemoryCooldownStore();
     const rate = scripted("x", [new HarnessError("rate_limit", "429", { retryAfterSeconds: 30 })]);
