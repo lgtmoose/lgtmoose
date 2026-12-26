@@ -1041,6 +1041,22 @@ describe("prepareReview and finishReview with earlier runs", () => {
     expect(report.summary).not.toContain("1 batch failed");
     expect(report.summary).toContain("1 batch waiting on the author");
     expect(report.summary).toContain("every one they stored was limited or unavailable");
+    // What to do next (NIC-2560), and that it helps only once their credentials do.
+    const next = "to review this commit again.";
+    expect(failed.summary).toContain(`${next}\n`);
+    expect(failed.filesUnread).toBe(failed.plan.reviewed);
+    expect(report.summary).toContain(`${next} For what waited on the author's credentials`);
+    const until = new Date("2026-12-28T09:00:00Z");
+    const limited = await finishReview(repo, prepared, [], headSha, {
+      waitedOnAuthor: { batches: [index], until },
+    });
+    expect(limited.summary).toContain("before 2026-12-28 09:00 UTC.");
+    // Not on a decision for an older commit, nor past a spend cap, whose reason says what helps.
+    const moved = await finishReview(repo, prepared, [], "f".repeat(40));
+    expect(moved.summary).not.toContain(next);
+    const spendCap = { batches: [index], reason: "a cap" };
+    const capped = await finishReview(repo, prepared, [], headSha, { spendCap });
+    expect(capped.summary).not.toContain(next);
     // A batch that reviewed on them stands as it is.
     const reviewed = await finishReview(
       repo,
@@ -1052,6 +1068,8 @@ describe("prepareReview and finishReview with earlier runs", () => {
       },
     );
     expect(reviewed.complete).toBe(true);
+    expect(reviewed.summary).not.toContain(next);
+    expect(reviewed.filesUnread).toBe(0);
   });
 
   it("counts linked tickets' missing core requirements as capped should-fix gaps", async () => {

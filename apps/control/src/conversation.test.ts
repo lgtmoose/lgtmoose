@@ -751,6 +751,63 @@ describe("handleConversation", () => {
     ]);
   });
 
+  it("reviews a head again whose review left files unread, whatever else is waiting (NIC-2560)", async () => {
+    const ask = async (
+      options: Parameters<typeof fakeDeps>[1],
+      unread = true,
+      login = "author",
+    ) => {
+      const f = fakeDeps(from(login, "@lgtmoose review"), { reviewed: true, ...options });
+      const heads: string[] = [];
+      f.deps.store.filesUnread = async (_repo, _number, headSha) => {
+        heads.push(headSha);
+        return unread;
+      };
+      await handleConversation(f.deps, job());
+      return { ...f, heads };
+    };
+    // Over a claims-only recheck, a stale decision and a base change: none would read the files.
+    const waiting = [
+      {},
+      { pendingFixClaims: true },
+      { decisionStale: true },
+      { bases: { reviewed: "old", mergeBases: {} } },
+      { shadow: true },
+    ];
+    for (const options of waiting) {
+      const f = await ask(options);
+      expect(f.heads).toEqual([HEAD]);
+      expect(f.queued).toHaveLength(1);
+      expect(f.queued[0]).toMatchObject({
+        requested: "full_review",
+        deliveryId: "command-500-full",
+        headSha: HEAD,
+        actor: "author",
+      });
+      expect(f.queued[0]?.claimsOnly).toBeUndefined();
+      expect(f.queued[0]?.baseChanged).toBeUndefined();
+      expect(f.replies).toEqual([]);
+    }
+    // Every file read: as before, also when the review is held as incomplete for another reason.
+    const read = await ask({ decisionStale: true }, false);
+    expect(read.queued).toMatchObject([{ requested: "review", claimsOnly: true }]);
+    expect((await ask({}, false)).replies[0]?.body).toContain("already reviewed");
+    // Held as incomplete all the same, with nothing to decide again: reviewed whole, as "Re-run".
+    const held = fakeDeps(from("author", "@lgtmoose review"), { reviewed: true });
+    held.deps.store.incompleteReview = async () => true;
+    await handleConversation(held.deps, job());
+    expect(held.queued).toMatchObject([{ requested: "full_review" }]);
+    expect(held.queued[0]?.claimsOnly).toBeUndefined();
+    expect(held.replies).toEqual([]);
+    // A head with no whole review yet (a spend cap stopped it) is picked up where it stopped.
+    const capped = await ask({ reviewed: false });
+    expect(capped.heads).toEqual([]);
+    expect(capped.queued).toMatchObject([{ requested: "review" }]);
+    // Who may ask, and when, is as before.
+    expect((await ask({}, true, "visitor")).queued).toEqual([]);
+    expect((await ask({ open: false })).queued).toEqual([]);
+  });
+
   it("rechecks only the fix claims on a reviewed head that has some waiting (NIC-1206)", async () => {
     const claimed = fakeDeps(from("author", "@lgtmoose review"), {
       reviewed: true,
