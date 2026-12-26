@@ -1,4 +1,10 @@
-import { payerOf, runtimeConfigSchema, type Budgets, type Payer } from "@lgtmoose/config";
+import {
+  GITHUB_LOGIN,
+  payerOf,
+  runtimeConfigSchema,
+  type Budgets,
+  type Payer,
+} from "@lgtmoose/config";
 import { feedbackReportSchema } from "@lgtmoose/core";
 import { DEFAULT_TENANT_ID } from "@lgtmoose/db";
 import {
@@ -22,6 +28,7 @@ import {
   PR_RUNS_LIMIT,
   prParams,
   sessionAsker,
+  type Asker,
 } from "./dashboard-findings.js";
 import {
   SESSION_COOKIE,
@@ -63,6 +70,7 @@ import {
   effectiveShadow,
   handleSettingsRequest,
   isSettingsRequest,
+  settingsRefused,
   type SettingsStore,
 } from "./dashboard-settings.js";
 import { BOOTSTRAP_DEFAULTS } from "./bootstrap.js";
@@ -598,9 +606,15 @@ function checkTenantRateLimit(
   };
 }
 
+/**
+ * The dependencies for a token request's tenant. A settings request may name it by its login,
+ * `?org=` (NIC-2496): that only chooses the tenant, and the person's role in it is checked after,
+ * as with the tenant header.
+ */
 async function resolveTokenDeps(
   given: DashboardDeps,
   request: DashboardRequest,
+  asker: Asker,
 ): Promise<{ ok: true; deps: DashboardDeps } | { ok: false; response: DashboardResponse }> {
   const scopeWithShadow = async (base: DashboardDeps, tenantId?: string): Promise<DashboardDeps> =>
     base.storeFor === undefined
@@ -613,7 +627,14 @@ async function resolveTokenDeps(
           }),
         };
 
+  const settings = isSettingsRequest(request);
+  const org = settings ? request.query.org?.toLowerCase() : undefined;
   if (given.multiTenant !== true || given.multiTenantAuth === undefined) {
+    if (org !== undefined) {
+      const error =
+        "this deployment has one set of settings, for all its organizations: leave out --org (`org`)";
+      return { ok: false, response: json(400, { error }) };
+    }
     return { ok: true, deps: await scopeWithShadow(given) };
   }
 
@@ -623,17 +644,38 @@ async function resolveTokenDeps(
       (request.path === "/api/findings" ||
         request.path === "/api/runs" ||
         request.path === "/api/verify-plan")) ||
-    isSettingsRequest(request);
+    settings;
   if (!isTokenRoute) {
     return { ok: true, deps: given };
   }
 
   const headerTenantId = request.headers[TENANT_HEADER]?.trim();
   const repoParam = request.query.repo?.trim().toLowerCase();
+  if (org !== undefined) {
+    if (!GITHUB_LOGIN.test(org)) {
+      return { ok: false, response: json(400, { error: "--org (`org`) isn't a GitHub login" }) };
+    }
+    // Before the tenants are read, so a stranger can't tell which organizations are here.
+    if ((await asker.orgRole(org)) === "none") {
+      return { ok: false, response: settingsRefused(request.method) };
+    }
+  }
   const activeTenants = await given.multiTenantAuth.listActiveTenants();
 
   let targetTenant: (typeof activeTenants)[number] | undefined;
-  if (headerTenantId !== undefined && headerTenantId !== "") {
+  if (org !== undefined) {
+    targetTenant = activeTenants.find((tenant) => tenant.login.toLowerCase() === org);
+    if (targetTenant === undefined) {
+      const error = `${org} isn't an active organization on this deployment`;
+      return { ok: false, response: json(403, { error }) };
+    }
+    if (
+      (headerTenantId && headerTenantId !== targetTenant.tenantId) ||
+      (repoParam && repoParam.split("/")[0] !== org)
+    ) {
+      return { ok: false, response: json(403, { error: "forbidden tenant" }) };
+    }
+  } else if (headerTenantId !== undefined && headerTenantId !== "") {
     targetTenant = activeTenants.find((tenant) => tenant.tenantId === headerTenantId);
     if (targetTenant === undefined) {
       return { ok: false, response: json(403, { error: "forbidden tenant" }) };
@@ -651,10 +693,10 @@ async function resolveTokenDeps(
       return { ok: true, deps: given };
     }
   } else {
-    return {
-      ok: false,
-      response: json(400, { error: "give x-lgtmoose-tenant header in multi-tenant mode" }),
-    };
+    const error = settings
+      ? "this deployment has several organizations: name yours with --org <login> (`org`, or the x-lgtmoose-tenant header)"
+      : "give x-lgtmoose-tenant header in multi-tenant mode";
+    return { ok: false, response: json(400, { error }) };
   }
 
   if (given.multiTenantAuth.isTenantActive !== undefined) {

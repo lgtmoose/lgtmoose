@@ -10,7 +10,14 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { handleDashboardRequest, type DashboardDeps } from "./dashboard.js";
 import { TOKEN_HEADER, clearTokenCache } from "./dashboard-findings.js";
 import { DashboardGitHubError, type DashboardGitHub } from "./dashboard-github.js";
-import { SESSION_COOKIE, sha256Hex, type DashboardRequest } from "./dashboard-http.js";
+import {
+  SESSION_COOKIE,
+  TENANT_COOKIE,
+  TENANT_HEADER,
+  sha256Hex,
+  sign,
+  type DashboardRequest,
+} from "./dashboard-http.js";
 import { drizzleDashboardStore } from "./dashboard-store.js";
 
 /**
@@ -973,5 +980,255 @@ describe("the push wait in Cloud mode (NIC-2493)", () => {
 
     // Outside Cloud mode it's a setting as before.
     expect((await call(OWNER, "PUT", `/api/settings/${KEY}`, { value: 30 })).status).toBe(200);
+  });
+});
+
+describe("an organization named with a token (NIC-2496)", () => {
+  const ACME = { tenantId: "a1111111-1111-4111-8111-111111111111", login: "Acme" };
+  const BETA = { tenantId: "b2222222-2222-4222-8222-222222222222", login: "beta" };
+  const KEY = "/api/settings/maxExplanations";
+  /** Olga owns acme and gamma, which isn't a tenant; Mo is a member of both; Kim of neither. */
+  let lookups: string[];
+  let limited: string[];
+  const cloud: DashboardDeps = {
+    ...deps,
+    // The operator's own org: its owner must not get at the deployment's settings either.
+    allowedOrgs: ["gamma"],
+    multiTenant: true,
+    github: {
+      ...github,
+      orgRole: async (token: string, org: string) => {
+        lookups.push(org);
+        const theirs = ["acme", "gamma"].includes(org.toLowerCase());
+        return theirs ? (people[token]?.role ?? "none") : "none";
+      },
+    } as DashboardGitHub,
+    multiTenantAuth: {
+      listActiveTenants: async () =>
+        [ACME, BETA].map((tenant, i) => ({
+          ...tenant,
+          githubInstallationId: 71 + i,
+          status: "active",
+        })),
+    },
+    tenantDeps: (tenantId) => ({
+      store: drizzleDashboardStore(db),
+      settings: postgresSettings(db, tenantId),
+    }),
+    rateLimiter: {
+      check: (tenantId) => {
+        limited.push(tenantId);
+        return { allowed: true, remaining: 1 };
+      },
+    },
+  };
+  const send = async (
+    token: string,
+    method: string,
+    path: string,
+    query: Record<string, string>,
+    headers: Record<string, string> = {},
+    given = cloud,
+  ) => {
+    const response = await handleDashboardRequest(
+      given,
+      request(method, path, {
+        query,
+        headers: { [TOKEN_HEADER]: token, ...headers },
+        ...(method === "PUT" ? { body: JSON.stringify({ value: 7 }) } : {}),
+      }),
+    );
+    return { status: response.status, body: JSON.parse(response.body) as Record<string, unknown> };
+  };
+  const stored = () => db.select({ tenantId: settings.tenantId, key: settings.key }).from(settings);
+
+  beforeAll(async () => {
+    await db.insert(tenants).values(
+      [ACME, BETA].map(({ tenantId, login }) => ({
+        id: tenantId,
+        login,
+        accountType: "Organization" as const,
+        plan: "trial" as const,
+        status: "active" as const,
+      })),
+    );
+  });
+  beforeEach(() => {
+    lookups = [];
+    limited = [];
+  });
+
+  it("reads and changes that organization's settings, whatever the login's case", async () => {
+    for (const org of ["acme", "ACME"]) {
+      expect((await send(OWNER, "PUT", KEY, { org })).status).toBe(200);
+      expect(await stored()).toEqual([{ tenantId: ACME.tenantId, key: "maxExplanations" }]);
+      const { status, body } = await send(MEMBER, "GET", "/api/settings", { org });
+      expect(status).toBe(200);
+      expect((body.settings as Listed).find(({ key }) => key === "maxExplanations")).toMatchObject({
+        value: 7,
+        source: "database",
+      });
+      expect((await send(OWNER, "DELETE", KEY, { org })).status).toBe(200);
+      expect(await stored()).toEqual([]);
+    }
+  });
+
+  it("answers each person as it does with the tenant header", async () => {
+    const header = { [TENANT_HEADER]: ACME.tenantId };
+    const expected: [string, string, number][] = [
+      [OWNER, "GET", 200],
+      [OWNER, "PUT", 200],
+      [OWNER, "DELETE", 200],
+      [MEMBER, "GET", 200],
+      [MEMBER, "PUT", 403],
+      [MEMBER, "DELETE", 403],
+      [OUTSIDER, "GET", 403],
+      [OUTSIDER, "PUT", 403],
+      [OUTSIDER, "DELETE", 403],
+      // An owner whose token can't administer orgs reads only.
+      [OWNER_READ_ORG, "GET", 200],
+      [OWNER_READ_ORG, "PUT", 403],
+      [OWNER_FINE_GRAINED, "DELETE", 403],
+    ];
+    for (const [token, method, status] of expected) {
+      const path = method === "GET" ? "/api/settings" : KEY;
+      const named = await send(token, method, path, { org: "acme" });
+      expect(named.status, `${people[token]?.login} ${method}`).toBe(status);
+      expect(named).toEqual(await send(token, method, path, {}, header));
+    }
+    expect(await stored()).toEqual([]);
+  });
+
+  it("tells a stranger the same about a customer and anyone else", async () => {
+    for (const method of ["GET", "PUT", "DELETE"]) {
+      const path = method === "GET" ? "/api/settings" : KEY;
+      const customer = await send(OUTSIDER, method, path, { org: "beta" });
+      expect(customer.status).toBe(403);
+      expect(await send(OUTSIDER, method, path, { org: "nobody" })).toEqual(customer);
+    }
+    // GitHub is asked about both, and neither counts against a tenant's rate limit.
+    expect(new Set(lookups)).toEqual(new Set(["beta", "nobody"]));
+    expect(limited).toEqual([]);
+  });
+
+  it("gives a token GitHub refuses the same answer about a customer and anyone else", async () => {
+    const refusing = {
+      ...cloud,
+      github: {
+        ...github,
+        orgRole: async () => {
+          throw new DashboardGitHubError("reading an org membership", 403);
+        },
+      } as unknown as DashboardGitHub,
+    };
+    const ask = (org: string) => send(MEMBER, "GET", "/api/settings", { org }, {}, refusing);
+    const customer = await ask("beta");
+    expect(customer.status).toBe(403);
+    expect(await ask("nobody")).toEqual(customer);
+  });
+
+  it("refuses one that isn't an active tenant, never using the deployment's settings", async () => {
+    await postgresSettings(db).change(
+      "maxExplanations",
+      9,
+      { login: "op", source: "session" },
+      () => undefined,
+    );
+    const before = await stored();
+    for (const method of ["GET", "PUT", "DELETE"]) {
+      const path = method === "GET" ? "/api/settings" : KEY;
+      // Beside a repository of the same owner too, which alone means the deployment's settings.
+      for (const query of [{ org: "gamma" }, { org: "gamma", repo: "gamma/web" }]) {
+        const refused = await send(OWNER, method, path, query);
+        expect(refused.status).toBe(403);
+        expect(refused.body.error).toContain("gamma isn't an active organization");
+      }
+    }
+    expect(await stored()).toEqual(before);
+  });
+
+  it("refuses a header or repository of another organization", async () => {
+    const beta = { [TENANT_HEADER]: BETA.tenantId };
+    for (const [query, headers] of [
+      [{ org: "acme" }, beta],
+      [{ org: "acme", repo: "beta/web" }, {}],
+      [{ org: "acme", repo: "nobody/web" }, {}],
+      [{ org: "acme", repo: "beta/web" }, { [TENANT_HEADER]: ACME.tenantId }],
+    ] as [Record<string, string>, Record<string, string>][]) {
+      expect(await send(OWNER, "PUT", KEY, query, headers)).toEqual({
+        status: 403,
+        body: { error: "forbidden tenant" },
+      });
+    }
+    expect(await stored()).toEqual([]);
+    const agreeing = { [TENANT_HEADER]: ACME.tenantId };
+    const both = await send(
+      OWNER,
+      "GET",
+      "/api/settings",
+      { org: "acme", repo: "Acme/web" },
+      agreeing,
+    );
+    expect(both.status).toBe(200);
+  });
+
+  it("refuses a malformed login before it asks GitHub about it", async () => {
+    for (const org of ["", " ", "acme ", "acme/web", "acme,beta", "-acme", "a".repeat(40)]) {
+      const refused = await send(OWNER, "GET", "/api/settings", { org });
+      expect(refused.status, org).toBe(400);
+      expect(refused.body.error).toContain("GitHub login");
+    }
+    expect(lookups).toEqual([]);
+  });
+
+  it("says what to pass when no organization is named", async () => {
+    const { status, body } = await send(OWNER, "GET", "/api/settings", {});
+    expect(status).toBe(400);
+    expect(body.error).toContain("--org <login>");
+  });
+
+  it("is refused on a single-tenant deployment, whose settings are shared", async () => {
+    for (const org of ["acme", "nobody"]) {
+      const refused = await send(OWNER, "PUT", KEY, { org }, {}, deps);
+      expect(refused.status).toBe(400);
+      expect(refused.body.error).toContain("leave out --org");
+    }
+    expect(await stored()).toEqual([]);
+    expect((await send(OWNER, "PUT", KEY, {}, {}, deps)).status).toBe(200);
+  });
+
+  it("changes nothing for a signed-in person", async () => {
+    const hash = sha256Hex("cookie-org");
+    await deps.store.createSession(hash, {
+      login: "Mo",
+      orgs: ["acme"],
+      ownerOrgs: [],
+      repos: [],
+      writeRepos: [],
+      expiresAt: new Date(NOW.getTime() + 3_600_000),
+    });
+    const grant = {
+      s: hash.slice(0, 16),
+      a: ACME.tenantId,
+      t: [{ id: ACME.tenantId, l: ACME.login, r: "member" }],
+    };
+    const cookies = {
+      [SESSION_COOKIE]: "cookie-org",
+      [TENANT_COOKIE]: sign(await deps.signingKey(), grant),
+    };
+    // `org` is a token request's only: a session keeps to the tenant its cookie grants.
+    for (const [given, own] of [
+      [deps, { [SESSION_COOKIE]: "cookie-org" }],
+      [cloud, cookies],
+    ] as const) {
+      const ask = (query: Record<string, string>) =>
+        handleDashboardRequest(
+          given,
+          request("GET", "/api/settings", { query, cookies: { ...own } }),
+        );
+      const plain = await ask({});
+      expect(plain.status).toBe(200);
+      for (const org of ["beta", "nobody", ""]) expect(await ask({ org })).toEqual(plain);
+    }
   });
 });

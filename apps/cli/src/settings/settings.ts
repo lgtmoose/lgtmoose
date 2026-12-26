@@ -74,6 +74,8 @@ works.
 
 Options:
   --format <f>   list: text (default) or json
+  --org <login>  The GitHub organization whose settings to read or change. Needed on LGTMoose
+                 Cloud, where each has its own; refused on a deployment with one set of settings.
   --url <url>    The dashboard's URL. Default: LGTMOOSE_DASHBOARD_URL, or the deployed
                  ${STACK_NAMES.dashboard} stack's output (docker compose: http://localhost:<port>)
   -h, --help
@@ -137,24 +139,31 @@ function ignoredLine(override: z.infer<typeof ignoredSchema>): string {
   return `${plainLine(override.key)} = ${shown(override.value)} (ignored: ${plainLine(override.reason)}${by})`;
 }
 
-async function listAll(deps: FindingsDeps, base: string): Promise<z.infer<typeof listReply>> {
-  const reply = listReply.safeParse(await call(deps, base, "/api/settings", { method: "GET" }));
+async function listAll(
+  deps: FindingsDeps,
+  base: string,
+  query: string,
+): Promise<z.infer<typeof listReply>> {
+  const path = `/api/settings${query}`;
+  const reply = listReply.safeParse(await call(deps, base, path, { method: "GET" }));
   if (!reply.success) throw new Error("The dashboard's settings reply wasn't understood.");
   return reply.data;
 }
 
-function keyPath(key: string): string {
+function keyPath(key: string, query: string): string {
   if (!/^[A-Za-z0-9.-]{1,200}$/.test(key)) throw new UsageError(`Not a setting key: ${key}`);
-  return `/api/settings/${key}`;
+  return `/api/settings/${key}${query}`;
 }
 
 async function settings(
   deps: FindingsDeps,
   action: string,
   args: readonly string[],
-  values: { format?: string; url?: string },
+  values: { format?: string; org?: string; url?: string },
 ): Promise<CommandResult> {
   const base = await dashboardUrl(deps, values.url);
+  // As given: the dashboard refuses one that isn't a login.
+  const query = values.org === undefined ? "" : `?org=${encodeURIComponent(values.org)}`;
   const [key, value] = args;
   const want = (count: number) => {
     if (args.length !== count) throw new UsageError(`Wrong arguments: see ${CLI} settings --help.`);
@@ -164,7 +173,7 @@ async function settings(
       want(0);
       const format = values.format ?? "text";
       if (format !== "text" && format !== "json") throw new UsageError("--format is text or json.");
-      const all = await listAll(deps, base);
+      const all = await listAll(deps, base, query);
       if (format === "json") {
         return {
           exitCode: 0,
@@ -177,7 +186,9 @@ async function settings(
     }
     case "get": {
       want(1);
-      const found = (await listAll(deps, base)).settings.find((setting) => setting.key === key);
+      const found = (await listAll(deps, base, query)).settings.find(
+        (setting) => setting.key === key,
+      );
       if (found === undefined) throw new UsageError(`No runtime setting ${key}.`);
       const lines = [
         line(found),
@@ -194,16 +205,15 @@ async function settings(
       } catch {
         throw new UsageError(`The value must be JSON, such as 250: ${value}`);
       }
+      const path = keyPath(key ?? "", query);
       return changed(
-        changeReply.parse(
-          await call(deps, base, keyPath(key ?? ""), { method: "PUT", body: { value: parsed } }),
-        ),
+        changeReply.parse(await call(deps, base, path, { method: "PUT", body: { value: parsed } })),
       );
     }
     case "unset": {
       want(1);
       return changed(
-        changeReply.parse(await call(deps, base, keyPath(key ?? ""), { method: "DELETE" })),
+        changeReply.parse(await call(deps, base, keyPath(key ?? "", query), { method: "DELETE" })),
       );
     }
     default:
@@ -223,6 +233,7 @@ export async function runSettings(
       allowPositionals: true,
       options: {
         format: { type: "string" },
+        org: { type: "string" },
         url: { type: "string" },
         help: { type: "boolean", short: "h" },
       },
