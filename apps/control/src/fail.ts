@@ -6,6 +6,9 @@ import { dispatchedBatches, postedResult } from "./post.js";
 import { readManifest } from "./prepare.js";
 import { NEVER_STARTED } from "./spend.js";
 
+/** The task-token error for a prepare step that failed, as the state machine's catch sees it. */
+export const PREPARE_FAILED = "Lgtmoose.PrepareFailed";
+
 /** Longest error kept on the run. */
 const MAX_ERROR = 500;
 
@@ -35,19 +38,48 @@ export async function fail(deps: ControlDeps, executionArn: string, error: strin
   // A bootstrap's execution (NIC-1080) has no review run: its bootstrap is failed instead.
   const bootstrap = await deps.bootstrap?.store.failByExecution(executionArn, text);
   const runId = failed ?? bootstrap;
-  if (error === BYO_CREDENTIAL_PAUSED && runId !== undefined) await recordNeverStarted(deps, runId);
+  if (runId !== undefined) {
+    // The workflow takes this error from its prepare step alone, so it dispatched nothing.
+    const inPrepare = error === PREPARE_FAILED;
+    await releaseUnstarted(deps, runId, inPrepare);
+    if (inPrepare || error === BYO_CREDENTIAL_PAUSED) await recordNeverStarted(deps, runId);
+  }
   deps.log("failed", { executionArn, error: text });
 }
 
 /**
+ * Drops the reservation of a run whose workflow is over and never got past its prepare step
+ * (NIC-2478). The ledger keeps a row that a prepare try finished on. A row from before NIC-2475
+ * doesn't always say so, so a second fact is needed: `inPrepare`, the workflow failed in its
+ * prepare step, or no prepared review was stored, which each try does before it finishes. A
+ * failure is logged, and the reconciler settles the run.
+ */
+export async function releaseUnstarted(
+  deps: ControlDeps,
+  runId: string,
+  inPrepare: boolean,
+): Promise<void> {
+  if (deps.spend === undefined) return;
+  try {
+    if (!inPrepare && (await deps.store.getText(runKeys(runId).prepared)) !== undefined) return;
+    await deps.spend.store.release(runId);
+  } catch (error) {
+    deps.log("reservation not released", {
+      runId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+/**
  * Records which batches never started in a run that stopped because an organization's own key is
- * paused (NIC-2469), so the reconciler settles them at nothing. The workflow has stopped by now,
- * so none can start later. A batch started if it ever had its sandbox task's URLs written
+ * paused (NIC-2469), or in its prepare step (NIC-2478), so the reconciler settles them at nothing.
+ * The workflow has stopped by now, so none can start later. A batch started if it ever had its sandbox task's URLs written
  * (`batchUrls`), which the workflow does before each task: one with them isn't recorded, whatever
  * came of it. A failure is logged. A batch with no record and no output counts at the run's average
  * estimate per batch.
  */
-async function recordNeverStarted(deps: ControlDeps, runId: string): Promise<void> {
+export async function recordNeverStarted(deps: ControlDeps, runId: string): Promise<void> {
   try {
     const keys = runKeys(runId);
     const text = await deps.store.getText(keys.prepared);

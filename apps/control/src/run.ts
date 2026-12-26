@@ -1,9 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { redactSensitive, type RedactionKind } from "@lgtmoose/learnings";
-import { isBootstrapInput, postBootstrap, prepareBootstrap } from "./bootstrap.js";
+import {
+  bootstrapJobSchema,
+  isBootstrapInput,
+  postBootstrap,
+  prepareBootstrap,
+} from "./bootstrap.js";
 import { endCheckRun } from "./check-run-lifecycle.js";
 import type { ControlCommand, ReviewSettings } from "./env.js";
-import { fail } from "./fail.js";
+import { fail, PREPARE_FAILED, recordNeverStarted, releaseUnstarted } from "./fail.js";
 import { parseJob } from "./job.js";
 import type { ControlDeps } from "./ports.js";
 import { countAttempt, post, postedResult } from "./post.js";
@@ -18,8 +23,7 @@ import {
   type ReviewQueue,
 } from "./verify-run-task.js";
 
-/** The task-token error for a prepare step that failed, as the state machine's catch sees it. */
-export const PREPARE_FAILED = "Lgtmoose.PrepareFailed";
+export { PREPARE_FAILED };
 export const VERIFY_FAILED = "Lgtmoose.VerifyFailed";
 /** The task-token error for a verify run's prepare step that failed (NIC-1357). */
 export const VERIFY_RUN_PREPARE_FAILED = "Lgtmoose.VerifyRunPrepareFailed";
@@ -249,9 +253,11 @@ export async function runCommand(
     case "prepare": {
       let output;
       let failure: unknown;
+      let bootstrapId: string | undefined;
       try {
         // A bootstrap (NIC-1080) runs on the review workflow with its own job.
         const input: unknown = JSON.parse(command.job);
+        if (isBootstrapInput(input)) ({ bootstrapId } = bootstrapJobSchema.parse(input));
         output = isBootstrapInput(input)
           ? await withHeartbeat(deps, executionArn, command.taskToken, () =>
               prepareBootstrap(deps, input, settings),
@@ -306,6 +312,12 @@ export async function runCommand(
           } else {
             await deps.runs.supersedeRun(prepared.runId);
             stopped = prepared.runId;
+          }
+          // Stopped before its batches could start: it spent nothing (NIC-2478).
+          const reserved = stopped ?? bootstrapId;
+          if (reserved !== undefined) {
+            await releaseUnstarted(deps, reserved, false);
+            await recordNeverStarted(deps, reserved);
           }
           await endCheckRun(
             deps,

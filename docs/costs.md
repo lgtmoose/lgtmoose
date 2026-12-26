@@ -178,6 +178,8 @@ Checking and reserving happen under one database lock per tenant, so two of a te
 
 A prepare step that fails after it reserved is retried, and the retry may plan other batches: someone replied in between, say. Its reservation replaces the earlier one, which doesn't count against it in any cap, and a review's retry that ends with nothing to run leaves nothing reserved. Once a prepare step has finished, its batches may start, so the reservation stays: a retry after that, when the step finished but couldn't report it, can run other batches than are reserved until the run settles.
 
+A run whose prepare step never finished keeps nothing reserved: the reservation is dropped when the run fails, or when a stopped run's prepare step fails. If the step finished but its batches couldn't start, because a newer push had stopped the run or a later try of the step failed, the run stays at its reservation until the reconciler settles it, and each batch that never started costs nothing. Not every such run is covered: one stopped between two tries of the step, one whose prepare task died after it was stopped, or one whose finished step never got to report and timed out, is settled at its reservation, and on docker compose the post step still counts the batches of a run stopped while it prepared. If dropping the reservation fails, `reservation not released` is logged and the reconciler settles the run.
+
 Batches that don't fit aren't dispatched. The run posts an incomplete review:
 
 - the check run is titled **Spend cap reached**. Like any incomplete review it asks a person to look (`action_required`, or neutral with `gate.check_run: optional`), so a required check doesn't pass on a review that didn't run;
