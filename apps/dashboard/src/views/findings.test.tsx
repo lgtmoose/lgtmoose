@@ -143,6 +143,32 @@ describe("the findings page", () => {
     expect(writeText.mock.calls[0]?.[0]).toContain("Answered: fixed by ada");
   });
 
+  it("names the organization in ack commands, only with several tenants (NIC-2509)", async () => {
+    const writeText = vi.fn((_text: string) => Promise.resolve());
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    const blocker = { reason: "not_rechecked", detail: "old_side" } as const;
+    for (const multiTenant of [true, false]) {
+      renderPage(
+        <Findings
+          repo="acme/api"
+          pr={7}
+          login="ada"
+          multiTenant={multiTenant}
+          reply={{ findings: [finding({ blocker })], decision: null }}
+        />,
+      );
+      const org = multiTenant ? " --org acme" : "";
+      const card = rowOf("Token logged").textContent;
+      expect(card).toContain(`\`lgtmoose findings ack <id> fixed${org}\``);
+      fireEvent.click(screen.getByRole("button", { name: "Copy for agent" }));
+      expect(await screen.findByText("Copied.")).toBeTruthy();
+      const copied = writeText.mock.lastCall?.[0];
+      expect(copied).toContain(`findings ack <id> fixed${org}\`. The next review`);
+      expect(copied).toContain(`declined --reason "<why>"${org}\``);
+      cleanup();
+    }
+  });
+
   it("asks for a reason to decline, checks it, and leaves a declined finding out of the copy", async () => {
     const sent = stubApi({ [`POST /api/findings/${ID}/ack`]: { body: { ok: true } } });
     const writeText = vi.fn((_text: string) => Promise.resolve());

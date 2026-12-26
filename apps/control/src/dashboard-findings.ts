@@ -4,7 +4,7 @@ import {
   parseDeclineList,
   parseRepoConfigYaml,
 } from "@lgtmoose/config";
-import { answerRequestSchema, plainLine, type PrState } from "@lgtmoose/core";
+import { answerRequestSchema, orgOption, plainLine, type PrState } from "@lgtmoose/core";
 import { DEFAULT_TENANT_ID } from "@lgtmoose/db";
 import { headKeys } from "@lgtmoose/pipeline";
 import { emitOnboardingFunnelEvent } from "./onboarding-telemetry.js";
@@ -486,6 +486,8 @@ async function listForToken(
     findings,
     ...decisionReply(decision),
     ...head,
+    // As `/api/me` says it (NIC-2509): the `ack` commands the CLI suggests then name the org.
+    ...(deps.multiTenant === true ? { multiTenant: true } : {}),
   });
 }
 
@@ -582,6 +584,7 @@ async function planForToken(
  * points to the CLI and GitHub, where it's checked.
  */
 function authorRefusal(
+  deps: Pick<AnswerDeps, "multiTenant">,
   target: AnswerTarget,
   asker: Answerer,
   check: AuthorDecline | undefined,
@@ -592,7 +595,8 @@ function authorRefusal(
   const base =
     "a blocking finding can't be declined by the pull request's author; someone else with write access can.";
   if (asker.declineSource === undefined) {
-    return `${base} If the repository lists the author in \`decline.blocking_by\`, they can decline it with \`lgtmoose findings ack ${target.id} declined --reason "…"\`, or with \`@lgtmoose ignore\` in its thread on GitHub.`;
+    const org = deps.multiTenant === true ? target.repo.split("/")[0] : undefined;
+    return `${base} If the repository lists the author in \`decline.blocking_by\`, they can decline it with \`lgtmoose findings ack ${target.id} declined --reason "…"${orgOption(org)}\`, or with \`@lgtmoose ignore\` in its thread on GitHub.`;
   }
   return withHint(base, check === undefined ? undefined : declineRefusal(check));
 }
@@ -675,7 +679,7 @@ export async function answerFinding(
         !check.allowed &&
         check.reason === "unread" &&
         check.cause === undefined;
-      return json(transient ? 503 : 403, { error: authorRefusal(target, asker, check) });
+      return json(transient ? 503 : 403, { error: authorRefusal(deps, target, asker, check) });
     }
   }
   let done: boolean;

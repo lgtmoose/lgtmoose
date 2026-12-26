@@ -1,11 +1,12 @@
 import { isProtectedCategory } from "./categories.js";
-import { blockerText, type FindingBlocker } from "./finding-blocker.js";
+import { blockerText, orgOption, type FindingBlocker } from "./finding-blocker.js";
 
 export {
   BLOCKER_DETAILS,
   BLOCKER_REASONS,
   blockerLine,
   blockerText,
+  orgOption,
   isBlockerReason,
   readBlocker,
   type BlockerReason,
@@ -387,8 +388,11 @@ export function agentFindingsMarkdown(input: {
    */
   decision?: RunDecision | undefined;
   cli?: string;
+  /** The repository's owner, only where the deployment has several tenants (`orgOption`). */
+  org?: string | undefined;
 }): string {
   const cli = input.cli ?? "lgtmoose";
+  const org = orgOption(input.org);
   // Only LGTMoose's own: another reviewer's are on GitHub, and answered there.
   const findings = input.findings.filter(isOwnFinding);
   const lines = [`# LGTMoose findings on ${input.repo}#${input.number}`, ""];
@@ -407,8 +411,8 @@ export function agentFindingsMarkdown(input: {
   lines.push(
     `${findings.length} open. Fix each one in the code, then answer it:`,
     "",
-    `- Fixed: \`${cli} findings ack <id> fixed\`. The next review checks it again and closes it only if the problem is gone.`,
-    `- Not a problem: \`${cli} findings ack <id> declined --reason "<why>"\`. This closes the finding at once; the pull request's author can't decline a blocking or protected finding.`,
+    `- Fixed: \`${cli} findings ack <id> fixed${org}\`. The next review checks it again and closes it only if the problem is gone.`,
+    `- Not a problem: \`${cli} findings ack <id> declined --reason "<why>"${org}\`. This closes the finding at once; the pull request's author can't decline a blocking or protected finding.`,
     "",
     "Answering at all, fixed or declined, needs write access to the repository and a token that can write, such as `gh auth token`.",
     "",
@@ -445,7 +449,7 @@ export function agentFindingsMarkdown(input: {
     }
     // NIC-1202: why it can't close yet, which also says what a claim waits for.
     if (finding.blocker !== undefined) {
-      const { why, unblock } = blockerText(finding.blocker);
+      const { why, unblock } = blockerText(finding.blocker, input.org);
       lines.push(`- Still open: ${why}`, `- Who can unblock it: ${unblock}`);
     }
     lines.push("", fenced(plainBlock(finding.body)), "");

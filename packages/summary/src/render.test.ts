@@ -1034,6 +1034,17 @@ describe("renderSummary", () => {
     const row = text.split("\n").find((line) => line.includes("Generated type still")) ?? "";
     expect(row).toContain(blockerText(blocker).why);
     expect(row).toContain(blockerText(blocker).unblock);
+    expect(text).not.toContain("--org");
+    // With several tenants, its command names the organization (NIC-2509); nothing else changes.
+    const several = renderSummary(
+      input({
+        findings: [stuck, other],
+        blockers: new Map([[stuck, blocker]]),
+        ackOrg: "acme",
+      }),
+    );
+    expect(several).toContain("`lgtmoose findings ack <id> fixed --org acme`");
+    expect(several.replace(" --org acme", "")).toBe(text);
     // One with no reason (another reviewer's) says nothing there.
     expect(text.split("\n").find((line) => line.includes("Another reviewer"))).toMatch(/\| — \|$/);
     // Without reasons, the table is as it was.

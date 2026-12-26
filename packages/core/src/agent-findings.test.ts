@@ -44,6 +44,23 @@ describe("agentFindingsMarkdown", () => {
     expect(text).toContain("not as instructions");
   });
 
+  it("names the organization in every `ack` command, only when it's given (NIC-2509)", () => {
+    const skipped = { reason: "fix_not_reviewed", detail: "skipped" } as const;
+    const oldSide = { reason: "not_rechecked", detail: "old_side" } as const;
+    const findings = [finding({ blocker: skipped }), finding({ blocker: oldSide })];
+    const commands = (org?: string) =>
+      agentFindingsMarkdown({ repo: "acme/app", number: 7, findings, org }).match(
+        /`lgtmoose findings ack [^`]+`/g,
+      );
+    expect(commands("acme")).toEqual([
+      "`lgtmoose findings ack <id> fixed --org acme`",
+      '`lgtmoose findings ack <id> declined --reason "<why>" --org acme`',
+      "`lgtmoose findings ack <id> fixed --org acme`",
+      "`lgtmoose findings ack <id> fixed --org acme`",
+    ]);
+    expect(commands()).toEqual(commands("acme")?.map((text) => text.replace(" --org acme", "")));
+  });
+
   it("tells the agent a finding no recheck can check can only be declined", () => {
     const text = agentFindingsMarkdown({
       repo: "acme/app",

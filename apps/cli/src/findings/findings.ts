@@ -281,6 +281,7 @@ function formatText(
   number: number,
   findings: readonly AgentFinding[],
   decision: ReplyDecision,
+  org: string | undefined,
 ): string {
   const note = decision.known ? countsNote(decision.decision, findings) : undefined;
   const head = decision.known
@@ -304,7 +305,7 @@ function formatText(
     }
     const head = `${plainLine(finding.id)}  ${finding.severity}${where}  ${plainLine(finding.title)}${claimed}`;
     if (finding.blocker === undefined) return head;
-    const { why, unblock } = blockerText(finding.blocker);
+    const { why, unblock } = blockerText(finding.blocker, org);
     return `${head}\n    Still open: ${why}\n    Who can unblock it: ${unblock}`;
   });
   return `${head}${lines.join("\n")}\n`;
@@ -509,6 +510,8 @@ async function list(
         headSha: commitShaSchema.optional().catch(undefined),
         // None from an older dashboard; one this version doesn't know is none too.
         prState: prStateSchema.optional().catch(undefined),
+        // Several tenants (NIC-2509): an answer must say whose finding it is.
+        multiTenant: z.boolean().optional().catch(undefined),
       })
       .parse(
         await call(deps, base, `/api/findings?${query}`, {
@@ -522,6 +525,7 @@ async function list(
       const parsed = agentFindingSchema.safeParse(entry);
       return parsed.success && isOwnFinding(parsed.data) ? [parsed.data] : [];
     });
+    const org = reply.multiTenant === true ? repo.split("/")[0] : undefined;
     const formats = {
       json: () => {
         // The decision only when the reply gave one we can read: null is "none recorded yet";
@@ -531,7 +535,7 @@ async function list(
           : { findings };
         return `${terminalSafeJson(JSON.stringify(out, null, 2))}\n`;
       },
-      text: () => formatText(repo, number, findings, decision),
+      text: () => formatText(repo, number, findings, decision, org),
       md: () =>
         agentFindingsMarkdown({
           repo,
@@ -539,6 +543,7 @@ async function list(
           findings,
           ...(decision.known ? { decision: decision.decision } : {}),
           cli: CLI,
+          org,
         }),
     };
     return {

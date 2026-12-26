@@ -235,9 +235,9 @@ function raisedBy(finding: Finding): string {
 }
 
 /** Why it can't close yet, and who can unblock it (NIC-1202): the CLI's words. */
-function FindingState({ finding }: { finding: Finding }): ReactNode {
+function FindingState({ finding, org }: { finding: Finding; org: string | undefined }): ReactNode {
   const said = answerState(finding);
-  const blocker = finding.blocker === undefined ? undefined : blockerText(finding.blocker);
+  const blocker = finding.blocker === undefined ? undefined : blockerText(finding.blocker, org);
   return (
     <div>
       {said === undefined ? undefined : <p className="muted">{said}</p>}
@@ -257,14 +257,18 @@ export function Findings({
   repo,
   pr,
   login,
+  multiTenant,
   reply,
 }: {
   repo: string | undefined;
   pr: number | undefined;
   login: string;
+  multiTenant?: boolean;
   reply: FindingsReply;
 }): ReactNode {
   const { findings } = reply;
+  // With several tenants, `findings ack` needs the finding's organization (NIC-2509).
+  const ackOrg = (of: string) => (multiTenant === true ? of.split("/")[0] : undefined);
   const onePr = repo !== undefined && pr !== undefined;
   const knowsDecision = reply.decision !== undefined;
   const decision = reply.decision ?? undefined;
@@ -293,7 +297,11 @@ export function Findings({
   const note = onePr && knowsDecision ? countsNote(decision, findings) : undefined;
   // The earlier answer's line, which a new answer replaces.
   const state = (finding: Finding): ReactNode =>
-    answers.has(finding.id) ? <div /> : <FindingState finding={finding} />;
+    answers.has(finding.id) ? (
+      <div />
+    ) : (
+      <FindingState finding={finding} org={ackOrg(finding.repo)} />
+    );
   let list: ReactNode;
   if (findings.length === 0) list = <EmptyState title="No open findings." />;
   else if (onePr) {
@@ -375,6 +383,7 @@ export function Findings({
               repo,
               number: pr,
               findings: forAgent(),
+              org: ackOrg(repo),
               ...(knowsDecision ? { decision } : {}),
             })
           }

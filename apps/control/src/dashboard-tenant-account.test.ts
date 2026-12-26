@@ -1,6 +1,11 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { handleDashboardRequest, type DashboardDeps } from "./dashboard.js";
-import { TOKEN_HEADER, clearTokenCache } from "./dashboard-findings.js";
+import {
+  TOKEN_HEADER,
+  answerFinding,
+  clearTokenCache,
+  type AnswerDeps,
+} from "./dashboard-findings.js";
 import { githubDashboard } from "./dashboard-github.js";
 import {
   SIGN_IN_COOKIE,
@@ -456,6 +461,39 @@ describe("a token request's tenant", () => {
       for (const route of byRepo.slice(0, 3)) {
         expect(await ask(route)).toMatchObject({ status: 403, reached: ["list"] });
       }
+    }
+  });
+});
+
+describe("the ack commands suggested (NIC-2509)", () => {
+  it("tells the CLI there are several tenants, only where there are", async () => {
+    const list: Route = ["findings", "GET", "/api/findings", PR];
+    expect(JSON.parse((await ask(list)).body)).toMatchObject({ findings: [], multiTenant: true });
+    const one = await ask(list, {}, single);
+    expect(one.status).toBe(200);
+    expect(JSON.parse(one.body)).not.toHaveProperty("multiTenant");
+  });
+
+  it("names the organization when the pull request's author can't decline", async () => {
+    const target = {
+      ...(await storesOf(FIRST).store?.answerTarget(FINDING)),
+      severity: "blocking",
+      prAuthor: "Someone",
+    };
+    const store = { answerTarget: async () => target } as unknown as AnswerDeps["store"];
+    const asker = { login: "someone", access: async () => "write" as const };
+    for (const [multiTenant, command] of [
+      [true, `ack ${FINDING} declined --reason "…" --org acme\``],
+      [false, `ack ${FINDING} declined --reason "…"\``],
+    ] as const) {
+      const refused = await answerFinding(
+        { store, multiTenant, log: () => undefined, now: () => new Date() },
+        asker,
+        FINDING,
+        JSON.stringify({ outcome: "declined", reason: "fine" }),
+      );
+      expect(refused.status).toBe(403);
+      expect((JSON.parse(refused.body) as { error: string }).error).toContain(command);
     }
   });
 });

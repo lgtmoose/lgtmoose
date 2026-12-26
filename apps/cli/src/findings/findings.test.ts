@@ -129,6 +129,26 @@ describe("lgtmoose findings: why each is still open (NIC-1202)", () => {
     expect(JSON.parse(json.stdout)).toMatchObject({ findings: [{ id: ID, blocker }] });
   });
 
+  it("names the organization in ack commands when the dashboard has several tenants (NIC-2509)", async () => {
+    const stuck = { ...finding, blocker: { reason: "not_rechecked", detail: "old_side" } };
+    const show = async (format: string, reply: object) => {
+      const { deps: d } = deps({ reply: { body: { findings: [stuck], ...reply } } });
+      const args = ["findings", "acme/app#232", "--format", format];
+      return (await run(args, { findingsDeps: async () => d })).stdout;
+    };
+    const md = await show("md", { multiTenant: true });
+    expect(md).toContain("findings ack <id> fixed --org acme`. The next review");
+    expect(md).toContain('findings ack <id> declined --reason "<why>" --org acme`');
+    expect(md).toContain("`lgtmoose findings ack <id> fixed --org acme`); or");
+    expect(await show("text", { multiTenant: true })).toContain("ack <id> fixed --org acme`");
+    // One tenant, an older dashboard, or an answer this version can't read: as before.
+    for (const reply of [{}, { multiTenant: false }, { multiTenant: "yes" }]) {
+      for (const format of ["md", "text"]) {
+        expect(await show(format, reply)).not.toContain("--org");
+      }
+    }
+  });
+
   it("says a claim no run has looked at yet waits for the next recheck", async () => {
     const claimed = { ...finding, fixClaimedAt: "2026-11-23T10:00:00.000Z" };
     const { deps: d } = deps({ reply: { body: { findings: [claimed] } } });

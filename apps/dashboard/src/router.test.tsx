@@ -661,6 +661,28 @@ describe("a change's message on the contributors page", () => {
     expect(sent.map((req) => req.path)).not.toContain("/api/byo-credentials");
   });
 
+  it("names the organization in the findings page's ack commands, with several tenants (NIC-2509)", async () => {
+    window.history.replaceState(null, "", "/findings?repo=acme%2Fapi&pr=7");
+    const finding = {
+      id: "6f0c7c55-1d2b-4c1e-9a43-6b0f2d6f1a01",
+      repo: "acme/api",
+      number: 7,
+      severity: "blocking",
+      ruleCategory: "security",
+      title: "Token logged",
+      body: "The token is written to the log.",
+      status: "open",
+      source: "self",
+      blocker: { reason: "not_rechecked", detail: "old_side" },
+    };
+    stubApi({
+      "GET /api/me": { body: { ...ME, multiTenant: true, activeRole: "member" } },
+      "GET /api/findings?repo=acme%2Fapi&pr=7": { body: { findings: [finding], decision: null } },
+    });
+    start();
+    expect(await screen.findByText(/findings ack <id> fixed --org acme`/)).toBeTruthy();
+  });
+
   it("keeps OAuth next continuity on /welcome when signed out and renders Welcome in multiTenant mode", async () => {
     window.history.replaceState(null, "", "/welcome");
     stubApi({ "GET /api/me": { status: 401 } });
