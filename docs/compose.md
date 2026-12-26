@@ -238,9 +238,10 @@ LOCKED`, so each goes to one runner, and a PR's jobs are still handled one at a 
   Its executions record its ID, and its sandboxes carry its ID in the `lgtmoose.runner` label.
 - **A runner that stops.** At start and every minute, each runner fails the executions of
   runners whose heartbeat is older than `LGTMOOSE_RUNNER_STALE_SECONDS` (120 by default), as a
-  lost Fargate task fails its step on AWS, and removes their sandboxes. A live runner's
-  executions and sandboxes are never touched. Keep the threshold well above the heartbeat: a
-  runner that can't reach the database for longer than it counts as stopped.
+  lost Fargate task fails its step on AWS, and removes their sandboxes. The batches such a run
+  never started cost nothing against the [spend caps](costs.md#spend-caps), once the reconciler
+  settles it. A live runner's executions and sandboxes are never touched. Keep the threshold well
+  above the heartbeat: a runner that can't reach the database for longer than it counts as stopped.
 - **Schedules.** The reconciler, the credential check and the retention sweep each run behind a
   Postgres advisory lock, on one runner at a time, and only when they haven't run for half
   their interval, so they run about once per interval between all the runners.
