@@ -230,10 +230,10 @@ export interface SummaryInput {
   reviewAgain?: { author?: { until?: Date } };
   /**
    * Files of the commit that nobody read, since its review skipped them and the plan no longer
-   * does (NIC-2604): the header names them, with the `review` command. `holds`: approval waits
-   * for them; else our approval of the commit stands.
+   * does (NIC-2604): the header names them, with the `review` command. `approval`: it waits for
+   * them, or ours of the commit stands; undefined when neither can be said.
    */
-  skippedUnread?: { files: readonly string[]; holds: boolean };
+  skippedUnread?: { files: readonly string[]; approval: "waits" | "stands" | undefined };
   /**
    * What of `gate.human_approval` the PR matched (NIC-1983), when that's what kept the run from
    * approving: the header says a person needs to approve, and why.
@@ -345,21 +345,21 @@ const UNREAD_SHOWN = 5;
 
 /** What the header says of files the commit's review skipped and the plan no longer does. */
 function skippedUnreadText(
-  { files, holds }: NonNullable<SummaryInput["skippedUnread"]>,
+  { files, approval }: NonNullable<SummaryInput["skippedUnread"]>,
   slug: string | undefined,
 ): string {
   const one = files.length === 1;
   const shown = files.slice(0, UNREAD_SHOWN).map((path) => codeSpan(clip(path, 120)));
   const more = files.length - shown.length;
   const named = `${shown.join(", ")}${more > 0 ? ` and ${count(more, "more file")}` : ""}`;
-  const why = `the review of this commit skipped ${one ? "it" : "them"}, and the configuration no longer does`;
+  const why = `the review of this commit skipped ${one ? "it, and it's" : "them, and they're"} no longer skipped`;
   const command =
     slug !== undefined && SLUG.test(slug)
       ? `Comment \`@${slug} review\``
       : "Use the `review` command";
   return [
-    `${holds ? "Approval waits because LGTMoose hasn't read" : "LGTMoose hasn't read"} ${named}: ${why}.`,
-    ...(holds ? [] : ["LGTMoose's approval of this commit stands."]),
+    `${approval === "waits" ? "Approval waits because LGTMoose hasn't read" : "LGTMoose hasn't read"} ${named}: ${why}.`,
+    ...(approval === "stands" ? ["LGTMoose's approval of this commit stands."] : []),
     `${command} to have ${one ? "it" : "them"} read.`,
   ].join(" ");
 }

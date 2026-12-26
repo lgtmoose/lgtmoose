@@ -2617,6 +2617,19 @@ export async function runBootstrap(
 const READ_BEFORE_NOTE = "An earlier review already read this code.";
 
 /**
+ * What the summary says of our approval beside files the commit's review skipped (NIC-2604). It
+ * stands only when this run approves too: one that requests changes, or leaves the approval to a
+ * person, says nothing of it.
+ */
+function skippedApproval(
+  holds: boolean,
+  event: ReviewDecision["event"],
+): "waits" | "stands" | undefined {
+  if (holds) return "waits";
+  return event === "APPROVE" ? "stands" : undefined;
+}
+
+/**
  * Places, deduplicates and decides on the batches' findings, and renders the summary: what would
  * be posted. `repo` is read for the cited code (blobs only, so a partial clone without a checkout
  * is enough); `latestHeadSha` is the PR's head now, to tell whether it moved during the run. A
@@ -3197,7 +3210,12 @@ export async function finishReview(
       : {}),
     ...(options.skippedUnread === undefined || decision.outcome === "skipped"
       ? {}
-      : { skippedUnread: options.skippedUnread }),
+      : {
+          skippedUnread: {
+            files: options.skippedUnread.files,
+            approval: skippedApproval(options.skippedUnread.holds, decision.event),
+          },
+        }),
     ...(decision.holds.includes("full_review_required")
       ? {
           awaitsFullReview: true,

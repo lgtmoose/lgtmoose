@@ -91,6 +91,10 @@ describe("skippedUnread (NIC-2604)", () => {
     expect(await find([{ complete: false }, skipping], plan)).toEqual(NONE);
     expect(await find([failed, { ...skipping, mergeBase: "other" }], plan)).toEqual(NONE);
     expect(await find([failed], plan)).toEqual(NONE);
+    // Of two complete reviews, the newer is the one that would stand.
+    const other = { ...skipping, mergeBase: "other" };
+    expect((await find([failed, skipping, other], plan)).settled).toBe(true);
+    expect((await find([failed, other, skipping], plan)).settled).toBe(false);
     expect((await find([failed, skipping], { files: ["a", "b"] })).settled).toBe(false);
   });
 

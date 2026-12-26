@@ -252,11 +252,11 @@ Not covered: a problem that shows only when a file read now is seen together wit
 
 ### A file the configuration no longer skips
 
-A review skips the files `.lgtmoose.yaml`, the base's `.gitattributes` and the default skips tell it to. When one of these changes, a commit that's already reviewed can have a file nobody read, though it would be read now. On a PR of any size, a run that only decides again there (after an override, a verify result or a fix claim, say) reads no file. It doesn't approve either: it's held as an incomplete review is, and the summary names the files, five at most. `override` clears a named check, not this.
+A review skips the files `.lgtmoose.yaml`, the base's `.gitattributes` and the default skips tell it to, and those a script in a `package.json` on the base writes. When one of these changes, a commit that's already reviewed can have a file nobody read, though it would be read now. On a PR of any size, a run that only decides again there (after an override, a verify result or a fix claim, say) reads no file. It doesn't approve either: it's held as an incomplete review is, and the summary names the files, five at most. `override` clears a named check, not this.
 
 `@lgtmoose review` and [Re-run](#githubs-re-run-button) then read just what no review of the commit has read, under the usual spend caps, and that run can approve. The hold also ends once the configuration skips the file again and the commit is decided again, or with a new commit's review.
 
-LGTMoose's own approval of this very commit isn't taken back: while it stands on GitHub, it and the passing check stay, and the summary names the files. `@lgtmoose review` reads them there too.
+LGTMoose's own approval of this very commit isn't taken back: while it stands on GitHub, it and the passing check stay when a run decides again and would approve, and the summary names the files. `@lgtmoose review` reads them there too.
 
 Not covered:
 
@@ -265,6 +265,7 @@ Not covered:
 - After an upgrade that changes the default skips, an open PR can be held once this way.
 - What a review skipped is in its stored record, which expires (30 days; at most 3 on a multi-tenant deployment). Once it's gone, a run that decides again can't tell, so it decides without this hold and logs that.
 - With `gate.approve: false` there is no approval to keep, so the commit is held, whatever its check said before.
+- When `review` is asked to read the file on an approved commit and that read fails, or a spend cap stops it, the run is incomplete, as any review is then: the check asks for a person (`action_required`; neutral with `gate.check_run: optional`), and later runs that only decide again hold too, until a `review` reads the file.
 
 ### A large PR's approval waits for a full review
 

@@ -106,6 +106,7 @@ const summary = (h: Harness) => {
   return typeof body === "string" ? body : "";
 };
 const checkRun = (h: Harness) => shadowRecords(h.objects, "check-run").at(-1);
+const title = (h: Harness) => checkRun(h)?.title;
 
 /** What a person's `@lgtmoose <command>` queues, by the runs on record; undefined for nothing. */
 async function comment(h: Harness, command: string, claimWaits = false) {
@@ -197,11 +198,12 @@ describe("a file the config no longer skips", { timeout: 60_000 }, () => {
     // A post step from before this only sees an incomplete review.
     expect(again.manifest.reviewedBefore).toEqual({ complete: false });
     expect(summary(h)).toContain(
-      `Approval waits because LGTMoose hasn't read \`${GEN}\`: the review of this commit skipped it, and the configuration no longer does.`,
+      `Approval waits because LGTMoose hasn't read \`${GEN}\`: the review of this commit skipped it, and it's no longer skipped.`,
     );
     expect(summary(h)).toMatch(/review` (command )?to have it read\./);
     expect(summary(h)).not.toContain("ask for a full review");
     expect(checkRun(h)).not.toMatchObject({ conclusion: "success" });
+    expect(title(h)).toBe("Reviewed, not approved: 1 file of this commit isn't reviewed yet");
     // It read nothing itself, and says so.
     expect(summary(h)).not.toContain("reviewed the files earlier reviews of this commit missed");
   });
@@ -338,9 +340,32 @@ describe("a file the config no longer skips", { timeout: 60_000 }, () => {
     expect(summary(h)).toContain(`LGTMoose hasn't read \`${GEN}\``);
     expect(summary(h)).toContain("LGTMoose's approval of this commit stands.");
     expect(summary(h)).not.toContain("Approval waits");
+    expect(summary(h)).not.toContain("reviewed yet");
     const next = await step(h, 3, await review(h));
     expect(next).toMatchObject({ read: [GEN], marked: false });
     expect(next.posted).toMatchObject({ event: "APPROVE", complete: true });
+  });
+
+  it.each([
+    ["requests changes for a finding opened again", "REQUEST_CHANGES"],
+    ["comments, as a person must approve now", "COMMENT"],
+  ])("doesn't say our approval stands when the run %s", async (_, event) => {
+    const { h, row } = await skippedFirst();
+    row.status = "declined";
+    expect((await step(h, 2, DECIDE)).posted).toMatchObject({ event: "APPROVE" });
+    if (event === "REQUEST_CHANGES") {
+      await unskip();
+      row.status = "open";
+    } else {
+      await moveBase({
+        ".lgtmoose.yaml": `${WALKTHROUGH_OFF}gate:\n  human_approval: { paths: ["src/**"] }\n`,
+      });
+    }
+    const again = await step(h, 3, DECIDE);
+    expect(again.manifest.skippedUnread).toEqual({ files: [GEN], onlyThese: true });
+    expect(again.posted.event).toBe(event);
+    expect(summary(h)).toContain(`LGTMoose hasn't read \`${GEN}\``);
+    expect(summary(h)).not.toContain("approval of this commit stands");
   });
 
   it("holds when the approval was of an earlier commit", async () => {
@@ -432,6 +457,24 @@ describe("a file the config no longer skips", { timeout: 60_000 }, () => {
     expect(again.posted).toMatchObject({ event: "COMMENT" });
   });
 
+  it("is one that a script in the base's package.json wrote too", async () => {
+    const scripts = (codegen: string) => `${JSON.stringify({ scripts: { codegen } })}\n`;
+    await moveBase({
+      "package.json": scripts(`openapi-typescript api.json -o ${GEN}`),
+      [GEN]: "export const k = 0;\n",
+    });
+    await git(work, "merge", "--quiet", "--no-edit", "main");
+    setHeadSha(await commit({ [GEN]: "export const k = 1;\n" }, "a generated file"));
+    const { h } = rechecking();
+    expect((await step(h, 1, JOB, { found: [finding()] })).read).toEqual([TOTAL_TS]);
+    for (const row of h.findings.rows) row.status = "fixed";
+    await moveBase({ "package.json": scripts("echo none") });
+    const again = await step(h, 2, DECIDE);
+    expect(again.manifest.skippedUnread?.files).toEqual([GEN]);
+    expect(again.posted).toMatchObject({ event: "COMMENT" });
+    expect(summary(h)).toContain("skipped it, and it's no longer skipped.");
+  });
+
   it("holds an `override`'s decision too: it's no named check", async () => {
     const { h, row } = await skippedFirst();
     row.status = "fixed";
@@ -450,6 +493,7 @@ describe("a file the config no longer skips", { timeout: 60_000 }, () => {
     const { h } = await held({}, { ...files, "src/gen/0`@team`.ts": "export const k = 9;\n" });
     expect(summary(h)).toContain("`src/gen/3.ts` and 3 more files: the review of this commit");
     expect(summary(h)).toContain("skipped them");
+    expect(title(h)).toBe("Reviewed, not approved: 8 files of this commit aren't reviewed yet");
     expect(summary(h)).not.toContain("`@team`");
   });
 });

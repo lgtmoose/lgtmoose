@@ -387,15 +387,20 @@ describe("renderSummary", () => {
   });
 
   it("names files the commit's review skipped and the plan no longer does (NIC-2604)", () => {
-    const line = (files: string[], holds: boolean, commandHandle = "moose-bot") =>
-      renderSummary(input({ skippedUnread: { files, holds }, commandHandle }))
+    type Unread = NonNullable<SummaryInput["skippedUnread"]>["approval"];
+    const line = (files: string[], approval: Unread, commandHandle = "moose-bot") =>
+      renderSummary(input({ skippedUnread: { files, approval }, commandHandle }))
         .split("\n")
         .find((text) => text.includes("LGTMoose hasn't read"));
-    expect(line(["src/gen/k.ts"], true)).toBe(
-      "- Approval waits because LGTMoose hasn't read `src/gen/k.ts`: the review of this commit skipped it, and the configuration no longer does. Comment `@moose-bot review` to have it read.",
+    expect(line(["src/gen/k.ts"], "waits")).toBe(
+      "- Approval waits because LGTMoose hasn't read `src/gen/k.ts`: the review of this commit skipped it, and it's no longer skipped. Comment `@moose-bot review` to have it read.",
     );
-    expect(line(["a.ts", "b.ts"], false, "not a slug!")).toBe(
-      "- LGTMoose hasn't read `a.ts`, `b.ts`: the review of this commit skipped them, and the configuration no longer does. LGTMoose's approval of this commit stands. Use the `review` command to have them read.",
+    expect(line(["a.ts", "b.ts"], "stands", "not a slug!")).toBe(
+      "- LGTMoose hasn't read `a.ts`, `b.ts`: the review of this commit skipped them, and they're no longer skipped. LGTMoose's approval of this commit stands. Use the `review` command to have them read.",
+    );
+    // The run requests changes, say: there's no approval to speak of.
+    expect(line(["a.ts"], undefined)).toBe(
+      "- LGTMoose hasn't read `a.ts`: the review of this commit skipped it, and it's no longer skipped. Comment `@moose-bot review` to have it read.",
     );
     // Paths are the PR's: five at most, clipped, and none can mention, link or end its span.
     const odd = [
@@ -407,7 +412,7 @@ describe("renderSummary", () => {
       "f",
       "g",
     ];
-    const text = line(odd, true) ?? "";
+    const text = line(odd, "waits") ?? "";
     expect(text).toContain("`e.ts` and 2 more files: ");
     expect(text).toContain("`[x](https://x.test).ts`");
     expect(text).not.toContain("`@team`");

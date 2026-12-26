@@ -32,7 +32,8 @@ export interface UnreadFiles {
 
 /**
  * The files of the commit nobody read because its review skipped them, and this plan doesn't: the
- * config, `.gitattributes` or the default skips changed since (NIC-2604). Only those a complete
+ * config, `.gitattributes`, the default skips or what the base's `package.json` scripts write
+ * changed since (NIC-2604). Only those a complete
  * review of this very commit skipped count. Not one some review of it read, by its record or, for a
  * complete review, by its plan: a file whose findings went past the limit has no record, though
  * it was read. A moved file isn't read by any reviewer.

@@ -1068,6 +1068,21 @@ describe("prepareReview and finishReview with earlier runs", () => {
     expect(gone.summary).toContain("read only the files an earlier review of this commit missed");
   });
 
+  it("says nothing of files left unread once the head moved (NIC-2604)", async () => {
+    const { repo, prepare } = await setUp();
+    const prepared = await prepare({});
+    const ran = prepared.jobs.map(({ index }) => ({ index, findings: [], transcriptKeys: [] }));
+    const skippedUnread = { files: ["src/k.ts"], holds: true };
+    const options = { reviewedBefore: { complete: false }, skippedUnread };
+    const here = await finishReview(repo, prepared, ran, headSha, options);
+    expect(here.summary).toContain("LGTMoose hasn't read `src/k.ts`");
+    expect(here.summary).toContain("1 file of this commit isn't reviewed yet");
+    const moved = await finishReview(repo, prepared, ran, "f".repeat(40), options);
+    expect(moved.decision.outcome).toBe("skipped");
+    expect(moved.summary).not.toContain("hasn't read");
+    expect(moved.summary).not.toContain("reviewed yet");
+  });
+
   // NIC-1206: a claims-only recheck keeps the head's review's completeness, said once.
   it("keeps an incomplete earlier review incomplete, giving its reason only when none other is", async () => {
     const { repo, prepare } = await setUp();
