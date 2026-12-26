@@ -3,6 +3,7 @@ import type { APIGatewayProxyEventV2 } from "aws-lambda";
 import type pg from "pg";
 import { describe, expect, it, vi } from "vitest";
 
+import { escapeHtml } from "./admin/http.js";
 import { ADMIN_ROUTES, SESSION_COOKIE, signInCookieName } from "./admin/index.js";
 import { NO_SOURCES_TEXT, slackAppManifest } from "./chat/slack/index.js";
 import { privacyNoticeText } from "./privacy/index.js";
@@ -10,7 +11,12 @@ import { WEBHOOKS_UNAVAILABLE_TEXT } from "./routines/index.js";
 import { CONNECT_ROUTES } from "./connect/index.js";
 import { grantKeyFrom, sealGrant, sealValue } from "./grants/index.js";
 import {
+  ADMIN_BUTTON_FAILED_TEXT,
+  ADMIN_FAILED_TEXT,
+  ADMIN_NOT_SET_UP_TEXT,
   CHAT_ROUTES,
+  CONNECT_FAILED_TEXT,
+  CONNECT_NOT_SET_UP_TEXT,
   createChatHandler,
   MANIFEST_ROUTE,
   SIGNING_SECRET_MAX_AGE_MS,
@@ -892,7 +898,39 @@ describe("createChatHandler", () => {
     it("answers 404 when the chat secret has no Slack OAuth client", async () => {
       const { all } = deps();
       const handle = createChatHandler(all);
-      expect(await handle(page(ADMIN_ROUTES.page))).toMatchObject({ statusCode: 404 });
+      expect(await handle(page(ADMIN_ROUTES.page))).toMatchObject({
+        statusCode: 404,
+        headers: { "content-type": "text/html; charset=utf-8" },
+        body: expect.stringContaining(escapeHtml(ADMIN_NOT_SET_UP_TEXT)) as unknown,
+      });
+    });
+
+    it("shows a page, never the cause, when it fails (NIC-2557)", async () => {
+      const failed = {
+        statusCode: 500,
+        headers: { "content-type": "text/html; charset=utf-8" },
+        body: expect.stringContaining(escapeHtml(ADMIN_FAILED_TEXT)) as unknown,
+      };
+      const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const unset = createChatHandler(deps({ "arn:chat": undefined }).all);
+      expect(await unset(page(ADMIN_ROUTES.page))).toMatchObject(failed);
+      // An admin who pressed a button isn't left to think that it worked.
+      const pressed = page(ADMIN_ROUTES.pause);
+      pressed.requestContext.http.method = "POST";
+      expect(await unset(pressed)).toMatchObject({
+        statusCode: 500,
+        body: expect.stringContaining(escapeHtml(ADMIN_BUTTON_FAILED_TEXT)) as unknown,
+      });
+      const { all } = deps(withClient);
+      const handle = createChatHandler(all);
+      expect(await handle(page(ADMIN_ROUTES.signIn))).toMatchObject({ statusCode: 302 });
+      all.now = () => {
+        throw new Error("the cause");
+      };
+      const response = await handle(page(ADMIN_ROUTES.signIn));
+      expect(response).toMatchObject(failed);
+      expect(response.body).not.toContain("the cause");
+      error.mockRestore();
     });
 
     it("signs a listed admin in with Slack, shows the page and queues the CSV", async () => {
@@ -1186,8 +1224,37 @@ describe("createChatHandler", () => {
       for (const path of Object.values(CONNECT_ROUTES)) {
         expect(await handle(page(new URL(`https://chat.example.com${path}`)))).toMatchObject({
           statusCode: 404,
+          headers: { "content-type": "text/html; charset=utf-8" },
+          body: expect.stringContaining(escapeHtml(CONNECT_NOT_SET_UP_TEXT)) as unknown,
         });
       }
+    });
+
+    it("shows a page, never the cause, when it fails (NIC-2557)", async () => {
+      const failed = {
+        statusCode: 500,
+        // The connect pages' own headers: their addresses carry codes.
+        headers: {
+          "content-type": "text/html; charset=utf-8",
+          "referrer-policy": "no-referrer",
+        },
+        body: expect.stringContaining(escapeHtml(CONNECT_FAILED_TEXT)) as unknown,
+      };
+      const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const start = new URL(`https://chat.example.com${CONNECT_ROUTES.start}`);
+      const unset = createChatHandler({ ...deps({ "arn:chat": undefined }).all, env: ready.env });
+      expect(await unset(page(start))).toMatchObject(failed);
+      const all = { ...deps(ready.secrets).all, env: ready.env, fetch: slackUsers };
+      const handle = createChatHandler(all);
+      const link = /<(https:[^|>]+)/.exec(text(await handle(command("connect notion"))))?.[1] ?? "";
+      expect(await handle(page(new URL(link)))).toMatchObject({ statusCode: 302 });
+      all.now = () => {
+        throw new Error("the cause");
+      };
+      const response = await handle(page(new URL(link)));
+      expect(response).toMatchObject(failed);
+      expect(response.body).not.toContain("the cause");
+      error.mockRestore();
     });
 
     it("refuses a POST to a connect page", async () => {

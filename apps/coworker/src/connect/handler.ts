@@ -444,6 +444,12 @@ function failed(message: string, cookies: string[] = []): AdminResponse {
   return page(400, "Couldn't connect", `<p>${message}</p>`, cookies);
 }
 
+/** `brokenPage` for the connect pages, with their own headers (NIC-2557). */
+export function brokenConnectPage(status: 404 | 500, text: string): AdminResponse {
+  const title = status === 404 ? "Not set up" : "Something went wrong";
+  return page(status, title, `<p>${escapeHtml(text)}</p>`);
+}
+
 /** A page. `body` is HTML: callers escape what they put in it. */
 function page(status: number, title: string, body: string, cookies: string[] = []): AdminResponse {
   return {

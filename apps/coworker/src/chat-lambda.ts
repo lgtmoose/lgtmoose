@@ -6,6 +6,7 @@ import { z } from "zod";
 import {
   ADMIN_ROUTES,
   assembleLive,
+  brokenPage,
   cookieKey,
   exchangeCode,
   handleAdmin,
@@ -46,6 +47,7 @@ import {
   slackAppManifest,
 } from "./chat/slack/index.js";
 import {
+  brokenConnectPage,
   CONNECT_ROUTES,
   connectingPerson,
   connectKey,
@@ -288,6 +290,8 @@ export function createChatHandler(deps: ChatEndpointDeps) {
     } catch (error) {
       runtime = undefined;
       console.error("coworker: the chat endpoint couldn't load its settings", errorText(error));
+      if (isConnect) return pageResult(brokenConnectPage(500, CONNECT_FAILED_TEXT));
+      if (isAdmin) return adminFailed(event);
       return { statusCode: 500, body: "" };
     }
     if (webhook !== undefined) return webhookResponse(webhook, event, loaded, deps);
@@ -337,6 +341,19 @@ export function createChatHandler(deps: ChatEndpointDeps) {
   };
 }
 
+/** What the admin and connect pages say when they aren't set up, or fail to load (NIC-2557). */
+export const ADMIN_NOT_SET_UP_TEXT =
+  "The admin page isn't set up. It needs the Slack app's client id and client secret in the coworker's chat secret. If they are there already, the coworker hasn't read them yet: step 4 of docs/coworker-revoke.md says how to make it.";
+export const ADMIN_FAILED_TEXT =
+  "The admin page couldn't be loaded. If the coworker is new, finish setting up its Slack app first (docs/coworker-slack-app.md). Otherwise try again in a minute, and if it keeps failing, check the coworker's logs.";
+/** For a button on the admin page: whether it took effect isn't known here. */
+export const ADMIN_BUTTON_FAILED_TEXT =
+  "Something failed, so what you asked for may not have happened. Wait a minute, open the admin page again to check, and press the button again if it's needed. If it keeps failing, check the coworker's logs.";
+export const CONNECT_NOT_SET_UP_TEXT =
+  "The coworker has nothing to connect right now. If you followed a link from Slack, ask an admin to check the coworker's setup.";
+export const CONNECT_FAILED_TEXT =
+  "The coworker couldn't finish this step. Wait a minute, then run /coworker connect in Slack again for a new link. If it keeps failing, ask an admin to check the coworker's logs.";
+
 const ADMIN_PATHS: ReadonlySet<string> = new Set(Object.values(ADMIN_ROUTES));
 const CONNECT_PATHS: ReadonlySet<string> = new Set(Object.values(CONNECT_ROUTES));
 
@@ -358,7 +375,7 @@ async function adminResponse(
   runtime: ChatRuntime,
   deps: ChatEndpointDeps,
 ): Promise<APIGatewayProxyStructuredResultV2> {
-  if (runtime.admin === undefined) return { statusCode: 404, body: "" };
+  if (runtime.admin === undefined) return pageResult(brokenPage(404, ADMIN_NOT_SET_UP_TEXT));
   try {
     const response = await handleAdmin(pageRequest(event), {
       ...runtime.admin,
@@ -367,8 +384,13 @@ async function adminResponse(
     return pageResult(response);
   } catch (error) {
     console.error("coworker: couldn't handle an admin page request", errorText(error));
-    return { statusCode: 500, body: "" };
+    return adminFailed(event);
   }
+}
+
+function adminFailed(event: APIGatewayProxyEventV2): APIGatewayProxyStructuredResultV2 {
+  const pressed = event.requestContext.http.method === "POST";
+  return pageResult(brokenPage(500, pressed ? ADMIN_BUTTON_FAILED_TEXT : ADMIN_FAILED_TEXT));
 }
 
 async function webhookResponse(
@@ -404,7 +426,8 @@ async function connectResponse(
   runtime: ChatRuntime,
   deps: ChatEndpointDeps,
 ): Promise<APIGatewayProxyStructuredResultV2> {
-  if (runtime.connect === undefined) return { statusCode: 404, body: "" };
+  if (runtime.connect === undefined)
+    return pageResult(brokenConnectPage(404, CONNECT_NOT_SET_UP_TEXT));
   try {
     const response = await handleConnect(pageRequest(event), {
       ...runtime.connect,
@@ -413,7 +436,7 @@ async function connectResponse(
     return pageResult(response);
   } catch (error) {
     console.error("coworker: couldn't handle a connect page request", errorText(error));
-    return { statusCode: 500, body: "" };
+    return pageResult(brokenConnectPage(500, CONNECT_FAILED_TEXT));
   }
 }
 
