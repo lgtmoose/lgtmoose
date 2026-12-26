@@ -7,6 +7,8 @@ import pg from "pg";
  *
  * - reads of pull requests, findings, review runs, provider use and cooldowns, learnings and the
  *   spend ledger (NIC-1079, for the Usage page's spend against the caps);
+ * - which pull requests are closed, for the list of those waiting on credentials (NIC-2558):
+ *   SELECT of `tenant_id`, `repo`, `number` and `closed_at` on `pull_request_dispatches`;
  * - its own sessions in `dashboard_sessions` (create, read, delete);
  * - asking for a bootstrap from review history: INSERT and SELECT on `learning_bootstraps`, and
  *   reading `learning_bootstrap_items` (NIC-1080);
@@ -122,6 +124,11 @@ export async function ensureDashboardRole(
   // time, and whether a person was behind one (`human`). Not who, nor what they said.
   await client.query(
     `grant select (tenant_id, finding_id, type, human, created_at) on table finding_events to ${name}`,
+  );
+  // Which pull requests are closed, for those waiting on credentials (NIC-2558): not the rest of
+  // the dispatcher's record, such as who paused one.
+  await client.query(
+    `grant select (tenant_id, repo, number, closed_at) on table pull_request_dispatches to ${name}`,
   );
   await client.query(`grant select on table ${DASHBOARD_REPORT_VIEW} to ${name}`);
   await client.query(`grant select on table ${DASHBOARD_VERIFY_PLAN_VIEW} to ${name}`);

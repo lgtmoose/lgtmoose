@@ -26,6 +26,8 @@ import { Button, Card, TextField } from "../ui/kit.js";
 export interface VerifyEnvironmentsData {
   repos: string[];
   view?: VerifyEnvironmentsView;
+  /** Why there are no repositories to offer, when loading them failed (NIC-2558). */
+  listError?: string;
 }
 
 /** A repository's environments, or the API's refusal as the page shows it. */
@@ -44,12 +46,19 @@ export async function verifyEnvironmentsOf(repo: string): Promise<VerifyEnvironm
   }
 }
 
-/** `load`'s repositories, or none when it fails: a repository can still be typed in. */
-async function orNone(load: () => Promise<string[]>): Promise<string[]> {
+/**
+ * `load`'s repositories, or none when it fails: a repository can still be typed in. `failed` gets
+ * why, but for a refusal, such as an older API's.
+ */
+async function orNone(
+  load: () => Promise<string[]>,
+  failed: (why: string) => void,
+): Promise<string[]> {
   try {
     return await load();
   } catch (error) {
     if (error instanceof SignedOut) throw error;
+    if (!(error instanceof ApiError && error.status < 500)) failed(errorText(error));
     return [];
   }
 }
@@ -62,19 +71,27 @@ async function orNone(load: () => Promise<string[]>): Promise<string[]> {
 export async function loadVerifyEnvironments(
   ownerOrgs: readonly string[],
 ): Promise<VerifyEnvironmentsData> {
+  let listError: string | undefined;
+  const failed = (why: string): void => {
+    listError = why;
+  };
   let repos = await orNone(
     async () => (await api<{ repos: string[] }>("/api/verify/environments")).repos,
+    failed,
   );
   if (repos.length === 0) {
     const owned = new Set(ownerOrgs.map((org) => org.toLowerCase()));
-    const seen = await orNone(async () =>
-      (await api<{ repos: RepoSummary[] }>("/api/repos")).repos.map((each) => each.repo),
+    const seen = await orNone(
+      async () =>
+        (await api<{ repos: RepoSummary[] }>("/api/repos")).repos.map((each) => each.repo),
+      failed,
     );
     repos = seen.filter((repo) => owned.has((repo.split("/")[0] ?? "").toLowerCase()));
   }
   repos = [...repos].sort((a, b) => a.localeCompare(b));
   const first = repos[0];
-  return first === undefined ? { repos } : { repos, view: await verifyEnvironmentsOf(first) };
+  if (first !== undefined) return { repos, view: await verifyEnvironmentsOf(first) };
+  return { repos, ...(listError === undefined ? {} : { listError }) };
 }
 
 function refusal(status: number, body: Record<string, unknown>): string {
@@ -960,6 +977,7 @@ function EnvironmentsPanel({
 export function VerifyEnvironmentsSection({
   repos,
   view: initial,
+  listError,
 }: VerifyEnvironmentsData): ReactNode {
   const { reload } = usePage();
   const [repo, setRepo] = useState(initial?.repo ?? repos[0] ?? "");
@@ -982,7 +1000,14 @@ export function VerifyEnvironmentsSection({
 
   let body: ReactNode;
   if (view === undefined) {
-    body = <p className="muted">Choose a repository as owner/repo to see its environments.</p>;
+    body = (
+      <>
+        {listError === undefined ? undefined : (
+          <p role="alert">{`The repositories couldn't be loaded: ${listError}`}</p>
+        )}
+        <p className="muted">Choose a repository as owner/repo to see its environments.</p>
+      </>
+    );
   } else if ("refused" in view) {
     body = (
       <p className="callout callout--danger verify-env-refused" role="alert">

@@ -223,6 +223,39 @@ describe("createModel stopped while the provider is busy (NIC-2249)", () => {
   });
 });
 
+it("hands on the input the provider counted when its answer begins (NIC-2574)", async () => {
+  const usage = { input_tokens: 12, cache_read_input_tokens: 3000, output_tokens: 1 };
+  const message = { id: "m1", type: "message", role: "assistant", content: [], usage };
+  const start = `event: message_start\ndata: ${JSON.stringify({ type: "message_start", message })}\n\n`;
+  const client = new Anthropic({
+    apiKey: "sk-test",
+    // Begins its answer, then never ends it.
+    fetch: async (_url, init) =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(start));
+            init?.signal?.addEventListener("abort", () => controller.error(new Error("aborted")));
+          },
+        }),
+        { headers: { "content-type": "text/event-stream" } },
+      ),
+  });
+  const stop = new AbortController();
+  const model = createModel(client, { model: "m", maxTokens: 100, effort: "low" });
+  const counted: Anthropic.Usage[] = [];
+  const sent = model.send(request, {
+    signal: stop.signal,
+    onText: () => {},
+    onStart: (given) => {
+      counted.push(given);
+      stop.abort();
+    },
+  });
+  await expect(sent).rejects.toThrow();
+  expect(counted).toEqual([usage]);
+});
+
 describe("createClient", () => {
   it("builds an Anthropic client for a key and a Bedrock client for a region", () => {
     const anthropic = createClient({ kind: "anthropic", apiKey: "sk-test" });

@@ -60,7 +60,10 @@ const notionClient = sealValue(grantKey, "client\nnotion\nhttps://mcp.notion.tes
     response_types_supported: ["code"],
     token_endpoint_auth_methods_supported: ["none"],
   },
-  client: { client_id: "cw-client", redirect_uris: ["https://chat.example.com/connect/source"] },
+  client: {
+    client_id: "cw-client",
+    redirect_uris: [`https://chat.example.com${CONNECT_ROUTES.callback}`],
+  },
 });
 
 const actionId = "0b0c8d5e-6f0a-4c1b-9d2e-3f4a5b6c7d8e";
@@ -1243,6 +1246,84 @@ describe("createChatHandler", () => {
         expect(revokes.sort()).toEqual(["access_token at-ana", "refresh_token rt-ana"]);
         expect(wakes).toEqual([]);
       }
+    });
+
+    it.each([
+      ["ends a sign-in finished after the account was deactivated", "deactivated"],
+      ["keeps a sign-in when Slack can't say whether the account is active", "silent"],
+      ["keeps an active account's sign-in", "active"],
+      ["revokes a sign-in when the database fails before it is stored (NIC-2569)", "unstored"],
+    ] as const)("%s (NIC-2566)", async (_, slack) => {
+      const revokes: string[] = [];
+      let nonce = "";
+      let finished = false;
+      const pool = { down: false };
+      const { all, statements } = deps(ready.secrets, pool);
+      const handle = createChatHandler({
+        ...all,
+        env: ready.env,
+        fetch: async (url, init) => {
+          const to = new URL(url instanceof Request ? url.url : url.toString());
+          const body = init?.body instanceof URLSearchParams ? init.body : undefined;
+          if (to.href === "https://auth.notion.test/revoke") {
+            revokes.push(`${body?.get("token_type_hint")}`);
+            return new Response(null, { status: 200 });
+          }
+          if (to.host === "auth.notion.test") {
+            finished = true;
+            pool.down = slack === "unstored";
+            return Response.json({ access_token: "at-new", token_type: "Bearer" });
+          }
+          if (to.pathname.endsWith("openid.connect.token")) {
+            const claims = {
+              iss: "https://slack.com",
+              aud: "client-id",
+              exp: now.getTime() / 1000 + 300,
+              nonce,
+              "https://slack.com/user_id": "U0ANA",
+              "https://slack.com/team_id": "T1",
+            };
+            const payload = Buffer.from(JSON.stringify(claims)).toString("base64url");
+            return Response.json({ ok: true, id_token: `h.${payload}.s` });
+          }
+          // The first answer, for the link, is from before the deactivation.
+          if (!finished) return slackUsers(url, init);
+          if (slack === "silent") throw new DOMException("timed out", "TimeoutError");
+          return Response.json({
+            ok: true,
+            user: { id: "U0ANA", team_id: "T1", deleted: slack === "deactivated" },
+          });
+        },
+      });
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const follow = async (url: URL, cookies: string[] | undefined) =>
+        handle({ ...page(url), cookies: (cookies ?? []).map((value) => value.split(";")[0]!) });
+      const back = (path: string, from: Awaited<ReturnType<typeof handle>>) => {
+        const sent = new URL(from.headers!.location as string);
+        nonce = sent.searchParams.get("nonce") ?? nonce;
+        const state = sent.searchParams.get("state")!;
+        return new URL(`https://chat.example.com${path}?code=c&state=${state}`);
+      };
+      const link = /<([^|>]+)\|/.exec(text(await handle(command("connect notion"))))![1]!;
+      const toSlack = await handle(page(new URL(link)));
+      const toSource = await follow(back(CONNECT_ROUTES.slack, toSlack), toSlack.cookies);
+      const done = await follow(back(CONNECT_ROUTES.callback, toSource), toSource.cookies);
+
+      const gone = statements.includes(
+        "delete from coworker_source_grants where slack_user_id = $1 returning person_id, source, sealed",
+      );
+      const ended = slack === "deactivated";
+      const unstored = slack === "unstored";
+      expect(done.statusCode).toBe(
+        { deactivated: 400, unstored: 500, silent: 200, active: 200 }[slack],
+      );
+      expect(gone).toBe(ended);
+      expect(revokes.length > 0).toBe(ended || unstored);
+      expect(error).toHaveBeenCalledTimes(unstored ? 1 : 0);
+      expect(warn).toHaveBeenCalledTimes(slack === "silent" ? 1 : 0);
+      warn.mockRestore();
+      error.mockRestore();
     });
 
     it("serves no connect page and offers nothing to connect without the grant key", async () => {

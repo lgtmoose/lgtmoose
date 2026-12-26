@@ -11,6 +11,7 @@ export {
   PAUSED_NOTICE,
   QuestionGoneError,
   REST_LOST_NOTICE,
+  unpostedNotice,
   type RunIssuer,
   type SpendGate,
   type ThreadReader,

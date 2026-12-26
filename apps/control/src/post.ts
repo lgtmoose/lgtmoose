@@ -35,6 +35,7 @@ import {
   type Repo,
 } from "@lgtmoose/git";
 import {
+  categoriesOf,
   AUTHOR_CREDENTIALS_ERROR,
   finishReview,
   headKeys,
@@ -2393,11 +2394,12 @@ async function postRun(
     return postConversation(deps, runId, run, manifest, { attempt, taskStatus, stopped });
   }
   const prepared = manifest.review;
+  const categoryOf = await categoriesOf(prepared);
   const readOutcomes = (
     await Promise.all(
       prepared.jobs
         .filter((job) => job.prompt !== undefined)
-        .map((job) => readOutcome(deps.store, runId, job.index)),
+        .map((job) => readOutcome(deps.store, runId, job.index, categoryOf)),
     )
   ).filter((outcome): outcome is BatchOutcome => outcome !== undefined);
   let outcomes = readOutcomes;

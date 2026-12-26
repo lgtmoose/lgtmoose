@@ -321,6 +321,19 @@ describe("planVerification", () => {
     },
   );
 
+  it("shows the verifier a rule's id written as the category as that category (NIC-2563)", async () => {
+    const snapshot = { prDayRuns: 1, prDayUsd: 0, repoMonthUsd: 0, monthUsd: 0 };
+    const given = deps(ledger({ ...snapshot, averageBatchUsd: undefined }, row), {});
+    const written = finding({ rule_category: "missing_check" });
+    await given.store.putText(
+      runKeys(RUN).batchOutput(0),
+      JSON.stringify({ version: 1, index: 0, transcriptKeys: [], findings: [written] }),
+    );
+    await planVerification(given, RUN, { model: "sonnet", batchTimeoutMs: 1000 });
+    const input = JSON.parse((await given.store.getText(runKeys(RUN).batchInput(1))) ?? "{}");
+    expect(input.prompt).toContain("rule_category: authz");
+  });
+
   it("counts the other tenants' spend against the deployment's cap (NIC-2435)", async () => {
     const snapshot: SpendSnapshot = {
       prDayRuns: 1,

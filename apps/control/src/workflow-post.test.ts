@@ -73,6 +73,30 @@ describe("a finding with a character Postgres can't store (NIC-2374)", () => {
   });
 });
 
+describe("a rule's id written as the category (NIC-2563)", () => {
+  const written = finding({ rule_category: "missing_check" });
+
+  it("is stored and posted as the rule's category", async () => {
+    const h = harness();
+    await prepare(h.deps, JOB, EXECUTION, SETTINGS);
+    h.objects.set(runKeys(RUN_ID).batchOutput(0), JSON.stringify(output({ findings: [written] })));
+    expect(await post(h.deps, RUN_ID)).toMatchObject({ posted: true, event: "REQUEST_CHANGES" });
+    expect(h.findings.rows).toMatchObject([{ ruleCategory: "authz" }]);
+  });
+
+  it("is carried into the next run as the rule's category", async () => {
+    const h = harness();
+    await prepare(h.deps, JOB, EXECUTION, SETTINGS);
+    h.objects.set(runKeys(RUN_ID).batchOutput(0), JSON.stringify(output({ findings: [written] })));
+    // The first run never posts, so the next one picks up its batch.
+    setHeadSha(await commit({ "src/other.ts": "export const rate = 5;\n" }, "unrelated"));
+    const next = await prepare(h.deps, JOB, `${EXECUTION}-next`, SETTINGS);
+    expect(next.runId).not.toBe(RUN_ID);
+    const manifest = JSON.parse(h.objects.get(runKeys(next.runId).prepared) ?? "{}") as RunManifest;
+    expect(manifest.review.carried).toMatchObject([{ findings: [{ rule_category: "authz" }] }]);
+  });
+});
+
 describe("dismissing our earlier request for changes (NIC-1744)", () => {
   /** Posts a run with `findings`, its review ID 77; `dismiss` stands in for GitHub. */
   async function postWith(

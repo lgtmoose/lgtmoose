@@ -201,7 +201,7 @@ const SLACK_OUTAGES: ReadonlySet<string> = new Set([
 ]);
 
 /** Whether the request failed on the way or at Slack, rather than being refused. */
-function isOutage(error: unknown): boolean {
+export function isOutage(error: unknown): boolean {
   if (!(error instanceof SlackApiError)) return false;
   return (
     ["timeout", "network", "invalid_response"].includes(error.code) ||

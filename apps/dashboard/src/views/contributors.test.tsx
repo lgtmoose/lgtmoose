@@ -240,4 +240,17 @@ describe("the contributors page", () => {
       "https://github.com/acme/api/pull/9",
     );
   });
+
+  it("says that the waiting list couldn't be loaded, not that there are none (NIC-2558)", () => {
+    renderPage(
+      <ContributorsPage
+        data={contributors({ scope: "owner", ownerOrgs: ["acme"] })}
+        waiting={undefined}
+        waitingError="The dashboard API answered 500."
+      />,
+    );
+    expect(screen.getByRole("heading", { name: "Waiting on credentials" })).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toBe("The dashboard API answered 500.");
+    expect(screen.queryByText("None")).toBeNull();
+  });
 });
