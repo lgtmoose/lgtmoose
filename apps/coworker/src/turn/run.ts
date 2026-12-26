@@ -271,7 +271,7 @@ export class LeaseGivenUp extends Error {
 export const PAUSED_NOTICE =
   "_I'm paused right now, so I can't answer. An admin can turn me back on._";
 export const OVER_BUDGET_NOTICE =
-  "_I've reached this month's spending limit, so I can't answer now. An admin can raise the limit._";
+  "_I've reached this month's spending limit (the month is in UTC), so I can't answer now. An admin can raise the limit._";
 
 /**
  * Runs one chat turn from its job to its reply (NIC-1423):

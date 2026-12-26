@@ -459,6 +459,14 @@ describe("GrokBuildHarness", () => {
     expect((await fake!.calls())[0]?.argv).not.toContain("--model");
   });
 
+  it("reads an unfenced answer after prose without a repair run (NIC-2565)", async () => {
+    const harness = await harnessFor([
+      { stdout: grokBuildResult(`I read the callers.\n\n${ANSWER}`, "chat-9") },
+    ]);
+    expect((await run(harness)).output.findings[0]?.title).toBe("Off by one");
+    expect(await fake!.calls()).toHaveLength(1);
+  });
+
   it("repairs invalid output once, resuming the chat", async () => {
     const harness = await harnessFor([
       { stdout: grokBuildResult('{"findings": [{"name": 1}]}', "chat-9") },

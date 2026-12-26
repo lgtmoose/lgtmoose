@@ -1,4 +1,4 @@
-import { isProtectedCategory, mentionsProtectedTopic } from "@lgtmoose/core";
+import { isProtectedCategory, mentionsProtectedTopic, readCategoryId } from "@lgtmoose/core";
 import { z } from "zod";
 import { redactSensitive, type RedactionKind } from "./redact.js";
 import {
@@ -84,10 +84,12 @@ export const learningProposalSchema = z
   .object({
     kind: z.enum(LEARNING_KINDS),
     text: z.string().trim().min(1).max(MAX_LEARNING_TEXT),
-    /** A finding category, such as `security` or `tenant_scoping`. */
+    /** A finding category, such as `security` or `tenant_scoping`, read as a finding's is. */
     category: z
-      .string()
-      .regex(/^[a-z][a-z0-9_]{0,39}$/)
+      .preprocess(
+        (written) => (typeof written === "string" ? readCategoryId(written) : written),
+        z.string().regex(/^[a-z][a-z0-9_]{0,39}$/),
+      )
       .optional(),
     /**
      * How wide it applies: the whole org, the source repo, or paths in the source repo. The

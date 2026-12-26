@@ -37,6 +37,7 @@ function job(id: string, fields: Partial<JobRow>): JobRow {
     workspaceId: "T1",
     channelId: "C1",
     userId: "U1",
+    receivedAt: fields.enqueuedAt ?? at("10:00:00"),
     enqueuedAt: at("10:00:00"),
     runAfter: at("10:00:00"),
     leaseUntil: null,
@@ -219,12 +220,17 @@ describe("liveHtml (NIC-1867)", () => {
     );
     expect(html).toContain('<span class="pill warn">retrying</span>');
     expect(html).toContain("<h2>Queued today and finished</h2>");
+    // An error notice's turn is often stored as done, so the tab says so (NIC-2578).
+    expect(html).toContain("Out of attempts");
+    expect(html).toContain("so the failed count isn't all of them");
     expect(html).toContain("58s / 120s");
     expect(html).toContain("2 / 20");
     expect(html).toContain("$0.00 + $1.00 held");
     expect(html).toContain("<code>github__search</code>");
     expect(html).toContain("Paused everywhere</strong> by <code>U0ADMIN</code>");
-    expect(html).toContain("7 turns: 2 done, 3 queued or running, 1 dropped, 1 failed.");
+    expect(html).toContain(
+      "7 turns: 2 done, 3 queued or running, 1 dropped, 1 failed (out of attempts).",
+    );
     expect(html).toContain("1 done with no start matched");
     expect(html).toContain("or its asker was forgotten today (see below)");
     expect(html).toContain("takes their id off their spend");
@@ -265,6 +271,31 @@ describe("liveHtml (NIC-1867)", () => {
     expect(html).toContain("C&lt;script&gt;");
     expect(html).toContain("&lt;img src=x&gt;");
     expect(html).toContain("U&quot;&#39;&amp;");
+  });
+
+  it("gives each start to its own turn when a newer one took an older one's place (NIC-2571)", () => {
+    const enqueuedAt = at("10:00:00");
+    const view = assembleLive(
+      {
+        ...ROWS,
+        jobs: [
+          job("1", { state: "dropped", dropReason: "superseded", enqueuedAt }),
+          job("2", { enqueuedAt, receivedAt: at("10:02:00") }),
+        ],
+        spend: [
+          spend({ costUsd: 0.1, createdAt: at("10:00:01"), settledAt: at("10:00:09") }),
+          spend({ costUsd: 0.5, createdAt: at("10:03:00"), settledAt: at("10:03:20") }),
+        ],
+        runs: [],
+        calls: [],
+      },
+      NOW,
+      OPTIONS,
+    );
+    expect(Object.fromEntries(view.finished.map((turn) => [turn.id, turn.costUsd]))).toEqual({
+      "1": 0.1,
+      "2": 0.5,
+    });
   });
 
   it("holds no message text: a turn's view has only ids, states, times and amounts", () => {
@@ -411,6 +442,7 @@ describe("readLiveRows's turn reads (NIC-1886)", () => {
       workspace_id: "T1",
       channel_id: "C1",
       user_id: "U1",
+      received_at: enqueuedAt,
       enqueued_at: enqueuedAt,
       run_after: enqueuedAt,
       lease_until: null,

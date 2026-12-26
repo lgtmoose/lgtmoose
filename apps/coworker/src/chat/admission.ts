@@ -43,7 +43,7 @@ const REPLIES: Record<RefusalReason, string> = {
   "shared-channel":
     "Sorry, I don't answer in channels shared with other workspaces. Ask me in a DM instead.",
   "channel-off":
-    "I'm not turned on in this channel, so I can't answer here. An admin can turn me on with `/coworker on`, or you can ask me in a DM.",
+    "I'm not turned on in this channel, so I can't answer here. An admin can turn me on with `/coworker on`, or you can ask me in a DM if an admin has added you to my list of people.",
   "paused-channel":
     "I'm paused in this channel because it was made public. An admin can lift the pause here with `/coworker allow`.",
   "unsupported-install":

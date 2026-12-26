@@ -289,6 +289,15 @@ describe("ClaudeCodeHarness", () => {
     expect(call?.stdin).toContain("Reply with only a JSON value that matches this JSON Schema");
   });
 
+  it("reads an unfenced answer after prose without a repair turn (NIC-2565)", async () => {
+    const answer = JSON.stringify({ findings: [finding] });
+    const harness = await harnessFor([
+      { lines: [resultLine({ result: `I read the callers.\n\n${answer}` })] },
+    ]);
+    expect((await run(harness)).output).toEqual({ findings: [finding] });
+    expect(await (fake as FakeClaude).calls()).toHaveLength(1);
+  });
+
   it("makes one repair retry in the same session, with the validation errors", async () => {
     const harness = await harnessFor([
       { lines: [resultLine({ structured_output: { findings: [{ path: "a.ts", line: 1.5 }] } })] },

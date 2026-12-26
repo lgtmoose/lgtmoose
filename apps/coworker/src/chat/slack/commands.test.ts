@@ -291,6 +291,9 @@ describe("handleSlackCommands (NIC-1633)", () => {
     expect(switches).toEqual([]);
 
     expect(await say("U-admin", "on", "C-new")).toBe(TURNED_ON_TEXT);
+    // NIC-2587: it can be turned on in a channel it isn't in, where it gets no mentions.
+    expect(TURNED_ON_TEXT).toContain("If I'm not in this channel yet, invite me too");
+    expect(ALREADY_ON_TEXT).toContain("If I'm not in this channel yet, invite me too");
     expect(await say("U-admin", "On", "C-new")).toBe(ALREADY_ON_TEXT);
     expect(await say("U-admin", "off", "C-on")).toBe(TURNED_OFF_TEXT);
     expect(await say("U-admin", "off", "C-on")).toBe(ALREADY_OFF_TEXT);
@@ -975,5 +978,7 @@ describe("/coworker connect and disconnect (NIC-1871)", () => {
 
   it("tells everyone about connect in the help text", () => {
     expect(HELP_TEXT).toContain("`/coworker connect <source>`");
+    // NIC-2587: a question typed after the command gets this text, so it starts with how to ask.
+    expect(HELP_TEXT).toMatch(/^To ask me something, mention me/);
   });
 });

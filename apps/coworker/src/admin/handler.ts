@@ -112,8 +112,11 @@ export interface AdminDeps {
 }
 
 const SessionSchema = z.object({ userId: z.string(), exp: z.number() });
-/** The tabs besides Usage. Signing in opens the one that was asked for (NIC-2461). */
-const TabSchema = z.enum(["live", "writes"]).optional().catch(undefined);
+/**
+ * The tabs besides Usage. Signing in opens the one that was asked for (NIC-2461). `live-reloading`
+ * is the Live tab with reloading on (NIC-2585): a name for the sign-in's state, not a page's `tab`.
+ */
+const TabSchema = z.enum(["live", "live-reloading", "writes"]).optional().catch(undefined);
 type Tab = z.infer<typeof TabSchema>;
 const SignInSchema = z.object({ state: z.string(), nonce: z.string(), exp: z.number() });
 
@@ -515,10 +518,12 @@ async function finishSignIn(request: AdminRequest, deps: AdminDeps): Promise<Adm
 
 /** The tab the request names, or undefined for Usage and for any other name. */
 function askedTab(request: AdminRequest): Tab {
-  return TabSchema.parse(request.query.get("tab") ?? undefined);
+  const tab = TabSchema.parse(request.query.get("tab") ?? undefined);
+  return tab === "live" && request.query.get("refresh") === "on" ? "live-reloading" : tab;
 }
 
 function withTab(path: string, tab: Tab): string {
+  if (tab === "live-reloading") return `${path}?tab=live&refresh=on`;
   return tab === undefined ? path : `${path}?tab=${tab}`;
 }
 
@@ -567,7 +572,7 @@ function failed(message: string, cookies: string[], tab?: Tab): AdminResponse {
 }
 
 function signInLink(tab?: Tab): string {
-  return `<p><a class="button main" href="${withTab(ADMIN_ROUTES.signIn, tab)}">Sign in with Slack</a></p>`;
+  return `<p><a class="button main" href="${escapeHtml(withTab(ADMIN_ROUTES.signIn, tab))}">Sign in with Slack</a></p>`;
 }
 
 function exportForm(): string {

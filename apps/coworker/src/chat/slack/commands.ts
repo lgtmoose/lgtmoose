@@ -152,6 +152,7 @@ export function disconnectedText(source: string, removed: boolean, revoked: bool
 }
 
 export const HELP_TEXT =
+  "To ask me something, mention me in a channel where I'm on, or write to me in a DM: I don't answer questions typed after `/coworker`. " +
   "Try `/coworker spend` to see this month's spend, or `/coworker spend csv` for a CSV by DM, and `/coworker spend csv last` for last month's (admins only). " +
   "I answer only people an admin has added with `/coworker people add @person`; admins see them with `/coworker people list`. " +
   "Admins can stop me everywhere with `/coworker pause` and turn me back on with `/coworker resume`. " +
@@ -244,9 +245,13 @@ export const PAUSE_CLEARED_TEXT =
   "I wasn't paused in this channel. I won't pause here if it's made public, until someone asks me here while it's private and I'm on.";
 
 export const SWITCH_REFUSED_TEXT = "Only the coworker's admins can turn me on or off in a channel.";
+/** Slack sends no mention from a channel the app isn't in (NIC-2587). */
+const INVITE_ME =
+  "If I'm not in this channel yet, invite me too: I don't see mentions here until then.";
 export const TURNED_ON_TEXT =
-  "I'm on in this channel now. If I'm paused here because it was made public, an admin also needs to run `/coworker allow`. I never answer in a channel shared with another workspace.";
-export const ALREADY_ON_TEXT = "I was already on in this channel, so nothing changed.";
+  `I'm on in this channel now. ${INVITE_ME} ` +
+  "If I'm paused here because it was made public, an admin also needs to run `/coworker allow`. I never answer in a channel shared with another workspace.";
+export const ALREADY_ON_TEXT = `I was already on in this channel, so nothing changed. ${INVITE_ME}`;
 export const TURNED_OFF_TEXT =
   "I'm off in this channel now: I won't answer here until an admin runs `/coworker on`. Answers already being written finish.";
 export const ALREADY_OFF_TEXT = "I wasn't on in this channel, so nothing changed.";

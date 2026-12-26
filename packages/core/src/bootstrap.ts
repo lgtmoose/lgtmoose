@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { readCategoryId } from "./categories.js";
 
 /**
  * What the bootstrapper returns (NIC-1080): candidate learnings distilled from a repository's past
@@ -43,9 +44,12 @@ export const bootstrapCandidateSchema = z
       .describe(
         "The rule, in one or two plain sentences a reviewer can follow, in the maintainers' own wording and with their reasons. No names, @-mentions or links.",
       ),
+    // Read before it's checked, as a finding's (NIC-2565). The JSON Schema stays the inner one's.
     category: z
-      .string()
-      .regex(/^[a-z][a-z0-9_]{0,39}$/)
+      .preprocess(
+        (written) => (typeof written === "string" ? readCategoryId(written) : written),
+        z.string().regex(/^[a-z][a-z0-9_]{0,39}$/),
+      )
       .optional()
       .describe("The finding category it's about, such as style, tests or error_handling."),
     path_glob: z

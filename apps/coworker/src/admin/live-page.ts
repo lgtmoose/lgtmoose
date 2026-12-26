@@ -11,9 +11,9 @@ const STATE_TEXT: Readonly<Record<LiveState, string>> = {
   running: "a worker is running it",
   stopping: "asked to stop; its worker stops within a minute",
   stalled: "its worker stopped past its lease without finishing; the queue takes it back soon",
-  done: "finished, whether it answered or was refused",
+  done: "finished, whether it answered, was refused or stopped on an error",
   dropped: "removed without finishing: stopped or replaced by a newer message",
-  failed: "out of attempts",
+  failed: "out of attempts after starts that crashed or failed",
 };
 
 const STATE_TONE: Readonly<Record<LiveState, Tone>> = {
@@ -59,6 +59,7 @@ export function liveHtml(view: LiveView, paused: PauseState | undefined, names: 
       ([state, text]) =>
         `<li>${pill(state, STATE_TONE[state as LiveState])} ${escapeHtml(text)}.</li>`,
     ),
+    "<li>A question whose asker was told that something went wrong can be either done or failed, so the failed count isn't all of them.</li>",
     "<li>A turn counts on the UTC day it was queued, and its spend on the day it started. One queued before midnight and finished after it is on neither day's list of finished turns, and its spend can show today beside no turn. The Usage page counts the spend in the month it started.</li>",
     "<li>A turn's spend and tool calls are matched to it by channel, asker and time, since the tables share no turn id. If one person has two turns going at once, they can show on the wrong one, and the other then reads as done with no start matched.</li>",
     "<li>Forgetting a person (<code>/coworker forget</code>) takes their id off their spend. For the rest of that UTC day their earlier turns show no spend and no tool calls, and the finished ones read as done with no start matched.</li>",
@@ -76,11 +77,11 @@ function totalsHtml(view: LiveView): string {
     tiles([
       { label: "Queued or running", value: String(t.open) },
       { label: "Done", value: String(t.done) },
-      { label: "Failed", value: String(t.failed) },
+      { label: "Out of attempts", value: String(t.failed) },
       { label: "Spent", value: usd(t.costUsd), note: `${usd(t.heldUsd)} held` },
     ]),
     '<ul class="quiet">',
-    `<li>${t.turns} ${t.turns === 1 ? "turn" : "turns"}: ${t.done} done, ${t.open} queued or running, ${t.dropped} dropped, ${t.failed} failed.</li>`,
+    `<li>${t.turns} ${t.turns === 1 ? "turn" : "turns"}: ${t.done} done, ${t.open} queued or running, ${t.dropped} dropped, ${t.failed} failed (out of attempts).</li>`,
     `<li>${t.spentNothing} done with no start matched: refused, paused, over the limit, failed before it reserved its cost, its start shows on another turn, or its asker was forgotten today (see below).</li>`,
     `<li>${usd(t.costUsd)} spent by finished turns, ${usd(t.heldUsd)} held by reservations not yet settled, which count against the month's cap. A start that stopped without settling, such as one that crashed, stays held.</li>`,
     "</ul>",
