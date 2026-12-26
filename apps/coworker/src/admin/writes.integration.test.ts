@@ -13,7 +13,8 @@ if (adminUrl === undefined && process.env.CI === "true") {
   throw new Error("LGTMOOSE_TEST_DATABASE_URL must be set in CI");
 }
 
-const NOW = new Date("2030-01-08T00:00:00.000Z");
+/** Far ahead of the real clock, which `forget` uses: the writes held here must not have expired. */
+const NOW = new Date("2100-01-08T00:00:00.000Z");
 const WEEK_AGO = new Date(NOW.getTime() - 7 * 86_400_000);
 const at = (minutes: number) => new Date(NOW.getTime() + minutes * 60_000);
 

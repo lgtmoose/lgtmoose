@@ -44,6 +44,7 @@ export const turnJobs = pgTable(
     leaseUntil: timestamp(tz),
     /** Whether this turn's asker is told that it waits (NIC-2355), once. */
     waitingTold: boolean().notNull().default(false),
+    /** Its place in the queue: when it was queued, or the older message it replaced was (NIC-2571). */
     enqueuedAt: timestamp(tz).defaultNow().notNull(),
   },
   (table) => [

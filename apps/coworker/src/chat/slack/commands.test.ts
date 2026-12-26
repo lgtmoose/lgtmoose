@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { SpendReport } from "../../model/index.js";
 import {
   handleSlackCommands,
+  SPEND_EXPORT_LAST_QUEUED_TEXT,
   SPEND_EXPORT_QUEUED_TEXT,
   SPEND_EXPORT_REFUSED_TEXT,
   ALLOW_REFUSED_TEXT,
@@ -122,9 +123,9 @@ function deps(options: { admins?: string[]; fail?: boolean } = {}) {
       },
       capUsd: 100,
       admins: new Set(options.admins ?? ["U-admin"]),
-      requestSpendExport: async (userId: string) => {
+      requestSpendExport: async (userId: string, month?: "last") => {
         if (options.fail) throw new Error("no queue in this test");
-        exports.push(userId);
+        exports.push(month === undefined ? userId : `${userId} ${month}`);
       },
       requestPersonJob: async (kind: "export" | "forget", userId: string, subject: string) => {
         if (options.fail) throw new Error("no queue in this test");
@@ -290,6 +291,9 @@ describe("handleSlackCommands (NIC-1633)", () => {
     expect(switches).toEqual([]);
 
     expect(await say("U-admin", "on", "C-new")).toBe(TURNED_ON_TEXT);
+    // NIC-2587: it can be turned on in a channel it isn't in, where it gets no mentions.
+    expect(TURNED_ON_TEXT).toContain("If I'm not in this channel yet, invite me too");
+    expect(ALREADY_ON_TEXT).toContain("If I'm not in this channel yet, invite me too");
     expect(await say("U-admin", "On", "C-new")).toBe(ALREADY_ON_TEXT);
     expect(await say("U-admin", "off", "C-on")).toBe(TURNED_OFF_TEXT);
     expect(await say("U-admin", "off", "C-on")).toBe(ALREADY_OFF_TEXT);
@@ -719,13 +723,22 @@ describe("handleSlackCommands (NIC-1633)", () => {
     expect(reads()).toBe(0);
   });
 
-  it("refuses the CSV export to anyone not in coworker.admins, and queues nothing", async () => {
+  it("queues last month's CSV for an admin (NIC-2582)", async () => {
     const { deps: d, exports } = deps();
     const response = await handleSlackCommands(
-      signed({ command: "/coworker", text: "spend csv", user_id: "U-ben" }),
+      signed({ command: "/coworker", text: "spend csv last", user_id: "U-admin" }),
       d,
     );
-    expect(replyText(response)).toBe(SPEND_EXPORT_REFUSED_TEXT);
+    expect(replyText(response)).toBe(SPEND_EXPORT_LAST_QUEUED_TEXT);
+    expect(exports).toEqual(["U-admin last"]);
+  });
+
+  it("refuses the CSV export to anyone not in coworker.admins, and queues nothing", async () => {
+    const { deps: d, exports } = deps();
+    for (const text of ["spend csv", "spend csv last"]) {
+      const form = { command: "/coworker", text, user_id: "U-ben" };
+      expect(replyText(await handleSlackCommands(signed(form), d))).toBe(SPEND_EXPORT_REFUSED_TEXT);
+    }
     expect(exports).toEqual([]);
   });
 
@@ -965,5 +978,7 @@ describe("/coworker connect and disconnect (NIC-1871)", () => {
 
   it("tells everyone about connect in the help text", () => {
     expect(HELP_TEXT).toContain("`/coworker connect <source>`");
+    // NIC-2587: a question typed after the command gets this text, so it starts with how to ask.
+    expect(HELP_TEXT).toMatch(/^To ask me something, mention me/);
   });
 });

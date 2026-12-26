@@ -17,11 +17,14 @@ export interface SpendAlertOptions {
 /** How late the second post may start: the turn isn't finished in the queue until it is done. */
 const MAX_ALERT_WAIT_MS = 5000;
 
-/** What the alert says when a month's spend first reaches `percent` of the cap. */
+/**
+ * What the alert says when a month's spend first reaches `percent` of the cap. The spend can be far
+ * past that already: a lowered cap's alert goes out as the next question is refused (NIC-2577).
+ */
 export function spendAlertText(percent: number, capUsd: number): string {
   return (
-    `The coworker has used ${percent}% of this month's $${formatUsd(capUsd)} spending limit. ` +
-    "At the limit it refuses new questions until next month, unless an admin raises the limit."
+    `The coworker has used at least ${percent}% of this month's $${formatUsd(capUsd)} spending limit. ` +
+    "At or past the limit, it refuses new questions until next month (UTC), unless an admin raises the limit."
   );
 }
 

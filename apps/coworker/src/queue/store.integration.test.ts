@@ -119,6 +119,25 @@ describe.skipIf(adminUrl === undefined)("the turn queue on Postgres", () => {
     expect((await queue.schedule()).started).toEqual([]);
   });
 
+  it("keeps a waiting question's place when its asker adds a line (NIC-2571)", async () => {
+    const ask = async (id: string, second: number, userId: string, threadId = id) => {
+      await queue.enqueue(turn(id, second, { userId, threadId }), `Ev-${id}`);
+      return queue.schedule();
+    };
+    const [first] = (await ask("m1", 1, "U-1")).started;
+    await ask("m2", 2, "U-2");
+    await ask("m3", 3, "U-ana");
+    await ask("m4", 4, "U-ben");
+    // A new question of Ana's elsewhere, which gains nothing, and her line in her own thread.
+    await ask("m6", 5, "U-ana");
+    await ask("m5", 6, "U-ana", "m3");
+    await queue.finish(first!);
+    const next = await queue.schedule();
+    expect(next.started.map(({ job }) => job.messageId)).toEqual(["m5"]);
+    await queue.finish(next.started[0]!);
+    expect((await queue.schedule()).started.map(({ job }) => job.messageId)).toEqual(["m4"]);
+  });
+
   it("extends a running turn's lease at each heartbeat (NIC-2552)", async () => {
     await queue.enqueue(turn("m1", 1), "Ev1");
     const [running] = (await queue.schedule()).started;
@@ -355,8 +374,7 @@ describe.skipIf(adminUrl === undefined)("the turn queue on Postgres", () => {
       await queue.enqueue(turn(`m${thread}`, index, { threadId: thread }), `Ev${thread}`);
     }
     await pool.query(
-      `update coworker_turn_jobs set enqueued_at = now() - interval '90 seconds'
-       where message_id = 'm3'`,
+      `update coworker_turn_jobs set enqueued_at = enqueued_at - interval '90 seconds'`,
     );
     expect((await queue.schedule()).started).toHaveLength(2);
     const waiting = await queue.depth();

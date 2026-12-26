@@ -73,7 +73,8 @@ describe.skipIf(adminUrl === undefined)("the Live tab on Postgres (NIC-1867)", (
       return assembleLive(await readLiveRows(pool, startOfDay(at)), at, OPTIONS);
     };
 
-    const id = await addJob("queued", 0, "3 seconds", { channelId: "C1", userId: "U1" });
+    // Queued now, not seconds ago, which just after midnight UTC is yesterday (NIC-2584).
+    const id = await addJob("queued", 0, "0 seconds", { channelId: "C1", userId: "U1" });
     let view = await read();
     expect(view.open.find((t) => t.id === id)).toMatchObject({ state: "queued", calls: [] });
 

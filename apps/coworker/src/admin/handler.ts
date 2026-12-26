@@ -112,8 +112,11 @@ export interface AdminDeps {
 }
 
 const SessionSchema = z.object({ userId: z.string(), exp: z.number() });
-/** The tabs besides Usage. Signing in opens the one that was asked for (NIC-2461). */
-const TabSchema = z.enum(["live", "writes"]).optional().catch(undefined);
+/**
+ * The tabs besides Usage. Signing in opens the one that was asked for (NIC-2461). `live-reloading`
+ * is the Live tab with reloading on (NIC-2585): a name for the sign-in's state, not a page's `tab`.
+ */
+const TabSchema = z.enum(["live", "live-reloading", "writes"]).optional().catch(undefined);
 type Tab = z.infer<typeof TabSchema>;
 const SignInSchema = z.object({ state: z.string(), nonce: z.string(), exp: z.number() });
 
@@ -245,8 +248,9 @@ async function showPage(request: AdminRequest, deps: AdminDeps): Promise<AdminRe
 /**
  * The Live tab (NIC-1867): the turns queued and running, today's finished turns with their tool
  * calls and spend, the pauses and today's totals. Read-only, for admins only like the rest of the
- * page, and a GET: it changes nothing. It reloads itself every `LIVE_REFRESH_SECONDS` with a meta
- * refresh, since the page runs no script, unless opened with `refresh=off`.
+ * page, and a GET: it changes nothing. Opened with `refresh=on`, it reloads itself every
+ * `LIVE_REFRESH_SECONDS` with a meta refresh, since the page runs no script. Each reload puts
+ * keyboard focus back at the top, so it stays still until asked (NIC-2579).
  */
 async function showLive(
   request: AdminRequest,
@@ -255,10 +259,10 @@ async function showLive(
 ): Promise<AdminResponse> {
   const now = deps.now();
   const [view, state] = await Promise.allSettled([deps.live(now), deps.pauseSwitch.state()]);
-  const refresh = request.query.get("refresh") !== "off";
+  const refresh = request.query.get("refresh") === "on";
   const controls = refresh
-    ? `<p class="quiet">Reloads every ${LIVE_REFRESH_SECONDS} seconds. <a href="${LIVE_TAB}">Reload now</a> · <a href="${LIVE_TAB}&amp;refresh=off">Stop reloading</a></p>`
-    : `<p class="quiet"><a href="${LIVE_TAB}&amp;refresh=off">Reload now</a> · <a href="${LIVE_TAB}">Reload every ${LIVE_REFRESH_SECONDS} seconds</a></p>`;
+    ? `<p class="quiet">Reloads every ${LIVE_REFRESH_SECONDS} seconds. <a href="${LIVE_TAB}">Stop reloading</a></p>`
+    : `<p class="quiet"><a href="${LIVE_TAB}">Reload now</a> · <a href="${LIVE_TAB}&amp;refresh=on">Reload every ${LIVE_REFRESH_SECONDS} seconds</a></p>`;
   const ids = [userId];
   if (view.status === "fulfilled") ids.push(...liveIds(view.value));
   if (state.status === "fulfilled" && state.value !== undefined) ids.push(state.value.pausedBy);
@@ -283,7 +287,9 @@ async function showLive(
     `${headingHtml("Live", controls)}${body}`,
     [],
     headerHtml("live", userId, names),
-    refresh ? `<meta http-equiv="refresh" content="${LIVE_REFRESH_SECONDS}; url=${LIVE_TAB}">` : "",
+    refresh
+      ? `<meta http-equiv="refresh" content="${LIVE_REFRESH_SECONDS}; url=${LIVE_TAB}&amp;refresh=on">`
+      : "",
   );
 }
 
@@ -512,10 +518,12 @@ async function finishSignIn(request: AdminRequest, deps: AdminDeps): Promise<Adm
 
 /** The tab the request names, or undefined for Usage and for any other name. */
 function askedTab(request: AdminRequest): Tab {
-  return TabSchema.parse(request.query.get("tab") ?? undefined);
+  const tab = TabSchema.parse(request.query.get("tab") ?? undefined);
+  return tab === "live" && request.query.get("refresh") === "on" ? "live-reloading" : tab;
 }
 
 function withTab(path: string, tab: Tab): string {
+  if (tab === "live-reloading") return `${path}?tab=live&refresh=on`;
   return tab === undefined ? path : `${path}?tab=${tab}`;
 }
 
@@ -564,7 +572,7 @@ function failed(message: string, cookies: string[], tab?: Tab): AdminResponse {
 }
 
 function signInLink(tab?: Tab): string {
-  return `<p><a class="button main" href="${withTab(ADMIN_ROUTES.signIn, tab)}">Sign in with Slack</a></p>`;
+  return `<p><a class="button main" href="${escapeHtml(withTab(ADMIN_ROUTES.signIn, tab))}">Sign in with Slack</a></p>`;
 }
 
 function exportForm(): string {
