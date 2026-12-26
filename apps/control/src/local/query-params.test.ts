@@ -29,7 +29,11 @@ const signIn = (refresh: string) =>
   JSON.stringify(
     {
       note: "params: ",
-      tokens: { access_token: `FAKE-access-${refresh}`, refresh_token: `FAKE-${refresh}`, account_id: "acct" },
+      tokens: {
+        access_token: `FAKE-access-${refresh}`,
+        refresh_token: `FAKE-${refresh}`,
+        account_id: "acct",
+      },
     },
     null,
     2,
