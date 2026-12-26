@@ -306,30 +306,25 @@ describe.skipIf(adminUrl === undefined)("local stand-ins on Postgres", () => {
       expect(t.runs()).toBe(3);
     });
 
-    it("waits twice as long each time while it keeps failing, then runs once a day", async () => {
+    it("waits twice as long each time while it keeps failing, up to about a day", async () => {
       const t = daily();
       await t.timer();
+      const waits: number[] = [];
       let failedFor = 0;
-      let retries = 0;
-      for (;;) {
-        const wait = Math.max(5 * MINUTE, failedFor);
-        if (failedFor + wait >= DAY) break;
+      while (failedFor < 4 * DAY) {
+        // Never longer than a turn missed by five minutes.
+        const wait = Math.min(Math.max(5 * MINUTE, failedFor), DAY + 5 * MINUTE);
         await t.pass(wait - MINUTE);
         expect([wait, await t.look()]).toEqual([wait, false]);
         // A second's room, for the time the test itself takes.
         await t.pass(MINUTE + 1_000);
         expect([wait, await t.look()]).toEqual([wait, true]);
         failedFor += wait + 1_000;
-        retries += 1;
+        waits.push(Math.round(wait / MINUTE));
       }
-      expect(retries).toBe(9);
-      // It has failed for over 21 hours. From a day on, it has its own turns only.
-      for (let day = 0; day < 2; day += 1) {
-        await t.pass(DAY + 3 * MINUTE);
-        expect(await t.look()).toBe(false);
-        await t.pass(2 * MINUTE);
-        expect(await t.look()).toBe(true);
-      }
+      // Ten in the first two days, of 5, 5, 10, 20, 40… minutes, then one about every day.
+      expect(waits).toHaveLength(13);
+      expect(waits.slice(10)).toEqual([1445, 1445, 1445]);
     });
 
     it("runs again after its runner was killed in the middle", async () => {

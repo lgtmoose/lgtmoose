@@ -99,9 +99,9 @@ export function runExclusive(
 /**
  * Runs a scheduled job again whose last run failed, or was cut short with its runner (NIC-2529),
  * under the same lock. Called often; returns whether it ran here. The job is due `retryMs` after
- * that run, then after twice as long each time, for one `intervalMs`: a job that always fails is
- * back to its own turns after that. Also due is one that has missed its turn by `retryMs`, as when
- * the database was away then.
+ * that run, then after twice as long each time, up to one interval: also due is one that has missed
+ * its turn by `retryMs`, as when the database was away then. A late retry counts as the job's run,
+ * so once it's fixed it may next run some hours after its usual turn.
  */
 export function retryExclusive(
   pool: { connect(): Promise<LockClient> },
@@ -119,7 +119,6 @@ export function retryExclusive(
        or exists (
          select 1 from local_schedules failing
          where failing.name = $2
-           and failing.last_run_at > now() - make_interval(secs => $3::float8)
            and job.last_run_at <= now() - greatest(
              make_interval(secs => $4::float8), job.last_run_at - failing.last_run_at)
        )

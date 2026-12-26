@@ -202,6 +202,7 @@ async function setup(
     wait?: () => Promise<number>;
     slept?: (ms: number) => void;
     random?: () => number;
+    problem?: (providerId: string, value: 0 | 1, reason?: string) => void;
   },
 ) {
   const store = memoryStore();
@@ -230,7 +231,7 @@ async function setup(
       newToken,
       random: options?.random ?? (() => 0),
       audit: () => undefined,
-      problem: () => undefined,
+      problem: options?.problem ?? (() => undefined),
     },
     providers,
     ...(options?.verifierProviders === undefined
@@ -748,6 +749,14 @@ describe("the docker batch runner", () => {
       ["reviewed", { inputTokens: 5 }],
     ]);
     expect(replacedAttempts(attempts).map((a) => a.usage)).toEqual([u1]);
+  });
+
+  it("flags a shared credential that's refused for auth", async () => {
+    const problem = vi.fn();
+    const refused = output({ error: "auth: 401" });
+    const t = await setup([codex], () => ({ [name(keys.batchOutput(0))]: refused }), { problem });
+    await t.run();
+    expect(problem.mock.calls).toEqual([["codex", 1, "a review run was refused for auth"]]);
   });
 
   it("doesn't fall back on a failure another provider would have too", async () => {

@@ -277,11 +277,12 @@ LOCKED`, so each goes to one runner, and a PR's jobs are still handled one at a 
   as its duplicate; a new push is reviewed as usual.
 - **Schedules.** The reconciler, the credential check and the retention sweep each run behind a
   Postgres advisory lock, on one runner at a time, and only when they haven't run for half
-  their interval, so they run about once per interval between all the runners. A credential check,
-  a learnings sync or a sweep that fails, or whose runner is killed, is run again after 5 to 10
-  minutes. While it keeps failing, each wait is about twice the last, and after one interval it's
-  back to its usual turns. The reconciler is retried like that only when it runs less than once an
-  hour.
+  their interval, so they run about once per interval between all the runners. A learnings sync
+  or a retention sweep that fails is run again after 5 to 10 minutes. So is either of them, or a
+  credential check, whose runner is killed or loses the database. While a job keeps failing, each
+  wait is about twice the last, up to about one interval, so one that's fixed late can still run
+  some hours later than its usual turn. The reconciler is retried like that only when it runs less
+  than once an hour.
 
 ## The Docker socket
 
