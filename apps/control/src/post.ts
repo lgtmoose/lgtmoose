@@ -3903,17 +3903,29 @@ async function postRun(
           ? coveringReviews(await headReviews(), report.complete)
           : [];
       const leavesToPerson = decision.holds.includes("human_approval_required");
-      // Nor is a run that takes our approval of the head back, while one stands there (NIC-2453).
-      const overApproval =
-        withdraws &&
-        coverable.length > 0 &&
-        (await headReviews()).some((review) => review.state === "APPROVED");
+      const requestsChanges = decision.event === "REQUEST_CHANGES";
+      // Nor is a run that takes our approval of the head back (NIC-2453) or requests changes
+      // (NIC-2457), while that approval stands: until we request changes after it.
+      const standing =
+        coverable.length === 0
+          ? undefined
+          : (await headReviews()).findLast(({ state }) =>
+              ["APPROVED", "CHANGES_REQUESTED"].includes(state),
+            )?.state;
+      const overApproval = standing === "APPROVED" && (withdraws || requestsChanges);
       for (const review of overApproval ? [] : coverable) {
+        // From then on the approval covers no run: its summary and label are out of date.
+        if (review.state === "APPROVED" && standing !== "APPROVED") continue;
         // Nor is a run that leaves the approval to a person by our approval of the head, standing
         // or dismissed (NIC-2000): its summary and label say LGTMoose approved.
         if (leavesToPerson && ["APPROVED", "DISMISSED"].includes(review.state)) continue;
         // Nor is one that takes our approval back by one dismissed already (NIC-2453).
         if (withdraws && review.state === "DISMISSED") continue;
+        // Nor one that requests changes, unless what was dismissed requested them too.
+        if (requestsChanges && review.state === "DISMISSED") {
+          const theirs = await theirProgress(markerRun(review.marker));
+          if (theirs?.decided?.event !== "REQUEST_CHANGES") continue;
+        }
         if (await finishedHead(review.marker)) {
           coveredBy = review.marker;
           break;

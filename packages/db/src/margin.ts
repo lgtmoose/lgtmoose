@@ -3,7 +3,7 @@ import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 import { providerUsage, reviewRuns, tenants } from "./schema.js";
 import { withTenant } from "./tenant.js";
 import type { TenantPlan } from "./tenants.js";
-import type { Database } from "./usage.js";
+import { ON_OWN_KEY_SQL, type Database } from "./usage.js";
 
 /** Any Drizzle Postgres database (`node-postgres` or `PGlite`), with or without schema types. */
 type AnyPgDb = PgDatabase<PgQueryResultHKT, Record<string, unknown>>;
@@ -57,6 +57,7 @@ export function percentile(sortedValues: readonly number[], p: number): number {
 
 export interface ReviewCostSample {
   tenantId: string;
+  /** What the review cost the deployment: 0 when it all ran on the organization's own key. */
   costUsd: number;
   reviewUnits: number;
 }
@@ -65,6 +66,7 @@ export interface PlanMarginReport {
   plan: TenantPlan;
   sampleCount: number;
   tenantCount: number;
+  /** This cost and the ones below leave out what ran on organizations' own keys (NIC-2466). */
   totalCostUsd: number;
   avgCostUsd: number;
   p50CostUsd: number;
@@ -170,12 +172,28 @@ export interface CostPerReviewMarginOptions extends PlanMarginOptions {
   tenantIds?: readonly string[];
 }
 
+/** A batch's `provider_usage` rows from this attempt on. */
+const FROM_THIS_ATTEMPT = sql`(partition by ${reviewRuns.id}, ${providerUsage.details}->>'batchIndex' order by (${providerUsage.details}->>'attempt')::integer rows between current row and unbounded following)`;
+
+/**
+ * Whether the tenant's own key paid for a `provider_usage` row's cost: the attempt ran on it, and
+ * either a later attempt's row has a cost, so this one's is its own, or the batch ended with no
+ * attempt on another key after it. Otherwise the cost may be that of a later provider whose
+ * attempt failed outright or wasn't recorded, so the deployment is taken to have paid, as the
+ * spend ledger does (`outputOnOwnKey` in @lgtmoose/pipeline, NIC-2447).
+ */
+const PAID_BY_OWN_KEY = sql<boolean>`${ON_OWN_KEY_SQL} and (count(${providerUsage.costUsd}) over ${FROM_THIS_ATTEMPT} > 1 or (bool_and(${ON_OWN_KEY_SQL}) over ${FROM_THIS_ATTEMPT} and bool_or(${providerUsage.details}->>'outcome' <> 'fell_back') over ${FROM_THIS_ATTEMPT}))`;
+
 /**
  * Generates the cost-per-review margin report segmented by `tenants.plan` (`NIC-1552`).
  *
  * Iterates per tenant inside `withTenant(db, tenant.id, ...)` so queries remain strictly
  * RLS-compliant on both PGlite and PostgreSQL (`FORCE ROW LEVEL SECURITY` on `review_runs`
  * and `provider_usage`).
+ *
+ * Costs are what the deployment paid: what ran on an organization's own provider key is left out
+ * (NIC-2466), while its reviews and their review units still count. A row that doesn't say who
+ * paid is the deployment's, and so is the run's own cost, used when no row has one.
  */
 export async function costPerReviewMarginReport<
   TQueryResult extends PgQueryResultHKT,
@@ -205,13 +223,14 @@ export async function costPerReviewMarginReport<
   const samplesByPlan = new Map<TenantPlan, ReviewCostSample[]>();
 
   for (const tenant of tenantRows) {
-    const runs = await withTenant(db as unknown as Database, tenant.id, async (tx) =>
-      tx
+    const runs = await withTenant(db as unknown as Database, tenant.id, async (tx) => {
+      const usage = tx
         .select({
           runId: reviewRuns.id,
-          runCostUsd: reviewRuns.costUsd,
-          usageCostUsd: sql<string | null>`sum(${providerUsage.costUsd})`,
-          reviewUnits: sql<string>`coalesce(sum(${providerUsage.reviewUnits}), 0)`,
+          runCostUsd: sql<string | null>`${reviewRuns.costUsd}`.as("run_cost_usd"),
+          costUsd: sql<string | null>`${providerUsage.costUsd}`.as("usage_cost_usd"),
+          reviewUnits: providerUsage.reviewUnits,
+          paidByOwnKey: PAID_BY_OWN_KEY.as("paid_by_own_key"),
         })
         .from(reviewRuns)
         .leftJoin(
@@ -227,8 +246,20 @@ export async function costPerReviewMarginReport<
             lt(reviewRuns.createdAt, until),
           ),
         )
-        .groupBy(reviewRuns.id, reviewRuns.costUsd),
-    );
+        .as("usage");
+      return tx
+        .select({
+          runId: usage.runId,
+          runCostUsd: usage.runCostUsd,
+          // Null only when no row has a cost: a run all on the own key is 0, not the run's cost.
+          usageCostUsd: sql<
+            string | null
+          >`sum(${usage.costUsd}) - coalesce(sum(${usage.costUsd}) filter (where ${usage.paidByOwnKey}), 0)`,
+          reviewUnits: sql<string>`coalesce(sum(${usage.reviewUnits}), 0)`,
+        })
+        .from(usage)
+        .groupBy(usage.runId, usage.runCostUsd);
+    });
 
     if (runs.length === 0) continue;
     const list = samplesByPlan.get(tenant.plan) ?? [];

@@ -1,4 +1,4 @@
-import { SendMessageCommand, SQSClient } from "@aws-sdk/client-sqs";
+import { SQSClient } from "@aws-sdk/client-sqs";
 import type { Context, SQSBatchResponse, SQSEvent } from "aws-lambda";
 import type pg from "pg";
 
@@ -11,6 +11,7 @@ import {
 } from "./deployed.js";
 import type { SlackDirectory, SlackNames } from "./chat/slack/index.js";
 import { stdoutMetrics } from "./metrics/index.js";
+import { queueSender } from "./queue-sender.js";
 import { wakeWorker, type WakeDeps } from "./turn/index.js";
 import {
   composeWorker,
@@ -169,10 +170,8 @@ async function loadRuntime(deps: DeployedDeps): Promise<WorkerRuntime> {
 }
 
 /** The Lambda entry point. */
-const sqs = new SQSClient({});
+const sendToQueue = queueSender(new SQSClient({}));
 export const handler = createDeployedHandler({
   ...awsDeps(),
-  sendWake: async (queueUrl) => {
-    await sqs.send(new SendMessageCommand({ QueueUrl: queueUrl, MessageBody: "wake" }));
-  },
+  sendWake: (queueUrl) => sendToQueue(queueUrl, "wake"),
 });
