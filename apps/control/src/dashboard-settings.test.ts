@@ -860,6 +860,37 @@ describe("price warnings (NIC-1501)", () => {
     expect(await recorded()).toHaveLength(0);
   });
 
+  it("doesn't show the deployment's monthly cap with several tenants (NIC-2446)", async () => {
+    const PATH = "/api/settings/budgets.monthlyUsd";
+    // The file's cap, which no answer below may have: $98,765.
+    const budgets = budgetsSchema.parse({ monthlyUsd: 98_765, perRepoMonthlyUsd: 40 });
+    const cloud = async (method: string, path: string, value?: number, who = OWNER) => {
+      const response = await handleDashboardRequest(
+        { ...deps, budgets, multiTenant: true },
+        request(method, path, {
+          headers: { [TOKEN_HEADER]: who },
+          ...(value === undefined ? {} : { body: JSON.stringify({ value }) }),
+        }),
+      );
+      expect(response.status).toBe(200);
+      expect(response.body).not.toContain("98765");
+      return JSON.parse(response.body) as { settings: Listed; value: unknown; source: string };
+    };
+    const shown = async (who: string) =>
+      (await cloud("GET", "/api/settings", undefined, who)).settings.find(
+        ({ key }) => key === "budgets.monthlyUsd",
+      );
+    for (const who of [MEMBER, OWNER]) {
+      expect(await shown(who)).toMatchObject({ value: null, source: "file" });
+    }
+    // The organization's own cap is shown while it has one.
+    expect(await cloud("PUT", PATH, 50)).toMatchObject({ value: 50, source: "database" });
+    expect(await shown(MEMBER)).toMatchObject({ value: 50, source: "database" });
+    expect(await cloud("DELETE", PATH)).toMatchObject({ value: null, source: "file" });
+    // The operator's log keeps the amount.
+    expect(logged.at(-1)?.fields).toMatchObject({ old: 50, new: 98_765, source: "file" });
+  });
+
   it("leaves prices to the deploy file in Cloud mode, and lets a stored one go (NIC-2435)", async () => {
     const KEY = "budgets.prices.standard.input";
     // Stored before Cloud mode refused it, beside a model with no default price.

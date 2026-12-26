@@ -1331,8 +1331,10 @@ export class WorkflowStack extends Stack {
     const tenantPattern = (pattern: string) =>
       multiTenant ? `${TENANT_PREFIX}*/${pattern}` : pattern;
     // `verify-plan` posts a head's stored plan (NIC-1284): GetObject on those keys and nothing
-    // else. Listing under `runs/heads/` only makes S3 answer a key not there yet with NoSuchKey
-    // (no plan stored) rather than AccessDenied; it reads no object.
+    // else. Listing under `runs/heads/` tells a key not there yet (no plan stored) from one it
+    // can't read; it reads no object. With several tenants the condition lets a read through (it
+    // carries no `s3:prefix`), so S3 answers a missing key with NoSuchKey. With one it doesn't, so
+    // S3 may answer AccessDenied, and the function then lists for the key (NIC-2477).
     fn.addToRolePolicy(
       new PolicyStatement({
         effect: Effect.ALLOW,

@@ -38,6 +38,7 @@ import {
   postgresSpend,
   readSettingOverrides,
   resolveTenantForInstallation,
+  tenantMonthsUsd,
 } from "@lgtmoose/db";
 import type { RuntimeConfig } from "@lgtmoose/config";
 import { assertTenantPrefix, scopeArtifactKey } from "@lgtmoose/pipeline";
@@ -67,8 +68,9 @@ import {
   budgetsWithOverrides,
   readBudgets,
   settleStaleSpend,
+  sweepStores,
   type ResolvedBudgets,
-  type SpendStore,
+  type SettleStore,
   type TenantBudgetCaps,
 } from "./spend.js";
 
@@ -95,7 +97,7 @@ type LambdaDeps = ReconcileDeps & {
    * (NIC-1079). Without a bucket, such runs settle at their estimate.
    */
   spend: {
-    store: SpendStore;
+    store: SettleStore;
     budgets: RuntimeConfig["budgets"];
     providers: RuntimeConfig["providers"];
     multiTenant: boolean;
@@ -120,6 +122,8 @@ interface LambdaParts {
     budgets: ResolvedBudgets,
     tenantId?: string,
     githubOverride?: ReconcileGitHub,
+    /** The sweep's `sweepStores`; left out, each alert reads the other tenants' total. */
+    sweepStore?: ReturnType<typeof sweepStores>,
   ): LambdaDeps;
 }
 
@@ -207,6 +211,7 @@ function reconcileDeps(): Promise<LambdaParts> {
       { budgets, tenantBounds, multiTenant }: ResolvedBudgets,
       tenantId: string = DEFAULT_TENANT_ID,
       githubOverride?: ReconcileGitHub,
+      sweepStore: ReturnType<typeof sweepStores> = (_, store) => store,
     ): LambdaDeps => {
       const kmsFields = kmsPutEncryption(tenantId, kmsKeyId);
       const learningStore = drizzleLearningStore(db, undefined, tenantId);
@@ -301,7 +306,7 @@ function reconcileDeps(): Promise<LambdaParts> {
         } satisfies AnswerLearningDeps,
         ...(bootstraps === undefined ? {} : { bootstraps }),
         spend: {
-          store: postgresSpend(db, tenantId),
+          store: sweepStore(tenantId, postgresSpend(db, tenantId)),
           budgets,
           providers: runtime.providers,
           multiTenant,
@@ -494,6 +499,7 @@ export async function handler(): Promise<ReconcileCounts> {
     return counts;
   }
 
+  const sweepStore = sweepStores((now) => tenantMonthsUsd(parts.db, now));
   const total = await reconcileMultiTenant({
     installations: () => parts.github.installations(),
     activeTenants: () => listActiveInstallationTenants(parts.db),
@@ -517,7 +523,7 @@ export async function handler(): Promise<ReconcileCounts> {
       const tenantRuntime = runtimeWithOverrides(runtimeFile, overrides);
       const tenantBudgets = budgetsWithOverrides(budgets, overrides, true);
       return runReconcilePass(
-        parts.deps(tenantRuntime, tenantBudgets, tenant.tenantId, tenantGithub),
+        parts.deps(tenantRuntime, tenantBudgets, tenant.tenantId, tenantGithub, sweepStore),
       );
     },
     log,

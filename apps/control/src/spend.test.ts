@@ -26,6 +26,7 @@ import {
   runCost,
   settleStaleSpend,
   spendAlerts,
+  sweepStores,
   type PlannedBatch,
   type SpendSnapshot,
   type SpendStore,
@@ -235,13 +236,26 @@ describe("planSpend", () => {
 describe("capReason", () => {
   it("says which cap, what didn't run and when it resets, within a summary bullet", () => {
     const reasons = [
-      capReason({ kind: "pr_runs", limitRuns: 5, resetsAt: new Date("2026-11-16T00:00:00Z") }, 1),
-      capReason({ kind: "pr_cost", limitUsd: 2, resetsAt: new Date("2026-11-16T00:00:00Z") }, 4),
+      capReason(
+        { kind: "pr_runs", limitRuns: 5, resetsAt: new Date("2026-11-16T00:00:00Z") },
+        1,
+        true,
+      ),
+      capReason(
+        { kind: "pr_cost", limitUsd: 2, resetsAt: new Date("2026-11-16T00:00:00Z") },
+        4,
+        true,
+      ),
       capReason(
         { kind: "repo_monthly", limitUsd: 150, resetsAt: new Date("2026-12-01T00:00:00Z") },
         12,
+        true,
       ),
-      capReason({ kind: "monthly", limitUsd: 1000, resetsAt: new Date("2026-12-01T00:00:00Z") }, 3),
+      capReason(
+        { kind: "monthly", limitUsd: 1000, resetsAt: new Date("2026-12-01T00:00:00Z") },
+        3,
+        false,
+      ),
     ];
     expect(reasons[0]).toContain("5 runs a day, so 1 batch wasn't run");
     expect(reasons[0]).toContain("2026-11-16 00:00 UTC");
@@ -264,7 +278,7 @@ describe("the deployment's monthly cap with several tenants (NIC-2435)", () => {
     now: NOW,
   };
 
-  it("counts what the other tenants spent, and the summary doesn't say what that is", () => {
+  it("counts what the other tenants spent, and the summary doesn't say what that is, or the cap's amount", () => {
     const partly = planSpend({ ...input, otherTenantsUsd: 38.5 });
     expect([...partly.keep]).toEqual([0]);
     const { keep, cap } = planSpend({ ...input, otherTenantsUsd: 41.25 });
@@ -274,9 +288,10 @@ describe("the deployment's monthly cap with several tenants (NIC-2435)", () => {
       limitUsd: 50,
       resetsAt: new Date("2026-12-01T00:00:00Z"),
     });
-    const reason = cap === undefined ? "" : capReason(cap, 2);
-    expect(reason).toContain("the deployment reached its monthly spend cap of $50.00");
-    expect(reason.match(/\$[\d.]+/g)).toEqual(["$50.00"]);
+    const reason = cap === undefined ? "" : capReason(cap, 2, true);
+    expect(reason).toBe(
+      "the deployment reached its monthly spend cap, so 2 batches weren't run. It resets 2026-12-01 UTC; only the deployment's config can raise it",
+    );
   });
 
   it("holds a tenant's own budget to its own spend", () => {
@@ -396,7 +411,7 @@ describe("a tenant's cap per repository (NIC-2420)", () => {
       byTenant: true,
       resetsAt: new Date("2026-12-01T00:00:00Z"),
     });
-    const reason = cap === undefined ? "" : capReason(cap, 100);
+    const reason = cap === undefined ? "" : capReason(cap, 100, false);
     expect(reason).toBe(
       "this repository reached its organization's monthly cap of $1000000.00 per repository, so 100 batches weren't run. It resets 2026-12-01 UTC; an organization owner can raise it in the dashboard",
     );
@@ -428,7 +443,7 @@ describe("a repository's own monthly cap (NIC-2427)", () => {
       prices,
       now: NOW,
     });
-    const reason = cap === undefined ? "" : capReason(cap, 100);
+    const reason = cap === undefined ? "" : capReason(cap, 100, false);
     expect(reason).toBe(
       "this repository reached its own monthly cap of $1000000.00, so 100 batches weren't run. It resets 2026-12-01 UTC; raise budgets.monthly_usd in .lgtmoose.yaml, up to any other cap per repository",
     );
@@ -1060,6 +1075,58 @@ describe("settleStaleSpend", () => {
   });
 });
 
+describe("sweepStores (NIC-2445)", () => {
+  const own = (monthUsd: number, ownKeyUsd = 0) => ({
+    unsettled: async () => [],
+    settle: async () => undefined,
+    monthTotals: async () => ({ monthUsd, ownKeyUsd, repos: new Map<string, number>() }),
+    otherTenantsMonthUsd: async (): Promise<number> => {
+      throw new Error("read per run");
+    },
+  });
+  const months = () =>
+    new Map([
+      ["a", 10],
+      ["b", 20],
+      ["c", 30],
+    ]);
+
+  it("reads every tenant's month once, and keeps it right with each tenant's own", async () => {
+    const read = vi.fn(async () => months());
+    const storeOf = sweepStores(read);
+    const a = storeOf("a", own(17, 5));
+    await a.monthTotals([], NOW);
+    expect(read).not.toHaveBeenCalled();
+    expect(await a.otherTenantsMonthUsd(NOW)).toBe(50);
+    // A run of a's settles: $12 of its month is the deployment's.
+    await a.monthTotals([], NOW);
+    expect(await a.otherTenantsMonthUsd(NOW)).toBe(50);
+    expect(await storeOf("b", own(20)).otherTenantsMonthUsd(NOW)).toBe(42);
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads again when the month turns during the sweep", async () => {
+    const DECEMBER = new Date("2026-12-01T00:00:01Z");
+    const read = vi.fn(async (now: Date) => (now === DECEMBER ? new Map([["b", 1]]) : months()));
+    const storeOf = sweepStores(read);
+    expect(await storeOf("a", own(10)).otherTenantsMonthUsd(NOW)).toBe(50);
+    const b = storeOf("b", own(3));
+    // December's own month doesn't go into November's reading.
+    await b.monthTotals([], DECEMBER);
+    expect(await storeOf("a", own(10)).otherTenantsMonthUsd(DECEMBER)).toBe(1);
+    await b.monthTotals([], DECEMBER);
+    expect(await storeOf("a", own(10)).otherTenantsMonthUsd(DECEMBER)).toBe(3);
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it("tries a failed read again for the next run", async () => {
+    const read = vi.fn(async () => months()).mockRejectedValueOnce(new Error("timeout"));
+    const storeOf = sweepStores(read);
+    await expect(storeOf("a", own(10)).otherTenantsMonthUsd(NOW)).rejects.toThrow("timeout");
+    expect(await storeOf("b", own(20)).otherTenantsMonthUsd(NOW)).toBe(40);
+  });
+});
+
 describe("settleStaleSpend's alerts (NIC-2436)", () => {
   const RUN = "11111111-2222-4333-8444-555555555555";
 
@@ -1163,7 +1230,7 @@ describe("tenant daily and monthly review budgets (NIC-1552)", () => {
       limitUsd: 5,
       resetsAt: new Date("2026-11-16T00:00:00Z"),
     });
-    expect(capReason(dailyHit.cap!, 1)).toContain("daily review budget ($5.00)");
+    expect(capReason(dailyHit.cap!, 1, true)).toContain("daily review budget ($5.00)");
     expect(tenantBudgetCommentBody(dailyHit.cap!)).toContain("daily review budget ($5.00)");
     expect(tenantBudgetCommentBody(dailyHit.cap!)).toContain("2026-11-16 00:00 UTC");
 
@@ -1181,7 +1248,7 @@ describe("tenant daily and monthly review budgets (NIC-1552)", () => {
       limitUsd: 25,
       resetsAt: new Date("2026-12-01T00:00:00Z"),
     });
-    expect(capReason(monthlyHit.cap!, 1)).toContain("monthly review budget ($25.00)");
+    expect(capReason(monthlyHit.cap!, 1, true)).toContain("monthly review budget ($25.00)");
     expect(tenantBudgetCommentBody(monthlyHit.cap!)).toContain("monthly review budget ($25.00)");
     expect(tenantBudgetCommentBody(monthlyHit.cap!)).toContain("2026-12-01 00:00 UTC");
 

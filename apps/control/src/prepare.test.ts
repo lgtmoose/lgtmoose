@@ -2002,6 +2002,21 @@ describe("a tenant's monthly cap per repository (NIC-2420)", () => {
   });
 
   it.each([
+    ["without its amount, with several tenants", true, "cap, so 1 batch wasn't run"],
+    ["and its amount, with one", false, "cap of $40.00, so 1 batch wasn't run"],
+  ])("names the deployment's cap %s (NIC-2446)", async (_, multiTenant, words) => {
+    const { h, store, marked, reason } = spent({}, { budgets: { monthlyUsd: 40 } });
+    store.otherTenantsMonthUsd = async () => 0;
+    if (h.deps.spend !== undefined) h.deps.spend.multiTenant = multiTenant;
+    await prepare(h.deps, job(), EXECUTION, settings());
+    expect(marked).toEqual(["monthly"]);
+    expect(reason()).toContain(`the deployment reached its monthly spend ${words}`);
+    // All that post and the summary get.
+    const stored = h.objects.get(runKeys(runId(1)).prepared) ?? "";
+    expect(stored.includes("$40")).toBe(!multiTenant);
+  });
+
+  it.each([
     ["with room under it", { perRepoMonthlyUsd: 100 }],
     ["without one", {}],
   ])("runs the review %s", async (_, tenant) => {

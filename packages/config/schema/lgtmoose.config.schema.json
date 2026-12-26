@@ -404,7 +404,7 @@
           "maximum": 1000000
         },
         "monthlyUsd": {
-          "description": "Most estimated model cost for the whole deployment per UTC calendar month, in USD. With several tenants, only the deploy config caps the deployment, and what ran on an organization's own key doesn't count. An organization's runtime setting caps only its own cost, whoever paid.",
+          "description": "Most estimated model cost for the whole deployment per UTC calendar month, in USD. With several tenants, only the deploy config caps the deployment, and what ran on an organization's own key doesn't count; an organization isn't shown that cap. An organization's runtime setting caps only its own cost, whoever paid.",
           "type": "number",
           "minimum": 0,
           "maximum": 1000000

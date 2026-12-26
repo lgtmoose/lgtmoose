@@ -41,6 +41,8 @@ import { budgetsWithOverrides, type ResolvedBudgets } from "./spend.js";
  * - Every change is recorded in `setting_events` (in the same transaction, with the overrides
  *   before and after, who, and whether by session or token) and logged (`dashboard setting
  *   changed`) with who, the key, and the effective value before and after.
+ * - With several tenants, neither answer gives the deployment's monthly cap (`shownFileValue`).
+ *   The log line, which is the operator's, does.
  *
  * With the session, writes come from the dashboard's own origin, as every write does; the CLI
  * sends a GitHub token instead (`dashboard-findings.ts`), and GitHub says what the person's role
@@ -218,6 +220,16 @@ function ignoredOverrides(
   });
 }
 
+/**
+ * The deploy file's value for `key` as this deployment's people may see it. With several tenants,
+ * the file's `budgets.monthlyUsd` caps them all together, so it's left out (NIC-2446): an
+ * organization could take its own spend off it and know what the others spent. Its own cap
+ * (`budgetsWithOverrides`) is then unset.
+ */
+function shownFileValue(deps: DashboardDeps, key: string, value: unknown): unknown {
+  return deps.multiTenant === true && key === "budgets.monthlyUsd" ? undefined : value;
+}
+
 async function listSettings(
   deps: DashboardDeps,
   store: SettingsStore,
@@ -244,9 +256,10 @@ async function listSettings(
       // An override left over from a removed Linear connection is in `ignored`, not here.
       const row = rows.find((stored) => stored.key === key && Object.hasOwn(overrides, key));
       const info = runtimeSettingInfo(key, file, { cloud });
+      const value = settingAt(applied.config, key);
       return {
         key,
-        value: settingAt(applied.config, key) ?? null,
+        value: (row === undefined ? shownFileValue(deps, key, value) : value) ?? null,
         source: row === undefined ? "file" : "database",
         default: info.default ?? null,
         description: info.description ?? "",
@@ -331,7 +344,7 @@ async function changeSetting(
   const had = new Set(priceWarningsWith(file, beforeOverrides, cloud).map(warningId));
   return json(200, {
     key,
-    value: after ?? null,
+    value: (value === undefined ? shownFileValue(deps, key, after) : after) ?? null,
     source: value === undefined ? "file" : "database",
     priceWarnings: priceWarningsWith(file, afterOverrides, cloud).map((warning) => ({
       ...warning,

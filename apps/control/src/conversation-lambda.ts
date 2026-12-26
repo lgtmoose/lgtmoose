@@ -1,4 +1,10 @@
-import { GetObjectCommand, NoSuchKey, S3Client } from "@aws-sdk/client-s3";
+import {
+  GetObjectCommand,
+  ListObjectsV2Command,
+  NoSuchKey,
+  S3Client,
+  S3ServiceException,
+} from "@aws-sdk/client-s3";
 import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { SFNClient, StartExecutionCommand } from "@aws-sdk/client-sfn";
 import { SQSClient } from "@aws-sdk/client-sqs";
@@ -64,23 +70,45 @@ function startVerifyRun(): Pick<ConversationDeps, "startVerifyRun"> {
  * A head's stored verification plan, for `verify-plan` (NIC-1284). The function may read those
  * keys and no other in the artifact bucket.
  */
-function storedPlan(
+export function storedPlan(
   bucket: string | undefined,
   tenantId: string = DEFAULT_TENANT_ID,
+  s3: Pick<S3Client, "send"> = new S3Client({}),
 ): Pick<ConversationDeps, "storedPlan"> {
   if (bucket === undefined) return {};
-  const s3 = new S3Client({});
+  /** Whether a listing shows no object at exactly `key`; false when it can't tell. */
+  const notListed = async (key: string) => {
+    try {
+      // Keys come in order, so the exact key is first among those that start with it.
+      const listed = await s3.send(
+        new ListObjectsV2Command({ Bucket: bucket, Prefix: key, MaxKeys: 1 }),
+      );
+      return !(listed.Contents ?? []).some((object) => object.Key === key);
+    } catch {
+      return false;
+    }
+  };
   return {
     async storedPlan(key: string) {
+      const scoped = scopeArtifactKey(tenantId, key);
       try {
-        const object = await s3.send(
-          new GetObjectCommand({ Bucket: bucket, Key: scopeArtifactKey(tenantId, key) }),
-        );
+        const object = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: scoped }));
         return await object.Body?.transformToString("utf8");
       } catch (error) {
-        // None made for the head yet. It may list under `runs/heads/`, so a missing key is
-        // NoSuchKey; anything else (AccessDenied, say) is a plan that couldn't be read.
+        // None made for the head yet.
         if (error instanceof NoSuchKey) return undefined;
+        // With one tenant, S3 may answer a missing key with AccessDenied: the role may list only
+        // with a prefix under `runs/heads/`, and a read carries none (NIC-2477). With several,
+        // its condition lets a read through, so a missing key is NoSuchKey. A refusal can also be
+        // a plan that couldn't be read, so only a listing without the key makes it missing. By
+        // status: a 403 with no body has no `AccessDenied` name.
+        if (
+          error instanceof S3ServiceException &&
+          error.$metadata.httpStatusCode === 403 &&
+          (await notListed(scoped))
+        ) {
+          return undefined;
+        }
         throw error;
       }
     },

@@ -1,6 +1,6 @@
 import { Template } from "aws-cdk-lib/assertions";
 import { SECRET_NAMES, isGitHubHost, parseDeployConfig } from "@lgtmoose/config";
-import { RECONCILER_OBJECTS, runKeys } from "@lgtmoose/pipeline";
+import { RECONCILER_OBJECTS, headKeys, runKeys } from "@lgtmoose/pipeline";
 import { beforeAll, describe, expect, it } from "vitest";
 import { buildApp } from "./app.js";
 import { appWithoutBundling } from "./test-utils.js";
@@ -29,6 +29,7 @@ const PROVIDERS = [
 
 let workflow: Resources;
 let proxy: Resources;
+let dashboard: Resources;
 
 beforeAll(() => {
   const config = parseDeployConfig({
@@ -41,6 +42,7 @@ beforeAll(() => {
   const stacks = buildApp(config, appWithoutBundling());
   workflow = Template.fromStack(stacks.workflow).toJSON().Resources as Resources;
   proxy = Template.fromStack(stacks.proxy).toJSON().Resources as Resources;
+  dashboard = Template.fromStack(stacks.dashboard!).toJSON().Resources as Resources;
 }, 120_000);
 
 const ofType = (resources: Resources, type: string) =>
@@ -631,6 +633,52 @@ describe("multi-tenant S3, KMS, and STS session-tag isolation (NIC-1549)", () =>
       const { prepared } = runKeys("11111111-2222-4333-8444-555555555555");
       expect(allowsObject(role, "s3:GetObject", `${tenant}${prepared}`)).toBe(false);
     }
+  });
+
+  // Without a listing that applies to a GetObject, S3 answers a read of a missing object with
+  // AccessDenied, not NoSuchKey, and the code throws instead of taking it as missing (`listBucket`
+  // in review-workflow.ts). A GetObject carries no `s3:prefix`, so `StringLike` on it never applies.
+  // `StringLikeIfExists` does; the presigner and the control task's tenant role also need the
+  // `tenant_id` tag, which their trust policy requires of every session.
+  // The conversation function with one tenant lists for the key instead (the next test).
+  const tagged = {
+    StringLikeIfExists: { "s3:prefix": ["tenants/${aws:PrincipalTag/tenant_id}/*"] },
+    Null: { "aws:PrincipalTag/tenant_id": "false" },
+  };
+  const headPlans = { StringLikeIfExists: { "s3:prefix": ["tenants/*/runs/heads/*"] } };
+  it.each([
+    // A batch's output or attempt record, `never-started.json` among them.
+    ["one", "ReconcileFunctionServiceRole", () => workflow, undefined],
+    ["several", "ReconcileFunctionServiceRole", () => mtWorkflow, undefined],
+    // A run's saved progress, an earlier run's manifest, a batch's output.
+    ["one", "ControlTaskTaskRole", () => workflow, undefined],
+    ["several", "ControlTenantRole", () => mtWorkflow, tagged],
+    // A batch's output, for whether to try the next provider.
+    ["one", "ReviewPresignerRole", () => workflow, undefined],
+    ["several", "ReviewPresignerRole", () => mtWorkflow, tagged],
+    // A lease, a cooldown, a batch's output, a refreshed sign-in.
+    ["one", "ReviewBrokerFunctionServiceRole", () => workflow, undefined],
+    ["several", "ReviewBrokerFunctionServiceRole", () => mtWorkflow, undefined],
+    // The feedback report, a head's verification plan.
+    ["one", "DashboardApiFunctionServiceRole", () => dashboard, undefined],
+    ["several", "DashboardApiFunctionServiceRole", () => mtDashboard, undefined],
+    // A head's verification plan.
+    ["several", "ConversationFunctionServiceRole", () => mtWorkflow, headPlans],
+  ])(
+    "lets a missing artifact read as missing, with %s tenant(s): %s (NIC-2476)",
+    (_tenants, prefix, stack, condition) => {
+      const resources = stack();
+      const listings = grantsIn(resources, findRoleId(resources, prefix))
+        .filter((s) => allowsObject([{ ...s, Condition: undefined }], "s3:ListBucket", ""))
+        .map((s: Statement & { Condition?: unknown }) => s.Condition);
+      expect(listings).toContainEqual(condition);
+    },
+  );
+
+  it("lets the conversation function list for a head's plan by its key, with one tenant (NIC-2477)", () => {
+    const role = grantsIn(workflow, findRoleId(workflow, "ConversationFunctionServiceRole"));
+    const { verifyPlan } = headKeys("acme/shop", 7, "a".repeat(40));
+    expect(allowsObject(role, "s3:ListBucket", verifyPlan)).toBe(true);
   });
 
   it("adds GatewayApiAvailabilityAlarm and ReviewSuccessRateSloAlarm in multiTenant mode without expanding Gateway IAM (NIC-1072)", () => {
