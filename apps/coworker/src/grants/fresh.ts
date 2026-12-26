@@ -45,11 +45,12 @@ export const REFRESH_POLL_MS = 250;
 /**
  * The waits before storing a refreshed grant is tried again (NIC-2600): the refresh may have spent
  * the stored refresh token, so losing the new one would disconnect the person. No try starts later
- * than `STORE_TRY_MS` after the claim was asked for: one takes at most 14 seconds (to connect, and
- * the two queries of `replace`, by the limits in `deployed.ts`), so the last ends within the claim.
+ * than `STORE_TRY_MS` after the claim was asked for: one takes at most 17 seconds (the two
+ * queries of `replace`, each with a connection, by the limits in `deployed.ts`), so the last ends
+ * within the claim.
  */
-const STORE_RETRY_MS = [500, 1000, 2000, 4000, 6000];
-const STORE_TRY_MS = 15_000;
+const STORE_RETRY_MS = [500, 1000, 2000, 4000];
+const STORE_TRY_MS = 12_000;
 
 /**
  * The grant store as the tool gateway reads it (NIC-1871): a grant whose access token is about to

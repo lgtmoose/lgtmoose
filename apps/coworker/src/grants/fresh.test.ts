@@ -304,11 +304,11 @@ describe("freshGrants (NIC-1871)", () => {
       () => new Date(now.getTime() + clock),
     );
     registration.storeFails = true;
-    // Each wait, and the try after it, take 3 seconds: no try starts after the 15th.
-    claims.onWait = () => (clock += 3_000);
+    // Each wait, and the try after it, take 1.5 seconds: no try starts after the 12th.
+    claims.onWait = () => (clock += 1_500);
     await expect(grants.get("p-ana", "crm", "U-ana")).rejects.toThrow("database down");
-    expect(claims.waits).toBe(2);
-    expect(clock).toBeLessThanOrEqual(16_000);
+    expect(claims.waits).toBe(1);
+    expect(clock).toBeLessThanOrEqual(12_000);
     expect(claims.held).toBe(0);
   });
 
