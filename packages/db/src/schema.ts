@@ -1190,7 +1190,7 @@ export const spendLedger = pgTable(
      * What the reconciler needs to settle the run as post would (NIC-2472, `SettleFacts`): it may
      * not read the run's manifest. Prepare writes it once it knows which batches run. Null on a
      * bootstrap, a run prepared before this, and one whose last prepare planned other batches than
-     * `dispatched`: every batch counts then.
+     * `dispatched`: every batch in it counts then, unless its attempts show the author paid.
      */
     settleFacts: jsonb("settle_facts").$type<SettleFacts>(),
     settled: boolean("settled").notNull().default(false),

@@ -1094,7 +1094,8 @@ function recordedRepoBudgets(
 
 /**
  * What a stale run is settled by: its row's facts, or, with none, its manifest where `manifests`
- * says it can be read (docker compose). With neither, every batch counts.
+ * says it can be read (docker compose). With neither, every batch the row reserves
+ * counts, unless its attempts show the author paid for it.
  */
 async function settlingFacts(
   run: { runId: string; settleFacts?: unknown },
@@ -1141,8 +1142,9 @@ async function settlingFacts(
  * spent. A batch prepare left out after reserving it (`leftOutBatches`), or the fail step recorded
  * as never started (`runKeys().batchNeverStarted`), never ran: it's nothing.
  * Until then a reservation counts at its estimate. The review batches' share is settled apart, as
- * post does (`settledCost`), unless nothing says which they were (`settlingFacts`). What it
- * couldn't read is logged by name, once per run it settles. A run it settles
+ * post does (`settledCost`), unless nothing says which they were (`settlingFacts`). Batch
+ * outputs and facts it couldn't read are logged by name, once per run it settles; a failed read of
+ * an attempt or never-started record leaves the run for the next pass. A run it settles
  * raises the alerts post would have (`spendAlerts`, NIC-2436), unless its cost is an earlier
  * month's, which this month's totals don't count. Runs from the reconciler; a failure is logged,
  * never thrown, and the rest wait for the next run. Returns how many it settled.
@@ -1234,8 +1236,8 @@ export async function settleStaleSpend(
           costUsd: Number(costUsd.toFixed(4)),
           estimateUsd: Number(run.costUsd.toFixed(4)),
           ...(personal === 0 ? {} : { paidByAuthor: personal }),
-          // Nothing says which batches were left out or the author's, so it may count high. Always
-          // so for a bootstrap, which has neither.
+          // Nothing says which batches were left out or the author's, so it usually counts high.
+          // Always so for a bootstrap, which has neither.
           ...(facts.known ? {} : { noFacts: true }),
         });
         if (unread.size > 0) {

@@ -977,7 +977,7 @@ describe("what the reconciler settles a run by (NIC-2472)", () => {
     ],
     ["text", "secret-looking text"],
   ])(
-    "counts every batch when the facts are damaged: %s",
+    "counts every reserved batch when the facts are damaged: %s",
     async (_, facts) => {
       await reserve();
       await asOwner(
@@ -992,7 +992,7 @@ describe("what the reconciler settles a run by (NIC-2472)", () => {
     60_000,
   );
 
-  it("counts every batch when a retried prepare planned others", async () => {
+  it("counts every reserved batch when a retried prepare planned others", async () => {
     await reserve();
     const leftOut = { ...base, authorBudgetLeftOut: [2] } as never;
     await ledger().recordFacts(RUN, batches, settleFactsOf(leftOut));

@@ -1972,6 +1972,17 @@ describe("a tenant's monthly cap per repository (NIC-2420)", () => {
     expect(reason()).toContain(raise);
   });
 
+  it("fails when it can't write what the reconciler settles by (NIC-2472)", async () => {
+    // Swallowed, the facts an earlier try wrote would outlive its plan.
+    const { h, store } = spent({});
+    store.recordFacts = async () => {
+      throw new Error("the database is down");
+    };
+    await expect(prepare(h.deps, job(), EXECUTION, settings())).rejects.toThrow(
+      "the database is down",
+    );
+  });
+
   it("ends before the clone at the deployment's cap, reached with other tenants (NIC-2435)", async () => {
     const { h, store, reserved } = spent(
       { monthlyUsd: 100 },
