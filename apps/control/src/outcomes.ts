@@ -1,5 +1,11 @@
 import type { Judgement, Walkthrough } from "@lgtmoose/core";
-import { batchOutputSchema, runKeys, type BatchOutcome } from "@lgtmoose/pipeline";
+import {
+  batchOutputSchema,
+  runKeys,
+  withCategories,
+  type BatchOutcome,
+  type CategoryReader,
+} from "@lgtmoose/pipeline";
 import type { ArtifactStore } from "./ports.js";
 
 function withoutUndefined<T extends object>(
@@ -54,11 +60,13 @@ export async function readWalkthrough(
  * One batch's outcome from its output object. A missing object (the sandbox task failed or
  * never ran) is undefined; one that doesn't validate counts as a failed batch, never as a clean
  * one. The sandbox ran a model on PR content, so the output is checked like any model output.
+ * `categoryOf` is that run's (`categoriesOf`): every step reads a finding's category alike.
  */
 export async function readOutcome(
   store: ArtifactStore,
   runId: string,
   index: number,
+  categoryOf: CategoryReader,
 ): Promise<BatchOutcome | undefined> {
   const text = await store.getText(runKeys(runId).batchOutput(index));
   if (text === undefined) return undefined;
@@ -73,7 +81,7 @@ export async function readOutcome(
     return { index, error: "the batch output doesn't match its schema", transcriptKeys: [] };
   }
   const { findings, notes, error, transcriptKeys, usage } = parsed.data;
-  return {
+  const outcome = {
     index,
     ...(findings === undefined ? {} : { findings }),
     ...(notes === undefined ? {} : { notes }),
@@ -81,4 +89,5 @@ export async function readOutcome(
     transcriptKeys,
     ...(usage === undefined ? {} : { usage: withoutUndefined(usage) }),
   };
+  return withCategories(outcome, categoryOf);
 }

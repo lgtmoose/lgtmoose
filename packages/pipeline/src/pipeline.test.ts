@@ -232,6 +232,25 @@ describe("runReview", () => {
     expect(report.summary).toContain("needs-work");
   });
 
+  it("reads a rule's id written as the category before the verifier, which can't drop it then (NIC-2563)", async () => {
+    const { deps: d } = deps({ findings: [finding({ rule_category: "missing_check" })] });
+    const prompts: string[] = [];
+    const verifier: Harness = {
+      id: "fake-verifier",
+      run: async <T>(options: HarnessRunOptions<T>) => {
+        prompts.push(options.prompt);
+        const verdicts = [{ id: "F1", confirmed: false, reason: "A guard checks it." }];
+        return { output: options.schema.parse({ verdicts }), transcriptKey: "transcripts/v/1" };
+      },
+    };
+    const report = await runReview(d, {
+      ...OPTIONS,
+      verifier: { harness: verifier, model: "sonnet" },
+    });
+    expect(prompts[0]).toContain("rule_category: authz");
+    expect(report.inline).toMatchObject([{ rule_category: "authz", severity: "blocking" }]);
+  });
+
   it("writes the walkthrough beside the batches when asked, and posts without one that fails (NIC-1641)", async () => {
     const walkthrough = {
       summary: "Fixes the loop bound.",
@@ -2172,6 +2191,84 @@ describe("prepareReview and finishReview with earlier runs", () => {
     expect(again.dropped).toEqual([{ finding: finding(), reason: "duplicate" }]);
     expect(again.decision.counts.blocking).toBe(1);
     expect(again.escalated).toEqual([]);
+  });
+
+  describe("a finding stored under a rule's id, raised again under its category (NIC-2563)", () => {
+    const stored = finding({ rule_category: "injection" });
+    const again = finding({ rule_category: "security" });
+    type FinishOptions = NonNullable<Parameters<typeof finishReview>[4]>;
+    type Posted = Awaited<ReturnType<typeof finishReview>>["posted"][number];
+
+    async function raise(found: Finding, options: (posted: Posted) => FinishOptions) {
+      const { repo, prepare } = await setUp();
+      const prepared = await prepare({});
+      const finish = (findings: Finding[], given: FinishOptions = {}) =>
+        finishReview(repo, prepared, [{ index: 0, findings, transcriptKeys: [] }], headSha, given);
+      const [posted] = (await finish([stored])).posted;
+      if (posted === undefined) throw new Error("expected a posted finding");
+      return { posted, report: await finish([found], options(posted)) };
+    }
+
+    it("is the same finding while it's open, and can be raised to a higher severity", async () => {
+      const { report, posted } = await raise(again, (entry) => ({
+        earlier: [{ ...entry, finding: { ...entry.finding, severity: "should_fix" } }],
+      }));
+      expect(report.posted).toEqual([]);
+      expect(report.dropped).toEqual([{ finding: again, reason: "duplicate" }]);
+      expect(report.escalated).toEqual([{ fingerprint: posted.fingerprint, severity: "blocking" }]);
+    });
+
+    it("isn't raised again once a person closed it", async () => {
+      const { report } = await raise(again, (posted) => ({ closed: [posted] }));
+      expect(report.posted).toEqual([]);
+      expect(report.decision.event).toBe("APPROVE");
+    });
+
+    // Stored twice, before and after its category was read: under the rule's id and the category.
+    it.each([
+      ["closed", "open", "security"],
+      ["open", "closed", "injection"],
+      ["open", "open", "security"],
+    ])(
+      "raises the open one's severity when it's stored twice, by id %s and by category %s",
+      async (byId, byCategory, raised) => {
+        const { repo, prepare } = await setUp();
+        const prepared = await prepare({});
+        const finish = (findings: Finding[], given: FinishOptions = {}) =>
+          finishReview(
+            repo,
+            prepared,
+            [{ index: 0, findings, transcriptKeys: [] }],
+            headSha,
+            given,
+          );
+        const record = async (found: Finding) => {
+          const [posted] = (await finish([found])).posted;
+          if (posted === undefined) throw new Error("expected a posted finding");
+          return { ...posted, finding: { ...posted.finding, severity: "should_fix" as const } };
+        };
+        const rows = [
+          { status: byId, entry: await record(stored) },
+          { status: byCategory, entry: await record(again) },
+        ];
+        const having = (status: string) =>
+          rows.filter((row) => row.status === status).map((row) => row.entry);
+        const report = await finish([again], { earlier: having("open"), closed: having("closed") });
+        const open = rows.find((row) => row.entry.finding.rule_category === raised);
+        expect(report.posted).toEqual([]);
+        expect(report.escalated).toEqual([
+          { fingerprint: open?.entry.fingerprint, severity: "blocking" },
+        ]);
+        expect(report.decision.event).toBe("REQUEST_CHANGES");
+      },
+    );
+
+    it("is still another finding in another category", async () => {
+      const { report } = await raise(finding({ rule_category: "tests" }), (posted) => ({
+        earlier: [posted],
+      }));
+      expect(report.posted).toHaveLength(1);
+    });
   });
 
   it("holds approval when the PR's description tries to steer the reviewer", async () => {

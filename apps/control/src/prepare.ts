@@ -33,6 +33,7 @@ import {
 } from "@lgtmoose/core";
 import type { Repo } from "@lgtmoose/git";
 import {
+  categoriesOf,
   batchInputSchema,
   invalidBaseConfigSummary,
   prepareReview,
@@ -831,8 +832,9 @@ async function resumableBatches(deps: ControlDeps, earlierId: string): Promise<R
     .filter((entry) => entry.reason === "generated")
     .map((entry) => ({ path: entry.file.path, newBlob: entry.file.newBlob }));
   const jobs = review.jobs.filter((job) => job.prompt !== undefined);
+  const categoryOf = await categoriesOf(review);
   const outcomes = await Promise.all(
-    jobs.map((job) => readOutcome(deps.store, earlierId, job.index)),
+    jobs.map((job) => readOutcome(deps.store, earlierId, job.index, categoryOf)),
   );
   return jobs.flatMap((job, i) => {
     const findings = outcomes[i]?.findings;

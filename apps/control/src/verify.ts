@@ -8,6 +8,7 @@ import {
 } from "@lgtmoose/config";
 import type { Finding, Verdict } from "@lgtmoose/core";
 import {
+  categoriesOf,
   batchInputSchema,
   outsideDiffCandidate,
   runKeys,
@@ -297,12 +298,13 @@ export async function planVerification(
   }
 
   const prepared = manifest.review;
+  const categoryOf = await categoriesOf(prepared);
   const read = await Promise.all(
     prepared.jobs
       .filter((job) => job.prompt !== undefined)
       .map(async (job) => ({
         index: job.index,
-        outcome: await readOutcome(deps.store, runId, job.index),
+        outcome: await readOutcome(deps.store, runId, job.index, categoryOf),
       })),
   );
   const { findings, slots } = slotsOf(

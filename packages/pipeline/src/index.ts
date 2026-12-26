@@ -171,5 +171,6 @@ export {
   type InjectionSource,
   type TextInjection,
 } from "./injection.js";
+export { categoriesOf, withCategories, type CategoryReader } from "./rule-categories.js";
 export { REPO_CONFIG_PATH, checkChangedConfig, invalidBaseConfigSummary } from "./config-check.js";
 export { MAX_SECRET_FINDINGS, detectSecrets, type SecretKind } from "./secrets.js";
