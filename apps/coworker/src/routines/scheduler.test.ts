@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { TurnJob } from "../contracts/index.js";
 import {
@@ -236,8 +236,13 @@ describe("the routine scheduler (NIC-1961)", () => {
   });
 
   it("counts a run that couldn't post as failed, queues nothing for it and wakes no one", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const { deps: d, log, jobs } = deps([due(7)], { failPost: true });
     expect(await startDueRoutines(d)).toEqual({ started: 0, skipped: 0, failed: 1, paused: 0 });
+    expect(error.mock.calls).toEqual([
+      ["coworker: a routine couldn't start", { routine: 7, error: "Slack is down" }],
+    ]);
+    error.mockRestore();
     expect(jobs).toEqual([]);
     expect(log).not.toContain("wake");
   });

@@ -284,7 +284,8 @@ function deps(
 describe("routine webhooks at the endpoint (NIC-1973)", () => {
   /** An endpoint whose database holds routine 1's webhook columns. */
   function endpoint(grantArn: string | undefined = "arn:grant") {
-    const { all, reads, wakes } = deps({ "arn:grant": "g".repeat(64) });
+    const secrets: Record<string, string | undefined> = { "arn:grant": "g".repeat(64) };
+    const { all, reads, wakes } = deps(secrets);
     const state = {
       sealed: undefined as unknown,
       starts: 0,
@@ -338,7 +339,7 @@ describe("routine webhooks at the endpoint (NIC-1973)", () => {
       };
       return handle(event);
     };
-    return { state, reads, wakes, say, post };
+    return { state, secrets, reads, wakes, say, post };
   }
 
   it("makes a webhook with the command, then starts the routine for a request signed with its secret", async () => {
@@ -358,6 +359,18 @@ describe("routine webhooks at the endpoint (NIC-1973)", () => {
     expect(await post(signingSecret)).toMatchObject({ statusCode: 401, body: "" });
     expect(await post(secret, "GET")).toMatchObject({ statusCode: 404 });
     expect(state.starts).toBe(1);
+  });
+
+  it("reads the grant key again after a read that failed (NIC-2554)", async () => {
+    const { secrets, say } = endpoint();
+    const key = secrets["arn:grant"];
+    secrets["arn:grant"] = undefined;
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await say("routine webhook 1").catch(() => undefined);
+    expect(error).toHaveBeenCalled();
+    error.mockRestore();
+    secrets["arn:grant"] = key;
+    expect(await say("routine webhook 1")).toContain("Secret: `");
   });
 
   it("starts nothing while the kill switch is on (NIC-2546)", async () => {
@@ -678,6 +691,28 @@ describe("createChatHandler", () => {
     expect(wakes).toEqual([]);
   });
 
+  it("queues an admin's export or forget of a person on the export queue (NIC-2554)", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { all, exports } = deps();
+    const handle = createChatHandler(all);
+    for (const text of ["export U0ANA", "forget U0ANA confirm"]) {
+      const form = new URLSearchParams({ text, user_id: "U0ADMIN" });
+      await handle(request(form.toString(), { path: CHAT_ROUTES.slackCommands }));
+    }
+    const queueUrl = env.COWORKER_EXPORT_QUEUE_URL;
+    const asked = { userId: "U0ADMIN", subject: "U0ANA" };
+    expect(exports).toEqual([
+      { queueUrl, body: JSON.stringify({ kind: "person-export", ...asked }) },
+      { queueUrl, body: JSON.stringify({ kind: "person-forget", ...asked }) },
+    ]);
+    const logged = { by: "U0ADMIN", subject: "U0ANA" };
+    expect(warn.mock.calls).toEqual([
+      ["coworker: an admin asked to export a person's data", logged],
+      ["coworker: an admin asked to forget a person's data", logged],
+    ]);
+    warn.mockRestore();
+  });
+
   it("tells the alert channel when an admin pauses, within its time limit (NIC-1666)", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const posts: { url: string; body: string; auth: string | null }[] = [];
@@ -775,6 +810,10 @@ describe("createChatHandler", () => {
       state.at += 1;
       expect(await handle(request(mention))).toMatchObject({ statusCode: 200 });
       expect(chatReads()).toBe(2);
+      // And read again once that one is old too (NIC-2554).
+      state.at += SIGNING_SECRET_MAX_AGE_MS;
+      await handle(request(mention));
+      expect(chatReads()).toBe(3);
     });
 
     it("reads it once for requests that arrive together", async () => {

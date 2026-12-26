@@ -6,8 +6,19 @@ import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { dropTestDatabase } from "../testing/database.js";
+import { createPauseSwitch } from "../pause/index.js";
+import { createRoutineStore } from "../routines/index.js";
+import type * as Turn from "../turn/index.js";
+import { wakeWorker } from "../turn/index.js";
 import { listenForWakes, notifyWake } from "./wake.js";
+import { MINUTE_MS } from "./worker-loop.js";
 import { startWorkerService, type WorkerService } from "./worker-main.js";
+
+// The service's real wake-ups, counted.
+vi.mock("../turn/index.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof Turn>();
+  return { ...actual, wakeWorker: vi.fn(actual.wakeWorker) };
+});
 
 /**
  * The Compose worker service on a real Postgres (NIC-1927): it applies the migrations at start,
@@ -40,7 +51,7 @@ describe.skipIf(adminUrl === undefined)("the Compose worker service on Postgres"
     if (adminUrl !== undefined) await dropTestDatabase(adminUrl, database);
   });
 
-  it("applies the migrations at start, and stops cleanly", async () => {
+  it("applies the migrations at start, wakes, runs due routines, and stops cleanly", async () => {
     // The secrets as Docker would mount them, one file each.
     const secrets = await mkdtemp(join(tmpdir(), "coworker-worker-secrets-"));
     await writeFile(
@@ -60,6 +71,7 @@ describe.skipIf(adminUrl === undefined)("the Compose worker service on Postgres"
       }),
     );
     const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const intervals = vi.spyOn(globalThis, "setInterval");
     service = await startWorkerService({
       COWORKER_SECRETS_DIR: secrets,
       COWORKER_DATABASE_SECRET_ARN: "coworker-db",
@@ -89,8 +101,40 @@ describe.skipIf(adminUrl === undefined)("the Compose worker service on Postgres"
       expect(log).toHaveBeenCalledWith("coworker: pruned old records", expect.anything());
     });
 
+    // It looks for turns queued while it was down, then again at the chat service's notification.
+    await vi.waitFor(() => {
+      expect(wakeWorker).toHaveBeenCalledTimes(1);
+    });
+    await vi.waitFor(async () => {
+      await notifyWake(pool);
+      expect(vi.mocked(wakeWorker).mock.calls.length).toBeGreaterThan(1);
+    });
+
+    // The routine scheduler's pass, a minute in. The kill switch keeps the due run from Slack.
+    await createPauseSwitch(pool).pause("U-admin");
+    const routine = await createRoutineStore(pool).add({
+      platform: "slack",
+      workspaceId: "T1",
+      channelId: "C1",
+      createdBy: "U-admin",
+      schedule: "daily at 08:00",
+      timeZone: "UTC",
+      prompt: "What changed?",
+      nextRunAt: new Date("2020-01-01T08:00:00.000Z"),
+    });
+    expect(routine.ok).toBe(true);
+    const [pass] = intervals.mock.calls.find(([, ms]) => ms === MINUTE_MS) ?? [];
+    pass?.();
+    await vi.waitFor(() => {
+      expect(log).toHaveBeenCalledWith(
+        "coworker: ran the routine scheduler",
+        expect.objectContaining({ skipped: 1 }),
+      );
+    });
+
     await service.stop();
     service = undefined;
+    intervals.mockRestore();
     log.mockRestore();
   });
 

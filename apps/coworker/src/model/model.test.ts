@@ -225,7 +225,13 @@ describe("createModel stopped while the provider is busy (NIC-2249)", () => {
 
 describe("createClient", () => {
   it("builds an Anthropic client for a key and a Bedrock client for a region", () => {
-    expect(createClient({ kind: "anthropic", apiKey: "sk-test" })).toBeInstanceOf(Anthropic);
+    const anthropic = createClient({ kind: "anthropic", apiKey: "sk-test" });
+    expect(anthropic).toBeInstanceOf(Anthropic);
+    expect(anthropic).toMatchObject({ apiKey: "sk-test", maxRetries: 2 });
+    // Two is also the SDK's own default (NIC-2554).
+    expect(createClient({ kind: "anthropic", apiKey: "sk-test" }, 5)).toMatchObject({
+      maxRetries: 5,
+    });
     expect(createClient({ kind: "bedrock", region: "us-east-1" })).toBeInstanceOf(
       AnthropicBedrockMantle,
     );
