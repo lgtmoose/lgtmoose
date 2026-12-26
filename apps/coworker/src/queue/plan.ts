@@ -22,6 +22,8 @@ export interface QueuedJob {
   readonly retry?: boolean;
 }
 
+type QueuedRun = QueuedJob & { readonly job: RunJob };
+
 /** A turn, or a routine's run, that is running now. */
 export interface RunningTurn {
   readonly id: string;
@@ -87,8 +89,8 @@ export type MayReplace = (job: RunJob) => boolean;
  *   takes no new place.
  * - A free place goes to the asker with the fewest turns running in the workspace, then to the
  *   thread queued first (NIC-2570). All its routines count as one asker, so neither a person's
- *   many DMs nor the runs due at 9 am hold up someone else's question for longer than a running
- *   turn takes to end.
+ *   many DMs nor the runs due at 9 am take every place that frees up while someone else waits. A
+ *   thread counts as its least busy asker, since a turn there may wait behind another person's.
  * - A turn waiting out a retry's backoff waits and takes no place, so it can't hold up another
  *   thread (NIC-2207).
  */
@@ -108,7 +110,7 @@ export function plan(
   };
   for (const turn of running) count(turn.job, 1);
   /** Each thread's next turn that needs a free place, in the order the threads were queued. */
-  const needPlace: { readonly id: string; readonly job: RunJob }[] = [];
+  const needPlace: { readonly next: QueuedRun; readonly due: readonly QueuedRun[] }[] = [];
 
   const threads = new Map<string, QueuedJob[]>();
   for (const entry of queued) {
@@ -147,9 +149,7 @@ export function plan(
       }
     }
 
-    const turns = entries.filter((entry): entry is QueuedJob & { job: RunJob } =>
-      isRunJob(entry.job),
-    );
+    const turns = entries.filter((entry): entry is QueuedRun => isRunJob(entry.job));
     const live = turns.filter((entry) => !stopped.has(entry.job.messageId));
     for (const entry of turns.filter((turn) => stopped.has(turn.job.messageId))) {
       steps.push({ kind: "drop", id: entry.id, reason: "stopped" });
@@ -160,7 +160,7 @@ export function plan(
       const best = newest.get(entry.job.userId);
       if (best === undefined || !newer(best.job, entry.job)) newest.set(entry.job.userId, entry);
     }
-    const asked: (QueuedJob & { job: RunJob })[] = [];
+    const asked: QueuedRun[] = [];
     for (const entry of live) {
       const running = current?.job.userId === entry.job.userId ? current.job : undefined;
       const replaced = running !== undefined && !newer(entry.job, running);
@@ -175,7 +175,7 @@ export function plan(
     // The running turn's asker, or with none running, whoever asked first and hasn't started.
     const next =
       current === undefined
-        ? due.reduce<(typeof due)[number] | undefined>(
+        ? due.reduce<QueuedRun | undefined>(
             (first, entry) => (first === undefined || goesFirst(entry, first) ? entry : first),
             undefined,
           )
@@ -185,7 +185,7 @@ export function plan(
     }
     if (next === undefined) continue;
     if (current === undefined) {
-      needPlace.push(next);
+      needPlace.push({ next, due });
       continue;
     }
     if (!mayReplace(next.job)) {
@@ -204,9 +204,11 @@ export function plan(
   }
 
   while (needPlace.length > 0) {
-    const fewest = Math.min(...needPlace.map(({ job }) => countOf(askerKey(job))));
-    const at = needPlace.findIndex(({ job }) => countOf(askerKey(job)) === fewest);
-    for (const { id, job } of needPlace.splice(at, 1)) {
+    const busy = needPlace.map(({ due }) =>
+      Math.min(...due.map(({ job }) => countOf(askerKey(job)))),
+    );
+    for (const { next } of needPlace.splice(busy.indexOf(Math.min(...busy)), 1)) {
+      const { id, job } = next;
       const full = countOf(workspaceKey(job)) >= limits.maxRunningPerWorkspace;
       steps.push({ kind: full ? "wait" : "start", id });
       if (!full) count(job, 1);

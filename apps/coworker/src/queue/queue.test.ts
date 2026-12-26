@@ -411,6 +411,16 @@ describe("who gets a free place (NIC-2570)", () => {
     expect(started(ana, [], 2)).toEqual(["a1", "a2"]);
   });
 
+  it("doesn't pass over a thread where someone else waits behind a busy asker", () => {
+    const running = [run(dm("a1", 1, "U-ana"))];
+    const queued = [
+      q("a2", turn("m2", 2, { threadId: "t" })),
+      q("b", turn("m3", 3, { threadId: "t", userId: "U-ben" })),
+      q("c", dm("c", 4, "U-carl")),
+    ];
+    expect(started(queued, running, 2)).toEqual(["a2"]);
+  });
+
   it("counts a stopped turn's place as free at once", () => {
     const running = [run(dm("a1", 1, "U-ana")), run(dm("b1", 1, "U-ben"))];
     const queued = [
