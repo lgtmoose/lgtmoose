@@ -1862,7 +1862,8 @@ function afterBaseChange(
 /**
  * The prepare step: records the run, clones the PR, plans it and writes each batch's input, the
  * checkout archive and the prepared review to the artifact bucket. It runs once per execution.
- * A run it ends (superseded or turned away) closes the check run it started (NIC-1755).
+ * A run it ends (superseded or turned away) closes the check run it started (NIC-1755), and
+ * keeps nothing reserved: it dispatches nothing (NIC-2475).
  */
 export async function prepare(
   deps: ControlDeps,
@@ -1871,7 +1872,10 @@ export async function prepare(
   settings: PrepareSettings,
 ): Promise<PrepareOutput> {
   const output = await prepareRun(deps, job, executionArn, settings);
-  if (output.superseded) await endCheckRun(deps, { runId: output.runId }, "not_reviewed");
+  if (output.superseded) {
+    await deps.spend?.store.release(output.runId);
+    await endCheckRun(deps, { runId: output.runId }, "not_reviewed");
+  }
   return output;
 }
 
@@ -2239,7 +2243,11 @@ async function prepareRun(
     }
     const { budgets, store } = deps.spend;
     const prices = tierPrices(deps.spend);
-    const snapshot = await store.snapshot({ repo: job.repo, prNumber: job.prNumber }, spendAt);
+    const snapshot = await store.snapshot(
+      { repo: job.repo, prNumber: job.prNumber },
+      spendAt,
+      run.runId,
+    );
     // A conversation-only run has judge and explainer batches only: probe with one of those. So is
     // a run for replies that decides again on a reviewed head (NIC-2370). A run for `verify-plan`
     // (NIC-1284) has the planner's batch only.
@@ -3215,13 +3223,6 @@ async function prepareRun(
           }),
     };
     await deps.store.putText(keys.prepared, JSON.stringify(manifest));
-    // For the reconciler, which can't read the manifest (NIC-2472). A failure fails the step, as
-    // its other writes do: facts an earlier try left mustn't outlive its plan.
-    await deps.spend?.store.recordFacts(
-      run.runId,
-      wanted.filter((batch) => spent.runs(batch.index)),
-      settleFactsOf({ ...manifest, firstShared }),
-    );
     await deps.runs.setPlan(run.runId, {
       reviewsCode: !conversationOnly && !claimsOnly,
       filesTotal: conversationOnly || claimsOnly ? 0 : prepared.plan.files.length,
@@ -3247,6 +3248,14 @@ async function prepareRun(
     const tenantBatchLimit = await deps.runs.batchConcurrency?.();
     const maxConcurrentBatches =
       tenantBatchLimit === undefined ? undefined : Math.max(1, Math.floor(tenantBatchLimit));
+    // For the reconciler, which can't read the manifest (NIC-2472). A failure fails the step, as
+    // its other writes do: facts an earlier try left mustn't outlive its plan. Last, since a retry
+    // replaces the reservation only until it's written (NIC-2475).
+    await deps.spend?.store.recordFacts(
+      run.runId,
+      wanted.filter((batch) => spent.runs(batch.index)),
+      settleFactsOf({ ...manifest, firstShared }),
+    );
     return {
       runId: run.runId,
       superseded: false,

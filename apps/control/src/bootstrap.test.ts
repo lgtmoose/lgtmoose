@@ -515,7 +515,10 @@ describe("a bootstrap's prepare and post steps", () => {
     const t = setup({ row: { maxCostUsd: 0.1 } });
     const shared = { harness: "claude-code", auth: "api-key", credentials: "shared" } as const;
     t.deps.spend = {
-      store: {} as SpendStore,
+      store: {
+        release: async () => undefined,
+        recordFacts: async () => undefined,
+      } as Partial<SpendStore> as SpendStore,
       budgets: budgetsSchema.parse({}),
       providers: { claude: { ...shared, models: { fast: "opus" } } },
     };
@@ -546,8 +549,17 @@ describe("a bootstrap's prepare and post steps", () => {
       reserved.push(decision?.batches ?? 0);
       return { snapshot, decision };
     };
+    // Its last write, once the batches' inputs are there: no retry replaces the reservation then.
+    const recordFacts = vi.fn<SpendStore["recordFacts"]>(async () => {
+      expect(await t.deps.store.getText(runKeys(ID).prepared)).toBeDefined();
+      expect(t.bootstraps.row()).toMatchObject({ capped: !runs });
+    });
     t.deps.spend = {
-      store: { reserve, otherTenantsMonthUsd: async () => 0 } as Partial<SpendStore> as SpendStore,
+      store: {
+        reserve,
+        recordFacts,
+        otherTenantsMonthUsd: async () => 0,
+      } as Partial<SpendStore> as SpendStore,
       budgets: budgetsSchema.parse(budgets),
       ...(tenant === undefined ? {} : { tenantBudgets: async () => tenant }),
     };
@@ -558,6 +570,8 @@ describe("a bootstrap's prepare and post steps", () => {
     );
     expect(prepared.batches).toEqual(runs ? [{ index: 0 }] : []);
     expect(reserved).toEqual([runs ? 1 : 0]);
+    const batches = runs ? [{ index: 0, tier: "fast" }] : [];
+    expect(recordFacts.mock.calls).toEqual([[ID, batches, undefined]]);
     expect(t.bootstraps.row()).toMatchObject({ capped: !runs });
   });
 

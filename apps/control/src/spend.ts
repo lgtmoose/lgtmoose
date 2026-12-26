@@ -90,7 +90,12 @@ export interface SpendSnapshot {
 
 /** The spend ledger, in the database. */
 export interface SpendStore {
-  snapshot(target: { repo: string; prNumber: number }, now: Date): Promise<SpendSnapshot>;
+  /** What's spent, without what an earlier try of `runId`, the run being prepared, reserved. */
+  snapshot(
+    target: { repo: string; prNumber: number },
+    now: Date,
+    runId: string,
+  ): Promise<SpendSnapshot>;
   /**
    * Adds a later reservation onto the run's row, under the same lock (`extend` in
    * @lgtmoose/db). The verifier is planned after the review, so its cost is reserved then.
@@ -127,7 +132,11 @@ export interface SpendStore {
     dispatched: readonly DispatchedBatch[];
     added?: { costUsd: number; batches: number; dispatched?: readonly DispatchedBatch[] };
   }>;
-  /** Reads the snapshot and records `decide`'s reservation, under one lock. */
+  /**
+   * Reads the snapshot and records `decide`'s reservation, under one lock. The snapshot leaves
+   * out the run's own row, which an earlier try of prepare made. The reservation replaces that
+   * one, unless a try has finished (`recordFacts`) or the row is settled (NIC-2475).
+   */
   reserve<
     T extends
       { costUsd: number; batches: number; dispatched?: readonly DispatchedBatch[] } | undefined,
@@ -137,15 +146,19 @@ export interface SpendStore {
     now: Date,
     decide: (snapshot: SpendSnapshot) => T,
   ): Promise<{ snapshot: SpendSnapshot; decision: T }>;
+  /** Drops what an earlier try of prepare reserved, as `reserve` replaces it: nothing runs. */
+  release(runId: string): Promise<void>;
   /**
    * Keeps on the run's row what the reconciler settles it by (`settleFactsOf`), once prepare has
-   * decided which of `dispatched`, the batches it reserved, run. On a row that reserves other
-   * batches, one an earlier try of prepare made, it clears them (NIC-2472).
+   * decided which of `dispatched`, the batches it reserved, run. A bootstrap has none. From then
+   * on no try replaces the row, so it's prepare's last write: its batches may start. On a row
+   * that reserves other batches, it clears the facts if a try had finished (NIC-2472), or else
+   * throws: an overlapping try reserved it (NIC-2475).
    */
   recordFacts(
     runId: string,
     dispatched: readonly DispatchedBatch[],
-    facts: SettleFacts,
+    facts: SettleFacts | undefined,
   ): Promise<void>;
   /**
    * Reserves a verify run's runner compute (NIC-1381) if the repository's month stays within
@@ -940,7 +953,7 @@ export const RUN_ALL: SpendDecision = { runs: () => true };
 
 /**
  * The caps check for a run about to dispatch `wanted`: reads the ledger, plans which batches fit
- * and reserves their estimate, under the ledger's lock.
+ * and reserves their estimate, under the ledger's lock, in place of an earlier try's.
  */
 export async function reserveSpend(
   spend: SpendPrices & { store: SpendStore },
@@ -948,7 +961,10 @@ export async function reserveSpend(
   input: { caps: SpendPlanCaps; override: boolean; wanted: readonly PlannedBatch[]; now: Date },
   log: (message: string, fields?: Record<string, unknown>) => void,
 ): Promise<SpendDecision> {
-  if (input.wanted.length === 0) return RUN_ALL;
+  if (input.wanted.length === 0) {
+    await spend.store.release(run.runId);
+    return RUN_ALL;
+  }
   const prices = tierPrices(spend);
   const others = await otherTenantsUsd(spend.store, input.caps, input.now);
   const { decision } = await spend.store.reserve(

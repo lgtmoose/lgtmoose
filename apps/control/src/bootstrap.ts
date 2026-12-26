@@ -1694,6 +1694,12 @@ export async function prepareBootstrap(
     hints: hints.length,
     capped: plan.capped,
   });
+  // Last: from here on no retry replaces the reservation, as its batches may start (NIC-2475).
+  await deps.spend?.store.recordFacts(
+    job.bootstrapId,
+    planned.batches.slice(0, fitting).map((_, index) => ({ index, tier: BOOTSTRAPPER_TIER })),
+    undefined,
+  );
   return {
     runId: job.bootstrapId,
     superseded: false,
