@@ -928,6 +928,56 @@ describe("prepareReview and finishReview with earlier runs", () => {
     );
   });
 
+  // NIC-2559: a run for a reply or an `explain` on a reviewed commit compares it with itself.
+  it("says it reviewed no code when it compared the commit with itself and planned no files", async () => {
+    const { repo, prepare } = await setUp();
+    const prepared = await prepare({});
+    const answering = {
+      ...prepared,
+      kind: "incremental" as const,
+      files: [],
+      plan: { ...prepared.plan, files: [], batches: [], skipped: [] },
+      jobs: [],
+    };
+    const report = await finishReview(repo, answering, [], headSha, { since: headSha });
+    const said = "· decided again on a commit reviewed before, no code reviewed";
+    expect(report.headline).toContain(said);
+    expect(report.summary).toContain(said);
+    expect(report.summary).not.toContain("0 files changed");
+    expect(report.summary).not.toContain("the changes since");
+    expect(report.complete).toBe(true);
+
+    // Of the PR's files it has only one here, as a skipped lockfile every run plans.
+    const some = { ...answering, files: prepared.files.slice(0, 1) };
+    for (const options of [{ since: headSha }, { reviewedBefore: { complete: true } }]) {
+      const again = await finishReview(repo, some, [], headSha, options);
+      expect(again.summary).toContain("This run reviewed no code");
+      expect(again.summary).not.toContain("1 file changed");
+    }
+
+    // A full review compares with no commit, so `since` means nothing there.
+    const full = await finishReview(repo, { ...answering, kind: "full" }, [], headSha, {
+      since: headSha,
+    });
+    expect(full.headline).toContain("· reviewed the whole PR");
+
+    // A push whose files all needed no review did compare with another commit.
+    const pushed = await finishReview(repo, answering, [], headSha, { since: baseSha });
+    expect(pushed.headline).toContain(
+      `· reviewed the changes since \`${baseSha.slice(0, 12)}\` (0 of ${prepared.prFiles?.length} files)`,
+    );
+    // And a run on the same commit that read files, say after its base changed, reviewed them.
+    const index = prepared.jobs[0]?.index ?? 0;
+    const read = await finishReview(
+      repo,
+      { ...prepared, kind: "incremental" },
+      [{ index, findings: [], transcriptKeys: [] }],
+      headSha,
+      { since: headSha },
+    );
+    expect(read.headline).toContain("· reviewed the changes since");
+  });
+
   // NIC-1733: a failed batch's files were planned for a full review but never read.
   it("shows a failed batch's files as not reviewed and says how many, whichever batches failed", async () => {
     headSha = await commit(

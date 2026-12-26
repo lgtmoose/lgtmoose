@@ -110,15 +110,17 @@ export interface SummaryChecks {
 /**
  * What the run covered, for the summary's first line and the review body (NIC-1639):
  * `full`, the whole PR; `incremental`, only the files whose PR change moved since they were last
- * reviewed; `recheck`, no code at all (a claims-only recheck of a head reviewed before).
+ * reviewed; `recheck`, no code at all (a claims-only recheck of a head reviewed before, or a run
+ * there that only answered a reply or an `explain`, say).
  */
 export interface SummaryCoverage {
   kind: "full" | "incremental" | "recheck";
   /** Incremental only: the PR's last reviewed head, which the run compared with. */
   since?: string;
   /**
-   * Incremental only: how many files the PR changes in all, of which `files` is the part this
-   * run read. Left out: not known.
+   * How many files the PR changes in all, of which `files` is the part this run read. On a
+   * `recheck`, the summary leaves out the PR's counts and file table when `files` isn't all of
+   * them. Left out: not known.
    */
   prFiles?: number;
   /**
@@ -966,11 +968,13 @@ function fileRow(file: FileDiff, ctx: Context): string {
 
 /**
  * The line over the file table. On an incremental run it says plainly that the table lists only
- * the files whose change moved since the last review, not the whole PR.
+ * the files whose change moved since the last review, not the whole PR. On a run that reviewed no
+ * code, it gives the counts only when they're the whole PR's (`whole`).
  */
 function changesLine(
   input: SummaryInput,
   files: number,
+  whole: boolean,
   totals: { added: number; removed: number },
 ): string {
   const lines = `+${totals.added} −${totals.removed}`;
@@ -984,7 +988,8 @@ function changesLine(
   }
   const changed = `${count(files, "file")} changed, ${lines}.`;
   if (coverage?.kind === "recheck") {
-    return `This run reviewed no code: it decided again on a commit reviewed before. ${changed}`;
+    const line = "This run reviewed no code: it decided again on a commit reviewed before.";
+    return whole ? `${line} ${changed}` : line;
   }
   return changed;
 }
@@ -992,8 +997,13 @@ function changesLine(
 function renderChanges(input: SummaryInput, ctx: Context, detail: Detail): string {
   const files = [...input.files].sort((a, b) => byPath(a.path, b.path));
   const totals = sumCounts(files, ctx);
-  const lines = ["### Changes", "", changesLine(input, files.length, totals)];
-  const table = detail.fileTable && files.length > 0 ? fileTable(files, ctx, detail) : [];
+  // A run that reviewed no code has the PR's files only when it planned all of them: a few, or
+  // none, would read as the whole PR (NIC-2559).
+  const whole =
+    input.coverage?.kind !== "recheck" ||
+    (files.length > 0 && files.length === (input.coverage.prFiles ?? files.length));
+  const lines = ["### Changes", "", changesLine(input, files.length, whole, totals)];
+  const table = whole && detail.fileTable && files.length > 0 ? fileTable(files, ctx, detail) : [];
   if (table.length === 0) return lines.join("\n");
   // Collapsed, so the open findings below come first however many files changed. The HTML holds
   // only fixed text; the table follows a blank line, so it's Markdown and its escapes apply.
