@@ -611,6 +611,22 @@ describe("lgtmoose deploy", () => {
     expect(result.all).not.toContain("Deploying anyway.");
   });
 
+  it("says when the deploy config sets no monthly cap for a billed provider (NIC-2606)", async () => {
+    const out = async (config: Record<string, unknown>) =>
+      (await run(runDeploy, [], harness({ config: { ...bedrockConfig, ...config } }))).all;
+    const none = "Monthly spend cap: There's none in the deploy config";
+    expect(await out({})).toContain(none);
+    expect(await out({ budgets: { monthlyUsd: 100 } })).not.toContain("Check what can run up");
+    // A tenant's runtime cap isn't the deployment's.
+    const perTenant = "with several tenants caps only that organization's spend";
+    expect(await out({ profile: "cloud" })).toContain(perTenant);
+    expect(await out({})).not.toContain(perTenant);
+    // The deprecated switch sends bots and people without a token to the shared provider.
+    const legacy = await out({ personalCredentials: { claude: true } });
+    expect(legacy).toContain('access.bots is "shared"');
+    expect(legacy).toContain("(billed to AWS)");
+  });
+
   it("notes active profiles it couldn't verify, and names each model it didn't check", async () => {
     const h = harness({
       config: {

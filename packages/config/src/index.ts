@@ -34,6 +34,7 @@ export {
   tierPrices,
   type TierPriceWarning,
 } from "./price-warnings.js";
+export { spendWarnings, type SpendWarning } from "./spend-warnings.js";
 export {
   PROVIDER_SETTING_FIELDS,
   RUNTIME_FILE_ENV,

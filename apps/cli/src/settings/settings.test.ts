@@ -219,6 +219,22 @@ describe("lgtmoose settings", () => {
     expect(help.stdout).toContain("budgets.prices.<tier>");
   });
 
+  it("warns of spend a change can run up (NIC-2606)", async () => {
+    const set = deps({
+      body: {
+        key: "access.bots",
+        value: "shared",
+        source: "database",
+        spendWarnings: [
+          { key: "budgets.monthlyUsd", message: "older", created: false },
+          { key: "access.bots", message: "Bots run on main.", created: true },
+        ],
+      },
+    });
+    const result = await settings(["set", "access.bots", '"shared"'], set);
+    expect(result.stderr).toBe("Warning: Bots run on main.\n");
+  });
+
   it("says in its help how to set a provider's settings", async () => {
     const help = await settings(["--help"], deps({ body: {} }));
     expect(help.stdout).toContain(
