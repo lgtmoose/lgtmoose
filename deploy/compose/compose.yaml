@@ -100,7 +100,8 @@ services:
       - ./secrets:/run/lgtmoose/secrets
     tmpfs:
       - /tmp:size=2g
-      - /work:size=16g
+      # The image's own /work is root's, and the mount would take its mode: open it to the image's user.
+      - /work:size=16g,mode=1777
     networks: [db, egress]
 
   gateway:

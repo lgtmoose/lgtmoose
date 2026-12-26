@@ -16,3 +16,9 @@ lgtmoose.config.ts
 deploy/coworker/secrets
 deploy/coworker/coworker.config.json
 deploy/coworker/.env
+# The compose deployment's: credentials, config and settings of the host that builds the images.
+deploy/compose/secrets
+deploy/compose/settings
+deploy/compose/lgtmoose.config.json
+deploy/compose/.env
+deploy/compose/.env.*

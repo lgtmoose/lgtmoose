@@ -166,6 +166,7 @@ jobs:
     env:
       LGTMOOSE_TEST_DOCKER: "1"
       LGTMOOSE_TEST_IMAGE: busybox:1.37
+      LGTMOOSE_TEST_WORK_IMAGE: lgtmoose-test-work
     steps:
       - uses: actions/checkout@v7
       - name: Check the compose file
@@ -174,7 +175,29 @@ jobs:
           docker compose --env-file .env.example config --quiet
           docker compose --profile verify --profile verify-build --env-file .env.example config --quiet
       - name: Pull the test image
-        run: docker pull "$LGTMOOSE_TEST_IMAGE"
+        run: |
+          docker pull "$LGTMOOSE_TEST_IMAGE"
+          printf 'FROM %s\nUSER 10001\nWORKDIR /work\n' "$LGTMOOSE_TEST_IMAGE" \
+            | docker build -t "$LGTMOOSE_TEST_WORK_IMAGE" -
+      - name: Check that the runner's user can write to its tmpfs mounts
+        working-directory: deploy/compose
+        run: |
+          mapfile -t mounts < <(docker compose --env-file .env.example config --format json \
+            | jq -r '.services.runner.tmpfs[] | "--tmpfs=" + .')
+          test "${#mounts[@]}" -ge 2
+          docker run --rm --read-only --cap-drop ALL "${mounts[@]}" "$LGTMOOSE_TEST_WORK_IMAGE" \
+            touch /work/probe /tmp/probe
+      - name: Check that the build leaves out the host's secrets and settings
+        run: |
+          mkdir -p deploy/compose/secrets deploy/compose/settings
+          touch deploy/compose/secrets/probe deploy/compose/settings/probe \
+            deploy/compose/.env deploy/compose/lgtmoose.config.json
+          printf 'FROM %s\nCOPY deploy/compose /c\n' "$LGTMOOSE_TEST_IMAGE" \
+            | docker build -t lgtmoose-test-context -f - .
+          left=$(docker run --rm lgtmoose-test-context ls -A /c)
+          echo "$left"
+          test "$(sort <<<"$left")" = "$(git ls-files deploy/compose | cut -d/ -f3 | grep -vx .env.example | sort -u)"
+          git clean -fdxq deploy/compose
       - uses: ./.github/actions/setup
       - run: pnpm turbo run test:integration --filter=@lgtmoose/control
 
