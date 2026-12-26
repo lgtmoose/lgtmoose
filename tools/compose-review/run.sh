@@ -4,13 +4,21 @@
 # ledger, and that nothing is left behind. GitHub and the model command are stand-ins, so it needs
 # no credential and costs nothing. CI runs it (.github/workflows/compose-review.yml).
 #
-# To run it yourself: tools/compose-review/run.sh, in a checkout with no compose set-up of its own.
+# To run it yourself: tools/compose-review/run.sh, on a machine with no compose deployment. It uses
+# the deployment's names, and removes its containers and database at the end.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 cd "$here/../../deploy/compose"
 if [ -e .env ] || [ -e secrets ] || [ -e lgtmoose.config.json ]; then
   echo "deploy/compose is already set up here; this would overwrite it." >&2
+  exit 1
+fi
+# One set up in another checkout has the same project name, so the clean-up would delete its data.
+project=label=com.docker.compose.project=lgtmoose
+existing=$(docker ps --all --quiet --filter "$project" && docker volume ls --quiet --filter "$project")
+if [ -n "$existing" ]; then
+  echo "This machine has an LGTMoose compose deployment; this would delete it." >&2
   exit 1
 fi
 
