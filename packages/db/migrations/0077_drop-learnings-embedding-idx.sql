@@ -1,0 +1,1 @@
+DROP INDEX "learnings_embedding_idx";
