@@ -95,7 +95,15 @@ Run it for each function from step 2. The worker and the chat endpoint need it; 
 4. An admin runs `/coworker resume`, then asks the coworker one question for each tool source, about something only that source can tell. For a custom source, ask as someone who has connected it; after a new grant key, connect it again first. An answer with that source's data means the bot token, the model key and that source's token work. An answer without it doesn't: the coworker answers anyway when a source fails.
 5. Check that the coworker's alarms are quiet: its functions' error alarms, the chat endpoint's 5xx alarm, the failed-turns alarm and the dead-letter alarm. The failed-turns alarm needs three failed turns within an hour, so one question that failed in check 4 doesn't raise it.
 
-A message sent to the coworker between revoking the bot token and step 4 can fail until the worker reads the new token. If it fails every try, it goes to the dead-letter queue, which can be after check 5, and the dead-letter alarm stays on until that queue is emptied. Check 5 then fails for that reason alone.
+A message sent to the coworker between revoking the bot token and step 4 can fail until the worker reads the new token. If it fails every try, its wake-up goes to the dead-letter queue, which can be after check 5, and the dead-letter alarm stays on until that queue is emptied. Check 5 then fails for that reason alone.
+
+To empty the queue, first fix what made the worker fail. The messages in it only wake the worker, and the questions are in the database, so emptying it loses none. The deploy's AWS profile and region need `cloudformation:DescribeStacks` and `sqs:PurgeQueue`:
+
+```bash
+aws sqs purge-queue --queue-url "$(aws cloudformation describe-stacks --stack-name Lgtmoose-Coworker --query "Stacks[0].Outputs[?OutputKey=='TurnDeadLetterQueueUrl'].OutputValue" --output text)"
+```
+
+The alarm clears within about ten minutes. If it comes back, the worker still fails: read its log.
 
 If a check fails, pause again and compare each value in the secret with its source. Then read the log of the function that served the check: the chat endpoint for checks 1 and 2, the worker for check 4. The worker's log names a missing or empty key, and the chat endpoint's names a missing signing secret, never their values. When Slack's requests don't match the signing secret, the chat endpoint logs `coworker: refused a request with a Slack signature` with the reason `bad-signature`, at most once a minute. The reason `stale` means that the clock of the machine it runs on is more than five minutes off. A missing client id or client secret isn't logged: the admin page answers 404. A wrong value isn't always logged.
 

@@ -212,7 +212,7 @@ Lgtmoose-Coworker/ChatApiPOSTslackinteractionsChatIntegrationPermission942A868F 
 Lgtmoose-Coworker/ChatApiPOSTslackinteractionsChatIntegrationPermission942A868F FunctionName "⟪GetAtt:ChatEndpoint1D8C3852.Arn⟫"
 Lgtmoose-Coworker/ChatApiPOSTslackinteractionsChatIntegrationPermission942A868F Principal "apigateway.amazonaws.com"
 Lgtmoose-Coworker/ChatApiPOSTslackinteractionsChatIntegrationPermission942A868F SourceArn "arn:⟪Partition⟫:execute-api:⟪Region⟫:⟪Account⟫:⟪Ref:ChatApiD29796E1⟫/*/*/slack/interactions"
-Lgtmoose-Coworker/ChatApiServerErrorAlarm7C8B10F7 AlarmDescription "The coworker's chat endpoint answered with a 5xx: a Slack event is retried or dropped, or an admin page request failed."
+Lgtmoose-Coworker/ChatApiServerErrorAlarm7C8B10F7 AlarmDescription "The coworker's chat endpoint answered with a 5xx: a Slack event is retried or dropped, or a request to the admin page, a connect page or a routine's webhook failed. The chat endpoint's log says why."
 Lgtmoose-Coworker/ChatApiServerErrorAlarm7C8B10F7 ComparisonOperator "GreaterThanThreshold"
 Lgtmoose-Coworker/ChatApiServerErrorAlarm7C8B10F7 Dimensions [{"Name":"ApiId","Value":"⟪Ref:ChatApiD29796E1⟫"}]
 Lgtmoose-Coworker/ChatApiServerErrorAlarm7C8B10F7 EvaluationPeriods 1
@@ -567,7 +567,7 @@ Lgtmoose-Coworker/TurnBacklogAlarm1A80DABD Period 300
 Lgtmoose-Coworker/TurnBacklogAlarm1A80DABD Statistic "Minimum"
 Lgtmoose-Coworker/TurnBacklogAlarm1A80DABD Threshold 0
 Lgtmoose-Coworker/TurnBacklogAlarm1A80DABD TreatMissingData "notBreaching"
-Lgtmoose-Coworker/TurnDeadLetterAlarm10EB4921 AlarmDescription "Coworker turns failed every attempt and are in the dead-letter queue."
+Lgtmoose-Coworker/TurnDeadLetterAlarm10EB4921 AlarmDescription "Wake-ups of the coworker's turn worker failed every attempt and are in the dead-letter queue, so questions may wait or have failed: read the turn worker's log. The alarm stays on until the queue is empty. Its messages only wake the worker, so once the cause is fixed, purge the queue in the stack's TurnDeadLetterQueueUrl output; no question is lost."
 Lgtmoose-Coworker/TurnDeadLetterAlarm10EB4921 ComparisonOperator "GreaterThanThreshold"
 Lgtmoose-Coworker/TurnDeadLetterAlarm10EB4921 Dimensions [{"Name":"QueueName","Value":"⟪GetAtt:TurnDeadLetterQueue58BCF60B.QueueName⟫"}]
 Lgtmoose-Coworker/TurnDeadLetterAlarm10EB4921 EvaluationPeriods 1
