@@ -177,7 +177,7 @@ LGTMoose warns when a billed provider (not a person's plan) runs a tier on a mod
 
 ### When no monthly cap is set
 
-No monthly cap is set by default. When a shared provider is billed for use (not a person's plan), LGTMoose says so while there's none, and names each [`access`](access.md) setting that sends reviews from people's own credentials to it (`whenMissing: "notify"`, `whenLimited: "shared"`, `bots: "shared"`), with who pays (NIC-2606). `lgtmoose deploy` prints both, from the deploy config only: a cap set with `lgtmoose settings` isn't in it. Org owners see them on the dashboard's Settings and Usage pages, and `lgtmoose settings set` or `unset` prints one that the change causes. On a deployment with tenants, only `lgtmoose deploy` says it, never an organization's dashboard. These are notes: nothing is stopped, and nobody is notified.
+No monthly cap is set by default. When a shared provider is billed for use (not a person's plan), LGTMoose says so while there's none, and names each [`access`](access.md) setting that sends reviews from people's own credentials to it (`whenMissing: "notify"`, `whenLimited: "shared"`, `bots: "shared"`), with who pays (NIC-2606). `lgtmoose deploy` prints both, from the deploy config only: a cap set with `lgtmoose settings` isn't in it. With the deprecated `personalCredentials`, only `lgtmoose deploy` names all of them. Org owners see them on the dashboard's Settings and Usage pages, and `lgtmoose settings set` or `unset` prints one that the change causes. On a deployment with tenants, only `lgtmoose deploy` says it, never an organization's dashboard. These are notes: nothing is stopped, and nobody is notified.
 
 ### What happens at a cap
 

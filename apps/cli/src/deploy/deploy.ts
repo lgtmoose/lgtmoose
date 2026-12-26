@@ -397,7 +397,7 @@ async function deploy(flags: { yes: boolean }, deps: DeployDeps): Promise<string
       access: accessPolicy(config),
       providers: runtimeProvidersOf(config),
     },
-    { deployFile: true },
+    { deployFile: true, cloud: config.profile === "cloud" },
   );
   if (spend.length > 0) {
     deps.out(

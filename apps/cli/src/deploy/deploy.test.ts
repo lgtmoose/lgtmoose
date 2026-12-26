@@ -617,6 +617,10 @@ describe("lgtmoose deploy", () => {
     const none = "Monthly spend cap: There's none in the deploy config";
     expect(await out({})).toContain(none);
     expect(await out({ budgets: { monthlyUsd: 100 } })).not.toContain("Check what can run up");
+    // A tenant's runtime cap isn't the deployment's.
+    const perTenant = "with several tenants caps only that organization's spend";
+    expect(await out({ profile: "cloud" })).toContain(perTenant);
+    expect(await out({})).not.toContain(perTenant);
     // The deprecated switch sends bots and people without a token to the shared provider.
     const legacy = await out({ personalCredentials: { claude: true } });
     expect(legacy).toContain('access.bots is "shared"');

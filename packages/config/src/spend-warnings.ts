@@ -21,7 +21,8 @@ const TO_SHARED = [
  * What to tell an owner about spend, when a shared provider is billed for use (`payerOf`: not a
  * person's plan): that no monthly cap is set, and each `access` setting that sends reviews from
  * people's own credentials to it. `deployFile`: the settings are the deploy config's alone, so a
- * cap may still be set with `lgtmoose settings`.
+ * cap may still be set with `lgtmoose settings`. `cloud`: with several tenants, that one caps only
+ * the organization that set it.
  */
 export function spendWarnings(
   config: {
@@ -29,7 +30,7 @@ export function spendWarnings(
     access?: AccessPolicy | undefined;
     providers: Readonly<Record<string, RuntimeProvider>>;
   },
-  options: { deployFile?: boolean } = {},
+  options: { deployFile?: boolean; cloud?: boolean } = {},
 ): SpendWarning[] {
   const providers = Object.entries(config.providers);
   const billed = providers.flatMap(([id, provider]) => {
@@ -40,9 +41,13 @@ export function spendWarnings(
   });
   if (billed.length === 0) return [];
   const personal = providers.some(([, provider]) => provider.credentials === "personal");
+  const runtimeCap =
+    options.cloud === true
+      ? "creates no alarm, and with several tenants caps only that organization's spend"
+      : "caps spend, but creates no alarm";
   const none =
     options.deployFile === true
-      ? "There's none in the deploy config, so no alarm watches the whole deployment's spend. Set budgets.monthlyUsd there and deploy again. One set only with `lgtmoose settings` caps spend, but creates no alarm."
+      ? `There's none in the deploy config, so no alarm watches the whole deployment's spend. Set budgets.monthlyUsd there and deploy again. One set only with \`lgtmoose settings\` ${runtimeCap}.`
       : "None is set, so nothing warns as the whole deployment's spend grows. Set budgets.monthlyUsd in the deploy config and deploy: on AWS, that creates its alarms too. As a runtime setting, it caps spend but creates no alarm.";
   return [
     ...(config.budgets.monthlyUsd === undefined

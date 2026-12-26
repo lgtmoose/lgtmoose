@@ -29,6 +29,7 @@ describe("spendWarnings (NIC-2606)", () => {
     const config = { budgets: {}, providers: { main: bedrock } };
     const [warning] = spendWarnings(config, { deployFile: true });
     expect(warning?.message).toContain("There's none in the deploy config");
+    expect(warning?.message).toContain("`lgtmoose settings` caps spend, but creates no alarm.");
   });
 
   it("names each access setting that sends reviews to a billed provider, and who pays", () => {
@@ -44,6 +45,9 @@ describe("spendWarnings (NIC-2606)", () => {
   it("is quiet when nothing shared is billed, or the access settings change nothing", () => {
     const capped = { monthlyUsd: 100 };
     expect(spendWarnings({ budgets: {}, access: SHARED, providers: { mine, plan } })).toEqual([]);
+    // Billed, but to the person whose key it is.
+    const ownKey: RuntimeProvider = { ...mine, auth: "api-key" };
+    expect(spendWarnings({ budgets: {}, access: SHARED, providers: { ownKey, plan } })).toEqual([]);
     expect(
       spendWarnings({ budgets: capped, access: BLOCKED, providers: { mine, bedrock } }),
     ).toEqual([]);

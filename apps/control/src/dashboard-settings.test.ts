@@ -826,6 +826,11 @@ describe("spend warnings (NIC-2606)", () => {
     const uncapped = { ...deps, budgets: budgetsSchema.parse({}) };
     expect(await ask(uncapped, OWNER)).toMatchObject([{ key: "budgets.monthlyUsd" }]);
     expect(await ask(uncapped, MEMBER)).toBeUndefined();
+    // A change that doesn't cause it still reports it, not as its own.
+    const other = "/api/settings/budgets.perRepoMonthlyUsd";
+    expect(await ask(uncapped, OWNER, "PUT", other)).toMatchObject([
+      { key: "budgets.monthlyUsd", created: false },
+    ]);
     // A runtime cap ends it, and removing that cap causes it again.
     expect(await ask(uncapped, OWNER, "PUT", PATH)).toEqual([]);
     expect(await ask(uncapped, OWNER)).toEqual([]);
