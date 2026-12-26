@@ -247,7 +247,7 @@ export type TurnResult =
   /**
    * Something failed outside the model loop: the working message says so. With `untold` it doesn't,
    * since Slack failed that too, so the queue runs the turn again (`driveTurn`, NIC-2598). Never for
-   * a turn that held a write, or may have: the model could word the same change otherwise, and hold it twice.
+   * a turn that called a write, which may be held: the model could word it otherwise, and hold it twice.
    */
   | { readonly kind: "failed"; readonly stage: Stage; readonly untold?: true };
 
@@ -604,6 +604,15 @@ async function answer(
       if (error instanceof UpdateLimitedError) replaced.push(old);
     }
   };
+  /** The model called a write, whatever came of it: the call may be cut short, or its answer lost. */
+  let calledWrite = false;
+  const watched: ToolGateway = {
+    listTools: (run) => deps.gateway.listTools(run),
+    call: (run, call) => {
+      calledWrite ||= tools.some((tool) => tool.name === call.name && !tool.readOnly);
+      return deps.gateway.call(run, call);
+    },
+  };
   const fail = async (stage: Stage, error: unknown, held = false): Promise<TurnResult> => {
     logFailure(stage, error);
     try {
@@ -617,8 +626,7 @@ async function answer(
           .dm(account, [noticeReply(unpostedNotice(job.channelId, held))])
           .catch(() => undefined);
       }
-      const mayHaveHeld = held || stage === "run";
-      if (!mayHaveHeld && (isOutage(refused) || deps.rateLimitMs?.(refused) !== undefined)) {
+      if (!calledWrite && (isOutage(refused) || deps.rateLimitMs?.(refused) !== undefined)) {
         logFailure(stage, refused);
         return { kind: "failed", stage, untold: true };
       }
@@ -731,7 +739,7 @@ async function answer(
   try {
     outcome = await runTurn({
       model: deps.model,
-      gateway: deps.gateway,
+      gateway: watched,
       token,
       system,
       tools,

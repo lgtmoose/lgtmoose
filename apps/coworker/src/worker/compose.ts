@@ -670,13 +670,11 @@ export function composeWorker(
             );
           });
       }
-      // Looked for again now that this try's own message has no stop button, unless it couldn't be
-      // written: then the next try looks (NIC-2598).
-      const untold =
-        (result.kind === "failed" && result.untold) || (result.kind === "gave-up" && !result.told);
-      if (unlooked && !untold) {
+      // Looked for again (NIC-2598), unless this try's own message may still have its stop button, or
+      // another worker may have the turn, whose message would be found.
+      if (unlooked && result.kind !== "failed" && result.kind !== "gave-up") {
         for (const left of await leftover(job)) {
-          await poster.remove(job.channelId, left).catch((error: unknown) => {
+          await poster.remove(job.channelId, left, "once").catch((error: unknown) => {
             console.warn("coworker: couldn't end a crashed worker's message", errorText(error));
           });
         }

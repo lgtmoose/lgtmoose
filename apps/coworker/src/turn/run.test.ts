@@ -1888,24 +1888,28 @@ describe("runChatTurn", () => {
     expect(unpostedNotice("C1", true)).not.toContain("Ask me again");
   });
 
-  it("doesn't ask for another run once it held a change (NIC-2598)", async () => {
+  it("doesn't ask for another run once it called a write, even one that may be held unseen (NIC-2598)", async () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     const down: ChatPoster["update"] = async (_channel, _id, _message, kind) => {
       if (kind !== "draft") throw new SlackApiError("chat.update", "http_503");
     };
-    const error = { code: "held-for-approval", message: "Held.", actionId: "a1" } as const;
-    const holding = { ...gateway(anaOnly), call: async () => ({ ok: false as const, error }) };
-    const slackDown = { ...poster().p, update: down };
-    const held = await runChatTurn(
-      job,
-      deps({
-        poster: slackDown,
-        gateway: holding,
-        model: model([callTool("partake__sales"), say("It waits for your approval.")]),
-      }),
-      live(),
-    );
-    expect(held).toEqual({ kind: "failed", stage: "deliver" });
+    const lost: ToolGateway["call"] = async () => Promise.reject(new Error("the answer was lost"));
+    for (const readOnly of [false, true]) {
+      const source = gateway(anaOnly);
+      const tools = async (token: RunToken) =>
+        (await source.listTools(token)).map((tool) => ({ ...tool, readOnly }));
+      const result = await runChatTurn(
+        job,
+        deps({
+          poster: { ...poster().p, update: down },
+          gateway: { listTools: tools, call: lost },
+          model: model([callTool("partake__sales"), say("I couldn't do that.")]),
+        }),
+        live(),
+      );
+      const untold = readOnly ? true : undefined;
+      expect(result).toEqual({ kind: "failed", stage: "deliver", untold });
+    }
     vi.restoreAllMocks();
   });
 
