@@ -709,5 +709,14 @@ pnpm lgtmoose settings set batchStaggerSeconds 0
 
 It uses the same token and the same dashboard URL as `lgtmoose findings` (above), through `GET /api/settings`, and `PUT` and `DELETE /api/settings/{key}`.
 
+On a deployment with tenants, such as LGTMoose Cloud, each organization has its own settings, so name yours with `--org <login>`, on every one of these commands:
+
+```bash
+pnpm lgtmoose settings list --org acme
+pnpm lgtmoose settings set shadow false --org acme
+```
+
+It's sent as `?org=<login>`, and only says whose settings: you still have to be a member of that organization to read them and an owner to change them, with a token as below. An organization that isn't active on the deployment is refused, and someone who isn't a member of the one they name gets the same answer whether it's there or not. On any other deployment `--org` is refused, because its settings are shared by every org in `allowedOrgs`.
+
 - `list` and `get` need a token that can read your org membership: `gh auth token` can, or a classic token with `read:org`, or a fine-grained one with the organization's Members permission (read).
 - `set` and `unset` need a classic or OAuth token GitHub shows can administer the org: one with the `admin:org` or `write:org` scope. `gh auth token` doesn't have it by default; `gh auth refresh --scopes write:org` adds it. GitHub doesn't report a fine-grained token's permissions, so one can read settings but never change them. Changing a setting in the dashboard, signed in, doesn't need this.
