@@ -321,6 +321,19 @@ describe("repoAccess", () => {
       status: 403,
       rateLimited: true,
     });
+    // A secondary limit can come with neither header: its message says so.
+    const secondary = githubDashboard({
+      fetch: fakeFetch({
+        "/repos/acme/app": {
+          status: 403,
+          body: { message: "You have exceeded a secondary rate limit. Please wait a few minutes." },
+          headers: { "x-ratelimit-remaining": "4000" },
+        },
+      }).fetch,
+    });
+    await expect(secondary.repoAccess("t", "acme/app")).rejects.toMatchObject({
+      rateLimited: true,
+    });
     const refused = githubDashboard({
       fetch: fakeFetch({
         "/repos/acme/app": { status: 403, body: {}, headers: { "x-ratelimit-remaining": "4000" } },

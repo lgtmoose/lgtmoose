@@ -95,6 +95,8 @@ function freshRepo() {
     /** The PR's head on GitHub now (NIC-1244), and a status GitHub refuses reading it with. */
     head: "c".repeat(40),
     headRefused: undefined as number | undefined,
+    /** What else a refusal of the head carries. */
+    headRefusal: {} as { sso?: boolean; rateLimited?: boolean; githubMessage?: string },
     prState: "open" as "open" | "closed" | "merged",
     reads: [] as string[],
   };
@@ -151,7 +153,14 @@ const github: DashboardGitHub = {
   async pullHead(token, repo, number) {
     repoState.reads.push(`head:${token}:${repo}#${number}`);
     if (repoState.headRefused !== undefined) {
-      throw new DashboardGitHubError("reading a pull request", repoState.headRefused);
+      const { sso, rateLimited, ...details } = repoState.headRefusal;
+      throw new DashboardGitHubError(
+        "reading a pull request",
+        repoState.headRefused,
+        sso,
+        rateLimited,
+        details,
+      );
     }
     return { headSha: repoState.head, state: repoState.prState };
   },
@@ -498,6 +507,29 @@ describe("a PR's decision and runs with a token (NIC-1145)", () => {
       expect(JSON.parse(refused.body)).not.toHaveProperty("headSha");
       expect(JSON.parse(refused.body)).toHaveProperty("decision");
       expect(JSON.parse(refused.body)).toMatchObject({ prState });
+    }
+  });
+
+  it("says a token may not read pull requests only when that's GitHub's reason", async () => {
+    const githubMessage = "Resource not accessible by personal access token";
+    const ip = "the `acme` organization has an IP allow list enabled";
+    for (const [status, refusal, prState] of [
+      [403, { githubMessage }, "no_permission"],
+      [403, { githubMessage: "Resource not accessible by integration" }, "no_permission"],
+      [403, { githubMessage, rateLimited: true }, "unreadable"],
+      [403, { githubMessage, sso: true }, "unreadable"],
+      [403, { githubMessage: ip }, "unreadable"],
+      [403, {}, "unreadable"],
+      [502, { githubMessage }, "unreadable"],
+    ] as const) {
+      repoState.headRefused = status;
+      repoState.headRefusal = refusal;
+      const reply = await get("/api/findings", READER, { repo: "acme/api", pr: "232" });
+      const body = JSON.parse(reply.body) as object;
+      expect(body).toMatchObject({ prState });
+      expect(body).not.toHaveProperty("headSha");
+      // GitHub's own words aren't passed on.
+      expect(reply.body).not.toMatch(/not accessible|allow list/);
     }
   });
 

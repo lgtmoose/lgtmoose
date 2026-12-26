@@ -200,7 +200,10 @@ type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 export class DashboardGitHubError extends Error {
   readonly status: number;
   readonly sso: boolean;
-  /** GitHub's rate limit, not a refusal: a 403 or 429 with no requests left or a Retry-After. */
+  /**
+   * GitHub's rate limit, not a refusal: a 403 or 429 with no requests left, a Retry-After, or a
+   * message that says so (a secondary limit can have neither header).
+   */
   readonly rateLimited: boolean;
   /** The token's scopes from `X-OAuth-Scopes`, for a classic or OAuth token; null otherwise. */
   readonly oauthScopes: string | null;
@@ -297,11 +300,12 @@ export function githubDashboard(
       throw new DashboardGitHubError(what, response.status);
     }
     if (!response.ok && response.status !== 404) {
+      const message = messageReply.safeParse(await response.json().catch(() => undefined));
       const limited =
         (response.status === 403 || response.status === 429) &&
         (response.headers.get("x-ratelimit-remaining") === "0" ||
-          response.headers.has("retry-after"));
-      const message = messageReply.safeParse(await response.json().catch(() => undefined));
+          response.headers.has("retry-after") ||
+          /rate limit/i.test(message.data?.message ?? ""));
       throw new DashboardGitHubError(
         what,
         response.status,

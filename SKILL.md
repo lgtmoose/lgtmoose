@@ -36,7 +36,7 @@ Exit codes with `--gate`:
 
 After a push, add `--wait` instead of writing a polling loop: it asks until the head has a decision, then prints and exits as above. Pass the commit you pushed with `--head "$(git rev-parse HEAD)"` (run `git` in that checkout): GitHub can still give the old head for some seconds, and its old decision would count. `--timeout <minutes>` is 30 by default. With `--wait`:
 
-- `1` also covers a review that failed or waits for a person (a label, a trigger, a credential, a cap), or a pull request that's closed, merged or not found: it returns at once, and stderr says why. Don't run it again until that's cleared.
+- `1` also covers a review that failed or waits for a person (a label, a trigger, a credential, a cap), or a pull request that's closed, merged, not found or not readable with your token: it returns at once, and stderr says why. Don't run it again until that's cleared.
 - `3`: the time was up before a decision. Run it again, or check `pnpm lgtmoose runs owner/repo#123`.
 - `130`: cancelled.
 

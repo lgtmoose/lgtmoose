@@ -216,7 +216,7 @@ describe("lgtmoose findings --gate --wait", () => {
     ]);
   });
 
-  it("returns at once for a PR that's closed, merged or not found, with --gate's result", async () => {
+  it("returns at once for a PR that's closed, merged, not found or not the token's to read", async () => {
     const old = { ...APPROVED, headSha: NEXT };
     const cases: [object, number, string][] = [
       [{ ...none, prState: "closed" }, 1, "no decision recorded yet, and the PR is closed"],
@@ -232,6 +232,11 @@ describe("lgtmoose findings --gate --wait", () => {
         { findings: [], decision: null, prState: "not_found" },
         1,
         "GitHub has no such pull request (an issue's number isn't one)",
+      ],
+      [
+        { findings: [], decision: old, prState: "no_permission" },
+        1,
+        "your token can't read the repository's pull requests: give it the Pull requests permission (read), or use `gh auth token`",
       ],
     ];
     for (const [reply, exitCode, reason] of cases) {
@@ -313,10 +318,12 @@ describe("lgtmoose findings --gate --wait", () => {
           stderr: `Gate 1: the PR is ${prState}, and its head is abc1234, not fffffff.\n`,
         });
       }
-      const missing = { findings: [], decision: null, prState: "not_found" };
-      const { result, askedAt } = await wait([missing], { args });
-      expect(askedAt).toEqual([0]);
-      expect(result).toEqual(await gateOnly(missing, "md"));
+      for (const prState of ["not_found", "no_permission"]) {
+        const missing = { findings: [], decision: null, prState };
+        const { result, askedAt } = await wait([missing], { args });
+        expect(askedAt).toEqual([0]);
+        expect(result).toEqual(await gateOnly(missing, "md"));
+      }
       // At the pushed commit, its decision counts.
       const merged = await wait([{ ...decided, prState: "merged" }], { args });
       expect(merged.result.exitCode).toBe(2);
