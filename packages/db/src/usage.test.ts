@@ -211,6 +211,9 @@ describe("batch attempts in provider_usage (NIC-1230)", () => {
       outputTokens: 300,
       cacheReadTokens: 40,
       costUsd: 0.01234,
+      modelCalls: 6,
+      firstRequestTokens: 900,
+      largestContextTokens: 1100,
     };
     const rows = batchUsageRows("run", [
       {
@@ -225,7 +228,15 @@ describe("batch attempts in provider_usage (NIC-1230)", () => {
       ["bedrock", 1200, 300, "0.0123"],
     ]);
     expect(rows[0]?.limitHit).toBe(true);
-    expect(rows[1]?.details).toMatchObject({ cacheReadTokens: 40 });
+    expect(rows[1]?.details).toMatchObject({
+      cacheReadTokens: 40,
+      modelCalls: 6,
+      firstRequestTokens: 900,
+      largestContextTokens: 1100,
+    });
+    // Not reported: left out, never 0.
+    expect(rows[1]?.details).not.toHaveProperty("cacheWriteTokens");
+    expect(rows[0]?.details).not.toHaveProperty("modelCalls");
   });
 
   it("costs a shallow attempt that fell back as well as the one that reviewed (NIC-1467)", () => {

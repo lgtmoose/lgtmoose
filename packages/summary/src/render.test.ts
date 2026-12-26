@@ -667,6 +667,21 @@ describe("renderSummary", () => {
     expect(text).toContain("\n\n</details>\n\n_The rest of this comment was cut");
   });
 
+  it("names the run's batches by role, with the attempts abandoned (NIC-2612)", () => {
+    const batches = [
+      { role: "reviewer", batches: 3, abandoned: 2 },
+      { role: "verifyPlanner", batches: 1, abandoned: 0 },
+      { role: "walkthrough", batches: 1, abandoned: 1 },
+      { role: "a_new_one", batches: 1, abandoned: 0 },
+    ];
+    const text = renderSummary(input({ batches }));
+    expect(text.slice(text.indexOf("<summary>Run details</summary>"))).toContain(
+      "\n_Batches: review 3 (2 abandoned attempts) · verify plan 1 · " +
+        "walkthrough 1 (1 abandoned attempt) · a\\_new\\_one 1_\n",
+    );
+    expect(renderSummary(input({ batches: [] }))).toBe(renderSummary(input()));
+  });
+
   it("has no usage line for a run with no recorded usage", () => {
     expect(renderSummary(input())).not.toContain("Model usage");
     expect(renderSummary(input({ usage: [] }))).toBe(renderSummary(input()));

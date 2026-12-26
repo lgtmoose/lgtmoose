@@ -128,6 +128,8 @@ To go back to an earlier version, check out that commit and deploy it. Migration
 - **`packages/db/migrations/0065_verify-run-app.sql`** (2026-12-16): `@lgtmoose verify`. It adds the app to the unique key of verify runs, so older code can't record a new one. Reviews still work.
 - **`apps/coworker/migrations/0012_source-grant-slack-user.sql`** (2026-12-16), with the coworker on: connecting a source with your own sign-in. Each stored sign-in now needs a Slack user ID, which older code doesn't write.
 
+One more thing that isn't a migration: going back past the version that records each attempt's model calls (`modelCalls`, 2026-12-26) is best done while no reviews are running. Older code refuses the newer output of a batch that is still running, so that batch is tried again or fails. Upgrading to it needs no wait.
+
 This list covers the migrations up to `0077` in `packages/db/migrations` and `0028` in `apps/coworker/migrations`. For a later one, read its SQL file.
 
 ## Removing it

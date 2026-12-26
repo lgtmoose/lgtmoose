@@ -62,6 +62,16 @@ describe("trimOwnComment", () => {
     expect(trimOwnComment(renderSummary(last))).toBe(trimOwnComment(renderSummary(INPUT)));
   });
 
+  // NIC-2612: figures for the owner, which no later prompt gets.
+  it("drops the batches in the run details", () => {
+    // A run with batches to name has other run details too: its usage, from the same records.
+    const before = { ...INPUT, learningsApplied: ["learning-1"] };
+    const batches = [{ role: "reviewer", batches: 2, abandoned: 1 }];
+    const body = renderSummary({ ...before, batches });
+    expect(body).toContain("_Batches: review 2");
+    expect(trimOwnComment(body)).toBe(trimOwnComment(renderSummary(before)));
+  });
+
   it("keeps a line that only quotes that one", () => {
     const quoted = `- A title: ${FULL_REVIEW_LAST}`;
     expect(trimOwnComment(`## LGTMoose review\n\n${quoted}`)).toContain(quoted);

@@ -85,6 +85,12 @@ export interface HarnessUsage {
   cacheReadTokens?: number;
   cacheWriteTokens?: number;
   costUsd?: number;
+  /** Requests the model answered. Unset, like the two below, when the harness doesn't say. */
+  modelCalls?: number;
+  /** Input tokens of the run's first request, cached ones included. */
+  firstRequestTokens?: number;
+  /** Input tokens of the run's largest request, cached ones included. */
+  largestContextTokens?: number;
 }
 
 export interface HarnessResult<T> {
