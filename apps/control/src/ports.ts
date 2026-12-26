@@ -52,8 +52,11 @@ export interface ArtifactStore {
   createText(key: string, body: string): Promise<string | undefined>;
   /** Overwrites the object only if it's still the version with `etag`. */
   replaceText(key: string, body: string, etag: string): Promise<string | undefined>;
-  /** The object's text and ETag, or undefined when there's no such object. */
-  getTagged(key: string): Promise<{ text: string; etag: string } | undefined>;
+  /**
+   * The object's text, ETag and, from S3, when it was last written (in ms, to the second), or
+   * undefined when there's no such object.
+   */
+  getTagged(key: string): Promise<{ text: string; etag: string; modifiedAt?: number } | undefined>;
   /** Deletes the object only if it's still the version with `etag`; else leaves it. */
   deleteIfMatch(key: string, etag: string): Promise<void>;
   /** Uploads a local file, such as the checkout archive. */
