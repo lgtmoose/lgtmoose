@@ -23,12 +23,11 @@ import {
   postgresSpend,
   readSettingOverrides,
   runExclusive,
-  STALE_RESERVATION_MS,
 } from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER, runMigrations } from "@lgtmoose/db/migrate";
 import { reconcileCredentials } from "../access-gate.js";
 import { composeAuthorCredentials } from "../author-credentials.js";
-import { drizzleLearningStore, retireUnusedLearnings } from "@lgtmoose/learnings";
+import { drizzleLearningStore } from "@lgtmoose/learnings";
 import { appJwt, GitHubClient, installationTokenProvider } from "@lgtmoose/poster";
 import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
@@ -48,17 +47,15 @@ import {
   drizzleDispatchStore,
   drizzleInstallationStore,
 } from "../dispatch-aws.js";
-import { collectFeedback } from "../feedback.js";
 import { drizzleFeedbackStore, githubFeedback } from "../feedback-aws.js";
-import { learnFromAnswers } from "../finding-answers.js";
 import { drizzleAnswerLearningStore } from "../outcome-learning-aws.js";
 import { embedderFor } from "../learnings.js";
 import { syncLearnings } from "../learnings-sync.js";
 import { drizzleLearningSyncStore, githubLearningsSync } from "../learnings-sync-aws.js";
 import { log } from "../log.js";
-import { metricsLine, reconcile } from "../reconcile.js";
+import { metricsLine } from "../reconcile.js";
 import { drizzleReconcileStore, githubReconcile } from "../reconcile-aws.js";
-import { withoutInvalid } from "../reconcile-lambda.js";
+import { runReconcilePass, withoutInvalid } from "../reconcile-lambda.js";
 import {
   RUNTIME_READS,
   batchProviders,
@@ -69,7 +66,7 @@ import {
   sectionsOf,
   ticketsWith,
 } from "../runtime-settings.js";
-import { budgetsWithOverrides, settleStaleSpend } from "../spend.js";
+import { budgetsWithOverrides } from "../spend.js";
 import { firstSharedFor } from "../env.js";
 import { drizzleReplyStore } from "../replies-aws.js";
 import { ticketSourceFor } from "../tickets.js";
@@ -469,32 +466,7 @@ async function main(): Promise<void> {
       },
       invalid,
     );
-    const counts = await reconcile(deps);
-    counts.learningsRetired = await retireUnusedLearnings(deps.learnings);
-    if (deps.feedback !== undefined) {
-      const feedback = await collectFeedback(deps.feedback);
-      counts.feedbackCommentsRead = feedback.feedbackCommentsRead;
-      counts.categoriesFlagged = feedback.categoriesFlagged;
-      counts.errors += feedback.errors;
-    }
-    if (deps.answers !== undefined) {
-      await learnFromAnswers(deps.answers).catch((error: unknown) => {
-        counts.errors += 1;
-        log("reconcile: answers not learned from", {
-          error: error instanceof Error ? error.message : String(error),
-        });
-      });
-    }
-    try {
-      if (deps.spend !== undefined) {
-        await settleStaleSpend(deps.spend, store, new Date(), log, STALE_RESERVATION_MS);
-      }
-    } catch (error) {
-      counts.errors += 1;
-      log("reconcile: stale spend not settled", {
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
+    const counts = await runReconcilePass(deps);
     if (invalid.length > 0) counts.errors += 1;
     process.stdout.write(`${metricsLine(counts, new Date())}\n`);
     if (invalid.length > 0) {

@@ -381,7 +381,8 @@ export function withoutInvalid(ready: LambdaDeps, invalid: readonly string[]): L
   return deps;
 }
 
-async function runReconcilePass(ready: LambdaDeps): Promise<ReconcileCounts> {
+/** One pass's steps, on AWS and under docker compose. */
+export async function runReconcilePass(ready: LambdaDeps): Promise<ReconcileCounts> {
   const counts = await reconcile(ready);
   // Learnings unused for 90 days are retired here too: a small, model-free upkeep step that
   // needs only the database. A failure is logged and counted, never thrown.
