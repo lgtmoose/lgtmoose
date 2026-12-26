@@ -19,8 +19,13 @@ export interface SlackThreadOptions {
    * may be its own earlier try, or the answer to a later question, which goes before a retry.
    */
   readonly retry?: boolean;
-  /** The time zone for the days in the thread (NIC-2540): a valid one, or UTC without it. */
-  readonly timeZoneOf?: (job: Extract<TurnJob, { kind: "turn" }>) => Promise<string>;
+  /**
+   * When the question was asked, and a valid time zone for the days in the thread (NIC-2540). Without
+   * it, when the asker's message was sent, in UTC.
+   */
+  readonly askedOn?: (
+    job: Extract<TurnJob, { kind: "turn" }>,
+  ) => Promise<{ readonly at: Date; readonly timeZone: string }>;
   /**
    * The user message that stands for a thread the coworker started, given its first message, or
    * undefined for none (NIC-1960): a routine's header stands for the routine's prompt, said by its
@@ -60,7 +65,7 @@ interface SlackMessage {
  * - Messages in a row from the same side are joined, so the roles alternate, and the conversation
  *   starts and ends with a user message. A thread that doesn't end with the asker's message
  *   throws: the message is gone or was edited away.
- * - Where an earlier message was sent on another day than the asker's, and where the day changes after
+ * - Where an earlier message was sent on another day than the question, and where the day changes after
  *   that, a line says which day (NIC-2540), so an old "today" isn't read as the asker's.
  * - What people typed is read as typed, not as Slack escapes it (`asTyped`, NIC-2286).
  * - Only the latest `maxMessages` are kept, each with at most `maxMessageChars`, and the asker's own
@@ -173,15 +178,17 @@ export function createSlackThreadReader(
           turns.push({ role, content: text });
         }
       };
-      const timeZone = (await options.timeZoneOf?.(job)) ?? "UTC";
-      let day = dayOf(job.messageId, timeZone);
+      const { at, timeZone } = (await options.askedOn?.(job)) ?? {
+        at: sentAt(job.messageId),
+        timeZone: "UTC",
+      };
+      let day = dayOf(at, timeZone);
       for (const { message, side } of kept) {
-        // What was posted while the turn waited goes before the question, whose day still holds.
-        if (typeof message.ts === "string" && compareTs(message.ts, job.messageId) <= 0) {
-          const sent = dayOf(message.ts, timeZone);
-          if (sent !== day) say("user", `[From here on, sent on ${sent}.]`);
-          day = sent;
-        }
+        // What was posted while the turn waited goes before the question, so it goes by its day.
+        const ts = String(message.ts);
+        const sent = dayOf(sentAt(compareTs(ts, last.ts) > 0 ? last.ts : ts), timeZone);
+        if (sent !== day) say("user", `[From here on, sent on ${sent}.]`);
+        day = sent;
         const max = message === last ? options.maxQuestionChars : options.maxMessageChars;
         const typed = cut(textOf(message, side), max);
         const text = side === "user" ? typed + tableText(message, max - typed.length) : typed;
@@ -201,9 +208,13 @@ export function createSlackThreadReader(
   };
 }
 
-/** The day a message was sent, as people in `timeZone` read it, such as `Mon, 4 Jan 2027`. */
-function dayOf(ts: string, timeZone: string): string {
-  return new Date(Number(ts) * 1000).toLocaleDateString("en-GB", {
+function sentAt(ts: string): Date {
+  return new Date(Number(ts) * 1000);
+}
+
+/** The day of an instant, as people in `timeZone` read it, such as `Mon, 4 Jan 2027`. */
+function dayOf(at: Date, timeZone: string): string {
+  return at.toLocaleDateString("en-GB", {
     timeZone,
     weekday: "short",
     day: "numeric",

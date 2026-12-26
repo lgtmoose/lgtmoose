@@ -103,7 +103,7 @@ import {
   type TurnResult,
 } from "../turn/index.js";
 import { createSpendAlert } from "./alerts.js";
-import { type Asker, withAsked, zoneOf } from "./asked-at.js";
+import { type Asker, askedOn, withAsked } from "./asked-at.js";
 
 /** Everything the worker needs to run turns, apart from the database pool. */
 export interface WorkerSettings {
@@ -374,7 +374,7 @@ export function composeWorker(
           maxQuestionChars: settings.slack.maxQuestionChars,
           retry,
           threadStart: routineThreadStart(routineStore),
-          timeZoneOf: zoneOf(askerOf),
+          askedOn: askedOn(askerOf),
         }),
       ),
       askerOf,

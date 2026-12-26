@@ -82,11 +82,11 @@ async function others(
   return named.join("");
 }
 
-/** The asker's time zone, or UTC when it isn't known or valid, or the lookup fails. */
-export function zoneOf(askerOf: (job: TurnJob) => Promise<Asker>) {
-  return async (job: TurnJob): Promise<string> => {
+/** `askedAt`, and the asker's time zone: UTC when it isn't known or valid, or the lookup fails. */
+export function askedOn(askerOf: (job: TurnJob) => Promise<Asker>) {
+  return async (job: TurnJob): Promise<{ at: Date; timeZone: string }> => {
     const { timeZone = "UTC" } = await askerOf(job).catch((): Asker => ({}));
-    return isTimeZone(timeZone) ? timeZone : "UTC";
+    return { at: askedAt(job), timeZone: isTimeZone(timeZone) ? timeZone : "UTC" };
   };
 }
 
