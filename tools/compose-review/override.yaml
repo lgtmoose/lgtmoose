@@ -1,0 +1,29 @@
+# What the compose review job (run.sh) changes in deploy/compose/compose.yaml. Nothing else: the
+# networks, the egress proxy, the mounts and the limits stay as shipped.
+services:
+  runner:
+    environment:
+      # The sandbox image with the stand-in model command on top (sandbox.Dockerfile).
+      LGTMOOSE_SANDBOX_IMAGE: lgtmoose-sandbox:stand-in
+      # The stand-in GitHub's certificate, for Node and for git.
+      NODE_EXTRA_CA_CERTS: /standin/tls.crt
+      GIT_SSL_CAINFO: /standin/tls.crt
+    volumes:
+      - ${STANDIN_TLS:?set by run.sh}/tls.crt:/standin/tls.crt:ro
+
+  # The stand-in GitHub, under GitHub's names on the runner's outbound network. It needs node and
+  # git, which the control image has.
+  github:
+    image: lgtmoose-control:local
+    entrypoint: ["node", "/standin/github.mjs"]
+    volumes:
+      - ../../tools/compose-review/github.mjs:/standin/github.mjs:ro
+      - ${STANDIN_TLS:?set by run.sh}/tls.crt:/standin/tls.crt:ro
+      - ${STANDIN_TLS:?set by run.sh}/tls.key:/standin/tls.key:ro
+    tmpfs:
+      - /work:mode=1777
+    ports:
+      - 127.0.0.1:8080:8080
+    networks:
+      egress:
+        aliases: [github.com, api.github.com]

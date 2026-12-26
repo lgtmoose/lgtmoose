@@ -1,0 +1,43 @@
+name: Compose review
+
+# One review on the docker compose deployment (NIC-2549): builds the real images, starts
+# deploy/compose/compose.yaml as docs/compose.md says and sends it a pull request, with stand-ins
+# for GitHub and the model command (tools/compose-review). It needs no secret and calls no model.
+#
+# Pull requests run it only when they change something listed here. It has a workflow of its own
+# for that, as the security scans do, so CI's required `test` check doesn't wait for it. Every push
+# to main runs it, which covers the packages the images are built from.
+on:
+  pull_request:
+    paths:
+      - deploy/compose/**
+      - apps/control/Dockerfile
+      - infra/sandbox/**
+      - .dockerignore
+      - infra/task-entrypoint.sh
+      - apps/control/src/local/**
+      - apps/egress-proxy/**
+      - apps/gateway/**
+      - apps/sandbox/**
+      - tools/compose-review/**
+      - .github/workflows/compose-review.yml
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compose-review-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compose-review:
+    name: compose review
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: tools/compose-review/run.sh
