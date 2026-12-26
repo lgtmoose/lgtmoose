@@ -57,7 +57,7 @@ export function answerFor(result: DecisionResult): ClickAnswer {
     case "already-decided": {
       // `decide` returns `already-decided` only for an action that isn't `pending`.
       const state = result.action.state;
-      return replace(result.action, state === "pending" ? "approved" : state);
+      return replace(result.action, state === "pending" ? "approved" : state, result.failure);
     }
     case "expired":
       return replace(result.action, "expired");

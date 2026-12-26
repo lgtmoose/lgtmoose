@@ -78,7 +78,7 @@ describe("createActionResultSender (NIC-1899)", () => {
       { state: "failed", failure: "no-write-token" },
     );
     expect(calls[1]?.body).toMatchObject({
-      text: "A change you asked for (`linear__save_issue`): Approved, but it failed when it ran.",
+      text: "A change you asked for (`linear__save_issue`): Approved, but it failed when it ran. Its source has no write access set up, so nothing was sent.",
     });
     expect(JSON.stringify(calls[1]?.body)).toContain("Its source has no write access set up");
   });

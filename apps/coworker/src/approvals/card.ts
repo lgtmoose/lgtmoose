@@ -108,7 +108,8 @@ const FAILURE_TEXT: Record<ActionFailure, string> = {
 
 /**
  * The card once it has an outcome: the same summary, no buttons, and what became of it. A failed
- * run's card also says why (`failure`), in fixed wording.
+ * run's card also says why (`failure`), in fixed wording. So does the message's own text, the only
+ * part a turn asked under the card reads: a run that failed may still have made the change (NIC-2506).
  */
 export function decidedCard(
   action: PendingAction,
@@ -118,7 +119,7 @@ export function decidedCard(
   const said = OUTCOME_TEXT[outcome];
   const why = outcome === "failed" && failure !== undefined ? ` ${FAILURE_TEXT[failure]}` : "";
   return {
-    text: `${changeName(action)}: ${said}`,
+    text: `${changeName(action)}: ${said}${why}`,
     blocks: [
       ...summaryBlocks(action),
       { type: "context", elements: [{ type: "plain_text", text: `${said}${why}` }] },
