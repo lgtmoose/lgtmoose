@@ -21,7 +21,8 @@ import { addUsage } from "../usage.js";
 import { runProcess, type ProcessResult } from "../process.js";
 import { redact, valueContainsSecret } from "../redact.js";
 import { transcriptKey, type TranscriptStore } from "../transcript.js";
-import { authJsonSecrets, codexAuth } from "./auth.js";
+import { codexAuth } from "./auth.js";
+import { RefreshedAuth } from "./refresh.js";
 import { dropOptionalNulls, strictSchema } from "./schema.js";
 import { classifyFailure, classifyReportedFailure } from "../limits.js";
 import { parseCodexEvents, type CodexRun } from "./stream.js";
@@ -39,8 +40,10 @@ export interface CodexHarnessOptions {
    */
   models?: Partial<Record<ModelTier, string>>;
   /**
-   * Called after a run with a ChatGPT sign-in when Codex refreshed its tokens, with the new
-   * `auth.json`, so the credential broker can store it. Not called when nothing changed.
+   * Called with the new `auth.json` when Codex refreshed a ChatGPT sign-in's tokens, so the
+   * credential broker can store it: during the run, soon after Codex wrote it, or at the run's
+   * end. Called again for a later refresh or after a failure, one call at a time. Not called when
+   * nothing changed.
    */
   onAuthRefreshed?: (authJson: string) => Promise<void> | void;
   /** Time between SIGTERM and SIGKILL on timeout. Defaults to 5 seconds. */
@@ -209,7 +212,12 @@ export class CodexHarness implements Harness {
     const authPath = join(codexHome, "auth.json");
     const keys: string[] = [];
     const secrets = [...auth.secrets];
-    let currentAuth = auth.authJson;
+    const refreshed =
+      auth.authJson === undefined
+        ? undefined
+        : new RefreshedAuth(authPath, auth.authJson, secrets, async (json) => {
+            await this.options.onAuthRefreshed?.(json);
+          });
     const execute = async (): Promise<HarnessResult<T>> => {
       const schema = schemaFor(options.schema);
       const schemaPath = join(home, "schema.json");
@@ -231,6 +239,7 @@ export class CodexHarness implements Harness {
         },
         () => removeHome(home),
       );
+      refreshed?.start();
       const env: Record<string, string> = {
         PATH: source.PATH ?? "/usr/local/bin:/usr/bin:/bin",
         ...networkEnv(source),
@@ -240,17 +249,6 @@ export class CodexHarness implements Harness {
       // From here, so setting up the run's home doesn't count against the time limit; setup has
       // its own (`withinSetupLimit`).
       const deadline = Date.now() + options.timeoutMs;
-
-      /** Picks up tokens Codex refreshed, so they're redacted and checked for too. */
-      const readAuth = async (): Promise<void> => {
-        if (auth.authJson === undefined) return;
-        const text = await readFile(authPath, "utf8").catch(() => undefined);
-        if (text === undefined || text === currentAuth) return;
-        currentAuth = text;
-        for (const secret of authJsonSecrets(text)) {
-          if (!secrets.includes(secret)) secrets.push(secret);
-        }
-      };
 
       let threadId: string | undefined;
       const attempt = async (n: number, prompt: string): Promise<Attempt<T>> => {
@@ -288,7 +286,7 @@ export class CodexHarness implements Harness {
             return stopReason === undefined ? undefined : "kill";
           },
         });
-        await readAuth();
+        await refreshed?.read();
         const key = transcriptKey(runId, n);
         await saveAttemptTranscript(this.options.transcripts, key, proc, n, secrets, keys);
         const run = parseCodexEvents(proc.stdout);
@@ -351,38 +349,23 @@ export class CodexHarness implements Harness {
       // The run's own failure is what's thrown, but a refreshed token that couldn't be handed
       // back is recorded on it: a rotated refresh token may be lost.
       try {
-        await this.finish(home, auth.authJson, currentAuth);
+        await this.finish(home, refreshed);
       } catch (handBackError) {
         throw withHandBackError(error, handBackError);
       }
       throw error;
     }
-    await this.finish(home, auth.authJson, currentAuth);
+    await this.finish(home, refreshed);
     return result;
   }
 
   /** Hands a refreshed `auth.json` back, then removes the run's home whatever happens. */
-  private async finish(
-    home: string,
-    original: string | undefined,
-    current: string | undefined,
-  ): Promise<void> {
+  private async finish(home: string, refreshed: RefreshedAuth | undefined): Promise<void> {
     try {
-      await this.handBackAuth(original, current);
+      await refreshed?.finish();
     } finally {
       await removeHome(home);
     }
-  }
-
-  /** Gives the broker a refreshed `auth.json`. Its contents are never logged. */
-  private async handBackAuth(original: string | undefined, current: string | undefined) {
-    if (original === undefined || current === undefined || current === original) return;
-    try {
-      JSON.parse(current);
-    } catch {
-      return; // Half-written by a killed run: keep the old one.
-    }
-    await this.options.onAuthRefreshed?.(current);
   }
 }
 

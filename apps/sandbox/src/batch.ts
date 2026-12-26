@@ -141,6 +141,9 @@ function thinkingCap(
   return cap === undefined ? {} : { thinkingTokens: cap };
 }
 
+/** How long one hand-back of a refreshed credential may take: the end of the run waits for it. */
+const CREDENTIAL_PUT_MS = 30_000;
+
 /** The URL's path only: the query string is the signature. */
 function where(url: string): string {
   try {
@@ -156,11 +159,17 @@ async function get(deps: SandboxDeps, url: string): Promise<Response> {
   return response;
 }
 
-async function put(deps: SandboxDeps, url: string, body: string): Promise<void> {
+async function put(
+  deps: SandboxDeps,
+  url: string,
+  body: string,
+  signal?: AbortSignal,
+): Promise<void> {
   const response = await deps.fetch(url, {
     method: "PUT",
     body,
     headers: { "content-type": "application/json" },
+    ...(signal === undefined ? {} : { signal }),
   });
   if (!response.ok) throw new Error(`PUT ${where(url)} failed with HTTP ${response.status}.`);
 }
@@ -276,7 +285,7 @@ export async function runSandboxBatch(deps: SandboxDeps, batchUrls: string): Pro
       deps.log("the credential was refreshed, but there's nowhere to hand it back");
       return;
     }
-    await put(deps, urls.credential, credential);
+    await put(deps, urls.credential, credential, AbortSignal.timeout(CREDENTIAL_PUT_MS));
     deps.log("handed the refreshed credential back");
   };
   const tuning = tuningOf(deps, input);
