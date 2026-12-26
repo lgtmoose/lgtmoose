@@ -637,33 +637,36 @@ function decodeSegment(segment: string): string {
   return decoded.replaceAll("~1", "/").replaceAll("~0", "~");
 }
 
-/** Keywords that can declare more of the arguments' names than `properties` does. */
-const COMPOSING_KEYWORDS = [
-  "$ref",
-  "allOf",
-  "anyOf",
-  "oneOf",
-  "if",
-  "then",
-  "else",
-  "dependentSchemas",
-  "dependencies",
-];
+/** The root keywords of a schema whose `properties` and `required` give every name a tool takes. */
+const PLAIN_KEYWORDS = new Set([
+  "$schema",
+  "$id",
+  "$comment",
+  "$defs",
+  "definitions",
+  "type",
+  "title",
+  "description",
+  "default",
+  "examples",
+  "properties",
+  "required",
+  "additionalProperties",
+]);
 
 /**
- * The argument names a tool takes, or undefined when its schema names none or allows others
- * (NIC-2505). A schema that is put together from parts gives every name declared anywhere in it, so
- * a name that belongs elsewhere may pass, but none that the tool takes is left out.
+ * The argument names a tool takes (NIC-2505), or undefined when its schema allows others, names
+ * none, or has a root keyword that could do either, such as `anyOf` or `patternProperties`.
  */
 function namesTaken(schema: Readonly<Record<string, unknown>>): ReadonlySet<string> | undefined {
-  const { properties, additionalProperties, patternProperties } = schema;
-  const allowsOthers =
-    patternProperties !== undefined ||
-    (additionalProperties !== undefined && additionalProperties !== false);
-  if (allowsOthers || !isObject(properties)) return undefined;
-  return COMPOSING_KEYWORDS.some((keyword) => schema[keyword] !== undefined)
-    ? declaredNames(schema)
-    : new Set(Object.keys(properties));
+  const { properties, required, additionalProperties } = schema;
+  if (!isObject(properties)) return undefined;
+  if (additionalProperties !== undefined && additionalProperties !== false) return undefined;
+  if (!Object.keys(schema).every((keyword) => PLAIN_KEYWORDS.has(keyword))) return undefined;
+  const needed = Array.isArray(required)
+    ? required.filter((name): name is string => typeof name === "string")
+    : [];
+  return new Set([...Object.keys(properties), ...needed]);
 }
 
 /** Every property name declared anywhere in the schema. */
