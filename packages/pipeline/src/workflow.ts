@@ -333,6 +333,8 @@ export const batchInputSchema = z
      * as `shallow` and falls back (`BatchJob.mustRead`). Absent: no check.
      */
     mustRead: z.array(z.string().min(1).max(4096)).max(1000).optional(),
+    /** As `mustRead`, for deleted files it must search for instead (`BatchJob.mustSearch`). */
+    mustSearch: z.array(z.string().min(1).max(4096)).max(1000).optional(),
     /**
      * Plan batches only: the sign-in variables' names the planner was given (NIC-1874), never
      * their values. Its screening drops a scenario that fills from any other name. Absent: none.

@@ -62,6 +62,7 @@ import {
   TOTAL,
   useRepository,
   WALKTHROUGH_OFF,
+  work,
 } from "./testing/workflow-harness.js";
 
 useRepository();
@@ -81,6 +82,18 @@ describe("prepare", () => {
     expect(input.prompt).toContain("src/total.ts");
     expect(h.runs.runs.get(RUN_ID)).toMatchObject({ filesTotal: 1, executionArn: EXECUTION });
     expect(h.files.has(keys.checkout)).toBe(true);
+  });
+
+  it("tells the batch's sandbox which deleted generated files to search for (NIC-2142)", async () => {
+    const lib = "src/api.generated.ts";
+    setBaseSha(await commit({ "src/total.ts": TOTAL, [lib]: "export const a = 1;\n" }, "base"));
+    await git(work, "rm", "--quiet", lib);
+    setHeadSha(await commit({}, "delete the generated file"));
+    const h = harness();
+    await prepare(h.deps, JOB, EXECUTION, SETTINGS);
+    const input = JSON.parse(h.objects.get(runKeys(RUN_ID).batchInput(0)) ?? "") as object;
+    expect(input).toMatchObject({ mustSearch: [lib] });
+    expect(input).not.toHaveProperty("mustRead");
   });
 
   it("seals the checkout so git in the sandbox never fetches", async () => {

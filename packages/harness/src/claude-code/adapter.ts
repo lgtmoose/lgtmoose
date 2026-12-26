@@ -125,7 +125,8 @@ export class ClaudeCodeHarness implements Harness {
       const deadline = Date.now() + options.timeoutMs;
       // Any attempt's tool calls count: the shared-context turn's, the repair's and the read
       // retry's (`withReadRetry`).
-      const mustTouch = options.mustTouch ?? [];
+      const deleted = options.mustSearch !== undefined;
+      const mustTouch = options.mustSearch ?? options.mustTouch ?? [];
       let touched = mustTouch.length === 0;
 
       const call = async (
@@ -172,7 +173,7 @@ export class ClaudeCodeHarness implements Harness {
           secrets,
           keys,
         );
-        touched ||= touchesAny(proc.stdout, mustTouch);
+        touched ||= touchesAny(proc.stdout, mustTouch, deleted);
         const result = findResult(proc.stdout);
         failIfUnusable(proc, result, {
           secrets,
@@ -211,6 +212,7 @@ export class ClaudeCodeHarness implements Harness {
       const answered = await withRepair(attempt, task, secrets, keys);
       return await withReadRetry(answered, {
         mustTouch,
+        deleted,
         touched: () => touched,
         retry: (prompt) => attempt(last + 1, prompt + schema.promptSuffix),
         secrets,

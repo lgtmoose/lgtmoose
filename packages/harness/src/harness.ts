@@ -56,6 +56,11 @@ export interface HarnessRunOptions<T> {
    * empty: no check.
    */
   mustTouch?: readonly string[];
+  /**
+   * In place of `mustTouch` when there is nothing to open: deleted files, one of which a Grep,
+   * Glob or Bash call must name (`searchNames`). The same retry and `shallow` failure follow.
+   */
+  mustSearch?: readonly string[];
 }
 
 /**

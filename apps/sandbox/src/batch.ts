@@ -576,6 +576,7 @@ export async function runSandboxBatch(deps: SandboxDeps, batchUrls: string): Pro
       ...(input.mustRead === undefined
         ? {}
         : { mustRead: input.mustRead.filter((path) => !dropped.includes(path)) }),
+      ...(input.mustSearch === undefined ? {} : { mustSearch: input.mustSearch }),
     },
     {
       cwd: checkout,

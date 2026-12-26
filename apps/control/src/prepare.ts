@@ -2938,6 +2938,7 @@ async function prepareRun(
         ...batchModel(settings),
         timeoutMs: settings.batchTimeoutMs,
         ...(batch.mustRead === undefined ? {} : { mustRead: batch.mustRead }),
+        ...(batch.mustSearch === undefined ? {} : { mustSearch: batch.mustSearch }),
       });
       await deps.store.putText(keys.batchInput(batch.index), JSON.stringify(input));
       batches.push(withPerson(batch.index, "review"));

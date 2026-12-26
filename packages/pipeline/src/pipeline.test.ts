@@ -145,10 +145,12 @@ function deps(setup: Setup = {}): {
   systems: (string | undefined)[];
   shared: (string | undefined)[];
   mustTouch: (readonly string[] | undefined)[];
+  mustSearch: (readonly string[] | undefined)[];
   progress: string[];
 } {
   const prompts: string[] = [];
   const mustTouch: (readonly string[] | undefined)[] = [];
+  const mustSearch: (readonly string[] | undefined)[] = [];
   const systems: (string | undefined)[] = [];
   const shared: (string | undefined)[] = [];
   const progress: string[] = [];
@@ -165,6 +167,7 @@ function deps(setup: Setup = {}): {
       systems.push(options.system);
       shared.push(options.shared);
       mustTouch.push(options.mustTouch);
+      mustSearch.push(options.mustSearch);
       if (setup.fail === "shallow") {
         throw new HarnessError("shallow", "The model answered without touching a changed file.", {
           usage: { inputTokens: 900, outputTokens: 80, costUsd: 0.05 },
@@ -183,6 +186,7 @@ function deps(setup: Setup = {}): {
     systems,
     shared,
     mustTouch,
+    mustSearch,
     progress,
     deps: {
       github,
@@ -4028,19 +4032,43 @@ describe("generated files (NIC-1201)", () => {
     await git(work, "rm", "--quiet", "a-gone.d.ts");
     const others = { "schema.bin": "\0two", "pnpm-lock.yaml": "lockfileVersion: '9.1'\n" };
     headSha = await commit(others, "delete one");
-    // Nothing the reviewer could open: no check, so the review isn't failed for it.
+    // Nothing the reviewer could open: it must search for the deleted file instead (NIC-2142).
     const none = deps();
     expect((await runReview(none.deps, OPTIONS)).complete).toBe(true);
     expect(none.mustTouch).toEqual([undefined]);
+    expect(none.mustSearch).toEqual([["a-gone.d.ts"]]);
+    const unsearched = await runReview(deps({ fail: "shallow" }).deps, OPTIONS);
+    expect(unsearched).toMatchObject({ complete: false, decision: { event: "COMMENT" } });
 
     headSha = await commit({ "types.d.ts": gen("Kept = { key: string }") }, "regenerate");
     const some = deps();
     await runReview(some.deps, OPTIONS);
     expect(some.mustTouch).toEqual([["types.d.ts"]]);
+    expect(some.mustSearch).toEqual([undefined]);
 
     // An answer that opened none of them, after its retry, can't approve the PR.
     const report = await runReview(deps({ fail: "shallow" }).deps, OPTIONS);
     expect(report).toMatchObject({ complete: false, decision: { event: "COMMENT" } });
+  });
+
+  it("asks for no search when a generated file was renamed or a reviewed file changed too (NIC-2142)", async () => {
+    const body = `${TYPES_HEADER}export type Kept = { id: string };\n`;
+    await git(work, "checkout", "--quiet", "main");
+    baseSha = await commit({ "types.d.ts": body, "gone.d.ts": `${body}// gone\n` }, "base");
+    await git(work, "checkout", "--quiet", "-b", "regenerate");
+    await git(work, "mv", "types.d.ts", "api.d.ts");
+    headSha = await commit({}, "rename");
+    const renamed = deps();
+    await runReview(renamed.deps, OPTIONS);
+    expect(renamed.mustTouch).toEqual([["api.d.ts"]]);
+    expect(renamed.mustSearch).toEqual([undefined]);
+
+    await git(work, "rm", "--quiet", "api.d.ts", "gone.d.ts");
+    headSha = await commit({ "src/new.ts": "export const one = 1;\n" }, "delete, and add code");
+    const mixed = deps();
+    await runReview(mixed.deps, OPTIONS);
+    expect(mixed.mustTouch).toEqual([["src/new.ts"]]);
+    expect(mixed.mustSearch).toEqual([undefined]);
   });
 
   it("caps the generated files to open at what a batch's input takes (NIC-1802)", async () => {

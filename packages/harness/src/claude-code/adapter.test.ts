@@ -65,7 +65,11 @@ async function harnessFor(
 
 function run<T>(
   harness: ClaudeCodeHarness,
-  overrides: { schema?: z.ZodType<T>; mustTouch?: readonly string[] } = {},
+  overrides: {
+    schema?: z.ZodType<T>;
+    mustTouch?: readonly string[];
+    mustSearch?: readonly string[];
+  } = {},
 ) {
   return harness.run({
     prompt: "Review the batch.",
@@ -75,6 +79,7 @@ function run<T>(
     timeoutMs: 10_000,
     runId: "run-1",
     ...(overrides.mustTouch === undefined ? {} : { mustTouch: overrides.mustTouch }),
+    ...(overrides.mustSearch === undefined ? {} : { mustSearch: overrides.mustSearch }),
   });
 }
 
@@ -706,6 +711,31 @@ describe("ClaudeCodeHarness shallow-answer guard", () => {
     expect(second?.stdin).toContain('- "src/a.ts"\n- "src/b.ts"\n');
     expect(second?.stdin).toContain("find its callers");
     expect(second?.stdin).toContain("answer again in the same output format");
+  });
+
+  it("fails as shallow when no call searches for a deleted file, and asks once for a search (NIC-2142)", async () => {
+    const readGone = () => ({
+      lines: [toolLine("Read", { file_path: `${cwd}/src/types.gen.ts` }), answer],
+    });
+    const harness = await harnessFor([readmeOnly(), readGone()]);
+    const error = await failure(run(harness, { mustSearch: ["src/types.gen.ts"] }));
+    expect(error.kind).toBe("shallow");
+    expect(error.message).toContain(
+      "without a Grep, Glob or Bash call on any of the batch's 1 changed file.",
+    );
+    const calls = await (fake as FakeClaude).calls();
+    expect(calls).toHaveLength(2);
+    expect(calls[1]?.stdin).toContain('- "src/types.gen.ts"\n');
+    expect(calls[1]?.stdin).not.toContain("with Read");
+  });
+
+  it("passes with no retry when a call searches for a deleted file (NIC-2142)", async () => {
+    const harness = await harnessFor([
+      { lines: [toolLine("Grep", { pattern: "from .*types", path: "web" }), answer] },
+    ]);
+    const result = await run(harness, { mustSearch: ["src/types.gen.ts"] });
+    expect(result.output).toEqual({ findings: [] });
+    expect(await (fake as FakeClaude).calls()).toHaveLength(1);
   });
 
   it("names at most 20 files and counts the rest", async () => {

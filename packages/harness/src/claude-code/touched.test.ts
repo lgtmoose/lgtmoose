@@ -57,6 +57,44 @@ describe("touchesAny", () => {
   });
 });
 
+describe("touchesAny for deleted files (NIC-2142)", () => {
+  const found = (path: string, ...call: [string, Record<string, unknown>]) =>
+    touchesAny(turn(call), [path], true);
+  const grep = (path: string, pattern: string) => found(path, "Grep", { pattern });
+
+  it("counts a Grep, Glob or Bash call that names one by path or base name, but no Read", () => {
+    const path = "src/api/types.d.ts";
+    expect(grep(path, "src/api/types\\.d\\.ts")).toBe(true);
+    expect(grep(path, "from ['\"].*/types['\"]")).toBe(true);
+    expect(found(path, "Glob", { pattern: "**/types*" })).toBe(true);
+    expect(found(path, "Bash", { command: "git grep -n 'api/types'" })).toBe(true);
+    expect(found(path, "Read", { file_path: `/work/checkout/${path}` })).toBe(false);
+    expect(grep("web/client.gen.ts", "\\./client\\.gen")).toBe(true);
+    expect(grep("web/.rc.gen.js", "total")).toBe(false);
+  });
+
+  it("doesn't count a call that names none", () => {
+    expect(grep("src/api/types.d.ts", "total")).toBe(false);
+    expect(found("src/api/types.d.ts", "Glob", { pattern: "**/*.ts" })).toBe(false);
+    expect(found("src/api/types.d.ts", "Grep", { pattern: "x", path: "src/api" })).toBe(false);
+    expect(touchesAny(turn(["Bash", { command: "git diff HEAD~1" }]), [], true)).toBe(false);
+  });
+
+  it("counts the folder a file is imported by", () => {
+    expect(grep("web/client/index.ts", "from ['\"].*/client['\"]")).toBe(true);
+    expect(grep("packages/api-types/src/generated.d.ts", "@acme/api-types")).toBe(true);
+    expect(grep("packages/api-types/src/index.ts", "packages/web/src")).toBe(false);
+    expect(grep("web/__generated__/models/User.ts", "__generated__")).toBe(true);
+    expect(grep("src/generated/models/User.ts", "@/generated")).toBe(true);
+    expect(grep("proto/billing/invoice.pb.go", 'acme/proto/billing"')).toBe(true);
+  });
+
+  it("doesn't let a one-letter name match any call", () => {
+    expect(grep("web/a.gen.ts", "total")).toBe(false);
+    expect(grep("web/a.gen.ts", "from ['\"]./a['\"]")).toBe(true);
+  });
+});
+
 describe("shallowError", () => {
   it("is a shallow HarnessError naming how many files there were", () => {
     const error = shallowError(1, ["transcripts/r/1.jsonl"]);

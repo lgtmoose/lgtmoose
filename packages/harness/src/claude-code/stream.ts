@@ -314,6 +314,8 @@ export async function withRepair<T>(
 export interface ReadRetry<T> {
   /** The batch's changed files the run must touch (`HarnessRunOptions.mustTouch`). */
   mustTouch: readonly string[];
+  /** Those files are deleted, so a touch is a search (`HarnessRunOptions.mustSearch`). */
+  deleted: boolean;
   /** Whether any turn so far, the retry's included once it ran, touched one of them. */
   touched: () => boolean;
   /** Runs one more turn that resumes the session with this prompt. */
@@ -338,20 +340,21 @@ export async function withReadRetry<T>(
   answered: HarnessResult<T>,
   options: ReadRetry<T>,
 ): Promise<HarnessResult<T>> {
-  const { mustTouch, touched, secrets, keys } = options;
+  const { mustTouch, deleted, touched, secrets, keys } = options;
+  const did = deleted ? "searched for a deleted file" : "read a changed file";
   if (touched()) return answered;
   // A touch that ended without a usable answer: still `shallow`, saying what went wrong.
   const failedRetry = (why: string, usage: HarnessUsage | undefined) =>
     touched()
       ? new HarnessError(
           "shallow",
-          truncate(redact(`The model read a changed file on the read retry, but ${why}`, secrets)),
+          truncate(redact(`The model ${did} on the read retry, but ${why}`, secrets)),
           { transcriptKeys: keys, ...(usage === undefined ? {} : { usage }) },
         )
-      : shallowError(mustTouch.length, keys, usage);
+      : shallowError(mustTouch.length, keys, usage, deleted);
   let retried: ClaudeAttempt<T>;
   try {
-    retried = await options.retry(readRetryPrompt(mustTouch));
+    retried = await options.retry(readRetryPrompt(mustTouch, deleted));
   } catch (error) {
     if (error instanceof HarnessError && isCooldownReason(error.kind)) throw error;
     const detail = error instanceof Error ? error.message : String(error);
@@ -359,7 +362,7 @@ export async function withReadRetry<T>(
   }
   const usage = resumedUsage(answered.usage ?? {}, retried.usage);
   const reported = Object.keys(usage).length === 0 ? undefined : usage;
-  if (!touched()) throw shallowError(mustTouch.length, keys, reported);
+  if (!touched()) throw shallowError(mustTouch.length, keys, reported, deleted);
   if (retried.kind === "invalid") {
     throw failedRetry(`its answer was invalid: ${retried.problems}`, reported);
   }

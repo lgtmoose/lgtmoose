@@ -816,6 +816,8 @@ export interface BatchJob {
    * (`mustReadOf`, or `generatedMustRead` for the batch with no files). Undefined: no check.
    */
   mustRead?: string[];
+  /** In place of `mustRead`: deleted files, one of which it must search for (`generatedMustSearch`). */
+  mustSearch?: string[];
   skipped?: true;
   done?: true;
 }
@@ -1401,11 +1403,19 @@ const MAX_MUST_READ = 1000;
 /**
  * The files the reviewer of `generatedUsesBatch` must touch one of (NIC-1802): the changed
  * generated files with text at head. That shows it opened what the PR changed, not that it looked
- * for the code using it. Empty, so no check, when all are deleted or binary: none can be opened.
+ * for the code using it. Empty when none can be opened: see `generatedMustSearch`.
  */
 function generatedMustRead(plan: Plan): string[] {
   return plan.skipped
     .filter((entry) => entry.reason === "generated" && hasTextAtHead(entry.file))
+    .slice(0, MAX_MUST_READ)
+    .map((entry) => entry.file.path);
+}
+
+/** The deleted generated files, one to search for when `generatedMustRead` is empty (NIC-2142). */
+function generatedMustSearch(plan: Plan): string[] {
+  return plan.skipped
+    .filter((entry) => entry.reason === "generated" && entry.file.status === "deleted")
     .slice(0, MAX_MUST_READ)
     .map((entry) => entry.file.path);
 }
@@ -1786,11 +1796,13 @@ export async function prepareReview(
     reviewerSystem = system;
     reviewerShared = shared;
     const mustRead = generatedMustRead(plan);
+    const mustSearch = mustRead.length === 0 ? generatedMustSearch(plan) : [];
     jobs.push({
       index: 0,
       files: [],
       prompt,
       ...(mustRead.length === 0 ? {} : { mustRead }),
+      ...(mustSearch.length === 0 ? {} : { mustSearch }),
     });
     deps.progress(
       `Only skipped files changed: one batch checks the code that uses ${count(generated.length, "generated file")}.`,
@@ -2063,6 +2075,7 @@ export async function runBatch(
       runId: options.runId,
       ...(options.thinkingTokens === undefined ? {} : { thinkingTokens: options.thinkingTokens }),
       ...(job.mustRead === undefined ? {} : { mustTouch: job.mustRead }),
+      ...(job.mustSearch === undefined ? {} : { mustSearch: job.mustSearch }),
     });
     const notes = clipBatchNotes(result.output.notes ?? []);
     return {
