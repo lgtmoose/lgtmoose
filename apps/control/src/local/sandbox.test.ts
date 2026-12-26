@@ -108,6 +108,7 @@ function fakeDocker(
       async wait() {
         return 0;
       },
+      async kill() {},
       async logs() {
         return "";
       },

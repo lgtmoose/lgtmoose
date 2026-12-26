@@ -82,6 +82,7 @@ async function runBatch(person: boolean): Promise<unknown> {
       putArchive: async () => undefined,
       start: async () => undefined,
       wait: async () => 0,
+      kill: async () => undefined,
       logs: async () => "",
       getArchive: async () =>
         writeTar([

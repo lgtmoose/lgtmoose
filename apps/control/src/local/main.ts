@@ -77,7 +77,7 @@ import { ticketSourceFor } from "../tickets.js";
 import { BATCH_TIMEOUT_MS } from "./batch-timeout.js";
 import { Docker, socketTransport } from "./docker.js";
 import { DEAD_QUEUE, JOBS_QUEUE, createRunner } from "./runner.js";
-import { cleanUpStopped, dockerBatchRunner, killSandboxes } from "./sandbox.js";
+import { cleanUpStopped, dockerBatchRunner, killSandboxes, STOPPED_HOLD_MS } from "./sandbox.js";
 import { fileCredentialSecrets, readSecretFile } from "./secrets.js";
 import { consumeConversations, every, queueSender, sweep } from "./services.js";
 import { checkEgressHosts, readLocalSettings } from "./settings.js";
@@ -279,6 +279,7 @@ async function main(): Promise<void> {
     stopping: stopping.signal,
     sleep: waitUnlessStopping,
     log,
+    holdsSlots: (arn) => executions.holdsSlots(arn, STOPPED_HOLD_MS),
     broker: {
       ...(personal === undefined
         ? {}

@@ -250,6 +250,12 @@ LOCKED`, so each goes to one runner, and a PR's jobs are still handled one at a 
   fails their runs and closes their checks. A review that's already being posted may finish. This
   takes at most 9 seconds, within the 10 Docker allows. What isn't done by then, the next start or
   another runner's next minute ends, without waiting for the heartbeat threshold.
+- **A review that's stopped.** When a newer push, a closed pull request or the like stops a review,
+  its runner ends the sandboxes it has running, usually within about 5 seconds, and then closes its
+  check. If a batch of it was waiting for a credential slot, that can take two minutes more. The next review waits for those sandboxes' credential slots until then, so it starts on a
+  ChatGPT sign-in the stopped one refreshed. If that runner has died or hangs, it waits four minutes
+  after the stop at most. While runners of an older version run beside this one, they still take
+  such a slot at once, and don't end their own sandboxes.
 - **A review that breaks off.** When an error in a live runner ends a review early, such as a
   database error between two batches that is still there after two retries (about 30 seconds), that
   runner fails the run, closes its check and settles its batches the same way.
