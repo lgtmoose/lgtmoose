@@ -986,6 +986,7 @@ describe("the push wait in Cloud mode (NIC-2493)", () => {
 describe("an organization named with a token (NIC-2496)", () => {
   const ACME = { tenantId: "a1111111-1111-4111-8111-111111111111", login: "Acme" };
   const BETA = { tenantId: "b2222222-2222-4222-8222-222222222222", login: "beta" };
+  const ACCOUNTS: Record<string, number> = { acme: 5001, beta: 5002, gamma: 5003 };
   const KEY = "/api/settings/maxExplanations";
   /** Olga owns acme and gamma, which isn't a tenant; Mo is a member of both; Kim of neither. */
   let lookups: string[];
@@ -997,17 +998,20 @@ describe("an organization named with a token (NIC-2496)", () => {
     multiTenant: true,
     github: {
       ...github,
-      orgRole: async (token: string, org: string) => {
+      accountRole: async (token: string, org: string) => {
         lookups.push(org);
         const theirs = ["acme", "gamma"].includes(org.toLowerCase());
-        return theirs ? (people[token]?.role ?? "none") : "none";
+        const role = theirs ? (people[token]?.role ?? "none") : "none";
+        return role === "none" ? { role } : { role, accountId: ACCOUNTS[org] ?? 0 };
       },
+      tokenAccount: async (token: string) => ({ login: await github.login(token), accountId: 1 }),
     } as DashboardGitHub,
     multiTenantAuth: {
       listActiveTenants: async () =>
         [ACME, BETA].map((tenant, i) => ({
           ...tenant,
           githubInstallationId: 71 + i,
+          githubAccountId: ACCOUNTS[tenant.login.toLowerCase()] ?? null,
           status: "active",
         })),
     },
@@ -1115,8 +1119,8 @@ describe("an organization named with a token (NIC-2496)", () => {
     const refusing = {
       ...cloud,
       github: {
-        ...github,
-        orgRole: async () => {
+        ...cloud.github,
+        accountRole: async () => {
           throw new DashboardGitHubError("reading an org membership", 403);
         },
       } as unknown as DashboardGitHub,

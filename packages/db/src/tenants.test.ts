@@ -93,6 +93,21 @@ describe("tenant lifecycle and repository sync store (NIC-1548)", () => {
     ]);
   });
 
+  it("never replaces a stored account ID with none, and sets a missing one (NIC-2499)", async () => {
+    const event = { githubInstallationId: 7091, login: "acme-id", accountType: "Organization" };
+    const listed = async () =>
+      (await listActiveInstallationTenants(db)).find((row) => row.githubInstallationId === 7091)
+        ?.githubAccountId;
+    await upsertTenantFromInstallation(db, event);
+    expect(await listed()).toBeNull();
+    // `installation.created` delivered again repairs it.
+    await upsertTenantFromInstallation(db, { ...event, githubAccountId: 8091 });
+    expect(await listed()).toBe(8091);
+    const again = await upsertTenantFromInstallation(db, { ...event, login: "acme-id-new" });
+    expect(again).toMatchObject({ githubAccountId: 8091, login: "acme-id-new" });
+    await db.update(tenants).set({ status: "deleted" }).where(eq(tenants.id, again.id));
+  });
+
   it("supports initialStatus pending and syncs added/removed repositories case-insensitively", async () => {
     const tenant = await upsertTenantFromInstallation(db, {
       githubInstallationId: 7002,

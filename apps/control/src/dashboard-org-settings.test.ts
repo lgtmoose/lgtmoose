@@ -123,6 +123,9 @@ describe("Cloud org settings, Linear ticket creds, member roles, and usage headr
         exchangeCode: async () => ({ token: "gho_test", expiresInSeconds: 3600 }),
         identity: async () => ({ login: "alice", id: 501 }),
         orgRole: async (_t, org) => (org === "acme" ? "admin" : "none"),
+        accountRole: async (_t, org) =>
+          org === "acme" ? { role: "admin", accountId: 5001 } : { role: "none" },
+        tokenAccount: async () => ({ login: "alice", accountId: 501 }),
         userInstallations: async () => [
           {
             installationId: 8101,
@@ -172,8 +175,20 @@ describe("Cloud org settings, Linear ticket creds, member roles, and usage headr
       }),
       multiTenantAuth: {
         listActiveTenants: async () => [
-          { tenantId: TENANT_A, githubInstallationId: 8101, login: "acme", status: "active" },
-          { tenantId: TENANT_B, githubInstallationId: 8102, login: "beta", status: "trial" },
+          {
+            tenantId: TENANT_A,
+            githubInstallationId: 8101,
+            githubAccountId: 5001,
+            login: "acme",
+            status: "active",
+          },
+          {
+            tenantId: TENANT_B,
+            githubInstallationId: 8102,
+            githubAccountId: 5002,
+            login: "beta",
+            status: "trial",
+          },
         ],
         isTenantActive: async () => true,
         syncMemberLogin: async (member) => {

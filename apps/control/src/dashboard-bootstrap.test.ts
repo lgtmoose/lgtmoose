@@ -40,6 +40,12 @@ const github: DashboardGitHub = {
   // Write on acme/api only; acme/web is read only.
   visibleRepos: async () => ({ repos: ["acme/api", "acme/web"], writeRepos: ["acme/api"] }),
   repoAccess: async () => "none",
+  accountRole: async () => {
+    throw new Error("only a deployment with several tenants asks this");
+  },
+  tokenAccount: async () => {
+    throw new Error("only a deployment with several tenants asks this");
+  },
   membership: async () => "none",
 };
 

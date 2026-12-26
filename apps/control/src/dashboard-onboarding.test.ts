@@ -202,7 +202,13 @@ describe("Cloud onboarding wizard API & OAuth continuity (NIC-1557)", () => {
       }),
       multiTenantAuth: {
         listActiveTenants: async () => [
-          { tenantId: TENANT_A, githubInstallationId: 1001, login: "acme", status: "trial" },
+          {
+            tenantId: TENANT_A,
+            githubInstallationId: 1001,
+            githubAccountId: 5001,
+            login: "acme",
+            status: "trial",
+          },
         ],
         isTenantActive: async (id) => id === TENANT_A,
       },
@@ -413,6 +419,12 @@ describe("Cloud onboarding wizard API & OAuth continuity (NIC-1557)", () => {
         visibleRepos: async () => ({ repos: ["acme/api"], writeRepos: ["acme/api"] }),
         login: async () => "alice",
         repoAccess: async () => "write",
+        accountRole: async () => {
+          throw new Error("only a deployment with several tenants asks this");
+        },
+        tokenAccount: async () => {
+          throw new Error("only a deployment with several tenants asks this");
+        },
         membership: async () => "member",
       },
       oauthClient: async () => ({ clientId: "Iv1.test", clientSecret: "secret" }),

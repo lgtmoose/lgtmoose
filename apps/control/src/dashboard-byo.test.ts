@@ -118,8 +118,20 @@ async function setupEnv() {
     multiTenant: true,
     multiTenantAuth: {
       listActiveTenants: async () => [
-        { tenantId: TENANT_PRO, githubInstallationId: 101, login: "acme-pro", status: "active" },
-        { tenantId: TENANT_BIZ, githubInstallationId: 102, login: "acme-biz", status: "active" },
+        {
+          tenantId: TENANT_PRO,
+          githubInstallationId: 101,
+          githubAccountId: 5001,
+          login: "acme-pro",
+          status: "active",
+        },
+        {
+          tenantId: TENANT_BIZ,
+          githubInstallationId: 102,
+          githubAccountId: 5002,
+          login: "acme-biz",
+          status: "active",
+        },
       ],
       isTenantActive: async () => true,
     },

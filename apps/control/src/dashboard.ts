@@ -17,18 +17,19 @@ import {
   type LearningStore,
 } from "@lgtmoose/learnings";
 import { z } from "zod";
-import { authorizeUrl, type DashboardGitHub } from "./dashboard-github.js";
+import { authorizeUrl, type AccountRole, type DashboardGitHub } from "./dashboard-github.js";
 import { emitOnboardingFunnelEvent } from "./onboarding-telemetry.js";
 import {
   ANSWER_PATH,
   TOKEN_HEADER,
   answerFinding,
   handleTokenRequest,
+  membershipUnreadable,
   PR_FINDINGS_LIMIT,
   PR_RUNS_LIMIT,
   prParams,
   sessionAsker,
-  type Asker,
+  type TokenAsker,
 } from "./dashboard-findings.js";
 import {
   SESSION_COOKIE,
@@ -70,6 +71,7 @@ import {
   effectiveShadow,
   handleSettingsRequest,
   isSettingsRequest,
+  roleOf,
   settingsRefused,
   type SettingsStore,
 } from "./dashboard-settings.js";
@@ -137,6 +139,8 @@ export interface MultiTenantAuth {
     readonly {
       tenantId: string;
       githubInstallationId: number;
+      /** The GitHub account the tenant is; null when none was stored, which nobody matches. */
+      githubAccountId: number | null;
       login: string;
       status: string;
     }[]
@@ -269,6 +273,11 @@ export interface DashboardDeps {
   multiTenant?: boolean;
   /** Tenant UUID scoping this dashboard session/deployment (`DEFAULT_TENANT_ID` when self-hosted). */
   tenantId?: string;
+  /**
+   * The GitHub account ID of a token request's tenant (NIC-2499), null when none is stored: a role
+   * counts only in that account, whatever its login. Left out: no tenant was chosen.
+   */
+  tenantAccountId?: number | null;
   /** Optional downstream extension route handlers mounted after auth and built-in routes. */
   extensions?: readonly DashboardRouteExtension[];
   now(): Date;
@@ -536,15 +545,24 @@ async function resolveMultiTenantLogin(
 
   for (const tenant of activeTenants) {
     if (seenTenants.has(tenant.tenantId)) continue;
-    const lowerLogin = tenant.login.toLowerCase();
     const matchedInstall = byInstallId.get(tenant.githubInstallationId);
     // When userInstallations is supported by GitHub, require an exact githubInstallationId match.
     if (installs !== undefined && matchedInstall === undefined) {
       continue;
     }
-    const ghRole =
-      lowerLogin === user.toLowerCase() ? "admin" : await deps.github.orgRole(token, tenant.login);
-    if (ghRole === "none") continue;
+    if (tenant.githubAccountId === null) {
+      logNoAccountId(deps, tenant.tenantId);
+      continue;
+    }
+    // The account's login now, which a rename changes; the stored one is from the installation.
+    const lowerLogin = (matchedInstall?.login ?? tenant.login).toLowerCase();
+    const { role: ghRole, accountId }: AccountRole =
+      lowerLogin === user.toLowerCase()
+        ? { role: "admin", ...(userId === undefined ? {} : { accountId: userId }) }
+        : await deps.github.accountRole(token, lowerLogin);
+    if (ghRole === "none" || ghRole === "unreadable") continue;
+    // The tenant is the account with its ID, not whichever has its login.
+    if (accountId !== tenant.githubAccountId) continue;
     const githubRole: TenantRole = ghRole === "admin" ? "owner" : "member";
     let role: TenantRole = githubRole;
     if (userId !== undefined && deps.multiTenantAuth?.syncMemberLogin !== undefined) {
@@ -606,15 +624,28 @@ function checkTenantRateLimit(
   };
 }
 
+/** What an owner in `?repo=` may look like to be asked about: old logins break `GITHUB_LOGIN`. */
+const ACCOUNT_NAME = /^[a-z0-9_-]+$/;
+
+/** A tenant with no GitHub account ID is refused to everyone until its installation gives one. */
+function logNoAccountId(deps: DashboardDeps, tenantId: string): void {
+  deps.log("tenant refused: no GitHub account ID is stored for it", { tenantId });
+}
+
 /**
  * The dependencies for a token request's tenant. A settings request may name it by its login,
  * `?org=` (NIC-2496): that only chooses the tenant, and the person's role in it is checked after,
  * as with the tenant header.
+ *
+ * A login, `?org=` or the owner in `?repo=`, chooses the tenant whose stored GitHub account ID is
+ * the one GitHub gives for that login (NIC-2499), never the tenant stored with that login. When
+ * two active tenants have one account ID, it's the newest: GitHub allows one installation of the
+ * App per account, so the older one is gone and its `deleted` event never came.
  */
 async function resolveTokenDeps(
   given: DashboardDeps,
   request: DashboardRequest,
-  asker: Asker,
+  asker: TokenAsker,
 ): Promise<{ ok: true; deps: DashboardDeps } | { ok: false; response: DashboardResponse }> {
   const scopeWithShadow = async (base: DashboardDeps, tenantId?: string): Promise<DashboardDeps> =>
     base.storeFor === undefined
@@ -655,16 +686,31 @@ async function resolveTokenDeps(
     if (!GITHUB_LOGIN.test(org)) {
       return { ok: false, response: json(400, { error: "--org (`org`) isn't a GitHub login" }) };
     }
-    // Before the tenants are read, so a stranger can't tell which organizations are here.
-    if ((await asker.orgRole(org)) === "none") {
-      return { ok: false, response: settingsRefused(request.method) };
-    }
+  }
+  const byHeader = org === undefined && headerTenantId !== undefined && headerTenantId !== "";
+  const named = org ?? (byHeader ? undefined : repoParam?.split("/")[0]);
+  // Before the tenants are read, so a stranger can't tell which organizations are here.
+  const account: AccountRole =
+    named !== undefined && ACCOUNT_NAME.test(named) ? await asker.account(named) : { role: "none" };
+  if (org !== undefined && account.role === "none") {
+    return { ok: false, response: settingsRefused(request.method) };
+  }
+  if (account.role === "unreadable") {
+    const error = membershipUnreadable(settings ? "settings need" : "seeing findings needs");
+    return { ok: false, response: json(403, { error }) };
   }
   const activeTenants = await given.multiTenantAuth.listActiveTenants();
 
-  let targetTenant: (typeof activeTenants)[number] | undefined;
+  const stored = activeTenants.filter((tenant) => tenant.login.toLowerCase() === named);
+  for (const tenant of stored) {
+    if (tenant.githubAccountId === null) logNoAccountId(given, tenant.tenantId);
+  }
+  // Oldest first, so the last is the newest.
+  let targetTenant =
+    account.accountId === undefined
+      ? undefined
+      : activeTenants.findLast((tenant) => tenant.githubAccountId === account.accountId);
   if (org !== undefined) {
-    targetTenant = activeTenants.find((tenant) => tenant.login.toLowerCase() === org);
     if (targetTenant === undefined) {
       const error = `${org} isn't an active organization on this deployment`;
       return { ok: false, response: json(403, { error }) };
@@ -675,11 +721,12 @@ async function resolveTokenDeps(
     ) {
       return { ok: false, response: json(403, { error: "forbidden tenant" }) };
     }
-  } else if (headerTenantId !== undefined && headerTenantId !== "") {
+  } else if (byHeader) {
     targetTenant = activeTenants.find((tenant) => tenant.tenantId === headerTenantId);
     if (targetTenant === undefined) {
       return { ok: false, response: json(403, { error: "forbidden tenant" }) };
     }
+    if (targetTenant.githubAccountId === null) logNoAccountId(given, targetTenant.tenantId);
     if (repoParam !== undefined && repoParam !== "") {
       const repoOwner = repoParam.split("/")[0] ?? "";
       if (repoOwner !== targetTenant.login.toLowerCase()) {
@@ -687,10 +734,13 @@ async function resolveTokenDeps(
       }
     }
   } else if (repoParam !== undefined && repoParam !== "") {
-    const repoOwner = repoParam.split("/")[0] ?? "";
-    targetTenant = activeTenants.find((tenant) => tenant.login.toLowerCase() === repoOwner);
     if (targetTenant === undefined) {
-      return { ok: true, deps: given };
+      if (stored.length === 0) return { ok: true, deps: given };
+      // A tenant's stored login, but not its account: answered as an owner that isn't a tenant is, with
+      // the same questions to GitHub, but never with the deployment's own settings or findings.
+      if (!settings) return { ok: true, deps: { ...given, allowedOrgs: [] } };
+      await roleOf(given, asker);
+      return { ok: false, response: settingsRefused(request.method) };
     }
   } else {
     const error = settings
@@ -709,19 +759,13 @@ async function resolveTokenDeps(
   const limited = checkTenantRateLimit(given, targetTenant.tenantId);
   if (limited !== undefined) return { ok: false, response: limited };
 
-  const scopedBase: DashboardDeps =
-    given.tenantDeps === undefined
-      ? {
-          ...given,
-          tenantId: targetTenant.tenantId,
-          allowedOrgs: [targetTenant.login.toLowerCase()],
-        }
-      : {
-          ...given,
-          ...given.tenantDeps(targetTenant.tenantId),
-          tenantId: targetTenant.tenantId,
-          allowedOrgs: [targetTenant.login.toLowerCase()],
-        };
+  const scopedBase: DashboardDeps = {
+    ...given,
+    ...given.tenantDeps?.(targetTenant.tenantId),
+    tenantId: targetTenant.tenantId,
+    tenantAccountId: targetTenant.githubAccountId,
+    allowedOrgs: [named ?? targetTenant.login.toLowerCase()],
+  };
   return { ok: true, deps: await scopeWithShadow(scopedBase, targetTenant.tenantId) };
 }
 

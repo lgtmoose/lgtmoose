@@ -8,7 +8,12 @@ import { answerRequestSchema, plainLine, type PrState } from "@lgtmoose/core";
 import { DEFAULT_TENANT_ID } from "@lgtmoose/db";
 import { headKeys } from "@lgtmoose/pipeline";
 import { emitOnboardingFunnelEvent } from "./onboarding-telemetry.js";
-import { DashboardGitHubError, type PullHead, type RepoAccess } from "./dashboard-github.js";
+import {
+  DashboardGitHubError,
+  type AccountRole,
+  type PullHead,
+  type RepoAccess,
+} from "./dashboard-github.js";
 import {
   json,
   sha256Hex,
@@ -132,6 +137,15 @@ export interface Asker {
   orgWriteScope?: () => Promise<boolean>;
 }
 
+/** The asker behind a token, which also knows which GitHub account a login is. */
+export interface TokenAsker extends Asker {
+  /**
+   * The person's role in the account named `login`, with the account's ID from the same GitHub
+   * answer (NIC-2499): their own account's, or an organization's.
+   */
+  account(login: string): Promise<AccountRole>;
+}
+
 /** An asker from what GitHub said about the session's person at sign-in. */
 export function sessionAsker(session: {
   login: string;
@@ -214,6 +228,11 @@ function cached(key: string, now: number, slide = false): string | undefined {
   return hit.value;
 }
 
+/** Whether each organization is a tenant of its own here. */
+function hasTenants(deps: DashboardDeps): boolean {
+  return deps.multiTenant === true && deps.multiTenantAuth !== undefined;
+}
+
 function ownerAllowed(deps: DashboardDeps, repo: string): boolean {
   const owner = repo.split("/")[0] ?? "";
   return deps.allowedOrgs.some((org) => org.toLowerCase() === owner);
@@ -249,11 +268,15 @@ function githubFailure(error: unknown): DashboardResponse | undefined {
 }
 
 /** What a token that can't read org membership is told. */
-const MEMBERSHIP_UNREADABLE =
-  "this token can't read your organization membership, which seeing findings needs: a classic token needs the read:org scope (`gh auth token` has it), a fine-grained token the organization's Members permission (read)";
+export const membershipUnreadable = (needing: string) =>
+  `this token can't read your organization membership, which ${needing}: a classic token needs the read:org scope (\`gh auth token\` has it), a fine-grained token the organization's Members permission (read)`;
+const MEMBERSHIP_UNREADABLE = membershipUnreadable("seeing findings needs");
 
 /** The asker behind a token, or a response saying why there isn't one. */
-async function tokenAsker(deps: DashboardDeps, token: string): Promise<Asker | DashboardResponse> {
+async function tokenAsker(
+  deps: DashboardDeps,
+  token: string,
+): Promise<TokenAsker | DashboardResponse> {
   const at = deps.now().getTime();
   // Refused without asking GitHub, and counted nowhere.
   if (!TOKEN_SHAPE.test(token)) return json(401, { error: "bad-token" });
@@ -266,22 +289,30 @@ async function tokenAsker(deps: DashboardDeps, token: string): Promise<Asker | D
   // Keyed by the token's hash: the token itself is never kept.
   const key = sha256Hex(token);
   // A verified login slides: each use keeps it another hour. A refusal doesn't.
-  const known = cached(`login:${key}`, at);
+  // With several tenants the entry is the login and account ID GitHub gave together, as JSON.
+  const byAccount = hasTenants(deps);
+  const loginKey = `${byAccount ? "person" : "login"}:${key}`;
+  const known = cached(loginKey, at);
   if (known === REFUSED) return json(401, { error: "bad-token" });
-  let login = known === undefined ? undefined : cached(`login:${key}`, at, true);
-  if (login === undefined) {
+  let person = known === undefined ? undefined : cached(loginKey, at, true);
+  if (person === undefined) {
     try {
-      login = await deps.github.login(token);
+      person = byAccount
+        ? JSON.stringify(await deps.github.tokenAccount(token))
+        : await deps.github.login(token);
     } catch (error) {
       if (error instanceof DashboardGitHubError && error.status === 401) {
-        remember(`login:${key}`, REFUSED, at, REFUSED_TTL_MS);
+        remember(loginKey, REFUSED, at, REFUSED_TTL_MS);
       }
       const failure = githubFailure(error);
       if (failure !== undefined) return failure;
       throw error;
     }
-    remember(`login:${key}`, login, at, LOGIN_TTL_MS);
+    remember(loginKey, person, at, LOGIN_TTL_MS);
   }
+  const { login, accountId }: { login: string; accountId?: number } = byAccount
+    ? (JSON.parse(person) as { login: string; accountId?: number })
+    : { login: person };
   const self = login.toLowerCase();
   const lookup = async (cacheKey: string, read: () => Promise<string>): Promise<string> => {
     const now = deps.now().getTime();
@@ -291,11 +322,37 @@ async function tokenAsker(deps: DashboardDeps, token: string): Promise<Asker | D
     remember(cacheKey, value, now, ACCESS_TTL_MS);
     return value;
   };
+  const account = async (name: string): Promise<AccountRole> => {
+    const org = name.toLowerCase();
+    if (org === self) return { role: "admin", ...(accountId === undefined ? {} : { accountId }) };
+    // The role and the ID are one entry, so neither is ever used with another answer's.
+    const entry = await lookup(`account:${key}:${org}`, async () =>
+      JSON.stringify(await deps.github.accountRole(token, org)),
+    );
+    return JSON.parse(entry) as AccountRole;
+  };
+  /** The role in `org`; with a tenant, only when `org` is the tenant's own GitHub account. */
+  const tenantRole = async (org: string): Promise<AccountRole> => {
+    const found = await account(org);
+    if (found.role === "none" || found.role === "unreadable") return found;
+    const tenant = deps.tenantAccountId;
+    return tenant === undefined || tenant === found.accountId ? found : { role: "none" };
+  };
   const declineSource = tokenDeclineSource(deps, token);
   const { github } = deps;
   return {
     login,
+    account,
     async orgRole(org) {
+      if (byAccount) {
+        const { role, refusal } = await tenantRole(org);
+        // GitHub's refusal is told as one, as `github.orgRole` does.
+        if (refusal !== undefined) {
+          const details = refusal === "" ? {} : { githubMessage: refusal };
+          throw new DashboardGitHubError("reading an org membership", 403, false, false, details);
+        }
+        return role === "unreadable" ? "none" : role;
+      }
       // A user account in allowedOrgs has one member, who owns it, as at sign-in.
       if (org.toLowerCase() === self) return "admin";
       return (await lookup(`role:${key}:${org.toLowerCase()}`, () =>
@@ -344,7 +401,11 @@ async function tokenAsker(deps: DashboardDeps, token: string): Promise<Asker | D
       // What sign-in asks for: an active member of the allowed org that owns the repository (or
       // the account itself). A public repository shows anyone `pull`, so that alone isn't enough.
       const owner = repo.split("/")[0] ?? "";
-      if (owner !== self) {
+      if (byAccount) {
+        const { role } = await tenantRole(owner);
+        if (role === "unreadable") return "membership-unreadable";
+        if (role === "none") return "none";
+      } else if (owner !== self) {
         const member = await lookup(`member:${key}:${owner}`, () =>
           deps.github.membership(token, owner),
         );
@@ -665,7 +726,7 @@ export async function handleTokenRequest(
   scopeDeps?: (
     deps: DashboardDeps,
     request: DashboardRequest,
-    asker: Asker,
+    asker: TokenAsker,
   ) => Promise<{ ok: true; deps: DashboardDeps } | { ok: false; response: DashboardResponse }>,
 ): Promise<DashboardResponse | undefined> {
   const token = request.headers[TOKEN_HEADER];
