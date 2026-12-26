@@ -1944,6 +1944,22 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     ]);
   });
 
+  // NIC-2509: with one tenant, `ack` refuses `--org`.
+  it.each([
+    ["several tenants", true, "`lgtmoose findings ack <id> fixed --org acme`"],
+    ["one", false, "`lgtmoose findings ack <id> fixed`"],
+  ])("suggests an ack command in the summary that works with %s", async (_name, several, ack) => {
+    const { h } = rechecking();
+    h.deps.multiTenant = several;
+    await run(h, 1, [finding()]);
+    // On code the pull request removed: checked again only once someone marks it fixed.
+    for (const row of h.findings.rows) row.side = "LEFT";
+    await fixElsewhere();
+    const { prepared } = await run(h, 2);
+    expect(h.findings.rows[0]?.blocker).toEqual({ reason: "not_rechecked", detail: "old_side" });
+    expect(h.objects.get(runKeys(prepared.runId).posted)).toContain(ack);
+  });
+
   // NIC-2353: what the recheck said about a finding it kept, in the summary a whole run posts.
   describe("the recheck's own words", () => {
     /** The finding's row in the summary a run posted. */

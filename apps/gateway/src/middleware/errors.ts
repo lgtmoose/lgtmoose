@@ -1,4 +1,5 @@
 import { STATUS_CODES } from "node:http";
+import { printableError } from "@lgtmoose/db/errors";
 import type { ErrorRequestHandler, RequestHandler } from "express";
 
 export const notFound: RequestHandler = (_req, res) => {
@@ -26,12 +27,12 @@ function httpStatus(value: unknown): number {
  */
 export const errorHandler: ErrorRequestHandler = (err: HttpError, _req, res, next) => {
   if (res.headersSent) {
-    next(err);
+    next(printableError(err));
     return;
   }
   const status = httpStatus(err.status ?? err.statusCode);
   if (status >= 500) {
-    console.error(err);
+    console.error(printableError(err));
     res.status(500).json({ error: "Internal server error" });
     return;
   }

@@ -304,7 +304,7 @@ describe("handleConnect", () => {
     expect(refused.status).toBe(400);
     expect(refused.body).toContain("/coworker connect");
     expect(connect.register).not.toHaveBeenCalled();
-    expect((await throughSlack(connect)).back.status).toBe(502);
+    expect((await throughSlack(connect)).back.status).toBe(400);
     expect((await connectOnce()).status).toBe(200);
     expect(connect.register).toHaveBeenCalledTimes(2);
     expect(stored).toHaveLength(1);
@@ -375,8 +375,9 @@ describe("handleConnect", () => {
       }),
     });
     const { back } = await throughSlack(connect);
-    expect(back.status).toBe(502);
+    expect(back.status).toBe(400);
     expect(back.headers.location).toBeUndefined();
+    expect(back.body).toContain("couldn't start a sign-in to");
   });
 
   it("stores the grant for the link's person and source when the source sends the browser back", async () => {

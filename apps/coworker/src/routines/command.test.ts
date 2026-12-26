@@ -304,6 +304,9 @@ describe("routine commands (NIC-1943)", () => {
       nextRunAt: now,
     };
     expect(routineListText([routine], new Map(), 25)).toContain('"ping &lt;!channel&gt; &amp; co"');
+    // A cut never leaves half an emoji (NIC-2518).
+    const long = { ...routine, prompt: `${"a".repeat(79)}🚀 ship it` };
+    expect(routineListText([long], new Map(), 25)).toContain(`"${"a".repeat(79)}…"`);
   });
 
   it("lists a paused routine with its reason and whole prompt, and cuts another's long prompt", () => {

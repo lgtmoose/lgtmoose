@@ -11,6 +11,8 @@ export const METRIC_NAMES = {
   queuedTurns: "QueuedTurns",
   /** Seconds the longest-waiting due turn has been queued, read with `QueuedTurns`. */
   oldestQueuedSeconds: "OldestQueuedSeconds",
+  /** Turns that ended with a failure in place of an answer, one line each (NIC-2513). */
+  failedTurns: "FailedTurns",
   /** The highest share of the monthly cap the month's spend first reached, at a spend alert. */
   spendAlertPercent: "SpendAlertPercent",
 } as const;

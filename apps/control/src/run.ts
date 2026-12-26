@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { withoutQueryParams } from "@lgtmoose/db/errors";
 import { redactSensitive, type RedactionKind } from "@lgtmoose/learnings";
 import {
   bootstrapJobSchema,
@@ -166,7 +167,7 @@ function clip(text: string, max: number): string {
  */
 function nestedCause(error: unknown, text: string): string {
   if (!(error instanceof Error) || !(error.cause instanceof Error)) return "";
-  const message = error.cause.message;
+  const message = withoutQueryParams(error.cause.message);
   if (message.length === 0 || text.includes(message)) return "";
   const scanned = redactSensitive(message);
   const credential = scanned.found.some((kind) => CREDENTIAL_KINDS.has(kind));
@@ -175,7 +176,7 @@ function nestedCause(error: unknown, text: string): string {
 
 /** Message of an error, short, for the task token's cause. A credential in the cause is redacted. */
 export function causeOf(error: unknown): string {
-  const text = error instanceof Error ? error.message : String(error);
+  const text = withoutQueryParams(error instanceof Error ? error.message : String(error));
   const nested = nestedCause(error, text);
   if (nested.length === 0) return clip(text, MAX_CAUSE);
   const head = clip(nested, MAX_NESTED_CAUSE);

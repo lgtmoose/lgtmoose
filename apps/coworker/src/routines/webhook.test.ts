@@ -106,6 +106,33 @@ describe("routine webhooks (NIC-1973)", () => {
     expect(kept).not.toContain(secret);
   });
 
+  it("logs why a signed request was refused, once a minute, with nothing from it (NIC-2517)", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { rows, state, deps, secret } = await turnedOn();
+    // A day of its own: the limit is the process's, and other tests refuse requests too.
+    const at = (seconds: number) => later(86_400_000 + seconds * 1000);
+    const send = async (id: number, seconds: number, request: ReturnType<typeof signed>) => {
+      state.now = at(seconds);
+      expect(await handleRoutineWebhook(id, request, deps)).toEqual({ status: 401, body: "" });
+    };
+    await send(1, 0, { ...signed("old secret", at(0)), signature: "" });
+    expect(warn).not.toHaveBeenCalled();
+    await send(1, 0, signed("old secret", at(0)));
+    await send(1, 59, signed("old secret", at(59)));
+    await send(1, 59, signed(secret, at(-600)));
+    await send(8, 59, signed(secret, at(59)));
+    await send(9, 60, signed(secret, at(60)));
+    rows.get(1)!.sealed = Buffer.from("sealed with another key");
+    await send(1, 60, signed(secret, at(60)));
+    const line = "coworker: refused a request to a routine's webhook";
+    expect(warn.mock.calls).toEqual([
+      [line, { routine: 1, reason: "bad-signature" }],
+      [line, { routine: 1, reason: "stale" }],
+      [line, { routine: 8, reason: "no-webhook" }],
+      [line, { routine: 1, reason: "unreadable-secret" }],
+    ]);
+  });
+
   it("starts at most one run in a window, however many requests arrive", async () => {
     const { state, deps, secret } = await turnedOn();
     for (let second = 0; second < 20; second += 1) {

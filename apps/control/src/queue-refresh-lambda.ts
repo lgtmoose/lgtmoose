@@ -1,5 +1,6 @@
 import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { SFNClient } from "@aws-sdk/client-sfn";
+import { withPrintableErrors } from "@lgtmoose/db/errors";
 import { githubPullReader } from "@lgtmoose/pipeline";
 import {
   GitHubClient,
@@ -76,7 +77,7 @@ const directEventSchema = z.object({
   tenantId: z.string().uuid().optional(),
 });
 
-export async function handler(event: unknown = {}): Promise<RefreshQueueCounts> {
+async function handle(event: unknown = {}): Promise<RefreshQueueCounts> {
   const parts = await refreshParts();
   // Memoize installationTokenProvider per installationId for this invocation so multiple
   // queued/canceled check runs on the same installation reuse one token.
@@ -139,3 +140,5 @@ export async function handler(event: unknown = {}): Promise<RefreshQueueCounts> 
   log("priority queue scheduled refresh complete", { ...counts });
   return counts;
 }
+
+export const handler = withPrintableErrors(handle);

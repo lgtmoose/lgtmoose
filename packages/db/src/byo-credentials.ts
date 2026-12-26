@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import { withoutQueryParams } from "./errors.js";
 import { and, desc, eq } from "drizzle-orm";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 import { readTenantPlan } from "./exports.js";
@@ -56,7 +57,7 @@ export interface PublicByoCredentialView {
 
 /** Redacts plaintext secrets/tokens from BYO error messages before persistence or alerts. */
 export function redactByoError(message: string): string {
-  let out = message;
+  let out = withoutQueryParams(message);
   for (const pattern of SECRET_TOKEN_PATTERNS) {
     out = out.replace(pattern, "[REDACTED]");
   }

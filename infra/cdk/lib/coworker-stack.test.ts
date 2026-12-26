@@ -354,6 +354,9 @@ describe("the coworker stack", () => {
     template.hasOutput("SlackAppManifestUrl", Match.anyValue());
     template.hasOutput("SlackInteractionsUrl", Match.anyValue());
     template.hasOutput("SlackCommandsUrl", Match.anyValue());
+    template.hasOutput("TurnDeadLetterQueueUrl", {
+      Value: { Ref: Match.stringLikeRegexp("^TurnDeadLetterQueue") },
+    });
     template.hasResourceProperties("AWS::Lambda::Function", {
       Timeout: 29,
       VpcConfig: Match.objectLike({ SubnetIds: Match.anyValue() }),
@@ -826,8 +829,9 @@ describe("the coworker stack", () => {
       Statistic: "Minimum",
       EvaluationPeriods: 3,
     });
-    // dead-letter, storage, 6 errors, 5xx, backlog, reply time, turn length, queue wait, spend
-    expect(alarms).toHaveLength(14);
+    // dead-letter, storage, 6 errors, 5xx, backlog, reply time, turn length, queue wait,
+    // failed turns, spend
+    expect(alarms).toHaveLength(15);
   });
 
   it("alarms on the worker's own reply time and turn length metrics (NIC-1669)", () => {
@@ -876,6 +880,24 @@ describe("the coworker stack", () => {
       MetricName: "SpendAlertPercent",
       Threshold: 90,
       ComparisonOperator: "GreaterThanOrEqualToThreshold",
+      EvaluationPeriods: 1,
+      TreatMissingData: "notBreaching",
+    });
+  });
+
+  it("alarms on several failed turns in an hour (NIC-2513)", () => {
+    const template = Template.fromStack(on.coworker!);
+    const workerId = Object.keys(template.findResources("AWS::Lambda::Function")).find((id) =>
+      id.startsWith("TurnWorker"),
+    );
+    template.hasResourceProperties("AWS::CloudWatch::Alarm", {
+      Namespace: "LGTMoose/Coworker",
+      MetricName: "FailedTurns",
+      Statistic: "Sum",
+      Dimensions: [{ Name: "Function", Value: { Ref: workerId } }],
+      Period: 3600,
+      Threshold: 2,
+      ComparisonOperator: "GreaterThanThreshold",
       EvaluationPeriods: 1,
       TreatMissingData: "notBreaching",
     });

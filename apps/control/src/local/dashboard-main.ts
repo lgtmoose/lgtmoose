@@ -4,6 +4,7 @@ import {
   readChainConfig,
   runtimeFileOf,
 } from "@lgtmoose/config";
+import { printUncaughtErrors, withoutQueryParams } from "@lgtmoose/db/errors";
 import { drizzleLearningStore } from "@lgtmoose/learnings";
 import { postgresSettings } from "@lgtmoose/db";
 import { drizzle } from "drizzle-orm/node-postgres";
@@ -177,7 +178,10 @@ async function main(): Promise<void> {
   process.once("SIGINT", () => stop("SIGINT"));
 }
 
+printUncaughtErrors();
 main().catch((error: unknown) => {
-  process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+  process.stderr.write(
+    `${withoutQueryParams(error instanceof Error ? error.message : String(error))}\n`,
+  );
   process.exitCode = 1;
 });

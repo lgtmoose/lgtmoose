@@ -5,6 +5,7 @@ import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { SFNClient } from "@aws-sdk/client-sfn";
 import { STSClient } from "@aws-sdk/client-sts";
 import { isCloudModeEnv } from "@lgtmoose/config";
+import { withPrintableErrors } from "@lgtmoose/db/errors";
 import { runKeys } from "@lgtmoose/pipeline";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { awsByoSecretStore, drizzleByoBrokerDeps, type ByoBrokerDeps } from "./byo-credentials.js";
@@ -162,7 +163,7 @@ async function deps(tenantId?: string): Promise<BrokerDeps> {
  * `skip-person` (no slot came free) and `wait-check` (whether a batch waits for another round).
  * See credentials.ts.
  */
-export async function handler(
+async function handle(
   event: unknown,
 ): Promise<
   | HeldLease
@@ -203,3 +204,5 @@ export async function handler(
     }
   }
 }
+
+export const handler = withPrintableErrors(handle);

@@ -54,6 +54,10 @@ import { settingsForTarget } from "./trigger.js";
  *   is queued as a comment job. Until comment handling arrives (M5) nothing records that time,
  *   so nothing is queued for comments.
  *
+ * Of a repository someone turned off (`turnedOff`, NIC-2511) it only records which PRs are drafts,
+ * skip-labelled or closed, since the dispatcher drops the webhooks that would say so. It queues
+ * nothing there, writes no label and starts no bootstrap.
+ *
  * In shadow mode labels are never written to GitHub, so they aren't checked either.
  */
 
@@ -322,6 +326,8 @@ export interface ReconcileDeps {
   allowedOrgs: readonly string[];
   /** Multi-tenant Cloud mode (`MULTI_TENANT=true`): skips `allowedOrgs` allowlist filtering. */
   multiTenant?: boolean;
+  /** Repositories (lower case) someone turned off: nothing is started there (NIC-2511). */
+  turnedOff?: ReadonlySet<string>;
   /**
    * The deploy config's `autoReviewBots` (NIC-2117): PRs these bots opened are looked after as a
    * person's are. Any other bot's PR gets only `queueReadyDecisions`.
@@ -519,6 +525,7 @@ export async function reconcile(deps: ReconcileDeps): Promise<ReconcileCounts> {
         counts.errors === errorsBefore,
         deps.now?.() ?? new Date(),
         (message, fields) => deps.log(message, fields),
+        deps.turnedOff,
       );
     } catch (error) {
       counts.errors += 1;
@@ -547,6 +554,7 @@ async function reconcileRepo(
     open.map((pull) => pull.number),
   );
   await recordOutOfReview(deps, counts, repo, open, recorded);
+  if (deps.turnedOff?.has(repo.toLowerCase()) === true) return;
   await queueReadyDecisions({ deps, installationId, repo, counts }, open);
   // A draft with no record has had no command.
   const pulls = open.filter(

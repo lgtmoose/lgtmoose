@@ -1,6 +1,11 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { handleDashboardRequest, type DashboardDeps } from "./dashboard.js";
-import { TOKEN_HEADER, clearTokenCache } from "./dashboard-findings.js";
+import {
+  TOKEN_HEADER,
+  answerFinding,
+  clearTokenCache,
+  type AnswerDeps,
+} from "./dashboard-findings.js";
 import { githubDashboard } from "./dashboard-github.js";
 import {
   SIGN_IN_COOKIE,
@@ -167,7 +172,7 @@ const byRepo: Route[] = [
   ["ack", "POST", `/api/findings/${FINDING}/ack`, { repo: "acme/web" }],
 ];
 const byOrg = byRepo
-  .slice(0, 3)
+  .filter(([name]) => name.includes("settings") || name === "ack")
   .map(([name, method, path]): Route => [name, method, path, { org: "acme" }]);
 const HEADER = { [TENANT_HEADER]: FIRST };
 const ways: [string, Route, Record<string, string>][] = [
@@ -389,7 +394,8 @@ describe("a token request's tenant", () => {
   it("is each account's own when two have one login", async () => {
     const second = tenant({ tenantId: SECOND, githubInstallationId: 72, githubAccountId: 9002 });
     tenants = [tenant(), second];
-    for (const route of [...byOrg, ...byRepo.filter(([name]) => name !== "ack")]) {
+    // The finding is the first one's: another test has it.
+    for (const route of [...byOrg, ...byRepo].filter(([name]) => name !== "ack")) {
       for (const [id, own, other] of [
         [5001, FIRST, SECOND],
         [9002, SECOND, FIRST],
@@ -456,6 +462,155 @@ describe("a token request's tenant", () => {
         expect(await ask(route)).toMatchObject({ status: 403, reached: ["list"] });
       }
     }
+  });
+});
+
+describe("the ack commands suggested (NIC-2509)", () => {
+  it("tells the CLI there are several tenants, only where there are", async () => {
+    const list: Route = ["findings", "GET", "/api/findings", PR];
+    expect(JSON.parse((await ask(list)).body)).toMatchObject({ findings: [], multiTenant: true });
+    const one = await ask(list, {}, single);
+    expect(one.status).toBe(200);
+    expect(JSON.parse(one.body)).not.toHaveProperty("multiTenant");
+  });
+
+  it("names the organization when the pull request's author can't decline", async () => {
+    const target = {
+      ...(await storesOf(FIRST).store?.answerTarget(FINDING)),
+      severity: "blocking",
+      prAuthor: "Someone",
+    };
+    const store = { answerTarget: async () => target } as unknown as AnswerDeps["store"];
+    const asker = { login: "someone", access: async () => "write" as const };
+    for (const [multiTenant, command] of [
+      [true, `ack ${FINDING} declined --reason "…" --org acme\``],
+      [false, `ack ${FINDING} declined --reason "…"\``],
+    ] as const) {
+      const refused = await answerFinding(
+        { store, multiTenant, log: () => undefined, now: () => new Date() },
+        asker,
+        FINDING,
+        JSON.stringify({ outcome: "declined", reason: "fine" }),
+      );
+      expect(refused.status).toBe(403);
+      expect((JSON.parse(refused.body) as { error: string }).error).toContain(command);
+    }
+  });
+});
+
+describe("an answer to a finding, by organization (NIC-2498)", () => {
+  const ackOf = (query: Record<string, string>): Route => [
+    "ack",
+    "POST",
+    `/api/findings/${FINDING}/ack`,
+    query,
+  ];
+  const second = () =>
+    tenant({ tenantId: SECOND, githubInstallationId: 72, githubAccountId: 5002, login: "beta" });
+
+  it("answers the finding of the organization it names, and no other's", async () => {
+    tenants = [tenant(), second()];
+    orgs = { acme: { id: 5001 }, beta: { id: 5002 } };
+    // As a member: the role in the organization isn't what lets a person answer.
+    for (const role of ["admin", "member"]) {
+      orgs.acme = { id: 5001, role };
+      expect(await ask(ackOf({ org: "Acme" }))).toMatchObject({
+        status: 200,
+        reached: ["list", FIRST],
+      });
+    }
+    // An owner of both, and still the finding isn't this one's.
+    expect(await ask(ackOf({ org: "beta" }))).toMatchObject({
+      status: 404,
+      body: JSON.stringify({ error: "no such finding" }),
+      reached: ["list"],
+    });
+  });
+
+  it("still needs write access to the finding's repository", async () => {
+    const reading: DashboardDeps = {
+      ...deps,
+      github: { ...github, repoAccess: async () => "read" },
+    };
+    const refused = await ask(ackOf({ org: "acme" }), {}, reading);
+    expect(refused).toMatchObject({ status: 403, reached: ["list"] });
+    expect(refused.body).toContain("needs write access on acme/web");
+  });
+
+  it("refuses someone with no role there before reading the tenants", async () => {
+    orgs = {};
+    const refused = await ask(ackOf({ org: "acme" }));
+    expect(refused).toMatchObject({ status: 403, reached: [] });
+    expect(refused.body).toContain("only a member of the organization may answer its findings");
+    expect(await ask(ackOf({ org: "nobody" }))).toMatchObject({
+      status: 403,
+      body: refused.body,
+      reached: [],
+    });
+  });
+
+  it("refuses a header or repository of another organization, and what isn't a login", async () => {
+    tenants = [tenant(), second()];
+    orgs = { acme: { id: 5001 }, beta: { id: 5002 } };
+    const forbidden = { status: 403, body: JSON.stringify({ error: "forbidden tenant" }) };
+    expect(await ask(ackOf({ org: "acme" }), { [TENANT_HEADER]: SECOND })).toMatchObject(forbidden);
+    expect(await ask(ackOf({ org: "acme", repo: "beta/web" }))).toMatchObject(forbidden);
+    for (const org of ["", "a/b"]) {
+      expect(await ask(ackOf({ org }))).toMatchObject({ status: 400, calls: ["/user"] });
+    }
+  });
+
+  it("asks for the organization when nothing names one", async () => {
+    const refused = await ask(ackOf({}));
+    expect(refused).toMatchObject({ status: 400 });
+    expect(refused.body).toContain("name yours with --org <login>");
+  });
+
+  it("isn't taken on a single-tenant deployment", async () => {
+    const refused = await ask(ackOf({ org: "acme" }), {}, single);
+    expect(refused).toMatchObject({ status: 400, reached: [], calls: ["/user"] });
+    expect(refused.body).toContain("leave out --org");
+  });
+
+  it("is nothing to the other requests, which name a repository", async () => {
+    for (const [name, method, path] of byRepo.slice(3, 6)) {
+      const route: Route = [name, method, path, { ...PR, org: "nobody" }];
+      expect((await ask(route)).status, name).toBe(200);
+      expect((await ask(route, {}, single)).status, name).toBe(200);
+    }
+  });
+});
+
+describe("a repository whose owner isn't a tenant (NIC-2498)", () => {
+  /** The operator's own organization, allowed on the deployment, and the caller its owner. */
+  const own = byRepo.map(([name, method, path, query]): Route => [
+    name,
+    method,
+    path,
+    { ...query, repo: "operator/web" },
+  ]);
+  /** The deployment has the finding too, as one from before it had tenants. */
+  const kept: DashboardDeps = {
+    ...deps,
+    store: {
+      ...deps.store,
+      answerTarget: async (id) => {
+        const target = await storesOf(FIRST).store?.answerTarget(id);
+        return target === undefined ? undefined : { ...target, repo: "operator/web" };
+      },
+    },
+  };
+
+  it.each(own)("never gives the deployment's own data: %s", async (...route) => {
+    orgs = { operator: { id: 1 } };
+    const refused = await ask(route, {}, kept);
+    expect([403, 404]).toContain(refused.status);
+    expect(refused.reached).toEqual(["list"]);
+    // One answer: the same to its owner and a stranger, and with it a tenant or not.
+    orgs = {};
+    expect(await ask(route, {}, kept)).toEqual(refused);
+    tenants = [tenant({ login: "operator", githubAccountId: 1 })];
+    expect(await ask(route, {}, kept)).toEqual(refused);
   });
 });
 

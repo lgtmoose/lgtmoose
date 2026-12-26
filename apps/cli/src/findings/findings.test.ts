@@ -129,6 +129,26 @@ describe("lgtmoose findings: why each is still open (NIC-1202)", () => {
     expect(JSON.parse(json.stdout)).toMatchObject({ findings: [{ id: ID, blocker }] });
   });
 
+  it("names the organization in ack commands when the dashboard has several tenants (NIC-2509)", async () => {
+    const stuck = { ...finding, blocker: { reason: "not_rechecked", detail: "old_side" } };
+    const show = async (format: string, reply: object) => {
+      const { deps: d } = deps({ reply: { body: { findings: [stuck], ...reply } } });
+      const args = ["findings", "acme/app#232", "--format", format];
+      return (await run(args, { findingsDeps: async () => d })).stdout;
+    };
+    const md = await show("md", { multiTenant: true });
+    expect(md).toContain("findings ack <id> fixed --org acme`. The next review");
+    expect(md).toContain('findings ack <id> declined --reason "<why>" --org acme`');
+    expect(md).toContain("`lgtmoose findings ack <id> fixed --org acme`); or");
+    expect(await show("text", { multiTenant: true })).toContain("ack <id> fixed --org acme`");
+    // One tenant, an older dashboard, or an answer this version can't read: as before.
+    for (const reply of [{}, { multiTenant: false }, { multiTenant: "yes" }]) {
+      for (const format of ["md", "text"]) {
+        expect(await show(format, reply)).not.toContain("--org");
+      }
+    }
+  });
+
   it("says a claim no run has looked at yet waits for the next recheck", async () => {
     const claimed = { ...finding, fixClaimedAt: "2026-11-23T10:00:00.000Z" };
     const { deps: d } = deps({ reply: { body: { findings: [claimed] } } });
@@ -748,6 +768,28 @@ describe("lgtmoose findings ack", () => {
     expect(missing.stderr).toContain("needs --reason");
   });
 
+  it("names the organization with --org (NIC-2498)", async () => {
+    for (const [answer, org, sent] of [
+      [["fixed"], "acme", "acme"],
+      [["declined", "--reason", "Kept upstream."], "acme", "acme"],
+      // Sent as given: the dashboard refuses one that isn't a login, rather than it being dropped.
+      [["fixed"], "", ""],
+      [["fixed"], "a&b/c", "a%26b%2Fc"],
+    ] as const) {
+      const { deps: d, calls } = deps({ reply: { body: { id: ID, outcome: answer[0] } } });
+      const argv = ["findings", "ack", ID, ...answer, `--org=${org}`];
+      expect((await run(argv, { findingsDeps: async () => d })).exitCode).toBe(0);
+      expect(calls[0]?.url).toBe(`${DASHBOARD}/api/findings/${ID}/ack?org=${sent}`);
+    }
+    const { deps: d, calls } = deps();
+    const listing = await run(["findings", "acme/app#1", "--org", "acme"], {
+      findingsDeps: async () => d,
+    });
+    expect(listing.exitCode).toBe(1);
+    expect(listing.stderr).toContain("--org goes with ack only");
+    expect(calls).toEqual([]);
+  });
+
   it("refuses what it can't send", async () => {
     const d = async () => deps().deps;
     expect((await run(["findings", "ack", "f1", "fixed"], { findingsDeps: d })).stderr).toContain(
@@ -768,5 +810,6 @@ describe("lgtmoose findings ack", () => {
     const help = await run(["findings", "--help"]);
     expect(help.exitCode).toBe(0);
     expect(help.stdout).toContain("ack <id> fixed");
+    expect(help.stdout).toContain("--org <login>");
   });
 });

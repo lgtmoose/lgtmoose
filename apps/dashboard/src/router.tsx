@@ -73,6 +73,7 @@ async function loadPage(
           repo={route.repo}
           pr={route.pr}
           login={me.login}
+          multiTenant={me.multiTenant === true}
           reply={await loadFindings(route.repo, route.pr)}
         />
       );

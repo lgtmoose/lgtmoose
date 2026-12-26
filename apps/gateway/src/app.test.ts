@@ -1,3 +1,4 @@
+import { inspect } from "node:util";
 import express, { type Request, type Response } from "express";
 import request from "supertest";
 import { describe, expect, it, vi } from "vitest";
@@ -150,6 +151,17 @@ describe("errorHandler", () => {
     expect(response.body).toEqual({ error: "Internal server error" });
     expect(JSON.stringify(response.body)).not.toContain("hunter2");
     expect(log).toHaveBeenCalled();
+    log.mockRestore();
+  });
+
+  it("logs a failed query without its parameters (NIC-2504)", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const error = Object.assign(new Error("Failed query: insert into jobs\nparams: FAKE-VALUE"), {
+      params: ["FAKE-VALUE"],
+    });
+    await request(appThatThrows(error)).get("/boom");
+    expect(inspect(log.mock.calls)).toContain("Failed query: insert into jobs");
+    expect(inspect(log.mock.calls)).not.toContain("FAKE-VALUE");
     log.mockRestore();
   });
 

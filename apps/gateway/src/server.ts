@@ -1,5 +1,6 @@
 import { PostgresQueue } from "@lgtmoose/db";
 import { isCloudModeEnv } from "@lgtmoose/config";
+import { logLineOf, printUncaughtErrors } from "@lgtmoose/db/errors";
 import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
 import { createCloudAbuseGuard, readCloudAbuseGuardConfig } from "./abuse-guard.js";
@@ -60,6 +61,8 @@ const allowedOrgs = startupValue(() =>
 /** docker compose waits 10s after SIGTERM before SIGKILL; finish in-flight requests before that. */
 const SHUTDOWN_GRACE_MS = 8_000;
 
+printUncaughtErrors();
+
 const databaseUrl = process.env.DATABASE_URL;
 let pool: pg.Pool | undefined;
 let queue: JobQueue = logJobQueue();
@@ -80,7 +83,7 @@ const app = createApp(
     ...(cloudInstallations ? { cloudInstallations: true } : {}),
     ...(abuseGuard === undefined ? {} : { abuseGuard }),
     log: (message, fields) => {
-      process.stdout.write(`${JSON.stringify({ message, ...fields })}\n`);
+      process.stdout.write(logLineOf(message, fields));
     },
   },
 );

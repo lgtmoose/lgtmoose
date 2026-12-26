@@ -1089,6 +1089,18 @@ describe("handleConversation", () => {
       ]);
     });
 
+    it("names the organization in the ack command, with several tenants (NIC-2509)", async () => {
+      const f = fakeDeps(from("maint", "@lgtmoose learn: [path src/**] Off by one is fine."), {
+        permissions: { maint: "write" },
+        findings: openOnPr(),
+      });
+      f.deps.answers = { ...f.deps.answers, multiTenant: true };
+      await handleConversation(f.deps, job());
+      expect(f.replies[0]?.body).toContain(
+        '`lgtmoose findings ack <id> declined --reason "…" --org acme`',
+      );
+    });
+
     it("counts every open finding for a repo-wide learning, one without a path too", async () => {
       const f = fakeDeps(from("maint", "@lgtmoose learn: Off by one is fine."), {
         permissions: { maint: "write" },
@@ -3078,7 +3090,20 @@ describe("our threads with no finding linked (NIC-1816)", () => {
     return { ...f, reads, added, warnings };
   }
   const inThread = job({ kind: "review_comment", commentId: 901 });
-  const answer = unlinkedThreadReply("acme/shop", 12);
+  const answer = unlinkedThreadReply("acme/shop", 12, {});
+
+  it("names the organization in that answer, with several tenants (NIC-2509)", async () => {
+    expect(answer).not.toContain("--org");
+    // A reply, a command, and an `explain`: each its own way to the answer.
+    for (const text of ["Is this still a problem?", "@lgtmoose ignore", "@lgtmoose explain"]) {
+      const f = ourThread(text, "lgtmoose[bot]", { relink: true });
+      f.deps.answers = { ...f.deps.answers, multiTenant: true };
+      await handleConversation(f.deps, inThread);
+      expect(f.replies[0]?.body).toContain(
+        '`lgtmoose findings ack <id> declined --reason "…" --org acme`',
+      );
+    }
+  });
 
   it("answers a reply on our thread with how to decline the finding, and warns", async () => {
     for (const relink of [false, true]) {

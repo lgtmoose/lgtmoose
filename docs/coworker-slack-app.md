@@ -20,7 +20,7 @@ Turn on the coworker first (`coworker.enabled`) and deploy. The coworker's stack
 
    When you later add a GitHub, Linear or Sentry source, or switch the model's provider to `anthropic`, put its token or key in the secret before you deploy. The coworker leaves out a source with no token, and the worker's log names it; with no key for its model, it answers nobody. If you deployed first, add the value, then [make every function read the new secret](coworker-revoke.md#4-make-every-function-read-the-new-secret).
 
-   Until the secret holds this JSON, the routine scheduler fails each minute, so `RoutineErrorAlarm` is raised. It clears within about ten minutes after you fill the secret in.
+   Until the secret holds this JSON, the routine scheduler fails each minute, so `RoutineErrorAlarm` is raised. The chat endpoint also fails each request that Slack sends it, such as the check in step 6, so `ChatApiServerErrorAlarm` can be raised too. Both clear within about ten minutes after you fill the secret in.
 
 6. Slack checks the events request URL when you create the app, and that check fails until the chat secret holds the signing secret. The chat endpoint reads it again within five minutes; then open **Event Subscriptions**, choose **Retry**, then **Save Changes**.
 7. In a channel where people should be able to ask, invite the bot (`/invite @Coworker`), and an admin (`coworker.admins`) runs `/coworker on`. DMs always work. If you set `coworker.alertChannel`, invite the bot there too.

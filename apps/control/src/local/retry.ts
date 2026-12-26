@@ -1,9 +1,11 @@
+import { withoutQueryParams } from "@lgtmoose/db/errors";
+
 /** The wait before the first retry: 10 s, then doubling, as on AWS. */
 const RETRY_BASE_MS = 10_000;
 
-/** An error's text, kept short for a log line. */
+/** An error's text, without a query's parameters, kept short for a log line or a stored cause. */
 export function message(error: unknown): string {
-  const text = error instanceof Error ? error.message : String(error);
+  const text = withoutQueryParams(error instanceof Error ? error.message : String(error));
   return text.length > 1000 ? `${text.slice(0, 999)}…` : text;
 }
 

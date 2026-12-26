@@ -2,6 +2,7 @@ import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { SQSClient } from "@aws-sdk/client-sqs";
 import { configure } from "@codegenie/serverless-express";
 import { isCloudModeEnv } from "@lgtmoose/config";
+import { logLineOf } from "@lgtmoose/db/errors";
 import type { APIGatewayProxyHandlerV2 } from "aws-lambda";
 import { createCloudAbuseGuard, readCloudAbuseGuardConfig } from "./abuse-guard.js";
 import { secretsManagerWebhookSecret, sqsJobQueue } from "./adapters/aws.js";
@@ -38,7 +39,7 @@ const app = createApp(
     ...(cloudInstallations ? { cloudInstallations: true } : {}),
     ...(abuseGuard === undefined ? {} : { abuseGuard }),
     log: (message, fields) => {
-      process.stdout.write(`${JSON.stringify({ message, ...fields })}\n`);
+      process.stdout.write(logLineOf(message, fields));
     },
   },
 );

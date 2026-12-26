@@ -340,6 +340,24 @@ describe("s3TenantExports and async tenant export routes (NIC-1558)", () => {
     expect(expiredBody.expired).toBe(true);
     expect(expiredBody.downloadUrl).toBeUndefined();
 
+    // 6. A failed export's stored error holds no query parameters (NIC-2504).
+    const failing = drizzleTenantExportService({
+      db: db as unknown as Parameters<typeof drizzleTenantExportService>[0]["db"],
+      tenantId: TENANT_BIZ,
+      now: () => clock,
+      artifacts: {
+        putExportJson: async () => {
+          throw new Error("Failed query: select 1\nparams: FAKE-VALUE");
+        },
+      } as unknown as Parameters<typeof drizzleTenantExportService>[0]["artifacts"],
+    });
+    const job = await failing.create({
+      kind: "tenant_data",
+      requestedBy: "alice",
+      expiresAt: new Date("2026-12-15T00:00:00Z"),
+    });
+    expect((await failing.process(job.id))?.error).toBe("Failed query: select 1");
+
     await client.close();
   }, 60_000);
 });

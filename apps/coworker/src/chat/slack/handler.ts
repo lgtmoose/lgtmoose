@@ -2,7 +2,7 @@ import type { ApprovalClick, UndoClick } from "../../approvals/index.js";
 import type { TurnJob } from "../../contracts/index.js";
 import { readSlackEvent } from "./events.js";
 import { readSlackInteraction } from "./interactions.js";
-import { verifySlackRequest, type SignedRequest } from "./verify.js";
+import { signedBySlack, type SignedRequest } from "./verify.js";
 import { SlackApiError } from "./web.js";
 
 export interface SlackHandlerDeps {
@@ -68,7 +68,7 @@ export async function handleSlackEvents(
   deps: SlackHandlerDeps,
 ): Promise<SlackResponse> {
   const now = deps.now();
-  if (!verifySlackRequest(request, deps.signingSecret, now).ok) {
+  if (!signedBySlack(request, deps.signingSecret, now)) {
     return { status: 401, body: "" };
   }
   const action = readSlackEvent(request.rawBody, now);
@@ -112,7 +112,7 @@ export async function handleSlackInteractions(
   deps: SlackHandlerDeps,
 ): Promise<SlackResponse> {
   const now = deps.now();
-  if (!verifySlackRequest(request, deps.signingSecret, now).ok) {
+  if (!signedBySlack(request, deps.signingSecret, now)) {
     return { status: 401, body: "" };
   }
   const action = readSlackInteraction(request.rawBody, now);

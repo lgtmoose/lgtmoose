@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 
-import { verifySlackRequest, type SignedRequest } from "../chat/slack/verify.js";
+import { logRefusal, verifySlackRequest, type SignedRequest } from "../chat/slack/verify.js";
 import { openValue, sealValue } from "../grants/index.js";
 import type { NewRoutine, RoutineStore } from "./store.js";
 
@@ -25,6 +25,18 @@ export function routineWebhookPath(id: number): string {
 export function routineOfWebhookPath(path: string): number | undefined {
   const match = WEBHOOK_PATH.exec(path);
   return match?.[1] === undefined ? undefined : Number(match[1]);
+}
+
+/**
+ * Logs why a request to a routine's webhook was refused, at most once a minute for each routine and
+ * reason. Anyone can name a routine that has no webhook, so those share one line a minute.
+ */
+function logRefused(id: number, reason: string, now: Date): void {
+  const kind = reason === "no-webhook" ? reason : `${reason} ${String(id)}`;
+  logRefusal(`webhook ${kind}`, now, "coworker: refused a request to a routine's webhook", {
+    routine: id,
+    reason,
+  });
 }
 
 /** What a webhook's sealed secret is bound to, so one routine's never opens for another. */
@@ -82,7 +94,8 @@ export interface RoutineWebhookDeps {
  *
  * The signature is Slack's scheme with the routine's own secret: `v0=` and the hex HMAC-SHA256 of
  * `v0:<timestamp>:<body>`. A request with a wrong or missing signature, one signed more than five
- * minutes from now, and one for a routine with no webhook all get the same 401.
+ * minutes from now, and one for a routine with no webhook all get the same 401. When the request
+ * carries a signature, the log says which it was (NIC-2517, `logRefused`).
  *
  * A signed request makes the routine due now, and the scheduler starts it on its next pass, with
  * every check a scheduled run gets. It starts nothing, and is still answered 202, when:
@@ -98,14 +111,18 @@ export async function handleRoutineWebhook(
   request: SignedRequest,
   deps: RoutineWebhookDeps,
 ): Promise<{ readonly status: number; readonly body: string }> {
-  const refused = { status: 401, body: "" };
+  const now = deps.now();
+  const refused = (reason: string) => {
+    if (request.timestamp && request.signature) logRefused(id, reason, now);
+    return { status: 401, body: "" };
+  };
   const webhook = await deps.store.webhook(id);
-  if (webhook === undefined) return refused;
+  if (webhook === undefined) return refused("no-webhook");
   const { sealed, readsBody } = webhook;
   const secret = openValue(await deps.grantKey(), binding(id), sealed);
-  if (typeof secret !== "string" || secret === "") return refused;
-  const now = deps.now();
-  if (!verifySlackRequest(request, secret, now).ok) return refused;
+  if (typeof secret !== "string" || secret === "") return refused("unreadable-secret");
+  const verified = verifySlackRequest(request, secret, now);
+  if (!verified.ok) return refused(verified.reason);
   if (readsBody && request.rawBody.length > MAX_WEBHOOK_BODY_CHARS) {
     return {
       status: 413,
