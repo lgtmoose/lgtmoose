@@ -192,7 +192,10 @@ export async function upsertTenantFromInstallation<
         target: tenants.githubInstallationId,
         targetWhere: sql`${tenants.githubInstallationId} is not null`,
         set: {
-          githubAccountId: input.githubAccountId ?? null,
+          // The dashboard matches a tenant by it: an event without one never clears it.
+          ...(input.githubAccountId === undefined
+            ? {}
+            : { githubAccountId: input.githubAccountId }),
           login: input.login,
           accountType: input.accountType,
           updatedAt: at,
@@ -541,12 +544,14 @@ export async function resolveTenantForInstallation<
 export interface ActiveInstallationTenant {
   tenantId: string;
   githubInstallationId: number;
+  /** Null when no installation event gave one (`upsertTenantFromInstallation`). */
+  githubAccountId: number | null;
   login: string;
   status: TenantStatus;
   plan: TenantPlan;
 }
 
-/** Lists all active (`trial` or `active`) Cloud tenants with a GitHub App installation ID. */
+/** Lists all active (`trial` or `active`) Cloud tenants with a GitHub App installation ID, oldest first. */
 export async function listActiveInstallationTenants<
   TQueryResult extends PgQueryResultHKT,
   TSchema extends Record<string, unknown>,
@@ -556,6 +561,7 @@ export async function listActiveInstallationTenants<
     .select({
       tenantId: tenants.id,
       githubInstallationId: tenants.githubInstallationId,
+      githubAccountId: tenants.githubAccountId,
       login: tenants.login,
       status: tenants.status,
       plan: tenants.plan,
@@ -575,6 +581,7 @@ export async function listActiveInstallationTenants<
           {
             tenantId: row.tenantId,
             githubInstallationId: row.githubInstallationId,
+            githubAccountId: row.githubAccountId,
             login: row.login,
             status: row.status,
             plan: row.plan,

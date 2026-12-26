@@ -194,6 +194,63 @@ describe("membership (NIC-1140)", () => {
   });
 });
 
+describe("accountRole and tokenAccount (NIC-2499)", () => {
+  const PATH = "/user/memberships/orgs/acme";
+  const ask = async (route: {
+    status?: number;
+    body: unknown;
+    headers?: Record<string, string>;
+  }) => {
+    const { fetch, calls } = fakeFetch({ [PATH]: route });
+    const answer = await githubDashboard({ fetch }).accountRole("t", "acme");
+    expect(calls).toHaveLength(1);
+    return answer;
+  };
+
+  it("gives the role and the organization's ID from one answer", async () => {
+    const organization = { login: "acme", id: 5001 };
+    expect(await ask({ body: { state: "active", role: "admin", organization } })).toEqual({
+      role: "admin",
+      accountId: 5001,
+    });
+    expect(await ask({ body: { state: "active", role: "member", organization } })).toEqual({
+      role: "member",
+      accountId: 5001,
+    });
+  });
+
+  it("gives no ID without an active membership", async () => {
+    const organization = { login: "acme", id: 5001 };
+    expect(await ask({ body: { state: "pending", role: "admin", organization } })).toEqual({
+      role: "none",
+    });
+    expect(await ask({ status: 404, body: {} })).toEqual({ role: "none" });
+    expect(await ask({ status: 403, body: {}, headers: { "x-oauth-scopes": "repo" } })).toEqual({
+      role: "unreadable",
+    });
+  });
+
+  it("leaves out an ID that can't be used", async () => {
+    const unusable = [undefined, null, {}, { id: "5001" }, { id: 0 }, { id: 1.5 }, { id: 2 ** 60 }];
+    for (const organization of unusable) {
+      expect(await ask({ body: { state: "active", role: "admin", organization } })).toEqual({
+        role: "admin",
+      });
+    }
+  });
+
+  it("gives the token's login and user ID from one answer", async () => {
+    const account = (body: unknown) =>
+      githubDashboard({ fetch: fakeFetch({ "/user": { body } }).fetch }).tokenAccount("t");
+    expect(await account({ login: "Alice", id: 4242 })).toEqual({
+      login: "Alice",
+      accountId: 4242,
+    });
+    expect(await account({ login: "Alice", id: "4242" })).toEqual({ login: "Alice" });
+    expect(await account({ login: "Alice" })).toEqual({ login: "Alice" });
+  });
+});
+
 describe("orgWriteScope (NIC-1414)", () => {
   const scoped = async (scopes: string | undefined) => {
     const github = githubDashboard({

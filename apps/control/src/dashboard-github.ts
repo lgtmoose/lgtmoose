@@ -16,6 +16,14 @@ export interface UserInstallation {
   writeRepos: string[];
 }
 
+/** What GitHub says of a person and an account in one answer (`DashboardGitHub.accountRole`). */
+export interface AccountRole {
+  /** `unreadable` as in `membership`. */
+  role: "admin" | "member" | "none" | "unreadable";
+  /** The account's numeric ID, which a rename doesn't change; only with a role GitHub gave. */
+  accountId?: number;
+}
+
 export interface DashboardGitHub {
   /** Exchanges the callback's code for the person's token; undefined when GitHub refuses it. */
   exchangeCode(input: {
@@ -37,6 +45,14 @@ export interface DashboardGitHub {
    * `none` when they aren't an active member.
    */
   orgRole(token: string, org: string): Promise<"admin" | "member" | "none">;
+  /**
+   * `orgRole` and `membership` in one call, with the organization's numeric ID from the same
+   * answer (NIC-2499), for a deployment with several tenants. The ID is left out when the answer
+   * has none that can be used.
+   */
+  accountRole(token: string, org: string): Promise<AccountRole>;
+  /** `login`, with the numeric user ID from the same answer when it has one (NIC-2499). */
+  tokenAccount(token: string): Promise<{ login: string; accountId?: number }>;
   /**
    * Lowercased owner/name of the repositories the person can see through installations of the
    * App on `owners` (lowercased), at most `limit`, and those of them where GitHub reports the
@@ -163,10 +179,11 @@ const tokenReply = z.union([
 ]);
 
 const userReply = z.object({ login: z.string().min(1) });
-const identityReply = z.object({
-  login: z.string().min(1),
-  id: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
-});
+const accountId = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
+const identityReply = z.object({ login: z.string().min(1), id: accountId });
+/** An account's ID in a reply, or undefined when it has none that can be used. */
+const accountIdReply = z.object({ id: accountId.optional().catch(undefined) }).catch({});
+const membershipOrgReply = z.object({ organization: accountIdReply }).catch({ organization: {} });
 const membershipReply = z.object({ state: z.string(), role: z.string().optional() });
 const installationsReply = z.object({
   installations: z.array(
@@ -331,6 +348,40 @@ export function githubDashboard(
     if (!response.ok) throw new DashboardGitHubError(what, response.status);
     return response.json();
   };
+  /** The person's membership of `org`, or why there's none to read (see `membership`). */
+  const readMembership = async (
+    token: string,
+    org: string,
+  ): Promise<{ body: unknown } | "none" | "unreadable"> => {
+    let response: Response;
+    try {
+      response = await get(
+        token,
+        `/user/memberships/orgs/${encodeURIComponent(org)}`,
+        "reading an org membership",
+      );
+    } catch (error) {
+      // A classic token whose scopes lack an org scope: it can't be shown memberships. Any
+      // other 403 (an IP allow list, an OAuth app restriction) is GitHub refusing: passed on.
+      if (
+        error instanceof DashboardGitHubError &&
+        error.status === 403 &&
+        forbiddenMembership({
+          sso: error.sso,
+          rateLimited: error.rateLimited,
+          scopes: error.oauthScopes,
+        }) === "unreadable"
+      ) {
+        return "unreadable";
+      }
+      throw error;
+    }
+    if (response.status === 404) {
+      // Not a member, or a classic token GitHub won't show it to: its scopes say which.
+      return membershipRefusal(response.headers.get("x-oauth-scopes"));
+    }
+    return { body: await response.json() };
+  };
   return {
     async exchangeCode(input) {
       const response = await fetchFn(`${web}/login/oauth/access_token`, {
@@ -379,35 +430,29 @@ export function githubDashboard(
       return reply.data.role === "admin" ? "admin" : "member";
     },
     async membership(token, org) {
-      let response: Response;
-      try {
-        response = await get(
-          token,
-          `/user/memberships/orgs/${encodeURIComponent(org)}`,
-          "reading an org membership",
-        );
-      } catch (error) {
-        // A classic token whose scopes lack an org scope: it can't be shown memberships. Any
-        // other 403 (an IP allow list, an OAuth app restriction) is GitHub refusing: passed on.
-        if (
-          error instanceof DashboardGitHubError &&
-          error.status === 403 &&
-          forbiddenMembership({
-            sso: error.sso,
-            rateLimited: error.rateLimited,
-            scopes: error.oauthScopes,
-          }) === "unreadable"
-        ) {
-          return "unreadable";
-        }
-        throw error;
-      }
-      if (response.status === 404) {
-        // Not a member, or a classic token GitHub won't show it to: its scopes say which.
-        return membershipRefusal(response.headers.get("x-oauth-scopes"));
-      }
-      const reply = membershipReply.safeParse(await response.json());
+      const read = await readMembership(token, org);
+      if (typeof read === "string") return read;
+      const reply = membershipReply.safeParse(read.body);
       return reply.success && reply.data.state === "active" ? "member" : "none";
+    },
+    async accountRole(token, org) {
+      const read = await readMembership(token, org);
+      if (typeof read === "string") return { role: read };
+      const reply = membershipReply.safeParse(read.body);
+      if (!reply.success || reply.data.state !== "active") return { role: "none" };
+      const { id } = membershipOrgReply.parse(read.body).organization;
+      return {
+        role: reply.data.role === "admin" ? "admin" : "member",
+        ...(id === undefined ? {} : { accountId: id }),
+      };
+    },
+    async tokenAccount(token) {
+      const response = await get(token, "/user", "reading the signed-in user");
+      if (!response.ok)
+        throw new DashboardGitHubError("reading the signed-in user", response.status);
+      const body: unknown = await response.json();
+      const { id } = accountIdReply.parse(body);
+      return { login: userReply.parse(body).login, ...(id === undefined ? {} : { accountId: id }) };
     },
     async pullBase(token, repo, number) {
       const pull = pullBaseReply.parse(await readPull(token, repo, number));

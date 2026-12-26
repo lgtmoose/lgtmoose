@@ -124,6 +124,12 @@ const github: DashboardGitHub = {
     return { login: person.login, id: 7 };
   },
   orgRole: async (_token, org) => (org === "acme" ? "member" : "none"),
+  accountRole: async () => {
+    throw new Error("only a deployment with several tenants asks this");
+  },
+  tokenAccount: async () => {
+    throw new Error("only a deployment with several tenants asks this");
+  },
   async membership(token, org) {
     lookups.push(`member:${token}:${org}`);
     if (token === NO_READ_ORG) return "unreadable";

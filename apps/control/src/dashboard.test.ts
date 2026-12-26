@@ -152,11 +152,14 @@ function memoryStore(): DashboardStore & { sessions: Map<string, DashboardSessio
   };
 }
 
+/** Each organization's account ID on GitHub, as the tenants below have it stored. */
+const ACCOUNTS: Record<string, number> = { acme: 5001, beta: 5002, gamma: 5003 };
+
 function fakeGitHub(overrides: Partial<DashboardGitHub> = {}): DashboardGitHub & {
   exchanges: Parameters<DashboardGitHub["exchangeCode"]>[0][];
 } {
   const exchanges: Parameters<DashboardGitHub["exchangeCode"]>[0][] = [];
-  return {
+  const github: ReturnType<typeof fakeGitHub> = {
     exchanges,
     async exchangeCode(input) {
       exchanges.push(input);
@@ -180,8 +183,17 @@ function fakeGitHub(overrides: Partial<DashboardGitHub> = {}): DashboardGitHub &
     async membership() {
       return "none" as const;
     },
+    async accountRole(token: string, org: string) {
+      const role = await github.orgRole(token, org);
+      const accountId = ACCOUNTS[org];
+      return role === "none" || accountId === undefined ? { role } : { role, accountId };
+    },
+    async tokenAccount(token: string) {
+      return { login: await github.login(token), accountId: 4242 };
+    },
     ...overrides,
   };
+  return github;
 }
 
 function setup(overrides: Partial<DashboardDeps> = {}, report?: unknown) {
@@ -924,9 +936,27 @@ describe("dashboard API", () => {
     const scopedStoresCalled: string[] = [];
     let inactiveTenants = new Set<string>();
     const activeTenants = [
-      { tenantId: TENANT_A, githubInstallationId: 101, login: "acme", status: "active" },
-      { tenantId: TENANT_B, githubInstallationId: 102, login: "beta", status: "trial" },
-      { tenantId: TENANT_C, githubInstallationId: 103, login: "gamma", status: "active" },
+      {
+        tenantId: TENANT_A,
+        githubInstallationId: 101,
+        githubAccountId: 5001,
+        login: "acme",
+        status: "active",
+      },
+      {
+        tenantId: TENANT_B,
+        githubInstallationId: 102,
+        githubAccountId: 5002,
+        login: "beta",
+        status: "trial",
+      },
+      {
+        tenantId: TENANT_C,
+        githubInstallationId: 103,
+        githubAccountId: 5003,
+        login: "gamma",
+        status: "active",
+      },
     ];
 
     const base = setup({
@@ -1236,7 +1266,13 @@ describe("dashboard API", () => {
       ...mismatchSetup.deps,
       multiTenantAuth: {
         listActiveTenants: async () => [
-          { tenantId: TENANT_A, githubInstallationId: 101, login: "acme", status: "active" },
+          {
+            tenantId: TENANT_A,
+            githubInstallationId: 101,
+            githubAccountId: 5001,
+            login: "acme",
+            status: "active",
+          },
         ],
       },
     });

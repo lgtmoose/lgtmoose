@@ -39,6 +39,18 @@ Migrations only add to the schema, so a review that's running while the Data sta
 
 ## Notes for specific changes
 
+- **With several tenants, a tenant is matched by GitHub's account ID.** This only affects a deployment with several tenants. A sign-in or a token request gets a role in a tenant only when the account ID GitHub gives with that role is the tenant's stored one (`github_account_id`). A tenant with none stored is refused to everyone, as someone who isn't a member is, and the dashboard logs `tenant refused: no GitHub account ID is stored for it` with its tenant ID. Before you upgrade, list any, which only reads:
+
+  ```sql
+  select id, github_installation_id
+  from tenants
+  where github_account_id is null
+    and github_installation_id is not null
+    and status in ('trial', 'active');
+  ```
+
+  `installation.created` carries the ID, so redelivering that event (the GitHub App's settings, then Advanced) stores it and keeps the tenant's plan and status. GitHub redelivers only recent events (the past 3 days). For an older installation, read `account.id` from GitHub's `GET /app/installations/{installation_id}` and store it in that one row's `github_account_id`.
+
 - **A grok-build provider needs six more egress hosts.** The egress proxy now allows the agent hosts Grok Build's server assigns (`agent.*` and `agentn.*` under `api5.cursor.sh`). On AWS, `deploy` updates the proxy. Under docker compose, `LGTMOOSE_EGRESS_HOSTS` in `.env` still holds the old list, so with a grok-build provider in the config the runner refuses to start after the upgrade. Follow [Applying a config change](compose.md#applying-a-config-change): run the egress-hosts command, update `LGTMOOSE_EGRESS_HOSTS`, and recreate the runner and the egress proxy.
 
 - **The S3 gateway endpoint moves from the Network stack to the Data stack.** The sandbox subnets have no route to S3, and reviews can't pull their images, from the Network stack's update until the Data stack's update succeeds. If the Data stack's update fails and rolls back, the Network stack stays updated and the gap lasts until a Data stack deploy succeeds, so fix the failure and run `pnpm lgtmoose deploy` again promptly; deploy while no reviews are running.
