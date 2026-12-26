@@ -23,8 +23,8 @@ export interface PersonRecord {
   readonly otherEntries: readonly PersonEntry[];
   /**
    * Other Slack accounts that used their people-list entries, as someone who had the email before
-   * them did (NIC-2281). Those accounts' tool calls and held writes, where still told apart, are
-   * not in this record.
+   * them did (NIC-2281). Those accounts' sign-ins and held writes, and their tool calls where still
+   * told apart, are not in this record.
    */
   readonly otherAccounts: readonly string[];
   /** Their tool calls in the audit log: argument names, never values. */
@@ -146,6 +146,12 @@ type Query = Pick<pg.Pool | pg.PoolClient, "query">;
 const PENDING_ACTIONS_OF = "platform = 'slack' and user_id = $1";
 
 /**
+ * A person's sign-ins to custom sources: those their Slack account ($1) made, under any person id.
+ * Not by person id, which may be a colleague's now (NIC-2537).
+ */
+const SIGN_INS_OF = "slack_user_id = $1";
+
+/**
  * A person's tool calls: under any of their person ids ($1), except in a run whose record says it was
  * another Slack account's (their own is $2, NIC-2281). A held write can't tell: it keeps its turn's
  * id, not its run's.
@@ -226,9 +232,8 @@ export function createPersonData(pool: pg.Pool): PersonData {
           ),
           pool.query<{ source: string; updated_at: Date }>(
             `select source, updated_at from coworker_source_grants
-           where person_id::text = any($1::text[]) or slack_user_id = $2
-           order by source, person_id`,
-            [ids, userId],
+           where ${SIGN_INS_OF} order by source, person_id`,
+            [userId],
           ),
           pool.query<{
             id: string;
@@ -368,12 +373,12 @@ export function createPersonData(pool: pg.Pool): PersonData {
           "delete from coworker_privacy_notices where user_id = $1",
           [userId],
         );
-        // Deleted here, not only by the people-list entry's cascade, so a sign-in under a person id
-        // found only through run records goes too, and one this Slack account connected, and the
-        // admin is told how many.
+        // Deleted here, not only by the people-list entry's cascade, so one under an entry that stays
+        // goes too, and the admin is told how many. Another account's under the entry removed below
+        // goes with it, uncounted.
         const signIns = await client.query(
-          "delete from coworker_source_grants where person_id::text = any($1::text[]) or slack_user_id = $2",
-          [ids, userId],
+          `delete from coworker_source_grants where ${SIGN_INS_OF}`,
+          [userId],
         );
         // Each deleted write leaves a tombstone with no personal data, so the admin page's Writes
         // tab still shows it happened (NIC-1902). Its count is the writes deleted.

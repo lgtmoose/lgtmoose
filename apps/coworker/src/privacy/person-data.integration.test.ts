@@ -275,6 +275,7 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
     const record = await data.collect("U0KIM", "help@example.com");
     expect(record.otherAccounts).toEqual(["U0JAN"]);
     expect(record.pendingActions).toEqual([]);
+    expect(record.sourceSignIns).toEqual([]);
     // Nothing says whose the pruned run was.
     expect(record.toolCalls.map((call) => call.tool).sort((a, b) => a.localeCompare(b))).toEqual([
       "kim__call",
@@ -284,8 +285,11 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
       personRemoved: true,
       otherAccounts: ["U0JAN"],
       toolCallsDeleted: 2,
+      // Jan's went with the entry, and aren't said to be Kim's (NIC-2537).
+      sourceSignInsDeleted: 0,
       pendingActionsDeleted: 0,
     });
+    expect((await data.collect("U0JAN", undefined)).sourceSignIns).toEqual([]);
     // The other account's own forget still finds its rows, with the entry gone.
     await expect(data.forget("U0JAN", undefined)).resolves.toMatchObject({
       // Kim's run record still names the entry.
@@ -293,6 +297,28 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
       toolCallsDeleted: 3,
       pendingActionsDeleted: 1,
     });
+  });
+
+  it("leaves the sign-ins of a colleague who has the person's old email now (NIC-2537)", async () => {
+    const data = createPersonData(pool);
+    await seed("U0LEO", "sales@example.com");
+    const entry = (await data.collect("U0LEO", "sales@example.com")).person!;
+    // Leo's address became Mia's, who connected one of the sources again.
+    await pool.query(
+      "update coworker_source_grants set slack_user_id = 'U0MIA' where source = 'crm' and person_id = $1",
+      [entry.id],
+    );
+    const old = await data.collect("U0LEO", "leo@example.com");
+    expect(old.sourceSignIns.map((signIn) => signIn.source)).toEqual(["wiki"]);
+    expect(old.otherAccounts).toEqual(["U0MIA"]);
+    await expect(data.forget("U0LEO", "leo@example.com")).resolves.toMatchObject({
+      personRemoved: false,
+      otherAccounts: ["U0MIA"],
+      sourceSignInsDeleted: 1,
+    });
+    const mia = await data.collect("U0MIA", "sales@example.com");
+    expect(mia.person?.id).toBe(entry.id);
+    expect(mia.sourceSignIns.map((signIn) => signIn.source)).toEqual(["crm"]);
   });
 
   it("forgets the sign-ins of a person found only through their run records (NIC-1871)", async () => {
