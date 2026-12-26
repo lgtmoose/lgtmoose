@@ -83,6 +83,8 @@ describe("decide", () => {
     ["DM to the asker, not named", { kind: "dm", personId: "p-ana" }, label(benOnly), refuse],
     ["DM to the asker, source access", { kind: "dm", personId: "p-ana" }, label(org1), run],
     ["DM to someone else", { kind: "dm", personId: "p-ben" }, label(benOnly), refuse],
+    // Even of data the asker may read (NIC-2547).
+    ["DM to someone else", { kind: "dm", personId: "p-ben" }, label(workspace), refuse],
     // A link: a listed host, from trusted text.
     [
       "link to a listed host",

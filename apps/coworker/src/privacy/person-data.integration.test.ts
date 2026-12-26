@@ -412,6 +412,8 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
   it("lists an admin's channel switches and pause, which forget leaves", async () => {
     const data = createPersonData(pool);
     await createChannelPauses(pool).turnOn("C-on", "U0ADMIN");
+    // Another admin's isn't in this one's export (NIC-2547).
+    await createChannelPauses(pool).turnOn("C-other", "U0OTHER");
     await createPauseSwitch(pool).pause("U0ADMIN");
 
     const record = await data.collect("U0ADMIN", undefined);
