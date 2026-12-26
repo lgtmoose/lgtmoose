@@ -444,24 +444,31 @@ describe("the routine scheduler Lambda (NIC-1961)", () => {
     expect(d.ended()).toBe(true);
   });
 
-  it("pauses a routine Slack says the bot can't post in, and doesn't fail the run (NIC-1962)", async () => {
-    const d = deps({ channelRow: false });
-    const gone: RoutineDeps = {
-      ...d.deps,
-      slackCall: () => async () => {
-        throw new SlackApiError("conversations.info", "channel_not_found");
-      },
-    };
-    expect(await createRoutineHandler(gone)()).toEqual({
-      started: 0,
-      skipped: 0,
-      failed: 0,
-      paused: 1,
-    });
-    expect(
-      d.queries.some((q) => q.startsWith("update coworker_routines set paused_at = now()")),
-    ).toBe(true);
-  });
+  it.each([
+    ["conversations.info", "channel_not_found", false],
+    ["chat.postMessage", "restricted_action_read_only_channel", true],
+    ["chat.postMessage", "restricted_action_thread_only_channel", true],
+  ])(
+    "pauses a routine when %s answers %s, and doesn't fail the run (NIC-1962)",
+    async (method, code, channelRow) => {
+      const d = deps({ channelRow });
+      const gone: RoutineDeps = {
+        ...d.deps,
+        slackCall: () => async () => {
+          throw new SlackApiError(method, code);
+        },
+      };
+      expect(await createRoutineHandler(gone)()).toEqual({
+        started: 0,
+        skipped: 0,
+        failed: 0,
+        paused: 1,
+      });
+      expect(
+        d.queries.some((q) => q.startsWith("update coworker_routines set paused_at = now()")),
+      ).toBe(true);
+    },
+  );
 
   it("throws when its settings are missing", async () => {
     const d = deps();

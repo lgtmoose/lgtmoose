@@ -36,10 +36,18 @@ import { TURN_QUEUE_OPTIONS } from "./worker/index.js";
 
 /**
  * Slack's answers that the bot can never post in a channel as it is (NIC-1962): it was deleted or
- * archived, or the bot isn't in it, as for a DM between two people. A routine there is paused, and
- * follow-ups are turned off (NIC-1996).
+ * archived, the bot isn't in it, as for a DM between two people, or an admin limited who may post
+ * there (NIC-2536). A routine there is paused, and follow-ups are turned off (NIC-1996).
+ * `restricted_action` isn't here: it can be a setting of the whole workspace, and a pause lasts
+ * until the routine is added again.
  */
-const CHANNEL_GONE_CODES = new Set(["channel_not_found", "not_in_channel", "is_archived"]);
+const CHANNEL_GONE_CODES = new Set([
+  "channel_not_found",
+  "not_in_channel",
+  "is_archived",
+  "restricted_action_read_only_channel",
+  "restricted_action_thread_only_channel",
+]);
 
 function channelGone(error: unknown): boolean {
   return error instanceof SlackApiError && CHANNEL_GONE_CODES.has(error.code);

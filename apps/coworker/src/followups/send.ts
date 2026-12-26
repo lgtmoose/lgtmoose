@@ -64,7 +64,7 @@ export async function sendFollowUps(deps: FollowUpDeps): Promise<FollowUpResult>
     } catch (error) {
       if (deps.channelGone(error)) {
         await deps.store.turnOff(channel.channelId);
-        console.warn("coworker: turned follow-ups off in a channel the bot isn't in", {
+        console.warn("coworker: turned follow-ups off in a channel the bot can't post in", {
           channel: channel.channelId,
         });
         continue;
