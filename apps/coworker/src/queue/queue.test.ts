@@ -215,8 +215,8 @@ describe("plan", () => {
       limits,
     );
     expect(steps).toEqual([
-      { kind: "wait", id: "a" },
       { kind: "start", id: "b" },
+      { kind: "wait", id: "a" },
     ]);
   });
 
@@ -372,5 +372,62 @@ describe("a routine's run on the queue (NIC-1959)", () => {
       { kind: "drop", id: "s", reason: "stopped" },
       { kind: "drop", id: "r", reason: "stopped" },
     ]);
+  });
+});
+
+describe("who gets a free place (NIC-2570)", () => {
+  const dm = (id: string, second: number, userId: string) =>
+    turn(id, second, { userId, threadId: id });
+  const nine = (id: string, second: number): RunJob => ({
+    ...dm(id, second, "U-admin"),
+    kind: "routine",
+    routineId: id,
+  });
+  const started = (queued: QueuedJob[], running: RunningTurn[], places: number): string[] =>
+    plan(queued, running, { maxRunningPerWorkspace: places })
+      .filter((step) => step.kind === "start")
+      .map((step) => step.id);
+
+  it("starts someone else's question before one person's third DM", () => {
+    const ana = ["a1", "a2", "a3"].map((id, at) => q(id, dm(id, at, "U-ana")));
+    expect(started([...ana, q("b", dm("b", 9, "U-ben"))], [], 3)).toEqual(["a1", "b", "a2"]);
+  });
+
+  it("counts what already runs", () => {
+    const running = [run(dm("a1", 1, "U-ana"))];
+    const queued = [q("a2", dm("a2", 2, "U-ana")), q("b", dm("b", 3, "U-ben"))];
+    expect(started(queued, running, 2)).toEqual(["b"]);
+  });
+
+  it("counts all routines as one asker, and still runs one while new people keep asking", () => {
+    const routines = [q("r1", nine("r1", 1)), q("r2", nine("r2", 2))];
+    const people = ["U-ana", "U-ben"].map((user, at) => q(user, dm(user, 5 + at, user)));
+    expect(started([...routines, ...people], [], 2)).toEqual(["r1", "U-ana"]);
+    expect(started([...routines, ...people], [], 4)).toEqual(["r1", "U-ana", "U-ben", "r2"]);
+  });
+
+  it("gives one person every place when nobody else asks", () => {
+    const ana = ["a1", "a2", "a3"].map((id, at) => q(id, dm(id, at, "U-ana")));
+    expect(started(ana, [], 2)).toEqual(["a1", "a2"]);
+  });
+
+  it("doesn't pass over a thread where someone else waits behind a busy asker", () => {
+    const running = [run(dm("a1", 1, "U-ana"))];
+    const queued = [
+      q("a2", turn("m2", 2, { threadId: "t" })),
+      q("b", turn("m3", 3, { threadId: "t", userId: "U-ben" })),
+      q("c", dm("c", 4, "U-carl")),
+    ];
+    expect(started(queued, running, 2)).toEqual(["a2"]);
+  });
+
+  it("counts a stopped turn's place as free at once", () => {
+    const running = [run(dm("a1", 1, "U-ana")), run(dm("b1", 1, "U-ben"))];
+    const queued = [
+      q("b2", dm("b2", 2, "U-ben")),
+      q("a2", dm("a2", 3, "U-ana")),
+      q("s", stop("a1", 4, { threadId: "a1" })),
+    ];
+    expect(started(queued, running, 2)).toEqual(["a2"]);
   });
 });

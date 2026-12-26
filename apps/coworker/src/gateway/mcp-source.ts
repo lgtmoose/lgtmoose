@@ -33,6 +33,11 @@ export interface McpCallResult {
   readonly content?: readonly unknown[] | null | undefined;
 }
 
+/** The server answered a call with `isError`; its name tells that from a failed request in the log. */
+class ToolReportedError extends Error {
+  override readonly name = "ToolReportedError";
+}
+
 /** One open connection to an MCP server, for one person. */
 export interface McpConnection {
   listTools(cursor: string | undefined): Promise<{
@@ -107,7 +112,8 @@ export function createMcpSource(config: McpSourceConfig): ToolSource {
     async call(principal, tool, args) {
       return withConnection(config, principal, async (connection) => {
         const result = await connection.callTool(tool, args);
-        if (result.isError === true) throw new Error(`The tool ${tool} reported an error.`);
+        if (result.isError === true)
+          throw new ToolReportedError(`The tool ${tool} reported an error.`);
         return readableResult(result);
       });
     },

@@ -8,6 +8,7 @@ import type {
   ToolDescriptor,
   ToolGateway,
 } from "../contracts/index.js";
+import { errorKind } from "../gateway/index.js";
 
 /** One request to the model. The adapter adds the model, cache breakpoints and streaming. */
 export interface ModelRequest {
@@ -407,7 +408,9 @@ async function callTool(
           error: `${result.error.code}: ${result.error.message}`,
           held: result.error.code === "held-for-approval",
         };
-  } catch {
+  } catch (error) {
+    // The database, most likely: the gateway answers a source's failure, and logs it itself.
+    console.error("coworker: the tool gateway failed", errorKind(error));
     return { error: "tool-failed: The tool gateway failed." };
   }
 }
