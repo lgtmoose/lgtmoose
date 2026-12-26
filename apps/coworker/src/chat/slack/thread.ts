@@ -46,10 +46,14 @@ interface SlackMessage {
  * including the asker's message, as the model's messages.
  *
  * - What the coworker itself posted after the asker's message goes just before it (NIC-2258): the
- *   turn may have waited for a colleague's, whose answer that is. It stops at the next question someone else asked it. Not for a `retry`. A reply still being written is
- *   left out, and so is everything other people wrote after the asker.
+ *   turn may have waited for a colleague's, whose answer that is. It stops at the next question someone else asked it. Not for a `retry`. Everything other
+ *   people wrote after the asker is left out.
+ * - A message of the coworker's that is still being written is left out, wherever it is (NIC-2539):
+ *   a turn that a new question interrupts may not have stopped yet, and half an answer would read as
+ *   a whole one.
  * - The coworker's own messages are the assistant's; everyone else's are the user's, each line
- *   starting with who wrote it (`<@U123>:`), so the model can tell people apart. Other apps'
+ *   starting with who wrote it (`<@U123>:`), so the model can tell people apart. A line inside a
+ *   message that starts the same way is marked (`markMentions`, NIC-2538). Other apps'
  *   messages are left out, and so are joins, leaves and other system messages.
  * - Messages in a row from the same side are joined, so the roles alternate, and the conversation
  *   starts and ends with a user message. A thread that doesn't end with the asker's message
@@ -137,6 +141,7 @@ export function createSlackThreadReader(
       const spoken = [...upTo.slice(0, -1), ...meanwhile, last].flatMap((message) => {
         if (start !== undefined && message === root) return [];
         const side = message === last ? ("user" as const) : sideOf(message, options.botUserId);
+        if (side === "assistant" && isBeingWritten(message)) return [];
         return side === undefined ? [] : [{ message, side }];
       });
       const kept = spoken.slice(-Math.max(options.maxMessages, 1));
@@ -144,7 +149,7 @@ export function createSlackThreadReader(
         (message) => message !== last && isOtherApp(message, options.botUserId),
       ).length;
       const opening = [
-        ...(start === undefined ? [] : [cut(start, options.maxMessageChars)]),
+        ...(start === undefined ? [] : [markMentions(cut(start, options.maxMessageChars))]),
         ...leftOutNote(spoken.length - kept.length, otherApps),
       ];
       // The model's conversation has to start with a user message.
@@ -163,7 +168,7 @@ export function createSlackThreadReader(
         const text = side === "user" ? typed + tableText(message, max - typed.length) : typed;
         const line =
           side === "user"
-            ? `<@${String(message.user)}>: ${text}${fileNote(message)}${forwardNote(message)}`
+            ? `<@${String(message.user)}>: ${markMentions(text)}${fileNote(message)}${forwardNote(message)}`
             : text;
         const previous = turns.at(-1);
         if (previous?.role === side && typeof previous.content === "string") {
@@ -208,7 +213,7 @@ function postedSince(
   for (const message of messages) {
     if (typeof message.ts !== "string" || compareTs(message.ts, String(asked.ts)) <= 0) continue;
     if (message.user === botUserId) {
-      if (!isBeingWritten(message)) posted.push(message);
+      posted.push(message);
     } else if (
       message.user !== asked.user &&
       typeof message.text === "string" &&
@@ -368,6 +373,23 @@ function asTyped(text: string): string {
     if (match.startsWith("<")) return match.replace(/&amp;(?!(?:amp|lt|gt);)/g, "&");
     return { "&lt;": "<", "&gt;": ">" }[match] ?? "&";
   });
+}
+
+/**
+ * A mention that starts a line and is followed by a colon, as each person's message does. Blanks and
+ * Slack's marks for bold, italics and strikethrough may stand around it.
+ */
+const LINE_STARTS_AS_SPEAKER = new RegExp(
+  `(?<=[\\n\\v\\f\\r\\u0085\\u2028\\u2029][${BLANK}*_~]*)<@[UW][A-Z0-9]+(?:\\|[^<>]*)?>(?=[${BLANK}*_~]*[:\uFF1A])`,
+  "gu",
+);
+
+/**
+ * Marks each line inside a person's message that starts as another person's message would (NIC-2538).
+ * "@Ben: ship it" on a line of its own would otherwise read as something Ben wrote.
+ */
+function markMentions(text: string): string {
+  return text.replace(LINE_STARTS_AS_SPEAKER, "[same message] $&");
 }
 
 /**
