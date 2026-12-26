@@ -44,8 +44,8 @@ export function escapeMrkdwn(text: string): string {
 
 export const HOME_ASK_TEXT = [
   "*How to ask me*",
-  "• *In a channel:* mention me in a channel where I'm turned on. An admin turns me on in a channel with `/coworker on`.",
-  "• *In a DM:* write to me in the Messages tab above.",
+  "• *In a channel:* mention me in a channel where I'm turned on. Mention me in each reply too, or I won't answer it. An admin turns me on in a channel with `/coworker on`.",
+  "• *In a DM:* write to me in the Messages tab above. Reply in the thread there to go on with a question.",
 ].join("\n");
 
 export const HOME_SOURCES_HEADING = "*Your sign-ins to sources*";
