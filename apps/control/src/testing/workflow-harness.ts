@@ -361,6 +361,11 @@ export function memoryRuns(): RunStore & {
           )
       );
     },
+    async fullReviewTried(_pr, headSha) {
+      return [...runs.values()].some(
+        (run) => run.headSha === headSha && (run.kind === "first" || run.kind === "full"),
+      );
+    },
     async fullReviewsAt(_pr, headSha) {
       // The posted, complete first or full runs at the head that reviewed code, as
       // `drizzleRunStore` reads them.

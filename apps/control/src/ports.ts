@@ -483,6 +483,11 @@ export interface RunStore {
    */
   fullReviewsAt?(pullRequestId: string, headSha: string): Promise<HeadRun[]>;
   /**
+   * Whether the head had a full review already, whatever became of it, so the reconciler queues it
+   * no other for its approval (NIC-2581). Optional: without it, a held run doesn't say so.
+   */
+  fullReviewTried?(pullRequestId: string, headSha: string): Promise<boolean>;
+  /**
    * The PR's latest run that counts as a full review of its own head, by the same test as
    * `fullReviewsAt` (NIC-2116): what a later head is compared with (`earlierFullReview`). `kept`
    * is undefined unless it recorded every fact (NIC-2418), and `restOf` is the review it finished,

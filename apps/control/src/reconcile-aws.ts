@@ -4,7 +4,6 @@ import { fifoId } from "@lgtmoose/core";
 import {
   DEFAULT_TENANT_ID,
   assertTenantId,
-  dispatchedExecutions,
   pendingReplies,
   pullRequestDispatches,
   pullRequests,
@@ -43,11 +42,10 @@ import {
 } from "./dashboard-waiting.js";
 import { mayMention } from "./commands.js";
 import type { Db } from "./database.js";
-import { executionName } from "./dispatch.js";
 import { readRequest } from "./dispatch-aws.js";
+import { fullReviewsTried } from "./full-review-tried.js";
 import { waitsOnReviewedHead } from "./job.js";
 import { recordFirst } from "./pull-record.js";
-import { fullForApprovalDeliveryId } from "./reconcile.js";
 import { repoConfigAt } from "./repo-config.js";
 import { mergeBaseOf } from "./merge-base.js";
 import { baseInHand, reviewedBaseAt } from "./reviewed-base.js";
@@ -400,59 +398,9 @@ export function drizzleReconcileStore(
             holdsOf(row.holds).join() === "full_review_required",
         );
         if (held.length === 0) return new Map();
-        // A first or full review at the head, whatever became of it (failed, or stopped by a spend
-        // cap): the head isn't queued one again.
-        const full = await tx
-          .select({ pullRequestId: reviewRuns.pullRequestId, headSha: reviewRuns.headSha })
-          .from(reviewRuns)
-          .where(
-            and(
-              eq(reviewRuns.tenantId, tenantId),
-              inArray(
-                reviewRuns.pullRequestId,
-                held.map((row) => row.pullRequestId),
-              ),
-              inArray(reviewRuns.kind, ["first", "full"]),
-            ),
-          );
-        const read = new Set(full.map((row) => `${row.pullRequestId}@${row.headSha}`));
-        const unread = held.filter((row) => !read.has(`${row.pullRequestId}@${row.headSha}`));
-        if (unread.length === 0) return new Map();
-        // The full review queued for the head before, once the dispatcher recorded its execution
-        // (it records it before it starts it, and keeps the row if the start throws), whatever
-        // became of it: its run is `incremental` until it plans, so one turned away (for CI, a
-        // spend cap or access) or failed while cloning isn't a full run above (NIC-1685). Until
-        // a row is recorded (deferred by the pooled queue, or refused as `blocked` behind a
-        // review running at the head), the head is still listed and queued again each sweep.
-        // The execution is named after the head's delivery ID, under the state machine's ARN.
-        const recorded = await tx
-          .select({ executionArn: dispatchedExecutions.executionArn })
-          .from(dispatchedExecutions)
-          .where(
-            and(
-              eq(dispatchedExecutions.tenantId, tenantId),
-              eq(dispatchedExecutions.repo, repo.toLowerCase()),
-              inArray(
-                dispatchedExecutions.number,
-                unread.map((row) => row.number),
-              ),
-              inArray(
-                dispatchedExecutions.headSha,
-                unread.map((row) => row.headSha),
-              ),
-            ),
-          );
-        const queued = (row: (typeof unread)[number]) => {
-          const name = executionName(
-            repo,
-            row.number,
-            row.headSha,
-            fullForApprovalDeliveryId(repo, row.number, row.headSha),
-          );
-          return recorded.some((execution) => execution.executionArn.endsWith(`:${name}`));
-        };
+        const tried = await fullReviewsTried(tx, tenantId, repo, held);
         return new Map(
-          unread.filter((row) => !queued(row)).map((row) => [row.number, row.headSha]),
+          held.filter((row) => !tried.has(row)).map((row) => [row.number, row.headSha]),
         );
       });
     },
