@@ -29,7 +29,7 @@ import {
   type TurnOutcome,
   type TurnStatus,
 } from "../loop/index.js";
-import { failureDetail } from "./failure.js";
+import { channelRefused, failureDetail } from "./failure.js";
 import {
   dmNotice,
   noticeReply,
@@ -242,12 +242,9 @@ export type TurnResult =
 type Stage = "pause" | "admission" | "budget" | "thread" | "start" | "run" | "deliver";
 
 const FAILED_NOTICE = "_Something went wrong, so I stopped. Try again in a moment._";
-/**
- * Sent by DM when the thread can't take `FAILED_NOTICE`, as in an archived channel (NIC-2567). An
- * update that timed out may still have landed, so it doesn't say that there is no answer.
- */
+/** Sent by DM when the channel refuses `FAILED_NOTICE` (`channelRefused`, NIC-2567). */
 export const unpostedNotice = (channelId: string): string =>
-  `_Something went wrong with my answer in <#${channelId}>, and I couldn't say so there. If there's no complete answer there, ask me again here._`;
+  `_I couldn't finish my answer in <#${channelId}>: I can't post there any more. Ask me again here._`;
 /** Posted after a reply when a later part failed (NIC-2146). Slack may still have taken that part. */
 export const REST_LOST_NOTICE = "_Part of this answer may be missing: I couldn't post all of it._";
 export const GAVE_UP_NOTICE =
@@ -588,9 +585,9 @@ async function answer(
     logFailure(stage, error);
     try {
       await replaceWorking(noticeReply(FAILED_NOTICE));
-    } catch {
-      // A DM's own thread is where this would go.
-      if (!job.channelId.startsWith("D")) {
+    } catch (refused) {
+      // Not after a timeout: the notice may have landed, and the turn's time may be used up.
+      if (channelRefused(refused) && !job.channelId.startsWith("D")) {
         await deps.poster
           .dm(account, [noticeReply(unpostedNotice(job.channelId))])
           .catch(() => undefined);

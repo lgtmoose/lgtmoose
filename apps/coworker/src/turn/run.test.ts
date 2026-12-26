@@ -1200,11 +1200,11 @@ describe("runChatTurn", () => {
       expect(log[1]).toMatchObject({ kind: "post", stop: false });
     });
 
-    it("posts nothing new in the thread when the update failed for another reason", async () => {
+    it("posts nothing new when the update failed for another reason", async () => {
       const { gone, log } = deleted(new Error("http_503"));
       const result = await runChatTurn(job, deps({ poster: gone }), live());
       expect(result).toEqual({ kind: "failed", stage: "deliver" });
-      expect(log.map((entry) => entry.kind)).toEqual(["post", "dm"]);
+      expect(log).toHaveLength(1);
     });
   });
 
@@ -1762,15 +1762,16 @@ describe("runChatTurn", () => {
   });
 
   it.each([
-    ["a channel", "C1", 1],
-    ["a DM", "D1", 0],
+    ["C1", "is_inactive", 1],
+    ["C1", "timeout", 0],
+    ["D1", "is_inactive", 0],
   ])(
-    "tells the asker by DM when %s can take neither the answer nor the notice (NIC-2567)",
-    async (_, channelId, dms) => {
+    "when updates in %s fail with %s, sends the asker %i DMs (NIC-2567)",
+    async (channelId, code, dms) => {
       vi.spyOn(console, "error").mockImplementation(() => undefined);
       const { p, log } = poster();
       const archived = async () => {
-        throw new SlackApiError("chat.update", "is_archived");
+        throw new SlackApiError("chat.update", code);
       };
       const result = await runChatTurn(
         { ...job, channelId },
