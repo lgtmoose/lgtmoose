@@ -124,7 +124,7 @@ describe("createActionResultSender (NIC-1899)", () => {
       until: new Date("2030-01-02T04:10:00.000Z"),
     }))({ ...action, state: "approved" }, { state: "failed", failure: "writes-off" });
     const body = JSON.stringify(calls[1]?.body);
-    expect(body).toContain("An admin turned writes off");
+    expect(body).toContain("An admin turned writes off, for this source or for every source");
     expect(body).toContain("You can try the undo again until 2030-01-02T04:10:00.000Z.");
     expect(body).toContain(`"value":"the-write"`);
   });
