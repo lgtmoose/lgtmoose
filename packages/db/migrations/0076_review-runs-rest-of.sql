@@ -1,0 +1,2 @@
+ALTER TABLE "review_runs" ADD COLUMN "rest_of_run_id" uuid;--> statement-breakpoint
+ALTER TABLE "review_runs" ADD CONSTRAINT "review_runs_rest_of_run_id_review_runs_id_fk" FOREIGN KEY ("rest_of_run_id") REFERENCES "public"."review_runs"("id") ON DELETE set null ON UPDATE no action;

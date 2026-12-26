@@ -475,6 +475,20 @@ describe("renderSummary", () => {
     expect(whole).toContain("| `pnpm-lock.yaml` |");
   });
 
+  it("says when the run read only what earlier reviews of the commit missed (NIC-2568)", () => {
+    const rest = { kind: "incremental", since: "abc1234", rest: true, prFiles: 108 } as const;
+    const text = renderSummary(input({ coverage: rest, findings: [] }));
+    expect(text).toMatch(
+      /· reviewed the files earlier reviews of this commit missed \(\d+ of 108 files\)$/m,
+    );
+    expect(text).toMatch(
+      /Only the files that earlier reviews of this commit missed are listed: \d+ of 108 files the PR changes\./,
+    );
+    expect(text).not.toContain("abc1234");
+    const missed = renderHeadline(input({ coverage: rest, notReviewed: ["src/total.ts"] }));
+    expect(missed).toContain("· planned the files earlier reviews of this commit missed (");
+  });
+
   it("leaves coverage out of the first line when it isn't given", () => {
     const without = input();
     delete without.coverage;

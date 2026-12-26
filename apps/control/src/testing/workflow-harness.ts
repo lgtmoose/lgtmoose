@@ -173,6 +173,8 @@ export interface Run extends RunRecord {
   finishedAt?: number;
   covered?: boolean;
   coverResult?: Parameters<RunStore["coverRun"]>[1];
+  /** A spend cap kept some of its batches from running. */
+  capped?: boolean;
   /** False for a run kept from the code (`setPlan`). */
   reviewsCode?: boolean;
 }
@@ -306,6 +308,31 @@ export function memoryRuns(): RunStore & {
           : { unsettled: true as const }),
       };
     },
+    async newestReview(_pr, exceptRunId) {
+      const all = [...runs.values()].filter((run) => run.runId !== exceptRunId);
+      const last = all.findLast((run) => run.status === "succeeded" && run.reviewsCode !== false);
+      if (last === undefined) return undefined;
+      const { mergeBase, baseRef, configSha256 } = last.result?.kept ?? {};
+      return {
+        runId: last.runId,
+        headSha: last.headSha,
+        movedSince: all.slice(all.indexOf(last)).some((run) => run.headSha !== last.headSha),
+        kind: last.kind as "first" | "full" | "incremental",
+        // As the column's default.
+        shadow: last.shadow !== false,
+        capped: last.capped === true,
+        ...(last.result?.complete === undefined ? {} : { complete: last.result.complete }),
+        ...(last.reviewsCode === undefined ? {} : { reviewsCode: last.reviewsCode }),
+        ...(last.baseSha === undefined ? {} : { baseSha: last.baseSha }),
+        ...(mergeBase === undefined ? {} : { mergeBase }),
+        ...(baseRef === undefined ? {} : { baseRef }),
+        ...(configSha256 === undefined ? {} : { configSha256 }),
+        ...(last.result?.restOf === undefined ? {} : { restOf: last.result.restOf }),
+      };
+    },
+    async filesOf(id) {
+      return runs.get(id)?.files ?? [];
+    },
     async decisionStale(_pr, headSha, shadow) {
       const decided = [...runs.values()].filter(
         (run) =>
@@ -343,7 +370,7 @@ export function memoryRuns(): RunStore & {
           run.headSha === headSha &&
           run.reviewsCode !== false &&
           run.result?.complete === true &&
-          (run.kind === "first" || run.kind === "full"),
+          (run.kind === "first" || run.kind === "full" || run.result.restOf !== undefined),
       );
     },
     async lastFullReview() {
@@ -352,14 +379,16 @@ export function memoryRuns(): RunStore & {
           run.status === "succeeded" &&
           run.reviewsCode !== false &&
           run.result?.complete === true &&
-          (run.kind === "first" || run.kind === "full"),
+          (run.kind === "first" || run.kind === "full" || run.result.restOf !== undefined),
       );
       if (last === undefined) return undefined;
       const { runId: id, headSha, baseSha } = last;
       const { mergeBase, baseRef, configSha256 } = last.result?.kept ?? {};
+      const restOf = last.result?.restOf;
+      const found = { runId: id, ...(restOf === undefined ? {} : { restOf }) };
       return baseSha === undefined || !mergeBase || !baseRef || !configSha256
-        ? { runId: id }
-        : { runId: id, kept: { headSha, baseSha, mergeBase, baseRef, configSha256 } };
+        ? found
+        : { ...found, kept: { headSha, baseSha, mergeBase, baseRef, configSha256 } };
     },
     async reviewedFiles() {
       // The latest posted run's record of each path, with that run's head.

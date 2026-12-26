@@ -102,6 +102,13 @@ export interface ReviewJob {
    */
   requested?: ReviewRequest;
   /**
+   * Set with `requested: "full_review"` when nobody asked for that (NIC-2568): the head's review
+   * was incomplete, and a `review` or "Re-run" finishes it. The prepare step then reads only the
+   * files that review missed, when it can tell that the rest still counts, and everything
+   * otherwise. So whatever drops this flag only makes the run read more.
+   */
+  restOnly?: true;
+  /**
    * Set with `requested: "review"` when the head was reviewed already and the PR has fix claims
    * no recheck has checked at it (NIC-1206): the run rechecks only the claimed findings, with no
    * review batches, and posts the outcome. A run of its own, like a full review.

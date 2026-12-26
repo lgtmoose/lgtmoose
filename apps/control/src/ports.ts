@@ -386,6 +386,25 @@ export interface FullReviewFacts {
   configSha256: string;
 }
 
+/**
+ * The PR's newest posted review, as a run that only finishes it needs it (NIC-2568). What it didn't
+ * record is left out: that run then reads everything.
+ */
+export interface NewestReview extends Partial<Omit<FullReviewFacts, "headSha">> {
+  runId: string;
+  headSha: string;
+  /** A run for another head started since: findings may have been closed there. */
+  movedSince: boolean;
+  kind: "first" | "incremental" | "full" | "comments";
+  complete?: boolean;
+  reviewsCode?: boolean;
+  shadow: boolean;
+  /** A spend cap kept some of its batches from running. */
+  capped: boolean;
+  /** The first or full review its chain started from (`review_runs.rest_of_run_id`). */
+  restOf?: string;
+}
+
 /** A head's latest posted review (`RunStore.headReview`). */
 export interface HeadReview extends HeadRun {
   complete: boolean;
@@ -425,6 +444,13 @@ export interface RunStore {
    */
   headReview?(pullRequestId: string, headSha: string): Promise<HeadReview | undefined>;
   /**
+   * The PR's newest posted run that reviewed code, at any head, but `exceptRunId` (NIC-2568).
+   * Optional: without it, a run that finishes an incomplete review reads everything.
+   */
+  newestReview?(pullRequestId: string, exceptRunId: string): Promise<NewestReview | undefined>;
+  /** What that run recorded as read at its head, every file it stood for included (NIC-2568). */
+  filesOf?(runId: string): Promise<FileRecord[]>;
+  /**
    * Whether the PR's newest decision at `headSha` counted another reviewer's comment (NIC-2270),
    * or a finding of ours was answered (NIC-2370) or reopened (NIC-2448) or a verify
    * run changed what blocks (NIC-2403) since: a claims-only run then has a decision to make again.
@@ -450,8 +476,8 @@ export interface RunStore {
   takingReplies(runId: string): Promise<void>;
   /**
    * The posted runs that read the whole PR at `headSha` (NIC-1643), newest first: each a succeeded
-   * `first` or `full` run there that reviewed code (not a claims-only run), no spend cap stopped,
-   * and that recorded itself `complete` (NIC-1733): every planned file was read and nothing left
+   * `first` or `full` run there, or one that finished such a run (`restOf`, NIC-2568), that
+   * reviewed code (not a claims-only run), no spend cap stopped, and that recorded itself `complete` (NIC-1733): every planned file was read and nothing left
    * the review incomplete. A large PR is approved only when one read the diff it has now
    * (`fullReviewOfDiff`). Optional: without it, no decision waits for a full review.
    */
@@ -459,12 +485,12 @@ export interface RunStore {
   /**
    * The PR's latest run that counts as a full review of its own head, by the same test as
    * `fullReviewsAt` (NIC-2116): what a later head is compared with (`earlierFullReview`). `kept`
-   * is undefined unless it recorded every fact (NIC-2418). Optional: without it, only a full
-   * review of the head itself counts.
+   * is undefined unless it recorded every fact (NIC-2418), and `restOf` is the review it finished,
+   * if it did (NIC-2568). Optional: without it, only a full review of the head itself counts.
    */
   lastFullReview?(
     pullRequestId: string,
-  ): Promise<{ runId: string; kept?: FullReviewFacts } | undefined>;
+  ): Promise<{ runId: string; restOf?: string; kept?: FullReviewFacts } | undefined>;
   /** Records what the run reviews: how many files, and whether only since `fromSha`. */
   setPlan(
     runId: string,
@@ -534,6 +560,11 @@ export interface RunStore {
        * (`startRun`), which its manifest has too.
        */
       kept?: KeptReview & Pick<FullReviewFacts, "baseRef" | "configSha256">;
+      /**
+       * For a run that read only what an incomplete review missed (NIC-2568): the first or full
+       * review its chain started from. With `complete`, the run counts as a full review.
+       */
+      restOf?: string;
     },
   ): Promise<void>;
   /**

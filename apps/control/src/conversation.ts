@@ -788,7 +788,11 @@ const needsWrite = (what: string): Outcome => ({
   reply: `\`${what}\` needs write access to this repository.`,
 });
 
-async function reviewCommand(context: Context, askedFull: boolean): Promise<Outcome> {
+async function reviewCommand(
+  context: Context,
+  askedFull: boolean,
+  rest: true | undefined,
+): Promise<Outcome> {
   const pull = await context.pull();
   if (!pull.open) return { ok: false, reply: "This pull request is closed, so it isn't reviewed." };
   // Reviews cost model time: the PR's author or someone with write access may ask for one.
@@ -802,9 +806,9 @@ async function reviewCommand(context: Context, askedFull: boolean): Promise<Outc
   const { store } = context.deps;
   const { repo, prNumber } = context.job;
   const head = await store.reviewedHead(repo, prNumber, pull.headSha);
-  // A reviewed head whose review left files unread is reviewed whole again (NIC-2560), as "Re-run"
-  // does: neither a claims-only run nor deciding again would read them. A spend-capped one doesn't
-  // count as reviewed: `review` picks it up where it stopped.
+  // A reviewed head whose review left files unread is reviewed again for those (NIC-2560,
+  // NIC-2568), as "Re-run" does: neither a claims-only run nor deciding again would read them. A
+  // spend-capped one doesn't count as reviewed: `review` picks it up where it stopped.
   let full =
     askedFull || (head && (await store.filesUnread?.(repo, prNumber, pull.headSha)) === true);
   // A reviewed head with findings marked fixed since: only those claims are rechecked (NIC-1206).
@@ -837,7 +841,7 @@ async function reviewCommand(context: Context, askedFull: boolean): Promise<Outc
       claimsOnly = (await store.decisionStale?.(repo, prNumber, pull.headSha, shadow)) === true;
     }
     // Nothing to decide again, but held as incomplete, also by a review from before unread files
-    // were counted: reviewed whole again too.
+    // were counted: reviewed again too.
     if (!claimsOnly) {
       full = (await store.incompleteReview?.(repo, prNumber, pull.headSha)) === true;
     }
@@ -856,6 +860,8 @@ async function reviewCommand(context: Context, askedFull: boolean): Promise<Outc
     context.sourceKey,
     {
       full,
+      // Only `full review` always reads everything.
+      ...(full && (!askedFull || rest === true) ? { restOnly: true as const } : {}),
       ...(claimsOnly ? { claimsOnly } : {}),
       ...(baseChanged ? { baseChanged } : {}),
       ...(context.commentId === undefined ? {} : { commentId: context.commentId }),
@@ -934,6 +940,7 @@ async function queueRequestedReview(
   sourceKey: string,
   options: {
     full: boolean;
+    restOnly?: true;
     claimsOnly?: boolean;
     baseChanged?: boolean;
     override?: true;
@@ -946,6 +953,7 @@ async function queueRequestedReview(
   await deps.queue.send({
     kind: "pr_updated",
     requested: options.full ? "full_review" : "review",
+    ...(options.restOnly === true ? { restOnly: true as const } : {}),
     ...(options.claimsOnly === true ? { claimsOnly: true as const } : {}),
     ...(options.baseChanged === true ? { baseChanged: true as const } : {}),
     ...(options.override === true ? { overrideDecision: true as const } : {}),
@@ -1755,7 +1763,7 @@ async function run(context: Context, command: Command): Promise<Outcome> {
     case "unknown":
       return { ok: false, reply: helpText(context.slug, helpOptions(context.deps)) };
     case "review":
-      return reviewCommand(context, command.full);
+      return reviewCommand(context, command.full, command.rest);
     case "pause":
       return pauseCommand(context, true);
     case "resume":
@@ -2260,10 +2268,10 @@ async function handleReview(deps: ConversationDeps, job: ReviewJob): Promise<Con
 /**
  * GitHub's "Re-run" on our check (NIC-2114): the `review` command from whoever pressed it, on each
  * open PR whose head is the check's commit, with that command's own rules. Where the head's review
- * was incomplete it's `full review`, since `review` counts that head as reviewed. A comment there
- * would do nothing on a PR labelled `skip-lgtmoose` or from a bot, so neither does this. GitHub
- * may show the check as queued from the press, so its result is written again whatever came of it,
- * saying why when no review started.
+ * was incomplete it finishes that review (NIC-2568), also where `review` would only decide again.
+ * A comment there would do nothing on a PR labelled `skip-lgtmoose` or from a bot, so neither does
+ * this. GitHub may show the check as queued from the press, so its result is written again
+ * whatever came of it, saying why when no review started.
  */
 export async function handleCheckRerun(
   deps: ConversationDeps,
@@ -2311,7 +2319,7 @@ export async function handleCheckRerun(
       },
       { body: "", author: job.actor, authorIsBot: false },
       slug,
-      [{ name: "review", full }],
+      [{ name: "review", full, ...(full ? { rest: true as const } : {}) }],
       // One press asks once for each PR, however often GitHub delivers it.
       { kind: "comment", commentId: undefined, sourceKey: `rerun-${job.deliveryId}-${prNumber}` },
     );

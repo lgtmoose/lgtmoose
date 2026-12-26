@@ -118,6 +118,11 @@ export interface SummaryCoverage {
   /** Incremental only: the PR's last reviewed head, which the run compared with. */
   since?: string;
   /**
+   * Incremental only: the run read only the files that earlier reviews of this same commit missed
+   * (NIC-2568), not those changed since `since`.
+   */
+  rest?: true;
+  /**
    * How many files the PR changes in all, of which `files` is the part this run read. On a
    * `recheck`, the summary leaves out the PR's counts and file table when `files` isn't all of
    * them. Left out: not known.
@@ -729,6 +734,9 @@ function coverageText(
     return "decided again on a commit reviewed before, no code reviewed";
   const verb = notReviewed > 0 ? "planned" : "reviewed";
   if (coverage.kind === "full") return `${verb} the whole PR (${count(files.length, "file")})`;
+  if (coverage.rest === true) {
+    return `${verb} the files earlier reviews of this commit missed (${filesOf(files.length, coverage.prFiles)})`;
+  }
   const since = coverage.since === undefined ? "the last review" : shortSha(coverage.since);
   const related =
     notReviewed === 0 && (coverage.relatedFunctions ?? 0) > 0
@@ -1005,6 +1013,9 @@ function changesLine(
 ): string {
   const lines = `+${totals.added} −${totals.removed}`;
   const coverage = input.coverage;
+  if (coverage?.kind === "incremental" && coverage.rest === true) {
+    return `Only the files that earlier reviews of this commit missed are listed: ${filesOf(files, coverage.prFiles)} the PR changes. Their whole change in the PR is ${lines}. This run didn't read the PR's other files again.`;
+  }
   if (coverage?.kind === "incremental") {
     const since =
       coverage.since === undefined

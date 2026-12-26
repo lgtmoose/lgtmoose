@@ -645,6 +645,113 @@ describe("drizzleRunStore", () => {
     expect(await store.fullReviewsAt?.(pullRequestId, "d".repeat(40))).toEqual([]);
   });
 
+  it("gives the newest review with what it recorded, to finish it (NIC-2568)", async () => {
+    const head = "a1".repeat(20);
+    // A run for an earlier commit, before the review: the PR hasn't moved since.
+    const before = await start("arn:exec:2568-0", 2568, "c1".repeat(20));
+    await store.failRun("arn:exec:2568-0", "States.TaskFailed");
+    const first = await start("arn:exec:2568-a", 2568, head);
+    const { pullRequestId } = first;
+    expect(before.pullRequestId).toBe(pullRequestId);
+    const none = randomUUID();
+    const newest = (except: string = none) => store.newestReview?.(pullRequestId, except);
+    expect(await newest()).toBeUndefined();
+    await store.setPlan(first.runId, { filesTotal: 2, kind: "first", fromSha: undefined });
+    await store.recordShadow?.(first.runId, false);
+    // As a version from before the columns records it: nothing is guessed at.
+    await store.succeedRun(first.runId, posted(head, 12));
+    const bare = {
+      runId: first.runId,
+      headSha: head,
+      movedSince: false,
+      kind: "first",
+      shadow: false,
+      capped: false,
+      reviewsCode: true,
+      baseSha: "b".repeat(40),
+    };
+    expect(await newest()).toEqual(bare);
+    const facts = { mergeBase: "a".repeat(40), baseRef: "main", configSha256: "f".repeat(64) };
+    const kept = { ...facts, ticketGaps: 0, ticketsInjected: false };
+    await store.succeedRun(first.runId, { ...posted(head, 12), complete: false, kept });
+    expect(await newest()).toEqual({ ...bare, ...facts, complete: false });
+    await db
+      .update(reviewRuns)
+      .set({ spendCap: "pr_cost", shadow: true, reviewsCode: null })
+      .where(eq(reviewRuns.id, first.runId));
+    const { reviewsCode, ...unknown } = bare;
+    expect(reviewsCode).toBe(true);
+    expect(await newest()).toEqual({
+      ...unknown,
+      ...facts,
+      complete: false,
+      capped: true,
+      shadow: true,
+    });
+
+    // One that failed or reviewed no code isn't the newest review; at another head, it counts as
+    // the PR having moved.
+    const failed = await start("arn:exec:2568-b", 2568, head);
+    await store.failRun("arn:exec:2568-b", "States.TaskFailed");
+    const answered = await start("arn:exec:2568-c", 2568, head);
+    await store.setPlan(answered.runId, {
+      filesTotal: 0,
+      kind: "incremental",
+      fromSha: undefined,
+      reviewsCode: false,
+    });
+    await store.succeedRun(answered.runId, posted(head, 12));
+    expect(await newest()).toMatchObject({ runId: first.runId, movedSince: false });
+    const other = await start("arn:exec:2568-d", 2568, "d".repeat(40));
+    expect(await newest()).toMatchObject({ runId: first.runId, movedSince: true });
+    // Its own row is left out of both.
+    expect(await newest(other.runId)).toMatchObject({ movedSince: false });
+    expect(await newest(first.runId)).toBeUndefined();
+    // Another PR's run is neither.
+    await start("arn:exec:2568-e", 25680, "e".repeat(40));
+    expect(await newest(other.runId)).toMatchObject({ runId: first.runId, movedSince: false });
+    expect(failed.pullRequestId).toBe(pullRequestId);
+
+    const files = [
+      { path: "a.ts", blobSha: "1".repeat(40), baseBlobSha: undefined, depth: "full" as const },
+      { path: "b.ts", blobSha: "2", baseBlobSha: "3", depth: "mechanical" as const },
+    ];
+    await store.recordFiles(first.runId, files);
+    expect(await store.filesOf?.(first.runId)).toEqual(expect.arrayContaining(files));
+    expect(await store.filesOf?.(first.runId)).toHaveLength(2);
+    expect(await store.filesOf?.(failed.runId)).toEqual([]);
+  });
+
+  it("counts a complete run that finished a full review as one, only once it says so (NIC-2568)", async () => {
+    const head = "a2".repeat(20);
+    const first = await start("arn:exec:2569-a", 2569, head);
+    const { pullRequestId } = first;
+    await store.setPlan(first.runId, { filesTotal: 2, kind: "first", fromSha: undefined });
+    await store.succeedRun(first.runId, { ...posted(head, 12), complete: false });
+    const rest = await start("arn:exec:2569-b", 2569, head);
+    await store.setPlan(rest.runId, { filesTotal: 1, kind: "incremental", fromSha: head });
+    const counted = async () =>
+      (await store.fullReviewsAt?.(pullRequestId, head))?.map((run) => run.runId);
+    // As a version from before the column posts it.
+    await store.succeedRun(rest.runId, { ...posted(head, 12), complete: true });
+    expect(await counted()).toEqual([]);
+    expect(await store.lastFullReview?.(pullRequestId)).toBeUndefined();
+    const done = { ...posted(head, 12), restOf: first.runId };
+    await store.succeedRun(rest.runId, { ...done, complete: false });
+    expect(await counted()).toEqual([]);
+    await store.succeedRun(rest.runId, { ...done, complete: true });
+    expect(await counted()).toEqual([rest.runId]);
+    const last = { runId: rest.runId, restOf: first.runId };
+    expect(await store.lastFullReview?.(pullRequestId)).toEqual(last);
+    expect(await store.newestReview?.(pullRequestId, first.runId)).toMatchObject(last);
+    await db.update(reviewRuns).set({ spendCap: "pr_cost" }).where(eq(reviewRuns.id, rest.runId));
+    expect(await counted()).toEqual([]);
+    await db.update(reviewRuns).set({ spendCap: null }).where(eq(reviewRuns.id, rest.runId));
+    // With the review it finished gone, nothing says the whole PR was read.
+    await db.delete(reviewRuns).where(eq(reviewRuns.id, first.runId));
+    expect(await counted()).toEqual([]);
+  });
+
   it("tells whether a later run at the head decided, or may have (NIC-2408)", async () => {
     const head = "d".repeat(40);
     const first = await start("arn:exec:2408s-a", 2409, head);

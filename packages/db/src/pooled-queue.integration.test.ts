@@ -893,6 +893,23 @@ describe.skipIf(adminUrl === undefined)(
         ["review", { requested: "review" }],
         ["full", full],
       ] as const;
+      it("keeps a full review over one that may read only what an earlier one missed (NIC-2568)", async () => {
+        const rest = { ...full, restOnly: true };
+        await enqueue("full", full);
+        await enqueue("rest", rest);
+        expect(await queued()).toEqual([["full", "full"]]);
+        prNumber += 1;
+        await enqueue("rest", rest);
+        await enqueue("decision", verify);
+        expect(await queued()).toEqual([["rest", "rest"]]);
+        await enqueue("full", full);
+        expect(await queued()).toEqual([["full", "full"]]);
+        prNumber += 1;
+        await enqueue("gate", { ...rest, fullForApproval: true });
+        await enqueue("rest", rest);
+        expect(await queued()).toEqual([["gate", "gate"]]);
+      });
+
       it("keeps the entry that does more, and replaces one that does less, actor and all", async () => {
         for (const [index, [stronger, payload]] of ranked.entries()) {
           for (const [weaker, less] of ranked.slice(0, index)) {

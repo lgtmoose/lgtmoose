@@ -32,13 +32,15 @@ export interface FullReviewInput {
   changedLines: number | undefined;
   /** `review.full_before_approval_lines`. */
   largeLines: number;
-  /** This run read the whole PR at its head: a first or full review, not a claims-only run. */
+  /**
+   * This run read the whole PR at its head: a first or full review, not a claims-only run, or the
+   * rest of one (`RestOf.root`, NIC-2568).
+   */
   fullRun: boolean;
   /**
-   * Whether an earlier posted full review (kind `first` or `full`, code reviewed, not stopped by
-   * a spend cap) read this head (`fullReviewOfDiff`). It counts only when it was complete
-   * (NIC-1733): every planned file was read and nothing left the review incomplete. Undefined
-   * when the store can't tell.
+   * Whether an earlier posted full review (`RunStore.fullReviewsAt`) read this head
+   * (`fullReviewOfDiff`). It counts only when it was complete (NIC-1733): every planned file was
+   * read and nothing left the review incomplete. Undefined when the store can't tell.
    */
   readBefore: boolean | undefined;
 }
@@ -70,6 +72,21 @@ export function configSha256(config: RepoConfig): string {
       : value,
   );
   return createHash("sha256").update(json).digest("hex");
+}
+
+/** Whether a file that can hold rules for reviewers changed between two commits of the base. */
+export async function rulesChanged(
+  repo: Repo,
+  from: string,
+  to: string,
+  config: RepoConfig,
+): Promise<boolean> {
+  const paths = await repo.git([...TREE_DIFF, "--name-only", from, to]);
+  return paths
+    .split("\0")
+    .some(
+      (path) => RULE_FILES.test(path) || config.conventions.some((glob) => matchesGlob(path, glob)),
+    );
 }
 
 /** A review's facts from its manifest, as `lastFullReview` gives them once it expired. */
@@ -126,15 +143,11 @@ export async function earlierFullReview(
     if ((await change(then.mergeBase, then.headSha)) !== (await change(mergeBase, pr.headSha))) {
       return differs("the PR's change isn't the same");
     }
-    const onBase = await repo.git([...TREE_DIFF, "--name-only", then.baseSha, pr.baseSha]);
-    const rules = onBase
-      .split("\0")
-      .some(
-        (path) =>
-          RULE_FILES.test(path) || config.conventions.some((glob) => matchesGlob(path, glob)),
-      );
-    if (rules) return differs("rules for reviewers changed on the base");
-    return { runId: full.runId, headSha: then.headSha };
+    if (await rulesChanged(repo, then.baseSha, pr.baseSha, config)) {
+      return differs("rules for reviewers changed on the base");
+    }
+    // Measured from where its reading started, when it only finished another review (NIC-2568).
+    return { runId: full.restOf ?? full.runId, headSha: then.headSha };
   } catch (error) {
     return differs(error instanceof Error ? error.message : String(error));
   }
