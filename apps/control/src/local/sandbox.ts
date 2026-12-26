@@ -183,8 +183,10 @@ const TAKE_RETRY_WAIT_MS = 2 * 60_000;
 /**
  * The broker for taking one slot, with each database call tried again after a short error
  * (NIC-2502). The calls, not the whole take: a repeated write has the same body, which the store
- * knows as its own (`ifSame` in packages/db), so it can't take a second slot or lose the refresh a
- * stopped batch left. A broker's own errors, such as `CredentialBusyError`, are never tried again.
+ * knows as its own (`ifSame` in packages/db), so it can't take a second slot, or look for the
+ * refresh a stopped batch left in the wrong place. An execution stopped while it waits here, just
+ * after taking such a slot over, can still leave the next batch on the sign-in from before it.
+ * A broker's own errors, such as `CredentialBusyError`, are never tried again.
  * - Writes and deletes conditional on an ETag, or on there being no object, change nothing once
  *   another batch has written.
  * - `putText` writes this batch's own handoff, which nothing reads until the take is over.

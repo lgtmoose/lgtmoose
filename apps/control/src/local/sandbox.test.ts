@@ -27,7 +27,6 @@ import { readTar, writeTar } from "./tar.js";
 const RUN = "0f0f0f0f-1111-4222-8333-444455556666";
 const OTHER = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeffff0000";
 
-/** An in-memory artifact store with the conditional writes the broker's leases use. */
 /** An in-memory `postgresArtifactStore`: a failed condition passes when the same body is there. */
 function memoryStore() {
   const objects = new Map<string, { body: Buffer; etag: string }>();
