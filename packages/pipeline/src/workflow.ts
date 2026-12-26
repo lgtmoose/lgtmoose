@@ -435,7 +435,8 @@ export const batchAttemptSchema = z
     /** Why: `wantsFallback`'s reason, or `busy`, `attempt failed`… Never a credential. */
     reason: z.string().max(200),
     /**
-     * The usage the attempt's output reported, when the outcome was judged from one (NIC-1467).
+     * The usage the attempt's output reported, when the outcome was judged from one (NIC-1467),
+     * or when the attempt failed after writing one that's known to be its own (NIC-2473).
      * Every attempt writes the batch's one output object, so this keeps an attempt's usage after
      * a later attempt replaces its output (`replacedAttempts`). Records from before it have none.
      */
@@ -593,13 +594,15 @@ const NO_FALLBACK_REASON = "failed (no fallback for this failure)";
 
 /**
  * Which of a batch's attempts wrote the output that stands in its `output.json` (NIC-1467): the
- * last whose outcome was judged from an output that validated. Every attempt writes that one
+ * last whose outcome was judged from an output that validated, or that failed after writing one
+ * (its record has the usage, NIC-2473). Every attempt writes that one
  * object, so a later attempt replaces it, and one that failed outright or was skipped leaves the
  * earlier one's. -1 when none did.
  */
 export function outputAttempt(attempts: readonly BatchAttempt[]): number {
   return attempts.findLastIndex(
     (attempt) =>
+      attempt.usage !== undefined ||
       attempt.reason === "reviewed" ||
       attempt.reason === NO_FALLBACK_REASON ||
       (FALLBACK_ERROR_KINDS as readonly string[]).includes(attempt.reason),

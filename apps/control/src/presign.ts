@@ -12,9 +12,11 @@ import {
   recordWaitedOnAuthor,
   runKeys,
   scopeArtifactKey,
+  wantsFallback,
   type BatchUrls,
 } from "@lgtmoose/pipeline";
 import { z } from "zod";
+import { failedOutput, type StoredOutput } from "./batch-output.js";
 import { verifyRunKeys } from "./verify-run-task.js";
 
 /** Presigns one S3 request on the artifact bucket. */
@@ -158,7 +160,10 @@ export const outcomeEventSchema = z
     position: z.number().int().min(1).max(MAX_ATTEMPT_POSITION).optional(),
     /** The last provider in the chain: nothing comes after, so a failure there is final. */
     last: z.boolean().optional(),
-    /** The attempt failed outright (its retries spent): no output to judge. */
+    /**
+     * The attempt failed outright (its retries spent): no output to judge. One it wrote before
+     * that only counts for its usage (`failedOutput`).
+     */
     failed: z.boolean().optional(),
     /** True when the credential broker leased a tenant BYO credential for this attempt. */
     isByo: z.boolean().optional(),
@@ -179,6 +184,8 @@ export type OutcomeEvent = z.infer<typeof outcomeEventSchema>;
 export async function checkOutcome(
   deps: {
     getText(key: string): Promise<string | undefined>;
+    /** An object with its write time, to tell a failed attempt's own output (`failedOutput`). */
+    getStored?(key: string): Promise<StoredOutput | undefined>;
     /** Records the attempt; left out, nothing is recorded. */
     putText?(key: string, body: string): Promise<void>;
     log(message: string, fields: Record<string, unknown>): void;
@@ -189,21 +196,36 @@ export async function checkOutcome(
   const { tenantId, runId, index, providerId, position, last, failed, isByo, billingSource } =
     outcomeEventSchema.parse(event);
   const effectiveTenant = tenantId ?? DEFAULT_TENANT_ID;
+  const keys = runKeys(runId, effectiveTenant);
+  const outputKey = scopeArtifactKey(effectiveTenant, keys.batchOutput(index));
   const hasNext = last !== true;
+  /** What a failed attempt reported in an output it wrote first, when that can be told. */
+  const failedUsage = async () => {
+    if (position === undefined || deps.getStored === undefined) return undefined;
+    const previousKey = scopeArtifactKey(effectiveTenant, keys.batchAttempt(index, position - 1));
+    try {
+      const output = await deps.getStored(outputKey);
+      const own = failedOutput(output, await deps.getStored(previousKey), position);
+      return wantsFallback(own).usage;
+    } catch (error) {
+      deps.log("failed attempt's output not read", {
+        runId,
+        index,
+        providerId,
+        error: error instanceof Error ? error.name : "error",
+      });
+      return undefined;
+    }
+  };
   const { fallback, outcome, reason, usage } =
     failed === true
       ? {
           fallback: hasNext,
           outcome: hasNext ? ("fell_back" as const) : ("failed" as const),
           reason: "attempt failed",
-          usage: undefined,
+          usage: await failedUsage(),
         }
-      : attemptOutcome(
-          await deps.getText(
-            scopeArtifactKey(effectiveTenant, runKeys(runId, effectiveTenant).batchOutput(index)),
-          ),
-          hasNext,
-        );
+      : attemptOutcome(await deps.getText(outputKey), hasNext);
   deps.log(fallback ? "batch falls back to the next provider" : "batch done on this provider", {
     runId,
     index,

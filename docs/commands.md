@@ -554,9 +554,51 @@ pnpm lgtmoose findings acme/shop#42 --gate
 | 2    | At the head, blocking or should-fix findings hold it: fix or answer them, push, and wait for the next review.                                                                                                                                                                                                                                                                             |
 | 1    | Anything else: no decision yet, a decision on an older commit (the review of the latest push hasn't decided yet), a review that didn't finish with no finding to fix, one in shadow mode, or one that doesn't approve with no finding to fix (a possible prompt injection, or `gate.human_approval`, needs a person; a draft waits to be marked ready). A command that fails exits 1 too. |
 
-No decision, and a decision on an old commit, never give 0. The dashboard API reads the pull request's head from GitHub with your token, and gives it as `headSha` next to the decision. When GitHub can't give it, or the dashboard is from before it did, the gate gives 1, never 0. A review that didn't finish but counted blocking or should-fix findings gives 2: fix those first. So does a run from before counts were kept that didn't approve. The counts are the review's, and include what the listing never shows, such as ticket gaps and other reviewers' findings; when none of them is listed as open, the stderr line says a new review is needed to clear it. Declining a finding with `lgtmoose findings ack` or on the dashboard doesn't make a new decision: the gate stays at 2 until LGTMoose decides again, for example after a push that starts a review, or `@lgtmoose review`. An approval with approving turned off for the repository (`gate.approve: false`) still gives 0.
+No decision, and a decision on an old commit, never give 0. The dashboard API reads the pull request's head from GitHub with your token, and gives it as `headSha` next to the decision. When GitHub can't give it, or the dashboard is from before it did, the gate gives 1, never 0. Next to it, `prState` is `open`, `closed` or `merged`, or says why there's no head: `not_found` when GitHub has no pull request with that number (an issue's number isn't one), or `unreadable` when it couldn't be read, such as at GitHub's rate limit. The gate's stderr line says which, unless there's a decision at the head: that gives the same result whatever the state. `--format json` doesn't print it. A review that didn't finish but counted blocking or should-fix findings gives 2: fix those first. So does a run from before counts were kept that didn't approve. The counts are the review's, and include what the listing never shows, such as ticket gaps and other reviewers' findings; when none of them is listed as open, the stderr line says a new review is needed to clear it. Declining a finding with `lgtmoose findings ack` or on the dashboard doesn't make a new decision: the gate stays at 2 until LGTMoose decides again, for example after a push that starts a review, or `@lgtmoose review`. An approval with approving turned off for the repository (`gate.approve: false`) still gives 0.
 
 Because a failed command (no token, the dashboard unreachable or refusing) also exits 1, a loop that has to tell "not decided yet" from "failed" should read stderr: a gate result always starts with `Gate 0:`, `Gate 1:` or `Gate 2:`, and a failure never does.
+
+### Wait for the decision: `--wait`
+
+`--gate --wait` asks again until the pull request's head has a decision, then prints and exits as `--gate` does. So a script or a coding agent can push, run one command, and act on its exit code. It goes with `--gate` only.
+
+```bash
+git push
+pnpm lgtmoose findings acme/shop#42 --gate --wait --head "$(git rev-parse HEAD)"
+pnpm lgtmoose findings acme/shop#42 --gate --wait --timeout 60
+```
+
+After a push, pass `--head` with the commit you pushed: GitHub can still give the old head for some seconds, and without it the wait could return the previous commit's decision. Run `git rev-parse HEAD` in the checkout you pushed from.
+
+It waits only while there's no decision yet, or the latest one is on an older commit. The exit codes are `--gate`'s, and two more:
+
+| Outcome                                                                                                                                                                                                                                                                                      | Exit |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---- |
+| The head is approved.                                                                                                                                                                                                                                                                        | 0    |
+| Blocking or should-fix findings hold the head.                                                                                                                                                                                                                                               | 2    |
+| Any other decision at the head: in shadow mode, incomplete, held as a draft, for a person's approval or for a possible prompt injection.                                                                                                                                                     | 1    |
+| The head's newest review run failed, or was turned away until a person acts: it waits for a label or another trigger, or for credentials, a spend cap or size limit stopped it, or it's a bot's or a fork's pull request the access gate skips. stderr says which, on a `Not waiting:` line. | 1    |
+| There's no decision at the head and the pull request is closed or merged, or GitHub has no such pull request. With `--head`, also when it's closed or merged and that commit was never its head.                                                                                             | 1    |
+| The dashboard refuses (a bad token, no access, no such repository), or gives a decision this version can't read.                                                                                                                                                                             | 1    |
+| The time is up. stdout has the last listing, if there was one, and stderr says `Gate 3:` and what it was waiting for.                                                                                                                                                                        | 3    |
+| Ctrl-C, or a termination signal.                                                                                                                                                                                                                                                             | 130  |
+
+- **`--head <sha>`** is a full 40-character commit SHA. Until that commit has been the pull request's head, no answer counts. From then on the wait goes on as without it, also after another push.
+- **`--timeout <minutes>`** is whole minutes from 1 to 1440, and 30 by default: a deployed review batch may run for 20 minutes, and the rest is for preparing the review and posting it. Give more when reviews wait for CI (`review.wait_for_checks`). A request already sent when the time is up is let finish.
+- **How often it asks:** at most every 30 seconds, since each request reads the head from GitHub. After a network error, a rate limit, a server error or a reply without the head, it waits longer each time, up to 5 minutes, and at least as long as a `Retry-After` asks.
+- **A push while it waits:** it goes by the new head, and says so once on stderr.
+- **Output:** stdout is what `--gate` prints, in every format. Progress goes to stderr: a line when it starts waiting, and one every 5 minutes.
+
+What it can't tell from "no decision yet", so it waits until the time is up:
+
+- a pull request the dashboard can't read on GitHub, for a moment or because the token may not read pull requests;
+- a closed, merged or mistyped one, when the dashboard is from before it gave `prState`;
+- one LGTMoose never started a review for, or whose only event isn't one that starts reviews;
+- a failed CI check that a review waits for;
+- a dashboard address that never answers;
+- a `--head` commit that's never seen as the head: a typo, or a newer push replaced it first.
+
+It doesn't wait for a second decision on the same commit: after `@lgtmoose review` on a commit that has one, it returns that one. And a review asked for after one failed or was turned away has no run for a moment, so a wait started right then can still stop at the old run.
 
 ## Reviewing a branch before its pull request: `lgtmoose review --local`
 

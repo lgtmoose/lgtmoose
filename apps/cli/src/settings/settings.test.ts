@@ -31,6 +31,12 @@ function deps(reply: { status?: number; body: unknown }): { deps: FindingsDeps; 
         });
         return new Response(JSON.stringify(reply.body), { status: reply.status ?? 200 });
       },
+      wait: {
+        now: () => 0,
+        sleep: () => Promise.reject(new Error("not waited")),
+        trapSignals: () => () => {},
+        progress: () => {},
+      },
     },
   };
 }

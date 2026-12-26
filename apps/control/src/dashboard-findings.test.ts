@@ -95,6 +95,7 @@ function freshRepo() {
     /** The PR's head on GitHub now (NIC-1244), and a status GitHub refuses reading it with. */
     head: "c".repeat(40),
     headRefused: undefined as number | undefined,
+    prState: "open" as "open" | "closed" | "merged",
     reads: [] as string[],
   };
 }
@@ -152,7 +153,7 @@ const github: DashboardGitHub = {
     if (repoState.headRefused !== undefined) {
       throw new DashboardGitHubError("reading a pull request", repoState.headRefused);
     }
-    return repoState.head;
+    return { headSha: repoState.head, state: repoState.prState };
   },
   async branchTip(token, _repo, branch) {
     repoState.reads.push(`tip:${token}:${branch}`);
@@ -483,14 +484,40 @@ describe("a PR's decision and runs with a token (NIC-1145)", () => {
       decision: { headSha: "c".repeat(40) },
     });
 
-    // GitHub can't give it: left out, and the findings still listed.
-    for (const status of [0, 404, 502]) {
+    // GitHub can't give it: left out, saying why, and the findings still listed.
+    for (const [status, prState] of [
+      [404, "not_found"],
+      [0, "unreadable"],
+      [403, "unreadable"],
+      [429, "unreadable"],
+      [502, "unreadable"],
+    ] as const) {
       repoState.headRefused = status;
       const refused = await get("/api/findings", READER, { repo: "acme/api", pr: "232" });
       expect(refused.status).toBe(200);
       expect(JSON.parse(refused.body)).not.toHaveProperty("headSha");
       expect(JSON.parse(refused.body)).toHaveProperty("decision");
+      expect(JSON.parse(refused.body)).toMatchObject({ prState });
     }
+  });
+
+  it("says whether the PR is open, closed or merged, from the one read of it", async () => {
+    for (const prState of ["open", "closed", "merged"] as const) {
+      repoState.prState = prState;
+      repoState.reads.length = 0;
+      const reply = await get("/api/findings", READER, { repo: "acme/api", pr: "232" });
+      expect(JSON.parse(reply.body)).toMatchObject({ headSha: repoState.head, prState });
+      expect(repoState.reads).toEqual([`head:${READER}:acme/api#232`]);
+    }
+  });
+
+  it("never asks GitHub about a PR of a repository the person can't see", async () => {
+    repoState.reads.length = 0;
+    repoState.headRefused = 404;
+    const hidden = await get("/api/findings", READER, { repo: "acme/secret", pr: "232" });
+    expect(hidden.status).toBe(404);
+    expect(JSON.parse(hidden.body)).not.toHaveProperty("prState");
+    expect(repoState.reads).toEqual([]);
   });
 
   it("gives no head when the GitHub port can't read one (NIC-1244)", async () => {
@@ -506,6 +533,7 @@ describe("a PR's decision and runs with a token (NIC-1145)", () => {
       ),
     );
     expect(JSON.parse(reply.body)).not.toHaveProperty("headSha");
+    expect(JSON.parse(reply.body)).not.toHaveProperty("prState");
   });
 
   it("lists the PR's runs, newest first, each with what it decided", async () => {
