@@ -1,6 +1,7 @@
 export {
   runTurn,
   ModelBusyError,
+  ModelUnreachedError,
   HELD_NOTICE,
   statusNotice,
   STOPPED_NOTICE,

@@ -425,19 +425,64 @@ describe.skipIf(adminUrl === undefined)("the turn queue on Postgres", () => {
     const wait = () =>
       pool.query("update coworker_turn_jobs set run_after = now() - interval '61 seconds'");
     await queue.enqueue(turn("m1", 1), "Ev1");
-    expect(await queue.unstarted()).toBe(false);
+    expect(await queue.unwoken()).toBe(false);
     await wait();
-    expect(await queue.unstarted()).toBe(true);
+    expect(await queue.unwoken()).toBe(true);
     const { started } = await queue.schedule();
     // In the same thread, so it waits for the first.
     await queue.enqueue(turn("m2", 2, { userId: "U-ben" }), "Ev2");
     await wait();
-    expect(await queue.unstarted()).toBe(false);
+    expect(await queue.unwoken()).toBe(false);
     // One that failed is retried by its own wake-up.
     expect(await queue.fail(started[0]!)).toBe(true);
     await pool.query("delete from coworker_turn_jobs where state = 'queued' and attempts = 0");
     await wait();
-    expect(await queue.unstarted()).toBe(false);
+    expect(await queue.unwoken()).toBe(false);
+  });
+
+  it("says when a retry's wake-up was lost, but not while it may still come (NIC-2595)", async () => {
+    const age = (column: "run_after" | "lease_until", minutes: number) =>
+      pool.query(
+        `update coworker_turn_jobs set ${column} = now() - make_interval(mins => $1::integer)`,
+        [minutes],
+      );
+    await queue.enqueue(turn("m1", 1), "Ev1");
+    // Its worker crashed.
+    expect((await queue.schedule()).started).toHaveLength(1);
+    await age("lease_until", 34);
+    expect(await queue.unwoken()).toBe(false);
+    await age("lease_until", 36);
+    expect(await queue.unwoken()).toBe(true);
+    // Once one is sent, the next one waits as long again, and the turn can still start.
+    await queue.waking();
+    expect([await queue.unwoken(), await queue.startable()]).toEqual([false, 1]);
+    // The worker it wakes starts it again.
+    expect((await queue.schedule()).started).toHaveLength(1);
+    expect(await queue.unwoken()).toBe(false);
+    // The first attempt of another one fails.
+    await pool.query("delete from coworker_turn_jobs");
+    await queue.enqueue(turn("m3", 3), "Ev3");
+    const { started } = await queue.schedule();
+    expect(await queue.fail(started[0]!)).toBe(true);
+    await age("run_after", 34);
+    expect(await queue.unwoken()).toBe(false);
+    await age("run_after", 36);
+    expect(await queue.unwoken()).toBe(true);
+    // Another turn was started meanwhile, and its own wake-up may still come: not while it runs,
+    // nor once it crashed, nor once it failed.
+    await queue.enqueue(turn("m4", 4, { userId: "U-ben", threadId: "m4" }), "Ev4");
+    const ben = (set: string) =>
+      pool.query(`update coworker_turn_jobs set ${set} where message_id = 'm4'`);
+    await ben("state = 'running', attempts = 1, lease_until = now() + interval '1 minute'");
+    expect(await queue.unwoken()).toBe(false);
+    await ben("lease_until = now() - interval '1 second'");
+    expect(await queue.unwoken()).toBe(false);
+    await ben("state = 'queued', lease_until = null, run_after = now() - interval '34 minutes'");
+    expect(await queue.unwoken()).toBe(false);
+    await ben("run_after = now() - interval '36 minutes'");
+    expect(await queue.unwoken()).toBe(true);
+    await queue.waking();
+    expect([await queue.unwoken(), await queue.startable()]).toEqual([false, 2]);
   });
 
   it("counts, starts and shows a routine's run as it does a turn (NIC-1959)", async () => {
