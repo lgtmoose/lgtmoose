@@ -2156,6 +2156,45 @@ describe("prepareReview and finishReview with earlier runs", () => {
       expect(report.decision.event).toBe("APPROVE");
     });
 
+    // Stored twice, before and after its category was read: under the rule's id and the category.
+    it.each([
+      ["closed", "open", "security"],
+      ["open", "closed", "injection"],
+      ["open", "open", "security"],
+    ])(
+      "raises the open one's severity when it's stored twice, by id %s and by category %s",
+      async (byId, byCategory, raised) => {
+        const { repo, prepare } = await setUp();
+        const prepared = await prepare({});
+        const finish = (findings: Finding[], given: FinishOptions = {}) =>
+          finishReview(
+            repo,
+            prepared,
+            [{ index: 0, findings, transcriptKeys: [] }],
+            headSha,
+            given,
+          );
+        const record = async (found: Finding) => {
+          const [posted] = (await finish([found])).posted;
+          if (posted === undefined) throw new Error("expected a posted finding");
+          return { ...posted, finding: { ...posted.finding, severity: "should_fix" as const } };
+        };
+        const rows = [
+          { status: byId, entry: await record(stored) },
+          { status: byCategory, entry: await record(again) },
+        ];
+        const having = (status: string) =>
+          rows.filter((row) => row.status === status).map((row) => row.entry);
+        const report = await finish([again], { earlier: having("open"), closed: having("closed") });
+        const open = rows.find((row) => row.entry.finding.rule_category === raised);
+        expect(report.posted).toEqual([]);
+        expect(report.escalated).toEqual([
+          { fingerprint: open?.entry.fingerprint, severity: "blocking" },
+        ]);
+        expect(report.decision.event).toBe("REQUEST_CHANGES");
+      },
+    );
+
     it("is still another finding in another category", async () => {
       const { report } = await raise(finding({ rule_category: "tests" }), (posted) => ({
         earlier: [posted],

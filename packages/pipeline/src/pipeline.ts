@@ -2858,7 +2858,11 @@ export async function finishReview(
   const reraisedPrints = new Set<string>();
   for (const dropped of deduped.dropped) {
     const { finding } = dropped;
-    const matched = storedOf.get(dropped.matched) ?? dropped.matched;
+    // One of our open findings stands for itself, also when a closed one stored under a rule's id is
+    // now read as the same (NIC-2563).
+    const matched = ourPrints.has(dropped.matched)
+      ? dropped.matched
+      : (storedOf.get(dropped.matched) ?? dropped.matched);
     if (!ourPrints.has(matched)) continue;
     reraisedPrints.add(matched);
     const known =
