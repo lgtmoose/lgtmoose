@@ -1188,9 +1188,12 @@ export const spendLedger = pgTable(
       .default([]),
     /**
      * What the reconciler needs to settle the run as post would (NIC-2472, `SettleFacts`): it may
-     * not read the run's manifest. Prepare writes it once it knows which batches run. Null on a
-     * bootstrap, a run prepared before this, and one whose last prepare planned other batches than
-     * `dispatched`: every batch in it counts then, unless its attempts show the author paid.
+     * not read the run's manifest. Prepare writes it last, once it knows which batches run. It
+     * reads as null on a bootstrap, a run prepared before this, and one whose last prepare planned
+     * other batches than `dispatched`: every batch in it counts then, unless its attempts show the
+     * author paid. SQL null says more: no prepare step of the run has finished, except on a row
+     * from before NIC-2475, so a retry may replace the row. One that finished without facts writes
+     * a JSON null.
      */
     settleFacts: jsonb("settle_facts").$type<SettleFacts>(),
     settled: boolean("settled").notNull().default(false),

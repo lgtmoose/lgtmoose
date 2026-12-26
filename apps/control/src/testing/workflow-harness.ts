@@ -1058,17 +1058,28 @@ export function memorySpend(spent: Partial<SpendSnapshot> = {}, lastCapped?: str
   const store: SpendStore = {
     snapshot: async () => snapshot(),
     reserveVerify: async () => ({ reserved: true, repoMonthUsd: 0 }),
+    async release(runId) {
+      const row = reserved.get(runId);
+      if (row?.settled === undefined && row?.settleFacts === undefined) reserved.delete(runId);
+    },
     async recordFacts(runId, dispatched, settleFacts) {
       const row = reserved.get(runId);
       if (row === undefined) return;
       const indices = (batches: readonly { index: number }[]) => batches.map((b) => b.index).join();
+      delete row.settleFacts;
+      if (settleFacts === undefined) return;
       if (indices(row.dispatched ?? []) === indices(dispatched)) row.settleFacts = settleFacts;
-      else delete row.settleFacts;
     },
     async reserve(runId, _target, _now, decide) {
       const seen = snapshot();
       const decision = decide(seen);
-      if (decision !== undefined && decision.batches > 0 && !reserved.has(runId)) {
+      const row = reserved.get(runId);
+      // As the ledger: a finished try's row, or a settled one, stays.
+      if (row?.settled !== undefined || row?.settleFacts !== undefined) {
+        return { snapshot: seen, decision };
+      }
+      reserved.delete(runId);
+      if (decision !== undefined && decision.batches > 0) {
         reserved.set(runId, {
           costUsd: decision.costUsd,
           batches: decision.batches,
