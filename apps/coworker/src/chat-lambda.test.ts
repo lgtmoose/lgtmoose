@@ -285,7 +285,13 @@ describe("routine webhooks at the endpoint (NIC-1973)", () => {
   /** An endpoint whose database holds routine 1's webhook columns. */
   function endpoint(grantArn: string | undefined = "arn:grant") {
     const { all, reads, wakes } = deps({ "arn:grant": "g".repeat(64) });
-    const state = { sealed: undefined as unknown, starts: 0, down: false, params: [] as unknown[] };
+    const state = {
+      sealed: undefined as unknown,
+      starts: 0,
+      down: false,
+      paused: false,
+      params: [] as unknown[],
+    };
     const handle = createChatHandler({
       ...all,
       env: { ...env, COWORKER_GRANT_KEY_SECRET_ARN: grantArn },
@@ -300,9 +306,13 @@ describe("routine webhooks at the endpoint (NIC-1973)", () => {
             if (text.startsWith("select webhook_secret")) {
               return { rows: [{ webhook_secret: state.sealed ?? null }] };
             }
+            if (state.paused && text.includes("from coworker_pauses")) {
+              return { rows: [{ paused_by: "U0ADMIN", paused_at: new Date() }] };
+            }
             if (text.includes("returning taken.starts")) {
-              state.starts += 1;
-              return { rows: [{ starts: true }] };
+              const starts = params[5] === true;
+              if (starts) state.starts += 1;
+              return { rows: [{ starts }] };
             }
             return { rows: [], rowCount: 1 };
           },
@@ -348,6 +358,16 @@ describe("routine webhooks at the endpoint (NIC-1973)", () => {
     expect(await post(signingSecret)).toMatchObject({ statusCode: 401, body: "" });
     expect(await post(secret, "GET")).toMatchObject({ statusCode: 404 });
     expect(state.starts).toBe(1);
+  });
+
+  it("starts nothing while the kill switch is on (NIC-2546)", async () => {
+    const { state, say, post } = endpoint();
+    const secret = /Secret: `([^`]+)`/.exec(await say("routine webhook 1"))?.[1] ?? "";
+    state.paused = true;
+    expect(await post(secret)).toMatchObject({ statusCode: 202, body: "not started" });
+    expect(state.starts).toBe(0);
+    state.paused = false;
+    expect(await post(secret)).toMatchObject({ statusCode: 202, body: "started" });
   });
 
   it("answers 401 with no webhook, 404 with no grant key and 500 when the database is down", async () => {

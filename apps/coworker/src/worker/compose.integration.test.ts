@@ -571,6 +571,85 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     await pool.query("delete from coworker_pending_actions");
   });
 
+  it("answers nothing while the kill switch is on (NIC-2546)", async () => {
+    await pool.query("truncate coworker_turn_jobs, coworker_turn_job_keys");
+    await createPersonStore(pool).add({ email: "ana@example.com", name: "Ana" });
+    const killSwitch = createPauseSwitch(pool);
+    const slack = fakeSlack();
+    const worker = composeWorker(pool, settings, {
+      slackCall: slack.call,
+      modelClient: fakeModel("Hello Ana"),
+    });
+    await killSwitch.pause("U-admin");
+    try {
+      const asked = { ...job, threadId: "730.1", messageId: "730.1" };
+      await createTurnQueue(pool, settings.queue).enqueue(asked, "Ev-paused");
+      await wakeWorker({ ...worker, remainingMs: () => 60_000, minRemainingMs: 1000 });
+    } finally {
+      await killSwitch.resume("U-admin");
+    }
+    expect(slack.calls.map(({ method }) => method)).not.toContain("conversations.replies");
+    const said = JSON.stringify(slack.calls.filter(({ method }) => method.startsWith("chat.")));
+    expect(said).toContain("I'm paused right now");
+    expect(said).not.toContain("Hello Ana");
+  });
+
+  // No source has a write token here, so a write that passes every check ends as `no-write-token`.
+  it.each([
+    // The thread's only reader is Ana, so it is told only of a write someone else asked for.
+    { when: "its asker may still ask", failure: "no-write-token", told: 0 },
+    { when: "its asker is a guest now", guest: true, failure: "not-allowed", told: 0 },
+    { when: "its asker is someone else now", other: true, failure: "not-allowed", told: 1 },
+    { when: "the kill switch is on", other: true, paused: true, failure: "paused", told: 0 },
+  ])(
+    "checks an approved write again before it runs: $when (NIC-2546)",
+    async ({ guest = false, other = false, paused = false, failure, told }) => {
+      await pool.query("delete from coworker_pending_actions");
+      const tool = "linear__save_issue";
+      await createPersonStore(pool).add({ email: "ana@example.com", name: "Ana" });
+      const { rows: people } = await pool.query<{ id: string }>(
+        "select id from coworker_people where email = 'ana@example.com'",
+      );
+      const { action } = await createPendingActionStore(pool).hold({
+        runId: randomUUID(),
+        principal: {
+          personId: other ? randomUUID() : people[0]!.id,
+          chat: { platform: "slack", workspaceId: "T1", userId: ASKER },
+        },
+        place: { channelId: "D1", threadId: "740.1" },
+        tool,
+        args: {},
+        summary: summarizeCall(tool, {}),
+        approvers: [],
+        createdAt: new Date(),
+        expiresAt: new Date(Date.now() + 60_000),
+      });
+      await pool.query(
+        "update coworker_pending_actions set state = 'approved', decided_at = now() where id = $1",
+        [action.id],
+      );
+      const slack = fakeSlack({ guest });
+      const allow = [{ tool, people: [ASKER] }];
+      const worker = composeWorker(
+        pool,
+        { ...settings, allowedTools: [tool], writes: { ...settings.writes, allow } },
+        { slackCall: slack.call, modelClient: fakeModel("Hello Ana") },
+      );
+      const killSwitch = createPauseSwitch(pool);
+      if (paused) await killSwitch.pause("U-admin");
+      try {
+        await worker.approvedActions(() => 200_000);
+      } finally {
+        await killSwitch.resume("U-admin");
+      }
+
+      const { rows } = await pool.query("select state, failure from coworker_pending_actions");
+      expect(rows).toEqual([{ state: "failed", failure }]);
+      expect(slack.calls.filter(({ args }) => args.thread_ts === "740.1")).toHaveLength(told);
+      await pool.query("delete from coworker_pending_actions");
+    },
+  );
+
   it("ends the working message a crashed worker left (NIC-2321)", async () => {
     const queue = createTurnQueue(pool, settings.queue);
     const crashing: TurnJob = { ...job, threadId: "710.1", messageId: "710.1" };
