@@ -42,8 +42,18 @@ describe("unansweredQuestions (NIC-1982)", () => {
     ["has its question mark in code", { text: "This works now: `a ? b : c`" }],
     ["quotes a question", { text: "&gt; how does it work?\nI wrote that up" }],
     ["is only a word or two", { text: "lunch?" }],
+    ["is only a word or two in Chinese", { text: "午饭？" }],
   ])("skips a message that %s", (_why, extra) => {
     expect(unansweredQuestions([ask(extra)], now)).toEqual([]);
+  });
+
+  it.each([
+    "デプロイが失敗した原因は何ですか？よろしくお願いします。",
+    "本番のログはどこですか？（ステージングではなく）",
+    "部署为什么失败了？",
+    "배포가 왜 실패했나요?",
+  ])("picks a Chinese, Japanese or Korean question (NIC-2519): %s", (text) => {
+    expect(unansweredQuestions([ask({ text })], now)).toHaveLength(1);
   });
 
   it("skips a question someone else spoke after within half an hour, as that may answer it", () => {
