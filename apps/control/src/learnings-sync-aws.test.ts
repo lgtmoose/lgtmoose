@@ -57,15 +57,15 @@ describe("installationLearningsSync", () => {
         body: {
           total_count: 2,
           repositories: [
-            { full_name: "acme/shop", archived: false },
-            { full_name: "acme/old", archived: true },
+            { id: 1, full_name: "acme/shop", archived: false },
+            { id: 2, full_name: "acme/old", archived: true },
           ],
         },
       },
     });
     expect(await installationLearningsSync(client(fetchFn), () => {}).repositories()).toEqual([
-      { repo: "acme/shop", archived: false },
-      { repo: "acme/old", archived: true },
+      { repo: "acme/shop", githubRepoId: 1, archived: false },
+      { repo: "acme/old", githubRepoId: 2, archived: true },
     ]);
   });
 

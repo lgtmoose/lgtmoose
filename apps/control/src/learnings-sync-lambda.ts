@@ -106,7 +106,7 @@ export async function syncLearningsMultiTenant<TInstallation extends { id: numbe
   resolveTenant: (
     installationId: number,
   ) => Promise<Awaited<ReturnType<typeof resolveTenantForInstallation>>>;
-  repositories: (tenantId: string) => Promise<readonly { repo: string; enabled: boolean }[]>;
+  repositories: (tenantId: string) => Promise<Parameters<typeof tenantRepositories>[0]>;
   runTenant: (
     tenant: { tenantId: string; githubInstallationId: number; login: string },
     installation: TInstallation,
@@ -202,8 +202,7 @@ async function handle(): Promise<LearningsSyncCounts> {
           if (stored === undefined) return ig;
           return {
             ...ig,
-            repositories: async () =>
-              (await ig.repositories()).filter((item) => stored.has(item.repo.toLowerCase())),
+            repositories: async () => (await ig.repositories()).filter(stored),
           };
         },
       };

@@ -1,7 +1,8 @@
 import { LEARNINGS_FILE_PATH, memoryLearningStore, type LearningStore } from "@lgtmoose/learnings";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { LearningSyncRecord, LearningsSyncGitHub, SyncPull } from "./learnings-sync.js";
-import type { ReconcileCounts, ReconcileDeps, ReconcileGitHub } from "./reconcile.js";
+import type * as Reconcile from "./reconcile.js";
+import type { OpenPull, ReconcileCounts, ReconcileDeps, ReconcileGitHub } from "./reconcile.js";
 
 /**
  * A repository someone turned off (`tenant_repositories.enabled`), through the scheduled Lambdas
@@ -10,7 +11,7 @@ import type { ReconcileCounts, ReconcileDeps, ReconcileGitHub } from "./reconcil
 
 const TENANT = "a1111111-1111-4111-8111-111111111111";
 const stubs = vi.hoisted(() => ({
-  rows: [] as { repo: string; enabled: boolean }[],
+  rows: [] as { repo: string; githubRepoId: number | null; enabled: boolean }[],
   syncGithub: undefined as unknown,
   syncStore: undefined as unknown,
   learnings: undefined as unknown,
@@ -136,8 +137,8 @@ describe("the learnings sync of a tenant's repositories", () => {
       installations: async () => [{ id: 11, account: "acme", canWrite: true }],
       forInstallation: async () => ({
         repositories: async () => [
-          { repo: "acme/on", archived: false },
-          { repo: "Acme/Off", archived: false },
+          { repo: "acme/on", githubRepoId: 1, archived: false },
+          { repo: "Acme/Off", githubRepoId: 2, archived: false },
         ],
         defaultBranch: async () => ({ name: "main", sha: "tip", treeSha: "tree" }),
         fileAt: async (_repo, path, ref) =>
@@ -164,8 +165,8 @@ describe("the learnings sync of a tenant's repositories", () => {
 
   it("leaves a turned-off one alone, and syncs the others", async () => {
     stubs.rows = [
-      { repo: "acme/off", enabled: false },
-      { repo: "acme/on", enabled: true },
+      { repo: "acme/off", githubRepoId: null, enabled: false },
+      { repo: "acme/on", githubRepoId: null, enabled: true },
     ];
     pull = { ...pull, state: "open", merged: false };
     expect(await run()).toMatchObject({ reposChecked: 1, errors: 0 });
@@ -175,14 +176,25 @@ describe("the learnings sync of a tenant's repositories", () => {
   it("syncs none when all are off, and all when none is stored", async () => {
     pull = { ...pull, state: "open", merged: false };
     stubs.rows = [
-      { repo: "acme/off", enabled: false },
-      { repo: "acme/on", enabled: false },
+      { repo: "acme/off", githubRepoId: null, enabled: false },
+      { repo: "acme/on", githubRepoId: null, enabled: false },
     ];
     expect(await run()).toMatchObject({ reposChecked: 0, errors: 0 });
     expect(written).toEqual([]);
     stubs.rows = [];
     expect(await run()).toMatchObject({ reposChecked: 2, errors: 0 });
     expect(written).toEqual(["acme/on", "Acme/Off"]);
+  });
+
+  it("leaves a repository alone whose name is another one's in the rows (NIC-2501)", async () => {
+    pull = { ...pull, state: "open", merged: false };
+    // `acme/off` was renamed, and repository 2 took its name.
+    stubs.rows = [
+      { repo: "acme/off", githubRepoId: 7, enabled: true },
+      { repo: "acme/on", githubRepoId: 1, enabled: true },
+    ];
+    expect(await run()).toMatchObject({ reposChecked: 1, errors: 0 });
+    expect(written).toEqual(["acme/on"]);
   });
 
   it("still settles a sync PR merged in one before it was turned off", async () => {
@@ -198,7 +210,7 @@ describe("the learnings sync of a tenant's repositories", () => {
     ];
     // Whoever merged it took the learning out of the file.
     file.set("merged", "# Learnings\n");
-    stubs.rows = [{ repo: "acme/off", enabled: false }];
+    stubs.rows = [{ repo: "acme/off", githubRepoId: null, enabled: false }];
     expect(await run()).toMatchObject({ learningsRetired: 1, expired: 0, reposChecked: 0 });
     expect(settled).toEqual(["row-1"]);
     expect(written).toEqual([]);
@@ -211,7 +223,10 @@ describe("the reconciler's pass for a tenant", () => {
     await handler();
     const deps = stubs.reconciled.at(-1) as ReconcileDeps;
     const github = await deps.github.forInstallation(11);
-    return { repositories: await github.repositories(), turnedOff: deps.turnedOff };
+    return {
+      repositories: (await github.repositories()).map(({ repo }) => repo),
+      turnedOff: deps.turnedOff,
+    };
   };
 
   beforeEach(() => {
@@ -219,15 +234,16 @@ describe("the reconciler's pass for a tenant", () => {
     stubs.reconcileGithub = {
       installations: async () => [{ id: 11, account: "acme" }],
       forInstallation: async () => ({
-        repositories: async () => ["acme/on", "Acme/Off", "acme/unknown"],
+        repositories: async () =>
+          ["acme/on", "Acme/Off", "acme/unknown"].map((repo) => ({ repo, githubRepoId: 1 })),
       }),
     } as unknown as ReconcileGitHub;
   });
 
   it("knows which of its repositories are turned off", async () => {
     stubs.rows = [
-      { repo: "acme/off", enabled: false },
-      { repo: "acme/on", enabled: true },
+      { repo: "acme/off", githubRepoId: null, enabled: false },
+      { repo: "acme/on", githubRepoId: null, enabled: true },
     ];
     expect(await run()).toEqual({
       repositories: ["acme/on", "Acme/Off"],
@@ -241,4 +257,51 @@ describe("the reconciler's pass for a tenant", () => {
       turnedOff: new Set(),
     });
   });
+
+  // `shop` (1) was renamed and went quiet, then `shop-v2` (2) took its name: 2's webhooks are
+  // handled under `shop-v2`, and the row named `shop` is still 1's.
+  it.each([true, false])(
+    "queues no second review for a repository that took another's name, its own row on: %s",
+    async (enabled) => {
+      stubs.rows = [
+        { repo: "acme/on", githubRepoId: 3, enabled: true },
+        { repo: "acme/shop", githubRepoId: 1, enabled: true },
+        { repo: "acme/shop-v2", githubRepoId: 2, enabled },
+      ];
+      const pulls: OpenPull[] = [
+        {
+          number: 7,
+          headSha: "a".repeat(40),
+          baseSha: "b".repeat(40),
+          baseRef: "main",
+          author: "dana",
+          authorIsBot: false,
+          draft: false,
+          labels: [],
+          updatedAt: "2026-07-01T10:00:00Z",
+        },
+      ];
+      stubs.reconcileGithub = {
+        installations: async () => [{ id: 11, account: "acme" }],
+        forInstallation: async () => ({
+          repositories: async () => [
+            { repo: "acme/on", githubRepoId: 3 },
+            { repo: "acme/shop", githubRepoId: 2 },
+          ],
+          openPulls: async () => pulls,
+        }),
+      } as unknown as ReconcileGitHub;
+      await run();
+      const { reconcile } = await vi.importActual<typeof Reconcile>("./reconcile.js");
+      const queued: string[] = [];
+      await reconcile({
+        ...(stubs.reconciled.at(-1) as ReconcileDeps),
+        // Its pull request is recorded under `shop-v2`, so nothing is under `shop`.
+        store: { pullRequests: async () => new Map() } as unknown as ReconcileDeps["store"],
+        queue: { send: async (job) => void queued.push(job.repo) },
+        now: () => new Date("2026-07-01T10:05:00Z"),
+      });
+      expect(queued).toEqual(["acme/on"]);
+    },
+  );
 });

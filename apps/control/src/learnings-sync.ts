@@ -14,6 +14,7 @@ import {
 } from "@lgtmoose/learnings";
 import { GitHubError } from "@lgtmoose/poster";
 import { commandHandle } from "./prepare.js";
+import type { ListedRepository } from "./tenant-repositories.js";
 
 /**
  * The learnings sync (NIC-838). For each repository that opts in (`learnings.sync.enabled` in
@@ -144,7 +145,7 @@ export interface LearningsSyncRepos {
    * The repositories the installation can see, owner/name. Archived ones are settled but never
    * synced.
    */
-  repositories(): Promise<{ repo: string; archived: boolean }[]>;
+  repositories(): Promise<(ListedRepository & { archived: boolean })[]>;
   /**
    * The default branch: its name, tip commit and that commit's tree. Undefined for an empty
    * repository, which has no commit.
