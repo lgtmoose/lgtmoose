@@ -273,6 +273,23 @@ describe("runTurn", () => {
     error.mockRestore();
   });
 
+  it("offers a tool that is listed twice once, and logs the other (NIC-2541)", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const { model, requests } = scripted([say("done")]);
+    const { gw } = gateway(undefined, [descriptor("acme__find"), descriptor("acme__find")]);
+
+    await runTurn(turn({ model, gateway: gw }));
+
+    expect(requests[0]!.tools.map((t) => t.name)).toEqual(["acme__find"]);
+    expect(error.mock.calls).toEqual([
+      [
+        "coworker: a tool the model API can't take was left out",
+        { tool: "acme__find", reason: "its name is taken" },
+      ],
+    ]);
+    error.mockRestore();
+  });
+
   it("leaves no half emoji where it cuts a large result (NIC-2064)", async () => {
     for (const maxToolResultChars of [100, 101]) {
       const { model, requests } = scripted([callTools(["a", "linear__get_issue", {}]), say("ok")]);
