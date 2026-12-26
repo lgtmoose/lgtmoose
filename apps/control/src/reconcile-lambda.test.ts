@@ -89,7 +89,7 @@ describe("reconciler handler", () => {
     const TENANT_A = "11111111-1111-4111-8111-111111111111";
     const TENANT_B = "22222222-2222-4222-8222-222222222222";
     const logs: { message: string; fields?: Record<string, unknown> }[] = [];
-    const seen: { tenantId: string; allowedRepos: string[] | undefined }[] = [];
+    const seen: { tenantId: string; stored?: string[]; turnedOff: string[] }[] = [];
 
     const total = await reconcileMultiTenant({
       installations: async () => [
@@ -106,12 +106,18 @@ describe("reconciler handler", () => {
         reason: "inactive_tenant",
         status: "suspended",
       }),
-      enabledRepos: async (tenantId) =>
-        tenantId === TENANT_A ? [] : [{ repo: "Tenant-B/Allowed" }],
-      runTenant: async (tenant, allowedRepos) => {
+      repositories: async (tenantId) =>
+        tenantId === TENANT_A
+          ? []
+          : [
+              { repo: "Tenant-B/Allowed", enabled: true },
+              { repo: "Tenant-B/Off", enabled: false },
+            ],
+      runTenant: async (tenant, { stored, turnedOff }) => {
         seen.push({
           tenantId: tenant.tenantId,
-          allowedRepos: allowedRepos === undefined ? undefined : [...allowedRepos],
+          ...(stored === undefined ? {} : { stored: [...stored] }),
+          turnedOff: [...turnedOff],
         });
         if (tenant.tenantId === TENANT_A) throw new Error("tenant-a transient failure");
         return {
@@ -142,8 +148,12 @@ describe("reconciler handler", () => {
     });
 
     expect(seen).toEqual([
-      { tenantId: TENANT_A, allowedRepos: undefined },
-      { tenantId: TENANT_B, allowedRepos: ["tenant-b/allowed"] },
+      { tenantId: TENANT_A, turnedOff: [] },
+      {
+        tenantId: TENANT_B,
+        stored: ["tenant-b/allowed", "tenant-b/off"],
+        turnedOff: ["tenant-b/off"],
+      },
     ]);
     expect(total).toMatchObject({ openPullRequests: 3, missedHeads: 1, errors: 1 });
     expect(logs).toContainEqual(

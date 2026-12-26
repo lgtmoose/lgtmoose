@@ -21,6 +21,7 @@ import {
 import { drizzleLearningSyncStore, githubLearningsSync } from "./learnings-sync-aws.js";
 import { log, logTenantGateDrop } from "./log.js";
 import { RUNTIME_READS, readRuntimeFile, runtimeWithOverrides } from "./runtime-settings.js";
+import { tenantRepositories, type TenantRepositories } from "./tenant-repositories.js";
 
 /**
  * The learnings sync Lambda (NIC-838), run daily on its own schedule, so it never holds up the
@@ -105,11 +106,11 @@ export async function syncLearningsMultiTenant<TInstallation extends { id: numbe
   resolveTenant: (
     installationId: number,
   ) => Promise<Awaited<ReturnType<typeof resolveTenantForInstallation>>>;
-  enabledRepos: (tenantId: string) => Promise<readonly { repo: string }[]>;
+  repositories: (tenantId: string) => Promise<readonly { repo: string; enabled: boolean }[]>;
   runTenant: (
     tenant: { tenantId: string; githubInstallationId: number; login: string },
     installation: TInstallation,
-    allowedRepos: ReadonlySet<string> | undefined,
+    repositories: TenantRepositories,
   ) => Promise<LearningsSyncCounts>;
   log: (message: string, fields?: Record<string, unknown>) => void;
 }): Promise<LearningsSyncCounts> {
@@ -157,12 +158,8 @@ export async function syncLearningsMultiTenant<TInstallation extends { id: numbe
     const installation = byInstallId.get(tenant.githubInstallationId);
     if (installation === undefined) continue;
     try {
-      const syncedRepos = await deps.enabledRepos(tenant.tenantId);
-      const allowedRepos =
-        syncedRepos.length === 0
-          ? undefined
-          : new Set(syncedRepos.map((row) => row.repo.toLowerCase()));
-      const counts = await deps.runTenant(tenant, installation, allowedRepos);
+      const repositories = tenantRepositories(await deps.repositories(tenant.tenantId));
+      const counts = await deps.runTenant(tenant, installation, repositories);
       addCounts(total, counts);
     } catch (error) {
       total.errors += 1;
@@ -194,19 +191,19 @@ async function handle(): Promise<LearningsSyncCounts> {
     activeTenants: () => listActiveInstallationTenants(parts.db),
     resolveTenant: (installationId) =>
       resolveTenantForInstallation(parts.db, { githubInstallationId: installationId }),
-    enabledRepos: (tenantId) => listTenantRepositories(parts.db, tenantId),
-    runTenant: async (tenant, installation, allowedRepos) => {
+    repositories: (tenantId) => listTenantRepositories(parts.db, tenantId),
+    runTenant: async (tenant, installation, { stored, turnedOff }) => {
       const slugFn = parts.github.slug;
       const tenantGithub: LearningsSyncGitHub = {
         ...(slugFn === undefined ? {} : { slug: () => slugFn() }),
         installations: async () => [installation],
         forInstallation: async (installationId) => {
           const ig = await parts.github.forInstallation(installationId);
-          if (allowedRepos === undefined) return ig;
+          if (stored === undefined) return ig;
           return {
             ...ig,
             repositories: async () =>
-              (await ig.repositories()).filter((item) => allowedRepos.has(item.repo.toLowerCase())),
+              (await ig.repositories()).filter((item) => stored.has(item.repo.toLowerCase())),
           };
         },
       };
@@ -216,6 +213,7 @@ async function handle(): Promise<LearningsSyncCounts> {
       );
       return syncLearnings({
         ...parts.deps(tenant.tenantId, tenantGithub),
+        turnedOff,
         shadow: runtime.shadow,
         commandAliases: runtime.commandAliases,
       });

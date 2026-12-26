@@ -145,6 +145,30 @@ describe("startBootstraps", () => {
     expect(partial.started).toEqual([]);
   });
 
+  it("fails one on a repository that was turned off, whatever was read, and starts the others", async () => {
+    for (const complete of [true, false]) {
+      const t = starter([row("b1", "acme/off"), row("b2", "acme/shop")]);
+      const installations = new Map([
+        ["acme/off", 42],
+        ["acme/shop", 42],
+      ]);
+      const off = new Set(["acme/off"]);
+      const count = await startBootstraps(
+        t.deps,
+        installations,
+        complete,
+        new Date(),
+        () => undefined,
+        off,
+      );
+      expect(count).toBe(1);
+      expect(t.started.map(({ name }) => name)).toEqual(["bootstrap-b2"]);
+      expect(t.failed).toEqual([
+        { id: "b1", error: expect.stringContaining("acme/off is turned off") as string },
+      ]);
+    }
+  });
+
   it("takes in the CLI's requests, never above the deployment's cost cap", async () => {
     const t = starter([], async () => [
       { version: 1, repo: "acme/shop", maxPrs: 50, maxCostUsd: 20 },
