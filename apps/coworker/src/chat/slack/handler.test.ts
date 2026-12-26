@@ -56,7 +56,7 @@ function deps(options: { failDeactivated?: boolean } = {}) {
 }
 
 describe("signedBySlack (NIC-2514)", () => {
-  it("logs why a signed request was refused, once a minute, with nothing from it", () => {
+  it("logs why a signed request was refused, once a minute each, with nothing from it", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const at = (seconds: number) => new Date(now.getTime() + 86_400_000 + seconds * 1000);
     const stamp = (seconds: number) => String(Math.floor(at(seconds).getTime() / 1000));
@@ -65,7 +65,7 @@ describe("signedBySlack (NIC-2514)", () => {
     expect(warn).not.toHaveBeenCalled();
     expect(signedBySlack(forged(0), secret, at(0))).toBe(false);
     expect(signedBySlack(forged(59), secret, at(59))).toBe(false);
-    expect(signedBySlack(signed({ a: "hello" }, stamp(-600)), secret, at(60))).toBe(false);
+    expect(signedBySlack(signed({ a: "hello" }, stamp(-600)), secret, at(59))).toBe(false);
     const line = "coworker: refused a request with a Slack signature";
     expect(warn.mock.calls).toEqual([
       [line, { reason: "bad-signature" }],
