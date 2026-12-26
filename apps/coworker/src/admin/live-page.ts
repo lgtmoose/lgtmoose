@@ -11,7 +11,7 @@ const STATE_TEXT: Readonly<Record<LiveState, string>> = {
   running: "a worker is running it",
   stopping: "asked to stop; its worker stops within a minute",
   stalled: "its worker stopped past its lease without finishing; the queue takes it back soon",
-  done: "finished, whether it answered or was refused",
+  done: "finished: it answered, was refused, or told its asker that something went wrong",
   dropped: "removed without finishing: stopped or replaced by a newer message",
   failed: "out of attempts",
 };
@@ -76,11 +76,11 @@ function totalsHtml(view: LiveView): string {
     tiles([
       { label: "Queued or running", value: String(t.open) },
       { label: "Done", value: String(t.done) },
-      { label: "Failed", value: String(t.failed) },
+      { label: "Out of attempts", value: String(t.failed) },
       { label: "Spent", value: usd(t.costUsd), note: `${usd(t.heldUsd)} held` },
     ]),
     '<ul class="quiet">',
-    `<li>${t.turns} ${t.turns === 1 ? "turn" : "turns"}: ${t.done} done, ${t.open} queued or running, ${t.dropped} dropped, ${t.failed} failed.</li>`,
+    `<li>${t.turns} ${t.turns === 1 ? "turn" : "turns"}: ${t.done} done, ${t.open} queued or running, ${t.dropped} dropped, ${t.failed} failed (out of attempts).</li>`,
     `<li>${t.spentNothing} done with no start matched: refused, paused, over the limit, failed before it reserved its cost, its start shows on another turn, or its asker was forgotten today (see below).</li>`,
     `<li>${usd(t.costUsd)} spent by finished turns, ${usd(t.heldUsd)} held by reservations not yet settled, which count against the month's cap. A start that stopped without settling, such as one that crashed, stays held.</li>`,
     "</ul>",

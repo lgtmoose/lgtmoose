@@ -219,12 +219,17 @@ describe("liveHtml (NIC-1867)", () => {
     );
     expect(html).toContain('<span class="pill warn">retrying</span>');
     expect(html).toContain("<h2>Queued today and finished</h2>");
+    // An error notice's turn is stored as done, so the tab says so beside the count (NIC-2578).
+    expect(html).toContain("Out of attempts");
+    expect(html).toContain("or told its asker that something went wrong");
     expect(html).toContain("58s / 120s");
     expect(html).toContain("2 / 20");
     expect(html).toContain("$0.00 + $1.00 held");
     expect(html).toContain("<code>github__search</code>");
     expect(html).toContain("Paused everywhere</strong> by <code>U0ADMIN</code>");
-    expect(html).toContain("7 turns: 2 done, 3 queued or running, 1 dropped, 1 failed.");
+    expect(html).toContain(
+      "7 turns: 2 done, 3 queued or running, 1 dropped, 1 failed (out of attempts).",
+    );
     expect(html).toContain("1 done with no start matched");
     expect(html).toContain("or its asker was forgotten today (see below)");
     expect(html).toContain("takes their id off their spend");
