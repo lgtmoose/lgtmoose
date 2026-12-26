@@ -8,6 +8,7 @@ import { reviewGate } from "./trigger.js";
 import {
   LOOKBACK_UNKNOWN,
   MAX_CLOSED_CHECKS,
+  MAX_COMMENTS_QUEUED,
   MAX_CREDENTIAL_LOOKUPS,
   MAX_FULL_REVIEWS_QUEUED,
   labelDrifted,
@@ -62,7 +63,7 @@ interface Setup {
   records?: Map<number, RecordedPull>;
   posted?: PostedRun;
   restored?: boolean;
-  comment?: HumanComment;
+  comments?: HumanComment[];
   shadow?: boolean;
   installations?: { id: number; account: string }[];
   repos?: string[];
@@ -98,7 +99,7 @@ function setup(options: Setup = {}) {
     ...(options.review === undefined
       ? {}
       : { reviewSettings: async () => options.review as RepoConfig["review"] }),
-    newestHumanComment: async () => options.comment,
+    humanComments: async () => options.comments ?? [],
     syncLabel: async (repo, number, target) => {
       synced.push({ repo, number, target });
       return options.syncOk === false ? { ok: false, problem: "missing label" } : { ok: true };
@@ -174,7 +175,7 @@ describe("reconcile", () => {
         repos: ["Acme/Shop"],
         pulls,
         records,
-        comment: { id: 9, kind: "comment", author: "dev" },
+        comments: [{ id: 9, kind: "comment", author: "dev", createdAt: "2026-11-14T09:30:00Z" }],
       });
       const bootstrapped: string[] = [];
       const out: string[] = [];
@@ -637,7 +638,9 @@ describe("reconcile", () => {
   it("queues a comment job for a human comment newer than the record", async () => {
     const { deps, sent } = setup({
       records: new Map([[7, recorded({ commentsThrough: new Date("2026-11-14T09:00:00Z") })]]),
-      comment: { id: 555, kind: "review_comment", author: "alice" },
+      comments: [
+        { id: 555, kind: "review_comment", author: "alice", createdAt: "2026-11-14T09:30:00Z" },
+      ],
     });
     expect(await reconcile(deps)).toMatchObject({ missedComments: 1 });
     expect(sent[0]?.job).toMatchObject({
@@ -649,19 +652,23 @@ describe("reconcile", () => {
   });
 
   describe("a PR none of whose comments was handled (NIC-2527)", () => {
-    const comment: HumanComment = { id: 555, kind: "comment", author: "alice" };
+    const comment: HumanComment = {
+      id: 555,
+      kind: "comment",
+      author: "alice",
+      createdAt: "2026-11-14T09:30:00Z",
+    };
 
     /** A sweep at 12:00 with a 24-hour lookback, and the times comments were read since. */
     async function sweep(record: Partial<RecordedPull>, options: Setup = {}, lookbackMs?: number) {
       const context = setup({
         records: new Map([[7, recorded(record)]]),
-        comment,
         ...options,
       });
       const since: string[] = [];
-      context.github.newestHumanComment = async (_repo, _number, after) => {
+      context.github.humanComments = async (_repo, _number, after) => {
         since.push(after.toISOString());
-        return comment;
+        return [comment];
       };
       if (lookbackMs !== undefined) context.deps.lookbackMs = lookbackMs;
       const counts = await reconcile(context.deps);
@@ -722,6 +729,56 @@ describe("reconcile", () => {
     });
   });
 
+  describe("several missed comments (NIC-2533)", () => {
+    /** `count` comments, one each second but where `same` names the one a comment is written with. */
+    const talk = (count: number, same: Record<number, number> = {}): HumanComment[] =>
+      Array.from({ length: count }, (_, i) => ({
+        id: i + 1,
+        kind: "comment",
+        author: "alice",
+        createdAt: new Date(Date.UTC(2026, 10, 14, 9, 30, same[i + 1] ?? i + 1)).toISOString(),
+      }));
+    const missed = (comments: HumanComment[]) =>
+      setup({
+        records: new Map([[7, recorded({ commentsThrough: new Date("2026-11-14T09:00:00Z") })]]),
+        comments,
+      });
+    const ids = (sent: { job: ReviewJob }[]) => sent.map(({ job }) => job.commentId);
+    const upTo = (count: number) => Array.from({ length: count }, (_, i) => i + 1);
+
+    it("queues each, in the order given, in the PR's message group", async () => {
+      const { deps, sent } = missed(talk(3));
+      expect(await reconcile(deps)).toMatchObject({ missedComments: 3, errors: 0 });
+      expect(ids(sent)).toEqual([1, 2, 3]);
+      expect(new Set(sent.map(({ groupId }) => groupId))).toEqual(new Set(["acme/shop#7"]));
+      expect(new Set(sent.map(({ dedupeId }) => dedupeId)).size).toBe(3);
+    });
+
+    it("leaves the newest past the limit for the next sweep", async () => {
+      const { deps, sent } = missed(talk(MAX_COMMENTS_QUEUED + 5));
+      expect(await reconcile(deps)).toMatchObject({ missedComments: MAX_COMMENTS_QUEUED });
+      expect(ids(sent)).toEqual(upTo(MAX_COMMENTS_QUEUED));
+    });
+
+    it("queues those written in the same second as the last one within the limit too", async () => {
+      const [last, next] = [MAX_COMMENTS_QUEUED, MAX_COMMENTS_QUEUED + 1];
+      const { deps, sent } = missed(talk(next + 3, { [next]: last }));
+      await reconcile(deps);
+      expect(ids(sent)).toEqual(upTo(next));
+    });
+
+    it("queues none after one it couldn't queue", async () => {
+      const { deps, sent } = missed(talk(3));
+      const send = deps.queue.send.bind(deps.queue);
+      deps.queue.send = async (job, options) => {
+        if (job.commentId === 2) throw new Error("throttled");
+        await send(job, options);
+      };
+      expect(await reconcile(deps)).toMatchObject({ missedComments: 1, errors: 1 });
+      expect(ids(sent)).toEqual([1]);
+    });
+  });
+
   it("asks again for a run for a reply no run judged, once per attempt", async () => {
     const { deps, sent } = setup({ records: new Map([[7, recorded()]]) });
     let waiting: { id: string; attempts: number } | undefined = { id: "r-1", attempts: 1 };
@@ -774,7 +831,7 @@ describe("a pull request's check that fails (NIC-2378)", () => {
           }),
         ],
       ]),
-      comment: { id: 555, kind: "comment", author: "alice" },
+      comments: [{ id: 555, kind: "comment", author: "alice", createdAt: "2026-11-14T09:30:00Z" }],
     });
     const { store } = context.deps;
     store.pendingReply = async () => ({ id: "r-1", attempts: 0 });
@@ -793,7 +850,7 @@ describe("a pull request's check that fails (NIC-2378)", () => {
   it.each([
     ["mergeBase", "missed base", { missedBases: 0, pendingReplies: 0 }],
     ["statusLabels", "status label", { labelsResynced: 0 }],
-    ["newestHumanComment", "missed comment", { missedComments: 0 }],
+    ["humanComments", "missed comment", { missedComments: 0 }],
   ] as const)("counts a %s that throws once and does the others", async (read, check, not) => {
     const { deps, github, logs } = waiting(true);
     const checks: unknown[] = [];

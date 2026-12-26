@@ -18,7 +18,14 @@ import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { drizzleRunStore } from "./aws.js";
-import { executionName, parseQueuedJob } from "./dispatch.js";
+import { conversationBatch } from "./conversation-lambda.js";
+import {
+  dispatchBatch,
+  executionName,
+  parseQueuedJob,
+  type QueueRecord,
+  type WorkflowInput,
+} from "./dispatch.js";
 import { drizzleDispatchStore, executionArnOf } from "./dispatch-aws.js";
 import { drizzleConversationStore } from "./conversation-aws.js";
 import {
@@ -26,7 +33,12 @@ import {
   type ConversationDeps,
   type ConversationGitHub,
 } from "./conversation.js";
-import { fullForApprovalDeliveryId, reconcile, type ReconcileQueue } from "./reconcile.js";
+import {
+  MAX_COMMENTS_QUEUED,
+  fullForApprovalDeliveryId,
+  reconcile,
+  type ReconcileQueue,
+} from "./reconcile.js";
 import { drizzleReconcileStore, installationGitHub, sqsReconcileQueue } from "./reconcile-aws.js";
 
 const client = new PGlite({ extensions: { vector } });
@@ -675,7 +687,7 @@ describe("drizzleReconcileStore.heldForFullReview", () => {
             ],
             pullOpen: async () => true,
             statusLabels: async () => [],
-            newestHumanComment: async () => undefined,
+            humanComments: async () => [],
             syncLabel: async () => ({ ok: true }),
           }),
         },
@@ -877,7 +889,7 @@ describe("a reply waiting under a spend cap while runs decide again (NIC-2407)",
               openPulls: async () => [pull],
               pullOpen: async () => true,
               statusLabels: async () => [],
-              newestHumanComment: async () => undefined,
+              humanComments: async () => [],
               syncLabel: async () => ({ ok: true }),
             }),
           },
@@ -1158,47 +1170,63 @@ describe("installationGitHub", () => {
     expect(asked).toHaveLength(1);
   });
 
-  it("picks the newest human comment made after the time given", async () => {
+  it("lists the comments by people that may matter made after a time, oldest first", async () => {
     const since = new Date("2026-11-14T10:00:00Z");
-    const { fetchFn } = fakeFetch({
+    const alice = { login: "alice" };
+    const body = "@lgtmoose review";
+    const { fetchFn, asked } = fakeFetch({
       "/repos/acme/shop/issues/4/comments": {
         body: [
           // Edited after `since`, but made before it.
-          { id: 1, created_at: "2026-11-14T09:00:00Z", user: { login: "alice" } },
-          { id: 2, created_at: "2026-11-14T11:00:00Z", user: { login: "alice" } },
+          { id: 1, created_at: "2026-11-14T09:00:00Z", user: alice, body },
+          { id: 6, created_at: "2026-11-14T13:00:00Z", user: alice, body },
+          { id: 5, created_at: "2026-11-14T13:00:00Z", user: alice, body },
+          { id: 2, created_at: "2026-11-14T11:00:00Z", user: alice, body },
+          { id: 7, created_at: "2026-11-14T14:00:00Z", user: alice, body: "any update?" },
+          { id: 8, created_at: "2026-11-14T14:00:00Z", user: alice, body: null },
           {
             id: 3,
             created_at: "2026-11-14T13:00:00Z",
             user: { login: "lgtmoose[bot]", type: "Bot" },
+            body,
           },
         ],
       },
       "/repos/acme/shop/pulls/4/comments": {
-        body: [{ id: 4, created_at: "2026-11-14T12:00:00Z", user: { login: "bob" } }],
+        body: [
+          // A reply may answer a finding; one that starts a thread can't.
+          { id: 4, created_at: "2026-11-14T12:00:00Z", user: alice, body: "ok", in_reply_to_id: 3 },
+          { id: 9, created_at: "2026-11-14T12:00:00Z", user: alice, body: "why?" },
+        ],
       },
     });
     const github = installationGitHub(new GitHubClient({ token: async () => "t", fetch: fetchFn }));
-    expect(await github.newestHumanComment("acme/shop", 4, since)).toEqual({
+    const comments = await github.humanComments("acme/shop", 4, since);
+    expect(comments.map(({ id }) => id)).toEqual([2, 4, 5, 6]);
+    expect(comments[1]).toEqual({
       id: 4,
       kind: "review_comment",
-      author: "bob",
+      author: "alice",
+      createdAt: "2026-11-14T12:00:00Z",
     });
+    expect(asked).toHaveLength(2);
   });
 
   it("takes for a person's no comment by a login the gateway knows as a bot (NIC-2527)", async () => {
     const at = (minute: number) => `2026-11-14T11:0${minute}:00Z`;
+    const body = "@lgtmoose review";
     const { fetchFn } = fakeFetch({
       "/repos/acme/shop/issues/4/comments": {
         body: [
-          { id: 1, created_at: at(1), user: { login: "alice", type: "User" } },
-          { id: 2, created_at: at(2), user: { login: "snyk-bot", type: "User" } },
+          { id: 1, created_at: at(1), user: { login: "alice", type: "User" }, body },
+          { id: 2, created_at: at(2), user: { login: "snyk-bot", type: "User" }, body },
         ],
       },
       "/repos/acme/shop/pulls/4/comments": { body: [] },
     });
     const github = installationGitHub(new GitHubClient({ token: async () => "t", fetch: fetchFn }));
     const since = new Date("2026-11-14T10:00:00Z");
-    expect(await github.newestHumanComment("acme/shop", 4, since)).toMatchObject({ id: 1 });
+    expect(await github.humanComments("acme/shop", 4, since)).toMatchObject([{ id: 1 }]);
   });
 });
 
@@ -1230,6 +1258,7 @@ describe("a missed comment on a PR none of whose comments was handled (NIC-2527)
         id: first + i,
         created_at,
         user: { login: "alice", type: "User" },
+        body: "@lgtmoose help",
       })),
     });
     const { fetchFn, asked } = fakeFetch({
@@ -1337,5 +1366,245 @@ describe("a missed comment on a PR none of whose comments was handled (NIC-2527)
     const updatedAt = "2026-11-13T11:00:00Z";
     const sweep = await quiet(5, "2026-11-01T09:00:00Z", { issue: [updatedAt], updatedAt });
     expect(await sweep()).toMatchObject({ jobs: [], reads: 0 });
+  });
+});
+
+describe("every missed comment, handled as its webhook would have been (NIC-2533)", () => {
+  const REPO = "acme/outage";
+  const SM = "arn:aws:states:us-east-1:000000000000:stateMachine:review";
+  const at = (second: number) => new Date(Date.UTC(2026, 10, 14, 10, 0, second)).toISOString();
+  let last = 0;
+
+  /**
+   * A PR with these comments by its author, one a second (IDs from 1), all missed with the push of
+   * its head `X`, and both queues as SQS FIFO or compose run them: one job at a time, a failed one
+   * holding the later ones.
+   */
+  async function outage(bodies: string[]) {
+    last += 1;
+    const number = last;
+    await db.insert(pullRequests).values({
+      installationId: 5,
+      repo: REPO,
+      number,
+      author: "alice",
+      headSha: Y,
+      baseSha: Y,
+      createdAt: new Date("2026-11-14T09:00:00Z"),
+    });
+    const comments = bodies.map((body, i) => ({ id: i + 1, body, created_at: at(i) }));
+    const { fetchFn } = fakeFetch({
+      [`/repos/${REPO}/issues/${number}/comments`]: {
+        body: comments.map((comment) => ({ ...comment, user: { login: "alice", type: "User" } })),
+      },
+      [`/repos/${REPO}/pulls/${number}/comments`]: { body: [] },
+    });
+    const listing = installationGitHub(
+      new GitHubClient({ token: async () => "t", fetch: fetchFn }),
+    );
+    const jobs: unknown[] = [];
+    const conversations: unknown[] = [];
+    const executions = new Map<string, { input: WorkflowInput; status: string }>();
+    const handled: string[] = [];
+    /** Comments whose job fails. */
+    const failing = new Set<number>();
+    const github: Partial<ConversationGitHub> = {
+      slug: async () => "lgtmoose",
+      comment: async (_kind, _repo, id) => {
+        if (failing.has(id)) throw new Error("GitHub answered 502");
+        const comment = comments[id - 1];
+        if (comment === undefined) return undefined;
+        const { body, created_at: createdAt } = comment;
+        return { body, author: "alice", authorIsBot: false, createdAt };
+      },
+      pull: async () => ({ headSha: X, author: "alice", open: true }),
+      permission: async () => "write",
+      react: async (_kind, _repo, id, content) => void handled.push(`${id}:${content}`),
+      reply: async (_kind, _repo, _number, id) => void handled.push(`${id}:reply`),
+    };
+    const conversation = {
+      github: async () => github,
+      store: drizzleConversationStore(db),
+      queue: { send: async (job: unknown) => void jobs.push(job) },
+      shadow: false,
+      log: () => {},
+    } as unknown as ConversationDeps;
+    const nameOf = (arn: string) => arn.slice(arn.lastIndexOf(":") + 1);
+    const dispatchStore = drizzleDispatchStore(db);
+    const record = (job: unknown, i: number): QueueRecord => ({
+      messageId: String(i),
+      body: JSON.stringify(job),
+      attributes: { MessageGroupId: `${REPO}#${number}` },
+    });
+    /** Takes `queue`'s jobs in one batch and keeps the failed ones, in order. */
+    async function take(
+      queue: unknown[],
+      batch: (
+        records: QueueRecord[],
+      ) => Promise<{ batchItemFailures: { itemIdentifier: string }[] }>,
+    ) {
+      const taken = queue.splice(0);
+      const { batchItemFailures } = await batch(taken.map(record));
+      queue.unshift(
+        ...batchItemFailures.map(({ itemIdentifier }) => taken[Number(itemIdentifier)]),
+      );
+    }
+    return {
+      jobs,
+      conversations,
+      handled,
+      failing,
+      sweep: () =>
+        reconcile({
+          github: {
+            installations: async () => [{ id: 5, account: "acme" }],
+            forInstallation: async () => ({
+              ...listing,
+              repositories: async () => [{ repo: REPO }],
+              openPulls: async () => [
+                {
+                  number,
+                  headSha: X,
+                  baseSha: Y,
+                  baseRef: "main",
+                  author: "alice",
+                  authorIsBot: false,
+                  draft: false,
+                  labels: [],
+                  updatedAt: "2026-11-14T11:00:00Z",
+                },
+              ],
+            }),
+          },
+          store: drizzleReconcileStore(db),
+          queue: { send: async (job) => void jobs.push(job) },
+          allowedOrgs: ["acme"],
+          shadow: true,
+          lookbackMs: 86_400_000,
+          now: () => new Date("2026-11-14T12:00:00Z"),
+          log: () => {},
+        }),
+      /** The webhooks' jobs for the push and the comments, as the gateway queues them. */
+      webhooks: () => {
+        const pushedAt = "2026-11-14T09:59:00.000Z";
+        jobs.push({
+          kind: "pr_updated",
+          deliveryId: `webhook-${number}-push`,
+          installationId: 5,
+          repo: REPO,
+          prNumber: number,
+          headSha: X,
+          actor: "alice",
+          receivedAt: pushedAt,
+          eventAt: pushedAt,
+        });
+        for (const { id, created_at: eventAt } of comments) {
+          jobs.push({
+            kind: "comment",
+            deliveryId: `webhook-${number}-${id}`,
+            installationId: 5,
+            repo: REPO,
+            prNumber: number,
+            actor: "alice",
+            commentId: id,
+            receivedAt: eventAt,
+            eventAt,
+          });
+        }
+      },
+      /** One round of the dispatcher and of the conversation handler. */
+      round: async () => {
+        await take(jobs, (records) =>
+          dispatchBatch(
+            {
+              executions: {
+                arnOf: (name) => executionArnOf(SM, name),
+                start: async (name, input) => {
+                  if (executions.has(name)) return { started: false };
+                  executions.set(name, { input, status: "RUNNING" });
+                  return { started: true };
+                },
+                status: async (arn) => executions.get(nameOf(arn))?.status,
+                deliveryOf: async () => undefined,
+                stop: async (arn) => {
+                  const execution = executions.get(nameOf(arn));
+                  if (execution !== undefined) execution.status = "ABORTED";
+                },
+              },
+              store: dispatchStore,
+              deadLetter: async () => {},
+              conversation: { send: async (job) => void conversations.push(job) },
+              log: () => {},
+            },
+            records,
+          ),
+        );
+        await take(conversations, (records) => conversationBatch(conversation, records));
+      },
+      through: async () =>
+        (await drizzleReconcileStore(db).pullRequests(REPO, [number])).get(number)?.commentsThrough,
+      paused: () => dispatchStore.paused(REPO, number),
+      /** The reviews still running: a push's, or the command's that took its place. */
+      reviews: () =>
+        [...executions.values()]
+          .filter(({ status }) => status === "RUNNING")
+          .map(({ input }) => (input.requested === undefined ? "push" : input.deliveryId)),
+    };
+  }
+
+  it.each([
+    [["review", "review"], "command-1-review", false],
+    [["pause", "resume"], "push", false],
+    [["resume", "pause"], "push", true],
+    [["full review", "review"], "command-1-full", false],
+    [["pause", "review"], "command-2-review", true],
+  ])("does for %j what their webhooks do", async (commands, review, paused) => {
+    const bodies = [...commands.map((command) => `@lgtmoose ${command}`), "any update?"];
+    const [pass, hooks] = [await outage(bodies), await outage(bodies)];
+    expect(await pass.sweep()).toMatchObject({
+      missedHeads: 1,
+      missedComments: commands.length,
+      errors: 0,
+    });
+    hooks.webhooks();
+    for (const side of [pass, hooks]) {
+      for (let i = 0; i < 3; i += 1) await side.round();
+      expect(side.jobs).toEqual([]);
+      expect(side.reviews()).toEqual([review]);
+      expect(await side.paused()).toBe(paused);
+    }
+    expect(pass.handled).toEqual(hooks.handled);
+  });
+
+  it("holds the later ones, and the time, behind one that fails, and runs each once", async () => {
+    const pr = await outage(["@lgtmoose pause", "@lgtmoose resume"]);
+    pr.failing.add(1);
+    await pr.sweep();
+    await pr.round();
+    expect(pr.handled).toEqual([]);
+    expect(await pr.through()).toBeUndefined();
+    // The next sweep and late webhooks queue them again, behind the ones waiting.
+    await pr.sweep();
+    pr.webhooks();
+    pr.failing.clear();
+    for (let i = 0; i < 3; i += 1) await pr.round();
+    expect(pr.conversations).toEqual([]);
+    expect(pr.handled).toEqual(["1:+1", "2:+1"]);
+    expect(await pr.paused()).toBe(false);
+    expect(await pr.through()).toEqual(new Date(at(1)));
+    expect(await pr.sweep()).toMatchObject({ missedComments: 0 });
+  });
+
+  it("gets to those past the limit in the next sweep", async () => {
+    const pr = await outage(
+      Array.from({ length: MAX_COMMENTS_QUEUED + 2 }, () => "@lgtmoose help"),
+    );
+    expect(await pr.sweep()).toMatchObject({ missedComments: MAX_COMMENTS_QUEUED });
+    for (let i = 0; i < 2; i += 1) await pr.round();
+    expect(await pr.sweep()).toMatchObject({ missedComments: 2 });
+    for (let i = 0; i < 2; i += 1) await pr.round();
+    expect(pr.handled.filter((entry) => entry.endsWith("reply"))).toHaveLength(
+      MAX_COMMENTS_QUEUED + 2,
+    );
   });
 });

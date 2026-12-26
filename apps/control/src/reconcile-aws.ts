@@ -41,6 +41,7 @@ import {
   newestRunFirst,
   reviewWaitsOnCredentials,
 } from "./dashboard-waiting.js";
+import { mayMention } from "./commands.js";
 import type { Db } from "./database.js";
 import { executionName } from "./dispatch.js";
 import { readRequest } from "./dispatch-aws.js";
@@ -625,6 +626,8 @@ const commentsReply = z.array(
   z.object({
     id: z.number().int().positive(),
     created_at: z.string(),
+    body: z.string().nullish(),
+    in_reply_to_id: z.number().nullish(),
     user: z.object({ login: z.string(), type: z.string().optional() }).nullable(),
   }),
 );
@@ -739,40 +742,32 @@ export function installationGitHub(github: GitHubClient): InstallationGitHub {
         throw error;
       }
     },
-    async newestHumanComment(repo, number, since) {
+    async humanComments(repo, number, since) {
       const query = `since=${encodeURIComponent(since.toISOString())}`;
       const base = repoPath(split(repo));
       const [issue, review] = await Promise.all([
         github.list(`${base}/issues/${number}/comments?${query}`),
         github.list(`${base}/pulls/${number}/comments?${query}`),
       ]);
-      // `since` filters by last update; only comments made after it are new. A bot is whom the
-      // gateway takes for one: it drops their webhooks.
-      const candidates = [
+      const listed = [
         ...commentsReply.parse(issue).map((comment) => ({ ...comment, kind: "comment" as const })),
         ...commentsReply
           .parse(review)
           .map((comment) => ({ ...comment, kind: "review_comment" as const })),
-      ].filter(
-        (comment) =>
-          comment.user !== null &&
-          !isBotUser(comment.user) &&
-          Date.parse(comment.created_at) > since.getTime(),
-      );
-      const newest = candidates.reduce<(typeof candidates)[number] | undefined>(
-        (best, comment) =>
-          best === undefined || Date.parse(comment.created_at) > Date.parse(best.created_at)
-            ? comment
-            : best,
-        undefined,
-      );
-      return newest === undefined
-        ? undefined
-        : ({
-            id: newest.id,
-            kind: newest.kind,
-            author: newest.user?.login ?? "ghost",
-          } satisfies HumanComment);
+      ];
+      // `since` filters by last update; only comments made after it are new. A bot is whom the
+      // gateway takes for one: it drops their webhooks. The conversation handler reads a comment
+      // for a mention, and one that replies in a review thread for the reply judge.
+      return listed
+        .flatMap(({ id, kind, user, created_at: createdAt, body, in_reply_to_id: replyTo }) =>
+          user !== null &&
+          !isBotUser(user) &&
+          Date.parse(createdAt) > since.getTime() &&
+          (mayMention(body ?? "") || typeof replyTo === "number")
+            ? [{ id, kind, author: user.login, createdAt } satisfies HumanComment]
+            : [],
+        )
+        .toSorted((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.id - b.id);
     },
     async syncLabel(repo, number, target, labels) {
       const result = await syncStatusLabel(
