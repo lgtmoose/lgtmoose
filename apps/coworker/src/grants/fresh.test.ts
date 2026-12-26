@@ -262,6 +262,54 @@ describe("freshGrants (NIC-1871)", () => {
     expect(refreshes).toHaveLength(1);
   });
 
+  it("stores the new grant once the database is back, and never sends the refresh token twice (NIC-2600)", async () => {
+    const { claims, grants, puts, refreshes, registration } = setup(grant("at-1", -5), async () => {
+      registration.storeFails = true;
+      return grant("at-2", 60);
+    });
+    claims.onWait = () => {
+      if (claims.waits === 3) registration.storeFails = false;
+    };
+    await expect(grants.get("p-ana", "crm", "U-ana")).resolves.toMatchObject({
+      accessToken: "at-2",
+    });
+    expect(puts).toEqual(["p-ana/crm at-2"]);
+    expect(refreshes).toEqual(["rt-at-1"]);
+  });
+
+  it("uses the new grant when only the answer to storing it was lost (NIC-2600)", async () => {
+    const setupResult = setup(grant("at-1", -5), async () => {
+      setupResult.registration.storeFails = true;
+      return grant("at-2", 60);
+    });
+    setupResult.claims.onWait = () => {
+      setupResult.store.set("p-ana/crm", grant("at-2", 60));
+      setupResult.registration.storeFails = false;
+    };
+    await expect(setupResult.grants.get("p-ana", "crm", "U-ana")).resolves.toMatchObject({
+      accessToken: "at-2",
+    });
+    expect(setupResult.puts).toEqual([]);
+  });
+
+  it("stops trying to store in time for its claim (NIC-2600)", async () => {
+    let clock = 0;
+    const { claims, grants, registration } = setup(
+      grant("at-1", -5),
+      async () => {
+        clock += 10_000;
+        return grant("at-2", 60);
+      },
+      () => new Date(now.getTime() + clock),
+    );
+    registration.storeFails = true;
+    // Each try takes 5 seconds to fail.
+    claims.onWait = () => (clock += 5_000);
+    await expect(grants.get("p-ana", "crm", "U-ana")).rejects.toThrow("database down");
+    expect(claims.waits).toBe(2);
+    expect(claims.held).toBe(0);
+  });
+
   it("doesn't refresh again at once when storing the new grant failed slowly", async () => {
     let clock = 0;
     const { grants, refreshes, registration } = setup(

@@ -42,6 +42,13 @@ export const REFRESH_CLAIM_SECONDS = 30;
 /** How long a worker waits for another's refresh of the same grant, looking this often. */
 export const REFRESH_WAIT_MS = 5_000;
 export const REFRESH_POLL_MS = 250;
+/**
+ * The waits before storing a refreshed grant is tried again (NIC-2600): the refresh may have spent
+ * the stored refresh token, so losing the new one would disconnect the person. No try starts later
+ * than `STORE_TRY_MS` after the refresh began, so the last one ends within the claim.
+ */
+const STORE_RETRY_MS = [500, 1000, 2000, 4000, 8000];
+const STORE_TRY_MS = 20_000;
 
 /**
  * The grant store as the tool gateway reads it (NIC-1871): a grant whose access token is about to
@@ -148,15 +155,22 @@ async function refreshed(
     }
     return current;
   }
-  let stored: boolean;
-  try {
-    stored = await deps.grants.replace(personId, source, grant, fresh);
-  } catch (error) {
-    if (isSlow()) onSlowFailure(error);
-    await release();
-    throw error;
+  let stored: boolean | undefined;
+  for (let tries = 0; stored === undefined; tries += 1) {
+    try {
+      stored = await deps.grants.replace(personId, source, grant, fresh);
+    } catch (error) {
+      const wait = STORE_RETRY_MS[tries];
+      if (wait === undefined || deps.now().getTime() - tried + wait > STORE_TRY_MS) {
+        if (isSlow()) onSlowFailure(error);
+        await release();
+        throw error;
+      }
+      await (deps.wait ?? setTimeout)(wait);
+    }
   }
   if (stored) return fresh;
+  // A try whose answer was lost may have stored it, which reads as not stored and is found below.
   // Deleted or replaced while this refresh ran: use only what is stored now.
   return usableReplacement(deps, personId, source, slackUserId, grant);
 }
