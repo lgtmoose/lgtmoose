@@ -42,6 +42,8 @@ export interface JobRow {
   readonly workspaceId: string;
   readonly channelId: string;
   readonly userId: string;
+  /** When its message came in. `enqueuedAt` can be an older message's (`coworker_turn_jobs`). */
+  readonly receivedAt: Date;
   readonly enqueuedAt: Date;
   readonly runAfter: Date;
   /** Until when a worker holds a `running` or `interrupted` turn; null otherwise. */
@@ -228,6 +230,7 @@ interface JobDbRow {
   readonly workspace_id: string;
   readonly channel_id: string;
   readonly user_id: string;
+  readonly received_at: Date;
   readonly enqueued_at: Date;
   readonly run_after: Date;
   readonly lease_until: Date | null;
@@ -236,7 +239,7 @@ interface JobDbRow {
 /** The job's ids, states and times, never the job as a whole. */
 const JOB_COLUMNS = `id::text, state, attempts, drop_reason, interrupt_reason,
        job->>'workspaceId' as workspace_id, job->>'channelId' as channel_id,
-       job->>'userId' as user_id, enqueued_at, run_after, lease_until`;
+       job->>'userId' as user_id, received_at, enqueued_at, run_after, lease_until`;
 
 /**
  * The open turns, then the others, each once, at most `LIVE_TURN_LIMIT` of them: the rows one read
@@ -346,6 +349,7 @@ export async function readLiveRows(pool: pg.Pool, since: Date): Promise<LiveRows
       workspaceId: row.workspace_id,
       channelId: row.channel_id,
       userId: row.user_id,
+      receivedAt: row.received_at,
       enqueuedAt: row.enqueued_at,
       runAfter: row.run_after,
       leaseUntil: row.lease_until,
@@ -388,8 +392,8 @@ export const LIVE_FINISHED_SHOWN = 50;
  * Builds the Live tab from its rows. The tables share no turn id, so a turn's starts are found by
  * place and time:
  *
- * - A spend row belongs to the started turn in its channel, by its asker, queued most recently
- *   before the row was written. Each start of a turn writes one, before its working message.
+ * - A spend row belongs to the started turn in its channel, by its asker, that came in most
+ *   recently before the row was written. Each start of a turn writes one, before its working message.
  * - A run record belongs to the spend row of its workspace and asker written most recently before
  *   it: the run is issued after the reservation, in the same start.
  * - A tool call belongs to its run.
@@ -406,7 +410,7 @@ export function assembleLive(rows: LiveRows, now: Date, options: LiveOptions): L
   for (const row of [...rows.spend].sort(byTime((s) => s.createdAt))) {
     const job = latestBefore(
       started.filter((j) => j.channelId === row.channelId && j.userId === row.userId),
-      (j) => j.enqueuedAt,
+      (j) => j.receivedAt,
       row.createdAt,
     );
     if (job === undefined) continue;
