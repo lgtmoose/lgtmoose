@@ -1,6 +1,6 @@
 import { parseRepoConfig, type RepoConfig } from "@lgtmoose/config";
 import { describe, expect, it } from "vitest";
-import { reviewGate, trustedActor, waitingCheckRun } from "./trigger.js";
+import { reviewGate, settingsForTarget, trustedActor, waitingCheckRun } from "./trigger.js";
 
 const settings = (review: Record<string, unknown> = {}): RepoConfig["review"] =>
   parseRepoConfig({ review }).review;
@@ -224,6 +224,85 @@ describe("reviewGate", () => {
     expect(reviewGate(settings({ label_once: true }), push, withLabel, false)).toEqual({
       review: true,
     });
+  });
+});
+
+describe("settingsForTarget (review.skip_target_branches)", () => {
+  const into = (baseRef: string, review: Record<string, unknown> = {}) =>
+    settingsForTarget(
+      settings({ skip_target_branches: ["staging", "release/*"], ...review }),
+      baseRef,
+    );
+
+  it("matches the target by glob, exactly and with its case", () => {
+    for (const branch of ["staging", "release/1.2"]) {
+      expect(into(branch)).toMatchObject({ trigger: "command", skippedTarget: branch });
+    }
+    for (const branch of ["main", "Staging", "staging-2", "staging/x", "release", "release/1/x"]) {
+      expect(into(branch)).toEqual(settings({ skip_target_branches: ["staging", "release/*"] }));
+    }
+    expect(settingsForTarget(settings(), "staging")).toEqual(settings());
+  });
+
+  it("gates every kind of job into a skipped target as `trigger: command` does", () => {
+    const jobs = [
+      opened,
+      push,
+      { ...push, kind: "pr_ready" as const },
+      { ...push, pausedPr: true as const },
+      { ...push, fullForApproval: true as const },
+      labelled(),
+      labelled("lgtmoose:review", { labelGone: true }),
+      ...(["review", "full_review", "replies", "explain"] as const).map((requested) => ({
+        ...push,
+        requested,
+      })),
+      { ...push, kind: "pr_checks" as const, requested: "review" as const },
+      { ...push, kind: "pr_checks" as const, fullForApproval: true as const },
+    ];
+    for (const trigger of ["auto", "label"]) {
+      for (const review of [{}, { on_push: "manual" }, { auto_pause_after: 1 }]) {
+        for (const reviewed of [true, false]) {
+          for (const job of jobs) {
+            const command = settings({ ...review, trigger: "command" });
+            expect(
+              reviewGate(into("staging", { ...review, trigger }), job, withLabel, reviewed, 1),
+            ).toEqual(reviewGate(command, job, withLabel, reviewed, 1));
+          }
+        }
+      }
+    }
+  });
+
+  it("holds an automatic review that waited for CI or credentials on another target", () => {
+    for (const job of [
+      { ...push, kind: "pr_checks" as const },
+      { ...push, credentialsAdded: true as const },
+      labelled("lgtmoose:review", { credentialsAdded: true }),
+    ]) {
+      expect(reviewGate(into("main"), job, withLabel, false)).toEqual({ review: true });
+      expect(reviewGate(into("staging"), job, withLabel, false)).toEqual({
+        review: false,
+        reason: "waiting for a review command",
+        waiting: true,
+      });
+      const asked = { ...job, requested: "review" as const };
+      expect(reviewGate(into("staging"), asked, withLabel, false)).toEqual({ review: true });
+    }
+  });
+
+  it("never passes the check, and names the reason", () => {
+    const review = into("staging", { trigger: "label" });
+    expect(waitingCheckRun(review, gate(), "moose", false)).toEqual({
+      conclusion: "action_required",
+      title: "Waiting for a trigger",
+      summary:
+        "This pull request hasn't been reviewed yet. Pull requests into staging are reviewed only when asked (`review.skip_target_branches`). Comment `@moose review`.",
+    });
+    expect(waitingCheckRun(review, gate("optional"), "moose", false)?.conclusion).toBe("neutral");
+    expect(waitingCheckRun(into("release/a`b"), gate(), "moose", true)?.summary).not.toContain(
+      "a`b",
+    );
   });
 });
 

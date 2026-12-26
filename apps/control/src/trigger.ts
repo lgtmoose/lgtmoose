@@ -1,3 +1,4 @@
+import { matchesGlob } from "node:path";
 import type { RepoConfig } from "@lgtmoose/config";
 import type { CheckConclusion } from "@lgtmoose/core";
 import { midLine } from "@lgtmoose/summary";
@@ -19,10 +20,25 @@ import type { WorkflowJob } from "./job.js";
  *   the PR carries the label, `command` never does. After the PR's first review,
  *   `review.on_push: manual` waits for the label (added again) or a command, and past
  *   `review.auto_pause_after` all three wait for a command.
+ * - On a target branch `review.skip_target_branches` matches, the trigger is `command`
+ *   (`settingsForTarget`).
  * - A run that waits says so in the check run, so people know how to start a review.
  */
 
 export type ReviewSettings = RepoConfig["review"];
+
+/** The settings for one pull request: `skippedTarget` is its target when that's skipped. */
+export type TargetSettings = ReviewSettings & { skippedTarget?: string };
+
+/**
+ * The `review` settings for a PR into `baseRef`: into a branch `skip_target_branches` matches, as
+ * with `trigger: command`. By the PR's own target, never its source, whose name the author picks,
+ * nor its stack's base: a PR in the middle of a stack holds changes nobody reviewed yet.
+ */
+export function settingsForTarget(settings: ReviewSettings, baseRef: string): TargetSettings {
+  const skipped = settings.skip_target_branches?.some((glob) => matchesGlob(baseRef, glob));
+  return skipped === true ? { ...settings, trigger: "command", skippedTarget: baseRef } : settings;
+}
 
 export type GateDecision =
   | { review: true; removeLabel?: string }
@@ -42,7 +58,7 @@ export function trustedActor(
 }
 
 export function reviewGate(
-  settings: ReviewSettings,
+  settings: TargetSettings,
   job: Pick<
     WorkflowJob,
     | "kind"
@@ -88,6 +104,15 @@ export function reviewGate(
   // The diff changed with the PR's base while automatic reviews are paused (NIC-2373).
   if (job.pausedPr === true) {
     return { review: false, reason: "automatic reviews are paused", waiting: true, paused: true };
+  }
+  // A review nobody asked for that passed its gate on another target, before the PR's base changed
+  // to a skipped one, and then waited for CI or credentials: it waits for a command here.
+  if (
+    settings.skippedTarget !== undefined &&
+    (job.kind === "pr_checks" || job.credentialsAdded === true) &&
+    job.fullForApproval !== true
+  ) {
+    return { review: false, reason: "waiting for a review command", waiting: true };
   }
   // Re-queued for a run the access gate turned away once the author stored a credential: that
   // run passed this gate already, so the review goes on. Under `trigger: label`, only while the
@@ -177,7 +202,7 @@ export function reviewGate(
 
 /** The check run a waiting PR gets: how to start its review. */
 export function waitingCheckRun(
-  settings: ReviewSettings,
+  settings: TargetSettings,
   gate: RepoConfig["gate"],
   slug: string | undefined,
   reviewedBefore: boolean,
@@ -226,6 +251,10 @@ export function waitingCheckRun(
   const what = reviewedBefore
     ? "The commits since the last review haven't been reviewed."
     : "This pull request hasn't been reviewed yet.";
+  const why =
+    settings.skippedTarget === undefined
+      ? "This repository reviews pull requests when asked."
+      : `Pull requests into ${midLine(settings.skippedTarget)} are reviewed only when asked (\`review.skip_target_branches\`).`;
   const paused =
     settings.auto_pause_after !== undefined && automaticReviews >= settings.auto_pause_after
       ? ` Automatic reviews are paused after ${automaticReviews}. Comment ${command} to review it now. ${restarts}`
@@ -233,6 +262,6 @@ export function waitingCheckRun(
   return {
     conclusion,
     title: "Waiting for a trigger",
-    summary: `${what} This repository reviews pull requests when asked. ${ways}${paused}`,
+    summary: `${what} ${why} ${ways}${paused}`,
   };
 }

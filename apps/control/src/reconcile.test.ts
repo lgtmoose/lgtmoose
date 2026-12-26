@@ -33,6 +33,7 @@ function pull(overrides: Partial<OpenPull> = {}): OpenPull {
     number: 7,
     headSha: HEAD,
     baseSha: BASE,
+    baseRef: "main",
     author: "dev",
     authorIsBot: false,
     draft: false,
@@ -334,6 +335,11 @@ describe("reconcile", () => {
         {
           pulls: [pull({ labels: ["lgtmoose:review"], updatedAt: "2026-11-01T00:00:00Z" })],
           review: labelRepo,
+        },
+        // Into a skipped target, a label starts nothing.
+        {
+          pulls: [pull({ labels: ["lgtmoose:review"], baseRef: "staging" })],
+          review: { ...labelRepo, skip_target_branches: ["staging"] },
         },
       ]) {
         const { deps, sent } = setup({ ...options, records: waiting });

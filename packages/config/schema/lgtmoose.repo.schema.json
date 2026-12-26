@@ -221,6 +221,17 @@
             "pattern": "^[A-Za-z0-9][A-Za-z0-9-]*\\[bot\\]$"
           }
         },
+        "skip_target_branches": {
+          "description": "Target branches, as globs such as [staging, release/*], whose pull requests start no automatic review: into them, only @lgtmoose review or full review starts one, as with trigger: command. For promotion PRs, whose changes were reviewed on the way in. The check waits; it never passes on its own. Read from the target branch, like the rest of this file, so each branch listed needs the setting too. At most 20 globs of up to 100 characters, each with at most two * (** counts as two) and no braces or parentheses.",
+          "maxItems": 20,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100,
+            "pattern": "^[^*{}()]*(?:\\*[^*{}()]*){0,2}$"
+          }
+        },
         "wait_for_checks": {
           "default": "off",
           "description": "Wait for CI before a review starts. off: don't wait. required: the base branch's required status checks. A list: the check runs or commit statuses with these names. LGTMoose's own check is never waited for.",
