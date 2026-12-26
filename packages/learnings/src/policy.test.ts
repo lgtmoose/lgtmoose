@@ -158,6 +158,18 @@ describe("proposeLearning", () => {
     },
   );
 
+  it("reads a category written another way as its id, and refuses a protected one all the same (NIC-2565)", async () => {
+    const written = { ...repoScoped, category: "Tenant-Scoping", text: "Filter by org_id." };
+    expect(await proposeLearning(deps({ dana: "write" }), written, source)).toMatchObject({
+      learning: { category: "tenant_scoping" },
+    });
+    const scoping = { ...written, kind: "scoping" };
+    expect(await proposeLearning(deps({ dana: "write" }), scoping, source)).toMatchObject({
+      outcome: "refused",
+      reason: expect.stringContaining("can't be about tenant_scoping"),
+    });
+  });
+
   it("requires a category when a suppressing learning names a protected topic and sets none", async () => {
     const d = deps({ dana: "write" });
     const result = await proposeLearning(
@@ -258,7 +270,7 @@ describe("proposeLearning", () => {
     ["an unknown kind", { ...repoScoped, kind: "ignore_all" }],
     ["empty text", { ...repoScoped, text: "   " }],
     ["text over the limit", { ...repoScoped, text: "x".repeat(1001) }],
-    ["a bad category", { ...repoScoped, category: "Not A Category" }],
+    ["a bad category", { ...repoScoped, category: "--" }],
     ["no scope", { kind: "convention", text: "x" }],
   ])("refuses %s", async (_name, proposal) => {
     expect(await proposeLearning(deps({ dana: "admin" }), proposal, source)).toMatchObject({

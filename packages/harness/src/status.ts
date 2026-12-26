@@ -95,7 +95,7 @@ function fromObject(value: unknown, found: Set<number>): void {
   if (error !== null && typeof error === "object") fromObject(error, found);
 }
 
-interface Span {
+export interface Span {
   start: number;
   end: number;
   children: Span[];
@@ -107,7 +107,7 @@ interface Span {
  * `MAX_OPEN` unclosed openers the oldest are forgotten. A JSON string can't hold a raw line
  * break, so a stray quote stops counting as one at the end of its line.
  */
-function spanForest(text: string): Span[] {
+export function spanForest(text: string): Span[] {
   const closed: Span[] = [];
   const open: number[] = [];
   let inString = false;
