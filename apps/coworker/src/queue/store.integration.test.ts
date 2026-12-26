@@ -425,19 +425,51 @@ describe.skipIf(adminUrl === undefined)("the turn queue on Postgres", () => {
     const wait = () =>
       pool.query("update coworker_turn_jobs set run_after = now() - interval '61 seconds'");
     await queue.enqueue(turn("m1", 1), "Ev1");
-    expect(await queue.unstarted()).toBe(false);
+    expect(await queue.unwoken()).toBe(false);
     await wait();
-    expect(await queue.unstarted()).toBe(true);
+    expect(await queue.unwoken()).toBe(true);
     const { started } = await queue.schedule();
     // In the same thread, so it waits for the first.
     await queue.enqueue(turn("m2", 2, { userId: "U-ben" }), "Ev2");
     await wait();
-    expect(await queue.unstarted()).toBe(false);
+    expect(await queue.unwoken()).toBe(false);
     // One that failed is retried by its own wake-up.
     expect(await queue.fail(started[0]!)).toBe(true);
     await pool.query("delete from coworker_turn_jobs where state = 'queued' and attempts = 0");
     await wait();
-    expect(await queue.unstarted()).toBe(false);
+    expect(await queue.unwoken()).toBe(false);
+  });
+
+  it("says when a retry's wake-up was lost, but not while it may still come (NIC-2595)", async () => {
+    const age = (column: "run_after" | "lease_until", minutes: number) =>
+      pool.query(
+        `update coworker_turn_jobs set ${column} = now() - make_interval(mins => $1::integer)`,
+        [minutes],
+      );
+    await queue.enqueue(turn("m1", 1), "Ev1");
+    // Its worker crashed.
+    expect((await queue.schedule()).started).toHaveLength(1);
+    await age("lease_until", 18);
+    expect(await queue.unwoken()).toBe(false);
+    await age("lease_until", 21);
+    expect(await queue.unwoken()).toBe(true);
+    // The worker it wakes starts it again.
+    expect((await queue.schedule()).started).toHaveLength(1);
+    expect(await queue.unwoken()).toBe(false);
+    // The first attempt of another one fails.
+    await pool.query("delete from coworker_turn_jobs");
+    await queue.enqueue(turn("m3", 3), "Ev3");
+    const { started } = await queue.schedule();
+    expect(await queue.fail(started[0]!)).toBe(true);
+    await age("run_after", 18);
+    expect(await queue.unwoken()).toBe(false);
+    await age("run_after", 21);
+    expect(await queue.unwoken()).toBe(true);
+    // Another turn runs, whose worker looks for more when it ends.
+    await queue.enqueue(turn("m2", 2, { userId: "U-ben", threadId: "m2" }), "Ev2");
+    await age("run_after", 21);
+    expect((await queue.schedule()).started.length).toBeGreaterThan(0);
+    expect(await queue.unwoken()).toBe(false);
   });
 
   it("counts, starts and shows a routine's run as it does a turn (NIC-1959)", async () => {

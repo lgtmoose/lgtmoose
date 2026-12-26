@@ -218,26 +218,27 @@ export function createRoutineHandler(deps: RoutineDeps) {
  * Wakes a worker for what was left and nothing else would pick up:
  * - An approved write it had claimed (NIC-2067).
  * - A turn it crashed on for the last time (`untold`, NIC-2248). On AWS that turn has no wake-up
- *   left, and its asker is told only once a worker looks at the queue. A turn with attempts left is
- *   retried by its own wake-up, so retries stay as far apart as SQS sends it again.
- * - A turn whose wake-up was lost (`unstarted`, NIC-2385), such as a routine's run when this
- *   function died between queueing it and waking a worker.
+ *   left, and its asker is told only once a worker looks at the queue.
+ * - A turn whose wake-up was lost (`unwoken`): a routine's run when this function died between
+ *   queueing it and waking a worker (NIC-2385), or a turn whose wake-up SQS gave up on while the
+ *   database was down (NIC-2595). Any other turn with attempts left is retried by its own wake-up,
+ *   so retries stay as far apart as SQS sends it again.
  *
- * A failure is logged and the next minute's pass
- * tries again, so it never keeps the routines from running.
+ * A failure is logged and the next minute's pass tries again, so it never keeps the routines from
+ * running.
  */
 async function wakeForLeftWork(
   pool: pg.Pool,
-  queue: Pick<ReturnType<typeof createTurnQueue>, "untold" | "unstarted">,
+  queue: Pick<ReturnType<typeof createTurnQueue>, "untold" | "unwoken">,
   deps: RoutineDeps,
 ): Promise<void> {
   try {
-    const [stalled, untold, unstarted] = await Promise.all([
+    const [stalled, untold, unwoken] = await Promise.all([
       createActionRuns(pool).stalled(deps.now()),
       queue.untold(),
-      queue.unstarted(),
+      queue.unwoken(),
     ]);
-    if (stalled || untold || unstarted) await deps.wake();
+    if (stalled || untold || unwoken) await deps.wake();
   } catch (error) {
     console.error("coworker: couldn't check for work a crashed worker left", errorText(error));
   }

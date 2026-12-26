@@ -55,7 +55,7 @@ function deps(
     /** A turn's worker crashed on its last attempt, and nobody has been told. */
     untold?: boolean;
     /** A turn waits whose wake-up was lost. */
-    unstarted?: boolean;
+    unwoken?: boolean;
     /** What Slack says of the question's author, beyond a confirmed email. */
     asker?: Record<string, unknown>;
     /** The author isn't on the people list. */
@@ -83,8 +83,8 @@ function deps(
     if (text.includes("as untold")) {
       return { rows: [{ untold: options.untold === true }], rowCount: 1 };
     }
-    if (text.includes("as unstarted")) {
-      return { rows: [{ unstarted: options.unstarted === true }], rowCount: 1 };
+    if (text.includes("as unwoken")) {
+      return { rows: [{ unwoken: options.unwoken === true }], rowCount: 1 };
     }
     if (text.includes("routine_id = $1")) {
       return { rows: [{ period: "2027-01", spent: options.spentUsd ?? null }], rowCount: 1 };
@@ -323,7 +323,7 @@ describe("the routine scheduler Lambda (NIC-1961)", () => {
   });
 
   it("wakes a worker for a turn whose wake-up was lost (NIC-2385)", async () => {
-    const d = deps({ due: false, unstarted: true });
+    const d = deps({ due: false, unwoken: true });
     await createRoutineHandler(d.deps)();
     expect(d.wakes()).toBe(1);
   });
