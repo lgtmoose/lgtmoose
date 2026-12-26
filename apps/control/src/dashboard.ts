@@ -71,7 +71,6 @@ import {
   effectiveShadow,
   handleSettingsRequest,
   isSettingsRequest,
-  roleOf,
   settingsRefused,
   type SettingsStore,
 } from "./dashboard-settings.js";
@@ -627,20 +626,27 @@ function checkTenantRateLimit(
 /** What an owner in `?repo=` may look like to be asked about: old logins break `GITHUB_LOGIN`. */
 const ACCOUNT_NAME = /^[a-z0-9_-]+$/;
 
+/** What someone with no role in the organization `?org=` names is told, whether it's here or not. */
+const ANSWER_REFUSED =
+  "only a member of the organization may answer its findings (a token must be able to read your org membership: `gh auth token` can)";
+
 /** A tenant with no GitHub account ID is refused to everyone until its installation gives one. */
 function logNoAccountId(deps: DashboardDeps, tenantId: string): void {
   deps.log("tenant refused: no GitHub account ID is stored for it", { tenantId });
 }
 
 /**
- * The dependencies for a token request's tenant. A settings request may name it by its login,
- * `?org=` (NIC-2496): that only chooses the tenant, and the person's role in it is checked after,
- * as with the tenant header.
+ * The dependencies for a token request's tenant. A settings request (NIC-2496) or an
+ * answer to a finding (NIC-2498) may name it by its login, `?org=`: that only chooses the tenant,
+ * and what the person may do in it is checked after, as with the tenant header.
  *
  * A login, `?org=` or the owner in `?repo=`, chooses the tenant whose stored GitHub account ID is
  * the one GitHub gives for that login (NIC-2499), never the tenant stored with that login. When
  * two active tenants have one account ID, it's the newest: GitHub allows one installation of the
  * App per account, so the older one is gone and its `deleted` event never came.
+ *
+ * An owner in `?repo=` that chooses no tenant is refused, in the same words to everyone (NIC-2498).
+ * The deployment's own settings and findings, from before it had tenants, are given to no one.
  */
 async function resolveTokenDeps(
   given: DashboardDeps,
@@ -659,18 +665,21 @@ async function resolveTokenDeps(
         };
 
   const settings = isSettingsRequest(request);
-  const org = settings ? request.query.org?.toLowerCase() : undefined;
+  const answering = request.method === "POST" && ANSWER_PATH.test(request.path);
+  const org = settings || answering ? request.query.org?.toLowerCase() : undefined;
   if (given.multiTenant !== true || given.multiTenantAuth === undefined) {
     if (org !== undefined) {
-      const error =
-        "this deployment has one set of settings, for all its organizations: leave out --org (`org`)";
+      const shared = answering
+        ? "keeps all its organizations' findings together"
+        : "has one set of settings, for all its organizations";
+      const error = `this deployment ${shared}: leave out --org (\`org\`)`;
       return { ok: false, response: json(400, { error }) };
     }
     return { ok: true, deps: await scopeWithShadow(given) };
   }
 
   const isTokenRoute =
-    (request.method === "POST" && ANSWER_PATH.test(request.path)) ||
+    answering ||
     (request.method === "GET" &&
       (request.path === "/api/findings" ||
         request.path === "/api/runs" ||
@@ -693,7 +702,10 @@ async function resolveTokenDeps(
   const account: AccountRole =
     named !== undefined && ACCOUNT_NAME.test(named) ? await asker.account(named) : { role: "none" };
   if (org !== undefined && account.role === "none") {
-    return { ok: false, response: settingsRefused(request.method) };
+    return {
+      ok: false,
+      response: settings ? settingsRefused(request.method) : json(403, { error: ANSWER_REFUSED }),
+    };
   }
   if (account.role === "unreadable") {
     const error = membershipUnreadable(settings ? "settings need" : "seeing findings needs");
@@ -735,17 +747,17 @@ async function resolveTokenDeps(
     }
   } else if (repoParam !== undefined && repoParam !== "") {
     if (targetTenant === undefined) {
-      if (stored.length === 0) return { ok: true, deps: given };
-      // A tenant's stored login, but not its account: answered as an owner that isn't a tenant is, with
-      // the same questions to GitHub, but never with the deployment's own settings or findings.
-      if (!settings) return { ok: true, deps: { ...given, allowedOrgs: [] } };
-      await roleOf(given, asker);
-      return { ok: false, response: settingsRefused(request.method) };
+      // Without an allowed org, the findings, runs and plan answer as for a repository the person
+      // can't see, and an answer as for a finding that isn't there.
+      return settings
+        ? { ok: false, response: settingsRefused(request.method) }
+        : { ok: true, deps: { ...given, allowedOrgs: [] } };
     }
   } else {
-    const error = settings
-      ? "this deployment has several organizations: name yours with --org <login> (`org`, or the x-lgtmoose-tenant header)"
-      : "give x-lgtmoose-tenant header in multi-tenant mode";
+    const error =
+      settings || answering
+        ? "this deployment has several organizations: name yours with --org <login> (`org`, or the x-lgtmoose-tenant header)"
+        : "give x-lgtmoose-tenant header in multi-tenant mode";
     return { ok: false, response: json(400, { error }) };
   }
 

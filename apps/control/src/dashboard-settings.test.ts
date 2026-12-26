@@ -1141,7 +1141,7 @@ describe("an organization named with a token (NIC-2496)", () => {
     const before = await stored();
     for (const method of ["GET", "PUT", "DELETE"]) {
       const path = method === "GET" ? "/api/settings" : KEY;
-      // Beside a repository of the same owner too, which alone means the deployment's settings.
+      // Beside a repository of the same owner too.
       for (const query of [{ org: "gamma" }, { org: "gamma", repo: "gamma/web" }]) {
         const refused = await send(OWNER, method, path, query);
         expect(refused.status).toBe(403);
