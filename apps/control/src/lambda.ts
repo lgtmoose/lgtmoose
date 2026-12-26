@@ -20,7 +20,7 @@ import {
   type VerifyRunUrlsEvent,
   type VerifySetupUrlsEvent,
 } from "./presign.js";
-import { kmsPutEncryption } from "./s3-store.js";
+import { getTagged, kmsPutEncryption } from "./s3-store.js";
 
 /**
  * The presign Lambda: one invocation per batch attempt, from the review state machine's map.
@@ -254,6 +254,7 @@ export async function handler(
             throw error;
           }
         },
+        getStored: (key) => getTagged(client, bucket, scopeArtifactKey(tenantId, key)),
         // The attempt's record (NIC-1230), under runs/ like everything it writes.
         putText,
         log,
