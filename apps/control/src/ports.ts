@@ -417,6 +417,14 @@ export interface HeadReview extends HeadRun {
   unsettled?: true;
 }
 
+/** One posted review of a head (`RunStore.reviewsAt`). */
+export interface ReviewAt {
+  runId: string;
+  complete: boolean;
+  /** It left unread a file an earlier review of the head skipped (`SKIPPED_UNREAD`). */
+  skippedUnread?: true;
+}
+
 /** `review_runs` and `pull_requests` in the database. */
 export interface RunStore {
   /** Records the PR and a running review run for it, with the workflow's execution ARN. */
@@ -448,6 +456,16 @@ export interface RunStore {
    * Optional: without it, a run that finishes an incomplete review reads everything.
    */
   newestReview?(pullRequestId: string, exceptRunId: string): Promise<NewestReview | undefined>;
+  /**
+   * The PR's posted runs that reviewed code at `headSha`, newest first (NIC-2604). Optional:
+   * without it, no run looks for files an earlier review of the head skipped.
+   */
+  reviewsAt?(pullRequestId: string, headSha: string): Promise<ReviewAt[]>;
+  /**
+   * Whether the newest decision at `headSha` left such a file unread (`skippedUnreadAt`): a
+   * `review` there reads only what's missing. Optional: without it, it reads everything.
+   */
+  skippedUnread?(pullRequestId: string, headSha: string): Promise<boolean>;
   /** What that run recorded as read at its head, every file it stood for included (NIC-2568). */
   filesOf?(runId: string): Promise<FileRecord[]>;
   /**
@@ -557,6 +575,8 @@ export interface RunStore {
        * out by older callers: a skipped decision (the head moved) is recorded as `skipped`.
        */
       decision?: RunDecisionRecord | undefined;
+      /** Kept with the decision's holds: a file the head's review skipped is unread (NIC-2604). */
+      skippedUnread?: true;
       /** How many other reviewers' comments the decision counted (NIC-2270). */
       others?: number;
       /**

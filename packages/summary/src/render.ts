@@ -229,6 +229,12 @@ export interface SummaryInput {
    */
   reviewAgain?: { author?: { until?: Date } };
   /**
+   * Files of the commit that nobody read, since its review skipped them and the plan no longer
+   * does (NIC-2604): the header names them, with the `review` command. `holds`: approval waits
+   * for them; else our approval of the commit stands.
+   */
+  skippedUnread?: { files: readonly string[]; holds: boolean };
+  /**
    * What of `gate.human_approval` the PR matched (NIC-1983), when that's what kept the run from
    * approving: the header says a person needs to approve, and why.
    */
@@ -332,6 +338,30 @@ function reviewAgainText(
   if (author.until === undefined) return `${helps} those can be used again.`;
   const minute = new Date(Math.ceil(author.until.getTime() / 60_000) * 60_000).toISOString();
   return `${helps} their limit resets: LGTMoose doesn't use them before ${minute.slice(0, 10)} ${minute.slice(11, 16)} UTC.`;
+}
+
+/** Most files `skippedUnreadText` names; the rest are counted. */
+const UNREAD_SHOWN = 5;
+
+/** What the header says of files the commit's review skipped and the plan no longer does. */
+function skippedUnreadText(
+  { files, holds }: NonNullable<SummaryInput["skippedUnread"]>,
+  slug: string | undefined,
+): string {
+  const one = files.length === 1;
+  const shown = files.slice(0, UNREAD_SHOWN).map((path) => codeSpan(clip(path, 120)));
+  const more = files.length - shown.length;
+  const named = `${shown.join(", ")}${more > 0 ? ` and ${count(more, "more file")}` : ""}`;
+  const why = `the review of this commit skipped ${one ? "it" : "them"}, and the configuration no longer does`;
+  const command =
+    slug !== undefined && SLUG.test(slug)
+      ? `Comment \`@${slug} review\``
+      : "Use the `review` command";
+  return [
+    `${holds ? "Approval waits because LGTMoose hasn't read" : "LGTMoose hasn't read"} ${named}: ${why}.`,
+    ...(holds ? [] : ["LGTMoose's approval of this commit stands."]),
+    `${command} to have ${one ? "it" : "them"} read.`,
+  ].join(" ");
 }
 
 /**
@@ -794,6 +824,10 @@ function renderHeader(input: SummaryInput): string {
   // Fixed text and a checked slug: not escaped, so the command shows as code.
   if (input.reviewAgain !== undefined) {
     lines.push(`- ${reviewAgainText(input.reviewAgain, input.commandHandle)}`);
+  }
+  // As below: its paths are code spans already.
+  if (input.skippedUnread !== undefined) {
+    lines.push(`- ${skippedUnreadText(input.skippedUnread, input.commandHandle)}`);
   }
   if (input.awaitsFullReview === true)
     lines.push(`- ${fullReviewWaitText(input.commandHandle, input.fullReviewTried === true)}`);

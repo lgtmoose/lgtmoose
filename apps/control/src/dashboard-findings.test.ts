@@ -25,6 +25,7 @@ import { SESSION_COOKIE, SIGN_IN_COOKIE, type DashboardRequest } from "./dashboa
 import { AnswerRefusedError, drizzleDashboardStore } from "./dashboard-store.js";
 import { learnFromAnswers } from "./finding-answers.js";
 import { drizzleAnswerLearningStore } from "./outcome-learning-aws.js";
+import { SKIPPED_UNREAD } from "./skipped-unread.js";
 
 /**
  * Listing a PR's findings and answering them (NIC-1140), against the real Postgres stores: with
@@ -702,6 +703,22 @@ describe("a PR's decision and runs with a token (NIC-1145)", () => {
       .where(eq(reviewRuns.id, older));
     const findings = await get("/api/findings", READER, { repo: "acme/api", pr: "232" });
     expect(JSON.parse(findings.body)).not.toHaveProperty("decision");
+  });
+
+  it("sends no mark of an unread file, which an older CLI would refuse (NIC-2604)", async () => {
+    const run = await decidedRun(
+      "arn:h:2",
+      "c".repeat(40),
+      { outcome: "comment", blocking: 0 },
+      NOW,
+    );
+    await db
+      .update(reviewRuns)
+      .set({ decisionHolds: ["incomplete", SKIPPED_UNREAD] })
+      .where(eq(reviewRuns.id, run));
+    const { body } = await get("/api/findings", READER, { repo: "acme/api", pr: "232" });
+    expect(JSON.parse(body)).toMatchObject({ decision: { runId: run, holds: ["incomplete"] } });
+    expect(body).not.toContain(SKIPPED_UNREAD);
   });
 
   it("claims no reason when a stored hold isn't one it knows", async () => {

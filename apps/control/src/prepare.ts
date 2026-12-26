@@ -132,6 +132,7 @@ import {
   type RestOf,
   type StartOver,
 } from "./rest-of-review.js";
+import { skippedUnread } from "./unread-files.js";
 import { endCheckRun, noteSameDiff, startCheckRun } from "./check-run-lifecycle.js";
 import { inline } from "@lgtmoose/summary";
 import { JUDGE_REPLY_MARKER, type PendingReply } from "./replies.js";
@@ -463,6 +464,13 @@ export interface RunManifest {
    * review stays incomplete. Its tickets are that review's (`ticketsOfRun`).
    */
   reviewedBefore?: { complete: boolean };
+  /**
+   * The files of this commit that nobody read, since its review skipped them and this plan doesn't
+   * (`skippedUnread`, NIC-2604). On a run that only decides again, `reviewedBefore` is incomplete
+   * for them, also to a post step from before this: `onlyThese` when nothing else is missing, so
+   * our standing approval of the commit isn't taken back for them.
+   */
+  skippedUnread?: { files: string[]; onlyThese?: true };
   /**
    * An incremental review only: the PR's last reviewed head, which it compared with. The summary
    * and the review body say the run reviewed the changes since it (NIC-1639). Left out by
@@ -2378,8 +2386,16 @@ async function prepareRun(
   const reviews = job.fullForApproval !== true && !conversationOnly && !claimsOnly;
   const restOnly = reviews && job.restOnly === true && job.requested === "full_review";
   const pickup = reviews && job.requested === "review";
+  // Its review skipped a file the config no longer does (NIC-2604): that review can't be finished
+  // by other rules, but it was complete by its own, so only what nobody read is.
+  const readSkipped =
+    restOnly &&
+    !diffChanged &&
+    (await deps.runs.skippedUnread?.(run.pullRequestId, pr.headSha)) === true;
   const unfinished =
-    restOnly || pickup ? (startOver ?? (await unfinishedReview(deps, run, pr, pickup))) : undefined;
+    (restOnly && !readSkipped) || pickup
+      ? (startOver ?? (await unfinishedReview(deps, run, pr, pickup)))
+      : undefined;
   const rest = unfinished === undefined || "because" in unfinished ? undefined : unfinished;
   if (unfinished !== undefined && "because" in unfinished) {
     startOver = unfinished;
@@ -2389,7 +2405,9 @@ async function prepareRun(
     });
   }
   const full =
-    rest === undefined && (job.requested === "full_review" || job.fullForApproval === true);
+    rest === undefined &&
+    !readSkipped &&
+    (job.requested === "full_review" || job.fullForApproval === true);
   const [unposted, reviewed]: [UnpostedRun[], ReviewedBlob[]] =
     full || rest !== undefined
       ? [[], rest?.files ?? []]
@@ -2620,6 +2638,7 @@ async function prepareRun(
     // still counts them and the PR's overrides. With that review or its tickets unreadable, the
     // head's review counts as incomplete.
     let reviewedBefore: { complete: boolean } | undefined;
+    let unreadFiles: RunManifest["skippedUnread"];
     let ticketsBefore: Awaited<ReturnType<typeof prepareTickets>> = { batches: [] };
     if (claimsOnly) {
       const before = await deps.runs.headReview?.(run.pullRequestId, pr.headSha);
@@ -2658,6 +2677,16 @@ async function prepareRun(
             const manifest = ticketsFromKept(before.kept);
             ticketsBefore = { batches: [], ...(manifest === undefined ? {} : { manifest }) };
           }
+          const { files, settled } = await skippedUnread(deps, run, planned, reviewed);
+          if (files.length > 0) {
+            unreadFiles = {
+              files,
+              ...(reviewedBefore.complete ? { onlyThese: true as const } : {}),
+            };
+            reviewedBefore = { complete: false };
+          } else if (settled) {
+            reviewedBefore = { complete: true };
+          }
         } catch (error) {
           reviewedBefore = { complete: false };
           deps.log("the head's review unread: taken as incomplete", {
@@ -2666,6 +2695,11 @@ async function prepareRun(
           });
         }
       }
+    }
+    // One that reads them says so if it can't (a spend cap, say), for the next `review`.
+    if (!claimsOnly && !conversationOnly && !full && rest === undefined) {
+      const { files } = await skippedUnread(deps, run, planned, reviewed);
+      if (files.length > 0) unreadFiles = { files };
     }
     let tickets: Awaited<ReturnType<typeof prepareTickets>> = ticketsBefore;
     if (!conversationOnly && !claimsOnly) {
@@ -3287,6 +3321,7 @@ async function prepareRun(
       ...(conversationOnly ? { conversationOnly: true as const } : {}),
       ...(activeContributors.length === 0 ? {} : { activeContributors }),
       ...(reviewedBefore === undefined ? {} : { reviewedBefore }),
+      ...(unreadFiles === undefined ? {} : { skippedUnread: unreadFiles }),
       ...(prepared.kind === "incremental" && lastReviewed !== undefined
         ? { fromSha: lastReviewed }
         : {}),
