@@ -345,12 +345,12 @@ export function createChatHandler(deps: ChatEndpointDeps) {
 export const ADMIN_NOT_SET_UP_TEXT =
   "The admin page isn't set up. It needs the Slack app's client id and client secret in the coworker's chat secret. If they are there already, the coworker hasn't read them yet: step 4 of docs/coworker-revoke.md says how to make it.";
 export const ADMIN_FAILED_TEXT =
-  "The admin page couldn't be loaded. Try again in a minute. If it keeps failing, check the coworker's logs.";
+  "The admin page couldn't be loaded. If the coworker is new, finish setting up its Slack app first (docs/coworker-slack-app.md). Otherwise try again in a minute, and if it keeps failing, check the coworker's logs.";
 /** For a button on the admin page: whether it took effect isn't known here. */
 export const ADMIN_BUTTON_FAILED_TEXT =
   "Something failed, so what you asked for may not have happened. Wait a minute, open the admin page again to check, and press the button again if it's needed. If it keeps failing, check the coworker's logs.";
 export const CONNECT_NOT_SET_UP_TEXT =
-  "The coworker has nothing to connect right now. If it should, ask an admin to check its sources.";
+  "The coworker has nothing to connect right now. If you followed a link from Slack, ask an admin to check the coworker's setup.";
 export const CONNECT_FAILED_TEXT =
   "The coworker couldn't finish this step. Wait a minute, then run /coworker connect in Slack again for a new link. If it keeps failing, ask an admin to check the coworker's logs.";
 
