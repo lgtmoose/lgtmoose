@@ -441,6 +441,16 @@ describe("access, command aliases and the batch stagger (NIC-1470)", () => {
     expect(runtimeSettingKeys(safeFile, { cloud: true })).not.toContain("access.whenMissing");
     expect(runtimeSettingRefusal(safeFile, "access.bots", { cloud: true })).toContain("Cloud mode");
 
+    // The dispatcher has one push wait for every organization (NIC-2493).
+    const key = "reviewDebounceSeconds";
+    expect(runtimeSettingKeys(safeFile, { cloud: true })).not.toContain(key);
+    expect(runtimeSettingRefusal(safeFile, key, { cloud: true })).toContain("push wait");
+    expect(
+      applyRuntimeSettings({ ...safeFile, [key]: 90 }, { [key]: "bad" }, { cloud: true }),
+    ).toMatchObject({ success: true, config: { [key]: 90 } });
+    expect(runtimeSettingKeys(safeFile)).toContain(key);
+    expect(runtimeSettingRefusal(safeFile, key)).toBeUndefined();
+
     const withPersonal = deployConfigSchema.parse({
       allowedOrgs: ["acme"],
       providers: [

@@ -32,9 +32,10 @@ import { budgetsWithOverrides, type ResolvedBudgets } from "./spend.js";
  *   GitHub shows can administer orgs (NIC-1414). A `PUT` is checked against the merged config
  *   before it's stored, and refused with zod's message if it's invalid, or with why the
  *   deployment has no such setting (`runtimeSettingRefusal`: a provider setting for a provider the
- *   deploy file doesn't have, or a price in Cloud mode). A `DELETE` isn't, so an override a later release made invalid,
- *   or one for a provider since removed, can always be removed. So can a stored override of a
- *   setting a later release dropped (NIC-2102); any other key that isn't a setting is a 404.
+ *   deploy file doesn't have, or a price or the push wait in Cloud mode). A `DELETE` isn't, so an
+ *   override a later release made invalid, or one for a provider since removed, can always be
+ *   removed. So can a stored override of a setting a later release dropped (NIC-2102); any other
+ *   key that isn't a setting is a 404.
  * - Both answer with `priceWarnings` (NIC-1501, `tierPriceWarnings`): each billed provider's tier
  *   that runs a model whose name says no family with a default price, with no price of its own. A change's
  *   answer marks the ones it caused `created`, for the CLI to print.
@@ -193,6 +194,7 @@ function ignoredReason(
   if (!isRuntimeSettingKey(key)) return undefined;
   if (!Object.hasOwn(active, key)) return "Linear isn't connected";
   if (cloud && key.startsWith("budgets.prices.")) return "the deploy file sets the prices";
+  if (cloud && key === "reviewDebounceSeconds") return "the deploy file sets the push wait";
   const setting = providerSettingOf(key);
   const { providers } = file;
   if (setting === undefined || typeof providers !== "object" || providers === null) {

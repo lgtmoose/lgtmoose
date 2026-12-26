@@ -42,6 +42,8 @@ budgets.prices.<tier> of its own: set that tier's price, or the spend caps count
 LGTMoose Cloud only the deployment sets prices, so budgets.prices.* is refused there. A warning
 the change didn't cause isn't repeated here; the dashboard shows it.
 
+On LGTMoose Cloud only the deployment sets the push wait too, so reviewDebounceSeconds is refused.
+
 A provider's settings are providers.<id>.<models|effort|thinkingTokens>.<fast|standard|deep>,
 with <id> as in the deploy config's providers. Adding a provider, or changing its harness, auth
 or credentials, takes a redeploy; so do a Bedrock or Vertex provider's models. For example:
