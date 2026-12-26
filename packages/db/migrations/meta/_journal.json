@@ -519,6 +519,13 @@
       "when": 1798240884381,
       "tag": "0074_spend-own-key",
       "breakpoints": true
+    },
+    {
+      "idx": 74,
+      "version": "7",
+      "when": 1798245990337,
+      "tag": "0075_spend-settle-facts",
+      "breakpoints": true
     }
   ]
 }

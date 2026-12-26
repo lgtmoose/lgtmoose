@@ -2,11 +2,11 @@ import { randomUUID } from "node:crypto";
 import { PGlite, types } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
 import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
-import { S3Client } from "@aws-sdk/client-s3";
+import { ListObjectsV2Command, S3Client } from "@aws-sdk/client-s3";
 import { budgetsSchema, tierPrices } from "@lgtmoose/config";
 import { APP_ROLE, ensureAppRole, postgresSettings, postgresSpend, tenants } from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
-import { runKeys } from "@lgtmoose/pipeline";
+import { RECONCILER_OBJECTS, runKeys } from "@lgtmoose/pipeline";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import pg from "pg";
@@ -21,7 +21,14 @@ import { checkOutcome } from "./presign.js";
 import type * as ReconcileAws from "./reconcile-aws.js";
 import { RUNTIME_READS, readRuntimeFile } from "./runtime-settings.js";
 import type * as S3Store from "./s3-store.js";
-import { alertCaps, capReason, capsFor, reserveSpend, spendAlerts } from "./spend.js";
+import {
+  alertCaps,
+  capReason,
+  capsFor,
+  reserveSpend,
+  settleFactsOf,
+  spendAlerts,
+} from "./spend.js";
 
 /**
  * A tenant's `budgets.monthlyUsd` and `budgets.prices` overrides next to the deploy file's (NIC-2435), through the
@@ -32,8 +39,21 @@ import { alertCaps, capReason, capsFor, reserveSpend, spendAlerts } from "./spen
 const databasePool = vi.hoisted(() => vi.fn());
 /** The artifact bucket's objects, by key. */
 const outputs = vi.hoisted(() => new Map<string, string>());
-/** While the reconciler runs, whose role reads only batches' outputs and attempt records. */
-const asReconciler = vi.hoisted(() => ({ on: false }));
+/** While the reconciler runs: each call it makes on the artifact bucket (`callAsReconciler`). */
+const asReconciler = vi.hoisted(() => ({ on: false, refused: [] as string[] }));
+/** Refuses a call that `RECONCILER_OBJECTS` doesn't list, as the reconciler's role would. */
+function callAsReconciler(action: string, scoped: string) {
+  if (!asReconciler.on) return;
+  const key = scoped.replace(/^tenants\/[0-9a-f-]{36}\//, "");
+  const listed = RECONCILER_OBJECTS.some(
+    (call) =>
+      call.action === action &&
+      new RegExp(`^${call.key.replaceAll(".", "\\.").replaceAll("*", ".*")}$`).test(key),
+  );
+  if (listed) return;
+  asReconciler.refused.push(`${action} ${key}`);
+  throw new Error("AccessDenied");
+}
 vi.mock("./database.js", async (actual) => ({
   ...(await actual<typeof Database>()),
   databasePool,
@@ -42,12 +62,13 @@ vi.mock("./s3-store.js", async (actual) => ({
   ...(await actual<typeof S3Store>()),
   s3ArtifactStore: () => ({
     getText: async (key: string) => {
-      if (asReconciler.on && !/\/batches\/\d+\/(output\.json|attempts\/)/.test(key)) {
-        throw new Error("AccessDenied");
-      }
+      callAsReconciler("s3:GetObject", key);
       return outputs.get(key);
     },
-    putText: async (key: string, body: string) => void outputs.set(key, body),
+    putText: async (key: string, body: string) => {
+      callAsReconciler("s3:PutObject", key);
+      outputs.set(key, body);
+    },
     getTagged: async (key: string) => {
       const text = outputs.get(key);
       return text === undefined ? undefined : { text, etag: "e", modifiedAt: Date.now() };
@@ -66,6 +87,10 @@ vi.mock("./reconcile-aws.js", async (actual) => ({
     forInstallation: async () => ({ repositories: async () => [] }),
   }),
 }));
+
+/** What a listing of the bucket finds, and the calls on single objects that got through. */
+const listed = new Set<string>();
+const sent = new Set<string>();
 
 const NOW = new Date("2026-11-15T13:00:00Z");
 const ACME = randomUUID();
@@ -122,7 +147,24 @@ beforeEach(() => {
       password: "unused",
     }),
   })) as never);
-  vi.spyOn(S3Client.prototype, "send").mockImplementation((async () => ({})) as never);
+  vi.spyOn(S3Client.prototype, "send").mockImplementation((async (command: {
+    input: { Key?: string; Prefix?: string; Delete?: { Objects: { Key: string }[] } };
+  }) => {
+    const { Key, Prefix = "", Delete } = command.input;
+    const name = command.constructor.name.replace(/(V2)?Command$/, "");
+    if (command instanceof ListObjectsV2Command) {
+      callAsReconciler("s3:ListBucket", Prefix);
+      const old = { LastModified: new Date(0) };
+      return {
+        Contents: [...listed].filter((k) => k.startsWith(Prefix)).map((k) => ({ Key: k, ...old })),
+      };
+    }
+    for (const key of Delete?.Objects.map((object) => object.Key) ?? [Key ?? ""]) {
+      callAsReconciler(Delete === undefined ? `s3:${name}` : "s3:DeleteObject", key);
+      sent.add(`${name} ${key}`);
+    }
+    return {};
+  }) as never);
   vi.spyOn(pg, "Pool").mockImplementation(function () {
     return pool as never;
   });
@@ -175,8 +217,11 @@ async function reconcile() {
   });
   const { handler } = await import("./reconcile-lambda.js");
   asReconciler.on = true;
+  asReconciler.refused = [];
   const counts = await handler().finally(() => (asReconciler.on = false));
   stdout.mockRestore();
+  // Its role allows only what `RECONCILER_OBJECTS` lists (infra/cdk's security.test).
+  expect(asReconciler.refused).toEqual([]);
   const logged = lines.map((line) => JSON.parse(line) as Record<string, unknown>);
   return { counts, lines, logged };
 }
@@ -719,6 +764,33 @@ describe("a tenant's own key (NIC-2447), with $60 of the file's $100 spent by an
     expect(await settledLater()).toMatchObject({ monthUsd: 30, ownKeyUsd: 15, others: 15 });
   }, 60_000);
 
+  it.each([true, false])(
+    "makes only the calls its role allows on the artifact bucket, several tenants: %s (NIC-2472)",
+    async (several) => {
+      vi.stubEnv("STATE_MACHINE_ARN", "arn:states");
+      if (!several) {
+        vi.stubEnv("MULTI_TENANT", "");
+        vi.stubEnv("ALLOWED_ORGS", "acme");
+      }
+      vi.resetModules();
+      const prefix = several ? `tenants/${ACME}/` : "";
+      listed.add(`${prefix}requests/learnings-bootstrap/r.json`);
+      if (several) listed.add(`${prefix}runs/${RUN}/prepared.json`);
+      sent.clear();
+      const { counts, lines } = await reconcile();
+      listed.clear();
+      vi.resetModules();
+      expect(counts.errors, lines.join("")).toBe(0);
+      expect([...sent].filter((call) => !call.includes(OTHER)).toSorted()).toEqual([
+        `DeleteObject ${prefix}requests/learnings-bootstrap/r.json`,
+        ...(several ? [`DeleteObjects ${prefix}runs/${RUN}/prepared.json`] : []),
+        `GetObject ${prefix}requests/learnings-bootstrap/r.json`,
+        `PutObject ${prefix}reports/feedback/latest.json`,
+      ]);
+    },
+    60_000,
+  );
+
   it("uses up the tenant's own cap, and none of the deployment's", async () => {
     ran(0, own);
     ran(1, own);
@@ -731,5 +803,219 @@ describe("a tenant's own key (NIC-2447), with $60 of the file's $100 spent by an
     await asOwner(`delete from spend_ledger where tenant_id = $1 and run_id <> '${RUN}'`);
     await override(35);
     expect(await acmeRun()).toMatchObject({ cap: "tenant_monthly", limitUsd: 35, budgetUsed: 65 });
+  }, 60_000);
+});
+
+describe("what the reconciler settles a run by (NIC-2472)", () => {
+  beforeEach(async () => {
+    await clearAcme();
+    outputs.clear();
+    await override(undefined);
+  });
+  const RUN = "33333333-2222-4333-8444-555555555555";
+  const STANDARD = "standard";
+  // Reserved at $5 a batch; one that ran reports 1M input tokens, $3 on the standard tier.
+  const batches = [0, 1, 2].map((index) => ({ index, tier: STANDARD }));
+  const jobs = (indices: number[]) => indices.map((index) => ({ index, prompt: "p" }));
+  const base = {
+    firstShared: 1,
+    review: { jobs: jobs([0, 1, 2]), config: { budgets: { per_pull_request: {} } } },
+  };
+  const person = { author: "dana", person: {} };
+  const reported = (index: number) => {
+    const usage = { inputTokens: 1_000_000 };
+    const output = { version: 1, index, transcriptKeys: [], findings: [], usage };
+    outputs.set(runKeys(RUN).batchOutput(index), JSON.stringify(output));
+  };
+  const attempt = (index: number, position: number, credential: object, outcome: string) =>
+    outputs.set(
+      runKeys(RUN).batchAttempt(index, position),
+      JSON.stringify({
+        position,
+        credential,
+        outcome,
+        reason: outcome === "reviewed" ? "reviewed" : "plan_limit",
+        at: NOW.toISOString(),
+      }),
+    );
+  const authors = { kind: "person", userId: 42 };
+  const row = async () => {
+    await client.exec("reset role");
+    const { rows } = await client.query<Record<string, unknown>>(
+      `select cost_usd::float, review_cost_usd::float, review_batches from spend_ledger
+        where run_id = '${RUN}'`,
+    );
+    await client.exec(`set role ${APP_ROLE}`);
+    return rows[0];
+  };
+  const ledger = () => postgresSpend(db, ACME);
+  const reserve = () =>
+    ledger().reserve(RUN, target, NOW, () => ({ costUsd: 15, batches: 3, dispatched: batches }));
+  const byReconciler = async () => {
+    await asOwner("update spend_ledger set created_at = '2026-11-14' where tenant_id = $1");
+    const { counts, lines, logged } = await reconcile();
+    expect(counts.errors, lines.join("")).toBe(0);
+    return logged;
+  };
+
+  /** Settled by post, by the reconciler, and by the reconciler with no facts on the row. */
+  async function settled(manifest: object, verifier: number[] = []) {
+    const full = manifest as Parameters<typeof settleFactsOf>[0];
+    const store = async (facts: boolean) => {
+      await clearAcme();
+      await reserve();
+      if (facts) await ledger().recordFacts(RUN, batches, settleFactsOf(full));
+      if (verifier.length === 0) return;
+      await ledger().extend(RUN, target, NOW, () => ({
+        costUsd: 5 * verifier.length,
+        batches: verifier.length,
+        dispatched: verifier.map((index) => ({ index, tier: "deep" })),
+        settleFacts: settleFactsOf(full, verifier),
+      }));
+    };
+    await store(true);
+    const verification = { runs: verifier.map((index) => ({ index, ids: [] })) };
+    const written = { ...full, ...(verifier.length === 0 ? {} : { verification }) };
+    await settleSpend(await acmeDeps(), RUN, written as never, target.repo);
+    const post = await row();
+    await store(true);
+    const logged = await byReconciler();
+    const reconciler = await row();
+    expect(logged.some((line) => line.message === "stale spend records not read")).toBe(false);
+    await store(false);
+    await byReconciler();
+    return { post, reconciler, without: await row() };
+  }
+  const costs = (
+    cost_usd: number,
+    review_cost_usd: number | null,
+    review_batches: number | null,
+  ) => ({
+    cost_usd,
+    review_cost_usd,
+    review_batches,
+  });
+
+  it("leaves out the batches prepare left out for the author's budget", async () => {
+    reported(0);
+    reported(1);
+    const manifest = {
+      ...base,
+      review: { ...base.review, jobs: jobs([0, 1]) },
+      authorBudgetLeftOut: [2],
+    };
+    expect(await settled(manifest)).toEqual({
+      post: costs(6, 6, 2),
+      reconciler: costs(6, 6, 2),
+      without: costs(11, null, null),
+    });
+  }, 60_000);
+
+  it("leaves out the author's batches, the verifier's too", async () => {
+    // Batch 0 reviewed on a shared provider; 1 ended limited on the author's; 2 and 3 never ran.
+    reported(0);
+    attempt(1, 0, authors, "fell_back");
+    const manifest = { ...base, authorOnly: { ...person, batches: [1, 2] } };
+    expect(await settled(manifest, [3])).toEqual({
+      post: costs(3, 3, 1),
+      reconciler: costs(3, 3, 1),
+      without: costs(18, null, null),
+    });
+  }, 60_000);
+
+  it("reads attempts where the run recorded them, whatever the config says now", async () => {
+    for (const { index } of batches) reported(index);
+    // Three personal providers then, so the shared ones start at 3. The config now has none. The
+    // author's first was limited, and their second reviewed.
+    attempt(0, 2, authors, "reviewed");
+    expect(await settled({ ...base, firstShared: 3 })).toEqual({
+      post: costs(6, 6, 2),
+      reconciler: costs(6, 6, 2),
+      without: costs(9, null, null),
+    });
+  }, 60_000);
+
+  it("averages the review batches alone", async () => {
+    for (const { index } of batches) reported(index);
+    const manifest = {
+      ...base,
+      review: { ...base.review, jobs: jobs([0]) },
+      judgements: [{ index: 1 }, { index: 2 }],
+    };
+    // Post prices a judge at the fast tier; here the ledger says so too.
+    batches[1]!.tier = batches[2]!.tier = "fast";
+    const got = await settled(manifest).finally(
+      () => (batches[1]!.tier = batches[2]!.tier = STANDARD),
+    );
+    expect(got.post).toEqual(got.reconciler);
+    expect(got.reconciler).toMatchObject({ review_cost_usd: 3, review_batches: 1 });
+    expect(got.without).toMatchObject({ review_cost_usd: null });
+  }, 60_000);
+
+  it("alerts at the repository's own cap", async () => {
+    for (const { index } of batches) reported(index);
+    const alerts = async (facts: boolean) => {
+      await clearAcme();
+      await reserve();
+      const config = { budgets: { per_pull_request: {}, monthly_usd: 10 } };
+      const manifest = { ...base, review: { ...base.review, config } } as never;
+      if (facts) await ledger().recordFacts(RUN, batches, settleFactsOf(manifest));
+      const logged = await byReconciler();
+      return logged
+        .filter((line) => line.message === "spend cap alert")
+        .map((line) => `${String(line.scope)} ${String(line.percent)}`);
+    };
+    expect(await alerts(true)).toEqual(["repo acme/web 50", "repo acme/web 80"]);
+    expect(await alerts(false)).toEqual([]);
+  }, 60_000);
+
+  it.each([
+    ["no version", { firstShared: 1, review: [], authorOnly: [], leftOut: [0, 1, 2] }],
+    [
+      "an index that isn't one",
+      { version: 1, firstShared: 1, review: [], authorOnly: ["0"], leftOut: [0] },
+    ],
+    ["text", "secret-looking text"],
+  ])(
+    "counts every batch when the facts are damaged: %s",
+    async (_, facts) => {
+      await reserve();
+      await asOwner(
+        `update spend_ledger set settle_facts = '${JSON.stringify(facts)}' where tenant_id = $1`,
+      );
+      const logged = await byReconciler();
+      expect(await row()).toEqual(costs(15, null, null));
+      const about = logged.filter((line) => line.message === "stale spend records not read");
+      expect(about).toEqual([expect.objectContaining({ runId: RUN, records: ["settle_facts"] })]);
+      expect(JSON.stringify(logged)).not.toContain("secret-looking");
+    },
+    60_000,
+  );
+
+  it("counts every batch when a retried prepare planned others", async () => {
+    await reserve();
+    const leftOut = { ...base, authorBudgetLeftOut: [2] } as never;
+    await ledger().recordFacts(RUN, batches, settleFactsOf(leftOut));
+    // Batch 2 is a review batch now, and there's one more: the first try's facts would drop it.
+    const now = [...batches, { index: 3, tier: "fast" }];
+    await ledger().recordFacts(RUN, now, settleFactsOf(base as never));
+    const logged = await byReconciler();
+    expect(await row()).toEqual(costs(15, null, null));
+    expect(logged).toContainEqual(expect.objectContaining({ runId: RUN, noFacts: true }));
+  }, 60_000);
+
+  it("says once which outputs it was refused, and counts them at the estimate", async () => {
+    await reserve();
+    await ledger().recordFacts(RUN, batches, settleFactsOf(base as never));
+    const get = outputs.get.bind(outputs);
+    vi.spyOn(outputs, "get").mockImplementation((key) => {
+      if (key.endsWith("output.json")) throw new Error("AccessDenied");
+      return get(key);
+    });
+    const logged = await byReconciler();
+    expect(await row()).toEqual(costs(15, 15, 3));
+    expect(logged.filter((line) => line.message === "stale spend records not read")).toEqual([
+      expect.objectContaining({ records: [0, 1, 2].map((n) => `batches/${n}/output.json`) }),
+    ]);
   }, 60_000);
 });

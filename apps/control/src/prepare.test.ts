@@ -1058,6 +1058,7 @@ describe("the access gate in the prepare step", () => {
     );
     const h = harness({ stored: ["codex"] });
     const row = { costUsd: 0, batches: 0, dispatched: [] as DispatchedBatch[] };
+    let settleFacts: unknown;
     const settled: number[] = [];
     const snapshot = {
       prDayRuns: 0,
@@ -1073,7 +1074,11 @@ describe("the access gate in the prepare step", () => {
         Object.assign(row, decision);
         return { snapshot, decision };
       },
-      unsettled: async () => [{ runId: runId(1), ...row }],
+      recordFacts: async (_run, dispatched, facts) => {
+        expect(dispatched.map((b) => b.index)).toEqual(row.dispatched.map((b) => b.index));
+        settleFacts = facts;
+      },
+      unsettled: async () => [{ runId: runId(1), ...row, settleFacts }],
       settle: async (_run, costUsd) => void settled.push(costUsd),
     } as Partial<SpendStore> as SpendStore;
     const budgets = budgetsSchema.parse({});
@@ -1093,9 +1098,15 @@ describe("the access gate in the prepare step", () => {
     expect(manifest.authorBudgetLeftOut).toEqual(leftOut);
 
     // Post never ran. The author's plan paid for every batch that did, so there's nothing to count.
+    // Told by the ledger row: the reconciler may not read the manifest (NIC-2472).
     await settleStaleSpend(
       { store, budgets },
-      { getText: async (key) => h.objects.get(key) },
+      {
+        getText: async (key) => {
+          if (key === runKeys(runId(1)).prepared) throw new Error("AccessDenied");
+          return h.objects.get(key);
+        },
+      },
       new Date(),
       () => undefined,
       0,
@@ -1690,6 +1701,7 @@ describe("pre-call tenant daily & monthly review budgets (NIC-1552)", () => {
           snapshot: snap,
           decision: decide(snap),
         }),
+        recordFacts: async () => undefined,
         reserveVerify: async () => ({ reserved: false, repoMonthUsd: 0 }),
         settle: async () => undefined,
         unsettled: async () => [],
@@ -1789,6 +1801,7 @@ describe("pre-call tenant daily & monthly review budgets (NIC-1552)", () => {
           snapshot: snap,
           decision: decide(snap),
         }),
+        recordFacts: async () => undefined,
         reserveVerify: async () => ({ reserved: false, repoMonthUsd: 0 }),
         settle: async () => undefined,
         unsettled: async () => [],
@@ -1831,6 +1844,7 @@ describe("pre-call tenant daily & monthly review budgets (NIC-1552)", () => {
           snapshot: zeroSnap,
           decision: decide(zeroSnap),
         }),
+        recordFacts: async () => undefined,
         reserveVerify: async () => ({ reserved: false, repoMonthUsd: 0 }),
         settle: async () => undefined,
         unsettled: async () => [],
@@ -1882,6 +1896,7 @@ describe("a tenant's monthly cap per repository (NIC-2420)", () => {
     };
     const store: Partial<SpendStore> = {
       snapshot: async () => snapshot,
+      recordFacts: async () => undefined,
       reserve: async (_runId, _target, _now, decide) => {
         const decision = decide(snapshot);
         reserved.push(decision?.batches ?? 0);

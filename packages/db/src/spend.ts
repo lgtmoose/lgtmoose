@@ -1,5 +1,5 @@
 import { and, asc, desc, eq, gt, inArray, lt, ne, sql } from "drizzle-orm";
-import { DEFAULT_TENANT_ID, reviewRuns, spendLedger, tenants } from "./schema.js";
+import { DEFAULT_TENANT_ID, reviewRuns, spendLedger, tenants, type SettleFacts } from "./schema.js";
 import { assertTenantId, withTenant } from "./tenant.js";
 import type { Database } from "./usage.js";
 
@@ -86,6 +86,8 @@ export interface SpendReservation {
   batches: number;
   /** The batches it dispatches, for settling the run where post never did. */
   dispatched?: readonly DispatchedBatchRow[];
+  /** For `extend`: the run's facts with these batches in them. `reserve` has none yet. */
+  settleFacts?: SettleFacts;
 }
 
 /** What a run's review batches cost, apart from its other batches (NIC-1672). */
@@ -100,7 +102,15 @@ export interface UnsettledRun {
   costUsd: number;
   batches: number;
   dispatched: DispatchedBatchRow[];
+  /** The row's `settle_facts`, unchecked; null when it has none. */
+  settleFacts: unknown;
 }
+
+const batchKeys = (batches: readonly DispatchedBatchRow[]) =>
+  batches
+    .map(({ index, tier }) => `${index}:${tier}`)
+    .sort()
+    .join();
 
 const money = (value: unknown) => Number(value ?? 0);
 
@@ -206,10 +216,40 @@ export function postgresSpend(db: Database, tenantId: string = DEFAULT_TENANT_ID
       });
     },
     /**
+     * Records what settling the run without post needs (`SettleFacts`, NIC-2472), once prepare has
+     * decided which batches run. A retried prepare replaces the facts, or, when the row reserves
+     * other batches than `dispatched`, clears them: facts never describe another plan's batches.
+     */
+    async recordFacts(
+      runId: string,
+      dispatched: readonly DispatchedBatchRow[],
+      facts: SettleFacts,
+    ): Promise<void> {
+      await withTenant(db, tenantId, async (tx) => {
+        const mine = and(
+          eq(spendLedger.tenantId, tenantId),
+          eq(spendLedger.runId, runId),
+          eq(spendLedger.settled, false),
+        );
+        const [row] = await tx
+          .select({ dispatched: spendLedger.dispatched })
+          .from(spendLedger)
+          .where(mine)
+          .for("update");
+        if (row === undefined) return;
+        const same = batchKeys(row.dispatched) === batchKeys(dispatched);
+        await tx
+          .update(spendLedger)
+          .set({ settleFacts: same ? facts : null, updatedAt: sql`now()` })
+          .where(mine);
+      });
+    },
+    /**
      * Adds a later reservation onto a run's row (NIC-1239): the verifier is planned after the
      * review batches, when their findings exist, so its cost can't be in the first reservation.
      * `decide` sees the snapshot, which already counts this run's row, and the row. What it
-     * returns is added; `undefined` changes nothing. A settled row is left as post wrote it.
+     * returns is added; `undefined` changes nothing. A settled row is left as post wrote it. Its
+     * `settleFacts` replace the row's, but a row that has none keeps none.
      */
     async extend(
       runId: string,
@@ -239,6 +279,7 @@ export function postgresSpend(db: Database, tenantId: string = DEFAULT_TENANT_ID
             dispatched: spendLedger.dispatched,
             settled: spendLedger.settled,
             day: spendLedger.day,
+            settleFacts: spendLedger.settleFacts,
           })
           .from(spendLedger)
           .where(and(eq(spendLedger.tenantId, tenantId), eq(spendLedger.runId, runId)))
@@ -271,6 +312,7 @@ export function postgresSpend(db: Database, tenantId: string = DEFAULT_TENANT_ID
             costUsd: added.costUsd.toFixed(4),
             batches: added.batches,
             dispatched,
+            settleFacts: added.settleFacts ?? null,
           });
         } else {
           await tx
@@ -279,6 +321,8 @@ export function postgresSpend(db: Database, tenantId: string = DEFAULT_TENANT_ID
               costUsd: (money(before.costUsd) + added.costUsd).toFixed(4),
               batches: before.batches + added.batches,
               dispatched,
+              settleFacts:
+                before.settleFacts === null ? null : (added.settleFacts ?? before.settleFacts),
               updatedAt: sql`now()`,
             })
             .where(and(eq(spendLedger.tenantId, tenantId), eq(spendLedger.runId, runId)));
@@ -397,6 +441,7 @@ export function postgresSpend(db: Database, tenantId: string = DEFAULT_TENANT_ID
             costUsd: spendLedger.costUsd,
             batches: spendLedger.batches,
             dispatched: spendLedger.dispatched,
+            settleFacts: spendLedger.settleFacts,
           })
           .from(spendLedger)
           .where(
@@ -414,6 +459,7 @@ export function postgresSpend(db: Database, tenantId: string = DEFAULT_TENANT_ID
           costUsd: money(row.costUsd),
           batches: row.batches,
           dispatched: row.dispatched,
+          settleFacts: row.settleFacts,
         }));
       });
     },

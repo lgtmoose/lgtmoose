@@ -1,0 +1,1 @@
+ALTER TABLE "spend_ledger" ADD COLUMN "settle_facts" jsonb;

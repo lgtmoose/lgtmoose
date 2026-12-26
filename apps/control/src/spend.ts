@@ -15,6 +15,7 @@ import {
   type TierPrice,
 } from "@lgtmoose/config";
 import {
+  MAX_ATTEMPT_POSITION,
   batchOutputSchema,
   onOwnKey,
   outputAttempt,
@@ -27,8 +28,10 @@ import {
   type BatchOutput,
   type ReportedUsage,
 } from "@lgtmoose/pipeline";
-import type { TenantBudgetBounds } from "@lgtmoose/db";
+import type { SettleFacts, TenantBudgetBounds } from "@lgtmoose/db";
+import { z } from "zod";
 import type { ArtifactStore, ControlDeps } from "./ports.js";
+import type { RunManifest } from "./prepare.js";
 
 /**
  * Spend caps (NIC-1079). The prepare step reads what's been spent, keeps the batches that fit
@@ -108,7 +111,15 @@ export interface SpendStore {
             day: string;
           }
         | undefined,
-    ) => { costUsd: number; batches: number; dispatched?: readonly DispatchedBatch[] } | undefined,
+    ) =>
+      | {
+          costUsd: number;
+          batches: number;
+          dispatched?: readonly DispatchedBatch[];
+          /** The run's `settleFactsOf` with these batches: replaces the row's, if it has any. */
+          settleFacts?: SettleFacts;
+        }
+      | undefined,
   ): Promise<{
     /** The run was already settled, so nothing was added. */
     settled: boolean;
@@ -126,6 +137,16 @@ export interface SpendStore {
     now: Date,
     decide: (snapshot: SpendSnapshot) => T,
   ): Promise<{ snapshot: SpendSnapshot; decision: T }>;
+  /**
+   * Keeps on the run's row what the reconciler settles it by (`settleFactsOf`), once prepare has
+   * decided which of `dispatched`, the batches it reserved, run. On a row that reserves other
+   * batches, one an earlier try of prepare made, it clears them (NIC-2472).
+   */
+  recordFacts(
+    runId: string,
+    dispatched: readonly DispatchedBatch[],
+    facts: SettleFacts,
+  ): Promise<void>;
   /**
    * Reserves a verify run's runner compute (NIC-1381) if the repository's month stays within
    * `capUsd` with it, under the same lock (`reserveVerify` in @lgtmoose/db). Only the verify
@@ -153,7 +174,16 @@ export interface SpendStore {
   unsettled(
     before: Date,
     limit: number,
-  ): Promise<{ runId: string; costUsd: number; batches: number; dispatched: DispatchedBatch[] }[]>;
+  ): Promise<
+    {
+      runId: string;
+      costUsd: number;
+      batches: number;
+      dispatched: DispatchedBatch[];
+      /** As stored, unchecked (`settleFactsSchema`). */
+      settleFacts?: unknown;
+    }[]
+  >;
   markCapped(runId: string, kind: CapKind): Promise<void>;
   lastCapped(
     pullRequestId: string,
@@ -961,17 +991,6 @@ function firstSharedOf(manifest: Record<string, unknown> | undefined): number | 
 }
 
 /**
- * Where a run's batches recorded their first shared attempt, from its manifest (`firstShared`):
- * undefined for a manifest from before, or one that can't be read, and the config's is used.
- */
-export async function recordedFirstShared(
-  artifacts: Pick<ArtifactStore, "getText">,
-  runId: string,
-): Promise<number | undefined> {
-  return firstSharedOf(await recordedManifest(artifacts, runId));
-}
-
-/**
  * The batches of a run the access gate keeps off the shared providers (`RunManifest.authorOnly`):
  * its review batches, and its verifier's when they run on the author's credentials
  * (`authorOnly.person`). Nothing shared runs after their last personal attempt, so one that
@@ -1022,6 +1041,49 @@ function reviewBatches(
   return new Set((jobs as ({ index?: unknown } | null)[]).map((job) => job?.index));
 }
 
+const batchIndices = z.array(z.number().int().min(0));
+
+/** `SettleFacts`, checked when read: one that doesn't match counts as no facts. */
+const settleFactsSchema = z
+  .object({
+    version: z.literal(1),
+    firstShared: z.number().int().min(1).max(MAX_ATTEMPT_POSITION),
+    review: batchIndices,
+    authorOnly: batchIndices,
+    leftOut: batchIndices,
+    repoMonthlyUsd: z.number().min(0).exactOptional(),
+  })
+  .strict();
+
+/**
+ * What the reconciler needs of a run's manifest to settle it (NIC-2472), kept on its spend row
+ * because the reconciler's role may not read the manifest. `verifier`: the batches the verifier
+ * step adds.
+ */
+export function settleFactsOf(
+  manifest: Pick<RunManifest, "authorOnly" | "authorBudgetLeftOut"> & {
+    firstShared: number;
+    review: Pick<RunManifest["review"], "jobs" | "config">;
+  },
+  verifier: readonly number[] = [],
+): SettleFacts {
+  const { authorOnly, review } = manifest;
+  const repoMonthlyUsd = review.config.budgets.monthly_usd;
+  return {
+    version: 1,
+    firstShared: manifest.firstShared,
+    review: review.jobs.map((job) => job.index),
+    authorOnly: [
+      ...authorOnlyBatches({
+        authorOnly,
+        verification: { runs: verifier.map((index) => ({ index })) },
+      }),
+    ],
+    leftOut: manifest.authorBudgetLeftOut ?? [],
+    ...(repoMonthlyUsd === undefined ? {} : { repoMonthlyUsd }),
+  };
+}
+
 /** The repository's own caps the run was planned with. Read as stored: malformed counts as none. */
 function recordedRepoBudgets(
   manifest: Record<string, unknown> | undefined,
@@ -1031,13 +1093,56 @@ function recordedRepoBudgets(
 }
 
 /**
+ * What a stale run is settled by: its row's facts, or, with none, its manifest where `manifests`
+ * says it can be read (docker compose). With neither, every batch counts.
+ */
+async function settlingFacts(
+  run: { runId: string; settleFacts?: unknown },
+  artifacts: Pick<ArtifactStore, "getText">,
+  manifests: boolean,
+  unread: Set<string>,
+): Promise<{
+  known: boolean;
+  firstShared: number | undefined;
+  authorOnly: ReadonlySet<number>;
+  leftOut: ReadonlySet<unknown>;
+  reviews: ReadonlySet<unknown> | undefined;
+  budgets: RepoConfig["budgets"] | undefined;
+}> {
+  if (run.settleFacts !== undefined && run.settleFacts !== null) {
+    const facts: SettleFacts | undefined = settleFactsSchema.safeParse(run.settleFacts).data;
+    if (facts !== undefined) {
+      return {
+        known: true,
+        firstShared: facts.firstShared,
+        authorOnly: new Set(facts.authorOnly),
+        leftOut: new Set(facts.leftOut),
+        reviews: new Set(facts.review),
+        budgets: repoBudgetsSchema.safeParse({ monthly_usd: facts.repoMonthlyUsd }).data,
+      };
+    }
+    unread.add("settle_facts");
+  }
+  const manifest = manifests ? await recordedManifest(artifacts, run.runId) : undefined;
+  return {
+    known: manifest !== undefined,
+    firstShared: firstSharedOf(manifest),
+    authorOnly: authorOnlyBatches(manifest),
+    leftOut: leftOutBatches(manifest),
+    reviews: reviewBatches(manifest),
+    budgets: recordedRepoBudgets(manifest),
+  };
+}
+
+/**
  * Settles reservations the post step never did (NIC-1079): runs a newer push stopped, and runs
  * that failed after their batches ran. Each is priced from its batches' outputs as post would,
  * with a batch that left no output kept at the run's estimate, so the ledger comes to what was
  * spent. A batch prepare left out after reserving it (`leftOutBatches`), or the fail step recorded
  * as never started (`runKeys().batchNeverStarted`), never ran: it's nothing.
  * Until then a reservation counts at its estimate. The review batches' share is settled apart, as
- * post does (`settledCost`), unless the manifest can't say which they were. A run it settles
+ * post does (`settledCost`), unless nothing says which they were (`settlingFacts`). What it
+ * couldn't read is logged by name, once per run it settles. A run it settles
  * raises the alerts post would have (`spendAlerts`, NIC-2436), unless its cost is an earlier
  * month's, which this month's totals don't count. Runs from the reconciler; a failure is logged,
  * never thrown, and the rest wait for the next run. Returns how many it settled.
@@ -1049,6 +1154,8 @@ export async function settleStaleSpend(
     tenantBudgets?: () => Promise<TenantBudgetCaps>;
     /** Where a batch's shared attempts start (`firstSharedFor`); left out, 1. */
     firstShared?: number;
+    /** `artifacts` may read runs' manifests: docker compose, never the reconciler's role on AWS. */
+    manifests?: boolean;
   },
   artifacts: Pick<ArtifactStore, "getText">,
   now: Date,
@@ -1063,21 +1170,32 @@ export async function settleStaleSpend(
         const perBatch = run.batches > 0 ? run.costUsd / run.batches : 0;
         // Batches a PR author's own plan paid for (NIC-1230) aren't the deployment's spend.
         const ours: DispatchedBatch[] = [];
-        const manifest = await recordedManifest(artifacts, run.runId);
-        const firstShared = firstSharedOf(manifest) ?? spend.firstShared;
-        const authorOnly = authorOnlyBatches(manifest);
-        const leftOut = leftOutBatches(manifest);
+        // What was refused or failed, by name: a missing object isn't, a batch may leave none.
+        const unread = new Set<string>();
+        const stored: Pick<ArtifactStore, "getText"> = {
+          getText: async (key) => {
+            try {
+              return await artifacts.getText(key);
+            } catch (error) {
+              unread.add(key.slice(key.indexOf(run.runId) + run.runId.length + 1));
+              throw error;
+            }
+          },
+        };
+        const facts = await settlingFacts(run, stored, spend.manifests === true, unread);
+        const { authorOnly, leftOut, reviews } = facts;
+        const firstShared = facts.firstShared ?? spend.firstShared;
         const dispatched = run.dispatched.filter((batch) => !leftOut.has(batch.index));
         let neverStarted = 0;
         for (const batch of dispatched) {
           // Only the exact record our own code writes: missing or damaged, the batch counts.
           const record = runKeys(run.runId).batchNeverStarted(batch.index);
-          if ((await artifacts.getText(record)) === NEVER_STARTED) {
+          if ((await stored.getText(record)) === NEVER_STARTED) {
             neverStarted += 1;
             continue;
           }
           const attempts = await readAttempts(
-            (key) => artifacts.getText(key),
+            (key) => stored.getText(key),
             run.runId,
             batch.index,
             firstShared,
@@ -1086,13 +1204,12 @@ export async function settleStaleSpend(
           ours.push({ ...batch, ...attemptSpend(attempts) });
         }
         const personal = dispatched.length - ours.length - neverStarted;
-        const reviews = reviewBatches(manifest);
         let { costUsd } = run;
         let review: { costUsd: number; batches: number } | undefined;
         let ownKeyUsd: number | undefined;
         if (run.dispatched.length > 0) {
           const cost = await settledCost(
-            artifacts,
+            stored,
             run.runId,
             ours,
             reviews ?? new Set(),
@@ -1108,7 +1225,7 @@ export async function settleStaleSpend(
         const caps = await alertCaps(
           spend,
           (message, fields) => log(message, { runId: run.runId, ...fields }),
-          recordedRepoBudgets(manifest),
+          facts.budgets,
         );
         const row = await spend.store.settle(run.runId, costUsd, review, ownKeyUsd);
         settled += 1;
@@ -1117,7 +1234,13 @@ export async function settleStaleSpend(
           costUsd: Number(costUsd.toFixed(4)),
           estimateUsd: Number(run.costUsd.toFixed(4)),
           ...(personal === 0 ? {} : { paidByAuthor: personal }),
+          // Nothing says which batches were left out or the author's, so it may count high. Always
+          // so for a bootstrap, which has neither.
+          ...(facts.known ? {} : { noFacts: true }),
         });
+        if (unread.size > 0) {
+          log("stale spend records not read", { runId: run.runId, records: [...unread] });
+        }
         if (row !== undefined && !row.wasSettled && row.month === now.toISOString().slice(0, 7)) {
           const added = { repo: row.repo, addedUsd: costUsd, ownKeyUsd: ownKeyUsd ?? 0 };
           await spendAlerts(spend.store, added, caps, now, log);

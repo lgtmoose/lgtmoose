@@ -294,6 +294,33 @@ describe("planVerification", () => {
     day: new Date().toISOString().slice(0, 10),
   };
 
+  it.each([
+    [{ author: "ada", batches: [0], person: { userId: 1, providers: [] } }, [0, 1]],
+    [undefined, []],
+  ])(
+    "reserves with what the reconciler settles by, author-only %j (NIC-2472)",
+    async (authorOnly, own) => {
+      const snapshot = { prDayRuns: 1, prDayUsd: 0, repoMonthUsd: 0, monthUsd: 0 };
+      const added: unknown[] = [];
+      const extend: SpendStore["extend"] = async (...args) => {
+        const result = await ledger({ ...snapshot, averageBatchUsd: undefined }, row)(...args);
+        added.push(result.added);
+        return result;
+      };
+      const extra = { firstShared: 2, ...(authorOnly === undefined ? {} : { authorOnly }) };
+      await planVerification(deps(extend, {}, extra), RUN, {
+        model: "sonnet",
+        batchTimeoutMs: 1000,
+      });
+      expect(added).toEqual([
+        expect.objectContaining({
+          dispatched: [{ index: 1, tier: "deep" }],
+          settleFacts: { version: 1, firstShared: 2, review: [0], authorOnly: own, leftOut: [] },
+        }),
+      ]);
+    },
+  );
+
   it("counts the other tenants' spend against the deployment's cap (NIC-2435)", async () => {
     const snapshot: SpendSnapshot = {
       prDayRuns: 1,

@@ -32,6 +32,7 @@ import type {
   RunStore,
 } from "../ports.js";
 import { markerRun } from "../post.js";
+import type { SettleFacts } from "@lgtmoose/db";
 import type { SpendSnapshot, SpendStore } from "../spend.js";
 import type { StepDeps } from "../run.js";
 
@@ -1041,6 +1042,7 @@ export function memorySpend(spent: Partial<SpendSnapshot> = {}, lastCapped?: str
       costUsd: number;
       batches: number;
       dispatched?: readonly { index: number; tier: string }[];
+      settleFacts?: SettleFacts;
       settled?: number;
     }
   >();
@@ -1056,6 +1058,13 @@ export function memorySpend(spent: Partial<SpendSnapshot> = {}, lastCapped?: str
   const store: SpendStore = {
     snapshot: async () => snapshot(),
     reserveVerify: async () => ({ reserved: true, repoMonthUsd: 0 }),
+    async recordFacts(runId, dispatched, settleFacts) {
+      const row = reserved.get(runId);
+      if (row === undefined) return;
+      const indices = (batches: readonly { index: number }[]) => batches.map((b) => b.index).join();
+      if (indices(row.dispatched ?? []) === indices(dispatched)) row.settleFacts = settleFacts;
+      else delete row.settleFacts;
+    },
     async reserve(runId, _target, _now, decide) {
       const seen = snapshot();
       const decision = decide(seen);
@@ -1098,8 +1107,12 @@ export function memorySpend(spent: Partial<SpendSnapshot> = {}, lastCapped?: str
           costUsd: added.costUsd,
           batches: added.batches,
           dispatched: added.dispatched ?? [],
+          ...(added.settleFacts === undefined ? {} : { settleFacts: added.settleFacts }),
         });
       } else {
+        if (row.settleFacts !== undefined && added.settleFacts !== undefined) {
+          row.settleFacts = added.settleFacts;
+        }
         row.costUsd += added.costUsd;
         row.batches += added.batches;
         row.dispatched = [...(row.dispatched ?? []), ...(added.dispatched ?? [])];
@@ -1128,6 +1141,7 @@ export function memorySpend(spent: Partial<SpendSnapshot> = {}, lastCapped?: str
           costUsd: row.costUsd,
           batches: row.batches,
           dispatched: [...(row.dispatched ?? [])],
+          settleFacts: row.settleFacts,
         })),
     monthTotals: async () => ({ monthUsd: 0, repos: new Map() }),
     otherTenantsMonthUsd: async () => 0,

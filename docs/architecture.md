@@ -24,6 +24,8 @@ The model only reads repo files and returns findings as JSON. Plain code does ev
 
 The reconciler also reads reactions on LGTMoose's inline comments and writes the feedback report: see [feedback signals](feedback.md).
 
+It also settles the spend of runs the post step never reached ([costs](costs.md#spend-caps)). In the artifact bucket its role may read a run's batch outputs and attempt records, not its `prepared.json`, which holds the pull request's details. So prepare and verify keep the few numbers it needs on the run's `spend_ledger` row.
+
 The reconciler runs every `reconcileIntervalMinutes` (30 by default). It queues a review only for a PR updated within `reconcileLookbackHours` (24 by default, at least the interval) whose head no run has started for. Older PRs are counted as `SkippedStale` and left alone, so a first run after a deploy, or a newly added repository, doesn't review every old open PR. Status-label re-syncs and the restore after a force-push back to a reviewed commit apply to every open PR, however old.
 
 It also queues a review for a reviewed head whose PR has another base than at that review, when their merge bases with the head differ: a changed base whose webhook was missed ([When the base branch changes](commands.md#when-the-base-branch-changes)). A base that only moved forward, as after a push to it, is never taken as changed. These are counted in `MissedBases`.

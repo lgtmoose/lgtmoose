@@ -455,6 +455,7 @@ async function main(): Promise<void> {
           providers: values.providers,
           tenantBudgets: () => getTenantBudgetConfig(db, DEFAULT_TENANT_ID, tenantBounds),
           firstShared: firstSharedFor(config),
+          manifests: true,
         },
         store,
         new Date(),
