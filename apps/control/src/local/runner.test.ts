@@ -564,6 +564,8 @@ describe("a run whose runner stopped (NIC-2486)", () => {
   async function takenOver(options: {
     batch?: (runId: string, index: number) => Promise<void>;
     dead?: boolean;
+    /** A newer push stopped the execution before its runner did (NIC-2492). */
+    stopped?: boolean;
     next?: (t: ReturnType<typeof setup>) => Promise<void>;
   }) {
     const files = Array.from({ length: 3 }, (_, file) => [
@@ -583,6 +585,8 @@ describe("a run whose runner stopped (NIC-2486)", () => {
         await options.batch?.(runId, index);
         if (started.length > 1) return;
         await options.next?.(next);
+        const stoppedArn = next.executions.arnOf(executionNameFor(t.prNumber));
+        if (options.stopped === true) await next.executions.stop(stoppedArn, "a newer push");
         await next.runner.recover();
         taken();
         if (options.dead === true) await new Promise(() => undefined);
@@ -593,7 +597,7 @@ describe("a run whose runner stopped (NIC-2486)", () => {
     await over;
     if (options.dead !== true) await t.runner.idle();
     const arn = t.executions.arnOf(executionNameFor(t.prNumber));
-    expect(await t.executions.status(arn)).toBe("FAILED");
+    expect(await t.executions.status(arn)).toBe(options.stopped === true ? "ABORTED" : "FAILED");
     const [run] = await db.select().from(reviewRuns).where(eq(reviewRuns.executionArn, arn));
     const row = async () => {
       const [found] = await db
@@ -667,4 +671,151 @@ describe("a run whose runner stopped (NIC-2486)", () => {
     });
     expect(run.costUsd).toBe(RESERVED);
   });
+
+  it("costs nothing for the batches of a run a newer push had stopped (NIC-2492)", async () => {
+    const run = await takenOver({ dead: true, stopped: true });
+    expect(run).toEqual({ started: [0], costUsd: 0, reviewBatches: 0 });
+  });
+
+  it.each([true, false])(
+    "counts a batch that started in a run a newer push had stopped (dead: %s)",
+    async (dead) => {
+      const run = await takenOver({ dead, stopped: true, batch: start });
+      expect(run).toEqual({ started: [0], costUsd: dead ? RESERVED / 3 : 0.27, reviewBatches: 1 });
+    },
+  );
+
+  it("records nothing for a stopped run whose runner is alive (NIC-2492)", async () => {
+    const run = await takenOver({
+      dead: true,
+      stopped: true,
+      async next() {
+        await postgresRunners(db).register(`runner-${nextPr - 1}`, "host-a");
+      },
+    });
+    expect(run.costUsd).toBeGreaterThan(0);
+    expect(run.reviewBatches).toBe(2);
+  });
+});
+
+describe("an execution its runner doesn't run (NIC-2492)", () => {
+  /** Another runner took `t`'s PR's execution, then stopped. */
+  async function orphaned(t: ReturnType<typeof setup>) {
+    const name = executionNameFor(t.prNumber);
+    await t.executions.start(name, { ...t.job(), debounceSeconds: 0 });
+    await t.executions.claim(`${t.owner}-stopped`, 100);
+    return t.executions.arnOf(name);
+  }
+
+  it("ends the others when ending one fails, and that one on the next pass", async () => {
+    const t = setup();
+    const first = await orphaned(t);
+    const second = await orphaned(setup());
+    const finish = t.executions.finish.bind(t.executions);
+    let failures = 0;
+    t.executions.finish = async (...args) => {
+      if ([first, second].includes(args[0]) && failures++ === 0) {
+        throw new Error("the database went away");
+      }
+      await finish(...args);
+    };
+    await t.runner.recover();
+    const statuses = async () =>
+      new Set(await Promise.all([first, second].map((arn) => t.executions.status(arn))));
+    expect(await statuses()).toEqual(new Set(["FAILED", "RUNNING"]));
+    await t.runner.recover();
+    expect(await statuses()).toEqual(new Set(["FAILED"]));
+  }, 60_000);
+
+  it("ends one it took and never started, so its head can be reviewed again", async () => {
+    const t = setup();
+    const claim = t.executions.claim.bind(t.executions);
+    t.executions.claim = async (...args) => {
+      await claim(...args);
+      throw new Error("the connection was lost after the commit");
+    };
+    await t.deliver(t.job());
+    await expect(t.runner.tick()).rejects.toThrow("connection was lost");
+    t.executions.claim = claim;
+    const arn = t.executions.arnOf(executionNameFor(t.prNumber));
+    // Until it ends, a job for the same head counts as its duplicate.
+    await t.deliver(t.job());
+    await t.drain();
+    expect(await t.runsOfPr()).toEqual([]);
+    expect(await t.executions.status(arn)).toBe("RUNNING");
+
+    await t.runner.recover();
+    expect(await t.executions.status(arn)).toBe("FAILED");
+    const again = t.job();
+    await t.deliver(again);
+    await t.drain();
+    const { executionName } = await import("../dispatch.js");
+    const retry = executionName("acme/shop", t.prNumber, headSha, again.deliveryId);
+    expect(await t.executions.status(t.executions.arnOf(retry))).toBe("SUCCEEDED");
+  }, 60_000);
+
+  it("leaves one it's just taking, runs or has just finished", async () => {
+    let batches = 0;
+    const t = setup({
+      runBatch: async () => {
+        batches += 1;
+        await t.runner.recover();
+      },
+    });
+    const claim = t.executions.claim.bind(t.executions);
+    let recovered: Promise<number> | undefined;
+    t.executions.claim = async (...args) => {
+      const claimed = await claim(...args);
+      // Its own from here on, and not started yet.
+      if (claimed.length > 0) {
+        recovered = t.runner.recover();
+        await t.executions.status(claimed[0]?.arn ?? "");
+      }
+      return claimed;
+    };
+    // The last pass lists it just before it ends, and goes on once it has.
+    const runningOf = t.executions.runningOf.bind(t.executions);
+    const finish = t.executions.finish.bind(t.executions);
+    let last: Promise<number> | undefined;
+    t.executions.finish = async (...args) => {
+      await new Promise<void>((listed) => {
+        t.executions.runningOf = async (owner) => {
+          const arns = await runningOf(owner);
+          expect(arns).toContain(args[0]);
+          listed();
+          await t.runner.idle();
+          return arns;
+        };
+        last = t.runner.recover();
+      });
+      await finish(...args);
+    };
+    await t.deliver(t.job());
+    await t.drain();
+    await Promise.all([recovered, last]);
+    expect(batches).toBeGreaterThan(0);
+    expect(recovered).toBeDefined();
+    expect(last).toBeDefined();
+    expect(await t.runsOfPr()).toMatchObject([{ status: "succeeded" }]);
+    const arn = t.executions.arnOf(executionNameFor(t.prNumber));
+    const failed = t.logs.filter((entry) => entry.message === "failed");
+    expect(failed.filter((entry) => entry.fields?.executionArn === arn)).toEqual([]);
+  }, 60_000);
+
+  it("goes on when it can't write that an execution ended, and ends it on the next pass", async () => {
+    const t = setup();
+    const finish = t.executions.finish.bind(t.executions);
+    t.executions.finish = async () => {
+      throw new Error("the database went away");
+    };
+    await t.deliver(t.job());
+    await t.drain();
+    t.executions.finish = finish;
+    const arn = t.executions.arnOf(executionNameFor(t.prNumber));
+    expect(await t.executions.status(arn)).toBe("RUNNING");
+    await t.runner.recover();
+    expect(await t.executions.status(arn)).toBe("FAILED");
+    // Its review is out: the run stays as post left it.
+    expect(await t.runsOfPr()).toMatchObject([{ status: "succeeded" }]);
+  }, 60_000);
 });

@@ -240,8 +240,13 @@ LOCKED`, so each goes to one runner, and a PR's jobs are still handled one at a 
   runners whose heartbeat is older than `LGTMOOSE_RUNNER_STALE_SECONDS` (120 by default), as a
   lost Fargate task fails its step on AWS, and removes their sandboxes. The batches such a run
   never started cost nothing against the [spend caps](costs.md#spend-caps), once the reconciler
-  settles it. A live runner's executions and sandboxes are never touched. Keep the threshold well
-  above the heartbeat: a runner that can't reach the database for longer than it counts as stopped.
+  settles it. That holds for a run a newer push had stopped before its runner did, too. A live
+  runner's executions and sandboxes are never touched by another. Keep the threshold well above the
+  heartbeat: a runner that can't reach the database for longer than it counts as stopped.
+- **An execution that can't be ended.** When a database error keeps a runner from ending one, it
+  logs `execution not ended`, goes on with the others, and tries again the next minute. It also
+  ends any execution it holds but isn't running. Until one ends, a review of the same commit counts
+  as its duplicate; a new push is reviewed as usual.
 - **Schedules.** The reconciler, the credential check and the retention sweep each run behind a
   Postgres advisory lock, on one runner at a time, and only when they haven't run for half
   their interval, so they run about once per interval between all the runners.
