@@ -1508,7 +1508,7 @@ describe("runChatTurn", () => {
       {
         kind: "update",
         id: "m1",
-        text: "_This routine was deleted or paused before this run started, so I didn't run it._",
+        text: "_This routine was deleted or paused, so I stopped._",
         stop: false,
       },
     ]);

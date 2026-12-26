@@ -72,7 +72,7 @@ export class QuestionGoneError extends Error {
 /** Thrown by `ThreadReader.read` when a run's routine was deleted or paused since (NIC-2592). */
 export class RoutineGoneError extends Error {
   constructor() {
-    super("The routine was deleted or paused before its run started.");
+    super("The routine was deleted or paused before its run read it.");
     this.name = "RoutineGoneError";
   }
 }
@@ -253,8 +253,8 @@ export type TurnResult =
  */
 type Stage = "pause" | "admission" | "budget" | "thread" | "start" | "run" | "deliver";
 
-const ROUTINE_GONE_NOTICE =
-  "_This routine was deleted or paused before this run started, so I didn't run it._";
+/** Not that nothing ran: an earlier try of the run may have. */
+const ROUTINE_GONE_NOTICE = "_This routine was deleted or paused, so I stopped._";
 const FAILED_NOTICE = "_Something went wrong, so I stopped. Try again in a moment._";
 /**
  * Sent by DM when the channel refuses `FAILED_NOTICE` (`channelRefused`, NIC-2567). A turn that
