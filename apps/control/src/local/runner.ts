@@ -51,7 +51,12 @@ export interface RunnerDeadQueue {
 /** What the runner needs of `postgresExecutions` in @lgtmoose/db. */
 export interface RunnerExecutions extends Executions {
   claim(owner: string, max: number): Promise<{ arn: string; input: unknown }[]>;
-  takeOrphans(owner: string, staleMs: number): Promise<{ arn: string; previousOwner: string }[]>;
+  takeOrphans(
+    owner: string,
+    staleMs: number,
+    status?: "RUNNING" | "ABORTED",
+  ): Promise<{ arn: string; previousOwner: string }[]>;
+  runningOf(owner: string): Promise<string[]>;
   finish(arn: string, status: "SUCCEEDED" | "FAILED", cause?: string): Promise<void>;
 }
 
@@ -96,6 +101,8 @@ const RETRY_DELAY_MS = 30_000;
 
 export function createRunner(deps: RunnerDeps) {
   const running = new Map<string, Promise<void>>();
+  /** The latest claim, until each execution it took is in `running`. */
+  let starting: Promise<unknown> = Promise.resolve();
   const maxReceives = deps.maxReceives ?? 5;
   const dispatchDeps: DispatchDeps = {
     executions: deps.executions,
@@ -161,10 +168,17 @@ export function createRunner(deps: RunnerDeps) {
           });
           return deps.executions.finish(execution.arn, "FAILED", "the runner crashed");
         })
+        // Still RUNNING, then: `recover` ends it.
+        .catch((error: unknown) => notEnded(execution.arn, error))
         .finally(() => running.delete(execution.arn));
       running.set(execution.arn, work);
     }
     return claimed.length;
+  }
+
+  function notEnded(executionArn: string, error: unknown): void {
+    const text = error instanceof Error ? error.message : String(error);
+    deps.log("execution not ended", { executionArn, error: text });
   }
 
   return {
@@ -174,9 +188,21 @@ export function createRunner(deps: RunnerDeps) {
      * after the execution has ended: a batch it starts wrote its URLs before it read that the
      * execution still ran (`runContainer`), so the record leaves it out. One that ends in between,
      * with no record, counts at the estimate.
+     *
+     * Also ends those this runner owns and doesn't run (NIC-2492): one an earlier pass couldn't
+     * end, say, or one it claimed without getting the answer. One it's claiming is in `running`
+     * once `starting` is done, and leaves it only after its end is written, so the order matters.
+     * One stopped before its runner was has ended already: only its batches are recorded.
      */
     async recover(): Promise<number> {
-      const orphans = await deps.executions.takeOrphans(deps.owner, deps.staleMs);
+      const orphans: { arn: string; previousOwner: string }[] = [];
+      const owned = await deps.executions.runningOf(deps.owner);
+      await starting.catch(() => undefined);
+      for (const arn of owned) {
+        if (running.has(arn) || (await deps.executions.status(arn)) !== "RUNNING") continue;
+        orphans.push({ arn, previousOwner: deps.owner });
+      }
+      orphans.push(...(await deps.executions.takeOrphans(deps.owner, deps.staleMs)));
       for (const orphan of orphans) {
         let runId: string | undefined;
         try {
@@ -187,19 +213,40 @@ export function createRunner(deps: RunnerDeps) {
             error: error instanceof Error ? error.message : String(error),
           });
         }
-        await deps.executions.finish(orphan.arn, "FAILED", "the runner restarted");
+        try {
+          await deps.executions.finish(orphan.arn, "FAILED", "the runner restarted");
+        } catch (error) {
+          notEnded(orphan.arn, error);
+          continue;
+        }
         if (runId !== undefined) await recordNeverStarted(deps.workflow.control, runId);
         deps.log("orphaned execution failed", {
           executionArn: orphan.arn,
           owner: orphan.previousOwner,
         });
       }
+      const { control } = deps.workflow;
+      for (const { arn } of await deps.executions.takeOrphans(
+        deps.owner,
+        deps.staleMs,
+        "ABORTED",
+      )) {
+        try {
+          // Its run is superseded already, and stays so.
+          const runId = await control.runs.failRun(arn, RUNNER_RESTARTED);
+          if (runId !== undefined) await recordNeverStarted(control, runId);
+        } catch (error) {
+          notEnded(arn, error);
+        }
+      }
       return orphans.length;
     },
     /** One round: dispatch queued jobs, then start what can start. Returns what it did. */
     async tick(): Promise<{ jobs: number; started: number }> {
       const jobs = await dispatchJobs();
-      const started = await startExecutions();
+      const start = startExecutions();
+      starting = start;
+      const started = await start;
       return { jobs, started };
     },
     /** Resolves once every execution this runner started has ended. */

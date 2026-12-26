@@ -196,6 +196,18 @@ describe.skipIf(adminUrl === undefined)("local stand-ins on Postgres", () => {
     expect((await pool.query("select 1 from local_runners where id = 'killed'")).rowCount).toBe(0);
   });
 
+  it("hands each execution stopped before its runner was to one survivor (NIC-2492)", async () => {
+    const executions = postgresExecutions(drizzle({ client: pool }));
+    for (let n = 0; n < 20; n += 1) await executions.start(`aborted-${n}-abc`, { n });
+    const mine = (await executions.claim("gone", 20)).map((execution) => execution.arn);
+    await Promise.all(mine.map((arn) => executions.stop(arn, "a newer push")));
+    const taken = await Promise.all(
+      Array.from({ length: 5 }, (_, i) => executions.takeOrphans(`taker-${i}`, 60_000, "ABORTED")),
+    );
+    const arns = taken.flat().map((execution) => execution.arn);
+    expect(arns.filter((arn) => mine.includes(arn)).sort()).toEqual([...mine].sort());
+  });
+
   it("runs an advisory-locked job once across two runners", async () => {
     // Each runner has its own pool, as each process does.
     const second = new pg.Pool({ connectionString: databaseUrl(), max: 4 });

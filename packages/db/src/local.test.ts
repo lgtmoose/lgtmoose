@@ -255,6 +255,44 @@ describe("postgresExecutions", () => {
     expect(await runners.pruneStale(60_000)).toBe(1);
     expect(await runners.live(60_000)).toEqual(new Set(["runner-b"]));
   });
+
+  it("hands out a stopped runner's stopped executions once (NIC-2492)", async () => {
+    const runners = postgresRunners(db);
+    await runners.register("runner-live", "host-a");
+    const arns: Record<string, string> = {};
+    for (const [n, name] of ["old", "new", "live", "mine", "ended"].entries()) {
+      await executions.start(`stopped-${name}`, { n });
+      const arn = (arns[name] = executions.arnOf(`stopped-${name}`));
+      const owner = { live: "runner-live", mine: "runner-c" }[name] ?? "runner-gone";
+      await executions.claim(owner, 100);
+      expect(await executions.runningOf(owner)).toContain(arn);
+      if (name === "ended") await executions.finish(arn, "SUCCEEDED");
+      else await executions.stop(arn, "a newer push");
+      expect(await executions.runningOf(owner)).not.toContain(arn);
+    }
+    // Stopped before any runner took it: it has nothing to settle.
+    await executions.start("stopped-unclaimed", {});
+    await executions.stop(executions.arnOf("stopped-unclaimed"), "a newer push");
+    const take = () => executions.takeOrphans("runner-c", 60_000, "ABORTED");
+    const gone = { previousOwner: "runner-gone" };
+    const taken = await take();
+    expect(taken).toHaveLength(2);
+    expect(taken).toContainEqual({ arn: arns.old, ...gone });
+    expect(taken).toContainEqual({ arn: arns.new, ...gone });
+    expect(await take()).toEqual([]);
+    expect(await executions.get(arns.new ?? "")).toMatchObject({ status: "ABORTED" });
+    expect((await executions.get(arns.live ?? ""))?.owner).toBe("runner-live");
+
+    // More than one pass takes: the latest first.
+    await db.execute(sql`
+      insert into local_executions (arn, name, input, status, owner, updated_at)
+      select 'many-' || n, 'many-' || n, '{}', 'ABORTED', 'runner-gone', now() - make_interval(hours => n)
+      from generate_series(1, 101) n`);
+    const first = (await take()).map(({ arn }) => arn);
+    expect(first).toHaveLength(100);
+    expect(first).not.toContain("many-101");
+    expect(await take()).toEqual([{ arn: "many-101", ...gone }]);
+  });
 });
 
 describe("multi-tenant local stand-ins", () => {

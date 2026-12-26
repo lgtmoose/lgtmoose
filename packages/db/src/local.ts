@@ -440,20 +440,27 @@ export function postgresExecutions(db: Database, tenantId: string = DEFAULT_TENA
      * no row at all). A live runner's are never taken, and two runners recovering at once never
      * take the same one. If `owner` stops before failing them, they're its own, and recovered
      * once its heartbeat is stale in turn.
+     *
+     * With `ABORTED`, those stopped before their runner was (NIC-2492). Taking one clears its
+     * owner, so each is taken once; the latest first, 100 at a time, since a runner leaves the
+     * stopped ones it saw through to their end as well.
      */
     async takeOrphans(
       owner: string,
       staleMs: number,
+      status: "RUNNING" | "ABORTED" = "RUNNING",
     ): Promise<{ arn: string; previousOwner: string }[]> {
+      const running = status === "RUNNING";
       return withTenant(db, tenantId, async (tx) => {
         const taken = await rows<{ arn: string; previous_owner: string }>(
           tx,
           sql`
-            update ${localExecutions} x set owner = ${owner}, updated_at = now()
+            update ${localExecutions} x
+            set owner = ${running ? owner : null}, updated_at = now()
             from (
               select e.arn, e.owner from ${localExecutions} e
               where e.tenant_id = ${tenantId}
-                and e.status = 'RUNNING'
+                and e.status = ${status}
                 and e.owner is not null
                 and e.owner <> ${owner}
                 and not exists (
@@ -461,6 +468,8 @@ export function postgresExecutions(db: Database, tenantId: string = DEFAULT_TENA
                   where r.id = e.owner
                     and r.last_seen > now() - make_interval(secs => ${staleMs / 1000})
                 )
+              order by e.updated_at desc
+              limit ${running ? null : 100}
             ) stale
             -- Compare and set on the owner: a run another runner took meanwhile has a new owner
             -- when this update gets its row, so it's left alone. (A row lock with SKIP LOCKED
@@ -468,10 +477,22 @@ export function postgresExecutions(db: Database, tenantId: string = DEFAULT_TENA
             where x.tenant_id = ${tenantId}
               and x.arn = stale.arn
               and x.owner = stale.owner
-              and x.status = 'RUNNING'
+              and x.status = ${status}
             returning x.arn, stale.owner as previous_owner`,
         );
         return taken.map((row) => ({ arn: row.arn, previousOwner: row.previous_owner }));
+      });
+    },
+    /** The running executions `owner` holds. */
+    async runningOf(owner: string): Promise<string[]> {
+      return withTenant(db, tenantId, async (tx) => {
+        const found = await rows<{ arn: string }>(
+          tx,
+          sql`
+            select arn from ${localExecutions}
+            where tenant_id = ${tenantId} and owner = ${owner} and status = 'RUNNING'`,
+        );
+        return found.map((row) => row.arn);
       });
     },
     /** Deletes executions that ended before `before` (the retention sweep). */
