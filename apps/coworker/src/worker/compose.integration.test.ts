@@ -67,7 +67,7 @@ const settings: WorkerSettings = {
  * `guest` the asker is a guest; with `shared` the channel is shared with another workspace; with
  * `external` the asker is from workspace T9; with `private` the channel is private; with
  * `orgInstall` the coworker's bot is installed org-wide in an Enterprise Grid (team E1ORG); with
- * `dmFails` a DM can't be opened; with `left` the thread holds the working message of the question
+ * `dmFails` a DM can't be opened; with `dmLimited` Slack rate-limits the first try at one; with `left` the thread holds the working message of the question
  * with that id. Change
  * `options` between turns to change Slack.
  */
@@ -79,6 +79,7 @@ function fakeSlack(
     private?: boolean;
     orgInstall?: boolean;
     dmFails?: boolean;
+    dmLimited?: boolean;
     left?: string;
   } = {},
 ) {
@@ -128,6 +129,10 @@ function fakeSlack(
         return { ok: true, members: [ASKER, BOT] };
       case "conversations.open":
         if (options.dmFails === true) throw new Error("conversations.open failed");
+        if (options.dmLimited === true) {
+          options.dmLimited = false;
+          throw new SlackApiError(method, "ratelimited", 1);
+        }
         return { ok: true, channel: { id: "D-ana" } };
       case "chat.postMessage":
         return { ok: true, ts: "200.1" };
@@ -721,10 +726,11 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     { when: "its asker may still ask", failure: "no-write-token", told: 0 },
     { when: "its asker is a guest now", guest: true, failure: "not-allowed", told: 0 },
     { when: "its asker is someone else now", other: true, failure: "not-allowed", told: 1 },
+    { when: "Slack limits its DM", other: true, dmLimited: true, failure: "not-allowed", told: 1 },
     { when: "the kill switch is on", other: true, paused: true, failure: "paused", told: 0 },
   ])(
     "checks an approved write again before it runs: $when (NIC-2546)",
-    async ({ guest = false, other = false, paused = false, failure, told }) => {
+    async ({ guest = false, other = false, paused = false, dmLimited = false, failure, told }) => {
       await pool.query("delete from coworker_pending_actions");
       const tool = "linear__save_issue";
       await createPersonStore(pool).add({ email: "ana@example.com", name: "Ana" });
@@ -749,7 +755,7 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
         "update coworker_pending_actions set state = 'approved', decided_at = now() where id = $1",
         [action.id],
       );
-      const slack = fakeSlack({ guest });
+      const slack = fakeSlack({ guest, dmLimited });
       const allow = [{ tool, people: [ASKER] }];
       const worker = composeWorker(
         pool,

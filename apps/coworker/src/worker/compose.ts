@@ -83,7 +83,12 @@ import {
 import { createChannelPauses, createPauseSwitch, createWritesSwitch } from "../pause/index.js";
 import { createDecide } from "../policy/index.js";
 import { createPrivacyNotice } from "../privacy/index.js";
-import { createThreadOutcomePost, noticeReply, tellAskerThenThread } from "../reply/index.js";
+import {
+  createThreadOutcomePost,
+  noticeReply,
+  tellAskerPatiently,
+  tellAskerThenThread,
+} from "../reply/index.js";
 import {
   createTurnQueue,
   type MayReplace,
@@ -509,12 +514,14 @@ export function composeWorker(
         writers,
         rateLimitMs,
       },
-      tell: (action, outcome, abandoned) =>
-        tellAskerThenThread(
-          tellAsker,
+      tell: (action, outcome, abandoned) => {
+        const leftMs = abandoned ? remainingMs : finishMs;
+        return tellAskerThenThread(
+          tellAskerPatiently(tellAsker, rateLimitMs, leftMs),
           postInThread,
-          abandoned ? remainingMs : finishMs,
-        )(action, outcome),
+          leftMs,
+        )(action, outcome);
+      },
       now: () => new Date(now()),
       remainingMs,
       ...(wakeAgain === undefined ? {} : { wakeAgain }),

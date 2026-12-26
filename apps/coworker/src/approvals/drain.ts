@@ -60,7 +60,8 @@ export interface ApprovedActionsDeps {
  * may have found its source busy (NIC-1907) and ended. A worker that ran none sends none, so a worker
  * whose time is too short never wakes itself in a loop. A wake-up that can't be sent is thrown.
  *
- * Not covered: an asker whose result message can't be sent is never told; the activity page will
+ * Not covered: an asker whose result message can't be sent, even after waiting out one rate limit
+ * (`tellAskerPatiently`), is never told; the activity page will
  * show it (NIC-1441).
  */
 export async function runApprovedActions(deps: ApprovedActionsDeps): Promise<number> {
