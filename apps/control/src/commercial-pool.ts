@@ -415,12 +415,20 @@ export function s3CommercialPoolSpendStore(
       return parsed?.spentUsd ?? 0;
     },
     async recordSpend(keyId, deltaUsd, nowMs) {
+      const notCharged = (why: string, cause?: unknown) =>
+        Object.assign(
+          new Error(`The commercial pool spend counter for ${keyId} ${why}.`, { cause }),
+          { name: SPEND_NOT_CHARGED },
+        );
       if (!(deltaUsd > 0)) {
         return this.spentUsd(keyId, nowMs);
       }
       const key = commercialPoolSpendKey(keyId, nowMs);
       for (let attempt = 0; attempt < WRITE_RETRIES; attempt += 1) {
-        const current = await store.getTagged(key);
+        const current = await store.getTagged(key).catch((error: unknown) => {
+          // Read before any write of this try, and every earlier one lost: nothing was charged.
+          throw notCharged(`couldn't be read (${errorName(error) ?? "error"})`, error);
+        });
         if (current === undefined) {
           const next = { spentUsd: deltaUsd, updatedAt: nowMs };
           if ((await store.createText(key, JSON.stringify(next))) !== undefined) {
@@ -435,23 +443,20 @@ export function s3CommercialPoolSpendStore(
           return nextTotal;
         }
       }
-      throw Object.assign(
-        new Error(`Could not update commercial pool spend counter for ${keyId}.`),
-        { name: SPEND_CONTENDED },
-      );
+      throw notCharged("kept changing");
     },
   };
 }
 
-/** Every try to update the spend counter lost to another release's. */
-const SPEND_CONTENDED = "PoolSpendContended";
+/** The spend counter couldn't be read, or every try to update it lost to another release's. */
+const SPEND_NOT_CHARGED = "PoolSpendNotCharged";
 
 /**
- * Whether a charge that threw certainly wasn't made: other releases kept getting in first, or S3
- * refused it. A 500, or no answer, doesn't say.
+ * Whether a write of a charge, or of its mark, that threw certainly wasn't made: it never got as
+ * far as a write (`SPEND_NOT_CHARGED`), or S3 refused it. A 500, or no answer, doesn't say.
  */
 function chargeRefused(error: unknown): boolean {
-  if (errorName(error) === SPEND_CONTENDED) return true;
+  if (errorName(error) === SPEND_NOT_CHARGED) return true;
   const status = (error as { $metadata?: { httpStatusCode?: number } } | undefined)?.$metadata
     ?.httpStatusCode;
   return status !== undefined && (status === 503 || (status >= 400 && status < 500));
@@ -1055,13 +1060,30 @@ export async function releaseCommercialPoolLease(
   }
 
   const costUsd = held?.charged === true ? 0 : await reportedCostUsd(input, output);
+  // Said on the try that fails: a retry that finds the mark can't tell whether the charge was made.
+  const mayBeMissing = (error: unknown) =>
+    input.audit("commercial pool charge may be missing", {
+      ...(input.tenantId === undefined ? {} : { tenantId: input.tenantId }),
+      providerId: input.providerId,
+      keyId: input.lease.poolKeyId,
+      runId: input.runId,
+      index: input.index,
+      costUsd,
+      error: errorName(error),
+    });
   let etag = current?.etag;
   let charge = costUsd > 0;
   if (charge && ours && etag !== undefined) {
     // Marked first, so a retry of a release that fails after the charge doesn't charge again. The
     // task is done, so the lease is marked expired too: its slot is free even if every retry fails.
     const marked = { ...held, charged: true, expiresAt: now };
-    etag = await input.poolStore.replaceText(key, JSON.stringify(marked), etag);
+    try {
+      etag = await input.poolStore.replaceText(key, JSON.stringify(marked), etag);
+    } catch (error) {
+      // The mark may be there, and a retry that finds it doesn't charge.
+      if (!chargeRefused(error)) mayBeMissing(error);
+      throw error;
+    }
     // Taken over since it was read: not this attempt's any more.
     charge = etag !== undefined;
   }
@@ -1071,10 +1093,15 @@ export async function releaseCommercialPoolLease(
     try {
       totalSpent = await spendStore.recordSpend(input.lease.poolKeyId, costUsd, now);
     } catch (error) {
-      if (etag !== undefined && chargeRefused(error)) {
-        // Not charged: the retry does it.
-        await input.poolStore.replaceText(key, JSON.stringify(held), etag).catch(() => undefined);
-      }
+      // Not charged: the mark comes off, so the retry charges. That's best effort: when another
+      // task has taken the slot since, or this write fails too, the charge is lost.
+      const unmarked =
+        etag !== undefined && chargeRefused(error)
+          ? await input.poolStore
+              .replaceText(key, JSON.stringify(held), etag)
+              .catch(() => undefined)
+          : undefined;
+      if (unmarked === undefined) mayBeMissing(error);
       throw error;
     }
     if (entry?.spendCapUsd !== undefined) {

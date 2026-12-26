@@ -185,9 +185,10 @@ export async function handler(
       return personWaitCheck(broker, parsed);
     case "release-person": {
       // A missing output is NoSuchKey (the broker may list the bucket), and reads as no output,
-      // which falls back; any other error is real. Read by the release, so a read that fails is a
-      // failed release (its lease handed over). With its write time: a failed attempt may have
-      // left an earlier one's (`ownOutput`).
+      // which falls back; any other error is real. Read by the release: when the read fails, a
+      // finished task's release fails and its lease is held for the retries
+      // (`PERSON_UNSETTLED_HOLD_MS`), and a failed task's lease is given back with no cooldown.
+      // With its write time: a failed attempt may have left an earlier one's (`ownOutput`).
       const output = () =>
         broker.store.getTagged(runKeys(parsed.runId, parsed.tenantId).batchOutput(parsed.index));
       return releasePersonLease(broker, parsed, output);
