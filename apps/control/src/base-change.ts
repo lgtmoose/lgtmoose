@@ -44,6 +44,10 @@ async function baseInManifest(
 
 /**
  * Whether a complete full review at this head read the diff the PR has now (NIC-1643, NIC-2363).
+ * Config and rule files that changed on the base since don't count, unlike for a review of an
+ * earlier head (`earlierFullReview`): they apply from the next review (NIC-2602). Comparing them
+ * would hold a PR that's already approved, at its next decision, until someone asks for a full
+ * review.
  * Undefined without a store that can tell.
  */
 export async function fullReviewOfDiff(
