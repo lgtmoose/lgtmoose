@@ -1063,7 +1063,7 @@ async function blobAt(repo: Repo, sha: string, path: string): Promise<string | u
  * The repo config from the base commit, not the PR's head: a PR could otherwise change what is
  * skipped or how it's judged. Defaults when the base has no `.lgtmoose.yaml`.
  */
-async function baseConfig(
+export async function baseConfig(
   repo: Repo,
   baseSha: string,
   defaultRulepacks?: readonly string[],

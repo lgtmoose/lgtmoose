@@ -33,6 +33,7 @@ import {
 } from "@lgtmoose/core";
 import type { Repo } from "@lgtmoose/git";
 import {
+  baseConfig,
   categoriesOf,
   batchInputSchema,
   invalidBaseConfigSummary,
@@ -124,7 +125,13 @@ import { firstSharedFor } from "./env.js";
 import type { ControlDeps, FindingRecord, RunRecord } from "./ports.js";
 import { sameDiff } from "./base-change.js";
 import { earlierFullReview, gateReviewDone } from "./full-before-approval.js";
-import { restDiffers, unfinishedReview, type RestOf, type StartOver } from "./rest-of-review.js";
+import {
+  restDiffers,
+  sameRules,
+  unfinishedReview,
+  type RestOf,
+  type StartOver,
+} from "./rest-of-review.js";
 import { endCheckRun, noteSameDiff, startCheckRun } from "./check-run-lifecycle.js";
 import { inline } from "@lgtmoose/summary";
 import { JUDGE_REPLY_MARKER, type PendingReply } from "./replies.js";
@@ -786,7 +793,8 @@ export function readManifest(text: string): RunManifest {
  * The finished batches of the PR's recent runs that never posted (stopped by a newer push,
  * superseded or failed): the files each batch's prompt covered, at the blobs and depth it saw
  * them, and its findings. This run skips the files whose blobs haven't changed and posts their
- * findings. Nothing about them is recorded: only a posted run's files count as reviewed (see
+ * findings, as long as that run went by the rules this one goes by (`sameRules`, NIC-2594).
+ * Nothing about them is recorded: only a posted run's files count as reviewed (see
  * `RunStore.reviewedFiles`), and the outputs stay in the artifact bucket for the next run.
  *
  * Files a batch had as done already are left out: their findings, if any, came from an older
@@ -797,10 +805,19 @@ async function resumableWork(
   deps: ControlDeps,
   pullRequestId: string,
   runId: string,
-): Promise<ResumedBatch[]> {
+): Promise<UnpostedRun[]> {
   const earlierIds = await deps.runs.unpostedRuns(pullRequestId, runId, RESUME_RUNS);
   const perRun = await Promise.all(earlierIds.map((id) => resumableBatches(deps, id)));
-  return perRun.flat();
+  return perRun.flatMap((earlier) =>
+    earlier === undefined || earlier.batches.length === 0 ? [] : [earlier],
+  );
+}
+
+/** An earlier run that never posted: what it planned, and the batches that can be picked up. */
+interface UnpostedRun {
+  runId: string;
+  review: PreparedReview;
+  batches: ResumedBatch[];
 }
 
 /** An earlier, unposted run's batch this run picks up, and where it ran. */
@@ -808,10 +825,13 @@ type ResumedBatch = ResumedWork & {
   from: { runId: string; index: number; firstShared?: number };
 };
 
-async function resumableBatches(deps: ControlDeps, earlierId: string): Promise<ResumedBatch[]> {
+async function resumableBatches(
+  deps: ControlDeps,
+  earlierId: string,
+): Promise<UnpostedRun | undefined> {
   const text = await deps.store.getText(runKeys(earlierId).prepared);
   // A run stopped before its prepare step finished has nothing to pick up.
-  if (text === undefined) return [];
+  if (text === undefined) return undefined;
   let review: PreparedReview;
   let firstShared: number | undefined;
   try {
@@ -822,7 +842,7 @@ async function resumableBatches(deps: ControlDeps, earlierId: string): Promise<R
       runId: earlierId,
       error: error instanceof Error ? error.message : String(error),
     });
-    return [];
+    return undefined;
   }
   const byPath = new Map(review.files.map((file) => [file.path, file]));
   const depthOf = new Map(review.plan.files.map((planned) => [planned.file.path, planned.depth]));
@@ -843,7 +863,7 @@ async function resumableBatches(deps: ControlDeps, earlierId: string): Promise<R
   const outcomes = await Promise.all(
     jobs.map((job) => readOutcome(deps.store, earlierId, job.index, categoryOf)),
   );
-  return jobs.flatMap((job, i) => {
+  const batches = jobs.flatMap((job, i): ResumedBatch[] => {
     const findings = outcomes[i]?.findings;
     if (findings === undefined) return [];
     const covered = job.files.filter((path) => !alreadyDone.has(path));
@@ -872,6 +892,7 @@ async function resumableBatches(deps: ControlDeps, earlierId: string): Promise<R
       },
     ];
   });
+  return { runId: earlierId, review, batches };
 }
 
 /** The longest a reply judge run may take: it reads one finding's file, on the fast tier. */
@@ -2369,7 +2390,7 @@ async function prepareRun(
   }
   const full =
     rest === undefined && (job.requested === "full_review" || job.fullForApproval === true);
-  const [resumed, reviewed]: [ResumedBatch[], ReviewedBlob[]] =
+  const [unposted, reviewed]: [UnpostedRun[], ReviewedBlob[]] =
     full || rest !== undefined
       ? [[], rest?.files ?? []]
       : await Promise.all([
@@ -2395,6 +2416,17 @@ async function prepareRun(
       otherShas: [pr.baseSha, ...new Set(reviewed.map((file) => file.reviewedAt))],
       token: await github.token(),
     });
+    // Only what was read by the rules on the base now (NIC-2594).
+    const resumed =
+      unposted.length === 0
+        ? []
+        : await sameRules(
+            deps,
+            repo,
+            run,
+            { pr, config: await baseConfig(repo, pr.baseSha, deps.defaultRulepacks) },
+            unposted,
+          ).then((kept) => kept.flatMap((earlier) => earlier.batches));
     const { learnings } = deps;
     // The replies this run claims to judge (NIC-1210). One another run took first is that run's
     // to answer, so none is answered twice; its finding is still left out of the recheck and its
@@ -3060,7 +3092,7 @@ async function prepareRun(
     // The earlier runs' batches whose files are done here: their attempts count as this run's
     // for the credentials notice.
     const donePaths = new Set(prepared.done.map((entry) => entry.path));
-    const resumedFrom = (resumed as ResumedBatch[])
+    const resumedFrom = resumed
       .filter((work) => work.files.some((file) => donePaths.has(file.path)))
       .map((work) => work.from);
     // Only a PR the gate posted a notice on has one for the post step to edit.

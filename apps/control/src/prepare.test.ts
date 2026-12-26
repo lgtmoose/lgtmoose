@@ -1561,6 +1561,18 @@ describe("the access gate in the prepare step", () => {
       at: new Date().toISOString(),
     };
     objects.set(runKeys(runId(9)).batchAttempt(index, 3), JSON.stringify(attempt));
+    // One that went by other rules is read again, so its attempts aren't this run's (NIC-2594).
+    const other = {
+      ...earlier,
+      review: { ...earlier.review, pr: { ...earlier.review.pr, baseRef: "next" } },
+    };
+    const otherObjects = new Map(objects).set(runKeys(runId(9)).prepared, JSON.stringify(other));
+    const apart = harness({ stored: ["claude"], objects: otherObjects, unposted: [runId(9)] });
+    await prepare(apart.deps, job(), EXECUTION, settings());
+    const alone = JSON.parse(apart.objects.get(runKeys(runId(1)).prepared) ?? "{}") as RunManifest;
+    expect(alone.resumedFrom).toBeUndefined();
+    const noticed = { ...alone, credentialsNotice: { author: "dev" } };
+    expect(await resumedAttempts(apart.deps, runId(1), noticed)).toEqual([]);
     const later = harness({ stored: ["claude"], objects, unposted: [runId(9)] });
     await prepare(later.deps, job(), EXECUTION, settings());
     const manifest = JSON.parse(later.objects.get(runKeys(runId(1)).prepared) ?? "{}");

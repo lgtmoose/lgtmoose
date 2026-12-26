@@ -1,6 +1,15 @@
 import { parseRepoConfigYaml, type RepoConfig } from "@lgtmoose/config";
 import { describe, expect, it } from "vitest";
-import { configSha256, fullReviewRequired, isLargePr } from "./full-before-approval.js";
+import type { Repo } from "@lgtmoose/git";
+import type { PreparedReview } from "@lgtmoose/pipeline";
+import {
+  configSha256,
+  earlierFullReview,
+  fullReviewRequired,
+  isLargePr,
+  rulesDiffer,
+} from "./full-before-approval.js";
+import type { ControlDeps, FullReviewFacts } from "./ports.js";
 
 describe("isLargePr", () => {
   it("counts a PR at or over the limit as large, never one GitHub gave no count for", () => {
@@ -61,5 +70,65 @@ describe("configSha256 (NIC-2418)", () => {
     ["a key a later version adds", { ...config, later: false }],
   ])("changes with %s", (_name, other) => {
     expect(configSha256(other)).not.toBe(configSha256(config));
+  });
+});
+
+describe("the rules a review went by", () => {
+  const config = parseRepoConfigYaml(undefined);
+  const sha = (digit: string) => digit.repeat(40);
+  const FULL = "33333333-2222-4333-8444-555555555555";
+  const pr = { headSha: sha("4"), baseSha: sha("2"), baseRef: "main", changedLines: 500 };
+  const planned = { pr, config, mergeBase: sha("3") } as unknown as PreparedReview;
+  const then: FullReviewFacts = {
+    headSha: sha("5"),
+    baseSha: sha("1"),
+    mergeBase: sha("6"),
+    baseRef: "main",
+    configSha256: configSha256(config),
+  };
+  /** A repository where `changed` changed on the base, and the PR's change is the same. */
+  const repoWith = (changed: string[], gone?: string) =>
+    ({
+      fetchCommits: async () => {},
+      git: async (args: string[]) => {
+        if (gone !== undefined && args.includes(gone)) throw new Error("bad object");
+        return args.includes("--name-only") ? changed.map((path) => `${path}\0`).join("") : "same";
+      },
+    }) as unknown as Repo;
+  const cases: [string, Partial<FullReviewFacts>, string[], string | undefined][] = [
+    ["nothing", {}, ["src/a.ts"], undefined],
+    ["the base branch", { baseRef: "next" }, [], "the base branch is another one"],
+    ["the config", { configSha256: "0" }, [], "the repository's config changed"],
+    ["a rule file", {}, ["AGENTS.md"], "rules for reviewers changed on the base branch"],
+    ["a nested rule file", {}, ["a/b/CLAUDE.md"], "rules for reviewers changed on the base branch"],
+  ];
+
+  it.each(cases)("differ, or not, with %s (NIC-2594)", async (_, change, changed, why) => {
+    expect(await rulesDiffer(repoWith(changed), { ...then, ...change }, planned)).toBe(why);
+  });
+
+  it.each(cases)(
+    "decide whether the last full review counts, with %s",
+    async (_, change, changed, why) => {
+      const logged: unknown[] = [];
+      const deps = {
+        runs: { lastFullReview: async () => ({ runId: FULL, kept: { ...then, ...change } }) },
+        store: { getText: async () => undefined },
+        log: (_message: string, fields: unknown) => logged.push(fields),
+      } as unknown as ControlDeps;
+      const run = { runId: "now", pullRequestId: "pr-1" };
+      const found = await earlierFullReview(deps, repoWith(changed), run, planned);
+      expect(found).toEqual(why === undefined ? { runId: FULL, headSha: then.headSha } : undefined);
+      expect(logged).toEqual(why === undefined ? [] : [{ runId: "now", reason: why }]);
+    },
+  );
+
+  it("can't be compared when a commit is gone", async () => {
+    await expect(rulesDiffer(repoWith([], then.baseSha), then, planned)).rejects.toThrow("bad");
+    const unrecorded: Partial<FullReviewFacts> = { ...then };
+    delete unrecorded.baseSha;
+    expect(await rulesDiffer(repoWith([]), unrecorded, planned)).toBe(
+      "the last review didn't record its base",
+    );
   });
 });
