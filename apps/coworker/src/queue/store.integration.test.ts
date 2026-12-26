@@ -119,6 +119,18 @@ describe.skipIf(adminUrl === undefined)("the turn queue on Postgres", () => {
     expect((await queue.schedule()).started).toEqual([]);
   });
 
+  it("extends a running turn's lease at each heartbeat (NIC-2552)", async () => {
+    await queue.enqueue(turn("m1", 1), "Ev1");
+    const [running] = (await queue.schedule()).started;
+    await pool.query("update coworker_turn_jobs set lease_until = now() + interval '5 seconds'");
+    expect(await queue.heartbeat(running!)).toEqual({ kind: "continue" });
+    const { rows } = await pool.query<{ left: number }>(
+      "select extract(epoch from lease_until - now())::float as left from coworker_turn_jobs",
+    );
+    expect(rows[0]?.left).toBeGreaterThan(options.leaseSeconds - 10);
+    expect(rows[0]?.left).toBeLessThanOrEqual(options.leaseSeconds);
+  });
+
   it("starts another person's turn in the thread once the running one ends (NIC-2251)", async () => {
     await queue.enqueue(turn("m1", 1), "Ev1");
     const [first] = (await queue.schedule()).started;
