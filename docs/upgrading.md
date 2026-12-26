@@ -35,7 +35,7 @@ The stacks deploy in dependency order:
 
 **A deploy can replace a NAT instance.** The `lean` profile's NAT and the coworker's are EC2 instances that start from Amazon's latest Amazon Linux 2023 image, looked up at each deploy. When Amazon has published a newer one, the deploy replaces the instance, and what sits behind it can't reach the internet until the new one has started and run its setup. Reviews and the coworker's answers can fail meanwhile, and their alarms can go off. Deploy outside busy hours. The `standard` profile's NAT gateways aren't affected.
 
-Migrations only add to the schema, so a review that's running while the Data stack updates keeps working; it finishes on the old code. A failed migration fails the Data stack's update, and CloudFormation rolls it back before anything that depends on it changes.
+A review that's running while the Data stack updates finishes on the old code, against the new schema. Most migrations only add to the schema, which that code can work with. [Going back](#going-back) lists those that break older code: when your upgrade crosses one, deploy while no reviews are running. A failed migration fails the Data stack's update, and CloudFormation rolls it back before anything that depends on it changes.
 
 ## Notes for specific changes
 
@@ -122,7 +122,13 @@ Before switching, you can check for yourself: `pnpm --filter @lgtmoose/cdk exec 
 
 ## Going back
 
-To go back to an earlier version, check out that commit and deploy it. Migrations aren't rolled back, so an older version runs against the newer schema. That works as long as the older code doesn't depend on something a later migration removed, which no migration has done so far.
+To go back to an earlier version, check out that commit and deploy it. Migrations aren't rolled back, so an older version runs against the newer schema. Most migrations only add to it, but some change what older code depends on. Before you deploy, look for these files in the older checkout. If one is missing, this breaks:
+
+- **`packages/db/migrations/0049_tenants-and-tenant-id.sql`** (2026-12-11): reviews. It adds the tenant to the database's unique keys, and older code's writes, such as recording a pull request, name the old keys and fail. The next one, `0050_rls-and-security-definer.sql`, also hides every row from code that doesn't set its tenant, unless its database login bypasses row security. Don't go back past either.
+- **`packages/db/migrations/0065_verify-run-app.sql`** (2026-12-16): `@lgtmoose verify`. It adds the app to the unique key of verify runs, so older code can't record a new one. Reviews still work.
+- **`apps/coworker/migrations/0012_source-grant-slack-user.sql`** (2026-12-16), with the coworker on: connecting a source with your own sign-in. Each stored sign-in now needs a Slack user ID, which older code doesn't write.
+
+This list covers the migrations up to `0077` in `packages/db/migrations` and `0028` in `apps/coworker/migrations`. For a later one, read its SQL file.
 
 ## Removing it
 
