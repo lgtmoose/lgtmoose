@@ -69,6 +69,14 @@ export class QuestionGoneError extends Error {
   }
 }
 
+/** Thrown by `ThreadReader.read` when a run's routine was deleted or paused since (NIC-2592). */
+export class RoutineGoneError extends Error {
+  constructor() {
+    super("The routine was deleted or paused before its run read it.");
+    this.name = "RoutineGoneError";
+  }
+}
+
 /**
  * Thrown by `ChatPoster.update` when the chat platform's rate limit refused the update for longer
  * than the adapter waits (NIC-2283). The message is as it was, unless an earlier try of the same
@@ -234,6 +242,8 @@ export type TurnResult =
   | { readonly kind: "gave-up"; readonly told: boolean }
   /** The asker deleted the question before the turn read it: the working message is deleted too. */
   | { readonly kind: "question-gone" }
+  /** Its routine was deleted or paused before the run read it, and the thread says so. */
+  | { readonly kind: "routine-gone" }
   /** Something failed outside the model loop: the working message says so. */
   | { readonly kind: "failed"; readonly stage: Stage };
 
@@ -243,6 +253,8 @@ export type TurnResult =
  */
 type Stage = "pause" | "admission" | "budget" | "thread" | "start" | "run" | "deliver";
 
+/** Not that nothing ran: an earlier try of the run may have. */
+const ROUTINE_GONE_NOTICE = "_This routine was deleted or paused, so I stopped._";
 const FAILED_NOTICE = "_Something went wrong, so I stopped. Try again in a moment._";
 /**
  * Sent by DM when the channel refuses `FAILED_NOTICE` (`channelRefused`, NIC-2567). A turn that
@@ -641,6 +653,15 @@ async function answer(
     attached = await deps.attached?.(job);
   } catch (error) {
     if (gaveUp(interrupt) && !(error instanceof QuestionGoneError)) return giveUp();
+    if (error instanceof RoutineGoneError) {
+      await replaceWorking(noticeReply(ROUTINE_GONE_NOTICE)).catch(async (refused: unknown) => {
+        logFailure("thread", refused);
+        if (!channelRefused(refused) || job.channelId.startsWith("D")) return;
+        const told = `_A routine in <#${job.channelId}> was deleted or paused, so I stopped its run._`;
+        await deps.poster.dm(account, [noticeReply(told)]).catch(() => undefined);
+      });
+      return { kind: "routine-gone" };
+    }
     if (!(error instanceof QuestionGoneError)) return fail("thread", error);
     console.warn("coworker: a question was deleted before it was read");
     try {

@@ -742,7 +742,6 @@ export const learnings = pgTable(
   },
   (t) => [
     index("learnings_scope_idx").on(t.tenantId, t.org, t.repo, t.status),
-    index("learnings_embedding_idx").using("hnsw", t.embedding.op("vector_cosine_ops")),
     // One learning per source comment, so a retried proposal isn't stored twice.
     uniqueIndex("learnings_source_comment_key").on(t.tenantId, t.sourceRepo, t.sourceCommentId),
   ],

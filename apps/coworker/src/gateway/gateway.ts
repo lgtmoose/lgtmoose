@@ -439,7 +439,7 @@ async function holdWrite(
     if (off) {
       return refuse(
         "tool-not-allowed",
-        `The write ${tool} isn't available: an admin turned writes off. Nothing was sent or held.`,
+        `The write ${tool} isn't available: an admin turned writes off, for ${source} or for every source. Nothing was sent or held.`,
       );
     }
   }

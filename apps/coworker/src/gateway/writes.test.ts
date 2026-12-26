@@ -572,7 +572,10 @@ describe("the writes-off switch at the gateway (NIC-1900)", () => {
     });
     expect(await gateway.call(token, saveIssue)).toMatchObject({
       ok: false,
-      error: { code: "tool-not-allowed", message: expect.stringContaining("turned writes off") },
+      error: {
+        code: "tool-not-allowed",
+        message: expect.stringContaining("writes off, for linear or for every source"),
+      },
     });
     expect(asked).toEqual(["linear"]);
     expect(store.requests).toEqual([]);
