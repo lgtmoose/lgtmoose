@@ -25,8 +25,8 @@ import { drizzlePriorityQueuePort } from "./priority-queue.js";
 import { RUNTIME_READS, readRuntimeFile, runtimeWithStandIns } from "./runtime-settings.js";
 
 /**
- * The dispatcher Lambda, fed by the job queue (FIFO, batches with partial failures). It runs in
- * the VPC with the control security group, for the database; it holds no GitHub credential.
+ * The dispatcher Lambda, fed by the job queue (FIFO, one job at a time). It runs in the VPC with
+ * the control security group, for the database; it holds no GitHub credential.
  * Comment jobs are forwarded to the conversation queue, whose Lambda does hold one.
  */
 
