@@ -75,7 +75,7 @@ export function configSha256(config: RepoConfig): string {
 }
 
 /** Whether a file that can hold rules for reviewers changed between two commits of the base. */
-export async function rulesChanged(
+async function rulesChanged(
   repo: Repo,
   from: string,
   to: string,
@@ -89,8 +89,34 @@ export async function rulesChanged(
     );
 }
 
+/** What a review went by at its base: the branch, and the commit whose config and rules it read. */
+export type ReviewRules = Pick<FullReviewFacts, "baseRef" | "baseSha" | "configSha256">;
+
+/**
+ * Why what an earlier run read, by `then`, doesn't count for a run at `pr`'s base with `config`, or
+ * undefined when it does: another base branch, another config, or a file there that can hold rules
+ * for reviewers changed. A fact that wasn't recorded differs. Throws when the commits can't be
+ * compared: the caller must take that as a difference too. The one place these are compared:
+ * for the last full review (`earlierFullReview`), for a review to finish (`restDiffers`) and for
+ * work that never posted (`sameRules`).
+ */
+export async function rulesDiffer(
+  repo: Repo,
+  then: Partial<ReviewRules>,
+  { pr, config }: { pr: Pick<PullRequest, "baseRef" | "baseSha">; config: RepoConfig },
+): Promise<string | undefined> {
+  if (then.baseRef !== pr.baseRef) return "the base branch is another one";
+  if (then.configSha256 !== configSha256(config)) return "the repository's config changed";
+  if (then.baseSha === undefined) return "the last review didn't record its base";
+  // One the remote no longer has is skipped, and comparing with it throws.
+  await repo.fetchCommits([then.baseSha]);
+  return (await rulesChanged(repo, then.baseSha, pr.baseSha, config))
+    ? "rules for reviewers changed on the base branch"
+    : undefined;
+}
+
 /** A review's facts from its manifest, as `lastFullReview` gives them once it expired. */
-function factsOf({ pr, mergeBase, config }: PreparedReview): FullReviewFacts {
+export function factsOf({ pr, mergeBase, config }: PreparedReview): FullReviewFacts {
   const { headSha, baseSha, baseRef } = pr;
   return { headSha, baseSha, mergeBase, baseRef, configSha256: configSha256(config) };
 }
@@ -118,8 +144,9 @@ export async function earlierFullReview(
   deps: Pick<ControlDeps, "runs" | "store" | "log">,
   repo: Repo,
   run: Pick<RunRecord, "runId" | "pullRequestId">,
-  { pr, config, mergeBase }: PreparedReview,
+  planned: PreparedReview,
 ): Promise<RunManifest["fullReviewOf"]> {
+  const { pr, config, mergeBase } = planned;
   if (!isLargePr(pr.changedLines, config.review.full_before_approval_lines)) return undefined;
   const differs = (reason: string) => {
     deps.log("the last full review doesn't count at this head", { runId: run.runId, reason });
@@ -132,19 +159,14 @@ export async function earlierFullReview(
     const text = await deps.store.getText(runKeys(full.runId).prepared);
     const then = text === undefined ? full.kept : factsOf(readManifest(text).review);
     if (then === undefined) return differs("its manifest is gone");
-    if (then.baseRef !== pr.baseRef) return differs("another base branch");
-    if (then.configSha256 !== configSha256(config)) {
-      return differs("the repository's config changed");
-    }
+    const rules = await rulesDiffer(repo, then, planned);
+    if (rules !== undefined) return differs(rules);
     // One the remote no longer has is skipped, and comparing with it throws.
-    await repo.fetchCommits([then.headSha, then.mergeBase, then.baseSha]);
+    await repo.fetchCommits([then.headSha, then.mergeBase]);
     const change = (from: string, to: string) =>
       repo.git([...TREE_DIFF, "--raw", "--no-abbrev", from, to]);
     if ((await change(then.mergeBase, then.headSha)) !== (await change(mergeBase, pr.headSha))) {
       return differs("the PR's change isn't the same");
-    }
-    if (await rulesChanged(repo, then.baseSha, pr.baseSha, config)) {
-      return differs("rules for reviewers changed on the base");
     }
     // Measured from where its reading started, when it only finished another review (NIC-2568).
     return { runId: full.restOf ?? full.runId, headSha: then.headSha };
