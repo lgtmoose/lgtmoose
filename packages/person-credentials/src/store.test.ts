@@ -373,6 +373,25 @@ describe("secretsManagerPersonStore", () => {
     expect(await secretsManagerPersonStore(client).describe(42, "claude")).toBeUndefined();
   });
 
+  it("dates a ChatGPT sign-in by when the person stored it, not by its last refresh (NIC-2576)", async () => {
+    const signedIn = new Date("2026-11-01T00:00:00.000Z");
+    const refreshed = new Date("2026-11-05T00:00:00.000Z");
+    const { client } = sender({
+      DescribeSecretCommand: {
+        VersionIdsToStages: { v2: ["AWSCURRENT"], v1: ["AWSPREVIOUS"] },
+        Tags: [
+          { Key: "lgtmoose:auth", Value: "chatgpt-login" },
+          { Key: "lgtmoose:first-stored", Value: `0123456789ab/${signedIn.toISOString()}/v1` },
+        ],
+      },
+      ListSecretVersionIdsCommand: { Versions: [{ VersionId: "v2", CreatedDate: refreshed }] },
+    });
+    expect(await secretsManagerPersonStore(client).describe(42, "codex")).toMatchObject({
+      versionStoredAt: refreshed,
+      lastStoredAt: signedIn,
+    });
+  });
+
   it("describes when and under which login a token was stored, never its value", async () => {
     const created = new Date("2026-11-01T00:00:00Z");
     const { client, sent } = sender({
@@ -390,6 +409,7 @@ describe("secretsManagerPersonStore", () => {
     expect(await secretsManagerPersonStore(client).describe(42, "claude")).toEqual({
       storedAt: created,
       versionStoredAt: created,
+      lastStoredAt: created,
       login: "dev",
     });
     expect(sent.map((s) => s.command)).not.toContain("GetSecretValueCommand");
@@ -535,6 +555,7 @@ describe("when a token was first stored (NIC-1231)", () => {
     expect(await store.describe(42, "claude")).toEqual({
       storedAt: first,
       versionStoredAt: new Date(first.getTime() + 100 * DAY),
+      lastStoredAt: new Date(first.getTime() + 100 * DAY),
       login: "dev",
       auth: "oauth-token",
     });
