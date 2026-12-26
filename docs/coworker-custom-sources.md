@@ -70,7 +70,7 @@ When Slack deactivates or deprovisions an account, it tells the coworker with a 
 
 ## What the coworker keeps
 
-- **Each person's sign-in to each source**: their access token, refresh token and expiry, and the Slack account that connected it, in the coworker's database. Each is encrypted with the grant key and bound to the person, the source's name and the source's URL.
+- **Each person's sign-in to each source**: their access token, refresh token and expiry, and the Slack account that connected it, in the coworker's database. Each is encrypted with the grant key and bound to the person, the source's name and the source's URL. Only that Slack account can use it: someone who comes back with a new Slack account connects again.
 - **The coworker's registration at each source**: its client id, and a client secret if the source gave one, encrypted the same way and bound to the source's name and URL.
 - **The grant key**: a secret the stack generates, described "LGTMoose coworker: the key that seals people's sign-ins to custom sources". Of the coworker's functions, only the worker and the chat endpoint read it. Anyone in the AWS account allowed `secretsmanager:GetSecretValue` on it can read it too. No one needs to set or read it.
 

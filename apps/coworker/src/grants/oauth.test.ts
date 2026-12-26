@@ -512,7 +512,7 @@ describe("refreshing a grant", () => {
           refresh: (client, grant, at) => refreshGrant(client, grant, at, doFetch),
           now: () => now,
         }),
-        "p-ana",
+        { personId: "p-ana", chat: { platform: "slack", workspaceId: "T1", userId: "U-ana" } },
         ["crm"],
       );
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);

@@ -62,8 +62,8 @@ describe.skipIf(adminUrl === undefined)("the grant store on Postgres", () => {
     const ben = await people.add({ email: "ben@example.com" });
     await grants.put(ana.id, "crm", "U0ANA", { accessToken: "at-ana" });
     await grants.put(ana.id, "billing", "U0ANA", { accessToken: "at-ana-billing" });
-    expect(await grants.get(ana.id, "crm")).toEqual({ accessToken: "at-ana" });
-    expect(await grants.get(ben.id, "crm")).toBeUndefined();
+    expect(await grants.get(ana.id, "crm", "U0ANA")).toEqual({ accessToken: "at-ana" });
+    expect(await grants.get(ben.id, "crm", "U0BEN")).toBeUndefined();
     expect(await grants.sources(ana.id)).toEqual(["billing", "crm"]);
   });
 
@@ -78,7 +78,7 @@ describe.skipIf(adminUrl === undefined)("the grant store on Postgres", () => {
     const ana = await people.add({ email: "ana@example.com" });
     await grants.put(ana.id, "crm", "U0ANA", { accessToken: "old" });
     await grants.put(ana.id, "crm", "U0ANA", { accessToken: "new" });
-    expect(await grants.get(ana.id, "crm")).toEqual({ accessToken: "new" });
+    expect(await grants.get(ana.id, "crm", "U0ANA")).toEqual({ accessToken: "new" });
   });
 
   it("treats a row moved to another person as missing", async () => {
@@ -86,14 +86,41 @@ describe.skipIf(adminUrl === undefined)("the grant store on Postgres", () => {
     const ben = await people.add({ email: "ben@example.com" });
     await grants.put(ana.id, "crm", "U0ANA", { accessToken: "at-ana" });
     await pool.query("update coworker_source_grants set person_id = $1::uuid", [ben.id]);
-    expect(await grants.get(ben.id, "crm")).toBeUndefined();
+    // The account matches, so only the seal refuses it.
+    expect(await grants.get(ben.id, "crm", "U0ANA")).toBeUndefined();
+  });
+
+  it("gives a sign-in only to the Slack account that made it, not to one that took over the person's email (NIC-2534)", async () => {
+    const sales = await people.add({ email: "sales@example.com" });
+    const expired = {
+      accessToken: "at-ana",
+      refreshToken: "rt-ana",
+      expiresAt: "2020-01-01T00:00:00.000Z",
+    };
+    await grants.put(sales.id, "crm", "U0ANA", expired);
+    expect(await grants.get(sales.id, "crm", "U0BEN")).toBeUndefined();
+    const fresh = freshGrants({
+      grants,
+      clients: createSourceClientStore(pool, key),
+      servers: new Map([["crm", new URL("https://crm.example.test/mcp")]]),
+      refresh: async () => {
+        throw new Error("nothing may be refreshed for another account");
+      },
+      now: () => new Date("2026-12-16T12:00:00.000Z"),
+    });
+    expect(await fresh.get(sales.id, "crm", "U0BEN")).toBeUndefined();
+    expect(await grants.get(sales.id, "crm", "U0ANA")).toEqual(expired);
+    // Once Ben connects, the sign-in is theirs and no longer Ana's.
+    await grants.put(sales.id, "crm", "U0BEN", { accessToken: "at-ben" });
+    expect(await grants.get(sales.id, "crm", "U0BEN")).toEqual({ accessToken: "at-ben" });
+    expect(await grants.get(sales.id, "crm", "U0ANA")).toBeUndefined();
   });
 
   it("deletes a grant on disconnect", async () => {
     const ana = await people.add({ email: "ana@example.com" });
     await grants.put(ana.id, "crm", "U0ANA", { accessToken: "at-ana" });
     expect(await grants.take("crm", "U0ANA", ana.id)).toEqual([{ accessToken: "at-ana" }]);
-    expect(await grants.get(ana.id, "crm")).toBeUndefined();
+    expect(await grants.get(ana.id, "crm", "U0ANA")).toBeUndefined();
     expect(await grants.take("crm", "U0ANA", ana.id)).toEqual([]);
     // One that doesn't open is still deleted, with nothing to revoke.
     await grants.put(ana.id, "crm", "U0ANA", { accessToken: "at-ana" });
@@ -111,21 +138,21 @@ describe.skipIf(adminUrl === undefined)("the grant store on Postgres", () => {
       key,
       new Map([["crm", new URL("https://crm.other.example.test/mcp")]]),
     );
-    expect(await moved.get(ana.id, "crm")).toBeUndefined();
+    expect(await moved.get(ana.id, "crm", "U0ANA")).toBeUndefined();
     expect(
       await moved.replace(ana.id, "crm", { accessToken: "at-ana" }, { accessToken: "x" }),
     ).toBe(false);
     // A source no longer in the config opens nothing, and can't be stored.
     const gone = createGrantStore(pool, key, new Map());
-    expect(await gone.get(ana.id, "crm")).toBeUndefined();
+    expect(await gone.get(ana.id, "crm", "U0ANA")).toBeUndefined();
     await expect(gone.put(ana.id, "crm", "U0ANA", { accessToken: "x" })).rejects.toThrow(
       RangeError,
     );
     // Connecting again stores a grant for the new server; a disconnect deletes the old one.
     expect(await moved.take("crm", "U0ANA", ana.id)).toEqual([undefined]);
     await moved.put(ana.id, "crm", "U0ANA", { accessToken: "at-new" });
-    expect(await moved.get(ana.id, "crm")).toEqual({ accessToken: "at-new" });
-    expect(await grants.get(ana.id, "crm")).toBeUndefined();
+    expect(await moved.get(ana.id, "crm", "U0ANA")).toEqual({ accessToken: "at-new" });
+    expect(await grants.get(ana.id, "crm", "U0ANA")).toBeUndefined();
   });
 
   it("deletes one Slack account's sign-in to a source no longer set up (NIC-2149)", async () => {
@@ -137,9 +164,9 @@ describe.skipIf(adminUrl === undefined)("the grant store on Postgres", () => {
     expect(await deleteSlackUserGrant(pool, "U0ANA", "crm")).toBe(true);
     expect(await deleteSlackUserGrant(pool, "U0ANA", "crm")).toBe(false);
     expect(await deleteSlackUserGrant(pool, "", "crm")).toBe(false);
-    expect(await grants.get(ana.id, "crm")).toBeUndefined();
-    expect(await grants.get(ana.id, "billing")).toEqual({ accessToken: "at-ana-billing" });
-    expect(await grants.get(ben.id, "crm")).toEqual({ accessToken: "at-ben" });
+    expect(await grants.get(ana.id, "crm", "U0ANA")).toBeUndefined();
+    expect(await grants.get(ana.id, "billing", "U0ANA")).toEqual({ accessToken: "at-ana-billing" });
+    expect(await grants.get(ben.id, "crm", "U0BEN")).toEqual({ accessToken: "at-ben" });
   });
 
   it("deletes every sign-in a deactivated Slack account connected, and no one else's (NIC-1871)", async () => {
@@ -149,13 +176,13 @@ describe.skipIf(adminUrl === undefined)("the grant store on Postgres", () => {
     await grants.put(ana.id, "billing", "U0ANA", { accessToken: "at-ana-billing" });
     await grants.put(ben.id, "crm", "U0BEN", { accessToken: "at-ben" });
     expect(await deleteSlackUserGrants(pool, "U0ANA")).toBe(2);
-    expect(await grants.get(ana.id, "crm")).toBeUndefined();
-    expect(await grants.get(ana.id, "billing")).toBeUndefined();
-    expect(await grants.get(ben.id, "crm")).toEqual({ accessToken: "at-ben" });
+    expect(await grants.get(ana.id, "crm", "U0ANA")).toBeUndefined();
+    expect(await grants.get(ana.id, "billing", "U0ANA")).toBeUndefined();
+    expect(await grants.get(ben.id, "crm", "U0BEN")).toEqual({ accessToken: "at-ben" });
     // Slack sends the event again on a retry: nothing is left to delete.
     expect(await deleteSlackUserGrants(pool, "U0ANA")).toBe(0);
     expect(await deleteSlackUserGrants(pool, "")).toBe(0);
-    expect(await grants.get(ben.id, "crm")).toEqual({ accessToken: "at-ben" });
+    expect(await grants.get(ben.id, "crm", "U0BEN")).toEqual({ accessToken: "at-ben" });
   });
 
   it("takes every sign-in a deactivated Slack account connected, opened for revoking, and no one else's (NIC-1919)", async () => {
@@ -171,13 +198,13 @@ describe.skipIf(adminUrl === undefined)("the grant store on Postgres", () => {
       { source: "billing", grant: undefined },
       { source: "crm", grant: { accessToken: "at-ana", refreshToken: "rt-ana" } },
     ]);
-    expect(await grants.get(ana.id, "crm")).toBeUndefined();
-    expect(await grants.get(ana.id, "billing")).toBeUndefined();
-    expect(await grants.get(ben.id, "crm")).toEqual({ accessToken: "at-ben" });
+    expect(await grants.get(ana.id, "crm", "U0ANA")).toBeUndefined();
+    expect(await grants.get(ana.id, "billing", "U0ANA")).toBeUndefined();
+    expect(await grants.get(ben.id, "crm", "U0BEN")).toEqual({ accessToken: "at-ben" });
     // Slack sends the event again on a retry: nothing is left to take.
     expect(await grants.takeSlackUser("U0ANA")).toEqual([]);
     expect(await grants.takeSlackUser("")).toEqual([]);
-    expect(await grants.get(ben.id, "crm")).toEqual({ accessToken: "at-ben" });
+    expect(await grants.get(ben.id, "crm", "U0BEN")).toEqual({ accessToken: "at-ben" });
   });
 
   it("takes one Slack account's sign-in to one source, under any person entry (NIC-2166)", async () => {
@@ -198,9 +225,9 @@ describe.skipIf(adminUrl === undefined)("the grant store on Postgres", () => {
     await grants.put(after.id, "crm", "U0ANA2", { accessToken: "at-new" });
     expect(await grants.take("crm", "U0ANA", undefined)).toEqual([{ accessToken: "at-old" }]);
     expect(await grants.take("crm", "", after.id)).toEqual([]);
-    expect(await grants.get(after.id, "crm")).toEqual({ accessToken: "at-new" });
-    expect(await grants.get(after.id, "billing")).toEqual({ accessToken: "at-billing" });
-    expect(await grants.get(ben.id, "crm")).toEqual({ accessToken: "at-ben" });
+    expect(await grants.get(after.id, "crm", "U0ANA2")).toEqual({ accessToken: "at-new" });
+    expect(await grants.get(after.id, "billing", "U0ANA")).toEqual({ accessToken: "at-billing" });
+    expect(await grants.get(ben.id, "crm", "U0BEN")).toEqual({ accessToken: "at-ben" });
   });
 
   it("names the Slack account that connected a grant, and the latest one when it is replaced", async () => {
@@ -223,7 +250,7 @@ describe.skipIf(adminUrl === undefined)("the grant store on Postgres", () => {
   });
 
   it("answers nothing for an id that isn't a person id", async () => {
-    expect(await grants.get("not-a-uuid", "crm")).toBeUndefined();
+    expect(await grants.get("not-a-uuid", "crm", "U0ANA")).toBeUndefined();
     expect(await grants.sources("not-a-uuid")).toEqual([]);
     expect(await grants.take("crm", "U0NOBODY", "not-a-uuid")).toEqual([]);
     await expect(grants.put("not-a-uuid", "crm", "U0ANA", { accessToken: "x" })).rejects.toThrow(
@@ -262,15 +289,15 @@ describe.skipIf(adminUrl === undefined)("the grant store on Postgres", () => {
       },
       now: () => now,
     });
-    expect(await fresh.get(ana.id, "crm")).toMatchObject({ accessToken: "at-new" });
+    expect(await fresh.get(ana.id, "crm", "U0ANA")).toMatchObject({ accessToken: "at-new" });
     expect(sent).toEqual(["cid-1 rt-old"]);
-    expect(await grants.get(ana.id, "crm")).toEqual({
+    expect(await grants.get(ana.id, "crm", "U0ANA")).toEqual({
       accessToken: "at-new",
       refreshToken: "rt-new",
       expiresAt: "2026-12-16T13:00:00Z",
     });
     // Fresh now, so the next read refreshes nothing.
-    expect(await fresh.get(ana.id, "crm")).toMatchObject({ accessToken: "at-new" });
+    expect(await fresh.get(ana.id, "crm", "U0ANA")).toMatchObject({ accessToken: "at-new" });
     expect(sent).toHaveLength(1);
   });
 
@@ -303,7 +330,9 @@ describe.skipIf(adminUrl === undefined)("the grant store on Postgres", () => {
         },
         now: () => now,
       });
-    const got = await Promise.all([worker(), worker()].map((fresh) => fresh.get(ana.id, "crm")));
+    const got = await Promise.all(
+      [worker(), worker()].map((fresh) => fresh.get(ana.id, "crm", "U0ANA")),
+    );
     expect(got.map((grant) => grant?.accessToken)).toEqual(["at-new", "at-new"]);
     expect(sent).toEqual(["rt-old"]);
   });
@@ -339,13 +368,13 @@ describe.skipIf(adminUrl === undefined)("the grant store on Postgres", () => {
     const old = { accessToken: "at-old", refreshToken: "rt-old" };
     await grants.put(ana.id, "crm", "U0ANA", old);
     expect(await grants.replace(ana.id, "crm", old, { accessToken: "at-new" })).toBe(true);
-    expect(await grants.get(ana.id, "crm")).toEqual({ accessToken: "at-new" });
+    expect(await grants.get(ana.id, "crm", "U0ANA")).toEqual({ accessToken: "at-new" });
     // The stored grant is no longer `old`, so a second refresh of it stores nothing.
     expect(await grants.replace(ana.id, "crm", old, { accessToken: "at-late" })).toBe(false);
-    expect(await grants.get(ana.id, "crm")).toEqual({ accessToken: "at-new" });
+    expect(await grants.get(ana.id, "crm", "U0ANA")).toEqual({ accessToken: "at-new" });
     // A grant deleted meanwhile (a disconnect) isn't created again.
     await grants.take("crm", "U0ANA", ana.id);
     expect(await grants.replace(ana.id, "crm", { accessToken: "at-new" }, old)).toBe(false);
-    expect(await grants.get(ana.id, "crm")).toBeUndefined();
+    expect(await grants.get(ana.id, "crm", "U0ANA")).toBeUndefined();
   });
 });

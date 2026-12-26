@@ -123,7 +123,11 @@ describe("composeWorker", () => {
     };
     const unconnected = composeWorker(pool, custom).turnDeps.unconnected;
     // An id that isn't a person's reads nothing from the database, and has no grants.
-    await expect(unconnected?.("not-a-person")).resolves.toEqual(["crm", "wiki"]);
+    const nobody = {
+      personId: "not-a-person",
+      chat: { platform: "slack", workspaceId: "T1", userId: "U1" },
+    } as const;
+    await expect(unconnected?.(nobody)).resolves.toEqual(["crm", "wiki"]);
     expect(() => composeWorker(pool, { ...custom, grantKey: undefined })).toThrow(RangeError);
   });
 });

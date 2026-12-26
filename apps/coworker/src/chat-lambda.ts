@@ -873,7 +873,7 @@ async function connectSettings(
       const sources = [];
       for (const name of settings.customSources.keys()) {
         if (settings.withoutTools.has(name)) continue;
-        const grant = await grants.get(personId, name);
+        const grant = await grants.get(personId, name, userId);
         const target = { personId, slackUserId: userId, source: name };
         sources.push({
           name,

@@ -151,6 +151,19 @@ describe("personal sources", () => {
     expect(server.connections).toEqual([]);
   });
 
+  it("look a grant up for the Slack account that asks (NIC-2534)", async () => {
+    const connectedBy = "U-former";
+    const grants = {
+      get: async (_personId: string, _source: string, slackUserId: string) =>
+        slackUserId === connectedBy ? { accessToken: "at-former" } : undefined,
+    };
+    const server = fakeServer();
+    const [crm] = personalSources([{ name: "crm", url }], grants, server.connect);
+    await expect(crm?.call(ana, "find", {})).rejects.toBeInstanceOf(NotConnectedError);
+    expect(await unconnectedSources(grants, ana, ["crm"])).toEqual(["crm"]);
+    expect(server.connections).toEqual([]);
+  });
+
   it("read the grant at each call, so a disconnect stops calls at once", async () => {
     const held = new Map([["p-ana/crm", { accessToken: "at-ana" }]]);
     const server = fakeServer();
@@ -235,18 +248,18 @@ describe("personal sources", () => {
       const grants = refusableGrants(grantsOf(held));
       const server = refusingServer(new Set(["at-revoked"]), "list");
       const [crm] = personalSources([{ name: "crm", url }], grants, server.connect);
-      expect(await unconnectedSources(grants, "p-ana", ["crm"])).toEqual([]);
+      expect(await unconnectedSources(grants, ana, ["crm"])).toEqual([]);
 
       await expect(quietly(async () => crm?.listTools(ana))).rejects.toBeInstanceOf(
         NotConnectedError,
       );
-      expect(await unconnectedSources(grants, "p-ana", ["crm"])).toEqual(["crm"]);
+      expect(await unconnectedSources(grants, ana, ["crm"])).toEqual(["crm"]);
       await expect(crm?.listTools(ana)).rejects.toBeInstanceOf(NotConnectedError);
       await expect(crm?.call(ana, "find", {})).rejects.toBeInstanceOf(NotConnectedError);
       // Only the call that got the 401 reached the source.
       expect(server.connections).toHaveLength(1);
       // Someone else's sign-in to the same source is untouched.
-      expect(await unconnectedSources(grants, "p-ben", ["crm"])).toEqual(["crm"]);
+      expect(await unconnectedSources(grants, ben, ["crm"])).toEqual(["crm"]);
     });
 
     it("counts a 401 when connecting or on a call the same way", async () => {
@@ -258,7 +271,7 @@ describe("personal sources", () => {
         await expect(quietly(async () => crm?.call(ana, "find", {}))).rejects.toBeInstanceOf(
           NotConnectedError,
         );
-        expect(await unconnectedSources(grants, "p-ana", ["crm"])).toEqual(["crm"]);
+        expect(await unconnectedSources(grants, ana, ["crm"])).toEqual(["crm"]);
       }
     });
 
@@ -284,7 +297,7 @@ describe("personal sources", () => {
         throw new StreamableHTTPError(401, "Error POSTing to endpoint: denied");
       });
       await expect(crm?.call(ana, "find", {})).rejects.toThrow("denied");
-      expect(await unconnectedSources(grants, "p-ana", ["crm"])).toEqual([]);
+      expect(await unconnectedSources(grants, ana, ["crm"])).toEqual([]);
     });
 
     it("still asks the person to connect again when the sign-in can't be read again (NIC-2401)", async () => {
@@ -311,7 +324,7 @@ describe("personal sources", () => {
         throw new StreamableHTTPError(403, "Error POSTing to endpoint: forbidden");
       });
       await expect(crm?.listTools(ana)).rejects.toThrow("forbidden");
-      expect(await unconnectedSources(grants, "p-ana", ["crm"])).toEqual([]);
+      expect(await unconnectedSources(grants, ana, ["crm"])).toEqual([]);
     });
   });
 

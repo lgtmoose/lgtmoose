@@ -22,6 +22,11 @@ const client = {
   client: { client_id: "c-1" },
 } as SourceClient;
 
+const [ana, ben] = ["ana", "ben"].map((name): Principal => ({
+  personId: `p-${name}`,
+  chat: { platform: "slack", workspaceId: "T1", userId: `U-${name}` },
+})) as [Principal, Principal];
+
 /** Ana's grant, which expires in `minutes`. */
 function grant(token: string, minutes: number, refreshToken = `rt-${token}`): Grant {
   return {
@@ -94,7 +99,9 @@ function setup(
 describe("freshGrants (NIC-1871)", () => {
   it("returns a grant that isn't about to expire as it is, refreshing nothing", async () => {
     const { grants, refreshes } = setup(grant("at-1", 30), async () => grant("at-2", 60));
-    await expect(grants.get("p-ana", "crm")).resolves.toMatchObject({ accessToken: "at-1" });
+    await expect(grants.get("p-ana", "crm", "U-ana")).resolves.toMatchObject({
+      accessToken: "at-1",
+    });
     expect(refreshes).toEqual([]);
   });
 
@@ -104,7 +111,9 @@ describe("freshGrants (NIC-1871)", () => {
       usedClient = source;
       return grant("at-2", 60);
     });
-    await expect(grants.get("p-ana", "crm")).resolves.toMatchObject({ accessToken: "at-2" });
+    await expect(grants.get("p-ana", "crm", "U-ana")).resolves.toMatchObject({
+      accessToken: "at-2",
+    });
     expect(usedClient).toBe(client);
     expect(refreshes).toEqual(["rt-at-1"]);
     expect(puts).toEqual(["p-ana/crm at-2"]);
@@ -119,7 +128,10 @@ describe("freshGrants (NIC-1871)", () => {
       await gate;
       return grant("at-2", 60);
     });
-    const both = Promise.all([grants.get("p-ana", "crm"), grants.get("p-ana", "crm")]);
+    const both = Promise.all([
+      grants.get("p-ana", "crm", "U-ana"),
+      grants.get("p-ana", "crm", "U-ana"),
+    ]);
     await new Promise((resolve) => setTimeout(resolve, 0));
     release();
     const [first, second] = await both;
@@ -132,7 +144,7 @@ describe("freshGrants (NIC-1871)", () => {
     const { grants, store, puts } = setup(grant("at-1", -5), async () => {
       throw new SourceAuthError("refused");
     });
-    await expect(grants.get("p-ana", "crm")).resolves.toBeUndefined();
+    await expect(grants.get("p-ana", "crm", "U-ana")).resolves.toBeUndefined();
     expect(puts).toEqual([]);
     expect(store.get("p-ana/crm")?.accessToken).toBe("at-1");
   });
@@ -141,13 +153,13 @@ describe("freshGrants (NIC-1871)", () => {
     const forgotten = setup(grant("at-1", -5), async () => {
       throw new SourceClientError();
     });
-    await expect(forgotten.grants.get("p-ana", "crm")).resolves.toBeUndefined();
+    await expect(forgotten.grants.get("p-ana", "crm", "U-ana")).resolves.toBeUndefined();
     expect(forgotten.registration.stored).toEqual({ ...client, refused: true });
 
     const refused = setup(grant("at-1", -5), async () => {
       throw new SourceAuthError("refused");
     });
-    await refused.grants.get("p-ana", "crm");
+    await refused.grants.get("p-ana", "crm", "U-ana");
     expect(refused.registration.stored).toBe(client);
 
     const next = { ...client, client: { client_id: "c-2" } } as SourceClient;
@@ -155,7 +167,7 @@ describe("freshGrants (NIC-1871)", () => {
       replaced.registration.stored = next;
       throw new SourceClientError();
     });
-    await replaced.grants.get("p-ana", "crm");
+    await replaced.grants.get("p-ana", "crm", "U-ana");
     expect(replaced.registration.stored).toBe(next);
   });
 
@@ -165,7 +177,7 @@ describe("freshGrants (NIC-1871)", () => {
       forgotten.registration.fails = true;
       throw new SourceClientError();
     });
-    await expect(forgotten.grants.get("p-ana", "crm")).resolves.toBeUndefined();
+    await expect(forgotten.grants.get("p-ana", "crm", "U-ana")).resolves.toBeUndefined();
     expect(forgotten.registration.stored).toBe(client);
     warn.mockRestore();
   });
@@ -176,7 +188,7 @@ describe("freshGrants (NIC-1871)", () => {
       setupResult.store.set("p-ana/crm", grant("at-other", 60));
       throw new SourceAuthError("refused");
     });
-    await expect(setupResult.grants.get("p-ana", "crm")).resolves.toMatchObject({
+    await expect(setupResult.grants.get("p-ana", "crm", "U-ana")).resolves.toMatchObject({
       accessToken: "at-other",
     });
     expect(setupResult.puts).toEqual([]);
@@ -187,14 +199,14 @@ describe("freshGrants (NIC-1871)", () => {
       setupResult.store.set("p-ana/crm", grant("at-other", -1));
       throw new SourceAuthError("refused");
     });
-    await expect(setupResult.grants.get("p-ana", "crm")).resolves.toBeUndefined();
+    await expect(setupResult.grants.get("p-ana", "crm", "U-ana")).resolves.toBeUndefined();
   });
 
   it("counts the person as not connected when the source has no client to refresh with", async () => {
     const { grants, store, refreshes } = setup(undefined, async () => grant("at-2", 60));
     // Billing isn't a configured server, so no client is stored for it.
     store.set("p-ana/billing", grant("at-1", -5));
-    await expect(grants.get("p-ana", "billing")).resolves.toBeUndefined();
+    await expect(grants.get("p-ana", "billing", "U-ana")).resolves.toBeUndefined();
     expect(refreshes).toEqual([]);
   });
 
@@ -202,7 +214,7 @@ describe("freshGrants (NIC-1871)", () => {
     const { grants } = setup(grant("at-1", -5), async () => {
       throw new Error("database down");
     });
-    await expect(grants.get("p-ana", "crm")).rejects.toThrow("database down");
+    await expect(grants.get("p-ana", "crm", "U-ana")).rejects.toThrow("database down");
   });
 
   it("doesn't try a slow failed refresh of the same grant again for a while (NIC-2288)", async () => {
@@ -216,7 +228,7 @@ describe("freshGrants (NIC-1871)", () => {
       },
       () => new Date(now.getTime() + clock),
     );
-    const read = () => expect(grants.get("p-ana", "crm")).rejects.toThrow("timed out");
+    const read = () => expect(grants.get("p-ana", "crm", "U-ana")).rejects.toThrow("timed out");
     await read();
     clock += REFRESH_RETRY_MS - 1;
     await read();
@@ -244,9 +256,9 @@ describe("freshGrants (NIC-1871)", () => {
       },
       () => new Date(now.getTime() + clock),
     );
-    await expect(grants.get("p-ana", "crm")).rejects.toThrow("database down");
+    await expect(grants.get("p-ana", "crm", "U-ana")).rejects.toThrow("database down");
     registration.readFails = false;
-    await expect(grants.get("p-ana", "crm")).rejects.toThrow("timed out");
+    await expect(grants.get("p-ana", "crm", "U-ana")).rejects.toThrow("timed out");
     expect(refreshes).toHaveLength(1);
   });
 
@@ -261,16 +273,16 @@ describe("freshGrants (NIC-1871)", () => {
       () => new Date(now.getTime() + clock),
     );
     registration.storeFails = true;
-    await expect(grants.get("p-ana", "crm")).rejects.toThrow("database down");
-    await expect(grants.get("p-ana", "crm")).rejects.toThrow("database down");
+    await expect(grants.get("p-ana", "crm", "U-ana")).rejects.toThrow("database down");
+    await expect(grants.get("p-ana", "crm", "U-ana")).rejects.toThrow("database down");
     expect(refreshes).toHaveLength(1);
   });
 
   it("returns an unexpired grant with no refresh token as it is, and a missing one as missing", async () => {
     const held: Grant = { accessToken: "at-1", expiresAt: grant("x", 0.5).expiresAt };
     const { grants, refreshes } = setup(held, async () => grant("at-2", 60));
-    await expect(grants.get("p-ana", "crm")).resolves.toEqual(held);
-    await expect(grants.get("p-ben", "crm")).resolves.toBeUndefined();
+    await expect(grants.get("p-ana", "crm", "U-ana")).resolves.toEqual(held);
+    await expect(grants.get("p-ben", "crm", "U-ben")).resolves.toBeUndefined();
     expect(refreshes).toEqual([]);
   });
 
@@ -279,7 +291,7 @@ describe("freshGrants (NIC-1871)", () => {
       setupResult.store.delete("p-ana/crm");
       return grant("at-2", 60);
     });
-    await expect(setupResult.grants.get("p-ana", "crm")).resolves.toBeUndefined();
+    await expect(setupResult.grants.get("p-ana", "crm", "U-ana")).resolves.toBeUndefined();
     expect(setupResult.store.has("p-ana/crm")).toBe(false);
     expect(setupResult.puts).toEqual([]);
   });
@@ -289,7 +301,7 @@ describe("freshGrants (NIC-1871)", () => {
       setupResult.store.set("p-ana/crm", grant("at-reconnected", 60));
       return grant("at-2", 60);
     });
-    await expect(setupResult.grants.get("p-ana", "crm")).resolves.toMatchObject({
+    await expect(setupResult.grants.get("p-ana", "crm", "U-ana")).resolves.toMatchObject({
       accessToken: "at-reconnected",
     });
     expect(setupResult.store.get("p-ana/crm")?.accessToken).toBe("at-reconnected");
@@ -315,26 +327,28 @@ describe("a grant with no refresh token (NIC-1879)", () => {
   it("counts one whose access token has expired as not connected, keeping it", async () => {
     const held = lasting("at-1", -5);
     const { grants, store, puts, refreshes } = setup(held, noRefresh);
-    await expect(grants.get("p-ana", "crm")).resolves.toBeUndefined();
+    await expect(grants.get("p-ana", "crm", "U-ana")).resolves.toBeUndefined();
     expect(refreshes).toEqual([]);
     expect(puts).toEqual([]);
     expect(store.get("p-ana/crm")).toBe(held);
   });
 
   it("counts one expiring this instant, or with an expiry it can't read, as not connected", async () => {
-    await expect(setup(lasting("at-1", 0), noRefresh).grants.get("p-ana", "crm")).resolves.toBe(
-      undefined,
-    );
+    await expect(
+      setup(lasting("at-1", 0), noRefresh).grants.get("p-ana", "crm", "U-ana"),
+    ).resolves.toBe(undefined);
     const odd = { accessToken: "at-1", expiresAt: "soon" };
-    await expect(setup(odd, noRefresh).grants.get("p-ana", "crm")).resolves.toBeUndefined();
+    await expect(
+      setup(odd, noRefresh).grants.get("p-ana", "crm", "U-ana"),
+    ).resolves.toBeUndefined();
   });
 
   it("uses one that hasn't expired, or has no expiry, as it is", async () => {
     await expect(
-      setup(lasting("at-1", 0.5), noRefresh).grants.get("p-ana", "crm"),
+      setup(lasting("at-1", 0.5), noRefresh).grants.get("p-ana", "crm", "U-ana"),
     ).resolves.toMatchObject({ accessToken: "at-1" });
     await expect(
-      setup(lasting("at-1"), noRefresh).grants.get("p-ana", "crm"),
+      setup(lasting("at-1"), noRefresh).grants.get("p-ana", "crm", "U-ana"),
     ).resolves.toMatchObject({ accessToken: "at-1" });
   });
 
@@ -345,7 +359,7 @@ describe("a grant with no refresh token (NIC-1879)", () => {
     });
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     try {
-      await expect(grants.get("p-ana", "crm")).resolves.toBeUndefined();
+      await expect(grants.get("p-ana", "crm", "U-ana")).resolves.toBeUndefined();
     } finally {
       warn.mockRestore();
     }
@@ -353,17 +367,13 @@ describe("a grant with no refresh token (NIC-1879)", () => {
 
   it("tells the person to connect again, and offers them none of the source's tools", async () => {
     const { grants } = setup(lasting("at-1", -5), noRefresh);
-    expect(await unconnectedSources(grants, "p-ana", ["crm"])).toEqual(["crm"]);
+    expect(await unconnectedSources(grants, ana, ["crm"])).toEqual(["crm"]);
 
     const connections: HttpConnectionOptions[] = [];
     const [crm] = personalSources([{ name: "crm", url }], grants, async (options) => {
       connections.push(options);
       throw new Error("nothing may reach the source");
     });
-    const ana: Principal = {
-      personId: "p-ana",
-      chat: { platform: "slack", workspaceId: "T1", userId: "U-ana" },
-    };
     await expect(crm?.listTools(ana)).rejects.toMatchObject({ name: "NotConnectedError" });
     await expect(crm?.call(ana, "find", {})).rejects.toMatchObject({ name: "NotConnectedError" });
     expect(connections).toEqual([]);
@@ -393,7 +403,7 @@ describe("a refresh another worker has claimed (NIC-2356)", () => {
       onWait(() => {
         if (claims.waits === 3) store.set("p-ana/crm", refreshed);
       });
-      await expect(grants.get("p-ana", "crm")).resolves.toEqual(refreshed);
+      await expect(grants.get("p-ana", "crm", "U-ana")).resolves.toEqual(refreshed);
       expect(refreshes).toEqual([]);
     },
   );
@@ -403,7 +413,9 @@ describe("a refresh another worker has claimed (NIC-2356)", () => {
     onWait(() => {
       claims.other = claims.waits < 8;
     });
-    await expect(grants.get("p-ana", "crm")).resolves.toMatchObject({ accessToken: "at-2" });
+    await expect(grants.get("p-ana", "crm", "U-ana")).resolves.toMatchObject({
+      accessToken: "at-2",
+    });
     expect(refreshes).toEqual(["rt-at-1"]);
   });
 
@@ -415,30 +427,32 @@ describe("a refresh another worker has claimed (NIC-2356)", () => {
       if (claims.waits === 8) throw new Error("database down");
       claims.other = claims.waits < 16;
     });
-    await expect(grants.get("p-ana", "crm")).rejects.toThrow("database down");
-    await expect(grants.get("p-ana", "crm")).rejects.toThrow("busy");
-    await expect(grants.get("p-ana", "crm")).rejects.toThrow("busy");
+    await expect(grants.get("p-ana", "crm", "U-ana")).rejects.toThrow("database down");
+    await expect(grants.get("p-ana", "crm", "U-ana")).rejects.toThrow("busy");
+    await expect(grants.get("p-ana", "crm", "U-ana")).rejects.toThrow("busy");
     expect(refreshes).toHaveLength(2);
   });
 
   it("throws when the wait is over, and waits no more for a while, then tries", async () => {
     const { claims, grants, pass, refreshes } = claimed(async () => grant("at-2", 60));
-    await expect(grants.get("p-ana", "crm")).rejects.toThrow("still refreshing");
+    await expect(grants.get("p-ana", "crm", "U-ana")).rejects.toThrow("still refreshing");
     const { waits } = claims;
     expect(waits * REFRESH_POLL_MS).toBe(REFRESH_WAIT_MS);
-    await expect(grants.get("p-ana", "crm")).rejects.toThrow("still refreshing");
+    await expect(grants.get("p-ana", "crm", "U-ana")).rejects.toThrow("still refreshing");
     expect(claims.waits).toBe(waits);
     // The other worker crashed, so its claim has run out.
     pass(REFRESH_RETRY_MS);
     claims.other = false;
-    await expect(grants.get("p-ana", "crm")).resolves.toMatchObject({ accessToken: "at-2" });
+    await expect(grants.get("p-ana", "crm", "U-ana")).resolves.toMatchObject({
+      accessToken: "at-2",
+    });
     expect(refreshes).toEqual(["rt-at-1"]);
   });
 
   it("counts as not connected when the grant is deleted meanwhile", async () => {
     const { grants, onWait, refreshes, store } = claimed(async () => grant("at-2", 60));
     onWait(() => store.delete("p-ana/crm"));
-    await expect(grants.get("p-ana", "crm")).resolves.toBeUndefined();
+    await expect(grants.get("p-ana", "crm", "U-ana")).resolves.toBeUndefined();
     expect(refreshes).toEqual([]);
   });
 
@@ -446,11 +460,11 @@ describe("a refresh another worker has claimed (NIC-2356)", () => {
     const failing = setup(grant("at-1", 0.5), async () => {
       throw new Error("busy");
     });
-    await expect(failing.grants.get("p-ana", "crm")).rejects.toThrow("busy");
+    await expect(failing.grants.get("p-ana", "crm", "U-ana")).rejects.toThrow("busy");
     expect(failing.claims.held).toBe(0);
     const unstored = setup(grant("at-1", 0.5), async () => grant("at-2", 60));
     unstored.registration.storeFails = true;
-    await expect(unstored.grants.get("p-ana", "crm")).rejects.toThrow("database down");
+    await expect(unstored.grants.get("p-ana", "crm", "U-ana")).rejects.toThrow("database down");
     expect(unstored.claims.held).toBe(0);
   });
 });
@@ -464,12 +478,12 @@ describe("unconnectedSources (NIC-1871)", () => {
         return personId === "p-ana" && source === "crm" ? grant("at-1", 30) : undefined;
       },
     };
-    expect(await unconnectedSources(lookup, "p-ana", ["billing", "crm", "wiki"])).toEqual([
+    expect(await unconnectedSources(lookup, ana, ["billing", "crm", "wiki"])).toEqual([
       "billing",
       "wiki",
     ]);
-    expect(await unconnectedSources(lookup, "p-ben", ["crm"])).toEqual(["crm"]);
-    expect(await unconnectedSources(lookup, "p-ana", [])).toEqual([]);
+    expect(await unconnectedSources(lookup, ben, ["crm"])).toEqual(["crm"]);
+    expect(await unconnectedSources(lookup, ana, [])).toEqual([]);
     expect(reads).toEqual(["p-ana/billing", "p-ana/crm", "p-ana/wiki", "p-ben/crm"]);
   });
 
@@ -477,7 +491,7 @@ describe("unconnectedSources (NIC-1871)", () => {
     const { grants } = setup(grant("at-1", -5), async () => {
       throw new SourceAuthError("refused");
     });
-    expect(await unconnectedSources(grants, "p-ana", ["crm"])).toEqual(["crm"]);
+    expect(await unconnectedSources(grants, ana, ["crm"])).toEqual(["crm"]);
   });
 
   it("leaves out a source whose grant can't be read now, and checks the rest", async () => {
@@ -489,7 +503,7 @@ describe("unconnectedSources (NIC-1871)", () => {
           return undefined;
         },
       };
-      expect(await unconnectedSources(lookup, "p-ana", ["crm", "wiki"])).toEqual(["wiki"]);
+      expect(await unconnectedSources(lookup, ana, ["crm", "wiki"])).toEqual(["wiki"]);
       expect(warn).toHaveBeenCalledWith("coworker: couldn't read a grant to check it", {
         source: "crm",
         error: "Error",

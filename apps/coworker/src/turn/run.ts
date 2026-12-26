@@ -6,6 +6,7 @@ import type {
   Decide,
   Label,
   LabelledField,
+  Principal,
   RunPlace,
   RunToken,
   ToolDescriptor,
@@ -195,7 +196,7 @@ export interface TurnDeps {
    * is read after the turn's tools are listed. The turn tells the model their names and how to
    * connect, so it can say so when the question needs one. Without it, the model isn't told.
    */
-  readonly unconnected?: (personId: string) => Promise<readonly string[]>;
+  readonly unconnected?: (principal: Principal) => Promise<readonly string[]>;
   /**
    * The sources that failed to list their tools for this run (NIC-2243), read after the turn's
    * tools are listed. The turn tells the model the names of those that aren't in `unconnected`.
@@ -651,7 +652,7 @@ async function answer(
     // The tools are listed before the note, so a source that refused the asker's sign-in while
     // listing (a 401) is named in it too (NIC-1881).
     tools = await deps.gateway.listTools(token);
-    const unconnected = (await deps.unconnected?.(principal.personId)) ?? [];
+    const unconnected = (await deps.unconnected?.(principal)) ?? [];
     const unanswered = (deps.unanswered?.(token) ?? []).filter(
       (name) => !unconnected.includes(name),
     );
