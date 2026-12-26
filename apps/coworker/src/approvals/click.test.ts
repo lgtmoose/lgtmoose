@@ -57,6 +57,15 @@ describe("an approval click's answer (NIC-1891)", () => {
     expect(JSON.stringify(answers[0])).toContain("Denied. Nothing was sent.");
   });
 
+  it("says why the run failed on a later click (NIC-2506)", async () => {
+    const { answers } = await answer({
+      kind: "already-decided",
+      action: { ...action, state: "failed" },
+      failure: "source-failed",
+    });
+    expect(JSON.stringify(answers[0])).toContain("the change may have been made");
+  });
+
   it("says an expired card expired", async () => {
     const { answers } = await answer({ kind: "expired", action: { ...action, state: "pending" } });
     expect(JSON.stringify(answers[0])).toContain("Expired");

@@ -133,8 +133,9 @@ describe("the approval card (NIC-1891)", () => {
       JSON.stringify(card.blocks[card.blocks.length - 1]);
     expect(last(decidedCard(action, "done"))).toContain("Approved, and it ran.");
     const failed = decidedCard(action, "failed", "source-failed");
+    // The notification and a question asked under the card read only this (NIC-2506).
     expect(failed.text).toBe(
-      "A change you asked for (`linear__save_issue`): Approved, but it failed when it ran.",
+      "A change you asked for (`linear__save_issue`): Approved, but it failed when it ran. The source answered with an error, or didn't answer in time. If it didn't answer, the change may have been made: check before you ask again.",
     );
     expect(last(failed)).toContain("The source answered with an error, or didn't answer in time.");
     expect(last(decidedCard(action, "failed", "interrupted"))).toContain("It won't run again");

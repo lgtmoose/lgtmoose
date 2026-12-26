@@ -504,6 +504,20 @@ describe.skipIf(adminUrl === undefined)("held writes on Postgres (NIC-1890)", ()
       });
       expect(second.kind).toBe("already-decided");
       expect(second.kind === "already-decided" && second.action.state).toBe("approved");
+      expect(second).not.toHaveProperty("failure");
+      await pool.query(
+        "update coworker_pending_actions set state = 'failed', failure = 'source-failed' where id = $1",
+        [action.id],
+      );
+      expect(
+        await decisions.decide({
+          actionId: action.id,
+          revision: 1,
+          decision: "approved",
+          by,
+          now: during,
+        }),
+      ).toMatchObject({ kind: "already-decided", failure: "source-failed" });
     });
 
     it("decides once when two clicks race", async () => {

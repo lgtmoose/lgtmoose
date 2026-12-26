@@ -1,6 +1,7 @@
 import type pg from "pg";
 
 import type { ChatAccount, PendingAction } from "../contracts/index.js";
+import type { ActionFailure } from "./runs.js";
 import { ACTION_COLUMNS, fromRow, type ActionRow } from "./store.js";
 
 /** A click on an approval card, as the chat platform signed it. */
@@ -22,7 +23,12 @@ export type DecisionResult =
   /** The account that clicked isn't the asker's, or the asker isn't one of its approvers. */
   | { readonly kind: "not-approver" }
   /** The action was decided before, by this click's twin or another; nothing changed. */
-  | { readonly kind: "already-decided"; readonly action: PendingAction }
+  | {
+      readonly kind: "already-decided";
+      readonly action: PendingAction;
+      /** Why its run failed, when it has. */
+      readonly failure?: ActionFailure;
+    }
   /** The card shows an older revision than the one stored; nothing changed. */
   | { readonly kind: "stale"; readonly action: PendingAction }
   /** The action is still `pending`, but past `expiresAt`; nothing changed. */
@@ -61,8 +67,8 @@ export function createActionDecisions(pool: pg.Pool): ActionDecisions {
       );
       const row = updated.rows[0];
       if (row !== undefined) return { kind: "decided", action: fromRow(row) };
-      const read = await pool.query<ActionRow>(
-        `select ${ACTION_COLUMNS} from coworker_pending_actions where id = $1`,
+      const read = await pool.query<ActionRow & { failure: ActionFailure | null }>(
+        `select ${ACTION_COLUMNS}, failure from coworker_pending_actions where id = $1`,
         [actionId],
       );
       const stored = read.rows[0];
@@ -77,7 +83,13 @@ export function createActionDecisions(pool: pg.Pool): ActionDecisions {
       ) {
         return { kind: "not-approver" };
       }
-      if (action.state !== "pending") return { kind: "already-decided", action };
+      if (action.state !== "pending") {
+        return {
+          kind: "already-decided",
+          action,
+          ...(stored.failure === null ? {} : { failure: stored.failure }),
+        };
+      }
       if (action.revision !== revision) return { kind: "stale", action };
       return { kind: "expired", action };
     },
