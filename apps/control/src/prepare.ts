@@ -80,6 +80,7 @@ import {
   asksFor,
   carriedOf,
   jobTarget,
+  underName,
   waitsOnReviewedHead,
   withoutConversation,
   type Carried,
@@ -1890,7 +1891,7 @@ async function prepareRun(
   executionArn: string,
   settings: PrepareSettings,
 ): Promise<PrepareOutput> {
-  const target = jobTarget(job);
+  let target = jobTarget(job);
   const github = await deps.github(job.installationId);
   const pr = await github.reader.pull(target);
   // A push to a draft starts nothing, so no other execution reviews a head newer than the job's: a
@@ -1909,6 +1910,7 @@ async function prepareRun(
   const run = await deps.runs.startRun({
     installationId: job.installationId,
     repo: job.repo,
+    ...(job.githubRepoId === undefined ? {} : { githubRepoId: job.githubRepoId }),
     number: job.prNumber,
     author: pr.author,
     ...(pr.authorId === undefined ? {} : { authorId: pr.authorId }),
@@ -1917,6 +1919,9 @@ async function prepareRun(
     executionArn,
     ...(job.eventAt === undefined ? {} : { eventAt: new Date(job.eventAt) }),
   });
+  // What the run reads and writes from here on goes by the name its PR is recorded under.
+  job = { ...job, repo: underName(job.repo, run.repo) };
+  target = jobTarget(job);
   if (job.headSha !== undefined && job.headSha !== pr.headSha) {
     // A newer push has its own execution; this one reviews nothing.
     if (job.requested === "verify_plan") {

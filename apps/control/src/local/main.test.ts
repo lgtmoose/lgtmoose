@@ -165,7 +165,7 @@ vi.mock("../reconcile-aws.js", async (actual) => ({
 const sha = (number: number) => String(number).repeat(40);
 /** #1 was never recorded: its webhook was missed. */
 const github = {
-  repositories: async () => ["acme/web"],
+  repositories: async () => [{ repo: "acme/web", githubRepoId: 1 }],
   openPulls: async () =>
     [1, 2, 3].map((number) => ({
       number,

@@ -653,7 +653,7 @@ describe("drizzleReconcileStore.heldForFullReview", () => {
         github: {
           installations: async () => [{ id: 5, account: "acme" }],
           forInstallation: async () => ({
-            repositories: async () => [REPO],
+            repositories: async () => [{ repo: REPO }],
             openPulls: async () => [
               {
                 number: 40,
@@ -867,7 +867,7 @@ describe("a reply waiting under a spend cap while runs decide again (NIC-2407)",
           github: {
             installations: async () => [{ id: 5, account: "acme" }],
             forInstallation: async () => ({
-              repositories: async () => ["Acme/Shop"],
+              repositories: async () => [{ repo: "Acme/Shop" }],
               openPulls: async () => [pull],
               pullOpen: async () => true,
               statusLabels: async () => [],
@@ -993,7 +993,7 @@ describe("sqsReconcileQueue", () => {
         installations: async () => [{ id: 3, account: "acme" }],
         forInstallation: async () => ({
           ...github,
-          repositories: async () => ["acme/shop"],
+          repositories: async () => [{ repo: "acme/shop" }],
           openPulls: async () => [
             {
               number: 4,
@@ -1055,7 +1055,10 @@ describe("installationGitHub", () => {
     const { fetchFn } = fakeFetch({
       "/installation/repositories": {
         body: {
-          repositories: [{ full_name: "acme/shop" }, { full_name: "acme/old", archived: true }],
+          repositories: [
+            { id: 1, full_name: "acme/shop" },
+            { id: 2, full_name: "acme/old", archived: true },
+          ],
         },
       },
       "/repos/acme/shop/pulls": {
@@ -1073,7 +1076,7 @@ describe("installationGitHub", () => {
       },
     });
     const github = installationGitHub(new GitHubClient({ token: async () => "t", fetch: fetchFn }));
-    expect(await github.repositories()).toEqual(["acme/shop"]);
+    expect(await github.repositories()).toEqual([{ repo: "acme/shop", githubRepoId: 1 }]);
     expect(await github.openPulls("acme/shop")).toEqual([
       {
         number: 4,

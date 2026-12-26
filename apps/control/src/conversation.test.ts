@@ -361,7 +361,7 @@ describe("handleConversation", () => {
       };
       return { ...f, comment, added, through };
     }
-    const reviewReply = job({ kind: "review_comment", commentId: 501 });
+    const reviewReply = job({ kind: "review_comment", commentId: 501, githubRepoId: 4 });
 
     it("records a reply on one of our findings' threads and asks for a run", async () => {
       const f = withReplies("This is intended: we retry later.");
@@ -377,6 +377,7 @@ describe("handleConversation", () => {
           deliveryId: "replies-501",
           headSha: HEAD,
           commentId: 501,
+          githubRepoId: 4,
         },
       ]);
       expect(f.through.map((at) => at.toISOString())).toEqual(["2026-11-15T00:00:03.000Z"]);
@@ -723,6 +724,19 @@ describe("handleConversation", () => {
       }),
     ]);
     expect(f.reactions).toEqual(["500:+1"]);
+  });
+
+  it.each([
+    ["review", {}],
+    ["resume", { reviewed: true }],
+    ["verify-plan", { verifyPlan: true }],
+  ])("queues `%s` with the repository's ID, for a rename since (NIC-2510)", async (said, more) => {
+    const f = fakeDeps(from("maint", `@lgtmoose ${said}`), {
+      permissions: { maint: "write" },
+      ...more,
+    });
+    await handleConversation(f.deps, job({ githubRepoId: 4 }));
+    expect(f.queued).toMatchObject([{ repo: "acme/shop", githubRepoId: 4 }]);
   });
 
   it("says a reviewed head is reviewed, and a full review queues anyway", async () => {
@@ -1567,7 +1581,7 @@ describe("handleConversation", () => {
       f.deps.maxExplanations = 5;
       return { ...f, added };
     }
-    const inThread = job({ kind: "review_comment", commentId: 901 });
+    const inThread = job({ kind: "review_comment", commentId: 901, githubRepoId: 4 });
 
     it("asks the explainer in the finding's thread, once, and replies nothing yet", async () => {
       const f = withExplainer("author", "@lgtmoose explain", {}, { threadRootId: 900 });
@@ -1577,7 +1591,13 @@ describe("handleConversation", () => {
       });
       expect(f.added).toMatchObject([{ findingId: "f-1", commentId: 901, kind: "explain" }]);
       expect(f.queued).toMatchObject([
-        { kind: "pr_updated", requested: "explain", deliveryId: "explain-901", headSha: HEAD },
+        {
+          kind: "pr_updated",
+          requested: "explain",
+          deliveryId: "explain-901",
+          headSha: HEAD,
+          githubRepoId: 4,
+        },
       ]);
       expect(f.reactions).toEqual(["901:+1"]);
       // A redelivery asks once.
@@ -2806,6 +2826,30 @@ describe("conversationBatch multi-tenant gating and tenantId propagation (NIC-15
     });
   });
 
+  it("answers a command from before a rename under the repository's new name (NIC-2501)", async () => {
+    const { conversationBatch } = await import("./conversation-lambda.js");
+    const f = fakeDeps(from("maintainer", "@lgtmoose review"), {
+      permissions: { maintainer: "write" },
+    });
+    const asked: unknown[] = [];
+    const eventAt = "2026-12-20T10:00:00.000Z";
+    const late = job({ repo: "acme/old", githubRepoId: 71, eventAt });
+    await conversationBatch(
+      {
+        multiTenant: true,
+        resolveTenant: async (_, repo, rename) => {
+          asked.push({ repo, ...rename });
+          return { allowed: true, tenantId: TENANT_A, status: "active", repo: "acme/shop" };
+        },
+        depsForTenant: () => f.deps,
+        log: () => undefined,
+      },
+      [{ messageId: "m-late", body: JSON.stringify(late) }],
+    );
+    expect(asked).toEqual([{ repo: "acme/old", githubRepoId: 71, eventAt: new Date(eventAt) }]);
+    expect(f.queued).toEqual([expect.objectContaining({ repo: "acme/shop" })]);
+  });
+
   it("loads and caches per-tenant runtime setting overrides inside createMultiTenantConversationGate", async () => {
     const { conversationBatch, createMultiTenantConversationGate } =
       await import("./conversation-lambda.js");
@@ -3490,7 +3534,7 @@ describe("a re-run of our check (NIC-2114)", () => {
 
   it("asks for the review the comment would, from whoever pressed it", async () => {
     const f = await setup();
-    expect(await handleCheckRerun(f.deps, rerun({ tenantId: "t-1" }))).toEqual({
+    expect(await handleCheckRerun(f.deps, rerun({ tenantId: "t-1", githubRepoId: 4 }))).toEqual({
       action: "rerun",
       started: [12],
       notes: [],
@@ -3502,6 +3546,7 @@ describe("a re-run of our check (NIC-2114)", () => {
         deliveryId: "command-rerun-d-9-12-review",
         installationId: 7,
         tenantId: "t-1",
+        githubRepoId: 4,
         repo: "acme/shop",
         prNumber: 12,
         headSha: HEAD,

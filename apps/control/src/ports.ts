@@ -71,6 +71,8 @@ export interface ArtifactStore {
 export interface RunRecord {
   runId: string;
   pullRequestId: string;
+  /** The repository's name as the PR's record has it now: a rename moves it (NIC-2510). */
+  repo?: string;
   /** The summary comment to edit, from an earlier run of this PR. */
   summaryCommentId: number | undefined;
   /** The head the PR's last posted review was for. Undefined before its first. */
@@ -402,6 +404,8 @@ export interface RunStore {
   startRun(input: {
     installationId: number;
     repo: string;
+    /** GitHub's ID of the repository, to record the PR under the name it has now. */
+    githubRepoId?: number;
     number: number;
     author: string;
     /** The author's numeric GitHub user ID, when GitHub gave it (NIC-1230). */

@@ -12,7 +12,7 @@ import {
   type InstallationRepositoryRef,
   type ReviewJob,
 } from "@lgtmoose/core";
-import type { PriorityLane, TenantGateDecision } from "@lgtmoose/db";
+import type { GatedRepository, PriorityLane, TenantGateDecision } from "@lgtmoose/db";
 import { z } from "zod";
 import {
   asksFor,
@@ -143,6 +143,7 @@ const commitStatusSchema = z.object({
   installationId: z.number().int().positive(),
   tenantId: workflowJobSchema.shape.tenantId,
   repo: workflowJobSchema.shape.repo,
+  githubRepoId: workflowJobSchema.shape.githubRepoId,
   sha: z.string().regex(COMMIT_SHA),
   receivedAt: z.iso.datetime(),
 });
@@ -243,6 +244,19 @@ export function executionName(
 ): string {
   const name = `${executionPrefix(repo, prNumber)}${headSha.slice(0, NAME_SHA_LENGTH)}`;
   return retryFor === undefined ? name : `${name}-${hex(retryFor, RETRY_HASH_LENGTH)}`;
+}
+
+/**
+ * The head's execution name. The one it has already, when the repository was renamed since it
+ * started (NIC-2510): under the new name the head would be reviewed again beside it.
+ */
+function headExecution(
+  { repo, prNumber, headSha }: StartJob,
+  unstopped: readonly DispatchedExecution[],
+): string {
+  const suffix = `-${prNumber}-${headSha.slice(0, NAME_SHA_LENGTH)}`;
+  const started = unstopped.find(({ executionArn }) => executionArn.endsWith(suffix));
+  return started?.executionArn.split(":").at(-1) ?? executionName(repo, prNumber, headSha);
 }
 
 /**
@@ -448,7 +462,7 @@ export interface DispatchDeps {
   /** Multi-tenant Cloud mode (`MULTI_TENANT=true`): gates by active tenant and scopes DB stores. */
   multiTenant?: boolean;
   /** Resolves and gates a GitHub App installation (+ optional repo) to an active tenant. */
-  resolveTenant?(installationId: number, repo?: string): Promise<TenantGateDecision>;
+  resolveTenant?: ResolveTenant;
   /** Returns a `DispatchStore` scoped to `tenantId`. */
   storeForTenant?(tenantId: string): DispatchStore;
   /** Returns a `ChecksWaitStore` scoped to `tenantId`. */
@@ -1048,7 +1062,9 @@ async function review(
     });
   }
   // The command it runs beside may have the head's name.
-  let name = executionName(job.repo, job.prNumber, job.headSha, beside ? deliveryId : undefined);
+  let name = beside
+    ? executionName(job.repo, job.prNumber, job.headSha, deliveryId)
+    : headExecution(job, unstopped);
   // That name is new, so it doesn't tell that the head was reviewed.
   if (beside && (await deps.store.reviewed(repo, prNumber, job.headSha))) {
     return { action: "duplicate", name, stopped: [] };
@@ -1776,6 +1792,39 @@ async function installationJob(
   };
 }
 
+/** The gate: `resolveTenantForInstallation` with a job's installation, repository and `renameFacts`. */
+export type ResolveTenant = (
+  installationId: number,
+  repo?: string,
+  rename?: Omit<GatedRepository, "repo">,
+) => Promise<TenantGateDecision>;
+
+/** What the gate follows a renamed repository by. A status or a re-run has no time of its own. */
+export function renameFacts(
+  job: DispatchJob | CommitStatusJob | CheckRerunJob,
+): Omit<GatedRepository, "repo"> {
+  return {
+    ...(job.githubRepoId === undefined ? {} : { githubRepoId: job.githubRepoId }),
+    ...("eventAt" in job ? { eventAt: new Date(job.eventAt) } : {}),
+  };
+}
+
+/**
+ * A job the gate let through: its tenant's, under the name its repository is stored by, with the
+ * ID the prepare step finds a later name by.
+ */
+export function asGated<T extends DispatchJob | CommitStatusJob | CheckRerunJob>(
+  job: T,
+  { tenantId, repo, githubRepoId }: Extract<TenantGateDecision, { allowed: true }>,
+): T {
+  return {
+    ...job,
+    tenantId,
+    ...(repo === undefined ? {} : { repo }),
+    ...(githubRepoId === undefined ? {} : { githubRepoId }),
+  };
+}
+
 /** Handles one job. Throws when it should be retried (and, in the end, dead-lettered). */
 export async function dispatch(
   deps: DispatchDeps,
@@ -1786,7 +1835,7 @@ export async function dispatch(
     if (deps.resolveTenant === undefined) {
       throw new Error("Multi-tenant dispatch requires resolveTenant.");
     }
-    const decision = await deps.resolveTenant(job.installationId, job.repo);
+    const decision = await deps.resolveTenant(job.installationId, job.repo, renameFacts(job));
     if (!decision.allowed) {
       logTenantGateDrop((message, fields) => deps.log(message, fields), {
         component: "dispatcher",
@@ -1808,7 +1857,7 @@ export async function dispatch(
         ? {}
         : { checksWaits: deps.checksWaitsForTenant(tenantId) }),
     };
-    job = { ...job, tenantId };
+    job = asGated(job, decision);
   }
   if (job.kind === "commit_status") return statusJob(deps, job);
   if (job.kind === "check_rerun") return conversation(deps, job);

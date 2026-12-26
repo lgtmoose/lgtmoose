@@ -10,7 +10,9 @@ import {
   findings,
   pullRequestDispatches,
   pullRequests,
+  resolveTenantForInstallation,
   reviewRuns,
+  upsertTenantFromInstallation,
 } from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
 import { batchOutputSchema } from "@lgtmoose/pipeline";
@@ -68,6 +70,51 @@ async function runRow(runId: string) {
 }
 
 describe("drizzleRunStore", () => {
+  it("records a run queued before a rename under the repository's new name (NIC-2510)", async () => {
+    const githubInstallationId = 7710;
+    const { id: tenantId } = await upsertTenantFromInstallation(
+      db,
+      {
+        githubInstallationId,
+        login: "acme",
+        accountType: "Organization",
+        repositories: [{ id: 71, fullName: "acme/before" }],
+      },
+      () => new Date("2026-12-20T10:00:00Z"),
+    );
+    const tenantStore = drizzleRunStore(db, undefined, tenantId);
+    const queued = (executionArn: string) =>
+      tenantStore.startRun({
+        installationId: githubInstallationId,
+        repo: "acme/before",
+        githubRepoId: 71,
+        number: 1,
+        author: "dev",
+        headSha: "a".repeat(40),
+        baseSha: "b".repeat(40),
+        executionArn,
+      });
+    const before = await queued("arn:before-1");
+    expect(before.repo).toBe("acme/before");
+    await resolveTenantForInstallation(db, {
+      githubInstallationId,
+      repo: "Acme/After",
+      githubRepoId: 71,
+      eventAt: new Date("2026-12-20T11:00:00Z"),
+    });
+
+    const after = await queued("arn:before-2");
+    expect(after).toMatchObject({ pullRequestId: before.pullRequestId, repo: "Acme/After" });
+    // A run under way, and a retry of its prepare step, find the new name too.
+    expect((await tenantStore.getRun(before.runId))?.repo).toBe("Acme/After");
+    expect(await queued("arn:before-1")).toMatchObject({ runId: before.runId, repo: "Acme/After" });
+    const rows = await db
+      .select({ repo: pullRequests.repo })
+      .from(pullRequests)
+      .where(eq(pullRequests.tenantId, tenantId));
+    expect(rows).toEqual([{ repo: "Acme/After" }]);
+  });
+
   it("keeps one record per PR, however a job spells the repo (NIC-2132)", async () => {
     const as = (repo: string, number: number, executionArn: string) =>
       store.startRun({

@@ -1626,6 +1626,22 @@ describe("the access gate in the prepare step", () => {
   });
 });
 
+describe("a run queued before its repository was renamed (NIC-2510)", () => {
+  it("finds the pull request by the repository's ID, and goes by the name it's recorded under", async () => {
+    const h = harness();
+    const startRun = h.deps.runs.startRun.bind(h.deps.runs);
+    // The record moved with the rename: only a job with the ID finds it.
+    h.deps.runs.startRun = async (input) => ({
+      ...(await startRun(input)),
+      repo: input.githubRepoId === 71 ? "Acme/Renamed" : input.repo,
+    });
+    const shared = settings(accessConfig({ providers: [bedrock] }));
+    await prepare(h.deps, job({ githubRepoId: 71 }), EXECUTION, shared);
+    const manifest = JSON.parse(h.objects.get(runKeys(runId(1)).prepared) ?? "{}") as RunManifest;
+    expect(manifest.review.target).toMatchObject({ owner: "Acme", repo: "Renamed", number: 12 });
+  });
+});
+
 describe("a requested review queued for an older head (NIC-2154)", () => {
   const OLD = "a".repeat(40);
   const shared = settings(accessConfig({ providers: [bedrock] }));

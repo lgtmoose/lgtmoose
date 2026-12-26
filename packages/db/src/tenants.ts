@@ -1,6 +1,7 @@
-import { and, asc, desc, eq, inArray, isNotNull, isNull, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, or, sql, type SQL } from "drizzle-orm";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 import { pullRequestDispatches, pullRequests, tenantRepositories, tenants } from "./schema.js";
+import { carryOverRename } from "./rename.js";
 import { withTenant } from "./tenant.js";
 import type { Database } from "./usage.js";
 
@@ -79,7 +80,7 @@ async function syncRepositoriesInTx(
   removed: readonly (string | InstallationRepositoryInput)[],
   at: Date,
 ): Promise<{ added: number; removed: number }> {
-  const toAdd = dedupeAddedRepos(added);
+  let toAdd = dedupeAddedRepos(added);
   const removedNames = new Set<string>();
   const removedIds = new Set<number>();
   for (const entry of removed) {
@@ -119,6 +120,26 @@ async function syncRepositoriesInTx(
         .where(and(eq(tenantRepositories.tenantId, tenantId), match))
         .returning({ repo: tenantRepositories.repo });
       removedCount = deleted.length;
+    }
+
+    // One listed already under another name was renamed. Its row stays as it is, off if it was
+    // turned off, until a pull request's webhook moves it (`followRename`).
+    const addedIds = toAdd.flatMap(({ githubRepoId }) => githubRepoId ?? []);
+    if (addedIds.length > 0) {
+      const listed = await tenantTx
+        .select({ repo: tenantRepositories.repo, githubRepoId: tenantRepositories.githubRepoId })
+        .from(tenantRepositories)
+        .where(
+          and(
+            eq(tenantRepositories.tenantId, tenantId),
+            inArray(tenantRepositories.githubRepoId, addedIds),
+          ),
+        );
+      toAdd = toAdd.filter(
+        (entry) =>
+          entry.githubRepoId === null ||
+          !listed.some((row) => row.githubRepoId === entry.githubRepoId && row.repo !== entry.repo),
+      );
     }
 
     if (toAdd.length > 0) {
@@ -475,25 +496,160 @@ export function isTenantActive(status: TenantStatus): boolean {
 }
 
 export type TenantGateDecision =
-  | { allowed: true; tenantId: string; status: TenantStatus }
+  | {
+      allowed: true;
+      tenantId: string;
+      status: TenantStatus;
+      /** The name the repository is stored under, when the delivery's is another. */
+      repo?: string;
+      /** GitHub's ID of the repository, when its row has one. */
+      githubRepoId?: number;
+    }
   | {
       allowed: false;
-      reason: "unknown_installation" | "inactive_tenant" | "repository_disabled";
+      reason:
+        | "unknown_installation"
+        | "inactive_tenant"
+        /** Turned off by a person. */
+        | "repository_disabled"
+        /** No row has its name or its ID. */
+        | "repository_not_listed";
       tenantId?: string;
       status?: TenantStatus;
     };
 
+/** The repository a delivery is about, as `resolveTenantForInstallation` looks it up. */
+export interface GatedRepository {
+  repo: string;
+  /** GitHub's ID, which a rename keeps. */
+  githubRepoId?: number;
+  /** When GitHub says the event happened. Without it, a rename isn't followed yet. */
+  eventAt?: Date;
+}
+
+/**
+ * The tenant's rows for a repository: those with its ID, and one with its name and no ID. With no
+ * row for the ID (or no ID), the row with its name. `current` has the delivery's name, `earlier`
+ * the names before, newest first.
+ */
+async function repositoryRows(
+  tx: Database,
+  tenantId: string,
+  { repo, githubRepoId }: GatedRepository,
+  lock = false,
+): Promise<{
+  current: TenantRepositoryRow | undefined;
+  earlier: TenantRepositoryRow[];
+  /** Another repository's row has the delivery's name. */
+  nameTaken: boolean;
+}> {
+  const named = eq(tenantRepositories.repo, normalizeRepo(repo));
+  const query = tx
+    .select()
+    .from(tenantRepositories)
+    .where(
+      and(
+        eq(tenantRepositories.tenantId, tenantId),
+        githubRepoId === undefined
+          ? named
+          : or(named, eq(tenantRepositories.githubRepoId, githubRepoId)),
+      ),
+    )
+    .orderBy(desc(tenantRepositories.updatedAt));
+  const rows = await (lock ? query.for("update") : query);
+  const withName = rows.find((row) => row.repo === normalizeRepo(repo));
+  const earlier = rows.filter((row) => row !== withName);
+  const nameTaken =
+    earlier.length > 0 &&
+    withName !== undefined &&
+    withName.githubRepoId !== null &&
+    withName.githubRepoId !== githubRepoId;
+  return { current: nameTaken ? undefined : withName, earlier, nameTaken };
+}
+
+/** A rename the gate followed. `carriedOver`: whether its pull requests' history moved with it. */
+export interface RepositoryRenamed {
+  tenantId: string;
+  from: string;
+  to: string;
+  carriedOver: boolean;
+}
+
+interface Followed {
+  enabled: boolean;
+  repo?: string;
+  githubRepoId?: number;
+  renamed?: RepositoryRenamed[];
+}
+
+/**
+ * Whether a repository is on, and the name it's stored under. The first event after a rename moves
+ * its row to the new name, on only if every row it had was. An event from before the row last
+ * changed doesn't move it back, nor does one that takes another repository's name: those are
+ * handled under the stored name. What's stored under the old name moves too (`carryOverRename`).
+ */
+async function followRename(
+  tx: Database,
+  tenantId: string,
+  repository: GatedRepository,
+): Promise<Followed | undefined> {
+  let rows = await repositoryRows(tx, tenantId, repository);
+  const { eventAt } = repository;
+  const movable = () =>
+    eventAt !== undefined &&
+    !rows.nameTaken &&
+    rows.earlier.length > 0 &&
+    rows.earlier.every((row) => row.updatedAt < eventAt);
+  // Another delivery may be moving it: read again once it has.
+  if (movable()) rows = await repositoryRows(tx, tenantId, repository, true);
+  const { current, earlier } = rows;
+  const [row] = current === undefined ? earlier : [current];
+  if (row === undefined) return undefined;
+  const enabled = [...(current === undefined ? [] : [current]), ...earlier].every(
+    (entry) => entry.enabled,
+  );
+  const id = row.githubRepoId === null ? {} : { githubRepoId: row.githubRepoId };
+  if (!movable()) return { enabled, ...id, ...(current === undefined ? { repo: row.repo } : {}) };
+  const repo = normalizeRepo(repository.repo);
+  const own = and(
+    eq(tenantRepositories.tenantId, tenantId),
+    eq(tenantRepositories.githubRepoId, repository.githubRepoId ?? 0),
+  );
+  await tx.delete(tenantRepositories).where(and(own, ne(tenantRepositories.repo, row.repo)));
+  await tx
+    .update(tenantRepositories)
+    .set({
+      repo,
+      enabled,
+      githubRepoId: repository.githubRepoId ?? null,
+      ...(eventAt === undefined ? {} : { updatedAt: eventAt }),
+    })
+    .where(and(eq(tenantRepositories.tenantId, tenantId), eq(tenantRepositories.repo, row.repo)));
+  const renamed: RepositoryRenamed[] = [];
+  for (const { repo: from } of earlier) {
+    const to = repository.repo.trim();
+    const carriedOver = await carryOverRename(tx, tenantId, from, to);
+    renamed.push({ tenantId, from, to, carriedOver });
+  }
+  return { enabled, ...id, renamed };
+}
+
 /**
  * Resolves a GitHub App installation ID to its tenant and checks active-tenant + repository
  * enablement gates (`NIC-1561`). When `repo` is provided and `tenant_repositories` has synced
- * rows for the tenant, `repo` must match (case-insensitively) an enabled row.
+ * rows for the tenant, `repo` must match (case-insensitively) an enabled row, by GitHub's ID when
+ * the repository was renamed (`followRename`). The ID counts only among the tenant's own rows.
  */
 export async function resolveTenantForInstallation<
   TQueryResult extends PgQueryResultHKT,
   TSchema extends Record<string, unknown>,
 >(
   db: PgDatabase<TQueryResult, TSchema>,
-  input: { githubInstallationId: number; repo?: string },
+  input: {
+    githubInstallationId: number;
+    /** Told of each rename it followed, once that's stored. */
+    onRenamed?: (renamed: RepositoryRenamed) => void;
+  } & Partial<GatedRepository>,
 ): Promise<TenantGateDecision> {
   const tenant = await findTenantByInstallationId(db, input.githubInstallationId);
   if (tenant === undefined) {
@@ -507,36 +663,37 @@ export async function resolveTenantForInstallation<
       status: tenant.status,
     };
   }
-  if (input.repo !== undefined) {
-    const normalizedRepo = normalizeRepo(input.repo);
-    const repoAllowed = await withTenant(db as unknown as Database, tenant.id, async (tx) => {
-      const [anyRepo] = await tx
-        .select({ repo: tenantRepositories.repo })
-        .from(tenantRepositories)
-        .where(eq(tenantRepositories.tenantId, tenant.id))
-        .limit(1);
-      if (anyRepo === undefined) return true;
-      const [matched] = await tx
-        .select({ repo: tenantRepositories.repo })
-        .from(tenantRepositories)
-        .where(
-          and(
-            eq(tenantRepositories.tenantId, tenant.id),
-            eq(tenantRepositories.repo, normalizedRepo),
-            eq(tenantRepositories.enabled, true),
-          ),
-        )
-        .limit(1);
-      return matched !== undefined;
-    });
-    if (!repoAllowed) {
+  const { repo } = input;
+  if (repo !== undefined) {
+    const found = await withTenant<Followed | undefined>(
+      db as unknown as Database,
+      tenant.id,
+      async (tx) => {
+        const [anyRepo] = await tx
+          .select({ repo: tenantRepositories.repo })
+          .from(tenantRepositories)
+          .where(eq(tenantRepositories.tenantId, tenant.id))
+          .limit(1);
+        if (anyRepo === undefined) return { enabled: true };
+        return followRename(tx, tenant.id, { ...input, repo });
+      },
+    );
+    for (const renamed of found?.renamed ?? []) input.onRenamed?.(renamed);
+    if (found?.enabled !== true) {
       return {
         allowed: false,
-        reason: "repository_disabled",
+        reason: found === undefined ? "repository_not_listed" : "repository_disabled",
         tenantId: tenant.id,
         status: tenant.status,
       };
     }
+    return {
+      allowed: true,
+      tenantId: tenant.id,
+      status: tenant.status,
+      ...(found.repo === undefined ? {} : { repo: found.repo }),
+      ...(found.githubRepoId === undefined ? {} : { githubRepoId: found.githubRepoId }),
+    };
   }
   return { allowed: true, tenantId: tenant.id, status: tenant.status };
 }

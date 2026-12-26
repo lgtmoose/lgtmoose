@@ -455,7 +455,7 @@ export async function reconcileMultiTenant(deps: {
   resolveTenant: (
     installationId: number,
   ) => Promise<Awaited<ReturnType<typeof resolveTenantForInstallation>>>;
-  repositories: (tenantId: string) => Promise<readonly { repo: string; enabled: boolean }[]>;
+  repositories: (tenantId: string) => Promise<Parameters<typeof tenantRepositories>[0]>;
   runTenant: (
     tenant: { tenantId: string; githubInstallationId: number; login: string },
     repositories: TenantRepositories,
@@ -618,8 +618,7 @@ async function handle(
           if (stored === undefined) return ig;
           return {
             ...ig,
-            repositories: async () =>
-              (await ig.repositories()).filter((repo) => stored.has(repo.toLowerCase())),
+            repositories: async () => (await ig.repositories()).filter(stored),
           };
         },
       };

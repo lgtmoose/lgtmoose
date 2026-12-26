@@ -89,7 +89,7 @@ describe("reconciler handler", () => {
     const TENANT_A = "11111111-1111-4111-8111-111111111111";
     const TENANT_B = "22222222-2222-4222-8222-222222222222";
     const logs: { message: string; fields?: Record<string, unknown> }[] = [];
-    const seen: { tenantId: string; stored?: string[]; turnedOff: string[] }[] = [];
+    const seen: { tenantId: string; stored?: boolean[]; turnedOff: string[] }[] = [];
 
     const total = await reconcileMultiTenant({
       installations: async () => [
@@ -110,13 +110,19 @@ describe("reconciler handler", () => {
         tenantId === TENANT_A
           ? []
           : [
-              { repo: "Tenant-B/Allowed", enabled: true },
-              { repo: "Tenant-B/Off", enabled: false },
+              { repo: "Tenant-B/Allowed", githubRepoId: null, enabled: true },
+              { repo: "Tenant-B/Off", githubRepoId: null, enabled: false },
             ],
       runTenant: async (tenant, { stored, turnedOff }) => {
         seen.push({
           tenantId: tenant.tenantId,
-          ...(stored === undefined ? {} : { stored: [...stored] }),
+          ...(stored === undefined
+            ? {}
+            : {
+                stored: ["tenant-b/allowed", "tenant-b/off", "tenant-b/new"].map((repo) =>
+                  stored({ repo }),
+                ),
+              }),
           turnedOff: [...turnedOff],
         });
         if (tenant.tenantId === TENANT_A) throw new Error("tenant-a transient failure");
@@ -151,7 +157,7 @@ describe("reconciler handler", () => {
       { tenantId: TENANT_A, turnedOff: [] },
       {
         tenantId: TENANT_B,
-        stored: ["tenant-b/allowed", "tenant-b/off"],
+        stored: [true, true, false],
         turnedOff: ["tenant-b/off"],
       },
     ]);

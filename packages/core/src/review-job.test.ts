@@ -935,3 +935,27 @@ describe("toCheckRerun (NIC-2114)", () => {
     });
   });
 });
+
+it("carries GitHub's repository ID, which a rename keeps (NIC-2501)", () => {
+  const renamed = { ...repository, id: 987 };
+  const sha = "a".repeat(40);
+  expect(
+    toReviewJob("pull_request", { ...prEvent("opened"), repository: renamed }, options),
+  ).toMatchObject({ githubRepoId: 987 });
+  expect(
+    toCommitStatus({ sha, state: "success", repository: renamed, installation }, options),
+  ).toMatchObject({ githubRepoId: 987 });
+  expect(
+    toCheckRerun(
+      "check_suite",
+      {
+        action: "rerequested",
+        check_suite: { id: 5, head_sha: sha },
+        repository: renamed,
+        installation,
+        sender: human,
+      },
+      options,
+    ),
+  ).toMatchObject({ githubRepoId: 987 });
+});
