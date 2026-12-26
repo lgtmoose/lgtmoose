@@ -242,7 +242,7 @@ What the earlier review read counts only while nothing that decides what is revi
 - the earlier review missed no file: something else left it incomplete, such as a lockfile change a person must check;
 - any of this can't be told, such as for a review from a version that didn't record it.
 
-The run checks again as it posts. If another review of the PR was posted since it started, or the PR's commit, base branch or diff changed, it posts as incomplete and doesn't approve. The next `review` then reads everything.
+The run checks again as it posts. If another review of the PR was posted since it started, or the PR's commit, base branch or diff changed, it posts as incomplete and doesn't approve. The next `review` then reads everything, or only what that newer review missed.
 
 On a large PR, such a run counts as the [full review](#a-large-prs-approval-waits-for-a-full-review) its approval waits for, as the review it finishes would have.
 

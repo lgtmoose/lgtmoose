@@ -375,6 +375,28 @@ describe("finishing an incomplete review (NIC-2568)", { timeout: 60_000 }, () =>
       expect(h.findings.rows).toMatchObject([{ status: "fixed" }]);
     });
 
+    it("reads everything in shadow mode too, where no finding was posted", async () => {
+      setHeadSha(await commit({ [A]: big("a"), [B]: big("b") }, "two files"));
+      const { h } = rechecking();
+      h.deps.shadow = true;
+      h.setup.commentIds = false;
+      await (await start(h, 1, JOB)).finish([], [old]);
+      // The fix is on another line: only the recheck can close the finding.
+      setHeadSha(await commit({ [A]: `${big("a")}// fixed\n`, [B]: big("y") }, "a fix"));
+      expect(await (await start(h, 2, FULL)).finish([B])).toMatchObject({ complete: false });
+      expect(await h.findings.trackedFindings("pr-1")).toMatchObject([
+        { status: "open", unpostedShadow: true },
+      ]);
+      const next = await start(h, 3, REST);
+      expect(next.read).toEqual([A, B, "src/total.ts"]);
+      expect(next.manifest.notices?.[0]).toContain("an earlier commit");
+      const { recheck } = next.manifest;
+      if (recheck === undefined) throw new Error("no recheck");
+      next.answer(recheck.index, gone(A));
+      expect(await next.finish()).toMatchObject({ event: "APPROVE", complete: true });
+      expect(h.findings.rows).toMatchObject([{ status: "fixed" }]);
+    });
+
     it.each([
       ["a nit", { severity: "nit" as const }],
       ["one someone declined", { status: "declined" as const }],
