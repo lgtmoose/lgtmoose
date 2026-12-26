@@ -290,9 +290,10 @@ function stillRunning(
 }
 
 /**
- * Stores what a finished batch left, tried again after 10 and then 20 seconds, so a short database
- * outage doesn't throw away work that's paid for (NIC-2528). `write` may have landed before it
- * failed, so it must be harmless to repeat: each writes the same bodies under the batch's own keys.
+ * Stores what a finished batch left, or gives its slot back, tried again after 10 and then 20
+ * seconds, so a short database outage doesn't throw away work that's paid for (NIC-2528). `write`
+ * may have landed before it failed, so it must be harmless to repeat: the stored ones write the
+ * same bodies under the batch's own keys.
  */
 function storing(
   deps: DockerBatchDeps,
@@ -760,16 +761,21 @@ export function dockerBatchRunner(deps: DockerBatchDeps): BatchRunner {
         failed = error;
       } finally {
         if (lease !== undefined) {
-          await releaseLease(
-            broker,
-            {
-              action: "release",
-              providerId: provider.id,
-              runId: batch.runId,
-              index: batch.index,
-              lease,
-            },
-            output,
+          const held = lease;
+          // Safe to repeat, also after a lost reply: a release looks at the slot afresh, and only
+          // deletes the lease this batch took (NIC-2544).
+          await storing(deps, "credential slot release", fields, () =>
+            releaseLease(
+              broker,
+              {
+                action: "release",
+                providerId: provider.id,
+                runId: batch.runId,
+                index: batch.index,
+                lease: held,
+              },
+              output,
+            ),
           ).catch((error: unknown) => {
             deps.log("credential lease not given back", {
               ...fields,

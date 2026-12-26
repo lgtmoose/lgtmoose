@@ -822,6 +822,7 @@ describe("when the database fails while a batch takes a slot (NIC-2502)", () => 
     stored?: boolean;
     message?: string;
     fault?: (call: string, key: string) => Fault;
+    slept?: () => void | Promise<void>;
   }) {
     const { person, limit = 2, auth = "api-key", stored = true, fault } = options;
     const store = Object.assign(memoryStore(), {
@@ -924,7 +925,10 @@ describe("when the database fails while a batch takes a slot (NIC-2502)", () => 
       memoryBytes: 1 << 30,
       cpus: 1,
       leaseWaitMs: 0,
-      sleep: async (ms) => void sleeps.push(ms),
+      sleep: async (ms) => {
+        sleeps.push(ms);
+        await options.slept?.();
+      },
       log: (event, fields = {}) => void logs.push({ message: event, fields }),
     });
     return {
@@ -944,10 +948,10 @@ describe("when the database fails while a batch takes a slot (NIC-2502)", () => 
           slot(n),
           JSON.stringify({ ...JSON.parse(heldLease()), executionArn, versionId: version(), auth }),
         ),
-      run: () =>
+      run: (index = 0) =>
         runner({
           runId: RUN,
-          index: 0,
+          index,
           executionArn: ARN,
           ...(person ? { person: { userId: USER, providers: ["p"] } } : {}),
         }),
@@ -1138,16 +1142,94 @@ describe("when the database fails while a batch takes a slot (NIC-2502)", () => 
     expect(t.sleeps).toEqual([]);
   });
 
-  it("doesn't change release: a failed one isn't tried as a slot call", async () => {
-    let started = false;
-    const t = await taking({
-      person: false,
-      fault: (call) =>
-        call === "deleteIfMatch" && !started ? ((started = true), "refused") : undefined,
+  describe("when giving a shared slot back fails (NIC-2544)", () => {
+    const released = (t: Awaited<ReturnType<typeof taking>>) =>
+      t.logs.filter((line) => line.message === "credential slot release failed");
+
+    it.each([
+      ["getTagged", "refused"],
+      ["deleteIfMatch", "refused"],
+      ["deleteIfMatch", "lost"],
+    ] as const)("tries it again when its %s is %s", async (failing, fault) => {
+      let failures = 0;
+      const t: Awaited<ReturnType<typeof taking>> = await taking({
+        person: false,
+        limit: 1,
+        auth: "chatgpt-login",
+        fault: (call, key) => {
+          const release = call === failing && key === t.slot(0) && t.during.length > 0;
+          return release && (failures += 1) <= 2 ? fault : undefined;
+        },
+      });
+      await t.run();
+      expect(leasesIn(t.store)).toEqual([]);
+      expect(t.fake.created).toHaveLength(1);
+      expect(t.sleeps).toEqual(fault === "lost" ? [10_000] : [10_000, 20_000]);
+      expect(released(t)).toHaveLength(t.sleeps.length);
     });
-    await t.run().catch(() => undefined);
-    expect(started).toBe(true);
-    expect(t.retries()).toEqual([]);
+
+    it("never gives back a slot another batch has taken by then", async () => {
+      let theirs: string | undefined;
+      const t: Awaited<ReturnType<typeof taking>> = await taking({
+        person: false,
+        limit: 1,
+        fault: (call, key) =>
+          call === "deleteIfMatch" && key === t.slot(0) && theirs === undefined
+            ? "lost"
+            : undefined,
+        slept: () => {
+          expect(leasesIn(t.store)).toEqual([]);
+          theirs = heldLease();
+          t.store.objects.set(t.slot(0), { body: Buffer.from(theirs), etag: "theirs" });
+        },
+      });
+      await t.run();
+      expect(t.sleeps).toEqual([10_000]);
+      expect(await t.store.getText(t.slot(0))).toBe(theirs);
+    });
+
+    it("gives up after 30 seconds, with the batch done and the failure logged", async () => {
+      const t = await taking({
+        person: false,
+        message: "Failed query: delete from artifacts\nparams: SEALED",
+        fault: (call) => (call === "deleteIfMatch" ? "refused" : undefined),
+      });
+      await t.run();
+      expect(t.sleeps).toEqual([10_000, 20_000]);
+      expect(t.logs.map((line) => line.message)).toContain("credential lease not given back");
+      expect(JSON.stringify(released(t))).not.toContain("SEALED");
+      expect(await t.store.getText(keys.batchAttempt(0, firstSharedPosition(1)))).toContain(
+        '"outcome":"reviewed"',
+      );
+    });
+
+    it("holds no other batch up meanwhile", async () => {
+      let resume = () => undefined as void;
+      let waiting = () => undefined as void;
+      const wait = new Promise<void>((resolve) => (resume = resolve));
+      const asleep = new Promise<void>((resolve) => (waiting = resolve));
+      let failed = false;
+      const t: Awaited<ReturnType<typeof taking>> = await taking({
+        person: false,
+        limit: 2,
+        fault: (call) =>
+          call === "deleteIfMatch" && !failed ? ((failed = true), "refused") : undefined,
+        slept: () => {
+          waiting();
+          return wait;
+        },
+      });
+      await t.store.putText(keys.batchInput(1), '{"input":true}');
+      const first = t.run();
+      await asleep;
+      // The next batch takes the other slot and gives it back.
+      await t.run(1);
+      expect(t.fake.created).toHaveLength(2);
+      expect(leasesIn(t.store)).toEqual([t.slot(0)]);
+      resume();
+      await first;
+      expect(leasesIn(t.store)).toEqual([]);
+    });
   });
 });
 

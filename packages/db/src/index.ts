@@ -18,7 +18,13 @@ export {
   DASHBOARD_VERIFY_PLAN_VIEW,
   ensureDashboardRole,
 } from "./dashboard-role.js";
-export { postgresRunners, runExclusive, type LockClient, type PostgresRunners } from "./runners.js";
+export {
+  postgresRunners,
+  retryExclusive,
+  runExclusive,
+  type LockClient,
+  type PostgresRunners,
+} from "./runners.js";
 export {
   DbCooldownStore,
   PERSON_USAGE_PROVIDER,

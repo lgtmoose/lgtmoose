@@ -15,6 +15,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import type * as ConversationLambda from "../conversation-lambda.js";
 import type * as Feedback from "../feedback.js";
 import type * as FindingAnswers from "../finding-answers.js";
+import type * as LearningsSync from "../learnings-sync.js";
 import type * as Reconcile from "../reconcile.js";
 import type * as ReconcileAws from "../reconcile-aws.js";
 import type * as Spend from "../spend.js";
@@ -36,6 +37,7 @@ const fakes = vi.hoisted(() => ({
   collectFeedback: vi.fn(),
   learnFromAnswers: vi.fn(),
   settleStaleSpend: vi.fn(),
+  syncLearnings: vi.fn(),
   retireUnusedLearnings: vi.fn(async () => 0),
   conversationBatch: vi.fn(async () => ({ batchItemFailures: [] })),
   runner: undefined as
@@ -129,6 +131,10 @@ vi.mock("../reconcile.js", async (actual) => {
 vi.mock("../conversation-lambda.js", async (actual) => ({
   ...(await actual<typeof ConversationLambda>()),
   conversationBatch: fakes.conversationBatch,
+}));
+vi.mock("../learnings-sync.js", async (actual) => ({
+  ...(await actual<typeof LearningsSync>()),
+  syncLearnings: fakes.syncLearnings,
 }));
 vi.mock("../feedback.js", async (actual) => ({
   ...(await actual<typeof Feedback>()),
@@ -326,6 +332,34 @@ const ALL = {
 };
 const NO_JOBS = { missedPush: false, comment: false, bootstraps: false };
 const SECRET = "not-a-valid-value";
+
+describe("a scheduled job that fails (NIC-2529)", () => {
+  it("is looked for every five minutes, but a job that runs each hour or sooner isn't", () => {
+    const retries = [...fakes.timers].filter(([name]) => name.endsWith(" retry"));
+    expect(retries.map(([name, [interval]]) => [name, interval])).toEqual([
+      ["credential health retry", 300_000],
+      ["learnings sync retry", 300_000],
+      ["retention sweep retry", 300_000],
+    ]);
+  });
+
+  it("runs the learnings sync again when some of it failed, until none does", async () => {
+    const run = (name: string) => watch(() => fakes.tasks.get(name)?.());
+    const pass = (minutes: number) =>
+      db.execute(
+        sql`update local_schedules set last_run_at = last_run_at - make_interval(mins => ${minutes})`,
+      );
+    fakes.syncLearnings.mockResolvedValueOnce({ errors: 2 }).mockResolvedValue({ errors: 0 });
+    expect((await run("learnings sync")).error).toBe("2 of its steps failed");
+    expect((await run("learnings sync retry")).error).toBeUndefined();
+    expect(fakes.syncLearnings).toHaveBeenCalledTimes(1);
+    await pass(5);
+    expect((await run("learnings sync retry")).error).toBeUndefined();
+    await pass(60);
+    await run("learnings sync retry");
+    expect(fakes.syncLearnings).toHaveBeenCalledTimes(2);
+  });
+});
 
 describe("the compose reconciler with an invalid stored override", () => {
   it("changes nothing when every override is valid", async () => {

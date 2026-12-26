@@ -69,20 +69,79 @@ export interface LockClient {
   release(destroy?: boolean | Error): void;
 }
 
+/** The row that says since when a job has failed, or was cut short: gone once it has worked. */
+const failingRow = (name: string) => `${name} (failing since)`;
+
 /**
  * Runs a scheduled job on one runner at a time (NIC-1056): behind `pg_try_advisory_lock`, held
  * on one connection while `task` runs, and only when the job hasn't run in the last `minGapMs`
  * (`local_schedules`), so several runners, each running the job on its own timer, run it about
  * once per interval between them. Returns whether it ran here. The lock is a session lock: if the
- * runner dies, Postgres drops it with the connection.
+ * runner dies, Postgres drops it with the connection. A job that fails is `retryExclusive`'s.
  */
-export async function runExclusive(
+export function runExclusive(
   pool: { connect(): Promise<LockClient> },
   name: string,
   minGapMs: number,
   task: () => Promise<unknown>,
 ): Promise<boolean> {
+  return exclusively(
+    pool,
+    name,
+    `insert into local_schedules as job (name, last_run_at) values ($1, now())
+     on conflict (name) do update set last_run_at = now()
+     where job.last_run_at <= now() - make_interval(secs => $3::float8)`,
+    [minGapMs / 1000],
+    task,
+  );
+}
+
+/**
+ * Runs a scheduled job again whose last run failed, or was cut short with its runner (NIC-2529),
+ * under the same lock. Called often; returns whether it ran here. The job is due `retryMs` after
+ * that run, then after twice as long each time, for one `intervalMs`: a job that always fails is
+ * back to its own turns after that. Also due is one that has missed its turn by `retryMs`, as when
+ * the database was away then.
+ */
+export function retryExclusive(
+  pool: { connect(): Promise<LockClient> },
+  name: string,
+  intervalMs: number,
+  retryMs: number,
+  task: () => Promise<unknown>,
+): Promise<boolean> {
+  return exclusively(
+    pool,
+    name,
+    `update local_schedules job set last_run_at = now()
+     where job.name = $1 and (
+       job.last_run_at <= now() - make_interval(secs => $3::float8 + $4::float8)
+       or exists (
+         select 1 from local_schedules failing
+         where failing.name = $2
+           and failing.last_run_at > now() - make_interval(secs => $3::float8)
+           and job.last_run_at <= now() - greatest(
+             make_interval(secs => $4::float8), job.last_run_at - failing.last_run_at)
+       )
+     )`,
+    [intervalMs / 1000, retryMs / 1000],
+    task,
+  );
+}
+
+/**
+ * Runs `task` under the job's lock when `take`, which records the run, says it's due. `take`'s
+ * parameters are the job's row, its failing row and `values`.
+ */
+async function exclusively(
+  pool: { connect(): Promise<LockClient> },
+  name: string,
+  take: string,
+  values: number[],
+  task: () => Promise<unknown>,
+): Promise<boolean> {
   const key = `lgtmoose:schedule:${name}`;
+  const failing = failingRow(name);
   const client = await pool.connect();
   let broken = false;
   try {
@@ -92,15 +151,19 @@ export async function runExclusive(
     );
     if (lock.rows[0]?.locked !== true) return false;
     try {
+      // Failing until it has worked, so a runner killed in the middle leaves it so.
       const due = await client.query(
-        `insert into local_schedules (name, last_run_at) values ($1, now())
-         on conflict (name) do update set last_run_at = now()
-         where local_schedules.last_run_at <= now() - make_interval(secs => $2::float8)
-         returning name`,
-        [name, minGapMs / 1000],
+        `with due as (${take} returning job.last_run_at),
+           failing as (
+             insert into local_schedules (name, last_run_at) select $2, last_run_at from due
+             on conflict (name) do nothing
+           )
+         select 1 from due`,
+        [name, failing, ...values],
       );
       if (due.rows.length === 0) return false;
       await task();
+      await client.query("delete from local_schedules where name = $1", [failing]);
       return true;
     } finally {
       try {
