@@ -1195,8 +1195,8 @@ describe("the reconciler after a stop (NIC-2521)", () => {
     await t.runner.idle();
     expect(await t.executions.status(arn)).toBe("FAILED");
 
-    const github = {
-      repositories: async () => ["acme/shop"],
+    const github: InstallationGitHub = {
+      repositories: async () => [{ repo: "acme/shop" }],
       openPulls: async () => [
         {
           number: t.prNumber,
@@ -1214,8 +1214,8 @@ describe("the reconciler after a stop (NIC-2521)", () => {
       statusLabels: async () => [],
       newestHumanComment: async () => undefined,
       syncLabel: async () => ({ ok: true }),
-    } as unknown as InstallationGitHub;
-    const { missedHeads } = await reconcile({
+    };
+    const { openPullRequests, missedHeads } = await reconcile({
       github: {
         installations: async () => [{ id: 1, account: "acme" }],
         forInstallation: async () => github,
@@ -1236,6 +1236,7 @@ describe("the reconciler after a stop (NIC-2521)", () => {
       .innerJoin(pullRequests, eq(pullRequests.id, reviewRuns.pullRequestId))
       .where(eq(pullRequests.number, t.prNumber));
     return {
+      openPullRequests,
       missedHeads,
       runs: runs.filter((run) => run.headSha === headSha).map((r) => r.status),
     };
@@ -1245,6 +1246,7 @@ describe("the reconciler after a stop (NIC-2521)", () => {
     "queues a review stopped in its wait, before it had a run (a known pull request: %s)",
     async (known) => {
       expect(await stopThenReconcile({ known, during: "debounce" })).toEqual({
+        openPullRequests: 1,
         missedHeads: 1,
         runs: ["succeeded"],
       });
@@ -1256,6 +1258,7 @@ describe("the reconciler after a stop (NIC-2521)", () => {
     "queues none for one whose batches had started (a known pull request: %s)",
     async (known) => {
       expect(await stopThenReconcile({ known, during: "batch" })).toEqual({
+        openPullRequests: 1,
         missedHeads: 0,
         runs: ["failed"],
       });
