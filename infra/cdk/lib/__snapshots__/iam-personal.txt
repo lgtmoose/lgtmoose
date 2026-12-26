@@ -736,7 +736,7 @@ Lgtmoose-Workflow/ConversationFunctionServiceRoleBBAB46E1 {"Action":["secretsman
 Lgtmoose-Workflow/ConversationFunctionServiceRoleBBAB46E1 {"Action":["sqs:ChangeMessageVisibility","sqs:DeleteMessage","sqs:GetQueueAttributes","sqs:GetQueueUrl","sqs:ReceiveMessage"],"Effect":"Allow","Resource":"⟪GetAtt:ConversationQueue15491B6D.Arn⟫"}
 Lgtmoose-Workflow/ConversationFunctionServiceRoleBBAB46E1 {"Action":["sqs:GetQueueAttributes","sqs:GetQueueUrl","sqs:SendMessage"],"Effect":"Allow","Resource":"⟪GetAtt:Lgtmoose-Api/JobQueueEE3AD499.Arn⟫"}
 Lgtmoose-Workflow/ConversationFunctionServiceRoleDefaultPolicy3BD1781D Roles ["⟪Ref:ConversationFunctionServiceRoleBBAB46E1⟫"]
-Lgtmoose-Workflow/ConversationFunctionSqsEventSourceLgtmooseWorkflowConversationQueue3F85A7A728BC29DD BatchSize 5
+Lgtmoose-Workflow/ConversationFunctionSqsEventSourceLgtmooseWorkflowConversationQueue3F85A7A728BC29DD BatchSize 1
 Lgtmoose-Workflow/ConversationFunctionSqsEventSourceLgtmooseWorkflowConversationQueue3F85A7A728BC29DD EventSourceArn "⟪GetAtt:ConversationQueue15491B6D.Arn⟫"
 Lgtmoose-Workflow/ConversationFunctionSqsEventSourceLgtmooseWorkflowConversationQueue3F85A7A728BC29DD FunctionName "⟪Ref:ConversationFunction7337ABEA⟫"
 Lgtmoose-Workflow/ConversationFunctionSqsEventSourceLgtmooseWorkflowConversationQueue3F85A7A728BC29DD FunctionResponseTypes ["ReportBatchItemFailures"]
