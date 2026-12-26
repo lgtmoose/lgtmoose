@@ -44,8 +44,8 @@ import {
 export const FINDINGS_HELP = `Usage:
   ${CLI} findings <owner/repo>#<number> [--format md|json|text]
       [--gate [--wait [--head <sha>] [--timeout <minutes>]]]
-  ${CLI} findings ack <id> fixed
-  ${CLI} findings ack <id> declined --reason "<why>"
+  ${CLI} findings ack <id> fixed [--org <login>]
+  ${CLI} findings ack <id> declined --reason "<why>" [--org <login>]
 
 A pull request's open findings, and answers to them, through the deployment's dashboard API.
 This works in shadow mode too, where findings aren't on GitHub. Nothing is posted to GitHub.
@@ -92,6 +92,9 @@ Options:
                  PR's head
   --timeout <m>  With --wait: how many minutes at most, from 1 to ${MAX_WAIT_MINUTES} (default: ${DEFAULT_WAIT_MINUTES})
   --reason <r>   declined: why it isn't a problem (required)
+  --org <login>  ack: the GitHub organization whose finding it is. Needed on LGTMoose Cloud, where
+                 each has its own; refused on a deployment that keeps them together. A listing
+                 doesn't take it: the repository says whose it is.
   --url <url>    The dashboard's URL. Default: LGTMOOSE_DASHBOARD_URL, or the deployed
                  ${STACK_NAMES.dashboard} stack's output (docker compose: http://localhost:<port>)
   -h, --help
@@ -638,11 +641,14 @@ async function ack(
   args: readonly string[],
   reason: string | undefined,
   url: string | undefined,
+  org: string | undefined,
 ): Promise<CommandResult> {
   const [rawId, outcome, ...extra] = args;
   const id = rawId?.toLowerCase();
   if (id === undefined || !FINDING_ID.test(id) || extra.length > 0) {
-    throw new UsageError(`Usage: ${CLI} findings ack <id> fixed|declined [--reason "<why>"]`);
+    throw new UsageError(
+      `Usage: ${CLI} findings ack <id> fixed|declined [--reason "<why>"] [--org <login>]`,
+    );
   }
   if (outcome !== "fixed" && outcome !== "declined") {
     throw new UsageError("Answer with fixed or declined.");
@@ -654,7 +660,8 @@ async function ack(
     throw new UsageError("--reason goes with declined only.");
   }
   const base = await dashboardUrl(deps, url);
-  await call(deps, base, `/api/findings/${id}/ack`, {
+  const query = org === undefined ? "" : `?org=${encodeURIComponent(org)}`;
+  await call(deps, base, `/api/findings/${id}/ack${query}`, {
     method: "POST",
     body: outcome === "fixed" ? { outcome } : { outcome, reason: reason?.trim() },
   });
@@ -681,6 +688,7 @@ export async function runFindings(
       options: {
         format: { type: "string" },
         reason: { type: "string" },
+        org: { type: "string" },
         url: { type: "string" },
         gate: { type: "boolean" },
         wait: { type: "boolean" },
@@ -704,10 +712,13 @@ export async function runFindings(
       if (values.wait === true || values.timeout !== undefined || values.head !== undefined) {
         throw new UsageError("--wait, --timeout and --head go with a listing only.");
       }
-      return await ack(await getDeps(), rest, values.reason, values.url);
+      return await ack(await getDeps(), rest, values.reason, values.url, values.org);
     }
     if (rest.length > 0) throw new UsageError(`Unexpected: ${rest.join(" ")}`);
     if (values.reason !== undefined) throw new UsageError("--reason goes with ack only.");
+    if (values.org !== undefined) {
+      throw new UsageError("--org goes with ack only: a listing's repository says whose it is.");
+    }
     const format = values.format ?? "md";
     if (format !== "md" && format !== "json" && format !== "text") {
       throw new UsageError("--format is md, json or text.");

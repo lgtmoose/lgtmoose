@@ -164,10 +164,7 @@ function filterTicketOverridesWhenInactive(
 }
 
 /** The person's highest role in the allowed orgs. */
-export async function roleOf(
-  deps: DashboardDeps,
-  asker: Asker,
-): Promise<"admin" | "member" | "none"> {
+async function roleOf(deps: DashboardDeps, asker: Asker): Promise<"admin" | "member" | "none"> {
   let best: "admin" | "member" | "none" = "none";
   for (const org of deps.allowedOrgs) {
     const role = await asker.orgRole(org);

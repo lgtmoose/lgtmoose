@@ -748,6 +748,28 @@ describe("lgtmoose findings ack", () => {
     expect(missing.stderr).toContain("needs --reason");
   });
 
+  it("names the organization with --org (NIC-2498)", async () => {
+    for (const [answer, org, sent] of [
+      [["fixed"], "acme", "acme"],
+      [["declined", "--reason", "Kept upstream."], "acme", "acme"],
+      // Sent as given: the dashboard refuses one that isn't a login, rather than it being dropped.
+      [["fixed"], "", ""],
+      [["fixed"], "a&b/c", "a%26b%2Fc"],
+    ] as const) {
+      const { deps: d, calls } = deps({ reply: { body: { id: ID, outcome: answer[0] } } });
+      const argv = ["findings", "ack", ID, ...answer, `--org=${org}`];
+      expect((await run(argv, { findingsDeps: async () => d })).exitCode).toBe(0);
+      expect(calls[0]?.url).toBe(`${DASHBOARD}/api/findings/${ID}/ack?org=${sent}`);
+    }
+    const { deps: d, calls } = deps();
+    const listing = await run(["findings", "acme/app#1", "--org", "acme"], {
+      findingsDeps: async () => d,
+    });
+    expect(listing.exitCode).toBe(1);
+    expect(listing.stderr).toContain("--org goes with ack only");
+    expect(calls).toEqual([]);
+  });
+
   it("refuses what it can't send", async () => {
     const d = async () => deps().deps;
     expect((await run(["findings", "ack", "f1", "fixed"], { findingsDeps: d })).stderr).toContain(
@@ -768,5 +790,6 @@ describe("lgtmoose findings ack", () => {
     const help = await run(["findings", "--help"]);
     expect(help.exitCode).toBe(0);
     expect(help.stdout).toContain("ack <id> fixed");
+    expect(help.stdout).toContain("--org <login>");
   });
 });
