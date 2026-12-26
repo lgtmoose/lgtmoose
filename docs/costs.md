@@ -185,7 +185,7 @@ Batches that don't fit aren't dispatched. The run posts an incomplete review:
 - the check run is titled **Spend cap reached**. Like any incomplete review it asks a person to look (`action_required`, or neutral with `gate.check_run: optional`), so a required check doesn't pass on a review that didn't run;
 - the summary says which cap was reached (its amount too, but for the deployment's own on a deployment with tenants), how many batches didn't run, and when it resets;
 - the status label is the pending one, and nothing is approved;
-- the files that weren't reviewed are reviewed by the next run, and the head doesn't count as reviewed.
+- the files that weren't reviewed are reviewed by the next run, and the head doesn't count as reviewed. On a large PR, `@lgtmoose review` can [finish](commands.md#finishing-an-incomplete-review) a first or full review a cap stopped.
 
 A run that would run nothing at all, on a head whose last posted run was already stopped by the same cap, posts nothing: the PR already says why. A run for replies or an `explain` that a cap stops entirely also posts nothing, so the PR's review isn't replaced; the replies wait for the next run. The reconciler asks for one once a day (UTC) while the PR's newest run was turned away for a cap, leaving out runs that only decided again. While the cap stays full, each one ends without a model call. On a commit that's already reviewed, with the same diff, a reply is judged and the decision made again when a judge batch still fits, without reviewing code.
 

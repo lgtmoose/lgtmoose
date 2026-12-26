@@ -472,6 +472,11 @@ export interface FinishOptions {
    * approving (`DecisionContext.fullReviewRequired`), and the summary says to ask for one.
    */
   fullReviewRequired?: boolean;
+  /**
+   * With `fullReviewRequired`: this commit had a full review already, whatever became of it, so
+   * none is queued by itself (NIC-2581). The summary and the review body say so.
+   */
+  fullReviewTried?: boolean;
   /** The PR is a draft now, as GitHub says at the decision (`DecisionContext.draft`). */
   draft?: boolean;
   /**
@@ -1012,6 +1017,8 @@ function heldOf(
   outdated: ReadonlySet<Finding>,
   /** What of `gate.human_approval` the PR matched (NIC-1983). */
   humanApproval: HumanApprovalMatch | undefined,
+  /** `FinishOptions.fullReviewTried`. */
+  fullReviewTried: boolean,
 ): { held?: string } {
   if (decision.outcome === "skipped") return {};
   let held: string | undefined;
@@ -1023,9 +1030,10 @@ function heldOf(
         .filter((finding) => finding.severity !== "nit" && isMoneyOrSecurity(finding.rule_category))
         .map((finding) => (outdated.has(finding) ? { ...finding, outdated: true } : finding)),
     );
-    const parts = [renderHeld(decision.holds, slug, humanApproval), guarded].filter(
-      (part): part is string => part !== undefined,
-    );
+    const parts = [
+      renderHeld(decision.holds, slug, humanApproval, fullReviewTried),
+      guarded,
+    ].filter((part): part is string => part !== undefined);
     held = parts.length === 0 ? undefined : parts.join(" ");
   } else if (decision.event === "APPROVE") held = renderFailedChecks(failedCheckNames(ci ?? []));
   return held === undefined ? {} : { held };
@@ -3177,7 +3185,12 @@ export async function finishReview(
     ...(notReviewed.length > 0 && options.spendCap === undefined && decision.outcome !== "skipped"
       ? { reviewAgain: waitingBatches > 0 ? { author: waitsUntil } : {} }
       : {}),
-    ...(decision.holds.includes("full_review_required") ? { awaitsFullReview: true } : {}),
+    ...(decision.holds.includes("full_review_required")
+      ? {
+          awaitsFullReview: true,
+          ...(options.fullReviewTried === true ? { fullReviewTried: true } : {}),
+        }
+      : {}),
     ...(humanApproval !== undefined && decision.holds.includes("human_approval_required")
       ? { humanApproval }
       : {}),
@@ -3200,6 +3213,7 @@ export async function finishReview(
     ownOpen,
     new Set(outdatedHeld),
     humanApproval,
+    options.fullReviewTried === true,
   );
   // The review body gives the reason itself when no open finding is what blocks or holds
   // approval (NIC-2089). Not in `held`: post compares that to decide whether to post a review.

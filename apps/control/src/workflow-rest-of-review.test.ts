@@ -31,6 +31,7 @@ import { exec, rechecking } from "./testing/workflow-recheck.js";
 
 useRepository();
 
+/** At least `review.full_before_approval_lines` (400). */
 const LARGE = 500;
 const A = "src/a.ts";
 const B = "src/b.ts";
@@ -40,6 +41,7 @@ const big = (name: string) =>
   Array.from({ length: 1600 }, (_, i) => `export const ${name}${i} = ${i};\n`).join("");
 const FULL = { ...JOB, requested: "full_review" as const, actor: "dev" };
 const REST = { ...FULL, restOnly: true as const };
+const REVIEW = { ...JOB, requested: "review" as const, actor: "dev" };
 
 type Harness = ReturnType<typeof harness>;
 
@@ -91,6 +93,12 @@ async function incomplete(missed: string[], setup: Setup = {}, found: Finding[] 
 }
 
 const ALL = [A, B, C, "src/total.ts"];
+
+const moveBase = async (files: Record<string, string>) => {
+  await git(work, "checkout", "--quiet", "main");
+  setBaseSha(await commit(files, "on the base"));
+  await git(work, "checkout", "--quiet", "feature");
+};
 
 describe("finishing an incomplete review (NIC-2568)", { timeout: 60_000 }, () => {
   it("reads only the files the last review of the commit missed, then approves", async () => {
@@ -184,11 +192,6 @@ describe("finishing an incomplete review (NIC-2568)", { timeout: 60_000 }, () =>
   describe("reads everything", () => {
     type Change = (h: Harness, first: Run) => unknown;
     const kept = (first: Run) => first.result?.kept as unknown as Record<string, unknown>;
-    const moveBase = async (files: Record<string, string>) => {
-      await git(work, "checkout", "--quiet", "main");
-      setBaseSha(await commit(files, "on the base"));
-      await git(work, "checkout", "--quiet", "feature");
-    };
     const cases: [string, Change, string][] = [
       ["no store to ask", (h) => delete h.runs.newestReview, "no earlier review"],
       ["a store that can't list files", (h) => delete h.runs.filesOf, "read no file"],
@@ -296,7 +299,7 @@ describe("finishing an incomplete review (NIC-2568)", { timeout: 60_000 }, () =>
       expect(await h.runs.fullReviewsAt?.("pr-1", headSha)).toHaveLength(1);
     });
 
-    it("when a spend cap cut the first review short", async () => {
+    it("when a spend cap cut a small PR's first review short", async () => {
       const { h, first } = await incomplete([B]);
       stored(h, first.runId).capped = true;
       const next = await start(h, 2, REST);
@@ -475,7 +478,7 @@ describe("finishing an incomplete review (NIC-2568)", { timeout: 60_000 }, () =>
         h.deps,
         repo,
         { runId: "r" },
-        { review: earlier, root: first.runId, files: [] },
+        { review: earlier, root: first.runId, files: [], largeOnly: false },
         planned,
       );
     expect(await differs(review)).toBeUndefined();
@@ -611,4 +614,223 @@ describe("finishing an incomplete review (NIC-2568)", { timeout: 60_000 }, () =>
     expect(rest.manifest.spendCap?.batches).toHaveLength(2);
     expect(await rest.finish()).toMatchObject({ event: "COMMENT", complete: false });
   });
+});
+
+describe("finishing a review a spend cap stopped (NIC-2581)", { timeout: 60_000 }, () => {
+  /** One run, with room for `room` batches under the monthly cap, each a file here. */
+  async function capped(h: Harness, n: number, job: Parameters<typeof prepare>[1], room: number) {
+    const spend = memorySpend({ monthUsd: 100 - room });
+    h.deps.spend = { store: spend.store, budgets: budgetsSchema.parse({ monthlyUsd: 100 }) };
+    const run = await start(h, n, job);
+    delete h.deps.spend;
+    stored(h, run.runId).capped = spend.capped.has(run.runId);
+    return run;
+  }
+  /** A PR of four files, whose first review a cap stopped after `src/a.ts`. */
+  async function cappedFirst(changedLines: number | undefined = LARGE, room = 1) {
+    setHeadSha(await commit({ [A]: big("a"), [B]: big("b"), [C]: big("c") }, "three files"));
+    const h = harness({ changedLines });
+    const first = await capped(h, 1, JOB, room);
+    expect(await first.finish()).toMatchObject({ event: "COMMENT", complete: false });
+    expect(stored(h, first.runId).capped).toBe(true);
+    expect(stored(h, first.runId).files.map((file) => file.path)).toEqual(room < 1 ? [] : [A]);
+    return { h, first };
+  }
+  /** `review` picked the capped one up as it did before: its files count, but not as a full one. */
+  async function pickedUp(h: Harness, n: number, read: string[]) {
+    const next = await start(h, n, REVIEW);
+    expect(next.read).toEqual(read);
+    expect(next.manifest.restOf).toBeUndefined();
+    expect(next.manifest.notices).toBeUndefined();
+    return next;
+  }
+  const held = async (h: Harness, run: Awaited<ReturnType<typeof start>>) => {
+    expect(await run.finish()).toMatchObject({ event: "COMMENT", complete: true });
+    expect(stored(h, run.runId).result?.decision?.holds).toEqual(["full_review_required"]);
+    expect(await h.runs.fullReviewsAt?.("pr-1", headSha)).toEqual([]);
+    // This commit had its full review: none starts by itself, and both places say so.
+    const review = JSON.stringify(shadowRecords(h.objects, "review").at(-1)?.body);
+    for (const text of [summary(h), review]) {
+      expect(text).toContain("so LGTMoose starts no other: if it isn't still running");
+      expect(text).toMatch(/full review`?, which reads every file again\./);
+      expect(text).not.toContain("queues one automatically");
+    }
+  };
+
+  it("reads what a large PR's first review didn't, then approves", async () => {
+    const { h, first } = await cappedFirst();
+    const rest = await start(h, 2, REVIEW);
+    expect(rest.read).toEqual([B, C, "src/total.ts"]);
+    expect(rest.manifest).toMatchObject({
+      restOf: { runId: first.runId, root: first.runId },
+      review: { kind: "incremental" },
+    });
+    expect(rest.manifest.notices).toBeUndefined();
+    expect(await rest.finish()).toMatchObject({ event: "APPROVE", complete: true });
+    expect(await h.runs.fullReviewsAt?.("pr-1", headSha)).toMatchObject([{ runId: rest.runId }]);
+  });
+
+  it("finishes a capped full review of a later commit", async () => {
+    setHeadSha(await commit({ [A]: big("a"), [B]: big("b"), [C]: big("c") }, "three files"));
+    const h = harness({ changedLines: LARGE });
+    await (await start(h, 1, JOB)).finish();
+    setHeadSha(await commit({ [B]: big("y") }, "a push"));
+    const full = await capped(h, 2, FULL, 1);
+    expect(await full.finish()).toMatchObject({ complete: false });
+    // What the first review read of the earlier commit doesn't count, though it's unchanged.
+    const rest = await start(h, 3, REVIEW);
+    expect(rest.read).toEqual([B, C, "src/total.ts"]);
+    expect(rest.manifest.restOf).toEqual({ runId: full.runId, root: full.runId });
+    // It's still known, to leave out new nits on it.
+    expect(rest.manifest.review.readBefore?.map((file) => file.path)).toContain(C);
+    expect(await rest.finish()).toMatchObject({ event: "APPROVE", complete: true });
+  });
+
+  it("is stopped by a cap too, then finished", async () => {
+    const { h, first } = await cappedFirst();
+    const second = await capped(h, 2, REVIEW, 1);
+    expect(second.manifest.spendCap?.batches).toHaveLength(2);
+    expect(await second.finish()).toMatchObject({ event: "COMMENT", complete: false });
+    expect(await h.runs.fullReviewsAt?.("pr-1", headSha)).toEqual([]);
+    const third = await start(h, 3, REVIEW);
+    expect(third.read).toEqual([C, "src/total.ts"]);
+    expect(third.manifest.restOf).toEqual({ runId: second.runId, root: first.runId });
+    expect(await third.finish()).toMatchObject({ event: "APPROVE", complete: true });
+  });
+
+  it("is finished after a batch of the rest failed, and by a `review` of what failed", async () => {
+    const { h, first } = await cappedFirst();
+    // A file whose batch ran and gave nothing isn't read either.
+    const second = await start(h, 2, REVIEW);
+    expect(await second.finish([C])).toMatchObject({ complete: false });
+    const third = await start(h, 3, REST);
+    expect(third.read).toEqual([C]);
+    expect(third.manifest.restOf).toEqual({ runId: second.runId, root: first.runId });
+    expect(await third.finish()).toMatchObject({ event: "APPROVE", complete: true });
+  });
+
+  it("doesn't count a file whose batch ran and failed in the capped review", async () => {
+    setHeadSha(await commit({ [A]: big("a"), [B]: big("b"), [C]: big("c") }, "three files"));
+    const h = harness({ changedLines: LARGE });
+    const first = await capped(h, 1, JOB, 2);
+    expect(await first.finish([B])).toMatchObject({ complete: false });
+    const rest = await start(h, 2, REVIEW);
+    expect(rest.manifest.restOf).toBeDefined();
+    expect(rest.read).toEqual([B, C, "src/total.ts"]);
+  });
+
+  it("finishes it when only the missed files were asked for too", async () => {
+    const { h, first } = await cappedFirst();
+    const rest = await start(h, 2, REST);
+    expect(rest.read).toEqual([B, C, "src/total.ts"]);
+    expect(rest.manifest.restOf).toEqual({ runId: first.runId, root: first.runId });
+  });
+
+  it("reads everything when no batch of it ran", async () => {
+    const { h } = await cappedFirst(LARGE, 0.5);
+    const next = await pickedUp(h, 2, ALL);
+    expect(await next.finish()).toMatchObject({ event: "APPROVE", complete: true });
+  });
+
+  it("is held after a full review of a later commit that ran no batch", async () => {
+    setHeadSha(await commit({ [A]: big("a"), [B]: big("b"), [C]: big("c") }, "three files"));
+    const h = harness({ changedLines: LARGE });
+    await (await start(h, 1, JOB)).finish();
+    setHeadSha(await commit({ [B]: big("y") }, "a push"));
+    await (await capped(h, 2, FULL, 0.5)).finish();
+    await held(h, await pickedUp(h, 3, [B]));
+  });
+
+  it.each([
+    ["a small PR", 399],
+    ["a PR of unknown size", undefined],
+  ])("picks up %s as before", async (_, changedLines) => {
+    const { h } = await cappedFirst(changedLines ?? LARGE);
+    if (changedLines === undefined) {
+      const { reader } = await h.deps.github(JOB.installationId);
+      const github = h.deps.github.bind(h.deps);
+      h.deps.github = async (id) => ({
+        ...(await github(id)),
+        reader: {
+          ...reader,
+          pull: async (target) => {
+            const pull = await reader.pull(target);
+            delete pull.changedLines;
+            return pull;
+          },
+        },
+      });
+    }
+    const next = await pickedUp(h, 2, [B, C, "src/total.ts"]);
+    expect(await next.finish()).toMatchObject({ event: "APPROVE", complete: true });
+  });
+
+  it("picks up a small PR's capped run that was finishing a review as before", async () => {
+    const { h } = await incomplete([B, C]);
+    const second = await capped(h, 2, REST, 1);
+    expect(second.manifest.restOf).toBeDefined();
+    expect(await second.finish()).toMatchObject({ complete: false });
+    await pickedUp(h, 3, [C]);
+  });
+
+  const kept = (run: Run) => run.result?.kept as unknown as Record<string, unknown>;
+  const changes: [string, (h: Harness, first: Run) => unknown][] = [
+    [
+      "the config changed",
+      () => moveBase({ ".lgtmoose.yaml": `${WALKTHROUGH_OFF}gate:\n  nit_cap: 1\n` }),
+    ],
+    ["a rule file changed", () => moveBase({ "AGENTS.md": "Check every price.\n" })],
+    ["the base branch is another one", (_, first) => (kept(first).baseRef = "next")],
+    ["the merge base is another one", (_, first) => (kept(first).mergeBase = headSha)],
+    ["shadow mode was turned on or off", (_, first) => (first.shadow = true)],
+    ["no spend cap stopped it", (_, first) => (first.capped = false)],
+    ["it wasn't a first or full review", (_, first) => (first.kind = "incremental")],
+  ];
+  it.each(changes)("picks it up as before, and holds approval, when %s", async (_, change) => {
+    const { h, first } = await cappedFirst();
+    await change(h, stored(h, first.runId));
+    const next = await pickedUp(h, 2, [B, C, "src/total.ts"]);
+    expect(await next.finish()).toMatchObject({ event: "COMMENT", complete: true });
+    expect(await h.runs.fullReviewsAt?.("pr-1", headSha)).toEqual([]);
+    expect(stored(h, next.runId).result?.decision?.holds).toEqual(["full_review_required"]);
+  });
+
+  it("holds approval, and says no full review starts by itself, when it can't finish it", async () => {
+    const { h, first } = await cappedFirst();
+    kept(stored(h, first.runId)).mergeBase = headSha;
+    await held(h, await pickedUp(h, 2, [B, C, "src/total.ts"]));
+  });
+
+  it("picks it up as before while a finding of an earlier commit is open", async () => {
+    const old = finding({
+      path: A,
+      title: "Wrong a",
+      body: "The value of a2 is off.",
+      evidence: "export const a2 = 2;",
+    });
+    setHeadSha(await commit({ [A]: big("a"), [B]: big("b") }, "two files"));
+    const { h } = rechecking({ changedLines: LARGE });
+    await (await start(h, 1, JOB)).finish([], [old]);
+    setHeadSha(await commit({ [B]: big("y") }, "a push"));
+    const full = await capped(h, 2, FULL, 2);
+    expect(await full.finish()).toMatchObject({ complete: false });
+    expect(h.findings.rows).toMatchObject([{ status: "open" }]);
+    expect(stored(h, full.runId).files.length).toBeGreaterThan(0);
+    const next = await start(h, 3, REVIEW);
+    expect(next.manifest.restOf).toBeUndefined();
+    expect(await next.finish()).toMatchObject({ event: "REQUEST_CHANGES" });
+  });
+
+  it.each(["failed", "superseded"] as const)(
+    "says no full review starts by itself after one that %s",
+    async (status) => {
+      setHeadSha(await commit({ [A]: big("a"), [B]: big("b") }, "two files"));
+      const h = harness({ changedLines: LARGE });
+      await (await start(h, 1, JOB)).finish();
+      setHeadSha(await commit({ [B]: big("y") }, "a push"));
+      const full = await start(h, 2, FULL);
+      stored(h, full.runId).status = status;
+      await held(h, await pickedUp(h, 3, [B]));
+    },
+  );
 });

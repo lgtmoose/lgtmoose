@@ -374,6 +374,15 @@ describe("renderSummary", () => {
     expect(bare).toContain(
       `\n${wait} LGTMoose queues one automatically unless reviews are paused; if none starts, ask for a full review.\n`,
     );
+    // This commit had its full review already: none is promised (NIC-2581).
+    const tried = input({
+      awaitsFullReview: true,
+      fullReviewTried: true,
+      commandHandle: "moose-bot",
+    });
+    expect(renderSummary(tried)).toContain(
+      `\n${wait} This commit already had one queued or started, so LGTMoose starts no other: if it isn't still running or waiting for CI, comment \`@moose-bot full review\`, which reads every file again.\n`,
+    );
     expect(renderSummary(input())).not.toContain("Approval waits");
   });
 
@@ -1442,6 +1451,9 @@ describe("renderHeld (NIC-1715)", () => {
     );
     expect(renderHeld(["full_review_required"], "not a slug")).toContain(
       "if none starts, ask for a full review.",
+    );
+    expect(renderHeld(["full_review_required"], "lgtmoose", undefined, true)).toBe(
+      "Approval is held: a large PR is approved only after a full review of its head. This commit already had one queued or started, so LGTMoose starts no other: if it isn't still running or waiting for CI, comment `@lgtmoose full review`, which reads every file again.",
     );
   });
 

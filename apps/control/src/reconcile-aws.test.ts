@@ -13,7 +13,7 @@ import {
 } from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
 import { GitHubClient } from "@lgtmoose/poster";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -436,6 +436,18 @@ describe("drizzleReconcileStore.heldForFullReview", () => {
     | "human_approval_required"
   )[];
 
+  /** `fullReviewTried` of each PR at a head. */
+  const tried = (...heads: [number, string][]) =>
+    Promise.all(
+      heads.map(async ([number, head]) => {
+        const [pull] = await db
+          .select({ id: pullRequests.id })
+          .from(pullRequests)
+          .where(and(eq(pullRequests.repo, REPO), eq(pullRequests.number, number)));
+        return runs.fullReviewTried?.(pull?.id ?? "", head);
+      }),
+    );
+
   function runsOf(store: ReturnType<typeof drizzleRunStore>) {
     let at = Date.parse("2026-11-14T10:00:00Z");
     const start = (number: number, head: string) => {
@@ -522,6 +534,15 @@ describe("drizzleReconcileStore.heldForFullReview", () => {
       ]),
     );
     expect(await store.heldForFullReview?.("acme/held", [])).toEqual(new Map());
+    // A run held at these says whether one is still queued by the same rule (NIC-2581).
+    expect(await tried([1, X], [2, X], [3, X], [9, X], [9, Y])).toEqual([
+      false,
+      true,
+      true,
+      true,
+      false,
+    ]);
+    expect(await runs.fullReviewTried?.("00000000-0000-4000-8000-000000000000", X)).toBe(false);
   });
 
   it("lists a PR whose newest decision is held as a draft, with its head (NIC-2113)", async () => {
@@ -598,6 +619,7 @@ describe("drizzleReconcileStore.heldForFullReview", () => {
         [33, X],
       ]),
     );
+    expect(await tried([30, X], [31, X], [32, Y], [33, X])).toEqual([true, true, false, false]);
   });
 
   it("finds a reviewed head whose base is another, until a run has it in hand (NIC-2363)", async () => {

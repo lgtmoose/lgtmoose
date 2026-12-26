@@ -205,7 +205,7 @@ const HOLD_MEANING: Record<Exclude<RunHold, "approve_disabled">, string> = {
   draft:
     "Approval waits until this pull request is ready for review: LGTMoose never approves a draft. Nothing needs fixing: mark it ready, and LGTMoose decides again.",
   full_review_required:
-    "Approval waits for a full review: a large pull request is approved only after a full review of its head. LGTMoose queues one automatically unless reviews are paused; if none starts, ask for a `full review`.",
+    "Approval waits for a full review: a large pull request is approved only after a full review of its head. LGTMoose may queue one by itself; if none starts, ask for a `full review`.",
   human_approval_required:
     "Approval waits for a person: this pull request changes paths, or more lines, that the repository wants a person to approve (gate.human_approval). Nothing needs fixing, and another review won't approve it: ask a person to review it.",
 };
