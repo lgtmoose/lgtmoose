@@ -100,6 +100,11 @@ export interface LocalWorkflowDeps {
   maxConcurrency: number;
   /** How many times prepare and post are tried before the run fails (the states' retries). */
   attempts?: number;
+  /**
+   * Aborted once this runner is stopping: an execution goes no further than the step it's in, and
+   * is left RUNNING for the runner to end. A post that has begun may finish.
+   */
+  stopping?: AbortSignal;
   sleep(ms: number): Promise<void>;
 }
 
@@ -130,7 +135,7 @@ async function eachLimited<T>(
 
 /**
  * Runs one execution to its end. Never throws: whatever happens, the execution is finished
- * (or left ABORTED by whoever stopped it).
+ * (or left ABORTED by whoever stopped it, or RUNNING when this runner is `stopping`).
  */
 export async function runExecution(
   deps: LocalWorkflowDeps,
@@ -138,6 +143,7 @@ export async function runExecution(
 ): Promise<void> {
   const { arn } = execution;
   let { control, settings } = deps;
+  const stopping = () => deps.stopping?.aborted === true;
   const attempts = deps.attempts ?? 3;
   const readRunning = async () => (await deps.executions.status(arn)) === "RUNNING";
   const failRun = async (error: string, cause: string) => {
@@ -156,6 +162,7 @@ export async function runExecution(
       return;
     }
   }
+  if (stopping()) return;
   /**
    * On a stopped execution, records which batches it never started, so post settles them at nothing
    * (NIC-2480). Called once a stage's batches have all ended: a stopped execution starts no more.
@@ -199,7 +206,7 @@ export async function runExecution(
       return;
     }
     await eachLimited(prepared.batches, deps.maxConcurrency, async (batch) => {
-      if (!(await running())) return;
+      if (stopping() || !(await running())) return;
       try {
         await deps.runBatch({ runId: prepared.runId, index: batch.index, executionArn: arn });
       } catch (error) {
@@ -210,6 +217,7 @@ export async function runExecution(
         });
       }
     });
+    if (stopping()) return;
     try {
       await retried("post", () => postBootstrap(control, prepared.runId));
     } catch (error) {
@@ -230,10 +238,10 @@ export async function runExecution(
 
   // Debounce: the next push in a burst stops this execution before it clones.
   for (let waited = 0; waited < debounceSeconds * 1000; waited += DEBOUNCE_STEP_MS) {
-    if (!(await running())) return;
+    if (stopping() || !(await running())) return;
     await deps.sleep(Math.min(DEBOUNCE_STEP_MS, debounceSeconds * 1000 - waited));
   }
-  if (!(await running())) return;
+  if (stopping() || !(await running())) return;
 
   let prepared;
   try {
@@ -253,7 +261,7 @@ export async function runExecution(
   });
   await eachLimited(prepared.batches, batchConcurrency, async (batch) => {
     // A stopped execution starts no more batches: its run is superseded.
-    if (!(await running())) return;
+    if (stopping() || !(await running())) return;
     try {
       await deps.runBatch({
         runId: prepared.runId,
@@ -271,6 +279,7 @@ export async function runExecution(
     }
   });
 
+  if (stopping()) return;
   await recordUnstarted(prepared.runId);
 
   // The verifier, once the review's findings exist (NIC-1239). A failed batch leaves no verdict,
@@ -285,7 +294,7 @@ export async function runExecution(
     return;
   }
   await eachLimited(verification.batches, deps.maxConcurrency, async (batch) => {
-    if (!(await running())) return;
+    if (stopping() || !(await running())) return;
     try {
       await deps.runBatch({
         runId: prepared.runId,
@@ -304,6 +313,7 @@ export async function runExecution(
     }
   });
 
+  if (stopping()) return;
   await recordUnstarted(prepared.runId);
 
   // A stopped execution's post still runs, as on AWS (post waits for its task token, so a stop

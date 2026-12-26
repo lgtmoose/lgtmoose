@@ -55,27 +55,108 @@ export const SANDBOX_LABEL = "lgtmoose.sandbox";
 /** The runner that started a sandbox (NIC-1056). */
 export const RUNNER_LABEL = "lgtmoose.runner";
 
+/** The key a sandbox's refreshed sign-in is stored under, on those that may hand one back. */
+export const REFRESH_LABEL = "lgtmoose.refresh";
+
+type Log = (message: string, fields?: Record<string, unknown>) => void;
+
+/** What cleaning up sandboxes needs. */
+export interface CleanUpDeps {
+  docker: Pick<Docker, "listByLabel" | "getArchive" | "remove">;
+  store: { putText(key: string, body: string): Promise<void> };
+  log: Log;
+}
+
 /**
- * Removes the sandboxes a stopped runner left behind: those labelled with a runner that isn't
- * `live`. A sandbox with no runner label was started before runners were labelled (NIC-1056), by a
- * runner that has stopped since. A live runner's are never removed, nor are `runnerId`'s, the
- * caller's own: a runner takes a new ID at each start, so they're the batches it's running now,
- * even while a late heartbeat leaves it out of `live`.
+ * Cleans up after runners that have stopped: `recover` ends their executions, and their sandboxes
+ * are removed. A refreshed sign-in one of those holds is copied out before `recover`, which frees
+ * its credential's slot: the batch that takes the slot over then stores it (`refreshOnTakeOver`).
+ * A sandbox that can't be copied from or removed never keeps `recover` from running.
+ *
+ * Theirs are the sandboxes labelled with a runner that isn't `live`. A sandbox with no runner
+ * label was started before runners were labelled (NIC-1056), by a runner that has stopped since.
+ * A live runner's are never removed, nor are `runnerId`'s, the caller's own: a runner takes a new
+ * ID at each start, so they're the batches it's running now, even while a late heartbeat leaves
+ * it out of `live`.
  */
-export async function removeStrandedSandboxes(
-  docker: Pick<Docker, "listByLabel" | "remove">,
+export async function cleanUpStopped(
+  deps: CleanUpDeps,
   runnerId: string,
   live: ReadonlySet<string>,
-): Promise<number> {
-  let removed = 0;
-  for (const container of await docker.listByLabel(`${SANDBOX_LABEL}=1`)) {
-    const owner = container.labels[RUNNER_LABEL];
-    if (owner !== undefined && (owner === runnerId || live.has(owner))) continue;
-    await docker.remove(container.id);
-    removed += 1;
-  }
-  return removed;
+  recover: () => Promise<unknown>,
+): Promise<void> {
+  const { docker, log } = deps;
+  const listed = await docker.listByLabel(`${SANDBOX_LABEL}=1`).catch((error: unknown) => {
+    log("sandboxes not listed", { error: error instanceof Error ? error.message : String(error) });
+    return [];
+  });
+  const stranded = listed.filter(({ labels }) => {
+    const owner = labels[RUNNER_LABEL];
+    return owner === undefined || (owner !== runnerId && !live.has(owner));
+  });
+  // One limit for them all: many slow copies mustn't hold up `recover`.
+  const signal = AbortSignal.timeout(REFRESH_COPY_MS);
+  await Promise.all(
+    stranded.map(({ id, labels }) => keepRefresh(deps, id, labels[REFRESH_LABEL], signal)),
+  );
+  await recover();
+  for (const { id } of stranded) await removeSandbox(deps, id);
 }
+
+/** Kills `runnerId`'s own sandboxes, as it stops. `dockerBatchRunner` then cleans each up. */
+export async function killSandboxes(
+  docker: Pick<Docker, "listByLabel" | "kill">,
+  runnerId: string,
+): Promise<void> {
+  const own = await docker.listByLabel(`${RUNNER_LABEL}=${runnerId}`);
+  await Promise.all(own.map(({ id }) => docker.kill(id)));
+}
+
+async function removeSandbox(
+  deps: Pick<CleanUpDeps, "log"> & { docker: Pick<Docker, "remove"> },
+  id: string,
+) {
+  await deps.docker.remove(id).catch((error: unknown) => {
+    deps.log("sandbox not removed", {
+      id,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  });
+}
+
+/** How long copying refreshed sign-ins out may take, and the most one's archive may be. */
+const REFRESH_COPY_MS = 5_000;
+const MAX_REFRESH_ARCHIVE_BYTES = 64 * 1024;
+
+/**
+ * Stores the refreshed sign-in a sandbox left under `key`, if it left one, before the sandbox is
+ * removed by force: with the refresh lost, the stored sign-in may be spent. Only a plain file of
+ * that very name. Never throws, and logs only an error's name: its text could hold the sign-in.
+ */
+async function keepRefresh(
+  deps: Pick<CleanUpDeps, "store" | "log"> & { docker: Pick<Docker, "getArchive"> },
+  id: string,
+  key: string | undefined,
+  signal = AbortSignal.timeout(REFRESH_COPY_MS),
+): Promise<void> {
+  if (key === undefined) return;
+  try {
+    const name = localName(key);
+    const limits = { maxBytes: MAX_REFRESH_ARCHIVE_BYTES, signal };
+    const archive = await deps.docker.getArchive(id, `${BATCH_DIR}/${name}`, limits);
+    if (archive === undefined) return;
+    const file = readTar(archive, MAX_REFRESH_ARCHIVE_BYTES).get(name);
+    if (file === undefined) return;
+    await deps.store.putText(key, file.toString("utf8"));
+    deps.log("refreshed sign-in copied out of a sandbox", { id });
+  } catch (error) {
+    deps.log("refreshed sign-in not copied out of a sandbox", {
+      id,
+      error: error instanceof Error ? error.name : "error",
+    });
+  }
+}
+
 /** Inside the container: the batch's volume, and the directory the sandbox reads and writes. */
 const BATCH_MOUNT = "/batch";
 const BATCH_DIR = `${BATCH_MOUNT}/io`;
@@ -154,9 +235,14 @@ export interface DockerBatchDeps {
     limitedWaitMs?: number;
     limitedRounds?: number;
   };
+  /** Aborted once this runner is stopping: no container starts, and no batch moves on. */
+  stopping?: AbortSignal;
+  /** Returns early once `stopping` is aborted. */
   sleep(ms: number): Promise<void>;
   log(message: string, fields?: Record<string, unknown>): void;
 }
+
+const isStopping = (deps: DockerBatchDeps): boolean => deps.stopping?.aborted === true;
 
 /** The local URL for an artifact key, and the file name the sandbox finds it under. */
 function localName(key: string): string {
@@ -164,13 +250,15 @@ function localName(key: string): string {
 }
 
 /**
- * Whether the batch's execution still runs. One short database error mustn't fail the batch or use
- * up a provider (NIC-2500); a read that fails every time throws, so it never counts as running.
+ * Whether the batch's execution still runs, in a runner that isn't stopping. One short database
+ * error mustn't fail the batch or use up a provider (NIC-2500); a read that fails every time
+ * throws, so it never counts as running.
  */
 function stillRunning(
   deps: DockerBatchDeps,
   batch: { runId: string; index: number; executionArn: string },
 ): Promise<boolean> {
+  if (isStopping(deps)) return Promise.resolve(false);
   const { runId, index, executionArn } = batch;
   return retried("execution status check", () => deps.broker.executionRunning(executionArn), {
     sleep: (ms) => deps.sleep(ms),
@@ -254,7 +342,10 @@ async function holdLease(
   }
 }
 
-/** The batch's execution ended before its container was made, so none was. */
+/**
+ * The batch's execution ended before its container was made, so none was, or this runner is
+ * stopping and the container left no output.
+ */
 class ExecutionEndedError extends Error {
   constructor() {
     super("The execution has ended.");
@@ -267,7 +358,7 @@ class ExecutionEndedError extends Error {
  * `handoffKey`, the container runs a PR author's own token (NIC-1230): the sealed handoff the
  * broker wrote is copied in with the batch's other objects, and the key goes in its environment.
  * The token itself is never in the container's environment, so `docker inspect` doesn't show it.
- * Throws `ExecutionEndedError` once the execution has ended.
+ * Throws `ExecutionEndedError` once the execution has ended or this runner is stopping.
  */
 async function runContainer(
   deps: DockerBatchDeps,
@@ -334,6 +425,7 @@ async function runContainer(
       [SANDBOX_LABEL]: "1",
       [RUNNER_LABEL]: deps.runnerId,
       "lgtmoose.run": batch.runId,
+      ...(refresh ? { [REFRESH_LABEL]: refreshKey } : {}),
     },
     batchPath: BATCH_MOUNT,
     memoryBytes: deps.memoryBytes,
@@ -361,8 +453,11 @@ async function runContainer(
         : { LGTMOOSE_CREDENTIAL_SOURCE: "handoff", LGTMOOSE_HANDOFF_KEY: handoffKey }),
     },
   });
+  // Whether what it wrote was stored, a refreshed sign-in with it.
+  let stored = false;
   try {
     await deps.docker.putArchive(id, BATCH_MOUNT, archive);
+    if (isStopping(deps)) throw new ExecutionEndedError();
     await deps.docker.start(id);
     const code = await deps.docker.wait(id, deps.timeoutMs);
     if (code !== 0) {
@@ -388,17 +483,16 @@ async function runContainer(
       const body = files.get(`io/${localName(key)}`) as Buffer | undefined;
       if (body !== undefined) await deps.store.putText(key, body.toString("utf8"));
     }
+    stored = true;
     // This container's own output, never an earlier attempt's still in the store: a container
     // that wrote none (a crash, an OOM kill) reads as no output (NIC-1467).
     const own = files.get(`io/${localName(keys.batchOutput(batch.index))}`) as Buffer | undefined;
+    if (own === undefined && isStopping(deps)) throw new ExecutionEndedError();
     return own?.toString("utf8");
   } finally {
-    await deps.docker.remove(id).catch((error: unknown) => {
-      deps.log("sandbox not removed", {
-        id,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    });
+    // The release that follows stores it, while the lease is still held.
+    if (refresh && !stored) await keepRefresh(deps, id, refreshKey);
+    await removeSandbox(deps, id);
   }
 }
 
@@ -844,7 +938,8 @@ async function personAttempt(
           action: "release-person",
           ...ref,
           lease: held,
-          follow,
+          // Cut short as this runner stops: recorded as moved on, which counts as no record would.
+          ...(ended && isStopping(deps) ? {} : { follow }),
           ...(failed ? { failed: true } : {}),
         },
         output,

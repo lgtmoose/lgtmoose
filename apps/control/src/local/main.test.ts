@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { PGlite, types } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
 import { egressAllowlist, parseDeployConfig, SECRET_NAMES } from "@lgtmoose/config";
-import { DEFAULT_TENANT_ID, jobQueue, localSchedules, settings } from "@lgtmoose/db";
+import { DEFAULT_TENANT_ID, jobQueue, localRunners, localSchedules, settings } from "@lgtmoose/db";
 import type * as Migrate from "@lgtmoose/db/migrate";
 import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
 import type * as Learnings from "@lgtmoose/learnings";
@@ -73,7 +73,8 @@ vi.mock("./docker.js", () => ({
 }));
 vi.mock("./sandbox.js", async (actual) => ({
   ...(await actual<typeof Sandbox>()),
-  removeStrandedSandboxes: async () => undefined,
+  cleanUpStopped: async () => undefined,
+  killSandboxes: async () => undefined,
 }));
 vi.mock("./runner.js", () => ({
   JOBS_QUEUE: "jobs",
@@ -85,7 +86,7 @@ vi.mock("./runner.js", () => ({
         fakes.endTick = resolve;
         fakes.onTick();
       });
-    return { recover: async () => undefined, tick };
+    return { recover: async () => undefined, tick, idle: async () => undefined, running: 0 };
   },
 }));
 vi.mock("./services.js", async (actual) => ({
@@ -440,6 +441,31 @@ describe("the runner's jobs with an invalid stored override (NIC-2491)", () => {
     expect(fakes.conversationBatch).not.toHaveBeenCalled();
     expect(logged).toEqual([
       { message: "tick failed", error: expect.stringContaining("runtime settings are invalid") },
+    ]);
+  });
+});
+
+describe("SIGTERM (NIC-2521)", () => {
+  it("ends the tick it's in, takes no more, deletes its row and exits", async () => {
+    expect(await db.select().from(localRunners)).toHaveLength(1);
+    fakes.conversationBatch.mockClear();
+    fakes.onTick = () => {
+      throw new Error("another tick");
+    };
+    const exited = new Promise<unknown>((resolve) => {
+      vi.spyOn(process, "exit").mockImplementation((code) => resolve(code) as never);
+    });
+    const { logged } = await watch(async () => {
+      process.emit("SIGTERM");
+      fakes.endTick();
+      expect(await exited).toBe(0);
+    });
+    vi.restoreAllMocks();
+    expect(await db.select().from(localRunners)).toEqual([]);
+    expect(fakes.conversationBatch).not.toHaveBeenCalled();
+    expect(logged).toEqual([
+      { message: "stopping", signal: "SIGTERM" },
+      { message: "stopped", clean: true, executions: 0 },
     ]);
   });
 });

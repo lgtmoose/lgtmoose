@@ -238,11 +238,17 @@ LOCKED`, so each goes to one runner, and a PR's jobs are still handled one at a 
   Its executions record its ID, and its sandboxes carry its ID in the `lgtmoose.runner` label.
 - **A runner that stops.** At start and every minute, each runner fails the executions of
   runners whose heartbeat is older than `LGTMOOSE_RUNNER_STALE_SECONDS` (120 by default), as a
-  lost Fargate task fails its step on AWS, and removes their sandboxes. The batches such a run
+  lost Fargate task fails its step on AWS, and removes their sandboxes. First it copies out any
+  refreshed ChatGPT sign-in they hold, so the next review on that sign-in stores it. The batches such a run
   never started cost nothing against the [spend caps](costs.md#spend-caps), once the reconciler
   settles it. That holds for a run a newer push had stopped before its runner did, too. A live
   runner's executions and sandboxes are never touched by another. Keep the threshold well above the
   heartbeat: a runner that can't reach the database for longer than it counts as stopped.
+- **A runner told to stop.** On `docker compose stop`, `down` or a recreate, a runner takes no new
+  work and ends its reviews at once: it kills their sandboxes, keeps a refreshed ChatGPT sign-in,
+  fails their runs and closes their checks. A review that's already being posted may finish. This
+  takes at most 9 seconds, within the 10 Docker allows. What isn't done by then, the next start or
+  another runner's next minute ends, without waiting for the heartbeat threshold.
 - **A review that breaks off.** When an error in a live runner ends a review early, such as a
   database error between two batches that is still there after two retries (about 30 seconds), that
   runner fails the run, closes its check and settles its batches the same way.
@@ -330,9 +336,11 @@ docker compose up -d
 `docker compose up -d` doesn't pick up a change to the mounted `lgtmoose.config.json` alone:
 for that, see [Applying a config change](#applying-a-config-change).
 
-The runner applies new migrations at start. Reviews running when a runner stops are failed by
-another runner, or by the next start, once its heartbeat is stale, and redone on the next push
-or reconcile.
+The runner applies new migrations at start. A restart ends the reviews that are running, except one
+already being posted, and nothing runs them again by itself: push to the pull request or comment
+`@lgtmoose review`. The batches they had started still count towards the
+[spend caps](costs.md#spend-caps), those cut short at their estimate. To lose none, upgrade while no
+review is running.
 
 ```bash
 docker compose down

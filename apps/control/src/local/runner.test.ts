@@ -148,6 +148,7 @@ function setup(
     runBatch?: BatchRunner;
     maxConcurrency?: number;
     attempts?: number;
+    stopping?: AbortSignal;
     /** Every wait the workflow asks for, in order. */
     sleep?: (ms: number) => Promise<void>;
     /** GitHub as the recheck's writes need it: comment IDs, threads and a conversation writer. */
@@ -236,6 +237,7 @@ function setup(
       settings: { model: "", batchTimeoutMs: 60_000 },
       maxConcurrency: options.maxConcurrency ?? 2,
       attempts: options.attempts ?? 1,
+      ...(options.stopping === undefined ? {} : { stopping: options.stopping }),
       sleep: options.sleep ?? (async () => undefined),
       runnerAlive: async () => false,
     },
@@ -1034,6 +1036,72 @@ describe("an execution that crashes in a live runner (NIC-2495)", () => {
       )?.title;
     expect(await title("check-run")).toMatch(/^Changes requested/);
     expect(await title("check-run-close")).toBe(await title("check-run"));
+  }, 60_000);
+});
+
+describe("a runner told to stop (NIC-2521)", () => {
+  const ended = async (t: ReturnType<typeof setup>) => {
+    const arn = t.executions.arnOf(executionNameFor(t.prNumber));
+    const [run] = await db.select().from(reviewRuns).where(eq(reviewRuns.executionArn, arn));
+    return { execution: await t.executions.status(arn), run: run?.status, error: run?.error };
+  };
+  const posted = async (t: ReturnType<typeof setup>, what: string) =>
+    (await shadowRecords(what)).filter(
+      (record) => (record.pull as { pull?: number } | undefined)?.pull === t.prNumber,
+    ).length;
+
+  it("ends its reviews once their batches are over, posts none and takes no more", async () => {
+    const stop = new AbortController();
+    let during: string | undefined;
+    const t: ReturnType<typeof setup> = setup({
+      stopping: stop.signal,
+      runBatch: async ({ runId, index, executionArn }) => {
+        await store.putText(runKeys(runId).batchUrls(index), "{}");
+        stop.abort();
+        // Still RUNNING while its batch hands its credential back.
+        during = await t.executions.status(executionArn);
+      },
+    });
+    await t.deliver(t.job());
+    await t.runner.tick();
+    await t.runner.idle();
+    expect(during).toBe("RUNNING");
+    expect(await ended(t)).toEqual({ execution: "FAILED", run: "failed", error: RUNNER_RESTARTED });
+    expect([await posted(t, "review"), await posted(t, "check-run-close")]).toEqual([0, 1]);
+    const next = setup({ stopping: stop.signal });
+    await next.deliver(next.job());
+    expect((await next.runner.tick()).started).toBe(0);
+    await next.executions.stop(next.executions.arnOf(executionNameFor(next.prNumber)), "test");
+  }, 60_000);
+
+  it("stops a push's wait", async () => {
+    const stop = new AbortController();
+    const t = setup({
+      stopping: stop.signal,
+      pushDebounceSeconds: async () => 900,
+      sleep: async () => stop.abort(),
+    });
+    await t.deliver(t.job({ kind: "pr_updated" }));
+    await t.runner.tick();
+    await t.runner.idle();
+    expect((await ended(t)).execution).toBe("FAILED");
+  }, 60_000);
+
+  it("lets a post that has begun finish, once", async () => {
+    const stop = new AbortController();
+    const t = setup({ stopping: stop.signal });
+    // Post's first read of its run.
+    const getRun = t.control.runs.getRun.bind(t.control.runs);
+    t.control.runs.getRun = async (runId) => {
+      stop.abort();
+      return getRun(runId);
+    };
+    await t.deliver(t.job());
+    await t.runner.tick();
+    await t.runner.idle();
+    expect(stop.signal.aborted).toBe(true);
+    expect(await ended(t)).toMatchObject({ execution: "SUCCEEDED", run: "succeeded" });
+    expect(await posted(t, "review")).toBe(1);
   }, 60_000);
 });
 

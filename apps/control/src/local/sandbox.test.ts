@@ -1,5 +1,6 @@
 import {
   openHandoff,
+  paidByPerson,
   personRefreshKey,
   readAttempts,
   replacedAttempts,
@@ -15,11 +16,12 @@ import {
 } from "../credentials.js";
 import type { SandboxContainer } from "./docker.js";
 import {
+  cleanUpStopped,
   PERSON_LIMITED_ROUNDS,
   PERSON_LIMITED_WAIT_MS,
   dockerBatchRunner,
   LOCAL_BATCH_ORIGIN,
-  removeStrandedSandboxes,
+  killSandboxes,
   type SandboxProvider,
 } from "./sandbox.js";
 import { readTar, writeTar } from "./tar.js";
@@ -109,8 +111,15 @@ function fakeDocker(
       async logs() {
         return "";
       },
-      async getArchive(id: string) {
+      async getArchive(id: string, path: string) {
         const files = written.get(id) ?? {};
+        // One file, as Docker sends it: named by the last part of its path.
+        if (path !== "/batch/io") {
+          const file = path.slice("/batch/io/".length);
+          const body = files[file];
+          if (body === undefined) return undefined;
+          return writeTar([{ name: file, body: Buffer.from(body), mode: 0o600, uid: 1, gid: 1 }]);
+        }
         return writeTar(
           Object.entries(files).map(([name, body]) => ({
             name: `io/${name}`,
@@ -187,6 +196,8 @@ async function setup(
     verifierProviders?: SandboxProvider[];
     running?: (executionArn: string) => Promise<boolean>;
     leaseWaitMs?: number;
+    stopping?: AbortSignal;
+    wait?: () => Promise<number>;
   },
 ) {
   const store = memoryStore();
@@ -195,9 +206,11 @@ async function setup(
   // Another run's objects, which no container may see.
   await store.putText(runKeys(OTHER).batchInput(0), "other run");
   const fake = fakeDocker(behave);
+  if (options?.wait !== undefined) Object.assign(fake.docker, { wait: options.wait });
   const logs: string[] = [];
   const sleeps: number[] = [];
   const runner = dockerBatchRunner({
+    ...(options?.stopping === undefined ? {} : { stopping: options.stopping }),
     docker: fake.docker,
     store,
     secrets: secrets({
@@ -405,6 +418,94 @@ describe("the docker batch runner", () => {
       expect(t.fake.created).toEqual([]);
       expect(t.sleeps).toEqual([10_000]);
       expect(leasesIn(t.store)).toEqual([leaseKey("claude", 0)]);
+    });
+  });
+
+  describe("a sandbox cut short (NIC-2521)", () => {
+    const signedIn: SandboxProvider = { ...codex, auth: "chatgpt-login" };
+    const refreshed = { [name(keys.batchCredential(0))]: "new sign-in" };
+    /** The refreshes stored, each with whether the batch still held its lease. */
+    const watchRefreshes = (t: Awaited<ReturnType<typeof setup>>) => {
+      const stored: [string, boolean][] = [];
+      const putText = t.store.putText.bind(t.store);
+      t.store.putText = async (key, body) => {
+        if (key === keys.batchCredential(0)) stored.push([body, leasesIn(t.store).length > 0]);
+        await putText(key, body);
+      };
+      return stored;
+    };
+
+    it("keeps its refreshed sign-in when waiting for it fails", async () => {
+      const t = await setup([signedIn], () => refreshed, {
+        wait: async () => {
+          throw new Error("timed out");
+        },
+      });
+      const stored = watchRefreshes(t);
+      await expect(t.run()).rejects.toThrow("timed out");
+      expect(stored).toEqual([["new sign-in", true]]);
+      expect(t.fake.created[0]?.spec.labels["lgtmoose.refresh"]).toBe(keys.batchCredential(0));
+      expect(t.fake.created[0]?.removed).toBe(true);
+      expect(leasesIn(t.store)).toEqual([]);
+    });
+
+    it("goes to no other provider, and records nothing, as the runner stops", async () => {
+      const stop = new AbortController();
+      const t = await setup([signedIn, claude], () => refreshed, {
+        stopping: stop.signal,
+        wait: async () => {
+          stop.abort();
+          return 137;
+        },
+      });
+      const stored = watchRefreshes(t);
+      await t.run();
+      expect(stored).toEqual([["new sign-in", true]]);
+      expect(t.fake.created.map(({ removed }) => removed)).toEqual([true]);
+      expect(leasesIn(t.store)).toEqual([]);
+      // As when the runner was killed: the batch counts at the estimate.
+      expect(await readAttempts((key) => t.store.getText(key), RUN, 0)).toEqual([]);
+    });
+
+    it("keeps an output it wrote just before", async () => {
+      const stop = new AbortController();
+      const t = await setup(
+        [claude],
+        () => {
+          stop.abort();
+          return { [name(keys.batchOutput(0))]: output({ findings: [] }) };
+        },
+        { stopping: stop.signal },
+      );
+      await t.run();
+      expect(await t.store.getText(keys.batchOutput(0))).toBeDefined();
+      expect(await readAttempts((key) => t.store.getText(key), RUN, 0)).toHaveLength(1);
+    });
+
+    it("starts nothing once the runner is stopping, even one just made", async () => {
+      const early = await setup([claude, codex], () => ({}), { stopping: AbortSignal.abort() });
+      await early.run();
+      expect(early.fake.created).toEqual([]);
+      expect(leasesIn(early.store)).toEqual([]);
+
+      const stop = new AbortController();
+      let started = 0;
+      const t = await setup(
+        [claude, codex],
+        () => {
+          started += 1;
+          return {};
+        },
+        { stopping: stop.signal },
+      );
+      const create = t.fake.docker.createSandbox.bind(t.fake.docker);
+      t.fake.docker.createSandbox = async (spec) => {
+        stop.abort();
+        return create(spec);
+      };
+      await t.run();
+      expect(started).toBe(0);
+      expect(t.fake.created.map(({ removed }) => removed)).toEqual([true]);
     });
   });
 
@@ -849,28 +950,132 @@ describe("when the database fails while a batch takes a slot (NIC-2502)", () => 
   });
 });
 
-describe("removeStrandedSandboxes", () => {
+describe("cleanUpStopped", () => {
+  const label = (runner?: string, refresh?: string) => ({
+    "lgtmoose.sandbox": "1",
+    ...(runner === undefined ? {} : { "lgtmoose.runner": runner }),
+    ...(refresh === undefined ? {} : { "lgtmoose.refresh": refresh }),
+  });
+  const REFRESH = keys.batchCredential(0);
+
+  /** Cleans up as `runner-a`, and says what happened, in order. */
+  async function cleanUp(
+    containers: { id: string; labels: Record<string, string> }[],
+    options: {
+      live?: string[];
+      archive?: (id: string, path: string) => Promise<Buffer | undefined>;
+      remove?: (id: string) => Promise<void>;
+      list?: () => Promise<never>;
+    } = {},
+  ) {
+    const events: string[] = [];
+    const logs: string[] = [];
+    await cleanUpStopped(
+      {
+        docker: {
+          listByLabel:
+            options.list ?? (async (by) => (by === "lgtmoose.sandbox=1" ? containers : [])),
+          getArchive: async (id, path) => options.archive?.(id, path),
+          remove: async (id) => {
+            await options.remove?.(id);
+            events.push(`removed ${id}`);
+          },
+        },
+        store: { putText: async (key, body) => void events.push(`stored ${key} ${body}`) },
+        log: (message, fields) => logs.push(`${message} ${JSON.stringify(fields)}`),
+      },
+      "runner-a",
+      new Set(options.live ?? ["runner-a", "runner-b"]),
+      async () => void events.push("recovered"),
+    );
+    return { events, logs };
+  }
+
+  /** What Docker answers for one path: a tar of what's there, named after its last part. */
+  const tarOf = (entry: string, body: string) =>
+    writeTar([{ name: entry, body: Buffer.from(body), mode: 0o600, uid: 1, gid: 1 }]);
+
   it.each([
     ["listed as live", ["runner-a", "runner-b"]],
     // Its heartbeat is late, or the database lost its row.
     ["not listed as live", ["runner-b"]],
-  ])("removes stopped runners' sandboxes, never its own while %s", async (_, ids) => {
-    const containers = [
-      { id: "mine", labels: { "lgtmoose.sandbox": "1", "lgtmoose.runner": "runner-a" } },
-      { id: "live", labels: { "lgtmoose.sandbox": "1", "lgtmoose.runner": "runner-b" } },
-      { id: "stale", labels: { "lgtmoose.sandbox": "1", "lgtmoose.runner": "runner-c" } },
-      // Started before sandboxes were labelled with their runner.
-      { id: "unlabelled", labels: { "lgtmoose.sandbox": "1" } },
-    ];
-    const removed: string[] = [];
-    const docker = {
-      listByLabel: async (label: string) => (label === "lgtmoose.sandbox=1" ? containers : []),
-      remove: async (id: string) => {
-        removed.push(id);
+  ])("removes stopped runners' sandboxes, never its own while %s", async (_, live) => {
+    const { events } = await cleanUp(
+      [
+        { id: "mine", labels: label("runner-a") },
+        { id: "live", labels: label("runner-b") },
+        { id: "stale", labels: label("runner-c") },
+        // Started before sandboxes were labelled with their runner.
+        { id: "unlabelled", labels: label() },
+      ],
+      { live },
+    );
+    expect(events).toEqual(["recovered", "removed stale", "removed unlabelled"]);
+  });
+
+  it("copies a refreshed sign-in out before recovery frees its slot", async () => {
+    const paths: string[] = [];
+    const { events } = await cleanUp(
+      [
+        { id: "live", labels: label("runner-b", "not-this-one") },
+        { id: "stale", labels: label("runner-c", REFRESH) },
+      ],
+      {
+        archive: async (id, path) => {
+          paths.push(`${id} ${path}`);
+          return tarOf(name(REFRESH), "new sign-in");
+        },
       },
+    );
+    expect(paths).toEqual([`stale /batch/io/${name(REFRESH)}`]);
+    expect(events).toEqual([`stored ${REFRESH} new sign-in`, "recovered", "removed stale"]);
+  });
+
+  it.each([
+    ["there's none", async () => undefined],
+    // A directory in its place comes back as the files inside it.
+    ["it's a directory", async () => tarOf(`${name(REFRESH)}/x`, "no")],
+    [
+      "the copy fails",
+      async () => {
+        throw Object.assign(new Error("sk-secret-in-a-message"), { name: "TimeoutError" });
+      },
+    ],
+    ["it's too large", async () => tarOf(name(REFRESH), "x".repeat(65 * 1024))],
+  ])("recovers and removes all the same when %s", async (_, archive) => {
+    const { events, logs } = await cleanUp([{ id: "stale", labels: label("runner-c", REFRESH) }], {
+      archive,
+    });
+    expect(events).toEqual(["recovered", "removed stale"]);
+    expect(logs.join()).not.toContain("secret");
+  });
+
+  it("recovers, and goes on with the others, when Docker refuses", async () => {
+    const failed = async () => {
+      throw new Error("removal already in progress");
     };
-    expect(await removeStrandedSandboxes(docker, "runner-a", new Set(ids))).toBe(2);
-    expect(removed.sort()).toEqual(["stale", "unlabelled"]);
+    expect((await cleanUp([], { list: failed })).events).toEqual(["recovered"]);
+    const { events, logs } = await cleanUp(
+      ["one", "two"].map((id) => ({ id, labels: label("runner-c") })),
+      { remove: (id) => (id === "one" ? failed() : Promise.resolve()) },
+    );
+    expect(events).toEqual(["recovered", "removed two"]);
+    expect(logs).toHaveLength(1);
+  });
+});
+
+describe("killSandboxes", () => {
+  it("kills only the runner's own", async () => {
+    const killed: string[] = [];
+    await killSandboxes(
+      {
+        listByLabel: async (by) =>
+          by === "lgtmoose.runner=runner-a" ? [{ id: "a", labels: {} }] : [],
+        kill: async (id) => void killed.push(id),
+      },
+      "runner-a",
+    );
+    expect(killed).toEqual(["a"]);
   });
 });
 
@@ -909,6 +1114,8 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
       /** A secret whose describe fails, as a passing error would. */
       describeFails?: string;
       running?: (executionArn: string) => Promise<boolean>;
+      stopping?: AbortSignal;
+      noShared?: boolean;
     } = {},
   ) {
     const logs: string[] = [];
@@ -983,7 +1190,8 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
           seal: sealWithFreshKey,
         },
       },
-      providers: [codex],
+      providers: options.noShared === true ? [] : [codex],
+      ...(options.stopping === undefined ? {} : { stopping: options.stopping }),
       personal: {
         providers: [
           {
@@ -1156,6 +1364,28 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
     expect(await t.store.getText(personKey)).toBe("handed back");
     expect(await t.store.getText(keys.batchCredential(0))).toBeUndefined();
   });
+
+  it.each([false, true])(
+    "ends as the runner stops, and still counts as the deployment's (no shared provider: %s)",
+    async (noShared) => {
+      const stop = new AbortController();
+      const personKey = personRefreshKey(RUN, 0, "claude-personal");
+      const t = await personSetup(
+        true,
+        () => {
+          stop.abort();
+          return { [name(personKey)]: "handed back" };
+        },
+        { refresh: true, second: true, noShared, stopping: stop.signal },
+      );
+      await t.run();
+      expect(t.fake.created).toHaveLength(1);
+      expect(t.fake.created[0]?.spec.labels["lgtmoose.refresh"]).toBe(personKey);
+      expect(await t.store.getText(personKey)).toBe("handed back");
+      const attempts = await readAttempts((key) => t.store.getText(key), RUN, 0);
+      expect(paidByPerson(attempts)).toBe(false);
+    },
+  );
 
   it("keeps a shallow answer's usage on its record when the next provider reviews (NIC-1467)", async () => {
     let calls = 0;
