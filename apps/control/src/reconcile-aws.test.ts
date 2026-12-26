@@ -40,6 +40,7 @@ import {
   type ReconcileQueue,
 } from "./reconcile.js";
 import { drizzleReconcileStore, installationGitHub, sqsReconcileQueue } from "./reconcile-aws.js";
+import { SKIPPED_UNREAD } from "./skipped-unread.js";
 
 const client = new PGlite({ extensions: { vector } });
 const db = drizzle(client);
@@ -506,6 +507,12 @@ describe("drizzleReconcileStore.heldForFullReview", () => {
     await succeed(5, X, ["full_review_required", "prompt_injection"]);
     // PR 10: held with `gate.approve: false`, which every decision there names: still held.
     await succeed(10, X, ["approve_disabled", "full_review_required"]);
+    // PR 12: with a file its review skipped unread too (NIC-2604), under a standing approval.
+    const marked = await succeed(12, X, HOLD);
+    await db
+      .update(reviewRuns)
+      .set({ decisionHolds: [...HOLD, SKIPPED_UNREAD] })
+      .where(eq(reviewRuns.id, marked.runId));
     // PR 11: a person needs to approve it (NIC-1983): no full review would change that.
     await succeed(11, X, ["human_approval_required"]);
     // PR 6: held, on a paused PR.
@@ -526,11 +533,14 @@ describe("drizzleReconcileStore.heldForFullReview", () => {
 
     const store = drizzleReconcileStore(db);
     // Looked up without regard to case.
-    expect(await store.heldForFullReview?.("acme/held", [1, 2, 3, 4, 5, 6, 7, 9, 10, 11])).toEqual(
+    expect(
+      await store.heldForFullReview?.("acme/held", [1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12]),
+    ).toEqual(
       new Map([
         [1, X],
         [9, Y],
         [10, X],
+        [12, X],
       ]),
     );
     expect(await store.heldForFullReview?.("acme/held", [])).toEqual(new Map());

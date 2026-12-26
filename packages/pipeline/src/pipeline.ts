@@ -511,6 +511,12 @@ export interface FinishOptions {
    */
   reviewedBefore?: { complete: boolean };
   /**
+   * For such a run: the files of the commit that nobody read, since its review skipped them and the
+   * plan no longer does (NIC-2604). The summary names them. `holds`: they're why `reviewedBefore`
+   * is incomplete, or part of it; not when our approval of the commit stands.
+   */
+  skippedUnread?: { files: readonly string[]; holds: boolean };
+  /**
    * The run read only the files an earlier review of this commit missed (NIC-2568): the summary
    * and the review body say so.
    */
@@ -2611,6 +2617,19 @@ export async function runBootstrap(
 const READ_BEFORE_NOTE = "An earlier review already read this code.";
 
 /**
+ * What the summary says of our approval beside files the commit's review skipped (NIC-2604). It
+ * stands only when this run approves too: one that requests changes, or leaves the approval to a
+ * person, says nothing of it.
+ */
+function skippedApproval(
+  holds: boolean,
+  event: ReviewDecision["event"],
+): "waits" | "stands" | undefined {
+  if (holds) return "waits";
+  return event === "APPROVE" ? "stands" : undefined;
+}
+
+/**
  * Places, deduplicates and decides on the batches' findings, and renders the summary: what would
  * be posted. `repo` is read for the cited code (blobs only, so a partial clone without a checkout
  * is enough); `latestHeadSha` is the PR's head now, to tell whether it moved during the run. A
@@ -3081,6 +3100,7 @@ export async function finishReview(
     ...(failedBatches > 0 ? [failedBatchesText(failedBatches, failedFiles)] : []),
     // Said only when nothing else says why it's incomplete.
     ...(incompleteBefore &&
+    options.skippedUnread === undefined &&
     failedBatches === 0 &&
     cappedBatches === 0 &&
     waitingBatches === 0 &&
@@ -3088,6 +3108,11 @@ export async function finishReview(
     options.spendCap === undefined
       ? [
           "the review of this commit was incomplete, or its base changed since, and this run only decided again: ask for a full review",
+        ]
+      : []),
+    ...(options.skippedUnread?.holds === true && decision.outcome !== "skipped"
+      ? [
+          `${count(options.skippedUnread.files.length, "file")} of this commit ${options.skippedUnread.files.length === 1 ? "isn't" : "aren't"} reviewed yet`,
         ]
       : []),
     ...(options.earlierGone === true && decision.outcome !== "skipped"
@@ -3183,6 +3208,14 @@ export async function finishReview(
     ...(notReviewed.length > 0 && options.spendCap === undefined && decision.outcome !== "skipped"
       ? { reviewAgain: waitingBatches > 0 ? { author: waitsUntil } : {} }
       : {}),
+    ...(options.skippedUnread === undefined || decision.outcome === "skipped"
+      ? {}
+      : {
+          skippedUnread: {
+            files: options.skippedUnread.files,
+            approval: skippedApproval(options.skippedUnread.holds, decision.event),
+          },
+        }),
     ...(decision.holds.includes("full_review_required")
       ? {
           awaitsFullReview: true,

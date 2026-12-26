@@ -12,6 +12,10 @@ Diagnose and resolve common LGTMoose deployment, Docker ARM64 build, AWS permiss
 
 **A second install in the same account overwrites the first.** One account and region holds one install, because the secret and stack names are fixed. Use another account or region for staging.
 
+## Stopping reviews in a hurry
+
+[Stop reviews now](costs.md#stop-reviews-now) says which setting to change first, how to stop the reviews that are running, and how to ask for them again.
+
 ## No review on a PR
 
 Check these in order:

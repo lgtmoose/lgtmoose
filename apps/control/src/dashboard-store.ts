@@ -47,6 +47,7 @@ import {
 import { PERSON_COOLDOWN_PREFIX } from "@lgtmoose/config";
 import type { Db } from "./database.js";
 import { unpostedShadow } from "./shadow-findings.js";
+import { ownHolds } from "./skipped-unread.js";
 
 /**
  * The dashboard's reads and its sessions (NIC-840). Every read takes the repositories the
@@ -300,8 +301,10 @@ const HOLDS: readonly RunHold[] = [
  */
 const holdsOf = (value: string[] | null): RunHold[] | undefined => {
   if (value === null) return undefined;
-  const known = value.flatMap((stored) => HOLDS.filter((hold) => hold === stored));
-  return known.length === value.length ? known : undefined;
+  // `incomplete` says it already (NIC-2604), and an older CLI refuses a hold it doesn't know.
+  const holds = ownHolds(value);
+  const known = holds.flatMap((stored) => HOLDS.filter((hold) => hold === stored));
+  return known.length === holds.length ? known : undefined;
 };
 
 /**

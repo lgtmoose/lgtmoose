@@ -51,6 +51,7 @@ import { declineListCache } from "./author-decline.js";
 import { mergeBaseOf } from "./merge-base.js";
 import { decisionStaleAt } from "./decision-stale.js";
 import { reviewedBaseAt } from "./reviewed-base.js";
+import { skippedUnreadAt } from "./skipped-unread.js";
 import { unpostedShadow } from "./shadow-findings.js";
 import { repoConfigAt, repoConfigTextAt } from "./repo-config.js";
 import { linkFindingComments, unlinkedFindings } from "./relink-aws.js";
@@ -394,6 +395,11 @@ export function drizzleConversationStore(
           .limit(1);
         return newest?.holds?.includes("incomplete") === true;
       });
+    },
+    async skippedUnread(repo, number, headSha) {
+      return withTenant(db, tenantId, (tx) =>
+        skippedUnreadAt(tx, tenantId, ofPull(repo, number), headSha),
+      );
     },
     async filesUnread(repo, number, headSha) {
       return withTenant(db, tenantId, async (tx) => {

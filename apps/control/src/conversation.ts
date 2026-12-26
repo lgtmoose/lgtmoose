@@ -289,6 +289,12 @@ export interface ConversationStore {
    */
   filesUnread?(repo: string, number: number, headSha: string): Promise<boolean>;
   /**
+   * Whether the PR's newest decision at `headSha` left a file unread that the review of it
+   * skipped and the config no longer does (NIC-2604): `review` reads it, before anything else that
+   * waits is decided again. Optional: without it, never.
+   */
+  skippedUnread?(repo: string, number: number, headSha: string): Promise<boolean>;
+  /**
    * Whether one of our open or outdated findings on the PR is marked fixed and no recheck has
    * checked that claim at `headSha` (NIC-1206): a `review` of a reviewed head rechecks those.
    * Only claims the recheck can take count. In `shadow` mode an unanswered shadow finding does,
@@ -809,8 +815,13 @@ async function reviewCommand(
   // A reviewed head whose review left files unread is reviewed again for those (NIC-2560,
   // NIC-2568), as "Re-run" does: neither a claims-only run nor deciding again would read them. A
   // spend-capped one doesn't count as reviewed: `review` picks it up where it stopped.
+  // So is one whose review skipped a file the config no longer does (NIC-2604): the prepare step
+  // reads only that file.
   let full =
-    askedFull || (head && (await store.filesUnread?.(repo, prNumber, pull.headSha)) === true);
+    askedFull ||
+    (head &&
+      ((await store.filesUnread?.(repo, prNumber, pull.headSha)) === true ||
+        (await store.skippedUnread?.(repo, prNumber, pull.headSha)) === true));
   // A reviewed head with findings marked fixed since: only those claims are rechecked (NIC-1206).
   let claimsOnly = false;
   // Or its diff changed with the PR's base since (NIC-2363): it's reviewed again.

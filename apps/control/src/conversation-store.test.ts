@@ -18,6 +18,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { drizzleConversationStore } from "./conversation-aws.js";
 import { drizzleDispatchStore } from "./dispatch-aws.js";
 import { relinkFindings } from "./relink.js";
+import { SKIPPED_UNREAD } from "./skipped-unread.js";
 
 // The migrations create the vector extension (for learnings).
 const client = new PGlite({ extensions: { vector } });
@@ -130,6 +131,7 @@ describe("drizzleConversationStore", () => {
       });
     };
     const incomplete = () => store.incompleteReview?.("acme/shop", 60, sha);
+    const skipped = () => store.skippedUnread?.("Acme/Shop", 60, sha);
     expect(await incomplete()).toBe(false);
     await run(1, ["incomplete"]);
     expect(await incomplete()).toBe(true);
@@ -137,8 +139,20 @@ describe("drizzleConversationStore", () => {
     await run(2, null);
     await run(3, [], "8".repeat(40));
     expect(await incomplete()).toBe(true);
+    // Nor that a file its review skipped is unread (NIC-2604).
+    expect(await skipped()).toBe(false);
     await run(4, []);
     expect(await incomplete()).toBe(false);
+    await run(5, ["incomplete", SKIPPED_UNREAD]);
+    expect([await incomplete(), await skipped()]).toEqual([true, true]);
+    await run(6, null);
+    await run(7, [], "8".repeat(40));
+    expect(await skipped()).toBe(true);
+    // Beside an approval that stands.
+    await run(8, [SKIPPED_UNREAD]);
+    expect([await incomplete(), await skipped()]).toEqual([false, true]);
+    await run(9, []);
+    expect(await skipped()).toBe(false);
   });
 
   it("says whether the newest review of a commit left files unread (NIC-2560)", async () => {
