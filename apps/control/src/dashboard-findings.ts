@@ -405,7 +405,8 @@ async function readablePr(
  * (`headSha`, NIC-1244), so `findings --gate` can tell whether the decision is at it. The head is
  * left out when GitHub can't give it: then the gate never passes. `prState` says whether the PR is
  * `open`, `closed` or `merged`, or why there's no head: `not_found` (GitHub's 404 for that number,
- * once the repository was seen: an issue's number gives it too) or `unreadable` (anything else).
+ * once the repository was seen: an issue's number gives it too),
+ * `no_permission` (the token may not read pull requests) or `unreadable` (anything else).
  */
 async function listForToken(
   deps: DashboardDeps,
@@ -427,6 +428,20 @@ async function listForToken(
   });
 }
 
+/**
+ * Whether GitHub refused because the token lacks a permission, which it says only in its message.
+ * Not a rate limit, single sign-on or an IP allow list: the access check says those once its
+ * minute's cache is over.
+ */
+function lacksPermission(error: DashboardGitHubError): boolean {
+  return (
+    error.status === 403 &&
+    !error.rateLimited &&
+    !error.sso &&
+    /^Resource not accessible by /i.test(error.githubMessage ?? "")
+  );
+}
+
 /** The PR's head on GitHub now (NIC-1244) and its state, or why there's no head. */
 async function currentHead(
   deps: DashboardDeps,
@@ -444,7 +459,8 @@ async function currentHead(
     deps.log("findings request: the PR's head couldn't be read", {
       status: error instanceof DashboardGitHubError ? error.status : undefined,
     });
-    return { prState: "unreadable" };
+    const denied = error instanceof DashboardGitHubError && lacksPermission(error);
+    return { prState: denied ? "no_permission" : "unreadable" };
   }
 }
 

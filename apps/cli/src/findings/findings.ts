@@ -62,8 +62,9 @@ This works in shadow mode too, where findings aren't on GitHub. Nothing is poste
                     With --gate --wait, it asks again, at most every 30 seconds, while there's no
                     decision at the PR's head, then prints and exits as --gate does. It stops at
                     once when the head's newest review failed or waits for a person (a label, a
-                    trigger, a credential, a cap), or when the PR is closed, merged or
-                    not found. A push while it waits: it goes by the new head.
+                    trigger, a credential, a cap), or when the PR is closed, merged, not
+                    found, or your token may not read it. A push while it waits: it goes by the new
+                    head.
                     Right after a push, give the commit with --head "$(git rev-parse HEAD)":
                     GitHub can show the old head for some seconds, with its old decision.
                     ${TIMEOUT_EXIT_CODE} means the time was up first; Ctrl-C exits 130.
@@ -349,6 +350,13 @@ function gateResult(
       reason: "GitHub has no such pull request (an issue's number isn't one)",
     };
   }
+  if (prState === "no_permission") {
+    return {
+      exitCode: 1,
+      reason:
+        "your token can't read the repository's pull requests: give it the Pull requests permission (read), or use `gh auth token`",
+    };
+  }
   let also = "";
   if (prState === "closed" || prState === "merged") also = `, and the PR is ${prState}`;
   if (prState === "unreadable") also = ", and the dashboard couldn't read the PR on GitHub";
@@ -566,11 +574,12 @@ async function list(
         const waitingFor = `GitHub doesn't show ${short(pushed)} as the head yet`;
         return { result, head: pushed, waitingFor };
       }
-      // A PR that's over or isn't one, a decision this version can't read, or one at the head:
+      // A PR that's over, isn't one or isn't the token's to read, a decision this version can't read, or one at the head:
       // more waiting won't change it.
       const settled =
         over ||
         prState === "not_found" ||
+        prState === "no_permission" ||
         (shown && !decision.known) ||
         (head !== undefined && decision.decision?.headSha === head);
       if (settled) return { result, head, waitingFor: undefined };
