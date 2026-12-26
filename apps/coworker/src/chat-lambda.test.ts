@@ -1252,11 +1252,13 @@ describe("createChatHandler", () => {
       ["ends a sign-in finished after the account was deactivated", "deactivated"],
       ["keeps a sign-in when Slack can't say whether the account is active", "silent"],
       ["keeps an active account's sign-in", "active"],
+      ["revokes a sign-in when the database fails before it is stored (NIC-2569)", "unstored"],
     ] as const)("%s (NIC-2566)", async (_, slack) => {
       const revokes: string[] = [];
       let nonce = "";
       let finished = false;
-      const { all, statements } = deps(ready.secrets);
+      const pool = { down: false };
+      const { all, statements } = deps(ready.secrets, pool);
       const handle = createChatHandler({
         ...all,
         env: ready.env,
@@ -1269,6 +1271,7 @@ describe("createChatHandler", () => {
           }
           if (to.host === "auth.notion.test") {
             finished = true;
+            pool.down = slack === "unstored";
             return Response.json({ access_token: "at-new", token_type: "Bearer" });
           }
           if (to.pathname.endsWith("openid.connect.token")) {
@@ -1293,6 +1296,7 @@ describe("createChatHandler", () => {
         },
       });
       const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
       const follow = async (url: URL, cookies: string[] | undefined) =>
         handle({ ...page(url), cookies: (cookies ?? []).map((value) => value.split(";")[0]!) });
       const back = (path: string, from: Awaited<ReturnType<typeof handle>>) => {
@@ -1310,11 +1314,16 @@ describe("createChatHandler", () => {
         "delete from coworker_source_grants where slack_user_id = $1 returning person_id, source, sealed",
       );
       const ended = slack === "deactivated";
-      expect(done.statusCode).toBe(ended ? 400 : 200);
+      const unstored = slack === "unstored";
+      expect(done.statusCode).toBe(
+        { deactivated: 400, unstored: 500, silent: 200, active: 200 }[slack],
+      );
       expect(gone).toBe(ended);
-      expect(revokes.length > 0).toBe(ended);
+      expect(revokes.length > 0).toBe(ended || unstored);
+      expect(error).toHaveBeenCalledTimes(unstored ? 1 : 0);
       expect(warn).toHaveBeenCalledTimes(slack === "silent" ? 1 : 0);
       warn.mockRestore();
+      error.mockRestore();
     });
 
     it("serves no connect page and offers nothing to connect without the grant key", async () => {

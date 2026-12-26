@@ -622,7 +622,7 @@ describe("handleConnect", () => {
     );
     expect(response.status).toBe(500);
     expect(response.body).not.toContain("foreign key");
-    expect(connect.revoke).toHaveBeenCalledExactlyOnceWith("acme", GRANT);
+    expect(connect.revoke).toHaveBeenCalledExactlyOnceWith("acme", GRANT, client("client-1"));
     expect(connect.endIfDeactivated).not.toHaveBeenCalled();
   });
 
