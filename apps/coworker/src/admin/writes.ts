@@ -62,6 +62,9 @@ export interface WriteRow {
   readonly finishedAt: Date | null;
 }
 
+/** A source's name, as the config takes it (`customSourceSchema` in packages/config). */
+const SOURCE_NAME = /^[a-z]{2,32}$/;
+
 /** Whose writes, and which source's, the tab shows. Unset shows all. */
 export interface WritesFilter {
   readonly person?: string | undefined;
@@ -75,7 +78,7 @@ export interface WritesView {
   /** Whether there were more writes than `WRITES_ROW_LIMIT`. */
   readonly truncated: boolean;
   readonly off: WritesOff;
-  /** The configured sources, to filter by. */
+  /** The configured sources, to filter by. The menu also offers those of `rows`. */
   readonly sources: readonly string[];
   readonly filter: WritesFilter;
   /** The filter values the tab didn't take, as the request gave them. */
@@ -83,18 +86,19 @@ export interface WritesView {
 }
 
 /**
- * Reads the filter from the page's query: `person`, a Slack user id, and `source`, one of
- * `sources`. A value that isn't one is left out and named in `refused`; an empty one is unset.
+ * Reads the filter from the page's query: `person`, a Slack user id, and `source`, a source's name.
+ * The source needn't be configured any more: its writes stay listed after it is removed (NIC-2531).
+ * A value that isn't one is left out and named in `refused`; an empty one is unset.
  */
-export function writesFilter(
-  query: URLSearchParams,
-  sources: readonly string[],
-): { readonly filter: WritesFilter; readonly refused: readonly ("person" | "source")[] } {
+export function writesFilter(query: URLSearchParams): {
+  readonly filter: WritesFilter;
+  readonly refused: readonly ("person" | "source")[];
+} {
   const refused: ("person" | "source")[] = [];
   const person = query.get("person")?.trim() || undefined;
   const source = query.get("source")?.trim() || undefined;
   const okPerson = person === undefined || SLACK_USER_ID.test(person);
-  const okSource = source === undefined || sources.includes(source);
+  const okSource = source === undefined || SOURCE_NAME.test(source);
   if (!okPerson) refused.push("person");
   if (!okSource) refused.push("source");
   return {

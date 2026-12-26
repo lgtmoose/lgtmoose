@@ -272,8 +272,16 @@ async function showWrites(
 ): Promise<AdminResponse> {
   const now = deps.now();
   const since = new Date(now.getTime() - WRITES_TAB_DAYS * 86_400_000);
-  const { filter, refused } = writesFilter(request.query, deps.writes.sources);
+  const { filter, refused } = writesFilter(request.query);
   const csv = request.query.get("format") === "csv";
+  // The page says which filter it left out. A file can't, and would hold everyone's writes.
+  if (csv && refused.length > 0) {
+    return page(
+      400,
+      "Writes",
+      `<p>The ${refused.join(" and ")} filter isn't one this tab knows.</p>`,
+    );
+  }
   const [read, off] = await Promise.allSettled([
     deps.writes.read(since, now, filter),
     csv ? Promise.resolve(undefined) : deps.writes.off(),
