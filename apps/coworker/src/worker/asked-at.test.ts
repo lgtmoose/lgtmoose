@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { SlackNames } from "../chat/slack/index.js";
 import type { ThreadReader } from "../turn/index.js";
-import { MAX_NAMED, withAsked as withNames } from "./asked-at.js";
+import { MAX_NAMED, askedOn, withAsked as withNames } from "./asked-at.js";
 
 const job = {
   version: 1,
@@ -85,6 +85,16 @@ describe("withAsked (NIC-2229)", () => {
   it("says UTC when the zone can't be read, so the question is still answered", async () => {
     const failing = withAsked(thread, () => Promise.reject(new Error("ratelimited")));
     expect((await failing.read(job)).at(-1)?.content).toContain("14:00 UTC (");
+  });
+
+  it("gives the asker's zone, or UTC when it isn't known or can't be read (NIC-2540)", async () => {
+    const at = new Date("2026-12-23T14:00:00Z");
+    const tokyo = async () => ({ timeZone: "Asia/Tokyo" });
+    const unknown = { at, timeZone: "UTC" };
+    expect(await askedOn(tokyo)(job)).toEqual({ at, timeZone: "Asia/Tokyo" });
+    expect(await askedOn(async () => ({}))(job)).toEqual(unknown);
+    expect(await askedOn(async () => ({ timeZone: "Not/AZone" }))(job)).toEqual(unknown);
+    expect(await askedOn(() => Promise.reject(new Error("ratelimited")))(job)).toEqual(unknown);
   });
 
   describe("the others in the thread (NIC-2381)", () => {

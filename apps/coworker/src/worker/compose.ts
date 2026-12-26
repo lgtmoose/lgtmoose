@@ -97,12 +97,13 @@ import {
   runChatTurn,
   type DriveOptions,
   type RunTurn,
+  type ThreadReader,
   type TurnDeps,
   type TurnLeases,
   type TurnResult,
 } from "../turn/index.js";
 import { createSpendAlert } from "./alerts.js";
-import { withAsked } from "./asked-at.js";
+import { type Asker, askedOn, withAsked } from "./asked-at.js";
 
 /** Everything the worker needs to run turns, apart from the database pool. */
 export interface WorkerSettings {
@@ -353,6 +354,15 @@ export function composeWorker(
   // A routine's run reads its prompt from the routine store (NIC-1959), and so does a reply in
   // its thread, before the run's answer (NIC-1960). Each ends with who asked and when: a run by its
   // creator, in its routine's time zone (NIC-2229), a question in the asker's.
+  const askerOf = async (job: Parameters<ThreadReader["read"]>[0]): Promise<Asker> => {
+    // Without the name, a routine still has its zone, and a question is still answered.
+    // Slack's limit may refuse it now, so what admission read serves too (NIC-2438).
+    const user = await users.get(job.userId).catch(() => admitted.get(job.userId));
+    if (job.kind !== "routine") return { name: user?.name, timeZone: user?.timeZone };
+    const id = Number(job.routineId);
+    const routine = await routineStore.get(job.platform, job.workspaceId, id);
+    return { name: user?.name, timeZone: routine?.timeZone };
+  };
   const threadReader = (retry: boolean) =>
     withAsked(
       createRoutineThreadReader(
@@ -364,17 +374,10 @@ export function composeWorker(
           maxQuestionChars: settings.slack.maxQuestionChars,
           retry,
           threadStart: routineThreadStart(routineStore),
+          askedOn: askedOn(askerOf),
         }),
       ),
-      async (job) => {
-        // Without the name, a routine still has its zone, and a question is still answered.
-        // Slack's limit may refuse it now, so what admission read serves too (NIC-2438).
-        const user = await users.get(job.userId).catch(() => admitted.get(job.userId));
-        if (job.kind !== "routine") return { name: user?.name, timeZone: user?.timeZone };
-        const id = Number(job.routineId);
-        const routine = await routineStore.get(job.platform, job.workspaceId, id);
-        return { name: user?.name, timeZone: routine?.timeZone };
-      },
+      askerOf,
       {
         botUserId: settings.slack.botUserId,
         names: overrides.names ?? workerNames(settings, overrides.slackCall),

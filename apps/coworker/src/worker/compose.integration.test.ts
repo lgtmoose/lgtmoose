@@ -434,6 +434,26 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     expect(JSON.stringify(await turnDeps.thread.read(job))).toContain("Ana");
   });
 
+  it("dates a thread's older messages in the asker's time zone (NIC-2540)", async () => {
+    const [asked, sent] = ["2026-12-23T14:00Z", "2026-12-22T11:30Z"].map(
+      (time) => `${String(Date.parse(time) / 1000)}.000100`,
+    );
+    const slackCall = (async (method: string, args: Record<string, unknown>) => {
+      if (method === "users.info")
+        return { ok: true, user: { id: args.user, team_id: "T1", tz: "Pacific/Auckland" } };
+      if (method !== "conversations.replies") return fakeSlack().call(method, args);
+      const messages = [
+        { ts: sent, user: job.userId, text: "Odd" },
+        { ts: asked, user: job.userId, text: "Why?" },
+      ];
+      return { ok: true, messages };
+    }) as SlackCall;
+    const { turnDeps } = composeWorker(pool, settings, { slackCall });
+    const read = await turnDeps.thread.read({ ...job, threadId: sent!, messageId: asked! });
+    // Tuesday the 22nd in UTC, already Wednesday in Auckland.
+    expect(JSON.stringify(read)).toContain("[From here on, sent on Wed, 23 Dec 2026.]");
+  });
+
   it("tells an asker once, alone, that their question waits for others (NIC-2355)", async () => {
     await pool.query("truncate coworker_turn_jobs, coworker_turn_job_keys");
     const queue = createTurnQueue(pool, settings.queue);

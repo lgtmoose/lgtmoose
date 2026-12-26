@@ -17,7 +17,7 @@ It reads these before it checks whether an admin turned it on in the channel. So
 
 It reuses a profile it read for up to a minute, and a display name it read for the model for up to an hour, only in memory while the worker runs, and never stores either in its database.
 
-The question and its thread, with the Slack display names of the asker and of up to 5 other people who wrote or are mentioned in it (unless a name holds an email address) and when it was asked in the asker's Slack time zone, go to the model provider for that turn (`coworker.model.provider`: Anthropic's API or Amazon Bedrock), under that provider's terms. A tool the model calls gets the arguments the model gives it. The coworker's own database and logs never hold the text. A write it holds for approval keeps the arguments the model gave, which can quote it (`coworker.writes`).
+The question and its thread, with the Slack display names of the asker and of up to 5 other people who wrote or are mentioned in it (unless a name holds an email address) and when it was asked, and on which days a longer thread's messages were sent, in the asker's Slack time zone, go to the model provider for that turn (`coworker.model.provider`: Anthropic's API or Amazon Bedrock), under that provider's terms. A tool the model calls gets the arguments the model gives it. The coworker's own database and logs never hold the text. A write it holds for approval keeps the arguments the model gave, which can quote it (`coworker.writes`).
 
 ### Follow-ups
 

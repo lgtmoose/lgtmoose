@@ -82,6 +82,14 @@ async function others(
   return named.join("");
 }
 
+/** `askedAt`, and the asker's time zone: UTC when it isn't known or valid, or the lookup fails. */
+export function askedOn(askerOf: (job: TurnJob) => Promise<Asker>) {
+  return async (job: TurnJob): Promise<{ at: Date; timeZone: string }> => {
+    const { timeZone = "UTC" } = await askerOf(job).catch((): Asker => ({}));
+    return { at: askedAt(job), timeZone: isTimeZone(timeZone) ? timeZone : "UTC" };
+  };
+}
+
 /**
  * A thread reader whose last message ends with who asked it and when, so the model knows what "my
  * issues" (NIC-2285) and "today" (NIC-2229) mean. `askerOf` gives the asker's name, left out when
