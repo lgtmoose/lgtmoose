@@ -22,6 +22,7 @@ import {
   type AgentFinding,
   type AgentRun,
   type RunDecision,
+  type TurnedAwayReason,
   verifyPlanSchema,
 } from "@lgtmoose/core";
 import { renderVerifyPlan } from "@lgtmoose/summary";
@@ -29,9 +30,18 @@ import { z } from "zod";
 import type { StackLookup } from "../deploy/aws-cloudformation.js";
 import { errorMessage } from "../errors.js";
 import { CLI } from "../paths.js";
+import {
+  DEFAULT_WAIT_MINUTES,
+  MAX_WAIT_MINUTES,
+  TIMEOUT_EXIT_CODE,
+  waitForDecision,
+  type Answer,
+  type WaitIO,
+} from "./wait.js";
 
 export const FINDINGS_HELP = `Usage:
-  ${CLI} findings <owner/repo>#<number> [--format md|json|text] [--gate]
+  ${CLI} findings <owner/repo>#<number> [--format md|json|text]
+      [--gate [--wait [--head <sha>] [--timeout <minutes>]]]
   ${CLI} findings ack <id> fixed
   ${CLI} findings ack <id> declined --reason "<why>"
 
@@ -47,6 +57,13 @@ This works in shadow mode too, where findings aren't on GitHub. Nothing is poste
                     1 otherwise: no decision, one at an older commit, an incomplete review with
                     nothing to fix, or shadow mode. A missing decision, or one on an old commit,
                     never gives 0.
+                    With --gate --wait, it asks again, at most every 30 seconds, while there's no
+                    decision at the PR's head, then prints and exits as --gate does. It stops at
+                    once when the head's newest review failed or waits for a person (a label, a
+                    trigger, a credential, a cap). A push while it waits: it goes by the new head.
+                    Right after a push, give the commit with --head "$(git rev-parse HEAD)":
+                    GitHub can show the old head for some seconds, with its old decision.
+                    ${TIMEOUT_EXIT_CODE} means the time was up first; Ctrl-C exits 130.
   ack <id> fixed    Say a finding is fixed. The next review checks it again first, and closes it
                     only if the problem is gone.
   ack <id> declined Say it isn't a problem, with --reason. It closes the finding at once, and
@@ -66,6 +83,10 @@ answer, because GitHub doesn't report its permissions.
 Options:
   --format <f>   md (default), json or text
   --gate         Exit 0, 1 or 2 by the latest decision, as above; why goes to stderr
+  --wait         With --gate: wait for a decision at the PR's head; progress goes to stderr
+  --head <sha>   With --wait: no answer counts until this commit (all 40 characters) has been the
+                 PR's head
+  --timeout <m>  With --wait: how many minutes at most, from 1 to ${MAX_WAIT_MINUTES} (default: ${DEFAULT_WAIT_MINUTES})
   --reason <r>   declined: why it isn't a problem (required)
   --url <url>    The dashboard's URL. Default: LGTMOOSE_DASHBOARD_URL, or the deployed
                  ${STACK_NAMES.dashboard} stack's output (docker compose: http://localhost:<port>)
@@ -82,6 +103,8 @@ export interface FindingsDeps {
   /** A GitHub token, or undefined when there's none. */
   githubToken(): Promise<string | undefined>;
   fetch(url: string, init: RequestInit): Promise<Response>;
+  /** What `--wait` waits with. */
+  wait: WaitIO;
 }
 
 export interface CommandResult {
@@ -91,6 +114,17 @@ export interface CommandResult {
 }
 
 export class UsageError extends Error {}
+
+/** The dashboard couldn't answer for now (the network, a rate limit, a 5xx): it may later. */
+class UnavailableError extends UsageError {
+  constructor(
+    message: string,
+    /** The reply's Retry-After, as sent. */
+    readonly retryAfter?: string,
+  ) {
+    super(message);
+  }
+}
 
 const fail = (message: string, exitCode = 1): CommandResult => ({
   exitCode,
@@ -148,25 +182,32 @@ export async function call(
   deps: FindingsDeps,
   base: string,
   path: string,
-  init: { method: "GET" | "POST" | "PUT" | "DELETE"; body?: unknown },
+  init: { method: "GET" | "POST" | "PUT" | "DELETE"; body?: unknown; signal?: AbortSignal },
 ): Promise<unknown> {
   const token = await deps.githubToken();
   if (token === undefined) {
     throw new UsageError("No GitHub token: set GITHUB_TOKEN or GH_TOKEN, or sign in with `gh`.");
   }
-  const response = await deps.fetch(`${base}${path}`, {
-    method: init.method,
-    headers: {
-      accept: "application/json",
-      [TOKEN_HEADER]: token,
-      ...(init.body === undefined ? {} : { "content-type": "application/json" }),
-    },
-    ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
-    // Never followed: a redirect would carry the token header to another origin.
-    redirect: "error",
-    signal: AbortSignal.timeout(30_000),
-  });
-  const text = await response.text();
+  const timeout = AbortSignal.timeout(30_000);
+  let response: Response;
+  let text: string;
+  try {
+    response = await deps.fetch(`${base}${path}`, {
+      method: init.method,
+      headers: {
+        accept: "application/json",
+        [TOKEN_HEADER]: token,
+        ...(init.body === undefined ? {} : { "content-type": "application/json" }),
+      },
+      ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
+      // Never followed: a redirect would carry the token header to another origin.
+      redirect: "error",
+      signal: init.signal === undefined ? timeout : AbortSignal.any([timeout, init.signal]),
+    });
+    text = await response.text();
+  } catch (error) {
+    throw new UnavailableError(errorMessage(error));
+  }
   let body: unknown;
   try {
     body = JSON.parse(text);
@@ -179,13 +220,21 @@ export async function call(
     if (response.status === 401) {
       throw new UsageError(`GitHub didn't accept your token (${why}).`);
     }
+    const retryAfter = response.headers.get("retry-after") ?? undefined;
     if (response.status === 429) {
-      throw new UsageError(`The dashboard is busy: wait a moment and try again (${why}).`);
+      throw new UnavailableError(
+        `The dashboard is busy: wait a moment and try again (${why}).`,
+        retryAfter,
+      );
     }
     if (response.status === 503) {
-      throw new UsageError(
+      throw new UnavailableError(
         `GitHub couldn't be asked about your access just now: ${why}. Try again.`,
+        retryAfter,
       );
+    }
+    if (response.status >= 500) {
+      throw new UnavailableError(`The dashboard refused: ${why}.`, retryAfter);
     }
     throw new UsageError(`The dashboard refused: ${why}.`);
   }
@@ -353,54 +402,193 @@ function gateResult(
   };
 }
 
+/** Turned-away runs that decide nothing about their head: the run before one says how it stands. */
+const PASSED_OVER: ReadonlySet<TurnedAwayReason | undefined> = new Set([
+  "not_a_trigger",
+  "conversation_credentials",
+  "credentials_reviewed_head",
+  "nothing_to_recheck",
+  "full_review_done",
+]);
+/** Why a head stays unreviewed until a person acts. Waiting for CI (`checks`) isn't one. */
+const NEEDS_PERSON: ReadonlySet<TurnedAwayReason | undefined> = new Set([
+  "trigger",
+  "spend_cap",
+  "size_limit",
+  "credentials_required",
+  "bot_or_fork",
+]);
+
+/**
+ * Why waiting won't get `head` a decision, from the PR's runs, newest first: its newest review
+ * run failed, or was turned away until a person acts. Undefined when one is still to come, or the
+ * runs don't say.
+ */
+function stuck(runs: readonly AgentRun[], head: string): string | undefined {
+  const here = runs.filter((run) => run.headSha === head);
+  // One that decided since the findings were read shows in the next answer.
+  if (here.some((run) => ["queued", "running"].includes(run.status) || run.decision)) {
+    return undefined;
+  }
+  const newest = here.find(
+    (run) =>
+      run.kind !== "comments" &&
+      !["succeeded", "covered"].includes(run.status) &&
+      !(run.status === "turned_away" && PASSED_OVER.has(run.turnedAway)),
+  );
+  if (newest === undefined) return undefined;
+  const ended =
+    newest.status === "failed" ||
+    (newest.status === "turned_away" && NEEDS_PERSON.has(newest.turnedAway));
+  return ended ? runStatusLabel(newest) : undefined;
+}
+
+/** A PR's runs, newest first; one we can't read is left out rather than shown half-right. */
+async function fetchRuns(
+  deps: FindingsDeps,
+  base: string,
+  query: string,
+  signal?: AbortSignal,
+): Promise<AgentRun[]> {
+  const reply = z.object({ runs: z.array(z.unknown()) }).parse(
+    await call(deps, base, `/api/runs?${query}`, {
+      method: "GET",
+      ...(signal === undefined ? {} : { signal }),
+    }),
+  );
+  return reply.runs.flatMap((entry) => {
+    const parsed = agentRunSchema.safeParse(entry);
+    return parsed.success ? [parsed.data] : [];
+  });
+}
+
 async function list(
   deps: FindingsDeps,
   target: string,
   format: "md" | "json" | "text",
   url: string | undefined,
   gate: boolean,
+  wait: WaitFlags | undefined,
 ): Promise<CommandResult> {
   const match = PR_TARGET.exec(target);
   if (match === null) throw new UsageError(`Give the pull request as owner/repo#123.`);
   const repo = (match[1] ?? "").toLowerCase();
   const number = Number(match[2]);
   const base = await dashboardUrl(deps, url);
-  const query = new URLSearchParams({ repo, pr: String(number) });
-  const reply = z
-    .object({
-      findings: z.array(z.unknown()),
-      decision: z.unknown().optional(),
-      // The PR's head (NIC-1244): one we can't read is none.
-      headSha: commitShaSchema.optional().catch(undefined),
-    })
-    .parse(await call(deps, base, `/api/findings?${query.toString()}`, { method: "GET" }));
-  const decision = replyDecision(reply);
-  // Only LGTMoose's own: other reviewers' are on GitHub, answered there.
-  const findings = reply.findings.flatMap((entry) => {
-    const parsed = agentFindingSchema.safeParse(entry);
-    return parsed.success && isOwnFinding(parsed.data) ? [parsed.data] : [];
-  });
-  const formats = {
-    json: () => {
-      // The decision only when the reply gave one we can read: null is "none recorded yet";
-      // left out, nothing is claimed (an older dashboard, or one that didn't parse).
-      const out = decision.known ? { decision: decision.decision ?? null, findings } : { findings };
-      return `${terminalSafeJson(JSON.stringify(out, null, 2))}\n`;
-    },
-    text: () => formatText(repo, number, findings, decision),
-    md: () =>
-      agentFindingsMarkdown({
-        repo,
-        number,
-        findings,
-        ...(decision.known ? { decision: decision.decision } : {}),
-        cli: CLI,
-      }),
+  const query = new URLSearchParams({ repo, pr: String(number) }).toString();
+  const ask = async (signal?: AbortSignal) => {
+    const reply = z
+      .object({
+        findings: z.array(z.unknown()),
+        decision: z.unknown().optional(),
+        // The PR's head (NIC-1244): one we can't read is none.
+        headSha: commitShaSchema.optional().catch(undefined),
+      })
+      .parse(
+        await call(deps, base, `/api/findings?${query}`, {
+          method: "GET",
+          ...(signal === undefined ? {} : { signal }),
+        }),
+      );
+    const decision = replyDecision(reply);
+    // Only LGTMoose's own: other reviewers' are on GitHub, answered there.
+    const findings = reply.findings.flatMap((entry) => {
+      const parsed = agentFindingSchema.safeParse(entry);
+      return parsed.success && isOwnFinding(parsed.data) ? [parsed.data] : [];
+    });
+    const formats = {
+      json: () => {
+        // The decision only when the reply gave one we can read: null is "none recorded yet";
+        // left out, nothing is claimed (an older dashboard, or one that didn't parse).
+        const out = decision.known
+          ? { decision: decision.decision ?? null, findings }
+          : { findings };
+        return `${terminalSafeJson(JSON.stringify(out, null, 2))}\n`;
+      },
+      text: () => formatText(repo, number, findings, decision),
+      md: () =>
+        agentFindingsMarkdown({
+          repo,
+          number,
+          findings,
+          ...(decision.known ? { decision: decision.decision } : {}),
+          cli: CLI,
+        }),
+    };
+    return { stdout: formats[format](), decision, head: reply.headSha, findings };
   };
-  const stdout = formats[format]();
-  if (!gate) return { exitCode: 0, stdout, stderr: "" };
-  const { exitCode, reason } = gateResult(decision, reply.headSha, findings);
-  return { exitCode, stdout, stderr: `Gate ${exitCode}: ${reason}.\n` };
+  const gated = ({ stdout, decision, head, findings }: Awaited<ReturnType<typeof ask>>) => {
+    const { exitCode, reason } = gateResult(decision, head, findings);
+    return { result: { exitCode, stdout, stderr: `Gate ${exitCode}: ${reason}.\n` }, reason };
+  };
+  if (!gate) return { exitCode: 0, stdout: (await ask()).stdout, stderr: "" };
+  if (wait === undefined) return gated(await ask()).result;
+
+  const { minutes, head: pushed } = wait;
+  let shown = pushed === undefined;
+  const poll = async (signal: AbortSignal): Promise<Answer> => {
+    try {
+      const listing = await ask(signal);
+      const { decision, head } = listing;
+      const { result, reason } = gated(listing);
+      shown ||= head === pushed;
+      if (!shown && pushed !== undefined && head !== undefined) {
+        // The head from before the push: `pushed` is the one waited for, so it's no new head later.
+        const waitingFor = `GitHub doesn't show ${short(pushed)} as the head yet`;
+        return { result, head: pushed, waitingFor };
+      }
+      // A decision this version can't read, or one at the head: more waiting won't change it.
+      const settled =
+        (shown && !decision.known) || (head !== undefined && decision.decision?.headSha === head);
+      if (settled) return { result, head, waitingFor: undefined };
+      if (head === undefined) {
+        return { result, head, waitingFor: "the dashboard couldn't read the PR's head on GitHub" };
+      }
+      const ended = stuck(await fetchRuns(deps, base, query, signal), head);
+      if (ended === undefined) return { result, head, waitingFor: reason };
+      deps.wait.progress(
+        `Not waiting: the newest review run at ${short(head)} ended without a decision (${ended}).\n`,
+      );
+      return { result, head, waitingFor: undefined };
+    } catch (error) {
+      if (!(error instanceof UnavailableError)) throw error;
+      return { unavailable: error.message, retryAfter: error.retryAfter };
+    }
+  };
+  return waitForDecision(poll, `${repo}#${number}`, minutes, deps.wait);
+}
+
+interface WaitFlags {
+  minutes: number;
+  /** The commit that must have been the PR's head before any answer counts. */
+  head: string | undefined;
+}
+
+/** What `--wait` was given; undefined without it. */
+function waitFlags(values: {
+  gate?: boolean | undefined;
+  wait?: boolean | undefined;
+  timeout?: string | undefined;
+  head?: string | undefined;
+}): WaitFlags | undefined {
+  if (values.wait !== true) {
+    if (values.timeout !== undefined) throw new UsageError("--timeout goes with --wait only.");
+    if (values.head !== undefined) throw new UsageError("--head goes with --wait only.");
+    return undefined;
+  }
+  if (values.gate !== true) throw new UsageError("--wait goes with --gate only.");
+  const head = values.head?.toLowerCase();
+  if (head !== undefined && !/^[0-9a-f]{40}$/.test(head)) {
+    throw new UsageError(
+      "--head is a full 40-character commit SHA, as `git rev-parse HEAD` gives.",
+    );
+  }
+  const given = values.timeout ?? String(DEFAULT_WAIT_MINUTES);
+  const minutes = /^\d+$/.test(given) ? Number(given) : 0;
+  if (minutes < 1 || minutes > MAX_WAIT_MINUTES) {
+    throw new UsageError(`--timeout is whole minutes, from 1 to ${MAX_WAIT_MINUTES}.`);
+  }
+  return { minutes, head };
 }
 
 async function ack(
@@ -453,6 +641,9 @@ export async function runFindings(
         reason: { type: "string" },
         url: { type: "string" },
         gate: { type: "boolean" },
+        wait: { type: "boolean" },
+        timeout: { type: "string" },
+        head: { type: "string" },
         help: { type: "boolean", short: "h" },
       },
     });
@@ -468,6 +659,9 @@ export async function runFindings(
     if (first === "ack") {
       if (values.format !== undefined) throw new UsageError("--format goes with a listing only.");
       if (values.gate === true) throw new UsageError("--gate goes with a listing only.");
+      if (values.wait === true || values.timeout !== undefined || values.head !== undefined) {
+        throw new UsageError("--wait, --timeout and --head go with a listing only.");
+      }
       return await ack(await getDeps(), rest, values.reason, values.url);
     }
     if (rest.length > 0) throw new UsageError(`Unexpected: ${rest.join(" ")}`);
@@ -476,7 +670,8 @@ export async function runFindings(
     if (format !== "md" && format !== "json" && format !== "text") {
       throw new UsageError("--format is md, json or text.");
     }
-    return await list(await getDeps(), first, format, values.url, values.gate === true);
+    const wait = waitFlags(values);
+    return await list(await getDeps(), first, format, values.url, values.gate === true, wait);
   } catch (error) {
     if (error instanceof UsageError) return fail(error.message);
     return fail(errorMessage(error));
@@ -533,14 +728,7 @@ async function listRuns(
   const number = Number(match[2]);
   const base = await dashboardUrl(deps, url);
   const query = new URLSearchParams({ repo, pr: String(number) });
-  const reply = z
-    .object({ runs: z.array(z.unknown()) })
-    .parse(await call(deps, base, `/api/runs?${query.toString()}`, { method: "GET" }));
-  // Only runs we can read: a malformed one is left out rather than shown half-right.
-  const runs = reply.runs.flatMap((entry) => {
-    const parsed = agentRunSchema.safeParse(entry);
-    return parsed.success ? [parsed.data] : [];
-  });
+  const runs = await fetchRuns(deps, base, query.toString());
   if (format === "json") {
     return {
       exitCode: 0,
