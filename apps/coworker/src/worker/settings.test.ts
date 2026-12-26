@@ -70,6 +70,8 @@ describe("readWorkerSettings", () => {
       "only the person who asked for it has it, and you can't see that answer here",
     );
     expect(SYSTEM_PROMPT).toContain("that way in a link's label");
+    // NIC-2538: the mark the thread reader adds.
+    expect(SYSTEM_PROMPT).toContain("They didn't type `[same message]`: never repeat it");
     expect(SYSTEM_PROMPT).toContain("with no language name after them");
   });
 
