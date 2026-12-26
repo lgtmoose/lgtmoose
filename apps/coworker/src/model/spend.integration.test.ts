@@ -53,7 +53,12 @@ describe.skipIf(adminUrl === undefined)("the spend budget on Postgres", () => {
     const first = await budget.reserve(general, 0.6);
     expect(first.ok).toBe(true);
     expect(await readMonthSpend(pool)).toBe(0.6);
-    expect(await budget.reserve(random, 0.5)).toEqual({ ok: false, spentUsd: 0.6, capUsd: 1 });
+    expect(await budget.reserve(random, 0.5)).toEqual({
+      ok: false,
+      spentUsd: 0.6,
+      capUsd: 1,
+      alerts: [],
+    });
     expect((await budget.reserve(random, 0.4)).ok).toBe(true);
   });
 
@@ -172,6 +177,16 @@ describe.skipIf(adminUrl === undefined)("the spend budget on Postgres", () => {
     expect(await spend(200, 1)).toEqual([]);
     expect(await spend(200, 30)).toEqual([90]);
     expect(await spend(200, 1)).toEqual([]);
+  });
+
+  it("alerts when a cap lowered below the month's spend refuses a turn, once (NIC-2530)", async () => {
+    const before = createSpendBudget(pool, { capUsd: 100 });
+    const reservation = await before.reserve(general, 1);
+    if (!reservation.ok) throw new Error("expected a reservation");
+    expect(await before.settle(reservation.id, 60)).toEqual({ alerts: [] });
+    const lowered = createSpendBudget(pool, { capUsd: 50 });
+    expect(await lowered.reserve(general, 1)).toMatchObject({ ok: false, alerts: [75, 90] });
+    expect(await lowered.reserve(general, 1)).toMatchObject({ ok: false, alerts: [] });
   });
 
   it("doesn't alert on open reservations, so a later real crossing still alerts", async () => {

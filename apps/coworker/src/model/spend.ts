@@ -22,8 +22,16 @@ export interface SpendPlace {
 
 export type Reservation =
   | { readonly ok: true; readonly id: number }
-  /** The turn would pass the month's cap, so it must not start. */
-  | { readonly ok: false; readonly spentUsd: number; readonly capUsd: number };
+  /**
+   * The turn would pass the month's cap, so it must not start. `alerts` are the alert percents
+   * nobody was told of yet under this cap, as after it was lowered; the caller sends them (NIC-2530).
+   */
+  | {
+      readonly ok: false;
+      readonly spentUsd: number;
+      readonly capUsd: number;
+      readonly alerts: readonly number[];
+    };
 
 export interface ChannelSpend {
   readonly workspaceId: string;
@@ -165,7 +173,8 @@ function isReadTimeout(error: unknown): error is Error {
  *
  * - `reserve` takes a turn's cost cap from the month's budget before the turn starts, or declines
  *   when the month's spend and open reservations, plus this one, would pass the cap. So turns that
- *   run at once can't pass it together, by more than nothing.
+ *   run at once can't pass it together, by more than nothing. When it declines, it returns the
+ *   alert percents that `settle` would: with a cap lowered below what was spent, no turn settles.
  * - `settle` records what the turn cost in place of its reservation, and returns each alert percent
  *   that the month's settled spend has now reached for the first time. Open reservations don't count
  *   toward alerts, since a turn usually costs far less than it reserves.
@@ -238,6 +247,19 @@ export function createSpendBudget(pool: pg.Pool, options: SpendOptions) {
     return rows.map((row) => row.percent);
   }
 
+  /** Records the alert percents the month's settled spend has reached, and returns the new ones. */
+  async function newAlerts(client: pg.PoolClient, period: string): Promise<number[]> {
+    const settled = await monthSpend(client, period, false);
+    const reached = alertPercentsReached(settled, options.capUsd);
+    if (reached.length === 0) return [];
+    const inserted = await client.query<{ percent: number }>(
+      `insert into coworker_spend_alerts (period, percent, cap_usd)
+       select $1, unnest($2::integer[]), $3 on conflict do nothing returning percent`,
+      [period, reached, options.capUsd],
+    );
+    return inserted.rows.map((row) => row.percent).sort((a, b) => a - b);
+  }
+
   return {
     async reserve(place: SpendPlace, reserveUsd: number): Promise<Reservation> {
       if (!(Number.isFinite(reserveUsd) && reserveUsd >= 0)) {
@@ -246,7 +268,9 @@ export function createSpendBudget(pool: pg.Pool, options: SpendOptions) {
       return inTransaction(async (client) => {
         const spentUsd = await monthSpend(client);
         if (spentUsd + reserveUsd > options.capUsd) {
-          return { ok: false, spentUsd, capUsd: options.capUsd };
+          const { rows } = await client.query<{ period: string }>(`select ${PERIOD} as period`);
+          const alerts = rows[0] === undefined ? [] : await newAlerts(client, rows[0].period);
+          return { ok: false, spentUsd, capUsd: options.capUsd, alerts };
         }
         const result = await client.query<{ id: number }>(
           `insert into coworker_spend (period, workspace_id, channel_id, user_id, routine_id, reserved_usd)
@@ -286,15 +310,7 @@ export function createSpendBudget(pool: pg.Pool, options: SpendOptions) {
         // the clock, not `now()`, which is when this began to wait for its turn.
         if (period === undefined) return { alerts: await alertsOf(client, id) };
         if (current !== true) return { alerts: [] };
-        const settled = await monthSpend(client, period, false);
-        const reached = alertPercentsReached(settled, options.capUsd);
-        if (reached.length === 0) return { alerts: [] };
-        const inserted = await client.query<{ percent: number }>(
-          `insert into coworker_spend_alerts (period, percent, cap_usd)
-           select $1, unnest($2::integer[]), $3 on conflict do nothing returning percent`,
-          [period, reached, options.capUsd],
-        );
-        return { alerts: inserted.rows.map((row) => row.percent).sort((a, b) => a - b) };
+        return { alerts: await newAlerts(client, period) };
       });
     },
 

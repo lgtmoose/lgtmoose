@@ -1546,12 +1546,18 @@ describe("runChatTurn", () => {
     const { p, log } = poster();
     let read = false;
     const { gate, settled } = spendGate({
-      reserve: async () => ({ ok: false, spentUsd: 99.5, capUsd: 100 }),
+      reserve: async () => ({ ok: false, spentUsd: 99.5, capUsd: 100, alerts: [75, 90] }),
     });
+    const alerts: (readonly number[])[] = [];
     const result = await runChatTurn(
       job,
       deps({
         spend: gate,
+        // After the notice, so a slow alert can't hold it (NIC-2530).
+        spendAlert: (percents) => {
+          expect(log).toHaveLength(1);
+          alerts.push(percents);
+        },
         poster: p,
         thread: {
           read: async () => {
@@ -1563,6 +1569,7 @@ describe("runChatTurn", () => {
       live(),
     );
     expect(result).toEqual({ kind: "over-budget" });
+    expect(alerts).toEqual([[75, 90]]);
     expect(log).toEqual([{ kind: "post", text: OVER_BUDGET_NOTICE, stop: false }]);
     expect(read).toBe(false);
     expect(settled).toEqual([]);

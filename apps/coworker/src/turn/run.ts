@@ -184,7 +184,7 @@ export interface TurnDeps {
   readonly decide: Decide;
   readonly spend: SpendGate;
   /**
-   * Called with the alert percents a turn's cost reached for the first time this month. The turn
+   * Called with the alert percents the month's spend reached for the first time this month. The turn
    * waits for it; an error from it is dropped, and that alert isn't offered again.
    */
   readonly spendAlert?: (percents: readonly number[]) => void | Promise<void>;
@@ -444,6 +444,7 @@ export async function runChatTurn(
   }
   if (!reservation.ok) {
     await first(noticeReply(OVER_BUDGET_NOTICE));
+    await sendAlerts(deps, reservation.alerts);
     return { kind: "over-budget" };
   }
   // What the turn spent, recorded once it has answered, so a slow database can't hold the reply.
@@ -499,6 +500,11 @@ async function settle(
     );
     return;
   }
+  await sendAlerts(deps, alerts);
+}
+
+/** Passes on the alert percents the month's spend reached, if any. Never throws. */
+async function sendAlerts(deps: TurnDeps, alerts: readonly number[]): Promise<void> {
   if (alerts.length === 0 || deps.spendAlert === undefined) return;
   try {
     await deps.spendAlert(alerts);
