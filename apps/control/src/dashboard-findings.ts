@@ -665,6 +665,7 @@ export async function handleTokenRequest(
   scopeDeps?: (
     deps: DashboardDeps,
     request: DashboardRequest,
+    asker: Asker,
   ) => Promise<{ ok: true; deps: DashboardDeps } | { ok: false; response: DashboardResponse }>,
 ): Promise<DashboardResponse | undefined> {
   const token = request.headers[TOKEN_HEADER];
@@ -683,7 +684,7 @@ export async function handleTokenRequest(
     let scoped = deps;
     let scopedAsker = asker;
     if (scopeDeps !== undefined) {
-      const resolved = await scopeDeps(deps, request);
+      const resolved = await scopeDeps(deps, request, asker);
       if (!resolved.ok) return resolved.response;
       scoped = resolved.deps;
       const rebound = await tokenAsker(scoped, token.trim());

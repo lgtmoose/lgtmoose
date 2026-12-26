@@ -45,6 +45,9 @@ import { budgetsWithOverrides, type ResolvedBudgets } from "./spend.js";
  * - With several tenants, neither answer gives the deployment's monthly cap (`shownFileValue`).
  *   The log line, which is the operator's, does.
  *
+ * With several tenants, a token request names its organization: `?org=<login>` (NIC-2496,
+ * `resolveTokenDeps`), or the tenant header. A session has its own.
+ *
  * With the session, writes come from the dashboard's own origin, as every write does; the CLI
  * sends a GitHub token instead (`dashboard-findings.ts`), and GitHub says what the person's role
  * is in each allowed org. Reading membership only takes `read:org`, which `gh auth token` and
@@ -274,6 +277,16 @@ async function listSettings(
   });
 }
 
+/** The refusal for someone without the role `method` needs in an allowed org. */
+export function settingsRefused(method: string): DashboardResponse {
+  return json(403, {
+    error:
+      method === "GET"
+        ? "only a member of an allowed org may read settings"
+        : "only an owner of an allowed org may change settings (a token must be able to read your org membership: `gh auth token` can)",
+  });
+}
+
 async function changeSetting(
   deps: DashboardDeps,
   store: SettingsStore,
@@ -283,12 +296,7 @@ async function changeSetting(
   body: string | undefined,
 ): Promise<DashboardResponse> {
   const cloud = isCloudSettings(deps);
-  if ((await roleOf(deps, asker)) !== "admin") {
-    return json(403, {
-      error:
-        "only an owner of an allowed org may change settings (a token must be able to read your org membership: `gh auth token` can)",
-    });
-  }
+  if ((await roleOf(deps, asker)) !== "admin") return settingsRefused("PUT");
   if (source === "token" && (await asker.orgWriteScope?.()) !== true) {
     return json(403, {
       error:
@@ -373,9 +381,7 @@ export async function handleSettingsRequest(
   if (store === undefined) return json(404, { error: "not found" });
   if (request.method === "GET") {
     const role = await roleOf(deps, asker);
-    if (role === "none") {
-      return json(403, { error: "only a member of an allowed org may read settings" });
-    }
+    if (role === "none") return settingsRefused("GET");
     return listSettings(deps, store, role === "admin");
   }
   const key = SETTING_PATH.exec(request.path)?.[1] ?? "";

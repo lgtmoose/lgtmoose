@@ -254,4 +254,28 @@ describe("lgtmoose settings", () => {
     expect(help.stdout).toContain(`settings set commandAliases '["lgtmoose"]'`);
     expect(help.stdout).toContain("settings set batchStaggerSeconds 0");
   });
+
+  it("names the organization on every call with --org (NIC-2496)", async () => {
+    const one = { key: "shadow", value: false, source: "database" };
+    for (const [argv, body, path] of [
+      [["list"], LISTED, "/api/settings"],
+      [["get", "budgets.monthlyUsd"], LISTED, "/api/settings"],
+      [["set", "shadow", "false"], one, "/api/settings/shadow"],
+      [["unset", "shadow"], one, "/api/settings/shadow"],
+    ] as const) {
+      const given = deps({ body });
+      expect((await settings([...argv, "--org", "acme"], given)).exitCode).toBe(0);
+      expect(given.calls.map(({ url }) => url)).toEqual([`${DASHBOARD}${path}?org=acme`]);
+    }
+    // Sent as given: the dashboard refuses one that isn't a login, rather than it being dropped.
+    for (const [org, sent] of [
+      ["", ""],
+      ["a&b/c", "a%26b%2Fc"],
+    ] as const) {
+      const given = deps({ status: 400, body: { error: "org isn't a GitHub login" } });
+      expect((await settings(["list", `--org=${org}`], given)).exitCode).toBe(1);
+      expect(given.calls[0]?.url).toBe(`${DASHBOARD}/api/settings?org=${sent}`);
+    }
+    expect((await settings(["--help"], deps({ body: {} }))).stdout).toContain("--org <login>");
+  });
 });
