@@ -457,7 +457,10 @@ export const releasePersonEventSchema = personRefSchema
   .extend({
     action: z.literal("release-person"),
     lease: releaseEventSchema.shape.lease,
-    /** The attempt failed after taking its lease (no output to judge): it's retried, or falls back. */
+    /**
+     * The attempt failed after taking its lease: it's retried, or falls back, whatever its output
+     * says. An output it wrote itself only cools the credential down.
+     */
     failed: z.boolean().optional(),
     /**
      * What may follow this attempt, to judge a fallback by (`followsAttempt`): whether the
@@ -1923,7 +1926,8 @@ export const PERSON_UNSETTLED_HOLD_MS = 4 * 60_000;
  * rate limit or an auth refusal does, as does no usable output. A limit or refusal also puts the
  * credential in a cooldown at once (`personCooldownObject`, naming this lease's holder), and a
  * refusal for auth is flagged for this person and provider only. The attempt is recorded at the
- * event's position, by user ID and provider.
+ * event's position, by user ID and provider. A failed attempt isn't judged by its output, but a
+ * limit or refusal it wrote itself (`ownOutput`) still puts the credential in a cooldown (NIC-2470).
  *
  * A release that throws hands any method's lease over once its cooldown step is done (see the
  * catch below), and throws `PersonReleaseLimitedError` when it or an earlier try judged a limit.
@@ -1931,7 +1935,7 @@ export const PERSON_UNSETTLED_HOLD_MS = 4 * 60_000;
 export async function releasePersonLease(
   deps: BrokerDeps,
   event: ReleasePersonEvent,
-  output: string | undefined | (() => Promise<string | undefined>),
+  output: string | StoredOutput | undefined | (() => Promise<string | StoredOutput | undefined>),
 ): Promise<{ fallback: boolean; reason: string; limited: boolean; failed?: true }> {
   const { userId, providerId, position, runId, index, lease, failed, follow } =
     releasePersonEventSchema.parse(event);
@@ -1951,8 +1955,24 @@ export async function releasePersonLease(
     // Read here, so a failed read is a failed release, handled by the catch.
     let current = await deps.store.getTagged(key);
     let held = current === undefined ? undefined : parseLease(current.text);
-    let text = typeof output === "function" ? undefined : output;
-    if (failed !== true && typeof output === "function") text = await output();
+    let text: string | undefined;
+    try {
+      const read = typeof output === "function" ? await output() : output;
+      // A failed attempt may have left an earlier one's there.
+      if (failed === true) text = ownOutput(read, isOurs(held) ? held : undefined);
+      else text = typeof read === "object" ? read.text : read;
+    } catch (error) {
+      // A failed attempt is given back all the same, with no cooldown.
+      if (failed !== true) throw error;
+      deps.audit("failed attempt's output not read", {
+        credential: "person",
+        userId,
+        providerId,
+        runId,
+        index,
+        error: error instanceof Error ? error.name : "error",
+      });
+    }
     // Judged first as if something followed, for its reason; then by what does.
     const judged: ReturnType<typeof attemptOutcome> =
       failed === true
@@ -1973,12 +1993,14 @@ export async function releasePersonLease(
     // before anything that can throw: a lease handed over on a failure (below) always has its
     // cooldown on record, so its take-over never uses a just-limited credential. A Claude plan
     // limit sits out until the reset its message states, when it states one (NIC-1471).
+    // A failed attempt's own output counts here only.
+    const cooled = failed === true ? attemptOutcome(text, true) : judged;
     let coolMs =
-      judged.fallback && isCooldownReason(judged.reason)
-        ? DEFAULT_COOLDOWN_MS[judged.reason]
+      cooled.fallback && isCooldownReason(cooled.reason)
+        ? DEFAULT_COOLDOWN_MS[cooled.reason]
         : undefined;
     if (
-      judged.reason === "plan_limit" &&
+      cooled.reason === "plan_limit" &&
       coolMs !== undefined &&
       personal.providers[providerId]?.harness === "claude-code"
     ) {
@@ -1991,7 +2013,7 @@ export async function releasePersonLease(
           deps,
           cooldownKey,
           deps.now() + coolMs,
-          result.reason,
+          cooled.reason,
           lease.holder,
         );
         if (cooldown.wrote)
@@ -1999,7 +2021,7 @@ export async function releasePersonLease(
             credential: "person",
             userId,
             providerId,
-            reason: result.reason,
+            reason: cooled.reason,
             until: new Date(cooldown.until).toISOString(),
           });
       } catch (error) {
@@ -2184,9 +2206,9 @@ export async function releasePersonLease(
   // On a failure once the cooldown step is done, the lease, if still ours and not handed over
   // (reclaimed, whether or not that write answered, or never handed over), is handed over: any
   // method's, so the slot is taken over at once, or once the credential's cooldown is over (and a
-  // sign-in's refresh stored), rather than held. The batch's task is done either way. So is a
-  // failed attempt's, which no cooldown can be due for.
+  // sign-in's refresh stored), rather than held. The batch's task is done either way.
   // A failure before that (reading the lease or the output, judging, or storing a cooldown due)
+  // of any attempt, failed ones included (their own output can leave a cooldown due, NIC-2470),
   // doesn't hand it over, so a lease is never taken over before its cooldown is on record. It's
   // held for `PERSON_UNSETTLED_HOLD_MS` instead: still ours for the step's retries to judge
   // again, and if they all fail, free in minutes rather than after `LEASE_TTL`. The cost: a
@@ -2203,8 +2225,7 @@ export async function releasePersonLease(
     const now = (await readBack(deps, key))?.object;
     const lease_ = now === undefined ? undefined : parseLease(now.text);
     if (now !== undefined && isOurs(lease_) && lease_.handedOver !== true) {
-      const settled = cooldownSettled || failed === true;
-      const next: Lease = settled
+      const next: Lease = cooldownSettled
         ? {
             ...lease_,
             expiresAt: deps.now(),

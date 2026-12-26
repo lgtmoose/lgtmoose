@@ -370,6 +370,8 @@ const poolLeaseSchema = z
     takenAt: z.number(),
     expiresAt: z.number(),
     poolKeyId: z.string().min(1),
+    /** Its release charged the key, or was about to: a retry doesn't charge it again (NIC-2470). */
+    charged: z.boolean().optional(),
   })
   .strict();
 
@@ -413,12 +415,20 @@ export function s3CommercialPoolSpendStore(
       return parsed?.spentUsd ?? 0;
     },
     async recordSpend(keyId, deltaUsd, nowMs) {
+      const notCharged = (why: string, cause?: unknown) =>
+        Object.assign(
+          new Error(`The commercial pool spend counter for ${keyId} ${why}.`, { cause }),
+          { name: SPEND_NOT_CHARGED },
+        );
       if (!(deltaUsd > 0)) {
         return this.spentUsd(keyId, nowMs);
       }
       const key = commercialPoolSpendKey(keyId, nowMs);
       for (let attempt = 0; attempt < WRITE_RETRIES; attempt += 1) {
-        const current = await store.getTagged(key);
+        const current = await store.getTagged(key).catch((error: unknown) => {
+          // Read before any write of this try, and every earlier one lost: nothing was charged.
+          throw notCharged(`couldn't be read (${errorName(error) ?? "error"})`, error);
+        });
         if (current === undefined) {
           const next = { spentUsd: deltaUsd, updatedAt: nowMs };
           if ((await store.createText(key, JSON.stringify(next))) !== undefined) {
@@ -433,9 +443,23 @@ export function s3CommercialPoolSpendStore(
           return nextTotal;
         }
       }
-      throw new Error(`Could not update commercial pool spend counter for ${keyId}.`);
+      throw notCharged("kept changing");
     },
   };
+}
+
+/** The spend counter couldn't be read, or every try to update it lost to another release's. */
+const SPEND_NOT_CHARGED = "PoolSpendNotCharged";
+
+/**
+ * Whether a write of a charge, or of its mark, that threw certainly wasn't made: it never got as
+ * far as a write (`SPEND_NOT_CHARGED`), or S3 refused it. A 500, or no answer, doesn't say.
+ */
+function chargeRefused(error: unknown): boolean {
+  if (errorName(error) === SPEND_NOT_CHARGED) return true;
+  const status = (error as { $metadata?: { httpStatusCode?: number } } | undefined)?.$metadata
+    ?.httpStatusCode;
+  return status !== undefined && (status === 503 || (status >= 400 && status < 500));
 }
 
 export interface CommercialPoolFailure {
@@ -1009,30 +1033,7 @@ export async function releaseCommercialPoolLease(
   const entry = input.pool.keys.find((item) => item.id === input.lease.poolKeyId);
   const now = input.now();
   const output = ownOutput(input.output, ours ? held : undefined);
-  const costUsd = await reportedCostUsd(input, output);
-  if (costUsd > 0) {
-    const spendStore = input.pool.spend ?? s3CommercialPoolSpendStore(input.poolStore);
-    const totalSpent = await spendStore.recordSpend(input.lease.poolKeyId, costUsd, now);
-    if (entry?.spendCapUsd !== undefined) {
-      if (totalSpent >= entry.spendCapUsd) {
-        emit(input, COMMERCIAL_POOL_KEY_EXHAUSTED_METRIC, {
-          vendor: entry.vendor,
-          keyId: entry.id,
-          reason: "spend_cap_reached",
-          spentUsd: totalSpent,
-          spendCapUsd: entry.spendCapUsd,
-        });
-      } else if (totalSpent >= entry.spendCapUsd * SPEND_WARNING_RATIO) {
-        emit(input, COMMERCIAL_POOL_SPEND_WARNING_METRIC, {
-          vendor: entry.vendor,
-          keyId: entry.id,
-          spentUsd: totalSpent,
-          spendCapUsd: entry.spendCapUsd,
-        });
-      }
-    }
-  }
-
+  // Before the charge, so a retry that finds the lease charged has nothing else to count.
   const failure = classifyCommercialPoolFailure(output, entry);
   if (failure !== undefined) {
     await recordPoolCooldown(
@@ -1058,8 +1059,73 @@ export async function releaseCommercialPoolLease(
     }
   }
 
-  if (ours && current !== undefined) {
-    await input.poolStore.deleteIfMatch(key, current.etag);
+  const costUsd = held?.charged === true ? 0 : await reportedCostUsd(input, output);
+  // Said on the try that fails: a retry that finds the mark can't tell whether the charge was made.
+  const mayBeMissing = (error: unknown) =>
+    input.audit("commercial pool charge may be missing", {
+      ...(input.tenantId === undefined ? {} : { tenantId: input.tenantId }),
+      providerId: input.providerId,
+      keyId: input.lease.poolKeyId,
+      runId: input.runId,
+      index: input.index,
+      costUsd,
+      error: errorName(error),
+    });
+  let etag = current?.etag;
+  let charge = costUsd > 0;
+  if (charge && ours && etag !== undefined) {
+    // Marked first, so a retry of a release that fails after the charge doesn't charge again. The
+    // task is done, so the lease is marked expired too: its slot is free even if every retry fails.
+    const marked = { ...held, charged: true, expiresAt: now };
+    try {
+      etag = await input.poolStore.replaceText(key, JSON.stringify(marked), etag);
+    } catch (error) {
+      // The mark may be there, and a retry that finds it doesn't charge.
+      if (!chargeRefused(error)) mayBeMissing(error);
+      throw error;
+    }
+    // Taken over since it was read: not this attempt's any more.
+    charge = etag !== undefined;
+  }
+  if (charge) {
+    const spendStore = input.pool.spend ?? s3CommercialPoolSpendStore(input.poolStore);
+    let totalSpent: number;
+    try {
+      totalSpent = await spendStore.recordSpend(input.lease.poolKeyId, costUsd, now);
+    } catch (error) {
+      // Not charged: the mark comes off, so the retry charges. That's best effort: when another
+      // task has taken the slot since, or this write fails too, the charge is lost.
+      const unmarked =
+        etag !== undefined && chargeRefused(error)
+          ? await input.poolStore
+              .replaceText(key, JSON.stringify(held), etag)
+              .catch(() => undefined)
+          : undefined;
+      if (unmarked === undefined) mayBeMissing(error);
+      throw error;
+    }
+    if (entry?.spendCapUsd !== undefined) {
+      if (totalSpent >= entry.spendCapUsd) {
+        emit(input, COMMERCIAL_POOL_KEY_EXHAUSTED_METRIC, {
+          vendor: entry.vendor,
+          keyId: entry.id,
+          reason: "spend_cap_reached",
+          spentUsd: totalSpent,
+          spendCapUsd: entry.spendCapUsd,
+        });
+      } else if (totalSpent >= entry.spendCapUsd * SPEND_WARNING_RATIO) {
+        emit(input, COMMERCIAL_POOL_SPEND_WARNING_METRIC, {
+          vendor: entry.vendor,
+          keyId: entry.id,
+          spentUsd: totalSpent,
+          spendCapUsd: entry.spendCapUsd,
+        });
+      }
+    }
+  }
+
+  if (ours && etag !== undefined) {
+    await input.poolStore.deleteIfMatch(key, etag);
   }
   input.audit("commercial pool lease given back", {
     ...(input.tenantId === undefined ? {} : { tenantId: input.tenantId }),
