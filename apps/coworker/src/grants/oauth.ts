@@ -82,6 +82,11 @@ export function clientSecretExpired({ client, metadata }: SourceClient, now: Dat
 
 /** How long one request to an authorization server may take. */
 export const OAUTH_TIMEOUT_MS = 10_000;
+/**
+ * How long registering at a source may take in all (NIC-2551). The connect page asks Slack who signed
+ * in first, and must still answer before the chat function's 29 seconds are up.
+ */
+export const REGISTER_TIMEOUT_MS = 18_000;
 /** How long a connect waits in all for a source's metadata when it could go on without it. */
 export const CORRECT_TIMEOUT_MS = 2_000;
 
@@ -96,13 +101,13 @@ export const REFRESH_AHEAD_MS = 60_000;
 
 type Fetch = typeof fetch;
 
-/** A fetch that gives up after `OAUTH_TIMEOUT_MS`, or when `limit` ends, if it's given. */
+/** A fetch that gives up after `OAUTH_TIMEOUT_MS`, or sooner when `limit` ends, if it's given. */
 function timed(doFetch: Fetch, limit?: AbortSignal): Fetch {
-  return (input, init) =>
-    doFetch(input, {
-      ...init,
-      signal: init?.signal ?? limit ?? AbortSignal.timeout(OAUTH_TIMEOUT_MS),
-    });
+  return (input, init) => {
+    const each = AbortSignal.timeout(OAUTH_TIMEOUT_MS);
+    const signal = limit === undefined ? each : AbortSignal.any([each, limit]);
+    return doFetch(input, { ...init, signal: init?.signal ?? signal });
+  };
 }
 
 /** `timed`, which also keeps the status of the last whole answer: undefined when there was none. */
@@ -144,14 +149,15 @@ function isHttps(value: string | undefined): boolean {
  * is no other way for a person to sign in.
  *
  * The coworker registers as a public client with PKCE when the server allows it, so it keeps no
- * client secret; otherwise it takes the credentials the server issues.
+ * client secret; otherwise it takes the credentials the server issues. All its requests together
+ * take at most `REGISTER_TIMEOUT_MS`.
  */
 export async function registerSource(
   serverUrl: URL,
   redirectUri: string,
   doFetch: Fetch = fetch,
 ): Promise<SourceClient> {
-  const fetchFn = timed(doFetch);
+  const fetchFn = timed(doFetch, AbortSignal.timeout(REGISTER_TIMEOUT_MS));
   let info;
   try {
     info = await discoverOAuthServerInfo(serverUrl, { fetchFn });
