@@ -97,7 +97,7 @@ jobs:
       - uses: ./.github/actions/setup
       # On a pull request that doesn't affect control, turbo finds no task to run and this passes.
       # The timeout is explained in test-packages.
-      - run: pnpm turbo run test $AFFECTED --filter=@lgtmoose/control -- --testTimeout=30000
+      - run: pnpm turbo run test $AFFECTED --filter=@lgtmoose/control -- --testTimeout=30000 --hookTimeout=30000
 
   test-packages:
     name: test other packages
@@ -112,7 +112,9 @@ jobs:
       # These packages' tests run at once, so tests that do real git and file work, about 3 s
       # on a quiet run, can pass vitest's 5 s default on a busy runner. 30 s, as evals and cdk set for
       # themselves, fails a test that hangs but not one that is only slow.
-      - run: pnpm turbo run test $AFFECTED --filter='!@lgtmoose/control' -- --testTimeout=30000
+      # Hooks have a limit of their own, 10 s by default: one that sets up a git repository has
+      # passed it.
+      - run: pnpm turbo run test $AFFECTED --filter='!@lgtmoose/control' -- --testTimeout=30000 --hookTimeout=30000
 
   # The required check for the two jobs above. `always()` runs it when one failed, was cancelled or
   # was skipped too: otherwise it would be skipped, and a skipped job passes a required check.
