@@ -5,23 +5,18 @@ import {
   runtimeFileOf,
 } from "@lgtmoose/config";
 import { onDroppedConnection, printUncaughtErrors, withoutQueryParams } from "@lgtmoose/db/errors";
-import { drizzleLearningStore } from "@lgtmoose/learnings";
-import { postgresSettings } from "@lgtmoose/db";
 import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
 import { z } from "zod";
 import { handleDashboardRequest, type DashboardDeps } from "../dashboard.js";
 import { githubDashboard } from "../dashboard-github.js";
 import { json } from "../dashboard-http.js";
-import { drizzleDashboardStore } from "../dashboard-store.js";
-import { drizzleWaitingStore } from "../dashboard-waiting.js";
-import { drizzleContributorStore, providerViews } from "../dashboard-contributors.js";
+import { providerViews } from "../dashboard-contributors.js";
 import { BOOTSTRAP_DEFAULTS } from "../bootstrap.js";
 import { bootstrapRefusalFor } from "../bootstrap-start.js";
-import { drizzleBootstrapStore } from "../bootstrap-store.js";
 import { log } from "../log.js";
 import { createDashboardServer, readSite } from "./dashboard-server.js";
-import { parseOrigin, signingKey, viewFeedbackReport, viewVerifyPlan } from "./dashboard-setup.js";
+import { composeStores, parseOrigin, signingKey } from "./dashboard-setup.js";
 import { readSecretFile } from "./secrets.js";
 import { readLocalSettings } from "./settings.js";
 import { readBudgets } from "../spend.js";
@@ -101,31 +96,26 @@ async function main(): Promise<void> {
   onDroppedConnection(pool, (error) =>
     log("database connection dropped", { error: error.message }),
   );
-  const db = drizzle({ client: pool });
+  const stores = composeStores(drizzle({ client: pool }));
 
   const deps: DashboardDeps = {
-    store: drizzleDashboardStore(db),
-    storeFor: (options) => drizzleDashboardStore(db, options),
-    learnings: drizzleLearningStore(db),
+    ...stores,
     bootstraps: {
-      store: drizzleBootstrapStore(db),
+      store: stores.bootstraps,
       maxPrs: BOOTSTRAP_DEFAULTS.maxPrs,
       // From the config the runner mounts, or the environment without one: the compose
       // dashboard has no LGTMOOSE_PERSONAL_PROVIDERS of its own.
       ...bootstrapRefusalFor(chain),
     },
-    waiting: drizzleWaitingStore(db),
     // The Contributors page (NIC-1231), from the database only. The dashboard never mounts
     // people's tokens under compose: a file it could write is one it could read, which the
     // internet-facing service mustn't. People store theirs with the CLI on the host instead.
     contributors: {
-      store: drizzleContributorStore(db),
+      store: stores.contributors,
       credentials: undefined,
       enabled: personalCredentials,
       ...(providers === undefined ? {} : { providers }),
     },
-    feedbackReport: viewFeedbackReport(db),
-    verifyPlan: viewVerifyPlan(db),
     github: githubDashboard({ timeoutMs: 8000 }),
     // Read on each sign-in until it's there, so storing it later needs no restart.
     async oauthClient() {
@@ -147,8 +137,6 @@ async function main(): Promise<void> {
     allowedOrgs,
     budgets,
     runtimeFile,
-    // Runtime settings (NIC-1408): the overrides, read on each request that needs them.
-    settings: postgresSettings(db),
     now: () => new Date(),
     log,
   };

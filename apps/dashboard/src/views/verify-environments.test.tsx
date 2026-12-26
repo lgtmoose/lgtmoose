@@ -108,6 +108,31 @@ describe("verify environments", () => {
     ]);
   });
 
+  it.each([
+    ["the verify.repos", { status: 500 }, { body: { repos: [] } }],
+    ["the reviewed ones", { body: { repos: [] } }, { status: 500 }],
+  ])(
+    "says that the repositories couldn't be loaded when %s fail to list and there are none to offer (NIC-2558)",
+    async (_, listed, reviewed) => {
+      stubApi({ "GET /api/verify/environments": listed, "GET /api/repos": reviewed });
+      renderPage(<VerifyEnvironmentsSection {...await loadVerifyEnvironments(["acme"])} />);
+      expect(screen.getByRole("alert").textContent).toBe(
+        "The repositories couldn't be loaded: The dashboard API answered 500.",
+      );
+      // One can still be typed in.
+      expect(screen.getByText(/Choose a repository as owner\/repo/)).toBeTruthy();
+    },
+  );
+
+  it("says nothing failed when the API refuses to list, as an older one does, and there are none", async () => {
+    stubApi({
+      "GET /api/verify/environments": { status: 400, body: { error: "Name the repository" } },
+      "GET /api/repos": { body: { repos: [] } },
+    });
+    renderPage(<VerifyEnvironmentsSection {...await loadVerifyEnvironments(["acme"])} />);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("sends the values once, then empties every field", async () => {
     const sent = stubApi({
       [`PUT ${ITEM}`]: {

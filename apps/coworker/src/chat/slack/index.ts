@@ -67,7 +67,7 @@ export {
   threadOutcomeText,
 } from "./cards.js";
 export { homeEmail, peopleCommand, stillAdminText, type PeopleCommandDeps } from "./people.js";
-export { createSlackPoster } from "./poster.js";
+export { createSlackPoster, isOutage } from "./poster.js";
 export { createSlackResponder, type SlackResponderOptions } from "./respond.js";
 export { slackChannel, type SlackChannel } from "./channels.js";
 export { createSlackUpload, sendFileByDm, type DirectFile, type SlackUpload } from "./files.js";

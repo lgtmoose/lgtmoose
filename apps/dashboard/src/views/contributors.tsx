@@ -33,16 +33,20 @@ export interface ContributorsData {
   data: Contributors;
   /** Owners only: PRs turned away for their author's credentials. */
   waiting: Waiting | undefined;
+  /** Why `waiting` couldn't be loaded (NIC-2558). */
+  waitingError?: string;
 }
 
 export async function loadContributors(): Promise<ContributorsData> {
   const data = await api<Contributors>("/api/contributors");
-  // A list that can't be read leaves the rest of the page as it is.
-  const waiting =
-    data.available && data.scope === "owner"
-      ? await api<Waiting>("/api/contributors/waiting").catch(() => undefined)
-      : undefined;
-  return { data, waiting };
+  if (!data.available || data.scope !== "owner") return { data, waiting: undefined };
+  // A list that can't be read says so in its place; the rest of the page still shows.
+  try {
+    return { data, waiting: await api<Waiting>("/api/contributors/waiting") };
+  } catch (error) {
+    if (error instanceof SignedOut) throw error;
+    return { data, waiting: undefined, waitingError: errorText(error) };
+  }
 }
 
 /**
@@ -390,7 +394,7 @@ export function CredentialForm({
 }
 
 /** Who opened reviewed pull requests, their credentials' status, and your own credentials. */
-export function ContributorsPage({ data, waiting }: ContributorsData): ReactNode {
+export function ContributorsPage({ data, waiting, waitingError }: ContributorsData): ReactNode {
   if (!data.available) {
     return (
       <>
@@ -489,7 +493,7 @@ export function ContributorsPage({ data, waiting }: ContributorsData): ReactNode
         )}
       </div>
       {/* Owners: PRs turned away for their author's credentials (the access gate). */}
-      {waiting === undefined ? undefined : <WaitingSection data={waiting} />}
+      <WaitingSection data={waiting} loadError={waitingError} />
     </>
   );
 }

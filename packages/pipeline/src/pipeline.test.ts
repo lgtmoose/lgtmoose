@@ -232,6 +232,25 @@ describe("runReview", () => {
     expect(report.summary).toContain("needs-work");
   });
 
+  it("reads a rule's id written as the category before the verifier, which can't drop it then (NIC-2563)", async () => {
+    const { deps: d } = deps({ findings: [finding({ rule_category: "missing_check" })] });
+    const prompts: string[] = [];
+    const verifier: Harness = {
+      id: "fake-verifier",
+      run: async <T>(options: HarnessRunOptions<T>) => {
+        prompts.push(options.prompt);
+        const verdicts = [{ id: "F1", confirmed: false, reason: "A guard checks it." }];
+        return { output: options.schema.parse({ verdicts }), transcriptKey: "transcripts/v/1" };
+      },
+    };
+    const report = await runReview(d, {
+      ...OPTIONS,
+      verifier: { harness: verifier, model: "sonnet" },
+    });
+    expect(prompts[0]).toContain("rule_category: authz");
+    expect(report.inline).toMatchObject([{ rule_category: "authz", severity: "blocking" }]);
+  });
+
   it("writes the walkthrough beside the batches when asked, and posts without one that fails (NIC-1641)", async () => {
     const walkthrough = {
       summary: "Fixes the loop bound.",
@@ -926,6 +945,56 @@ describe("prepareReview and finishReview with earlier runs", () => {
     expect(recheck.headline).toContain(
       "· decided again on a commit reviewed before, no code reviewed",
     );
+  });
+
+  // NIC-2559: a run for a reply or an `explain` on a reviewed commit compares it with itself.
+  it("says it reviewed no code when it compared the commit with itself and planned no files", async () => {
+    const { repo, prepare } = await setUp();
+    const prepared = await prepare({});
+    const answering = {
+      ...prepared,
+      kind: "incremental" as const,
+      files: [],
+      plan: { ...prepared.plan, files: [], batches: [], skipped: [] },
+      jobs: [],
+    };
+    const report = await finishReview(repo, answering, [], headSha, { since: headSha });
+    const said = "· decided again on a commit reviewed before, no code reviewed";
+    expect(report.headline).toContain(said);
+    expect(report.summary).toContain(said);
+    expect(report.summary).not.toContain("0 files changed");
+    expect(report.summary).not.toContain("the changes since");
+    expect(report.complete).toBe(true);
+
+    // Of the PR's files it has only one here, as a skipped lockfile every run plans.
+    const some = { ...answering, files: prepared.files.slice(0, 1) };
+    for (const options of [{ since: headSha }, { reviewedBefore: { complete: true } }]) {
+      const again = await finishReview(repo, some, [], headSha, options);
+      expect(again.summary).toContain("This run reviewed no code");
+      expect(again.summary).not.toContain("1 file changed");
+    }
+
+    // A full review compares with no commit, so `since` means nothing there.
+    const full = await finishReview(repo, { ...answering, kind: "full" }, [], headSha, {
+      since: headSha,
+    });
+    expect(full.headline).toContain("· reviewed the whole PR");
+
+    // A push whose files all needed no review did compare with another commit.
+    const pushed = await finishReview(repo, answering, [], headSha, { since: baseSha });
+    expect(pushed.headline).toContain(
+      `· reviewed the changes since \`${baseSha.slice(0, 12)}\` (0 of ${prepared.prFiles?.length} files)`,
+    );
+    // And a run on the same commit that read files, say after its base changed, reviewed them.
+    const index = prepared.jobs[0]?.index ?? 0;
+    const read = await finishReview(
+      repo,
+      { ...prepared, kind: "incremental" },
+      [{ index, findings: [], transcriptKeys: [] }],
+      headSha,
+      { since: headSha },
+    );
+    expect(read.headline).toContain("· reviewed the changes since");
   });
 
   // NIC-1733: a failed batch's files were planned for a full review but never read.
@@ -2122,6 +2191,84 @@ describe("prepareReview and finishReview with earlier runs", () => {
     expect(again.dropped).toEqual([{ finding: finding(), reason: "duplicate" }]);
     expect(again.decision.counts.blocking).toBe(1);
     expect(again.escalated).toEqual([]);
+  });
+
+  describe("a finding stored under a rule's id, raised again under its category (NIC-2563)", () => {
+    const stored = finding({ rule_category: "injection" });
+    const again = finding({ rule_category: "security" });
+    type FinishOptions = NonNullable<Parameters<typeof finishReview>[4]>;
+    type Posted = Awaited<ReturnType<typeof finishReview>>["posted"][number];
+
+    async function raise(found: Finding, options: (posted: Posted) => FinishOptions) {
+      const { repo, prepare } = await setUp();
+      const prepared = await prepare({});
+      const finish = (findings: Finding[], given: FinishOptions = {}) =>
+        finishReview(repo, prepared, [{ index: 0, findings, transcriptKeys: [] }], headSha, given);
+      const [posted] = (await finish([stored])).posted;
+      if (posted === undefined) throw new Error("expected a posted finding");
+      return { posted, report: await finish([found], options(posted)) };
+    }
+
+    it("is the same finding while it's open, and can be raised to a higher severity", async () => {
+      const { report, posted } = await raise(again, (entry) => ({
+        earlier: [{ ...entry, finding: { ...entry.finding, severity: "should_fix" } }],
+      }));
+      expect(report.posted).toEqual([]);
+      expect(report.dropped).toEqual([{ finding: again, reason: "duplicate" }]);
+      expect(report.escalated).toEqual([{ fingerprint: posted.fingerprint, severity: "blocking" }]);
+    });
+
+    it("isn't raised again once a person closed it", async () => {
+      const { report } = await raise(again, (posted) => ({ closed: [posted] }));
+      expect(report.posted).toEqual([]);
+      expect(report.decision.event).toBe("APPROVE");
+    });
+
+    // Stored twice, before and after its category was read: under the rule's id and the category.
+    it.each([
+      ["closed", "open", "security"],
+      ["open", "closed", "injection"],
+      ["open", "open", "security"],
+    ])(
+      "raises the open one's severity when it's stored twice, by id %s and by category %s",
+      async (byId, byCategory, raised) => {
+        const { repo, prepare } = await setUp();
+        const prepared = await prepare({});
+        const finish = (findings: Finding[], given: FinishOptions = {}) =>
+          finishReview(
+            repo,
+            prepared,
+            [{ index: 0, findings, transcriptKeys: [] }],
+            headSha,
+            given,
+          );
+        const record = async (found: Finding) => {
+          const [posted] = (await finish([found])).posted;
+          if (posted === undefined) throw new Error("expected a posted finding");
+          return { ...posted, finding: { ...posted.finding, severity: "should_fix" as const } };
+        };
+        const rows = [
+          { status: byId, entry: await record(stored) },
+          { status: byCategory, entry: await record(again) },
+        ];
+        const having = (status: string) =>
+          rows.filter((row) => row.status === status).map((row) => row.entry);
+        const report = await finish([again], { earlier: having("open"), closed: having("closed") });
+        const open = rows.find((row) => row.entry.finding.rule_category === raised);
+        expect(report.posted).toEqual([]);
+        expect(report.escalated).toEqual([
+          { fingerprint: open?.entry.fingerprint, severity: "blocking" },
+        ]);
+        expect(report.decision.event).toBe("REQUEST_CHANGES");
+      },
+    );
+
+    it("is still another finding in another category", async () => {
+      const { report } = await raise(finding({ rule_category: "tests" }), (posted) => ({
+        earlier: [posted],
+      }));
+      expect(report.posted).toHaveLength(1);
+    });
   });
 
   it("holds approval when the PR's description tries to steer the reviewer", async () => {

@@ -305,8 +305,8 @@ function attentionText(credential: CredentialStatus): string {
 
 /**
  * The credentials the Contributors page shows the viewer that need looking at (everyone's for an
- * owner, your own otherwise), and, for an owner, the pull requests waiting on credentials. Left
- * out where the page says they aren't set up.
+ * owner, your own otherwise), and, for an owner, the pull requests waiting on credentials, or why
+ * those couldn't be loaded. Left out where the page says they aren't set up.
  */
 function credentialsBody(data: ContributorsData): ReactNode | null {
   if (!data.data.available) return null;
@@ -322,10 +322,16 @@ function credentialsBody(data: ContributorsData): ReactNode | null {
     data.waiting !== undefined && data.waiting.scope === "owner" && data.waiting.available
       ? data.waiting.pulls.length
       : 0;
+  const failed =
+    data.waitingError === undefined ? undefined : (
+      <p role="alert" className="overview-card__error">
+        {`Pull requests waiting on credentials: ${data.waitingError}`}
+      </p>
+    );
   if (items.length === 0 && waiting === 0) {
-    return <p className="overview-card__calm">Nothing needs attention.</p>;
+    return failed ?? <p className="overview-card__calm">Nothing needs attention.</p>;
   }
-  return (
+  const list = (
     <ul className="overview-list">
       {waiting === 0 ? undefined : (
         <li>
@@ -346,6 +352,12 @@ function credentialsBody(data: ContributorsData): ReactNode | null {
         </li>
       ))}
     </ul>
+  );
+  return (
+    <>
+      {failed}
+      {list}
+    </>
   );
 }
 

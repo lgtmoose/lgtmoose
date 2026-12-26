@@ -1,6 +1,7 @@
 export {
   runTurn,
   ModelBusyError,
+  HELD_NOTICE,
   statusNotice,
   STOPPED_NOTICE,
   type CapKind,

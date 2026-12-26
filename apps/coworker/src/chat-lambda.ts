@@ -79,6 +79,7 @@ import {
   withPublishedResource,
   revokeGrant,
   type Grant,
+  type SourceClient,
 } from "./grants/index.js";
 import { createPersonStore } from "./identity/index.js";
 import { createSpendBudget, readRoutinesSpend } from "./model/index.js";
@@ -842,11 +843,15 @@ async function connectSettings(
     connectingPerson(users, (email) => people.personByEmail(email), settings.botUserId, userId);
   // Asks the source to revoke a deleted grant. Best effort: the grant is already gone, so a source
   // that can't be reached only means the person is told to remove the access themselves.
-  const revoked = async (source: string, grant: Grant | undefined): Promise<boolean> => {
+  const revoked = async (
+    source: string,
+    grant: Grant | undefined,
+    madeWith?: SourceClient,
+  ): Promise<boolean> => {
     const server = settings.customSources.get(source);
     if (grant === undefined || server === undefined) return false;
     try {
-      const sourceClient = await clients.get(source, server.href);
+      const sourceClient = madeWith ?? (await clients.get(source, server.href));
       return sourceClient !== undefined && (await revokeGrant(sourceClient, grant, deps.fetch));
     } catch (error) {
       // The error's kind only: its message could quote the source's answer.
@@ -880,6 +885,7 @@ async function connectSettings(
       corrected: (source, serverUrl) => withPublishedResource(source, serverUrl, deps.fetch),
       finish: (source, code, verifier, redirectUri, now) =>
         finishSignIn(source, code, verifier, redirectUri, now, deps.fetch),
+      revoke: revoked,
       // Reads Slack anew: `users` may hold the answer from before the deactivation.
       // A page isn't held to Slack's three seconds, so this may take longer than a command's.
       async endIfDeactivated(userId) {

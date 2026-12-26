@@ -111,6 +111,11 @@ const KINDS = {
   },
 } as const;
 
+/** The categories of the check's own findings. */
+export const CONFIG_CATEGORIES: readonly string[] = Object.values(KINDS).map(
+  ({ category }) => category,
+);
+
 /**
  * The problems one of the check's findings lists, for its fingerprint: its cited line can't tell
  * two bad keys apart, since a fingerprint ignores names. Read from the body, which is stored, so a

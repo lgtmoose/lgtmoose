@@ -112,6 +112,11 @@ export interface ConnectDeps {
     now: Date,
   ) => Promise<Grant>;
   /**
+   * Asks the source to revoke a sign-in that couldn't be stored (NIC-2569), with the registration
+   * that made it: the database may be what failed. Never rejects.
+   */
+  readonly revoke: (source: string, grant: Grant, madeWith: SourceClient) => Promise<boolean>;
+  /**
    * Deletes and revokes this Slack account's sign-ins if Slack says it is deactivated, and says
    * whether it is (NIC-2566). False when Slack can't be asked.
    */
@@ -373,6 +378,8 @@ async function afterSource(request: AdminRequest, deps: ConnectDeps): Promise<Ad
     await deps.grants.put(target.personId, target.source, target.slackUserId, grant);
   } catch (error) {
     console.error(`coworker: couldn't store a grant for ${target.source}`, errorText(error));
+    // Nothing keeps its tokens, so nothing could end them later.
+    await deps.revoke(target.source, grant, source);
     return page(
       500,
       "Couldn't connect",

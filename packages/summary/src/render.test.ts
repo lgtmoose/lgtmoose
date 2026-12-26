@@ -451,6 +451,30 @@ describe("renderSummary", () => {
     );
   });
 
+  it("leaves the PR's counts and file table out when a run that reviewed no code hasn't them (NIC-2559)", () => {
+    const lock = file("pnpm-lock.yaml", { hunks: [hunk(41, 3)] });
+    const recheck = (files: FileDiff[], prFiles?: number) =>
+      renderSummary(
+        input({
+          files,
+          plan: { files: [], skipped: [] },
+          findings: [],
+          coverage: { kind: "recheck", ...(prFiles === undefined ? {} : { prFiles }) },
+        }),
+      );
+    const line = "This run reviewed no code: it decided again on a commit reviewed before.";
+    // None of the PR's files, or only those every run plans, such as a skipped lockfile.
+    for (const text of [recheck([]), recheck([], 2), recheck([lock], 2)]) {
+      expect(text).toContain(`### Changes\n\n${line}\n`);
+      expect(text).not.toContain("changed, +");
+      expect(text).not.toContain("<summary>Files</summary>");
+    }
+    // All of them.
+    const whole = recheck([lock], 1);
+    expect(whole).toContain(`${line} 1 file changed, +41 −3.`);
+    expect(whole).toContain("| `pnpm-lock.yaml` |");
+  });
+
   it("leaves coverage out of the first line when it isn't given", () => {
     const without = input();
     delete without.coverage;

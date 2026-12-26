@@ -207,7 +207,9 @@ What it can do:
   run data. Of `learning_events` it reads only `learning_id`, `type` and `created_at`, for
   which learnings weren't followed, and of `finding_events` only `finding_id`, `type`, `human`
   and `created_at`, for whether a finding raised in shadow mode was answered since: not who did
-  what, nor what they said. It can answer a finding for
+  what, nor what they said. Of `pull_request_dispatches` it reads only `tenant_id`, `repo`,
+  `number` and `closed_at`, for which pull requests waiting on credentials are still open: not
+  who paused one, nor what else the runner keeps there. It can answer a finding for
   [`lgtmoose findings ack`](commands.md#findings-outside-github-lgtmoose-findings) only through
   two SECURITY DEFINER functions, `lgtmoose_claim_fix` and `lgtmoose_decline_finding` (and its
   older three-argument version, for a dashboard still on the old code during a deploy), which

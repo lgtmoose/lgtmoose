@@ -523,7 +523,7 @@ export function statusNotice({
   return notice === undefined || !held ? notice : `${notice}\n\n${HELD_NOTICE}`;
 }
 
-const HELD_NOTICE =
+export const HELD_NOTICE =
   "_A change I asked you to approve by DM may still be waiting. Deny it there if you no longer want it._";
 
 function stopNotice(status: TurnStatus): string | undefined {

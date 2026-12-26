@@ -9,6 +9,7 @@ import {
   postgresSettings,
   providerCooldowns,
   providerUsage,
+  pullRequestDispatches,
   pullRequests,
   reviewRuns,
   tenants,
@@ -29,7 +30,7 @@ import {
 } from "../dashboard-http.js";
 import { drizzleBootstrapStore } from "../bootstrap-store.js";
 import { drizzleDashboardStore } from "../dashboard-store.js";
-import { viewFeedbackReport, viewVerifyPlan } from "./dashboard-setup.js";
+import { composeStores, viewFeedbackReport, viewVerifyPlan } from "./dashboard-setup.js";
 
 /**
  * The compose dashboard's database login (NIC-1056) on real Postgres: every request the
@@ -351,6 +352,218 @@ describe.skipIf(adminUrl === undefined)("the dashboard's database login", () => 
     expect(await deps.store.session(sha256Hex(token), new Date())).toBeUndefined();
   }, 30_000);
 
+  it("has the grants for every query the compose dashboard makes (NIC-2558)", async () => {
+    // A pull request waiting for its author's credentials, and a closed one that isn't any more.
+    const ownerDb = drizzle({ client: owner });
+    await withTenant(ownerDb, DEFAULT_TENANT_ID, async (tx) => {
+      for (const number of [8, 9]) {
+        const [pr] = await tx
+          .insert(pullRequests)
+          .values({
+            installationId: 1,
+            repo: "acme/shop",
+            number,
+            author: "erin",
+            authorId: 43,
+            headSha: "e".repeat(40),
+            baseSha: "b".repeat(40),
+          })
+          .returning({ id: pullRequests.id });
+        if (pr === undefined) throw new Error("no pull request");
+        await tx.insert(reviewRuns).values({
+          pullRequestId: pr.id,
+          headSha: "e".repeat(40),
+          kind: "first",
+          status: "turned_away",
+          turnedAway: "credentials_required",
+        });
+        await tx.insert(pullRequestDispatches).values({
+          repo: "acme/shop",
+          number,
+          lastEventAt: new Date(),
+          ...(number === 9 ? { closedAt: new Date() } : {}),
+        });
+      }
+    });
+
+    // The stores the compose dashboard runs on, each call noted as `store.method`, and those
+    // that failed, also when the caller carries on without the answer.
+    const stores = composeStores(drizzle({ client: dashboard }));
+    const called = new Set<string>();
+    const failed: string[] = [];
+    const noting = <T extends object>(name: string, store: T): T =>
+      Object.fromEntries(
+        Object.entries(store).map(([method, run]) => [
+          method,
+          async (...args: unknown[]) => {
+            called.add(`${name}.${method}`);
+            try {
+              return await (run as (...args: unknown[]) => Promise<unknown>)(...args);
+            } catch (error) {
+              failed.push(`${name}.${method}: ${String((error as Error).cause ?? error)}`);
+              throw error;
+            }
+          },
+        ]),
+      ) as T;
+    const { feedbackReport, verifyPlan, storeFor, ...objects } = stores;
+    const views = noting("views", { feedbackReport, verifyPlan });
+    const noted: DashboardDeps = {
+      ...deps,
+      ...views,
+      store: noting("store", stores.store),
+      storeFor: (options) => noting("store", storeFor(options)),
+      learnings: noting("learnings", stores.learnings),
+      bootstraps: { store: noting("bootstraps", stores.bootstraps), maxPrs: 200 },
+      waiting: noting("waiting", stores.waiting),
+      contributors: {
+        store: noting("contributors", stores.contributors),
+        credentials: undefined,
+        enabled: true,
+      },
+      settings: noting("settings", stores.settings),
+    };
+
+    await noted.store.createSession(sha256Hex(token), {
+      login: "dev",
+      userId: 42,
+      orgs: ["acme"],
+      repos: ["acme/shop"],
+      writeRepos: ["acme/shop"],
+      ownerOrgs: ["acme"],
+      expiresAt: new Date(Date.now() + 3_600_000),
+    });
+    await noted.store.deleteExpired(new Date());
+    const call = async (
+      method: "GET" | "POST" | "PUT" | "DELETE",
+      path: string,
+      query?: Record<string, string>,
+      body?: unknown,
+    ) => {
+      const response = await handleDashboardRequest(noted, {
+        ...request(method, path, query),
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      }).catch((error: unknown) => ({ status: 500, body: String(error) }));
+      return { path, status: response.status, body: response.body };
+    };
+
+    const waiting = await call("GET", "/api/contributors/waiting");
+    expect(failed).toEqual([]);
+    expect(JSON.parse(waiting.body)).toMatchObject({
+      available: true,
+      pulls: [{ repo: "acme/shop", number: 8, author: "erin" }],
+    });
+
+    // What needs an id of its own to answer: two findings, and a bootstrap with a learning.
+    const [fixedId, declinedId] = await withTenant(ownerDb, DEFAULT_TENANT_ID, async (tx) => {
+      const [pr] = await tx.select({ id: pullRequests.id }).from(pullRequests).limit(1);
+      const rows = await tx
+        .insert(findings)
+        .values(
+          ["g1", "g2"].map((fingerprint) => ({
+            pullRequestId: pr?.id ?? "",
+            fingerprint,
+            ruleCategory: "correctness",
+            severity: "should_fix" as const,
+            path: "src/g.ts",
+            side: "RIGHT" as const,
+            line: 3,
+            title: fingerprint,
+            body: "b",
+            raisedAtSha: "a".repeat(40),
+            status: "open" as const,
+          })),
+        )
+        .returning({ id: findings.id });
+      return rows.map((row) => row.id);
+    });
+    const bootstraps = drizzleBootstrapStore(ownerDb);
+    const [asked] = await bootstraps.recent(["acme/shop"], 1);
+    const proposed = await drizzleLearningStore(ownerDb).insert(
+      {
+        org: "acme",
+        repo: "acme/shop",
+        pathGlob: undefined,
+        kind: "convention",
+        category: undefined,
+        text: "Dates are in UTC.",
+        status: "pending",
+        sourceRepo: "acme/shop",
+        sourcePr: 7,
+        sourceCommentId: 2,
+        author: "dana",
+        authorPermission: "write",
+      },
+      [{ type: "proposed", actor: "dana", actorPermission: "write", githubCommentId: 2 }],
+    );
+    await bootstraps.addItem(asked?.id ?? "", proposed.learning.id, []);
+    // Over, so that another can be asked for.
+    await bootstraps.fail(asked?.id ?? "", "stopped");
+
+    // Every route that reads or writes the database, one that fails to be answered among them.
+    const answers = [
+      await call("GET", "/api/me"),
+      await call("GET", "/api/repos"),
+      await call("GET", "/api/findings"),
+      await call("GET", "/api/findings", { repo: "acme/shop", pr: "7" }),
+      await call("POST", `/api/findings/${fixedId}/ack`, {}, { outcome: "fixed" }),
+      await call(
+        "POST",
+        `/api/findings/${declinedId}/ack`,
+        {},
+        { outcome: "declined", reason: "Meant." },
+      ),
+      await call("GET", "/api/runs"),
+      await call("GET", "/api/usage"),
+      await call("GET", "/api/usage/budget"),
+      await call("GET", "/api/learnings"),
+      await call("GET", "/api/learnings/activity"),
+      await call("GET", "/api/acceptance"),
+      await call("GET", "/api/bootstraps"),
+      await call("POST", "/api/bootstraps", { repo: "acme/shop" }),
+      await call("POST", `/api/bootstraps/${asked?.id}/approve`),
+      await call("GET", "/api/contributors"),
+      await call("GET", "/api/contributors/active"),
+      await call("GET", "/api/settings"),
+      await call("PUT", "/api/settings/budgets.monthlyUsd", {}, { value: 250 }),
+      await call("DELETE", "/api/settings/budgets.monthlyUsd"),
+    ];
+    expect(answers.filter(({ status }) => status >= 400)).toEqual([]);
+    // For `lgtmoose plan`, whose GitHub token this test has none of.
+    expect(await views.verifyPlan(PLAN_KEY)).toBe('{"version":1}');
+    await call("POST", "/api/auth/logout");
+    expect(failed).toEqual([]);
+
+    // Every method of the stores was called, but for the runner's own and those only a deployment
+    // that stores people's credentials (`personProviders`) or has tenants (`usageHeadroom`) calls.
+    // A new method fails here: add its route above, or list it if the compose dashboard has none.
+    const all = Object.entries({ ...objects, views }).flatMap(([name, store]) =>
+      Object.keys(store).map((method) => `${name}.${method}`),
+    );
+    expect(all.filter((method) => !called.has(method)).sort()).toEqual([
+      "bootstraps.addItem",
+      "bootstraps.fail",
+      "bootstraps.failByExecution",
+      "bootstraps.failStale",
+      "bootstraps.finish",
+      "bootstraps.progress",
+      "bootstraps.requested",
+      "bootstraps.start",
+      "contributors.personProviders",
+      "learnings.countPending",
+      "learnings.events",
+      "learnings.insert",
+      "learnings.missingEmbeddings",
+      "learnings.nearest",
+      "learnings.patterned",
+      "learnings.recordOutcome",
+      "learnings.recordUse",
+      "learnings.setEmbedding",
+      "learnings.unusedSince",
+      "store.usageHeadroom",
+    ]);
+  }, 30_000);
+
   it("answers findings only through the functions, and only allowed transitions (NIC-1140)", async () => {
     const queryWithTenant = async <T extends pg.QueryResultRow>(
       targetPool: pg.Pool,
@@ -472,6 +685,10 @@ describe.skipIf(adminUrl === undefined)("the dashboard's database login", () => 
       // The runner's tables.
       "select * from job_queue",
       "insert into job_queue (queue, group_id, dedupe_id, body) values ('jobs', 'g', 'd', '{}')",
+      // Of the dispatcher's record, only whether a pull request is closed (NIC-2558).
+      "select * from pull_request_dispatches",
+      "select paused_by from pull_request_dispatches",
+      "update pull_request_dispatches set closed_at = null",
       "select * from local_executions",
       "select * from local_runners",
       "select * from dispatched_executions",

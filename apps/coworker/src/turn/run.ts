@@ -17,9 +17,11 @@ import type { Reservation, SpendPlace } from "../model/index.js";
 import type { RunJob } from "../queue/index.js";
 import { resolveAudience, type AudienceSource } from "../audience/index.js";
 import type { Admission, RefusalReason } from "../chat/index.js";
+import { isOutage } from "../chat/slack/index.js";
 import { turnIdFor } from "../gateway/index.js";
 import { resolvePrincipal, type IdentitySource } from "../identity/index.js";
 import {
+  HELD_NOTICE,
   MAX_REPLY_CHARS,
   runTurn,
   statusNotice,
@@ -29,7 +31,7 @@ import {
   type TurnOutcome,
   type TurnStatus,
 } from "../loop/index.js";
-import { failureDetail } from "./failure.js";
+import { channelRefused, failureDetail } from "./failure.js";
 import {
   dmNotice,
   noticeReply,
@@ -242,6 +244,14 @@ export type TurnResult =
 type Stage = "pause" | "admission" | "budget" | "thread" | "start" | "run" | "deliver";
 
 const FAILED_NOTICE = "_Something went wrong, so I stopped. Try again in a moment._";
+/**
+ * Sent by DM when the channel refuses `FAILED_NOTICE` (`channelRefused`, NIC-2567). A turn that
+ * held a write doesn't ask for the question again: that would hold the same change twice.
+ */
+export const unpostedNotice = (channelId: string, held = false): string => {
+  const lost = `I couldn't finish my answer in <#${channelId}>: I can't post there any more.`;
+  return held ? `_${lost}_\n\n${HELD_NOTICE}` : `_${lost} Ask me again here._`;
+};
 /** Posted after a reply when a later part failed (NIC-2146). Slack may still have taken that part. */
 export const REST_LOST_NOTICE = "_Part of this answer may be missing: I couldn't post all of it._";
 export const GAVE_UP_NOTICE =
@@ -578,9 +588,20 @@ async function answer(
       if (error instanceof UpdateLimitedError) replaced.push(old);
     }
   };
-  const fail = async (stage: Stage, error: unknown): Promise<TurnResult> => {
+  const fail = async (stage: Stage, error: unknown, held = false): Promise<TurnResult> => {
     logFailure(stage, error);
-    await replaceWorking(noticeReply(FAILED_NOTICE)).catch(() => undefined);
+    try {
+      await replaceWorking(noticeReply(FAILED_NOTICE));
+    } catch (refused) {
+      // Not after a timeout: the notice may have landed, and the turn's time may be used up. Nor
+      // when the answer's own post failed on the way: it may have landed.
+      const unanswered = stage !== "deliver" || !isOutage(error);
+      if (unanswered && channelRefused(refused) && !job.channelId.startsWith("D")) {
+        await deps.poster
+          .dm(account, [noticeReply(unpostedNotice(job.channelId, held))])
+          .catch(() => undefined);
+      }
+    }
     return { kind: "failed", stage };
   };
   const giveUp = async (): Promise<TurnResult> => {
@@ -779,7 +800,7 @@ async function answer(
       }
       return { kind: "answered", status: outcome.status, delivery: "thread" };
     }
-    return fail("deliver", error);
+    return fail("deliver", error, outcome.held);
   }
   return { kind: "answered", status: outcome.status, delivery: plan.kind };
 }

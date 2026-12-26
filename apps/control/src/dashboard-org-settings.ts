@@ -255,7 +255,7 @@ export function drizzleOrgSettingsService(deps: DrizzleOrgSettingsServiceDeps): 
   async function buildState(context: OrgSettingsRequestContext): Promise<OrgSettingsState> {
     const [tenant, repoRows, settingRows, ticketRow, memberRows, budgets] = await Promise.all([
       findTenantById(deps.db, tenantId),
-      listTenantRepositories(deps.db, tenantId).catch(() => []),
+      listTenantRepositories(deps.db, tenantId),
       deps.settings === undefined ? Promise.resolve([]) : deps.settings.list(),
       getTenantTicketCredential(deps.db, tenantId, "linear"),
       listTenantMembers(deps.db, tenantId),
@@ -351,7 +351,7 @@ export function drizzleOrgSettingsService(deps: DrizzleOrgSettingsServiceDeps): 
       if (!parsed.ok) return parsed.response;
 
       const at = clock();
-      const repoRows = await listTenantRepositories(deps.db, tenantId).catch(() => []);
+      const repoRows = await listTenantRepositories(deps.db, tenantId);
       const knownRepos = new Set(repoRows.map((row) => row.repo.toLowerCase()));
       const visibleSet = new Set(context.session.repos.map((r) => r.toLowerCase()));
       const updates = parsed.data.repositories.map((entry) => ({
