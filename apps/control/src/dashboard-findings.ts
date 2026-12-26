@@ -348,9 +348,8 @@ async function tokenAsker(
         const { role, refusal } = await tenantRole(org);
         // GitHub's refusal is told as one, as `github.orgRole` does.
         if (refusal !== undefined) {
-          throw new DashboardGitHubError("reading an org membership", 403, false, false, {
-            ...(refusal === "" ? {} : { githubMessage: refusal }),
-          });
+          const details = refusal === "" ? {} : { githubMessage: refusal };
+          throw new DashboardGitHubError("reading an org membership", 403, false, false, details);
         }
         return role === "unreadable" ? "none" : role;
       }
