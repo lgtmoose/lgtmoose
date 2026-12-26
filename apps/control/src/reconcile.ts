@@ -3,6 +3,7 @@ import { isAutoReviewBot, type RepoConfig } from "@lgtmoose/config";
 import { SKIP_LABEL, reviewJobGroupId, type ReviewJob } from "@lgtmoose/core";
 import type { AuthorCredentialLookup } from "./author-credentials.js";
 import { startBootstraps, type BootstrapStarter } from "./bootstrap-start.js";
+import { settingsForTarget } from "./trigger.js";
 
 /**
  * The reconciler: a scheduled check that compares each installation's open PRs with what the
@@ -61,6 +62,7 @@ export interface OpenPull {
   number: number;
   headSha: string;
   baseSha: string;
+  baseRef: string;
   author: string;
   /** The author is a bot (an App, or a `[bot]` login). */
   authorIsBot: boolean;
@@ -1140,12 +1142,13 @@ async function queueMissedBase(
  * gateway would have. Once per head: the dispatcher dedupes a head reviewed or being reviewed, and
  * the prepare step reads the labels again. Only within the lookback window, like a missed head.
  * Not on a bot's PR: who added the label isn't known here, and a bot may label its own PR without
- * the repository trusting it to (`review.trusted_bots`).
+ * the repository trusting it to (`review.trusted_bots`), nor into a branch
+ * `review.skip_target_branches` matches, where a label starts nothing.
  */
 async function queueMissedLabel(context: RepoContext, pull: OpenPull): Promise<boolean> {
   const { github, repo } = context;
   if (github.reviewSettings === undefined || pull.authorIsBot) return false;
-  const settings = await github.reviewSettings(repo, pull.baseSha);
+  const settings = settingsForTarget(await github.reviewSettings(repo, pull.baseSha), pull.baseRef);
   if (
     settings.trigger !== "label" ||
     !pull.labels.some((name) => sameLabel(name, settings.label))

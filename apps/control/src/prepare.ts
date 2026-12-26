@@ -106,7 +106,7 @@ import {
   verifyPlanNotMade,
   type VerifyPlanJob,
 } from "./verify-plan.js";
-import { reviewGate, waitingCheckRun, type GateDecision } from "./trigger.js";
+import { reviewGate, settingsForTarget, waitingCheckRun, type GateDecision } from "./trigger.js";
 import {
   checksGate,
   checksState,
@@ -1416,6 +1416,7 @@ async function triggered(
     throw error;
   }
   const { gate: repoGate } = config;
+  const review = settingsForTarget(config.review, pr.baseRef);
   // Beside another run on the head (NIC-1209): it only answers, so it neither reviews nor waits
   // for CI, and leaves the head's check run to that run.
   if (job.conversationOnly === true) {
@@ -1493,7 +1494,7 @@ async function triggered(
   const labels = { labels: pr.labels ?? [] };
   let gate: GateDecision = (await fromOwnBot(github, job))
     ? { review: false, reason: "LGTMoose's own bot", waiting: false }
-    : reviewGate(config.review, job, labels, reviewedBefore, automaticReviews);
+    : reviewGate(review, job, labels, reviewedBefore, automaticReviews);
   // Labels a push carried from the runs it superseded (NIC-1204), newest first: if the push's
   // own trigger turns it away, it's the first of them whose label run's gate lets it through,
   // with a label run's gate and nothing more. The label must still be on the PR (taking it off
@@ -1512,7 +1513,7 @@ async function triggered(
     // A real label run, gated as one: not the credentials wait it was carried by.
     delete labelRun.labelGone;
     delete labelRun.pausedPr;
-    const asLabel = reviewGate(config.review, labelRun, labels, reviewedBefore, automaticReviews);
+    const asLabel = reviewGate(review, labelRun, labels, reviewedBefore, automaticReviews);
     if (asLabel.review) {
       job = labelRun;
       gate = asLabel;
@@ -1564,7 +1565,7 @@ async function triggered(
         ? labels
         : { labels: labels.labels.filter((name) => name.toLowerCase() !== removed.toLowerCase()) };
     const pushReviews = reviewGate(
-      config.review,
+      review,
       { kind: "pr_updated", actor: pr.author },
       left,
       reviewedBefore,
@@ -1598,8 +1599,12 @@ async function triggered(
   }
   deps.log("not triggered", { runId, reason: gate.reason, waiting: gate.waiting, conversation });
   if (!gate.waiting) return { mode: waitMode, gate: repoGate };
+  // Its wait for CI was for a review on another target: over, or each check would start it again.
+  if (review.skippedTarget !== undefined && job.kind === "pr_checks") {
+    await deps.checksWaits?.clear(job.repo, job.prNumber);
+  }
   const check = waitingCheckRun(
-    config.review,
+    review,
     config.gate,
     await commandHandle(deps, github),
     reviewedBefore,

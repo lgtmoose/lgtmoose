@@ -609,7 +609,7 @@ const pullsReply = z.array(
   z.object({
     number: z.number().int().positive(),
     head: z.object({ sha: z.string() }),
-    base: z.object({ sha: z.string() }),
+    base: z.object({ sha: z.string(), ref: z.string() }),
     user: z.object({ login: z.string(), type: z.string().optional() }).nullable(),
     draft: z.boolean().optional(),
     labels: z.array(z.object({ name: z.string() })).default([]),
@@ -702,6 +702,7 @@ export function installationGitHub(github: GitHubClient): InstallationGitHub {
         number: row.number,
         headSha: row.head.sha,
         baseSha: row.base.sha,
+        baseRef: row.base.ref,
         author: row.user?.login ?? "ghost",
         authorIsBot: row.user === null ? false : isBot(row.user),
         draft: row.draft === true,

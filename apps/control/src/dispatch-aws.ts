@@ -435,6 +435,27 @@ export function drizzleDispatchStore(
         return row !== undefined;
       });
     },
+    async waitedForTrigger(repo, number, headSha) {
+      return withTenant(db, tenantId, async (tx) => {
+        const [row] = await tx
+          .select({ id: reviewRuns.id })
+          .from(reviewRuns)
+          .innerJoin(pullRequests, eq(reviewRuns.pullRequestId, pullRequests.id))
+          .where(
+            and(
+              eq(reviewRuns.tenantId, tenantId),
+              eq(pullRequests.tenantId, tenantId),
+              sql`lower(${pullRequests.repo}) = ${lower(repo)}`,
+              eq(pullRequests.number, number),
+              eq(reviewRuns.headSha, headSha),
+              eq(reviewRuns.status, "turned_away"),
+              eq(reviewRuns.turnedAway, "trigger"),
+            ),
+          )
+          .limit(1);
+        return row !== undefined;
+      });
+    },
     async followThread(repo, number, firstCommentId, resolved, actor) {
       // Unresolving also reopens a finding we closed after a reply and resolved the thread of
       // (fixed, disputed, declined): the person disagrees, and their latest action wins.
