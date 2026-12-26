@@ -2,7 +2,7 @@
 
 Self-host LGTMoose on a single Docker Compose host without AWS, running the gateway, runners, egress proxy, Postgres, and optional dashboard locally.
 
-This setup lives in [deploy/compose/compose.yaml](https://github.com/lgtmoose/lgtmoose/blob/main/deploy/compose/compose.yaml). Reviews behave as on AWS: the same code runs, with Postgres in place of SQS, S3 and Step Functions, and one Docker container per batch in place of a Fargate task.
+This setup lives in [deploy/compose/compose.yaml](https://github.com/lgtmoose/lgtmoose/blob/main/deploy/compose/compose.yaml). Reviews behave as on AWS: the same code runs, with Postgres in place of SQS, S3 and Step Functions, and one Docker container per batch in place of a Fargate task. A review's batches aren't staggered, though: `batchStaggerSeconds` does nothing here.
 
 Read [The Docker socket](#the-docker-socket) before you run it.
 
@@ -93,6 +93,8 @@ its App ID, private key and webhook secret), and a credential for each provider.
    stat -c %g /var/run/docker.sock
    ```
 
+   The first command builds the runner's image if there's none yet, which takes a few minutes.
+
    The runner refuses to start when `LGTMOOSE_EGRESS_HOSTS` doesn't match the config, so a
    provider added later can't fail every review quietly. Nothing checks `LGTMOOSE_VERIFY_HOSTS`
    (for [verify runs](verify.md)) against the config's `verify.hosts`, so keep the two the same
@@ -155,6 +157,7 @@ its API, on one origin, with the same sign-in, sessions and checks as on AWS. It
    the file, and `chown 10001` both, as for `secrets/`: on its first start the dashboard
    generates its session signing key and stores it there, as
    `lgtmoose__dashboard-signing-key`. Delete that file to sign everyone out at the next start.
+   Once `secrets/` belongs to uid 10001, only root can do this: put `sudo` before each command.
 
    The dashboard never mounts `secrets/person/`, where people's own credentials are
    (NIC-1230): it faces the internet, and a file it could write is one it could read. So under
@@ -231,6 +234,8 @@ Several runners can share one database and the host's Docker, for more reviews a
 docker compose up -d --scale runner=2
 ```
 
+Give `--scale runner=N` on every later `docker compose up` too: without it, `up` leaves one runner.
+
 - **Jobs and reviews.** Runners take jobs, comment jobs and executions with `FOR UPDATE SKIP
 LOCKED`, so each goes to one runner, and a PR's jobs are still handled one at a time, in order.
   `LGTMOOSE_MAX_EXECUTIONS` is per runner.
@@ -263,16 +268,21 @@ LOCKED`, so each goes to one runner, and a PR's jobs are still handled one at a 
   database error between two batches that is still there after two retries (about 30 seconds), that
   runner fails the run, closes its check and settles its batches the same way.
 - **A database outage as a batch ends.** Storing a finished batch's output is tried again after 10
-  and then 20 seconds, with its sandbox and credential slot kept until then, and so is its record,
-  which holds what it spent. After a longer outage, the batch runs again on the next provider, if
-  there is one, and what the first one spent isn't counted.
+  and then 20 seconds, with its sandbox and credential slot kept until then. So are giving the slot
+  back and storing its record, which holds what it spent. After a longer outage, the batch runs again
+  on the next provider, if there is one, and what the first one spent isn't counted.
 - **An execution that can't be ended.** When a database error keeps a runner from ending one, it
   logs `execution not ended`, goes on with the others, and tries again the next minute. It also
   ends any execution it holds but isn't running. Until one ends, a review of the same commit counts
   as its duplicate; a new push is reviewed as usual.
 - **Schedules.** The reconciler, the credential check and the retention sweep each run behind a
   Postgres advisory lock, on one runner at a time, and only when they haven't run for half
-  their interval, so they run about once per interval between all the runners.
+  their interval, so they run about once per interval between all the runners. A learnings sync
+  or a retention sweep that fails is run again after 5 to 10 minutes. So is either of them, or a
+  credential check, whose runner is killed or loses the database. While a job keeps failing, each
+  wait is about twice the last, up to about one interval, so one that's fixed late can still run
+  some hours later than its usual turn. The reconciler is retried like that only when it runs less
+  than once an hour.
 
 ## The Docker socket
 
@@ -346,6 +356,10 @@ docker compose --profile build build
 ```bash
 docker compose up -d
 ```
+
+- If you run the dashboard, add `--profile dashboard` before `up`: without it, the dashboard stays
+  on the old version.
+- If you run more than one runner, add `--scale runner=N` to the end: without it, `up` leaves one.
 
 `docker compose up -d` doesn't pick up a change to the mounted `lgtmoose.config.json` alone:
 for that, see [Applying a config change](#applying-a-config-change).

@@ -10,7 +10,7 @@ import {
   postgresArtifactStore,
   postgresExecutions,
 } from "./local.js";
-import { postgresRunners, runExclusive } from "./runners.js";
+import { postgresRunners, retryExclusive, runExclusive } from "./runners.js";
 import { pullRequests, reviewRuns, tenants } from "./schema.js";
 import { postgresSpend } from "./spend.js";
 import { TENANT_SETTING, withTenant } from "./tenant.js";
@@ -253,6 +253,138 @@ describe.skipIf(adminUrl === undefined)("local stand-ins on Postgres", () => {
       }),
     ).rejects.toThrow("the job failed");
     expect(await runExclusive(pool, "failing-test", 0, async () => undefined)).toBe(true);
+  });
+
+  describe("a daily job that fails (NIC-2529)", () => {
+    const DAY = 24 * 3_600_000;
+    const MINUTE = 60_000;
+    let jobs = 0;
+
+    /** One job, whose clock is moved by moving its rows back. */
+    function daily() {
+      const name = `daily-${(jobs += 1)}`;
+      let runs = 0;
+      let fails = true;
+      const task = async () => {
+        runs += 1;
+        if (fails) throw new Error("the job failed");
+      };
+      const ran = (run: Promise<boolean>) =>
+        run.catch((error: unknown) => {
+          if (error instanceof Error && error.message === "the job failed") return true;
+          throw error;
+        });
+      return {
+        name,
+        runs: () => runs,
+        works: () => void (fails = false),
+        /** The runner's own timer, each interval. */
+        timer: () => ran(runExclusive(pool, name, DAY / 2, task)),
+        /** The look for a failed run, every few minutes. */
+        look: (on: pg.Pool = pool) => ran(retryExclusive(on, name, DAY, 5 * MINUTE, task)),
+        pass: async (ms: number) => {
+          await pool.query(
+            "update local_schedules set last_run_at = last_run_at - make_interval(secs => $2) where starts_with(name, $1)",
+            [name, ms / 1000],
+          );
+        },
+      };
+    }
+
+    it("runs again after five minutes, then not until its next turn once it worked", async () => {
+      const t = daily();
+      expect(await t.timer()).toBe(true);
+      await t.pass(4 * MINUTE);
+      expect([await t.look(), await t.timer()]).toEqual([false, false]);
+      await t.pass(MINUTE);
+      t.works();
+      expect(await t.look()).toBe(true);
+      await t.pass(12 * 60 * MINUTE - MINUTE);
+      expect([await t.look(), await t.timer()]).toEqual([false, false]);
+      await t.pass(MINUTE);
+      expect([await t.look(), await t.timer()]).toEqual([false, true]);
+      expect(t.runs()).toBe(3);
+    });
+
+    it("waits twice as long each time while it keeps failing, up to about a day", async () => {
+      const t = daily();
+      await t.timer();
+      const waits: number[] = [];
+      let failedFor = 0;
+      while (failedFor < 4 * DAY) {
+        // Never longer than a turn missed by five minutes.
+        const wait = Math.min(Math.max(5 * MINUTE, failedFor), DAY + 5 * MINUTE);
+        await t.pass(wait - MINUTE);
+        expect([wait, await t.look()]).toEqual([wait, false]);
+        // A second's room, for the time the test itself takes.
+        await t.pass(MINUTE + 1_000);
+        expect([wait, await t.look()]).toEqual([wait, true]);
+        failedFor += wait + 1_000;
+        waits.push(Math.round(wait / MINUTE));
+      }
+      // Ten in the first two days, of 5, 5, 10, 20, 40… minutes, then one about every day.
+      expect(waits).toHaveLength(13);
+      expect(waits.slice(10)).toEqual([1445, 1445, 1445]);
+    });
+
+    it("runs again after its runner was killed in the middle", async () => {
+      const t = daily();
+      const killed = new pg.Client({ connectionString: databaseUrl() });
+      killed.on("error", () => undefined);
+      await killed.connect();
+      const { rows } = await killed.query<{ pid: number }>("select pg_backend_pid() as pid");
+      let started = () => undefined as void;
+      const running = new Promise<void>((resolve) => (started = resolve));
+      void runExclusive(
+        { connect: async () => Object.assign(killed, { release: () => undefined }) },
+        t.name,
+        DAY / 2,
+        async () => {
+          started();
+          await new Promise(() => undefined);
+        },
+      );
+      await running;
+      await t.pass(5 * MINUTE);
+      // Its lock still says that it runs.
+      expect(await t.look()).toBe(false);
+      await pool.query("select pg_terminate_backend($1, 5000)", [rows[0]?.pid]);
+      t.works();
+      expect([await t.look(), await t.look()]).toEqual([true, false]);
+      expect(t.runs()).toBe(1);
+    });
+
+    it("runs again on one runner only", async () => {
+      const second = new pg.Pool({ connectionString: databaseUrl(), max: 4 });
+      second.on("error", onError);
+      try {
+        for (let round = 0; round < 10; round += 1) {
+          const t = daily();
+          await t.timer();
+          await t.pass(5 * MINUTE);
+          t.works();
+          const ran = await Promise.all([t.look(), t.look(second), t.timer(), t.look(second)]);
+          expect(ran.filter(Boolean).length).toBeLessThanOrEqual(1);
+          // None ran it when the timer, not due, had the lock while the others looked.
+          await t.look();
+          expect(t.runs()).toBe(2);
+        }
+      } finally {
+        await second.end();
+      }
+    });
+
+    it("runs once its turn is missed, as when the database was away then", async () => {
+      const t = daily();
+      t.works();
+      // Never run: its first turn is still to come.
+      expect(await t.look()).toBe(false);
+      await t.timer();
+      await t.pass(DAY + 4 * MINUTE);
+      expect(await t.look()).toBe(false);
+      await t.pass(MINUTE);
+      expect([await t.look(), await t.look()]).toEqual([true, false]);
+    });
   });
 
   it("never lets runs prepared at once both reserve the same spend headroom", async () => {

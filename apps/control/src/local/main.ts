@@ -24,6 +24,7 @@ import {
   postgresRunners,
   postgresSpend,
   readSettingOverrides,
+  retryExclusive,
   runExclusive,
 } from "@lgtmoose/db";
 import { printUncaughtErrors, withoutQueryParams } from "@lgtmoose/db/errors";
@@ -103,6 +104,10 @@ const RECOVER_MS = 60_000;
  */
 const STOP_MS = 8_000;
 const LEAVE_MS = 1_000;
+
+/** How soon a scheduled job that failed is run again, and how often that's looked for. */
+const JOB_RETRY_MS = 5 * 60_000;
+
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 /**
  * The longest a sandbox container runs before it's killed: the model's limit, the harness's own
@@ -561,21 +566,33 @@ async function main(): Promise<void> {
   /**
    * A scheduled job, run by one runner at a time and about once per interval between them all:
    * each runner's timer fires every `intervalMs`, and the job runs only where the lock is free
-   * and it hasn't run for half an interval.
+   * and it hasn't run for half an interval. One that fails is run again within minutes
+   * (`retryExclusive`), unless its own next turn comes within the hour anyway.
    */
   const scheduled = (
     name: string,
     intervalMs: number,
     task: () => Promise<unknown>,
     firstAfterMs: number,
-  ) =>
+  ) => [
     every(
       name,
       intervalMs,
       () => runExclusive(pool, name, intervalMs / 2, task),
       log,
       firstAfterMs,
-    );
+    ),
+    ...(intervalMs <= 3_600_000
+      ? []
+      : [
+          every(
+            `${name} retry`,
+            JOB_RETRY_MS,
+            () => retryExclusive(pool, name, intervalMs, JOB_RETRY_MS, task),
+            log,
+          ),
+        ]),
+  ];
   const stops = [
     every("heartbeat", HEARTBEAT_MS, () => runners.heartbeat(owner, host), log),
     every(
@@ -587,16 +604,20 @@ async function main(): Promise<void> {
       },
       log,
     ),
-    scheduled("reconcile", config.reconcileIntervalMinutes * 60_000, reconcileOnce, 60_000),
-    scheduled("credential health", 6 * 3_600_000, health, 30_000),
+    ...scheduled("reconcile", config.reconcileIntervalMinutes * 60_000, reconcileOnce, 60_000),
+    ...scheduled("credential health", 6 * 3_600_000, health, 30_000),
     // Daily, as on AWS: a repository with the sync on is checked every 30 days (`SYNC_INTERVAL_MS`).
-    scheduled(
+    ...scheduled(
       "learnings sync",
       24 * 3_600_000,
-      async () => syncLearnings(await learningsSync()),
+      async () => {
+        // It logs its own errors and goes on: what failed is tried again.
+        const { errors } = await syncLearnings(await learningsSync());
+        if (errors > 0) throw new Error(`${errors} of its steps failed`);
+      },
       10 * 60_000,
     ),
-    scheduled(
+    ...scheduled(
       "retention sweep",
       24 * 3_600_000,
       async () =>
