@@ -100,6 +100,16 @@ const moveBase = async (files: Record<string, string>) => {
   await git(work, "checkout", "--quiet", "feature");
 };
 
+/** One run, with room for `room` batches under the monthly cap, each a file here. */
+async function capped(h: Harness, n: number, job: Parameters<typeof prepare>[1], room: number) {
+  const spend = memorySpend({ monthUsd: 100 - room });
+  h.deps.spend = { store: spend.store, budgets: budgetsSchema.parse({ monthlyUsd: 100 }) };
+  const run = await start(h, n, job);
+  delete h.deps.spend;
+  stored(h, run.runId).capped = spend.capped.has(run.runId);
+  return run;
+}
+
 describe("finishing an incomplete review (NIC-2568)", { timeout: 60_000 }, () => {
   it("reads only the files the last review of the commit missed, then approves", async () => {
     const { h, first } = await incomplete([B]);
@@ -617,15 +627,6 @@ describe("finishing an incomplete review (NIC-2568)", { timeout: 60_000 }, () =>
 });
 
 describe("finishing a review a spend cap stopped (NIC-2581)", { timeout: 60_000 }, () => {
-  /** One run, with room for `room` batches under the monthly cap, each a file here. */
-  async function capped(h: Harness, n: number, job: Parameters<typeof prepare>[1], room: number) {
-    const spend = memorySpend({ monthUsd: 100 - room });
-    h.deps.spend = { store: spend.store, budgets: budgetsSchema.parse({ monthlyUsd: 100 }) };
-    const run = await start(h, n, job);
-    delete h.deps.spend;
-    stored(h, run.runId).capped = spend.capped.has(run.runId);
-    return run;
-  }
   /** A PR of four files, whose first review a cap stopped after `src/a.ts`. */
   async function cappedFirst(changedLines: number | undefined = LARGE, room = 1) {
     setHeadSha(await commit({ [A]: big("a"), [B]: big("b"), [C]: big("c") }, "three files"));
@@ -833,4 +834,239 @@ describe("finishing a review a spend cap stopped (NIC-2581)", { timeout: 60_000 
       await held(h, await pickedUp(h, 3, [B]));
     },
   );
+});
+
+describe("work of a run that never posted (NIC-2594)", { timeout: 60_000 }, () => {
+  const threeFiles = async () =>
+    setHeadSha(await commit({ [A]: big("a"), [B]: big("b"), [C]: big("c") }, "three files"));
+  /** A run whose batches for `done` finished, and that failed before it posted. */
+  async function unposted(h: Harness, n: number, done: string[], found: Finding[] = []) {
+    const run = await start(h, n, JOB);
+    for (const { index, files } of run.manifest.review.jobs) {
+      if (!files.some((file) => done.includes(file))) continue;
+      const findings = found.filter((entry) => files.includes(entry.path));
+      const text = JSON.stringify(output({ index, findings }));
+      h.objects.set(runKeys(run.runId).batchOutput(index), text);
+    }
+    stored(h, run.runId).status = "failed";
+    return run;
+  }
+  const doneIn = (run: Awaited<ReturnType<typeof start>>) =>
+    run.manifest.review.done.map((file) => file.path).sort();
+  const fromRuns = (run: Awaited<ReturnType<typeof start>>) =>
+    (run.manifest.resumedFrom ?? []).map((from) => from.runId);
+  /** Merges the base in, as "Update branch" does. */
+  async function updateBranch(files: Record<string, string>) {
+    await moveBase(files);
+    await git(work, "merge", "--no-edit", "--quiet", "main");
+    setHeadSha(await git(work, "rev-parse", "HEAD"));
+    await git(work, "push", "--quiet", "--all", "origin");
+  }
+  /** Rewrites a run's stored manifest. */
+  function edit(h: Harness, id: string, change: (review: Record<string, unknown>) => void) {
+    const key = runKeys(id).prepared;
+    const manifest = JSON.parse(h.objects.get(key) ?? "") as { review: Record<string, unknown> };
+    change(manifest.review);
+    h.objects.set(key, JSON.stringify(manifest));
+  }
+  const RULES = { "AGENTS.md": "Check every price.\n" };
+  const pullOf = (review: Record<string, unknown>) => review.pr as Record<string, unknown>;
+
+  type Change = (h: Harness, id: string) => unknown;
+  it.each<[string, Change]>([
+    ["nothing changed", () => undefined],
+    ["another file changed on the base", () => moveBase({ "docs/new.md": "Unrelated.\n" })],
+    ["the branch was updated", () => updateBranch({ "docs/new.md": "Unrelated.\n" })],
+    // Not compared: it doesn't change what is read.
+    ["shadow mode was switched", (h) => (h.deps.shadow = h.deps.shadow !== true)],
+  ])("is reused when %s", async (_, change) => {
+    await threeFiles();
+    const h = harness({ changedLines: LARGE });
+    const earlier = await unposted(h, 1, [A, B]);
+    await change(h, earlier.runId);
+    const next = await start(h, 2, JOB);
+    expect(next.read).toEqual([C, "src/total.ts"]);
+    expect(doneIn(next)).toEqual([A, B]);
+    expect(fromRuns(next)).toEqual([earlier.runId, earlier.runId]);
+    expect(await next.finish()).toMatchObject({ event: "APPROVE", complete: true });
+  });
+
+  it.each<[string, Change, string]>([
+    ["a rule file changed", () => moveBase(RULES), "rules for reviewers changed"],
+    [
+      "a nested rule file changed",
+      () => moveBase({ "docs/deep/AGENTS.md": "Short sentences.\n" }),
+      "rules for reviewers changed",
+    ],
+    [
+      "the update of the branch brought a rule file",
+      () => updateBranch(RULES),
+      "rules for reviewers changed",
+    ],
+    [
+      "the config changed",
+      () => moveBase({ ".lgtmoose.yaml": `${WALKTHROUGH_OFF}gate:\n  nit_cap: 1\n` }),
+      "config changed",
+    ],
+    [
+      "the base branch is another one",
+      (h, id) => edit(h, id, (review) => (pullOf(review).baseRef = "next")),
+      "base branch is another one",
+    ],
+    [
+      "its base branch isn't on record",
+      (h, id) => edit(h, id, (review) => delete pullOf(review).baseRef),
+      "base branch is another one",
+    ],
+    [
+      "its base commit isn't on record",
+      (h, id) => edit(h, id, (review) => delete pullOf(review).baseSha),
+      "didn't record its base",
+    ],
+    [
+      "its base commit is gone",
+      (h, id) => edit(h, id, (review) => (pullOf(review).baseSha = "d".repeat(40))),
+      "",
+    ],
+    [
+      "its config is from before a key was added",
+      (h, id) => edit(h, id, (review) => delete (review.config as Record<string, unknown>).skip),
+      "config changed",
+    ],
+  ])("is read again when %s", async (_, change, why) => {
+    await threeFiles();
+    const h = harness({ changedLines: LARGE });
+    const logged: [string, unknown][] = [];
+    const log = h.deps.log.bind(h.deps);
+    h.deps.log = (message, fields) => {
+      logged.push([message, fields]);
+      log(message, fields);
+    };
+    const old = finding({
+      path: A,
+      title: "Wrong a",
+      body: "The value of a2 is off.",
+      evidence: "export const a2 = 2;",
+    });
+    const earlier = await unposted(h, 1, [A, B], [old]);
+    await change(h, earlier.runId);
+    const next = await start(h, 2, JOB);
+    expect(next.read).toEqual(ALL);
+    expect(next.manifest.review).toMatchObject({ done: [], carried: [] });
+    expect(next.manifest.resumedFrom).toBeUndefined();
+    expect(logged.find(([message]) => message.includes("unposted run's work"))?.[1]).toMatchObject({
+      earlier: earlier.runId,
+      reason: expect.stringContaining(why) as string,
+    });
+    // What it found isn't posted either: the file is read afresh.
+    expect(await next.finish()).toMatchObject({ event: "APPROVE", complete: true });
+    expect(await h.runs.fullReviewsAt?.("pr-1", headSha)).toHaveLength(1);
+  });
+
+  it("is reused while the deployment's default rule packs are the same", async () => {
+    await threeFiles();
+    const h = harness({ changedLines: LARGE });
+    h.deps.defaultRulepacks = ["typescript"];
+    await unposted(h, 1, [A, B]);
+    expect((await start(h, 2, JOB)).read).toEqual([C, "src/total.ts"]);
+    h.deps.defaultRulepacks = ["python"];
+    expect((await start(h, 3, JOB)).read).toEqual(ALL);
+  });
+
+  it("isn't compared when no batch of it finished", async () => {
+    await threeFiles();
+    const h = harness();
+    await unposted(h, 1, []);
+    await moveBase(RULES);
+    expect((await start(h, 2, JOB)).read).toEqual(ALL);
+    expect(h.logs).not.toContain("an unposted run's work is read again");
+  });
+
+  it("is read again when its manifest can't be read", async () => {
+    await threeFiles();
+    const h = harness({ changedLines: LARGE });
+    const earlier = await unposted(h, 1, [A, B]);
+    h.objects.set(runKeys(earlier.runId).prepared, JSON.stringify({ version: 9 }));
+    const next = await start(h, 2, JOB);
+    expect(next.read).toEqual(ALL);
+    expect(next.manifest.resumedFrom).toBeUndefined();
+  });
+
+  it("is reused after a push that changed other files", async () => {
+    await threeFiles();
+    const h = harness({ changedLines: LARGE });
+    await unposted(h, 1, [A, B]);
+    setHeadSha(await commit({ [B]: big("y") }, "a push"));
+    const next = await start(h, 2, JOB);
+    expect(next.read).toEqual([B, C, "src/total.ts"]);
+    expect(doneIn(next)).toEqual([A]);
+  });
+
+  it("is taken from the run that went by the same rules, not from the other", async () => {
+    await threeFiles();
+    const h = harness({ changedLines: LARGE });
+    await unposted(h, 1, [A, B]);
+    await moveBase(RULES);
+    const second = await unposted(h, 2, [B]);
+    expect(second.read).toEqual(ALL);
+    const third = await start(h, 3, JOB);
+    expect(third.read).toEqual([A, C, "src/total.ts"]);
+    expect(doneIn(third)).toEqual([B]);
+    expect(fromRuns(third)).toEqual([second.runId]);
+  });
+
+  it.each([
+    ["reused", undefined, [B]],
+    ["read again after a rule file changed", RULES, [A, B]],
+  ])("is %s by a push's review, which keeps what was posted", async (_, rules, read) => {
+    await threeFiles();
+    const h = harness();
+    await (await start(h, 1, JOB)).finish();
+    const pushed = { [A]: `${big("a")}// more\n`, [B]: `${big("b")}// more\n` };
+    setHeadSha(await commit(pushed, "a push"));
+    const stopped = await unposted(h, 2, [A]);
+    expect(stopped.read).toEqual([A, B]);
+    if (rules !== undefined) await moveBase(rules);
+    const next = await start(h, 3, JOB);
+    expect(next.manifest.review.kind).toBe("incremental");
+    // `src/c.ts` was read by the review that was posted: that one still counts for a push.
+    expect(next.read).toEqual(read);
+  });
+
+  it.each([
+    ["the same rules", undefined, [C, "src/total.ts"]],
+    ["other rules", RULES, ALL],
+  ])(
+    "alone is reused by a push's review that became a full one, under %s",
+    async (_, rules, read) => {
+      await threeFiles();
+      const h = harness({ changedLines: LARGE });
+      const posted = await start(h, 1, JOB);
+      await posted.finish();
+      // The commit it reviewed is gone: what it read isn't reused, though no file changed.
+      const { result } = stored(h, posted.runId);
+      Object.assign(result ?? {}, { headSha: "d".repeat(40) });
+      const between = await unposted(h, 2, [A, B]);
+      expect(between.manifest.review.kind).toBe("full");
+      expect(between.read).toEqual(ALL);
+      if (rules !== undefined) await moveBase(rules);
+      const next = await start(h, 3, JOB);
+      expect(next.manifest.review.kind).toBe("full");
+      expect(next.read).toEqual(read);
+    },
+  );
+
+  it("isn't in a capped first review that `review` then finishes, after a rule file changed", async () => {
+    await threeFiles();
+    const h = harness({ changedLines: LARGE });
+    await unposted(h, 1, [A, B]);
+    await moveBase(RULES);
+    const first = await capped(h, 2, JOB, 1);
+    expect(await first.finish()).toMatchObject({ complete: false });
+    expect(stored(h, first.runId).files.map((file) => file.path)).toEqual([A]);
+    const rest = await start(h, 3, REVIEW);
+    expect(rest.manifest.restOf).toEqual({ runId: first.runId, root: first.runId });
+    expect(rest.read).toEqual([B, C, "src/total.ts"]);
+    expect(await rest.finish()).toMatchObject({ event: "APPROVE", complete: true });
+  });
 });

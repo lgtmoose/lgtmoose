@@ -7,7 +7,7 @@ import type {
   ReviewedBlob,
 } from "@lgtmoose/pipeline";
 import { sameDiff } from "./base-change.js";
-import { configSha256, isLargePr, rulesChanged } from "./full-before-approval.js";
+import { factsOf, isLargePr, rulesDiffer, type ReviewRules } from "./full-before-approval.js";
 import type { ControlDeps, NewestReview, RunRecord } from "./ports.js";
 
 /**
@@ -63,7 +63,7 @@ export function rootOf(review: NewestReview): string | undefined {
 export async function unfinishedReview(
   deps: Pick<ControlDeps, "runs" | "findings" | "shadow" | "log">,
   run: Pick<RunRecord, "runId" | "pullRequestId">,
-  pr: Pick<PullRequest, "headSha" | "baseRef">,
+  pr: Pick<PullRequest, "headSha">,
   pickup: boolean,
 ): Promise<Unfinished | StartOver> {
   try {
@@ -93,7 +93,6 @@ export async function unfinishedReview(
         (deps.shadow === true || finding.unpostedShadow !== true),
     );
     if (waiting) return { because: "a finding of an earlier commit may be fixed since" };
-    if (review.baseRef !== pr.baseRef) return { because: "the base branch is another one" };
     const files = (await deps.runs.filesOf?.(review.runId)) ?? [];
     if (files.length === 0) return { because: "the last review of this commit read no file" };
     return {
@@ -108,8 +107,8 @@ export async function unfinishedReview(
 }
 
 /**
- * Why the plan can't finish that review, or undefined when it can: the merge base, the repository's
- * config and the rule files on the base are those it went by, every file the PR changes now was
+ * Why the plan can't finish that review, or undefined when it can: the base branch, the repository's
+ * config and the rule files on the base (`rulesDiffer`) and the merge base are those it went by, every file the PR changes now was
  * read by it, is planned here or is skipped by this plan, and it left something to read.
  */
 export async function restDiffers(
@@ -123,24 +122,52 @@ export async function restDiffers(
   if (largeOnly && !isLargePr(pr.changedLines, config.review.full_before_approval_lines)) {
     return { because: "a spend cap stopped the last review of this commit" };
   }
-  if (review.mergeBase !== planned.mergeBase) {
-    return { because: "the pull request's changes differ with its base" };
-  }
-  if (review.configSha256 !== configSha256(config)) {
-    return { because: "the repository's config changed" };
-  }
-  if (review.baseSha === undefined) return { because: "the last review didn't record its base" };
   try {
-    await repo.fetchCommits([review.baseSha]);
-    if (await rulesChanged(repo, review.baseSha, pr.baseSha, config)) {
-      return { because: "rules for reviewers changed on the base branch" };
-    }
+    const because = await rulesDiffer(repo, review, planned);
+    if (because !== undefined) return { because };
   } catch (error) {
     return unread(deps, run, error);
+  }
+  if (review.mergeBase !== planned.mergeBase) {
+    return { because: "the pull request's changes differ with its base" };
   }
   if (!coversPr(planned)) return { because: "a changed file isn't accounted for" };
   const left = planned.jobs.some((job) => job.prompt !== undefined && job.files.length > 0);
   return left ? undefined : { because: "the last review of this commit missed no file" };
+}
+
+/**
+ * Those of `earlier` that went by the rules a run at `pr`'s base goes by (NIC-2594). A run that
+ * never posted is taken whole or left out whole. One whose rules differ, or can't be compared,
+ * is left out, so its files are read again. The merge base may be another one: each file's own
+ * versions on both sides are compared later (`covers` in the pipeline).
+ */
+export async function sameRules<Earlier extends { runId: string; review: PreparedReview }>(
+  deps: Pick<ControlDeps, "log">,
+  repo: Repo,
+  run: Pick<RunRecord, "runId">,
+  now: Parameters<typeof rulesDiffer>[2],
+  earlier: readonly Earlier[],
+): Promise<Earlier[]> {
+  const kept: Earlier[] = [];
+  for (const one of earlier) {
+    let differs: string | undefined;
+    try {
+      const then: ReviewRules = factsOf(one.review);
+      differs = await rulesDiffer(repo, then, now);
+    } catch (error) {
+      differs = error instanceof Error ? error.message : String(error);
+    }
+    if (differs === undefined) kept.push(one);
+    else {
+      deps.log("an unposted run's work is read again", {
+        runId: run.runId,
+        earlier: one.runId,
+        reason: differs,
+      });
+    }
+  }
+  return kept;
 }
 
 /**
