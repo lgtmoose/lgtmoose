@@ -283,6 +283,12 @@ LOCKED`, so each goes to one runner, and a PR's jobs are still handled one at a 
   wait is about twice the last, up to about one interval, so one that's fixed late can still run
   some hours later than its usual turn. The reconciler is retried like that only when it runs less
   than once an hour.
+- **A database connection that drops.** The runner, the gateway and the dashboard log
+  `database connection dropped` (the gateway with a capital D) and go on, on a new connection. A
+  query that was running fails. A scheduled job loses its lock with its connection: it runs to its
+  end, but counts as failed. A long one can then overlap its next run. That's harmless for the
+  reconciler, the credential check and the retention sweep. The learnings sync starts work for only
+  4 minutes, so it's normally done before its retry can start.
 
 ## The Docker socket
 

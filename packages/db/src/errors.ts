@@ -90,3 +90,31 @@ export function printUncaughtErrors(): void {
     process.exit(1);
   });
 }
+
+interface PooledClient {
+  on(event: "error", listener: (error: Error) => void): unknown;
+}
+
+/** A `pg.Pool`, as `onDroppedConnection` listens to it. */
+interface ConnectionPool {
+  on(event: "error", listener: (error: Error, client: PooledClient) => void): unknown;
+  on(event: "connect", listener: (client: PooledClient) => void): unknown;
+}
+
+/**
+ * Keeps a dropped database connection from ending the process, and reports each one once. The pool
+ * emits `error` only for its idle connections: one in use, such as in a transaction or held for a
+ * scheduled job's lock, emits it itself, and Node ends a process whose error nobody listens to
+ * (NIC-2548). Whoever uses that connection still gets an error from the query it was running, or
+ * from its next one. Call it before the pool's first query.
+ */
+export function onDroppedConnection(pool: ConnectionPool, report: (error: Error) => void): void {
+  const reported = new WeakSet<PooledClient>();
+  const once = (error: Error, client: PooledClient) => {
+    if (reported.has(client)) return;
+    reported.add(client);
+    report(error);
+  };
+  pool.on("error", once);
+  pool.on("connect", (client) => client.on("error", (error) => once(error, client)));
+}

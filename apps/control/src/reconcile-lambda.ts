@@ -14,7 +14,7 @@ import {
   PERSONAL_PROVIDERS_ENV,
   readChainConfig,
 } from "@lgtmoose/config";
-import { withPrintableErrors } from "@lgtmoose/db/errors";
+import { onDroppedConnection, withPrintableErrors } from "@lgtmoose/db/errors";
 import { reconcileCredentials } from "./access-gate.js";
 import { awsAuthorCredentials } from "./author-credentials.js";
 import { BOOTSTRAP_DEFAULTS } from "./bootstrap.js";
@@ -195,7 +195,9 @@ function reconcileDeps(): Promise<LambdaParts> {
     );
     const pool = await databasePool(secrets, env.databaseSecretArn, env.databaseName, 1);
     // An idle connection can drop while the container is frozen; the next query reconnects.
-    pool.on("error", (error) => log("database connection dropped", { error: error.message }));
+    onDroppedConnection(pool, (error) =>
+      log("database connection dropped", { error: error.message }),
+    );
     const db = drizzle({ client: pool });
     const credentials = reconcileCredentials(
       readChainConfig(process.env[PERSONAL_PROVIDERS_ENV], { cloud: env.multiTenant === true }),

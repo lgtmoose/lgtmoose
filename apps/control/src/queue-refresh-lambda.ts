@@ -1,6 +1,6 @@
 import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { SFNClient } from "@aws-sdk/client-sfn";
-import { withPrintableErrors } from "@lgtmoose/db/errors";
+import { onDroppedConnection, withPrintableErrors } from "@lgtmoose/db/errors";
 import { githubPullReader } from "@lgtmoose/pipeline";
 import {
   GitHubClient,
@@ -54,7 +54,9 @@ function refreshParts(): Promise<RefreshParts> {
       "GitHub App",
     );
     const pool = await databasePool(secrets, env.databaseSecretArn, env.databaseName, 1);
-    pool.on("error", (error) => log("database connection dropped", { error: error.message }));
+    onDroppedConnection(pool, (error) =>
+      log("database connection dropped", { error: error.message }),
+    );
     const db = drizzle({ client: pool }) as unknown as Db;
     const executions = sfnExecutions(new SFNClient({}), env.stateMachineArn);
     return { db, executions, app };

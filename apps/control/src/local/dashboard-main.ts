@@ -4,7 +4,7 @@ import {
   readChainConfig,
   runtimeFileOf,
 } from "@lgtmoose/config";
-import { printUncaughtErrors, withoutQueryParams } from "@lgtmoose/db/errors";
+import { onDroppedConnection, printUncaughtErrors, withoutQueryParams } from "@lgtmoose/db/errors";
 import { drizzleLearningStore } from "@lgtmoose/learnings";
 import { postgresSettings } from "@lgtmoose/db";
 import { drizzle } from "drizzle-orm/node-postgres";
@@ -98,7 +98,9 @@ async function main(): Promise<void> {
     throw new Error("The dashboard's database login has no password: set DASHBOARD_DB_PASSWORD.");
   }
   const pool = new pg.Pool({ connectionString: databaseUrl, max: 4 });
-  pool.on("error", (error) => log("database connection dropped", { error: error.message }));
+  onDroppedConnection(pool, (error) =>
+    log("database connection dropped", { error: error.message }),
+  );
   const db = drizzle({ client: pool });
 
   const deps: DashboardDeps = {

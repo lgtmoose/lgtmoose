@@ -21,7 +21,7 @@ import {
   readSettingOverrides,
   resolveTenantForInstallation,
 } from "@lgtmoose/db";
-import { withPrintableErrors } from "@lgtmoose/db/errors";
+import { onDroppedConnection, withPrintableErrors } from "@lgtmoose/db/errors";
 import { drizzleLearningStore } from "@lgtmoose/learnings";
 import { scopeArtifactKey } from "@lgtmoose/pipeline";
 import { appJwt, GitHubClient, installationTokenProvider } from "@lgtmoose/poster";
@@ -162,7 +162,9 @@ function conversationDeps(): Promise<ConversationParts> {
     );
     const pool = await databasePool(secrets, env.databaseSecretArn, env.databaseName, 1);
     // An idle connection can drop while the container is frozen; the next query reconnects.
-    pool.on("error", (error) => log("database connection dropped", { error: error.message }));
+    onDroppedConnection(pool, (error) =>
+      log("database connection dropped", { error: error.message }),
+    );
     const db = drizzle({ client: pool });
     // The App's slug, read once with its own JWT: the bot is `@<slug>`.
     let slugOnce: Promise<string> | undefined;

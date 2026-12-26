@@ -22,6 +22,7 @@ import {
   postgresVerifyEnvironmentEvents,
   upsertTenantMemberOnLogin,
 } from "@lgtmoose/db";
+import { onDroppedConnection } from "@lgtmoose/db/errors";
 import { drizzleLearningStore } from "@lgtmoose/learnings";
 import { secretsManagerPersonStore } from "@lgtmoose/person-credentials";
 import { scopeArtifactKey } from "@lgtmoose/pipeline";
@@ -262,7 +263,9 @@ function dashboardDeps(): Promise<DashboardDeps> {
     const kms = env.multiTenant === true ? new KMSClient({}) : undefined;
     const sts = env.multiTenant === true ? new STSClient({}) : undefined;
     const pool = await databasePool(secrets, env.databaseSecretArn, env.databaseName, 2);
-    pool.on("error", (error) => log("database connection dropped", { error: error.message }));
+    onDroppedConnection(pool, (error) =>
+      log("database connection dropped", { error: error.message }),
+    );
     let oauth: { clientId: string; clientSecret: string } | undefined;
     const db = drizzle({ client: pool });
     const readSigningKey = cached(async () => {

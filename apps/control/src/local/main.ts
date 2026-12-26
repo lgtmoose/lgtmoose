@@ -27,7 +27,7 @@ import {
   retryExclusive,
   runExclusive,
 } from "@lgtmoose/db";
-import { printUncaughtErrors, withoutQueryParams } from "@lgtmoose/db/errors";
+import { onDroppedConnection, printUncaughtErrors, withoutQueryParams } from "@lgtmoose/db/errors";
 import { MIGRATIONS_FOLDER, runMigrations } from "@lgtmoose/db/migrate";
 import { reconcileCredentials } from "../access-gate.js";
 import { composeAuthorCredentials } from "../author-credentials.js";
@@ -107,6 +107,12 @@ const LEAVE_MS = 1_000;
 
 /** How soon a scheduled job that failed is run again, and how often that's looked for. */
 const JOB_RETRY_MS = 5 * 60_000;
+/**
+ * How long a learnings sync starts work for. Its lock goes when its database connection drops
+ * (NIC-2548), and a retry can then start while it still runs: two at once could push the same
+ * branch and close each other's pull request. So it's normally done before that.
+ */
+const LEARNINGS_SYNC_BUDGET_MS = JOB_RETRY_MS - 60_000;
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 /**
@@ -168,7 +174,9 @@ async function main(): Promise<void> {
   const staleMs = whole("LGTMOOSE_RUNNER_STALE_SECONDS", 120, 45, 3600) * 1000;
 
   const pool = new pg.Pool({ connectionString: databaseUrl, max: 10 });
-  pool.on("error", (error) => log("database connection dropped", { error: error.message }));
+  onDroppedConnection(pool, (error) =>
+    log("database connection dropped", { error: error.message }),
+  );
   const db = drizzle({ client: pool });
   const store = postgresArtifactStore(db);
   const executions = postgresExecutions(db);
@@ -515,6 +523,7 @@ async function main(): Promise<void> {
       allowedOrgs: config.allowedOrgs,
       commandAliases: values.commandAliases,
       shadow: values.shadow,
+      budgetMs: LEARNINGS_SYNC_BUDGET_MS,
       log,
     };
   };

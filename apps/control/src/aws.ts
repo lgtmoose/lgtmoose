@@ -48,6 +48,7 @@ import {
   withTenant,
   type Database,
 } from "@lgtmoose/db";
+import { onDroppedConnection } from "@lgtmoose/db/errors";
 import { budgetsSchema, isCloudModeEnv, type RuntimeConfig } from "@lgtmoose/config";
 import { cloneAtSha, githubCloneUrl } from "@lgtmoose/git";
 import { githubPullReader } from "@lgtmoose/pipeline";
@@ -1791,6 +1792,9 @@ export async function awsControlDeps(
     ssl: databaseTls(env.databaseCaFile),
     max: 2,
   });
+  onDroppedConnection(pool, (error) =>
+    log("database connection dropped", { error: error.message }),
+  );
   const s3Client =
     env.tenantRoleArn !== undefined && tenantId !== DEFAULT_TENANT_ID
       ? new S3Client({

@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -217,10 +218,15 @@ const connection = {
   release: () => undefined,
 };
 let dir: string;
+/** What the runner's pool emits. */
+const poolEvents = new EventEmitter();
 
 beforeAll(async () => {
   await migrate(db, { migrationsFolder: MIGRATIONS_FOLDER });
-  Object.assign(fakes.pool, connection, { on: () => undefined, connect: async () => connection });
+  Object.assign(fakes.pool, connection, {
+    on: poolEvents.on.bind(poolEvents),
+    connect: async () => connection,
+  });
   dir = await mkdtemp(join(tmpdir(), "lgtmoose-main-"));
   const config = {
     region: "us-east-1",
@@ -359,6 +365,27 @@ describe("a scheduled job that fails (NIC-2529)", () => {
     await run("learnings sync retry");
     expect(fakes.syncLearnings).toHaveBeenCalledTimes(2);
   });
+
+  it("gives a learnings sync a minute to end before its retry may start (NIC-2548)", async () => {
+    fakes.syncLearnings.mockResolvedValue({ errors: 0 });
+    await watch(() => fakes.tasks.get("learnings sync")?.());
+    expect(fakes.syncLearnings.mock.lastCall?.[0]).toMatchObject({ budgetMs: 4 * 60_000 });
+    const [retryEvery] = fakes.timers.get("learnings sync retry") ?? [];
+    expect(retryEvery).toBe(5 * 60_000);
+  });
+});
+
+it("listens to each database connection it opens, so one that drops doesn't end it (NIC-2548)", async () => {
+  const client = new EventEmitter();
+  poolEvents.emit("connect", client);
+  const { logged } = await watch(async () => {
+    client.emit("error", new Error("Connection terminated unexpectedly"));
+    // As an idle one's error, which the pool passes on.
+    poolEvents.emit("error", new Error("again"), client);
+  });
+  expect(logged).toEqual([
+    { message: "database connection dropped", error: "Connection terminated unexpectedly" },
+  ]);
 });
 
 describe("the compose reconciler with an invalid stored override", () => {
