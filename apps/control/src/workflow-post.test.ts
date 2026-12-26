@@ -1882,6 +1882,13 @@ describe("the check run while a review runs (NIC-1755)", () => {
         expect(d.on(d.b)[0]?.output.title).not.toBe("Superseded");
       });
 
+      it("closes it when the author pushed while the review waited, with no retry", async () => {
+        const d = await dequeued();
+        await d.finish(await d.prepareAt(d.b));
+        expect(d.on(d.a)).toMatchObject([{ ...SUPERSEDED, conclusion: "action_required" }]);
+        expect(d.on(d.b)).toMatchObject([{ status: "completed", external_id: RUN_ID }]);
+      });
+
       it("closes it when the run fails", async () => {
         const d = await dequeued();
         await d.failEarly(d.a);
@@ -1956,9 +1963,12 @@ describe("the check run while a review runs (NIC-1755)", () => {
         const close = d.live.closeCheckRun.bind(d.live);
         d.live.closeCheckRun = async (pull, input) => {
           if (input.headSha === d[fails]) throw new Error("GitHub 502");
+          // The base change goes for both commits.
+          expect(input.diffChanged).toBe(true);
           return close(pull, input);
         };
-        expect(await endCheckRun(d.h.deps, { runId: RUN_ID }, "failed")).toBe(false);
+        const ended = { runId: RUN_ID };
+        expect(await endCheckRun(d.h.deps, ended, "failed", undefined, true)).toBe(false);
         const open = d.runs.filter((run) => run.status === "in_progress");
         expect(open.map((run) => run.head_sha)).toEqual([d[fails]]);
         expect(d.h.logs).toContain("check run not closed");

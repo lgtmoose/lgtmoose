@@ -156,7 +156,7 @@ export async function startCheckRun(
 /**
  * Notes that the run compared the PR's diff with the one its head's earlier result is for, and
  * that they're the same (NIC-2363): `endCheckRun` may show that result again. Names the head, since
- * a retry may be on another (NIC-2471). Best effort.
+ * it may not be the one the run was queued for, nor a retry's (NIC-2471). Best effort.
  */
 export async function noteSameDiff(
   deps: ControlDeps,
@@ -286,10 +286,11 @@ const CHECK_OFF = {
  * run's (NIC-2108). The queue's check run, when
  * no run took it over, is closed with it once no other review of the head is queued or running
  * (NIC-1758): so call this after the run's status says it ended. That goes for the queue's on an
- * older commit too, when a retried run started its own on a newer one (NIC-2471): it's closed as
- * superseded. `baseChanged`: the diff changed
- * after the run compared it, so no earlier pass is shown. `goesOn`: the run reviews another commit
- * now, and may come back to this one, with a new check run. Nothing for a run with neither.
+ * older commit too, when a draft's run started its own on a newer one than it was queued for: the
+ * author pushed while it waited, or before a retry (NIC-2471). It's closed as superseded.
+ * `baseChanged`: the diff changed after the run compared it, so no earlier pass is shown.
+ * `goesOn`: the run reviews another commit now, and may come back to this one, with a new check
+ * run. Nothing for a run with neither.
  * Best effort: a failure is logged, never thrown, so it can't fail the step that ends the run. Says
  * whether it went through, for a caller that tries again.
  */
