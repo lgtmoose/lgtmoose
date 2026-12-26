@@ -23,6 +23,7 @@ import {
   CredentialBusyError,
   OAUTH_TOKEN_WARN_AFTER_MS,
   PERSON_LEASE_PREFIX,
+  PERSON_UNSETTLED_HOLD_MS,
   acquirePersonLease,
   personLeaseKey,
   releasePersonLease,
@@ -753,6 +754,100 @@ describe("a PR author's own token (NIC-1230)", () => {
       credential: { kind: "person", userId: USER },
       outcome: "fell_back",
       reason: "busy",
+    });
+  });
+
+  describe("a failed task's output (NIC-2470)", () => {
+    const failedRelease = async (
+      stored: { text: string; modifiedAt?: number } | (() => Promise<never>),
+      before?: (s: ReturnType<typeof setup>) => void,
+    ) => {
+      const s = setup();
+      const lease = held(await acquire(s.deps));
+      before?.(s);
+      const release = () =>
+        releasePersonLease(
+          s.deps,
+          {
+            action: "release-person",
+            providerId: "claude-personal",
+            userId: USER,
+            runId: RUN,
+            index: 0,
+            lease: slotOf(lease),
+            failed: true,
+          },
+          typeof stored === "function" ? stored : async () => stored,
+        );
+      const cooldown = () => {
+        const object = s.store.objects.get(personCooldownObject(USER));
+        return object === undefined ? undefined : JSON.parse(object.text);
+      };
+      const lost = () => !s.store.objects.has(personLeaseKey(USER, 0));
+      return { ...s, lease, release, cooldown, lost };
+    };
+    const FAILED = { fallback: true, reason: "attempt failed", limited: false };
+    const LEASED_AT = 2_000_000;
+
+    it.each(["rate_limit", "plan_limit", "auth"] as const)(
+      "cools the credential down for its own %s, and stays a failed attempt",
+      async (kind) => {
+        const s = await failedRelease({
+          text: output(`${kind}: x`),
+          modifiedAt: LEASED_AT + 1_000,
+        });
+        expect(await s.release()).toEqual(FAILED);
+        expect(s.cooldown()).toEqual({
+          until: LEASED_AT + DEFAULT_COOLDOWN_MS[kind],
+          reason: kind,
+          holder: s.lease.holder,
+        });
+        expect(s.lost()).toBe(true);
+        expect(s.personProblems).toEqual([]);
+        const record = parseAttempt(s.store.objects.get(runKeys(RUN).batchAttempt(0, 0))?.text);
+        expect(record).toMatchObject({ outcome: "fell_back", reason: "attempt failed" });
+        expect(record).not.toHaveProperty("usage");
+      },
+    );
+
+    it.each([
+      ["an earlier attempt's", { text: output("rate_limit: x"), modifiedAt: LEASED_AT - 1_000 }],
+      ["one with no write time", { text: output("rate_limit: x") }],
+      ["its own review", { text: output(), modifiedAt: LEASED_AT + 1_000 }],
+      ["one it can't read", () => Promise.reject(new Error("throttled"))],
+    ])("gives the lease back with no cooldown for %s", async (_, stored) => {
+      const s = await failedRelease(stored);
+      expect(await s.release()).toEqual(FAILED);
+      expect(s.cooldown()).toBeUndefined();
+      expect(s.lost()).toBe(true);
+    });
+
+    it("doesn't cool it down when another batch has the slot by then", async () => {
+      const s = await failedRelease(
+        { text: output("rate_limit: x"), modifiedAt: LEASED_AT + 1_000 },
+        ({ store }) => store.objects.delete(personLeaseKey(USER, 0)),
+      );
+      expect(await s.release()).toEqual(FAILED);
+      expect(s.cooldown()).toBeUndefined();
+    });
+
+    it("keeps the lease for its retries until the cooldown is stored", async () => {
+      const s = await failedRelease({
+        text: output("rate_limit: x"),
+        modifiedAt: LEASED_AT + 1_000,
+      });
+      const create = s.store.createText.bind(s.store);
+      s.store.createText = async () => {
+        throw new Error("throttled");
+      };
+      await expect(s.release()).rejects.toThrow();
+      const kept = JSON.parse(s.store.objects.get(personLeaseKey(USER, 0))!.text);
+      expect(kept.expiresAt).toBe(LEASED_AT + PERSON_UNSETTLED_HOLD_MS);
+      expect(kept).not.toHaveProperty("handedOver");
+      s.store.createText = create;
+      expect(await s.release()).toEqual(FAILED);
+      expect(s.cooldown()).toMatchObject({ reason: "rate_limit" });
+      expect(s.lost()).toBe(true);
     });
   });
 

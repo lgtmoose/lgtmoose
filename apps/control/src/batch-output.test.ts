@@ -120,11 +120,13 @@ function setup(kind: "pool" | "own key" | "shared key") {
   const acquire = () => acquireLease(deps, { action: "acquire", ...ref, executionArn: "arn" });
   return {
     acquire,
+    store,
     release: (
       lease: Awaited<ReturnType<typeof acquire>>,
       output: Parameters<typeof releaseLease>[2],
     ) => releaseLease(deps, { action: "release", ...ref, lease }, output),
     held: () => objects.has(leaseObject),
+    leaseObject: () => JSON.parse(objects.get(leaseObject)?.text ?? "{}"),
     /** What the release held against the key. */
     counted: () => {
       const read = (key: string) => JSON.parse(objects.get(key)?.text ?? "{}");
@@ -175,6 +177,63 @@ describe("whose output a release counts (NIC-2468)", () => {
     // The release step's retry, when the first one's answer was lost: counted once.
     await s.release(lease, { text, modifiedAt: AFTER });
     expect(s.counted()).toEqual({ ...NOTHING, ...expected });
+  });
+
+  it("charges a key once when its release fails after the charge, and frees its slot at once", async () => {
+    const s = setup("pool");
+    const lease = await s.acquire();
+    const remove = s.store.deleteIfMatch;
+    s.store.deleteIfMatch = async () => {
+      throw Object.assign(new Error("throttled"), { name: "SlowDown" });
+    };
+    const own = { text: LIMITED, modifiedAt: AFTER };
+    await expect(s.release(lease, own)).rejects.toThrow("throttled");
+    expect(s.counted().spentUsd).toBe(2);
+    // Free for another batch even if every retry fails.
+    expect(s.leaseObject().expiresAt).toBe(LEASED_AT);
+    await expect(s.release(lease, own)).rejects.toThrow("throttled");
+    s.store.deleteIfMatch = remove;
+    await s.release(lease, own);
+    expect(s.counted()).toEqual({ ...NOTHING, spentUsd: 2, cooldown: "rate_limit_429" });
+    expect(s.held()).toBe(false);
+  });
+
+  it.each([
+    ["S3 refused", { $metadata: { httpStatusCode: 503 } }, false, 2],
+    ["never got an answer for, but was made", { name: "TimeoutError" }, true, 2],
+    ["never got an answer for, and wasn't made", { name: "TimeoutError" }, false, 0],
+  ])("never charges a key twice for a charge it %s", async (_, fields, made, spentUsd) => {
+    const s = setup("pool");
+    const lease = await s.acquire();
+    const create = s.store.createText;
+    s.store.createText = async (key, text) => {
+      if (key === commercialPoolSpendKey("openai-1", LEASED_AT)) {
+        if (made) await create(key, text);
+        throw Object.assign(new Error("no charge"), fields);
+      }
+      return create(key, text);
+    };
+    const own = { text: LIMITED, modifiedAt: AFTER };
+    await expect(s.release(lease, own)).rejects.toThrow("no charge");
+    // The cooldown doesn't wait for the charge.
+    expect(s.counted().cooldown).toBe("rate_limit_429");
+    s.store.createText = create;
+    await s.release(lease, own);
+    expect(s.counted().spentUsd).toBe(spentUsd);
+    expect(s.held()).toBe(false);
+  });
+
+  it("charges on the retry when other releases kept getting in first", async () => {
+    const s = setup("pool");
+    const lease = await s.acquire();
+    const create = s.store.createText;
+    s.store.createText = async (key, text) =>
+      key === commercialPoolSpendKey("openai-1", LEASED_AT) ? undefined : create(key, text);
+    const own = { text: LIMITED, modifiedAt: AFTER };
+    await expect(s.release(lease, own)).rejects.toThrow("spend counter");
+    s.store.createText = create;
+    await s.release(lease, own);
+    expect(s.counted().spentUsd).toBe(2);
   });
 
   it("ignores one with no write time", async () => {

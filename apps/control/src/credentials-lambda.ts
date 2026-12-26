@@ -184,15 +184,12 @@ export async function handler(
     case "wait-check":
       return personWaitCheck(broker, parsed);
     case "release-person": {
-      // A failed attempt left nothing to judge. A missing output is NoSuchKey (the broker may
-      // list the bucket), and reads as no output, which falls back; any other error is real.
-      // Read by the release, so a read that fails is a failed release (its lease handed over).
-      const output = async () =>
-        (
-          await broker.store.getTagged(
-            runKeys(parsed.runId, parsed.tenantId).batchOutput(parsed.index),
-          )
-        )?.text;
+      // A missing output is NoSuchKey (the broker may list the bucket), and reads as no output,
+      // which falls back; any other error is real. Read by the release, so a read that fails is a
+      // failed release (its lease handed over). With its write time: a failed attempt may have
+      // left an earlier one's (`ownOutput`).
+      const output = () =>
+        broker.store.getTagged(runKeys(parsed.runId, parsed.tenantId).batchOutput(parsed.index));
       return releasePersonLease(broker, parsed, output);
     }
     case "release": {

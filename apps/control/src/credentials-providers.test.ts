@@ -1263,7 +1263,7 @@ describe("a person's credential per personal provider", () => {
     });
     expect(JSON.parse(s.objects.get(leaseKey)!.text)).toMatchObject({ handedOver: true });
     expect(JSON.parse(s.objects.get(leaseKey)!.text)).not.toHaveProperty("limited");
-    // A failed attempt (no cooldown can be due) is handed over even when its lease read fails.
+    // Nor is a failed attempt's when its lease can't be read: its output may leave a cooldown due.
     const t = setup({ [name]: { value: "xai-key", auth: "api-key" } });
     const tLease = await acquire(t.deps, "grok");
     if ("none" in tLease) throw new Error("no lease");
@@ -1286,10 +1286,9 @@ describe("a person's credential per personal provider", () => {
         undefined,
       ),
     ).rejects.toMatchObject({ name: "TimeoutError" });
-    expect(JSON.parse(t.objects.get(tKey)!.text)).toMatchObject({
-      handedOver: true,
-      expiresAt: 2_000_000,
-    });
+    const kept = JSON.parse(t.objects.get(tKey)!.text);
+    expect(kept.expiresAt).toBe(2_000_000 + PERSON_UNSETTLED_HOLD_MS);
+    expect(kept).not.toHaveProperty("handedOver");
   });
 
   it("flags an auth refusal on every try that sees it, before its cooldown", async () => {

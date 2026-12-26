@@ -57,6 +57,10 @@ vi.mock("./s3-store.js", async (actual) => ({
       outputs.set(key, text);
       return "e";
     },
+    replaceText: async (key: string, text: string) => {
+      outputs.set(key, text);
+      return "e";
+    },
   }),
 }));
 vi.mock("./reconcile-aws.js", async (actual) => ({
