@@ -1075,6 +1075,103 @@ describe("settleStaleSpend", () => {
   });
 });
 
+describe("a stale run whose records can't be read for now (NIC-2474)", () => {
+  const HOUR = 3600 * 1000;
+  const runOf = (n: number) => `11111111-2222-4333-8444-${String(n).padStart(12, "0")}`;
+  const facts = { version: 1, firstShared: 1, review: [0], authorOnly: [], leftOut: [] };
+  const output = JSON.stringify({
+    version: 1,
+    index: 0,
+    findings: [],
+    transcriptKeys: [],
+    usage: { costUsd: 3 },
+  });
+
+  /** One pass over runs reserved at $1 and `hours` old; `read` gives an object, or throws. */
+  async function pass(
+    hours: readonly number[],
+    read: (key: string) => string | undefined,
+    options: { settleFacts?: unknown; manifests?: boolean } = { settleFacts: facts },
+  ) {
+    const settled: [string, number][] = [];
+    const log = vi.fn();
+    const count = await settleStaleSpend(
+      {
+        store: {
+          ...noTotals,
+          unsettled: async (_before, limit) =>
+            hours
+              .map((age, n) => ({
+                runId: runOf(n),
+                costUsd: 1,
+                batches: 1,
+                dispatched: [{ index: 0, tier: "standard" }],
+                settleFacts: options.settleFacts,
+                reservedAt: new Date(NOW.getTime() - age * HOUR),
+              }))
+              .slice(0, limit),
+          settle: async (runId, costUsd) => void settled.push([runId, costUsd]),
+        },
+        budgets: budgetsSchema.parse({}),
+        ...(options.manifests === undefined ? {} : { manifests: options.manifests }),
+      },
+      { getText: async (key) => read(key) },
+      NOW,
+      log,
+      6 * HOUR,
+    );
+    expect(count).toBe(settled.length);
+    return { settled, messages: log.mock.calls.map(([message]) => String(message)) };
+  }
+  const throttled = (name: string) => (key: string) => {
+    if (key.endsWith(name)) throw new Error("SlowDown");
+    return undefined;
+  };
+  const WAITS = "stale spend waits for records it couldn't read";
+  const SETTLED = ["spend settled without a post", "stale spend records not read"];
+
+  it("waits until the run is 12 hours old, then settles it as it can", async () => {
+    const read = throttled("output.json");
+    expect(await pass([11.9], read)).toEqual({ settled: [], messages: [WAITS] });
+    expect(await pass([12], read)).toEqual({ settled: [[runOf(0), 1]], messages: SETTLED });
+  });
+
+  it.each([
+    ["missing", undefined],
+    ["damaged", "{"],
+    ["not an output", "{}"],
+  ])("settles at once with an output that's %s", async (_, text) => {
+    const read = (key: string) => (key.endsWith("output.json") ? text : undefined);
+    expect((await pass([7], read)).settled).toEqual([[runOf(0), 1]]);
+  });
+
+  it("waits for a manifest too, where it's read for want of facts", async () => {
+    const read = throttled("prepared.json");
+    const waiting = { settled: [], messages: [WAITS] };
+    const now = { settled: [[runOf(0), 1]] };
+    expect(await pass([7], read, { manifests: true })).toEqual(waiting);
+    expect(await pass([12], read, { manifests: true })).toMatchObject(now);
+    // With facts, or on AWS, it isn't read. Damaged facts won't read better later.
+    expect(await pass([7], read, { manifests: true, settleFacts: facts })).toMatchObject(now);
+    expect(await pass([7], read, {})).toMatchObject(now);
+    expect(await pass([7], read, { settleFacts: "damaged" })).toMatchObject(now);
+  });
+
+  it("settles the runs behind those that wait, 50 a pass", async () => {
+    const waiting = 120;
+    const read = (key: string) => {
+      if (!key.endsWith("output.json")) return undefined;
+      const n = Number(/-(\d{12})\//.exec(key)?.[1]);
+      if (n < waiting) throw new Error("SlowDown");
+      return output;
+    };
+    const { settled, messages } = await pass(Array<number>(waiting + 60).fill(7), read);
+    expect(settled).toEqual(Array.from({ length: 50 }, (_, n) => [runOf(waiting + n), 3]));
+    // Each that waits is logged once.
+    expect(messages.filter((message) => message === WAITS)).toHaveLength(waiting);
+  });
+});
+
 describe("sweepStores (NIC-2445)", () => {
   const own = (monthUsd: number, ownKeyUsd = 0) => ({
     unsettled: async () => [],
