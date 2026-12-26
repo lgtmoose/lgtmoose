@@ -104,6 +104,8 @@ export interface UnsettledRun {
   dispatched: DispatchedBatchRow[];
   /** The row's `settle_facts`, unchecked; null when it has none. */
   settleFacts: unknown;
+  /** When the row was made: what `unsettled` compares with its cut-off. */
+  reservedAt: Date;
 }
 
 const batchKeys = (batches: readonly DispatchedBatchRow[]) =>
@@ -477,6 +479,7 @@ export function postgresSpend(db: Database, tenantId: string = DEFAULT_TENANT_ID
             batches: spendLedger.batches,
             dispatched: spendLedger.dispatched,
             settleFacts: spendLedger.settleFacts,
+            reservedAt: spendLedger.createdAt,
           })
           .from(spendLedger)
           .where(
@@ -495,6 +498,7 @@ export function postgresSpend(db: Database, tenantId: string = DEFAULT_TENANT_ID
           batches: row.batches,
           dispatched: row.dispatched,
           settleFacts: row.settleFacts,
+          reservedAt: row.reservedAt,
         }));
       });
     },
