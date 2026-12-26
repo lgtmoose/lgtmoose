@@ -472,6 +472,8 @@ export interface FinishOptions {
    * the deployment's first alias (`SummaryInput.commandHandle`).
    */
   commandHandle?: string;
+  /** The repository's owner, where the deployment has several tenants (`SummaryInput.ackOrg`). */
+  ackOrg?: string;
   /**
    * The run's model usage per provider (NIC-1507), with each one's estimated cost and who pays,
    * for the summary's usage line. Left out, or empty: no usage line.
@@ -3123,6 +3125,7 @@ export async function finishReview(
       ? {}
       : { ci: ciForSummary(prepared.ci) }),
     ...(options.commandHandle === undefined ? {} : { commandHandle: options.commandHandle }),
+    ...(options.ackOrg === undefined ? {} : { ackOrg: options.ackOrg }),
     ...(decision.holds.includes("full_review_required") ? { awaitsFullReview: true } : {}),
     ...(humanApproval !== undefined && decision.holds.includes("human_approval_required")
       ? { humanApproval }

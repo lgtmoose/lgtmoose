@@ -15,6 +15,7 @@ export {
   blockerLine,
   findingsPrompt,
   blockerText,
+  orgOption,
   isBlockerReason,
   isOwnFinding,
   readBlocker,

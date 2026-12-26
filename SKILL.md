@@ -49,6 +49,8 @@ pnpm lgtmoose findings ack <finding-uuid> fixed
 pnpm lgtmoose findings ack <finding-uuid> declined --reason "Intentional: bounded by upstream check"
 ```
 
+On a deployment with several tenants, such as LGTMoose Cloud, add `--org <login>` to both: the repository's owner. Any other deployment refuses the option. The commands `findings --format md` prints already have it where it's needed.
+
 - `fixed` marks the finding for priority recheck on the next review run; it closes once verified absent on the PR.
 - `declined --reason "<why>"` closes the finding immediately (PR authors cannot decline `blocking` or protected-category findings).
 

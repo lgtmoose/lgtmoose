@@ -1572,6 +1572,7 @@ describe("answering a finding with the dashboard's session", () => {
     expect(error).toContain(`lgtmoose findings ack ${id} declined --reason`);
     expect(error).toContain("`@lgtmoose ignore`");
     expect(repoState.reads).toEqual([]);
+    expect(error).not.toContain("--org");
   });
 });
 
