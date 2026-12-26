@@ -3,6 +3,7 @@ import { isAutoReviewBot, type RepoConfig } from "@lgtmoose/config";
 import { SKIP_LABEL, reviewJobGroupId, type ReviewJob } from "@lgtmoose/core";
 import type { AuthorCredentialLookup } from "./author-credentials.js";
 import { startBootstraps, type BootstrapStarter } from "./bootstrap-start.js";
+import type { ListedRepository } from "./tenant-repositories.js";
 import { settingsForTarget } from "./trigger.js";
 
 /**
@@ -86,7 +87,7 @@ export interface HumanComment {
 /** GitHub for one installation, as the reconciler uses it. `repo` is "owner/name". */
 export interface InstallationGitHub {
   /** The repositories the installation can see. */
-  repositories(): Promise<string[]>;
+  repositories(): Promise<ListedRepository[]>;
   openPulls(repo: string): Promise<OpenPull[]>;
   /** Whether the PR is open now, read on its own. A PR GitHub doesn't find counts as closed. */
   pullOpen(repo: string, number: number): Promise<boolean>;
@@ -497,7 +498,7 @@ export async function reconcile(deps: ReconcileDeps): Promise<ReconcileCounts> {
     if (!allowed(installation.account)) continue;
     try {
       const github = await deps.github.forInstallation(installation.id);
-      for (const repo of await github.repositories()) {
+      for (const { repo } of await github.repositories()) {
         const [owner = ""] = repo.split("/");
         if (!allowed(owner)) continue;
         installed.set(repo.toLowerCase(), installation.id);

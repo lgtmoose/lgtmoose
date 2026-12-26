@@ -13,7 +13,12 @@ import {
   sqsConversationQueue,
   sqsDeadLetter,
 } from "./dispatch-aws.js";
-import { dispatchBatch, type DispatchDeps, type QueueRecord } from "./dispatch.js";
+import {
+  dispatchBatch,
+  type DispatchDeps,
+  type QueueRecord,
+  type ResolveTenant,
+} from "./dispatch.js";
 import { readDispatchEnv } from "./env.js";
 import { log } from "./log.js";
 import { drizzlePriorityQueuePort } from "./priority-queue.js";
@@ -66,11 +71,12 @@ function dispatchDeps(): Promise<{ db: ReturnType<typeof drizzle>; deps: Dispatc
         ...(env.multiTenant === true
           ? {
               multiTenant: true,
-              resolveTenant: (installationId: number, repo?: string) =>
+              resolveTenant: ((installationId, repo, rename) =>
                 resolveTenantForInstallation(db, {
                   githubInstallationId: installationId,
                   ...(repo === undefined ? {} : { repo }),
-                }),
+                  ...rename,
+                })) satisfies ResolveTenant,
               storeForTenant: (tenantId: string) => drizzleDispatchStore(db, undefined, tenantId),
               checksWaitsForTenant: (tenantId: string) => drizzleChecksWaits(db, tenantId),
               priorityQueue: drizzlePriorityQueuePort(db, {

@@ -81,7 +81,7 @@ const sha = (number: number) => String(number).repeat(40);
 /** #1 was never recorded: its webhook was missed. */
 function github(repo: string): Reconcile.InstallationGitHub {
   return {
-    repositories: async () => [repo],
+    repositories: async () => [{ repo }],
     openPulls: async () =>
       [1, 2, 3].map((number) => ({
         number,

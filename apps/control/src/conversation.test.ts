@@ -2806,6 +2806,30 @@ describe("conversationBatch multi-tenant gating and tenantId propagation (NIC-15
     });
   });
 
+  it("answers a command from before a rename under the repository's new name (NIC-2501)", async () => {
+    const { conversationBatch } = await import("./conversation-lambda.js");
+    const f = fakeDeps(from("maintainer", "@lgtmoose review"), {
+      permissions: { maintainer: "write" },
+    });
+    const asked: unknown[] = [];
+    const eventAt = "2026-12-20T10:00:00.000Z";
+    const late = job({ repo: "acme/old", githubRepoId: 71, eventAt });
+    await conversationBatch(
+      {
+        multiTenant: true,
+        resolveTenant: async (_, repo, rename) => {
+          asked.push({ repo, ...rename });
+          return { allowed: true, tenantId: TENANT_A, status: "active", repo: "acme/shop" };
+        },
+        depsForTenant: () => f.deps,
+        log: () => undefined,
+      },
+      [{ messageId: "m-late", body: JSON.stringify(late) }],
+    );
+    expect(asked).toEqual([{ repo: "acme/old", githubRepoId: 71, eventAt: new Date(eventAt) }]);
+    expect(f.queued).toEqual([expect.objectContaining({ repo: "acme/shop" })]);
+  });
+
   it("loads and caches per-tenant runtime setting overrides inside createMultiTenantConversationGate", async () => {
     const { conversationBatch, createMultiTenantConversationGate } =
       await import("./conversation-lambda.js");

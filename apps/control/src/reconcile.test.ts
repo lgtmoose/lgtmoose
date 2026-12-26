@@ -82,7 +82,7 @@ function setup(options: Setup = {}) {
   const configReads: string[] = [];
   const stateReads: number[] = [];
   const github: InstallationGitHub = {
-    repositories: async () => options.repos ?? ["acme/shop"],
+    repositories: async () => (options.repos ?? ["acme/shop"]).map((repo) => ({ repo })),
     openPulls: async () => {
       if (options.failPulls) throw new Error("boom");
       return options.pulls ?? [pull()];
