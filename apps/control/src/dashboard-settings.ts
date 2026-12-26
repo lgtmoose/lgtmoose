@@ -8,7 +8,9 @@ import {
   runtimeSettingKeys,
   runtimeSettingRefusal,
   settingAt,
+  spendWarnings,
   tierPriceWarnings,
+  type SpendWarning,
   type TierPriceWarning,
 } from "@lgtmoose/config";
 import { json, type DashboardRequest, type DashboardResponse } from "./dashboard-http.js";
@@ -39,6 +41,8 @@ import { budgetsWithOverrides, type ResolvedBudgets } from "./spend.js";
  * - Both answer with `priceWarnings` (NIC-1501, `tierPriceWarnings`): each billed provider's tier
  *   that runs a model whose name says no family with a default price, with no price of its own. A change's
  *   answer marks the ones it caused `created`, for the CLI to print.
+ * - An owner's answers have `spendWarnings` too (NIC-2606), marked the same way: no monthly cap, and
+ *   the access settings that send reviews to a billed provider. None with several tenants.
  * - Every change is recorded in `setting_events` (in the same transaction, with the overrides
  *   before and after, who, and whether by session or token) and logged (`dashboard setting
  *   changed`) with who, the key, and the effective value before and after.
@@ -273,7 +277,12 @@ async function listSettings(
           : { updatedBy: row.updatedBy, updatedAt: row.updatedAt.toISOString() }),
       };
     }),
-    ...(owner ? { ignored: ignoredOverrides(file, rows, overrides, cloud) } : {}),
+    ...(owner
+      ? {
+          ignored: ignoredOverrides(file, rows, overrides, cloud),
+          spendWarnings: spendWarningsWith(file, overrides, cloud),
+        }
+      : {}),
   });
 }
 
@@ -352,6 +361,9 @@ async function changeSetting(
   if (changed.before === undefined) delete beforeOverrides[key];
   else beforeOverrides[key] = changed.before.value;
   const had = new Set(priceWarningsWith(file, beforeOverrides, cloud).map(warningId));
+  const hadSpend = new Set(
+    spendWarningsWith(file, beforeOverrides, cloud).map((warning) => warning.key),
+  );
   return json(200, {
     key,
     value: (value === undefined ? shownFileValue(deps, key, after) : after) ?? null,
@@ -360,7 +372,34 @@ async function changeSetting(
       ...warning,
       created: !had.has(warningId(warning)),
     })),
+    spendWarnings: spendWarningsWith(file, afterOverrides, cloud).map((warning) => ({
+      ...warning,
+      created: !hadSpend.has(warning.key),
+    })),
   });
+}
+
+/**
+ * What an owner is told about spend (`spendWarnings`, NIC-2606) in the effective settings, read
+ * now. None with several tenants or in Cloud mode: an organization there must not learn how the
+ * deployment is capped or paid for.
+ */
+export async function effectiveSpendWarnings(deps: DashboardDeps): Promise<SpendWarning[]> {
+  const rows = deps.settings === undefined ? [] : await deps.settings.list();
+  const file = await fileConfigForTenant(deps);
+  const overrides = filterTicketOverridesWhenInactive(deps, file, asMap(rows));
+  return spendWarningsWith(file, overrides, isCloudSettings(deps));
+}
+
+/** `spendWarnings` for the file with these overrides; none when they're invalid. */
+function spendWarningsWith(
+  file: ReturnType<typeof fileConfig>,
+  overrides: Record<string, unknown>,
+  cloud: boolean,
+): SpendWarning[] {
+  if (cloud) return [];
+  const applied = applyRuntimeSettings(file, overrides);
+  return applied.success ? spendWarnings(applied.config) : [];
 }
 
 /** What makes a price warning the same one before and after a change. */

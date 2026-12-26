@@ -174,7 +174,13 @@ describe("PUT and DELETE /api/settings/{key}", () => {
     const put = await call(OWNER, "PUT", "/api/settings/budgets.monthlyUsd", { value: 250 });
     expect(put).toEqual({
       status: 200,
-      body: { key: "budgets.monthlyUsd", value: 250, source: "database", priceWarnings: [] },
+      body: {
+        key: "budgets.monthlyUsd",
+        value: 250,
+        source: "database",
+        priceWarnings: [],
+        spendWarnings: [],
+      },
     });
     expect(await entry("budgets.monthlyUsd")).toMatchObject({
       value: 250,
@@ -207,6 +213,7 @@ describe("PUT and DELETE /api/settings/{key}", () => {
       value: 100,
       source: "file",
       priceWarnings: [],
+      spendWarnings: [],
     });
     expect(await entry("budgets.monthlyUsd")).toMatchObject({ value: 100, source: "file" });
     expect(logged.at(-1)).toEqual({
@@ -295,7 +302,13 @@ describe("PUT and DELETE /api/settings/{key}", () => {
     const first = await call(OWNER, "DELETE", "/api/settings/budgets.monthlyUsd");
     expect(first).toEqual({
       status: 200,
-      body: { key: "budgets.monthlyUsd", value: 100, source: "file", priceWarnings: [] },
+      body: {
+        key: "budgets.monthlyUsd",
+        value: 100,
+        source: "file",
+        priceWarnings: [],
+        spendWarnings: [],
+      },
     });
     expect(logged.at(-1)).toEqual({
       message: "dashboard setting changed",
@@ -387,7 +400,13 @@ describe("settings that aren't budgets (NIC-1408)", () => {
     const put = await call(OWNER, "PUT", "/api/settings/shadow", { value: false });
     expect(put).toEqual({
       status: 200,
-      body: { key: "shadow", value: false, source: "database", priceWarnings: [] },
+      body: {
+        key: "shadow",
+        value: false,
+        source: "database",
+        priceWarnings: [],
+        spendWarnings: [],
+      },
     });
     expect(await recorded()).toEqual([
       { key: "shadow", oldValue: null, newValue: false, changedBy: "Olga", source: "token" },
@@ -468,6 +487,7 @@ describe("provider settings (NIC-1469)", () => {
         value: "claude-sonnet-5",
         source: "database",
         priceWarnings: [],
+        spendWarnings: [],
       },
     });
     expect(await entry("providers.claude-api.models.standard")).toMatchObject({
@@ -485,6 +505,7 @@ describe("provider settings (NIC-1469)", () => {
       value: null,
       source: "file",
       priceWarnings: [],
+      spendWarnings: [],
     });
     expect(await recorded()).toHaveLength(2);
   });
@@ -647,6 +668,7 @@ describe("the other overrides that apply to nothing (NIC-2102)", () => {
       value: null,
       source: "file",
       priceWarnings: [],
+      spendWarnings: [],
     });
     expect(await reasons()).toEqual([]);
     expect(await recorded()).toEqual([
@@ -727,7 +749,7 @@ describe("access, command aliases and the batch stagger (NIC-1470)", () => {
       const put = await call(OWNER, "PUT", `/api/settings/${key}`, { value });
       expect(put, key).toEqual({
         status: 200,
-        body: { key, value, source: "database", priceWarnings: [] },
+        body: { key, value, source: "database", priceWarnings: [], spendWarnings: [] },
       });
     }
     expect(await entry("access.whenLimited")).toMatchObject({ value: "next-personal" });
@@ -782,6 +804,62 @@ describe("access, command aliases and the batch stagger (NIC-1470)", () => {
     expect(refused.body.error).toMatch(/no provider with credentials: "shared"/);
     expect((await put("access.whenLimited", "wait")).status).toBe(200);
     expect(await recorded()).toHaveLength(1);
+  });
+});
+
+describe("spend warnings (NIC-2606)", () => {
+  const PATH = "/api/settings/budgets.monthlyUsd";
+  const ask = async (given: DashboardDeps, who: string, method = "GET", path = "/api/settings") => {
+    const response = await handleDashboardRequest(
+      given,
+      request(method, path, {
+        headers: { [TOKEN_HEADER]: who },
+        ...(method === "PUT" ? { body: JSON.stringify({ value: 50 }) } : {}),
+      }),
+    );
+    expect(response.status).toBe(200);
+    return (JSON.parse(response.body) as { spendWarnings?: { key: string; created?: boolean }[] })
+      .spendWarnings;
+  };
+
+  it("tells an owner, and no one else, that no monthly cap is set", async () => {
+    const uncapped = { ...deps, budgets: budgetsSchema.parse({}) };
+    expect(await ask(uncapped, OWNER)).toMatchObject([{ key: "budgets.monthlyUsd" }]);
+    expect(await ask(uncapped, MEMBER)).toBeUndefined();
+    // A runtime cap ends it, and removing that cap causes it again.
+    expect(await ask(uncapped, OWNER, "PUT", PATH)).toEqual([]);
+    expect(await ask(uncapped, OWNER)).toEqual([]);
+    expect(await ask(uncapped, OWNER, "DELETE", PATH)).toMatchObject([
+      { key: "budgets.monthlyUsd", created: true },
+    ]);
+  });
+
+  it("tells an organization nothing of it with several tenants", async () => {
+    const hosted = { ...deps, budgets: budgetsSchema.parse({}), multiTenant: true };
+    expect(await ask(hosted, OWNER)).toEqual([]);
+    expect(await ask(hosted, OWNER, "PUT", PATH)).toEqual([]);
+    expect(await ask(hosted, OWNER, "DELETE", PATH)).toEqual([]);
+  });
+
+  it("shows it in the Usage page's spend, to an owner only", async () => {
+    const spendOf = async (ownerOrgs: string[]) => {
+      const id = `session-spend-${ownerOrgs.length}`;
+      await deps.store.createSession(sha256Hex(id), {
+        login: "Mo",
+        orgs: ["acme"],
+        repos: ["acme/api"],
+        writeRepos: [],
+        ownerOrgs,
+        expiresAt: new Date(NOW.getTime() + 3_600_000),
+      });
+      const usage = await handleDashboardRequest(
+        { ...deps, budgets: budgetsSchema.parse({}) },
+        request("GET", "/api/usage", { cookies: { [SESSION_COOKIE]: id } }),
+      );
+      return (JSON.parse(usage.body) as { spend: { spendWarnings?: unknown } }).spend.spendWarnings;
+    };
+    expect(await spendOf(["acme"])).toMatchObject([{ key: "budgets.monthlyUsd" }]);
+    expect(await spendOf([])).toBeUndefined();
   });
 });
 
