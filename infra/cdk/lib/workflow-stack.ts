@@ -1368,7 +1368,9 @@ export class WorkflowStack extends Stack {
     }
     fn.addEventSource(
       new SqsEventSource(this.conversationQueue, {
-        batchSize: 5,
+        // A job handed back because an earlier one of its PR failed would count as received, and be
+        // dead-lettered with it untried (NIC-2543).
+        batchSize: 1,
         reportBatchItemFailures: true,
         maxConcurrency: CONVERSATION_CONCURRENCY,
       }),

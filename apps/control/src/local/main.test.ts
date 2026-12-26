@@ -159,7 +159,7 @@ vi.mock("../reconcile-aws.js", async (actual) => ({
             headSha: sha(number),
             lastReviewedSha: sha(number),
             statusLabel: number === 2 ? "LGTM" : undefined,
-            commentsThrough: number === 3 ? 5 : undefined,
+            commentsThrough: number === 3 ? new Date(5) : undefined,
             reviewLive: true,
           },
         ]),
@@ -347,7 +347,7 @@ describe("the compose reconciler with an invalid stored override", () => {
     ["providers.claude.models.standard", { ...NO_JOBS, spend: false }],
     ["shadow", { ...NO_JOBS, label: false }],
     ["learnings.repeatThreshold", { ...NO_JOBS, answers: false, learnsFromReactions: false }],
-    ["reconcileLookbackHours", { missedPush: false }],
+    ["reconcileLookbackHours", { missedPush: false, comment: false }],
     ["feedback.minSamples", { feedback: false, learnsFromReactions: false }],
   ])("%s: skips what needs it, does the rest, then fails", async (key, skipped) => {
     await store(key, { [SECRET]: SECRET });

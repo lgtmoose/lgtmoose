@@ -234,7 +234,7 @@
     },
     "reconcileLookbackHours": {
       "default": 24,
-      "description": "Hours back the reconciler queues reviews for: only PRs updated within this window. At least the interval.",
+      "description": "Hours back the reconciler queues reviews for (only PRs updated within this window) and looks for missed comments. At least the interval.",
       "type": "integer",
       "minimum": 1,
       "maximum": 720

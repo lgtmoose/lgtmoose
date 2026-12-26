@@ -995,7 +995,8 @@ async function queueMissedComments(
 /**
  * The time after which a human comment on the PR is a missed one; undefined when none needs
  * looking for. Once a comment was handled, that's the time comments were handled through. Before
- * (NIC-2527), it's when the PR was recorded, but no further back than the lookback window. A
+ * (NIC-2527), it's when the PR was recorded. It's no further back than the lookback window: one
+ * whose job always fails never moves that time, so it would be queued for ever (NIC-2542). A
  * comment handled before there was a record left no time on it, so an older one may have been
  * answered; and an upgrade mustn't answer the old comments of every PR recorded before it. A
  * comment updates its PR, so one not updated since costs no request.
@@ -1005,11 +1006,13 @@ function commentsSince(
   pull: OpenPull,
   record: RecordedPull,
 ): Date | undefined {
-  if (record.commentsThrough !== undefined) return record.commentsThrough;
+  if (deps.lookbackMs === LOOKBACK_UNKNOWN) return undefined;
+  const windowStart = (deps.now?.() ?? new Date()).getTime() - deps.lookbackMs;
+  if (record.commentsThrough !== undefined) {
+    return new Date(Math.max(record.commentsThrough.getTime(), windowStart));
+  }
   if (record.recordedAt === undefined) return undefined;
-  const now = (deps.now?.() ?? new Date()).getTime();
-  // With `LOOKBACK_UNKNOWN`, no update is recent enough.
-  const since = Math.max(record.recordedAt.getTime(), now - deps.lookbackMs);
+  const since = Math.max(record.recordedAt.getTime(), windowStart);
   return Date.parse(pull.updatedAt) > since ? new Date(since) : undefined;
 }
 

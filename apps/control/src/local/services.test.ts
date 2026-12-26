@@ -1,15 +1,28 @@
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PGlite } from "@electric-sql/pglite";
+import { vector } from "@electric-sql/pglite-pgvector";
 import { egressAllowlist, parseDeployConfig } from "@lgtmoose/config";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { PostgresQueue } from "@lgtmoose/db";
+import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
+import { drizzle } from "drizzle-orm/pglite";
+import { migrate } from "drizzle-orm/pglite/migrator";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { DEAD_QUEUE } from "./runner.js";
 import {
   SecretUnreadableError,
   fileCredentialSecrets,
   readSecretFile,
   secretFile,
 } from "./secrets.js";
-import { consumeConversations, queueSender, sweep } from "./services.js";
+import {
+  CONVERSATION_MAX_RECEIVES,
+  CONVERSATION_RETRY_MS,
+  consumeConversations,
+  queueSender,
+  sweep,
+} from "./services.js";
 import { checkEgressHosts, localSettings } from "./settings.js";
 
 describe("the runner's services", () => {
@@ -74,9 +87,11 @@ describe("the runner's services", () => {
       retryLater: async (id: number) => {
         retried.push(id);
       },
+      deadLetter: async () => {},
       prune: async () => 0,
     };
-    const handled = await consumeConversations(queue, async (records) => {
+    const deps = { queue, dead: { name: DEAD_QUEUE }, log: () => {} };
+    const handled = await consumeConversations(deps, async (records) => {
       expect(records.map((record) => record.attributes?.MessageGroupId)).toEqual(["a#1", "a#2"]);
       return { batchItemFailures: [{ itemIdentifier: "2" }] };
     });
@@ -109,6 +124,84 @@ describe("the runner's services", () => {
       "artifacts |2026-10-16T00:00:00.000Z",
       "executions 2026-10-16T00:00:00.000Z",
     ]);
+  });
+});
+
+describe("a conversation job that always fails (NIC-2542)", () => {
+  const client = new PGlite({ extensions: { vector } });
+  const db = drizzle(client);
+  beforeAll(async () => {
+    await migrate(db, { migrationsFolder: MIGRATIONS_FOLDER });
+  }, 60_000);
+  afterAll(async () => {
+    await client.close();
+  });
+
+  it("is given up on after two hours, and lets its PR's later jobs go on", async () => {
+    const queue = new PostgresQueue(db, "conversation");
+    const dead = new PostgresQueue(db, DEAD_QUEUE);
+    const waits: number[] = [];
+    const logged: unknown[] = [];
+    const deps = {
+      // Due again at once, so the test waits for nothing.
+      queue: {
+        receive: (max: number, visibilityMs: number) => queue.receive(max, visibilityMs),
+        ack: (id: number) => queue.ack(id),
+        retryLater: async (id: number, delayMs: number) => {
+          waits.push(delayMs);
+          await queue.retryLater(id, 0);
+        },
+        deadLetter: queue.deadLetter.bind(queue),
+      },
+      dead,
+      log: (...entry: unknown[]) => void logged.push(entry),
+    };
+    const handled: string[] = [];
+    const round = () =>
+      consumeConversations(deps, async (records) => {
+        handled.push(...records.map(({ body }) => body));
+        return {
+          batchItemFailures: records
+            .filter(({ body }) => body === "bad")
+            .map(({ messageId }) => ({ itemIdentifier: messageId })),
+        };
+      });
+    const send = (dedupeId: string, body: string) =>
+      queue.send({ groupId: "acme/shop#7", dedupeId, body });
+    await send("webhook", "bad");
+    await send("later", "good");
+
+    for (let i = 1; i < CONVERSATION_MAX_RECEIVES; i += 1) await round();
+    expect(handled).not.toContain("good");
+    expect(await dead.receive(10, 0)).toEqual([]);
+    // Longer than GitHub's rate limit takes to reset.
+    expect(new Set(waits)).toEqual(new Set([CONVERSATION_RETRY_MS]));
+    expect(waits.reduce((sum, wait) => sum + wait, 0)).toBeGreaterThan(119 * 60_000);
+
+    await round();
+    await round();
+    expect(handled.filter((body) => body === "bad")).toHaveLength(CONVERSATION_MAX_RECEIVES);
+    expect(handled.at(-1)).toBe("good");
+    const [given] = await dead.receive(10, 60_000);
+    expect(given?.groupId).toBe("acme/shop#7");
+    expect(JSON.parse(given?.body ?? "")).toEqual({
+      queue: "conversation",
+      reason: `failed ${CONVERSATION_MAX_RECEIVES} times`,
+      body: "bad",
+    });
+    expect(logged).toEqual([
+      [
+        "conversation job dead-lettered",
+        { messageId: 1, group: "acme/shop#7", receives: CONVERSATION_MAX_RECEIVES },
+      ],
+    ]);
+
+    // Its own delivery isn't taken again, as the job queue's isn't. Another one is: the
+    // reconciler's job for the comment, or the person's next comment.
+    expect(await send("webhook", "bad")).toBe(false);
+    expect(await send("reconcile", "again")).toBe(true);
+    await round();
+    expect(handled.at(-1)).toBe("again");
   });
 });
 

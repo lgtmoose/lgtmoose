@@ -691,12 +691,21 @@ describe("reconcile", () => {
       expect(since).toEqual(["2026-11-13T12:00:00.000Z"]);
     });
 
-    it("goes by the time comments were handled through once there is one, however old", async () => {
-      const { since } = await sweep({
-        recordedAt: new Date("2026-11-14T09:00:00Z"),
+    it("goes by the time comments were handled through once there is one", async () => {
+      const recordedAt = new Date("2026-11-14T09:00:00Z");
+      const commentsThrough = new Date("2026-11-14T08:00:00Z");
+      expect((await sweep({ recordedAt, commentsThrough })).since).toEqual([
+        "2026-11-14T08:00:00.000Z",
+      ]);
+    });
+
+    it("stops looking for one its job always failed on after the lookback window (NIC-2542)", async () => {
+      const handled = {
+        recordedAt: new Date("2026-10-01T00:00:00Z"),
         commentsThrough: new Date("2026-10-02T00:00:00Z"),
-      });
-      expect(since).toEqual(["2026-10-02T00:00:00.000Z"]);
+      };
+      expect((await sweep(handled)).since).toEqual(["2026-11-13T12:00:00.000Z"]);
+      expect((await sweep(handled, {}, LOOKBACK_UNKNOWN)).since).toEqual([]);
     });
 
     it("asks GitHub nothing for a PR not updated since", async () => {
