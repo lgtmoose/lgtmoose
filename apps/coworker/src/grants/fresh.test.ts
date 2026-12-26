@@ -280,10 +280,11 @@ describe("freshGrants (NIC-1871)", () => {
   it("uses the new grant when only the answer to storing it was lost (NIC-2600)", async () => {
     const setupResult = setup(grant("at-1", -5), async () => {
       setupResult.registration.storeFails = true;
-      return grant("at-2", 60);
+      // Its access tokens last a minute, so it already needs a refresh again.
+      return grant("at-2", 1);
     });
     setupResult.claims.onWait = () => {
-      setupResult.store.set("p-ana/crm", grant("at-2", 60));
+      setupResult.store.set("p-ana/crm", grant("at-2", 1));
       setupResult.registration.storeFails = false;
     };
     await expect(setupResult.grants.get("p-ana", "crm", "U-ana")).resolves.toMatchObject({
@@ -303,10 +304,11 @@ describe("freshGrants (NIC-1871)", () => {
       () => new Date(now.getTime() + clock),
     );
     registration.storeFails = true;
-    // Each try takes 5 seconds to fail.
-    claims.onWait = () => (clock += 5_000);
+    // Each wait, and the try after it, take 3 seconds: no try starts after the 15th.
+    claims.onWait = () => (clock += 3_000);
     await expect(grants.get("p-ana", "crm", "U-ana")).rejects.toThrow("database down");
     expect(claims.waits).toBe(2);
+    expect(clock).toBeLessThanOrEqual(16_000);
     expect(claims.held).toBe(0);
   });
 
