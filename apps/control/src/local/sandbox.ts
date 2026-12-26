@@ -32,6 +32,7 @@ import {
 } from "../credentials.js";
 import { presignBatch } from "../presign.js";
 import type { Docker } from "./docker.js";
+import { retried } from "./retry.js";
 import { readTar, writeTar } from "./tar.js";
 import type { BatchRunner } from "./workflow.js";
 
@@ -160,6 +161,22 @@ function localName(key: string): string {
   return encodeURIComponent(key);
 }
 
+/**
+ * Whether the batch's execution still runs. One short database error mustn't fail the batch or use
+ * up a provider (NIC-2500); a read that fails every time throws, so it never counts as running.
+ */
+function stillRunning(
+  deps: DockerBatchDeps,
+  batch: { runId: string; index: number; executionArn: string },
+): Promise<boolean> {
+  const { runId, index, executionArn } = batch;
+  return retried("execution status check", () => deps.broker.executionRunning(executionArn), {
+    sleep: (ms) => deps.sleep(ms),
+    log: (event, fields) => deps.log(event, fields),
+    fields: { runId, index, executionArn },
+  });
+}
+
 async function holdLease(
   deps: DockerBatchDeps,
   broker: BrokerDeps,
@@ -174,7 +191,7 @@ async function holdLease(
     } catch (error) {
       if (!(error instanceof CredentialBusyError)) throw error;
     }
-    if (!(await broker.executionRunning(batch.executionArn))) return "stopped";
+    if (!(await stillRunning(deps, batch))) return "stopped";
     if (Date.now() - started >= deps.leaseWaitMs) return "busy";
     await deps.sleep(wait);
     wait = Math.min(wait * 2, 120_000);
@@ -252,7 +269,7 @@ async function runContainer(
       : await deps.secrets.read(provider.credential.secretId);
   // Only after the URLs are written: another runner that took this one for stopped ends the
   // execution, then reads them to record which batches never started (`recover`, NIC-2486).
-  if (!(await deps.broker.executionRunning(batch.executionArn))) throw new ExecutionEndedError();
+  if (!(await stillRunning(deps, batch))) throw new ExecutionEndedError();
   const id = await deps.docker.createSandbox({
     image: deps.image,
     network: deps.network,
@@ -660,7 +677,7 @@ async function personalChain(
       rounds,
     }).catch(() => ({ wait: round < rounds - 1 }));
     if (!check.wait) break;
-    if (!(await broker.executionRunning(batch.executionArn))) return "done";
+    if (!(await stillRunning(deps, batch))) return "done";
     deps.log("every personal credential is limited; waiting for a slot", {
       runId: batch.runId,
       index: batch.index,
@@ -722,7 +739,7 @@ async function personAttempt(
         return "lease failed";
       }
     }
-    if (!(await broker.executionRunning(batch.executionArn))) return "done";
+    if (!(await stillRunning(deps, batch))) return "done";
     if (Date.now() - started >= personal.leaseWaitMs) {
       await skipPerson(broker, { action: "skip-person", ...ref, reason: "busy" });
       return "limited";

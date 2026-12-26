@@ -6,7 +6,12 @@ import {
   type BatchOutput,
 } from "@lgtmoose/pipeline";
 import { describe, expect, it } from "vitest";
-import { personLeaseKey, sealWithFreshKey, type CredentialSecrets } from "../credentials.js";
+import {
+  leaseKey,
+  personLeaseKey,
+  sealWithFreshKey,
+  type CredentialSecrets,
+} from "../credentials.js";
 import type { SandboxContainer } from "./docker.js";
 import {
   PERSON_LIMITED_ROUNDS,
@@ -171,7 +176,8 @@ async function setup(
   options?: {
     input?: string;
     verifierProviders?: SandboxProvider[];
-    running?: () => Promise<boolean>;
+    running?: (executionArn: string) => Promise<boolean>;
+    leaseWaitMs?: number;
   },
 ) {
   const store = memoryStore();
@@ -181,6 +187,7 @@ async function setup(
   await store.putText(runKeys(OTHER).batchInput(0), "other run");
   const fake = fakeDocker(behave);
   const logs: string[] = [];
+  const sleeps: number[] = [];
   const runner = dockerBatchRunner({
     docker: fake.docker,
     store,
@@ -209,12 +216,49 @@ async function setup(
     timeoutMs: 60_000,
     memoryBytes: 1 << 30,
     cpus: 1,
-    leaseWaitMs: 0,
-    sleep: async () => undefined,
+    leaseWaitMs: options?.leaseWaitMs ?? 0,
+    sleep: async (ms) => void sleeps.push(ms),
     log: (message) => logs.push(message),
   });
-  return { store, fake, logs, run: () => runner({ runId: RUN, index: 0, executionArn: "arn" }) };
+  return {
+    store,
+    fake,
+    logs,
+    sleeps,
+    run: () => runner({ runId: RUN, index: 0, executionArn: "arn" }),
+  };
 }
+
+/** The batch's execution, as `run` names it, and one that keeps running in another review. */
+const ARN = "arn";
+const HOLDER = "arn-of-another-review";
+
+/** Status reads of the batch's execution, in order: `throw` is a database error; then the last. */
+function reads(...results: ("throw" | boolean)[]) {
+  let read = 0;
+  return async (executionArn: string) => {
+    if (executionArn !== ARN) return true;
+    const result = results[Math.min(read, results.length - 1)];
+    read += 1;
+    if (result === "throw") throw new Error("the database went away");
+    return result === true;
+  };
+}
+
+/** A slot another review holds. */
+const heldLease = () =>
+  JSON.stringify({
+    holder: "another-holder-0123456789",
+    runId: OTHER,
+    index: 0,
+    executionArn: HOLDER,
+    versionId: "v1",
+    takenAt: Date.now(),
+    expiresAt: Date.now() + 3_600_000,
+  });
+
+const leasesIn = (store: ReturnType<typeof memoryStore>) =>
+  [...store.objects.keys()].filter((key) => key.includes("leases/"));
 
 describe("the docker batch runner", () => {
   it("copies in only its batch, gives only its provider's credential, and stores the output", async () => {
@@ -282,6 +326,78 @@ describe("the docker batch runner", () => {
       expect(leases).toEqual([]);
     },
   );
+
+  describe("when it can't read whether its execution runs (NIC-2500)", () => {
+    const review = () => ({ [name(keys.batchOutput(0))]: output({ findings: [] }) });
+
+    it("starts the container on the same provider once a read succeeds", async () => {
+      const t = await setup([claude, codex], review, { running: reads("throw", "throw", true) });
+      await t.run();
+      expect(t.fake.created.map((c) => c.spec.env.LGTMOOSE_PROVIDER)).toEqual(["claude"]);
+      expect(t.sleeps).toEqual([10_000, 20_000]);
+      const attempts = await readAttempts((key) => t.store.getText(key), RUN, 0);
+      expect(attempts.map((attempt) => attempt.reason)).toEqual(["reviewed"]);
+      expect(leasesIn(t.store)).toEqual([]);
+    });
+
+    it("starts no container when every read fails, and gives its slots back", async () => {
+      const t = await setup([claude, codex], review, { running: reads("throw") });
+      await expect(t.run()).rejects.toThrow("the database went away");
+      expect(t.fake.created).toEqual([]);
+      expect(t.sleeps).toEqual([10_000, 20_000, 10_000, 20_000]);
+      expect(leasesIn(t.store)).toEqual([]);
+      // It counts as started, as before.
+      expect(await t.store.getText(keys.batchUrls(0))).toBeDefined();
+    });
+
+    it("starts no container when its execution ends between two reads", async () => {
+      const running = reads("throw", false);
+      const linked: boolean[] = [];
+      const t: Awaited<ReturnType<typeof setup>> = await setup([claude, codex], review, {
+        running: async (arn) => {
+          linked.push((await t.store.getText(keys.batchUrls(0))) !== undefined);
+          return running(arn);
+        },
+      });
+      await t.run();
+      expect(t.fake.created).toEqual([]);
+      // Every read comes after the links.
+      expect(linked).toEqual([true, true]);
+      expect(await readAttempts((key) => t.store.getText(key), RUN, 0)).toEqual([]);
+      expect(leasesIn(t.store)).toEqual([]);
+    });
+
+    it("goes on waiting for a slot, then to the next provider", async () => {
+      const t = await setup(
+        [{ ...claude, credential: { secretId: "lgtmoose/providers/claude", limit: 1 } }, codex],
+        review,
+        {
+          running: reads("throw", true),
+        },
+      );
+      await t.store.putText(leaseKey("claude", 0), heldLease());
+      await t.run();
+      expect(t.fake.created.map((c) => c.spec.env.LGTMOOSE_PROVIDER)).toEqual(["codex"]);
+      expect(t.sleeps).toEqual([10_000]);
+      expect(leasesIn(t.store)).toEqual([leaseKey("claude", 0)]);
+    });
+
+    it("stops waiting for a slot once its execution has ended", async () => {
+      const t = await setup(
+        [{ ...claude, credential: { secretId: "lgtmoose/providers/claude", limit: 1 } }, codex],
+        review,
+        {
+          running: reads("throw", false),
+          leaseWaitMs: 3_600_000,
+        },
+      );
+      await t.store.putText(leaseKey("claude", 0), heldLease());
+      await t.run();
+      expect(t.fake.created).toEqual([]);
+      expect(t.sleeps).toEqual([10_000]);
+      expect(leasesIn(t.store)).toEqual([leaseKey("claude", 0)]);
+    });
+  });
 
   it("falls back to the next provider on a limit, and stops when one reviews", async () => {
     const t = await setup([claude, codex], (_files, env) =>
@@ -431,7 +547,7 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
       refresh?: boolean;
       /** A secret whose describe fails, as a passing error would. */
       describeFails?: string;
-      running?: () => Promise<boolean>;
+      running?: (executionArn: string) => Promise<boolean>;
     } = {},
   ) {
     const logs: string[] = [];
@@ -574,6 +690,36 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
     expect(await t.store.getText(keys.batchUrls(0))).toBeDefined();
     expect(t.logs).toEqual(["sandbox attempt failed"]);
     expect([...t.store.objects.keys()].filter((key) => key.includes("leases/"))).toEqual([]);
+  });
+
+  it("goes on when a status read fails while the author's slot is busy (NIC-2500)", async () => {
+    const t = await personSetup(true, () => ({ [name(keys.batchOutput(0))]: output({}) }), {
+      running: reads("throw", true),
+    });
+    await t.store.putText(personLeaseKey(USER, 0), heldLease());
+    await t.run();
+    // Busy past the wait, so on to the shared provider.
+    expect(t.fake.created.map((c) => c.spec.env.LGTMOOSE_PROVIDER)).toEqual(["codex"]);
+    expect(t.sleeps).toEqual([10_000]);
+  });
+
+  it("goes on when a status read fails between rounds on the author's limit (NIC-2500)", async () => {
+    let runs = 0;
+    const t = await personSetup(
+      true,
+      () => {
+        runs += 1;
+        const limited = { error: "plan_limit: usage limit reached" };
+        return { [name(keys.batchOutput(0))]: output(runs === 1 ? limited : { findings: [] }) };
+      },
+      // Before the container, then between the rounds.
+      { running: reads(true, "throw", true), person: { waitWhenLimited: true }, waitMs: 1 },
+    );
+    await t.run();
+    expect(t.sleeps).toEqual([10_000, 1]);
+    // It waits on the author, never the shared provider.
+    expect(t.logs).toContain("batch not reviewed: waiting on the author's credentials");
+    expect(t.fake.created.map((c) => c.spec.env.LGTMOOSE_PROVIDER)).toEqual(["claude-personal"]);
   });
 
   it("tries an exhausted token on the first batch only: the next batches go straight to the providers", async () => {
