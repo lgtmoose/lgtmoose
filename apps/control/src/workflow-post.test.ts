@@ -825,6 +825,26 @@ describe("post", () => {
     expect(h.objects.has(pullKey)).toBe(false);
   });
 
+  it("goes by the new name when the repository was renamed since it was prepared (NIC-2510)", async () => {
+    const { h, calls, taskStatus } = await ready();
+    const run = h.runs.runs.get(RUN_ID);
+    if (run === undefined) throw new Error("no run");
+    run.repo = "Acme/Renamed";
+    // A run at this head that started after the rename has the head's claim.
+    const claim = headKeys("Acme/Renamed", 7, headSha).reviewClaim;
+    await h.deps.store.createText(claim, JSON.stringify({ attempt: "other", taskArn: TASK_B }));
+    h.tasks.set(TASK_B, "RUNNING");
+    await expect(post(h.deps, RUN_ID, { ...as(TASK_A), taskStatus })).rejects.toThrow(
+      "this head's post",
+    );
+    expect(reviews(calls)).toEqual([]);
+    h.tasks.set(TASK_B, "STOPPED");
+    expect(await post(h.deps, RUN_ID, { ...as(TASK_A), taskStatus })).toMatchObject({
+      posted: true,
+    });
+    expect(reviews(calls)).toHaveLength(1);
+  });
+
   it("posts a second review when the run whose review is on the head never finished it", async () => {
     const { h, calls, taskStatus } = await ready();
     secondRun(h, RUN_2);

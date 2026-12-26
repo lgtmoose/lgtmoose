@@ -120,7 +120,6 @@ function hex(text: string, length: number): string {
 export const reviewJobSchema = workflowJobSchema.extend({
   kind: z.enum(PULL_REQUEST_JOB_KINDS),
   deliveryId: z.string().min(1),
-  githubRepoId: z.number().int().positive().optional(),
   actor: z.string().min(1),
   commentId: z.number().int().positive().optional(),
   reviewId: z.number().int().positive().optional(),
@@ -144,7 +143,7 @@ const commitStatusSchema = z.object({
   installationId: z.number().int().positive(),
   tenantId: workflowJobSchema.shape.tenantId,
   repo: workflowJobSchema.shape.repo,
-  githubRepoId: z.number().int().positive().optional(),
+  githubRepoId: workflowJobSchema.shape.githubRepoId,
   sha: z.string().regex(COMMIT_SHA),
   receivedAt: z.iso.datetime(),
 });
@@ -245,6 +244,19 @@ export function executionName(
 ): string {
   const name = `${executionPrefix(repo, prNumber)}${headSha.slice(0, NAME_SHA_LENGTH)}`;
   return retryFor === undefined ? name : `${name}-${hex(retryFor, RETRY_HASH_LENGTH)}`;
+}
+
+/**
+ * The head's execution name. The one it has already, when the repository was renamed since it
+ * started (NIC-2510): under the new name the head would be reviewed again beside it.
+ */
+function headExecution(
+  { repo, prNumber, headSha }: StartJob,
+  unstopped: readonly DispatchedExecution[],
+): string {
+  const suffix = `-${prNumber}-${headSha.slice(0, NAME_SHA_LENGTH)}`;
+  const started = unstopped.find(({ executionArn }) => executionArn.endsWith(suffix));
+  return started?.executionArn.split(":").at(-1) ?? executionName(repo, prNumber, headSha);
 }
 
 /**
@@ -1050,7 +1062,9 @@ async function review(
     });
   }
   // The command it runs beside may have the head's name.
-  let name = executionName(job.repo, job.prNumber, job.headSha, beside ? deliveryId : undefined);
+  let name = beside
+    ? executionName(job.repo, job.prNumber, job.headSha, deliveryId)
+    : headExecution(job, unstopped);
   // That name is new, so it doesn't tell that the head was reviewed.
   if (beside && (await deps.store.reviewed(repo, prNumber, job.headSha))) {
     return { action: "duplicate", name, stopped: [] };
@@ -1795,6 +1809,22 @@ export function renameFacts(
   };
 }
 
+/**
+ * A job the gate let through: its tenant's, under the name its repository is stored by, with the
+ * ID the prepare step finds a later name by.
+ */
+export function asGated<T extends DispatchJob | CommitStatusJob | CheckRerunJob>(
+  job: T,
+  { tenantId, repo, githubRepoId }: Extract<TenantGateDecision, { allowed: true }>,
+): T {
+  return {
+    ...job,
+    tenantId,
+    ...(repo === undefined ? {} : { repo }),
+    ...(githubRepoId === undefined ? {} : { githubRepoId }),
+  };
+}
+
 /** Handles one job. Throws when it should be retried (and, in the end, dead-lettered). */
 export async function dispatch(
   deps: DispatchDeps,
@@ -1827,7 +1857,7 @@ export async function dispatch(
         ? {}
         : { checksWaits: deps.checksWaitsForTenant(tenantId) }),
     };
-    job = { ...job, tenantId, repo: decision.repo ?? job.repo };
+    job = asGated(job, decision);
   }
   if (job.kind === "commit_status") return statusJob(deps, job);
   if (job.kind === "check_rerun") return conversation(deps, job);

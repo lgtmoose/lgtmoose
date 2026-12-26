@@ -76,6 +76,7 @@ function dispatchDeps(): Promise<{ db: ReturnType<typeof drizzle>; deps: Dispatc
                   githubInstallationId: installationId,
                   ...(repo === undefined ? {} : { repo }),
                   ...rename,
+                  onRenamed: (renamed) => log("repository renamed", { ...renamed }),
                 })) satisfies ResolveTenant,
               storeForTenant: (tenantId: string) => drizzleDispatchStore(db, undefined, tenantId),
               checksWaitsForTenant: (tenantId: string) => drizzleChecksWaits(db, tenantId),

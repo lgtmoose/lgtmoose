@@ -244,7 +244,7 @@ describe("tenant lifecycle and repository sync store (NIC-1548)", () => {
         githubInstallationId: 7010,
         repo: "gate-trial/allowed",
       }),
-    ).toEqual({ allowed: true, tenantId: trialTenant.id, status: "trial" });
+    ).toEqual({ allowed: true, tenantId: trialTenant.id, status: "trial", githubRepoId: 101 });
     expect(
       await resolveTenantForInstallation(db, {
         githubInstallationId: 7010,
@@ -455,7 +455,7 @@ describe("a renamed repository at the gate (NIC-2501)", () => {
       );
     const turn = (repo: string, enabled: boolean) =>
       setTenantRepositoriesEnabled(db, tenant.id, [{ repo, enabled }], listed);
-    const allowed = { allowed: true, tenantId: tenant.id, status: "trial" };
+    const allowed = { allowed: true, tenantId: tenant.id, status: "trial", githubRepoId: 1 };
     return { tenant, gate, rows, sync, turn, allowed };
   }
 
@@ -463,7 +463,7 @@ describe("a renamed repository at the gate (NIC-2501)", () => {
     const t = await install({ id: 1, fullName: "old/a" }, { id: 2, fullName: "old/b" });
     expect(await t.gate("New/A", 1, after(5))).toEqual(t.allowed);
     expect(await t.rows()).toEqual(["new/a 1 on", "old/b 2 on"]);
-    expect(await t.gate("new/c", 2, after(6))).toEqual(t.allowed);
+    expect(await t.gate("new/c", 2, after(6))).toEqual({ ...t.allowed, githubRepoId: 2 });
     expect(await t.rows()).toEqual(["new/a 1 on", "new/c 2 on"]);
   });
 

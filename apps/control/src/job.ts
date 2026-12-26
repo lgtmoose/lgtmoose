@@ -12,6 +12,8 @@ export const workflowJobSchema = z.object({
   tenantId: z.string().refine(isTenantKeyId, "not a tenant ID").optional(),
   /** "owner/name". */
   repo: z.string().regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/, "use owner/name"),
+  /** GitHub's ID of the repository, which a rename keeps (`ReviewJob.githubRepoId`). */
+  githubRepoId: z.number().int().positive().optional(),
   prNumber: z.number().int().positive(),
   /** The head the job was queued for. A run for an older head is superseded. */
   headSha: z
@@ -329,6 +331,10 @@ export const BEFORE_ANY_EVENT = new Date(0).toISOString();
 export function parseJob(text: string | undefined): WorkflowJob {
   if (text === undefined || text.trim() === "") throw new Error("LGTMOOSE_JOB is not set.");
   return workflowJobSchema.parse(JSON.parse(text));
+}
+/** `repo`, or the name it's stored under now if that's another, not only another spelling. */
+export function underName(repo: string, stored: string | undefined): string {
+  return stored === undefined || stored.toLowerCase() === repo.toLowerCase() ? repo : stored;
 }
 export function jobTarget(job: WorkflowJob): { owner: string; repo: string; number: number } {
   const [owner = "", repo = ""] = job.repo.split("/");

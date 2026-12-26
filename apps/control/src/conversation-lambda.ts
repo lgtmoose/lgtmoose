@@ -34,6 +34,7 @@ import { drizzleDashboardStore } from "./dashboard-store.js";
 import { drizzleReplyStore } from "./replies-aws.js";
 import { databasePool, parseSecret, readSecret } from "./database.js";
 import {
+  asGated,
   parseQueuedJob,
   renameFacts,
   type DispatchJob,
@@ -203,6 +204,7 @@ function conversationDeps(): Promise<ConversationParts> {
           githubInstallationId: installationId,
           ...(repo === undefined ? {} : { repo }),
           ...rename,
+          onRenamed: (renamed) => log("repository renamed", { ...renamed }),
         })) satisfies ResolveTenant,
       deps: (runtime: RuntimeConfig, tenantId: string = DEFAULT_TENANT_ID) => {
         const learningStore = drizzleLearningStore(db, undefined, tenantId);
@@ -364,7 +366,7 @@ export async function conversationBatch(
           });
           continue;
         }
-        job = { ...job, tenantId: decision.tenantId, repo: decision.repo ?? job.repo };
+        job = asGated(job, decision);
         deps = await depsOrGate.depsForTenant(decision.tenantId);
       } else {
         deps = depsOrGate;
