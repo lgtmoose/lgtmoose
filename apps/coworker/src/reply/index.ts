@@ -12,6 +12,8 @@ export {
 } from "./plan.js";
 export {
   createThreadOutcomePost,
+  RESULT_WAIT_MS,
+  tellAskerPatiently,
   tellAskerThenThread,
   THREAD_POST_MS,
   THREAD_POST_SPARE_MS,

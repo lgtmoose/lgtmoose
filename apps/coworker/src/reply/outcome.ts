@@ -1,3 +1,5 @@
+import { setTimeout as sleep } from "node:timers/promises";
+
 import type { Decide, Label, PendingAction, RunPlace } from "../contracts/index.js";
 import { resolveAudience, type AudienceSource } from "../audience/index.js";
 
@@ -93,6 +95,35 @@ export class ThreadPostTimeoutError extends Error {
     super("the thread line took too long");
     this.name = "ThreadPostTimeoutError";
   }
+}
+
+/** The longest a worker waits for the chat app's rate limit before it sends a result DM again. */
+export const RESULT_WAIT_MS = 30_000;
+
+/**
+ * `tellAsker`, sent once more when the chat app rate-limits it (NIC-2556), after the wait it asked
+ * for. Not when that wait is over `RESULT_WAIT_MS` or would leave less than `THREAD_POST_SPARE_MS`
+ * of the worker's time (`remainingMs`): then, as for any other error, which may mean the message
+ * was sent, it throws. `rateLimitMs` is the wait an error asks for, or undefined when it isn't a
+ * rate limit.
+ */
+export function tellAskerPatiently<Outcome extends { readonly state: ThreadOutcome }>(
+  tellAsker: (action: PendingAction, outcome: Outcome) => Promise<void>,
+  rateLimitMs: (error: unknown) => number | undefined,
+  remainingMs: () => number,
+  wait: (ms: number) => Promise<unknown> = sleep,
+) {
+  return async (action: PendingAction, outcome: Outcome): Promise<void> => {
+    try {
+      await tellAsker(action, outcome);
+    } catch (error) {
+      const waitMs = rateLimitMs(error);
+      const most = Math.min(RESULT_WAIT_MS, remainingMs() - THREAD_POST_SPARE_MS);
+      if (waitMs === undefined || waitMs > most) throw error;
+      await wait(waitMs);
+      await tellAsker(action, outcome);
+    }
+  };
 }
 
 /**
