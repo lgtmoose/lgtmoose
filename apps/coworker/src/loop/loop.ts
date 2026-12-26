@@ -143,8 +143,8 @@ export interface TurnOutcome {
   readonly usage: TurnUsage;
   /**
    * The most a request the turn cut short, or that failed, can have cost (NIC-2087): how much it
-   * wrote is unknown, and what it read too unless its answer began (NIC-2574). 0 when every request was answered, or the provider refused the last one with an HTTP
-   * status, which it doesn't bill (NIC-2145). A request the client sent again after a lost
+   * wrote is unknown, and what it read too unless its answer began (NIC-2574). 0 when every request was answered, the provider refused the last one with an HTTP
+   * status, which it doesn't bill (NIC-2145), or that one never reached it (NIC-2601). A request the client sent again after a lost
    * connection counts once.
    */
   readonly unansweredUsd: number;
@@ -239,7 +239,7 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
     } catch (error) {
       const partial = whole(written).trim();
       if (partial !== "") texts.push(partial);
-      if (hasStatus(error)) unansweredUsd = 0;
+      if (hasStatus(error) || error instanceof ModelUnreachedError) unansweredUsd = 0;
       if (input.interrupt.aborted) return outcome({ kind: "interrupted" });
       // Before the time cap: the time may have run out waiting for a busy provider (NIC-2249).
       if (error instanceof ModelBusyError) {
@@ -519,6 +519,14 @@ export class ModelBusyError extends Error {
   ) {
     super(message, options);
   }
+}
+
+/**
+ * What a `ModelPort` throws when no attempt of the request reached the provider, or each that did
+ * was refused with an HTTP status, so it cost nothing (NIC-2601).
+ */
+export class ModelUnreachedError extends Error {
+  override readonly name = "ModelUnreachedError";
 }
 
 /** Shown when a turn was stopped by its asker, or by their newer message. */

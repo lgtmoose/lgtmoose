@@ -1,8 +1,11 @@
+import { once } from "node:events";
+import { createServer, type AddressInfo } from "node:net";
+
 import Anthropic from "@anthropic-ai/sdk";
 import { AnthropicBedrockMantle } from "@anthropic-ai/bedrock-sdk";
 import { describe, expect, it } from "vitest";
 
-import { ModelBusyError, type ModelRequest } from "../loop/index.js";
+import { ModelBusyError, ModelUnreachedError, type ModelRequest } from "../loop/index.js";
 import { createClient, createModel, type MessagesClient } from "./index.js";
 
 const final = { id: "msg", content: [], stop_reason: "end_turn" } as unknown as Anthropic.Message;
@@ -254,6 +257,59 @@ it("hands on the input the provider counted when its answer begins (NIC-2574)", 
   });
   await expect(sent).rejects.toThrow();
   expect(counted).toEqual([usage]);
+});
+
+describe("createModel when the provider can't be reached (NIC-2601)", () => {
+  /** Sends with the real client, each of whose three attempts gives the next of `answers`. */
+  const sendAll = async (answers: (Response | Error)[]) => {
+    const fetch = async () => {
+      const answer = answers.shift()!;
+      if (answer instanceof Error) throw answer;
+      return answer;
+    };
+    const client = new Anthropic({ apiKey: "sk-test", fetch });
+    const model = createModel(client, { model: "m", maxTokens: 100, effort: "low" }, () => {});
+    const { signal } = new AbortController();
+    return model.send(request, { signal, onText: () => {} }).catch((error: unknown) => error);
+  };
+  const failed = (code: string) =>
+    new TypeError("fetch failed", { cause: Object.assign(new Error(code), { code }) });
+  const now = { "retry-after-ms": "1" };
+
+  it.each(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "UND_ERR_CONNECT_TIMEOUT"])(
+    "says so when every attempt failed with %s",
+    async (code) => {
+      const error = await sendAll([failed(code), failed(code), failed(code)]);
+      expect(error).toBeInstanceOf(ModelUnreachedError);
+    },
+    10_000,
+  );
+
+  it("says so after an attempt the provider refused, but not after one it may have run", async () => {
+    const refused = new Response("{}", { status: 503, headers: now });
+    const lost = failed("ECONNREFUSED");
+    expect(await sendAll([refused, lost, lost])).toBeInstanceOf(ModelUnreachedError);
+    const cut = await sendAll([failed("ECONNRESET"), lost, lost]);
+    expect(cut).toBeInstanceOf(Error);
+    expect(cut).not.toBeInstanceOf(ModelUnreachedError);
+    const last = await sendAll([lost, lost, failed("UND_ERR_SOCKET")]);
+    expect(last).not.toBeInstanceOf(ModelUnreachedError);
+  }, 20_000);
+
+  it("says so for a real port nothing listens on", async () => {
+    const server = createServer().listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const { port } = server.address() as AddressInfo;
+    server.close();
+    await once(server, "close");
+    const baseURL = `http://127.0.0.1:${String(port)}`;
+    const client = new Anthropic({ apiKey: "sk-test", baseURL, maxRetries: 0 });
+    const model = createModel(client, { model: "m", maxTokens: 100, effort: "low" }, () => {});
+    const { signal } = new AbortController();
+    await expect(model.send(request, { signal, onText: () => {} })).rejects.toThrow(
+      ModelUnreachedError,
+    );
+  });
 });
 
 describe("createClient", () => {

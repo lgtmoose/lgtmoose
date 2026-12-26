@@ -13,6 +13,7 @@ import type {
 import {
   runTurn,
   ModelBusyError,
+  ModelUnreachedError,
   statusNotice,
   type ModelPort,
   type ModelRequest,
@@ -725,6 +726,8 @@ describe("runTurn", () => {
       expect((await cutShort("", busy(429))).unansweredUsd).toBe(0);
       const revoked = () => Object.assign(new Error("invalid x-api-key"), { status: 401 });
       expect((await cutShort("", revoked)).unansweredUsd).toBe(0);
+      const unreached = () => new ModelUnreachedError("no connection");
+      expect((await cutShort("", unreached)).unansweredUsd).toBe(0);
       expect((await cutShort("Sales", busy())).unansweredUsd).toBeGreaterThan(0);
       // At least 1,000 reply tokens at $20 a million, and the input at the dearest input price, $5.
       const broken = (await cutShort("", () => new Error("socket hang up"))).unansweredUsd;

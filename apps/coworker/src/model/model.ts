@@ -1,7 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { AnthropicBedrockMantle } from "@anthropic-ai/bedrock-sdk";
 
-import { ModelBusyError, type ModelPort } from "../loop/index.js";
+import { ModelBusyError, ModelUnreachedError, type ModelPort } from "../loop/index.js";
 
 /**
  * The deployment's one model credential (NIC-1491): an Anthropic API key, or Bedrock through the
@@ -58,6 +58,8 @@ export function createClient(provider: ModelProvider, maxRetries = 2): MessagesC
  *   `overloaded_error` in the stream) after the client's retries throws `ModelBusyError`; other
  *   errors are thrown as they are. Either has a numeric `status` only when the provider answered
  *   the request with that HTTP status and no stream.
+ * - A request whose last attempt couldn't connect, and of which no other attempt went unanswered,
+ *   throws `ModelUnreachedError`: it can't have been billed (NIC-2601).
  */
 export function createModel(
   client: MessagesClient,
@@ -71,6 +73,8 @@ export function createModel(
       let refused: number | undefined;
       // Whether an attempt got no answer: the provider may have run it, and billed it.
       let unanswered = false;
+      // Whether the last attempt never reached the provider.
+      let unreached = false;
       const stream = client.messages.stream(
         {
           model: settings.model,
@@ -87,8 +91,10 @@ export function createModel(
           middleware: [
             async (attempt, next) => {
               refused = undefined;
+              unreached = false;
               const response = await next(attempt).catch((error: unknown) => {
-                unanswered = true;
+                if (neverConnected(error)) unreached = true;
+                else unanswered = true;
                 throw error;
               });
               if (BUSY_STATUSES.has(response.status)) refused = response.status;
@@ -112,6 +118,9 @@ export function createModel(
         // Logged with its status and type, never its message, so a revoked key or a refused
         // request can be told apart in the worker's log (NIC-1678). A stop or time cap isn't.
         if (!signal.aborted) log("coworker: the model call failed", errorKind(error));
+        if (unreached && !unanswered) {
+          throw new ModelUnreachedError("The model provider can't be reached.", { cause: error });
+        }
         if (isBusy(error)) {
           const { status } = error as { status?: number };
           throw new ModelBusyError("The model provider is busy.", status, { cause: error });
@@ -136,6 +145,23 @@ function isBusy(error: unknown): boolean {
     (typeof status === "number" && BUSY_STATUSES.has(status)) ||
     (typeof type === "string" && BUSY_TYPES.has(type))
   );
+}
+
+/** Node's and undici's codes for a connection that never opened. */
+const NO_CONNECTION = new Set([
+  "EAI_AGAIN",
+  "ECONNREFUSED",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "ENOTFOUND",
+  "UND_ERR_CONNECT_TIMEOUT",
+]);
+
+/** Whether an attempt failed before its connection opened, so nothing was sent. Reads the causes. */
+function neverConnected(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const { code } = error as { code?: unknown };
+  return (typeof code === "string" && NO_CONNECTION.has(code)) || neverConnected(error.cause);
 }
 
 /** An error's class name, HTTP status and error type when it has them; never its message. */
