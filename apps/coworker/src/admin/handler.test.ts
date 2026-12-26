@@ -667,6 +667,17 @@ describe("handleAdmin", () => {
         deps({ writes: writes({ read: async () => ({ rows: WRITES, truncated: true }) }) }),
       );
       expect(response.body).toContain("There are more writes than the tab reads");
+      expect(response.body).toContain("A write is listed for 7 days,");
+    });
+
+    it("says in the CSV's name when it isn't every write (NIC-2507)", async () => {
+      const response = await handleAdmin(
+        tab(session("U0ADMIN"), "tab=writes&format=csv"),
+        deps({ writes: writes({ read: async () => ({ rows: WRITES, truncated: true }) }) }),
+      );
+      expect(response.headers["content-disposition"]).toBe(
+        `attachment; filename="coworker-writes-2026-12-01-newest-${String(WRITES.length)}-only.csv"`,
+      );
     });
 
     it("downloads the same rows as CSV, with formulas kept from running", async () => {

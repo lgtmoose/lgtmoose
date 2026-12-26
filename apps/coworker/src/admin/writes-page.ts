@@ -1,7 +1,13 @@
 import { csvField } from "../model/index.js";
 import { escapeHtml } from "./http.js";
 import { idHtml, pill, table, type Names, type Tone } from "./layout.js";
-import type { WriteOutcome, WriteRow, WritesFilter, WritesView } from "./writes.js";
+import {
+  WRITES_TAB_DAYS,
+  type WriteOutcome,
+  type WriteRow,
+  type WritesFilter,
+  type WritesView,
+} from "./writes.js";
 
 /** The Writes tab, on the page's own route: `/admin?tab=writes` (NIC-1901). */
 export const WRITES_TAB = "/admin?tab=writes";
@@ -70,7 +76,7 @@ export function writesHtml(view: WritesView, names: Names): string {
       : `<p class="note"><strong>The ${view.refused.join(" and ")} filter isn't one this tab knows, so it shows writes without it.</strong></p>`,
     filterForm(view),
     view.truncated
-      ? `<p class="note"><strong>There are more writes than the tab reads: it shows the newest ${view.rows.length}.</strong></p>`
+      ? `<p class="note"><strong>There are more writes than the tab reads: it and its CSV show the newest ${view.rows.length}.</strong></p>`
       : "",
     `<p class="quiet">Held since ${time(view.since)} UTC, newest first, as of ${time(view.asOf)} UTC. <a href="${WRITES_TAB}&amp;format=csv${escapeHtml(keep)}">Download these writes as CSV</a></p>`,
     view.rows.length === 0 ? "<p>No write was held.</p>" : rowsTable(view.rows, names),
@@ -80,7 +86,7 @@ export function writesHtml(view: WritesView, names: Names): string {
         `<li>${pill(outcome, OUTCOME_TONE[outcome as WriteOutcome])} ${escapeHtml(text)}.</li>`,
     ),
     "<li>Decided by <em>asker</em> means the person who asked approved or denied it; another value is the deciding person's id on the people list.</li>",
-    `<li>A write is listed until the daily prune deletes it, <code>coworker.auditRetentionDays</code> after its approval would expire. <code>/coworker forget</code> deletes a person's writes and keeps only when each was held, its tool and how it ended, shown as asked by <em>${FORGOTTEN_ASKER}</em>; the person filter leaves these out.</li>`,
+    `<li>A write is listed for ${WRITES_TAB_DAYS} days, or until the daily prune deletes it if that is sooner: <code>coworker.auditRetentionDays</code> after its approval would expire. <code>/coworker forget</code> deletes a person's writes and keeps only when each was held, its tool and how it ended, shown as asked by <em>${FORGOTTEN_ASKER}</em>; the person filter leaves these out.</li>`,
     "</ul></details>",
   ].join("");
 }
