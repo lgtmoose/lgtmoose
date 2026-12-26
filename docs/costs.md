@@ -71,11 +71,11 @@ Who pays for model usage depends on the provider's `auth`:
 | Billed to AWS          | `bedrock`                                                                                           | Billed to the AWS account, so AWS credits pay for it.                                                                                                                                                                                                                       |
 | Billed to Google Cloud | `vertex`                                                                                            | Billed to the Google Cloud project.                                                                                                                                                                                                                                         |
 
-Every attempt is recorded in the `provider_usage` table (tokens, cost where the CLI reports it, limit hits and fallbacks).
+Every attempt is recorded in the `provider_usage` table (tokens, estimated cost, limit hits and fallbacks).
 
 The `tenant_data` export (`POST /api/exports`) has one `providerUsage` entry per attempt. Its `inputTokens` leaves out cached input, which is in `cacheReadTokens` and `cacheWriteTokens`. A count the harness didn't report is `null`. The Usage page's input tokens are the three added together, with `null` as 0; the page adds up only shared providers' attempts from the last 30 days, in your repositories, while the export has every attempt.
 
-**Every dollar figure LGTMoose shows is an estimate**: the tokens times the price for their model tier (`budgets.prices`, or else a Claude list price), for every harness, Codex and Grok Build included ([How the cost is estimated](#how-the-cost-is-estimated)). It is never a bill. For a person's plan, it is what the same tokens would cost at those prices, not what the plan charges. LGTMoose doesn't read your AWS, Google Cloud or vendor bill. These places say who pays:
+**Every dollar figure LGTMoose shows is an estimate**: the tokens times the price for their model tier (`budgets.prices`, or else a Claude list price), for every harness, Codex and Grok Build included ([How the cost is estimated](#how-the-cost-is-estimated)). The exception is a review run's cost, on the dashboard's Runs page, in `lgtmoose runs` and in the `tenant_data` export's review runs. It's what the CLI itself reported for the run's review batches, so it can differ from the Usage page and the summary. It leaves out the run's other batches, such as the verifier's, and is missing when the CLI reported no cost, as Codex and Grok Build don't. No figure is a bill. For a person's plan, a figure is what the same tokens would cost at those prices, not what the plan charges. LGTMoose doesn't read your AWS, Google Cloud or vendor bill. These places say who pays:
 
 - the dashboard's Usage page has a "Paid by" column for each shared provider, from the provider's current `auth` in the deploy config. It labels the whole 30-day row, so a provider whose `auth` changed within that window shows its new payer for all of it. A provider the config no longer has shows "Unknown";
 - the Contributors page says who pays for each person's own credential, by the auth method they stored. A person's own credential is never on the Usage page;
@@ -147,11 +147,11 @@ There, the deploy config's `monthlyUsd` counts what the deployment paid for all 
 
 Each batch's cost is the tokens its harness reported (input, output, cache reads and cache writes) times its price, in USD per million tokens. A batch that fell back after a `shallow` answer on a shared provider also counts that answer's tokens, at the price for that provider. The default prices are the list prices of the Claude models the tiers map to by default:
 
-| Tier       | Input | Output | Cache read | Cache write | Used by                                                           |
-| ---------- | ----- | ------ | ---------- | ----------- | ----------------------------------------------------------------- |
-| `fast`     | 1     | 5      | 0.10       | 1.25        | reply judge, ticket checker, explainer, bootstrapper, walkthrough |
-| `standard` | 3     | 15     | 0.30       | 3.75        | reviewer                                                          |
-| `deep`     | 5     | 25     | 0.50       | 6.25        | (not used yet)                                                    |
+| Tier       | Input | Output | Cache read | Cache write | Used by                                                                                                        |
+| ---------- | ----- | ------ | ---------- | ----------- | -------------------------------------------------------------------------------------------------------------- |
+| `fast`     | 1     | 5      | 0.10       | 1.25        | reply judge, ticket checker, named checks, recheck, explainer, bootstrapper, verification planner, walkthrough |
+| `standard` | 3     | 15     | 0.30       | 3.75        | reviewer                                                                                                       |
+| `deep`     | 5     | 25     | 0.50       | 6.25        | verifier                                                                                                       |
 
 With no `budgets.prices` for a tier, a batch costs the default price of its model's family, read from the model's name: Haiku's is the `fast` row, Sonnet's `standard` and Opus's `deep`. So a reviewer on `claude-opus-5-5` costs the Opus price on the `standard` tier, and, with one tenant, one on Haiku the Haiku price. Otherwise it costs its tier's default:
 

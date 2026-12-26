@@ -1375,6 +1375,11 @@ describe("learnings embeddings", () => {
       DATABASE_NAME: "lgtmoose",
       NODE_EXTRA_CA_CERTS: "/var/runtime/ca-cert.pem",
     });
+    // What it prices its shared pool keys' batches by (NIC-2455).
+    expect(JSON.parse(String(mtBrokerVars?.LGTMOOSE_BUDGETS))).toMatchObject({ prices: {} });
+    expect(JSON.parse(String(mtBrokerVars?.LGTMOOSE_RUNTIME_PROVIDERS))).toMatchObject({
+      claude: { harness: "claude-code", credentials: "shared" },
+    });
     expect(mtBrokerVars?.DATABASE_SECRET_ARN).toBeDefined();
     expect(JSON.stringify(brokerPolicies)).toContain("secretsmanager:GetSecretValue");
     expect(JSON.stringify(brokerPolicies)).toContain("DatabaseSecret");
@@ -1391,6 +1396,7 @@ describe("learnings embeddings", () => {
     )?.Variables;
     expect(leanBrokerVars?.DATABASE_SECRET_ARN).toBeUndefined();
     expect(leanBrokerVars?.DATABASE_NAME).toBeUndefined();
+    expect(leanBrokerVars?.LGTMOOSE_BUDGETS).toBeUndefined();
     expect(leanBrokerVars?.NODE_EXTRA_CA_CERTS).toBeUndefined();
     const leanBrokerPolicies = statements(getAttId(leanBroker.Properties.Role));
     expect(JSON.stringify(leanBrokerPolicies)).not.toContain("DatabaseSecret");

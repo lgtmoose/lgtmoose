@@ -270,6 +270,8 @@ export interface ReviewWorkflowProps {
   databaseSecret?: ISecret;
   /** RDS database name passed to the multi-tenant credential broker for BYO lookups. */
   databaseName?: string;
+  /** The spend prices the multi-tenant credential broker counts its shared pool keys by. */
+  priceEnv?: Readonly<Record<string, string>>;
   /** KMS key encrypting S3 artifacts in multi-tenant mode. */
   artifactEncryptionKey?: IKey;
   /** KMS key sealing tenant BYO credentials into one-time sandbox handoffs in multi-tenant mode. */
@@ -1723,6 +1725,7 @@ export class ReviewWorkflow extends Construct {
         ...(props.byoHandoffKey === undefined
           ? {}
           : { LGTMOOSE_BYO_HANDOFF_KMS_KEY: props.byoHandoffKey.keyArn }),
+        ...(multiTenant ? props.priceEnv : {}),
         LGTMOOSE_LEASE_TTL_SECONDS: String(LEASE_TTL.toSeconds()),
         ...(props.personal === undefined
           ? {}
