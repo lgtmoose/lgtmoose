@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { LEGACY_PERSONAL_PROVIDER_ID, SECRET_NAMES } from "@lgtmoose/config";
 import { secretsDirPersonStore } from "@lgtmoose/person-credentials";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { composeAuthorCredentials } from "../author-credentials.js";
+import { storedSince } from "../credentials.js";
 import { fileCredentialSecrets } from "./secrets.js";
 
 const TOKEN = `sk-ant-oat01-${"a".repeat(80)}`;
@@ -65,5 +67,44 @@ describe("a personal provider's auth method under docker compose (NIC-1230)", ()
     ).toBe(later.getTime());
     // A provider's own secret has no auth file to read.
     expect(await secrets.describe(SECRET_NAMES.provider("claude"))).not.toHaveProperty("auth");
+  });
+});
+
+describe("a credential stored again under docker compose (NIC-2564)", () => {
+  it("is newer than an earlier lease, for the broker and the control task alike; a refresh isn't a store", async () => {
+    const person = join(root, "person");
+    const store = secretsDirPersonStore(person);
+    const broker = fileCredentialSecrets(root, { personDir: person });
+    const control = composeAuthorCredentials(person);
+    const provider = { providerId: "own", harness: "claude-code", auth: "oauth-token" } as const;
+    const name = SECRET_NAMES.personProvider(44, "own");
+    const file = join(person, "lgtmoose__person__44__own");
+    const since = async (cooldown: { versionId?: string; takenAt: number }) => {
+      const state = await control.current(44, "own");
+      if (state === "none") throw new Error("none stored");
+      return [storedSince(cooldown, await broker.describe(name)), storedSince(cooldown, state)];
+    };
+    const age = async () => {
+      const before = new Date(Date.now() - 60_000);
+      await utimes(file, before, before);
+      await utimes(`${file}.auth`, before, before);
+    };
+    await store.store(44, "octocat", provider, TOKEN);
+    await age();
+    const versionId = (await broker.describe(name)).currentVersion!;
+    const lease = { versionId, takenAt: Date.now() - 30_000 };
+    expect(await since(lease)).toEqual([false, false]);
+    // The same token: the same version, written later.
+    await store.store(44, "octocat", provider, TOKEN);
+    expect((await broker.describe(name)).currentVersion).toBe(versionId);
+    expect(await since(lease)).toEqual([true, true]);
+
+    await writeFile(`${file}.auth`, "chatgpt-login");
+    await age();
+    await broker.write(name, "refreshed", "write-token");
+    expect(await since(lease)).toEqual([false, false]);
+    // A sign-in stored by the person writes the method's file again.
+    await writeFile(`${file}.auth`, "chatgpt-login");
+    expect(await since(lease)).toEqual([true, true]);
   });
 });

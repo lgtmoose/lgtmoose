@@ -70,6 +70,8 @@ describe("secretsManagerCredentials", () => {
     expect(await describe("cur")).toMatchObject({ currentSince: since, firstStoredAt: first });
     // Left from an earlier token: not this version's.
     expect(await describe("old")).not.toHaveProperty("firstStoredAt");
+    // It's still when the person last stored one: a sign-in's refresh leaves the tag (NIC-2564).
+    expect(await describe("old")).toMatchObject({ personStoredAt: first });
   });
 
   it("says when anything about the secret last changed, its tags included", async () => {

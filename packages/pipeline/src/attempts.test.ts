@@ -408,6 +408,21 @@ describe("claudePlanLimitCooldownMs (NIC-1471)", () => {
     }
   });
 
+  it("lasts until a reset with a date, never past a week (NIC-2564)", () => {
+    const now = at("2026-12-26T14:00:00.000Z");
+    const lasts = (resets: string) =>
+      claudePlanLimitCooldownMs(limited(`Weekly limit reached ∙ resets ${resets}`), now);
+    const hours = (n: number) => n * 60 * 60_000 + PLAN_RESET_MARGIN_MS;
+    expect(lasts("Dec 29, 9am (UTC)")).toBe(hours(67));
+    expect(lasts("Jan 2 at 9am (UTC)")).toBe(hours(163));
+    // More than a week ahead: a week.
+    expect(lasts("Jan 20, 9am (UTC)")).toBe(MAX_PLAN_LIMIT_COOLDOWN_MS);
+    // Passed during the batch, passed days ago, or no such day: the default hour.
+    for (const text of ["Dec 26, 1:30pm (UTC)", "Dec 20, 9am (UTC)", "Feb 30, 9am (UTC)"]) {
+      expect(lasts(text), text).toBe(DEFAULT_COOLDOWN_MS.plan_limit);
+    }
+  });
+
   it("caps a reset days away at a week", () => {
     const now = at("2026-12-01T23:04:00.000Z");
     expect(

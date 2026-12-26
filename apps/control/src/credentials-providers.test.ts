@@ -45,7 +45,14 @@ const AUTH_JSON = (access: string, account = "acct-1") =>
 function setup(
   secrets: Record<
     string,
-    { value: string; auth?: string; version?: string; deleting?: boolean; changedAt?: Date }
+    {
+      value: string;
+      auth?: string;
+      version?: string;
+      deleting?: boolean;
+      changedAt?: Date;
+      personStoredAt?: Date;
+    }
   >,
 ) {
   const objects = new Map<string, { text: string; etag: string }>();
@@ -89,6 +96,7 @@ function setup(
             currentSince: new Date(1000),
             ...(secret.auth === undefined ? {} : { auth: secret.auth }),
             ...(secret.changedAt === undefined ? {} : { changedAt: secret.changedAt }),
+            personStoredAt: secret.personStoredAt,
           };
     },
     async read(secretId) {
@@ -153,6 +161,37 @@ const acquire = (deps: BrokerDeps, providerId: string, index = 0, position = 0) 
   });
 
 describe("a person's credential per personal provider", () => {
+  it("ends a ChatGPT sign-in's cooldown when the person signs in again, not at its own refresh (NIC-2564)", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "codex");
+    const secrets: Parameters<typeof setup>[0] = {
+      [name]: {
+        value: AUTH_JSON("SECRET-A"),
+        auth: "chatgpt-login",
+        personStoredAt: new Date(1000),
+      },
+    };
+    const s = setup(secrets);
+    const first = await acquire(s.deps, "codex");
+    if ("none" in first) throw new Error(first.none);
+    await releasePersonLease(
+      s.deps,
+      {
+        action: "release-person",
+        userId: USER,
+        providerId: "codex",
+        runId: RUN,
+        index: 0,
+        lease: { slot: first.slot, holder: first.holder },
+      },
+      LIMITED,
+    );
+    // A refresh the broker stored: a new version of the same account.
+    secrets[name] = { ...secrets[name]!, value: AUTH_JSON("SECRET-B"), version: "v2" };
+    expect(await acquire(s.deps, "codex", 1)).toMatchObject({ limited: true });
+    secrets[name] = { ...secrets[name], personStoredAt: new Date(2_000_001) };
+    expect(await acquire(s.deps, "codex", 1)).toMatchObject({ slot: expect.any(Number) });
+  });
+
   it("hands over each provider's own secret, with its auth method", async () => {
     const s = setup({
       [SECRET_NAMES.personProvider(USER, "grok")]: { value: "key_SECRET", auth: "api-key" },
@@ -1518,6 +1557,8 @@ describe("a person's credential per personal provider", () => {
       until: 2_000_000 + DEFAULT_COOLDOWN_MS.plan_limit,
       reason: "plan_limit",
       holder: expect.any(String),
+      versionId: "v1",
+      takenAt: 2_000_000,
     });
     expect(audits).toContainEqual({
       event: "refreshed credential not stored",

@@ -176,6 +176,18 @@ export function personTokenFirstStored(
   return tag !== undefined && tag.versionId === currentVersion ? tag.at : currentSince;
 }
 
+/**
+ * When the person stored the credential, by its `firstStored` tag, whichever version is current:
+ * a sign-in's refresh writes a new version and leaves the tag.
+ */
+export function personStoredTag(
+  tags: readonly { Key?: string | undefined; Value?: string | undefined }[] | undefined,
+): Date | undefined {
+  return parsePersonFirstStored(
+    tags?.find((t) => t.Key === PERSON_CREDENTIAL_TAGS.firstStored)?.Value,
+  )?.at;
+}
+
 /** Every person's token's cooldown key in `provider_cooldowns` starts with this. */
 export const PERSON_COOLDOWN_PREFIX = "person:";
 

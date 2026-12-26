@@ -1,5 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { DEFAULT_COOLDOWN_MS, isCooldownReason, type CooldownReason } from "@lgtmoose/config";
+import {
+  DEFAULT_COOLDOWN_MS,
+  MAX_PLAN_LIMIT_COOLDOWN_MS,
+  isCooldownReason,
+  type CooldownReason,
+} from "@lgtmoose/config";
 import {
   HarnessError,
   type Harness,
@@ -103,12 +108,16 @@ export interface FallbackResult<T> extends HarnessResult<T> {
  */
 export { DEFAULT_COOLDOWN_MS };
 
-/** The latest cooldown the error allows, from its reset time or retry-after, else the default. */
+/**
+ * The latest cooldown the error allows, from its reset time or retry-after, at most a week
+ * (`MAX_PLAN_LIMIT_COOLDOWN_MS`), else the default.
+ */
 function cooldownEnd(error: HarnessError, now: Date, defaultMs: number): Date {
+  const latest = now.getTime() + MAX_PLAN_LIMIT_COOLDOWN_MS;
   const resets = error.resetsAt === undefined ? Number.NaN : Date.parse(error.resetsAt);
-  if (Number.isFinite(resets) && resets > now.getTime()) return new Date(resets);
+  if (Number.isFinite(resets) && resets > now.getTime()) return new Date(Math.min(resets, latest));
   if (error.retryAfterSeconds !== undefined && error.retryAfterSeconds > 0) {
-    return new Date(now.getTime() + error.retryAfterSeconds * 1000);
+    return new Date(Math.min(now.getTime() + error.retryAfterSeconds * 1000, latest));
   }
   return new Date(now.getTime() + defaultMs);
 }

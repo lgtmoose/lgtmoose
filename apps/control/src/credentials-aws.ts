@@ -12,6 +12,7 @@ import {
   PERSONAL_PROVIDERS_ENV,
   PERSON_CREDENTIAL_TAGS,
   isCloudModeEnv,
+  personStoredTag,
   personTokenFirstStored,
   readChainConfig,
 } from "@lgtmoose/config";
@@ -86,6 +87,7 @@ export function secretsManagerCredentials(client: SecretsManagerClient): Credent
         currentVersion,
         currentSince,
         ...(firstStoredAt === undefined ? {} : { firstStoredAt }),
+        personStoredAt: personStoredTag(secret.Tags),
         ...(auth === undefined ? {} : { auth }),
         // Any change, its tags included.
         ...(secret.LastChangedDate === undefined ? {} : { changedAt: secret.LastChangedDate }),

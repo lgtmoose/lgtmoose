@@ -284,6 +284,28 @@ describe("awsAuthorCredentials", () => {
     expect(asked).not.toContain("lgtmoose/person/8");
   });
 
+  it("says which version is stored, and when the person stored it (NIC-2564)", async () => {
+    const { send } = describer({
+      "lgtmoose/person/7/codex": {
+        VersionIdsToStages: { old: ["AWSPREVIOUS"], new: ["AWSCURRENT"] },
+        Tags: [
+          { Key: "lgtmoose:auth", Value: "chatgpt-login" },
+          // Another version than the current one: a refresh was stored since.
+          { Key: "lgtmoose:first-stored", Value: "0123456789ab/2026-01-02T00:00:00.000Z/old" },
+        ],
+      },
+      "lgtmoose/person/7/cursor": { Description: PERSON_REMOVED_DESCRIPTION },
+    });
+    const lookup = awsAuthorCredentials(send);
+    expect(await lookup.current(7, "codex")).toEqual({
+      currentVersion: "new",
+      auth: "chatgpt-login",
+      personStoredAt: new Date("2026-01-02T00:00:00.000Z"),
+    });
+    expect(await lookup.current(7, "cursor")).toBe("none");
+    expect(await lookup.current(7, "gone")).toBe("none");
+  });
+
   it("throws when Secrets Manager doesn't answer, rather than say nothing is stored", async () => {
     const { send } = describer({ "lgtmoose/person/7/claude": "throttled" });
     await expect(awsAuthorCredentials(send).stored(7, ["claude"])).rejects.toThrow("Rate exceeded");
