@@ -168,6 +168,7 @@ describe("POST /webhooks/github: queued jobs", () => {
           deliveryId: DELIVERY,
           installationId: 55667788,
           repo: "acme-corp/widgets",
+          githubRepoId: 812345678,
           prNumber: 42,
           headSha: "6dcb09b5b57875f334f61aebed695e2e4193db5e",
           actor: "octo-dev",
