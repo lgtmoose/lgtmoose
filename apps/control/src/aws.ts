@@ -34,6 +34,7 @@ import {
   postgresSpend,
   pullRequestDispatches,
   pullRequests,
+  tenantRepositories,
   readSettingOverrides,
   recordActiveContributors,
   resolvePoolAllowanceConfig,
@@ -84,7 +85,7 @@ import { z } from "zod";
 import { drizzleLearningStore, proposeLearning } from "@lgtmoose/learnings";
 import { drizzleReplyStore } from "./replies-aws.js";
 import { linkFindingComments, unlinkedFindings } from "./relink-aws.js";
-import { carriedSchema } from "./job.js";
+import { carriedSchema, underName } from "./job.js";
 import { BOOTSTRAP_DEFAULTS } from "./bootstrap.js";
 import { githubBootstrap } from "./bootstrap-github.js";
 import { drizzleBootstrapStore } from "./bootstrap-store.js";
@@ -278,6 +279,7 @@ export function drizzleRunStore(
       .select({
         runId: reviewRuns.id,
         pullRequestId: reviewRuns.pullRequestId,
+        repo: pullRequests.repo,
         summaryCommentId: pullRequests.summaryCommentId,
         lastReviewedSha: pullRequests.lastReviewedSha,
         statusLabel: pullRequests.statusLabel,
@@ -305,6 +307,7 @@ export function drizzleRunStore(
       : {
           runId: row.runId,
           pullRequestId: row.pullRequestId,
+          repo: row.repo,
           summaryCommentId: row.summaryCommentId ?? undefined,
           lastReviewedSha: row.lastReviewedSha ?? undefined,
           statusLabel: row.statusLabel ?? undefined,
@@ -377,6 +380,24 @@ export function drizzleRunStore(
           const run = await record(tx, existing.id);
           if (run !== undefined) return run;
         }
+        // The repository may have been renamed since the run was queued (NIC-2510): under its old
+        // name the PR would get a second record. The lock waits for a move under way.
+        const [listed] =
+          input.githubRepoId === undefined
+            ? []
+            : await tx
+                .select({ repo: tenantRepositories.repo })
+                .from(tenantRepositories)
+                .where(
+                  and(
+                    eq(tenantRepositories.tenantId, tenantId),
+                    eq(tenantRepositories.githubRepoId, input.githubRepoId),
+                  ),
+                )
+                .orderBy(desc(tenantRepositories.updatedAt))
+                .limit(1)
+                .for("share");
+        const repo = underName(input.repo, listed?.repo);
         // The PR's record, however an earlier job spelled the repo (NIC-2132): it keeps its spelling.
         const [known] = await tx
           .select({ repo: pullRequests.repo })
@@ -384,7 +405,7 @@ export function drizzleRunStore(
           .where(
             and(
               eq(pullRequests.tenantId, tenantId),
-              sql`lower(${pullRequests.repo}) = ${input.repo.toLowerCase()}`,
+              sql`lower(${pullRequests.repo}) = ${repo.toLowerCase()}`,
               eq(pullRequests.number, input.number),
             ),
           )
@@ -395,7 +416,7 @@ export function drizzleRunStore(
           .values({
             tenantId,
             installationId: input.installationId,
-            repo: known?.repo ?? input.repo,
+            repo: known?.repo ?? repo,
             number: input.number,
             author: input.author,
             ...(input.authorId === undefined ? {} : { authorId: input.authorId }),

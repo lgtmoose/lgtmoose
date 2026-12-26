@@ -1,6 +1,7 @@
 import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, or, sql, type SQL } from "drizzle-orm";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 import { pullRequestDispatches, pullRequests, tenantRepositories, tenants } from "./schema.js";
+import { carryOverRename } from "./rename.js";
 import { withTenant } from "./tenant.js";
 import type { Database } from "./usage.js";
 
@@ -501,6 +502,8 @@ export type TenantGateDecision =
       status: TenantStatus;
       /** The name the repository is stored under, when the delivery's is another. */
       repo?: string;
+      /** GitHub's ID of the repository, when its row has one. */
+      githubRepoId?: number;
     }
   | {
       allowed: false;
@@ -564,17 +567,32 @@ async function repositoryRows(
   return { current: nameTaken ? undefined : withName, earlier, nameTaken };
 }
 
+/** A rename the gate followed. `carriedOver`: whether its pull requests' history moved with it. */
+export interface RepositoryRenamed {
+  tenantId: string;
+  from: string;
+  to: string;
+  carriedOver: boolean;
+}
+
+interface Followed {
+  enabled: boolean;
+  repo?: string;
+  githubRepoId?: number;
+  renamed?: RepositoryRenamed[];
+}
+
 /**
  * Whether a repository is on, and the name it's stored under. The first event after a rename moves
  * its row to the new name, on only if every row it had was. An event from before the row last
  * changed doesn't move it back, nor does one that takes another repository's name: those are
- * handled under the stored name.
+ * handled under the stored name. What's stored under the old name moves too (`carryOverRename`).
  */
 async function followRename(
   tx: Database,
   tenantId: string,
   repository: GatedRepository,
-): Promise<{ enabled: boolean; repo?: string } | undefined> {
+): Promise<Followed | undefined> {
   let rows = await repositoryRows(tx, tenantId, repository);
   const { eventAt } = repository;
   const movable = () =>
@@ -590,7 +608,8 @@ async function followRename(
   const enabled = [...(current === undefined ? [] : [current]), ...earlier].every(
     (entry) => entry.enabled,
   );
-  if (!movable()) return { enabled, ...(current === undefined ? { repo: row.repo } : {}) };
+  const id = row.githubRepoId === null ? {} : { githubRepoId: row.githubRepoId };
+  if (!movable()) return { enabled, ...id, ...(current === undefined ? { repo: row.repo } : {}) };
   const repo = normalizeRepo(repository.repo);
   const own = and(
     eq(tenantRepositories.tenantId, tenantId),
@@ -606,7 +625,13 @@ async function followRename(
       ...(eventAt === undefined ? {} : { updatedAt: eventAt }),
     })
     .where(and(eq(tenantRepositories.tenantId, tenantId), eq(tenantRepositories.repo, row.repo)));
-  return { enabled };
+  const renamed: RepositoryRenamed[] = [];
+  for (const { repo: from } of earlier) {
+    const to = repository.repo.trim();
+    const carriedOver = await carryOverRename(tx, tenantId, from, to);
+    renamed.push({ tenantId, from, to, carriedOver });
+  }
+  return { enabled, ...id, renamed };
 }
 
 /**
@@ -620,7 +645,11 @@ export async function resolveTenantForInstallation<
   TSchema extends Record<string, unknown>,
 >(
   db: PgDatabase<TQueryResult, TSchema>,
-  input: { githubInstallationId: number } & Partial<GatedRepository>,
+  input: {
+    githubInstallationId: number;
+    /** Told of each rename it followed, once that's stored. */
+    onRenamed?: (renamed: RepositoryRenamed) => void;
+  } & Partial<GatedRepository>,
 ): Promise<TenantGateDecision> {
   const tenant = await findTenantByInstallationId(db, input.githubInstallationId);
   if (tenant === undefined) {
@@ -636,15 +665,20 @@ export async function resolveTenantForInstallation<
   }
   const { repo } = input;
   if (repo !== undefined) {
-    const found = await withTenant(db as unknown as Database, tenant.id, async (tx) => {
-      const [anyRepo] = await tx
-        .select({ repo: tenantRepositories.repo })
-        .from(tenantRepositories)
-        .where(eq(tenantRepositories.tenantId, tenant.id))
-        .limit(1);
-      if (anyRepo === undefined) return { enabled: true };
-      return followRename(tx, tenant.id, { ...input, repo });
-    });
+    const found = await withTenant<Followed | undefined>(
+      db as unknown as Database,
+      tenant.id,
+      async (tx) => {
+        const [anyRepo] = await tx
+          .select({ repo: tenantRepositories.repo })
+          .from(tenantRepositories)
+          .where(eq(tenantRepositories.tenantId, tenant.id))
+          .limit(1);
+        if (anyRepo === undefined) return { enabled: true };
+        return followRename(tx, tenant.id, { ...input, repo });
+      },
+    );
+    for (const renamed of found?.renamed ?? []) input.onRenamed?.(renamed);
     if (found?.enabled !== true) {
       return {
         allowed: false,
@@ -653,9 +687,13 @@ export async function resolveTenantForInstallation<
         status: tenant.status,
       };
     }
-    if (found.repo !== undefined) {
-      return { allowed: true, tenantId: tenant.id, status: tenant.status, repo: found.repo };
-    }
+    return {
+      allowed: true,
+      tenantId: tenant.id,
+      status: tenant.status,
+      ...(found.repo === undefined ? {} : { repo: found.repo }),
+      ...(found.githubRepoId === undefined ? {} : { githubRepoId: found.githubRepoId }),
+    };
   }
   return { allowed: true, tenantId: tenant.id, status: tenant.status };
 }

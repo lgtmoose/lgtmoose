@@ -299,6 +299,16 @@ describe("dispatch", () => {
     expect(f.executions.get(executionName("acme/other", 12, NEW))?.status).toBe("RUNNING");
   });
 
+  it("starts no second review of a head when the repository was renamed meanwhile (NIC-2510)", async () => {
+    const f = fakeDeps();
+    await dispatch(f.deps, job());
+    // The rename moved the execution's record to the new name with the pull request's.
+    must(f.recorded.get(arn(nameOf(NEW)))).pr = "acme/renamed#12";
+    const again = job({ repo: "acme/renamed", deliveryId: "d-again" });
+    expect(await dispatch(f.deps, again)).toMatchObject({ action: "duplicate" });
+    expect([...f.executions.keys()]).toEqual([nameOf(NEW)]);
+  });
+
   it("does nothing for a push older than the PR's newest, even one GitHub sent late", async () => {
     const f = fakeDeps();
     await dispatch(f.deps, job());

@@ -129,6 +129,7 @@ import {
   type RunManifest,
   type VerifyPlanSkipped,
 } from "./prepare.js";
+import { underName } from "./job.js";
 import { applyVerification } from "./verify.js";
 import {
   authorMayDeclineBlocking,
@@ -2359,6 +2360,10 @@ async function postRun(
   if (preparedText === undefined) throw new Error(`Run ${runId} has no prepared review.`);
   // Written by this run's own prepare step with the control task's role; still shape-checked.
   const manifest = readManifest(preparedText);
+  // Renamed since the run was prepared (NIC-2510): its records and its claims go by the new name.
+  const { target: from } = manifest.review;
+  const [owner = "", repo = ""] = underName(`${from.owner}/${from.repo}`, run.repo).split("/");
+  manifest.review.target = { ...from, owner, repo };
   if (manifest.conversationOnly === true) {
     // Its judge and explainer batches ran: settle them as for any run (NIC-1079).
     const { target } = manifest.review;
