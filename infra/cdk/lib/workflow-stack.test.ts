@@ -828,11 +828,12 @@ describe("dispatcher", () => {
     return entry;
   }
 
-  it("consumes the job queue in batches with partial failures", () => {
+  it("consumes the job queue one job at a time, with partial failures", () => {
     const [id] = dispatcher();
     template.hasResourceProperties("AWS::Lambda::EventSourceMapping", {
       FunctionName: { Ref: id },
-      BatchSize: 10,
+      // One: a job held behind a failing one mustn't use up its receives (NIC-2545).
+      BatchSize: 1,
       FunctionResponseTypes: ["ReportBatchItemFailures"],
       ScalingConfig: { MaximumConcurrency: 5 },
     });

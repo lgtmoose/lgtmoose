@@ -125,8 +125,8 @@ export const CREDENTIAL_CHECK_INTERVAL = Duration.hours(6);
 export const RECONCILE_TIMEOUT = Duration.minutes(10);
 
 /**
- * The dispatcher's limit per batch. It's well under the job queue's visibility timeout (five
- * minutes), as Lambda wants for a queue source, so a slow batch isn't delivered twice.
+ * The dispatcher's limit per job. It's well under the job queue's visibility timeout (five
+ * minutes), as Lambda wants for a queue source, so a slow job isn't delivered twice.
  */
 export const DISPATCH_TIMEOUT = Duration.seconds(45);
 /** Dispatcher instances at once. Jobs are small; more PRs at once only wait a little. */
@@ -1120,8 +1120,9 @@ export class WorkflowStack extends Stack {
     stateMachine.grantExecution(fn, "states:StopExecution", "states:DescribeExecution");
     fn.addEventSource(
       new SqsEventSource(props.jobQueue, {
-        batchSize: 10,
-        // A failed job and the ones after it are retried; the rest of the batch isn't.
+        // As for the conversation queue: a job handed back because an earlier one of its PR failed
+        // would count as received, and be dead-lettered with it untried (NIC-2545).
+        batchSize: 1,
         reportBatchItemFailures: true,
         // Each instance holds a database connection; the lean database has few to spare.
         maxConcurrency: DISPATCH_CONCURRENCY,

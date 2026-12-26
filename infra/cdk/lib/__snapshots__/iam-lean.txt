@@ -791,7 +791,7 @@ Lgtmoose-Workflow/DispatchFunctionServiceRole1CABC98F {"Action":["sqs:GetQueueAt
 Lgtmoose-Workflow/DispatchFunctionServiceRole1CABC98F {"Action":["sqs:GetQueueAttributes","sqs:GetQueueUrl","sqs:SendMessage"],"Effect":"Allow","Resource":"⟪GetAtt:Lgtmoose-Api/JobDeadLetterQueue4B560BCC.Arn⟫"}
 Lgtmoose-Workflow/DispatchFunctionServiceRole1CABC98F {"Action":["states:DescribeExecution","states:StopExecution"],"Effect":"Allow","Resource":"arn:⟪Partition⟫:states:⟪Region⟫:⟪Account⟫:execution:⟪Select:6:Split:::⟪Ref:ReviewStateMachineCFBDE53B⟫⟫:*"}
 Lgtmoose-Workflow/DispatchFunctionServiceRoleDefaultPolicy54273B22 Roles ["⟪Ref:DispatchFunctionServiceRole1CABC98F⟫"]
-Lgtmoose-Workflow/DispatchFunctionSqsEventSourceLgtmooseApiJobQueueFADFE593FB6D49C5 BatchSize 10
+Lgtmoose-Workflow/DispatchFunctionSqsEventSourceLgtmooseApiJobQueueFADFE593FB6D49C5 BatchSize 1
 Lgtmoose-Workflow/DispatchFunctionSqsEventSourceLgtmooseApiJobQueueFADFE593FB6D49C5 EventSourceArn "⟪GetAtt:Lgtmoose-Api/JobQueueEE3AD499.Arn⟫"
 Lgtmoose-Workflow/DispatchFunctionSqsEventSourceLgtmooseApiJobQueueFADFE593FB6D49C5 FunctionName "⟪Ref:DispatchFunction3BD6E874⟫"
 Lgtmoose-Workflow/DispatchFunctionSqsEventSourceLgtmooseApiJobQueueFADFE593FB6D49C5 FunctionResponseTypes ["ReportBatchItemFailures"]
