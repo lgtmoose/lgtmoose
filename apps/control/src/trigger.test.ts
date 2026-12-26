@@ -258,6 +258,7 @@ describe("settingsForTarget (review.skip_target_branches)", () => {
         requested,
       })),
       { ...push, kind: "pr_checks" as const, requested: "review" as const },
+      { ...push, kind: "pr_checks" as const, fullForApproval: true as const },
     ];
     for (const trigger of ["auto", "label"]) {
       for (const review of [{}, { on_push: "manual" }, { auto_pause_after: 1 }]) {

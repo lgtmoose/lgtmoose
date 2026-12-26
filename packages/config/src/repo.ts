@@ -74,6 +74,20 @@ export const DEFAULT_CONVENTIONS = [
 const glob = z.string().min(1, "globs can't be empty");
 
 /**
+ * A glob for branch names, matched in processes that serve several tenants. `path.matchesGlob`
+ * backtracks: each `*` multiplies its time by up to the branch's length, and braces and extglobs
+ * do too, so there are at most two and none.
+ */
+const branchGlob = z
+  .string()
+  .min(1, "globs can't be empty")
+  .max(100, "a branch glob is at most 100 characters")
+  .regex(
+    /^[^*{}()]*(?:\*[^*{}()]*){0,2}$/,
+    "a branch glob takes at most two * (** counts as two) and no braces or parentheses",
+  );
+
+/**
  * When a PR is reviewed (`review.trigger`, NIC-1077): on every push (`auto`), only while it
  * carries the trigger label (`label`), or only on `@lgtmoose review` (`command`).
  */
@@ -291,11 +305,11 @@ export const repoConfigSchema = z
         // Optional, not `[]` by default, so the config's hash stays the same without it
         // (`configSha256` in apps/control/src/full-before-approval.ts).
         skip_target_branches: z
-          .array(glob)
-          .max(50)
+          .array(branchGlob)
+          .max(20)
           .optional()
           .describe(
-            "Target branches, as globs such as [staging, release/*], whose pull requests start no automatic review: into them, only @lgtmoose review or full review starts one, as with trigger: command. For promotion PRs, whose changes were reviewed on the way in. The check waits; it never passes on its own. Read from the target branch, like the rest of this file, so each branch listed needs the setting too.",
+            "Target branches, as globs such as [staging, release/*], whose pull requests start no automatic review: into them, only @lgtmoose review or full review starts one, as with trigger: command. For promotion PRs, whose changes were reviewed on the way in. The check waits; it never passes on its own. Read from the target branch, like the rest of this file, so each branch listed needs the setting too. At most 20 globs of up to 100 characters, each with at most two * (** counts as two) and no braces or parentheses.",
           ),
         wait_for_checks: z
           .union([

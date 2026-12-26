@@ -1583,6 +1583,14 @@ describe("an invalid repo config on the base (NIC-2112)", () => {
     expect(summary).not.toContain("The copy on this pull request's branch");
   });
 
+  it("never passes on a skip_target_branches glob over its limits, and says what one takes", async () => {
+    const runs = await failedReview("review:\n  skip_target_branches: ['*a*a*']\n");
+    expect(runs).toMatchObject([
+      { conclusion: "action_required", output: { title: "Review failed: invalid config" } },
+    ]);
+    expect(runs[0]?.output.summary).toContain("a branch glob takes at most two");
+  });
+
   it("names one the YAML parser gives up on without a parse error", async () => {
     const runs = await failedReview("skip: *nowhere\n");
     expect(runs[0]?.output.summary).toContain("can't be read as YAML");

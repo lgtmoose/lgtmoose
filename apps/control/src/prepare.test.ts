@@ -704,6 +704,21 @@ describe("the access gate in the prepare step", () => {
       settings(),
     );
     expect([...manual.comments.values()][0]?.body).not.toContain("then push");
+    // Into a skipped target: the same, whatever the trigger.
+    const skipped = harness({
+      repoConfig: "review:\n  trigger: auto\n  skip_target_branches: [main]\n",
+    });
+    await prepare(
+      skipped.withSpend(),
+      job({ requested: "review", actor: "lead" }),
+      EXECUTION,
+      settings(),
+    );
+    expect([...skipped.comments.values()][0]?.body).toContain(
+      "Add one of these, and LGTMoose queues a review once you have:",
+    );
+    expect(skipped.checkRuns[0]?.summary).toContain("A review is queued once they have.");
+    expect(skipped.checkRuns[0]?.summary).not.toContain("push");
     // Where a push reviews (`trigger: auto`), it says to push.
     const auto = harness({ repoConfig: "review:\n  trigger: auto\n" });
     await prepare(auto.withSpend(), job(), EXECUTION, settings());

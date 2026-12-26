@@ -169,6 +169,16 @@ labels: { pending: "Ready for Review", changes: "Requires Changes", approved: "A
         /skip_target_branches/,
       );
     }
+    // Limited, since matching one backtracks.
+    const list = (globs: string[]) =>
+      parse(`review:\n  skip_target_branches: ${JSON.stringify(globs)}\n`);
+    const most = Array.from({ length: 20 }, () => "*".padEnd(99, "a") + "*");
+    expect(list([...most.slice(4), "**", "release/**", "*/v[0-9]?", "a+b@c!d"])).toBeDefined();
+    expect(() => list([...most, "main"])).toThrow(/skip_target_branches/);
+    expect(() => list(["a".repeat(101)])).toThrow(/at most 100 characters/);
+    for (const bad of ["*a*a*", "**/*", "{a,b}", "@(a|b)", "!(main)", "+(a)", "a)"]) {
+      expect(() => list([bad])).toThrow(/at most two \* .* no braces or parentheses/);
+    }
   });
 
   it("pauses after a set number of automatic reviews, and never when unset", () => {
