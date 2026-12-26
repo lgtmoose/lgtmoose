@@ -21,10 +21,10 @@ export interface SlackCommandDeps extends SlackHandlerDeps {
   /** `coworker.admins`: the Slack user ids who see the breakdown and may export it. */
   readonly admins: ReadonlySet<string>;
   /**
-   * Asks for this month's spend CSV to be sent to `userId` by DM (NIC-1635). It only queues the
-   * export, so the reply stays within Slack's three seconds.
+   * Asks for the spend CSV of this month, or of the one before, to be sent to `userId` by DM
+   * (NIC-1635). It only queues the export, so the reply stays within Slack's three seconds.
    */
-  readonly requestSpendExport: (userId: string) => Promise<void>;
+  readonly requestSpendExport: (userId: string, month?: "last") => Promise<void>;
   /**
    * Queues `/coworker export` or `/coworker forget` of `subject` for the admin `userId` (NIC-1698).
    * The export queue runs it and tells the admin by DM.
@@ -152,7 +152,7 @@ export function disconnectedText(source: string, removed: boolean, revoked: bool
 }
 
 export const HELP_TEXT =
-  "Try `/coworker spend` to see this month's spend, or `/coworker spend csv` for a CSV by DM (admins only). " +
+  "Try `/coworker spend` to see this month's spend, or `/coworker spend csv` for a CSV by DM, and `/coworker spend csv last` for last month's (admins only). " +
   "I answer only people an admin has added with `/coworker people add @person`; admins see them with `/coworker people list`. " +
   "Admins can stop me everywhere with `/coworker pause` and turn me back on with `/coworker resume`. " +
   "I answer only in channels an admin has turned on: an admin runs `/coworker on` in a channel to turn me on there, and `/coworker off` to turn me off. DMs always work. " +
@@ -269,7 +269,9 @@ export const FOLLOWUPS_CHANNEL_OFF_TEXT =
 export const FOLLOWUPS_DIRECT_TEXT = "Follow-ups work only in channels, not in DMs.";
 
 export const SPEND_EXPORT_QUEUED_TEXT =
-  "I'll send you this month's spend as a CSV by DM in a moment.";
+  "I'll send you this month's spend as a CSV by DM in a moment. For last month's (UTC), use `/coworker spend csv last`.";
+export const SPEND_EXPORT_LAST_QUEUED_TEXT =
+  "I'll send you last month's (UTC) spend as a CSV by DM in a moment.";
 
 export const SPEND_EXPORT_REFUSED_TEXT = "Only the coworker's admins can export the spend.";
 
@@ -295,12 +297,12 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 /**
  * The Slack slash command endpoint (NIC-1633): verify, then answer `/coworker spend` with an
  * ephemeral reply, which only the person who typed it sees. A request that fails verification gets
- * 401 and nothing else happens. No model runs. Anything other than `spend`, `spend csv`, `pause`,
+ * 401 and nothing else happens. No model runs. Anything other than `spend`, `spend csv`, `spend csv last`, `pause`,
  * `resume`, `allow`, `on`, `off`, `followups`, `export`, `forget`, `people`, `writes`, `routine`,
  * `connect` or `disconnect` gets the help text.
  *
  * An admin (`coworker.admins`) sees the month's breakdown; anyone else sees only the total against
- * the cap. `spend csv` queues the month's CSV for an admin, which the export sends by DM
+ * the cap. `spend csv` queues the month's CSV for an admin, and `spend csv last` the one before (NIC-2582), which the export sends by DM
  * (NIC-1635), and is refused to anyone else.
  *
  * `pause` and `resume` turn the kill switch on and off for an admin (NIC-1661), and are refused to
@@ -458,6 +460,11 @@ export async function handleSlackCommands(
         ? disconnectedText(source, result.removed, result.revoked)
         : `${result.reply} ${EARLIER_DISCONNECT_TEXT}`,
     );
+  }
+  if (text === "spend csv last") {
+    if (!admin) return ephemeral(SPEND_EXPORT_REFUSED_TEXT);
+    await deps.requestSpendExport(userId, "last");
+    return ephemeral(SPEND_EXPORT_LAST_QUEUED_TEXT);
   }
   if (text === "spend csv") {
     if (!admin) return ephemeral(SPEND_EXPORT_REFUSED_TEXT);
