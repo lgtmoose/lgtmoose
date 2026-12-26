@@ -37,7 +37,7 @@ import { parseQueuedJob, type DispatchJob, type QueueRecord } from "./dispatch.j
 import { readConversationEnv } from "./env.js";
 import { log, logTenantGateDrop } from "./log.js";
 import { outcomeLearner } from "./outcome-learning-aws.js";
-import { RUNTIME_READS, readRuntimeFile, runtimeWithOverrides } from "./runtime-settings.js";
+import { RUNTIME_READS, readRuntimeFile, runtimeWithStandIns } from "./runtime-settings.js";
 
 /**
  * Starts a verify run's workflow (NIC-1357), when the Workflow stack set its state machine (only
@@ -266,7 +266,7 @@ export interface MultiTenantConversationGate {
  */
 export function createMultiTenantConversationGate(options: {
   resolveTenant(installationId: number, repo?: string): Promise<TenantGateDecision>;
-  readOverrides(tenantId: string): Promise<Parameters<typeof runtimeWithOverrides>[1]>;
+  readOverrides(tenantId: string): Promise<Parameters<typeof runtimeWithStandIns>[1]>;
   runtimeFile: Record<string, unknown>;
   depsForTenant(runtime: RuntimeConfig, tenantId: string): ConversationDeps;
   log(message: string, fields?: Record<string, unknown>): void;
@@ -278,11 +278,14 @@ export function createMultiTenantConversationGate(options: {
     depsForTenant: (tenantId) => {
       let pending = cached.get(tenantId);
       if (pending === undefined) {
-        pending = options
-          .readOverrides(tenantId)
-          .then((overrides) =>
-            options.depsForTenant(runtimeWithOverrides(options.runtimeFile, overrides), tenantId),
-          );
+        pending = options.readOverrides(tenantId).then((overrides) =>
+          options.depsForTenant(
+            runtimeWithStandIns(options.runtimeFile, overrides, tenantId, (message, fields) =>
+              options.log(message, fields),
+            ),
+            tenantId,
+          ),
+        );
         pending.catch(() => {
           cached.delete(tenantId);
         });
@@ -399,6 +402,6 @@ export async function handler(event: {
     );
   }
   // Runtime settings (NIC-1408): read as each invocation starts, so a change applies to the next.
-  const runtime = runtimeWithOverrides(runtimeFile, await readSettingOverrides(parts.db));
+  const runtime = runtimeWithStandIns(runtimeFile, await readSettingOverrides(parts.db));
   return conversationBatch(parts.deps(runtime), event.Records);
 }

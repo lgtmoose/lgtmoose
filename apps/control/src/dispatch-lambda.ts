@@ -16,7 +16,7 @@ import { dispatchBatch, type DispatchDeps, type QueueRecord } from "./dispatch.j
 import { readDispatchEnv } from "./env.js";
 import { log } from "./log.js";
 import { drizzlePriorityQueuePort } from "./priority-queue.js";
-import { RUNTIME_READS, readRuntimeFile, runtimeWithOverrides } from "./runtime-settings.js";
+import { RUNTIME_READS, readRuntimeFile, runtimeWithStandIns } from "./runtime-settings.js";
 
 /**
  * The dispatcher Lambda, fed by the job queue (FIFO, batches with partial failures). It runs in
@@ -106,7 +106,7 @@ export async function handler(event: {
 }): Promise<{ batchItemFailures: { itemIdentifier: string }[] }> {
   const { db, deps: ready } = await dispatchDeps();
   // Runtime settings (NIC-1408): read as each invocation starts, so a change applies to the next.
-  const runtime = runtimeWithOverrides(
+  const runtime = runtimeWithStandIns(
     readRuntimeFile(process.env, RUNTIME_READS.dispatch),
     await readSettingOverrides(db),
   );

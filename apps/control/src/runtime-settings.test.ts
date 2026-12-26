@@ -4,7 +4,7 @@ import {
   runtimeProvidersOf,
   runtimeSettingKeys,
 } from "@lgtmoose/config";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   RUNTIME_READS,
   batchProviders,
@@ -15,6 +15,7 @@ import {
   readRuntimeFileJson,
   reconcileRuntime,
   runtimeWithOverrides,
+  runtimeWithStandIns,
   sectionsOf,
   ticketsWith,
 } from "./runtime-settings.js";
@@ -626,6 +627,72 @@ describe("reconcileRuntime", () => {
         }
       }
       expect(failed).toBeGreaterThan(0);
+    },
+  );
+});
+
+describe("runtimeWithStandIns (NIC-2491)", () => {
+  const SECRET = "not-a-valid-value";
+  const file = (sections: readonly string[]) =>
+    readRuntimeFile(
+      {
+        LGTMOOSE_SHADOW: "false",
+        LGTMOOSE_REVIEW_DEBOUNCE_SECONDS: "5",
+        LGTMOOSE_MAX_EXPLANATIONS: "2",
+      },
+      sections,
+    );
+  function run(sections: readonly string[], overrides: Record<string, unknown>) {
+    const log = vi.fn();
+    const result = () => runtimeWithStandIns(file(sections), overrides, "t1", log);
+    return { log, result };
+  }
+
+  it("is runtimeWithOverrides for valid overrides, and logs nothing", () => {
+    const overrides = {
+      commandHint: true,
+      reviewDebounceSeconds: 900,
+      maxExplanations: 4,
+      // Not read by either, so it can't matter.
+      "budgets.monthlyUsd": SECRET,
+    };
+    for (const sections of [RUNTIME_READS.dispatch, RUNTIME_READS.conversation]) {
+      const { log, result } = run(sections, overrides);
+      expect(result()).toEqual(runtimeWithOverrides(file(sections), overrides));
+      expect(log).not.toHaveBeenCalled();
+    }
+  });
+
+  it("waits the default, not the file's value, for an invalid reviewDebounceSeconds", () => {
+    const { log, result } = run(RUNTIME_READS.dispatch, { reviewDebounceSeconds: SECRET });
+    expect(result().reviewDebounceSeconds).toBe(60);
+    expect(log.mock.calls).toEqual([
+      [expect.any(String), { tenantId: "t1", sections: ["reviewDebounceSeconds"] }],
+    ]);
+  });
+
+  it("gives no hint for an invalid commandHint, and keeps the other overrides", () => {
+    const { log, result } = run(RUNTIME_READS.conversation, {
+      commandHint: SECRET,
+      maxExplanations: 4,
+      shadow: true,
+    });
+    expect(result()).toMatchObject({ commandHint: false, maxExplanations: 4, shadow: true });
+    expect(log.mock.calls).toEqual([
+      [expect.any(String), { tenantId: "t1", sections: ["commandHint"] }],
+    ]);
+  });
+
+  it.each(["shadow", "maxExplanations", "commandAliases", "learnings.repeatThreshold"])(
+    "still fails on an invalid %s, alone or beside an invalid commandHint",
+    (key) => {
+      for (const beside of [{}, { commandHint: SECRET }]) {
+        const overrides = { ...beside, [key]: SECRET };
+        const { log, result } = run(RUNTIME_READS.conversation, overrides);
+        expect(result).toThrow("The runtime settings are invalid");
+        expect(result).toThrow(key.split(".")[0]);
+        expect(log).not.toHaveBeenCalled();
+      }
     },
   );
 });

@@ -2860,6 +2860,55 @@ describe("conversationBatch multi-tenant gating and tenantId propagation (NIC-15
     expect(repliesByTenant.get(TENANT_A)).toHaveLength(0);
     expect(repliesByTenant.get(TENANT_B)).toHaveLength(1);
   });
+
+  it("goes on without a tenant's invalid commandHint, and fails only the tenant with an invalid shadow (NIC-2491)", async () => {
+    const { conversationBatch, createMultiTenantConversationGate } =
+      await import("./conversation-lambda.js");
+    const overrides: Record<string, Record<string, unknown>> = {
+      hintless: { commandHint: "not-valid" },
+      broken: { commandHint: "not-valid", shadow: "not-valid" },
+      fine: { commandHint: true },
+    };
+    const tenants = ["hintless", "broken", "fine"];
+    const hints: Record<string, boolean> = {};
+    const logs: [string, Record<string, unknown> | undefined][] = [];
+    const gate = createMultiTenantConversationGate({
+      resolveTenant: async (id) => ({
+        allowed: true,
+        tenantId: tenants[id - 1] ?? "",
+        status: "active",
+      }),
+      readOverrides: async (tenantId) => overrides[tenantId] ?? {},
+      runtimeFile: {
+        shadow: true,
+        maxExplanations: 5,
+        commandHint: true,
+        commandAliases: [],
+        learnings: {},
+      },
+      depsForTenant: (runtime, tenantId) => {
+        hints[tenantId] = runtime.commandHint;
+        return fakeDeps(from("maintainer", "@lgtmoose help"), {}).deps;
+      },
+      log: (message, fields) => logs.push([message, fields]),
+    });
+
+    const result = await conversationBatch(
+      gate,
+      [1, 1, 2, 3].map((installationId, index) => ({
+        messageId: `m-${index}`,
+        body: JSON.stringify(job({ installationId, deliveryId: `d-${index}` })),
+        attributes: { MessageGroupId: `acme/${index}#1` },
+      })),
+    );
+
+    expect(result.batchItemFailures).toEqual([{ itemIdentifier: "m-2" }]);
+    expect(hints).toEqual({ hintless: false, fine: true });
+    // Once for the tenant's two jobs, and by name.
+    expect(logs.filter(([, fields]) => fields?.sections !== undefined)).toEqual([
+      [expect.any(String), { tenantId: "hintless", sections: ["commandHint"] }],
+    ]);
+  });
 });
 
 describe("findings saved without their review comment ID (NIC-1815)", () => {
