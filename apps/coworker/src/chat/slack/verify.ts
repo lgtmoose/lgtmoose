@@ -16,10 +16,25 @@ export type VerifyResult =
   | { readonly ok: true }
   | { readonly ok: false; readonly reason: "missing-headers" | "stale" | "bad-signature" };
 
-/** The least time between two log lines of `signedBySlack` with one reason: anyone can send it a request. */
+/** The least time between two log lines about refused requests of one kind: anyone can send one. */
 const REFUSAL_LOG_MS = 60_000;
-/** When each reason was last logged, so a stranger's old timestamp can't hide a wrong secret. */
+/** When each kind was last logged, so a stranger's old timestamp can't hide a wrong secret. */
 const refusalLoggedAt = new Map<string, number>();
+
+/**
+ * Logs a refused request, at most once a minute for each `kind`. Callers keep the number of kinds
+ * small, and put nothing from the request in `detail`.
+ */
+export function logRefusal(
+  kind: string,
+  now: Date,
+  line: string,
+  detail: Readonly<Record<string, string | number>>,
+): void {
+  if (Math.abs(now.getTime() - (refusalLoggedAt.get(kind) ?? -Infinity)) < REFUSAL_LOG_MS) return;
+  refusalLoggedAt.set(kind, now.getTime());
+  console.warn(line, detail);
+}
 
 /**
  * Whether Slack signed the request (`verifySlackRequest`). A refused request that carries a
@@ -30,12 +45,10 @@ const refusalLoggedAt = new Map<string, number>();
 export function signedBySlack(request: SignedRequest, signingSecret: string, now: Date): boolean {
   const result = verifySlackRequest(request, signingSecret, now);
   if (result.ok) return true;
-  if (
-    result.reason !== "missing-headers" &&
-    Math.abs(now.getTime() - (refusalLoggedAt.get(result.reason) ?? -Infinity)) >= REFUSAL_LOG_MS
-  ) {
-    refusalLoggedAt.set(result.reason, now.getTime());
-    console.warn("coworker: refused a request with a Slack signature", { reason: result.reason });
+  if (result.reason !== "missing-headers") {
+    logRefusal(result.reason, now, "coworker: refused a request with a Slack signature", {
+      reason: result.reason,
+    });
   }
   return false;
 }
