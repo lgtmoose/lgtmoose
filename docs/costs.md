@@ -106,6 +106,8 @@ Pinning another model replaces the tier's profile on the next deploy. The new pr
 
 ## Spend caps
 
+To stop reviews that are running now, see [Stop reviews now](#stop-reviews-now).
+
 `budgets` in the deploy config sets hard limits on model spend. Every model cap is optional: with none set, nothing is capped, but each run's estimated cost is still recorded. Verify runs' runner compute has a budget of its own ([Runner compute](verify.md#runner-compute)).
 
 ```ts
@@ -207,6 +209,78 @@ A run that would run nothing at all, on a head whose last posted run was already
 After each run settles, the control task logs `spend cap alert` as the deployment's or a repository's monthly spend passes 50%, 80% and 100% of its cap. The reconciler logs it for the runs it settles. On a deployment with tenants, it reads the other tenants' totals once per pass and adds what it settles itself, so when other runs reserve or settle during a pass, its alerts and `BudgetUsed` can be a little out of date: a threshold can be alerted twice or missed, and the next run the post step settles puts the metric right. Caps are always checked against a fresh total. The deployment's spend is all its tenants' together, less what ran on an organization's own key. A repository's cap is the lowest that applies: the deployment's, its own or its organization's cap per repository. These alerts are for whoever runs the deployment, so an organization's own daily and monthly budgets have none. On AWS it also writes the `BudgetUsed` metric (percent of `monthlyUsd`, namespace `LGTMoose`), and with `monthlyUsd` set the Workflow stack alarms at 50, 80 and 100. Those alarms notify the topic in `alarms`, like the others.
 
 The dashboard's Usage page shows this month's spend in your repositories against the caps, and the deployment's total to org owners. On a deployment with tenants, that total is the organization's own spend, against its own monthly cap, not the deployment's.
+
+## Stop reviews now
+
+To stop spending on a provider at once, do these in order. Change the setting first: a review that starts while you stop the others would still use the old one.
+
+### 1. Change the setting
+
+An org owner changes these on the dashboard's [Settings page](dashboard.md#runtime-settings) or with [`lgtmoose settings`](commands.md#runtime-settings-lgtmoose-settings), without a redeploy. Each applies to a review whose prepare step starts after the change, never to one already prepared: step 2 stops those. Note the values you have now, so you can put them back.
+
+**To keep reviews off the shared providers**, on a deployment with providers marked `credentials: "personal"`, set the [access policy](access.md#what-the-gate-decides):
+
+```bash
+pnpm lgtmoose settings set access.whenMissing '"block"'
+pnpm lgtmoose settings set access.whenLimited '"next-personal"'
+pnpm lgtmoose settings set access.bots '"skip"'
+```
+
+Authors with their own credential are still reviewed on it. Other people's pull requests, bots' and forks' aren't reviewed. `access.whenLimited` can also be `"wait"`. Without providers marked personal, or with the deprecated `personalCredentials`, these settings change nothing: use the next one. They also don't cover a [bootstrap from review history](learning.md#starting-with-your-history), which always runs on the shared providers.
+
+**To stop all reviews' model calls**, set the monthly cap to 0:
+
+```bash
+pnpm lgtmoose settings set budgets.monthlyUsd 0
+```
+
+- **It stops reviews on authors' own credentials too.** The cap is checked before a batch gets a credential, so no batch starts, whoever would pay. It also covers replies, `explain` and bootstraps, and nobody can lift it with a command.
+- **New commits still get a result.** It's an incomplete review that says the cap is reached, and it doesn't approve ([What happens at a cap](#what-happens-at-a-cap)).
+- **A review already running finishes its batches.** If its verify step hasn't started, its findings aren't verified.
+- **On a deployment with tenants**, the setting stops only that organization's reviews, including those on its own model key, and its new commits get a comment instead of a review. To stop every organization, set `budgets.monthlyUsd: 0` in the deploy config and deploy.
+
+### 2. Stop the reviews that are running
+
+**On AWS**, each running review is an execution of the review workflow. In the Step Functions console, open the review workflow's state machine (it's in the `Lgtmoose-Workflow` stack), filter its executions by **Running**, and stop each one. Or stop them all, with that state machine's ARN:
+
+```bash
+STATE_MACHINE_ARN="<the review state machine's ARN>"
+aws stepfunctions list-executions --state-machine-arn "$STATE_MACHINE_ARN" \
+  --status-filter RUNNING --query 'executions[].executionArn' --output text |
+  xargs -n 1 aws stepfunctions stop-execution --cause "Stopped by hand" --execution-arn
+```
+
+This also stops a bootstrap that's running. With nothing running, the last command fails on a missing ARN, which is harmless.
+
+LGTMoose doesn't notice a stop made this way, so for each review you stopped:
+
+- **It may still post.** A review whose post step had started finishes it.
+- **Its check stays in progress** on that commit. The next review of the commit adds a newer check.
+- **Its estimated cost stays reserved** against the spend caps until the reconciler settles it, on its first run once the reservation is six hours old. The batches that finished then count at what they cost, and any that left no output at the run's average estimate.
+- **On a deployment with tenants, it holds a review slot** for up to six hours, so new reviews may queue. The review units it reserved from the organization's pool aren't given back after that either.
+
+**Under docker compose**, restart the runner. It ends its reviews, fails their runs and closes their checks, except that a review already being posted may finish. The reservations clear as on AWS:
+
+```bash
+docker compose restart runner
+```
+
+**Some stopped reviews start again by themselves**, on the settings you made in step 1. The reconciler queues these again, for pull requests updated within `reconcileLookbackHours` (24 by default):
+
+- a pull request that still carries its review label, in a repository with `review.trigger: label`. This happens at most once per commit, and not on a bot's pull request;
+- a commit whose review was stopped before LGTMoose recorded it, such as a push still in its wait.
+
+It also queues a run for a reply or an `explain` that still waits for an answer, and a new push starts a review as usual.
+
+### 3. Ask for the reviews again
+
+If you set `budgets.monthlyUsd` to 0, put it back first. `unset` returns to the deploy config's value; if you had set another value before, `set` that one:
+
+```bash
+pnpm lgtmoose settings unset budgets.monthlyUsd
+```
+
+Then comment `@lgtmoose review` on each pull request whose review you stopped. Nothing asks for the rest by itself. A review follows the settings as they are when it starts, so with the access policy above, an author with no credential stored is asked to add one.
 
 ## What you can change
 
