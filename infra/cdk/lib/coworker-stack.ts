@@ -930,7 +930,7 @@ export class CoworkerStack extends Stack {
     // The worker writes the highest percent of the monthly cap a turn's spend passed, when a turn
     // first passes an alert's percent in a month.
     new Alarm(this, "SpendNearCapAlarm", {
-      alarmDescription: `The coworker has spent at least ${String(SPEND_PAGE_PERCENT)}% of this month's spending limit. Once a new question could pass the limit, it is refused until next month, unless an admin raises the limit.`,
+      alarmDescription: `The coworker has spent at least ${String(SPEND_PAGE_PERCENT)}% of this month's spending limit. At or past the limit, it refuses new questions until next month, unless an admin raises the limit.`,
       metric: workerMetric(COWORKER_METRICS.spendAlertPercent).with({ statistic: "Maximum" }),
       threshold: SPEND_PAGE_PERCENT,
       comparisonOperator: ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,

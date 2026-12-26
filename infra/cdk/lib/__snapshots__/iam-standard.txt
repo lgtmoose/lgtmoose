@@ -516,7 +516,7 @@ Lgtmoose-Coworker/SchedulerRoleForTarget90107fDefaultPolicy10E3541C Roles ["⟪R
 Lgtmoose-Coworker/SchedulerRoleForTarget9bfdd7AA01864E trust {"Action":"sts:AssumeRole","Condition":{"StringEquals":{"aws:SourceAccount":"⟪Account⟫","aws:SourceArn":"arn:⟪Partition⟫:scheduler:⟪Region⟫:⟪Account⟫:schedule-group/default"}},"Effect":"Allow","Principal":{"Service":"scheduler.amazonaws.com"}}
 Lgtmoose-Coworker/SchedulerRoleForTarget9bfdd7AA01864E {"Action":"lambda:InvokeFunction","Effect":"Allow","Resource":["⟪GetAtt:RoutineFunctionB381750D.Arn⟫","⟪GetAtt:RoutineFunctionB381750D.Arn⟫:*"]}
 Lgtmoose-Coworker/SchedulerRoleForTarget9bfdd7DefaultPolicyF476EBEA Roles ["⟪Ref:SchedulerRoleForTarget9bfdd7AA01864E⟫"]
-Lgtmoose-Coworker/SpendNearCapAlarmAD635291 AlarmDescription "The coworker has spent at least 90% of this month's spending limit. Once a new question could pass the limit, it is refused until next month, unless an admin raises the limit."
+Lgtmoose-Coworker/SpendNearCapAlarmAD635291 AlarmDescription "The coworker has spent at least 90% of this month's spending limit. At or past the limit, it refuses new questions until next month, unless an admin raises the limit."
 Lgtmoose-Coworker/SpendNearCapAlarmAD635291 ComparisonOperator "GreaterThanOrEqualToThreshold"
 Lgtmoose-Coworker/SpendNearCapAlarmAD635291 Dimensions [{"Name":"Function","Value":"⟪Ref:TurnWorkerBFD12EDF⟫"}]
 Lgtmoose-Coworker/SpendNearCapAlarmAD635291 EvaluationPeriods 1
