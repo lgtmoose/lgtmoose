@@ -37,6 +37,7 @@ import {
 } from "@lgtmoose/pipeline";
 import { z } from "zod";
 import { redactByoError, type ByoProviderKind } from "@lgtmoose/db";
+import { ownOutput, type StoredOutput } from "./batch-output.js";
 import type { ByoBrokerDeps, ByoMaterializedCredential } from "./byo-credentials.js";
 import {
   CommercialPoolBusyError,
@@ -1029,8 +1030,11 @@ async function refreshOnTakeOver(
 export async function releaseLease(
   deps: BrokerDeps,
   event: ReleaseEvent,
-  /** The batch's output, if it wrote one: to tell an auth failure. */
-  output: string | undefined,
+  /**
+   * The batch's output, if there is one: to tell an auth failure, and what a pool key spent. A
+   * stored one counts only when this attempt wrote it (`ownOutput`).
+   */
+  output: string | StoredOutput | undefined,
 ): Promise<void> {
   const { tenantId, providerId, runId, index, lease } = releaseEventSchema.parse(event);
 
@@ -1051,7 +1055,7 @@ export async function releaseLease(
         .delete?.(handoffKey(runId, index, providerId, tenantId))
         .catch(() => undefined);
     }
-    const authReason = authFailureReason(output);
+    const authReason = authFailureReason(ownOutput(output, ours ? held : undefined));
     if (authReason !== undefined && deps.byo !== undefined) {
       const byoRow = await deps.byo.resolveForProvider(tenantId, providerId, credential);
       if (byoRow !== undefined && byoRow.id === lease.byoCredentialId) {
@@ -1150,7 +1154,7 @@ export async function releaseLease(
         );
     }
   }
-  if (authFailed(output)) {
+  if (authFailed(ownOutput(output, ours ? held : undefined))) {
     deps.problem(providerId, 1, "a review run was refused for auth");
   }
   if (ours && current !== undefined) await deps.store.deleteIfMatch(key, current.etag);

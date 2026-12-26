@@ -50,6 +50,7 @@ describe("s3ArtifactStore (NIC-1549)", () => {
         if (command.constructor.name === "GetObjectCommand") {
           return {
             ETag: '"etag-read"',
+            LastModified: new Date("2026-12-26T10:00:00Z"),
             Body: { transformToString: async () => "ok" },
           };
         }
@@ -72,7 +73,11 @@ describe("s3ArtifactStore (NIC-1549)", () => {
       await store.putText("runs/r1/prepared.json", "{}");
       await store.createText(`tenants/${TENANT_A}/runs/r1/claim.json`, '{"id":1}');
       await store.replaceText("runs/r1/claim.json", '{"id":2}', '"etag-1"');
-      await store.getTagged("runs/r1/claim.json");
+      expect(await store.getTagged("runs/r1/claim.json")).toEqual({
+        text: "ok",
+        etag: '"etag-read"',
+        modifiedAt: Date.parse("2026-12-26T10:00:00Z"),
+      });
       await store.getText("runs/r1/output.json");
       await store.putFile("runs/r1/checkout.tar.gz", archivePath, "application/gzip");
       await store.deleteIfMatch("runs/r1/claim.json", '"etag-1"');
