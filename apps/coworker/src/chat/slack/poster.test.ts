@@ -226,6 +226,10 @@ describe("createSlackPoster", () => {
       const { poster, tries, clock } = failing(down(3), 100);
       await poster.update("C1", "5.0", noticeReply("answer"));
       expect([tries(), clock()]).toEqual([4, 7300]);
+      // Slower to fail: the last wait is cut, so the last try starts 8 seconds after the first failure.
+      const slower = failing(down(3), 1500);
+      await slower.poster.update("C1", "5.0", noticeReply("answer"));
+      expect([slower.tries(), slower.clock()]).toEqual([4, 9500]);
 
       const longer = failing(down(9), 100);
       await expect(longer.poster.update("C1", "5.0", noticeReply("a"))).rejects.toThrow("http_503");

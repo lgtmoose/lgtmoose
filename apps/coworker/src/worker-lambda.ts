@@ -53,7 +53,7 @@ export function createWorkerHandler(depsFor: WakeDepsFor) {
  * its first posted outcome for them (NIC-1697), and tell the queue how it ended. It also holds the
  * poster's waits for Slack's rate limit, 15 seconds before the cap starts and 15 after it ends
  * (`RATE_LIMIT_WAIT_MS`, NIC-2061). An update that Slack failed is sent again (NIC-2247), the
- * last time at most 8 seconds after it first failed or, when that took longer, once, which takes one more request, as do a retry's second look for an earlier try's message (NIC-2598) and deleting a message that the answer replaced (NIC-2383),
+ * last time at most 8 seconds after it first failed or, when that took longer, once, which takes one more request, as does deleting a message that the answer replaced (NIC-2383),
  * a spend alert, up to 5 seconds after its first post began (NIC-2400), and the last read of who can
  * see the thread, up to `AUDIENCE_MS` (NIC-2440). Not covered: Slack slow
  * enough on all of these to use it up, so the turn isn't marked finished and runs again.

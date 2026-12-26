@@ -912,11 +912,12 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
   });
 
   it.each([
-    ["at once", false],
-    ["after the answer, when the first look for it fails", true],
+    ["", undefined],
+    [" after a rate limit", "ratelimited"],
+    [" after a failed look", "http_503"],
   ])(
-    "answers after Slack failed both the answer and its failure notice, and deletes the old message %s (NIC-2598)",
-    async (_when, blind) => {
+    "answers after Slack failed both the answer and its failure notice, and deletes the old message%s (NIC-2598)",
+    async (_when, code) => {
       await pool.query("truncate coworker_turn_jobs, coworker_turn_job_keys");
       const asked: TurnJob = { ...job, threadId: "720.1", messageId: "720.1" };
       await createTurnQueue(pool, settings.queue).enqueue(asked, "Ev-untold");
@@ -925,9 +926,9 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
       let down = true;
       let looks = 0;
       const call = (async (method: string, args: Record<string, unknown>) => {
-        if (!down && blind && args.oldest !== undefined && args.limit === 200) {
+        if (!down && code !== undefined && args.oldest !== undefined && args.limit === 200) {
           looks += 1;
-          if (looks === 1) throw new SlackApiError(method, "ratelimited", 1);
+          if (looks === 1) throw new SlackApiError(method, code, 1);
         }
         if (down && method === "chat.update") throw new SlackApiError(method, "http_503");
         return slack.call(method, args);
@@ -953,7 +954,7 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
       const inThread = slack.calls.filter(({ args }) => args.channel === "D1");
       const deleted = inThread.filter(({ method }) => method === "chat.delete");
       expect(deleted.map(({ args }) => args.ts)).toEqual(["999.9"]);
-      expect(looks).toBe(blind ? 2 : 0);
+      expect(looks).toBe(code === undefined ? 0 : 2);
       expect(JSON.stringify(inThread.findLast(({ method }) => method === "chat.update"))).toContain(
         "Hello Ana",
       );

@@ -56,7 +56,7 @@ export type DriveOutcome = "finished" | "retry" | "lost";
  * A turn that returns is finished whatever its result (a failure already replaced the working
  * message with a notice, so running it again would answer twice), except `gave-up` and `untold`, below. A turn
  * that throws failed before its working message was posted (`runChatTurn` throws only from the
- * asker check, a notice it posts in place of the turn, or its first post), so it is retried. A
+ * asker check, a notice it posts in place of the turn, or its first post or the look before it), so it is retried. A
  * turn that returns `gave-up` is retried too: it posted no answer, only a notice that it stopped.
  * So is one that failed and couldn't say so (`untold`, NIC-2598): the next run ends the message it
  * left, or, after the last attempt, the queue's next look does. One that already says the answer went by

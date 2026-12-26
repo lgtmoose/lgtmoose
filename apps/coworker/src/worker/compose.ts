@@ -568,15 +568,14 @@ export function composeWorker(
   };
   const findLeftover = createLeftoverFinder(call, settings.slack.botUserId);
   /** The working messages crashed workers left for a question; none when they can't be read. */
-  const lookForLeftover = async (job: TurnJob): Promise<readonly string[] | undefined> => {
+  const leftover: Leftover = async (job) => {
     try {
       return await findLeftover(job);
     } catch (error) {
       console.warn("coworker: couldn't look for a crashed turn's message", errorText(error));
-      return undefined;
+      return [];
     }
   };
-  const leftover: Leftover = async (job) => (await lookForLeftover(job)) ?? [];
   const metrics = overrides.metrics;
   /**
    * The jobs of this worker's starts that failed. Each counts once the queue has the turn as done:
@@ -625,17 +624,11 @@ export function composeWorker(
     },
     run: async (job, interrupt, retry) => {
       const startedAt = now();
-      /** The look for what an earlier try left failed. */
-      let unlooked = false;
       const result = await runChatTurn(
         job,
         {
           ...turnDeps,
-          leftover: async (left) => {
-            const found = await lookForLeftover(left);
-            unlooked = found === undefined;
-            return found ?? [];
-          },
+          leftover: findLeftover,
           ...(retry ? { thread: threadReader(true), retry } : {}),
         },
         interrupt,
@@ -669,15 +662,6 @@ export function composeWorker(
               error instanceof Error ? error.message : String(error),
             );
           });
-      }
-      // Looked for again (NIC-2598), unless this try's own message may still have its stop button, or
-      // another worker may have the turn, whose message would be found.
-      if (unlooked && result.kind !== "failed" && result.kind !== "gave-up") {
-        for (const left of await leftover(job)) {
-          await poster.remove(job.channelId, left, "once").catch((error: unknown) => {
-            console.warn("coworker: couldn't end a crashed worker's message", errorText(error));
-          });
-        }
       }
       return result;
     },

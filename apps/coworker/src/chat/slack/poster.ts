@@ -21,7 +21,7 @@ export const RATE_LIMIT_RESET_MS = 60_000;
 const DEFAULT_RETRY_SECONDS = 1;
 /** The waits before an update that failed is sent again, for each message. */
 export const UPDATE_RETRY_MS = [1000, 2000, 4000];
-/** Only the first of those tries may start later than this after the message's first failure. */
+/** Only the first of those tries may start later than this after the message's first failure: a later wait is cut to fit. */
 const UPDATE_TRY_MS = 8000;
 
 export interface SlackPosterOptions {
@@ -48,7 +48,7 @@ export interface SlackPosterOptions {
  *
  * A deletion, or an update other than a draft, that times out, or that the network or Slack itself fails, is sent
  * again after each of `UPDATE_RETRY_MS`, counted over all requests for that message (NIC-2247, NIC-2598): it has
- * the same effect when sent twice. When the requests are slow to fail, it is sent again only once (`UPDATE_TRY_MS`).
+ * the same effect when sent twice. When each takes 8 seconds or more to fail, it is sent again only once (`UPDATE_TRY_MS`).
  * A new message isn't sent again: Slack may have posted it, so it could show twice.
  *
  * Messages go as built: each already carries its blocks, and the reply turns link previews off.
@@ -90,11 +90,11 @@ export function createSlackPoster(call: SlackCall, options: SlackPosterOptions =
           if (!repeatable || !isOutage(error)) throw error;
           const failure = failed.get(message) ?? { since: now(), tries: 0 };
           failed.set(message, failure);
-          const retryIn = UPDATE_RETRY_MS[failure.tries];
-          const late = failure.tries > 0 && now() + (retryIn ?? 0) - failure.since > UPDATE_TRY_MS;
-          if (retryIn === undefined || late) throw error;
+          const wait = UPDATE_RETRY_MS[failure.tries];
+          const left = failure.since + UPDATE_TRY_MS - now();
+          if (wait === undefined || (failure.tries > 0 && left <= 0)) throw error;
           failure.tries += 1;
-          await sleep(retryIn);
+          await sleep(failure.tries > 1 ? Math.min(wait, left) : wait);
           continue;
         }
         if (method === "chat.update") holdDrafts(wait);
