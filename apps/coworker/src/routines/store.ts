@@ -84,8 +84,11 @@ export interface RoutineStore {
    * stays).
    */
   pause(id: number, reason: string): Promise<boolean>;
-  /** Records that routine `id`'s creator was told it reached its cap: its new `cappedPeriod`. */
-  toldCapped(id: number, reached: string): Promise<void>;
+  /**
+   * Records that routine `id`'s creator was told it reached its cap: its new `cappedPeriod`. With
+   * undefined, forgets it.
+   */
+  toldCapped(id: number, reached: string | undefined): Promise<void>;
   /**
    * Pauses every routine this account created, in any workspace, with `reason`, as `pause` does.
    * Returns how many it paused: one paused already keeps its first reason and isn't counted.
@@ -279,7 +282,7 @@ export function createRoutineStore(pool: pg.Pool): RoutineStore {
     async toldCapped(id, reached) {
       await pool.query("update coworker_routines set capped_period = $2 where id = $1", [
         id,
-        reached,
+        reached ?? null,
       ]);
     },
     async pauseCreatedBy(platform, createdBy, reason) {

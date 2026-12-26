@@ -73,7 +73,7 @@ function deps(
         return true;
       },
       toldCapped: async (id, period) => {
-        log.push(`told ${String(id)} ${period}`);
+        log.push(`told ${String(id)} ${period ?? "nothing"}`);
       },
       assignRequest: async (requestId, messageId) => {
         log.push(`assign ${String(requestId)} ${messageId}`);
@@ -153,6 +153,18 @@ describe("the routine scheduler (NIC-1961)", () => {
     const failed = deps([due(7)], { spentUsd, failPost: true });
     expect(await startDueRoutines(failed.deps)).toMatchObject({ skipped: 0, failed: 1 });
     expect(failed.log.some((line) => line.startsWith("told"))).toBe(false);
+  });
+
+  it("forgets that it told the creator once the routine runs again, so a lowered cap tells them again (NIC-2532)", async () => {
+    const raised = deps([due(7, { cappedPeriod: "2027-01@2.5" })], { spentUsd: { 7: 3 } });
+    expect(await startDueRoutines(raised.deps)).toMatchObject({ started: 1 });
+    expect(raised.log.filter((line) => /^(post|told)/.test(line))).toEqual([
+      "told 7 nothing",
+      `post C-on ${routineHeaderText(due(7))}`,
+    ]);
+    const never = deps([due(7)]);
+    await startDueRoutines(never.deps);
+    expect(never.log.some((line) => line.startsWith("told"))).toBe(false);
   });
 
   it("posts and queues nothing while the coworker's own cap would refuse the run (NIC-2138)", async () => {

@@ -106,7 +106,8 @@ export function nextRunOf(routine: Routine, now: Date): Date | undefined {
  * - While the kill switch is on, or the routine's channel is off or paused (a DM, `D…`, or a group
  *   DM is always on), it skips the run and logs it.
  * - Once the routine's finished runs this month have cost its cap (`routineCapUsd`, NIC-1978), it
- *   skips the run, and the first time in a month tells its creator in the channel.
+ *   skips the run, and the first time in a month, or since it last ran, tells its creator in the
+ *   channel.
  * - While the coworker's own monthly cap would refuse the run's turn (NIC-2138), it skips the run
  *   and logs it.
  * - Otherwise it posts the routine's header in its channel, and queues a `routine` job that
@@ -229,6 +230,8 @@ async function startOne(
     return "capped";
   }
   if (await deps.monthSpent()) return "month-spent";
+  // It runs again, so its creator is told again if a lowered cap stops it (NIC-2532).
+  if (routine.cappedPeriod !== undefined) await deps.store.toldCapped(routine.id, undefined);
   const header = await postHeader(deps, routine.channelId, routineHeaderText(routine));
   // Before the job is queued, so the run finds the request's body (NIC-1980).
   if (routine.requestId !== undefined) {

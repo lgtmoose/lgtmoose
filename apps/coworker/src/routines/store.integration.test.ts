@@ -141,6 +141,8 @@ describe.skipIf(adminUrl === undefined)("the routine store on Postgres (NIC-1943
     expect((await store.get("slack", workspaceId, added.id))?.cappedPeriod).toBeUndefined();
     await store.toldCapped(added.id, "2027-01");
     expect((await store.get("slack", workspaceId, added.id))?.cappedPeriod).toBe("2027-01");
+    await store.toldCapped(added.id, undefined);
+    expect((await store.get("slack", workspaceId, added.id))?.cappedPeriod).toBeUndefined();
   });
 
   it("pauses every routine a deactivated account created, and no one else's (NIC-1969)", async () => {
