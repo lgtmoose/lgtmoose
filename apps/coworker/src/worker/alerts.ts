@@ -24,7 +24,7 @@ const MAX_ALERT_WAIT_MS = 5000;
 export function spendAlertText(percent: number, capUsd: number): string {
   return (
     `The coworker has used at least ${percent}% of this month's $${formatUsd(capUsd)} spending limit. ` +
-    "At or past the limit, it refuses new questions until next month, unless an admin raises the limit."
+    "At or past the limit, it refuses new questions until next month (UTC), unless an admin raises the limit."
   );
 }
 

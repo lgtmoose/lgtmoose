@@ -23,6 +23,7 @@ describe("spendAlertText", () => {
     expect(spendAlertText(90, 12.5)).toContain(
       "at least 90% of this month's $12.50 spending limit",
     );
+    expect(spendAlertText(90, 12.5)).toContain("until next month (UTC)");
   });
 });
 
