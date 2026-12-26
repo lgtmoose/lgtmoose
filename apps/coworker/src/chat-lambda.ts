@@ -824,14 +824,12 @@ async function connectSettings(
   const grants = createGrantStore(pool, grantKey, settings.customSources);
   const clients = createSourceClientStore(pool, grantKey);
   const people = createPersonStore(pool);
-  const users = createSlackUsers(
-    createSlackCall({
-      token: settings.botToken,
-      timeoutMs: CONNECT_SLACK_TIMEOUT_MS,
-      ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),
-    }),
-    { maxAgeMs: 60_000 },
-  );
+  const call = createSlackCall({
+    token: settings.botToken,
+    timeoutMs: CONNECT_SLACK_TIMEOUT_MS,
+    ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),
+  });
+  const users = createSlackUsers(call, { maxAgeMs: 60_000 });
   const person = (userId: string) =>
     connectingPerson(users, (email) => people.personByEmail(email), settings.botUserId, userId);
   // Asks the source to revoke a deleted grant. Best effort: the grant is already gone, so a source
@@ -851,6 +849,15 @@ async function connectSettings(
       return false;
     }
   };
+  // A deactivated Slack account (NIC-1919): every sign-in it connected is deleted first, then
+  // each that opens is revoked at its source, all at once, so the event is still acknowledged
+  // within Slack's three seconds (`REVOKE_TIMEOUT_MS`). A revoke that fails or times out is only
+  // logged: the sign-in is already gone, and Slack's retry finds nothing left to revoke.
+  const deactivated = async (userId: string) => {
+    const taken = await grants.takeSlackUser(userId);
+    const results = await Promise.all(taken.map(({ source, grant }) => revoked(source, grant)));
+    return { deleted: taken.length, revoked: results.filter(Boolean).length };
+  };
   return {
     connect: {
       client,
@@ -865,6 +872,22 @@ async function connectSettings(
       corrected: (source, serverUrl) => withPublishedResource(source, serverUrl, deps.fetch),
       finish: (source, code, verifier, redirectUri, now) =>
         finishSignIn(source, code, verifier, redirectUri, now, deps.fetch),
+      // Reads Slack anew: `users` may hold the answer from before the deactivation.
+      async endIfDeactivated(userId) {
+        try {
+          const user = await createSlackUsers(call, { maxAgeMs: 0 }).get(userId);
+          if (user?.deleted !== true) return false;
+        } catch (error) {
+          console.warn(
+            "coworker: couldn't ask Slack whether an account that connected a source is active",
+            errorText(error),
+          );
+          return false;
+        }
+        const ended = await deactivated(userId);
+        console.log("coworker: ended a sign-in finished by a deactivated Slack account", ended);
+        return true;
+      },
     },
     connections: (origin) => ({
       sources: [...settings.customSources.keys()],
@@ -906,15 +929,7 @@ async function connectSettings(
       }
       return { kind: "listed", sources, withoutTools: [...settings.withoutTools] };
     },
-    // A deactivated Slack account (NIC-1919): every sign-in it connected is deleted first, then
-    // each that opens is revoked at its source, all at once, so the event is still acknowledged
-    // within Slack's three seconds (`REVOKE_TIMEOUT_MS`). A revoke that fails or times out is only
-    // logged: the sign-in is already gone, and Slack's retry finds nothing left to revoke.
-    async deactivated(userId) {
-      const taken = await grants.takeSlackUser(userId);
-      const results = await Promise.all(taken.map(({ source, grant }) => revoked(source, grant)));
-      return { deleted: taken.length, revoked: results.filter(Boolean).length };
-    },
+    deactivated,
   };
 }
 
