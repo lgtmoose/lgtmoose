@@ -11,6 +11,8 @@ import { runExecution, type LocalWorkflowDeps } from "./workflow.js";
 
 /** The error a run left by a stopped runner is failed with. */
 export const RUNNER_RESTARTED = "Lgtmoose.RunnerRestarted";
+/** The error a run whose workflow threw in this runner is failed with (NIC-2495). */
+export const RUNNER_CRASHED = "Lgtmoose.RunnerCrashed";
 
 /**
  * The docker compose runner (NIC-843): one process that does what the dispatcher Lambda and the
@@ -160,16 +162,15 @@ export function createRunner(deps: RunnerDeps) {
         { ...deps.workflow, executions: deps.executions, owner: deps.owner },
         execution,
       )
-        .catch((error: unknown) => {
-          // runExecution doesn't throw; if it ever does, the execution mustn't stay RUNNING.
+        .catch(async (error: unknown) => {
+          // A status it couldn't read between batches, say (NIC-2495). Other batches of it may
+          // still run or be about to start: `end` allows for them.
           deps.log("execution crashed", {
             executionArn: execution.arn,
             error: error instanceof Error ? error.message : String(error),
           });
-          return deps.executions.finish(execution.arn, "FAILED", "the runner crashed");
+          await end(execution.arn, RUNNER_CRASHED, "the runner crashed");
         })
-        // Still RUNNING, then: `recover` ends it.
-        .catch((error: unknown) => notEnded(execution.arn, error))
         .finally(() => running.delete(execution.arn));
       running.set(execution.arn, work);
     }
@@ -181,13 +182,45 @@ export function createRunner(deps: RunnerDeps) {
     deps.log("execution not ended", { executionArn, error: text });
   }
 
+  /**
+   * Fails an execution's run, ends the execution, then records which batches it never started.
+   * The record comes last because batches may still be starting, here or in a runner that's only
+   * slow: each writes its URLs before it reads that the execution still runs (`runContainer`), so
+   * the record leaves it out. A run that has ended keeps its status, and an execution that was
+   * stopped stays so. Never throws. Returns false when it couldn't: the execution is still
+   * RUNNING, then, for `recover` to end. When `anyway`, it's ended even if its run can't be failed,
+   * and with no record its batches count at the estimate.
+   */
+  async function end(
+    executionArn: string,
+    error: string,
+    cause: string,
+    anyway = false,
+  ): Promise<boolean> {
+    let runId: string | undefined;
+    try {
+      runId = await fail(deps.workflow.control, executionArn, error);
+    } catch (failError) {
+      deps.log("execution's run not failed", {
+        executionArn,
+        error: failError instanceof Error ? failError.message : String(failError),
+      });
+      if (!anyway) return false;
+    }
+    try {
+      await deps.executions.finish(executionArn, "FAILED", cause);
+    } catch (finishError) {
+      notEnded(executionArn, finishError);
+      return false;
+    }
+    if (runId !== undefined) await recordNeverStarted(deps.workflow.control, runId);
+    return true;
+  }
+
   return {
     /**
      * Fails the executions runners that have stopped left running (stale heartbeats), and records
-     * which batches they never started (NIC-2486). A stale runner may only be slow, so that comes
-     * after the execution has ended: a batch it starts wrote its URLs before it read that the
-     * execution still ran (`runContainer`), so the record leaves it out. One that ends in between,
-     * with no record, counts at the estimate.
+     * which batches they never started (NIC-2486), as `end` does.
      *
      * Also ends those this runner owns and doesn't run (NIC-2492): one an earlier pass couldn't
      * end, say, or one it claimed without getting the answer. One it's claiming is in `running`
@@ -204,22 +237,7 @@ export function createRunner(deps: RunnerDeps) {
       }
       orphans.push(...(await deps.executions.takeOrphans(deps.owner, deps.staleMs)));
       for (const orphan of orphans) {
-        let runId: string | undefined;
-        try {
-          runId = await fail(deps.workflow.control, orphan.arn, RUNNER_RESTARTED);
-        } catch (error) {
-          deps.log("orphan's run not failed", {
-            executionArn: orphan.arn,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
-        try {
-          await deps.executions.finish(orphan.arn, "FAILED", "the runner restarted");
-        } catch (error) {
-          notEnded(orphan.arn, error);
-          continue;
-        }
-        if (runId !== undefined) await recordNeverStarted(deps.workflow.control, runId);
+        if (!(await end(orphan.arn, RUNNER_RESTARTED, "the runner restarted", true))) continue;
         deps.log("orphaned execution failed", {
           executionArn: orphan.arn,
           owner: orphan.previousOwner,
