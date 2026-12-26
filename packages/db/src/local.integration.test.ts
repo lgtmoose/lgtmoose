@@ -308,25 +308,28 @@ describe.skipIf(adminUrl === undefined)("local stand-ins on Postgres", () => {
 
     it("waits twice as long each time while it keeps failing, then runs once a day", async () => {
       const t = daily();
-      const at: number[] = [];
-      for (let minute = 0; minute <= 4 * 24 * 60; minute += 5) {
-        const due = minute % (24 * 60) === 0 ? await t.timer() : false;
-        if (due || (await t.look())) at.push(minute);
-        await t.pass(5 * MINUTE);
+      await t.timer();
+      let failedFor = 0;
+      let retries = 0;
+      for (;;) {
+        const wait = Math.max(5 * MINUTE, failedFor);
+        if (failedFor + wait >= DAY) break;
+        await t.pass(wait - MINUTE);
+        expect([wait, await t.look()]).toEqual([wait, false]);
+        // A second's room, for the time the test itself takes.
+        await t.pass(MINUTE + 1_000);
+        expect([wait, await t.look()]).toEqual([wait, true]);
+        failedFor += wait + 1_000;
+        retries += 1;
       }
-      // Each wait is at least as long as the job had been failing for, and five minutes.
-      const first = at.filter((minute) => minute < 24 * 60);
-      expect(first.length).toBeGreaterThan(5);
-      expect(first.length).toBeLessThanOrEqual(10);
-      for (const [n, minute] of first.slice(1).entries()) {
-        const before = first[n] ?? 0;
-        expect(minute - before).toBeGreaterThanOrEqual(Math.max(5, before));
-        expect(minute - before).toBeLessThanOrEqual(Math.max(5, before) + 10);
+      expect(retries).toBe(9);
+      // It has failed for over 21 hours. From a day on, it has its own turns only.
+      for (let day = 0; day < 2; day += 1) {
+        await t.pass(DAY + 3 * MINUTE);
+        expect(await t.look()).toBe(false);
+        await t.pass(2 * MINUTE);
+        expect(await t.look()).toBe(true);
       }
-      const later = at.slice(first.length - 1);
-      expect(later.length).toBeGreaterThan(2);
-      for (const [n, minute] of later.slice(1).entries())
-        expect(minute - (later[n] ?? 0)).toBeGreaterThanOrEqual(24 * 60);
     });
 
     it("runs again after its runner was killed in the middle", async () => {
