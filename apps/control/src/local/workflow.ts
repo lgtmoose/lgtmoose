@@ -145,7 +145,7 @@ export async function runExecution(
   const { arn } = execution;
   let { control, settings } = deps;
   const attempts = deps.attempts ?? 3;
-  const running = async () => (await deps.executions.status(arn)) === "RUNNING";
+  const readRunning = async () => (await deps.executions.status(arn)) === "RUNNING";
   const failRun = async (error: string, cause: string) => {
     try {
       await fail(control, arn, error);
@@ -187,6 +187,11 @@ export async function runExecution(
       }
     }
   };
+  /**
+   * Whether the execution still runs. One short database error mustn't end the review (NIC-2497);
+   * a read that fails every time throws, so it never counts as running.
+   */
+  const running = () => retried("execution status check", readRunning);
 
   // A bootstrap (NIC-1080): its own prepare and post steps, no debounce.
   if (isBootstrapInput(execution.input)) {
@@ -321,7 +326,8 @@ export async function runExecution(
       livePosts.add(task);
       try {
         return await post(control, prepared.runId, {
-          running,
+          // Post is retried as a whole, so its read isn't tried again on its own.
+          running: readRunning,
           // Which try this is, of how many, as on AWS: the last one never fails the run over a
           // note on a thread once its review is out.
           attempt: { id, taskArn: task, number: attempt, of: attempts },
