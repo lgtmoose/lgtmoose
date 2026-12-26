@@ -175,6 +175,7 @@ describe("holding a write at the gateway (NIC-1890)", () => {
     ["allows others it hasn't evaluated", { ...schema, unevaluatedProperties: true }],
     ["names it only as required", { ...schema, required: ["isDraft"] }],
     ["names none", { type: "object" }],
+    ["lists no names", { type: "object", properties: {} }],
     [
       "names it in a part",
       { ...schema, anyOf: [{ properties: { isDraft: { type: "boolean" } } }, { required: ["x"] }] },

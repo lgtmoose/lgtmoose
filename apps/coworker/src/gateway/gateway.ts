@@ -666,7 +666,9 @@ function namesTaken(schema: Readonly<Record<string, unknown>>): ReadonlySet<stri
   const needed = Array.isArray(required)
     ? required.filter((name): name is string => typeof name === "string")
     : [];
-  return new Set([...Object.keys(properties), ...needed]);
+  const names = new Set([...Object.keys(properties), ...needed]);
+  // The MCP SDK lists empty `properties` for an input it can't describe, such as a union.
+  return names.size === 0 ? undefined : names;
 }
 
 /** Every property name declared anywhere in the schema. */
