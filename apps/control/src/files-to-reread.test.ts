@@ -1247,7 +1247,10 @@ describe("input that contradicts itself", () => {
 
   it("takes an empty file that was added or deleted, and a file that only moved", () => {
     const same = moved("src/b.ts", "b();\n", "b();\n");
-    for (const one of [{ ...moved("src/b.ts", undefined, ""), added: [] }, { ...same, oldPath: "src/a.ts" }]) {
+    for (const one of [
+      { ...moved("src/b.ts", undefined, ""), added: [] },
+      { ...same, oldPath: "src/a.ts" },
+    ]) {
       expect(paths(afterFix(one, {}))).toEqual([]);
     }
   });
