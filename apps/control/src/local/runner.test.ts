@@ -14,6 +14,7 @@ import {
   postgresExecutions,
   postgresRunners,
   postgresSpend,
+  pullRequests,
   reviewRuns,
   spendLedger,
 } from "@lgtmoose/db";
@@ -29,6 +30,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { drizzleFindingStore, drizzleRunStore, tarArchive } from "../aws.js";
 import { drizzleDispatchStore } from "../dispatch-aws.js";
 import type { ControlDeps } from "../ports.js";
+import { drizzleReconcileStore } from "../reconcile-aws.js";
+import { reconcile, type InstallationGitHub } from "../reconcile.js";
 import { settleStaleSpend } from "../spend.js";
 import {
   DEAD_QUEUE,
@@ -37,6 +40,7 @@ import {
   RUNNER_RESTARTED,
   createRunner,
 } from "./runner.js";
+import { queueSender } from "./services.js";
 import type { BatchRunner } from "./workflow.js";
 
 const exec = promisify(execFile);
@@ -1087,6 +1091,63 @@ describe("a runner told to stop (NIC-2521)", () => {
     expect((await ended(t)).execution).toBe("FAILED");
   }, 60_000);
 
+  /** Which stage a batch is of. */
+  const stageOf = async ({ runId, index }: { runId: string; index: number }) => {
+    const manifest = JSON.parse((await store.getText(runKeys(runId).prepared)) ?? "{}") as {
+      verification?: { runs?: { index: number }[] };
+    };
+    const verifies = manifest.verification?.runs?.some((run) => run.index === index) === true;
+    return verifies ? "verifier" : "review";
+  };
+
+  it("posts nothing when it stops while the verifier runs", async () => {
+    const stop = new AbortController();
+    const ran: string[] = [];
+    const t = setup({
+      stopping: stop.signal,
+      runBatch: async (batch) => {
+        ran.push(await stageOf(batch));
+        if (ran.at(-1) === "verifier") stop.abort();
+        else await reviewer(batch);
+      },
+    });
+    await t.deliver(t.job());
+    await t.runner.tick();
+    await t.runner.idle();
+    expect(ran).toContain("verifier");
+    expect(await ended(t)).toMatchObject({ execution: "FAILED", error: RUNNER_RESTARTED });
+    expect(await posted(t, "review")).toBe(0);
+  }, 60_000);
+
+  it.each(["review", "verifier"])(
+    "closes the check of one a newer push had stopped, and runs no more, during a %s batch",
+    async (stage) => {
+      const stop = new AbortController();
+      const after: string[] = [];
+      const t: ReturnType<typeof setup> = setup({
+        stopping: stop.signal,
+        maxConcurrency: 1,
+        runBatch: async (batch) => {
+          const now = await stageOf(batch);
+          if (stop.signal.aborted) after.push(now);
+          await reviewer(batch);
+          if (now !== stage) return;
+          await drizzleDispatchStore(db).supersedeRun(batch.executionArn);
+          await t.executions.stop(batch.executionArn, "a newer push");
+          stop.abort();
+        },
+      });
+      await t.deliver(t.job());
+      await t.runner.tick();
+      await t.runner.idle();
+      expect(stop.signal.aborted).toBe(true);
+      expect(after).toEqual([]);
+      expect(await ended(t)).toEqual({ execution: "ABORTED", run: "superseded", error: null });
+      expect([await posted(t, "review"), await posted(t, "check-run-close")]).toEqual([0, 1]);
+    },
+    60_000,
+  );
+
   it("lets a post that has begun finish, once", async () => {
     const stop = new AbortController();
     const t = setup({ stopping: stop.signal });
@@ -1103,6 +1164,104 @@ describe("a runner told to stop (NIC-2521)", () => {
     expect(await ended(t)).toMatchObject({ execution: "SUCCEEDED", run: "succeeded" });
     expect(await posted(t, "review")).toBe(1);
   }, 60_000);
+});
+
+describe("the reconciler after a stop (NIC-2521)", () => {
+  /** Stops a runner in `during`, then reconciles; whether that queued a review, and its end. */
+  async function stopThenReconcile(options: { known: boolean; during: "debounce" | "batch" }) {
+    const stop = new AbortController();
+    let stopNow = false;
+    const halt = () => {
+      if (stopNow) stop.abort();
+    };
+    const t = setup({
+      stopping: stop.signal,
+      pushDebounceSeconds: async () => (stopNow && options.during === "debounce" ? 900 : 0),
+      sleep: async () => halt(),
+      runBatch: async (batch) => {
+        halt();
+        if (!stop.signal.aborted) await reviewer(batch);
+      },
+    });
+    if (options.known) {
+      await t.deliver(t.job());
+      await t.drain();
+      headSha = await commit({ "src/total.ts": `${TOTAL}// newer\n` }, "newer");
+    }
+    stopNow = true;
+    const arn = t.executions.arnOf(executionNameFor(t.prNumber));
+    await t.deliver(t.job({ kind: "pr_updated" }));
+    await t.runner.tick();
+    await t.runner.idle();
+    expect(await t.executions.status(arn)).toBe("FAILED");
+
+    const github = {
+      repositories: async () => ["acme/shop"],
+      openPulls: async () => [
+        {
+          number: t.prNumber,
+          headSha,
+          baseSha,
+          baseRef: "main",
+          author: "dev",
+          authorIsBot: false,
+          draft: false,
+          labels: [],
+          updatedAt: new Date().toISOString(),
+        },
+      ],
+      pullOpen: async () => true,
+      statusLabels: async () => [],
+      newestHumanComment: async () => undefined,
+      syncLabel: async () => ({ ok: true }),
+    } as unknown as InstallationGitHub;
+    const { missedHeads } = await reconcile({
+      github: {
+        installations: async () => [{ id: 1, account: "acme" }],
+        forInstallation: async () => github,
+      },
+      store: drizzleReconcileStore(db),
+      queue: { send: (job, to) => queueSender(t.jobs).sendWith(job as ReviewJob, to) },
+      allowedOrgs: ["acme"],
+      shadow: true,
+      lookbackMs: 86_400_000,
+      log: () => undefined,
+    });
+    // The next start, on the same queue.
+    const next = setup();
+    await next.drain();
+    const runs = await db
+      .select({ status: reviewRuns.status, headSha: reviewRuns.headSha })
+      .from(reviewRuns)
+      .innerJoin(pullRequests, eq(pullRequests.id, reviewRuns.pullRequestId))
+      .where(eq(pullRequests.number, t.prNumber));
+    return {
+      missedHeads,
+      runs: runs.filter((run) => run.headSha === headSha).map((r) => r.status),
+    };
+  }
+
+  it.each([false, true])(
+    "queues a review stopped in its wait, before it had a run (a known pull request: %s)",
+    async (known) => {
+      expect(await stopThenReconcile({ known, during: "debounce" })).toEqual({
+        missedHeads: 1,
+        runs: ["succeeded"],
+      });
+    },
+    60_000,
+  );
+
+  it.each([false, true])(
+    "queues none for one whose batches had started (a known pull request: %s)",
+    async (known) => {
+      expect(await stopThenReconcile({ known, during: "batch" })).toEqual({
+        missedHeads: 0,
+        runs: ["failed"],
+      });
+    },
+    60_000,
+  );
 });
 
 describe("a status read that fails (NIC-2497)", () => {

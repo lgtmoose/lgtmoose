@@ -112,7 +112,7 @@ Change `profile` in `lgtmoose.config.ts` and run `pnpm lgtmoose deploy`. Both pr
 
 What to expect:
 
-- **A short database outage.** RDS applies the class change during the deploy, not in the next maintenance window. The database restarts, which takes a few minutes; adding the Multi-AZ standby doesn't stop it. Reviews that hit the restart fail, and run again on the next push or an `@lgtmoose review` comment. Switch outside busy hours.
+- **A short database outage.** RDS applies the class change during the deploy, not in the next maintenance window. The database restarts, which takes a few minutes; adding the Multi-AZ standby doesn't stop it. Reviews that hit the restart fail, and run again on the next push or an `@lgtmoose review` comment. The reconciler queues only those that failed before their run was recorded. Switch outside busy hours.
 - **NAT and endpoints are replaced, not modified.** They hold no data. Outbound traffic from the app subnets and the sandbox pauses briefly while the new ones come up.
 - **Nothing is replaced that holds data.** The database, its subnet group, its parameter group and the artifact bucket keep their CloudFormation logical IDs, and none of the properties that would make CloudFormation replace the database (engine, database name, encryption, master user, subnet group) differ between the profiles. `infra/cdk/lib/data-stack.test.ts` checks this. The database is also snapshotted if CloudFormation ever deletes or replaces it, and deletion protection stays on.
 

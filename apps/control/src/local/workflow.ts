@@ -102,7 +102,8 @@ export interface LocalWorkflowDeps {
   attempts?: number;
   /**
    * Aborted once this runner is stopping: an execution goes no further than the step it's in, and
-   * is left RUNNING for the runner to end. A post that has begun may finish.
+   * is left RUNNING for the runner to end. A post that has begun may finish, and one stopped
+   * already (a newer push) still gets its post, which closes its check run.
    */
   stopping?: AbortSignal;
   sleep(ms: number): Promise<void>;
@@ -190,6 +191,12 @@ export async function runExecution(
    */
   const running = () => retried("execution status check", readRunning);
 
+  /**
+   * Once a stage's batches are over: whether this runner is stopping and has the execution to end.
+   * A status it can't read is taken for RUNNING, which `recover` ends if the runner doesn't.
+   */
+  const leaves = async () => stopping() && (await readRunning().catch(() => true));
+
   // A bootstrap (NIC-1080): its own prepare and post steps, no debounce.
   if (isBootstrapInput(execution.input)) {
     let prepared;
@@ -217,7 +224,7 @@ export async function runExecution(
         });
       }
     });
-    if (stopping()) return;
+    if (await leaves()) return;
     try {
       await retried("post", () => postBootstrap(control, prepared.runId));
     } catch (error) {
@@ -279,7 +286,7 @@ export async function runExecution(
     }
   });
 
-  if (stopping()) return;
+  if (await leaves()) return;
   await recordUnstarted(prepared.runId);
 
   // The verifier, once the review's findings exist (NIC-1239). A failed batch leaves no verdict,
@@ -313,7 +320,7 @@ export async function runExecution(
     }
   });
 
-  if (stopping()) return;
+  if (await leaves()) return;
   await recordUnstarted(prepared.runId);
 
   // A stopped execution's post still runs, as on AWS (post waits for its task token, so a stop

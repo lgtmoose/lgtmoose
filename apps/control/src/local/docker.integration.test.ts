@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { Docker, socketTransport, type DockerTransport } from "./docker.js";
 import { cleanUpStopped, killSandboxes } from "./sandbox.js";
 import { readTar, writeTar } from "./tar.js";
@@ -101,10 +101,17 @@ describe.skipIf(!enabled)("sandbox containers on Docker", () => {
           "lgtmoose.runner": runner,
           "lgtmoose.refresh": `runs/${what}/refresh`,
         },
-        command: ["sh", "-c", `mkdir /batch/io; cd /batch/io; ${script}; touch /tmp/ok; sleep 300`],
+        command: ["sh", "-c", `mkdir /batch/io; cd /batch/io; ${script}; echo written; sleep 300`],
       });
       await docker.start(id);
-      return id;
+      await vi.waitFor(async () => expect(await docker.logs(id)).toContain("written"), 30_000);
+    };
+    /** How many of them no longer run. */
+    const stopped = async () => {
+      const filters = JSON.stringify({ label: [`lgtmoose.runner=${runner}`], status: ["exited"] });
+      const path = `/v1.43/containers/json?filters=${encodeURIComponent(filters)}`;
+      const { body } = await transport({ method: "GET", path });
+      return (JSON.parse(body.toString()) as unknown[]).length;
     };
     const file = (what: string) => `runs%2F${what}%2Frefresh`;
     await make("plain", `echo signed-in > ${file("plain")}`);
@@ -112,9 +119,13 @@ describe.skipIf(!enabled)("sandbox containers on Docker", () => {
     await make("directory", `mkdir ${file("directory")}; echo x > ${file("directory")}/x`);
     await make("large", `head -c 50000000 /dev/zero > ${file("large")}`);
     await make("none", "true");
-    await new Promise((resolve) => setTimeout(resolve, 3_000));
 
+    // Only its own: another runner's still run.
+    await killSandboxes(docker, `${runner}-other`);
+    expect(await stopped()).toBe(0);
     await killSandboxes(docker, runner);
+    // They're gone once a kill answers, but the daemon's list may trail by a moment.
+    await expect.poll(stopped).toBe(5);
     const stored: [string, string][] = [];
     const logs: string[] = [];
     await cleanUpStopped(
@@ -122,6 +133,7 @@ describe.skipIf(!enabled)("sandbox containers on Docker", () => {
         // Only this test's: other sandboxes on this daemon aren't its to remove.
         docker: {
           listByLabel: () => docker.listByLabel(`lgtmoose.runner=${runner}`),
+          kill: (...args) => docker.kill(...args),
           getArchive: (...args) => docker.getArchive(...args),
           remove: (id) => docker.remove(id),
         },

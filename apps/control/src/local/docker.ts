@@ -219,8 +219,16 @@ export class Docker {
     }
   }
 
-  async kill(id: string): Promise<void> {
-    await this.call("kill", { method: "POST", path: `/containers/${id}/kill` }, [204, 404, 409]);
+  async kill(id: string, signal?: AbortSignal): Promise<void> {
+    await this.call(
+      "kill",
+      {
+        method: "POST",
+        path: `/containers/${id}/kill`,
+        ...(signal === undefined ? {} : { signal }),
+      },
+      [204, 404, 409],
+    );
   }
 
   /** The container's last output lines (stdout and stderr), for the log. */

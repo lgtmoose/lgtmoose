@@ -239,7 +239,8 @@ LOCKED`, so each goes to one runner, and a PR's jobs are still handled one at a 
 - **A runner that stops.** At start and every minute, each runner fails the executions of
   runners whose heartbeat is older than `LGTMOOSE_RUNNER_STALE_SECONDS` (120 by default), as a
   lost Fargate task fails its step on AWS, and removes their sandboxes. First it copies out any
-  refreshed ChatGPT sign-in they hold, so the next review on that sign-in stores it. The batches such a run
+  refreshed ChatGPT sign-in they hold, so the next review on that sign-in stores it. If a copy
+  fails, the sandbox is removed all the same and that refresh is lost. The batches such a run
   never started cost nothing against the [spend caps](costs.md#spend-caps), once the reconciler
   settles it. That holds for a run a newer push had stopped before its runner did, too. A live
   runner's executions and sandboxes are never touched by another. Keep the threshold well above the
@@ -337,8 +338,9 @@ docker compose up -d
 for that, see [Applying a config change](#applying-a-config-change).
 
 The runner applies new migrations at start. A restart ends the reviews that are running, except one
-already being posted, and nothing runs them again by itself: push to the pull request or comment
-`@lgtmoose review`. The batches they had started still count towards the
+already being posted. The reconciler doesn't run them again: push to the pull request or comment
+`@lgtmoose review`. It does queue one that hadn't started, such as a push still in its wait, for
+pull requests updated within `reconcileLookbackHours`. The batches they had started still count towards the
 [spend caps](costs.md#spend-caps), those cut short at their estimate. To lose none, upgrade while no
 review is running.
 

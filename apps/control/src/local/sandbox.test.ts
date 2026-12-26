@@ -7,7 +7,7 @@ import {
   runKeys,
   type BatchOutput,
 } from "@lgtmoose/pipeline";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   leaseKey,
   personLeaseKey,
@@ -480,6 +480,20 @@ describe("the docker batch runner", () => {
       await t.run();
       expect(await t.store.getText(keys.batchOutput(0))).toBeDefined();
       expect(await readAttempts((key) => t.store.getText(key), RUN, 0)).toHaveLength(1);
+    });
+
+    it("takes no slot once the runner is stopping, even one whose holder's review ended", async () => {
+      const t = await setup([claude], () => ({}), {
+        stopping: AbortSignal.abort(),
+        running: async (arn) => arn !== HOLDER,
+      });
+      for (const slot of [0, 1]) await t.store.putText(leaseKey("claude", slot), heldLease());
+      await t.run();
+      for (const slot of [0, 1]) {
+        expect(await t.store.getText(leaseKey("claude", slot))).toContain(HOLDER);
+      }
+      // So it never started, and counts at nothing.
+      expect(await t.store.getText(keys.batchUrls(0))).toBeUndefined();
     });
 
     it("starts nothing once the runner is stopping, even one just made", async () => {
@@ -963,7 +977,12 @@ describe("cleanUpStopped", () => {
     containers: { id: string; labels: Record<string, string> }[],
     options: {
       live?: string[];
-      archive?: (id: string, path: string) => Promise<Buffer | undefined>;
+      archive?: (
+        id: string,
+        path: string,
+        limits?: { maxBytes?: number; signal?: AbortSignal },
+      ) => Promise<Buffer | undefined>;
+      kill?: (id: string, signal?: AbortSignal) => Promise<void>;
       remove?: (id: string) => Promise<void>;
       list?: () => Promise<never>;
     } = {},
@@ -975,7 +994,11 @@ describe("cleanUpStopped", () => {
         docker: {
           listByLabel:
             options.list ?? (async (by) => (by === "lgtmoose.sandbox=1" ? containers : [])),
-          getArchive: async (id, path) => options.archive?.(id, path),
+          kill: async (id, signal) => {
+            await options.kill?.(id, signal);
+            events.push(`killed ${id}`);
+          },
+          getArchive: async (id, path, limits) => options.archive?.(id, path, limits),
           remove: async (id) => {
             await options.remove?.(id);
             events.push(`removed ${id}`);
@@ -1010,10 +1033,16 @@ describe("cleanUpStopped", () => {
       ],
       { live },
     );
-    expect(events).toEqual(["recovered", "removed stale", "removed unlabelled"]);
+    expect(events).toEqual([
+      "killed stale",
+      "killed unlabelled",
+      "recovered",
+      "removed stale",
+      "removed unlabelled",
+    ]);
   });
 
-  it("copies a refreshed sign-in out before recovery frees its slot", async () => {
+  it("kills a sandbox, then copies its refreshed sign-in out, before recovery frees its slot", async () => {
     const paths: string[] = [];
     const { events } = await cleanUp(
       [
@@ -1028,7 +1057,31 @@ describe("cleanUpStopped", () => {
       },
     );
     expect(paths).toEqual([`stale /batch/io/${name(REFRESH)}`]);
-    expect(events).toEqual([`stored ${REFRESH} new sign-in`, "recovered", "removed stale"]);
+    expect(events).toEqual([
+      "killed stale",
+      `stored ${REFRESH} new sign-in`,
+      "recovered",
+      "removed stale",
+    ]);
+  });
+
+  it("limits the copies' size, and the time they and the kills take in all", async () => {
+    const limit = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(limit.signal);
+    const seen: unknown[] = [];
+    await cleanUp(
+      ["one", "two"].map((id) => ({ id, labels: label("runner-c", REFRESH) })),
+      {
+        kill: async (_, signal) => void seen.push(signal),
+        archive: async (_id, _path, limits) => void seen.push(limits),
+      },
+    );
+    expect(timeout.mock.calls).toEqual([[5_000]]);
+    timeout.mockRestore();
+    const limits = { maxBytes: 64 * 1024, signal: limit.signal };
+    expect(seen).toHaveLength(4);
+    expect(seen.filter((given) => given === limit.signal)).toHaveLength(2);
+    expect(seen.filter((given) => given !== limit.signal)).toEqual([limits, limits]);
   });
 
   it.each([
@@ -1046,7 +1099,7 @@ describe("cleanUpStopped", () => {
     const { events, logs } = await cleanUp([{ id: "stale", labels: label("runner-c", REFRESH) }], {
       archive,
     });
-    expect(events).toEqual(["recovered", "removed stale"]);
+    expect(events).toEqual(["killed stale", "recovered", "removed stale"]);
     expect(logs.join()).not.toContain("secret");
   });
 
@@ -1057,7 +1110,7 @@ describe("cleanUpStopped", () => {
     expect((await cleanUp([], { list: failed })).events).toEqual(["recovered"]);
     const { events, logs } = await cleanUp(
       ["one", "two"].map((id) => ({ id, labels: label("runner-c") })),
-      { remove: (id) => (id === "one" ? failed() : Promise.resolve()) },
+      { kill: failed, remove: (id) => (id === "one" ? failed() : Promise.resolve()) },
     );
     expect(events).toEqual(["recovered", "removed two"]);
     expect(logs).toHaveLength(1);
@@ -1363,6 +1416,17 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
     expect(urls.credential).toBe(`${LOCAL_BATCH_ORIGIN}/${name(personKey)}`);
     expect(await t.store.getText(personKey)).toBe("handed back");
     expect(await t.store.getText(keys.batchCredential(0))).toBeUndefined();
+  });
+
+  it("takes no slot on the author's credential once the runner is stopping", async () => {
+    const t = await personSetup(true, () => ({}), {
+      stopping: AbortSignal.abort(),
+      running: async (arn) => arn !== HOLDER,
+    });
+    await t.store.putText(personLeaseKey(USER, 0), heldLease());
+    await t.run();
+    expect(await t.store.getText(personLeaseKey(USER, 0))).toContain(HOLDER);
+    expect(await t.store.getText(keys.batchUrls(0))).toBeUndefined();
   });
 
   it.each([false, true])(

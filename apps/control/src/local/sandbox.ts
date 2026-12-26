@@ -62,7 +62,7 @@ type Log = (message: string, fields?: Record<string, unknown>) => void;
 
 /** What cleaning up sandboxes needs. */
 export interface CleanUpDeps {
-  docker: Pick<Docker, "listByLabel" | "getArchive" | "remove">;
+  docker: Pick<Docker, "listByLabel" | "kill" | "getArchive" | "remove">;
   store: { putText(key: string, body: string): Promise<void> };
   log: Log;
 }
@@ -71,6 +71,8 @@ export interface CleanUpDeps {
  * Cleans up after runners that have stopped: `recover` ends their executions, and their sandboxes
  * are removed. A refreshed sign-in one of those holds is copied out before `recover`, which frees
  * its credential's slot: the batch that takes the slot over then stores it (`refreshOnTakeOver`).
+ * Each is killed before that, since one whose runner was killed still runs: it can't refresh the
+ * sign-in after the copy, or use it once another batch does.
  * A sandbox that can't be copied from or removed never keeps `recover` from running.
  *
  * Theirs are the sandboxes labelled with a runner that isn't `live`. A sandbox with no runner
@@ -97,7 +99,10 @@ export async function cleanUpStopped(
   // One limit for them all: many slow copies mustn't hold up `recover`.
   const signal = AbortSignal.timeout(REFRESH_COPY_MS);
   await Promise.all(
-    stranded.map(({ id, labels }) => keepRefresh(deps, id, labels[REFRESH_LABEL], signal)),
+    stranded.map(async ({ id, labels }) => {
+      await docker.kill(id, signal).catch(() => undefined);
+      await keepRefresh(deps, id, labels[REFRESH_LABEL], signal);
+    }),
   );
   await recover();
   for (const { id } of stranded) await removeSandbox(deps, id);
@@ -329,6 +334,8 @@ async function holdLease(
   const started = Date.now();
   let wait = 20_000;
   for (;;) {
+    // Woken as the runner stops: the slot stays with its holder, whose refresh comes back to it.
+    if (isStopping(deps)) return "stopped";
     try {
       const taking = takingBroker(deps, broker, { ...batch, providerId: provider.id });
       return await acquireLease(taking, { action: "acquire", providerId: provider.id, ...batch });
@@ -873,6 +880,8 @@ async function personAttempt(
   const started = Date.now();
   let lease: Awaited<ReturnType<typeof acquirePersonLease>> | undefined;
   for (;;) {
+    // As in `holdLease`.
+    if (isStopping(deps)) return "done";
     try {
       const { runId, index, executionArn } = batch;
       const taking = takingBroker(deps, broker, {
