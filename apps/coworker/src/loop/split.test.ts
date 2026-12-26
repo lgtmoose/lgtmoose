@@ -44,6 +44,10 @@ describe("splitReply", () => {
 
   it("cuts text with no break at the limit", () => {
     expect(splitReply("abcdefghij", 4)).toEqual(["abcd", "efgh", "ij"]);
+    // A break just past the limit is too late to use (NIC-2554).
+    for (const separator of ["\n\n", "\n", " "]) {
+      expect(splitReply(`abcde${separator}fg`, 4)[0]).toBe("abcd");
+    }
   });
 
   it("keeps a link whole when its label has a line break (NIC-2176)", () => {

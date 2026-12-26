@@ -34,6 +34,7 @@ describe("routine schedules (NIC-1940)", () => {
     expect(parsed("  Weekdays   AT 7:30 ").cron).toBe("30 7 * * 1-5");
     expect(parsed("weekly on Monday at 17:05").cron).toBe("5 17 * * 1");
     expect(parsed("weekly on sunday at 00:00").cron).toBe("0 0 * * 0");
+    expect(parsed("daily at 23:59").cron).toBe("59 23 * * *");
   });
 
   it("refuses a phrase with a bad time or day, and says why", () => {

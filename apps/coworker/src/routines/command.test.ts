@@ -7,6 +7,7 @@ import {
   ROUTINES_FULL_TEXT,
   localTime,
   readRoutineAdd,
+  routineCostText,
   routineCommand,
   type RoutineCosts,
   routineListText,
@@ -162,6 +163,12 @@ describe("routine commands (NIC-1943)", () => {
     // Every hour, but only in January: its busiest month, not its average.
     expect(await add("0 * * 1 *")).toContain(
       "It runs about 744 times in its busiest month, and a run stops once it has cost $1.00, but no more runs start in a month once they have cost $25.00.",
+    );
+  });
+
+  it("counts a month's cost from what one run may cost (NIC-2554)", () => {
+    expect(routineCostText(23, { routineCapUsd: 25, runCapUsd: 0.5 })).toContain(
+      "a month may cost about $11.50.",
     );
   });
 
