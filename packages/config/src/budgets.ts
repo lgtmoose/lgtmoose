@@ -40,8 +40,8 @@ export const DEFAULT_BATCH_TOKENS = { input: 60_000, output: 6_000 } as const;
 
 /**
  * Tokens a review batch is estimated at before it runs, while the deployment has too little
- * history of its own (`MIN_HISTORY_BATCHES`): $0.60 at Sonnet's price, the most a measured one
- * cost in docs/costs.md. Only an estimate: a batch that reported no usage is still settled at
+ * history of its own (`MIN_HISTORY_BATCHES`): $0.60 at Sonnet's price, about the most a measured
+ * one cost in docs/costs.md. Only an estimate: a batch that reported no usage is still settled at
  * `DEFAULT_BATCH_TOKENS`.
  */
 export const FIRST_REVIEW_BATCH_TOKENS = { inputTokens: 100_000, outputTokens: 20_000 } as const;
