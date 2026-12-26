@@ -577,6 +577,17 @@ describe("schema", () => {
     expect(ranked.map((row) => row.text)).toEqual(["about payments", "about auth"]);
   });
 
+  it("has no vector index on learnings: the lookup ranks its rows exactly (NIC-2409)", async () => {
+    const { rows } = await client.query<{ indexname: string }>(
+      "select indexname from pg_indexes where tablename = 'learnings' order by indexname",
+    );
+    expect(rows.map((row) => row.indexname)).toEqual([
+      "learnings_pkey",
+      "learnings_scope_idx",
+      "learnings_source_comment_key",
+    ]);
+  });
+
   it("rejects embeddings of the wrong size", async () => {
     await expectDbError(
       db.execute(

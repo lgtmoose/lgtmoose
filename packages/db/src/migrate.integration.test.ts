@@ -110,10 +110,10 @@ describe.skipIf(adminUrl === undefined)("runMigrations on Postgres", () => {
       "verify_environment_events",
       "verify_runs",
     ]);
-    const indexes = await query<{ indexdef: string }>(
-      "select indexdef from pg_indexes where indexname = 'learnings_embedding_idx'",
+    const indexes = await query<{ indexname: string }>(
+      "select indexname from pg_indexes where indexname = 'learnings_embedding_idx'",
     );
-    expect(indexes[0]?.indexdef).toContain("USING hnsw");
+    expect(indexes).toEqual([]);
     const reviewUnitsCols = await query<{
       column_name: string;
       data_type: string;

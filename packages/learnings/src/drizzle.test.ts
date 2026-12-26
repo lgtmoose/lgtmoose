@@ -164,26 +164,41 @@ describe("drizzleLearningStore", () => {
     expect(await store.get(a.learning.id)).not.toHaveProperty("embedding");
   });
 
-  it("finds every learning asked for when others are nearer, whatever plan is cheapest", async () => {
+  it("finds the exact nearest of a tenant's learnings when others are nearer, whatever the plan", async () => {
+    const [other] = await db
+      .insert(tenants)
+      .values({ login: "nearer", accountType: "Organization" })
+      .returning({ id: tenants.id });
     const row = (sourceCommentId: number, mix: number) => ({
       ...learning({ sourceCommentId }),
       embedding: unit(0, mix),
       embeddingModel: "m3",
     });
-    // More than the 40 candidates an HNSW index scan reads by default, all nearer the query.
+    // All nearer the query, and not asked for.
     await db
       .insert(learnings)
       .values(Array.from({ length: 100 }, (_, i) => row(10_000 + i, i / 1000)));
+    // Another tenant's, nearest of all: never returned, even when asked for.
+    const theirs = await db
+      .insert(learnings)
+      .values(
+        Array.from({ length: 5 }, (_, i) => ({ ...row(30_000 + i, 0), tenantId: other?.id ?? "" })),
+      )
+      .returning({ id: learnings.id });
     const asked = await db
       .insert(learnings)
-      .values(Array.from({ length: 20 }, (_, i) => row(20_000 + i, 1 + i / 10)))
+      // Farthest first, so the order they're stored in isn't the answer.
+      .values(Array.from({ length: 20 }, (_, i) => row(20_000 + i, 3 - i / 10)))
       .returning({ id: learnings.id });
     const ids = asked.map(({ id }) => id);
-    // On a large table the planner prefers the index by itself; here the other plans are turned off.
+    const nearest = ids.toReversed();
+    const all = [...theirs.map(({ id }) => id), ...ids];
+    expect(await store.nearest(all, "m3", unit(0), 15)).toEqual(nearest.slice(0, 15));
+    // With these plans off, the planner would use any index that serves the order.
     const others = ["enable_seqscan", "enable_bitmapscan", "enable_sort"];
     for (const name of others) await client.exec(`set ${name} = off`);
     try {
-      expect(await store.nearest(ids, "m3", unit(0), 15)).toEqual(ids.slice(0, 15));
+      expect(await store.nearest(all, "m3", unit(0), 15)).toEqual(nearest.slice(0, 15));
     } finally {
       for (const name of others) await client.exec(`reset ${name}`);
     }
