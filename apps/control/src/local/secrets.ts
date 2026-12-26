@@ -51,7 +51,7 @@ function version(value: string): string {
 }
 
 /** A person's credential's auth method from its `.auth` file; undefined when there's none. */
-async function readAuthFile(file: string): Promise<string | undefined> {
+export async function readAuthFile(file: string): Promise<string | undefined> {
   try {
     const auth = (await readFile(file, "utf8")).trim();
     return auth === "" ? undefined : auth;
@@ -109,6 +109,8 @@ export function fileCredentialSecrets(
           currentSince: info.mtime,
           changedAt,
           ...(auth === undefined ? {} : { auth }),
+          // Written with each store by the person, never with a refresh (`write`).
+          ...(authSince === undefined ? {} : { personStoredAt: authSince }),
         };
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;

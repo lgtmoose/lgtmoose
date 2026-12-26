@@ -51,6 +51,7 @@ import {
   type CommercialPoolKey,
   type CommercialPoolStore,
 } from "./commercial-pool.js";
+import type { AuthorCredentialLookup } from "./author-credentials.js";
 import type { ArtifactStore } from "./ports.js";
 
 export {
@@ -170,6 +171,15 @@ export function assertCloudSafeBroker(
   }
 }
 
+/** Which credential is stored now, as described: what's known of its version and its method. */
+export interface CredentialVersion {
+  currentVersion?: string | undefined;
+  currentSince?: Date | undefined;
+  auth?: string | undefined;
+  /** When the person stored it. A refresh the broker stores doesn't change this. */
+  personStoredAt?: Date | undefined;
+}
+
 /** The provider's secret, without its value except where a refresh needs it. */
 export interface CredentialSecrets {
   /**
@@ -193,6 +203,8 @@ export interface CredentialSecrets {
      * before the value, so a value that doesn't match its method this soon is a change under way.
      */
     changedAt?: Date | undefined;
+    /** A person's credential only: `CredentialVersion.personStoredAt`. */
+    personStoredAt?: Date | undefined;
   }>;
   /** The current value. Only read to check a refresh is for the same account. */
   read(secretId: string): Promise<string>;
@@ -1446,8 +1458,39 @@ const cooldownSchema = z
     reason: z.string().max(40),
     /** The lease holder whose release set it: its retries don't set it again. */
     holder: z.string().optional(),
+    /**
+     * The credential it's for: the version its lease was taken with, and when. One stored since
+     * isn't on hold (`storedSince`). Undefined in a cooldown from before they were recorded, or
+     * when the lease was already gone.
+     */
+    versionId: z.string().optional(),
+    takenAt: z.number().optional(),
   })
   .strict();
+
+type Cooldown = z.infer<typeof cooldownSchema>;
+
+/**
+ * Whether the credential described was stored after the one `cooldown` is for (NIC-2564): the
+ * limit was the earlier one's, so the cooldown doesn't count. By its version, or by when that
+ * was written: docker compose's version is a hash, so the same value stored again keeps it. A
+ * ChatGPT sign-in only by when the person stored it: the broker stores its refreshes as new
+ * versions, which are the same account and the same limit.
+ */
+export function storedSince(
+  cooldown: Pick<Cooldown, "versionId" | "takenAt">,
+  state: CredentialVersion,
+): boolean {
+  const { versionId, takenAt } = cooldown;
+  const after = (at: Date | undefined) =>
+    takenAt !== undefined && at !== undefined && at.getTime() > takenAt;
+  if (state.auth === "chatgpt-login") return after(state.personStoredAt);
+  const replaced =
+    versionId !== undefined &&
+    state.currentVersion !== undefined &&
+    versionId !== state.currentVersion;
+  return replaced || after(state.currentSince);
+}
 
 /** What the person's acquire step returns: a lease, or why the credential isn't used. */
 export type PersonLeaseResult =
@@ -1502,7 +1545,7 @@ function blindOf(deps: BrokerDeps): BlindWrites {
 }
 
 /** A cooldown object's contents; undefined when it's unreadable. */
-function parseCooldown(text: string): z.infer<typeof cooldownSchema> | undefined {
+function parseCooldown(text: string): Cooldown | undefined {
   try {
     const parsed = cooldownSchema.safeParse(JSON.parse(text));
     return parsed.success ? parsed.data : undefined;
@@ -1519,10 +1562,9 @@ export async function brokerCooldown(
   store: Pick<ArtifactStore, "getText">,
   userId: number,
   providerId: string,
-): Promise<{ until: number; reason: string } | undefined> {
+): Promise<Cooldown | undefined> {
   const text = await store.getText(personCooldownObject(userId, providerId));
-  const cooldown = text === undefined ? undefined : parseCooldown(text);
-  return cooldown === undefined ? undefined : { until: cooldown.until, reason: cooldown.reason };
+  return text === undefined ? undefined : parseCooldown(text);
 }
 
 /** A rate or plan limit, which passes with time; a refusal for auth doesn't. */
@@ -1533,43 +1575,57 @@ function isLimit(reason: string): boolean {
 /**
  * When the first of the person's limited credentials is used again (NIC-2560), as the broker
  * recorded it: the reset its limit stated, or a default wait. Undefined when none sits out a limit
- * now, or that can't be read.
+ * now, or that can't be read. A credential removed since doesn't count, and one stored since
+ * (`storedSince`) can be used now, so there's nothing to wait for. When `credentials` can't
+ * tell, the recorded cooldown stands.
  */
 export async function limitedUntil(
   store: Pick<ArtifactStore, "getText">,
   person: { userId: number; providers: readonly string[] },
   now: number,
+  credentials: Pick<AuthorCredentialLookup, "current"> | undefined,
 ): Promise<Date | undefined> {
-  const cooldowns = await Promise.all(
-    person.providers.map((id) => brokerCooldown(store, person.userId, id).catch(() => undefined)),
+  const { userId } = person;
+  const limits = await Promise.all(
+    person.providers.map(async (id) => {
+      const cooldown = await brokerCooldown(store, userId, id).catch(() => undefined);
+      if (cooldown === undefined || !isLimit(cooldown.reason) || cooldown.until <= now) return [];
+      try {
+        const state = await credentials?.current?.(userId, id);
+        if (state === "none") return [];
+        if (state !== undefined && storedSince(cooldown, state)) return [now];
+      } catch {
+        // Can't tell: as recorded.
+      }
+      return [cooldown.until];
+    }),
   );
-  const ends = cooldowns.flatMap((cooldown) =>
-    cooldown !== undefined && isLimit(cooldown.reason) && cooldown.until > now
-      ? [cooldown.until]
-      : [],
-  );
+  const ends = limits.flat();
+  if (ends.includes(now)) return undefined;
   return ends.length === 0 ? undefined : new Date(Math.min(...ends));
 }
 
 /**
- * Whether the person's credential is cooling down now, and why. A missing or unreadable
+ * The cooldown the person's credential for the provider is in now, if any: whether it's for the
+ * credential stored now is the caller's to tell (`storedSince`). A missing or unreadable
  * cooldown object reads as no cooldown.
  */
 async function coolingDown(
   deps: BrokerDeps,
   userId: number,
   providerId: string,
-): Promise<string | undefined> {
+): Promise<Cooldown | undefined> {
   const current = await deps.store.getTagged(personCooldownObject(userId, providerId));
   const cooldown = current === undefined ? undefined : parseCooldown(current.text);
-  return cooldown !== undefined && cooldown.until > deps.now() ? cooldown.reason : undefined;
+  return cooldown !== undefined && cooldown.until > deps.now() ? cooldown : undefined;
 }
 
 /** How many times a cooldown write that raced another is tried again. */
 const COOLDOWN_WRITE_TRIES = 5;
 
 /**
- * Puts the person's credential in a cooldown until `until`, never shortening one already there:
+ * Puts the person's credential in the cooldown `next`, never shortening one already there for the
+ * credential stored now (`state`, when it could be described):
  * a later, shorter cooldown (a rate limit's minute) leaves an earlier, longer one (a plan limit's
  * hour) as it is. One this holder set (a retry of its release) is left as it is, even once it's
  * over. Each write is conditional on the object being what was read (its ETag, or absent), and
@@ -1579,11 +1635,11 @@ const COOLDOWN_WRITE_TRIES = 5;
 async function extendCooldown(
   deps: BrokerDeps,
   key: string,
-  until: number,
-  reason: string,
-  holder: string,
+  next: Cooldown & { holder: string },
+  state: CredentialVersion | undefined,
 ): Promise<{ until: number; wrote: boolean }> {
-  const body = JSON.stringify({ until, reason, holder });
+  const { until, holder } = next;
+  const body = JSON.stringify(next);
   for (let attempt = 0; attempt < COOLDOWN_WRITE_TRIES; attempt += 1) {
     const current = await deps.store.getTagged(key);
     if (current === undefined) {
@@ -1591,7 +1647,11 @@ async function extendCooldown(
       continue;
     }
     const existing = parseCooldown(current.text);
-    const kept = existing?.holder === holder || (existing !== undefined && existing.until >= until);
+    const kept =
+      existing?.holder === holder ||
+      (existing !== undefined &&
+        existing.until >= until &&
+        !(state !== undefined && storedSince(existing, state)));
     if (existing !== undefined && kept) return { until: existing.until, wrote: false };
     if ((await deps.store.replaceText(key, body, current.etag)) !== undefined)
       return { until, wrote: true };
@@ -1630,8 +1690,8 @@ const isClaudeOauth = (provider: PersonalProvider, auth: string) =>
 /**
  * Takes one of a PR author's slots on one of their personal providers for a batch, and hands
  * their credential to that batch's task alone. A credential cooling down after a limit or
- * refusal isn't used. The person's secret for the provider is described next
- * (`describePersonSecret`): when there's none, or it's being deleted, the batch goes on
+ * refusal isn't used, unless it was stored since (`storedSince`). The person's secret for the
+ * provider is described next (`describePersonSecret`): when there's none, or it's being deleted, the batch goes on
  * (`{ none }`), as for a PR without one. Its auth method (the `auth` tag) must be one the
  * provider takes. A slot is taken as for a provider (`takeSlot`), up to the provider's
  * concurrency (`personalConcurrency`: a ChatGPT sign-in has one); taking over a stale lease
@@ -1659,13 +1719,14 @@ export async function acquirePersonLease(
     return { none: reason, limited, stored };
   };
   const cooling = await coolingDown(deps, userId, providerId);
-  if (cooling !== undefined)
-    return notUsed(`cooling down after ${cooling}`, { limited: isLimit(cooling), stored: true });
+  const sitsOut = ({ reason }: Cooldown) =>
+    notUsed(`cooling down after ${reason}`, { limited: isLimit(reason), stored: true });
   let secretId: string;
   let state: Awaited<ReturnType<CredentialSecrets["describe"]>>;
   try {
     ({ secretId, state } = await describePersonSecret(deps, userId, providerId));
   } catch (error) {
+    if (cooling !== undefined) return sitsOut(cooling);
     if (error instanceof Error && error.name === "SecretUnreadable") {
       // Stored, but this process can't read it (compose: a file not yet `chown 10001`). Said
       // for this person, so a review moving on isn't silent. Never the value.
@@ -1682,6 +1743,7 @@ export async function acquirePersonLease(
   }
   if (!state.exists || state.currentVersion === undefined) return notUsed("none stored");
   if (state.deleting) return notUsed("being deleted");
+  if (cooling !== undefined && !storedSince(cooling, state)) return sitsOut(cooling);
   const auth = state.auth;
   if (auth === undefined || !(provider.authMethods as readonly string[]).includes(auth)) {
     personal.problem(
@@ -1813,11 +1875,11 @@ export async function acquirePersonLease(
   }
   // Only for a token it will use: never a tombstone's age. It counts from when this token was
   // first stored, not from storing it again.
-  const storedSince = state.firstStoredAt ?? state.currentSince;
+  const firstStored = state.firstStoredAt ?? state.currentSince;
   if (
     isClaudeOauth(provider, auth) &&
-    storedSince !== undefined &&
-    deps.now() - storedSince.getTime() >= OAUTH_TOKEN_WARN_AFTER_MS
+    firstStored !== undefined &&
+    deps.now() - firstStored.getTime() >= OAUTH_TOKEN_WARN_AFTER_MS
   ) {
     // Still used: it may have days left. Flagged for this person only.
     personal.problem(
@@ -1831,6 +1893,8 @@ export async function acquirePersonLease(
   if (readVersion !== undefined && readVersion !== lease.versionId) {
     const leaseKey = personLeaseKey(userId, slot, providerId);
     lease.versionId = readVersion;
+    // Its age is told from here too (`storedSince`): the value read was stored before now.
+    lease.takenAt = deps.now();
     let rewritten: string | undefined;
     try {
       rewritten = await deps.store.replaceText(leaseKey, JSON.stringify(lease), etag);
@@ -2029,15 +2093,32 @@ export async function releasePersonLease(
     }
     limitedOutcome = coolMs !== undefined && isLimit(judged.reason);
     if (coolMs !== undefined) {
+      const taken = {
+        versionId: isOurs(held) ? held.versionId : lease.versionId,
+        ...(isOurs(held) ? { takenAt: held.takenAt } : {}),
+      };
+      // Undescribed: put in a cooldown all the same, which the next batch checks again.
+      const state = await describePersonSecret(deps, userId, providerId).then(
+        (described) => described.state,
+        () => undefined,
+      );
       try {
-        const cooldown = await extendCooldown(
-          deps,
-          cooldownKey,
-          deps.now() + coolMs,
-          cooled.reason,
-          lease.holder,
-        );
-        if (cooldown.wrote)
+        // Not one stored since this batch took the earlier one (NIC-2564): the limit isn't its.
+        const cooldown =
+          state !== undefined && storedSince(taken, state)
+            ? undefined
+            : await extendCooldown(
+                deps,
+                cooldownKey,
+                {
+                  until: deps.now() + coolMs,
+                  reason: cooled.reason,
+                  holder: lease.holder,
+                  ...taken,
+                },
+                state,
+              );
+        if (cooldown?.wrote === true)
           deps.audit("personal credential cooling down", {
             credential: "person",
             userId,

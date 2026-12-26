@@ -5,12 +5,15 @@ import {
 } from "@aws-sdk/client-secrets-manager";
 import {
   LEGACY_PERSONAL_PROVIDER_ID,
+  PERSON_CREDENTIAL_TAGS,
   PERSON_REMOVED_DESCRIPTION,
   SECRET_NAMES,
+  personStoredTag,
   type PullAuthor,
 } from "@lgtmoose/config";
 import type { PullRequest } from "@lgtmoose/pipeline";
-import { secretFile } from "./local/secrets.js";
+import type { CredentialVersion } from "./credentials.js";
+import { readAuthFile, secretFile, SecretUnreadableError } from "./local/secrets.js";
 
 /**
  * Which personal providers a PR's author has a credential stored for (the access gate): the
@@ -30,6 +33,11 @@ export interface AuthorCredentialLookup {
    * didn't know, never as if nothing were stored.
    */
   stored(userId: number, providerIds: readonly string[]): Promise<string[]>;
+  /**
+   * Which credential `userId` has stored for `providerId` now (its version, or when it was
+   * written, and its method), or `none`. Never its value. Throws when it can't tell, as `stored`.
+   */
+  current?(userId: number, providerId: string): Promise<CredentialVersion | "none">;
 }
 
 /**
@@ -64,45 +72,51 @@ export function describedAsStored(
 }
 
 /** What one secret name holds: a credential, a secret without one (removed), or no secret. */
-type SecretState = "stored" | "removed" | "absent";
+type SecretState = CredentialVersion | "removed" | "absent";
 
 /**
- * Whether the person stored a credential for each of `providerIds`, by `state` of each name in
- * `personSecretNames`' order: the first that exists decides; only one that doesn't exist at all
- * (`absent`) goes on to the next name.
+ * What the person stored for a provider, by `state` of each name in `personSecretNames`' order:
+ * the first that exists decides; only one that doesn't exist at all (`absent`) goes on to the
+ * next name.
  */
-async function storedUnder(
-  userId: number,
-  providerIds: readonly string[],
-  state: (name: string) => Promise<SecretState>,
-): Promise<string[]> {
-  const found = await Promise.all(
-    providerIds.map(async (id) => {
-      for (const name of personSecretNames(userId, id)) {
-        const seen = await state(name);
-        if (seen !== "absent") return seen === "stored";
-      }
-      return false;
-    }),
-  );
-  return providerIds.filter((_, i) => found[i] === true);
+function lookupBy(state: (name: string) => Promise<SecretState>): Required<AuthorCredentialLookup> {
+  const current = async (userId: number, providerId: string) => {
+    for (const name of personSecretNames(userId, providerId)) {
+      const seen = await state(name);
+      if (seen === "removed") return "none";
+      if (seen !== "absent") return seen;
+    }
+    return "none";
+  };
+  return {
+    current,
+    async stored(userId, providerIds) {
+      const found = await Promise.all(providerIds.map((id) => current(userId, id)));
+      return providerIds.filter((_, i) => found[i] !== "none");
+    },
+  };
 }
 
 /**
  * The lookup on AWS: one `DescribeSecret` per name (`personSecretNames`), never `GetSecretValue`.
  * The control task's role may describe `lgtmoose/person/*` and read none of it.
  */
-export function awsAuthorCredentials(describe: DescribeSecret): AuthorCredentialLookup {
+export function awsAuthorCredentials(describe: DescribeSecret): Required<AuthorCredentialLookup> {
   const state = async (name: string): Promise<SecretState> => {
     try {
       const described = await describe(new DescribeSecretCommand({ SecretId: name }));
-      return describedAsStored(described) ? "stored" : "removed";
+      if (!describedAsStored(described)) return "removed";
+      const currentVersion = Object.entries(described.VersionIdsToStages ?? {}).find(([, stages]) =>
+        stages.includes("AWSCURRENT"),
+      )?.[0];
+      const auth = described.Tags?.find((tag) => tag.Key === PERSON_CREDENTIAL_TAGS.auth)?.Value;
+      return { currentVersion, auth, personStoredAt: personStoredTag(described.Tags) };
     } catch (error) {
       if (notFound(error)) return "absent";
       throw error;
     }
   };
-  return { stored: (userId, providerIds) => storedUnder(userId, providerIds, state) };
+  return lookupBy(state);
 }
 
 /**
@@ -112,18 +126,29 @@ export function awsAuthorCredentials(describe: DescribeSecret): AuthorCredential
  * no tombstone to look for. A file the runner can't read still counts: the broker reports it
  * (`personal credential problem`) when it leases it.
  */
-export function composeAuthorCredentials(personDir: string): AuthorCredentialLookup {
+export function composeAuthorCredentials(personDir: string): Required<AuthorCredentialLookup> {
   // An empty file is there, so the old name isn't looked at, as the broker reads it.
   const state = async (name: string): Promise<SecretState> => {
     try {
-      const info = await stat(secretFile(personDir, name));
-      return info.isFile() && info.size > 0 ? "stored" : "removed";
+      const file = secretFile(personDir, name);
+      const info = await stat(file);
+      if (!info.isFile() || info.size === 0) return "removed";
+      // The method's file is written with each store by the person, never with a refresh.
+      try {
+        const auth = await readAuthFile(`${file}.auth`);
+        const personStoredAt = auth === undefined ? undefined : (await stat(`${file}.auth`)).mtime;
+        return { currentSince: info.mtime, auth, personStoredAt };
+      } catch (error) {
+        // Still stored: the broker reports it when it leases it.
+        if (error instanceof SecretUnreadableError) return { currentSince: info.mtime };
+        throw error;
+      }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return "absent";
       throw error;
     }
   };
-  return { stored: (userId, providerIds) => storedUnder(userId, providerIds, state) };
+  return lookupBy(state);
 }
 
 /**

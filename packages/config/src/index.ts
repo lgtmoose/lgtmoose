@@ -237,6 +237,7 @@ export {
   personProviderCooldownKey,
   personFirstStoredTag,
   parsePersonFirstStored,
+  personStoredTag,
   personTokenFirstStored,
   isClaudeOauthToken,
   PROVIDER_CREDENTIAL_KIND,

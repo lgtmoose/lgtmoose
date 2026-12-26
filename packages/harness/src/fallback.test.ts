@@ -1,3 +1,4 @@
+import { MAX_PLAN_LIMIT_COOLDOWN_MS } from "@lgtmoose/config";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
@@ -88,6 +89,19 @@ describe("FallbackHarness", () => {
     expect(again.providerId).toBe("api");
     expect(plan.calls).toHaveLength(1);
     expect(again.attempts.map((a) => a.outcome)).toEqual(["cooling_down", "ok"]);
+  });
+
+  it.each([
+    ["a reset time", { resetsAt: "2027-06-01T00:00:00Z" }],
+    ["a retry-after", { retryAfterSeconds: 90 * 86_400 }],
+  ])("cools a provider down for a week at most, whatever %s says (NIC-2564)", async (_, times) => {
+    const plan = scripted("claude-code", [new HarnessError("plan_limit", "Limit.", times)]);
+    const { harness, seen } = chain([
+      { providerId: "plan", harness: plan },
+      { providerId: "api", harness: scripted("claude-code", []) },
+    ]);
+    await harness.run(RUN);
+    expect(seen[0]?.cooledUntil).toEqual(new Date(NOW.getTime() + MAX_PLAN_LIMIT_COOLDOWN_MS));
   });
 
   it("uses retry-after, else a default, when there's no reset time", async () => {
