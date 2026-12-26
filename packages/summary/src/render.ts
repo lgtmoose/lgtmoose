@@ -350,7 +350,7 @@ function fullReviewStartText(slug: string | undefined, tried: boolean): string {
       ? `comment \`@${slug} full review\``
       : "ask for a full review";
   return tried
-    ? `LGTMoose won't start one by itself, since this commit already had one queued or started: ${command}, which reads every file again.`
+    ? `This commit already had one queued or started, so LGTMoose starts no other: if it isn't still running or waiting for CI, ${command}, which reads every file again.`
     : `LGTMoose queues one automatically unless reviews are paused; if none starts, ${command}.`;
 }
 

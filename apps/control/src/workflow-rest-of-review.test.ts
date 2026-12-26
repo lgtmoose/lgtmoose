@@ -651,7 +651,7 @@ describe("finishing a review a spend cap stopped (NIC-2581)", { timeout: 60_000 
     // This commit had its full review: none starts by itself, and both places say so.
     const review = JSON.stringify(shadowRecords(h.objects, "review").at(-1)?.body);
     for (const text of [summary(h), review]) {
-      expect(text).toContain("LGTMoose won't start one by itself");
+      expect(text).toContain("so LGTMoose starts no other: if it isn't still running");
       expect(text).toMatch(/full review`?, which reads every file again\./);
       expect(text).not.toContain("queues one automatically");
     }

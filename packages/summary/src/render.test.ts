@@ -381,7 +381,7 @@ describe("renderSummary", () => {
       commandHandle: "moose-bot",
     });
     expect(renderSummary(tried)).toContain(
-      `\n${wait} LGTMoose won't start one by itself, since this commit already had one queued or started: comment \`@moose-bot full review\`, which reads every file again.\n`,
+      `\n${wait} This commit already had one queued or started, so LGTMoose starts no other: if it isn't still running or waiting for CI, comment \`@moose-bot full review\`, which reads every file again.\n`,
     );
     expect(renderSummary(input())).not.toContain("Approval waits");
   });
@@ -1453,7 +1453,7 @@ describe("renderHeld (NIC-1715)", () => {
       "if none starts, ask for a full review.",
     );
     expect(renderHeld(["full_review_required"], "lgtmoose", undefined, true)).toBe(
-      "Approval is held: a large PR is approved only after a full review of its head. LGTMoose won't start one by itself, since this commit already had one queued or started: comment `@lgtmoose full review`, which reads every file again.",
+      "Approval is held: a large PR is approved only after a full review of its head. This commit already had one queued or started, so LGTMoose starts no other: if it isn't still running or waiting for CI, comment `@lgtmoose full review`, which reads every file again.",
     );
   });
 
