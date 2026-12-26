@@ -679,7 +679,8 @@ describe("drizzleRunStore", () => {
       .update(reviewRuns)
       .set({ spendCap: "pr_cost", shadow: true, reviewsCode: null })
       .where(eq(reviewRuns.id, first.runId));
-    const { reviewsCode: _, ...unknown } = bare;
+    const { reviewsCode, ...unknown } = bare;
+    expect(reviewsCode).toBe(true);
     expect(await newest()).toEqual({
       ...unknown,
       ...facts,

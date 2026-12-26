@@ -70,7 +70,7 @@ async function start(h: Harness, n: number, job: Parameters<typeof prepare>[1]) 
 
 const stored = (h: Harness, id: string) => h.runs.runs.get(id) as Run;
 const summary = (h: Harness) =>
-  String(shadowRecords(h.objects, "summary-comment").at(-1)?.body ?? "");
+  JSON.stringify(shadowRecords(h.objects, "summary-comment").at(-1)?.body ?? "");
 
 /** A PR of three files, whose first review missed `missed`. */
 async function incomplete(missed: string[], setup: Setup = {}, found: Finding[] = []) {
@@ -368,11 +368,8 @@ describe("finishing an incomplete review (NIC-2568)", { timeout: 60_000 }, () =>
 
   describe("posts as incomplete when, since it was prepared,", () => {
     const changes: [string, (h: Harness, first: Run) => unknown][] = [
-      [
-        "another run finished the same review",
-        async (h) => void (await (await start(h, 3, REST)).finish()),
-      ],
-      ["a full review posted", async (h) => void (await (await start(h, 3, FULL)).finish())],
+      ["another run finished the same review", async (h) => (await start(h, 3, REST)).finish()],
+      ["a full review posted", async (h) => (await start(h, 3, FULL)).finish()],
       [
         "a run for another head started",
         (h, first) =>
@@ -446,10 +443,10 @@ describe("finishing an incomplete review (NIC-2568)", { timeout: 60_000 }, () =>
 
   describe("with a task from before this version", () => {
     it("reads everything when the flag was dropped, or a command was carried over it", async () => {
-      expect(workflowJobSchema.parse(REST)).toMatchObject({ restOnly: true });
-      const { restOnly: _, ...dropped } = REST;
+      // Without the flag, it's a `full review`.
+      expect(workflowJobSchema.parse(REST)).toEqual({ ...FULL, restOnly: true });
       const { h } = await incomplete([B]);
-      expect((await start(h, 2, dropped)).read).toEqual(ALL);
+      expect((await start(h, 2, FULL)).read).toEqual(ALL);
       const command = { kind: "full_review", actor: "lead" } as const;
       const carried = carrying(REST, { command, labels: [] });
       expect(carried).not.toHaveProperty("restOnly");
