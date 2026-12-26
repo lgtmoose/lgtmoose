@@ -401,6 +401,18 @@ describe("AgentSdkHarness shallow-answer guard", () => {
     expect(calls).toHaveLength(2);
   });
 
+  it("asks once for a search for the deleted files (NIC-2142)", async () => {
+    const { query, calls } = fakeQuery([
+      () => [read(`${tmp}/src/types.gen.ts`), answer()],
+      () => [answer()],
+    ]);
+    const { harness: h } = harness(query);
+    const error = await run(h, { mustSearch: ["src/types.gen.ts"] }).catch((e: unknown) => e);
+    expect((error as HarnessError).kind).toBe("shallow");
+    expect(calls).toHaveLength(2);
+    expect(calls[1]?.prompt).toContain('- "src/types.gen.ts"\n');
+  });
+
   it("passes when the read retry touches a changed file, with both turns' usage", async () => {
     const { query, calls } = fakeQuery([
       () => [read(`${tmp}/README.md`), answer()],

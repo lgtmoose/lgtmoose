@@ -124,7 +124,8 @@ export class AgentSdkHarness implements Harness {
       // time limit; setup has its own (`withinSetupLimit`).
       const deadline = Date.now() + options.timeoutMs;
       // Any attempt's tool calls count: the repair's and the read retry's (`withReadRetry`).
-      const mustTouch = options.mustTouch ?? [];
+      const deleted = options.mustSearch !== undefined;
+      const mustTouch = options.mustSearch ?? options.mustTouch ?? [];
       let touched = mustTouch.length === 0;
       // The last attempt `withRepair` made, so the read retry comes after it.
       let last = 0;
@@ -181,7 +182,7 @@ export class AgentSdkHarness implements Harness {
         const run = await collect(query, prompt, sdkOptions, timeoutMs, secrets);
         const key = transcriptKey(runId, n);
         await saveAttemptTranscript(this.options.transcripts, key, run.proc, n, secrets, keys);
-        touched ||= touchesAny(run.proc.stdout, mustTouch);
+        touched ||= touchesAny(run.proc.stdout, mustTouch, deleted);
         const { result } = run;
         failIfUnusable(run.proc, result, {
           secrets,
@@ -202,6 +203,7 @@ export class AgentSdkHarness implements Harness {
       const answered = await withRepair(attempt, user + promptSuffix, secrets, keys);
       return await withReadRetry(answered, {
         mustTouch,
+        deleted,
         touched: () => touched,
         retry: (prompt) => attempt(last + 1, prompt + promptSuffix),
         secrets,

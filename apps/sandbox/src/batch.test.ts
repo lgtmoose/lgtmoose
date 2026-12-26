@@ -220,6 +220,23 @@ describe("runSandboxBatch", () => {
     expect(output.findings).toBeUndefined();
   });
 
+  it("asks a reviewer batch's run to search for the deleted files (NIC-2142)", async () => {
+    const s = setup({
+      input: {
+        version: 1,
+        runId: RUN_ID,
+        index: 0,
+        prompt: "Search",
+        model: "sonnet",
+        timeoutMs: 60_000,
+        mustSearch: ["src/types.gen.ts"],
+      },
+    });
+    await runSandboxBatch(s.deps, `${BASE}/urls.json?X-Amz-Signature=s`);
+    expect(s.runs[0]?.mustSearch).toEqual(["src/types.gen.ts"]);
+    expect(s.runs[0]?.mustTouch).toBeUndefined();
+  });
+
   it("leaves the symlinks it removed out of the files to touch", async () => {
     const s = setup({
       links: ["docs/link.md"],
