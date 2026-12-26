@@ -168,7 +168,11 @@ const codex: SandboxProvider = {
 async function setup(
   providers: SandboxProvider[],
   behave: Parameters<typeof fakeDocker>[0],
-  options?: { input?: string; verifierProviders?: SandboxProvider[] },
+  options?: {
+    input?: string;
+    verifierProviders?: SandboxProvider[];
+    running?: () => Promise<boolean>;
+  },
 ) {
   const store = memoryStore();
   await store.putText(keys.batchInput(0), options?.input ?? '{"input":true}');
@@ -186,7 +190,7 @@ async function setup(
     }),
     broker: {
       store,
-      executionRunning: async () => true,
+      executionRunning: options?.running ?? (async () => true),
       leaseTtlMs: 60_000,
       now: Date.now,
       newToken: () => "token-0123456789abcdef",
@@ -258,6 +262,26 @@ describe("the docker batch runner", () => {
       false,
     );
   });
+
+  it.each(["before", "as"])(
+    "starts no container when its execution ends %s it writes its URLs (NIC-2486)",
+    async (when) => {
+      let running = when === "as";
+      const t = await setup([claude, codex], () => ({}), { running: async () => running });
+      const putText = t.store.putText.bind(t.store);
+      t.store.putText = async (key, body) => {
+        await putText(key, body);
+        if (key === keys.batchUrls(0)) running = false;
+      };
+      await t.run();
+      expect(t.fake.created).toEqual([]);
+      // Written first, so a runner that ended the execution never takes the batch for unstarted.
+      expect(await t.store.getText(keys.batchUrls(0))).toBeDefined();
+      expect(await readAttempts((key) => t.store.getText(key), RUN, 0)).toEqual([]);
+      const leases = [...t.store.objects.keys()].filter((key) => key.includes("leases/"));
+      expect(leases).toEqual([]);
+    },
+  );
 
   it("falls back to the next provider on a limit, and stops when one reviews", async () => {
     const t = await setup([claude, codex], (_files, env) =>
@@ -407,6 +431,7 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
       refresh?: boolean;
       /** A secret whose describe fails, as a passing error would. */
       describeFails?: string;
+      running?: () => Promise<boolean>;
     } = {},
   ) {
     const logs: string[] = [];
@@ -461,7 +486,7 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
                   return store.getTagged(key);
                 },
               },
-        executionRunning: async () => true,
+        executionRunning: options.running ?? (async () => true),
         leaseTtlMs: 60_000,
         now: Date.now,
         newToken: () => "token-0123456789abcdef",
@@ -541,6 +566,15 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
       });
     return { store, fake, audit, run, logs, sleeps };
   }
+
+  it("starts no container, and tries no other provider, once its execution ended (NIC-2486)", async () => {
+    const t = await personSetup(true, () => ({}), { second: true, running: async () => false });
+    await t.run();
+    expect(t.fake.created).toEqual([]);
+    expect(await t.store.getText(keys.batchUrls(0))).toBeDefined();
+    expect(t.logs).toEqual(["sandbox attempt failed"]);
+    expect([...t.store.objects.keys()].filter((key) => key.includes("leases/"))).toEqual([]);
+  });
 
   it("tries an exhausted token on the first batch only: the next batches go straight to the providers", async () => {
     const t = await personSetup(true, (_files, env) => ({

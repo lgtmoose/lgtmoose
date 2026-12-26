@@ -15,6 +15,7 @@ import {
   postgresRunners,
   postgresSpend,
   reviewRuns,
+  spendLedger,
 } from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
 import { cloneAtSha } from "@lgtmoose/git";
@@ -28,6 +29,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { drizzleFindingStore, drizzleRunStore, tarArchive } from "../aws.js";
 import { drizzleDispatchStore } from "../dispatch-aws.js";
 import type { ControlDeps } from "../ports.js";
+import { settleStaleSpend } from "../spend.js";
 import { DEAD_QUEUE, JOBS_QUEUE, RUNNER_RESTARTED, createRunner } from "./runner.js";
 import type { BatchRunner } from "./workflow.js";
 
@@ -116,6 +118,7 @@ let nextPr = 100;
 function setup(
   options: {
     runBatch?: BatchRunner;
+    maxConcurrency?: number;
     attempts?: number;
     /** GitHub as the recheck's writes need it: comment IDs, threads and a conversation writer. */
     github?: Partial<Awaited<ReturnType<ControlDeps["github"]>>>;
@@ -222,7 +225,7 @@ function setup(
           }),
       runBatch: options.runBatch ?? reviewer,
       settings: { model: "", batchTimeoutMs: 60_000 },
-      maxConcurrency: 2,
+      maxConcurrency: options.maxConcurrency ?? 2,
       attempts: options.attempts ?? 1,
       sleep: async () => undefined,
       runnerAlive: async () => false,
@@ -267,6 +270,7 @@ function setup(
       .where(eq(reviewRuns.executionArn, executions.arnOf(executionNameFor(prNumber))));
   return {
     prNumber,
+    control,
     runner,
     jobs,
     dead,
@@ -545,4 +549,122 @@ describe("the compose runner", () => {
       .where(eq(findingRows.githubCommentId, 7000));
     expect(row?.status).toBe("fixed");
   }, 120_000);
+});
+
+describe("a run whose runner stopped (NIC-2486)", () => {
+  const HOUR = 3_600_000;
+  /** Two review batches and the walkthrough. */
+  const RESERVED = 0.63;
+
+  /**
+   * Runs a review of three batches on a runner without a heartbeat, one at a time: once `batch`
+   * has done its part of one, another runner takes the execution over. Then the first one's batch
+   * never ends (`dead`), or it goes on, only slow.
+   */
+  async function takenOver(options: {
+    batch?: (runId: string, index: number) => Promise<void>;
+    dead?: boolean;
+    next?: (t: ReturnType<typeof setup>) => Promise<void>;
+  }) {
+    const files = Array.from({ length: 3 }, (_, file) => [
+      `src/part${file}/list.ts`,
+      Array.from({ length: 700 }, (_, n) => `export const v${n} = ${n};\n`).join(""),
+    ]);
+    headSha = await commit(Object.fromEntries(files) as Record<string, string>, "more");
+    const next = setup({ spend: true });
+    const started: number[] = [];
+    let taken = () => undefined as void;
+    const over = new Promise<void>((resolve) => (taken = resolve));
+    const t = setup({
+      spend: true,
+      maxConcurrency: 1,
+      runBatch: async ({ runId, index }) => {
+        started.push(index);
+        await options.batch?.(runId, index);
+        if (started.length > 1) return;
+        await options.next?.(next);
+        await next.runner.recover();
+        taken();
+        if (options.dead === true) await new Promise(() => undefined);
+      },
+    });
+    await t.deliver(t.job());
+    await t.runner.tick();
+    await over;
+    if (options.dead !== true) await t.runner.idle();
+    const arn = t.executions.arnOf(executionNameFor(t.prNumber));
+    expect(await t.executions.status(arn)).toBe("FAILED");
+    const [run] = await db.select().from(reviewRuns).where(eq(reviewRuns.executionArn, arn));
+    const row = async () => {
+      const [found] = await db
+        .select()
+        .from(spendLedger)
+        .where(eq(spendLedger.runId, run?.id ?? ""));
+      if (found === undefined) throw new Error("nothing reserved");
+      return found;
+    };
+    const reserved = await row();
+    // The reconciler, once the run is stale.
+    const now = new Date(reserved.createdAt.getTime() + 7 * HOUR);
+    const spend = { store: postgresSpend(db), budgets: budgetsSchema.parse({}) };
+    await settleStaleSpend(spend, store, now, () => undefined, 6 * HOUR);
+    const settled = await row();
+    expect(settled).toMatchObject({ settled: true, batches: 3 });
+    return { started, costUsd: Number(settled.costUsd), reviewBatches: settled.reviewBatches };
+  }
+
+  const start = (runId: string, index: number) =>
+    store.putText(runKeys(runId).batchUrls(index), "{}");
+
+  it.each([true, false])("costs nothing when it started no batch (dead: %s)", async (dead) => {
+    // Its first batch still waits for a credential.
+    const run = await takenOver({ dead });
+    expect(run).toEqual({ started: [0], costUsd: 0, reviewBatches: 0 });
+  });
+
+  it.each([true, false])("counts a batch that left no output (dead: %s)", async (dead) => {
+    const run = await takenOver({ dead, batch: start });
+    // The reconciler counts it at the run's average, post at its own estimate.
+    expect(run).toEqual({ started: [0], costUsd: dead ? RESERVED / 3 : 0.27, reviewBatches: 1 });
+  });
+
+  it("counts a batch at what it reported", async () => {
+    const run = await takenOver({
+      dead: true,
+      async batch(runId, index) {
+        await start(runId, index);
+        const usage = { inputTokens: 1_000, outputTokens: 0 };
+        const output = { version: 1, index, findings: [], transcriptKeys: [], usage };
+        await store.putText(runKeys(runId).batchOutput(index), JSON.stringify(output));
+      },
+    });
+    expect(run).toEqual({ started: [0], costUsd: 0.003, reviewBatches: 1 });
+  });
+
+  it("counts a batch the first runner starts just before the execution ends", async () => {
+    let runId = "";
+    const run = await takenOver({
+      batch: async (id) => void (runId = id),
+      async next(t) {
+        const finish = t.executions.finish.bind(t.executions);
+        t.executions.finish = async (...args) => {
+          await start(runId, 0);
+          await finish(...args);
+        };
+      },
+    });
+    expect(run).toEqual({ started: [0], costUsd: 0.27, reviewBatches: 1 });
+  });
+
+  it("counts every batch when the next runner couldn't end the execution's run", async () => {
+    const run = await takenOver({
+      dead: true,
+      async next(t) {
+        t.control.runs.failRun = async () => {
+          throw new Error("the database went away");
+        };
+      },
+    });
+    expect(run.costUsd).toBe(RESERVED);
+  });
 });

@@ -24,9 +24,13 @@ const MAX_ERROR = 500;
  * it left in progress is completed (NIC-1755), with its own result when post got its review out
  * before failing (NIC-2106). `error` is the Step Functions error name of the
  * step that failed (such as `States.TaskFailed`), never its cause: an ECS task's cause describes
- * the task, overrides and presigned URLs included.
+ * the task, overrides and presigned URLs included. Returns the execution's run or bootstrap.
  */
-export async function fail(deps: ControlDeps, executionArn: string, error: string): Promise<void> {
+export async function fail(
+  deps: ControlDeps,
+  executionArn: string,
+  error: string,
+): Promise<string | undefined> {
   const text = error.length > MAX_ERROR ? `${error.slice(0, MAX_ERROR - 1)}…` : error;
   const failed = await deps.runs.failRun(executionArn, text);
   if (failed === undefined) await endCheckRun(deps, { executionArn }, "failed");
@@ -53,6 +57,7 @@ export async function fail(deps: ControlDeps, executionArn: string, error: strin
     }
   }
   deps.log("failed", { executionArn, error: text });
+  return runId;
 }
 
 /**
@@ -82,10 +87,10 @@ export async function releaseUnstarted(
 /**
  * Records which batches never started in a run that stopped because an organization's own key is
  * paused (NIC-2469), in its prepare step (NIC-2478), or on docker compose before they all started
- * (NIC-2480), so whoever settles the run settles them at nothing. Only once the workflow can start
- * none later. A batch started if it ever had its sandbox task's URLs written (`batchUrls`), which
- * the workflow does before each task: one with them isn't recorded, whatever
- * came of it. A failure is logged. A batch with no record and no output counts at the run's average
+ * (NIC-2480) or in a runner that stopped (NIC-2486), so whoever settles the run settles them at
+ * nothing. Only once the workflow can start none later. A batch started if it ever had its sandbox
+ * task's URLs written (`batchUrls`), which the workflow does before each task: one with them isn't
+ * recorded, whatever came of it. A failure is logged. A batch with no record and no output counts at the run's average
  * estimate per batch.
  */
 export async function recordNeverStarted(deps: ControlDeps, runId: string): Promise<void> {

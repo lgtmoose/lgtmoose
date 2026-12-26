@@ -6,7 +6,7 @@ import {
   type Executions,
   type QueueRecord,
 } from "../dispatch.js";
-import { fail } from "../fail.js";
+import { fail, recordNeverStarted } from "../fail.js";
 import { runExecution, type LocalWorkflowDeps } from "./workflow.js";
 
 /** The error a run left by a stopped runner is failed with. */
@@ -168,12 +168,19 @@ export function createRunner(deps: RunnerDeps) {
   }
 
   return {
-    /** Fails the executions runners that have stopped left running (stale heartbeats). */
+    /**
+     * Fails the executions runners that have stopped left running (stale heartbeats), and records
+     * which batches they never started (NIC-2486). A stale runner may only be slow, so that comes
+     * after the execution has ended: a batch it starts wrote its URLs before it read that the
+     * execution still ran (`runContainer`), so the record leaves it out. One that ends in between,
+     * with no record, counts at the estimate.
+     */
     async recover(): Promise<number> {
       const orphans = await deps.executions.takeOrphans(deps.owner, deps.staleMs);
       for (const orphan of orphans) {
+        let runId: string | undefined;
         try {
-          await fail(deps.workflow.control, orphan.arn, RUNNER_RESTARTED);
+          runId = await fail(deps.workflow.control, orphan.arn, RUNNER_RESTARTED);
         } catch (error) {
           deps.log("orphan's run not failed", {
             executionArn: orphan.arn,
@@ -181,6 +188,7 @@ export function createRunner(deps: RunnerDeps) {
           });
         }
         await deps.executions.finish(orphan.arn, "FAILED", "the runner restarted");
+        if (runId !== undefined) await recordNeverStarted(deps.workflow.control, runId);
         deps.log("orphaned execution failed", {
           executionArn: orphan.arn,
           owner: orphan.previousOwner,

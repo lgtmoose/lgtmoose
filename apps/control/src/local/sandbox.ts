@@ -181,17 +181,25 @@ async function holdLease(
   }
 }
 
+/** The batch's execution ended before its container was made, so none was. */
+class ExecutionEndedError extends Error {
+  constructor() {
+    super("The execution has ended.");
+  }
+}
+
 /**
  * Runs one attempt's container and copies back what it wrote. Returns the batch output this
  * container wrote, or undefined when it wrote none (an earlier attempt's may still be stored). With
  * `handoffKey`, the container runs a PR author's own token (NIC-1230): the sealed handoff the
  * broker wrote is copied in with the batch's other objects, and the key goes in its environment.
  * The token itself is never in the container's environment, so `docker inspect` doesn't show it.
+ * Throws `ExecutionEndedError` once the execution has ended.
  */
 async function runContainer(
   deps: DockerBatchDeps,
   provider: SandboxProvider,
-  batch: { runId: string; index: number },
+  batch: { runId: string; index: number; executionArn: string },
   handoffKey?: string,
 ): Promise<string | undefined> {
   const keys = runKeys(batch.runId);
@@ -242,6 +250,9 @@ async function runContainer(
     provider.credential === undefined || personal
       ? undefined
       : await deps.secrets.read(provider.credential.secretId);
+  // Only after the URLs are written: another runner that took this one for stopped ends the
+  // execution, then reads them to record which batches never started (`recover`, NIC-2486).
+  if (!(await deps.broker.executionRunning(batch.executionArn))) throw new ExecutionEndedError();
   const id = await deps.docker.createSandbox({
     image: deps.image,
     network: deps.network,
@@ -496,6 +507,7 @@ export function dockerBatchRunner(deps: DockerBatchDeps): BatchRunner {
           ...fields,
           error: failed instanceof Error ? failed.message : "unknown error",
         });
+        if (failed instanceof ExecutionEndedError) return;
         await recordProvider(last ? "failed" : "fell_back", "attempt failed");
         if (last) throw failed;
         continue;
@@ -730,12 +742,14 @@ async function personAttempt(
   };
   let output: string | undefined;
   let failed = false;
+  let ended = false;
   try {
     if (lease.handoffKey === undefined)
       throw new Error("The runner seals with a key: none came back.");
     output = await runContainer(deps, provider, batch, lease.handoffKey);
   } catch (error) {
     failed = true;
+    ended = error instanceof ExecutionEndedError;
     deps.log("sandbox attempt failed", {
       ...ref,
       credential: "person",
@@ -756,6 +770,7 @@ async function personAttempt(
         output,
       );
       const { fallback, limited } = released;
+      if (ended) return "done";
       // Nothing followed its fallback (`followsAttempt`): it failed there, as a fallback that
       // ends the chain does, never as a review.
       if (!fallback) return released.failed === true ? "fell back" : "done";
