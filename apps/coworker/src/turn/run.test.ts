@@ -15,6 +15,7 @@ import type { ModelPort } from "../loop/index.js";
 import { createDecide } from "../policy/index.js";
 import { WORKING_TEXT, DM_NOTICE, UNREAD_DM_NOTICE, type WorkingMessage } from "../reply/index.js";
 import {
+  unpostedNotice,
   AUDIENCE_MS,
   GAVE_UP_NOTICE,
   REST_LOST_NOTICE,
@@ -1758,6 +1759,74 @@ describe("runChatTurn", () => {
     expect(result).toMatchObject({ kind: "answered", status: { kind: "done" } });
     // Two requests of 10 input and 10 output tokens at $1 per million each.
     expect(settled).toEqual([{ id: 7, usd: 0.00004 }]);
+  });
+
+  it.each([
+    ["C1", "is_inactive", 1],
+    ["C1", "restricted_action_read_only_channel", 1],
+    ["C1", "timeout", 0],
+    ["D1", "is_inactive", 0],
+  ])(
+    "when updates in %s fail with %s, sends the asker %i DMs (NIC-2567)",
+    async (channelId, code, dms) => {
+      vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const { p, log } = poster();
+      const archived = async () => {
+        throw new SlackApiError("chat.update", code);
+      };
+      const result = await runChatTurn(
+        { ...job, channelId },
+        deps({ poster: { ...p, update: archived } }),
+        live(),
+      );
+      vi.restoreAllMocks();
+      expect(result).toEqual({ kind: "failed", stage: "deliver" });
+      const sent = { kind: "dm", to: job.userId, texts: [unpostedNotice(channelId)] };
+      expect(log.filter((entry) => entry.kind === "dm")).toEqual(dms === 1 ? [sent] : []);
+    },
+  );
+
+  it("sends no such DM when the answer was to go by DM and may have landed (NIC-2567)", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const fail = (code: string) => vi.fn(() => Promise.reject(new SlackApiError("slack", code)));
+    const dm = fail("timeout");
+    const closed = { ...poster().p, update: fail("is_inactive"), dm };
+    const asked = [callTool("partake__sales"), say("Your sales are 12.")];
+    await runChatTurn(
+      job,
+      deps({ poster: closed, gateway: gateway(anaOnly), model: model(asked) }),
+      live(),
+    );
+    vi.restoreAllMocks();
+    expect(dm).toHaveBeenCalledOnce();
+  });
+
+  it("points the asker to a held change instead of asking for the question again (NIC-2567)", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const { p, log } = poster();
+    const refuse: ChatPoster["update"] = async (_channel, _id, _message, kind) => {
+      if (kind === "draft") return;
+      // An update refused for its text, then the notice, in a channel archived meanwhile.
+      const code = refusals.shift() ?? "is_inactive";
+      throw new SlackApiError("chat.update", code);
+    };
+    const refusals = ["msg_too_long"];
+    const error = { code: "held-for-approval", message: "Held.", actionId: "a1" } as const;
+    const holding = { ...gateway(anaOnly), call: async () => ({ ok: false as const, error }) };
+    await runChatTurn(
+      job,
+      deps({
+        poster: { ...p, update: refuse },
+        gateway: holding,
+        model: model([callTool("partake__sales"), say("It waits for your approval.")]),
+      }),
+      live(),
+    );
+    vi.restoreAllMocks();
+    const [sent] = log.filter((entry) => entry.kind === "dm");
+    expect(sent).toMatchObject({ texts: [unpostedNotice("C1", true)] });
+    expect(unpostedNotice("C1", true)).toContain("approve by DM may still be waiting");
+    expect(unpostedNotice("C1", true)).not.toContain("Ask me again");
   });
 
   it("answers before it records the cost", async () => {
