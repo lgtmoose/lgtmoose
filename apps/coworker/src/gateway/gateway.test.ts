@@ -5,6 +5,7 @@ import {
   checkArguments,
   createGateway,
   NotConnectedError,
+  createMcpSource,
   type AuditEntry,
   type GatewayConfig,
   type ToolSource,
@@ -28,7 +29,9 @@ function tool(name: string, readOnly = true): ToolDescriptor {
   return { name, description: name, inputSchema: { type: "object" }, readOnly };
 }
 
-function setup(options: { runs?: RunToken[]; fail?: boolean; listFails?: boolean } = {}) {
+function setup(
+  options: { runs?: RunToken[]; fail?: boolean; listFails?: boolean; source?: ToolSource } = {},
+) {
   const calls: { principal: Principal; tool: string; args: unknown }[] = [];
   const audit: AuditEntry[] = [];
   const linear: ToolSource = {
@@ -63,7 +66,7 @@ function setup(options: { runs?: RunToken[]; fail?: boolean; listFails?: boolean
   const log = vi.fn<NonNullable<GatewayConfig["log"]>>();
   const runs = new Map((options.runs ?? [token]).map((run) => [run.runId, run]));
   const gateway = createGateway({
-    sources: [linear, sentry],
+    sources: [options.source ?? linear, sentry],
     runs: { get: async (runId) => runs.get(runId) },
     audit: { record: async (entry) => void audit.push(entry) },
     excluded: ["sentry__get_replay"],
@@ -362,6 +365,35 @@ describe("the tool gateway", () => {
     expect(audit[0]).toMatchObject({ outcome: "tool-failed" });
     const detail = { tool: "linear__get_issue", error: "Error", code: 403 };
     expect(log.mock.calls).toEqual([["coworker: a tool call failed", detail]]);
+  });
+
+  it("tells the model when the source answered with an error, without its text (NIC-2589)", async () => {
+    const source = createMcpSource({
+      name: "linear",
+      connect: async () => ({
+        listTools: async () => ({
+          tools: [{ name: "get_issue", inputSchema: {}, annotations: { readOnlyHint: true } }],
+        }),
+        callTool: async () => ({
+          isError: true,
+          content: [{ type: "text", text: "No issue NIC-1" }],
+        }),
+        close: async () => {},
+      }),
+      label: () => [],
+    });
+    const { gateway, audit } = setup({ source });
+    const result = await gateway.call(token, getIssue);
+    expect(result).toMatchObject({
+      error: {
+        code: "tool-failed",
+        message: expect.stringContaining(
+          "the item may not exist, a value may be wrong, or the source may not allow it",
+        ),
+      },
+    });
+    expect(JSON.stringify(result)).not.toContain("No issue");
+    expect(audit[0]).toMatchObject({ outcome: "tool-failed" });
   });
 
   it("audits a call whose source can't list its tools", async () => {
