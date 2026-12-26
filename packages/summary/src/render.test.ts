@@ -362,6 +362,34 @@ describe("renderSummary", () => {
     }
   });
 
+  // NIC-2607: with something else to settle first, the full review isn't the next step.
+  it("says a large PR's full review comes last, and only promises one that LGTMoose queues", () => {
+    const line = (more: Partial<SummaryInput>) =>
+      renderSummary(input({ commandHandle: "moose-bot", ...more }))
+        .split("\n")
+        .find((text) => text.includes("comes last"));
+    const first =
+      "- **Large PR, so the full review comes last.** First settle what holds approval above. After a push, `@moose-bot review` reads only the changes.";
+    expect(line({})).toBeUndefined();
+    expect(line({ fullReviewLast: {} })).toBe(first);
+    expect(line({ fullReviewLast: { queued: "this_commit" } })).toBe(
+      `${first} Once nothing else holds approval, LGTMoose queues the full review itself, once per commit.`,
+    );
+    expect(line({ fullReviewLast: { queued: "new_commit" } })).toBe(
+      `${first} Once nothing else holds approval on a new commit, LGTMoose queues the full review itself, once per commit.`,
+    );
+    expect(line({ fullReviewLast: {}, commandHandle: "not a slug!" })).toContain(
+      "After a push, the `review` command reads only the changes.",
+    );
+    const byHand = input({ awaitsFullReview: true, fullReviewByHand: true });
+    expect(renderSummary(byHand)).toContain(
+      "LGTMoose may not queue one here by itself: if none starts, ask for a full review.",
+    );
+    expect(renderHeld(["full_review_required"], "lgtmoose", undefined, false, true)).toContain(
+      "LGTMoose may not queue one here by itself: if none starts, comment `@lgtmoose full review`.",
+    );
+  });
+
   // NIC-1643: a large PR's run that waits for a full review says how to ask for one.
   it("says approval waits for a full review, naming the command when the handle is known", () => {
     const wait =

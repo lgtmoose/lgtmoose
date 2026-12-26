@@ -199,16 +199,20 @@ export function decisionLine(decision: RunDecision | undefined): string {
 /** What a hold that kept a run from approving means, for the holds that do (not approve-off). */
 const HOLD_MEANING: Record<Exclude<RunHold, "approve_disabled">, string> = {
   incomplete:
-    "Approval is held: the review didn't finish (some files weren't reviewed), so it can't approve until a review does.",
+    "Approval is held: the review didn't finish (some files weren't reviewed), so it can't approve until a review does. Comment `review` to finish it, not `full review`.",
   prompt_injection:
     "A person must look: something in this pull request may have tried to steer the review (possible prompt injection), so it won't approve.",
   draft:
     "Approval waits until this pull request is ready for review: LGTMoose never approves a draft. Nothing needs fixing: mark it ready, and LGTMoose decides again.",
   full_review_required:
-    "Approval waits for a full review: a large pull request is approved only after a full review of its head. LGTMoose may queue one by itself; if none starts, ask for a `full review`.",
+    "Approval waits for a full review: a large pull request is approved only after a full review of its head. Nothing needs fixing. LGTMoose queues one by itself, once per commit, unless reviews are paused; only if none starts, ask for a `full review`.",
   human_approval_required:
     "Approval waits for a person: this pull request changes paths, or more lines, that the repository wants a person to approve (gate.human_approval). Nothing needs fixing, and another review won't approve it: ask a person to review it.",
 };
+
+/** Said with findings to fix, so an agent doesn't ask for a full review after each fix (NIC-2607). */
+const FULL_REVIEW_LAST =
+  "After you push a fix, `review` reads only the changes. Don't ask for a `full review` while anything else holds approval; a large pull request needs one, last.";
 
 /**
  * What the decision means for a coding agent: only what the run recorded. Its holds first (a run
@@ -241,10 +245,12 @@ function decisionMeaning(decision: RunDecision): string[] {
       blocking > 0
         ? requested
         : "It requests changes: this repository fails the check on should-fix findings (gate.fail_on: should_fix), so each must be fixed, or declined, before it can approve.",
+      FULL_REVIEW_LAST,
     );
   } else if (decision.decision === "comment" && shouldFix > 0) {
     lines.push(
       "It holds back approval: no finding blocks, but the should-fix findings must be fixed, or declined, before it can approve.",
+      FULL_REVIEW_LAST,
     );
   } else if (decision.decision === "approve") {
     lines.push(

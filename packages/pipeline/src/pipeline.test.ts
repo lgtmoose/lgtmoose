@@ -16,6 +16,7 @@ import {
   mustReadOf,
   prepareReview,
   runReview,
+  verifierComments,
   type PrepareOptions,
   type ReviewDeps,
 } from "./pipeline.js";
@@ -1090,7 +1091,7 @@ describe("prepareReview and finishReview with earlier runs", () => {
     const index = prepared.jobs[0]?.index ?? 0;
     // Whatever the run did (a fix-claim recheck, an override, a verify result: NIC-1648).
     const said =
-      "the review of this commit was incomplete, or its base changed since, and this run only decided again: ask for a full review";
+      "the review of this commit was incomplete, and this run only decided again: ask for a review";
     const ran = [{ index, findings: [], transcriptKeys: [] }];
     const before = await finishReview(repo, prepared, ran, headSha, {
       reviewedBefore: { complete: false },
@@ -1098,6 +1099,13 @@ describe("prepareReview and finishReview with earlier runs", () => {
     expect(before.complete).toBe(false);
     expect(before.decision.event).not.toBe("APPROVE");
     expect(before.summary).toContain(said);
+    const moved = await finishReview(repo, prepared, ran, headSha, {
+      reviewedBefore: { complete: false, baseChanged: true },
+    });
+    expect(moved.summary).not.toContain(said);
+    expect(moved.summary).toContain(
+      "base changed since this commit's review, and this run only decided again: ask for a full review",
+    );
     expect(
       (await finishReview(repo, prepared, ran, headSha, { reviewedBefore: { complete: true } }))
         .complete,
@@ -3007,6 +3015,85 @@ describe("prepareReview and finishReview with earlier runs", () => {
     expect(prompt).not.toContain("WALKTHROUGH");
     expect(prompt).not.toContain("Fixes it");
     expect(prompt).not.toContain("Math");
+  });
+
+  // NIC-2607
+  it("says a large PR's full review comes last while something else holds it, never in a prompt", async () => {
+    const { repo, prepare } = await setUp();
+    const prepared = await prepare({});
+    type FinishOptions = NonNullable<Parameters<typeof finishReview>[4]>;
+    const summaryOf = async (findings: Finding[], options: FinishOptions, head = headSha) =>
+      (
+        await finishReview(repo, prepared, [{ index: 0, findings, transcriptKeys: [] }], head, {
+          commandHandle: "moose-bot",
+          ...options,
+        })
+      ).summary;
+    const LAST = "Large PR, so the full review comes last";
+    const large = { largePr: { queues: true } };
+    const required = { ...large, fullReviewRequired: true };
+    const holds = [finding()];
+    // On the full review's own commit, or one that had its full review, only a new commit gets one.
+    for (const options of [large, { ...required, fullReviewTried: true }]) {
+      expect(await summaryOf(holds, options)).toContain("holds approval on a new commit, LGTMoose");
+    }
+    expect(await summaryOf(holds, required)).toContain(
+      "Once nothing else holds approval, LGTMoose",
+    );
+    // A draft with nothing to settle only waits to be marked ready.
+    expect(await summaryOf([], { ...required, draft: true })).not.toContain(LAST);
+    expect(await summaryOf(holds, { ...required, draft: true })).toContain(LAST);
+    // Should-fix findings hold a full review's own commit too.
+    expect(await summaryOf([finding({ severity: "should_fix" })], large)).toContain(LAST);
+    const unqueued = await summaryOf(holds, { ...required, largePr: { queues: false } });
+    expect(unqueued).toContain(LAST);
+    expect(unqueued).not.toContain("queues the full review itself");
+    // Nothing else holds approval: the wait for the full review says what to do.
+    const waits = await summaryOf([], required);
+    expect(waits).not.toContain(LAST);
+    expect(waits).toContain("Approval waits for a full review");
+    const byHand = await finishReview(
+      repo,
+      prepared,
+      [{ index: 0, findings: [], transcriptKeys: [] }],
+      headSha,
+      { ...required, largePr: { queues: false, byHand: true } },
+    );
+    expect(byHand.summary).toContain("LGTMoose may not queue one here by itself");
+    expect(byHand.held).toContain("LGTMoose may not queue one here by itself");
+    // Approved, a small PR, only an unfinished full review (`review` finishes it), a moved head.
+    expect(await summaryOf([], large)).not.toContain(LAST);
+    expect(await summaryOf(holds, {})).not.toContain(LAST);
+    expect(
+      (await finishReview(repo, prepared, [], headSha, { ...large, commandHandle: "moose-bot" }))
+        .summary,
+    ).not.toContain(LAST);
+    expect(await summaryOf(holds, required, "f".repeat(40))).not.toContain(LAST);
+
+    const promptAfter = async (body: string) => {
+      const later = await prepareReview(
+        {
+          github: {
+            pull: async () => pull(),
+            comments: async () => [{ author: "moose-bot[bot]", body }],
+          },
+          progress() {},
+        },
+        OPTIONS.target,
+        repo,
+        pull(),
+        { ownLogin: "moose-bot[bot]" },
+      );
+      const prompts = [
+        ...later.jobs.map((job) => job.prompt ?? ""),
+        ...verifierComments(later).map((comment) => comment.body),
+      ];
+      return prompts.join("\n");
+    };
+    const after = await promptAfter(await summaryOf(holds, required));
+    expect(after).toContain("LGTMoose review");
+    expect(after).not.toMatch(/large pr|full review comes last|queues the full review/i);
+    expect(after).toBe(await promptAfter(await summaryOf(holds, {})));
   });
 
   // NIC-1658: a title's code spans are raw in the summary, so they can look like our own HTML.

@@ -101,7 +101,8 @@ Exit codes, for both: `0` when the review is complete, whatever it found (read `
 
 In a pull request comment or inline review thread (using the App's handle, e.g. `@lgtmoose` when configured in `commandAliases`):
 
-- `@lgtmoose review` / `@lgtmoose full review`: Request a review of the head or full PR.
+- `@lgtmoose review`: Request a review of the head. After you push fixes, it reads only the changes.
+- `@lgtmoose full review`: Review the whole PR again. Don't ask for one after each round of fixes. A large PR needs one before approval, last, and LGTMoose queues it by itself, once per commit, unless reviews are paused. Ask only when nothing else holds approval and none starts.
 - `@lgtmoose explain` (or `@lgtmoose explain path:line`): Request an explanation for a finding.
 - `@lgtmoose verify-plan`: Post the head's verification plan on the PR.
 - `@lgtmoose verify`: Trigger an opt-in verify run when enabled at deployment and repository level.

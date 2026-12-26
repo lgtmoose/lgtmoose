@@ -105,6 +105,16 @@ describe("blockerText", () => {
     expect(unblock).not.toContain("full review");
   });
 
+  it("never sends anyone to a full review (NIC-2607)", () => {
+    for (const blocker of [
+      { reason: "recheck_limit" },
+      { reason: "fix_not_reviewed" },
+      { reason: "not_rechecked", detail: "unplaced" },
+    ] as const) {
+      expect(blockerText(blocker).unblock).not.toContain("`full review`");
+    }
+  });
+
   it("falls back to the reason's own words for a detail it doesn't know", () => {
     expect(blockerText({ reason: "fix_not_named", detail: "something-new" })).toEqual(
       blockerText({ reason: "fix_not_named" }),

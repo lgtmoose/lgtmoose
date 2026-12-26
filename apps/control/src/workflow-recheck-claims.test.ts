@@ -1519,7 +1519,7 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       expect(changed).toEqual(paths);
       expect(again.posted).toMatchObject({ event: "COMMENT", complete: false });
       expect(h.objects.get(runKeys(again.prepared.runId).posted)).toContain(
-        "its base changed since, and this run only decided again: ask for a full review",
+        "base changed since this commit's review, and this run only decided again: ask for a full review",
       );
     });
 

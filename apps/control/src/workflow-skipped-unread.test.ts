@@ -228,6 +228,25 @@ describe("a file the config no longer skips", { timeout: 60_000 }, () => {
     expect(await comment(h, "review")).toBeUndefined();
   });
 
+  it("comes before the full review a large PR also needs (NIC-2607)", async () => {
+    const { h, row } = await skippedFirst({ changedLines: LARGE });
+    await fixElsewhere();
+    await step(h, 2, JOB);
+    row.status = "fixed";
+    await unskip();
+    expect(await step(h, 3, DECIDE)).toMatchObject({ holds: ["incomplete"], marked: true });
+    const unread = summary(h).indexOf("Approval waits because LGTMoose hasn't read");
+    expect(unread).toBeGreaterThan(-1);
+    expect(summary(h).indexOf("full review comes last")).toBeGreaterThan(unread);
+    expect(summary(h)).not.toContain("this run only decided again");
+    expect(summary(h)).not.toContain("Approval waits for a full review");
+    // Once it's read, only the full review is left.
+    const read = await step(h, 4, await review(h));
+    expect(read).toMatchObject({ read: [GEN], holds: ["full_review_required"] });
+    expect(summary(h)).not.toContain("full review comes last");
+    expect(summary(h)).toContain("Approval waits for a full review");
+  });
+
   it("is read by `review` also while a fix claim waits, once", async () => {
     const { h, row } = await skippedFirst();
     await fixElsewhere();

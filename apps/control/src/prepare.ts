@@ -463,7 +463,7 @@ export interface RunManifest {
    * complete (`RunStore.headReview`). It reviews no code, so post keeps that: an incomplete
    * review stays incomplete. Its tickets are that review's (`ticketsOfRun`).
    */
-  reviewedBefore?: { complete: boolean };
+  reviewedBefore?: { complete: boolean; baseChanged?: true };
   /**
    * The files of this commit that nobody read, since its review skipped them and this plan doesn't
    * (`skippedUnread`, NIC-2604). On a run that only decides again, `reviewedBefore` is incomplete
@@ -2637,7 +2637,7 @@ async function prepareRun(
     // itself. It does settle the base branch's named checks (NIC-1241, below), so its decision
     // still counts them and the PR's overrides. With that review or its tickets unreadable, the
     // head's review counts as incomplete.
-    let reviewedBefore: { complete: boolean } | undefined;
+    let reviewedBefore: RunManifest["reviewedBefore"];
     let unreadFiles: RunManifest["skippedUnread"];
     let ticketsBefore: Awaited<ReturnType<typeof prepareTickets>> = { batches: [] };
     if (claimsOnly) {
@@ -2660,7 +2660,7 @@ async function prepareRun(
             readFrom !== planned.mergeBase &&
             planned.prFiles?.every((file) => seen.has(JSON.stringify(file))) !== true
           ) {
-            reviewedBefore = { complete: false };
+            reviewedBefore = { complete: false, baseChanged: true };
           }
           if (kept !== undefined) {
             ticketsBefore = {
