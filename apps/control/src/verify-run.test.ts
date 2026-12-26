@@ -339,7 +339,7 @@ describe("@lgtmoose verify with verify runs on", () => {
     const f = fake({ policy: { repos: ["acme/api"], hosts: [], images: ["node24"] } });
     await handleConversation(f.deps, job());
     expect(answer(f.replies)).toEqual([
-      "Verify runs aren't turned on for this repository: the deployment's config doesn't list it, so nothing was run.",
+      "Verify runs aren't turned on for this repository: the deployment's config doesn't list it, so nothing was run. If it was renamed or moved, `verify.repos` needs its new name.",
     ]);
     expect(f.recorded).toEqual([]);
   });

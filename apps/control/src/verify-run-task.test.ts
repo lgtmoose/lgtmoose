@@ -46,6 +46,13 @@ const PLAN = JSON.stringify({
   scenarios: { document: DOCUMENT, reasons: { home: "the change is on the home page" }, notes: [] },
 });
 
+/** Why a run whose environment has nothing stored is blocked (NIC-2524). */
+const NOTHING_STORED =
+  "ResourceNotFoundException. Nothing is stored for environment `staging` of `acme/web`. " +
+  "Environments are stored by the repository's name, so one that was renamed or moved needs its " +
+  "environment set up again. Whoever runs this deployment does that with " +
+  "`lgtmoose verify env set acme/web staging`";
+
 describe("storedScenarios: the run's app's scenarios from the head's plan (NIC-1873)", () => {
   const screened = (id: string) => ({
     document: { ...DOCUMENT, scenarios: [{ ...DOCUMENT.scenarios[0], id }] },
@@ -380,8 +387,7 @@ describe("prepareVerifyRun: the checkout and the input, in the run's own objects
     expect(runs.settled).toEqual([
       {
         status: "blocked",
-        reason:
-          "the environment's secret couldn't be read (env_unreadable): ResourceNotFoundException",
+        reason: `the environment's secret couldn't be read (env_unreadable): ${NOTHING_STORED}`,
       },
     ]);
     // Nothing is cloned or written, and the run never starts.
@@ -389,7 +395,7 @@ describe("prepareVerifyRun: the checkout and the input, in the run's own objects
     expect(objects.has(verifyRunKeys(ID).input)).toBe(false);
     expect(runs.begun).toEqual([]);
     expect(f.comments).toEqual([
-      expect.objectContaining({ body: expect.stringContaining("env_unreadable") }),
+      expect.objectContaining({ body: expect.stringContaining(`${NOTHING_STORED}.`) }),
     ]);
   });
 
@@ -755,8 +761,7 @@ describe("prepareVerifyRun: settings and secret variables beside the environment
     expect(p.runs.settled).toEqual([
       {
         status: "blocked",
-        reason:
-          "the environment's secret couldn't be read (env_unreadable): ResourceNotFoundException",
+        reason: `the environment's secret couldn't be read (env_unreadable): ${NOTHING_STORED}`,
       },
     ]);
   });
