@@ -37,6 +37,7 @@ export {
   type ActionRuns,
   UNSENT_FAILURES,
 } from "./runs.js";
+export { changeStandings, type ChangeStandings } from "./standing.js";
 export {
   canonicalJson,
   fitsCard,

@@ -34,11 +34,13 @@ import {
   personalSources,
   teamSources,
   teamWriters,
+  turnIdFor,
   type PersonalSourceConfig,
   type TeamSourceConfig,
   type WriteAllowance,
 } from "../gateway/index.js";
 import {
+  changeStandings,
   createActionRuns,
   createActionUndos,
   createPendingActionStore,
@@ -109,6 +111,7 @@ import {
 } from "../turn/index.js";
 import { createSpendAlert } from "./alerts.js";
 import { type Asker, askedOn, withAsked } from "./asked-at.js";
+import { withHeldChanges } from "./held-changes.js";
 
 /** Everything the worker needs to run turns, apart from the database pool. */
 export interface WorkerSettings {
@@ -368,25 +371,38 @@ export function composeWorker(
     const routine = await routineStore.get(job.platform, job.workspaceId, id);
     return { name: user?.name, timeZone: routine?.timeZone };
   };
+  // A question in the asker's DM then says what became of the changes held earlier there (NIC-2588).
+  // Not the turn's own, held by an earlier try: the gateway tells it of those.
+  const heldChanges = (job: TurnJob) =>
+    changeStandings(
+      pool,
+      { platform: job.platform, workspaceId: job.workspaceId, userId: job.userId },
+      { channelId: job.channelId, threadId: job.threadId },
+      new Date((overrides.now ?? Date.now)()),
+      turnIdFor(job.platform, job.workspaceId, job.channelId, job.messageId),
+    );
   const threadReader = (retry: boolean) =>
-    withAsked(
-      createRoutineThreadReader(
-        routineStore,
-        createSlackThreadReader(call, {
+    withHeldChanges(
+      withAsked(
+        createRoutineThreadReader(
+          routineStore,
+          createSlackThreadReader(call, {
+            botUserId: settings.slack.botUserId,
+            maxMessages: settings.slack.maxThreadMessages,
+            maxMessageChars: settings.slack.maxMessageChars,
+            maxQuestionChars: settings.slack.maxQuestionChars,
+            retry,
+            threadStart: routineThreadStart(routineStore),
+            askedOn: askedOn(askerOf),
+          }),
+        ),
+        askerOf,
+        {
           botUserId: settings.slack.botUserId,
-          maxMessages: settings.slack.maxThreadMessages,
-          maxMessageChars: settings.slack.maxMessageChars,
-          maxQuestionChars: settings.slack.maxQuestionChars,
-          retry,
-          threadStart: routineThreadStart(routineStore),
-          askedOn: askedOn(askerOf),
-        }),
+          names: overrides.names ?? workerNames(settings, overrides.slackCall),
+        },
       ),
-      askerOf,
-      {
-        botUserId: settings.slack.botUserId,
-        names: overrides.names ?? workerNames(settings, overrides.slackCall),
-      },
+      heldChanges,
     );
   const turnDeps: TurnDeps = {
     rateLimitMs,
