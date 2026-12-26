@@ -132,6 +132,11 @@ export type HarnessErrorKind =
   | "input_too_large"
   | "shallow";
 
+/** Whether a turn reported any usage. Some CLIs print zeros when they had no figures. */
+export function hasUsage(usage: HarnessUsage | undefined): boolean {
+  return Object.values(usage ?? {}).some((value) => (value ?? 0) > 0);
+}
+
 /** A failed run. Callers fail the batch. The message never contains a credential. */
 export class HarnessError extends Error {
   readonly kind: HarnessErrorKind;
@@ -148,10 +153,10 @@ export class HarnessError extends Error {
    */
   readonly authHandBackError: unknown;
   /**
-   * For `shallow`: the tokens and cost of the rejected answer, so the paid attempt is still
-   * recorded. Summed over the run's turns that answered: the shared-context, repair and read-retry
-   * turns, or, when the read-retry turn itself failed, only the turns before it. For Codex, the
-   * thread's.
+   * What the failed run had used, so a paid attempt is still recorded, whatever the kind: summed
+   * over every turn that printed its usage, each counted once (for Codex, the thread's total).
+   * It leaves out a turn that was cut off, by a timeout for example: the CLIs print usage when a
+   * turn ends. Unset when no turn printed any, or only zeros.
    */
   readonly usage: HarnessUsage | undefined;
 
@@ -174,8 +179,26 @@ export class HarnessError extends Error {
     this.retryAfterSeconds = options.retryAfterSeconds;
     this.resetsAt = options.resetsAt;
     this.authHandBackError = options.authHandBackError;
-    this.usage = options.usage;
+    this.usage = hasUsage(options.usage) ? options.usage : undefined;
   }
+}
+
+/** The same failure with other `usage` or a hand-back error: a HarnessError is read-only. */
+export function copyHarnessError(
+  error: HarnessError,
+  changes: { usage?: HarnessUsage; authHandBackError?: unknown },
+): HarnessError {
+  const usage = changes.usage ?? error.usage;
+  return new HarnessError(error.kind, error.message, {
+    transcriptKeys: error.transcriptKeys,
+    cause: error.cause,
+    ...(error.retryAfterSeconds === undefined
+      ? {}
+      : { retryAfterSeconds: error.retryAfterSeconds }),
+    ...(error.resetsAt === undefined ? {} : { resetsAt: error.resetsAt }),
+    ...(usage === undefined ? {} : { usage }),
+    authHandBackError: changes.authHandBackError ?? error.authHandBackError,
+  });
 }
 
 /**

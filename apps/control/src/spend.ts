@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   DEFAULT_TIER_PRICES,
   FIRST_REVIEW_BATCH_TOKENS,
@@ -642,6 +643,12 @@ export interface DispatchedBatch {
    * (`attemptSpend`), each at its own provider's price on top of its output's (NIC-1467).
    */
   replaced?: readonly { providerId: string; usage: ReportedUsage; ownKey?: true }[];
+  /**
+   * What the PR author's own attempt reported, when its output is the last one the attempts'
+   * records know of (`attemptSpend`, NIC-2596), and the shared provider that ran after it, when
+   * recorded. Their plan paid for that output, so it says nothing about what the shared one cost.
+   */
+  author?: { usage: ReportedUsage; ranAfter?: string };
 }
 
 /**
@@ -649,12 +656,13 @@ export interface DispatchedBatch {
  * output, the last one tried), and the usage of its attempts on shared providers whose output a
  * later attempt replaced (`replacedAttempts`, NIC-1467), which spend counts too. An attempt on a
  * PR author's own credential was paid for by their plan, so it's left out of that. One on the
- * tenant's own key counts, marked `ownKey` (NIC-2447). All of it from the attempts' records, which
+ * tenant's own key counts, marked `ownKey` (NIC-2447). When the PR author's attempt wrote the
+ * output, `author` says what it reported, so it isn't charged to the deployment (NIC-2596). All of it from the attempts' records, which
  * only our own code writes.
  */
 export function attemptSpend(
   attempts: readonly BatchAttempt[],
-): Pick<DispatchedBatch, "providerId" | "ownKey" | "replaced"> {
+): Pick<DispatchedBatch, "providerId" | "ownKey" | "replaced" | "author"> {
   const wrote = attempts[outputAttempt(attempts)] ?? attempts.at(-1);
   const replaced = replacedAttempts(attempts).flatMap((attempt) =>
     attempt.credential.kind === "provider"
@@ -667,7 +675,16 @@ export function attemptSpend(
         ]
       : [],
   );
+  const last = attempts.at(-1)?.credential;
   return {
+    ...(wrote?.credential.kind === "person" && wrote.usage !== undefined
+      ? {
+          author: {
+            usage: wrote.usage,
+            ...(last?.kind === "provider" ? { ranAfter: last.providerId } : {}),
+          },
+        }
+      : {}),
     ...(wrote === undefined
       ? {}
       : { providerId: wrote.credential.providerId ?? LEGACY_PERSONAL_PROVIDER_ID }),
@@ -775,8 +792,13 @@ export async function runCost(
 }
 
 /**
- * `runCost` for each batch. `measured`: the batch's output reported tokens or a cost, so its cost
- * is what it used, not what's assumed for one that reported nothing.
+ * `runCost` for each batch. `measured`: the batch finished and its output reported tokens or a
+ * cost, so its cost is what a whole one used. One with an error isn't, whatever it reported: it may
+ * have failed after a cheap turn (NIC-2596).
+ *
+ * `batches` are ones the PR author's plan didn't pay for (`paidByPerson`). When the output there is
+ * still the author's own attempt's, what ran after it left none, so it counts as one that reported
+ * nothing. An output with other usage than that attempt's was written by what ran after it.
  */
 async function batchCosts(
   store: Pick<ArtifactStore, "getText">,
@@ -796,11 +818,16 @@ async function batchCosts(
         paid(estimateCost(usage, tierPrices(spend, providerId)[tier]), ownKey),
       );
       const output = await readBatchOutput(store, runId, batch.index);
+      const authors =
+        batch.author !== undefined && isDeepStrictEqual(output?.usage, batch.author.usage);
+      const usage = authors ? undefined : output?.usage;
+      const providerId = authors ? batch.author?.ranAfter : batch.providerId;
       const outputUsd =
         output === undefined && missingUsd !== undefined
           ? missingUsd
-          : estimateCost(output?.usage, tierPrices(spend, batch.providerId)[tier]);
-      const measured = Object.values(output?.usage ?? {}).some((value) => (value ?? 0) > 0);
+          : estimateCost(usage, tierPrices(spend, providerId)[tier]);
+      const measured =
+        output?.error === undefined && Object.values(usage ?? {}).some((value) => (value ?? 0) > 0);
       return { ...sumCosts([paid(outputUsd, batch.ownKey), ...replaced]), measured };
     }),
   );
@@ -809,8 +836,8 @@ async function batchCosts(
 /**
  * What a run settles at: the whole cost, and its review batches' share apart (NIC-1672). A review
  * batch's estimate is averaged from the share, so the cheap fast-tier batches don't pull it down.
- * Nor does a review batch that reported no usage, such as one that failed at once (NIC-2593): it's
- * in the whole at what `runCost` assumes, not in the share. The caps count the whole, and the
+ * Nor does a review batch that failed or reported no usage (NIC-2593): it's in the whole, at what it
+ * reported or else at what `runCost` assumes, not in the share. The caps count the whole, and the
  * deployment's monthly cap the whole less `ownKeyUsd` (NIC-2447). `batches` leave out the ones a PR
  * author's own credentials paid for, so a run on those adds nothing to any of them.
  */

@@ -19,7 +19,7 @@ import {
 import { runProcess, type ProcessResult } from "../process.js";
 import { redact, valueContainsSecret } from "../redact.js";
 import { transcriptKey, type TranscriptStore } from "../transcript.js";
-import { addUsage } from "../usage.js";
+import { addUsage, withEarlierUsage } from "../usage.js";
 import { GROK_BUILD_VERSION } from "../version.js";
 import { classifyReportedFailure } from "../limits.js";
 import { grokBuildAuth } from "./auth.js";
@@ -218,12 +218,12 @@ export class GrokBuildHarness implements Harness {
           secrets,
         });
         const key = transcriptKey(runId, n);
-        await saveAttemptTranscript(this.options.transcripts, key, proc, n, secrets, keys);
-        await failIfConfigRejected(home, keys);
         const result = findGrokBuildResult(proc.stdout);
+        const usage = grokBuildUsage(result);
+        await saveAttemptTranscript(this.options.transcripts, key, proc, n, secrets, keys, usage);
+        await failIfConfigRejected(home, keys, usage);
         failIfUnusable(proc, result, secrets, keys, options.timeoutMs);
         sessionId = result.session_id ?? sessionId;
-        const usage = grokBuildUsage(result);
         const parsed = parseAnswer(result.result);
         if (!parsed.ok) return { kind: "invalid", problems: parsed.error, usage, key };
         const checked = options.schema.safeParse(parsed.value);
@@ -234,6 +234,7 @@ export class GrokBuildHarness implements Harness {
         if (valueContainsSecret(checked.data, secrets)) {
           throw new HarnessError("invalid_output", "The output contained a model credential.", {
             transcriptKeys: keys,
+            usage,
           });
         }
         return { kind: "ok", output: checked.data, usage, key };
@@ -247,14 +248,17 @@ export class GrokBuildHarness implements Harness {
       const second = await attempt(
         2,
         sessionId === undefined ? `${firstPrompt}\n\n${repair}` : repair,
-      );
-      if (second.kind === "ok") return success(second, addUsage(first.usage, second.usage), keys);
+      ).catch((error: unknown) => {
+        throw withEarlierUsage(error, first.usage);
+      });
+      const usage = addUsage(first.usage, second.usage);
+      if (second.kind === "ok") return success(second, usage, keys);
       throw new HarnessError(
         "invalid_output",
         truncate(
           redact(`The output was invalid after a repair retry: ${second.problems}`, secrets),
         ),
-        { transcriptKeys: keys },
+        { transcriptKeys: keys, usage },
       );
     } finally {
       await removeRoot(root);
@@ -432,7 +436,11 @@ async function checkGrokBuildVersion(options: {
  * boundary (`grokBuildCliConfig`), and says nothing. The run's home is new (`mkdir(home)` fails
  * on one that exists), so a backup there is this run's.
  */
-async function failIfConfigRejected(home: string, keys: readonly string[]): Promise<void> {
+async function failIfConfigRejected(
+  home: string,
+  keys: readonly string[],
+  usage: HarnessUsage,
+): Promise<void> {
   const backup = join(home, ".cursor", "cli-config.json.bad");
   const rejected = await access(backup).then(
     () => true,
@@ -442,7 +450,7 @@ async function failIfConfigRejected(home: string, keys: readonly string[]): Prom
   throw new HarnessError(
     "process",
     "agent rejected the run's cli-config.json and replaced it with its defaults (it saved the original as cli-config.json.bad), so the run's deny rules weren't applied. Its answer isn't used. Check the settings grokBuildCliConfig writes against the CLI version.",
-    { transcriptKeys: keys },
+    { transcriptKeys: keys, usage },
   );
 }
 
@@ -459,7 +467,11 @@ function failIfUnusable(
     message: string,
     extra: { retryAfterSeconds?: number; resetsAt?: string } = {},
   ): HarnessError =>
-    new HarnessError(kind, truncate(redact(message, secrets)), { transcriptKeys: keys, ...extra });
+    new HarnessError(kind, truncate(redact(message, secrets)), {
+      transcriptKeys: keys,
+      usage: grokBuildUsage(result),
+      ...extra,
+    });
   if (proc.spawnError) throw fail("process", `Could not start agent: ${proc.spawnError.message}`);
   if (proc.stopped === "timeout") throw fail("timeout", `Timed out after ${timeoutMs} ms.`);
   if (proc.stopped === "output_limit") {

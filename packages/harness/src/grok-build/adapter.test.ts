@@ -883,3 +883,88 @@ describe("GrokBuildHarness version check", () => {
     expect(await fake!.calls()).toEqual([]);
   });
 });
+
+/** Lets `runs` more processes run, then ends the next one as its time limit would, at once. */
+function timeOutAfter(runs: number): void {
+  const mock = vi.mocked(runProcess);
+  const real = mock.getMockImplementation()!;
+  for (let i = 0; i < runs; i++) mock.mockImplementationOnce(real);
+  mock.mockResolvedValueOnce({
+    stdout: "",
+    stderr: "",
+    exitCode: null,
+    signal: "SIGKILL",
+    stopped: "timeout",
+  });
+}
+
+describe("GrokBuildHarness usage of a failed run (NIC-2596)", () => {
+  /** `turns` turns as `grokBuildResult` prints them. */
+  const used = (turns: number) => ({
+    inputTokens: 100 * turns,
+    outputTokens: 20 * turns,
+    cacheReadTokens: 40 * turns,
+    cacheWriteTokens: 5 * turns,
+  });
+  /** A result with fields left out or changed: older CLIs print no `usage`. */
+  const changed = (answer: string, fields: object) =>
+    `${JSON.stringify({ ...(JSON.parse(grokBuildResult(answer)) as object), ...fields })}\n`;
+
+  it.each([
+    ["resumed", {}, true],
+    ["fresh, without a chat to resume", { session_id: undefined }, false],
+  ])("adds up both turns when the repair is invalid too: %s", async (_, first, resumes) => {
+    const harness = await harnessFor([
+      { stdout: changed("not json", first) },
+      { stdout: grokBuildResult("still not json") },
+    ]);
+    const error = await failure(run(harness));
+    expect(error.kind).toBe("invalid_output");
+    expect((await fake!.calls())[1]?.argv.includes("--resume")).toBe(resumes);
+    expect(error.usage).toEqual(used(2));
+  });
+
+  it("keeps the finished turn's usage when the repair hits a limit", async () => {
+    const limit = {
+      type: "result",
+      subtype: "error",
+      is_error: true,
+      result: "Error: rate limit exceeded, try again in 30 seconds",
+    };
+    const harness = await harnessFor([
+      { stdout: grokBuildResult("not json") },
+      { stdout: `${JSON.stringify(limit)}\n`, exitCode: 1 },
+    ]);
+    const error = await failure(run(harness));
+    expect(error.kind).toBe("rate_limit");
+    expect(error.retryAfterSeconds).toBe(30);
+    expect(error.usage).toEqual(used(1));
+  });
+
+  it("keeps the finished turn's usage when the repair times out", async () => {
+    const harness = await harnessFor([{ stdout: grokBuildResult("not json") }]);
+    // The version check and the first turn.
+    timeOutAfter(2);
+    const error = await failure(run(harness));
+    expect(error.kind).toBe("timeout");
+    expect(error.usage).toEqual(used(1));
+  });
+
+  it("keeps the usage of the turns when the CLI rejected the run's config", async () => {
+    const atOnce = await harnessFor([{ stdout: grokBuildResult(ANSWER), rejectConfig: true }]);
+    expect((await failure(run(atOnce))).usage).toEqual(used(1));
+    await fake!.destroy();
+    const onRepair = await harnessFor([
+      { stdout: grokBuildResult("not json") },
+      { stdout: grokBuildResult(ANSWER), rejectConfig: true },
+    ]);
+    expect((await failure(run(onRepair))).usage).toEqual(used(2));
+  });
+
+  it("reports no usage when the CLI printed none", async () => {
+    const harness = await harnessFor([{ stdout: changed("not json", { usage: undefined }) }]);
+    const error = await failure(run(harness));
+    expect(error.kind).toBe("invalid_output");
+    expect(error.usage).toBeUndefined();
+  });
+});

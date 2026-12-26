@@ -590,6 +590,119 @@ describe("CodexHarness", () => {
   });
 });
 
+/** Lets `runs` more processes run, then ends the next one as its time limit would, at once. */
+function timeOutAfter(runs: number): void {
+  const mock = vi.mocked(runProcess);
+  const real = mock.getMockImplementation()!;
+  for (let i = 0; i < runs; i++) mock.mockImplementationOnce(real);
+  mock.mockResolvedValueOnce({
+    stdout: "",
+    stderr: "",
+    exitCode: null,
+    signal: "SIGKILL",
+    stopped: "timeout",
+  });
+}
+
+describe("CodexHarness usage of a failed run (NIC-2596)", () => {
+  /** The first turn's: 100 input with 40 cached, 20 output. */
+  const FIRST = { inputTokens: 60, outputTokens: 20, cacheReadTokens: 40 };
+  /** The first turn's and `REPAIR_TURN`'s. */
+  const BOTH = { inputTokens: 80, outputTokens: 25, cacheReadTokens: 50 };
+  const REPAIR_TURN = { input_tokens: 30, cached_input_tokens: 10, output_tokens: 5 };
+  const LIMIT = "You've hit your usage limit. Try again at Nov 14, 2026 3:45 PM.";
+  const limitHit = {
+    lines: [
+      { type: "thread.started", thread_id: "thread-9" },
+      { type: "turn.started" },
+      { type: "turn.failed", error: { message: LIMIT } },
+    ],
+    exitCode: 1,
+  };
+
+  it.each([
+    ["resumed: the thread's total, not added to the first", "thread-9", true],
+    ["fresh, without a thread to resume: both runs added", null, false],
+  ] as const)(
+    "adds up both turns when the repair is invalid too: %s",
+    async (_, thread, resumes) => {
+      const harness = await harnessFor([
+        { lines: codexTurn("not json", thread), lastMessage: "not json" },
+        { lines: codexTurn("{}", "thread-9", REPAIR_TURN), lastMessage: "{}" },
+      ]);
+      const error = await failure(run(harness));
+      expect(error.kind).toBe("invalid_output");
+      expect(((await fake?.calls()) ?? [])[1]?.argv[1] === "resume").toBe(resumes);
+      expect(error.usage).toEqual(BOTH);
+    },
+  );
+
+  it.each([
+    ["succeeds", ANSWER],
+    ["stays invalid", "{}"],
+  ])("keeps the first turn's usage when a resumed repair %s and prints zeros", async (_, text) => {
+    const zeros = { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0 };
+    const harness = await harnessFor([
+      { lines: codexTurn("not json", "thread-9"), lastMessage: "not json" },
+      { lines: codexTurn(text, "thread-9", zeros), lastMessage: text },
+    ]);
+    const ended = await run(harness).catch((error: unknown) => error as HarnessError);
+    expect(ended instanceof HarnessError).toBe(text !== ANSWER);
+    expect(ended.usage).toEqual(FIRST);
+  });
+
+  it.each([
+    ["a resumed", "thread-9"],
+    ["a fresh", null],
+  ] as const)("keeps the finished turn's usage when %s repair hits a limit", async (_, thread) => {
+    const harness = await harnessFor([
+      { lines: codexTurn("not json", thread), lastMessage: "not json" },
+      limitHit,
+    ]);
+    const error = await failure(run(harness));
+    expect(error.kind).toBe("plan_limit");
+    expect(error.resetsAt).toBe("Nov 14, 2026 3:45 PM");
+    expect(error.usage).toEqual(FIRST);
+  });
+
+  it.each([
+    ["a resumed", "thread-9"],
+    ["a fresh", null],
+  ] as const)(
+    "counts each turn once when %s repair finished its turn but then failed",
+    async (_, thread) => {
+      const lines = [
+        codexCommand("cat a.ts", BWRAP_REFUSED, 1),
+        ...codexTurn(ANSWER, "thread-9", REPAIR_TURN),
+      ];
+      const harness = await harnessFor([
+        { lines: codexTurn("not json", thread), lastMessage: "not json" },
+        { lines, lastMessage: ANSWER },
+      ]);
+      const error = await failure(run(harness));
+      expect(error.kind).toBe("shallow");
+      expect(error.usage).toEqual(BOTH);
+    },
+  );
+
+  it("keeps the finished turn's usage when the repair times out", async () => {
+    const harness = await harnessFor([
+      { lines: codexTurn("not json", "thread-9"), lastMessage: "not json" },
+    ]);
+    timeOutAfter(1);
+    const error = await failure(run(harness));
+    expect(error.kind).toBe("timeout");
+    expect(error.usage).toEqual(FIRST);
+  });
+
+  it("reports no usage for a limit hit in the first turn", async () => {
+    const harness = await harnessFor([limitHit]);
+    const error = await failure(run(harness));
+    expect(error.kind).toBe("plan_limit");
+    expect(error.usage).toBeUndefined();
+  });
+});
+
 describe("codexReasoningEffort (NIC-1853)", () => {
   it("keeps low, medium and high per tier when the provider sets no effort", () => {
     expect(CODEX_REASONING_EFFORT).toEqual({ fast: "low", standard: "medium", deep: "high" });

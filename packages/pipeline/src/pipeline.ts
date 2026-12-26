@@ -2094,6 +2094,20 @@ function readBefore(files: readonly FileDiff[], reads: readonly ReviewedBlob[]):
   });
 }
 
+/** A failed run's outcome, for every role. Its usage, when it reported any, was paid for. */
+function failedOutcome(
+  index: number,
+  error: unknown,
+): { index: number; error: string; transcriptKeys: string[]; usage?: HarnessUsage } {
+  const failure = error instanceof HarnessError ? error : undefined;
+  return {
+    index,
+    error: errorText(error),
+    transcriptKeys: failure === undefined ? [] : [...failure.transcriptKeys],
+    ...(failure?.usage === undefined ? {} : { usage: failure.usage }),
+  };
+}
+
 /** Runs the reviewer on one batch. A failed run is an outcome with `error`, never a throw. */
 export async function runBatch(
   harness: Harness,
@@ -2124,14 +2138,7 @@ export async function runBatch(
       ...(result.usage === undefined ? {} : { usage: result.usage }),
     };
   } catch (error) {
-    const failure = error instanceof HarnessError ? error : undefined;
-    return {
-      index: job.index,
-      error: errorText(error),
-      transcriptKeys: failure === undefined ? [] : [...failure.transcriptKeys],
-      // A `shallow` answer's usage (`HarnessError.usage`): the run was paid for.
-      ...(failure?.usage === undefined ? {} : { usage: failure.usage }),
-    };
+    return failedOutcome(job.index, error);
   }
 }
 
@@ -2171,8 +2178,7 @@ export async function runJudge(
       ...(result.usage === undefined ? {} : { usage: result.usage }),
     };
   } catch (error) {
-    const keys = error instanceof HarnessError ? [...error.transcriptKeys] : [];
-    return { index: job.index, error: errorText(error), transcriptKeys: keys };
+    return failedOutcome(job.index, error);
   }
 }
 
@@ -2213,8 +2219,7 @@ export async function runRecheck(
       ...(result.usage === undefined ? {} : { usage: result.usage }),
     };
   } catch (error) {
-    const keys = error instanceof HarnessError ? [...error.transcriptKeys] : [];
-    return { index: job.index, error: errorText(error), transcriptKeys: keys };
+    return failedOutcome(job.index, error);
   }
 }
 
@@ -2246,8 +2251,7 @@ export async function runVerifier(
       ...(result.usage === undefined ? {} : { usage: result.usage }),
     };
   } catch (error) {
-    const keys = error instanceof HarnessError ? [...error.transcriptKeys] : [];
-    return { index: job.index, error: errorText(error), transcriptKeys: keys };
+    return failedOutcome(job.index, error);
   }
 }
 
@@ -2287,8 +2291,7 @@ export async function runTicketCheck(
       ...(result.usage === undefined ? {} : { usage: result.usage }),
     };
   } catch (error) {
-    const keys = error instanceof HarnessError ? [...error.transcriptKeys] : [];
-    return { index: job.index, error: errorText(error), transcriptKeys: keys };
+    return failedOutcome(job.index, error);
   }
 }
 
@@ -2328,8 +2331,7 @@ export async function runNamedChecks(
       ...(result.usage === undefined ? {} : { usage: result.usage }),
     };
   } catch (error) {
-    const keys = error instanceof HarnessError ? [...error.transcriptKeys] : [];
-    return { index: job.index, error: errorText(error), transcriptKeys: keys };
+    return failedOutcome(job.index, error);
   }
 }
 
@@ -2448,8 +2450,7 @@ export async function runVerifyPlan(
       ...(result.usage === undefined ? {} : { usage: result.usage }),
     };
   } catch (error) {
-    const keys = error instanceof HarnessError ? [...error.transcriptKeys] : [];
-    return { index: job.index, error: errorText(error), transcriptKeys: keys };
+    return failedOutcome(job.index, error);
   }
 }
 
@@ -2521,8 +2522,7 @@ export async function runWalkthrough(
       ...(result.usage === undefined ? {} : { usage: result.usage }),
     };
   } catch (error) {
-    const keys = error instanceof HarnessError ? [...error.transcriptKeys] : [];
-    return { index: job.index, error: errorText(error), transcriptKeys: keys };
+    return failedOutcome(job.index, error);
   }
 }
 
@@ -2562,8 +2562,7 @@ export async function runExplain(
       ...(result.usage === undefined ? {} : { usage: result.usage }),
     };
   } catch (error) {
-    const keys = error instanceof HarnessError ? [...error.transcriptKeys] : [];
-    return { index: job.index, error: errorText(error), transcriptKeys: keys };
+    return failedOutcome(job.index, error);
   }
 }
 
@@ -2604,8 +2603,7 @@ export async function runBootstrap(
       ...(result.usage === undefined ? {} : { usage: result.usage }),
     };
   } catch (error) {
-    const keys = error instanceof HarnessError ? [...error.transcriptKeys] : [];
-    return { index: job.index, error: errorText(error), transcriptKeys: keys };
+    return failedOutcome(job.index, error);
   }
 }
 

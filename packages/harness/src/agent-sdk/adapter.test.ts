@@ -502,3 +502,49 @@ describe("AgentSdkHarness shallow-answer guard", () => {
     expect(calls).toHaveLength(2);
   });
 });
+
+describe("AgentSdkHarness usage of a failed run (NIC-2596)", () => {
+  const invalid = (cost: number) => [
+    result({ structured_output: { nope: 1 }, total_cost_usd: cost }),
+  ];
+  const failed = async (query: AgentQuery) => {
+    const error = await run(harness(query).harness).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(HarnessError);
+    return error as HarnessError;
+  };
+
+  it.each([
+    ["the resumed session's cost", 0.55, 0.55],
+    ["both turns' cost when the session's wasn't restored", 0.1, 0.5],
+  ])("adds up both turns when the repair is invalid too: %s", async (_, second, costUsd) => {
+    const { query } = fakeQuery([() => invalid(0.4), () => invalid(second)]);
+    const error = await failed(query);
+    expect(error.kind).toBe("invalid_output");
+    expect(error.usage).toEqual({
+      inputTokens: 20,
+      outputTokens: 10,
+      cacheReadTokens: 14,
+      costUsd,
+    });
+  });
+
+  it("keeps the finished turn's usage when the repair times out", async () => {
+    // Only the run's timers are faked: the time limit passes when the repair says.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { query } = fakeQuery([
+      () => invalid(0.4),
+      () => {
+        vi.advanceTimersByTime(5_000);
+        throw new Error("aborted");
+      },
+    ]);
+    const error = await failed(query);
+    expect(error.kind).toBe("timeout");
+    expect(error.usage).toEqual({
+      inputTokens: 10,
+      outputTokens: 5,
+      cacheReadTokens: 7,
+      costUsd: 0.4,
+    });
+  });
+});

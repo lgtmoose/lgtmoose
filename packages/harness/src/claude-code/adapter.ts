@@ -27,10 +27,12 @@ import {
   findResult,
   isAuthRetry,
   resumedUsage,
+  usageOf,
   withReadRetry,
   withRepair,
   type ClaudeAttempt,
 } from "./stream.js";
+import { withEarlierUsage } from "../usage.js";
 
 /**
  * What the first turn of a two-turn review says. It is the same on every batch, so it stays
@@ -164,6 +166,7 @@ export class ClaudeCodeHarness implements Harness {
             return authRetries >= MAX_AUTH_RETRIES ? "kill" : undefined;
           },
         });
+        const result = findResult(proc.stdout);
         const key = transcriptKey(runId, transcriptIndex);
         await saveAttemptTranscript(
           this.options.transcripts,
@@ -172,9 +175,9 @@ export class ClaudeCodeHarness implements Harness {
           transcriptIndex,
           secrets,
           keys,
+          result === undefined ? {} : usageOf(result),
         );
         touched ||= touchesAny(proc.stdout, mustTouch, deleted);
-        const result = findResult(proc.stdout);
         failIfUnusable(proc, result, {
           secrets,
           keys,
@@ -198,10 +201,12 @@ export class ClaudeCodeHarness implements Harness {
           throw new HarnessError(
             "invalid_output",
             `The shared-context turn did not match the schema: ${context.problems}`,
-            { transcriptKeys: keys },
+            { transcriptKeys: keys, usage: context.usage },
           );
         }
-        const diff = await call(2, prompt, true);
+        const diff = await call(2, prompt, true).catch((error: unknown) => {
+          throw withEarlierUsage(error, context.usage, resumedUsage);
+        });
         return { ...diff, usage: resumedUsage(context.usage, diff.usage) };
       };
 
