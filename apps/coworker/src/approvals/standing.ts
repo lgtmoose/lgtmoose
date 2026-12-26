@@ -3,7 +3,7 @@ import type pg from "pg";
 import type { ChatAccount, PendingActionState, RunPlace } from "../contracts/index.js";
 import { UNSENT_FAILURES, type ActionFailure } from "./runs.js";
 
-/** At most this many changes are named, the latest held. */
+/** At most this many changes are listed, the latest held. */
 export const MAX_STANDINGS = 10;
 
 interface StandingRow {
@@ -13,42 +13,53 @@ interface StandingRow {
   readonly created_at: Date;
   readonly expires_at: Date;
   readonly undo: PendingActionState | null;
+  readonly undo_failure: ActionFailure | null;
+}
+
+/** What became of a thread's held writes, for the model. */
+export interface ChangeStandings {
+  /** One line each, oldest first. */
+  readonly lines: readonly string[];
+  /** Whether older ones were left out. */
+  readonly more: boolean;
 }
 
 /**
- * What became of the writes `account` asked for in the thread `place` (NIC-2588), oldest first, one
- * line each, for the model: the tool, when it was held and how it stands at `now`. Never a write's
- * arguments, or any text from a source. `before` leaves out writes held at or after it.
+ * What became of the writes `account` asked for in the thread `place` (NIC-2588), for the model:
+ * the tool, when it was held and how it stands at `now`. Never a write's arguments, or any text
+ * from a source. Those that the run `exceptRun` held, the turn's own, are left out.
  */
 export async function changeStandings(
   pool: pg.Pool,
   account: ChatAccount,
   place: RunPlace,
   now: Date,
-  before?: Date,
-): Promise<readonly string[]> {
+  exceptRun: string,
+): Promise<ChangeStandings> {
   const { rows } = await pool.query<StandingRow>(
     `select held.tool, held.state, held.failure, held.created_at, held.expires_at,
-       undo.state as undo
+       undo.state as undo, undo.failure as undo_failure
      from coworker_pending_actions held
      left join coworker_pending_actions undo on undo.undo_of = held.id
      where held.platform = $1 and held.workspace_id = $2 and held.user_id = $3
        and held.channel_id = $4 and held.thread_id = $5 and held.undo_of is null
-       and ($6::timestamptz is null or held.created_at < $6)
+       and held.run_id <> $6
      order by held.created_at desc, held.id
-     limit ${String(MAX_STANDINGS)}`,
+     limit ${String(MAX_STANDINGS + 1)}`,
     [
       account.platform,
       account.workspaceId,
       account.userId,
       place.channelId,
       place.threadId,
-      before ?? null,
+      exceptRun,
     ],
   );
-  return rows
+  const lines = rows
+    .slice(0, MAX_STANDINGS)
     .toReversed()
     .map((row) => `\`${row.tool}\`, held ${row.created_at.toISOString()}: ${standing(row, now)}`);
+  return { lines, more: rows.length > MAX_STANDINGS };
 }
 
 function standing(row: StandingRow, now: Date): string {
@@ -56,7 +67,7 @@ function standing(row: StandingRow, now: Date): string {
     case "pending":
       return row.expires_at.getTime() <= now.getTime()
         ? "expired before anyone approved it, so it wasn't made"
-        : "still waits for approval";
+        : "not decided yet, so it wasn't made: it waits for approval if its card could be sent";
     case "approved":
       return "approved, and being made";
     case "denied":
@@ -64,16 +75,23 @@ function standing(row: StandingRow, now: Date): string {
     case "expired":
       return "expired before anyone approved it, so it wasn't made";
     case "failed":
-      return row.failure !== null && UNSENT_FAILURES.includes(row.failure)
+      return unsent(row.failure)
         ? "approved, but it failed before it was sent, so it wasn't made"
         : "approved, but it failed or its outcome isn't known, so it may have been made";
     case "done":
-      return `approved, and made${undone(row.undo)}`;
+      return `approved, and made${undone(row)}`;
   }
 }
 
-function undone(undo: PendingActionState | null): string {
+/** Whether it failed before the source got it. */
+const unsent = (failure: ActionFailure | null): boolean =>
+  failure !== null && UNSENT_FAILURES.includes(failure);
+
+function undone({ undo, undo_failure: failure }: StandingRow): string {
   if (undo === null) return "";
   if (undo === "done") return ", then undone";
-  return undo === "failed" ? "; an undo of it failed" : "; an undo of it is being made";
+  if (undo !== "failed") return "; an undo of it is being made";
+  return unsent(failure)
+    ? "; an undo of it failed before it was sent, so the change stands"
+    : "; an undo of it failed or its outcome isn't known, so it may have been undone";
 }

@@ -34,6 +34,7 @@ import {
   personalSources,
   teamSources,
   teamWriters,
+  turnIdFor,
   type PersonalSourceConfig,
   type TeamSourceConfig,
   type WriteAllowance,
@@ -371,14 +372,14 @@ export function composeWorker(
     return { name: user?.name, timeZone: routine?.timeZone };
   };
   // A question in the asker's DM then says what became of the changes held earlier there (NIC-2588).
-  // A turn tried again leaves out any held since it was asked: those can be its own.
-  const heldChanges = (retry: boolean) => (job: TurnJob) =>
+  // Not the turn's own, held by an earlier try: the gateway tells it of those.
+  const heldChanges = (job: TurnJob) =>
     changeStandings(
       pool,
       { platform: job.platform, workspaceId: job.workspaceId, userId: job.userId },
       { channelId: job.channelId, threadId: job.threadId },
       new Date((overrides.now ?? Date.now)()),
-      retry ? new Date(job.receivedAt) : undefined,
+      turnIdFor(job.platform, job.workspaceId, job.channelId, job.messageId),
     );
   const threadReader = (retry: boolean) =>
     withHeldChanges(
@@ -401,7 +402,7 @@ export function composeWorker(
           names: overrides.names ?? workerNames(settings, overrides.slackCall),
         },
       ),
-      heldChanges(retry),
+      heldChanges,
     );
   const turnDeps: TurnDeps = {
     rateLimitMs,

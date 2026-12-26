@@ -24,15 +24,24 @@ const thread: ThreadReader = {
 
 describe("withHeldChanges (NIC-2588)", () => {
   it("ends the question with how each earlier change stands", async () => {
-    const messages = await withHeldChanges(thread, async () => ["one", "two"]).read(job);
+    const messages = await withHeldChanges(thread, async () => ({
+      lines: ["one", "two"],
+      more: false,
+    })).read(job);
     expect(messages).toEqual([
       { role: "assistant", content: "It waits for your approval." },
       {
         role: "user",
         content:
-          "<@U1>: Was it made?\n\n[The changes you held earlier in this thread, oldest first, as they stand now:\n1. one\n2. two]",
+          "<@U1>: Was it made?\n\n[The changes you held earlier in this thread, as they stand now. Oldest first, but those held in the same second can be in any order:\n1. one\n2. two]",
       },
     ]);
+  });
+
+  it("says when older changes are left out", async () => {
+    const standings = async () => ({ lines: ["one"], more: true });
+    const messages = await withHeldChanges(thread, standings).read(job);
+    expect(messages.at(-1)?.content).toContain("Only the latest 1: older ones are left out.");
   });
 
   it.each([
@@ -40,14 +49,16 @@ describe("withHeldChanges (NIC-2588)", () => {
     ["a group DM", { ...job, channelId: "G1" }],
     ["a routine's run", { ...job, kind: "routine", routineId: "7" } as const],
   ])("adds nothing and reads nothing in %s", async (_, other) => {
-    const standings = vi.fn(async () => ["one"]);
+    const standings = vi.fn(async () => ({ lines: ["one"], more: false }));
     const messages = await withHeldChanges(thread, standings).read(other);
     expect(messages).toEqual(await thread.read(other));
     expect(standings).not.toHaveBeenCalled();
   });
 
   it("adds nothing when no change was held", async () => {
-    const messages = await withHeldChanges(thread, async () => []).read(job);
+    const messages = await withHeldChanges(thread, async () => ({ lines: [], more: false })).read(
+      job,
+    );
     expect(messages).toEqual(await thread.read(job));
   });
 

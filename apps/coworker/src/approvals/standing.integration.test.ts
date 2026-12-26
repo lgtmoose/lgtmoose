@@ -47,10 +47,13 @@ describe.skipIf(adminUrl === undefined)("what became of held changes (NIC-2588)"
     await dropTestDatabase(adminUrl ?? "", database);
   });
 
-  async function held(minutes: number, options: { by?: Principal; place?: typeof PLACE } = {}) {
+  async function held(
+    minutes: number,
+    options: { by?: Principal; place?: typeof PLACE; runId?: string } = {},
+  ) {
     const args = { title: "Secret title" };
     const { action } = await createPendingActionStore(pool).hold({
-      runId: randomUUID(),
+      runId: options.runId ?? randomUUID(),
       principal: options.by ?? ana,
       place: options.place ?? PLACE,
       tool: TOOL,
@@ -68,10 +71,19 @@ describe.skipIf(adminUrl === undefined)("what became of held changes (NIC-2588)"
       state,
       failure,
     ]);
-  const read = (before?: Date) => changeStandings(pool, ana.chat, PLACE, at(30), before);
+  const read = (exceptRun: string = randomUUID()) =>
+    changeStandings(pool, ana.chat, PLACE, at(30), exceptRun);
+  const one = (said: string) => ({
+    lines: [`\`${TOOL}\`, held ${NOW.toISOString()}: ${said}`],
+    more: false,
+  });
 
   it.each([
-    ["pending", null, "still waits for approval"],
+    [
+      "pending",
+      null,
+      "not decided yet, so it wasn't made: it waits for approval if its card could be sent",
+    ],
     ["approved", null, "approved, and being made"],
     ["denied", null, "denied, so it wasn't made"],
     ["expired", null, "expired before anyone approved it, so it wasn't made"],
@@ -84,31 +96,34 @@ describe.skipIf(adminUrl === undefined)("what became of held changes (NIC-2588)"
     ],
   ])("says how a %s change stands (%s), without its arguments", async (state, failure, said) => {
     await set(await held(0), state, failure);
-    await expect(read()).resolves.toEqual([`\`${TOOL}\`, held ${NOW.toISOString()}: ${said}`]);
+    await expect(read()).resolves.toEqual(one(said));
   });
 
   it("says a pending change past its time expired", async () => {
     await held(-31);
-    const [line] = await read();
-    expect(line).toContain("expired before anyone approved it");
+    const { lines } = await read();
+    expect(lines[0]).toContain("expired before anyone approved it");
   });
 
   it.each([
-    ["approved", "; an undo of it is being made"],
-    ["done", ", then undone"],
-    ["failed", "; an undo of it failed"],
-  ])("says so when its undo is %s, and lists the undo as no change", async (state, said) => {
+    ["approved", null, "; an undo of it is being made"],
+    ["done", null, ", then undone"],
+    ["failed", "paused", "; an undo of it failed before it was sent, so the change stands"],
+    [
+      "failed",
+      "source-failed",
+      "; an undo of it failed or its outcome isn't known, so it may have been undone",
+    ],
+  ])("says so when its undo is %s (%s), and doesn't list it", async (state, failure, said) => {
     const write = await held(0);
     await set(write, "done");
     const undo = await held(1);
-    await set(undo, state);
+    await set(undo, state, failure);
     await pool.query("update coworker_pending_actions set undo_of = $2 where id = $1", [
       undo,
       write,
     ]);
-    await expect(read()).resolves.toEqual([
-      `\`${TOOL}\`, held ${NOW.toISOString()}: approved, and made${said}`,
-    ]);
+    await expect(read()).resolves.toEqual(one(`approved, and made${said}`));
   });
 
   it("lists only this account's changes in this thread", async () => {
@@ -116,14 +131,25 @@ describe.skipIf(adminUrl === undefined)("what became of held changes (NIC-2588)"
     await held(0, { by: { ...ana, chat: { ...ana.chat, workspaceId: "T2" } } });
     await held(0, { place: { ...PLACE, threadId: "100.2" } });
     await held(0, { place: { ...PLACE, channelId: "D2" } });
-    await expect(read()).resolves.toEqual([]);
+    await expect(read()).resolves.toEqual({ lines: [], more: false });
   });
 
-  it("lists the latest, oldest first, and leaves out those held from `before` on", async () => {
-    for (let minute = 0; minute <= MAX_STANDINGS; minute += 1) await held(minute);
-    const times = (lines: readonly string[]) => lines.map((line) => /held (\S+):/.exec(line)?.[1]);
+  it("lists the latest, oldest first, and says when older ones are left out", async () => {
+    for (let minute = 1; minute <= MAX_STANDINGS; minute += 1) await held(minute);
     const all = Array.from({ length: MAX_STANDINGS }, (_, i) => at(i + 1).toISOString());
-    expect(times(await read())).toEqual(all);
-    expect(times(await read(at(2)))).toEqual([at(0).toISOString(), at(1).toISOString()]);
+    const times = async () => {
+      const { lines, more } = await read();
+      return { more, times: lines.map((line) => /held (\S+):/.exec(line)?.[1]) };
+    };
+    await expect(times()).resolves.toEqual({ more: false, times: all });
+    await held(0);
+    await expect(times()).resolves.toEqual({ more: true, times: all });
+  });
+
+  it("leaves out what the run itself held", async () => {
+    const runId = randomUUID();
+    await held(0, { runId });
+    await expect(read(runId)).resolves.toEqual({ lines: [], more: false });
+    expect((await read()).lines).toHaveLength(1);
   });
 });

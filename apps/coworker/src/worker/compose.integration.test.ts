@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createPendingActionStore, summarizeCall } from "../approvals/index.js";
 import { SlackApiError, type SlackCall } from "../chat/slack/index.js";
 import type { TurnJob } from "../contracts/index.js";
+import { turnIdFor } from "../gateway/index.js";
 import { createPersonStore } from "../identity/index.js";
 import type { MetricValue } from "../metrics/index.js";
 import { createChannelPauses, createPauseSwitch } from "../pause/index.js";
@@ -604,9 +605,10 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
   });
 
   it("tells a question in a DM what became of a change held earlier there (NIC-2588)", async () => {
-    const hold = (createdAt: Date) =>
+    const asked = Date.parse(job.receivedAt);
+    const hold = (runId: string) =>
       createPendingActionStore(pool).hold({
-        runId: randomUUID(),
+        runId,
         principal: {
           personId: "p-ana",
           chat: { platform: "slack", workspaceId: "T1", userId: ASKER },
@@ -616,14 +618,13 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
         args: { title: "Fix login" },
         summary: summarizeCall("linear__save_issue", { title: "Fix login" }),
         approvers: ["p-ana"],
-        createdAt,
-        expiresAt: new Date(createdAt.getTime() + 3_600_000),
+        createdAt: new Date(asked),
+        expiresAt: new Date(asked + 3_600_000),
       });
-    const asked = Date.parse(job.receivedAt);
-    await hold(new Date(asked - 60_000));
+    await hold(randomUUID());
     await pool.query("update coworker_pending_actions set state = 'denied'");
     // As a try of this turn that a crash ended would have.
-    await hold(new Date(asked + 60_000));
+    await hold(turnIdFor("slack", "T1", "D1", job.messageId));
     const model = fakeModel("No, it was denied.");
     const stream = model.messages.stream;
     const sent: string[] = [];
@@ -639,9 +640,10 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     });
     for (const retry of [false, true]) await run(job, new AbortController().signal, retry);
     expect(sent).toHaveLength(2);
-    for (const messages of sent) expect(messages).toContain("denied, so it wasn't made");
-    expect(sent[0]).toContain("still waits for approval");
-    expect(sent[1]).not.toContain("still waits for approval");
+    for (const messages of sent) {
+      expect(messages).toContain("denied, so it wasn't made");
+      expect(messages).not.toContain("not decided yet");
+    }
     await pool.query("delete from coworker_pending_actions");
   });
 

@@ -1,3 +1,4 @@
+import type { ChangeStandings } from "../approvals/index.js";
 import type { ThreadReader } from "../turn/index.js";
 
 type TurnJob = Parameters<ThreadReader["read"]>[0];
@@ -13,7 +14,7 @@ type TurnJob = Parameters<ThreadReader["read"]>[0];
  */
 export function withHeldChanges(
   reader: ThreadReader,
-  standings: (job: TurnJob) => Promise<readonly string[]>,
+  standings: (job: TurnJob) => Promise<ChangeStandings>,
   log: (message: string, detail: Readonly<Record<string, unknown>>) => void = (message, detail) =>
     console.warn(message, detail),
 ): ThreadReader {
@@ -27,11 +28,11 @@ export function withHeldChanges(
         log("coworker: couldn't read what became of a thread's held changes", {
           error: error instanceof Error ? error.name : typeof error,
         });
-        return [];
+        return undefined;
       });
-      if (held.length === 0) return messages;
-      const lines = held.map((line, index) => `${String(index + 1)}. ${line}`).join("\n");
-      const content = `${last.content}\n\n[The changes you held earlier in this thread, oldest first, as they stand now:\n${lines}]`;
+      if (held === undefined || held.lines.length === 0) return messages;
+      const lines = held.lines.map((line, index) => `${String(index + 1)}. ${line}`).join("\n");
+      const content = `${last.content}\n\n[The changes you held earlier in this thread, as they stand now. ${held.more ? `Only the latest ${String(held.lines.length)}: older ones are left out. ` : ""}Oldest first, but those held in the same second can be in any order:\n${lines}]`;
       return [...messages.slice(0, -1), { ...last, content }];
     },
   };
