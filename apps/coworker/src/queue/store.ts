@@ -394,11 +394,11 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
     },
 
     /**
-     * After a wake-up was sent: counts `RETRY_LOST_AFTER` again from now for the turns it was sent
+     * Before a wake-up is sent: counts `RETRY_LOST_AFTER` again from now for the turns it is sent
      * for (NIC-2595). Without it, a worker that can't start would get one a minute, and those left
      * over would use up a turn's attempts once it can.
      */
-    async woken(): Promise<void> {
+    async waking(): Promise<void> {
       await pool.query(
         `update coworker_turn_jobs
          set run_after = case state when 'queued' then now() else run_after end,

@@ -453,8 +453,8 @@ describe.skipIf(adminUrl === undefined)("the turn queue on Postgres", () => {
     expect(await queue.unwoken()).toBe(false);
     await age("lease_until", 36);
     expect(await queue.unwoken()).toBe(true);
-    // Once a wake-up was sent, the next one waits as long again, and the turn can still start.
-    await queue.woken();
+    // Once one is sent, the next one waits as long again, and the turn can still start.
+    await queue.waking();
     expect([await queue.unwoken(), await queue.startable()]).toEqual([false, 1]);
     // The worker it wakes starts it again.
     expect((await queue.schedule()).started).toHaveLength(1);
@@ -481,7 +481,7 @@ describe.skipIf(adminUrl === undefined)("the turn queue on Postgres", () => {
     expect(await queue.unwoken()).toBe(false);
     await ben("run_after = now() - interval '36 minutes'");
     expect(await queue.unwoken()).toBe(true);
-    await queue.woken();
+    await queue.waking();
     expect([await queue.unwoken(), await queue.startable()]).toEqual([false, 2]);
   });
 
