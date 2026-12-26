@@ -220,6 +220,8 @@ describe("handleAdmin", () => {
   it.each([
     ["tab=live", "?tab=live"],
     ["tab=live&refresh=off", "?tab=live"],
+    ["tab=live&refresh=on", "?tab=live&refresh=on"],
+    ["tab=writes&refresh=on", "?tab=writes"],
     ["tab=writes&format=csv", "?tab=writes"],
     ["done=paused", ""],
     ["tab=https://evil.example", ""],
