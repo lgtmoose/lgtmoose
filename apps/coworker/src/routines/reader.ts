@@ -1,4 +1,4 @@
-import type { ThreadReader } from "../turn/index.js";
+import { RoutineGoneError, type ThreadReader } from "../turn/index.js";
 import type { LabelledField, TurnJob } from "../contracts/index.js";
 import { routineIdOfHeader } from "./scheduler.js";
 import type { RoutineStore } from "./store.js";
@@ -8,8 +8,8 @@ import type { RoutineStore } from "./store.js";
  * from the routine store. Its one message is the routine's prompt, said by its creator, as the
  * asker's message is in a turn. The job names the routine by id, so the queue holds no prompt.
  *
- * A run whose routine is gone, paused, or no longer matches the job's workspace, channel and
- * creator throws, so the turn fails before anything is read or asked.
+ * A run whose routine was deleted or paused throws `RoutineGoneError`, and one that doesn't match
+ * the job's channel and creator another error, so the turn ends before anything is read or asked.
  */
 export function createRoutineThreadReader(store: RoutineStore, chat: ThreadReader): ThreadReader {
   return {
@@ -18,13 +18,9 @@ export function createRoutineThreadReader(store: RoutineStore, chat: ThreadReade
       const id = /^\d{1,15}$/.test(job.routineId) ? Number(job.routineId) : undefined;
       const routine =
         id === undefined ? undefined : await store.get(job.platform, job.workspaceId, id);
-      if (
-        routine === undefined ||
-        routine.pausedAt !== undefined ||
-        routine.channelId !== job.channelId ||
-        routine.createdBy !== job.userId
-      ) {
-        throw new Error("The routine is gone, paused, or not this job's");
+      if (routine === undefined || routine.pausedAt !== undefined) throw new RoutineGoneError();
+      if (routine.channelId !== job.channelId || routine.createdBy !== job.userId) {
+        throw new Error("The routine isn't this job's");
       }
       return [{ role: "user", content: `<@${routine.createdBy}>: ${routine.prompt}` }];
     },

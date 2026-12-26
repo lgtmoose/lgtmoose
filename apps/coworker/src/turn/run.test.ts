@@ -22,6 +22,7 @@ import {
   LeaseGivenUp,
   MessageGoneError,
   QuestionGoneError,
+  RoutineGoneError,
   OVER_BUDGET_NOTICE,
   PAUSED_NOTICE,
   runChatTurn,
@@ -1494,6 +1495,24 @@ describe("runChatTurn", () => {
       runChatTurn(job, deps({ poster: { ...stuck.p, remove }, thread: { read } }), live()),
     ).resolves.toEqual({ kind: "question-gone" });
     expect(stuck.log.at(-1)).toMatchObject({ kind: "update", id: "m1", stop: false });
+  });
+
+  it("says that a routine was deleted or paused before its run, which is no failure (NIC-2592)", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    onTestFinished(() => logged.mockRestore());
+    const read = async () => Promise.reject(new RoutineGoneError());
+    const { p, log } = poster();
+    const result = await runChatTurn(job, deps({ poster: p, thread: { read } }), live());
+    expect(result).toEqual({ kind: "routine-gone" });
+    expect(log.slice(1)).toEqual([
+      {
+        kind: "update",
+        id: "m1",
+        text: "_This routine was deleted or paused before this run started, so I didn't run it._",
+        stop: false,
+      },
+    ]);
+    expect(logged).not.toHaveBeenCalled();
   });
 
   it("replaces the working message with a failure notice when the thread can't be read", async () => {

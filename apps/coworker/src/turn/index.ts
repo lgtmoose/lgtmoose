@@ -10,6 +10,7 @@ export {
   OVER_BUDGET_NOTICE,
   PAUSED_NOTICE,
   QuestionGoneError,
+  RoutineGoneError,
   REST_LOST_NOTICE,
   unpostedNotice,
   type RunIssuer,

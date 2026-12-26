@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { TurnJob } from "../contracts/index.js";
-import type { ThreadReader } from "../turn/index.js";
+import { RoutineGoneError, type ThreadReader } from "../turn/index.js";
 import { createRoutineThreadReader, routineRequest, routineThreadStart } from "./reader.js";
 import { routineHeaderText } from "./scheduler.js";
 import type { Routine, RoutineStore } from "./store.js";
@@ -64,10 +64,12 @@ describe("a routine's run is read from its store (NIC-1959)", () => {
   });
 
   it("refuses a routine that is gone, paused or not the job's", async () => {
-    await expect(reader(undefined).read(job)).rejects.toThrow();
-    await expect(reader({ ...routine, pausedAt: new Date() }).read(job)).rejects.toThrow();
-    await expect(reader({ ...routine, channelId: "C2" }).read(job)).rejects.toThrow();
-    await expect(reader({ ...routine, createdBy: "U-ben" }).read(job)).rejects.toThrow();
+    const paused = { ...routine, pausedAt: new Date() };
+    await expect(reader(undefined).read(job)).rejects.toThrow(RoutineGoneError);
+    await expect(reader(paused).read(job)).rejects.toThrow(RoutineGoneError);
+    const other = "isn't this job's";
+    await expect(reader({ ...routine, channelId: "C2" }).read(job)).rejects.toThrow(other);
+    await expect(reader({ ...routine, createdBy: "U-ben" }).read(job)).rejects.toThrow(other);
     await expect(reader(routine).read({ ...job, routineId: "x" })).rejects.toThrow();
   });
 });
