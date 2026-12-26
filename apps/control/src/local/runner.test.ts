@@ -30,7 +30,13 @@ import { drizzleFindingStore, drizzleRunStore, tarArchive } from "../aws.js";
 import { drizzleDispatchStore } from "../dispatch-aws.js";
 import type { ControlDeps } from "../ports.js";
 import { settleStaleSpend } from "../spend.js";
-import { DEAD_QUEUE, JOBS_QUEUE, RUNNER_RESTARTED, createRunner } from "./runner.js";
+import {
+  DEAD_QUEUE,
+  JOBS_QUEUE,
+  RUNNER_CRASHED,
+  RUNNER_RESTARTED,
+  createRunner,
+} from "./runner.js";
 import type { BatchRunner } from "./workflow.js";
 
 const exec = promisify(execFile);
@@ -112,6 +118,28 @@ afterEach(async () => {
 
 const store = postgresArtifactStore(db);
 
+/** The sandbox stand-in: one blocking finding on the changed loop, like a real reviewer's. */
+const reviewer: BatchRunner = async ({ runId, index }) => {
+  const output: BatchOutput = {
+    version: 1,
+    index,
+    findings: [
+      {
+        rule_category: "correctness",
+        severity: "blocking",
+        path: "src/total.ts",
+        line: 3,
+        side: "RIGHT",
+        title: "Loop skips the last item",
+        body: "The bound drops the last item from the total.",
+        evidence: "for (let i = 0; i < items.length - 1; i++) {",
+      },
+    ],
+    transcriptKeys: [],
+  };
+  await store.putText(runKeys(runId).batchOutput(index), JSON.stringify(output));
+};
+
 /** Each test gets its own PR number, so runs in the shared database don't meet. */
 let nextPr = 100;
 
@@ -174,27 +202,6 @@ function setup(
     ...(options.spend === true
       ? { spend: { store: postgresSpend(db), budgets: budgetsSchema.parse({}) } }
       : {}),
-  };
-  /** The sandbox stand-in: one blocking finding on the changed loop, like a real reviewer's. */
-  const reviewer: BatchRunner = async ({ runId, index }) => {
-    const output: BatchOutput = {
-      version: 1,
-      index,
-      findings: [
-        {
-          rule_category: "correctness",
-          severity: "blocking",
-          path: "src/total.ts",
-          line: 3,
-          side: "RIGHT",
-          title: "Loop skips the last item",
-          body: "The bound drops the last item from the total.",
-          evidence: "for (let i = 0; i < items.length - 1; i++) {",
-        },
-      ],
-      transcriptKeys: [],
-    };
-    await store.putText(runKeys(runId).batchOutput(index), JSON.stringify(output));
   };
   const jobs = new PostgresQueue(db, JOBS_QUEUE);
   const dead = new PostgresQueue(db, DEAD_QUEUE);
@@ -817,5 +824,213 @@ describe("an execution its runner doesn't run (NIC-2492)", () => {
     expect(await t.executions.status(arn)).toBe("FAILED");
     // Its review is out: the run stays as post left it.
     expect(await t.runsOfPr()).toMatchObject([{ status: "succeeded" }]);
+  }, 60_000);
+});
+
+describe("an execution that crashes in a live runner (NIC-2495)", () => {
+  /**
+   * A review of three batches. Once `batch` says so, the runner's next read of the execution's
+   * status fails, as in a lane about to start another batch.
+   */
+  async function crashing(
+    batch: (
+      t: ReturnType<typeof setup>,
+      run: { runId: string; index: number; arn: string },
+    ) => Promise<boolean>,
+    maxConcurrency = 1,
+  ) {
+    const files = Array.from({ length: 3 }, (_, file) => [
+      `src/part${file}/list.ts`,
+      Array.from({ length: 700 }, (_, n) => `export const v${n} = ${n};\n`).join(""),
+    ]);
+    headSha = await commit(Object.fromEntries(files) as Record<string, string>, "more");
+    let crash = false;
+    let run = { runId: "", index: 0, arn: "" };
+    const t = setup({
+      maxConcurrency,
+      runBatch: async ({ runId, index, executionArn: arn }) => {
+        run = { runId, index, arn };
+        if (await batch(t, run)) crash = true;
+      },
+    });
+    const status = t.executions.status.bind(t.executions);
+    t.executions.status = async (arn) => {
+      if (crash && arn === run.arn) {
+        crash = false;
+        throw new Error("the database went away: postgres://user:secret@db/x");
+      }
+      return status(arn);
+    };
+    await t.deliver(t.job());
+    return {
+      t,
+      /** The run's row, the execution's status and the batches recorded as never started. */
+      ended: async () => {
+        const { runId, arn } = run;
+        const [row] = await db.select().from(reviewRuns).where(eq(reviewRuns.id, runId));
+        const records = await Promise.all(
+          [0, 1, 2].map((index) => store.getText(runKeys(runId).batchNeverStarted(index))),
+        );
+        return {
+          execution: await status(arn),
+          run: row?.status,
+          error: row?.error,
+          neverStarted: [0, 1, 2].filter((index) => records[index] !== undefined),
+        };
+      },
+      closed: async () =>
+        (await shadowRecords("check-run-close")).filter(
+          (record) => (record.pull as { pull?: number } | undefined)?.pull === t.prNumber,
+        ),
+    };
+  }
+
+  const start = (runId: string, index: number) =>
+    store.putText(runKeys(runId).batchUrls(index), "{}");
+  const crashed = { execution: "FAILED", run: "failed", error: RUNNER_CRASHED };
+
+  it("fails its run, closes its check and records the batches it never started", async () => {
+    const { t, ended, closed } = await crashing(async (_t, { runId, index }) => {
+      await start(runId, index);
+      return true;
+    });
+    // A recovery pass meanwhile leaves it: its crash is still being handled.
+    const finish = t.executions.finish.bind(t.executions);
+    t.executions.finish = async (...args) => {
+      await t.runner.recover();
+      await finish(...args);
+    };
+    await t.drain();
+    expect(await ended()).toEqual({ ...crashed, neverStarted: [1, 2] });
+    expect(await closed()).toHaveLength(1);
+    const messages = t.logs.map((entry) => entry.message);
+    expect(messages.filter((message) => message === "execution crashed")).toHaveLength(1);
+    const arn = t.executions.arnOf(executionNameFor(t.prNumber));
+    const orphaned = t.logs.filter((entry) => entry.message === "orphaned execution failed");
+    expect(orphaned.filter((entry) => entry.fields?.executionArn === arn)).toEqual([]);
+  }, 60_000);
+
+  it("counts a batch another lane starts just before the execution ends", async () => {
+    let end = () => undefined as void;
+    const ending = new Promise<void>((resolve) => (end = resolve));
+    let linked = () => undefined as void;
+    const links = new Promise<void>((resolve) => (linked = resolve));
+    let after: string | undefined;
+    let done: Promise<void> | undefined;
+    const { t, ended } = await crashing(async (runner, { runId, index, arn }) => {
+      if (index !== 0) {
+        await start(runId, index);
+        return true;
+      }
+      // Still waits for a credential when the other lane crashes, then goes on as `runContainer`.
+      const work = async () => {
+        await ending;
+        await start(runId, index);
+        linked();
+        await runner.runner.idle();
+        after = await runner.executions.status(arn);
+      };
+      done = work();
+      await done;
+      return false;
+    }, 2);
+    const finish = t.executions.finish.bind(t.executions);
+    t.executions.finish = async (...args) => {
+      end();
+      await links;
+      await finish(...args);
+    };
+    await t.drain();
+    await done;
+    expect(await ended()).toEqual({ ...crashed, neverStarted: [2] });
+    // So it makes no container.
+    expect(after).toBe("FAILED");
+  }, 60_000);
+
+  it("records a verifier batch it never started, not the review's", async () => {
+    let runId = "";
+    const t = setup({
+      runBatch: async (batch) => {
+        ({ runId } = batch);
+        await start(runId, batch.index);
+        await reviewer(batch);
+      },
+    });
+    const manifest = async () =>
+      JSON.parse((await store.getText(runKeys(runId).prepared)) ?? "{}") as {
+        verification?: { runs?: { index: number }[] };
+      };
+    // Fails once the verifier is planned: the read before its first batch.
+    const status = t.executions.status.bind(t.executions);
+    t.executions.status = async (arn) => {
+      if (runId !== "" && (await manifest()).verification !== undefined) {
+        throw new Error("the database went away");
+      }
+      return status(arn);
+    };
+    await t.deliver(t.job());
+    await t.runner.tick();
+    await t.runner.idle();
+    const [verifier] = (await manifest()).verification?.runs ?? [];
+    const recorded = (index: number) => store.getText(runKeys(runId).batchNeverStarted(index));
+    expect(await recorded(verifier?.index ?? -1)).toBeDefined();
+    expect(await recorded(0)).toBeUndefined();
+    expect(await t.runsOfPr()).toMatchObject([{ status: "failed" }]);
+  }, 60_000);
+
+  it("leaves it to the next recovery when its run can't be failed", async () => {
+    const { t, ended } = await crashing(async (_t, { runId, index }) => {
+      await start(runId, index);
+      return true;
+    });
+    const { runs } = t.control;
+    t.control.runs = {
+      ...runs,
+      failRun: async () => {
+        throw new Error("the database went away");
+      },
+    };
+    await t.drain();
+    expect(await ended()).toMatchObject({ execution: "RUNNING", run: "running" });
+    t.control.runs = runs;
+    await t.runner.recover();
+    expect(await ended()).toEqual({ ...crashed, error: RUNNER_RESTARTED, neverStarted: [1, 2] });
+  }, 60_000);
+
+  it("keeps one a newer push stopped, and its superseded run, as they are", async () => {
+    const { t, ended } = await crashing(async (runner, { runId, index, arn }) => {
+      await start(runId, index);
+      await drizzleDispatchStore(db).supersedeRun(arn);
+      await runner.executions.stop(arn, "a newer push");
+      return true;
+    });
+    await t.drain();
+    expect(await ended()).toEqual({
+      execution: "ABORTED",
+      run: "superseded",
+      error: null,
+      neverStarted: [1, 2],
+    });
+  }, 60_000);
+
+  it("keeps a posted review's run and check when only its end can't be written", async () => {
+    const t = setup();
+    const finish = t.executions.finish.bind(t.executions);
+    t.executions.finish = async (arn, status, cause) => {
+      if (status === "SUCCEEDED") throw new Error("the database went away");
+      await finish(arn, status, cause);
+    };
+    await t.deliver(t.job());
+    await t.drain();
+    const arn = t.executions.arnOf(executionNameFor(t.prNumber));
+    expect(await t.executions.status(arn)).toBe("FAILED");
+    expect(await t.runsOfPr()).toMatchObject([{ status: "succeeded" }]);
+    // The poster completes only an open check run, and then with what the review decided.
+    const title = async (what: string) =>
+      (await shadowRecords(what)).find(
+        (record) => (record.pull as { pull?: number } | undefined)?.pull === t.prNumber,
+      )?.title;
+    expect(await title("check-run")).toMatch(/^Changes requested/);
+    expect(await title("check-run-close")).toBe(await title("check-run"));
   }, 60_000);
 });
