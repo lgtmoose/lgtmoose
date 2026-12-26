@@ -101,7 +101,7 @@ services:
     tmpfs:
       - /tmp:size=2g
       # The image's own /work is root's, and the mount would take its mode: open it to the image's user.
-      - /work:size=16g
+      - /work:size=16g,mode=1777
     networks: [db, egress]
 
   gateway:
