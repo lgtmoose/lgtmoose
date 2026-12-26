@@ -1,3 +1,4 @@
+import type * as FsPromises from "node:fs/promises";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,7 +24,7 @@ import {
 } from "./author-credentials.js";
 
 vi.mock("node:fs/promises", async (original) => {
-  const fs = await original<typeof import("node:fs/promises")>();
+  const fs = await original<typeof FsPromises>();
   return { ...fs, readFile: vi.fn(fs.readFile) };
 });
 
@@ -324,7 +325,8 @@ describe("composeAuthorCredentials", () => {
     const real = read.getMockImplementation()!;
     // Mocked, since tests that run as root can read anything.
     read.mockImplementation(async (...args) => {
-      if (String(args[0]).includes("__a")) throw Object.assign(new Error("no"), { code: "EACCES" });
+      if (typeof args[0] === "string" && args[0].includes("__a"))
+        throw Object.assign(new Error("no"), { code: "EACCES" });
       return real(...args);
     });
     try {
