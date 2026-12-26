@@ -32,6 +32,7 @@ import {
 import {
   DEFAULT_TENANT_ID,
   STALE_RESERVATION_MS,
+  getActiveTenantTicketCredential,
   getTenantBudgetConfig,
   listActiveInstallationTenants,
   listTenantRepositories,
@@ -64,7 +65,12 @@ import {
 import { drizzleReconcileStore, githubReconcile, sqsReconcileQueue } from "./reconcile-aws.js";
 import { kmsPutEncryption, s3ArtifactStore } from "./s3-store.js";
 import { runTenantRetentionSweep } from "./retention-sweep.js";
-import { RUNTIME_READS, readRuntimeFile, runtimeWithValidOverrides } from "./runtime-settings.js";
+import {
+  RUNTIME_READS,
+  readControlFile,
+  readRuntimeFile,
+  reconcileRuntime,
+} from "./runtime-settings.js";
 import {
   budgetsWithOverrides,
   readBudgets,
@@ -354,13 +360,19 @@ function reconcileDeps(): Promise<LambdaParts> {
 
 /**
  * The deps without what the `invalid` sections of the runtime settings decide (NIC-1457), so
- * nothing runs on values an owner didn't choose. The rest of the pass runs.
+ * nothing runs on values an owner didn't choose. The rest of the pass runs. `sections` are those
+ * and the ones only control tasks fail on (`reconcileRuntime`).
  */
-export function withoutInvalid(ready: LambdaDeps, invalid: readonly string[]): LambdaDeps {
+export function withoutInvalid(
+  ready: LambdaDeps,
+  invalid: readonly string[],
+  sections: readonly string[] = invalid,
+): LambdaDeps {
   const deps = { ...ready };
   const any = (...sections: string[]) => sections.some((section) => invalid.includes(section));
-  if (any(...RUNTIME_READS.control)) {
-    // Every control task reads these and fails: what's queued now would be lost.
+  if (RUNTIME_READS.control.some((section) => sections.includes(section))) {
+    // Every control task reads these and fails: what's queued now would be lost. A comment job
+    // too: most of what it does is start one.
     deps.holdJobs = true;
     deps.lookbackMs = LOOKBACK_UNKNOWN;
     delete deps.credentials;
@@ -532,7 +544,21 @@ export async function handler(
   }
   const parts = await reconcileDeps();
   const runtimeFile = readRuntimeFile(process.env, RUNTIME_READS.reconcile);
+  const controlFile = readControlFile(process.env);
   const budgets = readBudgets(process.env);
+  /**
+   * What a tenant's control tasks have: in Cloud, tickets only with its own Linear key active, as
+   * `resolveRunTicketSettings` has it. Only looked up when there's an override to check.
+   */
+  const controlFileFor = async (tenantId: string, overrides: Record<string, unknown>) => {
+    const lookup =
+      parts.multiTenant &&
+      controlFile.tickets === undefined &&
+      Object.keys(overrides).some((key) => key.startsWith("tickets."));
+    if (!lookup) return controlFile;
+    const active = await getActiveTenantTicketCredential(parts.db, tenantId);
+    return active === undefined ? controlFile : { ...controlFile, tickets: { provider: "linear" } };
+  };
   /**
    * One tenant's pass, with its runtime settings (NIC-1408) read as it starts, so a change applies
    * to the next. A section with an invalid override is skipped, logged by name (never the value)
@@ -543,23 +569,29 @@ export async function handler(
     github?: ReconcileGitHub,
     sweepStore?: ReturnType<typeof sweepStores>,
   ) => {
-    const { runtime, overrides, invalid } = runtimeWithValidOverrides(
+    const stored = await readSettingOverrides(parts.db, tenantId);
+    const { runtime, overrides, invalid, sections } = reconcileRuntime(
       runtimeFile,
-      await readSettingOverrides(parts.db, tenantId),
+      await controlFileFor(tenantId ?? DEFAULT_TENANT_ID, stored),
+      stored,
     );
-    if (invalid.length > 0) {
+    if (sections.length > 0) {
       log("reconcile: runtime settings invalid, what needs them is skipped", {
         tenantId: tenantId ?? DEFAULT_TENANT_ID,
-        sections: invalid,
+        sections,
       });
     }
     const resolved = budgetsWithOverrides(budgets, overrides, parts.multiTenant);
     const counts = await runReconcilePass(
-      withoutInvalid(parts.deps(runtime, resolved, tenantId, github, sweepStore), invalid),
+      withoutInvalid(
+        parts.deps(runtime, resolved, tenantId, github, sweepStore),
+        invalid,
+        sections,
+      ),
     );
-    if (invalid.length === 0) return { counts };
+    if (sections.length === 0) return { counts };
     counts.errors += 1;
-    return { counts, error: new Error(`The runtime settings are invalid: ${invalid.join(", ")}`) };
+    return { counts, error: new Error(`The runtime settings are invalid: ${sections.join(", ")}`) };
   };
   if (!parts.multiTenant) {
     const { counts, error } = await pass();

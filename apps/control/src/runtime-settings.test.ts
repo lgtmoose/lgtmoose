@@ -1,12 +1,19 @@
-import { chainConfigEnv, parseDeployConfig, runtimeProvidersOf } from "@lgtmoose/config";
+import {
+  chainConfigEnv,
+  parseDeployConfig,
+  runtimeProvidersOf,
+  runtimeSettingKeys,
+} from "@lgtmoose/config";
 import { describe, expect, it } from "vitest";
 import {
   RUNTIME_READS,
   batchProviders,
   chainWith,
   composeRuntimeSource,
+  readControlFile,
   readRuntimeFile,
   readRuntimeFileJson,
+  reconcileRuntime,
   runtimeWithOverrides,
   sectionsOf,
   ticketsWith,
@@ -534,4 +541,91 @@ describe("access, command aliases and the batch stagger (NIC-1470)", () => {
       ),
     ).toThrow(/Cloud mode/);
   });
+});
+
+describe("reconcileRuntime", () => {
+  const providers = [
+    { id: "claude", harness: "claude-code", auth: "api-key" },
+    { id: "codex-mine", harness: "codex", auth: "chatgpt-login", credentials: "personal" },
+  ];
+  const tickets = { provider: "linear" };
+  const deployments = {
+    "shared providers": { providers: [providers[0]] },
+    "shared and personal providers, with tickets": { providers, tickets },
+    "personal providers only": { providers: [providers[1]], access: { bots: "skip" } },
+    "the deprecated personal Claude token": {
+      providers: [providers[0]],
+      personalCredentials: { claude: true },
+    },
+    "a Bedrock provider": {
+      providers: [{ id: "claude", harness: "claude-code", auth: "bedrock" }],
+    },
+  };
+  const values = [0, 0.5, 1, 5, 21, 121, 5000, -1, true, "x", "notify", "block", "shared", "wait"];
+  const VALUES = [...values, "skip", "high", [], ["moose"], ["@a b"], {}, null];
+
+  /** What the stack sets on the control task, and on the reconciler Lambda. */
+  function environments(config: ReturnType<typeof parseDeployConfig>) {
+    const all = runtimeProvidersOf(config);
+    const shared = Object.entries(all).filter(([, { credentials }]) => credentials !== "personal");
+    const both = {
+      LGTMOOSE_SHADOW: "false",
+      LGTMOOSE_BUDGETS: "{}",
+      LGTMOOSE_TICKETS: config.tickets?.provider ?? "none",
+      ...(shared.length === Object.keys(all).length
+        ? {}
+        : { LGTMOOSE_PERSONAL_PROVIDERS: chainConfigEnv(config) }),
+    };
+    return {
+      control: {
+        ...both,
+        LGTMOOSE_RUNTIME_PROVIDERS: JSON.stringify(all),
+        LGTMOOSE_MAX_REPLY_JUDGEMENTS: "7",
+        LGTMOOSE_MAX_EXPLANATIONS: "2",
+        LGTMOOSE_COMMAND_ALIASES: "moose",
+        LGTMOOSE_BATCH_STAGGER_SECONDS: "20",
+        LGTMOOSE_TICKETS_MAX: "4",
+        LGTMOOSE_TICKETS_PUBLIC_DETAILS: "true",
+      },
+      reconciler: {
+        ...both,
+        LGTMOOSE_RUNTIME_PROVIDERS: JSON.stringify(Object.fromEntries(shared)),
+      },
+    };
+  }
+
+  it.each(Object.entries(deployments))(
+    "names a section exactly when the control task fails on it: %s",
+    (_name, deployment) => {
+      const config = parseDeployConfig({ allowedOrgs: ["acme"], ...deployment });
+      const { control, reconciler } = environments(config);
+      const controlFile = readRuntimeFile(control, RUNTIME_READS.control);
+      const file = readRuntimeFile(reconciler, RUNTIME_READS.reconcile);
+      const checked = readControlFile(reconciler);
+      const keys = [
+        ...runtimeSettingKeys({ providers: runtimeProvidersOf(config) }),
+        "providers.gone.models.fast",
+        "providers.claude.models.fast",
+        "gone",
+      ].filter((key) => key !== "reconcileLookbackHours" && !key.startsWith("feedback."));
+      let failed = 0;
+      for (const key of keys) {
+        for (const value of VALUES) {
+          let fails = false;
+          try {
+            runtimeWithOverrides(controlFile, { [key]: value });
+          } catch {
+            fails = true;
+            failed += 1;
+          }
+          expect([key, value, reconcileRuntime(file, checked, { [key]: value }).sections]).toEqual([
+            key,
+            value,
+            fails ? [key.split(".")[0]] : [],
+          ]);
+        }
+      }
+      expect(failed).toBeGreaterThan(0);
+    },
+  );
 });

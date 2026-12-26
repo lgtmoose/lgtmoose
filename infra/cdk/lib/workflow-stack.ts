@@ -1446,6 +1446,8 @@ export class WorkflowStack extends Stack {
         ...(props.chain === undefined || personalProviders(props.chain).length === 0
           ? {}
           : { LGTMOOSE_PERSONAL_PROVIDERS: chainConfigEnv(props.chain) }),
+        // Whether the control task's ticket overrides apply, to check them (NIC-2489).
+        ...(props.tickets === undefined ? {} : { LGTMOOSE_TICKETS: props.tickets.provider }),
         // Feedback signals: the acceptance report goes to the artifact bucket.
         ARTIFACT_BUCKET: props.artifactBucket.bucketName,
         ...(props.artifactEncryptionKey === undefined

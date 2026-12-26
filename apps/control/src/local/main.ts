@@ -61,8 +61,8 @@ import {
   batchProviders,
   chainWith,
   composeRuntimeSource,
+  reconcileRuntime,
   runtimeWithOverrides,
-  runtimeWithValidOverrides,
   sectionsOf,
   ticketsWith,
 } from "../runtime-settings.js";
@@ -410,14 +410,19 @@ async function main(): Promise<void> {
   const reconcileOnce = async () => {
     // A section with an invalid override is skipped, as on AWS, and the run fails once the rest is
     // done (NIC-2487). Logged by name, never the value.
-    const { runtime: values, invalid } = runtimeWithValidOverrides(
+    const {
+      runtime: values,
+      invalid,
+      sections,
+    } = reconcileRuntime(
       sectionsOf(source, RUNTIME_READS.reconcile),
+      sectionsOf(source, RUNTIME_READS.control),
       await readSettingOverrides(db),
     );
-    if (invalid.length > 0) {
+    if (sections.length > 0) {
       log("reconcile: runtime settings invalid, what needs them is skipped", {
         tenantId: DEFAULT_TENANT_ID,
-        sections: invalid,
+        sections,
       });
     }
     const { outcomes } = controlFor(values);
@@ -465,12 +470,13 @@ async function main(): Promise<void> {
         runOutputs: store,
       },
       invalid,
+      sections,
     );
     const counts = await runReconcilePass(deps);
-    if (invalid.length > 0) counts.errors += 1;
+    if (sections.length > 0) counts.errors += 1;
     process.stdout.write(`${metricsLine(counts, new Date())}\n`);
-    if (invalid.length > 0) {
-      throw new Error(`The runtime settings are invalid: ${invalid.join(", ")}`);
+    if (sections.length > 0) {
+      throw new Error(`The runtime settings are invalid: ${sections.join(", ")}`);
     }
   };
   // The learnings sync PR (NIC-838), run daily as on AWS.

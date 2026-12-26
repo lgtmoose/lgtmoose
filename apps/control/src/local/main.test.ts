@@ -175,6 +175,7 @@ beforeAll(async () => {
     providers: [{ id: "claude", harness: "claude-code", auth: "api-key" }],
     learnings: { embeddings: { provider: "none" } },
     shadow: false,
+    tickets: { provider: "linear" },
   };
   await writeFile(join(dir, "config.json"), JSON.stringify(config));
   await writeFile(
@@ -302,6 +303,36 @@ describe("the compose reconciler with an invalid stored override", () => {
     );
     expect(logged.at(-1)).toMatchObject({ ReconcileErrors: 1 });
     expect(text).not.toContain(SECRET);
+  });
+
+  it.each([
+    "commandAliases",
+    "maxExplanations",
+    "batchStaggerSeconds",
+    "access.whenMissing",
+    "tickets.maxPerPullRequest",
+  ])("%s, which only control tasks read: holds jobs, does the rest", async (key) => {
+    await store(key, SECRET);
+    const { error, logged, text } = await fire();
+    const section = key.split(".")[0];
+    expect(error).toBe(`The runtime settings are invalid: ${section}`);
+    expect(await ran()).toEqual({ ...ALL, ...NO_JOBS });
+    expect(logged).toContainEqual({
+      message: "reconcile: runtime settings invalid, what needs them is skipped",
+      tenantId: DEFAULT_TENANT_ID,
+      sections: [section],
+    });
+    expect(logged.at(-1)).toMatchObject({ ReconcileErrors: 1 });
+    expect(text).not.toContain(SECRET);
+  });
+
+  it("holds nothing for valid overrides only control tasks read", async () => {
+    await store("commandAliases", ["moose"]);
+    await store("maxExplanations", 0);
+    await store("access.whenMissing", "notify");
+    await store("tickets.maxPerPullRequest", 10);
+    expect((await fire()).error).toBeUndefined();
+    expect(await ran()).toEqual(ALL);
   });
 
   it("keeps a valid section's override next to an invalid one", async () => {

@@ -8,6 +8,7 @@ import {
   isCloudModeEnv,
   modelFor,
   readChainConfig,
+  runtimeProvidersOf,
   runtimeSourceOf,
   type ChainConfig,
   type DeployConfig,
@@ -57,6 +58,21 @@ export function runtimeWithValidOverrides(
   const invalid = valid(sections) ? [] : sections.filter((section) => !valid([section]));
   const kept = sectionsIn(sections.filter((section) => !invalid.includes(section)));
   return { runtime: runtimeWithOverrides(file, kept, { cloud }), overrides: kept, invalid };
+}
+
+/**
+ * `runtimeWithValidOverrides` for the reconciler, whose jobs start control tasks (NIC-2489).
+ * `sections` are the `invalid` ones and those a control task would fail on, given `controlFile`,
+ * the deploy file's values it has.
+ */
+export function reconcileRuntime(
+  file: Readonly<Record<string, unknown>>,
+  controlFile: Readonly<Record<string, unknown>>,
+  overrides: Readonly<Record<string, unknown>>,
+): ReturnType<typeof runtimeWithValidOverrides> & { sections: string[] } {
+  const own = runtimeWithValidOverrides(file, overrides);
+  const control = runtimeWithValidOverrides(controlFile, overrides);
+  return { ...own, sections: [...new Set([...own.invalid, ...control.invalid])] };
 }
 
 /**
@@ -160,6 +176,22 @@ export function readRuntimeFile(env: Env, sections: readonly string[]): Record<s
     },
     sections,
   );
+}
+
+/**
+ * A control task's `readRuntimeFile`, from the reconciler Lambda's environment, only to check
+ * overrides against (NIC-2489). The Lambda has no value for a section whose override replaces it
+ * whole, so its default stands in. Its providers are the shared ones: the personal ones, which
+ * the access rule and their own tuning need, come from the chain config, without their tuning.
+ */
+export function readControlFile(env: Env): Record<string, unknown> {
+  const file = readRuntimeFile(env, RUNTIME_READS.control);
+  const chain = readChainConfig(env[PERSONAL_PROVIDERS_ENV], { cloud: isCloudModeEnv(env) });
+  if (chain === undefined) return file;
+  return {
+    ...file,
+    providers: { ...runtimeProvidersOf(chain), ...(file.providers as Record<string, unknown>) },
+  };
 }
 
 /**

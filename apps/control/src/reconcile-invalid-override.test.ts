@@ -4,7 +4,7 @@ import { vector } from "@electric-sql/pglite-pgvector";
 import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { S3Client } from "@aws-sdk/client-s3";
 import { SQSClient } from "@aws-sdk/client-sqs";
-import { DEFAULT_TENANT_ID, settings, tenants } from "@lgtmoose/db";
+import { DEFAULT_TENANT_ID, settings, tenantTicketCredentials, tenants } from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
@@ -134,6 +134,7 @@ beforeEach(async () => {
   queued = [];
   vi.clearAllMocks();
   await db.delete(settings);
+  await db.delete(tenantTicketCredentials);
   collectFeedback.mockResolvedValue({ feedbackCommentsRead: 0, categoriesFlagged: 0, errors: 0 });
   for (const [name, value] of Object.entries({
     JOB_QUEUE_URL: "https://sqs/jobs.fifo",
@@ -307,17 +308,117 @@ describe("an invalid stored override, one tenant", () => {
   });
 });
 
-describe("an invalid stored override, several tenants", () => {
-  it.each(["shadow", "access.whenMissing"])("%s: only its tenant's work is cut", async (key) => {
-    await store(key, SECRET, ACME);
-    const { error, logged, text } = await invoke(await load(true));
-    expect(error).toBeUndefined();
-    expect(queued).toEqual(["other/web#1", "other/web#3"]);
-    expect(settleStaleSpend).toHaveBeenCalledTimes(2);
-    expect(logged).toContainEqual(
-      expect.objectContaining({ tenantId: ACME, sections: [key.split(".")[0]] }),
-    );
-    expect(logged).toContainEqual(expect.objectContaining({ ReconcileErrors: 1 }));
+const CLAUDE = { harness: "claude-code", auth: "api-key", credentials: "shared" };
+/** The access rule needs both variables, as the stack sets them: the providers, then the chain. */
+function personalProvider(shared: boolean) {
+  const mine = { harness: "codex", auth: "chatgpt-login", authMethods: ["chatgpt-login"] };
+  vi.stubEnv("LGTMOOSE_RUNTIME_PROVIDERS", JSON.stringify(shared ? { claude: CLAUDE } : {}));
+  const chain = {
+    providers: [
+      ...(shared ? [{ id: "claude", ...CLAUDE, authMethods: ["api-key"] }] : []),
+      { id: "codex-mine", credentials: "personal", ...mine },
+    ],
+    personalCredentials: { claude: false, concurrency: 2 },
+    roles: {},
+  };
+  vi.stubEnv("LGTMOOSE_PERSONAL_PROVIDERS", JSON.stringify(chain));
+}
+
+describe("an invalid stored override only control tasks read, one tenant", () => {
+  it.each([
+    "commandAliases",
+    "maxExplanations",
+    "maxReplyJudgements",
+    "batchStaggerSeconds",
+    "access.whenMissing",
+    "tickets.maxPerPullRequest",
+  ])("%s: holds the PRs' jobs, does the rest, then fails", async (key) => {
+    vi.stubEnv("LGTMOOSE_TICKETS", "linear");
+    await store(key, SECRET);
+    const { error, logged, text } = await invoke(await load());
+    const section = key.split(".")[0];
+    expect(error).toBe(`The runtime settings are invalid: ${section}`);
+    expect(ran()).toEqual({ ...ALL, ...NO_JOBS });
+    expect(logged).toContainEqual({
+      message: "reconcile: runtime settings invalid, what needs them is skipped",
+      tenantId: DEFAULT_TENANT_ID,
+      sections: [section],
+    });
+    expect(logged.at(-1)).toMatchObject({ ReconcileErrors: 1 });
     expect(text).not.toContain(SECRET);
   });
+
+  it("holds nothing for valid ones", async () => {
+    vi.stubEnv("LGTMOOSE_TICKETS", "linear");
+    await store("commandAliases", ["moose"]);
+    await store("maxExplanations", 0);
+    await store("maxReplyJudgements", 1);
+    await store("batchStaggerSeconds", 0);
+    await store("access.whenMissing", "notify");
+    await store("tickets.maxPerPullRequest", 10);
+    await store("tickets.detailsOnPublicRepos", true);
+    expect((await invoke(await load())).error).toBeUndefined();
+    expect(ran()).toEqual(ALL);
+  });
+
+  it("holds nothing for one no control task reads", async () => {
+    // Ticket coverage is off, so its overrides don't apply; commandHint is the conversation's.
+    await store("tickets.maxPerPullRequest", 99);
+    await store("commandHint", SECRET);
+    expect((await invoke(await load())).error).toBeUndefined();
+    expect(ran()).toEqual(ALL);
+  });
+
+  it("checks access against the personal and shared providers, as the control task does", async () => {
+    await store("access.whenMissing", "notify");
+    personalProvider(true);
+    expect((await invoke(await load())).error).toBeUndefined();
+    expect(ran().missedPush).toBe(true);
+    queued = [];
+    personalProvider(false);
+    expect((await invoke(await load())).error).toBe("The runtime settings are invalid: access");
+    expect(queued).toEqual([]);
+  });
+
+  it("holds jobs but settles spend when only a personal provider's tuning is invalid", async () => {
+    personalProvider(true);
+    await store("providers.codex-mine.effort.standard", SECRET);
+    expect((await invoke(await load())).error).toBe("The runtime settings are invalid: providers");
+    expect(ran()).toEqual({ ...ALL, ...NO_JOBS });
+  });
+});
+
+describe("an invalid stored override, several tenants", () => {
+  it("tickets: only for a tenant with an active Linear key, as in the control task", async () => {
+    const row = { provider: "linear" as const, secretArn: "arn:linear", keyLast4: "1234" };
+    await db.insert(tenantTicketCredentials).values([
+      { ...row, tenantId: ACME, teamKeys: [], status: "active", updatedBy: "olga" },
+      { ...row, tenantId: OTHER, teamKeys: [], status: "paused", updatedBy: "olga" },
+    ] as never);
+    await store("tickets.maxPerPullRequest", 99, ACME);
+    await store("tickets.maxPerPullRequest", 99, OTHER);
+    const { error, logged } = await invoke(await load(true));
+    expect(error).toBeUndefined();
+    expect(queued).toEqual(["other/web#1", "other/web#3"]);
+    expect(logged).toContainEqual(
+      expect.objectContaining({ tenantId: ACME, sections: ["tickets"] }),
+    );
+    expect(logged).toContainEqual(expect.objectContaining({ ReconcileErrors: 1 }));
+  });
+
+  it.each(["shadow", "access.whenMissing", "maxExplanations"])(
+    "%s: only its tenant's work is cut",
+    async (key) => {
+      await store(key, SECRET, ACME);
+      const { error, logged, text } = await invoke(await load(true));
+      expect(error).toBeUndefined();
+      expect(queued).toEqual(["other/web#1", "other/web#3"]);
+      expect(settleStaleSpend).toHaveBeenCalledTimes(2);
+      expect(logged).toContainEqual(
+        expect.objectContaining({ tenantId: ACME, sections: [key.split(".")[0]] }),
+      );
+      expect(logged).toContainEqual(expect.objectContaining({ ReconcileErrors: 1 }));
+      expect(text).not.toContain(SECRET);
+    },
+  );
 });
