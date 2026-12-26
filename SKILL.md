@@ -24,7 +24,7 @@ Fetch open findings and the PR's latest decision in agent-ready Markdown (same f
 ```bash
 pnpm lgtmoose findings owner/repo#123
 pnpm lgtmoose findings owner/repo#123 --format md --gate
-pnpm lgtmoose findings owner/repo#123 --format md --gate --wait --timeout 30
+pnpm lgtmoose findings owner/repo#123 --format md --gate --wait --head "$(git rev-parse HEAD)"
 pnpm lgtmoose findings owner/repo#123 --format json
 ```
 
@@ -34,7 +34,7 @@ Exit codes with `--gate`:
 - `2`: Open `blocking` or `should_fix` findings still hold merge.
 - `1`: Missing decision, stale decision from an earlier commit, incomplete review with no blocking/should-fix findings, a pull request that only waits for a person's approval (`gate.human_approval`), or shadow mode.
 
-After a push, add `--wait` instead of writing a polling loop: it asks until the head has a decision, then prints and exits as above. `--timeout <minutes>` is 30 by default. With `--wait`:
+After a push, add `--wait` instead of writing a polling loop: it asks until the head has a decision, then prints and exits as above. Pass the commit you pushed with `--head "$(git rev-parse HEAD)"` (run `git` in that checkout): GitHub can still give the old head for some seconds, and its old decision would count. `--timeout <minutes>` is 30 by default. With `--wait`:
 
 - `1` also covers a review that failed or waits for a person (a label, a trigger, a credential, a cap): it returns at once, and stderr says why. Don't run it again until that's cleared.
 - `3`: the time was up before a decision. Run it again, or check `pnpm lgtmoose runs owner/repo#123`.

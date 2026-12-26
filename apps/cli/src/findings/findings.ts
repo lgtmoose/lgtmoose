@@ -41,7 +41,7 @@ import {
 
 export const FINDINGS_HELP = `Usage:
   ${CLI} findings <owner/repo>#<number> [--format md|json|text]
-      [--gate [--wait [--timeout <minutes>]]]
+      [--gate [--wait [--head <sha>] [--timeout <minutes>]]]
   ${CLI} findings ack <id> fixed
   ${CLI} findings ack <id> declined --reason "<why>"
 
@@ -61,6 +61,8 @@ This works in shadow mode too, where findings aren't on GitHub. Nothing is poste
                     decision at the PR's head, then prints and exits as --gate does. It stops at
                     once when the head's newest review failed or waits for a person (a label, a
                     trigger, a credential, a cap). A push while it waits: it goes by the new head.
+                    Right after a push, give the commit with --head "$(git rev-parse HEAD)":
+                    GitHub can show the old head for some seconds, with its old decision.
                     ${TIMEOUT_EXIT_CODE} means the time was up first; Ctrl-C exits 130.
   ack <id> fixed    Say a finding is fixed. The next review checks it again first, and closes it
                     only if the problem is gone.
@@ -82,6 +84,8 @@ Options:
   --format <f>   md (default), json or text
   --gate         Exit 0, 1 or 2 by the latest decision, as above; why goes to stderr
   --wait         With --gate: wait for a decision at the PR's head; progress goes to stderr
+  --head <sha>   With --wait: no answer counts until this commit (all 40 characters) has been the
+                 PR's head
   --timeout <m>  With --wait: how many minutes at most, from 1 to ${MAX_WAIT_MINUTES} (default: ${DEFAULT_WAIT_MINUTES})
   --reason <r>   declined: why it isn't a problem (required)
   --url <url>    The dashboard's URL. Default: LGTMOOSE_DASHBOARD_URL, or the deployed
@@ -464,7 +468,7 @@ async function list(
   format: "md" | "json" | "text",
   url: string | undefined,
   gate: boolean,
-  waitMinutes: number | undefined,
+  wait: WaitFlags | undefined,
 ): Promise<CommandResult> {
   const match = PR_TARGET.exec(target);
   if (match === null) throw new UsageError(`Give the pull request as owner/repo#123.`);
@@ -518,16 +522,24 @@ async function list(
     return { result: { exitCode, stdout, stderr: `Gate ${exitCode}: ${reason}.\n` }, reason };
   };
   if (!gate) return { exitCode: 0, stdout: (await ask()).stdout, stderr: "" };
-  if (waitMinutes === undefined) return gated(await ask()).result;
+  if (wait === undefined) return gated(await ask()).result;
 
+  const { minutes, head: pushed } = wait;
+  let shown = pushed === undefined;
   const poll = async (signal: AbortSignal): Promise<Answer> => {
     try {
       const listing = await ask(signal);
       const { decision, head } = listing;
       const { result, reason } = gated(listing);
+      shown ||= head === pushed;
+      if (!shown && pushed !== undefined && head !== undefined) {
+        // The head from before the push: `pushed` is the one waited for, so it's no new head later.
+        const waitingFor = `GitHub doesn't show ${short(pushed)} as the head yet`;
+        return { result, head: pushed, waitingFor };
+      }
       // A decision this version can't read, or one at the head: more waiting won't change it.
       const settled =
-        !decision.known || (head !== undefined && decision.decision?.headSha === head);
+        (shown && !decision.known) || (head !== undefined && decision.decision?.headSha === head);
       if (settled) return { result, head, waitingFor: undefined };
       if (head === undefined) {
         return { result, head, waitingFor: "the dashboard couldn't read the PR's head on GitHub" };
@@ -543,26 +555,40 @@ async function list(
       return { unavailable: error.message, retryAfter: error.retryAfter };
     }
   };
-  return waitForDecision(poll, `${repo}#${number}`, waitMinutes, deps.wait);
+  return waitForDecision(poll, `${repo}#${number}`, minutes, deps.wait);
 }
 
-/** How long `--wait` waits, in minutes; undefined without it. */
-function waitMinutes(values: {
+interface WaitFlags {
+  minutes: number;
+  /** The commit that must have been the PR's head before any answer counts. */
+  head: string | undefined;
+}
+
+/** What `--wait` was given; undefined without it. */
+function waitFlags(values: {
   gate?: boolean | undefined;
   wait?: boolean | undefined;
   timeout?: string | undefined;
-}): number | undefined {
+  head?: string | undefined;
+}): WaitFlags | undefined {
   if (values.wait !== true) {
     if (values.timeout !== undefined) throw new UsageError("--timeout goes with --wait only.");
+    if (values.head !== undefined) throw new UsageError("--head goes with --wait only.");
     return undefined;
   }
   if (values.gate !== true) throw new UsageError("--wait goes with --gate only.");
-  if (values.timeout === undefined) return DEFAULT_WAIT_MINUTES;
-  const minutes = /^\d+$/.test(values.timeout) ? Number(values.timeout) : 0;
+  const head = values.head?.toLowerCase();
+  if (head !== undefined && !/^[0-9a-f]{40}$/.test(head)) {
+    throw new UsageError(
+      "--head is a full 40-character commit SHA, as `git rev-parse HEAD` gives.",
+    );
+  }
+  const given = values.timeout ?? String(DEFAULT_WAIT_MINUTES);
+  const minutes = /^\d+$/.test(given) ? Number(given) : 0;
   if (minutes < 1 || minutes > MAX_WAIT_MINUTES) {
     throw new UsageError(`--timeout is whole minutes, from 1 to ${MAX_WAIT_MINUTES}.`);
   }
-  return minutes;
+  return { minutes, head };
 }
 
 async function ack(
@@ -617,6 +643,7 @@ export async function runFindings(
         gate: { type: "boolean" },
         wait: { type: "boolean" },
         timeout: { type: "string" },
+        head: { type: "string" },
         help: { type: "boolean", short: "h" },
       },
     });
@@ -632,8 +659,8 @@ export async function runFindings(
     if (first === "ack") {
       if (values.format !== undefined) throw new UsageError("--format goes with a listing only.");
       if (values.gate === true) throw new UsageError("--gate goes with a listing only.");
-      if (values.wait === true || values.timeout !== undefined) {
-        throw new UsageError("--wait and --timeout go with a listing only.");
+      if (values.wait === true || values.timeout !== undefined || values.head !== undefined) {
+        throw new UsageError("--wait, --timeout and --head go with a listing only.");
       }
       return await ack(await getDeps(), rest, values.reason, values.url);
     }
@@ -643,8 +670,8 @@ export async function runFindings(
     if (format !== "md" && format !== "json" && format !== "text") {
       throw new UsageError("--format is md, json or text.");
     }
-    const minutes = waitMinutes(values);
-    return await list(await getDeps(), first, format, values.url, values.gate === true, minutes);
+    const wait = waitFlags(values);
+    return await list(await getDeps(), first, format, values.url, values.gate === true, wait);
   } catch (error) {
     if (error instanceof UsageError) return fail(error.message);
     return fail(errorMessage(error));

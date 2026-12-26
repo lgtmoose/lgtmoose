@@ -216,6 +216,62 @@ describe("lgtmoose findings --gate --wait", () => {
     ]);
   });
 
+  describe("with --head, right after a push", () => {
+    // `approved` is GitHub still showing the head from before the push, with its decision.
+    const args = ["--head", NEXT.toUpperCase()];
+    const pushed = { ...approved, headSha: NEXT };
+    const decided = { ...pushed, decision: { ...HELD, headSha: NEXT } };
+    const notYet = "GitHub doesn't show fffffff as the head yet";
+
+    it("doesn't count the old head's decision, and waits for the pushed commit's", async () => {
+      const { result, askedAt, progress } = await wait([approved, pushed, decided], { args });
+      expect(result).toEqual(await gateOnly(decided, "md"));
+      expect(result.exitCode).toBe(2);
+      expect(askedAt).toEqual([0, 30_000, 60_000]);
+      expect(progress).toEqual([
+        `Waiting up to 30 minutes for a decision on acme/app#232: ${notYet}.\n`,
+      ]);
+    });
+
+    it("doesn't count the old head's failed run", async () => {
+      const { result, askedAt } = await wait([none, decided], { args, runs: [aRun("failed")] });
+      expect(result.exitCode).toBe(2);
+      expect(askedAt).toHaveLength(2);
+    });
+
+    it("doesn't count a reply with no head, or a decision it can't read, before then", async () => {
+      const unread = { findings: [] };
+      const { result, askedAt } = await wait([unread, { ...unread, headSha: HEAD }, decided], {
+        args,
+      });
+      expect(result.exitCode).toBe(2);
+      expect(askedAt).toHaveLength(3);
+    });
+
+    it("exits 3 when it's never the head", async () => {
+      const { result } = await wait([approved], { args });
+      expect(result.exitCode).toBe(3);
+      expect(result.stderr).toBe(`Gate 3: timed out after 30 minutes: ${notYet}.\n`);
+    });
+
+    it("goes by a newer push once it has been the head", async () => {
+      const newer = "e".repeat(40);
+      const { result, progress } = await wait(
+        [
+          approved,
+          pushed,
+          { ...pushed, headSha: newer },
+          { ...approved, headSha: newer, decision: { ...APPROVED, headSha: newer } },
+        ],
+        { args },
+      );
+      expect(result.stderr).toBe("Gate 0: approved at eeeeeee.\n");
+      expect(progress.slice(1)).toEqual([
+        "The PR's head moved from fffffff to eeeeeee: going by the new one.\n",
+      ]);
+    });
+  });
+
   it("exits 3 when the time is up, with the last listing and a line every 5 minutes", async () => {
     const { result, elapsed, askedAt, progress } = await wait([none], {
       args: ["--timeout", "12"],
@@ -314,6 +370,12 @@ describe("lgtmoose findings --gate --wait", () => {
     const pr = "acme/app#232";
     expect(await said(pr, "--wait")).toBe("--wait goes with --gate only.\n");
     expect(await said(pr, "--gate", "--timeout", "5")).toBe("--timeout goes with --wait only.\n");
+    expect(await said(pr, "--gate", "--head", HEAD)).toBe("--head goes with --wait only.\n");
+    for (const bad of ["abc1234", "g".repeat(40), `${HEAD}0`, "HEAD", ""]) {
+      expect(await said(pr, "--gate", "--wait", "--head", bad)).toContain(
+        "--head is a full 40-character commit SHA",
+      );
+    }
     for (const bad of ["0", "1441", "1.5", "5m", ""]) {
       expect(await said(pr, "--gate", "--wait", "--timeout", bad)).toBe(
         "--timeout is whole minutes, from 1 to 1440.\n",
@@ -326,6 +388,6 @@ describe("lgtmoose findings --gate --wait", () => {
     const result = await run(["findings", "ack", id, "fixed", "--wait"], {
       findingsDeps: async () => ({}) as never,
     });
-    expect(result.stderr).toBe("--wait and --timeout go with a listing only.\n");
+    expect(result.stderr).toBe("--wait, --timeout and --head go with a listing only.\n");
   });
 });

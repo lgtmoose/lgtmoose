@@ -539,9 +539,12 @@ Because a failed command (no token, the dashboard unreachable or refusing) also 
 `--gate --wait` asks again until the pull request's head has a decision, then prints and exits as `--gate` does. So a script or a coding agent can push, run one command, and act on its exit code. It goes with `--gate` only.
 
 ```bash
-pnpm lgtmoose findings acme/shop#42 --gate --wait
+git push
+pnpm lgtmoose findings acme/shop#42 --gate --wait --head "$(git rev-parse HEAD)"
 pnpm lgtmoose findings acme/shop#42 --gate --wait --timeout 60
 ```
+
+After a push, pass `--head` with the commit you pushed: GitHub can still give the old head for some seconds, and without it the wait could return the previous commit's decision. Run `git rev-parse HEAD` in the checkout you pushed from.
 
 It waits only while there's no decision yet, or the latest one is on an older commit. The exit codes are `--gate`'s, and two more:
 
@@ -555,6 +558,7 @@ It waits only while there's no decision yet, or the latest one is on an older co
 | The time is up. stdout has the last listing, if there was one, and stderr says `Gate 3:` and what it was waiting for.                                                                                                                                                                        | 3    |
 | Ctrl-C, or a termination signal.                                                                                                                                                                                                                                                             | 130  |
 
+- **`--head <sha>`** is a full 40-character commit SHA. Until that commit has been the pull request's head, no answer counts. From then on the wait goes on as without it, also after another push.
 - **`--timeout <minutes>`** is whole minutes from 1 to 1440, and 30 by default: a deployed review batch may run for 20 minutes, and the rest is for preparing the review and posting it. Give more when reviews wait for CI (`review.wait_for_checks`). A request already sent when the time is up is let finish.
 - **How often it asks:** at most every 30 seconds, since each request reads the head from GitHub. After a network error, a rate limit, a server error or a reply without the head, it waits longer each time, up to 5 minutes, and at least as long as a `Retry-After` asks.
 - **A push while it waits:** it goes by the new head, and says so once on stderr.
@@ -565,7 +569,8 @@ What it can't tell from "no decision yet", so it waits until the time is up:
 - a pull request that's closed, or a number that doesn't exist;
 - one LGTMoose never started a review for, or whose only event isn't one that starts reviews;
 - a failed CI check that a review waits for;
-- a dashboard address that never answers.
+- a dashboard address that never answers;
+- a `--head` commit that's never seen as the head: a typo, or a newer push replaced it first.
 
 It doesn't wait for a second decision on the same commit: after `@lgtmoose review` on a commit that has one, it returns that one. And a review asked for after one failed or was turned away has no run for a moment, so a wait started right then can still stop at the old run.
 
