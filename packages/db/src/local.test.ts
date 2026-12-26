@@ -256,6 +256,34 @@ describe("postgresExecutions", () => {
     expect(await runners.live(60_000)).toEqual(new Set(["runner-b"]));
   });
 
+  it("holds a stopped execution's slots until its runner is gone, or for the limit (NIC-2523)", async () => {
+    const holds = (name: string) => executions.holdsSlots(executions.arnOf(name), 60_000);
+    for (const name of ["hold-a", "hold-b", "hold-c"]) await executions.start(name, {});
+    await executions.claim("runner-hold", 100);
+    expect(await holds("hold-a")).toBe(true);
+    for (const name of ["hold-a", "hold-b"]) {
+      await executions.stop(executions.arnOf(name), "a newer push");
+      expect(await holds(name)).toBe(true);
+    }
+    await db.execute(sql`
+      update local_executions set updated_at = now() - interval '61 seconds' where name = 'hold-a'`);
+    expect(await holds("hold-a")).toBe(false);
+    // However long ago a running one was claimed.
+    await db.execute(sql`
+      update local_executions set updated_at = now() - interval '1 hour' where name = 'hold-c'`);
+    expect(await holds("hold-c")).toBe(true);
+    await executions.finish(executions.arnOf("hold-c"), "FAILED");
+    expect(await holds("hold-c")).toBe(false);
+    // Its runner has no row, so it's dead: another one has seen to its sandboxes.
+    await executions.takeOrphans("runner-other", 60_000, "ABORTED");
+    expect(await holds("hold-b")).toBe(false);
+    // Stopped before any runner took it, and never started.
+    await executions.start("hold-d", {});
+    await executions.stop(executions.arnOf("hold-d"), "a newer push");
+    expect(await holds("hold-d")).toBe(false);
+    expect(await holds("never")).toBe(false);
+  });
+
   it("hands out a stopped runner's stopped executions once (NIC-2492)", async () => {
     const runners = postgresRunners(db);
     await runners.register("runner-live", "host-a");

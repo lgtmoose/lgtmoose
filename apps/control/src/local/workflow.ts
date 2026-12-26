@@ -167,15 +167,17 @@ export async function runExecution(
   /**
    * On a stopped execution, records which batches it never started, so post settles them at nothing
    * (NIC-2480). Called once a stage's batches have all ended: a stopped execution starts no more.
+   * Returns whether it was stopped, so post knows that batches may have been cut short.
    */
-  const recordUnstarted = async (runId: string) => {
+  const recordUnstarted = async (runId: string): Promise<boolean> => {
     try {
-      if (await running()) return;
+      if (await running()) return false;
     } catch (error) {
       control.log("execution status check failed", { executionArn: arn, error: message(error) });
-      return;
+      return false;
     }
     await recordNeverStarted(control, runId);
+    return true;
   };
   /** Tries `step` up to `attempts` times, waiting longer each time; it's told which try it is. */
   const retried = <T>(name: string, step: (attempt: number) => Promise<T>): Promise<T> =>
@@ -321,10 +323,11 @@ export async function runExecution(
   });
 
   if (await leaves()) return;
-  await recordUnstarted(prepared.runId);
+  const stopped = await recordUnstarted(prepared.runId);
 
   // A stopped execution's post still runs, as on AWS (post waits for its task token, so a stop
-  // doesn't cut it short): it sees the execution isn't running and marks the run superseded.
+  // doesn't cut it short): it sees the execution isn't running and marks the run superseded. Unlike
+  // there, batches may have been cut short (`stopped`).
   try {
     await retried("post", async (attempt) => {
       // Named apart, so the next try can take over this one's claim once it has ended.
@@ -335,6 +338,7 @@ export async function runExecution(
         return await post(control, prepared.runId, {
           // Post is retried as a whole, so its read isn't tried again on its own.
           running: readRunning,
+          stopped,
           // Which try this is, of how many, as on AWS: the last one never fails the run over a
           // note on a thread once its review is out.
           attempt: { id, taskArn: task, number: attempt, of: attempts },

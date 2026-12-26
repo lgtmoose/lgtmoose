@@ -8,6 +8,7 @@ import { DEFAULT_TENANT_ID, jobQueue, localRunners, localSchedules, settings } f
 import type * as Migrate from "@lgtmoose/db/migrate";
 import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
 import type * as Learnings from "@lgtmoose/learnings";
+import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -39,7 +40,13 @@ const fakes = vi.hoisted(() => ({
   conversationBatch: vi.fn(async () => ({ batchItemFailures: [] })),
   runner: undefined as
     { pushDebounceSeconds(): Promise<number>; workflow: { stopping?: AbortSignal } } | undefined,
-  batches: undefined as { stopping?: AbortSignal } | undefined,
+  batches: undefined as
+    | {
+        stopping?: AbortSignal;
+        holdsSlots?(arn: string): Promise<boolean>;
+        broker: { executionRunning(arn: string): Promise<boolean> };
+      }
+    | undefined,
   killSandboxes: vi.fn(async () => undefined),
   /** The `every` timers' interval and first wait. */
   timers: new Map<string, (number | undefined)[]>(),
@@ -468,6 +475,18 @@ describe("the runner's jobs with an invalid stored override (NIC-2491)", () => {
       { message: "tick failed", error: expect.stringContaining("runtime settings are invalid") },
     ]);
   });
+});
+
+it("keeps a stopped execution's slots while its runner may be ending its sandbox (NIC-2523)", async () => {
+  const insert = (name: string, minutes: number) =>
+    db.execute(sql`
+      insert into local_executions (arn, name, input, status, owner, updated_at)
+      values (${name}, ${name}, '{}', 'ABORTED', 'runner-x', now() - make_interval(mins => ${minutes}))`);
+  await insert("just-stopped", 3);
+  await insert("long-stopped", 5);
+  expect(await fakes.batches?.broker.executionRunning("just-stopped")).toBe(false);
+  expect(await fakes.batches?.holdsSlots?.("just-stopped")).toBe(true);
+  expect(await fakes.batches?.holdsSlots?.("long-stopped")).toBe(false);
 });
 
 describe("SIGTERM (NIC-2521)", () => {

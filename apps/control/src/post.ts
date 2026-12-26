@@ -239,7 +239,11 @@ async function postConversation(
   runId: string,
   run: RunRecord,
   manifest: RunManifest,
-  options: { attempt: PostAttempt; taskStatus: (taskArn: string) => Promise<string> },
+  options: {
+    attempt: PostAttempt;
+    taskStatus: (taskArn: string) => Promise<string>;
+    stopped: boolean;
+  },
 ): Promise<PostOutput> {
   const keys = runKeys(runId);
   const { target, pr } = manifest.review;
@@ -265,6 +269,7 @@ async function postConversation(
     threadId: (firstCommentId) =>
       threads.find((thread) => thread.firstCommentId === firstCommentId)?.id,
     pullRequestId: run.pullRequestId,
+    stopped: options.stopped,
     ...(await slugOf(github)),
   });
   let replyWrites: ReplyWrites | undefined;
@@ -346,6 +351,7 @@ async function postConversation(
           repo: `${target.owner}/${target.repo}`,
           prNumber: target.number,
           headSha: pr.headSha,
+          stopped: options.stopped,
         },
         {
           store: deps.store,
@@ -737,6 +743,8 @@ async function settleRunReplies(
     permission: (login: string) => Promise<Permission>;
     threadId: (firstCommentId: number) => string | undefined;
     pullRequestId: string;
+    /** As `PostOptions.stopped`. */
+    stopped: boolean;
     /** The App's slug, for the `remember` offer (NIC-1081). */
     slug?: string;
   },
@@ -774,12 +782,18 @@ async function settleRunReplies(
     runId,
     judged.map((job) => job.commentId),
   );
-  const ours = held === undefined ? judged : judged.filter((job) => held.has(job.commentId));
+  let ours = held === undefined ? judged : judged.filter((job) => held.has(job.commentId));
   if (ours.length < judged.length) {
     deps.log("judged replies dropped: another run took them", {
       runId,
       count: judged.length - ours.length,
     });
+  }
+  if (context.stopped) {
+    const judgements = await Promise.all(
+      ours.map((job) => readJudgement(deps.store, runId, job.index)),
+    );
+    ours = ours.filter((_, at) => judgements[at] !== undefined);
   }
   const answered = findings.disputesAnswered.bind(findings);
   const settled = await settleReplies(ours, {
@@ -1178,6 +1192,12 @@ export interface PostOptions {
   attempt?: PostAttempt;
   /** An ECS task's last status (RUNNING, STOPPED…, or MISSING), for a claim's holder. */
   taskStatus?: (taskArn: string) => Promise<string>;
+  /**
+   * The execution was stopped before its batches were over, which may have cut some short: docker
+   * compose only (NIC-2523), since on AWS post never starts then. A reply or an `explain` whose
+   * batch gave no answer is left to the next run, with no try counted.
+   */
+  stopped?: boolean;
   /**
    * Another execution's status (RUNNING, SUCCEEDED…), undefined when it doesn't exist: whether
    * a covering run may still be retried.
@@ -2341,6 +2361,7 @@ async function postRun(
   const attempt = options.attempt ?? { id: randomUUID(), taskArn: undefined };
   const taskStatus = options.taskStatus ?? (async () => TASK_MISSING);
   const executionStatus = options.executionStatus ?? (async () => undefined);
+  const stopped = options.stopped === true;
   // This attempt's number, counted before anything can fail: an attempt that dies early still
   // counts, so the last one is known for what it is.
   // Unknown when it can't be counted: then the retry count, or nothing, says which it is.
@@ -2368,7 +2389,7 @@ async function postRun(
     // Its judge and explainer batches ran: settle them as for any run (NIC-1079).
     const { target } = manifest.review;
     await settleSpend(deps, runId, manifest, `${target.owner}/${target.repo}`);
-    return postConversation(deps, runId, run, manifest, { attempt, taskStatus });
+    return postConversation(deps, runId, run, manifest, { attempt, taskStatus, stopped });
   }
   const prepared = manifest.review;
   const readOutcomes = (
@@ -2515,6 +2536,7 @@ async function postRun(
     threadId: (firstCommentId) =>
       threads?.find((thread) => thread.firstCommentId === firstCommentId)?.id,
     pullRequestId: run.pullRequestId,
+    stopped,
     ...(await slugOf(github)),
   });
   // Findings raised in shadow mode that nobody answered have no thread anyone could see, reply

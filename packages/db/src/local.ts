@@ -379,6 +379,31 @@ export function postgresExecutions(db: Database, tenantId: string = DEFAULT_TENA
     async status(arn: string): Promise<string | undefined> {
       return withTenant(db, tenantId, async (tx) => (await read(tx, arn))?.status);
     },
+    /**
+     * Whether the execution may still hold credential slots: while it runs, and for up to
+     * `stoppedMs` after it was stopped (`stop`) while its runner is still on record as its owner,
+     * since its sandbox may still run (NIC-2523). `takeOrphans` clears a stopped one's owner once
+     * its dead runner's sandboxes are gone.
+     */
+    async holdsSlots(arn: string, stoppedMs: number): Promise<boolean> {
+      return withTenant(db, tenantId, async (tx) => {
+        const found = await tx
+          .select({ arn: localExecutions.arn })
+          .from(localExecutions)
+          .where(
+            and(
+              eq(localExecutions.tenantId, tenantId),
+              eq(localExecutions.arn, arn),
+              sql`(${localExecutions.status} = 'RUNNING' or (
+                ${localExecutions.status} = 'ABORTED'
+                and ${localExecutions.owner} is not null
+                and ${localExecutions.updatedAt} > ${new Date(Date.now() - stoppedMs)}
+              ))`,
+            ),
+          );
+        return found.length > 0;
+      });
+    },
     /** The `deliveryId` of the job the execution was started with, if there is one. */
     async deliveryOf(arn: string): Promise<string | undefined> {
       return withTenant(db, tenantId, async (tx) => {

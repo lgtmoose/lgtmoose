@@ -193,7 +193,7 @@ export interface SandboxProvider {
 export interface DockerBatchDeps {
   docker: Pick<
     Docker,
-    "createSandbox" | "putArchive" | "start" | "wait" | "logs" | "getArchive" | "remove"
+    "createSandbox" | "putArchive" | "start" | "wait" | "kill" | "logs" | "getArchive" | "remove"
   >;
   store: {
     getText(key: string): Promise<string | undefined>;
@@ -203,6 +203,11 @@ export interface DockerBatchDeps {
   secrets: CredentialSecrets;
   /** The credential broker, without the per-deployment parts this fills in. */
   broker: Omit<BrokerDeps, "credentials" | "secrets">;
+  /**
+   * Whether an execution may still hold the credential slots it took: also for a while after it
+   * was stopped, until its runner gives them back (`STOPPED_HOLD_MS`). Unset: only while it runs.
+   */
+  holdsSlots?: (executionArn: string) => Promise<boolean>;
   /** The reviewer's provider first, then the others (`providerChain`). */
   providers: readonly SandboxProvider[];
   /**
@@ -247,6 +252,18 @@ export interface DockerBatchDeps {
   log(message: string, fields?: Record<string, unknown>): void;
 }
 
+/** How often a running sandbox's execution is looked at, to end the sandbox once it's stopped. */
+export const WATCH_MS = 5_000;
+
+/**
+ * How long a stopped execution keeps its credential slots at most (NIC-2523). Its runner ends the
+ * sandbox within seconds and gives the slot back, with the refreshed sign-in stored. If that
+ * runner has died, another one does so (`cleanUpStopped`), by default within three minutes: its
+ * heartbeat goes stale after two, and it's looked for every minute. Shorter than a batch waits
+ * for a slot on an author's credential (5 minutes), so a hung runner doesn't cost it that wait.
+ */
+export const STOPPED_HOLD_MS = 4 * 60_000;
+
 const isStopping = (deps: DockerBatchDeps): boolean => deps.stopping?.aborted === true;
 
 /** The local URL for an artifact key, and the file name the sandbox finds it under. */
@@ -279,9 +296,8 @@ const TAKE_RETRY_WAIT_MS = 2 * 60_000;
  * The broker for taking one slot, with each database call tried again after a short error
  * (NIC-2502). The calls, not the whole take: a repeated write has the same body, which the store
  * knows as its own (`ifSame` in packages/db), so it can't take a second slot, or look for the
- * refresh a stopped batch left in the wrong place. An execution stopped while it waits here, just
- * after taking such a slot over, can still leave the next batch on the sign-in from before it.
- * A broker's own errors, such as `CredentialBusyError`, are never tried again.
+ * refresh a stopped batch left in the wrong place. A broker's own errors, such as
+ * `CredentialBusyError`, are never tried again.
  * - Writes and deletes conditional on an ETag, or on there being no object, change nothing once
  *   another batch has written.
  * - `putText` writes this batch's own handoff, which nothing reads until the take is over.
@@ -346,16 +362,63 @@ async function holdLease(
     if (Date.now() - started >= deps.leaseWaitMs) return "busy";
     await deps.sleep(wait);
     wait = Math.min(wait * 2, 120_000);
+    // Stopped while it waited: taking a slot now would count it as started.
+    if (!(await stillRunning(deps, batch))) return "stopped";
   }
 }
 
 /**
- * The batch's execution ended before its container was made, so none was, or this runner is
- * stopping and the container left no output.
+ * The batch's execution ended before its container was made, so none was, or the container was
+ * cut short (`cutShort`), as this runner stops or the execution was stopped, and left no output.
  */
 class ExecutionEndedError extends Error {
-  constructor() {
+  constructor(readonly cutShort = false) {
     super("The execution has ended.");
+  }
+}
+
+/**
+ * Waits for a batch's container, and ends it soon after its execution is stopped (a newer push, a
+ * closed pull request), as Step Functions stops the task on AWS. Only a status that was read and
+ * isn't RUNNING ends it: after a failed read or kill it's looked at again. `ended` says whether
+ * the execution was found stopped, also when waiting failed.
+ */
+async function waitWatched(
+  deps: DockerBatchDeps,
+  batch: { runId: string; index: number; executionArn: string },
+  id: string,
+): Promise<{ ended: boolean } & ({ code: number } | { failed: unknown })> {
+  let ended = false;
+  let looking = false;
+  const look = async () => {
+    if (looking) return;
+    looking = true;
+    try {
+      if (!ended && (await deps.broker.executionRunning(batch.executionArn))) return;
+      ended = true;
+      await deps.docker.kill(id);
+      deps.log("sandbox ended: its execution was stopped", {
+        runId: batch.runId,
+        index: batch.index,
+      });
+    } catch (error) {
+      deps.log("stopped execution not looked for", {
+        runId: batch.runId,
+        index: batch.index,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      looking = false;
+    }
+  };
+  const timer = setInterval(() => void look(), WATCH_MS);
+  try {
+    const code = await deps.docker.wait(id, deps.timeoutMs);
+    return { ended, code };
+  } catch (failed) {
+    return { ended, failed };
+  } finally {
+    clearInterval(timer);
   }
 }
 
@@ -365,7 +428,8 @@ class ExecutionEndedError extends Error {
  * `handoffKey`, the container runs a PR author's own token (NIC-1230): the sealed handoff the
  * broker wrote is copied in with the batch's other objects, and the key goes in its environment.
  * The token itself is never in the container's environment, so `docker inspect` doesn't show it.
- * Throws `ExecutionEndedError` once the execution has ended or this runner is stopping.
+ * Throws `ExecutionEndedError` once the execution has ended or this runner is stopping, unless
+ * the container had written its output.
  */
 async function runContainer(
   deps: DockerBatchDeps,
@@ -466,8 +530,13 @@ async function runContainer(
     await deps.docker.putArchive(id, BATCH_MOUNT, archive);
     if (isStopping(deps)) throw new ExecutionEndedError();
     await deps.docker.start(id);
-    const code = await deps.docker.wait(id, deps.timeoutMs);
-    if (code !== 0) {
+    const waited = await waitWatched(deps, batch, id);
+    if ("failed" in waited) {
+      if (waited.ended) throw new ExecutionEndedError(true);
+      throw waited.failed;
+    }
+    const { code, ended } = waited;
+    if (code !== 0 && !ended) {
       deps.log("sandbox exited with an error", {
         runId: batch.runId,
         index: batch.index,
@@ -494,7 +563,7 @@ async function runContainer(
     // This container's own output, never an earlier attempt's still in the store: a container
     // that wrote none (a crash, an OOM kill) reads as no output (NIC-1467).
     const own = files.get(`io/${localName(keys.batchOutput(batch.index))}`) as Buffer | undefined;
-    if (own === undefined && isStopping(deps)) throw new ExecutionEndedError();
+    if (own === undefined && (ended || isStopping(deps))) throw new ExecutionEndedError(true);
     return own?.toString("utf8");
   } finally {
     // The release that follows stores it, while the lease is still held.
@@ -517,8 +586,10 @@ function batchRole(input: string | undefined): string | undefined {
 /** A `BatchRunner` that runs batches in sandbox containers, with leases and fallback. */
 export function dockerBatchRunner(deps: DockerBatchDeps): BatchRunner {
   const listed = [...deps.providers, ...(deps.verifierProviders ?? [])];
+  const { holdsSlots } = deps;
   const broker: BrokerDeps = {
     ...deps.broker,
+    ...(holdsSlots === undefined ? {} : { executionRunning: holdsSlots }),
     secrets: deps.secrets,
     credentials: Object.fromEntries(
       listed.flatMap((provider) =>
@@ -911,6 +982,8 @@ async function personAttempt(
       return "limited";
     }
     await deps.sleep(PERSON_LEASE_POLL_MS);
+    // As in `holdLease`.
+    if (!(await stillRunning(deps, batch))) return "done";
   }
   if ("none" in lease) {
     if (lease.limited) return "limited";
@@ -926,6 +999,7 @@ async function personAttempt(
   let output: string | undefined;
   let failed = false;
   let ended = false;
+  let cutShort = false;
   try {
     if (lease.handoffKey === undefined)
       throw new Error("The runner seals with a key: none came back.");
@@ -933,6 +1007,7 @@ async function personAttempt(
   } catch (error) {
     failed = true;
     ended = error instanceof ExecutionEndedError;
+    cutShort = error instanceof ExecutionEndedError && error.cutShort;
     deps.log("sandbox attempt failed", {
       ...ref,
       credential: "person",
@@ -947,8 +1022,8 @@ async function personAttempt(
           action: "release-person",
           ...ref,
           lease: held,
-          // Cut short as this runner stops: recorded as moved on, which counts as no record would.
-          ...(ended && isStopping(deps) ? {} : { follow }),
+          // Cut short: recorded as moved on, which counts as no record would.
+          ...(cutShort || (ended && isStopping(deps)) ? {} : { follow }),
           ...(failed ? { failed: true } : {}),
         },
         output,

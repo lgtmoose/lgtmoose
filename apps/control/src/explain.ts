@@ -296,12 +296,20 @@ export interface AnswerDeps {
  * Answers the run's explains: each with the explainer's answer, escaped, when there is one and
  * the injection detector passes it, or else with the finding as it's stored. An answer made
  * this run (or flagged) is kept for later runs at this head. One another run took since this run
- * prepared (NIC-1210) gets no answer from this run: that run answers it. Returns how many the
- * model answered.
+ * prepared (NIC-1210) gets no answer from this run: that run answers it. Nor does one of a
+ * `stopped` run whose explainer gave none (NIC-2523): it stays pending, for the next run. Returns
+ * how many the model answered.
  */
 export async function answerExplanations(
   jobs: readonly ExplainJob[],
-  run: { runId: string; repo: string; prNumber: number; headSha: string },
+  run: {
+    runId: string;
+    repo: string;
+    prNumber: number;
+    headSha: string;
+    /** As `PostOptions.stopped`. */
+    stopped?: boolean;
+  },
   deps: AnswerDeps,
 ): Promise<number> {
   const keys = headKeys(run.repo, run.prNumber, run.headSha);
@@ -338,6 +346,12 @@ export async function answerExplanations(
         } catch {
           // Not kept: the next explain of it at this head runs the model again.
         }
+      } else if (run.stopped === true) {
+        deps.log("explain left to the next run: this one was stopped", {
+          findingId: job.findingId,
+          commentId: job.commentId,
+        });
+        continue;
       }
     }
     // A cached answer was scanned before it was kept; scanned again, it costs nothing.
