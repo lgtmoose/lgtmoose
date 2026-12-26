@@ -96,6 +96,11 @@ const startedSchema = z.object({
  * Shows the run's check run in progress on the head, unless `gate.check_run` is `off`. Saved
  * first, so a run that dies after starting it can still be closed. Best effort: a failure is
  * logged and the review goes on.
+ *
+ * A requested review of a draft takes the PR's head at each attempt of its prepare step, so an
+ * earlier attempt may have started one on another commit: that one is closed first, as a superseded
+ * run's (NIC-2454), since only the last one saved is closed when the run ends. An earlier attempt
+ * still running once a later one has moved on starts and closes nothing.
  */
 export async function startCheckRun(
   deps: ControlDeps,
@@ -122,7 +127,17 @@ export async function startCheckRun(
     ...(diffChanged ? { diffChanged: true } : {}),
   };
   try {
-    await deps.store.putText(runKeys(runId).checkRun, JSON.stringify(started));
+    const key = runKeys(runId).checkRun;
+    const saved = await deps.store.getText(key);
+    if (saved !== undefined && startedSchema.parse(JSON.parse(saved)).headSha !== headSha) {
+      // The run's row has the head its latest attempt reviews (`startRun`).
+      if ((await deps.runs.getRun(runId))?.headSha !== headSha) {
+        deps.log("check run not started: a later attempt reviews another commit", { runId });
+        return;
+      }
+      await endCheckRun(deps, { runId }, "superseded", undefined, false, true);
+    }
+    await deps.store.putText(key, JSON.stringify(started));
     await github.poster(runId, pull).startCheckRun(pull, {
       headSha,
       externalId: runId,
@@ -264,7 +279,8 @@ const CHECK_OFF = {
  * run's (NIC-2108). The queue's check run, when
  * no run took it over, is closed with it once no other review of the head is queued or running
  * (NIC-1758): so call this after the run's status says it ended. `baseChanged`: the diff changed
- * after the run compared it, so no earlier pass is shown. Nothing for a run with neither.
+ * after the run compared it, so no earlier pass is shown. `goesOn`: the run reviews another commit
+ * now, and may come back to this one, with a new check run. Nothing for a run with neither.
  * Best effort: a failure is logged, never thrown, so it can't fail the step that ends the run. Says
  * whether it went through, for a caller that tries again.
  */
@@ -274,6 +290,7 @@ export async function endCheckRun(
   end: CheckRunEnd,
   posted?: PostedResult,
   baseChanged = false,
+  goesOn = false,
 ): Promise<boolean> {
   const runId = "runId" in ended ? ended.runId : ended.executionArn;
   try {
@@ -328,6 +345,7 @@ export async function endCheckRun(
       ...(diffChanged === undefined ? {} : { diffChanged }),
       ...(newerApproval === undefined ? {} : { newerApproval }),
       queued: left !== undefined,
+      ...(goesOn ? { freeId: true } : {}),
     });
     return true;
   } catch (error) {
