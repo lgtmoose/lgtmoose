@@ -13,6 +13,7 @@ import {
   postgresArtifactStore,
   postgresExecutions,
   postgresRunners,
+  pendingReplies,
   postgresSpend,
   pullRequests,
   reviewRuns,
@@ -32,6 +33,7 @@ import { drizzleDispatchStore } from "../dispatch-aws.js";
 import type { ControlDeps } from "../ports.js";
 import { drizzleReconcileStore } from "../reconcile-aws.js";
 import { reconcile, type InstallationGitHub } from "../reconcile.js";
+import { drizzleReplyStore } from "../replies-aws.js";
 import { settleStaleSpend } from "../spend.js";
 import {
   DEAD_QUEUE,
@@ -151,6 +153,7 @@ function setup(
   options: {
     runBatch?: BatchRunner;
     maxConcurrency?: number;
+    maxExecutions?: number;
     attempts?: number;
     stopping?: AbortSignal;
     /** Every wait the workflow asks for, in order. */
@@ -159,6 +162,8 @@ function setup(
     github?: Partial<Awaited<ReturnType<ControlDeps["github"]>>>;
     /** Wraps the finding store, to make its writes fail. */
     findings?: (store: ControlDeps["findings"]) => ControlDeps["findings"];
+    /** Replies and explains are answered, on a draft while this says so. */
+    draft?: () => boolean;
     /** The spend ledger, with the file's budgets (none: no caps). */
     spend?: boolean;
     /** The budgets each execution reads as it starts (NIC-1408). */
@@ -181,6 +186,7 @@ function setup(
     baseSha,
     baseRef: "main",
     state: "open",
+    ...(options.draft?.() === true ? { draft: true } : {}),
   });
   const control: ControlDeps = {
     store,
@@ -206,6 +212,7 @@ function setup(
     },
     archive: tarArchive,
     log,
+    ...(options.draft === undefined ? {} : { replies: drizzleReplyStore(db) }),
     ...(options.spend === true
       ? { spend: { store: postgresSpend(db), budgets: budgetsSchema.parse({}) } }
       : {}),
@@ -238,7 +245,11 @@ function setup(
             },
           }),
       runBatch: options.runBatch ?? reviewer,
-      settings: { model: "", batchTimeoutMs: 60_000 },
+      settings: {
+        model: "",
+        batchTimeoutMs: 60_000,
+        ...(options.draft === undefined ? {} : { maxReplyJudgements: 10, maxExplanations: 10 }),
+      },
       maxConcurrency: options.maxConcurrency ?? 2,
       attempts: options.attempts ?? 1,
       ...(options.stopping === undefined ? {} : { stopping: options.stopping }),
@@ -247,7 +258,7 @@ function setup(
     },
     owner,
     staleMs: 60_000,
-    maxExecutions: 2,
+    maxExecutions: options.maxExecutions ?? 2,
     log,
   });
   const job = (overrides: Partial<ReviewJob> = {}): ReviewJob => ({
@@ -1423,4 +1434,149 @@ describe("a status read that fails (NIC-2497)", () => {
       Array.from({ length: 3 }, () => "the database went away"),
     );
   }, 60_000);
+});
+
+// Last: what its runs cost would change the estimates the tests above expect.
+/** A newer push stops a run while its judge or explainer runs, whose sandbox is then ended. */
+describe("replies and explains of a run a push stopped (NIC-2523)", () => {
+  it.each([
+    ["explain_pr", true, false],
+    ["reply", true, false],
+    ["reply", false, false],
+    // Its sandbox was over by then: its own answer is posted, as before.
+    ["explain_pr", true, true],
+    ["reply", true, true],
+    // Closed instead: no run follows, so the reconciler asks for one once it's open again.
+    ["explain_pr", true, false, "closed"],
+    ["reply", true, false, "closed"],
+  ] as const)(
+    "answers one once (%s, answer-only run: %s, its batch was over: %s, %s)",
+    async (kind, only, over, closed?: "closed") => {
+      let draft = false;
+      const comments: string[] = [];
+      const answering: string[] = [];
+      let cutShort: string | undefined;
+      const t = setup({
+        draft: () => draft,
+        // The next run starts once the stopped one has posted.
+        maxExecutions: 1,
+        spend: true,
+        github: {
+          conversation: {
+            reply: async (_pull, _root, body) => void comments.push(body),
+            comment: async (_pull, body) => void comments.push(body),
+            resolveThread: async () => undefined,
+          },
+          poster: (runId) => {
+            const shadow = new ShadowPoster({
+              store: { put: (key, body) => store.putText(key, body) },
+              runId,
+            });
+            const submit = shadow.submitReview.bind(shadow);
+            let id = t.prNumber * 1000;
+            shadow.submitReview = async (...args) => {
+              const review = await submit(...args);
+              return { ...review, commentIds: review.payload.comments.map(() => id++) };
+            };
+            return shadow;
+          },
+        },
+        runBatch: async (batch) => {
+          const keys = runKeys(batch.runId);
+          const manifest = JSON.parse((await store.getText(keys.prepared)) ?? "{}") as {
+            conversationOnly?: true;
+            judgements?: { index: number }[];
+            explanations?: { index?: number }[];
+          };
+          const jobs = kind === "reply" ? manifest.judgements : manifest.explanations;
+          if (jobs?.some(({ index }) => index === batch.index) !== true) return reviewer(batch);
+          answering.push(batch.runId);
+          await store.putText(keys.batchUrls(batch.index), "{}");
+          if (answering.length === 1) {
+            cutShort = batch.runId;
+            expect(manifest.conversationOnly === true).toBe(only);
+            // The push arrives while the sandbox runs, and it ends with no output.
+            draft = false;
+            headSha = await commit({ "src/next.ts": "export const next = 1;\n" }, "next");
+            await t.deliver(
+              t.job({ kind: closed === undefined ? "pr_updated" : "pr_closed", headSha }),
+            );
+            await t.runner.tick();
+            expect(await t.executions.status(batch.executionArn)).toBe("ABORTED");
+            if (!over) return;
+          }
+          const answer =
+            kind === "reply"
+              ? { judgement: { kind: "question", text: "The bound is one short." } }
+              : { explanation: { text: "The bound is one short." } };
+          await store.putText(
+            keys.batchOutput(batch.index),
+            JSON.stringify({ version: 1, index: batch.index, transcriptKeys: [], ...answer }),
+          );
+        },
+      });
+      await t.deliver(t.job());
+      await t.drain();
+      const [pull] = await db
+        .select()
+        .from(pullRequests)
+        .where(eq(pullRequests.number, t.prNumber));
+      const [finding] = await db
+        .select()
+        .from(findingRows)
+        .where(eq(findingRows.pullRequestId, pull?.id ?? ""));
+      const commentId = t.prNumber * 1000 + 500;
+      await drizzleReplyStore(db).add({
+        repo: "acme/shop",
+        prNumber: t.prNumber,
+        findingId: finding?.id ?? "",
+        commentId,
+        author: "dev",
+        body: "Why does this matter?",
+        kind,
+      });
+      headSha = await commit({ "src/more.ts": "export const more = 1;\n" }, "more");
+      draft = only;
+      const requested = kind === "reply" ? ("replies" as const) : ("explain" as const);
+      await t.deliver(
+        t.job({
+          kind: "pr_updated",
+          headSha,
+          ...(only ? { requested } : {}),
+        }),
+      );
+      await t.drain();
+
+      if (closed !== undefined) {
+        expect(answering).toHaveLength(1);
+        expect(comments).toEqual([]);
+        const store = drizzleReconcileStore(db, () => new Date(Date.now() + 3_600_000));
+        const waiting = await store.pendingReply?.(pull?.id ?? "");
+        expect(waiting).toMatchObject({ kind, attempts: 0 });
+        await t.deliver(t.job({ kind: "pr_updated", headSha, requested }));
+        await t.drain();
+      }
+
+      // One cut short is left to the next run, with no try counted.
+      expect(answering).toHaveLength(over ? 1 : 2);
+      expect(comments).toEqual([expect.stringContaining("The bound is one short.")]);
+      const [row] = await db
+        .select()
+        .from(pendingReplies)
+        .where(eq(pendingReplies.githubCommentId, commentId));
+      expect(row).toMatchObject({ status: "judged", attempts: 0, claimedBy: answering.at(-1) });
+      // The stopped run is over all the same, and settled.
+      const [stopped] = await db
+        .select()
+        .from(reviewRuns)
+        .where(eq(reviewRuns.id, cutShort ?? ""));
+      expect(stopped?.status).toBe("superseded");
+      const [spent] = await db
+        .select()
+        .from(spendLedger)
+        .where(eq(spendLedger.runId, cutShort ?? ""));
+      expect(spent?.settled).toBe(true);
+    },
+    60_000,
+  );
 });

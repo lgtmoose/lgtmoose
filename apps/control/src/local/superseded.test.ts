@@ -61,7 +61,7 @@ async function deployment(person: boolean) {
     name: string,
     options: {
       refreshes?: boolean;
-      fails?: { read?: number; kill?: number; wait?: boolean };
+      fails?: { read?: number; kill?: number; wait?: boolean; slow?: Promise<void> };
       alone?: boolean;
       onWait?: () => Promise<void>;
     } = {},
@@ -84,6 +84,7 @@ async function deployment(person: boolean) {
     });
     const wrote = options.refreshes === true ? [entry(refreshKey, signIn("new"))] : [];
     const kills: string[] = [];
+    const reads: string[] = [];
     let broken: ((error: Error) => void) | undefined;
     const failing = { read: 0, kill: 0, ...options.fails };
     const runner = dockerBatchRunner({
@@ -130,6 +131,10 @@ async function deployment(person: boolean) {
         executionRunning: async (arn: string) => {
           if (running !== undefined && (failing.read -= 1) >= 0) {
             throw new Error("the database went away");
+          }
+          if (running !== undefined) {
+            reads.push(arn);
+            await options.fails?.slow;
           }
           return (await executions.status(arn)) === "RUNNING";
         },
@@ -185,6 +190,7 @@ async function deployment(person: boolean) {
       runId,
       arn,
       kills,
+      reads,
       start: () => runner(batch),
       started: () => vi.waitFor(() => expect(running).toBeDefined(), 5_000),
       /** The sandbox reviews the batch and exits. */
@@ -235,6 +241,7 @@ describe.each([
     ["", {}],
     [", also when waiting for it fails", { fails: { wait: true } }],
     [", also with no other one to move on to", { alone: true }],
+    [", also with neither", { alone: true, fails: { wait: true } }],
   ])("starts no other provider, and counts at the estimate%s", async (_when, options) => {
     const t = await deployment(person);
     const old = await t.review("old", options);
@@ -287,6 +294,20 @@ describe.each([
     await look();
     await run;
     expect(old.kills).toEqual(["old"]);
+  });
+
+  it("is looked at once at a time, however slow a read is", async () => {
+    const t = await deployment(person);
+    let answer = () => undefined as void;
+    const slow = new Promise<void>((resolve) => (answer = resolve));
+    const old = await t.review("old", { fails: { slow } });
+    const run = old.start();
+    await old.started();
+    await vi.advanceTimersByTimeAsync(3 * WATCH_MS);
+    expect(old.reads).toHaveLength(1);
+    answer();
+    old.finish();
+    await run;
   });
 
   it("gives its slot up after the limit when its runner never ends it", async () => {

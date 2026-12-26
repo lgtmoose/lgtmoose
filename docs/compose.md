@@ -252,10 +252,13 @@ LOCKED`, so each goes to one runner, and a PR's jobs are still handled one at a 
   another runner's next minute ends, without waiting for the heartbeat threshold.
 - **A review that's stopped.** When a newer push, a closed pull request or the like stops a review,
   its runner ends the sandboxes it has running, usually within about 5 seconds, and then closes its
-  check. If a batch of it was waiting for a credential slot, that can take two minutes more. The next review waits for those sandboxes' credential slots until then, so it starts on a
-  ChatGPT sign-in the stopped one refreshed. If that runner has died or hangs, it waits four minutes
-  after the stop at most. While runners of an older version run beside this one, they still take
-  such a slot at once, and don't end their own sandboxes.
+  check. If a batch of it was waiting for a credential slot, that can take two minutes more. The
+  next review waits for those sandboxes' credential slots until then, so it starts on a ChatGPT
+  sign-in the stopped one refreshed. If that runner has died or hangs, it waits four minutes after
+  the stop at most. While runners of an older version run beside this one, they still take such a
+  slot at once, and don't end their own sandboxes. A reply or an `explain` whose answer was cut
+  short is left to the pull request's next run. If the new push starts none that answers it, the
+  reconciler asks for one. On a closed pull request, it waits until that's reopened.
 - **A review that breaks off.** When an error in a live runner ends a review early, such as a
   database error between two batches that is still there after two retries (about 30 seconds), that
   runner fails the run, closes its check and settles its batches the same way.
