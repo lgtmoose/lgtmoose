@@ -2,6 +2,7 @@ import { ECSClient } from "@aws-sdk/client-ecs";
 import { PricingClient } from "@aws-sdk/client-pricing";
 import { SFNClient } from "@aws-sdk/client-sfn";
 import { SQSClient } from "@aws-sdk/client-sqs";
+import { printUncaughtErrors, withoutQueryParams } from "@lgtmoose/db/errors";
 import { normalizeTenantId } from "@lgtmoose/pipeline";
 import { awsControlDeps } from "./aws.js";
 import { sqsJobQueue } from "./conversation-aws.js";
@@ -134,9 +135,12 @@ async function main(): Promise<void> {
 
 // Exit once the step is done: an attempt that gave up (see StepAbandoned) may still have work
 // in flight, such as a clone, that must not carry on.
+printUncaughtErrors();
 main()
   .catch((error: unknown) => {
-    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+    process.stderr.write(
+      `${withoutQueryParams(error instanceof Error ? error.message : String(error))}\n`,
+    );
     process.exitCode = 1;
   })
   .finally(() => process.exit());

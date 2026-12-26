@@ -1,3 +1,4 @@
+import { log } from "./log.js";
 import {
   DescribeSecretCommand,
   GetSecretValueCommand,
@@ -132,7 +133,7 @@ export function executionRunning(client: SFNClient): (executionArn: string) => P
 
 /** One JSON log line. Lines are the broker's audit log: they never hold a credential. */
 export function logLine(message: string, fields: Record<string, unknown> = {}): void {
-  process.stdout.write(`${JSON.stringify({ message, ...fields })}\n`);
+  log(message, fields);
 }
 
 /**

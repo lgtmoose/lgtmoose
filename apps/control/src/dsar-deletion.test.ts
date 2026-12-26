@@ -19,6 +19,7 @@ import {
   findings,
   learnings,
   pullRequests,
+  tenantDeletions,
   tenants,
   verifyDeletionCompletionReceipt,
   withTenant,
@@ -257,7 +258,7 @@ describe("5-store DSAR purge, API routes, scheduled runner, and receipt (NIC-155
           return { Contents, KeyCount: Contents.length, IsTruncated: false };
         }
         if (cmd instanceof DeleteObjectsCommand) {
-          if (failArtifacts) throw new Error("S3 transient failure");
+          if (failArtifacts) throw new Error("Failed query: delete from t\nparams: FAKE-VALUE");
           for (const obj of cmd.input.Delete?.Objects ?? []) {
             if (obj.Key !== undefined) s3Keys.delete(obj.Key);
           }
@@ -405,6 +406,9 @@ describe("5-store DSAR purge, API routes, scheduled runner, and receipt (NIC-155
     failArtifacts = true;
     const failedSweep = await runDueTenantDeletions({ db: dbTyped, ports, now: () => clock });
     expect(failedSweep).toMatchObject({ purged: 0, errors: 1 });
+    // The stored error holds no query parameters (NIC-2504).
+    const [request] = await db.select().from(tenantDeletions);
+    expect(request?.lastError).toBe("Failed query: delete from t");
     await withTenant(db as unknown as Database, TENANT_A, async (tx) => {
       expect(await tx.select().from(findings).where(eq(findings.tenantId, TENANT_A))).toHaveLength(
         1,
