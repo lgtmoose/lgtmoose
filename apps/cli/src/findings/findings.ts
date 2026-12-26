@@ -17,10 +17,12 @@ import {
   decisionLine,
   outcomeLabel,
   plainLine,
+  prStateSchema,
   runDecisionSchema,
   runStatusLabel,
   type AgentFinding,
   type AgentRun,
+  type PrState,
   type RunDecision,
   type TurnedAwayReason,
   verifyPlanSchema,
@@ -60,7 +62,8 @@ This works in shadow mode too, where findings aren't on GitHub. Nothing is poste
                     With --gate --wait, it asks again, at most every 30 seconds, while there's no
                     decision at the PR's head, then prints and exits as --gate does. It stops at
                     once when the head's newest review failed or waits for a person (a label, a
-                    trigger, a credential, a cap). A push while it waits: it goes by the new head.
+                    trigger, a credential, a cap), or when the PR is closed, merged or
+                    not found. A push while it waits: it goes by the new head.
                     Right after a push, give the commit with --head "$(git rev-parse HEAD)":
                     GitHub can show the old head for some seconds, with its old decision.
                     ${TIMEOUT_EXIT_CODE} means the time was up first; Ctrl-C exits 130.
@@ -336,21 +339,31 @@ const short = (sha: string) => sha.slice(0, 7);
 function gateResult(
   decision: ReplyDecision,
   head: string | undefined,
+  prState: PrState | undefined,
   findings: readonly AgentFinding[],
 ): GateResult {
   const latest = decision.decision;
+  if (prState === "not_found") {
+    return {
+      exitCode: 1,
+      reason: "GitHub has no such pull request (an issue's number isn't one)",
+    };
+  }
+  let also = "";
+  if (prState === "closed" || prState === "merged") also = `, and the PR is ${prState}`;
+  if (prState === "unreadable") also = ", and the dashboard couldn't read the PR on GitHub";
   if (!decision.known) return { exitCode: 1, reason: "the dashboard gave no decision" };
-  if (latest === undefined) return { exitCode: 1, reason: "no decision recorded yet" };
+  if (latest === undefined) return { exitCode: 1, reason: `no decision recorded yet${also}` };
   if (head === undefined) {
     return {
       exitCode: 1,
-      reason: "the dashboard didn't give the PR's head, so the decision may be on an old commit",
+      reason: `the dashboard ${prState === "unreadable" ? "couldn't read the PR's head on GitHub" : "didn't give the PR's head"}, so the decision may be on an old commit`,
     };
   }
   if (latest.headSha !== head) {
     return {
       exitCode: 1,
-      reason: `the latest decision is at ${short(latest.headSha)}, not at the PR's head ${short(head)}`,
+      reason: `the latest decision is at ${short(latest.headSha)}, not at the PR's head ${short(head)}${also}`,
     };
   }
   if (latest.shadow) return { exitCode: 1, reason: "the latest decision was in shadow mode" };
@@ -483,6 +496,8 @@ async function list(
         decision: z.unknown().optional(),
         // The PR's head (NIC-1244): one we can't read is none.
         headSha: commitShaSchema.optional().catch(undefined),
+        // None from an older dashboard; one this version doesn't know is none too.
+        prState: prStateSchema.optional().catch(undefined),
       })
       .parse(
         await call(deps, base, `/api/findings?${query}`, {
@@ -515,10 +530,17 @@ async function list(
           cli: CLI,
         }),
     };
-    return { stdout: formats[format](), decision, head: reply.headSha, findings };
+    return {
+      stdout: formats[format](),
+      decision,
+      head: reply.headSha,
+      prState: reply.prState,
+      findings,
+    };
   };
-  const gated = ({ stdout, decision, head, findings }: Awaited<ReturnType<typeof ask>>) => {
-    const { exitCode, reason } = gateResult(decision, head, findings);
+  const gated = (listing: Awaited<ReturnType<typeof ask>>) => {
+    const { stdout, decision, head, prState, findings } = listing;
+    const { exitCode, reason } = gateResult(decision, head, prState, findings);
     return { result: { exitCode, stdout, stderr: `Gate ${exitCode}: ${reason}.\n` }, reason };
   };
   if (!gate) return { exitCode: 0, stdout: (await ask()).stdout, stderr: "" };
@@ -529,17 +551,28 @@ async function list(
   const poll = async (signal: AbortSignal): Promise<Answer> => {
     try {
       const listing = await ask(signal);
-      const { decision, head } = listing;
+      const { decision, head, prState } = listing;
       const { result, reason } = gated(listing);
       shown ||= head === pushed;
+      const over = prState === "closed" || prState === "merged";
       if (!shown && pushed !== undefined && head !== undefined) {
+        if (over) {
+          // Never the old head's result: its decision isn't the pushed commit's.
+          const stderr = `Gate 1: the PR is ${prState}, and its head is ${short(head)}, not ${short(pushed)}.\n`;
+          const ended = { exitCode: 1, stdout: listing.stdout, stderr };
+          return { result: ended, head: pushed, waitingFor: undefined };
+        }
         // The head from before the push: `pushed` is the one waited for, so it's no new head later.
         const waitingFor = `GitHub doesn't show ${short(pushed)} as the head yet`;
         return { result, head: pushed, waitingFor };
       }
-      // A decision this version can't read, or one at the head: more waiting won't change it.
+      // A PR that's over or isn't one, a decision this version can't read, or one at the head:
+      // more waiting won't change it.
       const settled =
-        (shown && !decision.known) || (head !== undefined && decision.decision?.headSha === head);
+        over ||
+        prState === "not_found" ||
+        (shown && !decision.known) ||
+        (head !== undefined && decision.decision?.headSha === head);
       if (settled) return { result, head, waitingFor: undefined };
       if (head === undefined) {
         return { result, head, waitingFor: "the dashboard couldn't read the PR's head on GitHub" };

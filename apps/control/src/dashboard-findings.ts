@@ -4,11 +4,11 @@ import {
   parseDeclineList,
   parseRepoConfigYaml,
 } from "@lgtmoose/config";
-import { answerRequestSchema, plainLine } from "@lgtmoose/core";
+import { answerRequestSchema, plainLine, type PrState } from "@lgtmoose/core";
 import { DEFAULT_TENANT_ID } from "@lgtmoose/db";
 import { headKeys } from "@lgtmoose/pipeline";
 import { emitOnboardingFunnelEvent } from "./onboarding-telemetry.js";
-import { DashboardGitHubError, type RepoAccess } from "./dashboard-github.js";
+import { DashboardGitHubError, type PullHead, type RepoAccess } from "./dashboard-github.js";
 import {
   json,
   sha256Hex,
@@ -110,10 +110,10 @@ export interface Asker {
    */
   declineSource?: DeclineSource;
   /**
-   * The PR's head commit now, read with the person's own token (NIC-1244): the CLI's. A dashboard
+   * The PR's head commit and state now, read with the person's own token (NIC-1244): the CLI's. A dashboard
    * session has no GitHub token, so it has none.
    */
-  pullHead?: (repo: string, number: number) => Promise<string>;
+  pullHead?: (repo: string, number: number) => Promise<PullHead>;
   /**
    * The PR's head and base commits now, and the repo config at a commit, read with the person's
    * own token, for `lgtmoose plan` (NIC-1284): the CLI's. A dashboard session has neither.
@@ -403,7 +403,9 @@ async function readablePr(
  * `GET /api/findings?repo=owner/name&pr=N` with a token: one PR's open and outdated findings, its
  * latest decision (NIC-1145), null when none is recorded, and the PR's head on GitHub now
  * (`headSha`, NIC-1244), so `findings --gate` can tell whether the decision is at it. The head is
- * left out when GitHub can't give it: then the gate never passes.
+ * left out when GitHub can't give it: then the gate never passes. `prState` says whether the PR is
+ * `open`, `closed` or `merged`, or why there's no head: `not_found` (GitHub's 404 for that number,
+ * once the repository was seen: an issue's number gives it too) or `unreadable` (anything else).
  */
 async function listForToken(
   deps: DashboardDeps,
@@ -413,7 +415,7 @@ async function listForToken(
   const pr = await readablePr(asker, query);
   if ("status" in pr) return pr;
   // GitHub's head alongside the store's reads, so a slow GitHub costs no more than it must.
-  const [headSha, findings, decision] = await Promise.all([
+  const [head, findings, decision] = await Promise.all([
     currentHead(deps, asker, pr),
     deps.store.openFindings([pr.repo], PR_FINDINGS_LIMIT, pr.number),
     deps.store.latestDecision(pr.repo, pr.number),
@@ -421,24 +423,28 @@ async function listForToken(
   return json(200, {
     findings,
     ...decisionReply(decision),
-    ...(headSha === undefined ? {} : { headSha }),
+    ...head,
   });
 }
 
-/** The PR's head on GitHub now (NIC-1244); undefined when it can't be read, for any reason. */
+/** The PR's head on GitHub now (NIC-1244) and its state, or why there's no head. */
 async function currentHead(
   deps: DashboardDeps,
   asker: Asker,
   pr: { repo: string; number: number },
-): Promise<string | undefined> {
-  if (asker.pullHead === undefined) return undefined;
+): Promise<{ headSha?: string; prState?: PrState }> {
+  if (asker.pullHead === undefined) return {};
   try {
-    return await asker.pullHead(pr.repo, pr.number);
+    const { headSha, state } = await asker.pullHead(pr.repo, pr.number);
+    return { headSha, prState: state };
   } catch (error) {
+    if (error instanceof DashboardGitHubError && error.status === 404) {
+      return { prState: "not_found" };
+    }
     deps.log("findings request: the PR's head couldn't be read", {
       status: error instanceof DashboardGitHubError ? error.status : undefined,
     });
-    return undefined;
+    return { prState: "unreadable" };
   }
 }
 

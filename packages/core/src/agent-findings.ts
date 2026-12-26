@@ -111,6 +111,13 @@ export const runOutcomes = ["approve", "request_changes", "comment"] as const;
  */
 export const commitShaSchema = z.string().regex(/^[0-9a-f]{7,40}$/);
 const commitSha = commitShaSchema;
+
+/**
+ * What GitHub says of the PR now, as the findings reply gives it beside the head. The last two
+ * come without a head: GitHub's 404 for that number, or any other failure to read it.
+ */
+export const prStateSchema = z.enum(["open", "closed", "merged", "not_found", "unreadable"]);
+export type PrState = z.infer<typeof prStateSchema>;
 const count = z.number().int().nonnegative();
 
 /** A pull request's latest decision, as the findings API gives it (NIC-1145). */

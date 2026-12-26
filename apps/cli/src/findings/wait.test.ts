@@ -216,6 +216,60 @@ describe("lgtmoose findings --gate --wait", () => {
     ]);
   });
 
+  it("returns at once for a PR that's closed, merged or not found, with --gate's result", async () => {
+    const old = { ...APPROVED, headSha: NEXT };
+    const cases: [object, number, string][] = [
+      [{ ...none, prState: "closed" }, 1, "no decision recorded yet, and the PR is closed"],
+      [{ ...none, prState: "merged" }, 1, "no decision recorded yet, and the PR is merged"],
+      [
+        { ...none, decision: old, prState: "merged" },
+        1,
+        "the latest decision is at fffffff, not at the PR's head abc1234, and the PR is merged",
+      ],
+      // A decision at its head stands, as for an open one.
+      [{ ...approved, prState: "merged" }, 0, "approved at abc1234"],
+      [
+        { findings: [], decision: null, prState: "not_found" },
+        1,
+        "GitHub has no such pull request (an issue's number isn't one)",
+      ],
+    ];
+    for (const [reply, exitCode, reason] of cases) {
+      const { result, askedAt } = await wait([reply]);
+      expect(askedAt).toEqual([0]);
+      expect(result).toEqual(await gateOnly(reply, "md"));
+      expect(result).toMatchObject({ exitCode, stderr: `Gate ${exitCode}: ${reason}.\n` });
+      // The state is on stderr only: stdout is what an older dashboard's reply gives.
+      const older = { ...reply, prState: undefined };
+      for (const format of ["md", "json", "text"]) {
+        expect((await gateOnly(reply, format)).stdout).toBe((await gateOnly(older, format)).stdout);
+      }
+    }
+    // Closed while it waits.
+    const closed = await wait([none, { ...none, prState: "closed" }]);
+    expect(closed.result.exitCode).toBe(1);
+    expect(closed.askedAt).toHaveLength(2);
+  });
+
+  it("keeps waiting when the PR couldn't be read, or its state is one it doesn't know", async () => {
+    const unread = { findings: [], decision: null, prState: "unreadable" };
+    expect((await gateOnly(unread, "md")).stderr).toBe(
+      "Gate 1: no decision recorded yet, and the dashboard couldn't read the PR on GitHub.\n",
+    );
+    expect((await gateOnly({ ...unread, decision: APPROVED }, "md")).stderr).toBe(
+      "Gate 1: the dashboard couldn't read the PR's head on GitHub, so the decision may be on an old commit.\n",
+    );
+    for (const reply of [
+      unread,
+      { ...none, prState: "a_new_state" },
+      { ...none, prState: "open" },
+    ]) {
+      const { result, askedAt } = await wait([reply, approved]);
+      expect(result.exitCode).toBe(0);
+      expect(askedAt).toHaveLength(2);
+    }
+  });
+
   describe("with --head, right after a push", () => {
     // `approved` is GitHub still showing the head from before the push, with its decision.
     const args = ["--head", NEXT.toUpperCase()];
@@ -246,6 +300,26 @@ describe("lgtmoose findings --gate --wait", () => {
       });
       expect(result.exitCode).toBe(2);
       expect(askedAt).toHaveLength(3);
+    });
+
+    it("returns at once for a PR that's closed or not found, never with the old head's 0", async () => {
+      for (const prState of ["closed", "merged"]) {
+        const { result, askedAt, progress } = await wait([{ ...approved, prState }], { args });
+        expect(askedAt).toEqual([0]);
+        expect(progress).toEqual([]);
+        expect(result).toEqual({
+          exitCode: 1,
+          stdout: (await gateOnly(approved, "md")).stdout,
+          stderr: `Gate 1: the PR is ${prState}, and its head is abc1234, not fffffff.\n`,
+        });
+      }
+      const missing = { findings: [], decision: null, prState: "not_found" };
+      const { result, askedAt } = await wait([missing], { args });
+      expect(askedAt).toEqual([0]);
+      expect(result).toEqual(await gateOnly(missing, "md"));
+      // At the pushed commit, its decision counts.
+      const merged = await wait([{ ...decided, prState: "merged" }], { args });
+      expect(merged.result.exitCode).toBe(2);
     });
 
     it("exits 3 when it's never the head", async () => {
