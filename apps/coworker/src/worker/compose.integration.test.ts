@@ -278,6 +278,58 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     expect(Number(spend.rows[0]?.cost_usd)).toBeCloseTo(0.0006, 6);
   });
 
+  it("counts each turn that failed, or ran out of attempts, once (NIC-2513)", async () => {
+    await pool.query("delete from coworker_turn_jobs");
+    await createPersonStore(pool).add({ email: "ana@example.com", name: "Ana" });
+    const metrics: Record<string, MetricValue>[] = [];
+    const model = fakeModel("Hello Ana");
+    model.messages.stream = (() => {
+      throw new Error("401");
+    }) as typeof model.messages.stream;
+    const worker = composeWorker(pool, settings, {
+      slackCall: fakeSlack().call,
+      modelClient: model,
+      metrics: (written) => metrics.push({ ...written }),
+    });
+    const wake = () => wakeWorker({ ...worker, remainingMs: () => 60_000, minRemainingMs: 1000 });
+    const failed = () => metrics.filter((m) => "FailedTurns" in m).map((m) => m.FailedTurns);
+    const queue = createTurnQueue(pool, settings.queue);
+
+    await queue.enqueue({ ...job, threadId: "970.1", messageId: "970.1" }, "Ev-970");
+    await wake();
+    expect(failed()).toEqual([{ value: 1, unit: "Count" }]);
+
+    // Its worker crashed on its last attempt.
+    metrics.length = 0;
+    await queue.enqueue({ ...job, threadId: "971.1", messageId: "971.1" }, "Ev-971");
+    await pool.query(
+      `update coworker_turn_jobs set state = 'running', attempts = $1, lease_until = now()
+       where state = 'queued'`,
+      [settings.queue.maxAttempts],
+    );
+    await wake();
+    await wake();
+    expect(failed()).toEqual([{ value: 1, unit: "Count" }]);
+
+    // It gave up on its last attempt, and its thread says so.
+    metrics.length = 0;
+    await queue.enqueue({ ...job, threadId: "972.1", messageId: "972.1" }, "Ev-972");
+    for (const [attempt, count] of [
+      [settings.queue.maxAttempts - 1, 0],
+      [settings.queue.maxAttempts, 1],
+    ] as const) {
+      const { rows } = await pool.query<{ id: string }>(
+        `update coworker_turn_jobs set state = 'running', attempts = $1,
+           lease_until = now() + interval '1 minute'
+         where state = 'queued' returning id::text`,
+        [attempt],
+      );
+      await expect(worker.leases.fail({ id: rows[0]!.id, attempt }, true)).resolves.toBe(true);
+      expect(failed()).toHaveLength(count);
+    }
+    await pool.query("delete from coworker_turn_jobs");
+  });
+
   it.each([
     ["a guest", { guest: true }, "T1", "Sorry, I only answer staff here"],
     ["a shared channel", { shared: true }, "T1", "Sorry, I don't answer in channels shared"],

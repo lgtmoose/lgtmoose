@@ -551,6 +551,10 @@ export function composeWorker(
     }
   };
   const metrics = overrides.metrics;
+  /** Counts turns that failed for good, whether or not their asker could be told (NIC-2513). */
+  const countFailed = (turns: number): void => {
+    if (turns > 0) metrics?.({ [METRIC_NAMES.failedTurns]: { value: turns, unit: "Count" } });
+  };
   /** What earlier looks for turns still send or read; it never rejects. */
   let pending: Promise<unknown> = Promise.resolve();
   return {
@@ -558,6 +562,9 @@ export function composeWorker(
       // Each time the worker looks for turns, it writes how many wait and for how long (NIC-1669).
       schedule: async () => {
         const result = await queue.schedule(await mayReplace());
+        // Out of attempts, by a crash or by failing. The dead-letter queue can miss these: it counts
+        // a message's receives, and a turn's tries may be spread over several messages.
+        countFailed(result.crashed.length);
         pending = Promise.all([
           pending,
           metrics === undefined ? undefined : writeQueueDepth(queue, metrics),
@@ -573,7 +580,12 @@ export function composeWorker(
       },
       heartbeat: (turn) => queue.heartbeat(turn),
       finish: (turn) => queue.finish(turn),
-      fail: (turn, told) => queue.fail(turn, told),
+      fail: async (turn, told) => {
+        const failed = await queue.fail(turn, told);
+        // Marked failed at once, so no later look returns it in `crashed`.
+        if (failed && told && turn.attempt >= settings.queue.maxAttempts) countFailed(1);
+        return failed;
+      },
     },
     run: async (job, interrupt, retry) => {
       const startedAt = now();
@@ -586,6 +598,7 @@ export function composeWorker(
         },
         interrupt,
       );
+      if (countsAsFailed(result)) countFailed(1);
       // The turn has posted its reply and settled its spend (NIC-1669).
       if (countsAsReply(result)) {
         const at = now();
@@ -753,6 +766,16 @@ export async function pauseRefusedRoutine(
 export function countsAsReply(result: TurnResult): boolean {
   if (result.kind !== "answered" || result.delivery === "refused") return false;
   return result.status.kind === "done" || result.status.kind === "capped";
+}
+
+/**
+ * Whether a turn counts as failed (NIC-2513): its asker was told that something went wrong, or
+ * should have been. A refusal, a cap and an interruption are answers of their own.
+ */
+export function countsAsFailed(result: TurnResult): boolean {
+  return (
+    result.kind === "failed" || (result.kind === "answered" && result.status.kind === "failed")
+  );
 }
 
 /** Writes the queue's depth; a failed read is logged, so it never stops the worker. */
