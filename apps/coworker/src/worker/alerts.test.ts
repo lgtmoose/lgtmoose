@@ -19,8 +19,10 @@ function recorder(fail = false) {
 
 describe("spendAlertText", () => {
   it("names the percent and the cap", () => {
-    expect(spendAlertText(75, 100)).toContain("75% of this month's $100 spending limit");
-    expect(spendAlertText(90, 12.5)).toContain("90% of this month's $12.50 spending limit");
+    expect(spendAlertText(75, 100)).toContain("at least 75% of this month's $100 spending limit");
+    expect(spendAlertText(90, 12.5)).toContain(
+      "at least 90% of this month's $12.50 spending limit",
+    );
   });
 });
 
