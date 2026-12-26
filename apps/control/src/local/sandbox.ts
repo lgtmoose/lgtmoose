@@ -177,6 +177,57 @@ function stillRunning(
   });
 }
 
+/** Once one take has waited this long between tries, its later calls are tried once. */
+const TAKE_RETRY_WAIT_MS = 2 * 60_000;
+
+/**
+ * The broker for taking one slot, with each database call tried again after a short error
+ * (NIC-2502). The calls, not the whole take: a repeated write has the same body, which the store
+ * knows as its own (`ifSame` in packages/db), so it can't take a second slot or lose the refresh a
+ * stopped batch left. A broker's own errors, such as `CredentialBusyError`, are never tried again.
+ * - Writes and deletes conditional on an ETag, or on there being no object, change nothing once
+ *   another batch has written.
+ * - `putText` writes this batch's own handoff, which nothing reads until the take is over.
+ * - `delete` has no condition and may name another batch's handoff, so it's tried once.
+ */
+function takingBroker(
+  deps: DockerBatchDeps,
+  broker: BrokerDeps,
+  fields: { runId: string; index: number; executionArn: string; providerId: string },
+): BrokerDeps {
+  let waited = 0;
+  const again = <T>(call: string, step: () => Promise<T>): Promise<T> =>
+    retried("credential slot call", step, {
+      // A lease's time runs from the start of the take: many short errors mustn't use it up.
+      attempts: waited >= TAKE_RETRY_WAIT_MS ? 1 : 3,
+      sleep: (ms) => {
+        waited += ms;
+        return deps.sleep(ms);
+      },
+      // A failed query's message ends with its parameters: a lease, or a sealed handoff.
+      log: (event, failed) =>
+        deps.log(event, { ...failed, error: String(failed?.error).split("\nparams:")[0] }),
+      fields: { ...fields, call },
+    });
+  const { store } = broker;
+  const { putText } = store;
+  return {
+    ...broker,
+    executionRunning: (arn) => again("executionRunning", () => broker.executionRunning(arn)),
+    store: {
+      ...store,
+      getTagged: (key) => again("getTagged", () => store.getTagged(key)),
+      createText: (key, body) => again("createText", () => store.createText(key, body)),
+      replaceText: (key, body, etag) =>
+        again("replaceText", () => store.replaceText(key, body, etag)),
+      deleteIfMatch: (key, etag) => again("deleteIfMatch", () => store.deleteIfMatch(key, etag)),
+      ...(putText === undefined
+        ? {}
+        : { putText: (key: string, body: string) => again("putText", () => putText(key, body)) }),
+    },
+  };
+}
+
 async function holdLease(
   deps: DockerBatchDeps,
   broker: BrokerDeps,
@@ -187,7 +238,8 @@ async function holdLease(
   let wait = 20_000;
   for (;;) {
     try {
-      return await acquireLease(broker, { action: "acquire", providerId: provider.id, ...batch });
+      const taking = takingBroker(deps, broker, { ...batch, providerId: provider.id });
+      return await acquireLease(taking, { action: "acquire", providerId: provider.id, ...batch });
     } catch (error) {
       if (!(error instanceof CredentialBusyError)) throw error;
     }
@@ -724,7 +776,14 @@ async function personAttempt(
   let lease: Awaited<ReturnType<typeof acquirePersonLease>> | undefined;
   for (;;) {
     try {
-      lease = await acquirePersonLease(broker, {
+      const { runId, index, executionArn } = batch;
+      const taking = takingBroker(deps, broker, {
+        runId,
+        index,
+        executionArn,
+        providerId: provider.id,
+      });
+      lease = await acquirePersonLease(taking, {
         action: "acquire-person",
         ...ref,
         executionArn: batch.executionArn,
