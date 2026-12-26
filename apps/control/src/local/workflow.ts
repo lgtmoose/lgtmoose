@@ -13,6 +13,7 @@ import {
 } from "../prepare.js";
 import { POST_FAILED, PREPARE_FAILED, VERIFY_FAILED } from "../run.js";
 import { planVerification } from "../verify.js";
+import { message, retried as retry } from "./retry.js";
 
 /**
  * Post attempts running in this process, by the name they claim under (`<runner>#<attempt>`).
@@ -109,13 +110,6 @@ const inputSchema = workflowJobSchema.extend({
 
 /** How often a debouncing execution checks whether it was stopped. */
 const DEBOUNCE_STEP_MS = 1_000;
-/** The wait before a retry of prepare or post: 10 s, then doubling, as on AWS. */
-const RETRY_BASE_MS = 10_000;
-
-function message(error: unknown): string {
-  const text = error instanceof Error ? error.message : String(error);
-  return text.length > 1000 ? `${text.slice(0, 999)}…` : text;
-}
 
 /** Runs `items` through `work`, at most `limit` at a time. */
 async function eachLimited<T>(
@@ -176,17 +170,13 @@ export async function runExecution(
     await recordNeverStarted(control, runId);
   };
   /** Tries `step` up to `attempts` times, waiting longer each time; it's told which try it is. */
-  const retried = async <T>(name: string, step: (attempt: number) => Promise<T>): Promise<T> => {
-    for (let attempt = 1; ; attempt += 1) {
-      try {
-        return await step(attempt);
-      } catch (error) {
-        control.log(`${name} failed`, { executionArn: arn, attempt, error: message(error) });
-        if (attempt >= attempts) throw error;
-        await deps.sleep(RETRY_BASE_MS * 2 ** (attempt - 1));
-      }
-    }
-  };
+  const retried = <T>(name: string, step: (attempt: number) => Promise<T>): Promise<T> =>
+    retry(name, step, {
+      attempts,
+      sleep: (ms) => deps.sleep(ms),
+      log: (event, fields) => control.log(event, fields),
+      fields: { executionArn: arn },
+    });
   /**
    * Whether the execution still runs. One short database error mustn't end the review (NIC-2497);
    * a read that fails every time throws, so it never counts as running.
