@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { resolveAudience } from "../../audience/index.js";
 import { resolvePrincipal } from "../../identity/index.js";
@@ -246,7 +246,7 @@ describe("a large channel (NIC-2062)", () => {
       list: () => ({ ok: true, members: [slackOf.user(0)] }),
     });
     for (clock of [0, 29_999]) {
-      await expect(slackOf.read()).rejects.toThrow("aren't in Slack's account list");
+      await expect(slackOf.read()).rejects.toMatchObject({ name: "UnlistedMembersError" });
       expect(slackOf.count("users.list")).toBe(1);
     }
     clock = 30_000;
@@ -263,8 +263,13 @@ describe("a large channel (NIC-2062)", () => {
         return { ok: true, members: Array.from({ length: 100 }, (_, i) => slackOf.user(i)) };
       },
     });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     await expect(slackOf.read()).rejects.toThrow("aren't in Slack's account list");
+    const line = ["coworker: couldn't list all the workspace's accounts", { code: "timeout" }];
+    expect(warn.mock.calls).toEqual([line]);
     await expect(slackOf.read()).resolves.toHaveLength(100);
+    expect(warn).toHaveBeenCalledOnce();
+    warn.mockRestore();
   });
 
   it("stops a slow listing, keeping what it read (NIC-2086)", async () => {

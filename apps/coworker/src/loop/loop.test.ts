@@ -345,13 +345,17 @@ describe("runTurn", () => {
   });
 
   it("reports a gateway that throws as a failed tool, not a failed turn", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const { model, requests } = scripted([callTools(["a", "linear__get_issue", {}]), say("sorry")]);
     const { gw } = gateway(() => {
-      throw new Error("boom");
+      throw Object.assign(new Error("boom"), { code: "53300" });
     });
 
     const outcome = await runTurn(turn({ model, gateway: gw }));
 
+    const detail = { error: "Error", sqlState: "53300" };
+    expect(error.mock.calls).toEqual([["coworker: the tool gateway failed", detail]]);
+    error.mockRestore();
     expect(outcome.status).toEqual({ kind: "done" });
     expect(requests[1]!.messages.at(-1)).toMatchObject({
       content: [{ is_error: true, content: "tool-failed: The tool gateway failed." }],
@@ -735,6 +739,30 @@ describe("runTurn", () => {
       expect(long.unansweredUsd).toBeGreaterThan(0.52);
       expect(long.unansweredUsd).toBeLessThan(0.53);
     });
+  });
+
+  it("costs what the provider counted of its input once its answer began (NIC-2574)", async () => {
+    const counted = {
+      input_tokens: 1000,
+      cache_read_input_tokens: 100_000,
+      cache_creation_input_tokens: null,
+      output_tokens: 1,
+    } as Anthropic.Usage;
+    const model: ModelPort = {
+      send: async (_request, { onStart }) => {
+        onStart?.(counted);
+        throw new Error("socket hang up");
+      },
+    };
+    const input = turn({ model, gateway: gateway().gw, system: "x".repeat(500_000) });
+    const { inputPerMTok, cacheReadPerMTok, outputPerMTok } = input.pricing;
+    const outcome = await runTurn(input);
+    expect(outcome.unansweredUsd).toBeCloseTo(
+      (1000 * inputPerMTok + 100_000 * cacheReadPerMTok + input.maxReplyTokens * outputPerMTok) /
+        1_000_000,
+      6,
+    );
+    expect(outcome.usage.costUsd).toBe(0);
   });
 
   it("says the provider is busy when the time runs out waiting for it, at no cost (NIC-2249)", async () => {
