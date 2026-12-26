@@ -54,6 +54,7 @@ import { collectFeedback, type FeedbackDeps } from "./feedback.js";
 import { drizzleFeedbackStore, githubFeedback } from "./feedback-aws.js";
 import { log, logTenantGateDrop } from "./log.js";
 import {
+  LOOKBACK_UNKNOWN,
   metricsLine,
   reconcile,
   type ReconcileCounts,
@@ -63,7 +64,7 @@ import {
 import { drizzleReconcileStore, githubReconcile, sqsReconcileQueue } from "./reconcile-aws.js";
 import { kmsPutEncryption, s3ArtifactStore } from "./s3-store.js";
 import { runTenantRetentionSweep } from "./retention-sweep.js";
-import { RUNTIME_READS, readRuntimeFile, runtimeWithOverrides } from "./runtime-settings.js";
+import { RUNTIME_READS, readRuntimeFile, runtimeWithValidOverrides } from "./runtime-settings.js";
 import {
   budgetsWithOverrides,
   readBudgets,
@@ -94,9 +95,9 @@ type LambdaDeps = ReconcileDeps & {
   feedback: FeedbackDeps | undefined;
   /**
    * The spend ledger and the batch outputs (read-only), to settle runs post never reached
-   * (NIC-1079). Without a bucket, such runs settle at their estimate.
+   * (NIC-1079). Without a bucket, such runs settle at their estimate. Undefined: none settle.
    */
-  spend: {
+  spend?: {
     store: SettleStore;
     budgets: RuntimeConfig["budgets"];
     providers: RuntimeConfig["providers"];
@@ -106,7 +107,7 @@ type LambdaDeps = ReconcileDeps & {
   };
   runOutputs: { getText(key: string): Promise<string | undefined> };
   /** Findings declined from the CLI or the dashboard, for outcome learning (NIC-1140). */
-  answers: AnswerLearningDeps;
+  answers?: AnswerLearningDeps;
 };
 
 /** The database, and the deps for a run's runtime settings (NIC-1408). */
@@ -349,6 +350,35 @@ function reconcileDeps(): Promise<LambdaParts> {
   return deps;
 }
 
+/**
+ * The deps without what the `invalid` sections of the runtime settings decide (NIC-1457), so
+ * nothing runs on values an owner didn't choose. The rest of the pass runs.
+ */
+export function withoutInvalid(ready: LambdaDeps, invalid: readonly string[]): LambdaDeps {
+  const deps = { ...ready };
+  const any = (...sections: string[]) => sections.some((section) => invalid.includes(section));
+  if (any(...RUNTIME_READS.control)) {
+    // Every control task reads these and fails: what's queued now would be lost.
+    deps.holdJobs = true;
+    deps.lookbackMs = LOOKBACK_UNKNOWN;
+    delete deps.credentials;
+    delete deps.bootstraps;
+  }
+  if (any("reconcileLookbackHours")) deps.lookbackMs = LOOKBACK_UNKNOWN;
+  // Unknown: a label is never written on a guess.
+  if (any("shadow")) deps.shadow = true;
+  if (any("budgets", "providers")) delete deps.spend;
+  if (any("learnings")) {
+    delete deps.answers;
+    if (deps.feedback !== undefined) {
+      deps.feedback = { ...deps.feedback };
+      delete deps.feedback.onRejected;
+    }
+  }
+  if (any("feedback")) deps.feedback = undefined;
+  return deps;
+}
+
 async function runReconcilePass(ready: LambdaDeps): Promise<ReconcileCounts> {
   const counts = await reconcile(ready);
   // Learnings unused for 90 days are retired here too: a small, model-free upkeep step that
@@ -372,7 +402,7 @@ async function runReconcilePass(ready: LambdaDeps): Promise<ReconcileCounts> {
   // Findings declined from the CLI or the dashboard (NIC-1140): outcome learning, as a decline
   // on a thread gets. A failure is logged and counted, never thrown.
   try {
-    await learnFromAnswers(ready.answers);
+    if (ready.answers !== undefined) await learnFromAnswers(ready.answers);
   } catch (error) {
     counts.errors += 1;
     log("reconcile: answers not learned from", {
@@ -382,7 +412,9 @@ async function runReconcilePass(ready: LambdaDeps): Promise<ReconcileCounts> {
   // Spend caps (NIC-1079): runs a newer push stopped, or that failed after their batches ran,
   // are settled at what their batches reported. Logged, never thrown.
   try {
-    await settleStaleSpend(ready.spend, ready.runOutputs, new Date(), log, STALE_RESERVATION_MS);
+    if (ready.spend !== undefined) {
+      await settleStaleSpend(ready.spend, ready.runOutputs, new Date(), log, STALE_RESERVATION_MS);
+    }
   } catch (error) {
     counts.errors += 1;
     log("reconcile: stale spend not settled", {
@@ -484,19 +516,54 @@ export async function reconcileMultiTenant(deps: {
   return total;
 }
 
-export async function handler(): Promise<ReconcileCounts> {
+/** The last invocation that failed on invalid settings once its work was done. */
+let failedInvocation: { requestId: string; error: Error } | undefined;
+
+export async function handler(
+  _event?: unknown,
+  context?: { awsRequestId: string },
+): Promise<ReconcileCounts> {
+  // Lambda retries a failed invocation under its own request ID: its work is done already.
+  if (failedInvocation !== undefined && failedInvocation.requestId === context?.awsRequestId) {
+    throw failedInvocation.error;
+  }
   const parts = await reconcileDeps();
   const runtimeFile = readRuntimeFile(process.env, RUNTIME_READS.reconcile);
   const budgets = readBudgets(process.env);
-  if (!parts.multiTenant) {
-    // Runtime settings (NIC-1408): read as each run starts, so a change applies to the next.
-    const overrides = await readSettingOverrides(parts.db);
-    const runtime = runtimeWithOverrides(runtimeFile, overrides);
-    const counts = await runReconcilePass(
-      parts.deps(runtime, budgetsWithOverrides(budgets, overrides, false)),
+  /**
+   * One tenant's pass, with its runtime settings (NIC-1408) read as it starts, so a change applies
+   * to the next. A section with an invalid override is skipped, logged by name (never the value)
+   * and counted as an error (NIC-1457).
+   */
+  const pass = async (
+    tenantId?: string,
+    github?: ReconcileGitHub,
+    sweepStore?: ReturnType<typeof sweepStores>,
+  ) => {
+    const { runtime, overrides, invalid } = runtimeWithValidOverrides(
+      runtimeFile,
+      await readSettingOverrides(parts.db, tenantId),
     );
+    if (invalid.length > 0) {
+      log("reconcile: runtime settings invalid, what needs them is skipped", {
+        tenantId: tenantId ?? DEFAULT_TENANT_ID,
+        sections: invalid,
+      });
+    }
+    const resolved = budgetsWithOverrides(budgets, overrides, parts.multiTenant);
+    const counts = await runReconcilePass(
+      withoutInvalid(parts.deps(runtime, resolved, tenantId, github, sweepStore), invalid),
+    );
+    if (invalid.length === 0) return { counts };
+    counts.errors += 1;
+    return { counts, error: new Error(`The runtime settings are invalid: ${invalid.join(", ")}`) };
+  };
+  if (!parts.multiTenant) {
+    const { counts, error } = await pass();
     process.stdout.write(`${metricsLine(counts, new Date())}\n`);
-    return counts;
+    if (error === undefined) return counts;
+    if (context !== undefined) failedInvocation = { requestId: context.awsRequestId, error };
+    throw error;
   }
 
   const sweepStore = sweepStores((now) => tenantMonthsUsd(parts.db, now));
@@ -519,12 +586,7 @@ export async function handler(): Promise<ReconcileCounts> {
           };
         },
       };
-      const overrides = await readSettingOverrides(parts.db, tenant.tenantId);
-      const tenantRuntime = runtimeWithOverrides(runtimeFile, overrides);
-      const tenantBudgets = budgetsWithOverrides(budgets, overrides, true);
-      return runReconcilePass(
-        parts.deps(tenantRuntime, tenantBudgets, tenant.tenantId, tenantGithub, sweepStore),
-      );
+      return (await pass(tenant.tenantId, tenantGithub, sweepStore)).counts;
     },
     log,
   });

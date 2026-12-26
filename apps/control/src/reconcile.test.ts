@@ -6,6 +6,7 @@ import { carriedOf } from "./job.js";
 import { liftsPrCaps } from "./spend.js";
 import { reviewGate } from "./trigger.js";
 import {
+  LOOKBACK_UNKNOWN,
   MAX_CLOSED_CHECKS,
   MAX_CREDENTIAL_LOOKUPS,
   MAX_FULL_REVIEWS_QUEUED,
@@ -1649,5 +1650,42 @@ describe("a missed base change (NIC-2363)", () => {
       expect(await reconcile(deps)).toMatchObject({ missedBases: 0 });
       expect(sent).toEqual([]);
     }
+  });
+});
+
+describe("runtime settings that can't be read (NIC-1457)", () => {
+  /** #7's reviewed head has a reply no run judged, #8's head waits for CI, and #9's was missed. */
+  function waiting(overrides: Partial<ReconcileDeps>) {
+    const { deps, sent } = setup({
+      pulls: [pull(), pull({ number: 8 }), pull({ number: 9 })],
+      records: new Map([
+        [7, recorded()],
+        [8, recorded({ id: "pr-2", lastReviewedSha: OLD })],
+      ]),
+    });
+    deps.store.pendingReply = async (id) =>
+      id === "pr-1" ? { id: "r-1", attempts: 0 } : undefined;
+    const wait = { headSha: HEAD, since: new Date("2026-11-14T11:00:00Z"), state: "pending" };
+    deps.store.checksWaits = async () => new Map([[8, wait]]);
+    return { deps: { ...deps, ...overrides }, prs: () => sent.map(({ job }) => job.prNumber) };
+  }
+
+  it("queues all of them with every setting valid", async () => {
+    const { deps, prs } = waiting({});
+    await reconcile(deps);
+    expect(prs()).toEqual([7, 8, 9]);
+  });
+
+  it("queues no job while jobs are held, whatever waits for one", async () => {
+    const { deps, prs } = waiting({ holdJobs: true, lookbackMs: LOOKBACK_UNKNOWN });
+    expect(await reconcile(deps)).toMatchObject({ errors: 0, openPullRequests: 3 });
+    expect(prs()).toEqual([]);
+  });
+
+  it("queues only what no lookback decides while it's unknown", async () => {
+    // Nor #7's reply: whether its base changed isn't compared.
+    const { deps, prs } = waiting({ lookbackMs: LOOKBACK_UNKNOWN });
+    await reconcile(deps);
+    expect(prs()).toEqual([8]);
   });
 });

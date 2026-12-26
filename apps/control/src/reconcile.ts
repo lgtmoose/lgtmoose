@@ -333,6 +333,11 @@ export interface ReconcileDeps {
   shadow: boolean;
   /** Reviews are queued only for PRs updated this recently (milliseconds). */
   lookbackMs: number;
+  /**
+   * Queues nothing for a PR: neither a run nor a comment (NIC-1457). For when every run would fail
+   * as it starts: a head whose run failed isn't queued again.
+   */
+  holdJobs?: boolean;
   log(message: string, fields?: Record<string, unknown>): void;
   now?: () => Date;
   /**
@@ -439,6 +444,9 @@ function reason(error: unknown): string {
 }
 
 const sameLabel = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
+/** A `lookbackMs` that isn't known (NIC-1457): no PR counts as updated within it. */
+export const LOOKBACK_UNKNOWN = -Infinity;
 
 /**
  * A delivery ID for a job the reconciler queues: the same for the same PR and head (or comment),
@@ -814,7 +822,7 @@ async function reconcilePull(
       const queued = await attempt(context, pull, "missed base", () =>
         queueMissedBase(context, pull, record),
       );
-      baseUnread = queued === undefined;
+      baseUnread = queued === undefined || deps.lookbackMs === LOOKBACK_UNKNOWN;
       if (queued === true) {
         deps.log("reconcile: queued a review for a missed base change", fields);
       }
@@ -875,6 +883,7 @@ async function reconcilePull(
       });
     }
   }
+  if (deps.holdJobs === true) return;
   // A reply a run never judged (one was running when it came in, say): ask for a run again. Not
   // while the base couldn't be compared: a run on the new base may have the change in hand
   // (`baseInHand`), so the change's own review is queued first, once it can be.
@@ -1386,6 +1395,7 @@ async function queueChecks(
   waiting: ChecksWaitRow,
   pendingMs = Infinity,
 ): Promise<boolean> {
+  if (context.deps.holdJobs === true) return false;
   const now = (context.deps.now?.() ?? new Date()).getTime();
   const within = waiting.state === "pending" ? pendingMs : context.deps.lookbackMs;
   if (now - waiting.since.getTime() > within) return false;
