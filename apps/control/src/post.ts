@@ -84,6 +84,7 @@ import {
   attemptSpend,
   batchUsage,
   pricedUsage,
+  NEVER_STARTED,
   settledCost,
   spendAlerts,
   type BatchUsage,
@@ -1657,7 +1658,8 @@ export async function recordCredentialUse(
 /**
  * Settles the run in the spend ledger (NIC-1079) at what its dispatched batches reported, priced
  * by `tierPrices`, and raises the monthly caps' alerts. A batch reviewed on its PR author's own
- * token (NIC-1230) is left out: the author's plan paid for it, not the deployment. A failure here
+ * token (NIC-1230) is left out: the author's plan paid for it, not the deployment. So is one recorded
+ * as never started (`recordNeverStarted`). A failure here
  * is logged, not thrown: the review is posted either way. A record that couldn't be read is one
  * (NIC-2479): the reservation then counts until a retry or the reconciler (`settleStaleSpend`)
  * settles the run.
@@ -1707,8 +1709,14 @@ async function settleAttempted(
     const recorded = new Set(attempted.map((batch) => batch.index));
     for (const index of authorOnly) if (!recorded.has(index)) personal.add(index);
     const attemptsOf = new Map(attempted.map((batch) => [batch.index, batch.attempts]));
+    // Those a stopped run never started (NIC-2480) cost nothing, as the reconciler has it.
+    const neverStarted = new Set<number>();
+    for (const { index } of dispatchedBatches(manifest)) {
+      const record = await deps.store.getText(runKeys(runId).batchNeverStarted(index));
+      if (record === NEVER_STARTED) neverStarted.add(index);
+    }
     const dispatched = dispatchedBatches(manifest)
-      .filter((batch) => !personal.has(batch.index))
+      .filter((batch) => !personal.has(batch.index) && !neverStarted.has(batch.index))
       .map((batch): DispatchedBatch => {
         // Attempts whose output a later one replaced were paid for too (NIC-1467).
         return { ...batch, ...attemptSpend(attemptsOf.get(batch.index) ?? []) };
@@ -1722,7 +1730,9 @@ async function settleAttempted(
     if (dispatched.length === 0) {
       // Nothing the deployment paid for: settle at nothing, so the reservation doesn't count.
       // No review batch of its own either, so it adds nothing to the average (NIC-1672).
-      if (personal.size > 0) await spend.store.settle(runId, 0, { costUsd: 0, batches: 0 });
+      if (personal.size + neverStarted.size > 0) {
+        await spend.store.settle(runId, 0, { costUsd: 0, batches: 0 });
+      }
       return;
     }
     const { costUsd, ownKeyUsd, review } = await settledCost(
