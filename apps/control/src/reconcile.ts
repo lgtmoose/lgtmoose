@@ -1006,13 +1006,12 @@ function commentsSince(
   pull: OpenPull,
   record: RecordedPull,
 ): Date | undefined {
+  if (deps.lookbackMs === LOOKBACK_UNKNOWN) return undefined;
   const windowStart = (deps.now?.() ?? new Date()).getTime() - deps.lookbackMs;
   if (record.commentsThrough !== undefined) {
-    if (deps.lookbackMs === LOOKBACK_UNKNOWN) return record.commentsThrough;
     return new Date(Math.max(record.commentsThrough.getTime(), windowStart));
   }
   if (record.recordedAt === undefined) return undefined;
-  // With `LOOKBACK_UNKNOWN`, no update is recent enough.
   const since = Math.max(record.recordedAt.getTime(), windowStart);
   return Date.parse(pull.updatedAt) > since ? new Date(since) : undefined;
 }

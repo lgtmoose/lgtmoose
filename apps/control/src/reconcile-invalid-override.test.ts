@@ -245,7 +245,7 @@ describe("an invalid stored override, one tenant", () => {
     ["providers.claude.models.standard", { ...NO_JOBS, spend: false }],
     ["shadow", { ...NO_JOBS, label: false }],
     ["learnings.repeatThreshold", { ...NO_JOBS, answers: false, learnsFromReactions: false }],
-    ["reconcileLookbackHours", { missedPush: false }],
+    ["reconcileLookbackHours", NO_JOBS],
     ["feedback.minSamples", { feedback: false, learnsFromReactions: false }],
   ])("%s: skips what needs it, does the rest, then fails", async (key, skipped) => {
     await store(key, { [SECRET]: SECRET });
@@ -265,7 +265,7 @@ describe("an invalid stored override, one tenant", () => {
     await store("reconcileLookbackHours", 1);
     const { error } = await invoke(await load());
     expect(error).toBe("The runtime settings are invalid: reconcileLookbackHours");
-    expect(ran()).toEqual({ ...ALL, missedPush: false });
+    expect(ran()).toEqual({ ...ALL, ...NO_JOBS });
   });
 
   it("runs as before when an override makes the deployed lookback valid", async () => {

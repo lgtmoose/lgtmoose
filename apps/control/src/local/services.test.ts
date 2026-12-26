@@ -137,7 +137,7 @@ describe("a conversation job that always fails (NIC-2542)", () => {
     await client.close();
   });
 
-  it("is given up on after half an hour, and lets its PR's later jobs go on", async () => {
+  it("is given up on after two hours, and lets its PR's later jobs go on", async () => {
     const queue = new PostgresQueue(db, "conversation");
     const dead = new PostgresQueue(db, DEAD_QUEUE);
     const waits: number[] = [];
@@ -174,9 +174,9 @@ describe("a conversation job that always fails (NIC-2542)", () => {
     for (let i = 1; i < CONVERSATION_MAX_RECEIVES; i += 1) await round();
     expect(handled).not.toContain("good");
     expect(await dead.receive(10, 0)).toEqual([]);
-    // As long as SQS and its five receives, six minutes apart, give on AWS.
+    // Longer than GitHub's rate limit takes to reset.
     expect(new Set(waits)).toEqual(new Set([CONVERSATION_RETRY_MS]));
-    expect(waits.reduce((sum, wait) => sum + wait, 0)).toBeGreaterThan(29 * 60_000);
+    expect(waits.reduce((sum, wait) => sum + wait, 0)).toBeGreaterThan(119 * 60_000);
 
     await round();
     await round();

@@ -25,11 +25,11 @@ export interface ServiceQueue {
 export const CONVERSATION_RETRY_MS = 30_000;
 
 /**
- * How often a conversation job is tried before it's dead-lettered: about half an hour of retries,
- * as the queue's five receives of six minutes give on AWS, so a short outage of GitHub's doesn't
- * use them up (NIC-2542).
+ * How often a conversation job is tried before it's dead-lettered: about two hours of retries, so an
+ * outage of GitHub's or an exhausted rate limit, which takes up to an hour to reset, doesn't use
+ * them up (NIC-2542).
  */
-export const CONVERSATION_MAX_RECEIVES = 60;
+export const CONVERSATION_MAX_RECEIVES = 240;
 
 /** The PR's message group, as the gateway and `reviewJobGroupId` name it. */
 function groupOf(job: Pick<ReviewJob, "repo" | "prNumber">): string {

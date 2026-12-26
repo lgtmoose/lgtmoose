@@ -705,10 +705,7 @@ describe("reconcile", () => {
         commentsThrough: new Date("2026-10-02T00:00:00Z"),
       };
       expect((await sweep(handled)).since).toEqual(["2026-11-13T12:00:00.000Z"]);
-      // Not known: as far back as it was handled.
-      expect((await sweep(handled, {}, LOOKBACK_UNKNOWN)).since).toEqual([
-        "2026-10-02T00:00:00.000Z",
-      ]);
+      expect((await sweep(handled, {}, LOOKBACK_UNKNOWN)).since).toEqual([]);
     });
 
     it("asks GitHub nothing for a PR not updated since", async () => {

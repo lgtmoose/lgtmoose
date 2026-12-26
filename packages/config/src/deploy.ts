@@ -581,7 +581,8 @@ export const deployConfigSchema = z
     /**
      * How far back the reconciler looks for missed webhooks: it queues a review only for a PR
      * updated within this many hours, so a first run (or a newly added repository) doesn't
-     * review every old open PR. At least the interval.
+     * review every old open PR, and looks for missed comments no further back. At least the
+     * interval.
      */
     reconcileLookbackHours: z
       .number()
@@ -590,7 +591,7 @@ export const deployConfigSchema = z
       .max(720)
       .default(24)
       .describe(
-        "Hours back the reconciler queues reviews for: only PRs updated within this window. At least the interval.",
+        "Hours back the reconciler queues reviews for (only PRs updated within this window) and looks for missed comments. At least the interval.",
       ),
     /**
      * Feedback signals (NIC-841): the reconciler reads 👍/👎 on LGTMoose's inline comments and
