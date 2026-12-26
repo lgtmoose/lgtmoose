@@ -244,8 +244,8 @@ LOCKED`, so each goes to one runner, and a PR's jobs are still handled one at a 
   runner's executions and sandboxes are never touched by another. Keep the threshold well above the
   heartbeat: a runner that can't reach the database for longer than it counts as stopped.
 - **A review that breaks off.** When an error in a live runner ends a review early, such as a
-  database error between two batches, that runner fails the run, closes its check and settles its
-  batches the same way.
+  database error between two batches that is still there after two retries (about 30 seconds), that
+  runner fails the run, closes its check and settles its batches the same way.
 - **An execution that can't be ended.** When a database error keeps a runner from ending one, it
   logs `execution not ended`, goes on with the others, and tries again the next minute. It also
   ends any execution it holds but isn't running. Until one ends, a review of the same commit counts
