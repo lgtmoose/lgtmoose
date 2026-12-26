@@ -66,7 +66,7 @@ export function createModel(
     console.warn(message, detail),
 ): ModelPort {
   return {
-    async send(request, { signal, onText }) {
+    async send(request, { signal, onText, onStart }) {
       // The status of a busy answer the client may wait to retry; none once it tries again.
       let refused: number | undefined;
       // Whether an attempt got no answer: the provider may have run it, and billed it.
@@ -98,6 +98,9 @@ export function createModel(
         },
       );
       stream.on("text", (delta) => onText(delta));
+      stream.on("streamEvent", (event) => {
+        if (event.type === "message_start") onStart?.(event.message.usage);
+      });
       try {
         return await stream.finalMessage();
       } catch (error) {
