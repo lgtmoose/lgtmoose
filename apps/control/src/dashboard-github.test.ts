@@ -336,15 +336,29 @@ describe("a pull request's head (NIC-1244)", () => {
   it("reads the PR's head commit with the person's token, and refuses one that isn't a SHA", async () => {
     const HEAD = "a".repeat(40);
     const { fetch, calls } = fakeFetch({
-      "/repos/acme/app/pulls/7": { body: { head: { sha: HEAD } } },
-      "/repos/acme/app/pulls/9": { body: { head: { sha: "main`" } } },
+      "/repos/acme/app/pulls/7": {
+        body: { head: { sha: HEAD }, state: "open", merged: false },
+      },
+      "/repos/acme/app/pulls/9": {
+        body: { head: { sha: "main`" }, state: "open", merged: false },
+      },
+      "/repos/acme/app/pulls/10": {
+        body: { head: { sha: HEAD }, state: "closed", merged: false },
+      },
+      "/repos/acme/app/pulls/11": {
+        body: { head: { sha: HEAD }, state: "closed", merged: true },
+      },
     });
     const github = githubDashboard({ fetch });
-    expect(await github.pullHead?.("ghp_person", "acme/app", 7)).toBe(HEAD);
+    const read = (number: number) => github.pullHead?.("ghp_person", "acme/app", number);
+    expect(await read(7)).toEqual({ headSha: HEAD, state: "open" });
+    expect(calls).toHaveLength(1);
+    expect(await read(10)).toEqual({ headSha: HEAD, state: "closed" });
+    expect(await read(11)).toEqual({ headSha: HEAD, state: "merged" });
     expect(new Headers(calls[0]?.init.headers).get("authorization")).toBe("Bearer ghp_person");
     await expect(github.pullHead?.("ghp_person", "acme/app", 9)).rejects.toThrow();
-    // A PR it can't read: an error, so no head is given.
-    await expect(github.pullHead?.("ghp_person", "acme/app", 8)).rejects.toThrow();
+    // No such PR, or an issue's number: GitHub's own 404.
+    await expect(read(8)).rejects.toMatchObject({ status: 404 });
   });
 });
 

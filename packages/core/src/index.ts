@@ -226,6 +226,8 @@ export {
   answerOutcomes,
   answerRequestSchema,
   commitShaSchema,
+  prStateSchema,
+  type PrState,
   runDecisionSchema,
   runOutcomes,
   type AgentFinding,

@@ -90,9 +90,11 @@ export interface DashboardGitHub {
   ): Promise<{ baseRef: string; defaultBranch: string }>;
   /**
    * The PR's head commit now, read with the person's token (NIC-1244), so `findings --gate` can
-   * tell whether the latest decision is at it. Optional: without it, no head is given.
+   * tell whether the latest decision is at it, and whether it's open, from the same request. A
+   * number that's no PR's, an issue's included, throws a 404. Optional: without it, neither is
+   * given.
    */
-  pullHead?(token: string, repo: string, number: number): Promise<string>;
+  pullHead?(token: string, repo: string, number: number): Promise<PullHead>;
   /**
    * The PR's head and base commits now, read with the person's token, for `lgtmoose plan`
    * (NIC-1284): the plan is the head's, and whether the repo turned it on is read at the base.
@@ -122,6 +124,12 @@ export interface DashboardGitHub {
  */
 function grantedScopes(header: string | null): Set<string> {
   return new Set(header === null ? [] : header.split(",").map((scope) => scope.trim()));
+}
+
+/** A PR's head commit, and whether it's open, closed or merged (see `DashboardGitHub.pullHead`). */
+export interface PullHead {
+  headSha: string;
+  state: "open" | "closed" | "merged";
 }
 
 /** What a token may do on a repository (see `DashboardGitHub.repoAccess`). */
@@ -227,8 +235,12 @@ const messageReply = z.object({ message: z.string() });
 const pullBaseReply = z.object({
   base: z.object({ ref: z.string(), repo: z.object({ default_branch: z.string() }) }),
 });
-/** A pull request's head commit: hex only. */
-const pullHeadReply = z.object({ head: z.object({ sha: commitShaSchema }) });
+/** A pull request's head commit, hex only, and its state. */
+const pullHeadReply = z.object({
+  head: z.object({ sha: commitShaSchema }),
+  state: z.enum(["open", "closed"]),
+  merged: z.boolean(),
+});
 /** A pull request's head and base commits: hex only. */
 const pullCommitsReply = z.object({
   head: z.object({ sha: commitShaSchema }),
@@ -398,7 +410,8 @@ export function githubDashboard(
       return { baseRef: pull.base.ref, defaultBranch: pull.base.repo.default_branch };
     },
     async pullHead(token, repo, number) {
-      return pullHeadReply.parse(await readPull(token, repo, number)).head.sha;
+      const { head, state, merged } = pullHeadReply.parse(await readPull(token, repo, number));
+      return { headSha: head.sha, state: merged ? "merged" : state };
     },
     async pullCommits(token, repo, number) {
       const pull = pullCommitsReply.parse(await readPull(token, repo, number));
