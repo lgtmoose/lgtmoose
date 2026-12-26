@@ -289,6 +289,24 @@ function stillRunning(
   });
 }
 
+/**
+ * Stores what a finished batch left, tried again after 10 and then 20 seconds, so a short database
+ * outage doesn't throw away work that's paid for (NIC-2528). `write` may have landed before it
+ * failed, so it must be harmless to repeat: each writes the same bodies under the batch's own keys.
+ */
+function storing(
+  deps: DockerBatchDeps,
+  name: string,
+  fields: Record<string, unknown>,
+  write: () => Promise<void>,
+): Promise<void> {
+  return retried(name, write, {
+    sleep: (ms) => deps.sleep(ms),
+    log: (event, failed) => deps.log(event, failed),
+    fields,
+  });
+}
+
 /** Once one take has waited this long between tries, its later calls are tried once. */
 const TAKE_RETRY_WAIT_MS = 2 * 60_000;
 
@@ -341,6 +359,9 @@ function takingBroker(
   };
 }
 
+/** How long a batch waits between asks for a shared credential's slot, at least and at most. */
+const LEASE_POLL_MS = { min: 20_000, max: 25_000 };
+
 async function holdLease(
   deps: DockerBatchDeps,
   broker: BrokerDeps,
@@ -348,7 +369,6 @@ async function holdLease(
   batch: { runId: string; index: number; executionArn: string },
 ): Promise<HeldLease | "stopped" | "busy"> {
   const started = Date.now();
-  let wait = 20_000;
   for (;;) {
     // Woken as the runner stops: the slot stays with its holder, whose refresh comes back to it.
     if (isStopping(deps)) return "stopped";
@@ -360,8 +380,9 @@ async function holdLease(
     }
     if (!(await stillRunning(deps, batch))) return "stopped";
     if (Date.now() - started >= deps.leaseWaitMs) return "busy";
-    await deps.sleep(wait);
-    wait = Math.min(wait * 2, 120_000);
+    // Spread out, so batches that wait together don't all ask at once.
+    const { min, max } = LEASE_POLL_MS;
+    await deps.sleep(min + Math.floor(deps.broker.random() * (max - min)));
     // Stopped while it waited: taking a slot now would count it as started.
     if (!(await stillRunning(deps, batch))) return "stopped";
   }
@@ -555,10 +576,15 @@ async function runContainer(
     ];
     const returned = await deps.docker.getArchive(id, BATCH_DIR);
     const files = returned === undefined ? new Map() : readTar(returned, MAX_OUTPUT_BYTES);
-    for (const key of writable) {
-      const body = files.get(`io/${localName(key)}`) as Buffer | undefined;
-      if (body !== undefined) await deps.store.putText(key, body.toString("utf8"));
-    }
+    // Tried together, so they wait 30 seconds at most however many there are: a stopped execution
+    // keeps its slot for `STOPPED_HOLD_MS` only. The container, which has them too, stays until then.
+    const fields = { runId: batch.runId, index: batch.index, providerId: provider.id };
+    await storing(deps, "batch output write", fields, async () => {
+      for (const key of writable) {
+        const body = files.get(`io/${localName(key)}`) as Buffer | undefined;
+        if (body !== undefined) await deps.store.putText(key, body.toString("utf8"));
+      }
+    });
     stored = true;
     // This container's own output, never an earlier attempt's still in the store: a container
     // that wrote none (a crash, an OOM kill) reads as no output (NIC-1467).
@@ -608,12 +634,17 @@ export function dockerBatchRunner(deps: DockerBatchDeps): BatchRunner {
       ),
     ),
   };
+  // An attempt's record holds the usage that a later attempt's output replaces.
+  const putRecord = (batch: { runId: string; index: number }, key: string, body: string) =>
+    storing(deps, "batch attempt write", { runId: batch.runId, index: batch.index }, () =>
+      deps.store.putText(key, body),
+    );
   const record = (
     batch: { runId: string; index: number },
     attempt: Omit<BatchAttempt, "at">,
   ): Promise<void> =>
     recordAttempt(
-      (key, body) => deps.store.putText(key, body),
+      (key, body) => putRecord(batch, key, body),
       batch.runId,
       batch.index,
       attempt,
@@ -1014,10 +1045,23 @@ async function personAttempt(
       error: error instanceof Error ? error.message : "unknown error",
     });
   }
+  // A release's only `putText` is the attempt's record, once the slot is given back.
+  const { putText } = broker.store;
+  const releasing: BrokerDeps =
+    putText === undefined
+      ? broker
+      : {
+          ...broker,
+          store: {
+            ...broker.store,
+            putText: (key, body) =>
+              storing(deps, "batch attempt write", ref, () => putText(key, body)),
+          },
+        };
   for (let attempt = 1; ; attempt += 1) {
     try {
       const released = await releasePersonLease(
-        broker,
+        releasing,
         {
           action: "release-person",
           ...ref,

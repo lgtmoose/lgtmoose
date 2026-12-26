@@ -29,6 +29,7 @@ import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { drizzleFindingStore, drizzleRunStore, tarArchive } from "../aws.js";
+import { leaseKey } from "../credentials.js";
 import { drizzleDispatchStore } from "../dispatch-aws.js";
 import type { ControlDeps } from "../ports.js";
 import { drizzleReconcileStore } from "../reconcile-aws.js";
@@ -42,6 +43,7 @@ import {
   RUNNER_RESTARTED,
   createRunner,
 } from "./runner.js";
+import { dockerBatchRunner } from "./sandbox.js";
 import { queueSender } from "./services.js";
 import type { BatchRunner } from "./workflow.js";
 
@@ -1579,4 +1581,112 @@ describe("replies and explains of a run a push stopped (NIC-2523)", () => {
     },
     60_000,
   );
+});
+
+/** The runner with the real batch runner, whose only credential slot another review holds. */
+describe("a review stopped while its batch waits for a credential slot (NIC-2529)", () => {
+  it("starts no sandbox and costs nothing", async () => {
+    const holder = "arn-of-another-review";
+    const slot = leaseKey("p", 0);
+    await store.putText(
+      slot,
+      JSON.stringify({
+        holder: "another-holder-0123456789",
+        runId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeffff0000",
+        index: 0,
+        executionArn: holder,
+        versionId: "v1",
+        takenAt: Date.now(),
+        expiresAt: Date.now() + 3_600_000,
+      }),
+    );
+    const notUsed = async () => {
+      throw new Error("no sandbox is made");
+    };
+    let made = 0;
+    const waits: number[] = [];
+    const t: ReturnType<typeof setup> = setup({
+      spend: true,
+      runBatch: dockerBatchRunner({
+        docker: {
+          createSandbox: async () => {
+            made += 1;
+            return notUsed();
+          },
+          putArchive: notUsed,
+          start: notUsed,
+          wait: notUsed,
+          kill: notUsed,
+          logs: notUsed,
+          getArchive: notUsed,
+          remove: notUsed,
+        },
+        store,
+        secrets: {
+          describe: async () => ({
+            exists: true,
+            deleting: false,
+            currentVersion: "v1",
+            currentSince: new Date(0),
+          }),
+          read: async () => "a-key",
+          write: notUsed,
+        },
+        broker: {
+          store,
+          executionRunning: async (arn) =>
+            arn === holder || (await t.executions.status(arn)) === "RUNNING",
+          leaseTtlMs: 3_600_000,
+          now: Date.now,
+          newToken: () => `token-0123456789-${Math.random()}`,
+          random: () => 0,
+          audit: () => undefined,
+          problem: () => undefined,
+        },
+        providers: [
+          {
+            id: "p",
+            harness: "codex",
+            auth: "api-key",
+            model: "default",
+            fastModel: "default",
+            credential: { secretId: "s", limit: 1 },
+          },
+        ],
+        image: "sandbox",
+        network: "sandbox",
+        runnerId: "runner-waits",
+        proxyUrl: "http://egress-proxy:3128",
+        timeoutMs: 60_000,
+        memoryBytes: 1 << 30,
+        cpus: 1,
+        leaseWaitMs: 60_000,
+        // The pull request is closed and the slot comes free during the batch's first wait.
+        sleep: async (ms) => {
+          waits.push(ms);
+          if (waits.length > 1) return;
+          await t.deliver(t.job({ kind: "pr_closed" }));
+          await t.runner.tick();
+          await store.delete(slot);
+        },
+        log: () => undefined,
+      }),
+    });
+    await t.deliver(t.job());
+    await t.runner.tick();
+    await t.runner.idle();
+    expect(made).toBe(0);
+    expect(waits.length).toBeGreaterThan(0);
+    expect(await store.getTagged(slot)).toBeUndefined();
+    const arn = t.executions.arnOf(executionNameFor(t.prNumber));
+    expect(await t.executions.status(arn)).toBe("ABORTED");
+    const [run] = await db.select().from(reviewRuns).where(eq(reviewRuns.executionArn, arn));
+    expect(run?.status).toBe("superseded");
+    const [spent] = await db
+      .select()
+      .from(spendLedger)
+      .where(eq(spendLedger.runId, run?.id ?? ""));
+    expect(spent).toMatchObject({ settled: true, reviewBatches: 0 });
+    expect(Number(spent?.costUsd)).toBe(0);
+  }, 60_000);
 });

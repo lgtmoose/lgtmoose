@@ -1,4 +1,5 @@
 import {
+  firstSharedPosition,
   openHandoff,
   paidByPerson,
   personRefreshKey,
@@ -199,6 +200,8 @@ async function setup(
     leaseWaitMs?: number;
     stopping?: AbortSignal;
     wait?: () => Promise<number>;
+    slept?: (ms: number) => void;
+    random?: () => number;
   },
 ) {
   const store = memoryStore();
@@ -209,6 +212,7 @@ async function setup(
   const fake = fakeDocker(behave);
   if (options?.wait !== undefined) Object.assign(fake.docker, { wait: options.wait });
   const logs: string[] = [];
+  const lines: string[] = [];
   const sleeps: number[] = [];
   const runner = dockerBatchRunner({
     ...(options?.stopping === undefined ? {} : { stopping: options.stopping }),
@@ -224,7 +228,7 @@ async function setup(
       leaseTtlMs: 60_000,
       now: Date.now,
       newToken,
-      random: () => 0,
+      random: options?.random ?? (() => 0),
       audit: () => undefined,
       problem: () => undefined,
     },
@@ -240,13 +244,20 @@ async function setup(
     memoryBytes: 1 << 30,
     cpus: 1,
     leaseWaitMs: options?.leaseWaitMs ?? 0,
-    sleep: async (ms) => void sleeps.push(ms),
-    log: (message) => logs.push(message),
+    sleep: async (ms) => {
+      sleeps.push(ms);
+      options?.slept?.(ms);
+    },
+    log: (message, fields) => {
+      logs.push(message);
+      lines.push(JSON.stringify(fields));
+    },
   });
   return {
     store,
     fake,
     logs,
+    lines,
     sleeps,
     run: () => runner({ runId: RUN, index: 0, executionArn: "arn" }),
   };
@@ -282,6 +293,26 @@ const heldLease = () =>
 
 const leasesIn = (store: ReturnType<typeof memoryStore>) =>
   [...store.objects.keys()].filter((key) => key.includes("leases/"));
+
+/**
+ * The first `times` writes of a key that `matches` fail: `lost` ones land and then throw. A write
+ * is looked at before it's made, so `matches` sees each one.
+ */
+function failWrites(
+  store: { putText(key: string, body: string): Promise<void> },
+  fault: string,
+  times: number,
+  matches: (key: string) => boolean,
+) {
+  const putText = store.putText.bind(store);
+  let left = times;
+  store.putText = async (key, body) => {
+    const fails = matches(key) && (left -= 1) >= 0;
+    if (!fails || fault === "lost") await putText(key, body);
+    // A failed query's message ends with its parameters.
+    if (fails) throw new Error(`Failed query: insert into artifacts\nparams: ${key},${body}`);
+  };
+}
 
 describe("the docker batch runner", () => {
   it("copies in only its batch, gives only its provider's credential, and stores the output", async () => {
@@ -522,6 +553,161 @@ describe("the docker batch runner", () => {
       expect(started).toBe(0);
       expect(t.fake.created.map(({ removed }) => removed)).toEqual([true]);
     });
+  });
+
+  describe("when the database fails as a batch ends (NIC-2528)", () => {
+    const usage = { inputTokens: 900, outputTokens: 80, costUsd: 0.04 };
+    const reviewed = output({ findings: [], usage });
+    const signedIn: SandboxProvider = { ...codex, auth: "chatgpt-login" };
+    const refreshKey = keys.batchCredential(0);
+    const attempts = (t: Awaited<ReturnType<typeof setup>>) =>
+      readAttempts((key) => t.store.getText(key), RUN, 0);
+    /** Each body that `key` was given: the release takes a refresh away again. */
+    const landed = (t: Awaited<ReturnType<typeof setup>>, wanted: string) => {
+      const bodies = new Set<string>();
+      const putText = t.store.putText.bind(t.store);
+      t.store.putText = async (key, body) => {
+        await putText(key, body);
+        if (key === wanted) bodies.add(body);
+      };
+      return () => [...bodies];
+    };
+
+    it.each(["refused", "lost"])(
+      "keeps the output and its usage when storing it is %s, with its container and slot kept",
+      async (fault) => {
+        const t = await setup([signedIn, claude], () => ({
+          [name(keys.batchOutput(0))]: reviewed,
+          [name(refreshKey)]: "new sign-in",
+        }));
+        const refreshes = landed(t, refreshKey);
+        const during: unknown[] = [];
+        failWrites(t.store, fault, 2, (key) => {
+          if (key !== keys.batchOutput(0) && key !== refreshKey) return false;
+          during.push([t.fake.created[0]?.removed, leasesIn(t.store).length]);
+          return true;
+        });
+        await t.run();
+        expect(t.fake.created).toHaveLength(1);
+        expect(t.sleeps).toEqual([10_000, 20_000]);
+        expect(during.length).toBeGreaterThan(2);
+        expect(new Set(during.map((at) => JSON.stringify(at)))).toEqual(new Set(["[false,1]"]));
+        expect(await t.store.getText(keys.batchOutput(0))).toBe(reviewed);
+        expect(refreshes()).toEqual(["new sign-in"]);
+        expect(t.lines.join("\n")).not.toContain("new sign-in");
+        expect(await attempts(t)).toMatchObject([
+          { outcome: "reviewed", usage, credential: { providerId: "codex" } },
+        ]);
+        expect(t.fake.created[0]?.removed).toBe(true);
+        expect(leasesIn(t.store)).toEqual([]);
+      },
+    );
+
+    it("moves on after 30 seconds of waits, however much it wrote, and leaves nothing behind", async () => {
+      const t = await setup([signedIn, claude], (_files, env) =>
+        env.LGTMOOSE_HARNESS === "codex"
+          ? { [name(keys.batchOutput(0))]: reviewed, [name(refreshKey)]: "new sign-in" }
+          : { [name(keys.batchOutput(0))]: output({ findings: [] }) },
+      );
+      const refreshes = landed(t, refreshKey);
+      // The output's write fails twice, then the refresh's: one count of tries for them all.
+      failWrites(t.store, "refused", 2, (key) => key === keys.batchOutput(0));
+      failWrites(t.store, "refused", 1, (key) => key === refreshKey);
+      await t.run();
+      expect(t.sleeps).toEqual([10_000, 20_000]);
+      expect(t.fake.created.map(({ removed }) => removed)).toEqual([true, true]);
+      // The last copy, as before.
+      expect(refreshes()).toEqual(["new sign-in"]);
+      expect(leasesIn(t.store)).toEqual([]);
+    });
+
+    it.each(["refused", "lost"])(
+      "records an attempt's usage when that is %s, once its slot is given back",
+      async (fault) => {
+        const t = await setup([codex, claude], (_files, env) => ({
+          [name(keys.batchOutput(0))]:
+            env.LGTMOOSE_HARNESS === "codex"
+              ? output({ error: "shallow: no read", usage })
+              : output({ findings: [] }),
+        }));
+        const held: number[] = [];
+        failWrites(t.store, fault, 2, (key) => {
+          if (key !== keys.batchAttempt(0, firstSharedPosition(0))) return false;
+          held.push(leasesIn(t.store).length);
+          return true;
+        });
+        await t.run();
+        expect(t.sleeps).toEqual([10_000, 20_000]);
+        expect(held).toEqual([0, 0, 0]);
+        expect(await attempts(t)).toMatchObject([
+          { outcome: "fell_back", reason: "shallow", usage },
+          { outcome: "reviewed" },
+        ]);
+      },
+    );
+
+    it("goes on with the review when its record can't be stored at all", async () => {
+      const t = await setup([codex], () => ({ [name(keys.batchOutput(0))]: reviewed }));
+      failWrites(t.store, "refused", Infinity, (key) => key.includes("attempt"));
+      await t.run();
+      expect(t.sleeps).toEqual([10_000, 20_000]);
+      expect(t.logs).toContain("batch attempt not recorded");
+    });
+
+    it("starts nothing more when its execution is stopped meanwhile, and keeps its output", async () => {
+      let running = true;
+      const limited = output({ error: "plan_limit: usage limit reached", usage });
+      const t = await setup([codex, claude], () => ({ [name(keys.batchOutput(0))]: limited }), {
+        running: async () => running,
+        slept: () => void (running = false),
+      });
+      failWrites(t.store, "refused", 1, (key) => key === keys.batchOutput(0));
+      await t.run();
+      expect(t.fake.created.map(({ removed }) => removed)).toEqual([true]);
+      expect(await t.store.getText(keys.batchOutput(0))).toBe(limited);
+      expect(await attempts(t)).toMatchObject([{ reason: "plan_limit", usage }]);
+      expect(leasesIn(t.store)).toEqual([]);
+    });
+
+    it("is over at once when the runner stops meanwhile, with nothing left behind", async () => {
+      const stop = new AbortController();
+      const t = await setup([codex, claude], () => ({ [name(keys.batchOutput(0))]: reviewed }), {
+        stopping: stop.signal,
+        slept: () => stop.abort(),
+      });
+      failWrites(t.store, "refused", Infinity, (key) => key === keys.batchOutput(0));
+      await t.run();
+      // Each wait ends at once in a runner that stops (`waitUnlessStopping`).
+      expect(t.sleeps).toEqual([10_000, 20_000]);
+      expect(t.fake.created.map(({ removed }) => removed)).toEqual([true]);
+      expect(leasesIn(t.store)).toEqual([]);
+    });
+  });
+
+  it("asks for a busy slot about every 20 seconds, spread out, for as long as before (NIC-2529)", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const randoms = [0, 0.5, 0.999];
+      const t = await setup([codex], () => ({}), {
+        leaseWaitMs: 10 * 60_000,
+        random: () => {
+          const next = randoms.shift() ?? 0;
+          randoms.push(next);
+          return next;
+        },
+        slept: (ms) => void vi.setSystemTime(Date.now() + ms),
+      });
+      for (const slot of [0, 1]) await t.store.putText(leaseKey("codex", slot), heldLease());
+      await expect(t.run()).rejects.toThrow("No credential slot for codex.");
+      expect(Math.min(...t.sleeps)).toBeGreaterThanOrEqual(20_000);
+      expect(Math.max(...t.sleeps)).toBeLessThanOrEqual(25_000);
+      expect(new Set(t.sleeps).size).toBeGreaterThan(1);
+      const waited = t.sleeps.reduce((sum, ms) => sum + ms, 0);
+      expect(waited).toBeGreaterThanOrEqual(10 * 60_000);
+      expect(waited).toBeLessThan(10 * 60_000 + 25_000);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("falls back to the next provider on a limit, and stops when one reviews", async () => {
@@ -1465,6 +1651,31 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
     await t.run();
     expect(JSON.parse((await t.store.getText(keys.batchAttempt(0, 0))) ?? "{}")).toMatchObject({
       outcome: "fell_back",
+      reason: "shallow",
+      usage,
+    });
+  });
+
+  it("records the author's attempt when that fails at first, once the slot is given back (NIC-2528)", async () => {
+    const usage = { inputTokens: 900, outputTokens: 80, costUsd: 0.04 };
+    let calls = 0;
+    const t = await personSetup(true, () => {
+      calls += 1;
+      return {
+        [name(keys.batchOutput(0))]:
+          calls === 1 ? output({ error: "shallow: no read", usage }) : output({ findings: [] }),
+      };
+    });
+    const held: number[] = [];
+    failWrites(t.store, "refused", 2, (key) => {
+      if (key !== keys.batchAttempt(0, 0)) return false;
+      held.push(leasesIn(t.store).length);
+      return true;
+    });
+    await t.run();
+    expect(t.sleeps).toEqual([10_000, 20_000]);
+    expect(held).toEqual([0, 0, 0]);
+    expect(JSON.parse((await t.store.getText(keys.batchAttempt(0, 0))) ?? "{}")).toMatchObject({
       reason: "shallow",
       usage,
     });

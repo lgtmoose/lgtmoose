@@ -252,7 +252,7 @@ LOCKED`, so each goes to one runner, and a PR's jobs are still handled one at a 
   another runner's next minute ends, without waiting for the heartbeat threshold.
 - **A review that's stopped.** When a newer push, a closed pull request or the like stops a review,
   its runner ends the sandboxes it has running, usually within about 5 seconds, and then closes its
-  check. If a batch of it was waiting for a credential slot, that can take two minutes more. The
+  check. If a batch of it was waiting for a credential slot, that can take about 25 seconds more. The
   next review waits for those sandboxes' credential slots until then, so it starts on a ChatGPT
   sign-in the stopped one refreshed. If that runner has died or hangs, it waits four minutes after
   the stop at most. While runners of an older version run beside this one, they still take such a
@@ -262,6 +262,10 @@ LOCKED`, so each goes to one runner, and a PR's jobs are still handled one at a 
 - **A review that breaks off.** When an error in a live runner ends a review early, such as a
   database error between two batches that is still there after two retries (about 30 seconds), that
   runner fails the run, closes its check and settles its batches the same way.
+- **A database outage as a batch ends.** Storing a finished batch's output is tried again after 10
+  and then 20 seconds, with its sandbox and credential slot kept until then, and so is its record,
+  which holds what it spent. After a longer outage, the batch runs again on the next provider, if
+  there is one, and what the first one spent isn't counted.
 - **An execution that can't be ended.** When a database error keeps a runner from ending one, it
   logs `execution not ended`, goes on with the others, and tries again the next minute. It also
   ends any execution it holds but isn't running. Until one ends, a review of the same commit counts
