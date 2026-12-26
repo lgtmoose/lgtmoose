@@ -287,12 +287,14 @@ async function showWrites(
     return page(500, "Writes", "<p>The writes couldn't be read. Try again shortly.</p>");
   }
   if (csv) {
+    // The file outlives the page that warns of it, so its name says that it isn't all (NIC-2507).
+    const cut = read.value.truncated ? `-newest-${String(read.value.rows.length)}-only` : "";
     return {
       status: 200,
       headers: {
         ...PAGE_HEADERS,
         "content-type": "text/csv; charset=utf-8",
-        "content-disposition": `attachment; filename="coworker-writes-${now.toISOString().slice(0, 10)}.csv"`,
+        "content-disposition": `attachment; filename="coworker-writes-${now.toISOString().slice(0, 10)}${cut}.csv"`,
       },
       cookies: [],
       body: writesCsv(read.value.rows),
