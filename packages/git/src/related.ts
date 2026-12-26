@@ -115,7 +115,8 @@ function signatureCloses(lines: readonly string[], from: number): boolean {
   return false;
 }
 
-function nameAt(lines: readonly string[], index: number): string | undefined {
+/** The function a line (0-based) names and opens, as `functionsIn` finds it. */
+export function functionNameAt(lines: readonly string[], index: number): string | undefined {
   const line = lines[index] ?? "";
   if (tooLong(line)) return undefined;
   const assigned = ASSIGNED_FORM.exec(line)?.[1];
@@ -162,7 +163,7 @@ export function functionsIn(
 ): { name: string; start: number; end: number }[] {
   const found: { name: string; start: number; end: number }[] = [];
   lines.forEach((line, index) => {
-    const name = nameAt(lines, index);
+    const name = functionNameAt(lines, index);
     if (name === undefined) return;
     const end = blockEnd(lines, index);
     if (end !== undefined) found.push({ name, start: index + 1, end: end + 1 });

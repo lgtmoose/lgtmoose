@@ -33,9 +33,11 @@ export {
   type LineKind,
 } from "./patch.js";
 export {
+  functionNameAt,
   functionsIn,
   relatedFunctions,
   RELATED_CODE_LIMITS,
+  RELATED_MAX_LINE,
   type RelatedFunction,
   type RelatedSource,
 } from "./related.js";
