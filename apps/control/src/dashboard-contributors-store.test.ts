@@ -208,6 +208,7 @@ describe("the contributor store (NIC-1231)", () => {
         reason: "plan_limit",
         coolingDownUntil: new Date(NOW.getTime() + 3600_000),
         coolingDownReason: "plan_limit",
+        coolingDownSince: expect.any(Date),
       });
       // Alice's cooldown is over and she has no batches; nobody has 999.
       expect(use.has(101)).toBe(false);

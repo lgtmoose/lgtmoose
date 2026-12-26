@@ -175,11 +175,12 @@ export function tokenDescriber(
     if (!change.stored) {
       return info === undefined ? { keep: true, answer: info } : { keep: false, answer: undefined };
     }
+    const lastStoredAt = new Date(change.began);
     if (info === undefined) {
-      return { keep: false, answer: { storedAt: undefined, login: undefined } };
+      return { keep: false, answer: { storedAt: undefined, lastStoredAt, login: undefined } };
     }
     if (written !== undefined && written.getTime() < change.began - DESCRIBE_CLOCK_SKEW_MS) {
-      return { keep: false, answer: { storedAt: undefined, login: info.login } };
+      return { keep: false, answer: { storedAt: undefined, lastStoredAt, login: info.login } };
     }
     return { keep: true, answer: info };
   };
@@ -241,6 +242,7 @@ export function tokenDescriber(
                 ? undefined
                 : {
                     storedAt: described.storedAt,
+                    lastStoredAt: described.lastStoredAt,
                     login: described.login,
                     ...(described.auth === undefined ? {} : { auth: described.auth }),
                     ...(described.legacy === true ? { legacy: true as const } : {}),

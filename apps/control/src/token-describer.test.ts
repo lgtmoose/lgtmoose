@@ -283,7 +283,10 @@ describe("token lookups across a store or remove", () => {
       await s.release("describe");
       // It read the old state, but answers after the change: so it says what the change did
       // (stored, no date yet; or none), never the old state.
-      const said = change === "store" ? { storedAt: undefined, login: undefined } : undefined;
+      const said =
+        change === "store"
+          ? { storedAt: undefined, lastStoredAt: expect.any(Date), login: undefined }
+          : undefined;
       expect(await old).toEqual(said);
       // Not kept: the next lookup asks again, and sees the new state.
       const next = describer.describe(1, "p", later);
@@ -351,6 +354,7 @@ describe("token lookups across a store or remove", () => {
     // (It says what the store did, stored with no date yet, rather than the lagging "none".)
     expect(await describer.describe(1, "p", later)).toEqual({
       storedAt: undefined,
+      lastStoredAt: expect.any(Date),
       login: undefined,
     });
     // ...so the next page load asks again, and shows the token.
@@ -387,10 +391,12 @@ describe("token lookups across a store or remove", () => {
     await describer.store(1, "user1", CRED, TOKEN);
     expect(await describer.describe(1, "p", later)).toEqual({
       storedAt: undefined,
+      lastStoredAt: expect.any(Date),
       login: "user1",
     });
     expect(await describer.describe(1, "p", later)).toEqual({
       storedAt: undefined,
+      lastStoredAt: expect.any(Date),
       login: "user1",
     });
     expect(calls).toBe(2);
@@ -415,13 +421,17 @@ describe("token lookups across a store or remove", () => {
       async describe() {
         calls += 1;
         // The same token: its first date stays; the new version is dated now.
-        return { storedAt: first, versionStoredAt: written, login: "user1" };
+        return { storedAt: first, versionStoredAt: written, lastStoredAt: written, login: "user1" };
       },
     };
     const describer = tokenDescriber(store);
     await describer.store(1, "user1", CRED, TOKEN);
-    // Only what the page reads, the first date, and kept.
-    expect(await describer.describe(1, "p", later)).toEqual({ storedAt: first, login: "user1" });
+    // Only what the page reads: the first date, when it was stored last, and kept.
+    expect(await describer.describe(1, "p", later)).toEqual({
+      storedAt: first,
+      lastStoredAt: written,
+      login: "user1",
+    });
     await describer.describe(1, "p", later);
     expect(calls).toBe(1);
   });
