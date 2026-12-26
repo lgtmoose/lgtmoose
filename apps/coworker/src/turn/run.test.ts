@@ -1763,6 +1763,7 @@ describe("runChatTurn", () => {
 
   it.each([
     ["C1", "is_inactive", 1],
+    ["C1", "restricted_action_read_only_channel", 1],
     ["C1", "timeout", 0],
     ["D1", "is_inactive", 0],
   ])(
@@ -1784,6 +1785,21 @@ describe("runChatTurn", () => {
       expect(log.filter((entry) => entry.kind === "dm")).toEqual(dms === 1 ? [sent] : []);
     },
   );
+
+  it("sends no such DM when the answer was to go by DM and may have landed (NIC-2567)", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const fail = (code: string) => vi.fn(() => Promise.reject(new SlackApiError("slack", code)));
+    const dm = fail("timeout");
+    const closed = { ...poster().p, update: fail("is_inactive"), dm };
+    const asked = [callTool("partake__sales"), say("Your sales are 12.")];
+    await runChatTurn(
+      job,
+      deps({ poster: closed, gateway: gateway(anaOnly), model: model(asked) }),
+      live(),
+    );
+    vi.restoreAllMocks();
+    expect(dm).toHaveBeenCalledOnce();
+  });
 
   it("answers before it records the cost", async () => {
     const order: string[] = [];

@@ -586,8 +586,10 @@ async function answer(
     try {
       await replaceWorking(noticeReply(FAILED_NOTICE));
     } catch (refused) {
-      // Not after a timeout: the notice may have landed, and the turn's time may be used up.
-      if (channelRefused(refused) && !job.channelId.startsWith("D")) {
+      // Not after a timeout: the notice may have landed, and the turn's time may be used up. Nor
+      // when the answer went by DM and that failed: it may have landed there.
+      const unanswered = stage !== "deliver" || channelRefused(error);
+      if (unanswered && channelRefused(refused) && !job.channelId.startsWith("D")) {
         await deps.poster
           .dm(account, [noticeReply(unpostedNotice(job.channelId))])
           .catch(() => undefined);
