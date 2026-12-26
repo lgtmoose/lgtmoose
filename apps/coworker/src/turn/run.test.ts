@@ -1575,6 +1575,26 @@ describe("runChatTurn", () => {
     expect(settled).toEqual([]);
   });
 
+  it("sends a refusal's spend alerts even when its notice can't be posted (NIC-2530)", async () => {
+    const { p } = poster();
+    const { gate } = spendGate({
+      reserve: async () => ({ ok: false, spentUsd: 60, capUsd: 50, alerts: [75, 90] }),
+    });
+    const alerts: (readonly number[])[] = [];
+    const down = {
+      ...p,
+      post: () => Promise.reject(new Error("Slack is down")),
+    };
+    await expect(
+      runChatTurn(
+        job,
+        deps({ spend: gate, poster: down, spendAlert: (percents) => void alerts.push(percents) }),
+        live(),
+      ),
+    ).rejects.toThrow("Slack is down");
+    expect(alerts).toEqual([[75, 90]]);
+  });
+
   it("posts a failure notice and runs nothing when the spend cap can't be read", async () => {
     const { p, log } = poster();
     const { gate } = spendGate({

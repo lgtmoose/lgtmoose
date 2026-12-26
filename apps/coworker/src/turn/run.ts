@@ -443,8 +443,12 @@ export async function runChatTurn(
     return { kind: "failed", stage: "budget" };
   }
   if (!reservation.ok) {
-    await first(noticeReply(OVER_BUDGET_NOTICE));
-    await sendAlerts(deps, reservation.alerts);
+    try {
+      await first(noticeReply(OVER_BUDGET_NOTICE));
+    } finally {
+      // Even when the notice fails and the turn is tried again: these are offered only once.
+      await sendAlerts(deps, reservation.alerts);
+    }
     return { kind: "over-budget" };
   }
   // What the turn spent, recorded once it has answered, so a slow database can't hold the reply.

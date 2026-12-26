@@ -265,12 +265,14 @@ export function createSpendBudget(pool: pg.Pool, options: SpendOptions) {
       if (!(Number.isFinite(reserveUsd) && reserveUsd >= 0)) {
         throw new RangeError("reserveUsd must be a number of 0 or more");
       }
-      return inTransaction(async (client) => {
+      let declined: Reservation | undefined;
+      return inTransaction<Reservation>(async (client) => {
         const spentUsd = await monthSpend(client);
         if (spentUsd + reserveUsd > options.capUsd) {
           const { rows } = await client.query<{ period: string }>(`select ${PERIOD} as period`);
           const alerts = rows[0] === undefined ? [] : await newAlerts(client, rows[0].period);
-          return { ok: false, spentUsd, capUsd: options.capUsd, alerts };
+          declined = { ok: false, spentUsd, capUsd: options.capUsd, alerts };
+          return declined;
         }
         const result = await client.query<{ id: number }>(
           `insert into coworker_spend (period, workspace_id, channel_id, user_id, routine_id, reserved_usd)
@@ -286,6 +288,11 @@ export function createSpendBudget(pool: pg.Pool, options: SpendOptions) {
         const id = result.rows[0]?.id;
         if (id === undefined) throw new Error("The reservation wasn't recorded");
         return { ok: true, id: Number(id) };
+      }).catch((error: unknown) => {
+        // Only the commit's answer was lost. Declining holds no budget, so it stands either way, and
+        // its alerts are sent now: if they were recorded, nothing offers them again.
+        if (declined !== undefined) return declined;
+        throw error;
       });
     },
 
