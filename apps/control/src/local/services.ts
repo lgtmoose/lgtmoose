@@ -13,8 +13,23 @@ export interface ServiceQueue {
   receive(max: number, visibilityMs: number): Promise<QueuedMessage[]>;
   ack(id: number): Promise<void>;
   retryLater(id: number, delayMs: number): Promise<void>;
+  deadLetter(
+    message: QueuedMessage,
+    dead: { readonly name: string },
+    reason: string,
+  ): Promise<void>;
   prune(): Promise<number>;
 }
+
+/** The wait before a failed conversation job is tried again. */
+export const CONVERSATION_RETRY_MS = 30_000;
+
+/**
+ * How often a conversation job is tried before it's dead-lettered: about half an hour of retries,
+ * as the queue's five receives of six minutes give on AWS, so a short outage of GitHub's doesn't
+ * use them up (NIC-2542).
+ */
+export const CONVERSATION_MAX_RECEIVES = 60;
 
 /** The PR's message group, as the gateway and `reviewJobGroupId` name it. */
 function groupOf(job: Pick<ReviewJob, "repo" | "prNumber">): string {
@@ -41,14 +56,20 @@ export function queueSender(queue: Pick<ServiceQueue, "send">) {
 
 /**
  * Takes conversation jobs off their queue and handles them with `handle`, the conversation
- * Lambda's own batch function (`conversationBatch`). Failed ones are retried after 30 s and hold
- * their PR's later ones, as SQS does on AWS.
+ * Lambda's own batch function (`conversationBatch`). Failed ones are retried after
+ * `CONVERSATION_RETRY_MS` and hold their PR's later ones, as SQS does on AWS. After
+ * `CONVERSATION_MAX_RECEIVES` one goes to the dead queue, as the runner's jobs do.
  */
 export async function consumeConversations(
-  queue: ServiceQueue,
+  deps: {
+    queue: Pick<ServiceQueue, "receive" | "ack" | "retryLater" | "deadLetter">;
+    dead: { readonly name: string };
+    log(message: string, fields?: Record<string, unknown>): void;
+  },
   handle: (records: QueueRecord[]) => Promise<{ batchItemFailures: { itemIdentifier: string }[] }>,
   options: { batchSize?: number; visibilityMs?: number } = {},
 ): Promise<number> {
+  const { queue } = deps;
   const messages = await queue.receive(options.batchSize ?? 10, options.visibilityMs ?? 300_000);
   if (messages.length === 0) return 0;
   const { batchItemFailures } = await handle(
@@ -60,8 +81,19 @@ export async function consumeConversations(
   );
   const failed = new Set(batchItemFailures.map((failure) => failure.itemIdentifier));
   for (const message of messages) {
-    if (failed.has(String(message.id))) await queue.retryLater(message.id, 30_000);
-    else await queue.ack(message.id);
+    const receives = message.receiveCount;
+    if (!failed.has(String(message.id))) {
+      await queue.ack(message.id);
+    } else if (receives >= CONVERSATION_MAX_RECEIVES) {
+      await queue.deadLetter(message, deps.dead, `failed ${receives} times`);
+      deps.log("conversation job dead-lettered", {
+        messageId: message.id,
+        group: message.groupId,
+        receives,
+      });
+    } else {
+      await queue.retryLater(message.id, CONVERSATION_RETRY_MS);
+    }
   }
   return messages.length;
 }

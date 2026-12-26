@@ -66,7 +66,7 @@ vi.mock("./reconcile-aws.js", async (actual) => ({
             headSha: sha(number),
             lastReviewedSha: sha(number),
             statusLabel: number === 2 ? "LGTM" : undefined,
-            commentsThrough: number === 3 ? 5 : undefined,
+            commentsThrough: number === 3 ? new Date(5) : undefined,
             reviewLive: true,
           },
         ]),

@@ -902,6 +902,8 @@ describe("conversation", () => {
     const [id, fn] = conversation();
     template.hasResourceProperties("AWS::Lambda::EventSourceMapping", {
       FunctionName: { Ref: id },
+      // One: a job held behind a failing one mustn't use up its receives (NIC-2543).
+      BatchSize: 1,
       FunctionResponseTypes: ["ReportBatchItemFailures"],
       ScalingConfig: { MaximumConcurrency: 2 },
     });

@@ -621,7 +621,7 @@ async function main(): Promise<void> {
       try {
         await runner.tick();
         if (stopping.signal.aborted) return;
-        await consumeConversations(conversations, async (records) => {
+        await consumeConversations({ queue: conversations, dead, log }, async (records) => {
           const values = runtimeWithStandIns(
             sectionsOf(source, RUNTIME_READS.conversation),
             await readSettingOverrides(db),
