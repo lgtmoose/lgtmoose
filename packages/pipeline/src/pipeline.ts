@@ -157,6 +157,7 @@ import {
   type ReviewerMiss,
 } from "./other-reviewers.js";
 import { relatedCodeByBatch } from "./related-code.js";
+import { categoriesOf, withCategories } from "./rule-categories.js";
 import {
   MAX_CHECKED_CONFIG,
   REPO_CONFIG_PATH,
@@ -2743,7 +2744,14 @@ export async function finishReview(
   };
   // The credential detector's findings also hash an unquoted token (NIC-1995), so another one on
   // the same line, or on a similar line above, is a new finding.
-  const recordedParts = (finding: Finding) => partsOf(finding, isDetectorFinding(finding));
+  // One stored under a rule's id is compared under that rule's category, as this run's are, so a
+  // re-raise is matched to it (NIC-2563). What's stored doesn't change.
+  const categoryOf = await categoriesOf(prepared);
+  const recordedParts = (finding: Finding) =>
+    partsOf(
+      { ...finding, rule_category: categoryOf(finding.rule_category) },
+      isDetectorFinding(finding),
+    );
   // Our earlier open findings join the duplicate check ahead of the PR's comments, and our own
   // comment on one stands for it, so a re-raise is matched to the finding itself.
   const ours = options.earlier ?? [];
@@ -3500,23 +3508,21 @@ export async function runReview(deps: ReviewDeps, options: ReviewOptions): Promi
             },
           )
         : undefined;
+    const categoryOf = await categoriesOf(prepared);
     const outcomes: BatchOutcome[] = [];
     for (const job of prepared.jobs) {
       if (job.prompt === undefined) continue;
       deps.progress(`Reviewing batch ${job.index + 1} of ${prepared.jobs.length}…`);
-      outcomes.push(
-        await runBatch(deps.harness, job, {
-          cwd: work.dir,
-          model: options.model,
-          timeoutMs: options.batchTimeoutMs,
-          runId: `${options.runId}-batch-${job.index}`,
-          ...(options.thinkingTokens === undefined
-            ? {}
-            : { thinkingTokens: options.thinkingTokens }),
-          ...(prepared.reviewerSystem === undefined ? {} : { system: prepared.reviewerSystem }),
-          ...(prepared.reviewerShared === undefined ? {} : { shared: prepared.reviewerShared }),
-        }),
-      );
+      const outcome = await runBatch(deps.harness, job, {
+        cwd: work.dir,
+        model: options.model,
+        timeoutMs: options.batchTimeoutMs,
+        runId: `${options.runId}-batch-${job.index}`,
+        ...(options.thinkingTokens === undefined ? {} : { thinkingTokens: options.thinkingTokens }),
+        ...(prepared.reviewerSystem === undefined ? {} : { system: prepared.reviewerSystem }),
+        ...(prepared.reviewerShared === undefined ? {} : { shared: prepared.reviewerShared }),
+      });
+      outcomes.push(withCategories(outcome, categoryOf));
     }
     const verified =
       options.verifier === undefined
