@@ -195,6 +195,8 @@ export interface SpendStore {
       dispatched: DispatchedBatch[];
       /** As stored, unchecked (`settleFactsSchema`). */
       settleFacts?: unknown;
+      /** When the row was made. Left out, the run never waits for a record (`UNREAD_WAIT_MS`). */
+      reservedAt?: Date;
     }[]
   >;
   markCapped(runId: string, kind: CapKind): Promise<void>;
@@ -1025,6 +1027,17 @@ export function sweepStores(
 
 /** How many stale reservations one reconcile settles. */
 export const SETTLE_BATCH = 50;
+/**
+ * How many it looks at to settle that many: the oldest come first, and the ones it leaves waiting
+ * mustn't keep the rest out. Bounded, since each one's reads can fail slowly.
+ */
+const LOOK_BATCH = 4 * SETTLE_BATCH;
+/**
+ * How old a run is before it's settled without the outputs, or manifest, that couldn't be read
+ * (NIC-2474). Settling starts at 6 hours (`STALE_RESERVATION_MS`), so a brief storage error has
+ * another 6 to pass.
+ */
+export const UNREAD_WAIT_MS = 12 * 3600 * 1000;
 
 /** The run's prepared manifest as stored, unchecked; none when it's missing or unreadable. */
 async function recordedManifest(
@@ -1200,9 +1213,11 @@ async function settlingFacts(
  * spent. A batch prepare left out after reserving it (`leftOutBatches`), or the fail step recorded
  * as never started (`runKeys().batchNeverStarted`), never ran: it's nothing.
  * Until then a reservation counts at its estimate. The review batches' share is settled apart, as
- * post does (`settledCost`), unless nothing says which they were (`settlingFacts`). Batch
- * outputs and facts it couldn't read are logged by name, once per run it settles; a failed read of
- * an attempt or never-started record leaves the run for the next pass. A run it settles
+ * post does (`settledCost`), unless nothing says which they were (`settlingFacts`). A run with an
+ * output or manifest it couldn't read waits for the next pass until it's `UNREAD_WAIT_MS` old, then
+ * settles without (NIC-2474); a missing or damaged one won't read better, so it doesn't wait. Batch
+ * outputs and facts it couldn't read are logged by name, once per run it settles or leaves; a
+ * failed read of an attempt or never-started record always leaves the run. A run it settles
  * raises the alerts post would have (`spendAlerts`, NIC-2436), unless its cost is an earlier
  * month's, which this month's totals don't count. Runs from the reconciler; a failure is logged,
  * never thrown, and the rest wait for the next run. Returns how many it settled.
@@ -1224,19 +1239,22 @@ export async function settleStaleSpend(
 ): Promise<number> {
   let settled = 0;
   try {
-    const stale = await spend.store.unsettled(new Date(now.getTime() - staleMs), SETTLE_BATCH);
+    const stale = await spend.store.unsettled(new Date(now.getTime() - staleMs), LOOK_BATCH);
     for (const run of stale) {
+      if (settled >= SETTLE_BATCH) break;
       try {
         const perBatch = run.batches > 0 ? run.costUsd / run.batches : 0;
         // Batches a PR author's own plan paid for (NIC-1230) aren't the deployment's spend.
         const ours: DispatchedBatch[] = [];
         // What was refused or failed, by name: a missing object isn't, a batch may leave none.
         const unread = new Set<string>();
+        let readFailed = false;
         const stored: Pick<ArtifactStore, "getText"> = {
           getText: async (key) => {
             try {
               return await artifacts.getText(key);
             } catch (error) {
+              readFailed = true;
               unread.add(key.slice(key.indexOf(run.runId) + run.runId.length + 1));
               throw error;
             }
@@ -1281,6 +1299,12 @@ export async function settleStaleSpend(
           if (reviews !== undefined || ours.length === 0) review = cost.review;
           // Nothing says which are the review's: all count for the average, but not these.
           else if (neverStarted > 0) review = { costUsd, batches: ours.length };
+        }
+        const age = run.reservedAt === undefined ? Infinity : now.getTime() - +run.reservedAt;
+        if (readFailed && age < UNREAD_WAIT_MS) {
+          const records = [...unread];
+          log("stale spend waits for records it couldn't read", { runId: run.runId, records });
+          continue;
         }
         const caps = await alertCaps(
           spend,

@@ -253,6 +253,7 @@ describe("postgresSpend", () => {
           { index: 1, tier: "fast" },
         ],
         settleFacts: null,
+        reservedAt: new Date(NOW.getTime() - 30 * 3600 * 1000),
       },
     ]);
     // Settled at what it really cost, the totals follow, and it's listed no more.

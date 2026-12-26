@@ -1020,6 +1020,35 @@ describe("what the reconciler settles a run by (NIC-2472)", () => {
     expect(logged).toContainEqual(expect.objectContaining({ runId: RUN, noFacts: true }));
   }, 60_000);
 
+  it("waits for outputs a brief error kept from it, then settles at their cost (NIC-2474)", async () => {
+    await reserve();
+    await ledger().recordFacts(RUN, batches, settleFactsOf(base as never));
+    for (const { index } of batches) reported(index);
+    const young =
+      "update spend_ledger set created_at = '2026-11-15T06:00:00Z' where tenant_id = $1";
+    const get = outputs.get.bind(outputs);
+    const slow = vi.spyOn(outputs, "get").mockImplementation((key) => {
+      if (key.endsWith("1/output.json")) throw new Error("SlowDown: secret-looking text");
+      return get(key);
+    });
+    await asOwner(young);
+    const { counts, logged } = await reconcile();
+    expect(counts.errors).toBe(0);
+    // Still at its reservation, which the caps count.
+    expect(await row()).toEqual(costs(15, null, null));
+    expect((await ledger().monthTotals([], NOW)).monthUsd).toBe(15);
+    expect(logged.filter((line) => line.runId === RUN)).toEqual([
+      {
+        message: "stale spend waits for records it couldn't read",
+        runId: RUN,
+        records: ["batches/1/output.json"],
+      },
+    ]);
+    slow.mockRestore();
+    await reconcile();
+    expect(await row()).toEqual(costs(9, 9, 3));
+  }, 60_000);
+
   it("says once which outputs it was refused, and counts them at the estimate", async () => {
     await reserve();
     await ledger().recordFacts(RUN, batches, settleFactsOf(base as never));
