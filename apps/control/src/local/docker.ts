@@ -152,7 +152,8 @@ export class Docker {
         PidsLimit: 512,
         Memory: spec.memoryBytes,
         NanoCpus: Math.round(spec.cpus * 1e9),
-        Tmpfs: { "/tmp": "rw,nosuid,size=1g", "/work": "rw,nosuid,size=8g" },
+        // Without a mode, /work takes the one it has in the image, where only root may write.
+        Tmpfs: { "/tmp": "rw,nosuid,size=1g", "/work": "rw,nosuid,size=8g,mode=1777" },
         Mounts: [{ Type: "volume", Target: spec.batchPath }],
         Privileged: false,
         AutoRemove: false,

@@ -6,10 +6,13 @@ import { readTar, writeTar } from "./tar.js";
 /**
  * The sandbox container settings against a real Docker daemon: read-only root filesystem, no
  * route out of its internal network, files in and out of its batch volume, and removal. Runs
- * when LGTMOOSE_TEST_DOCKER is set (CI's compose job), with LGTMOOSE_TEST_IMAGE pulled first.
+ * when LGTMOOSE_TEST_DOCKER is set (CI's compose job), with LGTMOOSE_TEST_IMAGE pulled first and
+ * LGTMOOSE_TEST_WORK_IMAGE built: the same with a user other than root and `WORKDIR /work`, as the
+ * sandbox image has.
  */
 const enabled = process.env.LGTMOOSE_TEST_DOCKER === "1";
 const image = process.env.LGTMOOSE_TEST_IMAGE ?? "busybox:1.37";
+const workImage = process.env.LGTMOOSE_TEST_WORK_IMAGE ?? "lgtmoose-test-work";
 const NETWORK = `lgtmoose-test-sandbox-${process.pid}`;
 
 describe.skipIf(!enabled)("sandbox containers on Docker", () => {
@@ -82,6 +85,25 @@ describe.skipIf(!enabled)("sandbox containers on Docker", () => {
     }
     const left = await docker.listByLabel(`lgtmoose.test=${NETWORK}`);
     expect(left.map((container) => container.id)).not.toContain(id);
+  }, 120_000);
+
+  it("lets the image's own user write to /work and /tmp (NIC-2525)", async () => {
+    const id = await docker.createSandbox({
+      image: workImage,
+      network: NETWORK,
+      env: {},
+      batchPath: "/batch",
+      memoryBytes: 256 * 1024 * 1024,
+      cpus: 0.5,
+      name: `lgtmoose-test-${process.pid}-work`,
+      labels: { "lgtmoose.test": NETWORK },
+      command: ["sh", "-c", "id -u; touch /work/probe /tmp/probe && echo written"],
+    });
+    await docker.start(id);
+    expect(await docker.wait(id, 60_000)).toBe(0);
+    const logs = await docker.logs(id);
+    expect(logs).toContain("10001");
+    expect(logs).toContain("written");
   }, 120_000);
 
   it("kills a runner's sandboxes and copies a refreshed sign-in out of each (NIC-2521)", async () => {
