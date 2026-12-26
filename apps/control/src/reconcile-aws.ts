@@ -603,7 +603,9 @@ const installationsReply = z.array(
   }),
 );
 const repositoriesReply = z.object({
-  repositories: z.array(z.object({ full_name: z.string(), archived: z.boolean().optional() })),
+  repositories: z.array(
+    z.object({ id: z.number(), full_name: z.string(), archived: z.boolean().optional() }),
+  ),
 });
 const pullsReply = z.array(
   z.object({
@@ -694,7 +696,9 @@ export function installationGitHub(github: GitHubClient): InstallationGitHub {
         "/installation/repositories",
         (page) => repositoriesReply.parse(page).repositories,
       );
-      return pages.flatMap((repo) => (repo.archived === true ? [] : [repo.full_name]));
+      return pages.flatMap((repo) =>
+        repo.archived === true ? [] : [{ repo: repo.full_name, githubRepoId: repo.id }],
+      );
     },
     async openPulls(repo) {
       const rows = pullsReply.parse(await github.list(`${repoPath(split(repo))}/pulls?state=open`));

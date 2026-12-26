@@ -2830,6 +2830,7 @@ async function postRun(
         ...(shadowRetired.length > 0 ? { shadowRetired } : {}),
         fixedComments: prepared.comments.filter((comment) => !reviewed.comments.includes(comment)),
         ...(handle === undefined ? {} : { commandHandle: handle }),
+        ...(deps.multiTenant === true ? { ackOrg: target.owner } : {}),
         ...(usage.length === 0 ? {} : { usage }),
         earlier: open.map(withoutId),
         outdated: outdatedEntries.filter((entry) => !closing.has(entry.id)).map(withoutId),

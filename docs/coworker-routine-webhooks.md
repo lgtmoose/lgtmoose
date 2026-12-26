@@ -44,24 +44,30 @@ For example, with the URL and the secret in `COWORKER_WEBHOOK_URL` and `COWORKER
 timestamp=$(date +%s)
 body='{}'
 signature=$(printf 'v0:%s:%s' "$timestamp" "$body" | openssl dgst -sha256 -hmac "$COWORKER_WEBHOOK_SECRET" | sed 's/^.* //')
-curl -sS -X POST "$COWORKER_WEBHOOK_URL" \
+curl -sS --fail-with-body -X POST "$COWORKER_WEBHOOK_URL" \
   -H "X-Coworker-Timestamp: $timestamp" \
   -H "X-Coworker-Signature: v0=$signature" \
   --data-raw "$body"
 ```
 
+With `--fail-with-body`, which needs curl 7.76 or later, the command fails when the answer is an error, so the job that runs it fails too, and curl prints the status. With an older curl, use `--fail`.
+
 `openssl` takes the secret as an argument, so other users of the same machine could see it in the process list while it runs. On a shared machine, sign the request in code instead.
 
 ## What the answer means
 
-| Answer            | Meaning                                                                                                                                                                         |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `202 started`     | The routine is due. It starts within about a minute, if the coworker is on in its channel and the routine is under its monthly spend cap, and answers there.                    |
-| `202 not started` | The request was signed correctly but starts nothing: the webhook started a run in the last five minutes, the request was sent before, or the coworker or the routine is paused. |
-| `401`             | The signature is wrong, the timestamp is more than five minutes from now, or the routine has no webhook.                                                                        |
-| `413`             | The routine reads request bodies, and this one is over 10,000 characters. Nothing started. Sign and send a shorter one.                                                         |
-| `404`             | The path is wrong, or the coworker has no grant key.                                                                                                                            |
-| `500`             | Something went wrong. Send the same request again: it still starts at most one run.                                                                                             |
+| Answer            | Meaning                                                                                                                                                                           |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `202 started`     | The routine is due. It starts within about a minute, if the coworker is on in its channel and the routine and the coworker are under their monthly spend caps, and answers there. |
+| `202 not started` | The request was signed correctly but starts nothing: the webhook started a run in the last five minutes, the request was sent before, or the coworker or the routine is paused.   |
+| `401`             | The signature is wrong, the timestamp is more than five minutes from now, or the routine has no webhook.                                                                          |
+| `413`             | The routine reads request bodies, and this one is over 10,000 characters. Nothing started. Sign and send a shorter one.                                                           |
+| `404`             | The path is wrong, or the coworker has no grant key.                                                                                                                              |
+| `500`             | Something went wrong. Send the same request again: it still starts at most one run.                                                                                               |
+
+A `401` has an empty body, but when the request carries both headers, the chat endpoint's log says why: `coworker: refused a request to a routine's webhook`, at most once a minute for each routine and reason. The reason is `bad-signature` (the secret was replaced, or the body changed after it was signed), `stale` (one of the two clocks is wrong), `no-webhook` (the routine was deleted, or its webhook turned off; a routine added again has a new number), or `unreadable-secret` (the coworker's grant key changed: turn the webhook on again).
+
+When the coworker is off in the routine's channel, or a monthly cap is reached, the scheduler skips the run and logs a line that starts with `coworker: skipped a routine`.
 
 `202 started` comes before the run does. If Slack or the database fails just as the run starts, that run is lost: nothing tries it again. The scheduler's log says so (`coworker: a routine couldn't start`), and on AWS `RoutineErrorAlarm` is raised too. A lost run may still leave the routine's message in the channel, with no reply under it. So if that message doesn't appear within a couple of minutes, or nothing follows it, look for that log line, as a run can also be slow. If the line is there, send a new request, with a new timestamp and signature, once five minutes have passed since the first. Before that, the answer is `202 not started`. If the coworker can't post in the channel, because it was removed or the channel is archived, the routine is paused instead, with no alarm: `/coworker routine list` shows it and how to add it again.
 

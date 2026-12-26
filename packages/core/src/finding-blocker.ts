@@ -97,6 +97,9 @@ export interface BlockerText {
   unblock: string;
 }
 
+/** Marks a finding fixed; `blockerText` adds the organization where it's needed. */
+const ACK_FIXED = "lgtmoose findings ack <id> fixed";
+
 const DECLINE =
   "or, if it doesn't apply, decline it with a reason (a blocking or protected one only from a collaborator with write access, and from the pull request's author only when `decline.blocking_by` lists them, never for a protected one or a possible prompt injection)";
 
@@ -154,7 +157,7 @@ const TEXT: Record<
     details: {
       skipped: {
         why: "The recheck says it's fixed, but its own file is one the review skips (generated, a lockfile or vendored), so the review not raising it again says nothing there.",
-        unblock: `Whoever has write access: mark it fixed (the dashboard, or \`lgtmoose findings ack <id> fixed\`); the next recheck closes it once it names the changed file that holds the fix; ${DECLINE}.`,
+        unblock: `Whoever has write access: mark it fixed (the dashboard, or \`${ACK_FIXED}\`); the next recheck closes it once it names the changed file that holds the fix; ${DECLINE}.`,
       },
       lockfile: {
         why: "The recheck says it's fixed, but couldn't be shown the change to the lockfile it names (its diff didn't fit, or couldn't be read), and named no other changed file that holds the fix.",
@@ -186,7 +189,7 @@ const TEXT: Record<
       },
       old_side: {
         why: "Not rechecked: it's on code the pull request removed, which is checked again only once someone marks it fixed.",
-        unblock: `Whoever has write access: once the fix is pushed, mark it fixed (the dashboard, or \`lgtmoose findings ack <id> fixed\`); ${DECLINE}.`,
+        unblock: `Whoever has write access: once the fix is pushed, mark it fixed (the dashboard, or \`${ACK_FIXED}\`); ${DECLINE}.`,
       },
       unplaced: {
         why: "Not rechecked: its line can't be followed to the pull request's head (its commit is gone), or the pull request no longer changes its file.",
@@ -251,10 +254,19 @@ const TEXT: Record<
 };
 
 /**
- * Why a finding is still open, and who can unblock it. A detail this version doesn't know (a
- * newer run's) gets its reason's own words.
+ * What a suggested `lgtmoose findings ack` command ends with (NIC-2509): ` --org <login>`, the
+ * repository's owner, where the deployment has several tenants. With one tenant `org` is left
+ * out, as `ack` refuses the option there.
  */
-export function blockerText(blocker: FindingBlocker): BlockerText {
+export function orgOption(org: string | undefined): string {
+  return org === undefined ? "" : ` --org ${org}`;
+}
+
+/**
+ * Why a finding is still open, and who can unblock it. A detail this version doesn't know (a
+ * newer run's) gets its reason's own words. `org` is as for `orgOption`.
+ */
+export function blockerText(blocker: FindingBlocker, org?: string): BlockerText {
   const text = TEXT[blocker.reason];
   let detail: Partial<BlockerText> | undefined;
   if (
@@ -264,7 +276,11 @@ export function blockerText(blocker: FindingBlocker): BlockerText {
   ) {
     detail = text.details[blocker.detail];
   }
-  return { why: detail?.why ?? text.why, unblock: detail?.unblock ?? text.unblock };
+  const unblock = detail?.unblock ?? text.unblock;
+  return {
+    why: detail?.why ?? text.why,
+    unblock: unblock.replace(ACK_FIXED, `${ACK_FIXED}${orgOption(org)}`),
+  };
 }
 
 /** Why and who can unblock it, as one line. */

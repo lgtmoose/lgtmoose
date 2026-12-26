@@ -345,6 +345,14 @@ export function createGateway(config: GatewayConfig): TurnGateway {
       }
 
       if (!tool.readOnly) {
+        // A source drops a name it doesn't know, so the approver would approve what never happens.
+        const taken = namesTaken(tool.inputSchema);
+        if (taken !== undefined && !Object.keys(args).every((name) => taken.has(name))) {
+          return refuse(
+            "invalid-arguments",
+            `The arguments don't match ${call.name}: it doesn't take every name you gave. It takes: ${[...taken].join(", ")}.`,
+          );
+        }
         // Offered only with `writes` (`readTools`), so `config.writes` is set here.
         const writes = config.writes;
         if (writes === undefined) {
@@ -627,6 +635,40 @@ function decodeSegment(segment: string): string {
     // Left as it is; it is shown only if the schema names it.
   }
   return decoded.replaceAll("~1", "/").replaceAll("~0", "~");
+}
+
+/** The root keywords of a schema whose `properties` and `required` give every name a tool takes. */
+const PLAIN_KEYWORDS = new Set([
+  "$schema",
+  "$id",
+  "$comment",
+  "$defs",
+  "definitions",
+  "type",
+  "title",
+  "description",
+  "default",
+  "examples",
+  "properties",
+  "required",
+  "additionalProperties",
+]);
+
+/**
+ * The argument names a tool takes (NIC-2505), or undefined when its schema allows others, names
+ * none, or has a root keyword that could do either, such as `anyOf` or `patternProperties`.
+ */
+function namesTaken(schema: Readonly<Record<string, unknown>>): ReadonlySet<string> | undefined {
+  const { properties, required, additionalProperties } = schema;
+  if (!isObject(properties)) return undefined;
+  if (additionalProperties !== undefined && additionalProperties !== false) return undefined;
+  if (!Object.keys(schema).every((keyword) => PLAIN_KEYWORDS.has(keyword))) return undefined;
+  const needed = Array.isArray(required)
+    ? required.filter((name): name is string => typeof name === "string")
+    : [];
+  const names = new Set([...Object.keys(properties), ...needed]);
+  // The MCP SDK lists empty `properties` for an input it can't describe, such as a union.
+  return names.size === 0 ? undefined : names;
 }
 
 /** Every property name declared anywhere in the schema. */

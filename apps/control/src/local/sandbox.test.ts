@@ -850,7 +850,11 @@ describe("when the database fails while a batch takes a slot (NIC-2502)", () => 
 });
 
 describe("removeStrandedSandboxes", () => {
-  it("removes this runner's and stopped runners' sandboxes, never a live runner's", async () => {
+  it.each([
+    ["listed as live", ["runner-a", "runner-b"]],
+    // Its heartbeat is late, or the database lost its row.
+    ["not listed as live", ["runner-b"]],
+  ])("removes stopped runners' sandboxes, never its own while %s", async (_, ids) => {
     const containers = [
       { id: "mine", labels: { "lgtmoose.sandbox": "1", "lgtmoose.runner": "runner-a" } },
       { id: "live", labels: { "lgtmoose.sandbox": "1", "lgtmoose.runner": "runner-b" } },
@@ -865,9 +869,8 @@ describe("removeStrandedSandboxes", () => {
         removed.push(id);
       },
     };
-    const live = new Set(["runner-a", "runner-b"]);
-    expect(await removeStrandedSandboxes(docker, "runner-a", live)).toBe(3);
-    expect(removed.sort()).toEqual(["mine", "stale", "unlabelled"]);
+    expect(await removeStrandedSandboxes(docker, "runner-a", new Set(ids))).toBe(2);
+    expect(removed.sort()).toEqual(["stale", "unlabelled"]);
   });
 });
 

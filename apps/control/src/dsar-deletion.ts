@@ -33,6 +33,7 @@ import {
   type DeletionTargetResult,
   type TenantDeletionRow,
 } from "@lgtmoose/db";
+import { withoutQueryParams } from "@lgtmoose/db/errors";
 import { normalizeTenantId } from "@lgtmoose/pipeline";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 import { z } from "zod";
@@ -428,7 +429,7 @@ export async function executeTenantDeletion(input: {
       receipt,
     };
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const message = withoutQueryParams(error instanceof Error ? error.message : String(error));
     const failed = await markTenantDeletionFailed(input.db, input.tenantId, row.id, message, now);
     return {
       executed: false,

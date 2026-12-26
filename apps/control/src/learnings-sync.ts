@@ -14,6 +14,7 @@ import {
 } from "@lgtmoose/learnings";
 import { GitHubError } from "@lgtmoose/poster";
 import { commandHandle } from "./prepare.js";
+import type { ListedRepository } from "./tenant-repositories.js";
 
 /**
  * The learnings sync (NIC-838). For each repository that opts in (`learnings.sync.enabled` in
@@ -50,7 +51,8 @@ import { commandHandle } from "./prepare.js";
  *   GitHub moves a PR's head after a branch update asynchronously, so a PR can still merge
  *   an older push, and a rebased branch has new commits. One that didn't is settled without
  *   retiring anything, and so is one that left something other than a readable file there.
- *   An archived repository is still settled, but never synced. One no installation lists any
+ *   An archived repository is still settled, but never synced, and so is one turned off in a
+ *   deployment with several tenants (`turnedOff`). One no installation lists any
  *   more (removed from the installation, renamed, deleted, transferred) can't be read, so its
  *   pending push is dropped and a merge there retires nothing. A suspended installation, or one
  *   whose listing failed, is skipped, and its repositories' pending pushes are kept.
@@ -143,7 +145,7 @@ export interface LearningsSyncRepos {
    * The repositories the installation can see, owner/name. Archived ones are settled but never
    * synced.
    */
-  repositories(): Promise<{ repo: string; archived: boolean }[]>;
+  repositories(): Promise<(ListedRepository & { archived: boolean })[]>;
   /**
    * The default branch: its name, tip commit and that commit's tree. Undefined for an empty
    * repository, which has no commit.
@@ -243,6 +245,11 @@ export interface LearningsSyncDeps {
   allowedOrgs: readonly string[];
   /** Multi-tenant Cloud mode (`MULTI_TENANT=true`): skips `allowedOrgs` allowlist filtering. */
   multiTenant?: boolean;
+  /**
+   * Repositories (lower case) someone turned off (NIC-2511): settled as an archived one is, never
+   * synced.
+   */
+  turnedOff?: ReadonlySet<string>;
   /** `commandAliases`: the PR body names the first when the App's slug can't be read. */
   commandAliases?: readonly string[];
   /** Shadow mode: nothing is written to GitHub, so the sync doesn't run. */
@@ -430,7 +437,13 @@ export async function syncLearnings(deps: LearningsSyncDeps): Promise<LearningsS
     const due = listed
       .filter(({ repo, canWrite, archived }) => {
         const key = repo.toLowerCase();
-        return canWrite && !archived && !unsettledFailed.has(key) && dueAt(key) <= now().getTime();
+        return (
+          canWrite &&
+          !archived &&
+          deps.turnedOff?.has(key) !== true &&
+          !unsettledFailed.has(key) &&
+          dueAt(key) <= now().getTime()
+        );
       })
       .sort(
         (a, b) =>

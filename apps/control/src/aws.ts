@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { log } from "./log.js";
 import { BedrockRuntimeClient, InvokeModelCommand } from "@aws-sdk/client-bedrock-runtime";
 import { KMSClient } from "@aws-sdk/client-kms";
 import { S3Client } from "@aws-sdk/client-s3";
@@ -1739,10 +1740,6 @@ export function tarArchive(dir: string, archive: string): Promise<void> {
       else reject(new Error(`tar exited with ${code}: ${stderr.trim().slice(0, 500)}`));
     });
   });
-}
-
-function log(message: string, fields: Record<string, unknown> = {}): void {
-  process.stdout.write(`${JSON.stringify({ message, ...fields })}\n`);
 }
 
 /**

@@ -82,7 +82,7 @@ function setup(options: Setup = {}) {
   const configReads: string[] = [];
   const stateReads: number[] = [];
   const github: InstallationGitHub = {
-    repositories: async () => options.repos ?? ["acme/shop"],
+    repositories: async () => (options.repos ?? ["acme/shop"]).map((repo) => ({ repo })),
     openPulls: async () => {
       if (options.failPulls) throw new Error("boom");
       return options.pulls ?? [pull()];
@@ -153,6 +153,78 @@ describe("reconcile", () => {
         dedupeId: reconcileDeliveryId(`acme/shop#7@${HEAD}`),
       },
     ]);
+  });
+
+  it("starts nothing in a repository turned off, and still records what closed there (NIC-2511)", async () => {
+    // Everything the sweep queues or writes for a PR: a missed head, a drifted label, a restored
+    // record, a comment, a reply, a wait for CI, a held decision and a full review.
+    const pulls = [
+      pull({ number: 1 }),
+      pull({ number: 2 }),
+      pull({ number: 3 }),
+      pull({ number: 4, draft: true }),
+    ];
+    const records = new Map([
+      [2, recorded({ id: "pr-2", statusLabel: "LGTM", commentsThrough: new Date(0) })],
+      [3, recorded({ id: "pr-3", headSha: OLD, lastReviewedSha: OLD })],
+      [4, recorded({ id: "pr-4" })],
+    ]);
+    const sweep = async (turnedOff: Set<string>) => {
+      const context = setup({
+        repos: ["Acme/Shop"],
+        pulls,
+        records,
+        comment: { id: 9, kind: "comment", author: "dev" },
+      });
+      const bootstrapped: string[] = [];
+      const out: string[] = [];
+      const closed: unknown[] = [];
+      Object.assign(context.deps.store, {
+        pendingReply: async () => ({ id: "reply", attempts: 0 }),
+        heldAsDraft: async () => new Map([[1, HEAD]]),
+        heldForFullReview: async () => new Map([[2, HEAD]]),
+        closedCandidates: async () => [5],
+        markClosedOutOfReview: async (_repo: string, which: unknown) => {
+          closed.push(which);
+          return 1;
+        },
+        markOutOfReview: async (id: string) => void out.push(id),
+      });
+      const counts = await reconcile({
+        ...context.deps,
+        turnedOff,
+        bootstraps: {
+          store: {
+            requested: async () => [{ id: "b1", repo: "acme/shop" }],
+            failStale: async () => 0,
+            fail: async () => void bootstrapped.push("failed"),
+            start: async () => true,
+          } as unknown as NonNullable<ReconcileDeps["bootstraps"]>["store"],
+          startExecution: async () => {
+            bootstrapped.push("started");
+            return "arn";
+          },
+          maxCostUsd: 5,
+        },
+      });
+      return { ...context, counts, bootstrapped, out, closed };
+    };
+
+    const on = await sweep(new Set(["acme/other"]));
+    expect(on.sent.length).toBeGreaterThan(4);
+    expect(on.synced).toHaveLength(1);
+    expect(on.bootstrapped).toEqual(["started"]);
+
+    const off = await sweep(new Set(["acme/shop"]));
+    expect(off.sent).toEqual([]);
+    expect(off.synced).toEqual([]);
+    expect(off.configReads).toEqual([]);
+    expect(off.bootstrapped).toEqual(["failed"]);
+    expect(off.counts).toMatchObject({ openPullRequests: 0, unreviewed: 0, errors: 0 });
+    // The same upkeep as with it on.
+    expect(off.closed).toEqual([{ numbers: [5] }]);
+    expect(off.out).toEqual(["pr-4"]);
+    expect([on.closed, on.out]).toEqual([off.closed, off.out]);
   });
 
   it("queues a review for a head no run started for, as a push", async () => {

@@ -201,6 +201,11 @@ export interface SummaryInput {
    */
   commandHandle?: string;
   /**
+   * The repository's owner, only where the deployment has several tenants (NIC-2509): the
+   * `findings ack` commands shown name it, `--org <login>`.
+   */
+  ackOrg?: string;
+  /**
    * A large PR whose head no full review has read (NIC-1643): the run didn't approve, and the
    * header says a full review decides, naming the command with `commandHandle`.
    */
@@ -865,9 +870,9 @@ function renderStatus(input: SummaryInput): string {
  * Why a finding can't close yet and who can unblock it (NIC-1202), for its row: our own words
  * (`blockerText`), not PR text, so code spans stay; only a pipe could break the table.
  */
-function blockerCell(blocker: FindingBlocker | undefined): string {
+function blockerCell(blocker: FindingBlocker | undefined, org: string | undefined): string {
   if (blocker === undefined) return "—";
-  const { why, unblock } = blockerText(blocker);
+  const { why, unblock } = blockerText(blocker, org);
   return `${why} ${unblock}`.replaceAll("|", "\\|");
 }
 
@@ -887,6 +892,7 @@ function renderFindings(
   rows: number,
   blockers: SummaryInput["blockers"],
   outdated: ReadonlySet<Finding> | undefined,
+  org: string | undefined,
 ): string | undefined {
   if (findings.length === 0 || rows === 0) return undefined;
   const sorted = [...findings].sort(
@@ -900,7 +906,7 @@ function renderFindings(
   // in that column, or in one for it.
   const reasons =
     blockers !== undefined && blockers.size > 0
-      ? sorted.map((finding) => blockerCell(blockers.get(finding)))
+      ? sorted.map((finding) => blockerCell(blockers.get(finding), org))
       : [];
   const shared =
     reasons.length > 1 && reasons.every((cell) => cell === reasons[0]) && reasons[0] !== "—";
@@ -1353,6 +1359,7 @@ function renderAt(
     detail.findingRows,
     input.blockers,
     input.outdated,
+    input.ackOrg,
   );
   if (findings !== undefined) sections.push(findings);
   if (input.threadsUnread !== undefined) {

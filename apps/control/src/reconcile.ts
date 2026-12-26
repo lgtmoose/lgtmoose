@@ -3,6 +3,7 @@ import { isAutoReviewBot, type RepoConfig } from "@lgtmoose/config";
 import { SKIP_LABEL, reviewJobGroupId, type ReviewJob } from "@lgtmoose/core";
 import type { AuthorCredentialLookup } from "./author-credentials.js";
 import { startBootstraps, type BootstrapStarter } from "./bootstrap-start.js";
+import type { ListedRepository } from "./tenant-repositories.js";
 import { settingsForTarget } from "./trigger.js";
 
 /**
@@ -54,6 +55,10 @@ import { settingsForTarget } from "./trigger.js";
  *   is queued as a comment job. Until comment handling arrives (M5) nothing records that time,
  *   so nothing is queued for comments.
  *
+ * Of a repository someone turned off (`turnedOff`, NIC-2511) it only records which PRs are drafts,
+ * skip-labelled or closed, since the dispatcher drops the webhooks that would say so. It queues
+ * nothing there, writes no label and starts no bootstrap.
+ *
  * In shadow mode labels are never written to GitHub, so they aren't checked either.
  */
 
@@ -82,7 +87,7 @@ export interface HumanComment {
 /** GitHub for one installation, as the reconciler uses it. `repo` is "owner/name". */
 export interface InstallationGitHub {
   /** The repositories the installation can see. */
-  repositories(): Promise<string[]>;
+  repositories(): Promise<ListedRepository[]>;
   openPulls(repo: string): Promise<OpenPull[]>;
   /** Whether the PR is open now, read on its own. A PR GitHub doesn't find counts as closed. */
   pullOpen(repo: string, number: number): Promise<boolean>;
@@ -322,6 +327,8 @@ export interface ReconcileDeps {
   allowedOrgs: readonly string[];
   /** Multi-tenant Cloud mode (`MULTI_TENANT=true`): skips `allowedOrgs` allowlist filtering. */
   multiTenant?: boolean;
+  /** Repositories (lower case) someone turned off: nothing is started there (NIC-2511). */
+  turnedOff?: ReadonlySet<string>;
   /**
    * The deploy config's `autoReviewBots` (NIC-2117): PRs these bots opened are looked after as a
    * person's are. Any other bot's PR gets only `queueReadyDecisions`.
@@ -491,7 +498,7 @@ export async function reconcile(deps: ReconcileDeps): Promise<ReconcileCounts> {
     if (!allowed(installation.account)) continue;
     try {
       const github = await deps.github.forInstallation(installation.id);
-      for (const repo of await github.repositories()) {
+      for (const { repo } of await github.repositories()) {
         const [owner = ""] = repo.split("/");
         if (!allowed(owner)) continue;
         installed.set(repo.toLowerCase(), installation.id);
@@ -519,6 +526,7 @@ export async function reconcile(deps: ReconcileDeps): Promise<ReconcileCounts> {
         counts.errors === errorsBefore,
         deps.now?.() ?? new Date(),
         (message, fields) => deps.log(message, fields),
+        deps.turnedOff,
       );
     } catch (error) {
       counts.errors += 1;
@@ -547,6 +555,7 @@ async function reconcileRepo(
     open.map((pull) => pull.number),
   );
   await recordOutOfReview(deps, counts, repo, open, recorded);
+  if (deps.turnedOff?.has(repo.toLowerCase()) === true) return;
   await queueReadyDecisions({ deps, installationId, repo, counts }, open);
   // A draft with no record has had no command.
   const pulls = open.filter(

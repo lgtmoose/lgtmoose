@@ -14,6 +14,7 @@ import {
   PERSONAL_PROVIDERS_ENV,
   readChainConfig,
 } from "@lgtmoose/config";
+import { withPrintableErrors } from "@lgtmoose/db/errors";
 import { reconcileCredentials } from "./access-gate.js";
 import { awsAuthorCredentials } from "./author-credentials.js";
 import { BOOTSTRAP_DEFAULTS } from "./bootstrap.js";
@@ -80,6 +81,7 @@ import {
   type SettleStore,
   type TenantBudgetCaps,
 } from "./spend.js";
+import { tenantRepositories, type TenantRepositories } from "./tenant-repositories.js";
 
 /**
  * The reconciler Lambda, run on a schedule (EventBridge Scheduler). It runs in the VPC with the
@@ -453,10 +455,10 @@ export async function reconcileMultiTenant(deps: {
   resolveTenant: (
     installationId: number,
   ) => Promise<Awaited<ReturnType<typeof resolveTenantForInstallation>>>;
-  enabledRepos: (tenantId: string) => Promise<readonly { repo: string }[]>;
+  repositories: (tenantId: string) => Promise<Parameters<typeof tenantRepositories>[0]>;
   runTenant: (
     tenant: { tenantId: string; githubInstallationId: number; login: string },
-    allowedRepos: ReadonlySet<string> | undefined,
+    repositories: TenantRepositories,
   ) => Promise<ReconcileCounts>;
   log: (message: string, fields?: Record<string, unknown>) => void;
 }): Promise<ReconcileCounts> {
@@ -512,12 +514,8 @@ export async function reconcileMultiTenant(deps: {
   for (const tenant of activeTenants) {
     if (!appInstallations.some((inst) => inst.id === tenant.githubInstallationId)) continue;
     try {
-      const syncedRepos = await deps.enabledRepos(tenant.tenantId);
-      const allowedRepos =
-        syncedRepos.length === 0
-          ? undefined
-          : new Set(syncedRepos.map((row) => row.repo.toLowerCase()));
-      const counts = await deps.runTenant(tenant, allowedRepos);
+      const repositories = tenantRepositories(await deps.repositories(tenant.tenantId));
+      const counts = await deps.runTenant(tenant, repositories);
       addCounts(total, counts);
     } catch (error) {
       total.errors += 1;
@@ -534,7 +532,7 @@ export async function reconcileMultiTenant(deps: {
 /** The last invocation that failed on invalid settings once its work was done. */
 let failedInvocation: { requestId: string; error: Error } | undefined;
 
-export async function handler(
+async function handle(
   _event?: unknown,
   context?: { awsRequestId: string },
 ): Promise<ReconcileCounts> {
@@ -568,6 +566,7 @@ export async function handler(
     tenantId?: string,
     github?: ReconcileGitHub,
     sweepStore?: ReturnType<typeof sweepStores>,
+    turnedOff?: ReadonlySet<string>,
   ) => {
     const stored = await readSettingOverrides(parts.db, tenantId);
     const { runtime, overrides, invalid, sections } = reconcileRuntime(
@@ -584,7 +583,10 @@ export async function handler(
     const resolved = budgetsWithOverrides(budgets, overrides, parts.multiTenant);
     const counts = await runReconcilePass(
       withoutInvalid(
-        parts.deps(runtime, resolved, tenantId, github, sweepStore),
+        {
+          ...parts.deps(runtime, resolved, tenantId, github, sweepStore),
+          ...(turnedOff === undefined ? {} : { turnedOff }),
+        },
         invalid,
         sections,
       ),
@@ -607,21 +609,20 @@ export async function handler(
     activeTenants: () => listActiveInstallationTenants(parts.db),
     resolveTenant: (installationId) =>
       resolveTenantForInstallation(parts.db, { githubInstallationId: installationId }),
-    enabledRepos: (tenantId) => listTenantRepositories(parts.db, tenantId),
-    runTenant: async (tenant, allowedRepos) => {
+    repositories: (tenantId) => listTenantRepositories(parts.db, tenantId),
+    runTenant: async (tenant, { stored, turnedOff }) => {
       const tenantGithub: ReconcileGitHub = {
         installations: async () => [{ id: tenant.githubInstallationId, account: tenant.login }],
         forInstallation: async (installationId) => {
           const ig = await parts.github.forInstallation(installationId);
-          if (allowedRepos === undefined) return ig;
+          if (stored === undefined) return ig;
           return {
             ...ig,
-            repositories: async () =>
-              (await ig.repositories()).filter((repo) => allowedRepos.has(repo.toLowerCase())),
+            repositories: async () => (await ig.repositories()).filter(stored),
           };
         },
       };
-      return (await pass(tenant.tenantId, tenantGithub, sweepStore)).counts;
+      return (await pass(tenant.tenantId, tenantGithub, sweepStore, turnedOff)).counts;
     },
     log,
   });
@@ -641,3 +642,5 @@ export async function handler(
   process.stdout.write(`${metricsLine(total, new Date())}\n`);
   return total;
 }
+
+export const handler = withPrintableErrors(handle);

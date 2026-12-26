@@ -21,6 +21,7 @@ import {
   readSettingOverrides,
   resolveTenantForInstallation,
 } from "@lgtmoose/db";
+import { withPrintableErrors } from "@lgtmoose/db/errors";
 import { drizzleLearningStore } from "@lgtmoose/learnings";
 import { scopeArtifactKey } from "@lgtmoose/pipeline";
 import { appJwt, GitHubClient, installationTokenProvider } from "@lgtmoose/poster";
@@ -396,7 +397,7 @@ export async function conversationBatch(
   return { batchItemFailures: failures };
 }
 
-export async function handler(event: {
+async function handle(event: {
   Records: QueueRecord[];
 }): Promise<{ batchItemFailures: { itemIdentifier: string }[] }> {
   const parts = await conversationDeps();
@@ -417,3 +418,5 @@ export async function handler(event: {
   const runtime = runtimeWithStandIns(runtimeFile, await readSettingOverrides(parts.db));
   return conversationBatch(parts.deps(runtime), event.Records);
 }
+
+export const handler = withPrintableErrors(handle);

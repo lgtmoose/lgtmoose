@@ -492,6 +492,31 @@ describe("a renamed repository at the gate (NIC-2501)", () => {
     expect(await t.rows()).toEqual(["old/z 1 off"]);
   });
 
+  it("takes the row with the new name when that has no ID, and gives it the ID", async () => {
+    const t = await install({ id: 1, fullName: "old/a" }, { fullName: "old/z" });
+    expect(await t.gate("old/z", 1, after(5))).toMatchObject({ allowed: true });
+    expect(await t.rows()).toEqual(["old/z 1 on"]);
+    // It's that repository's from here on.
+    expect(await t.gate("old/y", 1, after(6))).toMatchObject({ allowed: true });
+    expect(await t.rows()).toEqual(["old/y 1 on"]);
+  });
+
+  it("moves two rows of one ID only on an event newer than both, and makes them one", async () => {
+    const t = await install({ id: 1, fullName: "old/a" });
+    await db.insert(tenantRepositories).values({
+      tenantId: t.tenant.id,
+      repo: "old/b",
+      githubRepoId: 1,
+      updatedAt: after(3),
+    });
+    for (const minutes of [2, 3]) {
+      expect(await t.gate("old/z", 1, after(minutes))).toMatchObject({ repo: "old/b" });
+      expect(await t.rows()).toEqual(["old/a 1 on", "old/b 1 on"]);
+    }
+    expect(await t.gate("old/z", 1, after(4))).toMatchObject({ allowed: true });
+    expect(await t.rows()).toEqual(["old/z 1 on"]);
+  });
+
   it("handles a late event with the old name under the new one, and moves nothing back", async () => {
     const t = await install({ id: 1, fullName: "old/a" });
     await t.gate("old/z", 1, after(5));

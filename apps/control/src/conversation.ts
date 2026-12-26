@@ -10,6 +10,7 @@ import {
   type FindingBlocker,
   type ReviewJob,
   type Severity,
+  orgOption,
 } from "@lgtmoose/core";
 import {
   appliesTo,
@@ -512,6 +513,10 @@ const RANK: Record<Permission, number> = {
 const short = (sha: string) => sha.slice(0, 7);
 const sameLogin = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
+/** Ends a suggested `findings ack` command: the repository's owner, with several tenants. */
+const ackOrg = (repo: string, answers: Pick<AnswerDeps, "multiTenant">) =>
+  orgOption(answers.multiTenant === true ? repo.split("/")[0] : undefined);
+
 /** What a command in a thread says when the thread isn't one of our findings'. */
 const NOT_OUR_THREAD = "This thread isn't one of my findings.";
 
@@ -520,11 +525,15 @@ const NOT_OUR_THREAD = "This thread isn't one of my findings.";
  * (NIC-1816). The finding can't be named here, so it says where to find its ID and how to
  * decline it by that.
  */
-export function unlinkedThreadReply(repo: string, prNumber: number): string {
+export function unlinkedThreadReply(
+  repo: string,
+  prNumber: number,
+  answers: Pick<AnswerDeps, "multiTenant">,
+): string {
   return [
     "I can't link this thread to one of my findings, so I can't act on replies here.",
     `To decline the finding, find its ID on this pull request's page on the dashboard, or with \`lgtmoose findings ${repo}#${prNumber}\`.`,
-    `Then use Decline on the dashboard, or \`lgtmoose findings ack <id> declined --reason "…"\`.`,
+    `Then use Decline on the dashboard, or \`lgtmoose findings ack <id> declined --reason "…"${ackOrg(repo, answers)}\`.`,
   ].join(" ");
 }
 
@@ -747,7 +756,7 @@ interface Context {
  */
 async function threadMissReply(context: Context): Promise<string> {
   return (await context.unlinkedThread())
-    ? unlinkedThreadReply(context.job.repo, context.job.prNumber)
+    ? unlinkedThreadReply(context.job.repo, context.job.prNumber, context.deps.answers)
     : NOT_OUR_THREAD;
 }
 
@@ -1038,7 +1047,7 @@ async function explainCommand(
     const finding = await store.findingByComment(repo, prNumber, context.comment.threadRootId);
     // The App's own thread with no finding linked: how to decline it, not "no finding there".
     if (finding === undefined && (await context.unlinkedThread())) {
-      return { ok: false, reply: unlinkedThreadReply(repo, prNumber) };
+      return { ok: false, reply: unlinkedThreadReply(repo, prNumber, context.deps.answers) };
     }
     found = finding === undefined ? [] : [finding];
   } else {
@@ -1349,7 +1358,7 @@ async function declineCommand(context: Context, command: DeclineCommand): Promis
   }
   if (other !== undefined) {
     return refused(
-      `more than one app has a finding for \`${id}\`. Name the app too: \`@${context.slug} decline <app>/${scenario} <reason>\`. One from before the repository had \`verify.apps\` has no app name: decline it from the dashboard or with \`lgtmoose findings ack\`.`,
+      `more than one app has a finding for \`${id}\`. Name the app too: \`@${context.slug} decline <app>/${scenario} <reason>\`. One from before the repository had \`verify.apps\` has no app name: decline it from the dashboard or with \`lgtmoose findings ack${ackOrg(context.job.repo, context.deps.answers)}\`.`,
     );
   }
   if (finding.status !== "open" && finding.status !== "outdated") {
@@ -1510,7 +1519,8 @@ async function openFindingsNote(context: Context, learning: Learning): Promise<s
       paths: finding.path === undefined ? [] : [finding.path],
     });
   const ignore = `\`@${context.slug} ignore\``;
-  const ack = (id: string) => `\`lgtmoose findings ack ${id} declined --reason "…"\``;
+  const org = ackOrg(repo, context.deps.answers);
+  const ack = (id: string) => `\`lgtmoose findings ack ${id} declined --reason "…"${org}\``;
   const byId = (id: string) => `or by ID with Decline on the dashboard or ${ack(id)}.`;
   try {
     const root = context.comment.threadRootId;
@@ -2335,7 +2345,7 @@ async function recordReply(
     if (isTrivialReply(comment.body)) return { action: "ignored", reason: "nothing to answer" };
     // The App's own, with no finding linked even after the re-link (NIC-1816): one answer per
     // reply, claimed before it's posted, as a command's reply is (NIC-1829).
-    const body = `${unlinkedThreadReply(job.repo, job.prNumber)}\n\n${REPLY_MARKER}`;
+    const body = `${unlinkedThreadReply(job.repo, job.prNumber, deps.answers)}\n\n${REPLY_MARKER}`;
     if (deps.shadow) {
       deps.log("shadow: unlinked thread reply not posted", {
         repo: job.repo,

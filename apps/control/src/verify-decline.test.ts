@@ -109,6 +109,7 @@ interface Options {
   permissionFails?: boolean;
   /** `decline.blocking_by` at the default branch's tip, or a failed read. */
   blockingBy?: string[] | "unreadable";
+  multiTenant?: boolean;
   baseRef?: string;
   prAuthor?: string;
   comment?: Partial<CommentInfo>;
@@ -178,6 +179,7 @@ async function say(login: string, body: string, options: Options = {}) {
       },
       log,
       now: () => new Date(),
+      ...(options.multiTenant === undefined ? {} : { multiTenant: options.multiTenant }),
     },
     learnings: memoryLearningStore(),
     queue: { send: async (job) => void queued.push(job) },
@@ -359,6 +361,10 @@ describe("decline: which finding", () => {
     expect(both.reply).toContain("more than one app");
     expect(both.reply).toContain("`@moose decline <app>/checkout <reason>`");
     expect(both.reply).toContain("`lgtmoose findings ack`");
+    // With several tenants, `ack` needs the organization (NIC-2509).
+    expect((await say("maint", DECLINE, { multiTenant: true })).reply).toContain(
+      "`lgtmoose findings ack --org acme`",
+    );
     expect((await say("maint", "@lgtmoose decline admin/checkout flaky")).reply).toContain(
       "has the scenario ID `admin/checkout`",
     );

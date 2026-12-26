@@ -1,6 +1,8 @@
+import { logLineOf } from "@lgtmoose/db/errors";
+
 /** One JSON line on stdout, for CloudWatch. Fields must never hold a credential. */
 export function log(message: string, fields: Record<string, unknown> = {}): void {
-  process.stdout.write(`${JSON.stringify({ message, ...fields })}\n`);
+  process.stdout.write(logLineOf(message, fields));
 }
 
 export const TENANT_GATE_DROPPED_METRIC = "TenantGateDropped";

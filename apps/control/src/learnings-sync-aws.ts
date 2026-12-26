@@ -139,7 +139,9 @@ const installationsReply = z.array(
   }),
 );
 const repositoriesReply = z.object({
-  repositories: z.array(z.object({ full_name: z.string(), archived: z.boolean().optional() })),
+  repositories: z.array(
+    z.object({ id: z.number(), full_name: z.string(), archived: z.boolean().optional() }),
+  ),
 });
 const repoReply = z.object({ default_branch: z.string().min(1) });
 const branchReply = z.object({
@@ -252,7 +254,11 @@ export function installationLearningsSync(github: GitHubClient, log: Log): Learn
         "/installation/repositories",
         (page) => repositoriesReply.parse(page).repositories,
       );
-      return pages.map((repo) => ({ repo: repo.full_name, archived: repo.archived === true }));
+      return pages.map((repo) => ({
+        repo: repo.full_name,
+        githubRepoId: repo.id,
+        archived: repo.archived === true,
+      }));
     },
     async defaultBranch(repo) {
       const name = repoReply.parse(await github.request("GET", base(repo))).default_branch;
