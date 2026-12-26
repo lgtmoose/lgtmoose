@@ -17,6 +17,15 @@ export function failureDetail(error: unknown): Readonly<Record<string, unknown>>
   return { ...errorKind(error), ...(sqlState === undefined ? {} : { sqlState }) };
 }
 
+/**
+ * What a log line says about an error no one expected (NIC-2508): `failureDetail`, and the stack,
+ * which starts with the message. Its other fields are left out: Postgres's `detail` can quote a
+ * row's values.
+ */
+export function crashDetail(error: unknown): Readonly<Record<string, unknown>> {
+  return { ...failureDetail(error), ...(error instanceof Error ? { stack: error.stack } : {}) };
+}
+
 /** The error's Postgres code, or its cause's: the query builder wraps the driver's error. */
 function sqlStateOf(error: unknown): string | undefined {
   for (const one of [error, error instanceof Error ? error.cause : undefined]) {

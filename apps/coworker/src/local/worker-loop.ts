@@ -1,4 +1,4 @@
-import type { WakeResult } from "../turn/index.js";
+import { crashDetail, type WakeResult } from "../turn/index.js";
 import { TURN_QUEUE_OPTIONS } from "../worker/index.js";
 
 /**
@@ -66,7 +66,7 @@ export function startWorkerLoop(options: WorkerLoopOptions): WorkerLoop {
       // Through a promise, so a wake-up that throws before it awaits is caught here too.
       if ((await Promise.resolve().then(options.wake)) === "again") runAgainLater();
     } catch (error) {
-      console.error("coworker: a wake-up failed", error);
+      console.error("coworker: a wake-up failed", crashDetail(error));
       runAgainLater();
     }
   };
@@ -141,7 +141,7 @@ export function startSchedules(options: ScheduleOptions): { stop(): Promise<void
     const done = job().then(
       () => undefined,
       (error: unknown) => {
-        console.error(`coworker: the ${name} failed`, error);
+        console.error(`coworker: the ${name} failed`, crashDetail(error));
       },
     );
     running.add(done);

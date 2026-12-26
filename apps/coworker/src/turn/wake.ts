@@ -1,4 +1,5 @@
 import { drainTurns, type DriveOptions, type RunTurn, type TurnLeases } from "./drive.js";
+import { crashDetail } from "./failure.js";
 
 /** What one wake-up needs: the queue, how to run a turn, and the lease timings. */
 export interface WakeDeps {
@@ -102,7 +103,7 @@ async function wakeAnother(deps: WakeDeps): Promise<boolean> {
     await deps.wakeAgain();
     return true;
   } catch (error) {
-    console.error("coworker: the worker couldn't send a fresh wake-up", error);
+    console.error("coworker: the worker couldn't send a fresh wake-up", crashDetail(error));
     return false;
   }
 }

@@ -12,7 +12,7 @@ import {
 import type { SlackDirectory, SlackNames } from "./chat/slack/index.js";
 import { stdoutMetrics } from "./metrics/index.js";
 import { queueSender } from "./queue-sender.js";
-import { wakeWorker, type WakeDeps } from "./turn/index.js";
+import { crashDetail, wakeWorker, type WakeDeps } from "./turn/index.js";
 import {
   composeWorker,
   readWorkerSettings,
@@ -40,7 +40,7 @@ export function createWorkerHandler(depsFor: WakeDepsFor) {
           failures.push({ itemIdentifier: record.messageId });
         }
       } catch (error) {
-        console.error("coworker: a wake-up failed", error);
+        console.error("coworker: a wake-up failed", crashDetail(error));
         failures.push({ itemIdentifier: record.messageId });
       }
     }

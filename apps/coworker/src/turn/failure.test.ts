@@ -1,7 +1,24 @@
 import { describe, expect, it } from "vitest";
 
 import { SlackApiError } from "../chat/slack/index.js";
-import { failureDetail } from "./failure.js";
+import { crashDetail, failureDetail } from "./failure.js";
+
+describe("crashDetail (NIC-2508)", () => {
+  it("gives a database error's code and stack, never the row it quotes", () => {
+    const error = Object.assign(new Error("duplicate key value"), {
+      code: "23505",
+      detail: "Key (user_id)=(U0ANA) already exists.",
+    });
+    const detail = crashDetail(error);
+    expect(detail).toMatchObject({ sqlState: "23505" });
+    expect(detail.stack).toContain("duplicate key value");
+    expect(JSON.stringify(detail)).not.toContain("U0ANA");
+  });
+
+  it("gives the kind of what isn't an error", () => {
+    expect(crashDetail("ana's text")).toEqual({ error: "string" });
+  });
+});
 
 describe("failureDetail (NIC-2226)", () => {
   it.each([
