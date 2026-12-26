@@ -1191,9 +1191,10 @@ export const spendLedger = pgTable(
      * not read the run's manifest. Prepare writes it last, once it knows which batches run. It
      * reads as null on a bootstrap, a run prepared before this, and one whose last prepare planned
      * other batches than `dispatched`: every batch in it counts then, unless its attempts show the
-     * author paid. SQL null says more: no prepare step of the run has finished, except on a row
-     * from before NIC-2475, so a retry may replace the row. One that finished without facts writes
-     * a JSON null.
+     * author paid. A new row has the JSON string "preparing" until a prepare step of its run
+     * finishes (NIC-2486): nothing has started, so a retry may replace the row and the reconciler
+     * drops it. One that finished without facts writes a JSON null. SQL null is a row from before
+     * NIC-2486: a retry may replace it, but its batches may have started.
      */
     settleFacts: jsonb("settle_facts").$type<SettleFacts>(),
     settled: boolean("settled").notNull().default(false),

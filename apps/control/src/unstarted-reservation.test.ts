@@ -137,7 +137,7 @@ function setup(runId: string = RUN_ID, job: unknown = JOB) {
       const [row] = await db.select().from(spendLedger).where(eq(spendLedger.runId, runId));
       return row;
     },
-    /** What the run costs once the reconciler has settled it. */
+    /** What the run costs once the reconciler has settled it: undefined when nothing is reserved. */
     async settledLater() {
       const row = await run.row();
       if (row === undefined) return undefined;
@@ -145,8 +145,9 @@ function setup(runId: string = RUN_ID, job: unknown = JOB) {
       const spend = { store: ledger, budgets: budgetsSchema.parse({}) };
       await settleStaleSpend(spend, h.deps.store, now, () => undefined, 6 * HOUR);
       const settled = await run.row();
-      expect(settled?.settled).toBe(true);
-      return Number(settled?.costUsd);
+      if (settled === undefined) return undefined;
+      expect(settled.settled).toBe(true);
+      return Number(settled.costUsd);
     },
   };
   return run;
@@ -203,7 +204,47 @@ describe.each(KINDS)("%s that never got past prepare (NIC-2478)", (_, runId, job
     };
     await t.fail(PREPARE_FAILED);
     expect(t.logs).toEqual(expect.arrayContaining(["reservation not released", "failed"]));
+    expect(await t.settledLater()).toBeUndefined();
+  });
+
+  it("keeps nothing reserved when it was stopped between two tries (NIC-2486)", async () => {
+    const t = setup(runId, job);
+    t.breakUpload();
+    await t.prepare();
+    // No try, and no fail step, runs after this.
+    t.stop();
+    expect(await t.row()).toMatchObject({ settled: false, batches: 1 });
+    expect(await t.settledLater()).toBeUndefined();
+  });
+
+  it("counts a row that an older version reserved (NIC-2486)", async () => {
+    const t = setup(runId, job);
+    t.breakUpload();
+    await t.prepare();
+    await t.unmarked();
+    // A retry on this version, with the same plan, doesn't make it one of its own.
+    await t.prepare();
+    t.stop();
     expect(await t.settledLater()).toBeGreaterThan(0);
+  });
+
+  it("starts no batch when a try finishes after the reconciler dropped it (NIC-2486)", async () => {
+    const t = setup(runId, job);
+    const { store } = t.deps;
+    const putText = store.putText.bind(store);
+    let dropped = false;
+    store.putText = async (key, ...rest) => {
+      if (key === t.keys.prepared) {
+        expect(await t.settledLater()).toBeUndefined();
+        dropped = true;
+      }
+      return putText(key, ...rest);
+    };
+    await t.prepare();
+    expect(dropped).toBe(true);
+    expect(t.tokens.succeeded).toEqual([]);
+    expect(t.tokens.failed).toHaveLength(1);
+    expect(await t.row()).toBeUndefined();
   });
 
   it.each([
