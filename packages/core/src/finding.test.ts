@@ -3,8 +3,11 @@ import { z } from "zod";
 import {
   FINDING_LIMITS,
   findingSchema,
+  fingerprint,
+  isProtectedCategory,
   keepMostSevere,
   reviewerOutputSchema,
+  sameIssue,
   type Finding,
 } from "./index.js";
 
@@ -48,7 +51,11 @@ describe("findingSchema", () => {
     ["a fractional line", { line: 1.5 }],
     ["an empty path", { path: "" }],
     ["empty evidence", { evidence: "" }],
-    ["a category that isn't snake_case", { rule_category: "Error Handling" }],
+    ["an empty category", { rule_category: "" }],
+    ["a category with nothing usable", { rule_category: " -- " }],
+    ["a category in another script", { rule_category: "安全" }],
+    ["a category that starts with a digit", { rule_category: "2fa" }],
+    ["a category that is null", { rule_category: null }],
     ["start_line after line", { start_line: 13 }],
   ])("rejects %s", (_name, change) => {
     expect(findingSchema.safeParse({ ...finding, ...change }).success).toBe(false);
@@ -58,6 +65,64 @@ describe("findingSchema", () => {
     const partial: Partial<Finding> = { ...finding };
     delete partial.evidence;
     expect(findingSchema.safeParse(partial).success).toBe(false);
+  });
+});
+
+describe("a category in another style (NIC-2555)", () => {
+  const read = (category: string) =>
+    findingSchema.parse({ ...finding, rule_category: category }).rule_category;
+
+  it.each([
+    ["tenant-scoping", "tenant_scoping"],
+    ["Tenant Scoping", "tenant_scoping"],
+    ["tenantScoping", "tenant_scoping"],
+    ["TENANT_SCOPING", "tenant_scoping"],
+    ["tenant - scoping", "tenant_scoping"],
+    ["AuthZ", "authz"],
+    ["Authz", "authz"],
+    [" money\n", "money"],
+    ["`secrets`", "secrets"],
+    ["error/handling:", "error_handling"],
+    ["n-plus-1", "n_plus_1"],
+  ])("reads %j as %s", (written, id) => {
+    expect(read(written)).toBe(id);
+  });
+
+  it.each(["correctness", "tenant_scoping", "other_reviewer", "a__b", "a_"])(
+    "leaves %s, valid already, as it is, so a stored finding still matches itself",
+    (id) => {
+      expect(read(id)).toBe(id);
+    },
+  );
+
+  it("protects a protected category whatever its style", () => {
+    const [stored, now] = ["tenant_scoping", "Tenant-Scoping"].map((category) =>
+      findingSchema.parse({ ...finding, rule_category: category }),
+    ) as [Finding, Finding];
+    expect(isProtectedCategory(now.rule_category)).toBe(true);
+    // Alike in all else, but one that's protected is never merged.
+    expect(sameIssue(stored, now)).toBe(false);
+    const print = ({ rule_category: ruleCategory, path, title, evidence }: Finding) =>
+      fingerprint({ ruleCategory, path, title, code: [evidence] });
+    expect(print(now)).toBe(print(stored));
+  });
+
+  // A change here changes what the model sees, which needs an eval.
+  it("doesn't change the JSON Schema the model sees", () => {
+    for (const options of [{}, { io: "input", target: "draft-7" }] as const) {
+      const json = z.toJSONSchema(findingSchema, options);
+      expect(JSON.stringify(json.properties?.rule_category)).toBe(
+        '{"type":"string","pattern":"^[a-z][a-z0-9_]*$","description":"The rule category this finding falls under, such as correctness or tests. Use a category id from the rule packs, or convention for a rule from the repo\'s convention files."}',
+      );
+      expect(json.required).toContain("rule_category");
+    }
+  });
+
+  it("asks for a repair in the same words", () => {
+    const { error } = findingSchema.safeParse({ ...finding, rule_category: "--" });
+    expect(z.prettifyError(error!)).toBe(
+      "✖ Invalid string: must match pattern /^[a-z][a-z0-9_]*$/\n  → at rule_category",
+    );
   });
 });
 
