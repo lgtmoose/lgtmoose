@@ -61,7 +61,7 @@ describe("learnings sync handler", () => {
         { tenantId: TENANT_B, githubInstallationId: 20, login: "tenant-b" },
       ],
       resolveTenant: async () => ({ allowed: false, reason: "unknown_installation" }),
-      enabledRepos: async () => [],
+      repositories: async () => [],
       runTenant: async (tenant) => {
         seen.push(tenant.tenantId);
         if (tenant.tenantId === TENANT_A) throw new Error("tenant-a sync failure");

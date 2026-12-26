@@ -55,7 +55,8 @@ export interface BootstrapStarter {
  * Takes in the CLI's requests and starts the requested bootstraps. `installations` maps each
  * repository the reconciler checked (lower case) to its installation; `complete` is false when
  * some installation couldn't be read, so a repository missing from it may still be there and its
- * bootstrap waits for the next run instead of failing. Returns how many were started.
+ * bootstrap waits for the next run instead of failing. One of a repository in `turnedOff` (lower
+ * case) fails. Returns how many were started.
  */
 export async function startBootstraps(
   deps: BootstrapStarter,
@@ -63,6 +64,7 @@ export async function startBootstraps(
   complete: boolean,
   now: Date,
   log: (message: string, fields?: Record<string, unknown>) => void,
+  turnedOff?: ReadonlySet<string>,
 ): Promise<number> {
   for (const request of (await deps.incoming?.()) ?? []) {
     const result = await deps.store.request({
@@ -84,6 +86,14 @@ export async function startBootstraps(
   for (const bootstrap of await deps.store.requested(STARTS_PER_RUN)) {
     if (deps.refusal !== undefined) {
       await deps.store.fail(bootstrap.id, deps.refusal);
+      log("bootstrap refused", { bootstrapId: bootstrap.id, repo: bootstrap.repo });
+      continue;
+    }
+    if (turnedOff?.has(bootstrap.repo) === true) {
+      await deps.store.fail(
+        bootstrap.id,
+        `${bootstrap.repo} is turned off in the organization's settings. Turn it on, then start this again.`,
+      );
       log("bootstrap refused", { bootstrapId: bootstrap.id, repo: bootstrap.repo });
       continue;
     }
