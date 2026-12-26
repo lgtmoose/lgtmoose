@@ -202,6 +202,7 @@ export {
   PRIORITY_LANES,
   PRIORITY_LANE_LABELS,
   acquirePoolDispatchSlotInTx,
+  cancelQueuedOfTurnedOffRepositories,
   cancelQueuedReviewsForPr,
   classifyPriorityLane,
   computeQueueEtas,

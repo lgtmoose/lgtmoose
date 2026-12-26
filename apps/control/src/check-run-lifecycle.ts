@@ -61,7 +61,7 @@ const ENDS: Record<CheckRunEnd, { title: string; summary: string; reason: string
   canceled: {
     title: "Removed from priority queue",
     summary:
-      "This queued review was canceled before it started. A push or a review command starts another review.",
+      "This queued review was canceled before it started. A push or a review command starts another review, unless the repository is turned off in the organization's settings.",
     reason: "it was canceled while queued",
   },
 };

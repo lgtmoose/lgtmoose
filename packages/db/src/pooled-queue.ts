@@ -33,6 +33,7 @@ import {
   tenantByoCredentials,
   tenantPoolAllowances,
   tenantPoolSubUsage,
+  tenantRepositories,
   tenants,
 } from "./schema.js";
 import { assertTenantId, withTenant } from "./tenant.js";
@@ -1501,8 +1502,44 @@ export async function enqueuePriorityReview(
 }
 
 /**
+ * The names (lower case) of the tenant's repositories someone turned off. An entry whose name has no
+ * row (a rename under way, a repository removed, none ever stored) isn't of one.
+ */
+function turnedOffRepositories(tenantId: string): SQL {
+  const { repo, enabled } = tenantRepositories;
+  return sql`(select lower(${repo}) from ${tenantRepositories}
+    where ${tenantRepositories.tenantId} = ${tenantId} and not ${enabled})`;
+}
+
+/**
+ * Cancels the tenant's queued entries of repositories turned off since they were queued (NIC-2516),
+ * with the reason the dispatcher's gate gives, and returns them.
+ */
+export async function cancelQueuedOfTurnedOffRepositories(
+  db: Database,
+  tenantId: string,
+  now: Date = new Date(),
+): Promise<PriorityQueueRow[]> {
+  assertTenantId(tenantId);
+  return withTenant(db, tenantId, (tx) =>
+    tx
+      .update(priorityReviewQueue)
+      .set({ status: "canceled", canceledReason: "repository_disabled", updatedAt: now })
+      .where(
+        and(
+          eq(priorityReviewQueue.tenantId, tenantId),
+          eq(priorityReviewQueue.status, "queued"),
+          sql`lower(${priorityReviewQueue.repo}) in ${turnedOffRepositories(tenantId)}`,
+        ),
+      )
+      .returning(),
+  );
+}
+
+/**
  * Drains queued items for a tenant in strict 4-lane / FIFO order (`lane ASC, seq ASC`).
  * Repo/person daily sub-limits skip only the blocked scope so unrelated PRs/authors keep moving.
+ * Leaves those of a repository turned off since the pass canceled such entries to the next pass.
  */
 export async function drainPriorityQueue(
   db: Database,
@@ -1534,7 +1571,11 @@ export async function drainPriorityQueue(
       .select()
       .from(priorityReviewQueue)
       .where(
-        and(eq(priorityReviewQueue.tenantId, tenantId), eq(priorityReviewQueue.status, "queued")),
+        and(
+          eq(priorityReviewQueue.tenantId, tenantId),
+          eq(priorityReviewQueue.status, "queued"),
+          sql`lower(${priorityReviewQueue.repo}) not in ${turnedOffRepositories(tenantId)}`,
+        ),
       )
       .orderBy(asc(priorityReviewQueue.lane), asc(priorityReviewQueue.seq))
       .for("update", { skipLocked: true });
