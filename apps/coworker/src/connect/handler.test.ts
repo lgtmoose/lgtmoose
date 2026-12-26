@@ -85,6 +85,7 @@ function deps(overrides: Partial<ConnectDeps> = {}) {
     corrected: vi.fn(async (source: SourceClient) => source),
     finish: vi.fn(async () => GRANT),
     endIfDeactivated: vi.fn(async () => false),
+    revoke: vi.fn(async () => true),
   };
   return { deps: { ...base, ...overrides }, clients, stored };
 }
@@ -432,6 +433,7 @@ describe("handleConnect", () => {
     expect(done.status).toBe(200);
     expect(done.body).toContain("connected to acme");
     expect(stored).toEqual([[PERSON, "acme", "U0ANA", GRANT]]);
+    expect(connect.revoke).not.toHaveBeenCalled();
     const [source, code, verifier, redirectUri] = vi.mocked(connect.finish).mock.calls[0]!;
     expect(source.client.client_id).toBe("client-1");
     expect(code).toBe("source-code");
@@ -605,7 +607,7 @@ describe("handleConnect", () => {
     expect(stored).toEqual([]);
   });
 
-  it("says the sign-in wasn't saved when the grant can't be stored", async () => {
+  it("says the sign-in wasn't saved when the grant can't be stored, and revokes it (NIC-2569)", async () => {
     const { deps: connect } = deps({
       grants: {
         put: vi.fn(async () => {
@@ -620,6 +622,8 @@ describe("handleConnect", () => {
     );
     expect(response.status).toBe(500);
     expect(response.body).not.toContain("foreign key");
+    expect(connect.revoke).toHaveBeenCalledExactlyOnceWith("acme", GRANT);
+    expect(connect.endIfDeactivated).not.toHaveBeenCalled();
   });
 
   it("escapes the source's name on its pages", async () => {

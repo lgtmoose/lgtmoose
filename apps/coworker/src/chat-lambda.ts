@@ -880,6 +880,7 @@ async function connectSettings(
       corrected: (source, serverUrl) => withPublishedResource(source, serverUrl, deps.fetch),
       finish: (source, code, verifier, redirectUri, now) =>
         finishSignIn(source, code, verifier, redirectUri, now, deps.fetch),
+      revoke: revoked,
       // Reads Slack anew: `users` may hold the answer from before the deactivation.
       // A page isn't held to Slack's three seconds, so this may take longer than a command's.
       async endIfDeactivated(userId) {
