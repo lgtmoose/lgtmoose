@@ -368,22 +368,26 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
     },
 
     /**
-     * Whether a turn's wake-up was lost: no turn runs, and one has waited over a minute for its
-     * first start (NIC-2385), or been due, or past its lease, for over `RETRY_LOST_AFTER` with
-     * attempts left (NIC-2595). While one runs, its worker looks for more when it ends.
+     * Whether a turn's wake-up was lost:
+     * - One has waited over a minute for its first start while no turn runs (NIC-2385). While one
+     *   runs, its worker looks for more when it ends.
+     * - Every turn that was started before has been due, or past its lease, for over
+     *   `RETRY_LOST_AFTER` (NIC-2595). Every one, since the worker this wakes starts them all.
      */
     async unwoken(): Promise<boolean> {
       const { rows } = await pool.query<{ unwoken: boolean }>(
-        `select exists (
+        `select (exists (
            select 1 from coworker_turn_jobs
-           where kind <> 'stop'
-             and ((state = 'queued' and attempts = 0 and run_after <= now() - interval '1 minute')
-               or (state = 'queued' and run_after <= now() - $1::interval)
-               or (state = 'running' and lease_until <= now() - $1::interval))
+           where kind <> 'stop' and state = 'queued' and attempts = 0
+             and run_after <= now() - interval '1 minute'
          ) and not exists (
            select 1 from coworker_turn_jobs
            where state in ('running', 'interrupted') and lease_until > now()
-         ) as unwoken`,
+         )) or coalesce((
+           select max(case state when 'queued' then run_after else lease_until end)
+           from coworker_turn_jobs
+           where kind <> 'stop' and state in ('queued', 'running', 'interrupted') and attempts > 0
+         ) <= now() - $1::interval, false) as unwoken`,
         [RETRY_LOST_AFTER],
       );
       return rows[0]?.unwoken === true;

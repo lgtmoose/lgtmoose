@@ -465,11 +465,19 @@ describe.skipIf(adminUrl === undefined)("the turn queue on Postgres", () => {
     expect(await queue.unwoken()).toBe(false);
     await age("run_after", 36);
     expect(await queue.unwoken()).toBe(true);
-    // Another turn runs, whose worker looks for more when it ends.
-    await queue.enqueue(turn("m2", 2, { userId: "U-ben", threadId: "m2" }), "Ev2");
-    await age("run_after", 36);
-    expect((await queue.schedule()).started.length).toBeGreaterThan(0);
+    // Another turn was started meanwhile, and its own wake-up may still come: not while it runs,
+    // nor once it crashed, nor once it failed.
+    await queue.enqueue(turn("m4", 4, { userId: "U-ben", threadId: "m4" }), "Ev4");
+    const ben = (set: string) =>
+      pool.query(`update coworker_turn_jobs set ${set} where message_id = 'm4'`);
+    await ben("state = 'running', attempts = 1, lease_until = now() + interval '1 minute'");
     expect(await queue.unwoken()).toBe(false);
+    await ben("lease_until = now() - interval '1 second'");
+    expect(await queue.unwoken()).toBe(false);
+    await ben("state = 'queued', lease_until = null, run_after = now() - interval '34 minutes'");
+    expect(await queue.unwoken()).toBe(false);
+    await ben("run_after = now() - interval '36 minutes'");
+    expect(await queue.unwoken()).toBe(true);
   });
 
   it("counts, starts and shows a routine's run as it does a turn (NIC-1959)", async () => {
