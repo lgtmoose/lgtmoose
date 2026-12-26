@@ -1199,9 +1199,8 @@ describe("learnings embeddings", () => {
       providers: [{ id: "claude", harness: "claude-code", auth: "oauth-token" }],
       tickets: { provider: "linear", maxPerPullRequest: 2, teamKeys: ["eng"] },
     });
-    const { env, granted, sandboxes } = inspect(
-      Template.fromStack(buildApp(config, appWithoutBundling()).workflow),
-    );
+    const other = Template.fromStack(buildApp(config, appWithoutBundling()).workflow);
+    const { env, granted, sandboxes } = inspect(other);
     expect(env).toMatchObject({
       LGTMOOSE_TICKETS: "linear",
       LGTMOOSE_TICKETS_SECRET_ID: SECRET_NAMES.linearTickets,
@@ -1212,6 +1211,16 @@ describe("learnings embeddings", () => {
     const reads = granted.filter((s) => actions([s]).includes("secretsmanager:GetSecretValue"));
     expect(JSON.stringify(reads)).toContain(SECRET_NAMES.linearTickets);
     expect(sandboxes).not.toContain(SECRET_NAMES.linearTickets);
+    // The reconciler only learns that they're on, to check the overrides (NIC-2489).
+    const functions = Object.values(other.findResources("AWS::Lambda::Function"));
+    const reconciler = functions.find((fn) =>
+      JSON.stringify(fn.Properties).includes("RECONCILE_LOOKBACK_HOURS"),
+    );
+    const variables = reconciler?.Properties.Environment.Variables as Record<string, unknown>;
+    expect(Object.keys(variables).filter((name) => name.includes("TICKETS"))).toEqual([
+      "LGTMOOSE_TICKETS",
+    ]);
+    expect(variables.LGTMOOSE_TICKETS).toBe("linear");
   }, 120_000);
 
   it("wires ARTIFACT_KMS_KEY_ID, LGTMOOSE_TENANT_ROLE_ARN, and tenants/* IAM scopes in multiTenant mode", () => {

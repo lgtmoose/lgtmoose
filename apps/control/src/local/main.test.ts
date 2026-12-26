@@ -7,6 +7,7 @@ import { egressAllowlist, parseDeployConfig, SECRET_NAMES } from "@lgtmoose/conf
 import { DEFAULT_TENANT_ID, jobQueue, localSchedules, settings } from "@lgtmoose/db";
 import type * as Migrate from "@lgtmoose/db/migrate";
 import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
+import type * as Learnings from "@lgtmoose/learnings";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -33,6 +34,7 @@ const fakes = vi.hoisted(() => ({
   collectFeedback: vi.fn(),
   learnFromAnswers: vi.fn(),
   settleStaleSpend: vi.fn(),
+  retireUnusedLearnings: vi.fn(async () => 0),
 }));
 const { reconcile, syncLabel, collectFeedback, learnFromAnswers, settleStaleSpend } = fakes;
 vi.mock("pg", () => ({
@@ -52,6 +54,10 @@ vi.mock("pg", () => ({
 vi.mock("@lgtmoose/db/migrate", async (actual) => ({
   ...(await actual<typeof Migrate>()),
   runMigrations: async () => undefined,
+}));
+vi.mock("@lgtmoose/learnings", async (actual) => ({
+  ...(await actual<typeof Learnings>()),
+  retireUnusedLearnings: fakes.retireUnusedLearnings,
 }));
 vi.mock("./docker.js", () => ({
   Docker: class {
@@ -169,6 +175,7 @@ beforeAll(async () => {
     providers: [{ id: "claude", harness: "claude-code", auth: "api-key" }],
     learnings: { embeddings: { provider: "none" } },
     shadow: false,
+    tickets: { provider: "linear" },
   };
   await writeFile(join(dir, "config.json"), JSON.stringify(config));
   await writeFile(
@@ -298,6 +305,36 @@ describe("the compose reconciler with an invalid stored override", () => {
     expect(text).not.toContain(SECRET);
   });
 
+  it.each([
+    "commandAliases",
+    "maxExplanations",
+    "batchStaggerSeconds",
+    "access.whenMissing",
+    "tickets.maxPerPullRequest",
+  ])("%s, which only control tasks read: holds jobs, does the rest", async (key) => {
+    await store(key, SECRET);
+    const { error, logged, text } = await fire();
+    const section = key.split(".")[0];
+    expect(error).toBe(`The runtime settings are invalid: ${section}`);
+    expect(await ran()).toEqual({ ...ALL, ...NO_JOBS });
+    expect(logged).toContainEqual({
+      message: "reconcile: runtime settings invalid, what needs them is skipped",
+      tenantId: DEFAULT_TENANT_ID,
+      sections: [section],
+    });
+    expect(logged.at(-1)).toMatchObject({ ReconcileErrors: 1 });
+    expect(text).not.toContain(SECRET);
+  });
+
+  it("holds nothing for valid overrides only control tasks read", async () => {
+    await store("commandAliases", ["moose"]);
+    await store("maxExplanations", 0);
+    await store("access.whenMissing", "notify");
+    await store("tickets.maxPerPullRequest", 10);
+    expect((await fire()).error).toBeUndefined();
+    expect(await ran()).toEqual(ALL);
+  });
+
   it("keeps a valid section's override next to an invalid one", async () => {
     await store("budgets.monthlyUsd", 50);
     await store("feedback.minSamples", SECRET);
@@ -311,5 +348,19 @@ describe("the compose reconciler with an invalid stored override", () => {
     // Another runner's timer, moments later.
     expect(await fire()).toEqual({ error: undefined, logged: [], text: "" });
     expect(settleStaleSpend).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a step of the compose reconciler that fails", () => {
+  it("logs and counts unused learnings not retired, and does the rest", async () => {
+    fakes.retireUnusedLearnings.mockRejectedValueOnce(new Error("database gone"));
+    const { error, logged } = await fire();
+    expect(error).toBeUndefined();
+    expect(await ran()).toEqual(ALL);
+    expect(logged).toContainEqual({
+      message: "reconcile: unused learnings not retired",
+      error: "database gone",
+    });
+    expect(logged.at(-1)).toMatchObject({ ReconcileErrors: 1 });
   });
 });
