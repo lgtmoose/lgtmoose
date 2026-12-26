@@ -3207,6 +3207,22 @@ describe("dispatch multi-tenant gating and scoping (NIC-1561)", () => {
     );
   });
 
+  it("gives the gate GitHub's ID and time, and goes on under the stored name (NIC-2501)", async () => {
+    const f = fakeDeps();
+    const asked: unknown[] = [];
+    f.deps.multiTenant = true;
+    f.deps.resolveTenant = async (...args) => {
+      asked.push(args);
+      return { allowed: true, tenantId: TENANT_A, status: "active", repo: "acme/new" };
+    };
+    const late = job({ repo: "acme/old", githubRepoId: 71 });
+    await dispatchBatch(f.deps, [{ messageId: "m-late", body: JSON.stringify(late) }]);
+    expect(asked).toEqual([
+      [late.installationId, "acme/old", { githubRepoId: 71, eventAt: new Date(late.eventAt) }],
+    ]);
+    expect([...f.executions.keys()]).toEqual([expect.stringMatching(/^acme_new-/)]);
+  });
+
   it("scopes stores per tenant and threads tenantId into WorkflowInput, statusJob, and conversation", async () => {
     const f = fakeDeps();
     const scopedCalls: string[] = [];

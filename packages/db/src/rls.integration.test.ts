@@ -59,6 +59,7 @@ import { TENANT_SETTING, withTenant } from "./tenant.js";
 import { postgresSpend } from "./spend.js";
 import {
   listTenantRepositories,
+  resolveTenantForInstallation,
   syncInstallationRepositories,
   updateTenantLifecycleStatus,
   upsertTenantFromInstallation,
@@ -2008,6 +2009,40 @@ describe.skipIf(adminUrl === undefined)(
         await postgresSpend(db, TENANT_B).settle(runId, 4, undefined, 3);
         expect(await postgresSpend(db, TENANT_A).otherTenantsMonthUsd(now)).toBe(before + 1);
         expect((await postgresSpend(db, TENANT_A).snapshot(target, now)).monthUsd).toBe(0);
+      }
+    });
+
+    it("leaves one row when two deliveries move a renamed repository at once (NIC-2501)", async () => {
+      const appDb = drizzle({ client: appPool }) as unknown as Database;
+      const githubInstallationId = 55667701;
+      const listed = new Date("2026-12-20T10:00:00Z");
+      const tenant = await upsertTenantFromInstallation(
+        appDb,
+        {
+          githubInstallationId,
+          login: "Renamed-Org",
+          accountType: "Organization",
+          repositories: [{ id: 71, fullName: "Renamed-Org/API" }],
+        },
+        () => listed,
+      );
+      for (let round = 1; round <= 10; round += 1) {
+        const eventAt = new Date(listed.getTime() + round * 60_000);
+        const repo = `renamed-org/api-${round}`;
+        const decisions = await Promise.all(
+          Array.from({ length: 4 }, () =>
+            resolveTenantForInstallation(appDb, {
+              githubInstallationId,
+              repo,
+              githubRepoId: 71,
+              eventAt,
+            }),
+          ),
+        );
+        expect(decisions.map(({ allowed }) => allowed)).toEqual([true, true, true, true]);
+        expect((await listTenantRepositories(appDb, tenant.id)).map((row) => row.repo)).toEqual([
+          repo,
+        ]);
       }
     });
 

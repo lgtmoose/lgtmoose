@@ -91,6 +91,7 @@ export {
   type TenantBudgetBounds,
   type TenantBudgetCaps,
   type TenantBudgetConfig,
+  type GatedRepository,
   type TenantGateDecision,
   type TenantOpenPullRequest,
   type TenantPlan,

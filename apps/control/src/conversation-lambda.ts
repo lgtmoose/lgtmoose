@@ -20,7 +20,6 @@ import {
   DEFAULT_TENANT_ID,
   readSettingOverrides,
   resolveTenantForInstallation,
-  type TenantGateDecision,
 } from "@lgtmoose/db";
 import { drizzleLearningStore } from "@lgtmoose/learnings";
 import { scopeArtifactKey } from "@lgtmoose/pipeline";
@@ -33,7 +32,13 @@ import { handleCheckRerun, handleConversation, type ConversationDeps } from "./c
 import { drizzleDashboardStore } from "./dashboard-store.js";
 import { drizzleReplyStore } from "./replies-aws.js";
 import { databasePool, parseSecret, readSecret } from "./database.js";
-import { parseQueuedJob, type DispatchJob, type QueueRecord } from "./dispatch.js";
+import {
+  parseQueuedJob,
+  renameFacts,
+  type DispatchJob,
+  type QueueRecord,
+  type ResolveTenant,
+} from "./dispatch.js";
 import { readConversationEnv } from "./env.js";
 import { log, logTenantGateDrop } from "./log.js";
 import { outcomeLearner } from "./outcome-learning-aws.js";
@@ -135,7 +140,7 @@ interface ConversationParts {
   db: ReturnType<typeof drizzle>;
   multiTenant: boolean;
   deps(runtime: RuntimeConfig, tenantId?: string): ConversationDeps;
-  resolveTenant(installationId: number, repo?: string): Promise<TenantGateDecision>;
+  resolveTenant: ResolveTenant;
 }
 
 let deps: Promise<ConversationParts> | undefined;
@@ -192,11 +197,12 @@ function conversationDeps(): Promise<ConversationParts> {
     return {
       db,
       multiTenant: env.multiTenant === true,
-      resolveTenant: (installationId: number, repo?: string) =>
+      resolveTenant: ((installationId, repo, rename) =>
         resolveTenantForInstallation(db, {
           githubInstallationId: installationId,
           ...(repo === undefined ? {} : { repo }),
-        }),
+          ...rename,
+        })) satisfies ResolveTenant,
       deps: (runtime: RuntimeConfig, tenantId: string = DEFAULT_TENANT_ID) => {
         const learningStore = drizzleLearningStore(db, undefined, tenantId);
         return {
@@ -255,7 +261,7 @@ function conversationDeps(): Promise<ConversationParts> {
 
 export interface MultiTenantConversationGate {
   multiTenant: true;
-  resolveTenant(installationId: number, repo?: string): Promise<TenantGateDecision>;
+  resolveTenant: ResolveTenant;
   depsForTenant(tenantId: string): ConversationDeps | Promise<ConversationDeps>;
   log(message: string, fields?: Record<string, unknown>): void;
 }
@@ -265,7 +271,7 @@ export interface MultiTenantConversationGate {
  * per tenant within one SQS batch (`NIC-1561`).
  */
 export function createMultiTenantConversationGate(options: {
-  resolveTenant(installationId: number, repo?: string): Promise<TenantGateDecision>;
+  resolveTenant: ResolveTenant;
   readOverrides(tenantId: string): Promise<Parameters<typeof runtimeWithStandIns>[1]>;
   runtimeFile: Record<string, unknown>;
   depsForTenant(runtime: RuntimeConfig, tenantId: string): ConversationDeps;
@@ -274,7 +280,7 @@ export function createMultiTenantConversationGate(options: {
   const cached = new Map<string, Promise<ConversationDeps>>();
   return {
     multiTenant: true,
-    resolveTenant: (installationId, repo) => options.resolveTenant(installationId, repo),
+    resolveTenant: (...job) => options.resolveTenant(...job),
     depsForTenant: (tenantId) => {
       let pending = cached.get(tenantId);
       if (pending === undefined) {
@@ -340,7 +346,11 @@ export async function conversationBatch(
     try {
       let deps: ConversationDeps;
       if (isMultiTenantConversationGate(depsOrGate)) {
-        const decision = await depsOrGate.resolveTenant(job.installationId, job.repo);
+        const decision = await depsOrGate.resolveTenant(
+          job.installationId,
+          job.repo,
+          renameFacts(job),
+        );
         if (!decision.allowed) {
           logTenantGateDrop((message, fields) => depsOrGate.log(message, fields), {
             component: "conversation",
@@ -353,7 +363,7 @@ export async function conversationBatch(
           });
           continue;
         }
-        job = { ...job, tenantId: decision.tenantId };
+        job = { ...job, tenantId: decision.tenantId, repo: decision.repo ?? job.repo };
         deps = await depsOrGate.depsForTenant(decision.tenantId);
       } else {
         deps = depsOrGate;
@@ -392,7 +402,7 @@ export async function handler(event: {
   if (parts.multiTenant) {
     return conversationBatch(
       createMultiTenantConversationGate({
-        resolveTenant: (installationId, repo) => parts.resolveTenant(installationId, repo),
+        resolveTenant: (...job) => parts.resolveTenant(...job),
         readOverrides: (tenantId) => readSettingOverrides(parts.db, tenantId),
         runtimeFile,
         depsForTenant: (runtime, tenantId) => parts.deps(runtime, tenantId),

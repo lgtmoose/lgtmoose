@@ -71,6 +71,8 @@ export interface ReviewJob {
   installationId: number;
   /** "owner/name", as GitHub spells it. */
   repo: string;
+  /** GitHub's ID of the repository, which a rename keeps. */
+  githubRepoId?: number;
   prNumber: number;
   /** The PR head at the time of the event, when the payload carries the PR. */
   headSha?: string;
@@ -185,6 +187,8 @@ export interface CommitStatusJob {
   tenantId?: string;
   /** "owner/name", as GitHub spells it. */
   repo: string;
+  /** GitHub's ID of the repository, which a rename keeps. */
+  githubRepoId?: number;
   sha: string;
   receivedAt: string;
 }
@@ -202,6 +206,8 @@ export interface CheckRerunJob {
   tenantId?: string;
   /** "owner/name", as GitHub spells it. */
   repo: string;
+  /** GitHub's ID of the repository, which a rename keeps. */
+  githubRepoId?: number;
   sha: string;
   /** Which check or suite was asked for: exactly one is set. */
   checkRunId?: number;
@@ -489,6 +495,7 @@ export function toReviewJob(
 
   const repository = record(body.repository);
   const repo = str(repository?.full_name);
+  const githubRepoId = positiveInt(repository?.id);
   const owner = str(record(repository?.owner)?.login);
   const installationId = positiveInt(record(body.installation)?.id);
   const prNumber = positiveInt(pr.number);
@@ -536,6 +543,7 @@ export function toReviewJob(
     deliveryId: options.deliveryId,
     installationId,
     repo,
+    ...(githubRepoId === undefined ? {} : { githubRepoId }),
     prNumber,
     ...(headSha === undefined ? {} : { headSha }),
     actor,
@@ -566,6 +574,7 @@ export function toCommitStatus(
 
   const repository = record(body.repository);
   const repo = str(repository?.full_name);
+  const githubRepoId = positiveInt(repository?.id);
   const owner = str(record(repository?.owner)?.login);
   const installationId = positiveInt(record(body.installation)?.id);
   const sha = str(body.sha)?.toLowerCase();
@@ -589,6 +598,7 @@ export function toCommitStatus(
     deliveryId: options.deliveryId,
     installationId,
     repo,
+    ...(githubRepoId === undefined ? {} : { githubRepoId }),
     sha,
     receivedAt: options.receivedAt.toISOString(),
   };
@@ -614,6 +624,7 @@ export function toCheckRerun(
   const check = record(body?.[event]);
   const repository = record(body?.repository);
   const repo = str(repository?.full_name);
+  const githubRepoId = positiveInt(repository?.id);
   const owner = str(record(repository?.owner)?.login);
   const installationId = positiveInt(record(body?.installation)?.id);
   const sha = str(check?.head_sha)?.toLowerCase();
@@ -641,6 +652,7 @@ export function toCheckRerun(
     deliveryId: options.deliveryId,
     installationId,
     repo,
+    ...(githubRepoId === undefined ? {} : { githubRepoId }),
     sha,
     ...(event === "check_run" ? { checkRunId: id } : { checkSuiteId: id }),
     actor,

@@ -5,13 +5,14 @@ import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { MIGRATIONS_FOLDER } from "./migrate.js";
-import { tenants } from "./schema.js";
+import { tenantRepositories, tenants } from "./schema.js";
 import {
   findTenantByInstallationId,
   isTenantActive,
   listActiveInstallationTenants,
   listTenantRepositories,
   resolveTenantForInstallation,
+  setTenantRepositoriesEnabled,
   syncInstallationRepositories,
   updateTenantLifecycleStatus,
   upsertTenantFromInstallation,
@@ -251,7 +252,7 @@ describe("tenant lifecycle and repository sync store (NIC-1548)", () => {
       }),
     ).toEqual({
       allowed: false,
-      reason: "repository_disabled",
+      reason: "repository_not_listed",
       tenantId: trialTenant.id,
       status: "trial",
     });
@@ -421,5 +422,114 @@ describe("tenant lifecycle and repository sync store (NIC-1548)", () => {
       { repo: "toggle-org/api", enabled: true },
       { repo: "toggle-org/web", enabled: true },
     ]);
+  });
+});
+
+describe("a renamed repository at the gate (NIC-2501)", () => {
+  const listed = new Date("2026-12-20T10:00:00Z");
+  const after = (minutes: number) => new Date(listed.getTime() + minutes * 60_000);
+  let installation = 7500;
+
+  async function install(...repositories: { id?: number; fullName: string }[]) {
+    installation += 1;
+    const githubInstallationId = installation;
+    const tenant = await upsertTenantFromInstallation(
+      db,
+      { githubInstallationId, login: "old", accountType: "Organization", repositories },
+      () => listed,
+    );
+    const gate = (repo: string, githubRepoId?: number, eventAt?: Date) =>
+      resolveTenantForInstallation(db, {
+        githubInstallationId,
+        repo,
+        ...(githubRepoId === undefined ? {} : { githubRepoId }),
+        ...(eventAt === undefined ? {} : { eventAt }),
+      });
+    const rows = async () =>
+      (await listTenantRepositories(db, tenant.id)).map(
+        (row) => `${row.repo} ${row.githubRepoId} ${row.enabled ? "on" : "off"}`,
+      );
+    const sync = (fullName: string, id: number) =>
+      syncInstallationRepositories(db, { githubInstallationId, added: [{ id, fullName }] }, () =>
+        after(1),
+      );
+    const turn = (repo: string, enabled: boolean) =>
+      setTenantRepositoriesEnabled(db, tenant.id, [{ repo, enabled }], listed);
+    const allowed = { allowed: true, tenantId: tenant.id, status: "trial" };
+    return { tenant, gate, rows, sync, turn, allowed };
+  }
+
+  it("follows an organization's rename and one repository's", async () => {
+    const t = await install({ id: 1, fullName: "old/a" }, { id: 2, fullName: "old/b" });
+    expect(await t.gate("New/A", 1, after(5))).toEqual(t.allowed);
+    expect(await t.rows()).toEqual(["new/a 1 on", "old/b 2 on"]);
+    expect(await t.gate("new/c", 2, after(6))).toEqual(t.allowed);
+    expect(await t.rows()).toEqual(["new/a 1 on", "new/c 2 on"]);
+  });
+
+  it("keeps a repository that was turned off, off", async () => {
+    const t = await install({ id: 1, fullName: "old/a" });
+    await t.turn("old/a", false);
+    // An installation event that lists the new name first doesn't turn it on.
+    await t.sync("old/z", 1);
+    expect(await t.rows()).toEqual(["old/a 1 off"]);
+    expect(await t.gate("old/z", 1, after(5))).toMatchObject({ reason: "repository_disabled" });
+    expect(await t.rows()).toEqual(["old/z 1 off"]);
+  });
+
+  it("makes one row, on only if both were, of two that an earlier version left", async () => {
+    const t = await install({ id: 1, fullName: "old/a" });
+    await t.turn("old/a", false);
+    await db.insert(tenantRepositories).values({
+      tenantId: t.tenant.id,
+      repo: "old/z",
+      githubRepoId: 1,
+      updatedAt: listed,
+    });
+    // Off as long as one of them is, moved or not.
+    expect(await t.gate("old/z", 1)).toMatchObject({ reason: "repository_disabled" });
+    expect(await t.gate("old/z", 1, after(5))).toMatchObject({ reason: "repository_disabled" });
+    expect(await t.rows()).toEqual(["old/z 1 off"]);
+  });
+
+  it("handles a late event with the old name under the new one, and moves nothing back", async () => {
+    const t = await install({ id: 1, fullName: "old/a" });
+    await t.gate("old/z", 1, after(5));
+    expect(await t.gate("old/a", 1, after(4))).toEqual({ ...t.allowed, repo: "old/z" });
+    // A redelivered status has no time of its own.
+    expect(await t.gate("old/a", 1)).toEqual({ ...t.allowed, repo: "old/z" });
+    await t.sync("old/a", 1);
+    expect(await t.rows()).toEqual(["old/z 1 on"]);
+    // Renamed back: an event since then does move it.
+    expect(await t.gate("old/a", 1, after(9))).toEqual(t.allowed);
+    expect(await t.rows()).toEqual(["old/a 1 on"]);
+  });
+
+  it("goes by the stored name until an event with a time moves it", async () => {
+    const t = await install({ id: 1, fullName: "old/a" });
+    expect(await t.gate("old/z", 1)).toEqual({ ...t.allowed, repo: "old/a" });
+    expect(await t.rows()).toEqual(["old/a 1 on"]);
+  });
+
+  it("takes no other repository's row", async () => {
+    const t = await install({ id: 1, fullName: "old/a" }, { id: 2, fullName: "old/b" });
+    await t.turn("old/b", false);
+    // `a` is named `b` now, and `b` has another name we haven't heard of.
+    expect(await t.gate("old/b", 1, after(5))).toEqual({ ...t.allowed, repo: "old/a" });
+    expect(await t.gate("old/c", 2, after(6))).toMatchObject({ reason: "repository_disabled" });
+    expect(await t.gate("old/b", 1, after(7))).toEqual(t.allowed);
+    expect(await t.rows()).toEqual(["old/b 1 on", "old/c 2 off"]);
+  });
+
+  it("matches the ID only in the installation's own tenant", async () => {
+    const a = await install({ id: 1, fullName: "old/a" });
+    const b = await install({ id: 9, fullName: "other/x" });
+    expect(await b.gate("other/a", 1, after(5))).toMatchObject({
+      allowed: false,
+      reason: "repository_not_listed",
+      tenantId: b.tenant.id,
+    });
+    expect(await a.rows()).toEqual(["old/a 1 on"]);
+    expect(await b.rows()).toEqual(["other/x 9 on"]);
   });
 });

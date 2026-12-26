@@ -12,7 +12,7 @@ import {
   type InstallationRepositoryRef,
   type ReviewJob,
 } from "@lgtmoose/core";
-import type { PriorityLane, TenantGateDecision } from "@lgtmoose/db";
+import type { GatedRepository, PriorityLane, TenantGateDecision } from "@lgtmoose/db";
 import { z } from "zod";
 import {
   asksFor,
@@ -120,6 +120,7 @@ function hex(text: string, length: number): string {
 export const reviewJobSchema = workflowJobSchema.extend({
   kind: z.enum(PULL_REQUEST_JOB_KINDS),
   deliveryId: z.string().min(1),
+  githubRepoId: z.number().int().positive().optional(),
   actor: z.string().min(1),
   commentId: z.number().int().positive().optional(),
   reviewId: z.number().int().positive().optional(),
@@ -143,6 +144,7 @@ const commitStatusSchema = z.object({
   installationId: z.number().int().positive(),
   tenantId: workflowJobSchema.shape.tenantId,
   repo: workflowJobSchema.shape.repo,
+  githubRepoId: z.number().int().positive().optional(),
   sha: z.string().regex(COMMIT_SHA),
   receivedAt: z.iso.datetime(),
 });
@@ -448,7 +450,7 @@ export interface DispatchDeps {
   /** Multi-tenant Cloud mode (`MULTI_TENANT=true`): gates by active tenant and scopes DB stores. */
   multiTenant?: boolean;
   /** Resolves and gates a GitHub App installation (+ optional repo) to an active tenant. */
-  resolveTenant?(installationId: number, repo?: string): Promise<TenantGateDecision>;
+  resolveTenant?: ResolveTenant;
   /** Returns a `DispatchStore` scoped to `tenantId`. */
   storeForTenant?(tenantId: string): DispatchStore;
   /** Returns a `ChecksWaitStore` scoped to `tenantId`. */
@@ -1776,6 +1778,23 @@ async function installationJob(
   };
 }
 
+/** The gate: `resolveTenantForInstallation` with a job's installation, repository and `renameFacts`. */
+export type ResolveTenant = (
+  installationId: number,
+  repo?: string,
+  rename?: Omit<GatedRepository, "repo">,
+) => Promise<TenantGateDecision>;
+
+/** What the gate follows a renamed repository by. A status or a re-run has no time of its own. */
+export function renameFacts(
+  job: DispatchJob | CommitStatusJob | CheckRerunJob,
+): Omit<GatedRepository, "repo"> {
+  return {
+    ...(job.githubRepoId === undefined ? {} : { githubRepoId: job.githubRepoId }),
+    ...("eventAt" in job ? { eventAt: new Date(job.eventAt) } : {}),
+  };
+}
+
 /** Handles one job. Throws when it should be retried (and, in the end, dead-lettered). */
 export async function dispatch(
   deps: DispatchDeps,
@@ -1786,7 +1805,7 @@ export async function dispatch(
     if (deps.resolveTenant === undefined) {
       throw new Error("Multi-tenant dispatch requires resolveTenant.");
     }
-    const decision = await deps.resolveTenant(job.installationId, job.repo);
+    const decision = await deps.resolveTenant(job.installationId, job.repo, renameFacts(job));
     if (!decision.allowed) {
       logTenantGateDrop((message, fields) => deps.log(message, fields), {
         component: "dispatcher",
@@ -1808,7 +1827,7 @@ export async function dispatch(
         ? {}
         : { checksWaits: deps.checksWaitsForTenant(tenantId) }),
     };
-    job = { ...job, tenantId };
+    job = { ...job, tenantId, repo: decision.repo ?? job.repo };
   }
   if (job.kind === "commit_status") return statusJob(deps, job);
   if (job.kind === "check_rerun") return conversation(deps, job);
