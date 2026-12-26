@@ -172,6 +172,8 @@ export const COMMERCIAL_POOL_EXHAUSTED = "Lgtmoose.CommercialPoolExhausted";
 const CREDENTIAL_UNAVAILABLE = "Lgtmoose.CredentialUnavailable";
 /** A sandbox attempt that failed after taking its lease, once the lease is given back. */
 const SANDBOX_FAILED = "Lgtmoose.SandboxFailed";
+/** With several tenants, `SANDBOX_FAILED` ends in the lease's `billingSource`: here, the tenant's own key. */
+const SANDBOX_FAILED_OWN_KEY = `${SANDBOX_FAILED}.byo`;
 
 /**
  * How long a batch waits for a free credential slot, at most: asked again every 20 s at first,
@@ -602,7 +604,7 @@ export class ReviewWorkflow extends Construct {
         const outcome = (extra: Record<string, unknown>) =>
           new LambdaInvoke(
             this,
-            `${extra.failed === true ? "RecordFailed" : "CheckOutcome"}${suffix}`,
+            `${extra.failed === true ? "RecordFailed" : "CheckOutcome"}${extra.isByo === true ? "OwnKey" : ""}${suffix}`,
             {
               lambdaFunction: presignFunction,
               payload: TaskInput.fromObject({
@@ -630,13 +632,24 @@ export class ReviewWorkflow extends Construct {
         // An attempt that failed outright (its retries spent, no credential slot, an unusable
         // credential) is recorded, then goes on to the next provider, or fails the batch after the
         // last. A record that can't be written doesn't hold the batch up.
-        const recordFailed = outcome({ failed: true });
-        recordFailed.addCatch(onward, { errors: [Errors.ALL], resultPath: JsonPath.DISCARD });
-        recordFailed.next(onward);
+        const recordFailure = (payer: Record<string, unknown>) => {
+          const step = outcome({ failed: true, ...payer });
+          step.addCatch(onward, { errors: [Errors.ALL], resultPath: JsonPath.DISCARD });
+          return step.next(onward);
+        };
+        const recordFailed = recordFailure({});
         // Paused BYO credentials must fail closed before Errors.ALL can advance to the paid Cloud pool.
         if (byoPaused !== undefined) {
           attempt.addCatch(byoPaused, {
             errors: [BYO_CREDENTIAL_PAUSED],
+            resultPath: "$.error",
+          });
+        }
+        // The lease is lost with the attempt, so its error says when the last try ran on the
+        // tenant's own key, which then paid for it (NIC-2467).
+        if (multiTenant && providerLeased) {
+          attempt.addCatch(recordFailure({ isByo: true, billingSource: "byo" }), {
+            errors: [SANDBOX_FAILED_OWN_KEY],
             resultPath: "$.error",
           });
         }
@@ -2020,7 +2033,14 @@ export class ReviewWorkflow extends Construct {
     const releaseAfterTask = release(`Release${suffix}`);
     releaseAfterTask.addCatch(done, { errors: [Errors.ALL], resultPath: JsonPath.DISCARD });
     const attemptFailed = new Fail(this, `AttemptFailed${suffix}`, {
-      error: SANDBOX_FAILED,
+      ...(multiTenant
+        ? {
+            errorPath: JsonPath.format(
+              `${SANDBOX_FAILED}.{}`,
+              JsonPath.stringAt("$.lease.billingSource"),
+            ),
+          }
+        : { error: SANDBOX_FAILED }),
       cause: "The sandbox attempt failed; its credential lease was given back.",
     });
     const releaseAfterFailure = release(`ReleaseAfterFailure${suffix}`);

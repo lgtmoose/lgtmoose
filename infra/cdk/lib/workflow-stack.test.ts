@@ -1562,7 +1562,15 @@ describe("learnings embeddings", () => {
         ErrorEquals: ["Lgtmoose.ByoCredentialPaused"],
         Next: "ByoCredentialPaused",
       });
-      expect(attempt.Catch?.[1]?.ErrorEquals).toEqual(["States.ALL"]);
+      // An attempt that failed for good on the tenant's own key is recorded as one (NIC-2467): its
+      // error ends in the lease's billing source.
+      expect(attempt.Catch?.slice(1)).toMatchObject([
+        {
+          ErrorEquals: ["Lgtmoose.SandboxFailed.byo"],
+          Next: `RecordFailedOwnKey${branchSuffix}`,
+        },
+        { ErrorEquals: ["States.ALL"], Next: `RecordFailed${branchSuffix}` },
+      ]);
 
       const branchStates = attempt.Branches?.[0]?.States ?? {};
       expect(branchStates[`Lease${branchSuffix}`]).toBeDefined();
@@ -1580,6 +1588,15 @@ describe("learnings embeddings", () => {
       const recordFailed = batchStates[`RecordFailed${branchSuffix}`]!;
       expect(recordFailed.Parameters).toBeDefined();
       expect(JSON.stringify(recordFailed.Parameters)).not.toContain("$.lease");
+      const recordOwn = batchStates[`RecordFailedOwnKey${branchSuffix}`]!;
+      expect(recordOwn).toEqual({
+        ...recordFailed,
+        Parameters: { ...recordFailed.Parameters, isByo: true, billingSource: "byo" },
+      });
+      expect(branchStates[`AttemptFailed${branchSuffix}`]).toMatchObject({
+        Type: "Fail",
+        ErrorPath: "States.Format('Lgtmoose.SandboxFailed.{}', $.lease.billingSource)",
+      });
     }
 
     // Multi-tenant BrokerFunction receives commercial-pool S3 + provider secret reads, and Cloud

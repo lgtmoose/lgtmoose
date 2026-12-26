@@ -18,6 +18,7 @@ import {
   capsFor,
   crossed,
   liftsPrCaps,
+  NEVER_STARTED,
   planSpend as planSpendWith,
   quietlyCapped,
   readBudgets,
@@ -827,6 +828,8 @@ describe("settleStaleSpend", () => {
     const objects = new Map<string, string>([
       // Batch 0: reviewed on the author's token. Batch 1: failed there (a timeout), nothing after.
       // Batch 2: fell back from it to Bedrock, which reviewed it. Batch 3: no attempts recorded.
+      // Batch 4: never started (NIC-2469).
+      [keys.batchNeverStarted(4), NEVER_STARTED],
       [
         keys.batchAttempt(0, 0),
         JSON.stringify({
@@ -877,9 +880,9 @@ describe("settleStaleSpend", () => {
           unsettled: async () => [
             {
               runId: RUN,
-              costUsd: 4,
-              batches: 4,
-              dispatched: [0, 1, 2, 3].map((index) => ({ index, tier: "standard" as const })),
+              costUsd: 5,
+              batches: 5,
+              dispatched: [0, 1, 2, 3, 4].map((index) => ({ index, tier: "standard" as const })),
             },
           ],
           settle,
@@ -891,8 +894,9 @@ describe("settleStaleSpend", () => {
       log,
       6 * 3600 * 1000,
     );
-    // Only batches 2 and 3, at $1 each.
-    expect(settle).toHaveBeenCalledWith(RUN, 2, undefined, 0);
+    // Only batches 2 and 3, at $1 each. With no manifest, both count in the review average; the one
+    // that never started counts neither there nor as the author's.
+    expect(settle).toHaveBeenCalledWith(RUN, 2, { costUsd: 2, batches: 2 }, 0);
     expect(log).toHaveBeenCalledWith(
       "spend settled without a post",
       expect.objectContaining({ paidByAuthor: 2 }),

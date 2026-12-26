@@ -13,8 +13,11 @@ import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { awsControlDeps } from "./aws.js";
 import { commercialPoolLeaseKey, commercialPoolSpendKey } from "./commercial-pool.js";
+import { BYO_CREDENTIAL_PAUSED } from "./credentials.js";
 import type * as Database from "./database.js";
+import { fail } from "./fail.js";
 import { settleSpend } from "./post.js";
+import { checkOutcome } from "./presign.js";
 import type * as ReconcileAws from "./reconcile-aws.js";
 import { RUNTIME_READS, readRuntimeFile } from "./runtime-settings.js";
 import type * as S3Store from "./s3-store.js";
@@ -29,6 +32,8 @@ import { alertCaps, capReason, capsFor, reserveSpend, spendAlerts } from "./spen
 const databasePool = vi.hoisted(() => vi.fn());
 /** The artifact bucket's objects, by key. */
 const outputs = vi.hoisted(() => new Map<string, string>());
+/** While the reconciler runs, whose role reads only batches' outputs and attempt records. */
+const asReconciler = vi.hoisted(() => ({ on: false }));
 vi.mock("./database.js", async (actual) => ({
   ...(await actual<typeof Database>()),
   databasePool,
@@ -36,7 +41,13 @@ vi.mock("./database.js", async (actual) => ({
 vi.mock("./s3-store.js", async (actual) => ({
   ...(await actual<typeof S3Store>()),
   s3ArtifactStore: () => ({
-    getText: async (key: string) => outputs.get(key),
+    getText: async (key: string) => {
+      if (asReconciler.on && !/\/batches\/\d+\/(output\.json|attempts\/)/.test(key)) {
+        throw new Error("AccessDenied");
+      }
+      return outputs.get(key);
+    },
+    putText: async (key: string, body: string) => void outputs.set(key, body),
     getTagged: async (key: string) => {
       const text = outputs.get(key);
       return text === undefined ? undefined : { text, etag: "e", modifiedAt: Date.now() };
@@ -163,7 +174,8 @@ async function reconcile() {
     return true;
   });
   const { handler } = await import("./reconcile-lambda.js");
-  const counts = await handler();
+  asReconciler.on = true;
+  const counts = await handler().finally(() => (asReconciler.on = false));
   stdout.mockRestore();
   const logged = lines.map((line) => JSON.parse(line) as Record<string, unknown>);
   return { counts, lines, logged };
@@ -594,6 +606,118 @@ describe("a tenant's own key (NIC-2447), with $60 of the file's $100 spent by an
     },
     60_000,
   );
+
+  /** The reconciler settles the run, a day after it was reserved. */
+  const settledLater = async () => {
+    await asOwner("update spend_ledger set created_at = '2026-11-14' where tenant_id = $1");
+    const { counts, lines, logged } = await reconcile();
+    expect(counts.errors, lines.join("")).toBe(0);
+    return { ...(await totals()), logged };
+  };
+  /** The workflow presigned a task for the batch: its sandbox may have run. */
+  const started = (index: number) => outputs.set(runKeys(RUN).batchUrls(index), "{}");
+  /** The control task's fail step, once the workflow stopped with `error`. */
+  const stopped = async (error: string, bootstrap = false) => {
+    const deps = await acmeDeps();
+    await fail(
+      {
+        ...deps,
+        runs: { ...deps.runs, failRun: async () => (bootstrap ? undefined : RUN) },
+        bootstrap: {
+          store: { failByExecution: async () => (bootstrap ? RUN : undefined) },
+        } as never,
+      },
+      "arn:exec",
+      error,
+    );
+  };
+  const paused = () => stopped(BYO_CREDENTIAL_PAUSED);
+
+  it.each([
+    // Reserved at $30, $15 a batch: [the tenant's month, the part on its own key].
+    ["before any batch started", paused, 0, 0],
+    ["twice, the fail step retried", async () => (await paused(), await paused()), 0, 0],
+    [
+      "after a batch reviewed",
+      async () => (started(0), ran(0, own), outputs.delete(runKeys(RUN).batchOutput(1)), paused()),
+      15,
+      15,
+    ],
+    ["beside a batch that was cut off", async () => (started(0), paused()), 15, 0],
+    ["on every batch's second try", async () => (started(0), started(1), paused()), 30, 0],
+    ["and nothing recorded it", async () => undefined, 30, 0],
+    ["and the workflow failed for something else", () => stopped("States.TaskFailed"), 30, 0],
+    [
+      "and the record can't be written",
+      async () => {
+        vi.spyOn(outputs, "set").mockImplementationOnce(() => {
+          throw new Error("S3 is down");
+        });
+        await paused();
+      },
+      30,
+      0,
+    ],
+    [
+      "and one record is damaged",
+      async () => (await paused(), outputs.set(runKeys(RUN).batchNeverStarted(1), "{}")),
+      15,
+      0,
+    ],
+  ])(
+    "counts nothing for batches that never started when its key is paused, %s (NIC-2469)",
+    async (_when, setUp, monthUsd, ownKeyUsd) => {
+      await reserveRun();
+      outputs.set(runKeys(RUN).prepared, JSON.stringify({ version: 1, ...manifest }));
+      await setUp();
+      const { logged, ...settled } = await settledLater();
+      expect(settled).toEqual({ monthUsd, ownKeyUsd, others: monthUsd - ownKeyUsd });
+      expect(logged).toContainEqual(
+        expect.objectContaining({ BudgetUsed: 60 + monthUsd - ownKeyUsd }),
+      );
+    },
+    60_000,
+  );
+
+  it("counts nothing for a bootstrap's batches that never started (NIC-2469)", async () => {
+    await reserveRun();
+    const batches = [{ index: 0 }, { index: 1 }];
+    outputs.set(runKeys(RUN).prepared, JSON.stringify({ kind: "bootstrap", batches }));
+    await stopped(BYO_CREDENTIAL_PAUSED, true);
+    expect(await settledLater()).toMatchObject({ monthUsd: 0, ownKeyUsd: 0, others: 0 });
+  }, 60_000);
+
+  it("counts an attempt that failed outright on its own key as its own (NIC-2467)", async () => {
+    const failed = (index: number, payer: object) =>
+      checkOutcome(
+        {
+          getText: async (key) => outputs.get(key),
+          putText: async (key, body) => void outputs.set(key, body),
+          log: () => undefined,
+        },
+        {
+          action: "outcome",
+          runId: RUN,
+          index,
+          providerId: "claude",
+          position: 1,
+          last: true,
+          failed: true,
+          ...payer,
+        },
+      );
+    await failed(0, own);
+    await failed(1, {});
+    await reserveRun();
+    await settleSpend(await acmeDeps(), RUN, manifest as never, target.repo);
+    // Post counts each at the default tokens, 60,000 in and 6,000 out.
+    expect(await totals()).toEqual({ monthUsd: 0.54, ownKeyUsd: 0.27, others: 0.27 });
+
+    await clearAcme();
+    await reserveRun();
+    outputs.set(runKeys(RUN).prepared, JSON.stringify(manifest));
+    expect(await settledLater()).toMatchObject({ monthUsd: 30, ownKeyUsd: 15, others: 15 });
+  }, 60_000);
 
   it("uses up the tenant's own cap, and none of the deployment's", async () => {
     ran(0, own);

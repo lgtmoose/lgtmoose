@@ -38,7 +38,7 @@ import {
 } from "./bootstrap.js";
 import type { Bootstrap, BootstrapStore } from "./bootstrap-store.js";
 import type { ControlDeps } from "./ports.js";
-import type { SpendSnapshot, SpendStore } from "./spend.js";
+import { settleStaleSpend, type SpendSnapshot, type SpendStore } from "./spend.js";
 import type { Permission } from "./thread-policy.js";
 
 const ID = "11111111-2222-4333-8444-555555555555";
@@ -271,7 +271,7 @@ function memoryBootstrapStore(row: Bootstrap) {
     fail: async (_, error) => {
       current = { ...current, status: "failed", error };
     },
-    failByExecution: async () => false,
+    failByExecution: async () => undefined,
     failStale: async () => 0,
     addItem: async (bootstrapId, learningId, sources) => {
       items.push({ bootstrapId, learningId, sources: [...sources] });
@@ -633,6 +633,65 @@ describe("a bootstrap's prepare and post steps", () => {
       );
       await postBootstrap(t.deps, ID);
       expect(settle).toHaveBeenCalledWith(ID, 3, undefined, ownKeyUsd);
+    },
+  );
+
+  it.each([
+    ["a replaced answer, on the organization's own key", "shallow", { inputTokens: 2_000_000 }],
+    ["no output", "attempt failed", undefined],
+  ])(
+    "settles at the same cost by post and by the reconciler: %s (NIC-2467)",
+    async (_, reason, replaced) => {
+      const t = setup();
+      await prepareBootstrap(
+        t.deps,
+        { bootstrapId: ID, installationId: 1, repo: "acme/shop" },
+        settings,
+      );
+      const settle = vi.fn<SpendStore["settle"]>(async () => undefined);
+      const shared = { harness: "claude-code", auth: "api-key", credentials: "shared" } as const;
+      const unsettled = [
+        { runId: ID, costUsd: 0.45, batches: 1, dispatched: [{ index: 0, tier: "fast" }] },
+      ];
+      const spend = {
+        store: { settle, unsettled: async () => unsettled } as Partial<SpendStore> as SpendStore,
+        budgets: budgetsSchema.parse({}),
+        providers: {
+          claude: { ...shared, models: { fast: "sonnet" } },
+          other: { ...shared, models: { fast: "opus" } },
+        },
+      };
+      t.deps.spend = spend;
+      const keys = runKeys(ID);
+      const at = "2026-11-15T12:00:00.000Z";
+      const attempt = (position: number, credential: object, rest: object) =>
+        t.deps.store.putText(
+          keys.batchAttempt(0, position),
+          JSON.stringify({
+            position,
+            credential: { kind: "provider", providerId: "claude", ...credential },
+            at,
+            ...rest,
+          }),
+        );
+      if (replaced === undefined) {
+        await attempt(1, {}, { outcome: "failed", reason });
+      } else {
+        await attempt(1, { isByo: true }, { outcome: "fell_back", reason, usage: replaced });
+        await attempt(2, {}, { outcome: "reviewed", reason: "reviewed" });
+        const usage = { inputTokens: 1_000_000 };
+        await t.deps.store.putText(
+          keys.batchOutput(0),
+          JSON.stringify({ version: 1, index: 0, candidates: [], transcriptKeys: [], usage }),
+        );
+      }
+      await postBootstrap(t.deps, ID);
+      await settleStaleSpend(spend, t.deps.store, new Date(at), () => undefined, 0);
+      const [byPost, byReconciler] = settle.mock.calls;
+      // At Sonnet's price: $6 replaced and $3. Or what was reserved, at the dearest model's.
+      const cost = replaced === undefined ? 0.45 : 9;
+      expect(byPost).toEqual([ID, expect.closeTo(cost), undefined, replaced === undefined ? 0 : 6]);
+      expect(byReconciler).toEqual(byPost);
     },
   );
 
