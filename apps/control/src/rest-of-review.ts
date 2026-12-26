@@ -7,7 +7,7 @@ import type {
   ReviewedBlob,
 } from "@lgtmoose/pipeline";
 import { sameDiff } from "./base-change.js";
-import { configSha256, rulesChanged } from "./full-before-approval.js";
+import { configSha256, isLargePr, rulesChanged } from "./full-before-approval.js";
 import type { ControlDeps, NewestReview, RunRecord } from "./ports.js";
 
 /**
@@ -30,6 +30,8 @@ export interface Unfinished {
   /** `RestOf.root`. */
   root: string;
   files: ReviewedBlob[];
+  /** Only a large PR's: a small one needs no full review, and is picked up as before. */
+  largeOnly: boolean;
 }
 
 /** Why the run reads everything, for the log and the summary. */
@@ -40,12 +42,13 @@ export interface StartOver {
 /**
  * The first or full review a run that finishes `review` stands on. A chain that starts from any
  * other kind has none: that one counted reviews of earlier commits, by the rules of their time.
- * Nor does one that starts from a review a spend cap kept from trying the whole pull request.
+ * One a spend cap stopped has it too (NIC-2581): it planned every file, and a file whose batch
+ * didn't run isn't among those it read.
  */
 export function rootOf(review: NewestReview): string | undefined {
   if (review.restOf !== undefined) return review.restOf;
   const whole = review.kind === "first" || review.kind === "full";
-  return whole && !review.capped ? review.runId : undefined;
+  return whole ? review.runId : undefined;
 }
 
 /**
@@ -54,11 +57,14 @@ export function rootOf(review: NewestReview): string | undefined {
  * No finding of an earlier commit may be waiting on whether this one fixed it, since a run that
  * reads only what's left doesn't check those again. One of this commit isn't: nothing changed
  * since it was raised.
+ *
+ * `pickup`: for a plain `review`, only one that a spend cap stopped (NIC-2581).
  */
 export async function unfinishedReview(
   deps: Pick<ControlDeps, "runs" | "findings" | "shadow" | "log">,
   run: Pick<RunRecord, "runId" | "pullRequestId">,
   pr: Pick<PullRequest, "headSha" | "baseRef">,
+  pickup: boolean,
 ): Promise<Unfinished | StartOver> {
   try {
     const review = await deps.runs.newestReview?.(run.pullRequestId, run.runId);
@@ -69,16 +75,15 @@ export async function unfinishedReview(
     if (review.reviewsCode !== true || review.complete !== false) {
       return { because: "the last review of this commit wasn't recorded as incomplete" };
     }
+    if (pickup && !review.capped) {
+      return { because: "no spend cap stopped the last review of this commit" };
+    }
     if (review.shadow !== (deps.shadow === true)) {
       return { because: "shadow mode was turned on or off since" };
     }
     const root = rootOf(review);
     if (root === undefined) {
-      return {
-        because: review.capped
-          ? "a spend cap stopped the last review of this commit"
-          : "the last review of this commit wasn't a first or full review",
-      };
+      return { because: "the last review of this commit wasn't a first or full review" };
     }
     const waiting = (await deps.findings.trackedFindings(run.pullRequestId)).some(
       (finding) =>
@@ -91,7 +96,12 @@ export async function unfinishedReview(
     if (review.baseRef !== pr.baseRef) return { because: "the base branch is another one" };
     const files = (await deps.runs.filesOf?.(review.runId)) ?? [];
     if (files.length === 0) return { because: "the last review of this commit read no file" };
-    return { review, root, files: files.map((file) => ({ ...file, reviewedAt: review.headSha })) };
+    return {
+      review,
+      root,
+      files: files.map((file) => ({ ...file, reviewedAt: review.headSha })),
+      largeOnly: pickup || (review.capped && review.restOf === undefined),
+    };
   } catch (error) {
     return unread(deps, run, error);
   }
@@ -106,10 +116,13 @@ export async function restDiffers(
   deps: Pick<ControlDeps, "log">,
   repo: Repo,
   run: Pick<RunRecord, "runId">,
-  { review }: Unfinished,
+  { review, largeOnly }: Unfinished,
   planned: PreparedReview,
 ): Promise<StartOver | undefined> {
   const { pr, config } = planned;
+  if (largeOnly && !isLargePr(pr.changedLines, config.review.full_before_approval_lines)) {
+    return { because: "a spend cap stopped the last review of this commit" };
+  }
   if (review.mergeBase !== planned.mergeBase) {
     return { because: "the pull request's changes differ with its base" };
   }

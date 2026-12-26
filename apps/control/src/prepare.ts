@@ -2353,17 +2353,19 @@ async function prepareRun(
   // reconciler queues (NIC-1659). Duplicates of what earlier reviews posted are still dropped. A
   // conversation-only run reviews nothing, so it picks up no earlier run's batches.
   // Nor is it one that finishes an incomplete review (NIC-2568): that one's record alone counts.
-  const finishes =
-    job.restOnly === true &&
-    job.requested === "full_review" &&
-    job.fullForApproval !== true &&
-    !conversationOnly &&
-    !claimsOnly;
-  const unfinished = finishes ? (startOver ?? (await unfinishedReview(deps, run, pr))) : undefined;
+  // A plain `review` finishes one a spend cap stopped (NIC-2581), and else picks it up as before.
+  const reviews = job.fullForApproval !== true && !conversationOnly && !claimsOnly;
+  const restOnly = reviews && job.restOnly === true && job.requested === "full_review";
+  const pickup = reviews && job.requested === "review";
+  const unfinished =
+    restOnly || pickup ? (startOver ?? (await unfinishedReview(deps, run, pr, pickup))) : undefined;
   const rest = unfinished === undefined || "because" in unfinished ? undefined : unfinished;
   if (unfinished !== undefined && "because" in unfinished) {
     startOver = unfinished;
-    deps.log("the whole PR is reviewed again", { runId: run.runId, reason: unfinished.because });
+    deps.log(pickup ? "no capped review to finish" : "the whole PR is reviewed again", {
+      runId: run.runId,
+      reason: unfinished.because,
+    });
   }
   const full =
     rest === undefined && (job.requested === "full_review" || job.fullForApproval === true);
@@ -2379,7 +2381,7 @@ async function prepareRun(
   let earlierReads = reviewed;
   if (job.requested === "full_review" || (deps.shadow !== true && run.reviewLive !== true)) {
     earlierReads = [];
-  } else if (full) {
+  } else if (full || rest !== undefined) {
     earlierReads = await deps.runs.reviewedFiles(run.pullRequestId);
   }
   const work = await deps.workDir();
@@ -3199,7 +3201,7 @@ async function prepareRun(
     }
 
     const said =
-      finishes && startOver !== undefined
+      restOnly && startOver !== undefined
         ? [
             ...(notices ?? []),
             `The whole pull request was reviewed again, not only the files the last review of this commit missed: ${startOver.because}.`,

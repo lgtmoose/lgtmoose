@@ -2807,6 +2807,10 @@ async function postRun(
           ? undefined
           : await fullReviewOfDiff(deps, github.reader, target, run.pullRequestId, prepared.pr),
     });
+    // Then the reconciler queues none for this head, and the summary doesn't promise one (NIC-2581).
+    const tried =
+      needsFull &&
+      (await deps.runs.fullReviewTried?.(run.pullRequestId, prepared.pr.headSha)) === true;
     // The last full review counts while the PR's change is the same (NIC-2116, prepare compared)
     // and no finding stopped counting since: read after `records`; `finish` adds what this run closes.
     const earlierFull = needsFull ? manifest.fullReviewOf : undefined;
@@ -2832,6 +2836,7 @@ async function postRun(
       return finishReview(repo, reviewed, outcomes, latest.headSha, {
         ...(isDraft ? { draft: true } : {}),
         ...(waitsForFull ? { fullReviewRequired: true } : {}),
+        ...(tried ? { fullReviewTried: true } : {}),
         ...(tickets === undefined ? {} : { tickets }),
         ...(checks === undefined ? {} : { checks }),
         ...(verifyBlocking === 0 ? {} : { verifyBlocking }),

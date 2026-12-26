@@ -87,6 +87,7 @@ import { z } from "zod";
 import { drizzleLearningStore, proposeLearning } from "@lgtmoose/learnings";
 import { drizzleReplyStore } from "./replies-aws.js";
 import { linkFindingComments, unlinkedFindings } from "./relink-aws.js";
+import { fullReviewsTried } from "./full-review-tried.js";
 import { carriedSchema, underName } from "./job.js";
 import { BOOTSTRAP_DEFAULTS } from "./bootstrap.js";
 import { githubBootstrap } from "./bootstrap-github.js";
@@ -557,6 +558,18 @@ export function drizzleRunStore(
           ...(row.configSha256 === null ? {} : { configSha256: row.configSha256 }),
           ...(row.restOfRunId === null ? {} : { restOf: row.restOfRunId }),
         };
+      });
+    },
+    async fullReviewTried(pullRequestId, headSha) {
+      return withTenant(db, tenantId, async (tx) => {
+        const [pull] = await tx
+          .select({ repo: pullRequests.repo, number: pullRequests.number })
+          .from(pullRequests)
+          .where(and(eq(pullRequests.tenantId, tenantId), eq(pullRequests.id, pullRequestId)));
+        if (pull === undefined) return false;
+        const { repo, number } = pull;
+        const at = [{ pullRequestId, number, headSha }];
+        return (await fullReviewsTried(tx, tenantId, repo, at)).size > 0;
       });
     },
     async filesOf(runId) {
