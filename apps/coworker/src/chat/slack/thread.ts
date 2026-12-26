@@ -46,11 +46,11 @@ interface SlackMessage {
  * including the asker's message, as the model's messages.
  *
  * - What the coworker itself posted after the asker's message goes just before it (NIC-2258): the
- *   turn may have waited for a colleague's, whose answer that is. It stops at the next question someone else asked it. Not for a `retry`. Everything other
- *   people wrote after the asker is left out.
- * - A message of the coworker's that is still being written is left out, wherever it is (NIC-2539):
- *   a turn that a new question interrupts may not have stopped yet, and half an answer would read as
- *   a whole one.
+ *   turn may have waited for a colleague's, whose answer that is. It stops at the next question someone else asked it. Not for a `retry`. A reply still being written is
+ *   left out, and so is everything other people wrote after the asker.
+ * - A line after a message of the coworker's before the question that is still being written says so
+ *   (NIC-2539): a turn that a new question interrupts may not have stopped yet, and half an answer
+ *   would read as a whole one.
  * - The coworker's own messages are the assistant's; everyone else's are the user's, each line
  *   starting with who wrote it (`<@U123>:`), so the model can tell people apart. A line inside a
  *   message that starts the same way is marked (`markMentions`, NIC-2538). Other apps'
@@ -141,7 +141,6 @@ export function createSlackThreadReader(
       const spoken = [...upTo.slice(0, -1), ...meanwhile, last].flatMap((message) => {
         if (start !== undefined && message === root) return [];
         const side = message === last ? ("user" as const) : sideOf(message, options.botUserId);
-        if (side === "assistant" && isBeingWritten(message)) return [];
         return side === undefined ? [] : [{ message, side }];
       });
       const kept = spoken.slice(-Math.max(options.maxMessages, 1));
@@ -176,6 +175,9 @@ export function createSlackThreadReader(
         } else {
           turns.push({ role: side, content: line });
         }
+        if (side === "assistant" && isBeingWritten(message)) {
+          turns.push({ role: "user", content: UNFINISHED });
+        }
       }
       if (turns.at(-1)?.role !== "user") {
         throw new Error("The thread doesn't end with the asker's message");
@@ -184,6 +186,9 @@ export function createSlackThreadReader(
     },
   };
 }
+
+const UNFINISHED =
+  "[Your message above isn't finished: it holds only what you had written so far.]";
 
 const PERSON_SUBTYPES: ReadonlySet<unknown> = new Set([
   "thread_broadcast",
@@ -213,7 +218,7 @@ function postedSince(
   for (const message of messages) {
     if (typeof message.ts !== "string" || compareTs(message.ts, String(asked.ts)) <= 0) continue;
     if (message.user === botUserId) {
-      posted.push(message);
+      if (!isBeingWritten(message)) posted.push(message);
     } else if (
       message.user !== asked.user &&
       typeof message.text === "string" &&

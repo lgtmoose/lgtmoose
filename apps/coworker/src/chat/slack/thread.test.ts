@@ -270,7 +270,7 @@ describe("createSlackThreadReader", () => {
     },
   );
 
-  it("leaves out its own message that is still being written before the question too (NIC-2539)", async () => {
+  it("says that its own message before the question is still being written (NIC-2539)", async () => {
     const stop = [
       { type: "actions", elements: [{ action_id: STOP_ACTION_ID, value: "100.0001" }] },
     ];
@@ -284,7 +284,13 @@ describe("createSlackThreadReader", () => {
       },
     ]);
     expect(await thread.read(job)).toEqual([
-      { role: "user", content: "<@U1>: Which customers?\n\n<@U1>: Only the paid ones" },
+      { role: "user", content: "<@U1>: Which customers?" },
+      { role: "assistant", content: "Two: Acme and" },
+      {
+        role: "user",
+        content:
+          "[Your message above isn't finished: it holds only what you had written so far.]\n\n<@U1>: Only the paid ones",
+      },
     ]);
   });
 
