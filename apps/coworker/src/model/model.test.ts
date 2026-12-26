@@ -272,24 +272,41 @@ describe("createModel when the provider can't be reached (NIC-2601)", () => {
     const { signal } = new AbortController();
     return model.send(request, { signal, onText: () => {} }).catch((error: unknown) => error);
   };
-  const failed = (code: string) =>
-    new TypeError("fetch failed", { cause: Object.assign(new Error(code), { code }) });
+  const cause = (code: string, syscall?: string) =>
+    Object.assign(new Error(code), { code, syscall });
+  const failed = (code: string, syscall?: string) =>
+    new TypeError("fetch failed", { cause: cause(code, syscall) });
   const now = { "retry-after-ms": "1" };
 
-  it.each(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "UND_ERR_CONNECT_TIMEOUT"])(
+  it.each([
+    ["ECONNREFUSED", "connect"],
+    ["ETIMEDOUT", "connect"],
+    ["ENOTFOUND", "getaddrinfo"],
+    ["UND_ERR_CONNECT_TIMEOUT", undefined],
+  ])(
     "says so when every attempt failed with %s",
-    async (code) => {
-      const error = await sendAll([failed(code), failed(code), failed(code)]);
-      expect(error).toBeInstanceOf(ModelUnreachedError);
+    async (code, syscall) => {
+      const error = failed(code, syscall);
+      expect(await sendAll([error, error, error])).toBeInstanceOf(ModelUnreachedError);
     },
     10_000,
   );
 
+  it("says so when no address of the host could be connected to, and only then", async () => {
+    const all = (...errors: Error[]) =>
+      new TypeError("fetch failed", { cause: new AggregateError(errors) });
+    const refused = cause("ETIMEDOUT", "connect");
+    const none = all(refused, cause("EAFNOSUPPORT", "connect"));
+    expect(await sendAll([none, none, none])).toBeInstanceOf(ModelUnreachedError);
+    const one = all(refused, cause("ECONNRESET", "read"));
+    expect(await sendAll([one, one, one])).not.toBeInstanceOf(ModelUnreachedError);
+  }, 20_000);
+
   it("says so after an attempt the provider refused, but not after one it may have run", async () => {
     const refused = new Response("{}", { status: 503, headers: now });
-    const lost = failed("ECONNREFUSED");
+    const lost = failed("ECONNREFUSED", "connect");
     expect(await sendAll([refused, lost, lost])).toBeInstanceOf(ModelUnreachedError);
-    const cut = await sendAll([failed("ECONNRESET"), lost, lost]);
+    const cut = await sendAll([failed("EHOSTUNREACH", "read"), lost, lost]);
     expect(cut).toBeInstanceOf(Error);
     expect(cut).not.toBeInstanceOf(ModelUnreachedError);
     const last = await sendAll([lost, lost, failed("UND_ERR_SOCKET")]);

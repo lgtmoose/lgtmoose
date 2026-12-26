@@ -147,21 +147,21 @@ function isBusy(error: unknown): boolean {
   );
 }
 
-/** Node's and undici's codes for a connection that never opened. */
-const NO_CONNECTION = new Set([
-  "EAI_AGAIN",
-  "ECONNREFUSED",
-  "EHOSTUNREACH",
-  "ENETUNREACH",
-  "ENOTFOUND",
-  "UND_ERR_CONNECT_TIMEOUT",
-]);
-
-/** Whether an attempt failed before its connection opened, so nothing was sent. Reads the causes. */
+/**
+ * Whether an attempt failed before its connection opened, so nothing was sent: the name lookup or
+ * the connect itself failed, at every address when the host has several. A code alone doesn't say
+ * so: an open connection can fail with `EHOSTUNREACH` too. Reads the causes.
+ */
 function neverConnected(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
-  const { code } = error as { code?: unknown };
-  return (typeof code === "string" && NO_CONNECTION.has(code)) || neverConnected(error.cause);
+  if (error instanceof AggregateError) return error.errors.every(neverConnected);
+  const { code, syscall } = error as { code?: unknown; syscall?: unknown };
+  return (
+    syscall === "connect" ||
+    syscall === "getaddrinfo" ||
+    code === "UND_ERR_CONNECT_TIMEOUT" ||
+    neverConnected(error.cause)
+  );
 }
 
 /** An error's class name, HTTP status and error type when it has them; never its message. */
