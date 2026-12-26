@@ -28,6 +28,7 @@ import {
   PERSON_USAGE_TEXT,
   RESUMED_TEXT,
   ROUTINES_UNAVAILABLE_TEXT,
+  EARLIER_DISCONNECT_TEXT,
   NO_SOURCES_TEXT,
   withoutToolsText,
   connectLinkText,
@@ -820,7 +821,9 @@ describe("/coworker connect and disconnect (NIC-1871)", () => {
   it("gives someone the coworker wouldn't answer its reply, and no link", async () => {
     const say = sayer(connections(new Set(), []));
     expect(await say("U-ben", "connect notion")).toBe("not on the list");
-    expect(await say("U-ben", "disconnect notion")).toBe("not on the list");
+    expect(await say("U-ben", "disconnect notion")).toBe(
+      `not on the list ${EARLIER_DISCONNECT_TEXT}`,
+    );
   });
 
   it("deletes the person's grant, and says when there was none", async () => {
@@ -829,7 +832,7 @@ describe("/coworker connect and disconnect (NIC-1871)", () => {
     expect(await say("U-ana", "disconnect linear")).toBe(disconnectedText("linear", true, false));
     expect(await say("U-ana", "disconnect linear")).toBe(disconnectedText("linear", false, false));
     expect(disconnectedText("linear", false, false)).toBe(
-      "You weren't connected to linear, so nothing changed.",
+      "You aren't connected to linear, so there was nothing to disconnect. If Slack said that an earlier disconnect failed, it may have worked: to be sure, remove my access in your account's settings at the source.",
     );
     expect(calls).toEqual(["disconnect U-ana linear", "disconnect U-ana linear"]);
   });
@@ -849,9 +852,8 @@ describe("/coworker connect and disconnect (NIC-1871)", () => {
     const say = sayer(connections(new Set(), calls));
     for (const verb of ["connect", "disconnect"] as const) {
       for (const rest of ["", " github", " notion now", " notion linear"]) {
-        expect(await say("U-ana", `${verb}${rest}`)).toBe(
-          sourceUsageText(verb, ["notion", "linear"]),
-        );
+        const reply = await say("U-ana", `${verb}${rest}`);
+        expect(reply.startsWith(sourceUsageText(verb, ["notion", "linear"]))).toBe(true);
       }
     }
     expect(sourceUsageText("connect", ["notion", "linear"])).toBe(
@@ -867,10 +869,13 @@ describe("/coworker connect and disconnect (NIC-1871)", () => {
     const none = sayer(undefined, stored);
     expect(await some("U-ana", "disconnect GitHub")).toBe(disconnectedText("github", true, false));
     expect(await some("U-ana", "disconnect github")).toBe(
-      sourceUsageText("disconnect", ["notion", "linear"]),
+      `${sourceUsageText("disconnect", ["notion", "linear"])} ${EARLIER_DISCONNECT_TEXT}`,
     );
     expect(await none("U-ana", "connect jira")).toBe(NO_SOURCES_TEXT);
     expect(await none("U-ana", "disconnect jira")).toBe(disconnectedText("jira", true, false));
+    expect(await none("U-ana", "disconnect jira")).toBe(
+      `${NO_SOURCES_TEXT} ${EARLIER_DISCONNECT_TEXT}`,
+    );
     expect([...stored]).toEqual(["U-ben github"]);
     expect(calls).toEqual([]);
   });

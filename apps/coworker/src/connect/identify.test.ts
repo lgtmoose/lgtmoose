@@ -95,6 +95,28 @@ describe("connectingPerson", () => {
     });
   });
 
+  it("reads the bot and the person at the same time (NIC-2464)", async () => {
+    const known = users([bot, user("U-ANA")]);
+    const asked: string[] = [];
+    let answer: () => void = () => undefined;
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const slow: SlackUsers = {
+      ...known,
+      get: async (id) => {
+        asked.push(id);
+        await answered;
+        return known.get(id);
+      },
+    };
+    const found = connectingPerson(slow, personByEmail, "U-BOT", "U-ANA");
+    await Promise.resolve();
+    expect(asked).toEqual(["U-BOT", "U-ANA"]);
+    answer();
+    expect(await found).toMatchObject({ ok: true });
+  });
+
   it("throws when it can't read the coworker's own workspace", async () => {
     await expect(
       connectingPerson(users([user("U-ANA")]), personByEmail, "U-BOT", "U-ANA"),
