@@ -72,6 +72,34 @@ describe("categoryReader (NIC-2563)", () => {
     }
   });
 
+  it("lets a repository's category hide a trusted rule's id only when that rule isn't protected", () => {
+    const packs = [
+      pack("repo", {
+        "a-rule": "idempotency",
+        "b-rule": "missing_check",
+        "c-rule": "wrong_logic",
+        d: "wiring",
+      }),
+      pack("builtin", {
+        idempotency: "money",
+        "missing-check": "authz",
+        "wrong-logic": "correctness",
+        "stale-reference": "wiring",
+        wiring: "money",
+      }),
+    ];
+    for (const read of [categoryReader(packs), categoryReader(packs.toReversed())]) {
+      expect(read("idempotency")).toBe("money");
+      expect(read("missing_check")).toBe("authz");
+      expect(read("wrong_logic")).toBe("wrong_logic");
+      // The repository's own rules in such a category are read as the protected one too.
+      expect(read("a_rule")).toBe("money");
+      expect(read("b_rule")).toBe("authz");
+      // Not when a trusted pack has the category itself.
+      expect(read("d")).toBe("wiring");
+    }
+  });
+
   it("takes the protected category of an id in several, else the first", () => {
     const first = pack("builtin", { "a-rule": "correctness", "b-rule": "tests", c: "authz" });
     const second = pack("private", { "a-rule": "secrets", "b-rule": "wiring", c: "money" });

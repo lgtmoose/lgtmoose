@@ -30,6 +30,8 @@ const ALWAYS_REAL: readonly string[] = [
  *
  * - a real category stays as it is, even when a rule has the same id;
  * - a trusted pack's rule wins over a repository's own, which can't move or unprotect it;
+ * - a repository's category spelled like a trusted rule's id is read as that rule's category when
+ *   it's protected (`selectRulePacks` leaves such a rule out already);
  * - an id in several categories is read as a protected one, else as the first pack's.
  *
  * Rule ids are compared as `readCategoryId` reads them, as the schema did the finding's.
@@ -39,19 +41,21 @@ export function categoryReader(packs: readonly RulePack[]): CategoryReader {
   const own = packs.filter((pack) => pack.source === "repo");
   const real = new Set(ALWAYS_REAL);
   const byRule = new Map<string, string>();
-  const add = (from: readonly RulePack[], taken: ReadonlySet<string>) => {
-    for (const { id, category } of from.flatMap((pack) => pack.rules)) {
+  const add = (from: readonly RulePack[], trustedRules: ReadonlyMap<string, string>) => {
+    for (const { id, category: named } of from.flatMap((pack) => pack.rules)) {
+      const hidden = real.has(named) ? undefined : trustedRules.get(named);
+      const category = hidden !== undefined && isProtectedCategory(hidden) ? hidden : named;
       real.add(category);
       const rule = readCategoryId(id);
-      if (taken.has(rule)) continue;
+      if (trustedRules.has(rule)) continue;
       const known = byRule.get(rule);
       if (known === undefined || (!isProtectedCategory(known) && isProtectedCategory(category))) {
         byRule.set(rule, category);
       }
     }
   };
-  add(trusted, new Set());
-  add(own, new Set(byRule.keys()));
+  add(trusted, new Map());
+  add(own, new Map(byRule));
   return (written) => (real.has(written) ? written : (byRule.get(written) ?? written));
 }
 
