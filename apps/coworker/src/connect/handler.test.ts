@@ -608,7 +608,13 @@ describe("handleConnect", () => {
   });
 
   it("says the sign-in wasn't saved when the grant can't be stored, and revokes it (NIC-2569)", async () => {
+    let revoked = false;
     const { deps: connect } = deps({
+      revoke: vi.fn(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        revoked = true;
+        return true;
+      }),
       grants: {
         put: vi.fn(async () => {
           throw new Error("violates foreign key constraint");
@@ -623,6 +629,8 @@ describe("handleConnect", () => {
     expect(response.status).toBe(500);
     expect(response.body).not.toContain("foreign key");
     expect(connect.revoke).toHaveBeenCalledExactlyOnceWith("acme", GRANT, client("client-1"));
+    // Lambda may stop the process once the page is returned (NIC-2591).
+    expect(revoked).toBe(true);
     expect(connect.endIfDeactivated).not.toHaveBeenCalled();
   });
 
