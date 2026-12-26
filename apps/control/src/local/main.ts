@@ -58,12 +58,14 @@ import { drizzleLearningSyncStore, githubLearningsSync } from "../learnings-sync
 import { log } from "../log.js";
 import { metricsLine, reconcile } from "../reconcile.js";
 import { drizzleReconcileStore, githubReconcile } from "../reconcile-aws.js";
+import { withoutInvalid } from "../reconcile-lambda.js";
 import {
   RUNTIME_READS,
   batchProviders,
   chainWith,
   composeRuntimeSource,
   runtimeWithOverrides,
+  runtimeWithValidOverrides,
   sectionsOf,
   ticketsWith,
 } from "../runtime-settings.js";
@@ -409,66 +411,95 @@ async function main(): Promise<void> {
     },
   });
   const reconcileOnce = async () => {
-    const values = await runtime(RUNTIME_READS.reconcile);
+    // A section with an invalid override is skipped, as on AWS, and the run fails once the rest is
+    // done (NIC-2487). Logged by name, never the value.
+    const { runtime: values, invalid } = runtimeWithValidOverrides(
+      sectionsOf(source, RUNTIME_READS.reconcile),
+      await readSettingOverrides(db),
+    );
+    if (invalid.length > 0) {
+      log("reconcile: runtime settings invalid, what needs them is skipped", {
+        tenantId: DEFAULT_TENANT_ID,
+        sections: invalid,
+      });
+    }
     const { outcomes } = controlFor(values);
-    const counts = await reconcile(reconcileDeps(values));
-    counts.learningsRetired = await retireUnusedLearnings(drizzleLearningStore(db));
-    const feedback = await collectFeedback({
-      store: drizzleFeedbackStore(db),
-      github: githubFeedback(app, { timeoutMs: GITHUB_TIMEOUT_MS }),
-      putReport: (key, body) => store.putText(key, body),
-      log,
-      maxComments: values.feedback.maxCommentsPerRun,
-      threshold: values.feedback.acceptanceThreshold,
-      minSamples: values.feedback.minSamples,
-      // A comment newly 👎'd may complete a repeated rejection (NIC-1081).
-      onRejected: (comment) =>
-        outcomes?.rejected(comment.installationId, comment.repo, [
-          { findingId: comment.findingId },
-        ]) ?? Promise.resolve(),
-    });
-    counts.feedbackCommentsRead = feedback.feedbackCommentsRead;
-    counts.categoriesFlagged = feedback.categoriesFlagged;
-    counts.errors += feedback.errors;
-    // Findings declined from the CLI or the dashboard (NIC-1140): outcome learning.
-    if (outcomes !== undefined) {
-      await learnFromAnswers({
-        store: drizzleAnswerLearningStore(db),
-        rejected: (installationId, repo, rejected) =>
-          outcomes.rejectedResults?.(installationId, repo, rejected) ??
-          outcomes.rejected(installationId, repo, rejected),
-        log,
-      }).catch((error: unknown) => {
+    const { budgets, tenantBounds, multiTenant } = budgetsOf(values);
+    const deps = withoutInvalid(
+      {
+        ...reconcileDeps(values),
+        learnings: drizzleLearningStore(db),
+        feedback: {
+          store: drizzleFeedbackStore(db),
+          github: githubFeedback(app, { timeoutMs: GITHUB_TIMEOUT_MS }),
+          putReport: (key, body) => store.putText(key, body),
+          log,
+          maxComments: values.feedback.maxCommentsPerRun,
+          threshold: values.feedback.acceptanceThreshold,
+          minSamples: values.feedback.minSamples,
+          // A comment newly 👎'd may complete a repeated rejection (NIC-1081).
+          onRejected: (comment) =>
+            outcomes?.rejected(comment.installationId, comment.repo, [
+              { findingId: comment.findingId },
+            ]) ?? Promise.resolve(),
+        },
+        // Findings declined from the CLI or the dashboard (NIC-1140): outcome learning.
+        ...(outcomes === undefined
+          ? {}
+          : {
+              answers: {
+                store: drizzleAnswerLearningStore(db),
+                rejected: (installationId, repo, rejected) =>
+                  outcomes.rejectedResults?.(installationId, repo, rejected) ??
+                  outcomes.rejected(installationId, repo, rejected),
+                log,
+              },
+            }),
+        // Spend caps (NIC-1079): settle runs post never reached, from their batches' outputs.
+        spend: {
+          store: postgresSpend(db),
+          budgets,
+          providers: values.providers,
+          multiTenant,
+          tenantBudgets: () => getTenantBudgetConfig(db, DEFAULT_TENANT_ID, tenantBounds),
+          firstShared: firstSharedFor(config),
+          manifests: true,
+        },
+        runOutputs: store,
+      },
+      invalid,
+    );
+    const counts = await reconcile(deps);
+    counts.learningsRetired = await retireUnusedLearnings(deps.learnings);
+    if (deps.feedback !== undefined) {
+      const feedback = await collectFeedback(deps.feedback);
+      counts.feedbackCommentsRead = feedback.feedbackCommentsRead;
+      counts.categoriesFlagged = feedback.categoriesFlagged;
+      counts.errors += feedback.errors;
+    }
+    if (deps.answers !== undefined) {
+      await learnFromAnswers(deps.answers).catch((error: unknown) => {
         counts.errors += 1;
         log("reconcile: answers not learned from", {
           error: error instanceof Error ? error.message : String(error),
         });
       });
     }
-    // Spend caps (NIC-1079): settle runs post never reached, from their batches' outputs.
     try {
-      const { budgets, tenantBounds } = budgetsOf(values);
-      await settleStaleSpend(
-        {
-          store: postgresSpend(db),
-          budgets,
-          providers: values.providers,
-          tenantBudgets: () => getTenantBudgetConfig(db, DEFAULT_TENANT_ID, tenantBounds),
-          firstShared: firstSharedFor(config),
-          manifests: true,
-        },
-        store,
-        new Date(),
-        log,
-        STALE_RESERVATION_MS,
-      );
+      if (deps.spend !== undefined) {
+        await settleStaleSpend(deps.spend, store, new Date(), log, STALE_RESERVATION_MS);
+      }
     } catch (error) {
       counts.errors += 1;
       log("reconcile: stale spend not settled", {
         error: error instanceof Error ? error.message : String(error),
       });
     }
+    if (invalid.length > 0) counts.errors += 1;
     process.stdout.write(`${metricsLine(counts, new Date())}\n`);
+    if (invalid.length > 0) {
+      throw new Error(`The runtime settings are invalid: ${invalid.join(", ")}`);
+    }
   };
   // The learnings sync PR (NIC-838), run daily as on AWS.
   const learningsSync = async () => {

@@ -38,7 +38,7 @@ Resolving a thread isn't a way round the gate. A blocking finding, or one in a p
 
 ### An invalid setting in the reconciler
 
-A [stored setting](commands.md#runtime-settings-lgtmoose-settings) can become invalid, as when a release tightens its schema. On AWS the reconciler then never uses the deploy config's value in its place: it skips what needs the setting's section, and does the rest.
+A [stored setting](commands.md#runtime-settings-lgtmoose-settings) can become invalid, as when a release tightens its schema. The reconciler, on AWS and under docker compose, then never uses the deploy config's value in its place: it skips what needs the setting's section, and does the rest.
 
 | Invalid section                                                      | Skipped                                                                                                                                                                                                                           |
 | -------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -49,7 +49,7 @@ A [stored setting](commands.md#runtime-settings-lgtmoose-settings) can become in
 | `reconcileLookbackHours`                                             | What's queued only within the lookback window, such as missed pushes, and runs for replies waiting on a reviewed head.                                                                                                            |
 | `feedback`                                                           | Reading reactions and writing the feedback report.                                                                                                                                                                                |
 
-It logs `runtime settings invalid` with the tenant and the sections, never a value, and counts an error in `ReconcileErrors`. With one tenant the invocation then fails, and Lambda's retry of it fails too without doing the work again, unless it starts in a new environment. Then the pass runs again, as the next scheduled one would. With several tenants the others' passes are unaffected and the invocation succeeds.
+It logs `runtime settings invalid` with the tenant and the sections, never a value, and counts an error in `ReconcileErrors`. On AWS with one tenant the invocation then fails, and Lambda's retry of it fails too without doing the work again, unless it starts in a new environment. Then the pass runs again, as the next scheduled one would. With several tenants the others' passes are unaffected and the invocation succeeds. Under docker compose the runner logs `reconcile failed` with the sections, and the pass runs again at the next interval, not sooner.
 
 ### How carried findings close
 

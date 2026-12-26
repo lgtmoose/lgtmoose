@@ -1,0 +1,315 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PGlite, types } from "@electric-sql/pglite";
+import { vector } from "@electric-sql/pglite-pgvector";
+import { egressAllowlist, parseDeployConfig, SECRET_NAMES } from "@lgtmoose/config";
+import { DEFAULT_TENANT_ID, jobQueue, localSchedules, settings } from "@lgtmoose/db";
+import type * as Migrate from "@lgtmoose/db/migrate";
+import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
+import { drizzle } from "drizzle-orm/pglite";
+import { migrate } from "drizzle-orm/pglite/migrator";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type * as Feedback from "../feedback.js";
+import type * as FindingAnswers from "../finding-answers.js";
+import type * as Reconcile from "../reconcile.js";
+import type * as ReconcileAws from "../reconcile-aws.js";
+import type * as Spend from "../spend.js";
+import type * as Sandbox from "./sandbox.js";
+import type * as Services from "./services.js";
+
+/**
+ * The compose runner's scheduled reconcile with an invalid stored override (NIC-2487). `main.ts`
+ * itself starts, over an in-process Postgres; its timers never fire, and the test runs the task it
+ * scheduled. GitHub, Docker and the PRs' records are stand-ins, and so are the steps after the
+ * walk over the PRs: only whether each ran is asked.
+ */
+
+const fakes = vi.hoisted(() => ({
+  pool: {} as Record<string, unknown>,
+  tasks: new Map<string, () => Promise<unknown>>(),
+  reconcile: vi.fn(),
+  syncLabel: vi.fn(async () => ({ ok: true })),
+  collectFeedback: vi.fn(),
+  learnFromAnswers: vi.fn(),
+  settleStaleSpend: vi.fn(),
+}));
+const { reconcile, syncLabel, collectFeedback, learnFromAnswers, settleStaleSpend } = fakes;
+vi.mock("pg", () => ({
+  default: {
+    Client: class {
+      connect = async () => undefined;
+      query = async () => ({ rows: [] });
+      end = async () => undefined;
+    },
+    Pool: class {
+      constructor() {
+        return fakes.pool;
+      }
+    },
+  },
+}));
+vi.mock("@lgtmoose/db/migrate", async (actual) => ({
+  ...(await actual<typeof Migrate>()),
+  runMigrations: async () => undefined,
+}));
+vi.mock("./docker.js", () => ({
+  Docker: class {
+    networkExists = async () => true;
+  },
+  socketTransport: () => undefined,
+}));
+vi.mock("./sandbox.js", async (actual) => ({
+  ...(await actual<typeof Sandbox>()),
+  removeStrandedSandboxes: async () => undefined,
+}));
+vi.mock("./runner.js", () => ({
+  JOBS_QUEUE: "jobs",
+  DEAD_QUEUE: "dead",
+  // The first tick never ends, so the runner's loop stays there.
+  createRunner: () => ({ recover: async () => undefined, tick: () => new Promise(() => {}) }),
+}));
+vi.mock("./services.js", async (actual) => ({
+  ...(await actual<typeof Services>()),
+  every: (name: string, _intervalMs: number, task: () => Promise<unknown>) => {
+    fakes.tasks.set(name, task);
+    return async () => undefined;
+  },
+}));
+vi.mock("../reconcile.js", async (actual) => {
+  const real = await actual<typeof Reconcile>();
+  fakes.reconcile.mockImplementation(real.reconcile);
+  return { ...real, reconcile: fakes.reconcile };
+});
+vi.mock("../feedback.js", async (actual) => ({
+  ...(await actual<typeof Feedback>()),
+  collectFeedback: fakes.collectFeedback,
+}));
+vi.mock("../finding-answers.js", async (actual) => ({
+  ...(await actual<typeof FindingAnswers>()),
+  learnFromAnswers: fakes.learnFromAnswers,
+}));
+vi.mock("../spend.js", async (actual) => ({
+  ...(await actual<typeof Spend>()),
+  settleStaleSpend: fakes.settleStaleSpend,
+}));
+vi.mock("../reconcile-aws.js", async (actual) => ({
+  ...(await actual<typeof ReconcileAws>()),
+  githubReconcile: () => ({
+    installations: async () => [{ id: 1, account: "acme" }],
+    forInstallation: async () => github,
+  }),
+  drizzleReconcileStore: () => ({
+    // #2's reviewed head lost its label, #3 has a comment no webhook brought.
+    pullRequests: async () =>
+      new Map(
+        [2, 3].map((number) => [
+          number,
+          {
+            id: `pr-${number}`,
+            headSha: sha(number),
+            lastReviewedSha: sha(number),
+            statusLabel: number === 2 ? "LGTM" : undefined,
+            commentsThrough: number === 3 ? 5 : undefined,
+            reviewLive: true,
+          },
+        ]),
+      ),
+    postedRunAt: async () => undefined,
+    restore: async () => true,
+  }),
+}));
+
+const sha = (number: number) => String(number).repeat(40);
+/** #1 was never recorded: its webhook was missed. */
+const github = {
+  repositories: async () => ["acme/web"],
+  openPulls: async () =>
+    [1, 2, 3].map((number) => ({
+      number,
+      headSha: sha(number),
+      baseSha: "c".repeat(40),
+      baseRef: "main",
+      author: "dev",
+      authorIsBot: false,
+      draft: false,
+      labels: [],
+      updatedAt: new Date().toISOString(),
+    })),
+  pullOpen: async () => true,
+  statusLabels: async () => ["LGTM"],
+  newestHumanComment: async (_repo: string, number: number) =>
+    number === 3 ? { id: 6, author: "dev", kind: "issue_comment" as const } : undefined,
+  syncLabel: fakes.syncLabel,
+} as unknown as Reconcile.InstallationGitHub;
+
+const client = new PGlite({ extensions: { vector } });
+const db = drizzle(client);
+const connection = {
+  async query(config: string | { text: string; rowMode?: "array" }, values?: unknown[]) {
+    const { text, rowMode } = typeof config === "string" ? { text: config } : config;
+    const raw = (value: string) => value;
+    const result = await client.query(text, values, {
+      ...(rowMode === undefined ? {} : { rowMode }),
+      parsers: { [types.TIMESTAMPTZ]: raw, [types.TIMESTAMP]: raw, [types.DATE]: raw },
+    });
+    return { ...result, rowCount: result.affectedRows ?? result.rows.length };
+  },
+  release: () => undefined,
+};
+let dir: string;
+
+beforeAll(async () => {
+  await migrate(db, { migrationsFolder: MIGRATIONS_FOLDER });
+  Object.assign(fakes.pool, connection, { on: () => undefined, connect: async () => connection });
+  dir = await mkdtemp(join(tmpdir(), "lgtmoose-main-"));
+  const config = {
+    region: "us-east-1",
+    allowedOrgs: ["acme"],
+    providers: [{ id: "claude", harness: "claude-code", auth: "api-key" }],
+    learnings: { embeddings: { provider: "none" } },
+    shadow: false,
+  };
+  await writeFile(join(dir, "config.json"), JSON.stringify(config));
+  await writeFile(
+    join(dir, SECRET_NAMES.githubApp.replaceAll("/", "__")),
+    JSON.stringify({ appId: 1, privateKey: "k" }),
+  );
+  vi.stubEnv("DATABASE_URL", "postgres://unused");
+  vi.stubEnv("LGTMOOSE_CONFIG", join(dir, "config.json"));
+  vi.stubEnv("LGTMOOSE_SECRETS_DIR", dir);
+  vi.stubEnv("LGTMOOSE_SANDBOX_IMAGE", "sandbox");
+  vi.stubEnv("LGTMOOSE_EGRESS_HOSTS", egressAllowlist(parseDeployConfig(config)).join(","));
+  const started = new Promise<void>((resolve, reject) => {
+    const set = fakes.tasks.set.bind(fakes.tasks);
+    fakes.tasks.set = (name, task) => {
+      set(name, task);
+      if (name === "reconcile") resolve();
+      return fakes.tasks;
+    };
+    vi.spyOn(process.stderr, "write").mockImplementation((line) => {
+      reject(new Error(String(line)));
+      return true;
+    });
+  });
+  await import("./main.js");
+  await started;
+  vi.restoreAllMocks();
+}, 60_000);
+afterAll(async () => {
+  vi.unstubAllEnvs();
+  await client.close();
+  await rm(dir, { recursive: true, force: true });
+});
+
+beforeEach(async () => {
+  for (const fake of [reconcile, syncLabel, collectFeedback, learnFromAnswers, settleStaleSpend]) {
+    fake.mockClear();
+  }
+  collectFeedback.mockResolvedValue({ feedbackCommentsRead: 0, categoriesFlagged: 0, errors: 0 });
+  learnFromAnswers.mockResolvedValue(0);
+  settleStaleSpend.mockResolvedValue(0);
+  for (const table of [settings, jobQueue, localSchedules]) await db.delete(table);
+});
+
+/** Stores an override as an earlier release may have: no schema is asked. */
+const store = (key: string, value: unknown) =>
+  db.insert(settings).values({ tenantId: DEFAULT_TENANT_ID, key, value, updatedBy: "olga" });
+
+/** What one firing of the reconcile timer did, returned or thrown, and logged. */
+async function fire() {
+  const lines: string[] = [];
+  const stdout = vi.spyOn(process.stdout, "write").mockImplementation((line) => {
+    lines.push(String(line));
+    return true;
+  });
+  const error = await fakes.tasks
+    .get("reconcile")?.()
+    .then(
+      () => undefined,
+      (thrown: Error) => thrown.message,
+    );
+  stdout.mockRestore();
+  const logged = lines.map((line) => JSON.parse(line) as Record<string, unknown>);
+  return { error, logged, text: lines.join("") };
+}
+
+/** Which parts of the pass ran. */
+async function ran() {
+  const queued = (await db.select().from(jobQueue)).map(
+    ({ body }) => (JSON.parse(body) as { prNumber: number }).prNumber,
+  );
+  return {
+    missedPush: queued.includes(1),
+    comment: queued.includes(3),
+    bootstraps: reconcile.mock.calls[0]?.[0].bootstraps !== undefined,
+    label: syncLabel.mock.calls.length > 0,
+    feedback: collectFeedback.mock.calls.length > 0,
+    learnsFromReactions: collectFeedback.mock.calls[0]?.[0].onRejected !== undefined,
+    answers: learnFromAnswers.mock.calls.length > 0,
+    spend: settleStaleSpend.mock.calls.length > 0,
+  };
+}
+const ALL = {
+  missedPush: true,
+  comment: true,
+  bootstraps: true,
+  label: true,
+  feedback: true,
+  learnsFromReactions: true,
+  answers: true,
+  spend: true,
+};
+const NO_JOBS = { missedPush: false, comment: false, bootstraps: false };
+const SECRET = "not-a-valid-value";
+
+describe("the compose reconciler with an invalid stored override", () => {
+  it("changes nothing when every override is valid", async () => {
+    await store("budgets.monthlyUsd", 50);
+    await store("feedback.minSamples", 7);
+    const { error, logged } = await fire();
+    expect(error).toBeUndefined();
+    expect(await ran()).toEqual(ALL);
+    expect(settleStaleSpend.mock.calls[0]?.[0]).toMatchObject({
+      budgets: { monthlyUsd: 50 },
+      manifests: true,
+    });
+    expect(collectFeedback.mock.calls[0]?.[0].minSamples).toBe(7);
+    expect(logged.at(-1)).toMatchObject({ ReconcileErrors: 0, MissedHeads: 1 });
+  });
+
+  it.each([
+    ["budgets.monthlyUsd", { ...NO_JOBS, spend: false }],
+    ["providers.claude.models.standard", { ...NO_JOBS, spend: false }],
+    ["shadow", { ...NO_JOBS, label: false }],
+    ["learnings.repeatThreshold", { ...NO_JOBS, answers: false, learnsFromReactions: false }],
+    ["reconcileLookbackHours", { missedPush: false }],
+    ["feedback.minSamples", { feedback: false, learnsFromReactions: false }],
+  ])("%s: skips what needs it, does the rest, then fails", async (key, skipped) => {
+    await store(key, { [SECRET]: SECRET });
+    const { error, logged, text } = await fire();
+    const section = key.split(".")[0];
+    expect(error).toBe(`The runtime settings are invalid: ${section}`);
+    expect(await ran()).toEqual({ ...ALL, ...skipped });
+    expect(logged).toContainEqual(
+      expect.objectContaining({ tenantId: DEFAULT_TENANT_ID, sections: [section] }),
+    );
+    expect(logged.at(-1)).toMatchObject({ ReconcileErrors: 1 });
+    expect(text).not.toContain(SECRET);
+  });
+
+  it("keeps a valid section's override next to an invalid one", async () => {
+    await store("budgets.monthlyUsd", 50);
+    await store("feedback.minSamples", SECRET);
+    await fire();
+    expect(settleStaleSpend.mock.calls[0]?.[0].budgets.monthlyUsd).toBe(50);
+  });
+
+  it("doesn't run again until the next interval once it failed", async () => {
+    await store("feedback.minSamples", SECRET);
+    expect((await fire()).error).toBeDefined();
+    // Another runner's timer, moments later.
+    expect(await fire()).toEqual({ error: undefined, logged: [], text: "" });
+    expect(settleStaleSpend).toHaveBeenCalledTimes(1);
+  });
+});
