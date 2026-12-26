@@ -16,7 +16,15 @@ import {
   getTenantBudgetConfig,
   resolveTenantBudgets,
 } from "./tenants.js";
-import { batchUsageRows, replaceBatchUsage, runUsageRollup, tenantUsageRollups } from "./usage.js";
+import {
+  batchUsageRows,
+  insertProviderUsage,
+  replaceBatchUsage,
+  runUsageRollup,
+  tenantUsageRollups,
+  type BatchCredentialAttempt,
+  type ProviderUsageRow,
+} from "./usage.js";
 
 describe("percentile and computePlanMarginStats (NIC-1552)", () => {
   it("computes linear-interpolated p50 and p95 percentiles cleanly", () => {
@@ -290,5 +298,156 @@ describe("tenant usage rollups, budget configs, and margin report under RLS", ()
     // Self-hosted default tenant has zero rows (strict tenant isolation).
     const defaultRollup = await tenantUsageRollups(db, AT_DAY_2, DEFAULT_TENANT_ID);
     expect(defaultRollup.month).toMatchObject({ costUsd: 0, reviewUnits: 0, batches: 0 });
+  });
+
+  describe("who paid (NIC-2466)", () => {
+    const AT = new Date("2026-12-12T10:00:00Z");
+    const OWN = { isByo: true, billingSource: "byo" } as const;
+    const POOL = { isByo: false, billingSource: "pool" } as const;
+    let installation = 7000;
+
+    /** One attempt as the workflow records it: which key, how it ended and what it cost. */
+    const attempt = (
+      key: { isByo?: boolean; billingSource?: "byo" | "pool" },
+      outcome: BatchCredentialAttempt["outcome"],
+      costUsd?: number,
+      reason: string = outcome === "reviewed" ? "reviewed" : "attempt failed",
+    ): Omit<BatchCredentialAttempt, "position"> => ({
+      credential: { kind: "provider", providerId: "claude", ...key },
+      outcome,
+      reason,
+      ...(costUsd === undefined ? {} : { usage: { costUsd } }),
+      reviewUnits: outcome === "reviewed" ? 1 : 0,
+      at: AT.toISOString(),
+    });
+
+    /** The report for a new organization with one run, each of `batches` a list of attempts. */
+    async function reportFor(
+      batches: Omit<BatchCredentialAttempt, "position">[][],
+      options: { runCostUsd?: string; rows?: (runId: string) => ProviderUsageRow[] } = {},
+    ) {
+      installation += 1;
+      const [tenant] = await db
+        .insert(tenants)
+        .values({
+          githubInstallationId: installation,
+          login: `org-${installation}`,
+          accountType: "Organization",
+          plan: "pro",
+          status: "active",
+        })
+        .returning();
+      const tenantId = tenant?.id ?? "";
+      const [pr] = await db
+        .insert(pullRequests)
+        .values({
+          tenantId,
+          installationId: installation,
+          repo: "acme/web",
+          number: 1,
+          author: "alice",
+          headSha: "a".repeat(40),
+          baseSha: "0".repeat(40),
+        })
+        .returning();
+      const [run] = await db
+        .insert(reviewRuns)
+        .values({
+          tenantId,
+          pullRequestId: pr?.id ?? "",
+          headSha: "a".repeat(40),
+          kind: "first",
+          status: "succeeded",
+          reviewsCode: true,
+          createdAt: AT,
+          ...(options.runCostUsd === undefined ? {} : { costUsd: options.runCostUsd }),
+        })
+        .returning();
+      const runId = run?.id ?? "";
+      const recorded = batches.map((attempts, index) => ({
+        index,
+        role: "reviewer",
+        attempts: attempts.map((entry, position) => ({ ...entry, position: position + 1 })),
+      }));
+      await replaceBatchUsage(db, runId, batchUsageRows(runId, recorded, tenantId), tenantId);
+      await insertProviderUsage(db, options.rows?.(runId) ?? [], tenantId);
+      const report = await costPerReviewMarginReport(db, {
+        since: new Date("2026-12-01T00:00:00Z"),
+        until: new Date("2027-01-01T00:00:00Z"),
+        tenantIds: [tenantId],
+      });
+      return report.plans[0];
+    }
+
+    it("leaves out what ran on the organization's own key, and nothing else", async () => {
+      const report = await reportFor([
+        [attempt(OWN, "reviewed", 5)],
+        [attempt(POOL, "reviewed", 0.02)],
+      ]);
+      expect(report).toMatchObject({
+        sampleCount: 1,
+        tenantCount: 1,
+        totalCostUsd: 0.02,
+        avgCostUsd: 0.02,
+        p50CostUsd: 0.02,
+        p95CostUsd: 0.02,
+        totalReviewUnits: 2,
+        planMonthlyPriceUsd: 29,
+        impliedRevenuePerReviewUsd: 0.29,
+        meetsMarginTarget: true,
+      });
+    });
+
+    it("counts a review all on the own key as a review at $0, not at the run's cost", async () => {
+      expect(
+        await reportFor([[attempt(OWN, "reviewed", 5)]], { runCostUsd: "5.0000" }),
+      ).toMatchObject({ sampleCount: 1, totalCostUsd: 0, totalReviewUnits: 1 });
+    });
+
+    // The deployment's part of each batch, as the spend ledger splits it (NIC-2447).
+    it.each<[string, Omit<BatchCredentialAttempt, "position">[], number]>([
+      ["the deployment's key or a pool key", [attempt(POOL, "reviewed", 3)], 3],
+      ["a record that doesn't say who paid", [attempt({}, "reviewed", 3)], 3],
+      [
+        "the own key, then a shared provider",
+        [attempt(OWN, "fell_back", 2, "shallow"), attempt(POOL, "reviewed", 3)],
+        3,
+      ],
+      [
+        "a shared provider, then the own key",
+        [attempt(POOL, "fell_back", 2, "shallow"), attempt(OWN, "reviewed", 3)],
+        2,
+      ],
+      [
+        "two own keys, the second limited",
+        [attempt(OWN, "fell_back", 2, "shallow"), attempt(OWN, "failed", undefined, "rate_limit")],
+        0,
+      ],
+      [
+        "the own key fell back, and what ran next wasn't recorded",
+        [attempt(OWN, "fell_back", 2, "shallow")],
+        2,
+      ],
+      [
+        "the own key fell back, and the next provider failed outright",
+        [attempt(OWN, "fell_back", 2, "shallow"), attempt({}, "failed")],
+        2,
+      ],
+    ])("%s", async (_name, attempts, deploymentUsd) => {
+      // A second batch reviewed on the own key: one batch's records never decide another's.
+      const report = await reportFor([attempts, [attempt(OWN, "reviewed", 10)]]);
+      expect(report?.totalCostUsd).toBe(deploymentUsd);
+    });
+
+    it("counts rows without details, a person's rows and runs with no cost as before", async () => {
+      const bare = (runId: string): ProviderUsageRow[] => [
+        { runId, providerId: "claude", role: "reviewer", costUsd: "1.0000" },
+        { runId, providerId: "claude-personal", role: "reviewer", costUsd: "2.0000", personId: 7 },
+      ];
+      expect((await reportFor([], { rows: bare }))?.totalCostUsd).toBe(3);
+      const unpriced = [[attempt(POOL, "reviewed")]];
+      expect((await reportFor(unpriced, { runCostUsd: "4.0000" }))?.totalCostUsd).toBe(4);
+      expect((await reportFor(unpriced))?.totalCostUsd).toBe(0);
+    });
   });
 });

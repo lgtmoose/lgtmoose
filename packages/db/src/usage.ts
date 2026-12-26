@@ -316,6 +316,12 @@ export interface ProviderUsageSummary {
   byProvider: ProviderUsageTotals[];
 }
 
+/**
+ * A row for an attempt on the tenant's own provider key or AWS role, as the credential broker's
+ * lease said (`batchUsageRows`). False, never null, on a row that doesn't say.
+ */
+export const ON_OWN_KEY_SQL = sql`(coalesce(${providerUsage.details}->>'billingSource', 'pool') = 'byo' or coalesce(${providerUsage.details}->>'isByo', 'false') = 'true')`;
+
 const PRODUCED_OUTPUT_SQL = sql`coalesce(${providerUsage.details}->>'outcome', 'ok') in ('reviewed', 'ok')`;
 
 /** Aggregates `review_units`, `cost_usd`, tokens, and batch/fallback counts since `since`. */
@@ -606,8 +612,7 @@ export async function summarizePoolUsageRollup(
           eq(providerUsage.tenantId, tenantId),
           gt(providerUsage.createdAt, since),
           sql`${providerUsage.personId} is null`,
-          sql`coalesce(${providerUsage.details}->>'billingSource', 'pool') <> 'byo'`,
-          sql`coalesce(${providerUsage.details}->>'isByo', 'false') <> 'true'`,
+          sql`not ${ON_OWN_KEY_SQL}`,
         ),
       )
       .groupBy(providerUsage.providerId)
