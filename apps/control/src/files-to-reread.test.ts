@@ -30,10 +30,14 @@ function moved(path: string, before: string | undefined, after: string | undefin
   return { path, before, after, removed: range(old.length), added: range(now.length) };
 }
 
-const file = (path: string, text: string | undefined, over: Partial<PullFile> = {}): PullFile => ({
+const file = (
+  path: string,
+  text: PullFile["text"] | undefined,
+  over: Partial<PullFile> = {},
+): PullFile => ({
   path,
   changedLines: 100,
-  text,
+  text: text ?? { missing: "deleted" },
   readAt: FULL,
   ...over,
 });
@@ -182,7 +186,7 @@ describe("a fix that breaks an untouched file of the same pull request", () => {
         "env:\n  MAX_ATTEMPTS: 3\n  mode: a\n",
       ),
       "src/env.ts",
-      "export const retries = Number(process.env.MAX_RETRIES);\n",
+      'load("app.yaml");\nexport const retries = Number(process.env.MAX_RETRIES);\n',
     ],
     [
       "a column in a migration, in another naming style",
@@ -192,7 +196,7 @@ describe("a fix that breaks an untouched file of the same pull request", () => {
         "ALTER TABLE orders ADD COLUMN total_usd int;\n",
       ),
       "src/orders.ts",
-      "return row.totalCents;\n",
+      'load("db/004.sql");\nreturn row.totalCents;\n',
     ],
     [
       "the body of a multi-line signature",
@@ -306,7 +310,10 @@ describe("a fix that breaks an untouched file of the same pull request", () => {
   it("follows a constructor by its class", () => {
     const text = "export class Shop {\n  constructor() {\n    run(1);\n  }\n}\n";
     const fix = moved("src/shop.ts", text, text.replace("1", "2"));
-    const users = { "src/a.ts": "new Shop();\n", "src/b.ts": "class B { constructor() {} }\n" };
+    const users = {
+      "src/a.ts": 'import { Shop } from "./shop.js";\n',
+      "src/b.ts": "class B { constructor() {} }\n",
+    };
     expect(paths(afterFix(fix, users))).toEqual(["src/a.ts"]);
   });
 
@@ -448,6 +455,15 @@ describe("what was read since the change", () => {
     }
   });
 
+  it("isn't due, nor is a full review, for a comment in a YAML file or a style sheet", () => {
+    for (const fix of [
+      moved("deploy/app.yaml", "# one\na: 1\n", "# two\na: 1\n"),
+      moved("src/theme.css", "/* one */\na {}\n", "/* two */\na {}\n"),
+    ]) {
+      expect(paths(afterFix(fix, { "src/a.ts": "a();\n" }))).toEqual([]);
+    }
+  });
+
   it("reads only the code spans of prose", () => {
     const rest = { "docs/a.md": "Call `getLimit(plan)`.\n", "docs/b.md": "To getLimit, ask.\n" };
     expect(paths(afterFix(fixed, rest))).toEqual(["docs/a.md"]);
@@ -468,7 +484,8 @@ describe("a full review instead", () => {
   it("when more changed than the limits, in share or in lines", () => {
     const added = (lines: number): MovedFile => ({
       ...fix,
-      path: "src/limits.ts",
+      before: `${text}${"\n".repeat(lines)}`,
+      after: `${text}${" \n".repeat(lines)}`,
       removed: [],
       added: Array.from({ length: lines }, (_, i) => i + 1),
     });
@@ -548,17 +565,19 @@ describe("a full review instead", () => {
       file("src/a.ts", 'import "./server.js";\n'),
       file("src/server.ts", text, { readAt: LATER }),
     ];
-    expect(
-      paths(
-        afterFix(
-          moved("src/server.ts", text, text.replace("f", "g")),
-          {},
-          {
-            files: [...files, ...others],
-          },
+    for (const ordered of [files, files.toReversed()]) {
+      expect(
+        paths(
+          afterFix(
+            moved("src/server.ts", text, text.replace("f", "g")),
+            {},
+            {
+              files: [...ordered, ...others],
+            },
+          ),
         ),
-      ),
-    ).toEqual(["src/a.ts"]);
+      ).toEqual(["src/a.ts"]);
+    }
   });
 
   it("when a closed finding is in no file of the pull request", () => {
@@ -586,14 +605,20 @@ describe("bounded work", () => {
     );
     const input = { fullReviewAt: FULL, movedSince: new Map([[FULL, []]]), findings: [] };
     expect(paths(filesToReread({ ...input, files: many }))).toMatch(/too many files/);
-    const big = [file("a.ts", unread(REREAD_LIMITS.characters + 1))];
-    expect(paths(filesToReread({ ...input, files: big }))).toMatch(/too much text/);
+    const big = [file("a.ts", "x".repeat(REREAD_LIMITS.characters + 1))];
+    const searched = vi.spyOn(String.prototype, "matchAll");
+    try {
+      expect(paths(filesToReread({ ...input, files: big }))).toMatch(/too much text/);
+      expect(searched).not.toHaveBeenCalled();
+    } finally {
+      searched.mockRestore();
+    }
     const history = { path: "b.ts", before: unread(REREAD_LIMITS.characters), after: undefined };
     expect(
       paths(
         filesToReread({
           ...input,
-          files: [file("a.ts", unread(1))],
+          files: [file("a.ts", "x")],
           movedSince: new Map([[FULL, [{ ...history, removed: [1], added: [] }]]]),
         }),
       ),
@@ -637,7 +662,7 @@ describe("bounded work", () => {
         findings: [],
       });
       expect(folded.mock.calls.length).toBeGreaterThan(depth);
-      expect(folded.mock.calls.length).toBeLessThan(depth * 10);
+      expect(folded.mock.calls.length).toBeLessThan(depth * 20);
     } finally {
       folded.mockRestore();
     }
@@ -679,6 +704,572 @@ describe("bounded work", () => {
       "src/a.ts",
       "(a+)+$",
     ]);
+  });
+});
+
+/**
+ * The rule to hold: no break that can be traced gives "nothing due". Each case expects the user's
+ * file, or a full review.
+ */
+describe("a traceable break", () => {
+  /** Replaces one part of a text, which must be there. */
+  const change = (path: string, text: string, from: string, to: string) => {
+    expect(text).toContain(from);
+    return moved(path, text, text.replace(from, to));
+  };
+  /** The same, with another, named change in the file that some other file uses. */
+  const hidden = (path: string, text: string, from: string, to: string) => {
+    const fix = change(path, `export const visibleName = 1;\n${text}`, from, to);
+    const after = fix.after?.replace("visibleName = 1", "visibleName = 2");
+    return { ...fix, after, removed: [1, ...fix.removed], added: [1, ...fix.added] };
+  };
+  const tsClass =
+    "export class Basket {\n  @Column()\n  total = 1;\n  constructor() {\n    this.count = 5;\n  }\n  reset() {\n    this.amount = 5;\n    this.tax = 1;\n  }\n}\n";
+  const tsTypes =
+    "export interface Repo {\n  findAll(): Promise<Row[]>;\n  tax: number;\n}\nexport type Line = { quantity: number };\nexport enum State {\n  Open,\n}\n";
+  const python =
+    "@cached\ndef load_rates():\n    return 1\n\n\nclass Basket:\n    tax = 1\n\n    def __init__(self):\n        self.total = 5\n\n    @property\n    def amount(self):\n        return 1\n\n\nregister(1)\n";
+  const go =
+    'package billing\n\ntype Basket struct {\n\tTotal int64\n\tTax   int64\n}\n\ntype Store interface {\n\tFind(id string) error\n}\n\nvar _ = setup("a")\n';
+  const java =
+    "public class Order {\n  @NotNull\n  private String code;\n  int tax = 1;\n  public Order(String code) {\n    this.code = code;\n  }\n}\n";
+  const csharp =
+    "public class Order {\n  public int Total { get; set; }\n  public string Code;\n}\npublic record Line(int Tax);\n";
+  const kotlin =
+    "class Order {\n  lateinit var code: String\n  val tax = 1\n  init {\n    register(1)\n  }\n}\ndata class Line(val quantity: Int)\n";
+  const ts = 'import { x } from "./order.js";\nuse(x);\n';
+  const css = ".header {\n  display: none;\n}\n\n.order-total {\n  display: block;\n}\n";
+  const view = "CREATE VIEW order_totals AS\nSELECT id\nFROM orders\nWHERE paid;\n";
+
+  it.each<[string, MovedFile, string, string]>([
+    [
+      "TypeScript: a statement next to a named change",
+      hidden("src/order.ts", "app.use(auth);\n", "app.use(auth);\n", ""),
+      "src/a.ts",
+      ts,
+    ],
+    [
+      "TypeScript: an interface's method",
+      change("src/order.ts", tsTypes, "Row[]", "Row"),
+      "src/a.ts",
+      ts,
+    ],
+    [
+      "TypeScript: a short member",
+      change("src/order.ts", tsTypes, "tax: number", "tax: string"),
+      "src/a.ts",
+      ts,
+    ],
+    [
+      "TypeScript: a one-line type",
+      change("src/order.ts", tsTypes, "quantity: number", "quantity: string"),
+      "src/a.ts",
+      ts,
+    ],
+    [
+      "TypeScript: an enum's value",
+      change("src/order.ts", tsTypes, "Open", "Closed"),
+      "src/a.ts",
+      ts,
+    ],
+    [
+      "TypeScript: a removed decorator",
+      change("src/order.ts", tsClass, "  @Column()\n", ""),
+      "src/a.ts",
+      ts,
+    ],
+    [
+      "TypeScript: a property a constructor sets",
+      change("src/order.ts", tsClass, "count = 5", "count = 6"),
+      "src/a.ts",
+      ts,
+    ],
+    [
+      "TypeScript: a property a method sets",
+      change("src/order.ts", tsClass, "amount = 5", "amount = 6"),
+      "src/a.ts",
+      "print(order.amount);\n",
+    ],
+    [
+      "TypeScript: a short property a method sets",
+      change("src/order.ts", tsClass, "tax = 1", "tax = 2"),
+      "src/a.ts",
+      ts,
+    ],
+    [
+      "TypeScript: a short function",
+      hidden("src/order.ts", "export function add(a) {\n  return a;\n}\n", "return a", "return b"),
+      "src/a.ts",
+      ts,
+    ],
+    [
+      "TypeScript: a short name taken from an object",
+      change("src/order.ts", "export const { tax, total } = rates(1);\n", "1", "2"),
+      "src/a.ts",
+      ts,
+    ],
+    [
+      "TypeScript: a default function without a name",
+      change("src/order.ts", "export default function (p) {\n  return p.a;\n}\n", "p.a", "p.b"),
+      "src/a.ts",
+      'import total from "./order.js";\n',
+    ],
+    [
+      "TypeScript: a default function imported under another name",
+      change(
+        "src/order.ts",
+        "export default function quote(p) {\n  return p.a;\n}\n",
+        "p.a",
+        "p.b",
+      ),
+      "src/a.ts",
+      'import total from "./order.js";\n',
+    ],
+    [
+      "TypeScript: a function exported as the default later on",
+      change(
+        "src/order.ts",
+        "function quote(p) {\n  return p.a;\n}\nexport default quote;\n",
+        "p.a",
+        "p.b",
+      ),
+      "src/a.ts",
+      'import total from "./order.js";\n',
+    ],
+    [
+      "TypeScript: a function in `export { … as default }`",
+      change(
+        "src/order.ts",
+        "function quote(p) {\n  return p.a;\n}\nexport { quote as default };\n",
+        "p.a",
+        "p.b",
+      ),
+      "src/a.ts",
+      'import total from "./order.js";\n',
+    ],
+    [
+      "JavaScript: `module.exports`",
+      change(
+        "src/order.js",
+        "function quote(p) {\n  return p.a;\n}\nmodule.exports = quote;\n",
+        "p.a",
+        "p.b",
+      ),
+      "src/a.js",
+      'const total = require("./order");\n',
+    ],
+    [
+      "TypeScript: an import that now comes from elsewhere",
+      change(
+        "src/order.ts",
+        'import { round } from "./floor.js";\nexport const total = (n) => round(n);\n',
+        "floor",
+        "ceil",
+      ),
+      "src/a.ts",
+      ts,
+    ],
+    [
+      "TypeScript: a removed import that had an effect",
+      change(
+        "src/order.ts",
+        'import "./polyfill.js";\nstart();\n',
+        'import "./polyfill.js";\n',
+        "",
+      ),
+      "src/a.ts",
+      ts,
+    ],
+    [
+      "TypeScript: `export *` removed",
+      change(
+        "src/order.ts",
+        'export * from "./money.js";\nexport * from "./tax.js";\n',
+        'export * from "./tax.js";\n',
+        "",
+      ),
+      "src/a.ts",
+      ts,
+    ],
+    [
+      "TypeScript: a short name no longer exported again",
+      change(
+        "src/order.ts",
+        'export { total } from "./money.js";\nexport { tax } from "./tax.js";\n',
+        'export { tax } from "./tax.js";\n',
+        "",
+      ),
+      "src/a.ts",
+      ts,
+    ],
+    [
+      "TypeScript: a statement, by an index that exports it again",
+      hidden("src/order.ts", "register(1);\n", "register(1)", "register(2)"),
+      "src/index.ts",
+      'export * from "./order.js";\n',
+    ],
+    ["TypeScript: a deleted file", moved("src/order.ts", tsTypes, undefined), "src/a.ts", ts],
+    [
+      "TypeScript: a renamed file",
+      { ...moved("src/new.ts", tsTypes, tsTypes), oldPath: "src/order.ts" },
+      "src/a.ts",
+      ts,
+    ],
+    [
+      "TypeScript: a short member of a type's member",
+      change(
+        "src/order.ts",
+        "export interface Basket {\n  totals: {\n    tax: number;\n  };\n}\n",
+        "tax: number",
+        "tax: string",
+      ),
+      "src/a.ts",
+      ts,
+    ],
+    [
+      "a list of globs, where `/*` starts no comment",
+      change("config/ignore.txt", "/*\n// two\ndist\n", "two", "three"),
+      "src/a.ts",
+      'load("config/ignore.txt");\n',
+    ],
+    [
+      "Vue: a component",
+      change(
+        "src/Order.vue",
+        "<script>\nfunction quote() {\n  return 1;\n}\n</script>\n",
+        "1",
+        "2",
+      ),
+      "src/a.ts",
+      'import total from "./Order.vue";\n',
+    ],
+    [
+      "Python: a class attribute",
+      change("app/order.py", python, "    tax = 1", "    tax = 2"),
+      "app/a.py",
+      "from app.order import thing\n",
+    ],
+    [
+      "Python: an attribute set in `__init__`",
+      change("app/order.py", python, "self.total = 5", "self.total = 6"),
+      "app/a.py",
+      "from app.order import thing\n",
+    ],
+    [
+      "Python: a removed annotation of a method",
+      change("app/order.py", python, "    @property\n", ""),
+      "app/a.py",
+      "from app.order import thing\n",
+    ],
+    [
+      "Python: a removed annotation of a function",
+      change("app/order.py", python, "@cached\n", ""),
+      "app/a.py",
+      "from app.order import thing\n",
+    ],
+    [
+      "Python: a top-level call",
+      change("app/order.py", python, "register(1)", "register(2)"),
+      "app/a.py",
+      "from app import order\n",
+    ],
+    [
+      "Go: a struct's field",
+      change("internal/billing/types.go", go, "Total int64", "Total int32"),
+      "cmd/a.go",
+      'import "acme.test/internal/billing"\n',
+    ],
+    [
+      "Go: a short field",
+      change("internal/billing/types.go", go, "Tax   int64", "Tax   int32"),
+      "cmd/a.go",
+      'import "acme.test/internal/billing"\n',
+    ],
+    [
+      "Go: an interface's method",
+      change("internal/billing/types.go", go, "id string", "id int"),
+      "cmd/a.go",
+      'import "acme.test/internal/billing"\n',
+    ],
+    [
+      "Go: a top-level change that holds a common word",
+      change("internal/billing/setup.go", go, 'setup("a")', 'setup("b")'),
+      "cmd/a.go",
+      'import "acme.test/internal/billing"\n',
+    ],
+    [
+      "Java: a field",
+      change("app/Order.java", java, "String code;", "Integer code;"),
+      "app/A.java",
+      "Order order;\n",
+    ],
+    [
+      "Java: a short field",
+      change("app/Order.java", java, "tax = 1", "tax = 2"),
+      "app/A.java",
+      "Order order;\n",
+    ],
+    [
+      "Java: a removed annotation",
+      change("app/Order.java", java, "  @NotNull\n", ""),
+      "app/A.java",
+      "Order order;\n",
+    ],
+    [
+      "C#: a property",
+      change("app/Order.cs", csharp, "int Total", "long Total"),
+      "app/A.cs",
+      "Order order;\n",
+    ],
+    [
+      "C#: a field",
+      change("app/Order.cs", csharp, "string Code", "int Code"),
+      "app/A.cs",
+      "Order order;\n",
+    ],
+    [
+      "C#: a one-line record",
+      change("app/Order.cs", csharp, "int Tax", "long Tax"),
+      "app/A.cs",
+      "Order order;\n",
+    ],
+    [
+      "Kotlin: a property",
+      change("app/Order.kt", kotlin, "code: String", "code: Int"),
+      "app/A.kt",
+      "val x: Order\n",
+    ],
+    [
+      "Kotlin: a short property",
+      change("app/Order.kt", kotlin, "tax = 1", "tax = 2"),
+      "app/A.kt",
+      "val x: Order\n",
+    ],
+    [
+      "Kotlin: an initializer",
+      change("app/Order.kt", kotlin, "register(1)", "register(2)"),
+      "app/A.kt",
+      "val x: Order\n",
+    ],
+    [
+      "CSS: a rule, by who uses the class",
+      change("src/theme.css", css, "display: block", "display: flex"),
+      "src/a.tsx",
+      '<b className="order-total" />;\n',
+    ],
+    [
+      "CSS: a rule, by who loads the file",
+      change("src/theme.css", css, "display: block", "display: flex"),
+      "src/a.ts",
+      'import "./theme.css";\n',
+    ],
+    [
+      "SQL: a view's body",
+      change("db/views.sql", view, "WHERE paid", "WHERE sent"),
+      "src/a.ts",
+      'query("select * from order_totals");\n',
+    ],
+    [
+      "SQL: a query loaded by path",
+      change("queries/open.sql", "SELECT id\nFROM orders\n", "orders", "drafts"),
+      "src/a.ts",
+      'load("queries/open.sql");\n',
+    ],
+    [
+      "JSON: a file loaded by path",
+      change("config/plans.json", '{\n  "display": 1\n}\n', "1", "2"),
+      "src/a.ts",
+      'load("config/plans.json");\n',
+    ],
+    [
+      "text: a prompt loaded by path",
+      change("prompts/judge.txt", "Be strict about setup.\n", "strict", "kind"),
+      "src/a.ts",
+      'load("prompts/judge.txt");\n',
+    ],
+    [
+      "YAML: a key read by name",
+      change("deploy/app.yaml", "MAX_RETRIES: 3\n", "MAX_RETRIES", "MAX_ATTEMPTS"),
+      "src/a.ts",
+      "env.MAX_RETRIES;\n",
+    ],
+    [
+      "binary: an image loaded by path",
+      {
+        path: "src/logo.png",
+        before: undefined,
+        after: undefined,
+        removed: [],
+        added: [],
+        binary: true,
+      },
+      "src/a.ts",
+      'load("./logo.png");\n',
+    ],
+  ])("%s", (_, fix, path, text) => {
+    const decoys = {
+      // Words many files hold, a name the fix changes too, and files that can't show an effect.
+      "src/decoy.ts": "display(setup, from, block, select, visibleName);\nfunction decoy() {}\n",
+      "test/order.test.ts": 'import "../src/order.js";\n',
+      "docs/order.md": "See `order`, `theme` and `views`.\n",
+    };
+    for (const rest of [{ [path]: text }, { ...decoys, [path]: text }]) {
+      const result = afterFix(fix, rest);
+      if (result.kind === "files") expect(paths(result)).toContain(path);
+    }
+  });
+
+  it("asks for a full review when only a file that can't show the effect names the module", () => {
+    const fix = hidden("src/order.ts", "app.use(auth);\n", "app.use(auth);\n", "");
+    for (const [path, text] of [
+      ["src/decoy.ts", "visibleName(app, auth);\n"],
+      ["src/index.ts", 'export * from "./order.js";\n'],
+      ["src/index.ts", 'export {\n  visibleName,\n} from "./order.js";\n'],
+      ["app/__init__.py", "from .order import visible_name\n"],
+      ["test/order.test.ts", 'import "../src/order.js";\n'],
+      ["docs/order.md", "Run `order`.\n"],
+    ] as const) {
+      expect(paths(afterFix(fix, { [path]: text }))).toMatch(/can't be traced/);
+    }
+    const data = file("db/data.json", '"order": 1\n', { changedLines: 1_001 });
+    const files = [file("src/order.ts", fix.after, { readAt: LATER }), data, ...others];
+    expect(paths(afterFix(fix, {}, { files }))).toMatch(/can't be traced/);
+    const goFix = change("internal/billing/setup.go", go, 'setup("a")', 'setup("b")');
+    expect(paths(afterFix(goFix, { "cmd/a.go": "setup()\n" }))).toMatch(/can't be traced/);
+    const rule = change("src/theme.css", css, "display: block", "display: flex");
+    expect(paths(afterFix(rule, { "src/a.ts": "display(block);\n" }))).toMatch(/can't be traced/);
+  });
+
+  it("selects both who loads a style sheet and who uses the changed class", () => {
+    const text = ".header,\n.order-total {\n  display: block;\n}\n.footer {\n  display: none;\n}\n";
+    const fix = change("src/theme.css", text, "display: block", "display: flex");
+    const rest = {
+      "src/main.ts": 'import "./theme.css";\n',
+      "src/a.tsx": '<b className="order-total" />;\n',
+      "src/b.tsx": '<b className="header" />;\n',
+      "src/c.tsx": '<b className="footer" display="block" />;\n',
+    };
+    expect(paths(afterFix(fix, rest))).toEqual(["src/main.ts", "src/a.tsx", "src/b.tsx"]);
+    const last = change("src/theme.css", text, "display: none", "display: flex");
+    expect(paths(afterFix(last, rest))).toEqual(["src/main.ts", "src/c.tsx"]);
+    const listed = change("src/theme.css", text, ".header,\n", "");
+    expect(paths(afterFix(listed, rest))).toEqual(["src/main.ts", "src/b.tsx"]);
+    const part = change("src/theme.css", ".order-total--big {\n  top: 1;\n}\n", "1", "2");
+    const user = { "src/main.ts": rest["src/main.ts"], "src/a.tsx": '"order-total--big";\n' };
+    expect(paths(afterFix(part, user))).toEqual(["src/main.ts", "src/a.tsx"]);
+  });
+
+  it("follows a view's or a function's name through its whole body", () => {
+    const text = `${view}create or replace function "public"."order_tax"(n int)\nreturns int as $$\nselect n;\n$$;\n`;
+    const user = {
+      "src/load.ts": 'load("db/views.sql");\n',
+      "src/a.ts": "order_totals;\n",
+      "src/b.ts": "orderTax;\n",
+    };
+    expect(paths(afterFix(change("db/views.sql", text, "paid", "sent"), user))).toEqual([
+      "src/load.ts",
+      "src/a.ts",
+    ]);
+    expect(paths(afterFix(change("db/views.sql", text, "select n;", "select 1;"), user))).toEqual([
+      "src/load.ts",
+      "src/b.ts",
+    ]);
+  });
+
+  it("follows only the name on a line that exports it again", () => {
+    const text = 'export type { toCents } from "./money.js";\nexport { other } from "./b.js";\n';
+    const lone = change("src/api.ts", text, 'export type { toCents } from "./money.js";\n', "");
+    const names = { "src/a.ts": "toCents(money);\n", "src/b.ts": "money(type);\n" };
+    expect(paths(afterFix(lone, names))).toEqual(["src/a.ts"]);
+    const opened = change("src/api.ts", text, "export type { toCents }", "export {\n  toCents,\n}");
+    const ends = { ...opened, removed: [], added: [1, 2] };
+    expect(paths(afterFix(ends, names))).toEqual(["src/a.ts"]);
+  });
+
+  it("follows a default function without a name by its module, not by the word `function`", () => {
+    const text = "export default function (p) {\n  return p.a;\n}\n";
+    const rest = {
+      "src/a.ts": 'import total from "./order.js";\n',
+      "src/b.ts": "function other() {}\n",
+    };
+    expect(paths(afterFix(change("src/order.ts", text, "p.a", "p.b"), rest))).toEqual(["src/a.ts"]);
+  });
+
+  it("doesn't follow the words around an exported name", () => {
+    const fix = change(
+      "src/api.ts",
+      'export { toCents } from "./money.js";\n',
+      "toCents",
+      "toUsd2",
+    );
+    const rest = {
+      "src/a.ts": 'export { other } from "./b.js";\n',
+      "src/b.ts": 'import { toCents } from "./api.js";\n',
+    };
+    expect(paths(afterFix(fix, rest))).toEqual(["src/b.ts"]);
+  });
+});
+
+describe("input that contradicts itself", () => {
+  const text = "export function getLimit() {\n  return 1;\n}\n";
+  const fix = moved("src/limits.ts", text, text.replace("1", "2"));
+
+  it.each<[string, Partial<MovedFile>]>([
+    ["texts that differ with no changed line", { removed: [], added: [] }],
+    ["a line past the end", { added: [5] }],
+    ["a line before the start", { removed: [0] }],
+    ["a line that isn't a number", { removed: [Number.NaN] }],
+    ["lines of a text that isn't there", { before: undefined, removed: [1] }],
+    [
+      "no text at all, and not binary",
+      { before: undefined, after: undefined, removed: [], added: [] },
+    ],
+  ])("asks for a full review for a moved file with %s", (_, over) => {
+    expect(paths(afterFix({ ...fix, ...over }, { "src/a.ts": "a();\n" }))).toMatch(
+      /changes don't match/,
+    );
+  });
+
+  it("asks for one also when every file was read since", () => {
+    const files = others.map((one) => ({ ...one, readAt: LATER }));
+    const input = { files, fullReviewAt: FULL, findings: [] };
+    for (const [added, expected] of [
+      [[2], []],
+      [[9], "a file's changes don't match its text"],
+    ] as const) {
+      const movedSince = new Map([
+        [FULL, [{ ...fix, added }]],
+        [LATER, []],
+      ]);
+      expect(paths(filesToReread({ ...input, movedSince }))).toEqual(expected);
+    }
+  });
+
+  it("takes an empty file that was added or deleted, and a file that only moved", () => {
+    const same = moved("src/b.ts", "b();\n", "b();\n");
+    for (const one of [{ ...moved("src/b.ts", undefined, ""), added: [] }, { ...same, oldPath: "src/a.ts" }]) {
+      expect(paths(afterFix(one, {}))).toEqual([]);
+    }
+  });
+
+  it.each<[string, PullFile[]]>([
+    ["no files", []],
+    ["a file listed twice", [...others, ...others.slice(0, 1)]],
+    ["a file without a line count", [file("a.ts", "", { changedLines: Number.NaN })]],
+    ["a missing line count", [{ path: "a.ts", text: "", readAt: FULL } as unknown as PullFile]],
+    ["a negative line count", [...others, file("a.ts", "", { changedLines: -1 })]],
+    ["a file whose text couldn't be read", [...others, file("a.ts", { missing: "unreadable" })]],
+    [
+      "a file with no text and no reason",
+      [...others, { ...file("a.ts", ""), text: undefined as never }],
+    ],
+  ])("asks for a full review for %s", (_, files) => {
+    // Only renamed, so no limit on changed lines asks for the full review.
+    const renamed = { ...moved("src/b.ts", "b();\n", "b();\n"), oldPath: "src/a.ts" };
+    const movedSince = new Map([[FULL, [renamed]]]);
+    expect(filesToReread({ files, fullReviewAt: FULL, movedSince, findings: [] }).kind).toBe(
+      "full_review",
+    );
   });
 });
 

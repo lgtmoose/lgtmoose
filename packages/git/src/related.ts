@@ -61,7 +61,7 @@ const ASSIGNED_FORM = new RegExp(
 );
 // Modifiers and a return type may come first. A string first argument is a call, not a signature.
 const SIGNATURE_FORM = new RegExp(
-  `^\\s*((?:[\\w$<>\\[\\],.?*&]+\\s+)*)(${NAME})\\s*(?:<[^>]*>)?\\s*\\((?!\\s*["'\`])`,
+  `^\\s*((?:[\\w$<>\\[\\],.?*&]+\\s+)*)(${NAME})\\s*(?:<[^>]*>\\s*)?\\((?!\\s*["'\`])`,
 );
 /** Shorter names match too much by accident. */
 const MIN_NAME = 3;
