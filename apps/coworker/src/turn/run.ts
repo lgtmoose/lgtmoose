@@ -242,9 +242,12 @@ export type TurnResult =
 type Stage = "pause" | "admission" | "budget" | "thread" | "start" | "run" | "deliver";
 
 const FAILED_NOTICE = "_Something went wrong, so I stopped. Try again in a moment._";
-/** Sent by DM when the thread can't take `FAILED_NOTICE`, as in an archived channel (NIC-2567). */
+/**
+ * Sent by DM when the thread can't take `FAILED_NOTICE`, as in an archived channel (NIC-2567). An
+ * update that timed out may still have landed, so it doesn't say that there is no answer.
+ */
 export const unpostedNotice = (channelId: string): string =>
-  `_I couldn't finish my answer in <#${channelId}>, or say so there. To try again, ask me here or in a channel I can post in._`;
+  `_Something went wrong with my answer in <#${channelId}>, and I couldn't say so there. If there's no complete answer there, ask me again here._`;
 /** Posted after a reply when a later part failed (NIC-2146). Slack may still have taken that part. */
 export const REST_LOST_NOTICE = "_Part of this answer may be missing: I couldn't post all of it._";
 export const GAVE_UP_NOTICE =
