@@ -119,6 +119,36 @@ describe("registering the coworker at a source", () => {
     });
   });
 
+  it("gives up on a slow source before the connect page's time is up (NIC-2551)", async () => {
+    // Each answer takes 7 seconds, on a clock of the test's own.
+    let now = 0;
+    const timers: { at: number; stop: AbortController }[] = [];
+    vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+      const stop = new AbortController();
+      timers.push({ at: now + ms, stop });
+      return stop.signal;
+    });
+    const servers = fakeServers();
+    const slow: typeof fetch = async (input, init) => {
+      now += 7000;
+      for (const { at, stop } of timers) {
+        if (at <= now) stop.abort(new DOMException("timed out", "TimeoutError"));
+      }
+      init?.signal?.throwIfAborted();
+      return servers.doFetch(input, init);
+    };
+    try {
+      await expect(registerSource(serverUrl, redirectUri, slow)).rejects.toBeInstanceOf(
+        SourceAuthError,
+      );
+    } finally {
+      vi.restoreAllMocks();
+    }
+    // It reads the source's settings in time, and has none left to register.
+    expect(servers.requests.map(({ url }) => new URL(url).pathname)).not.toContain("/register");
+    expect(servers.requests).toHaveLength(2);
+  });
+
   it("asks for a resource with no path exactly as published, at each step (NIC-2282)", async () => {
     const resource = serverUrl.origin;
     const servers = fakeServers({ resource });
