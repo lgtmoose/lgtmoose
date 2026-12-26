@@ -1,8 +1,11 @@
+import { once } from "node:events";
+import { createServer, type AddressInfo } from "node:net";
+
 import Anthropic from "@anthropic-ai/sdk";
 import { AnthropicBedrockMantle } from "@anthropic-ai/bedrock-sdk";
 import { describe, expect, it } from "vitest";
 
-import { ModelBusyError, type ModelRequest } from "../loop/index.js";
+import { ModelBusyError, ModelUnreachedError, type ModelRequest } from "../loop/index.js";
 import { createClient, createModel, type MessagesClient } from "./index.js";
 
 const final = { id: "msg", content: [], stop_reason: "end_turn" } as unknown as Anthropic.Message;
@@ -254,6 +257,76 @@ it("hands on the input the provider counted when its answer begins (NIC-2574)", 
   });
   await expect(sent).rejects.toThrow();
   expect(counted).toEqual([usage]);
+});
+
+describe("createModel when the provider can't be reached (NIC-2601)", () => {
+  /** Sends with the real client, each of whose three attempts gives the next of `answers`. */
+  const sendAll = async (answers: (Response | Error)[]) => {
+    const fetch = async () => {
+      const answer = answers.shift()!;
+      if (answer instanceof Error) throw answer;
+      return answer;
+    };
+    const client = new Anthropic({ apiKey: "sk-test", fetch });
+    const model = createModel(client, { model: "m", maxTokens: 100, effort: "low" }, () => {});
+    const { signal } = new AbortController();
+    return model.send(request, { signal, onText: () => {} }).catch((error: unknown) => error);
+  };
+  const cause = (code: string, syscall?: string) =>
+    Object.assign(new Error(code), { code, syscall });
+  const failed = (code: string, syscall?: string) =>
+    new TypeError("fetch failed", { cause: cause(code, syscall) });
+  const now = { "retry-after-ms": "1" };
+
+  it.each([
+    ["ECONNREFUSED", "connect"],
+    ["ETIMEDOUT", "connect"],
+    ["ENOTFOUND", "getaddrinfo"],
+    ["UND_ERR_CONNECT_TIMEOUT", undefined],
+  ])(
+    "says so when every attempt failed with %s",
+    async (code, syscall) => {
+      const error = failed(code, syscall);
+      expect(await sendAll([error, error, error])).toBeInstanceOf(ModelUnreachedError);
+    },
+    10_000,
+  );
+
+  it("says so when no address of the host could be connected to, and only then", async () => {
+    const all = (...errors: Error[]) =>
+      new TypeError("fetch failed", { cause: new AggregateError(errors) });
+    const refused = cause("ETIMEDOUT", "connect");
+    const none = all(refused, cause("EAFNOSUPPORT", "connect"));
+    expect(await sendAll([none, none, none])).toBeInstanceOf(ModelUnreachedError);
+    const one = all(refused, cause("ECONNRESET", "read"));
+    expect(await sendAll([one, one, one])).not.toBeInstanceOf(ModelUnreachedError);
+  }, 20_000);
+
+  it("says so after an attempt the provider refused, but not after one it may have run", async () => {
+    const refused = new Response("{}", { status: 503, headers: now });
+    const lost = failed("ECONNREFUSED", "connect");
+    expect(await sendAll([refused, lost, lost])).toBeInstanceOf(ModelUnreachedError);
+    const cut = await sendAll([failed("EHOSTUNREACH", "read"), lost, lost]);
+    expect(cut).toBeInstanceOf(Error);
+    expect(cut).not.toBeInstanceOf(ModelUnreachedError);
+    const last = await sendAll([lost, lost, failed("UND_ERR_SOCKET")]);
+    expect(last).not.toBeInstanceOf(ModelUnreachedError);
+  }, 20_000);
+
+  it("says so for a real port nothing listens on", async () => {
+    const server = createServer().listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const { port } = server.address() as AddressInfo;
+    server.close();
+    await once(server, "close");
+    const baseURL = `http://127.0.0.1:${String(port)}`;
+    const client = new Anthropic({ apiKey: "sk-test", baseURL, maxRetries: 0 });
+    const model = createModel(client, { model: "m", maxTokens: 100, effort: "low" }, () => {});
+    const { signal } = new AbortController();
+    await expect(model.send(request, { signal, onText: () => {} })).rejects.toThrow(
+      ModelUnreachedError,
+    );
+  });
 });
 
 describe("createClient", () => {
