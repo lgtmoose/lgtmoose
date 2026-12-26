@@ -923,7 +923,7 @@ describe("conversation", () => {
     // In the artifact bucket, it reads the heads' verification plans (NIC-1284) and nothing else.
     const s3 = granted.filter((s) => actions([s]).some((a) => a.startsWith("s3:")));
     expect(s3).toHaveLength(2);
-    // A listing under `runs/heads/` only, so a missing plan is NoSuchKey; it reads no object.
+    // A listing under `runs/heads/` only, to tell a missing plan from an unreadable one.
     const list = s3.find((statement) => actions([statement]).includes("s3:ListBucket"));
     const get = s3.find((statement) => statement !== list);
     if (list === undefined || get === undefined) throw new Error("no listing or no read");

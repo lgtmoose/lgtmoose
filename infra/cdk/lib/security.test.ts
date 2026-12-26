@@ -1,6 +1,6 @@
 import { Template } from "aws-cdk-lib/assertions";
 import { SECRET_NAMES, isGitHubHost, parseDeployConfig } from "@lgtmoose/config";
-import { RECONCILER_OBJECTS, runKeys } from "@lgtmoose/pipeline";
+import { RECONCILER_OBJECTS, headKeys, runKeys } from "@lgtmoose/pipeline";
 import { beforeAll, describe, expect, it } from "vitest";
 import { buildApp } from "./app.js";
 import { appWithoutBundling } from "./test-utils.js";
@@ -640,7 +640,7 @@ describe("multi-tenant S3, KMS, and STS session-tag isolation (NIC-1549)", () =>
   // in review-workflow.ts). A GetObject carries no `s3:prefix`, so `StringLike` on it never applies.
   // `StringLikeIfExists` does; the presigner and the control task's tenant role also need the
   // `tenant_id` tag, which their trust policy requires of every session.
-  // Left out: the conversation function with one tenant, whose listing is under `StringLike`.
+  // The conversation function with one tenant lists for the key instead (the next test).
   const tagged = {
     StringLikeIfExists: { "s3:prefix": ["tenants/${aws:PrincipalTag/tenant_id}/*"] },
     Null: { "aws:PrincipalTag/tenant_id": "false" },
@@ -674,6 +674,12 @@ describe("multi-tenant S3, KMS, and STS session-tag isolation (NIC-1549)", () =>
       expect(listings).toContainEqual(condition);
     },
   );
+
+  it("lets the conversation function list for a head's plan by its key, with one tenant (NIC-2477)", () => {
+    const role = grantsIn(workflow, findRoleId(workflow, "ConversationFunctionServiceRole"));
+    const { verifyPlan } = headKeys("acme/shop", 7, "a".repeat(40));
+    expect(allowsObject(role, "s3:ListBucket", verifyPlan)).toBe(true);
+  });
 
   it("adds GatewayApiAvailabilityAlarm and ReviewSuccessRateSloAlarm in multiTenant mode without expanding Gateway IAM (NIC-1072)", () => {
     const apiAlarms = ofType(mtApi, "AWS::CloudWatch::Alarm");
