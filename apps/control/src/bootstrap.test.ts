@@ -695,6 +695,47 @@ describe("a bootstrap's prepare and post steps", () => {
     },
   );
 
+  it.each(["batches/0/output.json", "batches/0/attempts/1.json"])(
+    "finishes, and leaves its cost to the reconciler, when it can't read %s to settle (NIC-2479)",
+    async (name) => {
+      const finished = async (fails: boolean) => {
+        const t = setup();
+        const request = { bootstrapId: ID, installationId: 1, repo: "acme/shop" };
+        await prepareBootstrap(t.deps, request, settings);
+        const settle = vi.fn<SpendStore["settle"]>(async () => undefined);
+        const dispatched = [{ index: 0, tier: "fast" }];
+        const unsettled = async () => [{ runId: ID, costUsd: 0.45, batches: 1, dispatched }];
+        const spend = {
+          store: { settle, unsettled } as Partial<SpendStore> as SpendStore,
+          budgets: budgetsSchema.parse({}),
+        };
+        t.deps.spend = spend;
+        const usage = { inputTokens: 1_000_000 };
+        await t.deps.store.putText(
+          runKeys(ID).batchOutput(0),
+          JSON.stringify({ version: 1, index: 0, candidates: [], transcriptKeys: [], usage }),
+        );
+        // The output's first read is for its candidates; the attempt's is to settle.
+        const getText = t.deps.store.getText.bind(t.deps.store);
+        let reads = name.endsWith("output.json") ? 0 : 1;
+        const slow = vi.spyOn(t.deps.store, "getText").mockImplementation(async (key) => {
+          if (fails && key.endsWith(name) && (reads += 1) > 1) throw new Error("SlowDown");
+          return getText(key);
+        });
+        await postBootstrap(t.deps, ID);
+        slow.mockRestore();
+        const byPost = [...settle.mock.calls];
+        settle.mockClear();
+        await settleStaleSpend(spend, t.deps.store, new Date(), () => undefined, 0);
+        return { status: t.bootstraps.row()?.status, byPost, byReconciler: settle.mock.calls };
+      };
+      const fine = await finished(false);
+      expect(fine.byPost).toEqual([[ID, 1, undefined, 0]]);
+      const failed = await finished(true);
+      expect(failed).toEqual({ status: fine.status, byPost: [], byReconciler: fine.byPost });
+    },
+  );
+
   it("resumes below the PR it was asked to", async () => {
     const t = setup({ row: { beforePr: 12 }, pulls: [12, 11, 10] });
     await prepareBootstrap(
