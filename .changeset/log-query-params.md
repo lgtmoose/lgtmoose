@@ -10,4 +10,4 @@ If you run LGTMoose on docker compose, check your older runner logs. If the data
 docker compose logs runner | grep -E 'sandbox attempt failed|batch failed' | grep -c 'params:'
 ```
 
-If there are any, sign in to ChatGPT again (`lgtmoose auth codex`; for an author's own sign-in, that person does it), then delete those logs.
+If there are any, sign in again: run `codex login` and replace the provider's file in `deploy/compose/secrets/` with its new `auth.json`. For an author's own sign-in, that person runs `lgtmoose auth codex --mine --id <provider id> --secrets-dir deploy/compose/secrets/person`. Then delete those logs.
