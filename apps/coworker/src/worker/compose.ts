@@ -551,6 +551,11 @@ export function composeWorker(
     }
   };
   const metrics = overrides.metrics;
+  /**
+   * The jobs of this worker's starts that failed. Each counts once the queue has the turn as done:
+   * one it can't be told about runs again, and may be answered then.
+   */
+  const failedJobs = new WeakSet<RunJob>();
   /** Counts turns that failed for good, whether or not their asker could be told (NIC-2513). */
   const countFailed = (turns: number): void => {
     if (turns > 0) metrics?.({ [METRIC_NAMES.failedTurns]: { value: turns, unit: "Count" } });
@@ -579,7 +584,11 @@ export function composeWorker(
         return result;
       },
       heartbeat: (turn) => queue.heartbeat(turn),
-      finish: (turn) => queue.finish(turn),
+      finish: async (turn) => {
+        const finished = await queue.finish(turn);
+        if (finished && failedJobs.has(turn.job)) countFailed(1);
+        return finished;
+      },
       fail: async (turn, told) => {
         const failed = await queue.fail(turn, told);
         // Marked failed at once, so no later look returns it in `crashed`.
@@ -598,7 +607,7 @@ export function composeWorker(
         },
         interrupt,
       );
-      if (countsAsFailed(result)) countFailed(1);
+      if (countsAsFailed(result)) failedJobs.add(job);
       // The turn has posted its reply and settled its spend (NIC-1669).
       if (countsAsReply(result)) {
         const at = now();

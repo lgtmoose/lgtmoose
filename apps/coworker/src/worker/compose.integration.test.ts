@@ -299,6 +299,13 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     await wake();
     expect(failed()).toEqual([{ value: 1, unit: "Count" }]);
 
+    // A start whose end the queue didn't take runs again, so it doesn't count.
+    metrics.length = 0;
+    const lost = { ...job, threadId: "973.1", messageId: "973.1" };
+    await worker.run(lost, new AbortController().signal, false);
+    await expect(worker.leases.finish({ id: "0", job: lost, attempt: 1 })).resolves.toBe(false);
+    expect(failed()).toEqual([]);
+
     // Its worker crashed on its last attempt.
     metrics.length = 0;
     await queue.enqueue({ ...job, threadId: "971.1", messageId: "971.1" }, "Ev-971");
