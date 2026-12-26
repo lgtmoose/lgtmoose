@@ -870,6 +870,20 @@ describe("ClaudeCodeHarness shallow-answer guard", () => {
   });
 });
 
+/** Lets `runs` more processes run, then ends the next one as its time limit would, at once. */
+function timeOutAfter(runs: number): void {
+  const mock = vi.mocked(runProcess);
+  const real = mock.getMockImplementation()!;
+  for (let i = 0; i < runs; i++) mock.mockImplementationOnce(real);
+  mock.mockResolvedValueOnce({
+    stdout: "",
+    stderr: "",
+    exitCode: null,
+    signal: "SIGKILL",
+    stopped: "timeout",
+  });
+}
+
 describe("ClaudeCodeHarness usage of a failed run (NIC-2596)", () => {
   const invalid = (cost: number) => resultLine({ result: "not json", total_cost_usd: cost });
   /** `turns` turns as `resultLine` prints them. */
@@ -880,14 +894,14 @@ describe("ClaudeCodeHarness usage of a failed run (NIC-2596)", () => {
     cacheWriteTokens: 7 * turns,
     costUsd,
   });
-  const runShared = (harness: ClaudeCodeHarness, timeoutMs = 10_000) =>
+  const runShared = (harness: ClaudeCodeHarness) =>
     harness.run({
       prompt: "Review the batch.",
       shared: "Shared conventions.",
       cwd,
       schema,
       model: "sonnet",
-      timeoutMs,
+      timeoutMs: 10_000,
       runId: "run-1",
     });
 
@@ -913,13 +927,13 @@ describe("ClaudeCodeHarness usage of a failed run (NIC-2596)", () => {
   it("keeps the shared-context turn's usage when the diff's turn times out", async () => {
     const harness = await harnessFor([
       { lines: [resultLine({ structured_output: { findings: [] } })] },
-      { hang: true },
     ]);
-    const error = await failure(runShared(harness, 5_000));
+    timeOutAfter(1);
+    const error = await failure(runShared(harness));
     expect(error.kind).toBe("timeout");
     // The turn that was cut off printed nothing, so it isn't in it.
     expect(error.usage).toEqual(used(1, 0.25));
-  }, 15_000);
+  });
 
   it("adds up the shared-context, diff and repair turns once each", async () => {
     const harness = await harnessFor([
@@ -933,13 +947,12 @@ describe("ClaudeCodeHarness usage of a failed run (NIC-2596)", () => {
   });
 
   it("reports no usage for a run that timed out in its only turn", async () => {
-    const harness = await harnessFor([{ hang: true }]);
-    const error = await failure(
-      harness.run({ prompt: "p", cwd, schema, model: "sonnet", timeoutMs: 1_500 }),
-    );
+    const harness = await harnessFor([{}]);
+    timeOutAfter(0);
+    const error = await failure(run(harness));
     expect(error.kind).toBe("timeout");
     expect(error.usage).toBeUndefined();
-  }, 15_000);
+  });
 
   const limited = (fields: object) => ({
     lines: [

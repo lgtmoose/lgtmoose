@@ -507,8 +507,8 @@ describe("AgentSdkHarness usage of a failed run (NIC-2596)", () => {
   const invalid = (cost: number) => [
     result({ structured_output: { nope: 1 }, total_cost_usd: cost }),
   ];
-  const failed = async (query: AgentQuery, extra: Record<string, unknown> = {}) => {
-    const error = await run(harness(query).harness, extra).catch((e: unknown) => e);
+  const failed = async (query: AgentQuery) => {
+    const error = await run(harness(query).harness).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(HarnessError);
     return error as HarnessError;
   };
@@ -529,16 +529,16 @@ describe("AgentSdkHarness usage of a failed run (NIC-2596)", () => {
   });
 
   it("keeps the finished turn's usage when the repair times out", async () => {
+    // Only the run's timers are faked: the time limit passes when the repair says.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const { query } = fakeQuery([
       () => invalid(0.4),
-      (call) =>
-        new Promise((_, reject) => {
-          call.options.abortController?.signal.addEventListener("abort", () =>
-            reject(new Error("aborted")),
-          );
-        }),
+      () => {
+        vi.advanceTimersByTime(5_000);
+        throw new Error("aborted");
+      },
     ]);
-    const error = await failed(query, { timeoutMs: 1_000 });
+    const error = await failed(query);
     expect(error.kind).toBe("timeout");
     expect(error.usage).toEqual({
       inputTokens: 10,

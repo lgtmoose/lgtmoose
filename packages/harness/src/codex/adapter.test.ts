@@ -590,6 +590,20 @@ describe("CodexHarness", () => {
   });
 });
 
+/** Lets `runs` more processes run, then ends the next one as its time limit would, at once. */
+function timeOutAfter(runs: number): void {
+  const mock = vi.mocked(runProcess);
+  const real = mock.getMockImplementation()!;
+  for (let i = 0; i < runs; i++) mock.mockImplementationOnce(real);
+  mock.mockResolvedValueOnce({
+    stdout: "",
+    stderr: "",
+    exitCode: null,
+    signal: "SIGKILL",
+    stopped: "timeout",
+  });
+}
+
 describe("CodexHarness usage of a failed run (NIC-2596)", () => {
   /** The first turn's: 100 input with 40 cached, 20 output. */
   const FIRST = { inputTokens: 60, outputTokens: 20, cacheReadTokens: 40 };
@@ -622,6 +636,20 @@ describe("CodexHarness usage of a failed run (NIC-2596)", () => {
       expect(error.usage).toEqual(BOTH);
     },
   );
+
+  it.each([
+    ["succeeds", ANSWER],
+    ["stays invalid", "{}"],
+  ])("keeps the first turn's usage when a resumed repair %s and prints zeros", async (_, text) => {
+    const zeros = { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0 };
+    const harness = await harnessFor([
+      { lines: codexTurn("not json", "thread-9"), lastMessage: "not json" },
+      { lines: codexTurn(text, "thread-9", zeros), lastMessage: text },
+    ]);
+    const ended = await run(harness).catch((error: unknown) => error as HarnessError);
+    expect(ended instanceof HarnessError).toBe(text !== ANSWER);
+    expect(ended.usage).toEqual(FIRST);
+  });
 
   it.each([
     ["a resumed", "thread-9"],
@@ -660,14 +688,12 @@ describe("CodexHarness usage of a failed run (NIC-2596)", () => {
   it("keeps the finished turn's usage when the repair times out", async () => {
     const harness = await harnessFor([
       { lines: codexTurn("not json", "thread-9"), lastMessage: "not json" },
-      { hang: true },
     ]);
-    const error = await failure(
-      harness.run({ prompt: "p", cwd, schema, model: "", timeoutMs: 5_000, runId: "run-1" }),
-    );
+    timeOutAfter(1);
+    const error = await failure(run(harness));
     expect(error.kind).toBe("timeout");
     expect(error.usage).toEqual(FIRST);
-  }, 15_000);
+  });
 
   it("reports no usage for a limit hit in the first turn", async () => {
     const harness = await harnessFor([limitHit]);

@@ -8,6 +8,7 @@ import {
   HarnessError,
   copyHarnessError,
   fullPrompt,
+  hasUsage,
   type Harness,
   type HarnessResult,
   type HarnessRunOptions,
@@ -460,10 +461,11 @@ function schemaFor(schema: z.ZodType): { strict?: unknown; json?: unknown; promp
 /**
  * Usage of a first run plus the run that resumed its thread. A resumed run reports the thread's
  * total: `exec resume` seeds it from the saved session, so it already counts the first run
- * (whether or not that run reported it). One that reported nothing leaves the first run's.
+ * (whether or not that run reported it). One that reported nothing, or only zeros (Codex
+ * had no figures), leaves the first run's.
  */
 function threadUsage(first: HarnessUsage, resumed: HarnessUsage): HarnessUsage {
-  return Object.keys(resumed).length === 0 ? first : resumed;
+  return hasUsage(resumed) ? resumed : first;
 }
 
 /** The run's error, marked with why the refreshed credential couldn't be handed back. */

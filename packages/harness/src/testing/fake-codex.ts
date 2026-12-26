@@ -73,7 +73,8 @@ process.stdin.on("end", () => {
   const r = responses[Math.min(n, responses.length - 1)];
   if (r.writeAuth !== undefined) fs.writeFileSync(authPath, r.writeAuth);
   // Like Codex, turn.completed reports the thread's running total, and \`exec resume\` starts
-  // from the total saved for the thread: a response's usage is its own turn's.
+  // from the total saved for the thread: a response's usage is its own turn's. One of all zeros is
+  // printed as it is, as Codex does when it had no figures.
   const totalsFile = dir + "/totals.json";
   const totals = fs.existsSync(totalsFile) ? JSON.parse(fs.readFileSync(totalsFile, "utf8")) : {};
   let thread = argv[1] === "resume" ? argv[argv.length - 2] : undefined;
@@ -81,7 +82,7 @@ process.stdin.on("end", () => {
   for (const line of r.lines ?? []) {
     let event = line;
     if (line?.type === "thread.started") thread = line.thread_id;
-    if (line?.type === "turn.completed" && line.usage) {
+    if (line?.type === "turn.completed" && line.usage && Object.values(line.usage).some((v) => v > 0)) {
       total = { ...total };
       for (const [k, v] of Object.entries(line.usage)) total[k] = (total[k] ?? 0) + v;
       event = { ...line, usage: total };

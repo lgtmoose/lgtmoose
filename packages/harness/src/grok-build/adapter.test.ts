@@ -884,6 +884,20 @@ describe("GrokBuildHarness version check", () => {
   });
 });
 
+/** Lets `runs` more processes run, then ends the next one as its time limit would, at once. */
+function timeOutAfter(runs: number): void {
+  const mock = vi.mocked(runProcess);
+  const real = mock.getMockImplementation()!;
+  for (let i = 0; i < runs; i++) mock.mockImplementationOnce(real);
+  mock.mockResolvedValueOnce({
+    stdout: "",
+    stderr: "",
+    exitCode: null,
+    signal: "SIGKILL",
+    stopped: "timeout",
+  });
+}
+
 describe("GrokBuildHarness usage of a failed run (NIC-2596)", () => {
   /** `turns` turns as `grokBuildResult` prints them. */
   const used = (turns: number) => ({
@@ -928,13 +942,24 @@ describe("GrokBuildHarness usage of a failed run (NIC-2596)", () => {
   });
 
   it("keeps the finished turn's usage when the repair times out", async () => {
-    const harness = await harnessFor([{ stdout: grokBuildResult("not json") }, { hang: true }]);
-    const error = await failure(
-      harness.run({ prompt: "p", cwd, schema, model: "", timeoutMs: 5_000, runId: "run-1" }),
-    );
+    const harness = await harnessFor([{ stdout: grokBuildResult("not json") }]);
+    // The version check and the first turn.
+    timeOutAfter(2);
+    const error = await failure(run(harness));
     expect(error.kind).toBe("timeout");
     expect(error.usage).toEqual(used(1));
-  }, 15_000);
+  });
+
+  it("keeps the usage of the turns when the CLI rejected the run's config", async () => {
+    const atOnce = await harnessFor([{ stdout: grokBuildResult(ANSWER), rejectConfig: true }]);
+    expect((await failure(run(atOnce))).usage).toEqual(used(1));
+    await fake!.destroy();
+    const onRepair = await harnessFor([
+      { stdout: grokBuildResult("not json") },
+      { stdout: grokBuildResult(ANSWER), rejectConfig: true },
+    ]);
+    expect((await failure(run(onRepair))).usage).toEqual(used(2));
+  });
 
   it("reports no usage when the CLI printed none", async () => {
     const harness = await harnessFor([{ stdout: changed("not json", { usage: undefined }) }]);

@@ -132,6 +132,11 @@ export type HarnessErrorKind =
   | "input_too_large"
   | "shallow";
 
+/** Whether a turn reported any usage. Some CLIs print zeros when they had no figures. */
+export function hasUsage(usage: HarnessUsage | undefined): boolean {
+  return Object.values(usage ?? {}).some((value) => (value ?? 0) > 0);
+}
+
 /** A failed run. Callers fail the batch. The message never contains a credential. */
 export class HarnessError extends Error {
   readonly kind: HarnessErrorKind;
@@ -174,8 +179,7 @@ export class HarnessError extends Error {
     this.retryAfterSeconds = options.retryAfterSeconds;
     this.resetsAt = options.resetsAt;
     this.authHandBackError = options.authHandBackError;
-    const used = Object.values(options.usage ?? {}).some((value) => (value ?? 0) > 0);
-    this.usage = used ? options.usage : undefined;
+    this.usage = hasUsage(options.usage) ? options.usage : undefined;
   }
 }
 

@@ -4,7 +4,7 @@ import { vector } from "@electric-sql/pglite-pgvector";
 import { budgetsSchema, tierPrices } from "@lgtmoose/config";
 import { APP_ROLE, DEFAULT_TENANT_ID, ensureAppRole, postgresSpend, tenants } from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
-import { runKeys } from "@lgtmoose/pipeline";
+import { runKeys, type BatchAttempt } from "@lgtmoose/pipeline";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { describe, expect, it, vi } from "vitest";
@@ -640,6 +640,73 @@ describe("runCost", () => {
     expect(await split(ontoOwn)).toEqual(paid(6, 1));
     // Stopped after its own key's limit: the output may be a shared provider's by now.
     expect(await split([own(1, "dear", "shallow")])).toEqual(paid(5, 0));
+  });
+});
+
+describe("an output the PR author's own plan paid for (NIC-2596)", () => {
+  const RUN = "11111111-2222-4333-8444-555555555555";
+  const spend = { budgets: budgetsSchema.parse({}) };
+  const usage = { inputTokens: 200_000, outputTokens: 20_000, costUsd: 0.8 };
+  const person = (reason: string): BatchAttempt => ({
+    position: 0,
+    credential: { kind: "person", userId: 7, providerId: "claude" },
+    outcome: "fell_back",
+    reason,
+    usage,
+    at: NOW.toISOString(),
+  });
+  /** A shared provider's task that died: no output was found that it wrote. */
+  const died = (isByo = false): BatchAttempt => ({
+    position: 1,
+    credential: { kind: "provider", providerId: "shared", ...(isByo ? { isByo } : {}) },
+    outcome: "failed",
+    reason: "attempt failed",
+    at: NOW.toISOString(),
+  });
+  const settle = (attempts: BatchAttempt[], left: object) => {
+    const text = JSON.stringify({ version: 1, index: 0, transcriptKeys: [], ...left });
+    const batches = [{ index: 0, tier: "standard", ...attemptSpend(attempts) }];
+    const store = { getText: async () => text };
+    return settledCost(store, RUN, batches, new Set([0]), spend);
+  };
+
+  it.each(["plan_limit", "shallow"])(
+    "isn't charged to the deployment when a shared provider's task after its %s left none",
+    async (reason) => {
+      // The person's output still stands: the shared attempt counts at the default, not at $0.90.
+      const cost = await settle([person(reason), died()], { error: `${reason}: no`, usage });
+      expect(cost.costUsd).toBeCloseTo(0.27);
+      expect(cost.review).toEqual({ costUsd: 0, batches: 0 });
+      // Nor when that attempt was never recorded, as on a run that was stopped.
+      const stopped = await settle([person(reason)], { error: `${reason}: no`, usage });
+      expect(stopped.costUsd).toBeCloseTo(0.27);
+    },
+  );
+
+  it("prices the default at the shared provider that ran", async () => {
+    const shared = { harness: "claude-code", auth: "api-key", credentials: "shared" } as const;
+    const providers = { shared: { ...shared, models: { standard: "opus" } } };
+    const text = JSON.stringify({
+      version: 1,
+      index: 0,
+      transcriptKeys: [],
+      error: "plan_limit: no",
+      usage,
+    });
+    const { costUsd } = await runCost(
+      { getText: async () => text },
+      RUN,
+      [{ index: 0, tier: "standard", ...attemptSpend([person("plan_limit"), died()]) }],
+      { ...spend, providers },
+    );
+    expect(costUsd).toBeCloseTo((60_000 * 5 + 6_000 * 25) / 1e6);
+  });
+
+  it("still counts an output a shared provider wrote over it without a record of its usage", async () => {
+    const own = { inputTokens: 400_000 };
+    for (const attempts of [[person("plan_limit"), died()], [person("plan_limit")]]) {
+      expect((await settle(attempts, { findings: [], usage: own })).costUsd).toBeCloseTo(1.2);
+    }
   });
 });
 
@@ -1457,16 +1524,21 @@ describe("settleSpend (NIC-1672)", () => {
     ["an error and no usage", { error: "auth: refused" }, 0.27],
     ["a review and no usage", { findings: [] }, 0.27],
     ["only zeros", { findings: [], usage: { inputTokens: 0, costUsd: 0 } }, 0],
+    // A shared-context turn that finished before the time limit: cheap, and not a whole review.
+    [
+      "an error, with a turn's usage",
+      { error: "timeout: no", usage: { inputTokens: 30_000 } },
+      0.09,
+    ],
   ])(
     "counts a review batch that left %s in the total, not the average (NIC-2593)",
     async (_, left, costUsd) => {
       const written = (index: number, fields: object) =>
         JSON.stringify({ version: 1, index, transcriptKeys: [], ...fields });
       const outputs = new Map([
-        // A failed batch that reported what it used counts: it was paid for.
         [
           runKeys(RUN).batchOutput(0),
-          written(0, { error: "timed out", usage: { inputTokens: 1_000_000 } }),
+          written(0, { findings: [], usage: { inputTokens: 1_000_000 } }),
         ],
       ]);
       if (left !== undefined) {
