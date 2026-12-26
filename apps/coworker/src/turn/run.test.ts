@@ -15,6 +15,7 @@ import type { ModelPort } from "../loop/index.js";
 import { createDecide } from "../policy/index.js";
 import { WORKING_TEXT, DM_NOTICE, UNREAD_DM_NOTICE, type WorkingMessage } from "../reply/index.js";
 import {
+  unpostedNotice,
   AUDIENCE_MS,
   GAVE_UP_NOTICE,
   REST_LOST_NOTICE,
@@ -1199,11 +1200,11 @@ describe("runChatTurn", () => {
       expect(log[1]).toMatchObject({ kind: "post", stop: false });
     });
 
-    it("posts nothing new when the update failed for another reason", async () => {
+    it("posts nothing new in the thread when the update failed for another reason", async () => {
       const { gone, log } = deleted(new Error("http_503"));
       const result = await runChatTurn(job, deps({ poster: gone }), live());
       expect(result).toEqual({ kind: "failed", stage: "deliver" });
-      expect(log).toHaveLength(1);
+      expect(log.map((entry) => entry.kind)).toEqual(["post", "dm"]);
     });
   });
 
@@ -1759,6 +1760,29 @@ describe("runChatTurn", () => {
     // Two requests of 10 input and 10 output tokens at $1 per million each.
     expect(settled).toEqual([{ id: 7, usd: 0.00004 }]);
   });
+
+  it.each([
+    ["a channel", "C1", 1],
+    ["a DM", "D1", 0],
+  ])(
+    "tells the asker by DM when %s can take neither the answer nor the notice (NIC-2567)",
+    async (_, channelId, dms) => {
+      vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const { p, log } = poster();
+      const archived = async () => {
+        throw new SlackApiError("chat.update", "is_archived");
+      };
+      const result = await runChatTurn(
+        { ...job, channelId },
+        deps({ poster: { ...p, update: archived } }),
+        live(),
+      );
+      vi.restoreAllMocks();
+      expect(result).toEqual({ kind: "failed", stage: "deliver" });
+      const sent = { kind: "dm", to: job.userId, texts: [unpostedNotice(channelId)] };
+      expect(log.filter((entry) => entry.kind === "dm")).toEqual(dms === 1 ? [sent] : []);
+    },
+  );
 
   it("answers before it records the cost", async () => {
     const order: string[] = [];
