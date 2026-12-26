@@ -176,7 +176,7 @@ The prepare step checks the caps before any batch is dispatched:
 
 Checking and reserving happen under one database lock per tenant, so two of a tenant's runs prepared at once can't both use the same headroom. Runs of different tenants don't wait for each other: those prepared at the same moment can together pass `monthlyUsd` by up to what they reserve, and every later run counts them. A run can still end a little past a cap, by the difference between its estimate and what its batches used. A batch that's already running always finishes.
 
-A prepare step that fails after it reserved is retried, and the retry may plan other batches: someone replied in between, say. Its reservation replaces the earlier one, which doesn't count against it in any cap, and a retry that ends with nothing to run leaves nothing reserved. Once a prepare step has finished, its batches may start, so the reservation stays: a retry after that, when the step finished but couldn't report it, can run other batches than are reserved until the run settles.
+A prepare step that fails after it reserved is retried, and the retry may plan other batches: someone replied in between, say. Its reservation replaces the earlier one, which doesn't count against it in any cap, and a review's retry that ends with nothing to run leaves nothing reserved. Once a prepare step has finished, its batches may start, so the reservation stays: a retry after that, when the step finished but couldn't report it, can run other batches than are reserved until the run settles.
 
 Batches that don't fit aren't dispatched. The run posts an incomplete review:
 

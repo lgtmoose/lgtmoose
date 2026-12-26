@@ -18,7 +18,8 @@ import type { Database } from "./usage.js";
  * replaces its run's reservation (NIC-2475), and its caps never count the earlier one. That's
  * safe only while no try of the run has finished, since batches start only after one has. So each
  * try's last write (`recordFacts`) sets `settle_facts`, to a JSON null when it has no facts, and a
- * row where it's SQL null (`replaceable`) belongs to a run that has started nothing.
+ * row where it's SQL null (`replaceable`) belongs to a run that has started nothing, except a row
+ * from before this change, whose prepare step may have finished without facts.
  *
  * The lock is one tenant's, and so is every total but `otherTenantsMonthUsd` and
  * `tenantMonthsUsd`, which the deployment's monthly cap adds to the tenant's own (NIC-2435). It's
@@ -119,8 +120,9 @@ const batchKeys = (batches: readonly DispatchedBatchRow[]) =>
     .join();
 
 /**
- * A row no try of its run's prepare step has finished on, so none of its batches has started: a
- * retry may replace or drop it. False once it's settled, or `recordFacts` or the verifier wrote.
+ * A row no try of its run's prepare step has finished on, so none of its batches has started,
+ * except a row from before this change (NIC-2475): a retry may replace or drop it. False once
+ * it's settled, or `recordFacts` wrote.
  */
 const replaceable = sql<boolean>`(not ${spendLedger.settled} and ${spendLedger.settleFacts} is null)`;
 

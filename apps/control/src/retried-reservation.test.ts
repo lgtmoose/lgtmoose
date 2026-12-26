@@ -24,6 +24,7 @@ import {
   RUN_ID,
   setHeadSha,
   SETTINGS,
+  TOTAL,
   useRepository,
   work,
 } from "./testing/workflow-harness.js";
@@ -141,6 +142,16 @@ describe("a prepare step retried after it reserved (NIC-2475)", () => {
     // A newer push has its own execution.
     const retried = await prepare(h.deps, { ...JOB, headSha: small }, EXECUTION, SETTINGS);
     expect(retried).toMatchObject({ superseded: true, batches: [] });
+    expect(await row()).toBeUndefined();
+  });
+
+  it("leaves nothing reserved when the retry posts a review with no batch to run", async () => {
+    // The PR's change is undone: nothing to review, but the run isn't turned away.
+    await git(work, "checkout", "--quiet", "-b", "undone", small);
+    const undone = await commit({ "src/total.ts": TOTAL }, "undo");
+    const h = setup();
+    await failedTry(h, big);
+    expect(await run(h, undone)).toMatchObject({ superseded: false, batches: [] });
     expect(await row()).toBeUndefined();
   });
 
