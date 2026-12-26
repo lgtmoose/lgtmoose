@@ -911,42 +911,56 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     });
   });
 
-  it("answers after Slack failed both the answer and its failure notice (NIC-2598)", async () => {
-    await pool.query("truncate coworker_turn_jobs, coworker_turn_job_keys");
-    const asked: TurnJob = { ...job, threadId: "720.1", messageId: "720.1" };
-    await createTurnQueue(pool, settings.queue).enqueue(asked, "Ev-untold");
-    const options: { left?: string } = {};
-    const slack = fakeSlack(options);
-    let down = true;
-    const call = (async (method: string, args: Record<string, unknown>) => {
-      if (down && method === "chat.update") throw new SlackApiError(method, "http_503");
-      return slack.call(method, args);
-    }) as SlackCall;
-    const metrics: Record<string, MetricValue>[] = [];
-    const worker = composeWorker(pool, settings, {
-      slackCall: call,
-      modelClient: fakeModel("Hello Ana"),
-      metrics: (written) => metrics.push({ ...written }),
-    });
-    const wake = () => wakeWorker({ ...worker, remainingMs: () => 60_000, minRemainingMs: 1000 });
-    const states = async () =>
-      (await pool.query("select state, attempts from coworker_turn_jobs")).rows;
+  it.each([
+    ["at once", false],
+    ["after the answer, when the first look for it fails", true],
+  ])(
+    "answers after Slack failed both the answer and its failure notice, and deletes the old message %s (NIC-2598)",
+    async (_when, blind) => {
+      await pool.query("truncate coworker_turn_jobs, coworker_turn_job_keys");
+      const asked: TurnJob = { ...job, threadId: "720.1", messageId: "720.1" };
+      await createTurnQueue(pool, settings.queue).enqueue(asked, "Ev-untold");
+      const options: { left?: string } = {};
+      const slack = fakeSlack(options);
+      let down = true;
+      let looks = 0;
+      const call = (async (method: string, args: Record<string, unknown>) => {
+        if (!down && blind && args.oldest !== undefined && args.limit === 200) {
+          looks += 1;
+          if (looks === 1) throw new SlackApiError(method, "ratelimited", 1);
+        }
+        if (down && method === "chat.update") throw new SlackApiError(method, "http_503");
+        return slack.call(method, args);
+      }) as SlackCall;
+      const metrics: Record<string, MetricValue>[] = [];
+      const worker = composeWorker(pool, settings, {
+        slackCall: call,
+        modelClient: fakeModel("Hello Ana"),
+        metrics: (written) => metrics.push({ ...written }),
+      });
+      const wake = () => wakeWorker({ ...worker, remainingMs: () => 60_000, minRemainingMs: 1000 });
+      const states = async () =>
+        (await pool.query("select state, attempts from coworker_turn_jobs")).rows;
 
-    await wake();
-    expect(await states()).toEqual([{ state: "queued", attempts: 1 }]);
+      await wake();
+      expect(await states()).toEqual([{ state: "queued", attempts: 1 }]);
 
-    down = false;
-    options.left = "720.1";
-    await pool.query("update coworker_turn_jobs set run_after = now()");
-    await wake();
-    expect(await states()).toEqual([{ state: "done", attempts: 2 }]);
-    const inThread = slack.calls.filter(({ args }) => args.channel === "D1");
-    expect(inThread.find(({ method }) => method === "chat.delete")?.args.ts).toBe("999.9");
-    expect(JSON.stringify(inThread.findLast(({ method }) => method === "chat.update"))).toContain(
-      "Hello Ana",
-    );
-    expect(metrics.some((m) => "FailedTurns" in m && m.FailedTurns?.value !== 0)).toBe(false);
-  }, 30_000);
+      down = false;
+      options.left = "720.1";
+      await pool.query("update coworker_turn_jobs set run_after = now()");
+      await wake();
+      expect(await states()).toEqual([{ state: "done", attempts: 2 }]);
+      const inThread = slack.calls.filter(({ args }) => args.channel === "D1");
+      const deleted = inThread.filter(({ method }) => method === "chat.delete");
+      expect(deleted.map(({ args }) => args.ts)).toEqual(["999.9"]);
+      expect(looks).toBe(blind ? 2 : 0);
+      expect(JSON.stringify(inThread.findLast(({ method }) => method === "chat.update"))).toContain(
+        "Hello Ana",
+      );
+      expect(metrics.some((m) => "FailedTurns" in m && m.FailedTurns?.value !== 0)).toBe(false);
+    },
+    30_000,
+  );
 
   it("stops answering in a private channel once it's made public (NIC-1673)", async () => {
     await pool.query("delete from coworker_turn_jobs");

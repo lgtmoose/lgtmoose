@@ -246,7 +246,8 @@ export type TurnResult =
   | { readonly kind: "routine-gone" }
   /**
    * Something failed outside the model loop: the working message says so. With `untold` it doesn't,
-   * since Slack failed that too, so the queue runs the turn again (`driveTurn`, NIC-2598).
+   * since Slack failed that too, so the queue runs the turn again (`driveTurn`, NIC-2598). Never for
+   * a turn that held a write, or may have: the model could word the same change otherwise, and hold it twice.
    */
   | { readonly kind: "failed"; readonly stage: Stage; readonly untold?: true };
 
@@ -616,7 +617,8 @@ async function answer(
           .dm(account, [noticeReply(unpostedNotice(job.channelId, held))])
           .catch(() => undefined);
       }
-      if (isOutage(refused) || deps.rateLimitMs?.(refused) !== undefined) {
+      const mayHaveHeld = held || stage === "run";
+      if (!mayHaveHeld && (isOutage(refused) || deps.rateLimitMs?.(refused) !== undefined)) {
         logFailure(stage, refused);
         return { kind: "failed", stage, untold: true };
       }

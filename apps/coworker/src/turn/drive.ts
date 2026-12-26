@@ -59,7 +59,8 @@ export type DriveOutcome = "finished" | "retry" | "lost";
  * asker check, a notice it posts in place of the turn, or its first post), so it is retried. A
  * turn that returns `gave-up` is retried too: it posted no answer, only a notice that it stopped.
  * So is one that failed and couldn't say so (`untold`, NIC-2598): the next run ends the message it
- * left, or, after the last attempt, the queue's next look does.
+ * left, or, after the last attempt, the queue's next look does. One that already says the answer went by
+ * DM stays: the next run sends that DM.
  * Any of these is finished instead when a heartbeat said it was stopped, which drops it. A stop this
  * worker didn't hear of (its heartbeats were failing) makes the retry fail, so the outcome is
  * `lost`, and the queue drops the stopped turn once its lease runs out.

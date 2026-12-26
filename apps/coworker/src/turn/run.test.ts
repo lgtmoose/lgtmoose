@@ -1888,6 +1888,27 @@ describe("runChatTurn", () => {
     expect(unpostedNotice("C1", true)).not.toContain("Ask me again");
   });
 
+  it("doesn't ask for another run once it held a change (NIC-2598)", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const down: ChatPoster["update"] = async (_channel, _id, _message, kind) => {
+      if (kind !== "draft") throw new SlackApiError("chat.update", "http_503");
+    };
+    const error = { code: "held-for-approval", message: "Held.", actionId: "a1" } as const;
+    const holding = { ...gateway(anaOnly), call: async () => ({ ok: false as const, error }) };
+    const slackDown = { ...poster().p, update: down };
+    const held = await runChatTurn(
+      job,
+      deps({
+        poster: slackDown,
+        gateway: holding,
+        model: model([callTool("partake__sales"), say("It waits for your approval.")]),
+      }),
+      live(),
+    );
+    expect(held).toEqual({ kind: "failed", stage: "deliver" });
+    vi.restoreAllMocks();
+  });
+
   it("answers before it records the cost", async () => {
     const order: string[] = [];
     const { p } = poster();
