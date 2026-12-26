@@ -34,7 +34,7 @@ export interface McpCallResult {
 }
 
 /** The server answered a call with `isError`; its name tells that from a failed request in the log. */
-class ToolReportedError extends Error {
+export class ToolReportedError extends Error {
   override readonly name = "ToolReportedError";
 }
 

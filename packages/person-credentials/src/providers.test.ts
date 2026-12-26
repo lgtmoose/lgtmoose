@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -187,6 +187,25 @@ describe("the deprecated personal Claude provider", () => {
       expect(await store.remove(42, legacy)).toEqual({ status: "removed" });
       expect(await store.describe(42, legacy)).toBeUndefined();
       expect(await store.describe(42, "codex")).toBeDefined();
+    });
+
+    it("says when the person last stored one: a sign-in by its method's file, which a refresh leaves (NIC-2576)", async () => {
+      const store = secretsDirPersonStore(dir, { uid: COMPOSE_RUNNER_UID });
+      const [stored, refreshed] = [new Date(1_000_000), new Date(2_000_000)];
+      for (const [id, auth, last] of [
+        ["codex", "chatgpt-login", stored],
+        ["grok", "api-key", refreshed],
+      ] as const) {
+        const file = join(dir, `lgtmoose__person__42__${id}`);
+        await writeFile(file, "x");
+        await writeFile(`${file}.auth`, auth);
+        await utimes(file, refreshed, refreshed);
+        await utimes(`${file}.auth`, stored, stored);
+        expect(await store.describe(42, id)).toMatchObject({ lastStoredAt: last });
+      }
+      await writeFile(join(dir, "lgtmoose__person__42"), "x");
+      await utimes(join(dir, "lgtmoose__person__42"), stored, stored);
+      expect(await store.describe(42, legacy)).toMatchObject({ lastStoredAt: stored });
     });
 
     it("refuses storing or validating personal credentials in Cloud mode (NIC-1551)", async () => {

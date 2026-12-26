@@ -25,6 +25,7 @@ import {
   isScheduledForDeletion,
   parsePersonFirstStored,
   personFirstStoredTag,
+  personStoredTag,
   personTokenFirstStored,
   type AuthMethod,
 } from "@lgtmoose/config";
@@ -132,6 +133,11 @@ export interface PersonCredentialInfo {
   storedAt: Date | undefined;
   /** When the current version was written, which a store of the same token moves on. */
   versionStoredAt?: Date | undefined;
+  /**
+   * When the person last stored it, the same token again included: an earlier cooldown no longer
+   * counts, as for the broker (NIC-2576). Not when the broker stored a ChatGPT sign-in's refresh.
+   */
+  lastStoredAt?: Date | undefined;
   /** The login when it was stored, as tagged. */
   login: string | undefined;
   /**
@@ -849,12 +855,14 @@ export function secretsManagerPersonStore(
     const versionStoredAt = versions.Versions?.find(
       (version) => version.VersionId === current,
     )?.CreatedDate;
+    const auth = secret.Tags?.find((tag) => tag.Key === PERSON_CREDENTIAL_TAGS.auth)?.Value as
+      AuthMethod | undefined;
     return {
       storedAt: personTokenFirstStored(secret.Tags, current, versionStoredAt),
       versionStoredAt,
+      lastStoredAt: auth === "chatgpt-login" ? personStoredTag(secret.Tags) : versionStoredAt,
       login: secret.Tags?.find((tag) => tag.Key === PERSON_CREDENTIAL_TAGS.login)?.Value,
-      auth: secret.Tags?.find((tag) => tag.Key === PERSON_CREDENTIAL_TAGS.auth)?.Value as
-        AuthMethod | undefined,
+      auth,
     };
   }
 }
@@ -1038,9 +1046,14 @@ export function secretsDirPersonStore(
             () => undefined,
           );
         const login = await beside("login");
-        if (file === legacy) return { storedAt, login, auth: "oauth-token", legacy: true };
+        if (file === legacy) {
+          return { storedAt, lastStoredAt: storedAt, login, auth: "oauth-token", legacy: true };
+        }
         const auth = (await beside("auth")) as AuthMethod | undefined;
-        return { storedAt, login, ...(auth === undefined ? {} : { auth }) };
+        // A refresh writes the value's file only, never the method's.
+        const lastStoredAt =
+          auth === "chatgpt-login" ? (await stat(`${file}.auth`)).mtime : storedAt;
+        return { storedAt, lastStoredAt, login, ...(auth === undefined ? {} : { auth }) };
       }
       return undefined;
     },

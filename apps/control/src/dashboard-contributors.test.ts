@@ -108,6 +108,7 @@ const USE = new Map<number, { repo: string; use: PersonUse }>([
         reason: "plan_limit",
         coolingDownUntil: new Date(NOW.getTime() + 3600_000),
         coolingDownReason: "plan_limit",
+        coolingDownSince: new Date(NOW.getTime() - 3600_000),
       },
     },
   ],
@@ -144,12 +145,12 @@ const USE = new Map<number, { repo: string; use: PersonUse }>([
 
 /** A person credential store in memory, recording every call; it can be told to fail. */
 function fakeCredentials(): PersonCredentialStore & {
-  tokens: Map<number, { login: string; token: string; storedAt: Date }>;
+  tokens: Map<number, { login: string; token: string; storedAt: Date; lastStoredAt?: Date }>;
   calls: string[];
   fail: Error | undefined;
   describeFails: boolean;
 } {
-  const tokens = new Map<number, { login: string; token: string; storedAt: Date }>();
+  const tokens: ReturnType<typeof fakeCredentials>["tokens"] = new Map();
   tokens.set(BOB, {
     login: "bob",
     token: "bob-token",
@@ -182,7 +183,12 @@ function fakeCredentials(): PersonCredentialStore & {
       // With the value too, as a careless store might: the page must never pass it on.
       return entry === undefined
         ? undefined
-        : { storedAt: entry.storedAt, login: entry.login, value: entry.token };
+        : {
+            storedAt: entry.storedAt,
+            lastStoredAt: entry.lastStoredAt ?? entry.storedAt,
+            login: entry.login,
+            value: entry.token,
+          };
     },
   };
   return self;
@@ -383,6 +389,22 @@ describe("the Contributors page (NIC-1231)", () => {
       coolingDownUntil: new Date(NOW.getTime() + 3600_000).toISOString(),
       coolingDownReason: "plan_limit",
     });
+  });
+
+  it("shows no wait from before the credential was stored again, though its first date stays (NIC-2576)", async () => {
+    const bob = async (lastStoredAt: Date) => {
+      const { deps, credentials } = setup();
+      credentials.tokens.set(BOB, { ...credentials.tokens.get(BOB)!, lastStoredAt });
+      return cred((await rows(deps, "member")).rows[0]);
+    };
+    const again = await bob(new Date(NOW.getTime() - 3599_000));
+    expect(again).toMatchObject({
+      storedAt: new Date(NOW.getTime() - 340 * DAY).toISOString(),
+      lastUse: { outcome: "limit" },
+    });
+    expect(again).not.toHaveProperty("coolingDownUntil");
+    expect(again).not.toHaveProperty("coolingDownReason");
+    expect(await bob(new Date(NOW.getTime() - 3601_000))).toHaveProperty("coolingDownUntil");
   });
 
   it("shows an owner others' use only in the owner's repositories, and the viewer all of theirs", async () => {

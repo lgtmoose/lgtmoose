@@ -50,6 +50,7 @@ const planSpend = (
 ) => planSpendWith({ otherTenantsUsd: 0, ...input });
 /** This month's totals, for stores whose test isn't about them. */
 const noTotals = {
+  release: async () => undefined,
   monthTotals: async () => ({ monthUsd: 0, repos: new Map<string, number>() }),
   otherTenantsMonthUsd: async () => 0,
 };
@@ -1175,6 +1176,7 @@ describe("a stale run whose records can't be read for now (NIC-2474)", () => {
 describe("sweepStores (NIC-2445)", () => {
   const own = (monthUsd: number, ownKeyUsd = 0) => ({
     unsettled: async () => [],
+    release: async () => undefined,
     settle: async () => undefined,
     monthTotals: async () => ({ monthUsd, ownKeyUsd, repos: new Map<string, number>() }),
     otherTenantsMonthUsd: async (): Promise<number> => {
@@ -1238,6 +1240,7 @@ describe("settleStaleSpend's alerts (NIC-2436)", () => {
       {
         store: {
           unsettled: async () => [{ runId: RUN, costUsd: 5, batches: 1, dispatched: [] }],
+          release: async () => undefined,
           settle: async () => ({
             repo: "acme/shop",
             month: "2026-11",

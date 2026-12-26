@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createPendingActionStore, summarizeCall } from "../approvals/index.js";
 import { SlackApiError, type SlackCall } from "../chat/slack/index.js";
 import type { TurnJob } from "../contracts/index.js";
+import { turnIdFor } from "../gateway/index.js";
 import { createPersonStore } from "../identity/index.js";
 import type { MetricValue } from "../metrics/index.js";
 import { createChannelPauses, createPauseSwitch } from "../pause/index.js";
@@ -558,6 +559,92 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     await turnDeps.admission(job);
     limited = true;
     expect(JSON.stringify(await turnDeps.thread.read(job))).toContain("Ana");
+  });
+
+  it("reads a large channel's members from the listing alone (NIC-2591)", async () => {
+    const ids = Array.from({ length: 200 }, (_, i) => `W${i}`);
+    let lookups = 0;
+    const slackCall = (async (method: string, args: Record<string, unknown>) => {
+      if (method === "conversations.members") return { ok: true, members: ids };
+      if (method === "users.list") {
+        return { ok: true, members: ids.map((id) => ({ id, team_id: "T1", profile: {} })) };
+      }
+      if (method !== "users.info") return fakeSlack().call(method, args);
+      lookups += 1;
+      throw new SlackApiError(method, "ratelimited", 30);
+    }) as SlackCall;
+    const { audience } = composeWorker(pool, settings, { slackCall }).turnDeps;
+    const workspace = { platform: "slack" as const, workspaceId: "T1" };
+    await audience.members(workspace, "C1");
+    await audience.personFor({ ...workspace, userId: "W5" });
+    expect(lookups).toBe(0);
+  });
+
+  it("tells a routine's run the time in the routine's zone, not its creator's (NIC-2591)", async () => {
+    const added = await createRoutineStore(pool).add({
+      platform: "slack",
+      workspaceId: "T1",
+      channelId: "C1",
+      createdBy: ASKER,
+      schedule: "daily at 09:00",
+      timeZone: "Asia/Tokyo",
+      prompt: "Say hello",
+      nextRunAt: new Date(Date.now() + 86_400_000),
+    });
+    if (!added.ok) throw new Error("the routine wasn't added");
+    const slackCall = (async (method: string, args: Record<string, unknown>) =>
+      method === "users.info"
+        ? { ok: true, user: { id: args.user, team_id: "T1", tz: "America/New_York" } }
+        : fakeSlack().call(method, args)) as SlackCall;
+    const { turnDeps } = composeWorker(pool, settings, { slackCall });
+    const run: TurnJob = { ...job, kind: "routine", routineId: String(added.id), channelId: "C1" };
+    const text = JSON.stringify(await turnDeps.thread.read(run));
+    expect(text).toContain("Asia/Tokyo");
+    expect(text).not.toContain("America/New_York");
+    await pool.query("delete from coworker_routines where id = $1", [added.id]);
+  });
+
+  it("tells a question in a DM what became of a change held earlier there (NIC-2588)", async () => {
+    const asked = Date.parse(job.receivedAt);
+    const hold = (runId: string) =>
+      createPendingActionStore(pool).hold({
+        runId,
+        principal: {
+          personId: "p-ana",
+          chat: { platform: "slack", workspaceId: "T1", userId: ASKER },
+        },
+        place: { channelId: "D1", threadId: job.threadId },
+        tool: "linear__save_issue",
+        args: { title: "Fix login" },
+        summary: summarizeCall("linear__save_issue", { title: "Fix login" }),
+        approvers: ["p-ana"],
+        createdAt: new Date(asked),
+        expiresAt: new Date(asked + 3_600_000),
+      });
+    await hold(randomUUID());
+    await pool.query("update coworker_pending_actions set state = 'denied'");
+    // As a try of this turn that a crash ended would have.
+    await hold(turnIdFor("slack", "T1", "D1", job.messageId));
+    const model = fakeModel("No, it was denied.");
+    const stream = model.messages.stream;
+    const sent: string[] = [];
+    model.messages.stream = ((...args: Parameters<typeof stream>) => {
+      sent.push(JSON.stringify(args[0].messages));
+      return stream(...args);
+    }) as typeof stream;
+    await createPersonStore(pool).add({ email: "ana@example.com", name: "Ana" });
+    const { run } = composeWorker(pool, settings, {
+      slackCall: fakeSlack().call,
+      modelClient: model,
+      now: () => asked + 120_000,
+    });
+    for (const retry of [false, true]) await run(job, new AbortController().signal, retry);
+    expect(sent).toHaveLength(2);
+    for (const messages of sent) {
+      expect(messages).toContain("denied, so it wasn't made");
+      expect(messages).not.toContain("not decided yet");
+    }
+    await pool.query("delete from coworker_pending_actions");
   });
 
   it("dates a thread's older messages in the asker's time zone (NIC-2540)", async () => {

@@ -97,6 +97,8 @@ export interface PersonUse {
   reason: string | undefined;
   coolingDownUntil: Date | undefined;
   coolingDownReason: string | undefined;
+  /** When that cooldown was recorded: one from before the credential was stored doesn't count. */
+  coolingDownSince?: Date | undefined;
 }
 
 export interface ActiveMonthlyContributor {
@@ -186,9 +188,12 @@ function severityOf(row: PersonUseRow): number {
  * A run's batches on a person's token, summed up: when it ran (the newest row), and its worst
  * attempt, so one batch that hit a plan limit shows even if the others reviewed.
  */
-export function worstUse(
-  rows: readonly PersonUseRow[],
-): Omit<PersonUse, "coolingDownUntil" | "coolingDownReason"> & { lastUsedAt: Date } {
+export function worstUse(rows: readonly PersonUseRow[]): Omit<
+  PersonUse,
+  "coolingDownUntil" | "coolingDownReason" | "coolingDownSince"
+> & {
+  lastUsedAt: Date;
+} {
   const [first, ...rest] = rows;
   if (first === undefined) throw new Error("worstUse needs a row");
   let worst = first;
@@ -419,6 +424,7 @@ export function drizzleContributorStore(
               : worstUse(runRows)),
             coolingDownUntil: cooldown?.until,
             coolingDownReason: cooldown?.reason,
+            coolingDownSince: cooldown?.updatedAt,
           });
         }
         return use;
@@ -620,6 +626,14 @@ export const CLI_REMOVE_COMMAND = `${CLI_COMMAND} auth remove --mine --secrets-d
 /** What the token endpoints say under docker compose, where the dashboard can't reach tokens. */
 const USE_THE_CLI = `Under docker compose the dashboard can't store or remove tokens. Manage yours with the CLI on the host: ${CLI_TOKEN_COMMAND} stores it, and ${CLI_REMOVE_COMMAND} removes it.`;
 
+/**
+ * Whether the credential was stored after its cooldown was recorded: the broker then uses it, so
+ * the page shows no wait (NIC-2576). Without either time, the wait stands.
+ */
+function storedAfter(stored: Date | undefined, cooldown: Date | undefined): boolean {
+  return stored !== undefined && cooldown !== undefined && stored > cooldown;
+}
+
 /** `GET /api/contributors`. */
 export async function listContributors(
   deps: Deps,
@@ -784,7 +798,8 @@ export async function listContributors(
                 ...(personUse.reason === undefined ? {} : { reason: personUse.reason }),
               },
             }),
-        ...(personUse?.coolingDownUntil === undefined
+        ...(personUse?.coolingDownUntil === undefined ||
+        storedAfter(info?.lastStoredAt, personUse.coolingDownSince)
           ? {}
           : {
               coolingDownUntil: personUse.coolingDownUntil.toISOString(),
