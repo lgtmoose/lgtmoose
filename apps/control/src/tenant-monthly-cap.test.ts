@@ -459,11 +459,11 @@ describe("a tenant's own models (NIC-2449)", () => {
         () => undefined,
       );
 
-    // Reserved at the same price: 60,000 input and 6,000 output tokens.
+    // Reserved at the same price: 100,000 input and 20,000 output tokens, with no history.
     const { input, output } = tierPrices(control.spend, "claude").standard;
     expect(input).toBe(reserved);
     await reserve();
-    expect(await spent()).toBeCloseTo((60_000 * input + 6_000 * output) / 1e6, 4);
+    expect(await spent()).toBeCloseTo((100_000 * input + 20_000 * output) / 1e6, 4);
     await run(then);
     await settleSpend(await acmeDeps(), RUN, manifest as never, target.repo);
     expect(await spent()).toBe(settled);
@@ -1103,8 +1103,8 @@ describe("what the reconciler settles a run by (NIC-2472)", () => {
       if (text === undefined) outputs.delete(key);
       else outputs.set(key, text);
       await byPost();
-      // The default tokens: 60,000 input and 6,000 output.
-      expect(await row()).toEqual(costs(3.27, 3.27, 2));
+      // The default tokens, 60,000 input and 6,000 output, which the average leaves out.
+      expect(await row()).toEqual(costs(3.27, 3, 1));
     });
   });
 
@@ -1146,7 +1146,7 @@ describe("what the reconciler settles a run by (NIC-2472)", () => {
       return get(key);
     });
     const logged = await byReconciler();
-    expect(await row()).toEqual(costs(15, 15, 3));
+    expect(await row()).toEqual(costs(15, 0, 0));
     expect(logged.filter((line) => line.message === "stale spend records not read")).toEqual([
       expect.objectContaining({ records: [0, 1, 2].map((n) => `batches/${n}/output.json`) }),
     ]);

@@ -582,7 +582,7 @@ describe("the compose runner", () => {
 describe("a run whose runner stopped (NIC-2486)", () => {
   const HOUR = 3_600_000;
   /** Two review batches and the walkthrough. */
-  const RESERVED = 0.63;
+  const RESERVED = 1.29;
 
   /**
    * Runs a review of three batches on a runner without a heartbeat, one at a time: once `batch`
@@ -657,7 +657,7 @@ describe("a run whose runner stopped (NIC-2486)", () => {
   it.each([true, false])("counts a batch that left no output (dead: %s)", async (dead) => {
     const run = await takenOver({ dead, batch: start });
     // The reconciler counts it at the run's average, post at its own estimate.
-    expect(run).toEqual({ started: [0], costUsd: dead ? RESERVED / 3 : 0.27, reviewBatches: 1 });
+    expect(run).toEqual({ started: [0], costUsd: dead ? RESERVED / 3 : 0.27, reviewBatches: 0 });
   });
 
   it("counts a batch at what it reported", async () => {
@@ -685,7 +685,7 @@ describe("a run whose runner stopped (NIC-2486)", () => {
         };
       },
     });
-    expect(run).toEqual({ started: [0], costUsd: 0.27, reviewBatches: 1 });
+    expect(run).toEqual({ started: [0], costUsd: 0.27, reviewBatches: 0 });
   });
 
   it("counts every batch when the next runner couldn't end the execution's run", async () => {
@@ -709,7 +709,7 @@ describe("a run whose runner stopped (NIC-2486)", () => {
     "counts a batch that started in a run a newer push had stopped (dead: %s)",
     async (dead) => {
       const run = await takenOver({ dead, stopped: true, batch: start });
-      expect(run).toEqual({ started: [0], costUsd: dead ? RESERVED / 3 : 0.27, reviewBatches: 1 });
+      expect(run).toEqual({ started: [0], costUsd: dead ? RESERVED / 3 : 0.27, reviewBatches: 0 });
     },
   );
 
@@ -721,8 +721,8 @@ describe("a run whose runner stopped (NIC-2486)", () => {
         await postgresRunners(db).register(`runner-${nextPr - 1}`, "host-a");
       },
     });
-    expect(run.costUsd).toBeGreaterThan(0);
-    expect(run.reviewBatches).toBe(2);
+    // The two review batches and the walkthrough: none left a record that it never started.
+    expect(run.costUsd).toBe(RESERVED);
   });
 });
 

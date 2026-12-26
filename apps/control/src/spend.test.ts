@@ -24,6 +24,7 @@ import {
   readBudgets,
   reserveSpend,
   runCost,
+  settledCost,
   settleStaleSpend,
   spendAlerts,
   sweepStores,
@@ -221,7 +222,7 @@ describe("planSpend", () => {
     }
   });
 
-  it("estimates from the tier's default tokens without history", () => {
+  it("estimates from its first tokens, or the tier's default, without history (NIC-2593)", () => {
     const plan = planSpend({
       caps: {},
       snapshot: { ...nothingSpent, averageBatchUsd: undefined },
@@ -230,7 +231,25 @@ describe("planSpend", () => {
       prices,
       now: NOW,
     });
-    expect(plan.reserveUsd).toBeCloseTo((60_000 * 3 + 6_000 * 15 + 60_000 * 1 + 6_000 * 5) / 1e6);
+    expect(plan.reserveUsd).toBeCloseTo((100_000 * 3 + 20_000 * 15 + 60_000 * 1 + 6_000 * 5) / 1e6);
+  });
+
+  it("starts no review batch under a cap below one's estimate", () => {
+    const capped = (prCostPerDayUsd: number) =>
+      planSpend({
+        caps: { prCostPerDayUsd },
+        snapshot: { ...nothingSpent, averageBatchUsd: undefined },
+        override: false,
+        wanted: [review(0), review(1)],
+        prices,
+        now: NOW,
+      });
+    expect(capped(0.59)).toMatchObject({
+      keep: new Set(),
+      reserveUsd: 0,
+      cap: { kind: "pr_cost" },
+    });
+    expect(capped(0.61).keep).toEqual(new Set([0]));
   });
 });
 
@@ -605,7 +624,7 @@ describe("runCost", () => {
     expect(await cost([attempt(1, "gone", "reviewed")])).toBe(3);
     expect(await cost([])).toBe(5);
     expect(batchEstimate({ kind: "review", tier: "standard" }, tierPrices(spend), undefined)).toBe(
-      (60_000 * 5 + 6_000 * 25) / 1e6,
+      (100_000 * 5 + 20_000 * 25) / 1e6,
     );
 
     // The same costs, with what the tenant's own key paid for apart (NIC-2447).
@@ -917,9 +936,9 @@ describe("settleStaleSpend", () => {
       log,
       6 * 3600 * 1000,
     );
-    // Only batches 2 and 3, at $1 each. With no manifest, both count in the review average; the one
-    // that never started counts neither there nor as the author's.
-    expect(settle).toHaveBeenCalledWith(RUN, 2, { costUsd: 2, batches: 2 }, 0);
+    // Only batches 2 and 3, at $1 each. With no manifest, nothing says they're the review's, so
+    // the run has no share for the average. The one that never started isn't the author's.
+    expect(settle).toHaveBeenCalledWith(RUN, 2, undefined, 0);
     expect(log).toHaveBeenCalledWith(
       "spend settled without a post",
       expect.objectContaining({ paidByAuthor: 2 }),
@@ -1431,6 +1450,38 @@ describe("settleSpend (NIC-1672)", () => {
     // The caps count the whole run; the average takes the two review batches only.
     expect(settle).toHaveBeenCalledWith(RUN, 5.375, { costUsd: 5, batches: 2 }, 0);
   });
+
+  it.each([
+    ["no output", undefined, 0.27],
+    ["a damaged output", "{", 0.27],
+    ["an error and no usage", { error: "auth: refused" }, 0.27],
+    ["a review and no usage", { findings: [] }, 0.27],
+    ["only zeros", { findings: [], usage: { inputTokens: 0, costUsd: 0 } }, 0],
+  ])(
+    "counts a review batch that left %s in the total, not the average (NIC-2593)",
+    async (_, left, costUsd) => {
+      const written = (index: number, fields: object) =>
+        JSON.stringify({ version: 1, index, transcriptKeys: [], ...fields });
+      const outputs = new Map([
+        // A failed batch that reported what it used counts: it was paid for.
+        [
+          runKeys(RUN).batchOutput(0),
+          written(0, { error: "timed out", usage: { inputTokens: 1_000_000 } }),
+        ],
+      ]);
+      if (left !== undefined) {
+        const text = typeof left === "string" ? left : written(1, left);
+        outputs.set(runKeys(RUN).batchOutput(1), text);
+      }
+      const spend = { budgets: budgetsSchema.parse({}) };
+      const batches = [0, 1].map((index) => ({ index, tier: "standard" }));
+      const store = { getText: async (key: string) => outputs.get(key) };
+      const cost = await settledCost(store, RUN, batches, new Set([0, 1]), spend);
+      expect(cost.costUsd).toBeCloseTo(3 + costUsd);
+      expect(cost.costUsd).toBeCloseTo((await runCost(store, RUN, batches, spend)).costUsd);
+      expect(cost.review).toEqual({ costUsd: 3, batches: 1 });
+    },
+  );
 
   // A run that costs $5 and takes its repository to $20 this month.
   async function settleOnce(

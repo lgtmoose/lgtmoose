@@ -354,11 +354,11 @@ describe("postgresSpend", () => {
       costUsd: 1,
       batches: MIN_HISTORY_BATCHES - 1,
     }));
-    await own.settle(first, 4.5);
+    await own.settle(first, 4.5, { costUsd: 4.5, batches: MIN_HISTORY_BATCHES - 1 });
     expect((await own.snapshot(target, new Date())).averageBatchUsd).toBeUndefined();
     const second = await runOf();
     await own.reserve(second, target, new Date(), () => ({ costUsd: 1, batches: 1 }));
-    await own.settle(second, 0.5);
+    await own.settle(second, 0.5, { costUsd: 0.5, batches: 1 });
     expect((await own.snapshot(target, new Date())).averageBatchUsd).toBeCloseTo(5 / 10);
   }, 60_000);
 
@@ -377,14 +377,14 @@ describe("postgresSpend", () => {
     expect(snapshot.repoMonthUsd).toBeCloseTo(6);
     expect(snapshot.prDayUsd).toBeCloseTo(6);
     expect((await own.monthTotals([target.repo], NOW)).monthUsd).toBeCloseTo(6);
-    // A row settled without the review share counts all its batches, as before.
+    // A row settled without the review share isn't in the average, only in the caps (NIC-2593).
     await own.reserve(OLD_RUN, target, NOW, () => ({ costUsd: 1, batches: 4 }));
     await own.settle(OLD_RUN, 1);
-    expect((await own.snapshot(target, NOW)).averageBatchUsd).toBeCloseTo(6.5 / 14);
+    expect((await own.snapshot(target, NOW)).averageBatchUsd).toBeCloseTo(0.55);
     expect((await own.snapshot(target, NOW)).monthUsd).toBeCloseTo(7);
   }, 60_000);
 
-  it("adds the review columns empty, so rows from before average as they did (NIC-1672)", async () => {
+  it("adds the review columns empty, so rows from before aren't in the average (NIC-2593)", async () => {
     // Migrate to 0057, settle a row the old way, then apply the rest.
     const before = mkdtempSync(join(tmpdir(), "lgtmoose-pre0058-"));
     try {
@@ -411,7 +411,7 @@ describe("postgresSpend", () => {
         .where(eq(spendLedger.runId, OLD_RUN));
       expect(row).toEqual({ review: null, batches: null, ownKey: null });
       const snapshot = await postgresSpend(fresh).snapshot({ repo: "acme/old", prNumber: 1 }, NOW);
-      expect(snapshot.averageBatchUsd).toBeCloseTo(6 / 12);
+      expect(snapshot.averageBatchUsd).toBeUndefined();
       expect(snapshot).toMatchObject({ monthUsd: 6, monthOwnKeyUsd: 0 });
     } finally {
       rmSync(before, { recursive: true, force: true });

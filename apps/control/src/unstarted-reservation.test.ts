@@ -366,14 +366,14 @@ describe("a run stopped on docker compose (NIC-2480)", () => {
     expect(await t.row()).toMatchObject({ settled: true, costUsd: "0.0000", reviewBatches: 0 });
   });
 
-  it("counts a batch that was cut off", async () => {
+  it("counts a batch that was cut off, but not in the average", async () => {
     const { t } = await compose({
       batch: async (h, index, stop) => {
         await started(h, index, stop);
         stop();
       },
     });
-    expect(await t.row()).toMatchObject({ settled: true, costUsd: "0.2700", reviewBatches: 1 });
+    expect(await t.row()).toMatchObject({ settled: true, costUsd: "0.2700", reviewBatches: 0 });
   });
 
   it("leaves out the verifier's batch when only that one never started", async () => {
@@ -394,7 +394,7 @@ describe("a run stopped on docker compose (NIC-2480)", () => {
     });
     expect(batches).toEqual([0]);
     const row = await t.row();
-    expect(row).toMatchObject({ settled: true, batches: 2, reviewBatches: 1 });
+    expect(row).toMatchObject({ settled: true, batches: 2, reviewBatches: 0 });
     expect(row?.costUsd).toBe("0.2700");
   });
 
@@ -409,11 +409,11 @@ describe("a run stopped on docker compose (NIC-2480)", () => {
 
   it("still counts a batch without a record when the run wasn't stopped", async () => {
     const { t } = await compose({});
-    expect(await t.row()).toMatchObject({ settled: true, costUsd: "0.2700", reviewBatches: 1 });
+    expect(await t.row()).toMatchObject({ settled: true, costUsd: "0.2700", reviewBatches: 0 });
   });
 
   it("leaves the run to the reconciler when the record can't be read", async () => {
     const { t } = await compose({ stopInPrepare: true, broken: "never-started.json" });
-    expect(await t.row()).toMatchObject({ settled: false, costUsd: "0.2700" });
+    expect(await t.row()).toMatchObject({ settled: false, costUsd: "0.6000" });
   });
 });
