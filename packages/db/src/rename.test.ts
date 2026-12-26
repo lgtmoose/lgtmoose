@@ -1,6 +1,6 @@
 import { PGlite } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
-import { eq, getTableName, type SQL, sql } from "drizzle-orm";
+import { and, eq, getTableName, type SQL, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -223,6 +223,69 @@ describe("what's stored under a renamed repository's old name (NIC-2510)", () =>
     expect(await reposIn(pullRequests, t.tenantId)).toEqual(["Old/Z", "old/a"]);
     expect(await reposIn(pullRequestDispatches, t.tenantId)).toEqual(["old/a", "old/z"]);
     expect(await reposIn(namedCheckOverrides, t.tenantId)).toEqual(["old/z"]);
+  });
+
+  it("moves the record a run would use: the reviewed one, GitHub's spelling, the newest", async () => {
+    const t = await install({ id: 1, fullName: "old/a" });
+    const values = { tenantId: t.tenantId, installationId: 1, headSha: "h", baseSha: "b" };
+    const id = (n: number) => `00000000-0000-4000-8000-00000000000${n}`;
+    // Of each pull request's two, the one to move is second, with the higher ID but for the last.
+    await db.insert(pullRequests).values([
+      { ...values, number: 1, id: id(1), repo: "Old/A", author: "newer", updatedAt: RENAMED },
+      {
+        ...values,
+        number: 1,
+        id: id(2),
+        repo: "old/a",
+        author: "reviewed",
+        lastReviewedSha: "h",
+        updatedAt: LISTED,
+      },
+      { ...values, number: 2, id: id(3), repo: "old/a", author: "newer", updatedAt: RENAMED },
+      { ...values, number: 2, id: id(4), repo: "Old/A", author: "capitals", updatedAt: LISTED },
+      { ...values, number: 3, id: id(5), repo: "Old/A", author: "older", updatedAt: LISTED },
+      { ...values, number: 3, id: id(6), repo: "OLD/a", author: "newer", updatedAt: RENAMED },
+      { ...values, number: 4, id: id(8), repo: "Old/A", author: "higher ID", updatedAt: LISTED },
+      { ...values, number: 4, id: id(7), repo: "OLD/a", author: "lower ID", updatedAt: LISTED },
+    ]);
+
+    await t.rename("Old/Z", 1);
+
+    const moved = await db
+      .select({ author: pullRequests.author })
+      .from(pullRequests)
+      .where(and(eq(pullRequests.tenantId, t.tenantId), eq(pullRequests.repo, "Old/Z")))
+      .orderBy(pullRequests.number);
+    expect(moved.map(({ author }) => author)).toEqual([
+      "reviewed",
+      "capitals",
+      "newer",
+      "lower ID",
+    ]);
+  });
+
+  it("rewrites the job of a queued review only", async () => {
+    const t = await install({ id: 1, fullName: "old/a" });
+    await seed(t.tenantId, "old/a", 1);
+    await seed(t.tenantId, "old/a", 2);
+    const ofTenant = eq(priorityReviewQueue.tenantId, t.tenantId);
+    await db
+      .update(priorityReviewQueue)
+      .set({ status: "dispatched" })
+      .where(and(ofTenant, eq(priorityReviewQueue.prNumber, 2)));
+
+    await t.rename("Old/Z", 1);
+
+    const jobs = await db
+      .select({ repo: priorityReviewQueue.repo, payload: priorityReviewQueue.jobPayload })
+      .from(priorityReviewQueue)
+      .where(ofTenant)
+      .orderBy(priorityReviewQueue.prNumber);
+    // One sent already stays as it was sent.
+    expect(jobs.map(({ repo, payload }) => [repo, payload.repo])).toEqual([
+      ["old/z", "Old/Z"],
+      ["old/z", "old/a"],
+    ]);
   });
 
   it("moves the repository's learnings, and the organization's only when it was renamed", async () => {
