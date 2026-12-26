@@ -2234,7 +2234,10 @@ describe("spend caps (NIC-1079)", () => {
 
   it("says from when the author's credentials are used again, and counts what wasn't read (NIC-2560)", async () => {
     const HOUR = 3_600_000;
-    const summaryWith = async (cooldowns: Record<string, { in: number; reason: string }>) => {
+    const summaryWith = async (
+      cooldowns: Record<string, { in: number; reason: string }>,
+      currentVersion?: string,
+    ) => {
       const h = harness();
       await prepare(h.deps, JOB, EXECUTION, SETTINGS);
       const key = runKeys(RUN_ID).prepared;
@@ -2248,7 +2251,16 @@ describe("spend caps (NIC-1079)", () => {
       await recordWaitedOnAuthor(async (k, body) => void h.objects.set(k, body), RUN_ID, 0, now);
       for (const [id, { in: ms, reason }] of Object.entries(cooldowns)) {
         const until = now.getTime() + ms;
-        h.objects.set(personCooldownObject(583231, id), JSON.stringify({ until, reason }));
+        h.objects.set(
+          personCooldownObject(583231, id),
+          JSON.stringify({ until, reason, versionId: "v1" }),
+        );
+      }
+      if (currentVersion !== undefined) {
+        h.deps.authorCredentials = {
+          stored: async () => ["claude"],
+          current: async () => ({ currentVersion }),
+        };
       }
       expect(await post(h.deps, RUN_ID)).toMatchObject({ posted: true, complete: false });
       expect(h.runs.runs.get(RUN_ID)?.result?.filesDone).toBe(0);
@@ -2272,6 +2284,10 @@ describe("spend caps (NIC-1079)", () => {
     expect(await summaryWith({ claude: { in: -HOUR, reason: "plan_limit" } })).toBeUndefined();
     expect(await summaryWith({ claude: { in: HOUR, reason: "auth" } })).toBeUndefined();
     expect(await summaryWith({})).toBeUndefined();
+    // Nor one stored again since (NIC-2564).
+    const limited = { claude: { in: 50 * HOUR, reason: "plan_limit" } };
+    expect(await summaryWith(limited, "v1")).toBeGreaterThanOrEqual(50 * HOUR);
+    expect(await summaryWith(limited, "v2")).toBeUndefined();
   });
 
   it("says the author's credentials were added only once a review on them is posted", async () => {

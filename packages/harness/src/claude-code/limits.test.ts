@@ -84,6 +84,58 @@ describe("claudeLimitFailure", () => {
     expect(nextClockTime("3pm (Not/AZone)", now)).toBeUndefined();
   });
 
+  it.each([
+    // The message Claude Code writes for a weekly limit.
+    ["Dec 29, 9am (UTC)", "2026-12-29T09:00:00.000Z"],
+    ["Dec 29 at 9:30am (UTC)", "2026-12-29T09:30:00.000Z"],
+    ["december 29 15:10", "2026-12-29T15:10:00.000Z"],
+    ["Dec 26, 5pm", "2026-12-26T17:00:00.000Z"],
+    ["Dec 29, 9am (America/New_York)", "2026-12-29T14:00:00.000Z"],
+    // Into the next year.
+    ["Jan 2 at 9:30am (UTC)", "2027-01-02T09:30:00.000Z"],
+    // Past: never next year's.
+    ["Dec 26, 1pm (UTC)", undefined],
+    ["Dec 20, 9am (UTC)", undefined],
+    ["Aug 1, 9am (UTC)", undefined],
+    // No such day, month or hour, or no hour at all.
+    ["Feb 30, 9am (UTC)", undefined],
+    ["Feb 29, 9am (UTC)", undefined],
+    ["Jan 0, 9am (UTC)", undefined],
+    ["Foo 2, 9am (UTC)", undefined],
+    ["Jan 2, 13pm (UTC)", undefined],
+    ["Jan 2, 9am (Not/AZone)", undefined],
+    ["Jan 2", undefined],
+  ])("reads the date in %s as %s (NIC-2564)", (text, expected) => {
+    const now = new Date("2026-12-26T14:00:00Z");
+    expect(nextClockTime(text, now)?.toISOString()).toBe(expected);
+  });
+
+  it("reads a date's year and offset in its own zone (NIC-2564)", () => {
+    // Already January 1 in Tokyo, still December 31 in New York.
+    const now = new Date("2026-12-31T20:00:00Z");
+    expect(nextClockTime("Jan 1, 9am (Asia/Tokyo)", now)?.toISOString()).toBe(
+      "2027-01-01T00:00:00.000Z",
+    );
+    expect(nextClockTime("Dec 31, 5pm (America/New_York)", now)?.toISOString()).toBe(
+      "2026-12-31T22:00:00.000Z",
+    );
+    // Already 2027 in UTC, still 2026 in New York.
+    expect(
+      nextClockTime(
+        "Dec 31, 11pm (America/New_York)",
+        new Date("2027-01-01T02:00:00Z"),
+      )?.toISOString(),
+    ).toBe("2027-01-01T04:00:00.000Z");
+    // Across the spring change: 9am BST is 08:00 UTC.
+    expect(
+      nextClockTime("Mar 29, 9am (Europe/London)", new Date("2027-03-26T12:00:00Z"))?.toISOString(),
+    ).toBe("2027-03-29T08:00:00.000Z");
+    // A leap day that exists.
+    expect(
+      nextClockTime("Feb 29, 9am (UTC)", new Date("2028-02-26T12:00:00Z"))?.toISOString(),
+    ).toBe("2028-02-29T09:00:00.000Z");
+  });
+
   it("reads '<window> limit reached', the ∙ separator and compact durations", () => {
     expect(
       claudeLimitFailure(result({ result: "Weekly limit reached ∙ resets Nov 18, 10am" }), ""),

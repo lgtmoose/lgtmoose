@@ -2424,7 +2424,7 @@ async function postRun(
   const authorLimitedUntil =
     waitedBatches.length === 0 || person === undefined
       ? undefined
-      : await limitedUntil(deps.store, person, Date.now());
+      : await limitedUntil(deps.store, person, Date.now(), deps.authorCredentials);
   // The lookup of the author's credentials failed (`authorOnly.unchecked`): a review that waits
   // on them says so, since they may have stored none.
   const uncheckedNotice =

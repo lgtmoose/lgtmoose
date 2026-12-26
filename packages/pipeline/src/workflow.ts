@@ -631,7 +631,8 @@ export function replacedAttempts(
  * How long a person's Claude credential sits out after a batch's output reported a plan limit
  * (NIC-1471): until the reset the limit message states, read as the Claude Code harness reads it
  * ("resets 11:50pm (UTC)" is the next 23:50 UTC, below), plus `PLAN_RESET_MARGIN_MS`, and at
- * most `MAX_PLAN_LIMIT_COOLDOWN_MS`. Without a reset it can read, the default hour.
+ * most `MAX_PLAN_LIMIT_COOLDOWN_MS`. Without a reset it can read, the default hour. A date that
+ * passed or doesn't exist can't be read (NIC-2564).
  *
  * A clock time is read from an hour before `now`, the default cooldown: the message was written
  * during the batch, so a reset that passed since then is in the past, not tomorrow. A reset that

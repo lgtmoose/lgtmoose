@@ -701,6 +701,14 @@ describe("createChatHandler", () => {
     expect(wakes).toEqual([]);
   });
 
+  it("queues /coworker spend csv last for the UTC month before (NIC-2582)", async () => {
+    const { all, exports } = deps();
+    const text = new URLSearchParams({ text: "spend csv last", user_id: "U0ADMIN" }).toString();
+    await createChatHandler(all)(request(text, { path: CHAT_ROUTES.slackCommands }));
+    const body = JSON.stringify({ userId: "U0ADMIN", period: "2026-12" });
+    expect(exports).toEqual([{ queueUrl: env.COWORKER_EXPORT_QUEUE_URL, body }]);
+  });
+
   it("queues an admin's export or forget of a person on the export queue (NIC-2554)", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const { all, exports } = deps();

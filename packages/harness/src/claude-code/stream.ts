@@ -171,41 +171,80 @@ function claudeReset(
   return at === undefined ? {} : { resetsAt: at.toISOString() };
 }
 
-/** "3pm", "3:10pm (UTC)", "15:10 (Europe/London)": the next time the clock shows that. */
-const CLOCK_TIME = /^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*(?:\(([\w/+-]+)\))?$/i;
+/**
+ * "3pm", "3:10pm (UTC)", "15:10 (Europe/London)": the next time the clock shows that. A weekly
+ * limit's has a date before it: "Dec 29, 9am (UTC)", "Jan 2 at 9:30am".
+ */
+const CLOCK_TIME =
+  /^(?:([a-z]{3,9}) (\d{1,2})(?:,| at)? )?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*(?:\(([\w/+-]+)\))?$/i;
+
+const MONTHS = [
+  "january",
+  "february",
+  "march",
+  "april",
+  "may",
+  "june",
+  "july",
+  "august",
+  "september",
+  "october",
+  "november",
+  "december",
+];
+
+/** A date names no year. One further ahead than this is taken for one that passed. */
+const MAX_DATE_AHEAD_MS = 183 * 86_400_000;
 
 /**
  * When a clock time next comes round, in its time zone (UTC when it names none, which is the
- * sandbox's own zone). Undefined for anything else, such as a date or an unknown zone.
+ * sandbox's own zone), or when it does on the date before it, this year or next (NIC-2564).
+ * Undefined for anything else: a date that passed or doesn't exist, one with no time, an unknown
+ * zone.
  */
 export function nextClockTime(text: string, now: Date): Date | undefined {
   const match = CLOCK_TIME.exec(text);
   if (!match) return undefined;
-  let hour = Number(match[1]);
-  const minute = Number(match[2] ?? 0);
-  const half = match[3]?.toLowerCase();
+  let hour = Number(match[3]);
+  const minute = Number(match[4] ?? 0);
+  const half = match[5]?.toLowerCase();
   if (half !== undefined) {
     if (hour < 1 || hour > 12) return undefined;
     hour = (hour % 12) + (half === "pm" ? 12 : 0);
   }
   if (hour > 23 || minute > 59) return undefined;
-  const zone = match[4] ?? "UTC";
+  const zone = match[6] ?? "UTC";
   let offsetMs: number;
   try {
     offsetMs = zoneOffsetMs(zone, now);
   } catch {
     return undefined;
   }
-  // Today's date as the zone sees it, at that time, then back to UTC.
+  // The date as the zone sees it, at that time, then back to UTC.
   const local = new Date(now.getTime() + offsetMs);
-  const day = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate());
-  const wall = day + (hour * 60 + minute) * 60_000;
-  let at = wall - offsetMs;
-  if (at <= now.getTime()) at += 86_400_000;
-  // The offset at the reset itself, in case a daylight-saving change falls in between.
-  const offsetThen = zoneOffsetMs(zone, new Date(at));
-  if (offsetThen !== offsetMs) at += offsetMs - offsetThen;
-  return new Date(at);
+  const timeMs = (hour * 60 + minute) * 60_000;
+  const year = local.getUTCFullYear();
+  if (match[1] !== undefined) {
+    const named = match[1].toLowerCase();
+    const month = MONTHS.findIndex((name) => name === named || name.slice(0, 3) === named);
+    const date = Number(match[2]);
+    // A day the month doesn't have falls in another month; so does any day of an unknown one.
+    return [year, year + 1]
+      .map((each) => new Date(Date.UTC(each, month, date)))
+      .filter((day) => day.getUTCMonth() === month)
+      .map((day) => atOffsetThen(day.getTime() + timeMs - offsetMs, offsetMs, zone))
+      .find((at) => at > now && at.getTime() - now.getTime() <= MAX_DATE_AHEAD_MS);
+  }
+  const at = Date.UTC(year, local.getUTCMonth(), local.getUTCDate()) + timeMs - offsetMs;
+  return atOffsetThen(at <= now.getTime() ? at + 86_400_000 : at, offsetMs, zone);
+}
+
+/**
+ * A reset worked out with today's offset, with the offset at the reset itself instead, in case a
+ * daylight-saving change falls in between.
+ */
+function atOffsetThen(at: number, offsetMs: number, zone: string): Date {
+  return new Date(at + offsetMs - zoneOffsetMs(zone, new Date(at)));
 }
 
 /** How far a time zone's wall clock is ahead of UTC at `now`. Throws for an unknown zone. */

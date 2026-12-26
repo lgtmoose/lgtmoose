@@ -25,6 +25,7 @@ import {
   PERSON_LEASE_PREFIX,
   PERSON_UNSETTLED_HOLD_MS,
   acquirePersonLease,
+  limitedUntil,
   personLeaseKey,
   releasePersonLease,
   skipPerson,
@@ -82,6 +83,7 @@ function setup(
     exists?: boolean;
     deleting?: boolean;
     since?: Date;
+    version?: string;
     /** When this same token was first stored (its `firstStored` tag). */
     firstStoredAt?: Date;
     limit?: number;
@@ -99,7 +101,7 @@ function setup(
       return {
         exists,
         deleting: options.deleting ?? false,
-        currentVersion: exists ? "pv1" : undefined,
+        currentVersion: exists ? (options.version ?? "pv1") : undefined,
         currentSince: options.since ?? new Date(1_000_000),
         ...(options.firstStoredAt === undefined ? {} : { firstStoredAt: options.firstStoredAt }),
         auth: "oauth-token",
@@ -316,6 +318,8 @@ describe("a PR author's own token (NIC-1230)", () => {
       until: clock.now + DEFAULT_COOLDOWN_MS.plan_limit,
       reason: "plan_limit",
       holder: expect.any(String),
+      versionId: "pv1",
+      takenAt: 2_000_000,
     });
     // Batches 1 to 3 of the same run don't try it: straight to the chain, no secret read.
     for (const index of [1, 2, 3]) {
@@ -352,6 +356,134 @@ describe("a PR author's own token (NIC-1230)", () => {
     expect(JSON.parse(store.objects.get(personCooldownObject(USER))!.text)).toMatchObject({
       until: Date.parse("2026-12-01T23:50:00.000Z") + PLAN_RESET_MARGIN_MS,
       reason: "plan_limit",
+    });
+  });
+
+  describe("storing the credential again ends its cooldown (NIC-2564)", () => {
+    const NOW = Date.parse("2026-12-26T14:00:00.000Z");
+    const DAY = 24 * 3_600_000;
+    const LIMIT = "plan_limit: Weekly limit reached ∙ resets Dec 29, 9am (UTC)";
+    const UNTIL = Date.parse("2026-12-29T09:00:00.000Z") + PLAN_RESET_MARGIN_MS;
+    type Options = NonNullable<Parameters<typeof setup>[0]>;
+    const at = (options: Options) => {
+      const s = setup(options);
+      s.clock.now = NOW;
+      const release = (lease: { slot: number; holder: string }, index: number, error = LIMIT) =>
+        releasePersonLease(
+          s.deps,
+          {
+            action: "release-person",
+            providerId: "claude-personal",
+            userId: USER,
+            runId: RUN,
+            index,
+            lease: slotOf(lease),
+          },
+          output(error),
+        );
+      const cooldown = () => {
+        const object = s.store.objects.get(personCooldownObject(USER));
+        return object === undefined ? undefined : JSON.parse(object.text);
+      };
+      // The control task's view of the same secret, for the review's summary.
+      const says = (state: { currentVersion?: string; currentSince?: Date } | "none" | Error) =>
+        limitedUntil(
+          { getText: async (key) => s.store.objects.get(key)?.text },
+          { userId: USER, providers: ["claude-personal"] },
+          s.clock.now,
+          {
+            current: async () => {
+              if (state instanceof Error) throw state;
+              return state;
+            },
+          },
+        );
+      return { ...s, release, cooldown, says };
+    };
+
+    it("uses a new token at once, and names no wait for it", async () => {
+      const options: Options = { version: "pv1" };
+      const s = at(options);
+      await s.release(held(await acquire(s.deps, RUN, 0)), 0);
+      expect(s.cooldown()).toMatchObject({ until: UNTIL, versionId: "pv1", takenAt: NOW });
+      expect(await acquire(s.deps, RUN, 1)).toMatchObject({ limited: true, stored: true });
+      expect((await s.says({ currentVersion: "pv1" }))?.getTime()).toBe(UNTIL);
+      options.version = "pv2";
+      expect(await s.says({ currentVersion: "pv2" })).toBeUndefined();
+      // The new one's own limit then counts, though it ends sooner than the old one's.
+      const second = held(await acquire(s.deps, RUN, 1));
+      await s.release(second, 1, "plan_limit: Weekly limit reached ∙ resets Dec 27, 9am (UTC)");
+      expect(s.cooldown()).toMatchObject({
+        until: UNTIL - 2 * DAY,
+        versionId: "pv2",
+      });
+      expect(await acquire(s.deps, RUN, 2)).toMatchObject({ limited: true });
+    });
+
+    it("uses the same token stored again, whose version is the same under docker compose", async () => {
+      const options: Options = { since: new Date(NOW - DAY) };
+      const s = at(options);
+      await s.release(held(await acquire(s.deps, RUN, 0)), 0);
+      expect(await acquire(s.deps, RUN, 1)).toMatchObject({ limited: true });
+      expect((await s.says({ currentSince: options.since! }))?.getTime()).toBe(UNTIL);
+      options.since = new Date(NOW + 1000);
+      expect(await s.says({ currentSince: options.since })).toBeUndefined();
+      held(await acquire(s.deps, RUN, 1));
+    });
+
+    it("holds a token stored while its lease was taken for its own limit", async () => {
+      const options: Options = { version: "pv1" };
+      const s = at(options);
+      // Stored after the secret was described, before it was read.
+      s.deps.secrets.readCurrent = async () => {
+        options.version = "pv2";
+        options.since = new Date(NOW + 1000);
+        s.clock.now = NOW + 2000;
+        return { value: TOKEN, versionId: "pv2" };
+      };
+      await s.release(held(await acquire(s.deps, RUN, 0)), 0);
+      expect(s.cooldown()).toMatchObject({ until: UNTIL, versionId: "pv2" });
+      expect(await acquire(s.deps, RUN, 1)).toMatchObject({ limited: true });
+    });
+
+    it("doesn't put a new token on hold for a limit the old one reports afterwards", async () => {
+      const options: Options = { version: "pv1", limit: 2 };
+      const s = at(options);
+      const old = held(await acquire(s.deps, RUN, 0));
+      options.version = "pv2";
+      await s.release(old, 0);
+      expect(s.cooldown()).toBeUndefined();
+      held(await acquire(s.deps, RUN, 1));
+    });
+
+    it("uses one added after it was removed, and names no wait for one that's gone", async () => {
+      const options: Options = { version: "pv1", limit: 2 };
+      const s = at(options);
+      const first = held(await acquire(s.deps, RUN, 0));
+      const late = held(await acquire(s.deps, RUN, 1));
+      await s.release(first, 0);
+      options.exists = false;
+      expect(await acquire(s.deps, RUN, 2)).toMatchObject({ none: "none stored", stored: false });
+      expect(await s.says("none")).toBeUndefined();
+      // A limit reported while there's none doesn't hold the next one either.
+      await s.release(late, 1);
+      options.exists = true;
+      options.version = "pv3";
+      held(await acquire(s.deps, RUN, 2));
+    });
+
+    it("keeps the wait when the credential can't be described, and one from before versions were recorded", async () => {
+      const options: Options = { version: "pv1" };
+      const s = at(options);
+      const body = JSON.stringify({ until: UNTIL, reason: "plan_limit", holder: "h" });
+      await s.store.putText(personCooldownObject(USER), body);
+      expect(await acquire(s.deps, RUN, 0)).toMatchObject({ limited: true });
+      expect((await s.says({ currentVersion: "pv1" }))?.getTime()).toBe(UNTIL);
+      expect((await s.says(new Error("throttled")))?.getTime()).toBe(UNTIL);
+      s.deps.secrets.describe = async () => {
+        throw new Error("throttled");
+      };
+      expect(await acquire(s.deps, RUN, 0)).toMatchObject({ limited: true, stored: true });
     });
   });
 
@@ -801,6 +933,8 @@ describe("a PR author's own token (NIC-1230)", () => {
           until: LEASED_AT + DEFAULT_COOLDOWN_MS[kind],
           reason: kind,
           holder: s.lease.holder,
+          versionId: "pv1",
+          takenAt: LEASED_AT,
         });
         expect(s.lost()).toBe(true);
         expect(s.personProblems).toEqual([]);
@@ -876,6 +1010,8 @@ describe("a PR author's own token (NIC-1230)", () => {
       until: planUntil,
       reason: "plan_limit",
       holder: expect.any(String),
+      versionId: "pv1",
+      takenAt: 2_000_000,
     });
   });
 

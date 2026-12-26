@@ -21,6 +21,7 @@ export {
   monthProgress,
   usd,
   spendReportText,
+  SPEND_EXPORT_LAST_QUEUED_TEXT,
   SPEND_EXPORT_QUEUED_TEXT,
   SPEND_EXPORT_REFUSED_TEXT,
   HELP_TEXT,
