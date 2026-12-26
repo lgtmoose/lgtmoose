@@ -6,6 +6,7 @@ import {
 } from "@lgtmoose/config";
 import {
   SKIP_LABEL,
+  isMoneyOrSecurity,
   type CheckRerunJob,
   type FindingBlocker,
   type ReviewJob,
@@ -288,6 +289,12 @@ export interface ConversationStore {
    * review reads (a lockfile, vendored code). Optional: without it, never.
    */
   filesUnread?(repo: string, number: number, headSha: string): Promise<boolean>;
+  /**
+   * Whether the PR's newest decision at `headSha` left a file unread that the review of it
+   * skipped and the config no longer does (NIC-2604): `review` reads it, before anything else that
+   * waits is decided again. Optional: without it, never.
+   */
+  skippedUnread?(repo: string, number: number, headSha: string): Promise<boolean>;
   /**
    * Whether one of our open or outdated findings on the PR is marked fixed and no recheck has
    * checked that claim at `headSha` (NIC-1206): a `review` of a reviewed head rechecks those.
@@ -809,8 +816,13 @@ async function reviewCommand(
   // A reviewed head whose review left files unread is reviewed again for those (NIC-2560,
   // NIC-2568), as "Re-run" does: neither a claims-only run nor deciding again would read them. A
   // spend-capped one doesn't count as reviewed: `review` picks it up where it stopped.
+  // So is one whose review skipped a file the config no longer does (NIC-2604): the prepare step
+  // reads only that file.
   let full =
-    askedFull || (head && (await store.filesUnread?.(repo, prNumber, pull.headSha)) === true);
+    askedFull ||
+    (head &&
+      ((await store.filesUnread?.(repo, prNumber, pull.headSha)) === true ||
+        (await store.skippedUnread?.(repo, prNumber, pull.headSha)) === true));
   // A reviewed head with findings marked fixed since: only those claims are rechecked (NIC-1206).
   let claimsOnly = false;
   // Or its diff changed with the PR's base since (NIC-2363): it's reviewed again.
@@ -876,19 +888,23 @@ async function reviewCommand(
   if (open === undefined) return { ok: true };
   return {
     ok: true,
-    reply: `Asked for a review of the whole PR. ${open} open as of the last review. After fixes, a push or \`@${context.slug} review\` reads only the changes; leave the full review for last.`,
+    reply: `Asked for a review of the whole PR. ${open} open as of the last review. After a push, \`@${context.slug} review\` reads only the changes; leave the full review for last.`,
   };
 }
 
 /**
- * Our open blocking and should-fix findings on the PR, as "2 blocking or should-fix findings are
+ * Our blocking and should-fix findings that hold the PR, an outdated one only when it still counts
+ * (`isMoneyOrSecurity`, NIC-1769), as "2 blocking or should-fix findings are
  * still". Undefined with none, or when they can't be read: it's only for a reply.
  */
 async function holdingFindings(context: Context): Promise<string | undefined> {
   const { deps, job } = context;
   try {
     const open = (await deps.store.openFindings?.(job.repo, job.prNumber, deps.shadow)) ?? [];
-    const holding = open.filter((finding) => finding.severity !== "nit").length;
+    const holding = open.filter(
+      ({ severity, status, ruleCategory }) =>
+        severity !== "nit" && (status === "open" || isMoneyOrSecurity(ruleCategory)),
+    ).length;
     if (holding === 0) return undefined;
     return `${holding} blocking or should-fix ${holding === 1 ? "finding is" : "findings are"} still`;
   } catch (error) {

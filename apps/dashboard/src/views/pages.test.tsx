@@ -225,9 +225,16 @@ describe("the simpler pages", () => {
         days={30}
         providers={[]}
         cooldowns={[]}
-        spend={{ month: "2026-12", caps: {}, deploymentUsd: 25, repos: [] }}
+        spend={{
+          month: "2026-12",
+          caps: {},
+          deploymentUsd: 25,
+          repos: [],
+          spendWarnings: [{ key: "budgets.monthlyUsd", message: "None is set." }],
+        }}
       />,
     );
+    expect(screen.getByRole("note").textContent).toBe("None is set.");
     const card = screen.getByText("The whole deployment").closest(".card") as HTMLElement;
     expect(within(card).getByText("$25.00")).toBeTruthy();
     expect(within(card).getByText("No monthly cap.")).toBeTruthy();

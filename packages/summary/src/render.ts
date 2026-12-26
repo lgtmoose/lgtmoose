@@ -237,6 +237,12 @@ export interface SummaryInput {
    */
   reviewAgain?: { author?: { until?: Date } };
   /**
+   * Files of the commit that nobody read, since its review skipped them and the plan no longer
+   * does (NIC-2604): the header names them, with the `review` command. `approval`: it waits for
+   * them, or ours of the commit stands; undefined when neither can be said.
+   */
+  skippedUnread?: { files: readonly string[]; approval: "waits" | "stands" | undefined };
+  /**
    * What of `gate.human_approval` the PR matched (NIC-1983), when that's what kept the run from
    * approving: the header says a person needs to approve, and why.
    */
@@ -342,6 +348,30 @@ function reviewAgainText(
   return `${helps} their limit resets: LGTMoose doesn't use them before ${minute.slice(0, 10)} ${minute.slice(11, 16)} UTC.`;
 }
 
+/** Most files `skippedUnreadText` names; the rest are counted. */
+const UNREAD_SHOWN = 5;
+
+/** What the header says of files the commit's review skipped and the plan no longer does. */
+function skippedUnreadText(
+  { files, approval }: NonNullable<SummaryInput["skippedUnread"]>,
+  slug: string | undefined,
+): string {
+  const one = files.length === 1;
+  const shown = files.slice(0, UNREAD_SHOWN).map((path) => codeSpan(clip(path, 120)));
+  const more = files.length - shown.length;
+  const named = `${shown.join(", ")}${more > 0 ? ` and ${count(more, "more file")}` : ""}`;
+  const why = `the review of this commit skipped ${one ? "it, and it's" : "them, and they're"} no longer skipped`;
+  const command =
+    slug !== undefined && SLUG.test(slug)
+      ? `Comment \`@${slug} review\``
+      : "Use the `review` command";
+  return [
+    `${approval === "waits" ? "Approval waits because LGTMoose hasn't read" : "LGTMoose hasn't read"} ${named}: ${why}.`,
+    ...(approval === "stands" ? ["LGTMoose's approval of this commit stands."] : []),
+    `${command} to have ${one ? "it" : "them"} read.`,
+  ].join(" ");
+}
+
 /**
  * What a run held for a full review says (NIC-1643), with the App's real handle when known. The
  * reconciler queues that full review itself, unless automatic reviews are paused (NIC-1659), but
@@ -371,7 +401,8 @@ function fullReviewLastText(
 ): string {
   const command =
     slug !== undefined && SLUG.test(slug) ? `\`@${slug} review\`` : "the `review` command";
-  const text = `${FULL_REVIEW_LAST} First settle what holds approval above: a push, or ${command}, reads only the changes.`;
+  // Not that a push does: with `trigger: command`, `on_push: manual` or a pause, it starts none.
+  const text = `${FULL_REVIEW_LAST} First settle what holds approval above. After a push, ${command} reads only the changes.`;
   if (queued === undefined) return text;
   const where = queued === "new_commit" ? " on a new commit" : "";
   return `${text} Once nothing else holds approval${where}, LGTMoose queues the full review itself, once per commit.`;
@@ -818,6 +849,10 @@ function renderHeader(input: SummaryInput): string {
   // Fixed text and a checked slug: not escaped, so the command shows as code.
   if (input.reviewAgain !== undefined) {
     lines.push(`- ${reviewAgainText(input.reviewAgain, input.commandHandle)}`);
+  }
+  // As below: its paths are code spans already.
+  if (input.skippedUnread !== undefined) {
+    lines.push(`- ${skippedUnreadText(input.skippedUnread, input.commandHandle)}`);
   }
   if (input.awaitsFullReview === true) {
     const [tried, byHand] = [input.fullReviewTried === true, input.fullReviewByHand === true];

@@ -68,6 +68,7 @@ import { listWaiting, type WaitingStore } from "./dashboard-waiting.js";
 import {
   effectiveBudgets,
   effectivePriceWarnings,
+  effectiveSpendWarnings,
   effectiveShadow,
   handleSettingsRequest,
   isSettingsRequest,
@@ -373,7 +374,9 @@ async function spendView(deps: DashboardDeps, session: DashboardSession, now: Da
         ? {}
         : { prRunsPerDay: budgets.perPullRequest.runsPerDay }),
     },
-    ...(session.ownerOrgs.length === 0 ? {} : { deploymentUsd: totals.monthUsd }),
+    ...(session.ownerOrgs.length === 0
+      ? {}
+      : { deploymentUsd: totals.monthUsd, spendWarnings: await effectiveSpendWarnings(deps) }),
     repos: totals.repos,
     ...(showTenantBudget
       ? {

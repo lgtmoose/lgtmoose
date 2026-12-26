@@ -23,7 +23,7 @@ describe("isLargePr", () => {
 
 describe("fullReviewQueued (NIC-2607)", () => {
   const ask = (
-    pr: { author?: string; labels?: string[] } = {},
+    pr: { author?: string; authorType?: "bot" | "human"; labels?: string[] } = {},
     { review = "{}", capped = false, paused = async () => false } = {},
   ) =>
     fullReviewQueued(
@@ -41,6 +41,9 @@ describe("fullReviewQueued (NIC-2607)", () => {
     expect(await ask()).toEqual({ queues: true });
     const never = { queues: false, byHand: true };
     expect(await ask({ author: "agent[bot]" })).toEqual(never);
+    // A bot's account without the suffix.
+    expect(await ask({ author: "acme-agent", authorType: "bot" })).toEqual(never);
+    expect(await ask({ authorType: "human" })).toEqual({ queues: true });
     expect(await ask({ labels: ["skip-lgtmoose"] })).toEqual(never);
     const label = "{ trigger: label, label: review-me }";
     expect(await ask({}, { review: label })).toEqual(never);

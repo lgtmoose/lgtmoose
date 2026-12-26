@@ -212,7 +212,7 @@ const HOLD_MEANING: Record<Exclude<RunHold, "approve_disabled">, string> = {
 
 /** Said with findings to fix, so an agent doesn't ask for a full review after each fix (NIC-2607). */
 const FULL_REVIEW_LAST =
-  "After a fix, push, or comment `review`: that reads only the changes. Don't ask for a `full review` while anything else holds approval; a large pull request needs one, last.";
+  "After you push a fix, `review` reads only the changes. Don't ask for a `full review` while anything else holds approval; a large pull request needs one, last.";
 
 /**
  * What the decision means for a coding agent: only what the run recorded. Its holds first (a run

@@ -369,7 +369,7 @@ describe("renderSummary", () => {
         .split("\n")
         .find((text) => text.includes("comes last"));
     const first =
-      "- **Large PR, so the full review comes last.** First settle what holds approval above: a push, or `@moose-bot review`, reads only the changes.";
+      "- **Large PR, so the full review comes last.** First settle what holds approval above. After a push, `@moose-bot review` reads only the changes.";
     expect(line({})).toBeUndefined();
     expect(line({ fullReviewLast: {} })).toBe(first);
     expect(line({ fullReviewLast: { queued: "this_commit" } })).toBe(
@@ -379,7 +379,7 @@ describe("renderSummary", () => {
       `${first} Once nothing else holds approval on a new commit, LGTMoose queues the full review itself, once per commit.`,
     );
     expect(line({ fullReviewLast: {}, commandHandle: "not a slug!" })).toContain(
-      "a push, or the `review` command, reads",
+      "After a push, the `review` command reads only the changes.",
     );
     const byHand = input({ awaitsFullReview: true, fullReviewByHand: true });
     expect(renderSummary(byHand)).toContain(
@@ -412,6 +412,41 @@ describe("renderSummary", () => {
       `\n${wait} This commit already had one queued or started, so LGTMoose starts no other: if it isn't still running or waiting for CI, comment \`@moose-bot full review\`, which reads every file again.\n`,
     );
     expect(renderSummary(input())).not.toContain("Approval waits");
+  });
+
+  it("names files the commit's review skipped and the plan no longer does (NIC-2604)", () => {
+    type Unread = NonNullable<SummaryInput["skippedUnread"]>["approval"];
+    const line = (files: string[], approval: Unread, commandHandle = "moose-bot") =>
+      renderSummary(input({ skippedUnread: { files, approval }, commandHandle }))
+        .split("\n")
+        .find((text) => text.includes("LGTMoose hasn't read"));
+    expect(line(["src/gen/k.ts"], "waits")).toBe(
+      "- Approval waits because LGTMoose hasn't read `src/gen/k.ts`: the review of this commit skipped it, and it's no longer skipped. Comment `@moose-bot review` to have it read.",
+    );
+    expect(line(["a.ts", "b.ts"], "stands", "not a slug!")).toBe(
+      "- LGTMoose hasn't read `a.ts`, `b.ts`: the review of this commit skipped them, and they're no longer skipped. LGTMoose's approval of this commit stands. Use the `review` command to have them read.",
+    );
+    // The run requests changes, say: there's no approval to speak of.
+    expect(line(["a.ts"], undefined)).toBe(
+      "- LGTMoose hasn't read `a.ts`: the review of this commit skipped it, and it's no longer skipped. Comment `@moose-bot review` to have it read.",
+    );
+    // Paths are the PR's: five at most, clipped, and none can mention, link or end its span.
+    const odd = [
+      "`@team`.ts",
+      "[x](https://x.test).ts",
+      "a\nb.ts",
+      "c".repeat(300),
+      "e.ts",
+      "f",
+      "g",
+    ];
+    const text = line(odd, "waits") ?? "";
+    expect(text).toContain("`e.ts` and 2 more files: ");
+    expect(text).toContain("`[x](https://x.test).ts`");
+    expect(text).not.toContain("`@team`");
+    expect(text).not.toContain("c".repeat(121));
+    expect(text).toContain("to have them read.");
+    expect(renderSummary(input())).not.toContain("hasn't read");
   });
 
   // NIC-2560: a run with failed batches, or ones that waited on the author, says what to do next.

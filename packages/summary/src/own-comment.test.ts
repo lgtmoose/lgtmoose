@@ -62,6 +62,11 @@ describe("trimOwnComment", () => {
     expect(trimOwnComment(renderSummary(last))).toBe(trimOwnComment(renderSummary(INPUT)));
   });
 
+  it("keeps a line that only quotes that one", () => {
+    const quoted = `- A title: ${FULL_REVIEW_LAST}`;
+    expect(trimOwnComment(`## LGTMoose review\n\n${quoted}`)).toContain(quoted);
+  });
+
   it("drops only the summary's own blocks and marker, whatever paths and titles hold", () => {
     const body = summary();
     for (const name of ["Files", "Walkthrough", "Run details"]) {

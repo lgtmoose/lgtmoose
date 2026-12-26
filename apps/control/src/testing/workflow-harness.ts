@@ -330,6 +330,28 @@ export function memoryRuns(): RunStore & {
         ...(last.result?.restOf === undefined ? {} : { restOf: last.result.restOf }),
       };
     },
+    async reviewsAt(_pr, headSha) {
+      return [...runs.values()]
+        .filter(
+          (run) =>
+            run.status === "succeeded" && run.headSha === headSha && run.reviewsCode !== false,
+        )
+        .reverse()
+        .map(({ runId: id, result }) => ({
+          runId: id,
+          complete: result?.complete === true,
+          ...(result?.skippedUnread === true ? { skippedUnread: true as const } : {}),
+        }));
+    },
+    async skippedUnread(_pr, headSha) {
+      const newest = [...runs.values()].findLast(
+        (run) =>
+          run.status === "succeeded" &&
+          run.headSha === headSha &&
+          run.result?.decision !== undefined,
+      );
+      return newest?.result?.skippedUnread === true;
+    },
     async filesOf(id) {
       return runs.get(id)?.files ?? [];
     },

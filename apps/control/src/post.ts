@@ -2790,6 +2790,12 @@ async function postRun(
         : await readWalkthrough(deps.store, runId, manifest.walkthrough.index);
     // Open verify findings from runs with `verify.blocking` (NIC-1380): each blocks.
     const verifyBlocking = (await deps.findings.openVerifyBlocking?.(run.pullRequestId)) ?? 0;
+    // Files the commit's review skipped and the config no longer does (NIC-2604) hold approval, but
+    // take back none we gave this very commit.
+    const unread = manifest.reviewedBefore === undefined ? undefined : manifest.skippedUnread;
+    const approvalKept =
+      unread?.onlyThese === true &&
+      (await approvalStands(github.reader, target, run, prepared.pr.headSha));
     // The handle the summary's footer names (NIC-1119): the slug, else the first alias, else none.
     const handle = await commandHandle(deps, github);
     // A large PR is approved only after a full review of its head (NIC-1643). A claims-only run
@@ -2855,8 +2861,13 @@ async function postRun(
         ...(walkthrough === undefined ? {} : { walkthrough }),
         ...(manifest.reviewedBefore === undefined
           ? {}
-          : { reviewedBefore: manifest.reviewedBefore }),
-        ...(manifest.restOf === undefined ? {} : { restOnly: true as const }),
+          : { reviewedBefore: approvalKept ? { complete: true } : manifest.reviewedBefore }),
+        ...(unread === undefined
+          ? {}
+          : { skippedUnread: { files: unread.files, holds: !approvalKept } }),
+        ...(manifest.restOf === undefined && manifest.skippedUnread === undefined
+          ? {}
+          : { restOnly: true as const }),
         ...(earlierGone ? { earlierGone } : {}),
         ...(manifest.fromSha === undefined ? {} : { since: manifest.fromSha }),
         ...(manifest.spendCap === undefined
@@ -3398,6 +3409,15 @@ async function postRun(
     filesDone: report.plan.reviewed - report.filesUnread,
     costUsd: costOf(report, attempted),
   };
+  // For `review`, which then reads what's missing: a run that decided again read none of it, and one
+  // that reviewed code all but what its batches missed.
+  const missed = new Set(
+    report.batches.flatMap((batch) => (batch.error === undefined ? [] : batch.files)),
+  );
+  const leftUnread =
+    manifest.skippedUnread?.files.some(
+      (file) => manifest.reviewedBefore !== undefined || missed.has(file),
+    ) === true;
   const record = () =>
     deps.runs.succeedRun(runId, {
       ...counts,
@@ -3420,6 +3440,7 @@ async function postRun(
       // What it decided (NIC-1145), recorded even when quiet: the dashboard and the CLI show it.
       // A skipped decision is recorded as `skipped`, which they never show as one.
       decision: { outcome, counts: decidedCounts, holds },
+      ...(leftUnread ? { skippedUnread: true as const } : {}),
       ...(sameCounts ? { others: report.others } : {}),
       ...(kept === undefined ? {} : { kept }),
       // Without it no later run finishes this one, when the review it stood on no longer counts.

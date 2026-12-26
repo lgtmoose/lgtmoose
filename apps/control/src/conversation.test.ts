@@ -763,6 +763,8 @@ describe("handleConversation", () => {
       { id: "b", status: "outdated" },
       { id: "c", severity: "nit" as const },
       { id: "d", status: "fixed" },
+      // Its line changed since, but it still counts: about money or security (NIC-1769).
+      { id: "e", status: "outdated", ruleCategory: "authz" },
     ];
     const ask = async (said: string, rows: Partial<StoredFinding>[], fails = false) => {
       const f = fakeDeps(from("author", `@lgtmoose ${said}`), { reviewed: true });
@@ -779,9 +781,10 @@ describe("handleConversation", () => {
     const full = await ask("full review", open);
     expect(full.queued).toBe(1);
     expect(full.reply).toContain(
-      "2 blocking or should-fix findings are still open as of the last review. After fixes, a push or `@lgtmoose review` reads only the changes; leave the full review for last.",
+      "2 blocking or should-fix findings are still open as of the last review. After a push, `@lgtmoose review` reads only the changes; leave the full review for last.",
     );
     expect(await ask("full review", [{ severity: "nit" }])).toEqual({ queued: 1 });
+    expect(await ask("full review", open.slice(1, 2))).toEqual({ queued: 1 });
     expect(await ask("full review", open, true)).toEqual({ queued: 1 });
 
     // `review` on a reviewed head doesn't send them to a full review either.
@@ -791,7 +794,11 @@ describe("handleConversation", () => {
       "is already reviewed, and 1 blocking or should-fix finding is still open. Fix and push, or answer in the thread.",
     );
     expect(again.reply).not.toContain("full review");
-    expect((await ask("review", [])).reply).toContain("`@lgtmoose full review` reads the whole PR");
+    for (const none of [[], open.slice(1, 2)]) {
+      expect((await ask("review", none)).reply).toContain(
+        "`@lgtmoose full review` reads the whole",
+      );
+    }
   });
 
   it("reviews a head again whose review left files unread, whatever else is waiting (NIC-2560)", async () => {
@@ -832,6 +839,14 @@ describe("handleConversation", () => {
       expect(f.queued[0]?.claimsOnly).toBeUndefined();
       expect(f.queued[0]?.baseChanged).toBeUndefined();
       expect(f.replies).toEqual([]);
+    }
+    // So too for a file its review skipped and the config no longer does (NIC-2604).
+    for (const options of waiting) {
+      const f = fakeDeps(from("author", "@lgtmoose review"), { reviewed: true, ...options });
+      f.deps.store.skippedUnread = async (_repo, _number, headSha) => headSha === HEAD;
+      await handleConversation(f.deps, job());
+      expect(f.queued).toMatchObject([{ requested: "full_review", restOnly: true }]);
+      expect(f.queued[0]?.claimsOnly).toBeUndefined();
     }
     // Every file read: as before, also when the review is held as incomplete for another reason.
     const read = await ask({ decisionStale: true }, false);
@@ -3675,13 +3690,23 @@ describe("a re-run of our check (NIC-2114)", () => {
 
   it("finishes the commit's review where it was incomplete", async () => {
     const f = await setup({ reviewed: true, incomplete: true });
+    f.deps.store.openFindings = async () => [finding()];
     await handleCheckRerun(f.deps, rerun());
     expect(f.queued).toMatchObject([{ requested: "full_review", restOnly: true, actor: "author" }]);
+    // Nobody asked for a full review, so nothing is said of one (NIC-2607).
+    expect(f.restored).toEqual([undefined]);
     // One a spend cap cut short doesn't count as reviewed: `review` picks it up.
     const capped = await setup({ reviewed: false, incomplete: true });
     await handleCheckRerun(capped.deps, rerun());
     expect(capped.queued).toMatchObject([{ requested: "review" }]);
     expect(capped.queued[0]?.restOnly).toBeUndefined();
+  });
+
+  it("reads a file the commit's review skipped, also where that review's approval stands", async () => {
+    const f = await setup({ reviewed: true, incomplete: false });
+    f.deps.store.skippedUnread = async () => true;
+    await handleCheckRerun(f.deps, rerun());
+    expect(f.queued).toMatchObject([{ requested: "full_review", restOnly: true }]);
   });
 
   it("refuses who and what the comment would, and still restores the check", async () => {

@@ -689,13 +689,18 @@ export function onOwnKey(attempt: BatchAttempt): boolean {
 /**
  * Whether the tenant's own key paid for the output a batch ended with (NIC-2447): the attempt that
  * wrote it (`outputAttempt`) ran on it, and so did every later one. With no such output, every
- * attempt did. A batch whose last record fell back may have gone on to a shared provider that
- * replaced the output and was never recorded (a run stopped then), so the deployment paid.
+ * attempt did. The PR author's own attempts don't count either way (NIC-2605): their plan paid for
+ * them, and what they wrote isn't priced (`DispatchedBatch.author`), so what ran after them decides.
+ * With only theirs recorded, it's not the key's. A batch whose last record fell back may have gone
+ * on to a shared provider that replaced the output and was never recorded (a run stopped then), so
+ * the deployment paid.
  */
 export function outputOnOwnKey(attempts: readonly BatchAttempt[]): boolean {
   const last = attempts.at(-1);
-  if (last === undefined || last.outcome === "fell_back") return false;
-  return attempts.slice(Math.max(outputAttempt(attempts), 0)).every(onOwnKey);
+  if (last?.credential.kind !== "provider" || last.outcome === "fell_back") return false;
+  return attempts
+    .slice(Math.max(outputAttempt(attempts), 0))
+    .every((attempt) => attempt.credential.kind === "person" || onOwnKey(attempt));
 }
 
 /**

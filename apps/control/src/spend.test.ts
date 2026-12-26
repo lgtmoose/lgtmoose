@@ -710,6 +710,103 @@ describe("an output the PR author's own plan paid for (NIC-2596)", () => {
   });
 });
 
+describe("the tenant's own key after the PR author's credential (NIC-2605)", () => {
+  const RUN = "11111111-2222-4333-8444-555555555555";
+  const usage = { inputTokens: 200_000, outputTokens: 20_000 };
+  type Attempt = Omit<BatchAttempt, "position" | "at">;
+  const author = (reason: string): Attempt => ({
+    credential: { kind: "person", userId: 7, providerId: "mine" },
+    outcome: "fell_back",
+    reason,
+    ...(reason === "busy" ? {} : { usage }),
+  });
+  const own = { kind: "provider" as const, providerId: "own", isByo: true };
+  const shared = { kind: "provider" as const, providerId: "shared" };
+  const died = (credential: Attempt["credential"]): Attempt => ({
+    credential,
+    outcome: "failed",
+    reason: "attempt failed",
+  });
+  const limited = author("plan_limit");
+  const noOutput: Attempt = { credential: shared, outcome: "fell_back", reason: "no output" };
+  const sharedLimit: Attempt = { ...noOutput, reason: "rate_limit", usage };
+
+  // $0.27 is the default price; $0.90 is what `usage` costs.
+  it.each<[string, Attempt[], boolean, number, number]>([
+    ["the author hit a limit, then the own key died", [limited, died(own)], true, 0.27, 0.27],
+    ["the author was busy, then the own key died", [author("busy"), died(own)], false, 0.27, 0.27],
+    ["the own key died, without the author", [died(own)], false, 0.27, 0.27],
+    ["the author hit a limit, then a shared one died", [limited, died(shared)], true, 0.27, 0],
+    ["a shared one left none between", [limited, noOutput, died(own)], true, 0.27, 0],
+    ["a shared one's output stands", [limited, sharedLimit, died(own)], true, 0.9, 0],
+    ["only the author's fallback is recorded", [limited], true, 0.27, 0],
+    [
+      "the author's own plan ran it",
+      [{ ...limited, outcome: "failed", reason: "failed (no fallback for this failure)" }],
+      true,
+      0,
+      0,
+    ],
+  ])(
+    "splits it the same in post and the reconciler: %s",
+    async (_, attempts, wrote, usd, ownUsd) => {
+      const keys = runKeys(RUN);
+      const objects = new Map(
+        attempts.map((attempt, position) => [
+          keys.batchAttempt(0, position),
+          JSON.stringify({ ...attempt, position, at: NOW.toISOString() }),
+        ]),
+      );
+      const error = "plan_limit: no";
+      if (wrote) {
+        const text = { version: 1, index: 0, transcriptKeys: [], error, usage };
+        objects.set(keys.batchOutput(0), JSON.stringify(text));
+      }
+      const getText = async (key: string) => objects.get(key);
+      const settled: [string, number, unknown, number?][] = [];
+      const settle = async (...args: [string, number, unknown, number?]) => {
+        settled.push(args);
+        return undefined;
+      };
+      const budgets = budgetsSchema.parse({});
+      const deps = {
+        store: { getText },
+        runs: { recordBatchCredentials: async () => undefined },
+        spend: { budgets, store: { settle } },
+        log: () => undefined,
+      } as unknown as ControlDeps;
+      const manifest = { review: { jobs: [{ index: 0, prompt: "p" }], config: {} } };
+      await settleSpend(deps, RUN, manifest as never, "acme/shop");
+      await settleStaleSpend(
+        {
+          store: {
+            ...noTotals,
+            unsettled: async () => [
+              {
+                runId: RUN,
+                costUsd: 0.27,
+                batches: 1,
+                dispatched: [{ index: 0, tier: "standard" as const }],
+              },
+            ],
+            settle: settle as never,
+          },
+          budgets,
+        },
+        { getText },
+        NOW,
+        () => undefined,
+        6 * 3600 * 1000,
+      );
+      expect(settled).toHaveLength(2);
+      for (const [, costUsd, , ownKeyUsd] of settled) {
+        expect(costUsd).toBeCloseTo(usd, 6);
+        expect(ownKeyUsd ?? 0).toBeCloseTo(ownUsd, 6);
+      }
+    },
+  );
+});
+
 describe("crossed and spendAlerts", () => {
   it("finds the thresholds a total passed", () => {
     expect(crossed(40, 60, 100)).toEqual([0.5]);

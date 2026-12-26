@@ -123,7 +123,7 @@ const TEXT: Record<
   },
   recheck_limit: {
     why: "Not rechecked: this run's recheck limit was reached before it.",
-    unblock: `Nobody needs to: it's checked first on the next push's review. Once it's marked fixed, a \`review\` comment checks it too; ${DECLINE}.`,
+    unblock: `Nobody needs to: it's checked first on the next review after a push. Once it's marked fixed, a \`review\` comment checks it too; ${DECLINE}.`,
   },
   still_present: {
     why: "The latest check says the problem is still there.",

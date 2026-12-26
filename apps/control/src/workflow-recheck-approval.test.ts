@@ -143,6 +143,39 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       await run(h, 2, []);
       expect(last(h)).toBeDefined();
       expect(last(h)).not.toContain("queues");
+
+      const small = rechecking({ changedLines: 50 }).h;
+      small.deps.shadow = true;
+      await run(small, 1, [finding()]);
+      expect(last(small)).toBeUndefined();
+    });
+
+    it("promises no full review after a spend cap stopped the run", async () => {
+      const { h } = rechecking({ changedLines: LARGE });
+      h.deps.shadow = true;
+      await run(h, 1, [finding()]);
+      setHeadSha(await commit({ "src/other.ts": "export const other = 1;\n" }, "a push"));
+      h.deps.spend = {
+        store: memorySpend({ monthUsd: 100 }).store,
+        budgets: budgetsSchema.parse({ monthlyUsd: 100 }),
+      };
+      expect((await run(h, 2, [])).manifest.spendCap).toBeDefined();
+      expect(summary(h)).toContain("full review comes last");
+      expect(summary(h)).not.toContain("queues the full review itself");
+    });
+
+    it("goes by the PR's labels when it posts", async () => {
+      const setup: Setup = { changedLines: LARGE };
+      const { h } = rechecking(setup);
+      h.deps.shadow = true;
+      await run(h, 1, [finding()]);
+      await fixElsewhere();
+      await run(h, 2, [], FIXED);
+      expect(summary(h)).toContain("LGTMoose queues one automatically");
+      const decided = await prepare(h.deps, settled, exec(3), SETTINGS);
+      setup.labels = ["skip-lgtmoose"];
+      await post(h.deps, decided.runId);
+      expect(summary(h)).toContain("LGTMoose may not queue one here by itself");
     });
 
     // NIC-1659: the reconciler queues that full review itself.

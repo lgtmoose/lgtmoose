@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { matchesGlob } from "node:path";
 import type { RepoConfig } from "@lgtmoose/config";
-import { SKIP_LABEL } from "@lgtmoose/core";
+import { SKIP_LABEL, isBotUser } from "@lgtmoose/core";
 import type { Repo } from "@lgtmoose/git";
 import {
   runKeys,
@@ -74,7 +74,7 @@ export async function fullReviewQueued(
   }: {
     repo: string;
     number: number;
-    pr: Pick<PullRequest, "author" | "labels">;
+    pr: Pick<PullRequest, "author" | "authorType" | "labels">;
     settings: RepoConfig["review"];
     capped: boolean;
   },
@@ -82,7 +82,8 @@ export async function fullReviewQueued(
   const has = (label: string) =>
     (pr.labels ?? []).some((name) => name.toLowerCase() === label.toLowerCase());
   const unlabelled = settings.trigger === "label" && !settings.label_once && !has(settings.label);
-  if (pr.author.endsWith("[bot]") || has(SKIP_LABEL) || unlabelled) {
+  const bot = pr.authorType === "bot" || isBotUser({ login: pr.author });
+  if (bot || has(SKIP_LABEL) || unlabelled) {
     return { queues: false, byHand: true };
   }
   if (capped) return { queues: false };

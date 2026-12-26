@@ -1069,6 +1069,21 @@ describe("prepareReview and finishReview with earlier runs", () => {
     expect(gone.summary).toContain("read only the files an earlier review of this commit missed");
   });
 
+  it("says nothing of files left unread once the head moved (NIC-2604)", async () => {
+    const { repo, prepare } = await setUp();
+    const prepared = await prepare({});
+    const ran = prepared.jobs.map(({ index }) => ({ index, findings: [], transcriptKeys: [] }));
+    const skippedUnread = { files: ["src/k.ts"], holds: true };
+    const options = { reviewedBefore: { complete: false }, skippedUnread };
+    const here = await finishReview(repo, prepared, ran, headSha, options);
+    expect(here.summary).toContain("LGTMoose hasn't read `src/k.ts`");
+    expect(here.summary).toContain("1 file of this commit isn't reviewed yet");
+    const moved = await finishReview(repo, prepared, ran, "f".repeat(40), options);
+    expect(moved.decision.outcome).toBe("skipped");
+    expect(moved.summary).not.toContain("hasn't read");
+    expect(moved.summary).not.toContain("reviewed yet");
+  });
+
   // NIC-1206: a claims-only recheck keeps the head's review's completeness, said once.
   it("keeps an incomplete earlier review incomplete, giving its reason only when none other is", async () => {
     const { repo, prepare } = await setUp();
@@ -3025,7 +3040,11 @@ describe("prepareReview and finishReview with earlier runs", () => {
     expect(await summaryOf(holds, required)).toContain(
       "Once nothing else holds approval, LGTMoose",
     );
-    expect(await summaryOf([], { ...required, draft: true })).toContain(LAST);
+    // A draft with nothing to settle only waits to be marked ready.
+    expect(await summaryOf([], { ...required, draft: true })).not.toContain(LAST);
+    expect(await summaryOf(holds, { ...required, draft: true })).toContain(LAST);
+    // Should-fix findings hold a full review's own commit too.
+    expect(await summaryOf([finding({ severity: "should_fix" })], large)).toContain(LAST);
     const unqueued = await summaryOf(holds, { ...required, largePr: { queues: false } });
     expect(unqueued).toContain(LAST);
     expect(unqueued).not.toContain("queues the full review itself");
@@ -3033,6 +3052,15 @@ describe("prepareReview and finishReview with earlier runs", () => {
     const waits = await summaryOf([], required);
     expect(waits).not.toContain(LAST);
     expect(waits).toContain("Approval waits for a full review");
+    const byHand = await finishReview(
+      repo,
+      prepared,
+      [{ index: 0, findings: [], transcriptKeys: [] }],
+      headSha,
+      { ...required, largePr: { queues: false, byHand: true } },
+    );
+    expect(byHand.summary).toContain("LGTMoose may not queue one here by itself");
+    expect(byHand.held).toContain("LGTMoose may not queue one here by itself");
     // Approved, a small PR, only an unfinished full review (`review` finishes it), a moved head.
     expect(await summaryOf([], large)).not.toContain(LAST);
     expect(await summaryOf(holds, {})).not.toContain(LAST);

@@ -5,12 +5,15 @@ import {
   SECRET_NAMES,
   STACK_NAMES,
   STACK_OUTPUTS,
+  accessPolicy,
   checkApiModel,
   checkBedrockModel,
   describeModelProblem,
   planModelChecks,
   providerNeedsSecret,
+  runtimeProvidersOf,
   sharedProviders,
+  spendWarnings,
   type BedrockModelApi,
   type DeployConfig,
   type ModelCheckResult,
@@ -386,6 +389,21 @@ async function deploy(flags: { yes: boolean }, deps: DeployDeps): Promise<string
 
   const notice = await deps.releaseCheck?.();
   if (notice !== undefined) deps.out(notice);
+
+  // Only what the deploy config says: a cap can also be a runtime setting, which it can't read.
+  const spend = spendWarnings(
+    {
+      budgets: config.budgets,
+      access: accessPolicy(config),
+      providers: runtimeProvidersOf(config),
+    },
+    { deployFile: true, cloud: config.profile === "cloud" },
+  );
+  if (spend.length > 0) {
+    deps.out(
+      `Check what can run up spend:\n${spend.map((each) => `  - ${each.message}\n`).join("")}`,
+    );
+  }
 
   if (deps.models !== undefined) {
     deps.out("Checking that the configured models can be called…\n");

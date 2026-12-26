@@ -379,6 +379,9 @@ pull requests updated within `reconcileLookbackHours`. The batches they had star
 [spend caps](costs.md#spend-caps), those cut short at their estimate. To lose none, upgrade while no
 review is running.
 
+To stop the reviews that are running and keep new ones from spending, see
+[Stop reviews now](costs.md#stop-reviews-now).
+
 ```bash
 docker compose down
 ```
