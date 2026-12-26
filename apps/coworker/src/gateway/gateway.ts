@@ -305,13 +305,17 @@ export function createGateway(config: GatewayConfig): TurnGateway {
 
       // A sign-in that stopped working during the turn (NIC-2401): the note on what to connect was
       // written before it. The source's name comes from the deploy config.
-      const failed = (error: unknown) =>
-        refuse(
-          "tool-failed",
-          error instanceof NotConnectedError
-            ? `The tool ${call.name} failed: the asker's sign-in to \`${error.source}\` is missing or no longer works. Tell them to run \`/coworker connect ${error.source}\`.`
-            : `The tool ${call.name} failed.`,
-        );
+      const failed = (error: unknown, from: Readonly<Record<string, string>>) => {
+        if (error instanceof NotConnectedError) {
+          return refuse(
+            "tool-failed",
+            `The tool ${call.name} failed: the asker's sign-in to \`${error.source}\` is missing or no longer works. Tell them to run \`/coworker connect ${error.source}\`.`,
+          );
+        }
+        // Names the source or a tool it offers, never `call.name`, which the model wrote (NIC-2573).
+        log("coworker: a tool call failed", { ...from, ...errorKind(error) });
+        return refuse("tool-failed", `The tool ${call.name} failed.`);
+      };
 
       if (run === undefined) {
         return refuse("token-invalid", "This run's token is missing, expired or not valid.");
@@ -324,7 +328,7 @@ export function createGateway(config: GatewayConfig): TurnGateway {
       try {
         offered = await readTools(source, run);
       } catch (error) {
-        return failed(error);
+        return failed(error, { source: source.name });
       }
       const tool = offered.find((candidate) => candidate.name === call.name);
       if (tool === undefined) {
@@ -380,7 +384,7 @@ export function createGateway(config: GatewayConfig): TurnGateway {
         fields = source.label(run.principal, tool.own, result);
         resultBytes = byteLength(result);
       } catch (error) {
-        return failed(error);
+        return failed(error, { tool: tool.name });
       }
       await audit("ok", resultBytes);
       return { ok: true, fields };
@@ -471,6 +475,7 @@ async function holdWrite(
         `The write ${tool} isn't available now: the asker already has ${String(writes.perPersonPerSourcePerHour)} writes to ${source} held in the last hour, the most an hour allows. Nothing was sent or held. It can be tried again once fewer of their writes to ${source} are held in the last hour.`,
       );
     }
+    log("coworker: couldn't hold a write for approval", { tool, ...errorKind(error) });
     return refuse("tool-failed", `The write ${tool} couldn't be held for approval.`);
   }
   const actionId = held.action.id;
@@ -719,23 +724,29 @@ function byteLength(value: unknown): number {
 /** A code that reads as a name, such as `ECONNREFUSED`, not text from an answer. */
 const CODE_NAME = /^[A-Z][A-Z0-9_]{0,63}$/;
 
+/** Postgres's codes, such as `53300` (too many connections). Each holds a digit; `EPIPE` doesn't. */
+const SQLSTATE = /^(?=.*\d)[0-9A-Z]{5}$/;
+
 /**
  * An error's `name` (its class name when the class sets one; the MCP transport's errors don't, so
  * they read "Error"), with its numeric `status` and its `code` when it has them, never its message.
  * The MCP transport puts a failed request's HTTP status in `code`. A string code is kept only when
  * it reads as a name. Node's fetch puts a network failure's code, such as `ECONNREFUSED`, on its
- * `cause`, logged as `cause` (NIC-1679).
+ * `cause`, logged as `cause` (NIC-1679). A Postgres error has its code as `sqlState`.
  */
 export function errorKind(error: unknown): Readonly<Record<string, unknown>> {
   if (typeof error !== "object" || error === null) return { error: typeof error };
   const { status, code, cause } = error as { status?: unknown; code?: unknown; cause?: unknown };
   const causeCode =
     typeof cause === "object" && cause !== null ? (cause as { code?: unknown }).code : undefined;
+  // On the error, or its cause: the query builder wraps the driver's error.
+  const sqlState = [code, causeCode].find((one) => typeof one === "string" && SQLSTATE.test(one));
   return {
     error: error instanceof Error ? error.name : "unknown",
     ...(typeof status === "number" ? { status } : {}),
     ...(isCode(code) ? { code } : {}),
     ...(typeof causeCode === "string" && CODE_NAME.test(causeCode) ? { cause: causeCode } : {}),
+    ...(sqlState === undefined ? {} : { sqlState }),
   };
 }
 

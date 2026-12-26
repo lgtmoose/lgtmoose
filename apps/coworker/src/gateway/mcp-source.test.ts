@@ -102,7 +102,10 @@ describe("an MCP tool source", () => {
     expect(await source.call(principal, "t", {})).toEqual({
       content: [{ type: "text", text: "hello" }],
     });
-    await expect(source.call(principal, "t", {})).rejects.toThrow("reported an error");
+    await expect(source.call(principal, "t", {})).rejects.toMatchObject({
+      name: "ToolReportedError",
+      message: "The tool t reported an error.",
+    });
     expect(opened).toEqual({ count: 3, closed: 3 });
   });
 

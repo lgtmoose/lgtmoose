@@ -101,12 +101,14 @@ export function createSlackUsers(call: SlackCall, options: SlackUsersOptions): S
    */
   let listAgainAt = 0;
   const isFresh = (at: number) => now() - at < options.maxAgeMs;
-  /** Lists the accounts. One that fails keeps the accounts it read before. */
+  /** Lists the accounts. One that fails keeps the accounts it read before, and is logged. */
   const list = async () => {
     listAgainAt = now() + options.maxAgeMs / 2;
     try {
       for await (const entry of listUsers(call, now)) listed.set(entry.user.id, entry);
     } catch (error) {
+      const code = error instanceof SlackApiError ? error.code : "unknown";
+      console.warn("coworker: couldn't list all the workspace's accounts", { code });
       if (!(error instanceof SlackApiError) || error.code === LIST_TOO_LONG) return;
       listAgainAt = now() + (rateLimitMs(error) ?? 0);
     }
@@ -157,10 +159,20 @@ export function createSlackUsers(call: SlackCall, options: SlackUsersOptions): S
       }
       const left = leftOut();
       if (left.length > MAX_UNLISTED_READS) {
-        throw new Error(`${left.length} of the channel's members aren't in Slack's account list`);
+        throw new UnlistedMembersError(
+          `${left.length} of the channel's members aren't in Slack's account list`,
+        );
       }
     },
   };
+}
+
+/**
+ * Too many of a channel's members aren't among the accounts listed (NIC-2575). With no failed
+ * listing in the log, the workspace has more accounts than `MAX_LIST_PAGES` hold.
+ */
+class UnlistedMembersError extends Error {
+  override readonly name = "UnlistedMembersError";
 }
 
 interface ListedUser {

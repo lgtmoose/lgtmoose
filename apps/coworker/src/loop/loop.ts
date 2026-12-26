@@ -8,6 +8,7 @@ import type {
   ToolDescriptor,
   ToolGateway,
 } from "../contracts/index.js";
+import { errorKind } from "../gateway/index.js";
 
 /** One request to the model. The adapter adds the model, cache breakpoints and streaming. */
 export interface ModelRequest {
@@ -21,11 +22,16 @@ export interface ModelRequest {
 export interface ModelPort {
   /**
    * Sends one request and resolves with the whole message. Calls `onText` with each piece of reply
-   * text as it streams. Rejects once `signal` aborts.
+   * text as it streams, and `onStart` with what the provider counted of the request's input when
+   * its answer begins (NIC-2574). Rejects once `signal` aborts.
    */
   send(
     request: ModelRequest,
-    options: { readonly signal: AbortSignal; readonly onText: (delta: string) => void },
+    options: {
+      readonly signal: AbortSignal;
+      readonly onText: (delta: string) => void;
+      readonly onStart?: (usage: Anthropic.Usage) => void;
+    },
   ): Promise<Anthropic.Message>;
 }
 
@@ -136,8 +142,8 @@ export interface TurnOutcome {
   readonly held: boolean;
   readonly usage: TurnUsage;
   /**
-   * The most a request the turn cut short, or that failed, can have cost (NIC-2087): its usage never
-   * arrived. 0 when every request was answered, or the provider refused the last one with an HTTP
+   * The most a request the turn cut short, or that failed, can have cost (NIC-2087): how much it
+   * wrote is unknown, and what it read too unless its answer began (NIC-2574). 0 when every request was answered, or the provider refused the last one with an HTTP
    * status, which it doesn't bill (NIC-2145). A request the client sent again after a lost
    * connection counts once.
    */
@@ -223,6 +229,11 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
           written += delta;
           stream(delta, firstDelta);
           if (delta !== "") firstDelta = false;
+        },
+        onStart: (counted) => {
+          const read = new UsageMeter(input.pricing);
+          read.add({ ...counted, output_tokens: input.maxReplyTokens });
+          unansweredUsd = read.total().costUsd;
         },
       });
     } catch (error) {
@@ -397,7 +408,9 @@ async function callTool(
           error: `${result.error.code}: ${result.error.message}`,
           held: result.error.code === "held-for-approval",
         };
-  } catch {
+  } catch (error) {
+    // The database, most likely: the gateway answers a source's failure, and logs it itself.
+    console.error("coworker: the tool gateway failed", errorKind(error));
     return { error: "tool-failed: The tool gateway failed." };
   }
 }

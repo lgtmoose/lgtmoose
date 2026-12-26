@@ -13,7 +13,7 @@ import {
 } from "@lgtmoose/config";
 import type { PullRequest } from "@lgtmoose/pipeline";
 import type { CredentialVersion } from "./credentials.js";
-import { readAuthFile, secretFile } from "./local/secrets.js";
+import { readAuthFile, secretFile, SecretUnreadableError } from "./local/secrets.js";
 
 /**
  * Which personal providers a PR's author has a credential stored for (the access gate): the
@@ -134,9 +134,15 @@ export function composeAuthorCredentials(personDir: string): Required<AuthorCred
       const info = await stat(file);
       if (!info.isFile() || info.size === 0) return "removed";
       // The method's file is written with each store by the person, never with a refresh.
-      const auth = await readAuthFile(`${file}.auth`);
-      const personStoredAt = auth === undefined ? undefined : (await stat(`${file}.auth`)).mtime;
-      return { currentSince: info.mtime, auth, personStoredAt };
+      try {
+        const auth = await readAuthFile(`${file}.auth`);
+        const personStoredAt = auth === undefined ? undefined : (await stat(`${file}.auth`)).mtime;
+        return { currentSince: info.mtime, auth, personStoredAt };
+      } catch (error) {
+        // Still stored: the broker reports it when it leases it.
+        if (error instanceof SecretUnreadableError) return { currentSince: info.mtime };
+        throw error;
+      }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return "absent";
       throw error;
