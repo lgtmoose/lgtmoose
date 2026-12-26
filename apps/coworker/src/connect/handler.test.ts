@@ -84,6 +84,7 @@ function deps(overrides: Partial<ConnectDeps> = {}) {
     register: vi.fn(async () => client("client-2")),
     corrected: vi.fn(async (source: SourceClient) => source),
     finish: vi.fn(async () => GRANT),
+    endIfDeactivated: vi.fn(async () => false),
   };
   return { deps: { ...base, ...overrides }, clients, stored };
 }
@@ -441,6 +442,26 @@ describe("handleConnect", () => {
       location.searchParams.get("code_challenge"),
     );
     expect(done.cookies.some((cookie) => cookie.includes("Max-Age=0"))).toBe(true);
+  });
+
+  it("says nothing is connected when the account was deactivated meanwhile, asking once the grant is stored (NIC-2566)", async () => {
+    const order: string[] = [];
+    const { deps: connect } = deps({
+      grants: { put: async () => void order.push("stored") },
+      endIfDeactivated: async (slackUserId) => {
+        order.push(`asked about ${slackUserId}`);
+        return true;
+      },
+    });
+    const { state, cookies } = await toSource(connect);
+    const done = await handleConnect(
+      request(CONNECT_ROUTES.callback, `state=${state}&code=source-code`, cookies),
+      connect,
+    );
+    expect(order).toEqual(["stored", "asked about U0ANA"]);
+    expect(done.status).toBe(400);
+    expect(done.body).toContain("Your Slack account is deactivated, so acme isn't connected.");
+    expect(done.body).not.toContain("You're connected");
   });
 
   it("doesn't say that connecting failed when the last page is loaded again (NIC-2460)", async () => {

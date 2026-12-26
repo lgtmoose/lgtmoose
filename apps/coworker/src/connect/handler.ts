@@ -111,6 +111,11 @@ export interface ConnectDeps {
     redirectUri: string,
     now: Date,
   ) => Promise<Grant>;
+  /**
+   * Deletes and revokes this Slack account's sign-ins if Slack says it is deactivated, and says
+   * whether it is (NIC-2566). False when Slack can't be asked.
+   */
+  readonly endIfDeactivated: (slackUserId: string) => Promise<boolean>;
 }
 
 const TargetSchema = z.object({
@@ -374,6 +379,11 @@ async function afterSource(request: AdminRequest, deps: ConnectDeps): Promise<Ad
       `<p>The coworker couldn't save the sign-in. ${START_AGAIN}</p>`,
       clear,
     );
+  }
+  // Asked once the grant is stored: a deactivation from now on finds the grant and deletes it, and
+  // an earlier one, whose clean-up came too soon to, shows here (NIC-2566).
+  if (await deps.endIfDeactivated(target.slackUserId)) {
+    return failed(`Your Slack account is deactivated, so ${label} isn't connected.`, clear);
   }
   return page(
     200,
