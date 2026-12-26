@@ -2840,6 +2840,7 @@ async function postRun(
         ...(manifest.reviewedBefore === undefined
           ? {}
           : { reviewedBefore: manifest.reviewedBefore }),
+        ...(manifest.restOf === undefined ? {} : { restOnly: true as const }),
         ...(earlierGone ? { earlierGone } : {}),
         ...(manifest.fromSha === undefined ? {} : { since: manifest.fromSha }),
         ...(manifest.spendCap === undefined

@@ -94,6 +94,10 @@ describe("finishing an incomplete review (NIC-2568)", { timeout: 60_000 }, () =>
       review: { kind: "incremental" },
     });
     expect(await rest.finish()).toMatchObject({ event: "APPROVE", complete: true });
+    // An approval says what this run read, not that it read everything.
+    expect(summary(h)).toContain(
+      "**Approved** · no open findings · reviewed the files earlier reviews of this commit missed (1 of 4 files)",
+    );
     // Every file is on record for the next push, read by whichever run.
     expect(
       stored(h, rest.runId)

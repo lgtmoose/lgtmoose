@@ -227,7 +227,7 @@ Not covered: when a review raises an outdated money or security finding again bu
 
 ### Finishing an incomplete review
 
-When the last review of a commit left files unread (a batch failed, or waited on the author's credentials), `@lgtmoose review` and [Re-run](#githubs-re-run-button) at that commit read only those files. The two reviews count as one: the decision counts every open finding, and the PR can be approved only once every file it changes was read, or skipped as always. A run that misses files too can be finished the same way, so each one has fewer left. `@lgtmoose full review` always reads everything.
+When the last review of a commit left files unread (a batch failed, or waited on the author's credentials), `@lgtmoose review` and [Re-run](#githubs-re-run-button) at that commit read only those files. The two reviews count as one: the decision counts every open finding, and the PR can be approved only once every file it changes was read, or skipped as always. The summary's first line says which files this run read, such as "reviewed the files earlier reviews of this commit missed (9 of 38 files)". A run that misses files too can be finished the same way, so each one has fewer left. `@lgtmoose full review` always reads everything.
 
 What the earlier review read counts only while nothing that decides what is reviewed, or how strictly, has changed. Everything is read again, and the summary says why, when:
 

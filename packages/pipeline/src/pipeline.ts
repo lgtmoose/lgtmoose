@@ -506,6 +506,11 @@ export interface FinishOptions {
    */
   reviewedBefore?: { complete: boolean };
   /**
+   * The run read only the files an earlier review of this commit missed (NIC-2568): the summary
+   * and the review body say so.
+   */
+  restOnly?: true;
+  /**
    * The run read only the files an earlier review of this commit missed, and that review no longer
    * counts (NIC-2568): nothing says the other files were read, so this one is incomplete.
    */
@@ -539,7 +544,7 @@ function prWalkthrough(
  */
 function runCoverage(
   prepared: Pick<PreparedReview, "kind" | "prFiles" | "jobs" | "plan" | "pr">,
-  options: Pick<FinishOptions, "reviewedBefore" | "since">,
+  options: Pick<FinishOptions, "reviewedBefore" | "since" | "restOnly">,
 ): SummaryCoverage {
   const prFiles = prepared.prFiles === undefined ? {} : { prFiles: prepared.prFiles.length };
   if (
@@ -559,6 +564,7 @@ function runCoverage(
   return {
     kind: "incremental",
     ...(options.since === undefined ? {} : { since: options.since }),
+    ...(options.restOnly === true ? { rest: true as const } : {}),
     ...prFiles,
     ...(relatedFunctions === 0 ? {} : { relatedFunctions }),
   };
