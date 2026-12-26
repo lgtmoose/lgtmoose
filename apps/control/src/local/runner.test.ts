@@ -148,6 +148,8 @@ function setup(
     runBatch?: BatchRunner;
     maxConcurrency?: number;
     attempts?: number;
+    /** Every wait the workflow asks for, in order. */
+    sleep?: (ms: number) => Promise<void>;
     /** GitHub as the recheck's writes need it: comment IDs, threads and a conversation writer. */
     github?: Partial<Awaited<ReturnType<ControlDeps["github"]>>>;
     /** Wraps the finding store, to make its writes fail. */
@@ -234,7 +236,7 @@ function setup(
       settings: { model: "", batchTimeoutMs: 60_000 },
       maxConcurrency: options.maxConcurrency ?? 2,
       attempts: options.attempts ?? 1,
-      sleep: async () => undefined,
+      sleep: options.sleep ?? (async () => undefined),
       runnerAlive: async () => false,
     },
     owner,
@@ -1032,5 +1034,163 @@ describe("an execution that crashes in a live runner (NIC-2495)", () => {
       )?.title;
     expect(await title("check-run")).toMatch(/^Changes requested/);
     expect(await title("check-run-close")).toBe(await title("check-run"));
+  }, 60_000);
+});
+
+describe("a status read that fails (NIC-2497)", () => {
+  /**
+   * A review of three batches, one at a time, whose steps are tried three times. `failing` says,
+   * before each read of its execution's status, whether that read fails.
+   */
+  async function reading(options: {
+    failing: () => boolean;
+    batch?: (t: ReturnType<typeof setup>, arn: string) => Promise<void>;
+    debounceSeconds?: number;
+    onSleep?: (t: ReturnType<typeof setup>, ms: number) => Promise<void>;
+  }) {
+    const files = Array.from({ length: 3 }, (_, file) => [
+      `src/part${file}/list.ts`,
+      Array.from({ length: 700 }, (_, n) => `export const v${n} = ${n};\n`).join(""),
+    ]);
+    headSha = await commit(Object.fromEntries(files) as Record<string, string>, "more");
+    const started: number[] = [];
+    const sleeps: number[] = [];
+    const t: ReturnType<typeof setup> = setup({
+      maxConcurrency: 1,
+      attempts: 3,
+      pushDebounceSeconds: async () => options.debounceSeconds ?? 0,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+        await options.onSleep?.(t, ms);
+      },
+      runBatch: async ({ runId, index, executionArn }) => {
+        started.push(index);
+        const output = { version: 1, index, findings: [], transcriptKeys: [] };
+        await store.putText(runKeys(runId).batchOutput(index), JSON.stringify(output));
+        await options.batch?.(t, executionArn);
+      },
+    });
+    const arn = t.executions.arnOf(executionNameFor(t.prNumber));
+    const status = t.executions.status.bind(t.executions);
+    t.executions.status = async (read) => {
+      if (read === arn && options.failing()) throw new Error("the database went away");
+      return status(read);
+    };
+    return {
+      t,
+      started,
+      sleeps,
+      run: async () => {
+        await t.deliver(t.job({ kind: "pr_updated" }));
+        await t.runner.tick();
+        await t.runner.idle();
+        const [run] = await t.runsOfPr();
+        return { execution: await status(arn), run: run?.status };
+      },
+    };
+  }
+
+  it("goes on with the review once a read succeeds", async () => {
+    let failures = 0;
+    const t = await reading({
+      failing: () => failures > 0 && failures-- > 0,
+      batch: async () => void (failures = t.started.length === 1 ? 2 : 0),
+    });
+    expect(await t.run()).toEqual({ execution: "SUCCEEDED", run: "succeeded" });
+    expect(t.started).toEqual([0, 1, 2]);
+    expect(t.sleeps).toEqual([10_000, 20_000]);
+  }, 60_000);
+
+  it("starts no batch, and fails the run, when the reads keep failing", async () => {
+    let failing = false;
+    const t = await reading({
+      failing: () => failing,
+      batch: async () => void (failing = true),
+    });
+    expect(await t.run()).toEqual({ execution: "FAILED", run: "failed" });
+    expect(t.started).toEqual([0]);
+    expect(t.sleeps).toEqual([10_000, 20_000]);
+  }, 60_000);
+
+  it("starts no batch when the execution was stopped while the reads failed", async () => {
+    let failures = 0;
+    const t = await reading({
+      failing: () => failures > 0 && failures-- > 0,
+      batch: async (runner, arn) => {
+        failures = 1;
+        await drizzleDispatchStore(db).supersedeRun(arn);
+        await runner.executions.stop(arn, "a newer push");
+      },
+    });
+    expect(await t.run()).toEqual({ execution: "ABORTED", run: "superseded" });
+    expect(t.started).toEqual([0]);
+    expect(t.sleeps).toEqual([10_000]);
+  }, 60_000);
+
+  it("adds no wait to a debounce whose reads succeed", async () => {
+    const waits = await reading({ failing: () => false, debounceSeconds: 3 });
+    expect(await waits.run()).toMatchObject({ execution: "SUCCEEDED" });
+    expect(waits.sleeps).toEqual([1_000, 1_000, 1_000]);
+  }, 60_000);
+
+  it("goes on with a debounce after a failed read", async () => {
+    let failures = 0;
+    const fails = await reading({
+      failing: () => failures > 0 && failures-- > 0,
+      debounceSeconds: 2,
+      onSleep: async () => void (failures = fails.sleeps.length === 1 ? 1 : 0),
+    });
+    expect(await fails.run()).toMatchObject({ execution: "SUCCEEDED" });
+    expect(fails.sleeps).toEqual([1_000, 10_000, 1_000]);
+  }, 60_000);
+
+  it("notices a stop at the debounce's next read", async () => {
+    const t = await reading({
+      failing: () => false,
+      debounceSeconds: 30,
+      onSleep: async (runner) => {
+        const arn = runner.executions.arnOf(executionNameFor(runner.prNumber));
+        if (t.sleeps.length === 2) await runner.executions.stop(arn, "a newer push");
+      },
+    });
+    expect(await t.run()).toEqual({ execution: "ABORTED", run: undefined });
+    expect(t.sleeps).toEqual([1_000, 1_000]);
+  }, 60_000);
+
+  it("records a stopped run's unstarted batches after a failed read", async () => {
+    let reads: number | undefined;
+    const t = await reading({
+      // The lane reads twice, for the two batches left, then the record reads once more.
+      failing: () => reads !== undefined && ++reads === 3,
+      batch: async (runner, arn) => {
+        reads = 0;
+        await runner.executions.stop(arn, "a newer push");
+      },
+    });
+    expect(await t.run()).toMatchObject({ execution: "ABORTED" });
+    expect(t.started).toEqual([0]);
+    expect(t.sleeps).toEqual([10_000]);
+    const arn = t.t.executions.arnOf(executionNameFor(t.t.prNumber));
+    const [run] = await db.select().from(reviewRuns).where(eq(reviewRuns.executionArn, arn));
+    const recorded = await Promise.all(
+      [1, 2].map((index) => store.getText(runKeys(run?.id ?? "").batchNeverStarted(index))),
+    );
+    expect(recorded).not.toContain(undefined);
+  }, 60_000);
+
+  it("leaves a read that fails in post to post's own tries", async () => {
+    let posting = false;
+    const t = await reading({ failing: () => posting });
+    const github = t.t.control.github.bind(t.t.control);
+    t.t.control.github = async (...args) => {
+      if (t.started.length === 3) posting = true;
+      return github(...args);
+    };
+    expect(await t.run()).toEqual({ execution: "FAILED", run: "failed" });
+    expect(t.sleeps).toEqual([10_000, 20_000]);
+    const failed = t.t.logs.filter((entry) => entry.message === "post failed");
+    expect(failed.map((entry) => entry.fields?.error)).toEqual(
+      Array.from({ length: 3 }, () => "the database went away"),
+    );
   }, 60_000);
 });
