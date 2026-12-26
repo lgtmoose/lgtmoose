@@ -33,7 +33,7 @@ import {
 const SlackUserId = z.string().regex(/^[UW][A-Z0-9]{2,}$/);
 
 /**
- * What the chat endpoint queues: `/coworker spend csv`, with who asked (NIC-1635); or
+ * What the chat endpoint queues: `/coworker spend csv` or `spend csv last`, with who asked (NIC-1635); or
  * `/coworker export` and `/coworker forget` (NIC-1698), with the admin who asked and the person
  * (`subject`). A request with no `kind` is a spend export, as queued before NIC-1698.
  */
@@ -86,7 +86,7 @@ export interface ExportDeps extends DeployedDeps {
 }
 
 export const SPEND_EXPORT_FAILED_TEXT =
-  "I couldn't make this month's spend CSV. Try `/coworker spend csv` again in a minute.";
+  "I couldn't make the spend CSV you asked for. Try the same command again in a minute.";
 
 /**
  * Sent when an export names a user id Slack doesn't know (NIC-1698): nothing is read. A forget of
