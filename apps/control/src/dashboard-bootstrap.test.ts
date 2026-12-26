@@ -299,8 +299,8 @@ describe("the bootstrap store", () => {
       await bootstraps.request({ repo: "acme/lost", requestedBy: "dev", maxPrs: 1, maxCostUsd: 1 }),
     );
     await bootstraps.start(lost.id, "arn:lost");
-    expect(await bootstraps.failByExecution("arn:other", "x")).toBe(false);
-    expect(await bootstraps.failByExecution("arn:lost", "States.TaskFailed")).toBe(true);
+    expect(await bootstraps.failByExecution("arn:other", "x")).toBeUndefined();
+    expect(await bootstraps.failByExecution("arn:lost", "States.TaskFailed")).toBe(lost.id);
     expect(await bootstraps.get(lost.id)).toMatchObject({
       status: "failed",
       error: "States.TaskFailed",
