@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { ApiError, SignedOut, api, errorText, send } from "../api.js";
-import { PriceWarnings, Table } from "../components.js";
+import { PriceWarnings, SpendWarnings, Table } from "../components.js";
 import { listValue, settingSource, settingValue } from "../format.js";
 import { usePage } from "../page.js";
 import {
@@ -20,6 +20,7 @@ import type {
   IgnoredOverride,
   OrgSettingsState,
   PriceWarning,
+  SpendWarning,
   Setting,
 } from "../types.js";
 import {
@@ -58,6 +59,8 @@ export interface SettingsData {
    * setting, or by the prices when the model is in the deploy file only (Bedrock, Vertex).
    */
   priceWarnings?: PriceWarning[];
+  /** For an owner, what to know about spend (NIC-2606), above the settings. */
+  spendWarnings?: SpendWarning[];
   /** For an owner, stored overrides that apply to nothing (NIC-1474); an older API sends none. */
   ignored?: IgnoredOverride[];
   /**
@@ -154,12 +157,29 @@ function priceWarningsOf(body: Record<string, unknown>): PriceWarning[] | undefi
   );
 }
 
+/** A change's answer's `spendWarnings`, or undefined when it has none to give. */
+function spendWarningsOf(body: Record<string, unknown>): SpendWarning[] | undefined {
+  if (!Array.isArray(body.spendWarnings)) return undefined;
+  return body.spendWarnings.filter(
+    (warning: unknown): warning is SpendWarning =>
+      typeof warning === "object" &&
+      warning !== null &&
+      ["key", "message"].every(
+        (field) => typeof (warning as Record<string, unknown>)[field] === "string",
+      ),
+  );
+}
+
 /** A tier's model setting, where its price warning shows. */
 const modelKeyOf = (warning: PriceWarning) =>
   `providers.${warning.providerId}.models.${warning.tier}`;
 
-/** What a change tells the page: the setting now, and the price warnings now when it says. */
-type Changed = (setting: Setting, priceWarnings?: PriceWarning[]) => void;
+/** What a change tells the page: the setting now, and the warnings now when it says. */
+type Changed = (
+  setting: Setting,
+  priceWarnings?: PriceWarning[],
+  spendWarnings?: SpendWarning[],
+) => void;
 
 /** The API's refusal of a change: its `error`, or its status. */
 function refusal(status: number, body: Record<string, unknown>): string {
@@ -254,7 +274,7 @@ function useChange(setting: Setting, login: string, changed: Changed) {
         // The API's answer doesn't say who or when: it was this person, now.
         ...(source === "database" ? { updatedBy: login, updatedAt: new Date().toISOString() } : {}),
       };
-      changed(updated, priceWarningsOf(body));
+      changed(updated, priceWarningsOf(body), spendWarningsOf(body));
       toast(
         method === "PUT"
           ? `Saved ${setting.key}.`
@@ -890,6 +910,7 @@ const OWNERS_ONLY = (
 export function SettingsPage({
   settings: initial,
   priceWarnings: initialWarnings,
+  spendWarnings: initialSpendWarnings,
   ignored = [],
   failed,
   byo,
@@ -907,9 +928,11 @@ export function SettingsPage({
 }): ReactNode {
   const [settings, setSettings] = useState(initial);
   const [priceWarnings, setPriceWarnings] = useState(initialWarnings ?? []);
-  const changed: Changed = (updated, warnings) => {
+  const [spendWarnings, setSpendWarnings] = useState(initialSpendWarnings ?? []);
+  const changed: Changed = (updated, warnings, spend) => {
     setSettings((now) => now.map((each) => (each.key === updated.key ? updated : each)));
     if (warnings !== undefined) setPriceWarnings(warnings);
+    if (spend !== undefined) setSpendWarnings(spend);
   };
   const showByo = owner && (byo !== undefined || byoError !== undefined);
   const showOrg = owner && (org !== undefined || orgError !== undefined);
@@ -972,7 +995,7 @@ export function SettingsPage({
         title="Settings"
         description="Runtime settings: the deploy file's values, with any overrides on top. A change applies to work that starts after it. Reset to file removes the override, so the deploy file's value applies again."
       />
-      {owner ? undefined : OWNERS_ONLY}
+      {owner ? <SpendWarnings warnings={spendWarnings} /> : OWNERS_ONLY}
       {sections.length === 0 && !showByo && !showOrg && !showVerify ? (
         <EmptyState title="No runtime settings">This deployment has none to show.</EmptyState>
       ) : (

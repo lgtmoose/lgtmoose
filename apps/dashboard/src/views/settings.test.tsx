@@ -609,6 +609,33 @@ describe("the prices", () => {
   });
 });
 
+describe("spend warnings (NIC-2606)", () => {
+  const noCap = { key: MONTHLY, message: "Monthly spend cap: None is set." };
+  const shown = () => document.querySelector("[data-spend-warning]")?.textContent;
+
+  it("shows an owner each one, until a change's answer has it no more", async () => {
+    stubApi({
+      [`PUT /api/settings/${MONTHLY}`]: {
+        body: { key: MONTHLY, value: 5, source: "database", spendWarnings: [] },
+      },
+    });
+    renderPage(
+      <SettingsPage settings={settings()} spendWarnings={[noCap]} owner={true} login="ada" />,
+    );
+    expect(shown()).toBe(noCap.message);
+    fireEvent.change(field(MONTHLY), { target: { value: "5" } });
+    fireEvent.click(button(MONTHLY, "Save"));
+    await waitFor(() => expect(shown()).toBeUndefined());
+  });
+
+  it("shows a non-owner none", () => {
+    renderPage(
+      <SettingsPage settings={settings()} spendWarnings={[noCap]} owner={false} login="mo" />,
+    );
+    expect(shown()).toBeUndefined();
+  });
+});
+
 describe("price warnings (NIC-1501)", () => {
   const MODEL = "providers.claude-api.models.standard";
   const PRICE = "budgets.prices.standard.input";

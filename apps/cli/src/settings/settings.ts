@@ -105,19 +105,22 @@ const listReply = z.object({
   ignored: z.array(ignoredSchema).optional(),
 });
 
+const createdWarnings = z
+  .array(z.object({ message: z.string(), created: z.boolean().optional() }))
+  .optional();
+
 /**
  * A change's answer: the setting, and the billed tiers priced for another model (NIC-1501),
- * `created` for the ones this change caused. An older dashboard sends none.
+ * with what to know about spend (NIC-2606), `created` for the ones this change caused. An older dashboard sends none.
  */
 const changeReply = settingSchema.extend({
-  priceWarnings: z
-    .array(z.object({ message: z.string(), created: z.boolean().optional() }))
-    .optional(),
+  priceWarnings: createdWarnings,
+  spendWarnings: createdWarnings,
 });
 
-/** A change's answer as the CLI prints it: the setting, then a warning per tier it mispriced. */
+/** A change's answer as the CLI prints it: the setting, then a warning per tier it mispriced and per spend risk. */
 function changed(reply: z.infer<typeof changeReply>): CommandResult {
-  const warnings = (reply.priceWarnings ?? [])
+  const warnings = [...(reply.priceWarnings ?? []), ...(reply.spendWarnings ?? [])]
     .filter((warning) => warning.created === true)
     .map((warning) => `Warning: ${plainLine(warning.message)}\n`);
   return { exitCode: 0, stdout: `${line(reply)}\n`, stderr: warnings.join("") };

@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { api } from "../api.js";
-import { PrLink, PriceWarnings, Table } from "../components.js";
+import { PrLink, PriceWarnings, SpendWarnings, Table } from "../components.js";
 import { count, duration, money, payerLabel, percent, when } from "../format.js";
 import type { CloudUsageHeadroom, Cooldown, ProviderUse, Spend } from "../types.js";
 import { Badge, Card, EmptyState, PageHeader } from "../ui/kit.js";
@@ -270,6 +270,7 @@ function SpendSection({ spend, isCloud }: { spend: Spend; isCloud: boolean }): R
         perPr.length === 0 ? "No per-PR cap." : `Per PR: ${perPr.join(", ")}.`
       } A repository's .lgtmoose.yaml can lower its own caps; those aren't shown.`}
     >
+      <SpendWarnings warnings={spend.spendWarnings ?? []} />
       <PriceWarnings warnings={spend.priceWarnings ?? []} />
       {spend.deploymentUsd === undefined ? undefined : (
         <div className="stats">

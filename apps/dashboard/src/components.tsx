@@ -6,7 +6,7 @@
 import type { InputHTMLAttributes, MouseEventHandler, ReactNode } from "react";
 import { pullRequestUrl, routePath, type Route } from "./format.js";
 import { usePage } from "./page.js";
-import type { PriceWarning } from "./types.js";
+import type { PriceWarning, SpendWarning } from "./types.js";
 
 /** Only https: or same-page links; nothing that could run script. */
 const SAFE_HREF = /^(https:\/\/|#|\/(?![\s/\\]))/;
@@ -141,6 +141,20 @@ export function inputProps(
     else props[REACT_NAMES[name] ?? name] = value;
   }
   return props;
+}
+
+/** What an owner should know about spend (NIC-2606), as warnings; nothing when there are none. */
+export function SpendWarnings({ warnings }: { warnings: readonly SpendWarning[] }): ReactNode {
+  return warnings.map((warning) => (
+    <p
+      key={warning.key}
+      role="note"
+      className="callout callout--warning"
+      data-spend-warning={warning.key}
+    >
+      {warning.message}
+    </p>
+  ));
 }
 
 /** Each tier priced for another model (NIC-1501), as a warning; nothing when there are none. */

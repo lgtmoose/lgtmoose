@@ -104,6 +104,15 @@ export interface Spend {
   repos: { repo: string; usd: number }[];
   /** Billed tiers whose spend is priced for another model (NIC-1501). None when left out. */
   priceWarnings?: PriceWarning[];
+  /** For an owner, what to know about spend (NIC-2606). None when left out. */
+  spendWarnings?: SpendWarning[];
+}
+
+/** No monthly cap, or an access setting that sends reviews to a billed provider (NIC-2606). */
+export interface SpendWarning {
+  /** The setting it's about. */
+  key: string;
+  message: string;
 }
 
 /**
