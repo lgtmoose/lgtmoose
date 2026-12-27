@@ -144,8 +144,9 @@ export function OwnCredential({
       </>
     );
   }
+  const what = (own?.accounts.length ?? 0) > 1 ? "accounts" : "credential";
   return (
-    <Card title={`Your ${provider.providerId} credential (${provider.harness})`}>
+    <Card title={`Your ${provider.providerId} ${what} (${provider.harness})`}>
       <div className="credential">{content}</div>
     </Card>
   );
@@ -521,7 +522,7 @@ function RenameForm({
       }}
     >
       <div className="credential__name">
-        <label htmlFor={id}>{`New name for ${one.label} (only you see it)`}</label>
+        <label htmlFor={id}>{`New name for ${one.label} (not shown to others in LGTMoose)`}</label>
         <TextField
           id={id}
           value={name}

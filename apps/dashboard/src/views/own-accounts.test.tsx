@@ -103,6 +103,9 @@ describe("with none or one", () => {
 
   it("stays as it was with one: no names or order, and a way to add another", () => {
     show(page([account(1)]));
+    expect(
+      screen.getByRole("heading", { name: "Your claude credential (claude-code)" }),
+    ).toBeTruthy();
     expect(button("Replace token")).toBeTruthy();
     expect(button("Remove")).toBeTruthy();
     expect(screen.queryByText(/Account 1|in order|Ready/)).toBeNull();
@@ -155,6 +158,9 @@ describe("with several", () => {
         PERSONAL,
       ]),
     );
+    expect(
+      screen.getByRole("heading", { name: "Your claude accounts (claude-code)" }),
+    ).toBeTruthy();
     const [work, personal] = screen.getAllByRole("listitem");
     expect(within(work!).getByText(/^Resting until /)).toBeTruthy();
     expect(within(work!).getByText(/end the wait/)).toBeTruthy();

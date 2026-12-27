@@ -198,7 +198,7 @@ export function StoreForm({
     >
       {named ? (
         <div className="credential__name">
-          <label htmlFor={`${id}-name`}>Name (optional, only you see it)</label>
+          <label htmlFor={`${id}-name`}>Name (optional, not shown to others in LGTMoose)</label>
           <TextField
             id={`${id}-name`}
             value={name}

@@ -141,7 +141,7 @@ A pull request's reviews can run on its author's own credential instead of the s
 - **Ready** means no limit or refusal is recorded for it. That's as of your last finished review: a limit reached since, or outside LGTMoose, isn't known yet.
 - **Resting until** a time, in your own time zone, means it hit a limit. If you buy credits or raise the plan, replace the account, with the same credential if you like, and the wait ends. **Refused** means the provider refused it: replace it if it was revoked.
 - **Not known** means a wait is recorded, but the page couldn't check whether you stored the account again since.
-- Only you see your accounts' names. On an owner's view, your row says how many you have and shows the one reviews would use now.
+- Your accounts' names aren't shown to anyone else in LGTMoose. They aren't secret, though: people with access to the AWS account can read them. On an owner's view, your row says how many you have and shows the one reviews would use now.
 - A removed account counts toward the 5 until its secret is deleted. With no room left, the page says when there is again. Replacing an account always works.
 - After every change, the page loads again and shows what's stored, whatever another tab did meanwhile. When it can't check, it says so and offers no change.
 
