@@ -1,5 +1,12 @@
 import { diffCommits, rawDiff, type FileDiff, type RawDiff, type Repo } from "@lgtmoose/git";
-import { runKeys, type PreparedReview, type PullReader, type PullTarget } from "@lgtmoose/pipeline";
+import {
+  baseConfig,
+  planWholePr,
+  runKeys,
+  type PreparedReview,
+  type PullReader,
+  type PullTarget,
+} from "@lgtmoose/pipeline";
 import { sameDiff } from "./base-change.js";
 import { filesToReread, REREAD_LIMITS, type MovedFile, type PullFile } from "./files-to-reread.js";
 import { factsOf, rulesDiffer } from "./full-before-approval.js";
@@ -12,6 +19,9 @@ import { readManifest } from "./prepare.js";
  * with `full_before_approval: after_large_changes`. Prepare works it out at the run's head, where
  * the clone is, and the post step uses only its own run's answer. Whatever can't be read, compared
  * or bounded gives no answer, and the approval waits for a full review as with `always`.
+ *
+ * With files to read again, the review LGTMoose queues before approval reads only those
+ * (`filesForApproval`). Its own answer has to find nothing left, as any run's.
  */
 
 /** What the check may cost, besides `REREAD_LIMITS`. Past any of these, a full review. */
@@ -26,7 +36,7 @@ export const SINCE_FULL_LIMITS = {
 export interface ReadSinceFull {
   /** The full review, as `RunManifest.fullReviewOf` names it. */
   full: { runId: string; headSha: string };
-  /** The files to read before the full review counts. Only an empty list lifts the wait. */
+  /** The files to read again before the full review counts. Only an empty list lifts the wait. */
   due: string[];
   /** The PR's newest review then: another one since may have read or closed something else. */
   newest: string;
@@ -53,12 +63,15 @@ export function shownWhole(review: Pick<PreparedReview, "jobs" | "done" | "plan"
 }
 
 type Deps = Pick<ControlDeps, "runs" | "findings" | "store" | "log" | "fullBeforeApproval">;
+type Run = Pick<RunRecord, "runId" | "pullRequestId">;
+/** What the answer goes by. */
+type Planned = Pick<PreparedReview, "pr" | "config" | "mergeBase" | "plan" | "jobs" | "done">;
 
 export async function readSinceFull(
   deps: Deps,
   repo: Repo,
-  run: Pick<RunRecord, "runId" | "pullRequestId">,
-  prepared: PreparedReview,
+  run: Run,
+  prepared: Planned,
 ): Promise<ReadSinceFull | undefined> {
   const { pr, config } = prepared;
   const { review } = config;
@@ -67,7 +80,13 @@ export async function readSinceFull(
   if (largeLines === 0 || (pr.changedLines ?? 0) < largeLines) return;
   try {
     const found = await workOut(deps, repo, run, prepared);
-    if (typeof found !== "string") return found;
+    if (typeof found !== "string") {
+      if (found.due.length > 0) {
+        const reason = `files to read again: ${found.due.length}`;
+        deps.log("approval needs files read again", { runId: run.runId, reason });
+      }
+      return found;
+    }
     deps.log("approval needs a full review", { runId: run.runId, reason: found });
   } catch (error) {
     deps.log("approval needs a full review", {
@@ -78,12 +97,42 @@ export async function readSinceFull(
   return undefined;
 }
 
+/**
+ * The files the review queued before approval reads instead of the whole PR, by every name the PR
+ * gives them, each to be read as if no review had. Undefined for a full review: whatever
+ * `readSinceFull` can't tell, nothing to read again, or a file that a review only glances at,
+ * which would never count as read whole.
+ */
+export async function filesForApproval(
+  deps: Deps & Pick<ControlDeps, "defaultRulepacks">,
+  repo: Repo,
+  run: Run,
+  pr: PreparedReview["pr"],
+): Promise<ReadonlySet<string> | undefined> {
+  const config = await baseConfig(repo, pr.baseSha, deps.defaultRulepacks);
+  const policy = fullBeforeApprovalOf(config.review, deps.fullBeforeApproval);
+  if (policy !== "after_large_changes") return undefined;
+  const whole = await planWholePr(repo, pr.baseSha, config);
+  const answer = await readSinceFull(deps, repo, run, { pr, config, ...whole, jobs: [], done: [] });
+  if (answer === undefined || answer.due.length === 0) return undefined;
+  const due = new Set(answer.due);
+  const planned = whole.plan.files.filter(({ file }) => due.has(file.path));
+  if (planned.some(({ depth }) => depth !== "full")) {
+    deps.log("approval needs a full review", {
+      runId: run.runId,
+      reason: "a file to read again is one a review only glances at",
+    });
+    return undefined;
+  }
+  return new Set(planned.flatMap(({ file: { path, oldPath } }) => [path, oldPath ?? path]));
+}
+
 /** The answer, or why a full review is needed. */
 async function workOut(
   deps: Deps,
   repo: Repo,
-  run: Pick<RunRecord, "runId" | "pullRequestId">,
-  prepared: PreparedReview,
+  run: Run,
+  prepared: Planned,
 ): Promise<ReadSinceFull | string> {
   const { pr } = prepared;
   // First: whatever is posted after it makes the post step refuse the answer.
@@ -156,10 +205,9 @@ async function workOut(
     findings: findings.map(({ path, why }) => ({ path, why })),
   });
   if (answer.kind === "full_review") return answer.reason;
-  if (answer.due.length > 0) return `files to read again: ${answer.due.length}`;
   return {
     full: { runId: root, headSha: then.headSha },
-    due: [],
+    due: answer.due.map(({ path }) => path),
     newest: newest.runId,
     closed: findings.flatMap(({ id, why }) => (why === "closed" ? [id] : [])),
     read: files.filter((file) => file.readAt !== then.headSha).length,
@@ -175,7 +223,7 @@ async function workOut(
 async function readsOf(
   deps: Pick<ControlDeps, "store">,
   repo: Repo,
-  prepared: PreparedReview,
+  prepared: Planned,
   posted: PostedSince,
 ): Promise<Map<string, { headSha: string; mergeBase: string }>> {
   const reads = new Map<string, { headSha: string; mergeBase: string }>();
@@ -342,6 +390,6 @@ export async function stillCounts(
  * notice at 300 characters, so what the count means comes before the count.
  */
 export function readSinceNotice({ full, read, files }: ReadSinceFull): string {
-  const how = read === 0 ? "" : ", each one's whole diff with a focus on its newest lines";
+  const how = read === 0 ? "" : ", each one's whole diff, after a push focusing on new lines";
   return `The full review of ${full.headSha.slice(0, 7)} still counts: little changed since, and a text search found no file that uses what changed and wasn't read since. This isn't another full review: later reviews read ${read} of the pull request's ${files} reviewed ${files === 1 ? "file" : "files"}${how}.`;
 }

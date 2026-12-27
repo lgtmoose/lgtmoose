@@ -2878,8 +2878,12 @@ async function postRun(
       const closesNow = records.filter(
         ({ id, severity }) => severity !== "nit" && (closing.has(id) || outdated.includes(id)),
       );
-      // Those this run closes are in files it was shown whole, or their files need another look.
-      const counts = closesNow.every((record) => shown.has(record.path)) ? sinceFull : undefined;
+      // Those this run closes are in files it was shown whole, or their files need another look. One
+      // that the review before approval closes always needs it: what to read didn't count on that.
+      const settled = closesNow.every(
+        ({ path }) => manifest.rereadOnly !== true && shown.has(path),
+      );
+      const counts = settled ? sinceFull : undefined;
       if (counts !== undefined) {
         const made = await finishAs(open, closing, false, readSinceNotice(counts));
         // Each of those was read: its batch finished and none of its findings were cut.
@@ -2892,18 +2896,30 @@ async function postRun(
         waitsForFull || earlierFull === undefined
           ? undefined
           : `The full review of ${earlierFull.headSha.slice(0, 7)} still counts: this pull request's change is the same.`;
-      return finishAs(open, closing, waitsForFull, earlierFullNotice);
+      const due = closesNow.length === 0 ? (readSince?.due.length ?? 0) : 0;
+      const files = due > 0 ? due : ("some" as const);
+      const mayBeFiles = readSince !== undefined || earlierFull !== undefined;
+      const orFiles = mayBeFiles ? { files } : {};
+      return finishAs(
+        open,
+        closing,
+        waitsForFull,
+        earlierFullNotice,
+        waitsForFull && afterLargeChanges ? orFiles : undefined,
+      );
     };
     const finishAs = (
       open: typeof earlier.open,
       closing: ReadonlySet<string>,
       waitsForFull: boolean,
       earlierFullNotice: string | undefined,
+      fullReviewOrFiles?: { files?: number | "some" },
     ) =>
       finishReview(repo, reviewed, outcomes, latest.headSha, {
         ...(isDraft ? { draft: true } : {}),
         ...(waitsForFull ? { fullReviewRequired: true } : {}),
         ...(tried ? { fullReviewTried: true } : {}),
+        ...(fullReviewOrFiles === undefined ? {} : { fullReviewOrFiles }),
         ...(largePr === undefined ? {} : { largePr }),
         ...(tickets === undefined ? {} : { tickets }),
         ...(checks === undefined ? {} : { checks }),
@@ -2919,6 +2935,7 @@ async function postRun(
         ...(manifest.restOf === undefined && manifest.skippedUnread === undefined
           ? {}
           : { restOnly: true as const }),
+        ...(manifest.rereadOnly === true ? { rereadOnly: true as const } : {}),
         ...(earlierGone ? { earlierGone } : {}),
         ...(manifest.fromSha === undefined ? {} : { since: manifest.fromSha }),
         ...(manifest.spendCap === undefined

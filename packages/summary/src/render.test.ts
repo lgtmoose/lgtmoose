@@ -379,10 +379,10 @@ describe("renderSummary", () => {
       `${first} Once nothing else holds approval on a new commit, LGTMoose queues the full review itself, once per commit.`,
     );
     // NIC-2610: with `after_large_changes`, another one isn't certain.
-    const again = `${first} When little has changed since the last full review, that one can still count, and no other is needed.`;
+    const again = `${first} When little has changed since the last full review, that one can still count, on its own or once the files that changes could affect are read again.`;
     expect(line({ fullReviewLast: { mayCount: true } })).toBe(again);
     expect(line({ fullReviewLast: { queued: "new_commit", mayCount: true } })).toBe(
-      `${again} Once nothing else holds approval on a new commit, LGTMoose queues one that's still needed itself, once per commit.`,
+      `${again} Once nothing else holds approval on a new commit, LGTMoose queues the review that's still needed itself, once per commit.`,
     );
     expect(line({ fullReviewLast: {}, commandHandle: "not a slug!" })).toContain(
       "After a push, the `review` command reads only the changes.",
@@ -418,6 +418,56 @@ describe("renderSummary", () => {
       `\n${wait} This commit already had one queued or started, so LGTMoose starts no other: if it isn't still running or waiting for CI, comment \`@moose-bot full review\`, which reads every file again.\n`,
     );
     expect(renderSummary(input())).not.toContain("Approval waits");
+  });
+
+  // NIC-2610: with `after_large_changes`, the review that comes may read only some files.
+  it("says what the review an approval waits for reads, where that may be a few files", () => {
+    const said = (more: Partial<SummaryInput>) => {
+      const full = { awaitsFullReview: true, commandHandle: "moose-bot", ...more };
+      const line = renderSummary(input(full))
+        .split("\n")
+        .find((text) => text.startsWith("- **Approval waits for one more review.** "));
+      const held = renderHeld(
+        ["full_review_required"],
+        "moose-bot",
+        undefined,
+        more.fullReviewTried,
+        more.fullReviewByHand,
+        more.fullReviewOrFiles,
+      );
+      const start = line?.split("still counts there. ")[1];
+      expect(held).toBe(
+        `Approval is held: a large PR is approved only after a full review, of its head or one that still counts there. ${start}`,
+      );
+      return start;
+    };
+    const command = "comment `@moose-bot full review`";
+    expect(said({ fullReviewOrFiles: { files: 3 } })).toBe(
+      `LGTMoose queues a review of 3 more files, or a full review if more changes, unless reviews are paused; if none starts, ${command}.`,
+    );
+    expect(said({ fullReviewOrFiles: { files: 1 } })).toContain("a review of 1 more file, or");
+    expect(said({ fullReviewOrFiles: { files: "some" } })).toContain("a review of more files, or");
+    expect(said({ fullReviewOrFiles: {} })).toBe(
+      `LGTMoose queues one automatically unless reviews are paused; if none starts, ${command}.`,
+    );
+    expect(said({ fullReviewOrFiles: { files: 3 }, fullReviewTried: true })).toBe(
+      `This commit already had a review for that queued or started, so LGTMoose starts no other: if it isn't still running or waiting for CI, ${command}, which reads every file again.`,
+    );
+    expect(said({ fullReviewOrFiles: { files: 3 }, fullReviewByHand: true })).toBe(
+      `LGTMoose may not queue one here by itself: if none starts, ${command}.`,
+    );
+  });
+
+  it("says which files a review before approval read again", () => {
+    const coverage = { kind: "incremental", since: "a".repeat(40), reread: true, prFiles: 9 };
+    const text = renderSummary(input({ coverage } as Partial<SummaryInput>));
+    expect(text).toMatch(
+      /reviewed again the files that later changes could affect \(\d of 9 files\)/,
+    );
+    expect(text).toContain(
+      "Only the files read again are listed, those that changes since the last full review could affect: ",
+    );
+    expect(text).not.toContain("changes moved since");
   });
 
   it("names files the commit's review skipped and the plan no longer does (NIC-2604)", () => {

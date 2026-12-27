@@ -1115,7 +1115,8 @@ async function queueReview(
  * waits for CI as a push does, and the run started once CI passes is this full review (its wait
  * keeps `fullForApproval`, NIC-1684). One turned away or failed isn't queued again. Its
  * delivery ID names the head, so the queue drops a copy within its window and the dispatcher
- * names its execution after it: one full review per head, whatever becomes of it. Once
+ * names its execution after it: one full review per head, whatever becomes of it. Prepare may make
+ * it a review of only some files (`filesForApproval`, NIC-2610), which is that one too. Once
  * the dispatcher records its execution, the head isn't queued one again, even when its run ends
  * before it plans (turned away, or failed while cloning) and a later run at the head is held
  * (NIC-1685). Until then (deferred by the pooled queue, or `blocked` behind a review running at

@@ -22,7 +22,7 @@ import {
   type SkippedFile,
 } from "@lgtmoose/planner";
 import { clip, codeSpan, inline, inlineWithCode, link, midLine } from "./markdown.js";
-import { FULL_REVIEW_LAST, RECHECK_SAID } from "./own-comment.js";
+import { FULL_REVIEW_LAST, ONE_MORE_REVIEW, RECHECK_SAID } from "./own-comment.js";
 
 /** GitHub refuses issue and PR comments longer than this. */
 export const GITHUB_COMMENT_LIMIT = 65_536;
@@ -122,6 +122,11 @@ export interface SummaryCoverage {
    * (NIC-2568), not those changed since `since`.
    */
   rest?: true;
+  /**
+   * Incremental only: the run read again only the files that changes since the last full review
+   * could affect (NIC-2610), not those changed since `since`.
+   */
+  reread?: true;
   /**
    * How many files the PR changes in all, of which `files` is the part this run read. On a
    * `recheck`, the summary leaves out the PR's counts and file table when `files` isn't all of
@@ -227,6 +232,12 @@ export interface SummaryInput {
   /** With `awaitsFullReview`: LGTMoose queues none for this PR (a bot opened it, say, NIC-2607). */
   fullReviewByHand?: boolean;
   /**
+   * With `awaitsFullReview`, where the last full review can still count (NIC-2610): the review
+   * that comes may read only some files. `files`: how many, or `some` when that isn't known yet.
+   * Left out of it: it's a full review.
+   */
+  fullReviewOrFiles?: { files?: number | "some" };
+  /**
    * A large PR that something else keeps from approval (NIC-2607): the header says to settle that
    * first, and that the full review comes last. `queued`: whether LGTMoose then queues one by
    * itself, for this commit or only for a new one. Left out of it: not said. `mayCount`: the last
@@ -237,8 +248,10 @@ export interface SummaryInput {
    * The run left files unread that another review may read (NIC-2560): the header names the
    * `review` command. `author`: some waited on the PR author's own credentials, so it helps only
    * once those can be used; `until`, from when a limited one is used again, when that's known.
+   * `full`: only `full review` helps, as earlier reviews of the commit have those files on record
+   * (NIC-2610).
    */
-  reviewAgain?: { author?: { until?: Date } };
+  reviewAgain?: { author?: { until?: Date }; full?: true };
   /**
    * Files of the commit that nobody read, since its review skipped them and the plan no longer
    * does (NIC-2604): the header names them, with the `review` command. `approval`: it waits for
@@ -336,14 +349,16 @@ function threadsUnreadText(unread: "all" | "some", slug: string | undefined): st
 
 /** What to do about files a run left unread (`SummaryInput.reviewAgain`, NIC-2560). */
 function reviewAgainText(
-  { author }: NonNullable<SummaryInput["reviewAgain"]>,
+  { author, full }: NonNullable<SummaryInput["reviewAgain"]>,
   slug: string | undefined,
 ): string {
+  const name = full === true ? "full review" : "review";
   const command =
     slug !== undefined && SLUG.test(slug)
-      ? `Comment \`@${slug} review\``
-      : "Use the `review` command";
-  const again = `${command} to review this commit again.`;
+      ? `Comment \`@${slug} ${name}\``
+      : `Use the \`${name}\` command`;
+  const plain = full === true ? " A plain `review` doesn't read those files again." : "";
+  const again = `${command} to review this commit again.${plain}`;
   if (author === undefined) return again;
   const helps = `${again} For what waited on the author's credentials, that helps only once`;
   if (author.until === undefined) return `${helps} those can be used again.`;
@@ -380,20 +395,44 @@ function skippedUnreadText(
  * reconciler queues that full review itself, unless automatic reviews are paused (NIC-1659), but
  * may not finish it (it waits for CI, say): then a person asks.
  */
-function fullReviewWaitText(slug: string | undefined, tried: boolean, byHand: boolean): string {
-  return `Approval waits for a full review: a large PR is approved only after a full review of its head. ${fullReviewStartText(slug, tried, byHand)}`;
+function fullReviewWaitText(
+  slug: string | undefined,
+  tried: boolean,
+  byHand: boolean,
+  orFiles: SummaryInput["fullReviewOrFiles"],
+): string {
+  const start = fullReviewStartText(slug, tried, byHand, orFiles);
+  if (orFiles === undefined) {
+    return `- Approval waits for a full review: a large PR is approved only after a full review of its head. ${start}`;
+  }
+  return `${ONE_MORE_REVIEW} ${FULL_OR_COUNTS}. ${start}`;
 }
 
+/** What a large PR's approval needs where the last full review can still count (NIC-2610). */
+const FULL_OR_COUNTS =
+  "A large PR is approved only after a full review, of its head or one that still counts there";
+
 /** How the full review an approval waits for starts, for the summary and the review body. */
-function fullReviewStartText(slug: string | undefined, tried: boolean, byHand: boolean): string {
+function fullReviewStartText(
+  slug: string | undefined,
+  tried: boolean,
+  byHand: boolean,
+  orFiles: SummaryInput["fullReviewOrFiles"],
+): string {
   const command =
     slug !== undefined && SLUG.test(slug)
       ? `comment \`@${slug} full review\``
       : "ask for a full review";
   if (tried) {
-    return `This commit already had one queued or started, so LGTMoose starts no other: if it isn't still running or waiting for CI, ${command}, which reads every file again.`;
+    const one = orFiles === undefined ? "one" : "a review for that";
+    return `This commit already had ${one} queued or started, so LGTMoose starts no other: if it isn't still running or waiting for CI, ${command}, which reads every file again.`;
   }
   if (byHand) return `LGTMoose may not queue one here by itself: if none starts, ${command}.`;
+  const files = orFiles?.files;
+  if (files !== undefined) {
+    const some = files === "some" ? "more files" : count(files, "more file");
+    return `LGTMoose queues a review of ${some}, or a full review if more changes, unless reviews are paused; if none starts, ${command}.`;
+  }
   return `LGTMoose queues one automatically unless reviews are paused; if none starts, ${command}.`;
 }
 
@@ -407,12 +446,12 @@ function fullReviewLastText(
   // Not that a push does: with `trigger: command`, `on_push: manual` or a pause, it starts none.
   const again =
     mayCount === true
-      ? " When little has changed since the last full review, that one can still count, and no other is needed."
+      ? " When little has changed since the last full review, that one can still count, on its own or once the files that changes could affect are read again."
       : "";
   const text = `${FULL_REVIEW_LAST} First settle what holds approval above. After a push, ${command} reads only the changes.${again}`;
   if (queued === undefined) return text;
   const where = queued === "new_commit" ? " on a new commit" : "";
-  const needed = mayCount === true ? " one that's still needed" : " the full review";
+  const needed = mayCount === true ? " the review that's still needed" : " the full review";
   return `${text} Once nothing else holds approval${where}, LGTMoose queues${needed} itself, once per commit.`;
 }
 
@@ -520,14 +559,19 @@ export function renderHeld(
   humanApproval?: HumanApprovalMatch,
   fullReviewTried = false,
   fullReviewByHand = false,
+  orFiles?: SummaryInput["fullReviewOrFiles"],
 ): string | undefined {
   if (holds.length === 0) return undefined;
-  const sentence = `Approval is held: ${holds.map((hold) => HELD_TEXT[hold]).join("; ")}.`;
+  const textOf = (hold: HoldReason) =>
+    hold === "full_review_required" && orFiles !== undefined
+      ? `a${FULL_OR_COUNTS.slice(1)}`
+      : HELD_TEXT[hold];
+  const sentence = `Approval is held: ${holds.map(textOf).join("; ")}.`;
   if (holds.includes("human_approval_required") && humanApproval !== undefined) {
     return `${sentence} ${humanApprovalText(humanApproval)}`;
   }
   if (!holds.includes("full_review_required")) return sentence;
-  return `${sentence} ${fullReviewStartText(slug, fullReviewTried, fullReviewByHand)}`;
+  return `${sentence} ${fullReviewStartText(slug, fullReviewTried, fullReviewByHand, orFiles)}`;
 }
 
 /** The most learning IDs listed in the summary; the rest are counted. */
@@ -842,6 +886,9 @@ function coverageText(
   if (coverage.rest === true) {
     return `${verb} the files earlier reviews of this commit missed (${filesOf(files.length, coverage.prFiles)})`;
   }
+  if (coverage.reread === true) {
+    return `${verb} again the files that later changes could affect (${filesOf(files.length, coverage.prFiles)})`;
+  }
   const since = coverage.since === undefined ? "the last review" : shortSha(coverage.since);
   const related =
     notReviewed === 0 && (coverage.relatedFunctions ?? 0) > 0
@@ -897,7 +944,7 @@ function renderHeader(input: SummaryInput): string {
   }
   if (input.awaitsFullReview === true) {
     const [tried, byHand] = [input.fullReviewTried === true, input.fullReviewByHand === true];
-    lines.push(`- ${fullReviewWaitText(input.commandHandle, tried, byHand)}`);
+    lines.push(fullReviewWaitText(input.commandHandle, tried, byHand, input.fullReviewOrFiles));
   }
   if (input.fullReviewLast !== undefined) {
     lines.push(fullReviewLastText(input.fullReviewLast, input.commandHandle));
@@ -1130,6 +1177,9 @@ function changesLine(
   const coverage = input.coverage;
   if (coverage?.kind === "incremental" && coverage.rest === true) {
     return `Only the files that earlier reviews of this commit missed are listed: ${filesOf(files, coverage.prFiles)} the PR changes. Their whole change in the PR is ${lines}. This run didn't read the PR's other files again.`;
+  }
+  if (coverage?.kind === "incremental" && coverage.reread === true) {
+    return `Only the files read again are listed, those that changes since the last full review could affect: ${filesOf(files, coverage.prFiles)} the PR changes. Their whole change in the PR is ${lines}. This run didn't read the PR's other files again.`;
   }
   if (coverage?.kind === "incremental") {
     const since =

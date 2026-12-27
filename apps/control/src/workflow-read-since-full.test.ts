@@ -1,5 +1,5 @@
 /** An earlier full review that still counts though the PR changed since (NIC-2610). */
-import type { FullBeforeApproval } from "@lgtmoose/config";
+import { budgetsSchema, type FullBeforeApproval } from "@lgtmoose/config";
 import type { Finding } from "@lgtmoose/core";
 import { runKeys } from "@lgtmoose/pipeline";
 import { describe, expect, it } from "vitest";
@@ -15,6 +15,7 @@ import {
   type harness,
   headSha,
   JOB,
+  memorySpend,
   output,
   setBaseSha,
   setHeadSha,
@@ -75,8 +76,8 @@ interface Step {
   found?: Finding[];
   /** The batches of these files give no output. */
   missed?: string[];
-  /** The recheck says the earlier finding is fixed. */
-  fixed?: true;
+  /** The recheck says the earlier finding is fixed, by this. */
+  fixed?: true | string;
   /** Happens after prepare and the reviews, before post. */
   between?: (runId: string) => Promise<void> | void;
 }
@@ -94,8 +95,8 @@ async function step(
     const files = jobs.find((batch) => batch.index === index)?.files ?? [];
     if (files.some((file) => missed.includes(file))) continue;
     if (index === manifest.recheck?.index) {
-      const reason = "src/bravo/helper.ts line 1 handles it.";
-      const verdicts = fixed === true ? [{ id: "F1", confirmed: false, reason }] : [];
+      const reason = typeof fixed === "string" ? fixed : "src/bravo/helper.ts line 1 handles it.";
+      const verdicts = fixed !== undefined ? [{ id: "F1", confirmed: false, reason }] : [];
       const answer = { version: 1, index, verdicts, transcriptKeys: [] };
       h.objects.set(runKeys(prepared.runId).batchOutput(index), JSON.stringify(answer));
       continue;
@@ -175,7 +176,7 @@ describe("a push after a full review, with after_large_changes", { timeout: 120_
       `The full review of ${full.slice(0, 7)} still counts: little changed since`,
     );
     expect(summary(h)).toContain(
-      "This isn't another full review: later reviews read 1 of the pull request's 5 reviewed files, each one's whole diff with a focus on its newest lines._",
+      "This isn't another full review: later reviews read 1 of the pull request's 5 reviewed files, each one's whole diff, after a push focusing on new lines._",
     );
     // The next push is compared with the full review too, and with what each file was read at.
     await push(edit("bravo"));
@@ -258,7 +259,7 @@ describe("a push after a full review, with after_large_changes", { timeout: 120_
     await push(edit("alpha"));
     const used = await step(h, 2);
     expect(used).toMatchObject(waits);
-    expect(used.manifest.readSince).toBeUndefined();
+    expect(used.manifest.readSince?.due).toEqual(["src/uses/caller.ts"]);
     expect(reasons(h)).toContain("files to read again: 1");
     // Once a review read the caller at this change, nothing is left.
     await push({ "src/uses/caller.ts": "export const callerValue = alphaWork(3);\n" });
@@ -276,7 +277,7 @@ describe("a push after a full review, with after_large_changes", { timeout: 120_
     await push(edit("alpha"));
     expect((await step(h, 2, { missed: [pathOf("alpha")] })).holds).toContain("incomplete");
     const decided = await step(h, 3, { job: DECIDE });
-    expect(decided.manifest.readSince).toBeUndefined();
+    expect(decided.manifest.readSince?.due).toEqual([pathOf("alpha")]);
     expect(decided.posted).not.toMatchObject({ event: "APPROVE" });
   });
 
@@ -344,8 +345,9 @@ describe("an old answer never approves a new state", { timeout: 120_000 }, () =>
     });
     expect(next).toMatchObject(waits);
     expect(h.logs).toContain(NO_LONGER);
-    expect(summary(h)).toContain("Approval waits for a full review");
-    expect(summary(h)).not.toContain("still counts");
+    expect(summary(h)).toContain("Approval waits for one more review");
+    expect(summary(h)).toContain("LGTMoose queues a review of more files, or a full review if");
+    expect(summary(h)).not.toContain("still counts:");
   });
 
   it("a finding closed since, in a file this run didn't read", async () => {
@@ -415,8 +417,9 @@ describe("an old answer never approves a new state", { timeout: 120_000 }, () =>
   });
 
   it("the setting went back to always since prepare", async () => {
-    const { next } = await pushed((h) => void (h.deps.fullBeforeApproval = "always"));
+    const { h, next } = await pushed((h) => void (h.deps.fullBeforeApproval = "always"));
     expect(next).toMatchObject(waits);
+    expect(summary(h)).toContain("- Approval waits for a full review: a large PR");
   });
 
   it("the store can't say, at the post step", async () => {
@@ -682,6 +685,377 @@ describe("what later reviews and findings change", { timeout: 120_000 }, () => {
   });
 });
 
+/**
+ * The review LGTMoose queues before approval reads only the files that changes since the last full
+ * review could affect.
+ */
+describe("the approval gate's own review", { timeout: 120_000 }, () => {
+  const GATE: WorkflowJob = { ...JOB, kind: "pr_updated", fullForApproval: true };
+  const CALLER = "src/uses/caller.ts";
+  const caller = (more = "") => ({
+    [CALLER]: `export const callerValue = alphaWork(2);\n${more}`,
+  });
+  /** The files a run's review batches read, and the prompts they got. */
+  const readBy = ({ manifest }: Awaited<ReturnType<typeof step>>) =>
+    manifest.review.jobs.flatMap((job) => (job.prompt === undefined ? [] : job.files)).toSorted();
+  const promptOf = ({ manifest }: Awaited<ReturnType<typeof step>>) =>
+    manifest.review.jobs.flatMap((job) => job.prompt ?? []);
+  /** The first line of what a run said, and why it waits. */
+  const waitLine = (h: Harness) =>
+    summary(h)
+      .split("\n")
+      .find((line) => line.startsWith("- **Approval waits"));
+  const START =
+    "- **Approval waits for one more review.** A large PR is approved only after a full review, of its head or one that still counts there.";
+  const TRIED =
+    " This commit already had a review for that queued or started, so LGTMoose starts no other: if it isn't still running or waiting for CI, ask for a full review, which reads every file again.";
+
+  /** A large PR whose fix waits for its caller to be read again. */
+  async function waiting(setup: Setup = {}, extra: Record<string, string> = {}) {
+    const start = await reviewed(setup, { ...caller(), ...extra });
+    const { h } = start;
+    await push(edit("alpha"));
+    const held = await step(h, 2);
+    expect(held).toMatchObject(waits);
+    expect(held.manifest.readSince?.due).toEqual([CALLER]);
+    return { ...start, held };
+  }
+  /** As the dispatcher records it: the commit had its review. */
+  const queued = (h: Harness) => {
+    h.deps.runs.fullReviewTried = async () => true;
+  };
+
+  it("a finding, its fix, and the files it could affect read again: approved", async () => {
+    const { h, first, full } = await reviewed({}, caller());
+    const open = finding({ path: pathOf("alpha"), line: 4, evidence: "  result += 1 * 5;" });
+    await push(edit("alpha", 9));
+    expect((await step(h, 2, { found: [open] })).posted).toMatchObject({
+      event: "REQUEST_CHANGES",
+    });
+    await push(edit("alpha", 1));
+    const fixed = await step(h, 3, { fixed: true });
+    expect(h.findings.rows).toMatchObject([{ status: "fixed" }]);
+    expect(fixed).toMatchObject(waits);
+    expect(waitLine(h)).toBe(
+      `${START} LGTMoose queues a review of more files, or a full review if more changes, unless reviews are paused; if none starts, ask for a full review.`,
+    );
+    queued(h);
+    const wider = await step(h, 4, { job: GATE });
+    expect(readBy(wider)).toEqual([CALLER]);
+    expect(wider.manifest).toMatchObject({
+      rereadOnly: true,
+      readSince: { full: { runId: first.runId, headSha: full }, due: [], read: 2, files: 6 },
+    });
+    expect(wider).toMatchObject(approves);
+    expect(summary(h)).toContain(
+      "**Approved** · no open findings · reviewed again the files that later changes could affect (1 of 6 files)",
+    );
+    expect(summary(h)).toContain(`The full review of ${full.slice(0, 7)} still counts`);
+    expect(summary(h)).toContain("later reviews read 2 of the pull request's 6 reviewed files");
+    // It never counts as a full review: the next push is still compared with the first one.
+    const run = h.runs.runs.get(wider.runId);
+    expect(run?.kind).toBe("incremental");
+    expect(run?.files).toHaveLength(6);
+    await push(edit("bravo"));
+    const next = await step(h, 5);
+    // The fixed finding's file was last read before this push.
+    expect(next).toMatchObject(waits);
+    expect(next.manifest.readSince).toMatchObject({
+      full: { runId: first.runId, headSha: full },
+      due: [pathOf("alpha")],
+    });
+  });
+
+  it("says how many files that review will read", async () => {
+    const { h } = await waiting();
+    expect(waitLine(h)).toBe(
+      `${START} LGTMoose queues a review of 1 more file, or a full review if more changes, unless reviews are paused; if none starts, ask for a full review.`,
+    );
+  });
+
+  it("gives those files' batch the prompt a full review gives it", async () => {
+    const big = (name: string, first: string) =>
+      [first, ...Array.from({ length: 1600 }, (_, n) => `export const ${name}${n} = ${n};`)].join(
+        "\n",
+      );
+    // Each a batch of its own.
+    const uses = "src/uses/large.ts";
+    // The base's function calls one the PR adds: related code, if a push had just added it.
+    const old = "export function oldWork(): number {\n  return callerWork(3);\n}";
+    const padding = Array.from({ length: 20 }, (_, n) => `// ${n}`).join("\n");
+    const work =
+      "export function callerWork(input: number): number {\n  return alphaWork(input);\n}";
+    await updateBranch({ [uses]: `${old}\n${padding}\n` });
+    const { h } = await reviewed(
+      {},
+      {
+        [uses]: big("large", `${old}\n${padding}\n${work}`),
+        "src/other/other.ts": big("other", "export const otherValue = 1;"),
+      },
+    );
+    await push(edit("alpha"));
+    expect((await step(h, 2)).manifest.readSince?.due).toEqual([uses]);
+    const wider = await step(h, 3, { job: GATE });
+    expect(readBy(wider)).toEqual([uses]);
+    expect(wider).toMatchObject(approves);
+    h.deps.fullBeforeApproval = "always";
+    const { review } = (await step(h, 4, { job: GATE })).manifest;
+    expect(review.kind).toBe("full");
+    const same = review.jobs.find((job) => job.files.includes(uses));
+    expect(same?.files).toEqual([uses]);
+    // With one batch, the part all batches share comes in its prompt.
+    expect(promptOf(wider)).toEqual([`${review.reviewerShared}\n\n${same?.prompt}`]);
+    expect(wider.manifest.review.reviewerSystem).toBe(review.reviewerSystem);
+    expect(review.reviewerSystem).toBeDefined();
+  });
+
+  it("keeps the wait when a batch of those files fails, and says what to do", async () => {
+    const { h } = await waiting();
+    queued(h);
+    const wider = await step(h, 3, { job: GATE, missed: [CALLER] });
+    expect(wider.posted).toMatchObject({ event: "COMMENT", complete: false });
+    expect(wider.holds).toEqual(["incomplete"]);
+    const advice =
+      "Use the `full review` command to review this commit again. A plain `review` doesn't read those files again.";
+    expect(summary(h)).toContain(advice);
+    // Decided again, nothing read it since.
+    const decided = await step(h, 4, { job: DECIDE });
+    expect(decided.posted).not.toMatchObject({ event: "APPROVE" });
+    expect(decided.manifest.readSince?.due).toEqual([CALLER]);
+    // As the summary says of both commands.
+    const plain = await step(h, 5, { job: { ...JOB, requested: "review", actor: "dev" } });
+    expect(readBy(plain)).toEqual([]);
+    expect(plain).toMatchObject(waits);
+    expect(waitLine(h)).toBe(`${START}${TRIED}`);
+    expect(await step(h, 6, { job: FULL_REVIEW })).toMatchObject(approves);
+  });
+
+  it("holds as usual on what it finds", async () => {
+    const { h } = await waiting();
+    const evidence = "export const callerValue = alphaWork(2);";
+    const wider = await step(h, 3, {
+      job: GATE,
+      found: [finding({ path: CALLER, line: 1, evidence })],
+    });
+    expect(wider.posted).toMatchObject({ event: "REQUEST_CHANGES" });
+  });
+
+  it("keeps the wait when it closes a finding, also in a file it read", async () => {
+    const { h, full } = await waiting();
+    const evidence = "export const callerValue = alphaWork(2);";
+    await h.findings.saveFindings("pr-1", "x", full, [
+      {
+        finding: finding({ path: CALLER, line: 1, evidence }),
+        fingerprint: "o",
+        githubCommentId: 7,
+      },
+    ] as never);
+    Object.assign(h.findings.rows[0] ?? {}, { fixClaimedAt: tick() });
+    const wider = await step(h, 3, { job: GATE, fixed: `${pathOf("alpha")} line 8 handles it.` });
+    expect(readBy(wider)).toEqual([CALLER]);
+    expect(h.findings.rows).toMatchObject([{ status: "fixed" }]);
+    expect(wider).toMatchObject(waits);
+  });
+
+  it("an old answer: a push, another run or a new review during it", async () => {
+    const setup: Setup = {};
+    const { h } = await waiting(setup);
+    const pushed = await step(h, 3, {
+      job: GATE,
+      between: async () => void (setup.head = await commit(edit("bravo"), "another push")),
+    });
+    expect(pushed.posted).not.toMatchObject({ event: "APPROVE" });
+
+    const other = await waiting();
+    queued(other.h);
+    const beaten = await step(other.h, 3, {
+      job: GATE,
+      between: (runId) => {
+        const { runs } = other.h.runs;
+        const own = runs.get(other.held.runId);
+        if (own === undefined) throw new Error("no run");
+        runs.set("other", { ...own, runId: "other", executionArn: `other-${runId}` });
+      },
+    });
+    expect(beaten).toMatchObject(waits);
+    expect(waitLine(other.h)).toBe(`${START}${TRIED}`);
+  });
+
+  it("two at once: the second goes by nothing the first changed", async () => {
+    const { h } = await waiting();
+    let inner: Awaited<ReturnType<typeof step>> | undefined;
+    const outer = await step(h, 3, {
+      job: GATE,
+      between: async () => void (inner = await step(h, 4, { job: GATE })),
+    });
+    expect(inner).toMatchObject(approves);
+    expect(outer.manifest.rereadOnly).toBe(true);
+    expect(outer.posted).not.toMatchObject({ event: "APPROVE" });
+  });
+
+  it("reads again what the base changed in the PR's own files", async () => {
+    const { h } = await reviewed();
+    const total = await git(work, "show", "main:src/total.ts");
+    await updateBranch({ "src/total.ts": `${total}\nexport const totalLimit = 3;\n` });
+    expect(await step(h, 2)).toMatchObject(waits);
+    const wider = await step(h, 3, { job: GATE });
+    expect(readBy(wider)).toEqual(["src/total.ts"]);
+    expect(wider).toMatchObject(approves);
+  });
+
+  it("reads a file the PR renames as if no review had", async () => {
+    await git(work, "checkout", "--quiet", "main");
+    const old = Array.from({ length: 30 }, (_, n) => `export const oldName${n} = ${n};\n`).join("");
+    setBaseSha(await commit({ "src/old/named.ts": old }, "base"));
+    await git(work, "checkout", "--quiet", "feature");
+    await git(work, "rebase", "--quiet", "main");
+    // The full review has it by its old name.
+    const { h } = await reviewed({}, { "src/old/named.ts": `${old}${caller()[CALLER]}` });
+    await git(work, "mv", "src/old/named.ts", "src/named.ts");
+    await push({});
+    await step(h, 2);
+    await push(edit("alpha"));
+    expect((await step(h, 3)).manifest.readSince?.due).toEqual(["src/named.ts"]);
+    const wider = await step(h, 4, { job: GATE });
+    expect(readBy(wider)).toEqual(["src/named.ts"]);
+    const file = wider.manifest.review.files.find(({ path }) => path === "src/named.ts");
+    expect(file).toMatchObject({ oldPath: "src/old/named.ts" });
+    expect(Object.keys(file ?? {}).filter((key) => /last|also/i.test(key))).toEqual([]);
+    expect(wider).toMatchObject(approves);
+  });
+
+  it("counts too when a change was undone, and a finding closed since holds the approval", async () => {
+    const { h, full } = await waiting();
+    const second = await step(h, 3, { job: GATE });
+    expect(second).toMatchObject(approves);
+    await h.findings.saveFindings("pr-1", "x", headSha, [
+      { finding: finding({ path: pathOf("bravo") }), fingerprint: "late", githubCommentId: 7 },
+    ] as never);
+    Object.assign(h.findings.rows[0] ?? {}, { status: "fixed", closedAt: tick() });
+    await push({ [pathOf("alpha")]: partText("alpha") });
+    const undone = await step(h, 4);
+    expect(undone.manifest.fullReviewOf?.headSha).toBe(full);
+    expect(undone).toMatchObject(waits);
+    expect(waitLine(h)).toContain("LGTMoose queues a review of more files, or a full review if");
+    // The caller was last read with the change in place.
+    const wider = await step(h, 5, { job: GATE });
+    expect(readBy(wider)).toEqual([CALLER]);
+    expect(wider).toMatchObject(approves);
+  });
+
+  it("takes a full review when a merge from the base changed too much in the PR's files", async () => {
+    const { h } = await reviewed();
+    const lines = Array.from({ length: 60 }, (_, n) => `export const added${n} = ${n};\n`).join("");
+    const total = await git(work, "show", "main:src/total.ts");
+    await updateBranch({ "src/total.ts": `${total}\n${lines}` });
+    expect(await step(h, 2)).toMatchObject(waits);
+    expect(waitLine(h)).toBe(
+      `${START} LGTMoose queues one automatically unless reviews are paused; if none starts, ask for a full review.`,
+    );
+    const next = await step(h, 3, { job: GATE });
+    expect(next.manifest.review.kind).toBe("full");
+    expect(reasons(h).at(-1)).toMatch(/too much changed/);
+    expect(next).toMatchObject(approves);
+  });
+
+  it("takes a full review when that's most of the PR, or no answer can be given", async () => {
+    const { h } = await reviewed();
+    await push({ "src/total.ts": "export const totalOf = 1;\n", ...edit("alpha") });
+    await step(h, 2);
+    await push({ "AGENTS.md": "x\n" });
+    h.deps.findings.findingsToReread = async () => undefined as never;
+    const full = await step(h, 3, { job: GATE });
+    expect(full.manifest.review.kind).toBe("full");
+    expect(full.manifest.rereadOnly).toBeUndefined();
+    expect(full).toMatchObject(approves);
+
+    const most = await reviewed(
+      {},
+      Object.fromEntries(
+        Array.from({ length: 8 }, (_, n) => [
+          `src/uses/caller${n}.ts`,
+          `export const callerValue${n} = alphaWork(${n});\n`,
+        ]),
+      ),
+    );
+    await push(edit("alpha"));
+    expect(await step(most.h, 2)).toMatchObject(waits);
+    expect((await step(most.h, 3, { job: GATE })).manifest.review.kind).toBe("full");
+  });
+
+  it.each([
+    ["a person's full review", { job: FULL_REVIEW }],
+    ["a review asked for with it", { job: { ...GATE, requested: "review", actor: "dev" } }],
+    ["a label carried with it", { job: { ...GATE, carriedLabels: [{ label: "r", actor: "d" }] } }],
+  ] as const)("stays a full review: %s", async (_, { job }) => {
+    const { h } = await waiting();
+    const next = await step(h, 3, { job: job as WorkflowJob });
+    expect(next.manifest.review.kind).toBe("full");
+    expect(next.manifest.rereadOnly).toBeUndefined();
+    expect(next).toMatchObject(approves);
+  });
+
+  it("stays a full review with always, and at a commit no review read", async () => {
+    const { h } = await waiting();
+    h.deps.fullBeforeApproval = "always";
+    const always = await step(h, 3, { job: GATE });
+    expect(always.manifest.review.kind).toBe("full");
+    expect(always.text).not.toContain("rereadOnly");
+    const { h: other } = await waiting();
+    await push(edit("bravo"));
+    expect((await step(other, 3, { job: GATE })).manifest.review.kind).toBe("full");
+  });
+
+  it("stays a full review when nothing is left to read, or the diff isn't the one reviewed", async () => {
+    const { h } = await reviewed({}, {}, "always");
+    await push(edit("alpha"));
+    expect(await step(h, 2)).toMatchObject(waits);
+    h.deps.fullBeforeApproval = "after_large_changes";
+    const none = await step(h, 3, { job: GATE });
+    expect(none.manifest.review.kind).toBe("full");
+    expect(none).toMatchObject(approves);
+
+    const { h: other } = await waiting();
+    // The base has part of the PR now: the same head, with less to review.
+    await git(work, "checkout", "--quiet", "main");
+    await git(work, "merge", "--quiet", "--ff-only", "feature~2");
+    setBaseSha(await git(work, "rev-parse", "HEAD"));
+    await git(work, "push", "--quiet", "--force", "--all", "origin");
+    await git(work, "checkout", "--quiet", "feature");
+    expect((await step(other, 3, { job: GATE })).manifest.review.kind).toBe("full");
+  });
+
+  it("stays a full review for a file that a review only glances at", async () => {
+    await git(work, "checkout", "--quiet", "main");
+    setBaseSha(await commit({ "src/old/moved.ts": caller()[CALLER] ?? "" }, "base"));
+    await git(work, "checkout", "--quiet", "feature");
+    await git(work, "rebase", "--quiet", "main");
+    await git(work, "mv", "src/old/moved.ts", "src/moved.ts");
+    const { h } = await reviewed();
+    await push(edit("alpha"));
+    expect((await step(h, 2)).manifest.readSince?.due).toEqual(["src/moved.ts"]);
+    expect((await step(h, 3, { job: GATE })).manifest.review.kind).toBe("full");
+    expect(reasons(h).at(-1)).toBe("a file to read again is one a review only glances at");
+  });
+
+  it("never counts what a spend cap stopped", async () => {
+    const { h } = await waiting();
+    queued(h);
+    const spend = memorySpend({ monthUsd: 100 });
+    h.deps.spend = { store: spend.store, budgets: budgetsSchema.parse({ monthlyUsd: 100 }) };
+    const capped = await prepare(h.deps, GATE, exec(3), SETTINGS);
+    delete h.deps.spend;
+    expect(capped.superseded).toBe(false);
+    await post(h.deps, capped.runId);
+    const kept = readManifest(h.objects.get(runKeys(capped.runId).prepared) ?? "");
+    expect(kept).toMatchObject({ rereadOnly: true, spendCap: { kind: "monthly" } });
+    expect(kept.readSince).toBeUndefined();
+    expect(summary(h)).toContain("Use the `full review` command to review this commit again.");
+    const decided = await step(h, 4, { job: DECIDE });
+    expect(decided.posted).not.toMatchObject({ event: "APPROVE" });
+  });
+});
+
 describe("readSinceNotice", () => {
   const answer = {
     due: [],
@@ -698,9 +1072,9 @@ describe("readSinceNotice", () => {
 
   it("fits whole in the summary, also with the longest counts", () => {
     expect(shown(1000, 1000)).toMatch(
-      /This isn't another full review: later reviews read 1000 of the pull request's 1000 reviewed files, each one's whole diff with a focus on its newest lines\.$/,
+      /This isn't another full review: later reviews read 1000 of the pull request's 1000 reviewed files, each one's whole diff, after a push focusing on new lines\.$/,
     );
-    expect(shown(9999, 9999)).toMatch(/newest lines\.$/);
+    expect(shown(9999, 9999)).toMatch(/on new lines\.$/);
   });
 
   it("says nothing of how files were read when none was", () => {

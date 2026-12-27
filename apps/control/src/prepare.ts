@@ -124,8 +124,8 @@ import { readOutcome } from "./outcomes.js";
 import { firstSharedFor } from "./env.js";
 import type { ControlDeps, FindingRecord, RunRecord } from "./ports.js";
 import { sameDiff } from "./base-change.js";
-import { earlierFullReview, gateReviewDone } from "./full-before-approval.js";
-import { readSinceFull, type ReadSinceFull } from "./read-since-full.js";
+import { earlierFullReview, gateReviewDone, onlyForApproval } from "./full-before-approval.js";
+import { filesForApproval, readSinceFull, type ReadSinceFull } from "./read-since-full.js";
 import {
   restDiffers,
   sameRules,
@@ -351,9 +351,12 @@ export interface RunManifest {
   /**
    * The earlier full review that still counts though the PR changed since, on a large PR with
    * `full_before_approval: after_large_changes` (`readSinceFull`, NIC-2610). Left out when none
-   * does, or it can't be told. The post step checks that it still holds (`stillCounts`).
+   * does, or it can't be told. The post step checks that it still holds (`stillCounts`). With files
+   * due, it only waits for those.
    */
   readSince?: ReadSinceFull;
+  /** The approval gate's own review, of the files to read again only (`filesForApproval`, NIC-2610). */
+  rereadOnly?: true;
   /**
    * The incomplete review of this head whose missed files are all this run reads (NIC-2568). The
    * post step checks that it still counts (`stillFinishes`).
@@ -2411,11 +2414,11 @@ async function prepareRun(
       reason: unfinished.because,
     });
   }
-  const full =
+  let full =
     rest === undefined &&
     !readSkipped &&
     (job.requested === "full_review" || job.fullForApproval === true);
-  const [unposted, reviewed]: [UnpostedRun[], ReviewedBlob[]] =
+  let [unposted, reviewed]: [UnpostedRun[], ReviewedBlob[]] =
     full || rest !== undefined
       ? [[], rest?.files ?? []]
       : await Promise.all([
@@ -2441,6 +2444,18 @@ async function prepareRun(
       otherShas: [pr.baseSha, ...new Set(reviewed.map((file) => file.reviewedAt))],
       token: await github.token(),
     });
+    // The approval gate's own review reads only the files that changes since the last full review
+    // could affect, when that's enough (NIC-2610), each as if no review had. The rest is taken as
+    // the reviews of this commit left it.
+    const reads = !conversationOnly && !claimsOnly && earlierReads.length > 0;
+    const forApproval = onlyForApproval(job) && !diffChanged && lastReviewed === pr.headSha;
+    const readAgain =
+      forApproval && reads ? await filesForApproval(deps, repo, run, pr) : undefined;
+    if (readAgain !== undefined) {
+      full = false;
+      reviewed = earlierReads.filter((file) => !readAgain.has(file.path));
+      await repo.fetchCommits(new Set(reviewed.map((file) => file.reviewedAt)));
+    }
     // Only what was read by the rules on the base now (NIC-2594).
     const resumed =
       unposted.length === 0
@@ -2557,8 +2572,9 @@ async function prepareRun(
           reviewed,
           earlierReads,
           resumed,
-          // Those runs drop the review batches below.
-          relatedCode: !conversationOnly && !claimsOnly,
+          // Those runs drop the review batches below. Nor in files read again for approval, which
+          // no push just changed: their prompts are a full review's.
+          relatedCode: !conversationOnly && !claimsOnly && readAgain === undefined,
           hiddenThreads: new Set([...repliedThreads(replied), ...fixedIds, ...hidden]),
           ...(deps.defaultRulepacks === undefined
             ? {}
@@ -3024,7 +3040,7 @@ async function prepareRun(
         : await earlierFullReview(deps, repo, run, prepared);
     // Nor one a spend cap stopped: it's incomplete whatever counts.
     const readSince =
-      fullReviewOf !== undefined ||
+      (fullReviewOf !== undefined && readAgain === undefined) ||
       cap !== undefined ||
       conversationOnly ||
       (prepared.kind === "full" && !claimsOnly)
@@ -3302,6 +3318,7 @@ async function prepareRun(
       ...(diffChanged ? { diffChanged: true } : {}),
       ...(fullReviewOf === undefined ? {} : { fullReviewOf }),
       ...(readSince === undefined ? {} : { readSince }),
+      ...(readAgain === undefined ? {} : { rereadOnly: true as const }),
       ...(rest === undefined ? {} : { restOf: { runId: rest.review.runId, root: rest.root } }),
       ...(liftPr ? { liftPrCaps: true } : {}),
       ...(keptJudges.length === 0

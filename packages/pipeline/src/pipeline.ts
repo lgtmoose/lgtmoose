@@ -479,6 +479,11 @@ export interface FinishOptions {
    */
   fullReviewTried?: boolean;
   /**
+   * With `fullReviewRequired`, where the last full review can still count (NIC-2610): what the
+   * summary and the review body say of the review that comes (`SummaryInput.fullReviewOrFiles`).
+   */
+  fullReviewOrFiles?: { files?: number | "some" };
+  /**
    * The PR is large (`review.full_before_approval_lines`): while something else holds approval,
    * the summary says that the full review comes last (NIC-2607). `queues`: LGTMoose would queue
    * that review by itself, so the summary may say so. `byHand`: it queues none for this PR, also
@@ -534,6 +539,11 @@ export interface FinishOptions {
    */
   restOnly?: true;
   /**
+   * The run read again only the files that changes since the last full review could affect
+   * (NIC-2610): the summary and the review body say so.
+   */
+  rereadOnly?: true;
+  /**
    * The run read only the files an earlier review of this commit missed, and that review no longer
    * counts (NIC-2568): nothing says the other files were read, so this one is incomplete.
    */
@@ -567,7 +577,7 @@ function prWalkthrough(
  */
 function runCoverage(
   prepared: Pick<PreparedReview, "kind" | "prFiles" | "jobs" | "plan" | "pr">,
-  options: Pick<FinishOptions, "reviewedBefore" | "since" | "restOnly">,
+  options: Pick<FinishOptions, "reviewedBefore" | "since" | "restOnly" | "rereadOnly">,
 ): SummaryCoverage {
   const prFiles = prepared.prFiles === undefined ? {} : { prFiles: prepared.prFiles.length };
   if (
@@ -588,6 +598,7 @@ function runCoverage(
     kind: "incremental",
     ...(options.since === undefined ? {} : { since: options.since }),
     ...(options.restOnly === true ? { rest: true as const } : {}),
+    ...(options.rereadOnly === true ? { reread: true as const } : {}),
     ...prFiles,
     ...(relatedFunctions === 0 ? {} : { relatedFunctions }),
   };
@@ -1039,6 +1050,7 @@ function heldOf(
   fullReviewTried: boolean,
   /** `FinishOptions.largePr.byHand`. */
   fullReviewByHand: boolean,
+  orFiles: FinishOptions["fullReviewOrFiles"],
 ): { held?: string } {
   if (decision.outcome === "skipped") return {};
   let held: string | undefined;
@@ -1051,7 +1063,7 @@ function heldOf(
         .map((finding) => (outdated.has(finding) ? { ...finding, outdated: true } : finding)),
     );
     const parts = [
-      renderHeld(decision.holds, slug, humanApproval, fullReviewTried, fullReviewByHand),
+      renderHeld(decision.holds, slug, humanApproval, fullReviewTried, fullReviewByHand, orFiles),
       guarded,
     ].filter((part): part is string => part !== undefined);
     held = parts.length === 0 ? undefined : parts.join(" ");
@@ -1675,17 +1687,7 @@ export async function prepareReview(
       depth: reviewed.get(path)?.depth ?? ("move" as const),
     };
   });
-  // `linguist-generated` from the base's `.gitattributes` and what the base's package.json
-  // scripts write (NIC-1201), as with the config: a PR can't hide its own files by marking them
-  // generated.
-  const { generatedAttribute, scriptOutput } = await baseClassifiers(repo, pr.baseSha);
-  const headers = await readHeaders(repo, files, {
-    skip: config.skip,
-    include: config.include,
-    generatedAttribute,
-    scriptOutput,
-  });
-  const plan = planReview(files, config, { headers, generatedAttribute, scriptOutput });
+  const plan = await planFiles(repo, pr.baseSha, files, config);
   const conventions = await readReviewConventionsAt(
     repo,
     pr.baseSha,
@@ -1910,6 +1912,36 @@ export async function prepareReview(
     noLongerChanged: diff.noLongerChanged,
     ...(ci.length === 0 ? {} : { ci }),
   };
+}
+
+/** Plans `files`, by what the base branch says of them. */
+async function planFiles(
+  repo: Repo,
+  baseSha: string,
+  files: readonly FileDiff[],
+  config: RepoConfig,
+): Promise<Plan> {
+  // `linguist-generated` from the base's `.gitattributes` and what the base's package.json
+  // scripts write (NIC-1201), as with the config: a PR can't hide its own files by marking them
+  // generated.
+  const { generatedAttribute, scriptOutput } = await baseClassifiers(repo, baseSha);
+  const headers = await readHeaders(repo, files, {
+    skip: config.skip,
+    include: config.include,
+    generatedAttribute,
+    scriptOutput,
+  });
+  return planReview(files, config, { headers, generatedAttribute, scriptOutput });
+}
+
+/** What a full review of the PR would read, with no prompts built and nothing asked of GitHub. */
+export async function planWholePr(
+  repo: Repo,
+  baseSha: string,
+  config: RepoConfig,
+): Promise<Pick<PreparedReview, "mergeBase" | "plan">> {
+  const { mergeBase, files } = await reviewDiff(repo, { baseSha });
+  return { mergeBase, plan: await planFiles(repo, baseSha, files, config) };
 }
 
 /**
@@ -3234,8 +3266,15 @@ export async function finishReview(
     ...(options.commandHandle === undefined ? {} : { commandHandle: options.commandHandle }),
     ...(options.ackOrg === undefined ? {} : { ackOrg: options.ackOrg }),
     // What to do next (NIC-2560). A spend cap's reason says what helps itself.
-    ...(notReviewed.length > 0 && options.spendCap === undefined && decision.outcome !== "skipped"
-      ? { reviewAgain: waitingBatches > 0 ? { author: waitsUntil } : {} }
+    ...(notReviewed.length > 0 &&
+    (options.spendCap === undefined || options.rereadOnly === true) &&
+    decision.outcome !== "skipped"
+      ? {
+          reviewAgain: {
+            ...(waitingBatches > 0 ? { author: waitsUntil } : {}),
+            ...(options.rereadOnly === true ? { full: true as const } : {}),
+          },
+        }
       : {}),
     ...(options.skippedUnread === undefined || decision.outcome === "skipped"
       ? {}
@@ -3250,6 +3289,9 @@ export async function finishReview(
           awaitsFullReview: true,
           ...(options.fullReviewTried === true ? { fullReviewTried: true } : {}),
           ...(options.largePr?.byHand === true ? { fullReviewByHand: true } : {}),
+          ...(options.fullReviewOrFiles === undefined
+            ? {}
+            : { fullReviewOrFiles: options.fullReviewOrFiles }),
         }
       : {}),
     ...(fullReviewLast
@@ -3285,6 +3327,7 @@ export async function finishReview(
     humanApproval,
     options.fullReviewTried === true,
     options.largePr?.byHand === true,
+    options.fullReviewOrFiles,
   );
   // The review body gives the reason itself when no open finding is what blocks or holds
   // approval (NIC-2089). Not in `held`: post compares that to decide whether to post a review.
