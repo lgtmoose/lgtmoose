@@ -9,6 +9,12 @@ import {
 } from "@lgtmoose/core/agent-markdown";
 import { describe, expect, it } from "vitest";
 import {
+  accountDetails,
+  accountState,
+  accountsFullText,
+  ownCardMode,
+  storedStatus,
+  until,
   DECLINE_REASON_LIMIT,
   MAX_PR_NUMBER,
   answerRefusal,
@@ -28,7 +34,6 @@ import {
   revokeAdvice,
   sameView,
   tokenChangeMessage,
-  tokenFormState,
   tokenInputAttributes,
   tokenRefusal,
   tokenSubmission,
@@ -345,29 +350,75 @@ describe("the Contributors page (NIC-1231)", () => {
     expect(css).toMatch(/\.masked \{\s*-webkit-text-security: disc;/);
   });
 
-  it("offers Replace and Remove when your token couldn't be checked, not 'none stored'", () => {
+  it("offers nothing when your accounts couldn't be checked, rather than claim there's none", () => {
     const form = { manage: "dashboard", canChange: true };
-    expect(tokenFormState(form, { token: "unknown" })).toEqual({
-      mode: "form",
-      status: "Couldn't check your token just now. You can still replace or remove it.",
-      save: "Store or replace token",
-      offerRemove: true,
-    });
-    expect(tokenFormState(form, { token: "none" })).toMatchObject({
-      save: "Store token",
-      offerRemove: false,
-    });
-    expect(
-      tokenFormState(form, { token: "stored", storedAt: "2026-11-01T00:00:00Z" }),
-    ).toMatchObject({ save: "Replace token", offerRemove: true });
+    expect(ownCardMode(form, undefined)).toBe("unknown");
+    expect(ownCardMode(form, { accounts: [] })).toBe("accounts");
   });
 
   it("says a token is stored, without placeholder dashes, when its date isn't known", () => {
-    const form = { manage: "dashboard", canChange: true };
-    expect(tokenFormState(form, { token: "stored" })).toMatchObject({
-      status: "A token is stored.",
-      offerRemove: true,
+    expect(storedStatus({})).toBe("A token is stored.");
+    expect(storedStatus({ storedAt: "2026-11-01T10:00:00Z" })).not.toContain("Expires");
+  });
+
+  it("says an account is ready only when it is, and until when it rests (NIC-2618)", () => {
+    const now = new Date(2026, 11, 3, 12, 0);
+    const restingUntil = new Date(2026, 11, 3, 14, 20).toISOString();
+    const resting = (state: string, restingReason: string) =>
+      accountState({ state, restingUntil, restingReason }, now);
+    expect(accountState({ state: "ready" })).toEqual({ badge: "Ready", tone: "accent" });
+    expect(resting("resting", "plan_limit")).toMatchObject({
+      badge: `Resting until ${until(restingUntil, now)}`,
+      hint: expect.stringMatching(/bought credits or raised the plan\?.+end the wait/i),
     });
+    // Replacing a refused one with itself is no use.
+    expect(resting("resting", "auth")).toMatchObject({
+      badge: expect.stringContaining("Refused"),
+      hint: "The provider refused it. If it was revoked, replace it.",
+    });
+    expect(resting("unsure", "plan_limit")).toMatchObject({
+      badge: "Not known",
+      hint: expect.stringContaining("may be resting until"),
+    });
+    // Whatever it's said to rest until: it won't be used.
+    expect(accountState({ state: "resting", restingUntil, expiry: "expired" })).toMatchObject({
+      badge: "Expired",
+    });
+  });
+
+  it("says what's stored for an account by the day", () => {
+    const stored = { auth: "oauth-token", storedAt: "2026-11-01T12:00:00Z" };
+    const expiresAt = "2027-11-01T12:00:00Z";
+    expect(accountDetails({ ...stored, expiresAt, expiry: "ok" })).toMatch(
+      /^Claude token \(claude setup-token\), stored .*2026, expires .*2027$/,
+    );
+    expect(accountDetails({ ...stored, expiresAt, expiry: "soon" })).toContain("expires soon, on");
+    expect(accountDetails({ auth: "api-key" })).toBe("API key, stored");
+  });
+
+  it("gives a time in the viewer's zone, with the day when it isn't today", () => {
+    const now = new Date(2026, 11, 3, 12, 0);
+    const today = until(new Date(2026, 11, 3, 14, 20).toISOString(), now);
+    const later = until(new Date(2026, 11, 5, 14, 20).toISOString(), now);
+    const zone = new Intl.DateTimeFormat(undefined, { timeZoneName: "short" })
+      .formatToParts(now)
+      .find(({ type }) => type === "timeZoneName")?.value;
+    expect(today).toContain("20");
+    expect(today).toContain(zone);
+    expect(today).not.toContain("Dec");
+    expect(later).toContain("Dec");
+    expect(until("nonsense")).toBe("—");
+  });
+
+  it("says why there's no room for another account, and when there is", () => {
+    const five = [1, 2, 3, 4, 5];
+    expect(accountsFullText({ accounts: five, removed: 0 })).toBe(
+      "You have 5 accounts, the most a provider takes. You can replace one you have at any time.",
+    );
+    const freeAt = "2027-01-03T10:00:00Z";
+    expect(accountsFullText({ accounts: [1], removed: 4, freeAt })).toBe(
+      `You have 1 account, and 4 you removed still count until deleted: that's the most a provider takes. There's room again on ${until(freeAt)}, or soon after. You can replace one you have at any time.`,
+    );
   });
 
   it("says a failed last use failed", () => {
@@ -452,15 +503,20 @@ describe("the Contributors page (NIC-1231)", () => {
     );
     // Never that it's erased: its earlier versions stay until the secret is deleted.
     expect(removeConfirmText(14)).not.toMatch(/erase/i);
+    // One of several: storing a new one doesn't take its secret back.
+    const one = { name: 'your claude account "Work"', harness: "claude-code", counts: true };
+    for (const text of [
+      removeConfirmText(14, one),
+      tokenChangeMessage("remove", { recoverableUntil: "2026-12-08T10:00:00Z" }, one),
+    ]) {
+      expect(text).toContain("it still counts toward the most accounts a provider takes");
+      expect(text).not.toContain("the secret is kept");
+    }
   });
 
   it("points to the CLI under docker compose, and asks an old session to sign in again", () => {
-    expect(tokenFormState({ manage: "cli", canChange: false }, { token: "unavailable" })).toEqual({
-      mode: "cli",
-    });
-    expect(tokenFormState({ manage: "dashboard", canChange: false }, undefined)).toEqual({
-      mode: "sign-in-again",
-    });
+    expect(ownCardMode({ manage: "cli", canChange: false }, undefined)).toBe("cli");
+    expect(ownCardMode({ manage: "dashboard", canChange: false }, undefined)).toBe("sign-in-again");
   });
 
   it("keeps the pasted token until the warning is confirmed, and sends it only then", () => {
@@ -531,10 +587,6 @@ describe("personal providers on the Contributors page (NIC-1230)", () => {
         { harness: "codex", removeCommand: command },
       ),
     ).toContain(`Remove it again with ${command} to schedule it.`);
-    const form = { manage: "dashboard", canChange: true };
-    expect(
-      tokenFormState(form, { token: "stored", storedAt: "2026-11-01T10:00:00Z" }),
-    ).toMatchObject({ status: expect.not.stringContaining("Expires") });
   });
 });
 

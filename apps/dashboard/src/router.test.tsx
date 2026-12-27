@@ -462,6 +462,14 @@ describe("a change's message on the contributors page", () => {
         removeCommand: "pnpm lgtmoose auth remove --mine --id claude",
       },
     ],
+    own: [
+      {
+        providerId: "claude",
+        accounts: [{ account: 1, label: "Account 1", state: "ready" }],
+        canAdd: true,
+        removed: 0,
+      },
+    ],
     rows: [
       {
         login: "ada",
@@ -473,7 +481,7 @@ describe("a change's message on the contributors page", () => {
       },
     ],
   });
-  const STORE = "POST /api/me/credentials/claude";
+  const STORE = "POST /api/me/credentials/claude/accounts/1";
   const confirmBox = () => screen.getByRole("checkbox") as HTMLInputElement;
 
   beforeEach(() => {
@@ -496,6 +504,8 @@ describe("a change's message on the contributors page", () => {
     start();
     await store();
     expect((await screen.findByText("Your token is stored.")).getAttribute("role")).toBe("status");
+    // In the card it was made in, and focused: nowhere else to go back to.
+    expect(document.activeElement).toBe(screen.getByText("Your token is stored."));
     // A new page: the form is as new.
     expect(confirmBox().checked).toBe(false);
   });
@@ -518,7 +528,7 @@ describe("a change's message on the contributors page", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn((path: string, init?: RequestInit) =>
-        path === "/api/me/credentials/claude"
+        path === "/api/me/credentials/claude/accounts/1"
           ? new Promise<Response>((resolve) => (answer = () => resolve(Response.json({}))))
           : stubbed(path, init),
       ),

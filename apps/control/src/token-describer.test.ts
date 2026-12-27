@@ -1,4 +1,9 @@
-import type { PersonCredentialStore } from "@lgtmoose/person-credentials";
+import type {
+  PersonAccount,
+  PersonAccountStore,
+  PersonCredentialStore,
+  RemovedAccount,
+} from "@lgtmoose/person-credentials";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { oneAccountStore } from "./testing/one-account-store.js";
 import { LATE, permits, tokenDescriber, untilDeadline } from "./token-describer.js";
@@ -470,5 +475,77 @@ describe("token lookups across a store or remove", () => {
     fail = false;
     await describer.describe(2, "p", later);
     expect(calls).toBe(4);
+  });
+});
+
+describe("a person's several accounts (NIC-2618)", () => {
+  /** A store that still answers what it did until told otherwise, as Secrets Manager may. */
+  function laggingStore(accounts: PersonAccount[]) {
+    const seen = { accounts, removed: [] as RemovedAccount[], calls: 0 };
+    const store: PersonAccountStore = {
+      store: async () => ({ outcome: "updated" }),
+      add: async () => ({ outcome: "created", account: 3 }),
+      remove: async () => ({ status: "removed", deletionDate: new Date(8 * DAY) }),
+      rename: async () => ({}),
+      reorder: async () => ({ accounts: seen.accounts }),
+      describe: async () => undefined,
+      list: async () => seen.accounts,
+      overview: async () => {
+        seen.calls += 1;
+        return { accounts: seen.accounts, removed: seen.removed };
+      },
+    };
+    return { store, seen };
+  }
+  const DAY = 86_400_000;
+  const NOW = 10 * DAY;
+  const at = (account: number, time: number): PersonAccount => ({
+    account,
+    storedAt: new Date(time),
+    lastStoredAt: new Date(time),
+    versionStoredAt: new Date(time),
+    login: "bob",
+  });
+  const later = Date.now() + 60_000;
+  const numbers = async (describer: ReturnType<typeof tokenDescriber>) => {
+    const found = await describer.overview(1, "p", later, { fresh: true });
+    if (found === LATE) throw new Error("late");
+    return {
+      stored: found.accounts.map(({ account }) => account),
+      removed: found.removed.map(({ account }) => account),
+    };
+  };
+
+  it("shows one just added or removed before the store does, leaving the others", async () => {
+    const { store } = laggingStore([at(1, DAY), at(2, DAY)]);
+    const describer = tokenDescriber(store, { now: () => NOW });
+    await describer.add(1, "bob", CRED, "token");
+    expect(await numbers(describer)).toEqual({ stored: [1, 2, 3], removed: [] });
+    await describer.remove(1, "p", { account: 2 });
+    expect(await numbers(describer)).toEqual({ stored: [1, 3], removed: [2] });
+  });
+
+  it("believes a change made elsewhere since: one removed, or stored after a removal", async () => {
+    const { store, seen } = laggingStore([at(1, DAY), at(2, DAY)]);
+    const describer = tokenDescriber(store, { now: () => NOW });
+    await describer.add(1, "bob", CRED, "token");
+    await describer.remove(1, "p", { account: 2 });
+    seen.accounts = [at(1, DAY), at(2, NOW + 600_000)];
+    seen.removed = [{ account: 3, freeAt: undefined }];
+    expect(await numbers(describer)).toEqual({ stored: [1, 2], removed: [3] });
+  });
+
+  it("asks again for a fresh one, and doesn't keep an order it may be behind on", async () => {
+    const { store, seen } = laggingStore([at(1, DAY), at(2, DAY)]);
+    const describer = tokenDescriber(store, { now: () => NOW });
+    await describer.overview(1, "p", later);
+    await describer.overview(1, "p", later);
+    expect(seen.calls).toBe(1);
+    await numbers(describer);
+    expect(seen.calls).toBe(2);
+    await describer.reorder(1, "p", [2, 1]);
+    await describer.overview(1, "p", later);
+    await describer.overview(1, "p", later);
+    expect(seen.calls).toBe(4);
   });
 });

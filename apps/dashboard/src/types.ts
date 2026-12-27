@@ -257,6 +257,8 @@ export interface CredentialStatus {
   /** Only a Claude token from claude setup-token expires. */
   expiresAt?: string;
   expiry?: "ok" | "soon" | "expired";
+  /** How many accounts they have for it, when more than one: the row is for the one in use. */
+  accounts?: number;
   lastUsedAt?: string;
   lastUse?: { outcome: string; fellBackTo?: string; reason?: string };
   coolingDownUntil?: string;
@@ -274,6 +276,34 @@ export interface ContributorRow {
   token: CredentialStatus["token"];
   runsOn: CredentialStatus["runsOn"];
   credentials: CredentialStatus[];
+}
+
+/** One of your own accounts for a provider (NIC-2618). Only you are sent these. */
+export interface OwnAccount {
+  /** Its number, 1 to 5, which never changes. */
+  account: number;
+  /** The name you gave it, or "Account <n>". */
+  label: string;
+  auth?: string;
+  storedAt?: string;
+  expiresAt?: string;
+  expiry?: "ok" | "soon" | "expired";
+  /** `unsure`: a wait is recorded, but it may be for the credential this one replaced. */
+  state: "ready" | "resting" | "unsure";
+  restingUntil?: string;
+  /** `rate_limit`, `plan_limit` or `auth`. */
+  restingReason?: string;
+}
+
+/** Your accounts for one provider, in the order reviews use them. */
+export interface OwnAccounts {
+  providerId: string;
+  accounts: OwnAccount[];
+  canAdd: boolean;
+  /** Ones you removed, which count until their secrets are deleted. */
+  removed: number;
+  /** When the first of those stops counting. */
+  freeAt?: string;
 }
 
 /** A personal provider, and what the page can take for it. */
@@ -304,6 +334,8 @@ export interface Contributors {
   recoveryDays?: number;
   providers?: ProviderForms[];
   rows: ContributorRow[];
+  /** Your own accounts, per provider; one that couldn't be looked up is left out. */
+  own?: OwnAccounts[];
   /** Your credentials for providers the config no longer has, to remove. */
   orphaned?: OrphanedCredential[];
 }
@@ -311,6 +343,9 @@ export interface Contributors {
 /** A credential you stored for a provider the config no longer has. */
 export interface OrphanedCredential {
   providerId: string;
+  account: number;
+  /** What you call it, when you have several there. */
+  label?: string;
   auth?: string;
   storedAt?: string;
   removeCommand: string;

@@ -1,5 +1,5 @@
 import { PGlite } from "@electric-sql/pglite";
-import { LEGACY_PERSONAL_PROVIDER_ID } from "@lgtmoose/config";
+import { LEGACY_PERSONAL_PROVIDER_ID, personChainCooldownKey } from "@lgtmoose/config";
 import { vector } from "@electric-sql/pglite-pgvector";
 import { providerCooldowns, providerUsage, pullRequests, reviewRuns } from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
@@ -339,6 +339,24 @@ describe("personal providers (NIC-1230)", () => {
     expect(legacy.get(911)?.reason).toBeUndefined();
     expect((await store.personUse([911], NOW, undefined, "grok")).has(911)).toBe(false);
   });
+});
+
+it("reads the cooldowns of a person's further accounts, each under its own number (NIC-2618)", async () => {
+  await db.insert(providerCooldowns).values([
+    { providerId: personChainCooldownKey(912, "claude", 2), until: at(-1), reason: "plan_limit" },
+    { providerId: personChainCooldownKey(912, "claude", 5), until: at(-2), reason: "auth" },
+    // Over, and another person's.
+    { providerId: personChainCooldownKey(912, "claude", 3), until: at(1), reason: "rate_limit" },
+    { providerId: personChainCooldownKey(913, "claude", 4), until: at(-1), reason: "rate_limit" },
+  ]);
+  const use = (await store.personUse([912], NOW, undefined, "claude")).get(912);
+  expect(use?.coolingDownUntil).toBeUndefined();
+  expect([...(use?.furtherCooldowns ?? [])]).toEqual([
+    [2, { until: at(-1), reason: "plan_limit", since: expect.any(Date) }],
+    [5, { until: at(-2), reason: "auth", since: expect.any(Date) }],
+  ]);
+  // Not on an owner's view, as for the first account's.
+  expect((await store.personUse([912], NOW, ["multi/app"], "claude")).has(912)).toBe(false);
 });
 
 describe("worstUse", () => {

@@ -1173,7 +1173,12 @@ function changeFailed(
     // Its message says why, and never has a name in it. A bad name is the person's to fix in the
     // form; anything else means the page shows accounts as they no longer are.
     const theirs = error.refusal === "name" || error.refusal === "name-taken";
-    return json(theirs ? 400 : 409, { error: `account-${error.refusal}`, reason: error.message });
+    // The page always sends every account it shows, so a wrong order is an out-of-date list.
+    const reason =
+      error.refusal === "order"
+        ? "Your accounts changed since this page loaded, so their order wasn't changed."
+        : error.message;
+    return json(theirs ? 400 : 409, { error: `account-${error.refusal}`, reason });
   }
   if (error instanceof PersonAddUnconfirmedError) {
     deps.log("dashboard person account: not confirmed as stored", { userId, error: name });

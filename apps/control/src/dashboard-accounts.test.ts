@@ -207,7 +207,9 @@ describe("your own accounts", () => {
     ] as const) {
       const reply = await t.send(path, body);
       expect([path, reply.status]).toEqual([path, 409]);
-      expect(reply.body.reason).toEqual(expect.any(String));
+      expect(reply.body.reason).toEqual(
+        expect.stringMatching(/changed since this page loaded|isn't stored any more/),
+      );
     }
     expect(await t.listed()).toEqual(["1:Account 1", "2:A"]);
   });

@@ -374,9 +374,7 @@ export function tokenDescriber(
       const found = await overview(userId, providerId, deadline);
       if (found === LATE) return LATE;
       const one = found.accounts.find((other) => other.account === account);
-      if (one === undefined) return undefined;
-      const { account: _number, ...info } = one;
-      return info;
+      return one === undefined ? undefined : infoOf(one);
     },
     store: (userId, login, credential, token, options) =>
       change(
@@ -426,8 +424,11 @@ export function tokenDescriber(
 
 /** Only the fields the page reads: never anything else a store might return. */
 function pageFields(one: PersonAccount): PersonAccount {
+  return { account: one.account, ...infoOf(one) };
+}
+
+function infoOf(one: PersonAccount): PersonCredentialInfo {
   return {
-    account: one.account,
     storedAt: one.storedAt,
     lastStoredAt: one.lastStoredAt,
     login: one.login,
