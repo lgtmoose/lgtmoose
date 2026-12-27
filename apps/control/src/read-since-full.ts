@@ -133,9 +133,6 @@ async function workOut(
   }
 
   const readThen = new Set(posted.full.map((file) => file.path));
-  // A deleted file has no version to record; a complete review read each one there was.
-  const before = await rawDiff(repo, then.mergeBase, then.headSha);
-  for (const entry of before.entries) if (entry.status === "deleted") readThen.add(entry.oldPath);
   const readAt = (path: string) => {
     if (shown.has(path)) return pr.headSha;
     return readLater.get(path)?.headSha ?? (readThen.has(path) ? then.headSha : undefined);
@@ -189,12 +186,6 @@ async function readsOf(
     const recorded = new Set(
       run.files.flatMap(({ path, depth }) => (depth === "full" ? path : [])),
     );
-    if (run.complete) {
-      // As above: a deleted file isn't recorded.
-      for (const { path, status } of review.prFiles ?? []) {
-        if (status === "deleted") recorded.add(path);
-      }
-    }
     const read = { headSha: run.headSha, mergeBase: review.mergeBase };
     for (const path of shownWhole(review)) if (recorded.has(path)) reads.set(path, read);
   }

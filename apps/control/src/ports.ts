@@ -444,7 +444,7 @@ export interface PostedSince {
   /** What the full review recorded as read. */
   full: FileRecord[];
   /** Newest first, with what each recorded as covered at its head. */
-  later: { runId: string; headSha: string; complete: boolean; files: FileRecord[] }[];
+  later: { runId: string; headSha: string; files: FileRecord[] }[];
 }
 
 /** `review_runs` and `pull_requests` in the database. */

@@ -1738,14 +1738,14 @@ describe("drizzleFindingStore", () => {
       minute += 1;
       await db
         .update(reviewRuns)
-        .set({ status: "succeeded", shadow: false, complete: true, createdAt: at(minute), ...set })
+        .set({ status: "succeeded", shadow: false, createdAt: at(minute), ...set })
         .where(eq(reviewRuns.id, run.runId));
       return run;
     };
     await add("before");
     const full = await add("full");
     const pr = full.pullRequestId;
-    const first = await add("a1", { complete: false });
+    const first = await add("a1");
     // Not posted, seen by nobody, without the code, and another PR's.
     await add("b1", { status: "failed" });
     await add("b2", { status: "superseded" });
@@ -1756,15 +1756,11 @@ describe("drizzleFindingStore", () => {
     const since = {
       runId: last.runId,
       headSha: sha("c"),
-      complete: true,
       files: [file("src/c1.ts")],
     };
     expect(await store.postedSince?.(pr, full.runId, 5)).toEqual({
       full: [file("src/full.ts")],
-      later: [
-        since,
-        { runId: first.runId, headSha: sha("a"), complete: false, files: [file("src/a1.ts")] },
-      ],
+      later: [since, { runId: first.runId, headSha: sha("a"), files: [file("src/a1.ts")] }],
     });
     expect((await store.postedSince?.(pr, full.runId, 1))?.later).toEqual([since]);
     // A shadow run, another PR's or another tenant's is no full review here.

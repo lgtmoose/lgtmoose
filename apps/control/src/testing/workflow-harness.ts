@@ -370,7 +370,6 @@ export function memoryRuns(): RunStore & {
         .map((run) => ({
           runId: run.runId,
           headSha: run.headSha,
-          complete: run.result?.complete === true,
           files: run.files,
         }));
       return { full: full.files, later };

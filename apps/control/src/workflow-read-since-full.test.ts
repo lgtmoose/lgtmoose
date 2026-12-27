@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import type { WorkflowJob } from "./job.js";
 import { post } from "./post.js";
 import { prepare, readManifest } from "./prepare.js";
-import { SINCE_FULL_LIMITS } from "./read-since-full.js";
+import { shownWhole, SINCE_FULL_LIMITS, stillCounts } from "./read-since-full.js";
 import {
   baseSha,
   commit,
@@ -69,6 +69,8 @@ interface Step {
   found?: Finding[];
   /** The batches of these files give no output. */
   missed?: string[];
+  /** The recheck says the earlier finding is fixed. */
+  fixed?: true;
   /** Happens after prepare and the reviews, before post. */
   between?: (runId: string) => Promise<void> | void;
 }
@@ -76,7 +78,7 @@ interface Step {
 async function step(
   h: Harness,
   n: number,
-  { job = JOB, found = [], missed = [], between }: Step = {},
+  { job = JOB, found = [], missed = [], fixed, between }: Step = {},
 ) {
   const prepared = await prepare(h.deps, job, exec(n), SETTINGS);
   const text = h.objects.get(runKeys(prepared.runId).prepared) ?? "";
@@ -85,6 +87,13 @@ async function step(
   for (const { index } of prepared.batches) {
     const files = jobs.find((batch) => batch.index === index)?.files ?? [];
     if (files.some((file) => missed.includes(file))) continue;
+    if (index === manifest.recheck?.index) {
+      const reason = "src/bravo/helper.ts line 1 handles it.";
+      const verdicts = fixed === true ? [{ id: "F1", confirmed: false, reason }] : [];
+      const answer = { version: 1, index, verdicts, transcriptKeys: [] };
+      h.objects.set(runKeys(prepared.runId).batchOutput(index), JSON.stringify(answer));
+      continue;
+    }
     const answer = output({ index, findings: found.filter((entry) => files.includes(entry.path)) });
     h.objects.set(runKeys(prepared.runId).batchOutput(index), JSON.stringify(answer));
   }
@@ -268,7 +277,37 @@ describe("a push after a full review, with after_large_changes", { timeout: 120_
     await push({ ...edit("alpha"), ...edit("bravo") });
     const next = await step(h, 2, { missed: [pathOf("bravo")] });
     expect(next.posted).not.toMatchObject({ event: "APPROVE" });
-    expect(next.holds).toContain("incomplete");
+    expect(next.holds).toEqual(["incomplete"]);
+    expect(summary(h)).not.toContain("still counts");
+  });
+
+  it("waits when this run closes a finding in a file it didn't read", async () => {
+    const { h } = await reviewed();
+    const open = finding({ path: pathOf("bravo"), line: 4, evidence: "  result += 1 * 5;" });
+    await push(edit("bravo", 9));
+    expect((await step(h, 2, { found: [open] })).posted).toMatchObject({
+      event: "REQUEST_CHANGES",
+    });
+    await push({ "src/bravo/helper.ts": "export const bravoHelper = 1;\n" });
+    const next = await step(h, 3, { fixed: true });
+    expect(h.findings.rows).toMatchObject([{ status: "fixed" }]);
+    expect(next.manifest.readSince?.due).toEqual([]);
+    expect(next).toMatchObject(waits);
+  });
+
+  it("follows no lockfile, and takes a file the PR deletes as read", async () => {
+    await git(work, "checkout", "--quiet", "main");
+    setBaseSha(await commit({ "src/gone/gone.ts": "export const goneValue = 1;\n" }, "base"));
+    await git(work, "checkout", "--quiet", "feature");
+    await git(work, "rebase", "--quiet", "main");
+    await git(work, "rm", "--quiet", "src/gone/gone.ts");
+    const lock = (value: number) =>
+      Array.from({ length: 300 }, (_, n) => `  pkg${n}: ${value}\n`).join("");
+    const { h } = await reviewed({}, { "pnpm-lock.yaml": lock(1) });
+    await push({ ...edit("alpha"), "pnpm-lock.yaml": lock(2) });
+    const next = await step(h, 2);
+    expect(reasons(h)).toEqual([]);
+    expect(next).toMatchObject(approves);
   });
 });
 
@@ -463,6 +502,17 @@ describe("what prepare can't tell asks for a full review", { timeout: 120_000 },
     expect(reasons(h)).toContain("rules for reviewers changed on the base branch");
   });
 
+  it("doesn't count what a review read by other rules", async () => {
+    const { h } = await reviewed();
+    await updateBranch({ ".lgtmoose.yaml": `${WALKTHROUGH_OFF}review:\n  related_code: false\n` });
+    await push(edit("alpha"));
+    expect(await step(h, 2)).toMatchObject(waits);
+    await updateBranch({ ".lgtmoose.yaml": WALKTHROUGH_OFF });
+    await push(edit("bravo"));
+    expect(await step(h, 3)).toMatchObject(waits);
+    expect(reasons(h).at(-1)).toBe("files to read again: 1");
+  });
+
   it("the base went back, so the diff has more than any review read", async () => {
     // The base has the first commit of the PR when the full review reads the rest.
     await git(work, "checkout", "--quiet", "main");
@@ -507,6 +557,8 @@ describe("what prepare can't tell asks for a full review", { timeout: 120_000 },
     const read = await step(h, 3);
     expect(read).toMatchObject(approves);
     expect(read.manifest.readSince?.closed).toEqual(["f0"]);
+    // Nothing moved since: a decision made again takes it as settled.
+    expect((await step(h, 4, { job: DECIDE })).posted).toMatchObject({ event: "APPROVE" });
   });
 
   it("still takes a full review when a person asks for one", async () => {
@@ -516,5 +568,46 @@ describe("what prepare can't tell asks for a full review", { timeout: 120_000 },
     expect(next.manifest.review.kind).toBe("full");
     expect(next.manifest.readSince).toBeUndefined();
     expect(next).toMatchObject(approves);
+  });
+});
+
+describe("shownWhole", () => {
+  it("has the files of batches with a prompt, at full depth, that weren't done before", () => {
+    const review = {
+      jobs: [
+        { prompt: "p", files: ["full.ts", "light.ts", "done.ts"] },
+        { files: ["no-prompt.ts"] },
+      ],
+      done: [{ path: "done.ts" }],
+      plan: {
+        files: ["full.ts", "light.ts", "done.ts", "no-prompt.ts"].map((path) => ({
+          file: { path },
+          depth: path === "light.ts" ? "light" : "full",
+        })),
+      },
+    } as unknown as Parameters<typeof shownWhole>[0];
+    expect(shownWhole(review)).toEqual(["full.ts"]);
+  });
+});
+
+describe("stillCounts", () => {
+  it("needs the head the answer is for", async () => {
+    const pr = { headSha: "a", baseRef: "main", baseSha: "b" };
+    const review = { pr, jobs: [], done: [], plan: { files: [] } };
+    const ask = (now: object) =>
+      stillCounts(
+        {
+          runs: { newestReview: async () => ({ runId: "r" }) },
+          findings: { findingsToReread: async () => [] },
+          log: () => undefined,
+        } as never,
+        { pull: async () => ({ ...pr, ...now }) } as never,
+        { owner: "acme", repo: "shop", number: 1 } as never,
+        { runId: "own", pullRequestId: "pr-1" },
+        { full: { runId: "r", headSha: "f" }, due: [], newest: "r", closed: [], read: 0, files: 1 },
+        review as never,
+      );
+    expect(await ask({})).toBe(true);
+    expect(await ask({ headSha: "c" })).toBe(false);
   });
 });

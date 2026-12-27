@@ -654,7 +654,6 @@ export function drizzleRunStore(
           .select({
             runId: reviewRuns.id,
             headSha: reviewRuns.headSha,
-            complete: reviewRuns.complete,
           })
           .from(reviewRuns)
           .where(
@@ -670,7 +669,7 @@ export function drizzleRunStore(
         const later = [];
         for (const row of rows) {
           const files = await filesOfRun(tx, row.runId);
-          later.push({ ...row, complete: row.complete === true, files });
+          later.push({ ...row, files });
         }
         return { full: await filesOfRun(tx, runId), later };
       });
