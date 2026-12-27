@@ -155,6 +155,8 @@ interface Setup {
   pr?: Partial<PullRequest>;
   /** What the author has stored, or a lookup that fails. */
   stored?: string[] | "fails";
+  /** How many accounts the author stored, by provider: one for each of `stored` when left out. */
+  accounts?: Record<string, number> | "fails";
   /** Replies waiting for the reply judge. */
   replies?: PendingReply[];
   /** Personal credentials cooling down, by `provider_cooldowns` key. */
@@ -334,6 +336,10 @@ function harness(setup: Setup = {}) {
       }
       const stored = setup.stored ?? [];
       return ids.filter((id) => stored.includes(id));
+    },
+    async accounts(_userId, id) {
+      if (setup.accounts === "fails") throw new Error("Rate exceeded");
+      return setup.accounts?.[id] ?? ((setup.stored ?? []).includes(id) ? 1 : 0);
     },
   };
   // Every spend call is a reservation or a read: none may happen on a turned-away run.
@@ -1270,6 +1276,40 @@ describe("the access gate in the prepare step", () => {
     const plain = JSON.parse(next.objects.get(runKeys(runId(1)).prepared) ?? "{}") as RunManifest;
     expect(plain.authorOnly?.stored).toBeUndefined();
     expect(verifierPerson(plain.authorOnly, PERSONAL)).toEqual(plain.authorOnly?.person);
+  });
+
+  it("gives an author with several accounts that many more tries, and the verifier its own provider's (NIC-2618)", async () => {
+    const accounts = { claude: 3, codex: 2 };
+    const h = harness({ stored: ["codex", "claude"], accounts });
+    const output = await prepare(h.deps, job(), EXECUTION, settings());
+    expect(output.batches[0]?.person).toEqual({
+      userId: AUTHOR_ID,
+      providers: ["claude", "codex"],
+      waitWhenLimited: true,
+      extraTries: 3,
+    });
+    // Under "wait", only the provider waited on; the verifier waits on another.
+    const wait = accessConfig({
+      providers: [claude, codex, bedrock],
+      access: { whenLimited: "wait" },
+      roles: { reviewer: "claude", verifier: "codex" },
+    });
+    const one = harness({ stored: ["codex", "claude"], accounts });
+    const waited = await prepare(one.deps, job(), EXECUTION, settings(wait));
+    expect(waited.batches[0]?.person).toMatchObject({ providers: ["claude"], extraTries: 2 });
+    const manifest = JSON.parse(one.objects.get(runKeys(runId(1)).prepared) ?? "{}") as RunManifest;
+    expect(verifierPerson(manifest.authorOnly, wait)).toMatchObject({
+      providers: ["codex"],
+      extraTries: 1,
+    });
+    // They can't be counted: the plan of one account, never a run that fails.
+    const failing = harness({ stored: ["claude"], accounts: "fails" });
+    const plain = await prepare(failing.deps, job(), EXECUTION, settings());
+    expect(plain.batches[0]?.person).toEqual({
+      userId: AUTHOR_ID,
+      providers: ["claude"],
+      waitWhenLimited: true,
+    });
   });
 
   it("names the stored providers in config order, and only the first with whenLimited wait", async () => {

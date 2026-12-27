@@ -99,7 +99,8 @@ function setup(
   const secrets: CredentialSecrets = {
     async describe(secretId) {
       described.push(secretId);
-      const exists = options.exists ?? true;
+      // The person's first account only.
+      const exists = !/\/[2-5]$/.test(secretId) && (options.exists ?? true);
       return {
         exists,
         deleting: options.deleting ?? false,
@@ -218,7 +219,7 @@ function held(result: PersonLeaseResult) {
 }
 
 /** What the state machine passes to release: the slot and holder, never the handoff's key. */
-const slotOf = (lease: { slot: number; holder: string }) => ({
+const slotOf = (lease: { slot: number | string; holder: string }) => ({
   slot: lease.slot,
   holder: lease.holder,
 });
@@ -415,7 +416,11 @@ describe("a PR author's own token (NIC-1230)", () => {
     const at = (options: Options) => {
       const s = setup(options);
       s.clock.now = NOW;
-      const release = (lease: { slot: number; holder: string }, index: number, error = LIMIT) =>
+      const release = (
+        lease: { slot: number | string; holder: string },
+        index: number,
+        error = LIMIT,
+      ) =>
         releasePersonLease(
           s.deps,
           {
@@ -439,9 +444,10 @@ describe("a PR author's own token (NIC-1230)", () => {
           { userId: USER, providers: ["claude-personal"] },
           s.clock.now,
           {
-            current: async () => {
+            // Their only account.
+            current: async (_user, _id, account = 1) => {
               if (state instanceof Error) throw state;
-              return state;
+              return account === 1 ? state : "none";
             },
           },
         );

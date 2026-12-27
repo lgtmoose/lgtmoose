@@ -277,7 +277,7 @@ describe("a person's credential per personal provider", () => {
       ...s.deps.secrets,
       describe: async (secretId) => {
         const state = await describe(secretId);
-        if (++described === 1)
+        if (secretId === name && ++described === 1)
           secrets[name] = { ...secrets[name]!, changedAt: new Date(2_000_000 - 1_000) };
         return state;
       },

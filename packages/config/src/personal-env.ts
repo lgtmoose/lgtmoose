@@ -18,7 +18,7 @@ import {
   LEGACY_PERSONAL_PROVIDER_ID,
 } from "./deploy.js";
 import { CLI_COMMAND } from "./model-checks.js";
-import { personCooldownKey, personProviderCooldownKey } from "./secrets.js";
+import { assertPersonAccount, personCooldownKey, personProviderCooldownKey } from "./secrets.js";
 
 /**
  * What the control task, the credential broker and the dashboard need of lgtmoose.config.ts for
@@ -174,12 +174,15 @@ export function personalChainOf(
 /**
  * The `provider_cooldowns` key of one person's credential for one personal provider:
  * `personProviderCooldownKey`. The personal Claude provider keeps `personCooldownKey`, the key it
- * had before personal providers, so a cooldown set across a deploy still counts.
+ * had before personal providers, so a cooldown set across a deploy still counts. A person's
+ * account past the first adds its number (`:2`), which no provider id can be.
  */
-export function personChainCooldownKey(userId: number, providerId: string): string {
-  return providerId === LEGACY_PERSONAL_PROVIDER_ID
-    ? personCooldownKey(userId)
-    : personProviderCooldownKey(userId, providerId);
+export function personChainCooldownKey(userId: number, providerId: string, account = 1): string {
+  const key =
+    providerId === LEGACY_PERSONAL_PROVIDER_ID
+      ? personCooldownKey(userId)
+      : personProviderCooldownKey(userId, providerId);
+  return assertPersonAccount(account) === 1 ? key : `${key}:${account}`;
 }
 
 /**

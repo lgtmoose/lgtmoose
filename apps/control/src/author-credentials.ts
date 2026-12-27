@@ -4,6 +4,7 @@ import {
   type DescribeSecretCommandOutput,
 } from "@aws-sdk/client-secrets-manager";
 import {
+  FURTHER_PERSON_ACCOUNTS,
   LEGACY_PERSONAL_PROVIDER_ID,
   PERSON_CREDENTIAL_TAGS,
   PERSON_REMOVED_DESCRIPTION,
@@ -37,7 +38,14 @@ export interface AuthorCredentialLookup {
    * Which credential `userId` has stored for `providerId` now (its version, or when it was
    * written, and its method), or `none`. Never its value. Throws when it can't tell, as `stored`.
    */
-  current?(userId: number, providerId: string): Promise<CredentialVersion | "none">;
+  current?(
+    userId: number,
+    providerId: string,
+    /** Which of their accounts for it: the first when left out. */
+    account?: number,
+  ): Promise<CredentialVersion | "none">;
+  /** How many accounts `userId` has stored for `providerId`. Throws when it can't tell. */
+  accounts?(userId: number, providerId: string): Promise<number>;
 }
 
 /**
@@ -46,11 +54,13 @@ export interface AuthorCredentialLookup {
  * (`LEGACY_PERSONAL_PROVIDER_ID`), the old Claude-only name its tokens may still be at. The old
  * name is looked at only when the per-provider secret doesn't exist at all, as the broker does
  * (`describePersonSecret`): one that's a removal's tombstone or scheduled for deletion is the
- * person's credential, not stored (`storedUnder`).
+ * person's credential, not stored (`storedUnder`). An account past the first has one name.
  */
-export function personSecretNames(userId: number, providerId: string): string[] {
-  const names = [SECRET_NAMES.personProvider(userId, providerId)];
-  if (providerId === LEGACY_PERSONAL_PROVIDER_ID) names.push(SECRET_NAMES.person(userId));
+export function personSecretNames(userId: number, providerId: string, account = 1): string[] {
+  const names = [SECRET_NAMES.personProvider(userId, providerId, account)];
+  if (account === 1 && providerId === LEGACY_PERSONAL_PROVIDER_ID) {
+    names.push(SECRET_NAMES.person(userId));
+  }
   return names;
 }
 
@@ -80,19 +90,31 @@ type SecretState = CredentialVersion | "removed" | "absent";
  * next name.
  */
 function lookupBy(state: (name: string) => Promise<SecretState>): Required<AuthorCredentialLookup> {
-  const current = async (userId: number, providerId: string) => {
-    for (const name of personSecretNames(userId, providerId)) {
+  const current = async (userId: number, providerId: string, account = 1) => {
+    for (const name of personSecretNames(userId, providerId, account)) {
       const seen = await state(name);
       if (seen === "removed") return "none";
       if (seen !== "absent") return seen;
     }
     return "none";
   };
+  const count = async (userId: number, providerId: string, numbers: readonly number[]) => {
+    const found = await Promise.all(numbers.map((n) => current(userId, providerId, n)));
+    return found.filter((state) => state !== "none").length;
+  };
   return {
     current,
+    accounts: (userId, providerId) => count(userId, providerId, [1, ...FURTHER_PERSON_ACCOUNTS]),
     async stored(userId, providerIds) {
-      const found = await Promise.all(providerIds.map((id) => current(userId, id)));
-      return providerIds.filter((_, i) => found[i] !== "none");
+      // The first account alone answers for most people; the others only when it's gone.
+      const found = await Promise.all(
+        providerIds.map(
+          async (id) =>
+            (await count(userId, id, [1])) > 0 ||
+            (await count(userId, id, FURTHER_PERSON_ACCOUNTS)) > 0,
+        ),
+      );
+      return providerIds.filter((_, i) => found[i]);
     },
   };
 }

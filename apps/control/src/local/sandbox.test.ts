@@ -912,8 +912,8 @@ describe("when the database fails while a batch takes a slot (NIC-2502)", () => 
       docker: fake.docker,
       store,
       secrets: {
-        describe: async () => ({
-          exists: stored,
+        describe: async (id) => ({
+          exists: stored && !/\/[2-5]$/.test(id),
           deleting: false,
           currentVersion: stored ? version() : undefined,
           currentSince: new Date(0),
@@ -1476,6 +1476,8 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
       describeFails?: string;
       /** The first personal provider is a Grok Build one, with a stored API key. */
       grokBuild?: boolean;
+      /** Tokens stored as the author's accounts past the first for `claude-personal` (NIC-2618). */
+      further?: Record<number, string>;
       running?: (executionArn: string) => Promise<boolean>;
       stopping?: AbortSignal;
       noShared?: boolean;
@@ -1516,6 +1518,12 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
               }
             : {}),
           ...(options.second === true ? { [`lgtmoose/person/${USER}/claude-two`]: TOKEN } : {}),
+          ...Object.fromEntries(
+            Object.entries(options.further ?? {}).map(([account, token]) => [
+              `lgtmoose/person/${USER}/claude-personal/${account}`,
+              token,
+            ]),
+          ),
         }),
         options.describeFails,
       ),
@@ -1627,6 +1635,56 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
     expect(await t.store.getText(keys.batchUrls(0))).toBeDefined();
     expect(t.logs).toEqual(["sandbox attempt failed"]);
     expect([...t.store.objects.keys()].filter((key) => key.includes("leases/"))).toEqual([]);
+  });
+
+  describe("with several accounts for a provider (NIC-2618)", () => {
+    const further = { 2: `${TOKEN}-two`, 3: `${TOKEN}-three` };
+    /** The account each of its attempts ran on: the audit names one past the first. */
+    const used = (t: Awaited<ReturnType<typeof personSetup>>) => {
+      expect(t.fake.created.every((c) => c.spec.env.LGTMOOSE_PROVIDER === "claude-personal")).toBe(
+        true,
+      );
+      return t.audit
+        .filter((line) => line.startsWith("personal credential lease taken"))
+        .map((line) => Number(/"account":(\d)/.exec(line)?.[1] ?? 1));
+    };
+    const limitedFirst = (times: number) => {
+      let left = times;
+      return () => ({
+        [name(keys.batchOutput(0))]: output(
+          (left -= 1) >= 0 ? { error: "plan_limit: usage limit reached" } : { findings: [] },
+        ),
+      });
+    };
+
+    it("tries the next account at a limit, before a wait or the shared provider", async () => {
+      for (const waitWhenLimited of [true, false]) {
+        const person = { providers: ["claude-personal"], waitWhenLimited, extraTries: 2 };
+        const t = await personSetup(true, limitedFirst(2), { person, further });
+        await t.run();
+        expect(used(t)).toEqual([1, 2, 3]);
+        expect(t.sleeps).toEqual([]);
+        expect(leasesIn(t.store).filter((key) => !key.includes("cooldown"))).toEqual([]);
+      }
+    });
+
+    it("tries no more often than prepare allowed: the wait's next round takes the next one", async () => {
+      const one = { providers: ["claude-personal"], waitWhenLimited: true, extraTries: 1 };
+      const t = await personSetup(true, limitedFirst(2), {
+        person: one,
+        further,
+        waitMs: 1_000,
+      });
+      await t.run();
+      expect(used(t)).toEqual([1, 2, 3]);
+      expect(t.sleeps.filter((ms) => ms === 1_000)).toHaveLength(1);
+      // Without extra tries (they couldn't be counted): as for one account, then the next round's.
+      const none = { providers: ["claude-personal"], waitWhenLimited: true };
+      const u = await personSetup(true, limitedFirst(1), { person: none, further, waitMs: 1_000 });
+      await u.run();
+      expect(used(u)).toEqual([1, 2]);
+      expect(u.sleeps.filter((ms) => ms === 1_000)).toHaveLength(1);
+    });
   });
 
   it("goes on when a status read fails while the author's slot is busy (NIC-2500)", async () => {

@@ -37,6 +37,7 @@ import type { ControlDeps } from "./ports.js";
 import {
   batchModel,
   capPersonalBatches,
+  withExtraTries,
   readManifest,
   type PersonBatch,
   type PrepareSettings,
@@ -199,7 +200,9 @@ function nextIndex(manifest: RunManifest): number {
  * stored providers (`authorOnly.stored`) in `roles.verifier`'s order, not the reviewer's.
  */
 export function verifierPerson(
-  authorOnly: Pick<NonNullable<RunManifest["authorOnly"]>, "person" | "stored"> | undefined,
+  authorOnly:
+    | Pick<NonNullable<RunManifest["authorOnly"]>, "person" | "stored" | "furtherAccounts">
+    | undefined,
   chain: ChainConfig | undefined,
 ): PersonBatch | undefined {
   const person = authorOnly?.person;
@@ -207,7 +210,9 @@ export function verifierPerson(
   if (person?.stayWhenLimited !== true || chain === undefined || ids === undefined) return person;
   const stored = personalProviders(chain).filter((p) => ids.includes(p.id));
   const [first] = personalChainForRole(chain, stored, "verifier");
-  return first === undefined ? person : { ...person, providers: [first.id] };
+  return first === undefined
+    ? person
+    : withExtraTries({ ...person, providers: [first.id] }, authorOnly?.furtherAccounts ?? {});
 }
 
 function outputOf(

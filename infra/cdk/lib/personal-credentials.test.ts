@@ -343,6 +343,8 @@ describe("personal Claude tokens on", () => {
     expect(items["Attempt-Person-claude-personal"]?.Next).toBe("FallBack-Person-claude-personal?");
     expect(items["FallBack-Person-claude-personal?"]).toMatchObject({
       Choices: [
+        // Another of the author's accounts can take it (NIC-2618): personal-accounts.test.ts.
+        { Next: "Again-Person-claude-personal" },
         { Next: "MarkLimited-Person-claude-personal" },
         // Stored but not usable now: as a limit for the wait, but it ends a "wait" round.
         { Next: "UnusableWaits-Person-claude-personal" },

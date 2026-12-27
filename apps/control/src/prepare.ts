@@ -217,6 +217,13 @@ export interface PersonBatch {
    */
   moveOnWhenLimited?: true;
   /**
+   * For an author with several accounts for one of `providers` (NIC-2618): how many accounts they
+   * stored for these past one each. In a round, a batch may try again that often on the provider
+   * whose account just hit a limit or refusal, on another account. Left out otherwise, and when
+   * the accounts couldn't be counted.
+   */
+  extraTries?: number;
+  /**
    * Past the run's wait cap (`capPersonalBatches`): the batch tries the author's credentials once
    * and doesn't wait for a slot. With `waitWhenLimited` it then ends waiting on the author, never
    * on the shared providers. Left out otherwise.
@@ -260,6 +267,52 @@ export async function notCoolingDown(
     // Only a log line.
   }
   return person;
+}
+
+/** The most credentials of its author's a batch tries in one round: what its events are sized by. */
+function triesPerRound(person: PersonBatch): number {
+  return person.providers.length + (person.extraTries ?? 0);
+}
+
+/** Accounts past one each, by personal provider id: only the providers with any. */
+export type FurtherAccounts = Record<string, number>;
+
+/**
+ * How many accounts past one the author stored for each of `providerIds`. When they can't be
+ * counted, none: the plan stays as for one account, and a batch goes on to the next provider at a
+ * limit, the run's later batches starting on the account that isn't resting.
+ */
+export async function furtherAccounts(
+  deps: Pick<ControlDeps, "authorCredentials" | "log">,
+  runId: string,
+  userId: number,
+  providerIds: readonly string[],
+): Promise<FurtherAccounts> {
+  const { authorCredentials } = deps;
+  if (authorCredentials?.accounts === undefined) return {};
+  try {
+    const counts = await Promise.all(
+      providerIds.map(
+        async (id) => [id, ((await authorCredentials.accounts?.(userId, id)) ?? 1) - 1] as const,
+      ),
+    );
+    return Object.fromEntries(counts.filter(([, further]) => further > 0));
+  } catch (error) {
+    deps.log("personal accounts not counted: going on as if there were one each", {
+      runId,
+      personalUserId: userId,
+      error: error instanceof Error ? error.name || error.message : String(error),
+    });
+    return {};
+  }
+}
+
+/** `person` with the `extraTries` its providers' accounts give it. */
+export function withExtraTries(person: PersonBatch, further: FurtherAccounts): PersonBatch {
+  const rest: PersonBatch = { ...person };
+  delete rest.extraTries;
+  const extraTries = person.providers.reduce((sum, id) => sum + (further[id] ?? 0), 0);
+  return extraTries === 0 ? rest : { ...rest, extraTries };
 }
 
 /**
@@ -450,6 +503,8 @@ export interface RunManifest {
      * `roles.verifier`'s order (`verifierPerson`).
      */
     stored?: string[];
+    /** The accounts past one each the author has for those: the verifier's `extraTries`. */
+    furtherAccounts?: FurtherAccounts;
     /**
      * The lookup of what the author stored failed (`accessDecision`'s `unknown`): the batches try
      * every personal provider, still never the shared ones, and a review that waits on the author
@@ -607,12 +662,18 @@ export function capPersonalBatches<T extends { index: number; person?: PersonBat
   if (first === undefined) {
     return { batches, notWaiting: 0, notPersonal: 0, exhausted: 0, spent: 0 };
   }
-  const providers = first.providers.length;
-  const plan = personalBatchPlan(
-    providers,
-    batches.filter((batch) => batch.person !== undefined).length,
-    budget,
-  );
+  const providers = triesPerRound(first);
+  const count = batches.filter((batch) => batch.person !== undefined).length;
+  const plan = personalBatchPlan(providers, count, budget);
+  // More accounts never cost a batch its review: without room for their extra tries, none.
+  if (plan.personal < count && first.extraTries !== undefined) {
+    return capPersonalBatches(
+      batches.map((batch) =>
+        batch.person === undefined ? batch : { ...batch, person: withExtraTries(batch.person, {}) },
+      ),
+      budget,
+    );
+  }
   const chain = personChainEvents(providers);
   let personal = 0;
   let waiting = 0;
@@ -669,11 +730,14 @@ export function planPersonalBatch(
   left: number,
   verifierBatches: number,
 ): { person?: PersonBatch; events: number } | undefined {
-  const providers = person.providers.length;
+  const providers = triesPerRound(person);
   const chain = personChainEvents(providers);
   const verifier = personalBatchPlan(providers, verifierBatches, left).events;
   if (providers > 0 && left - verifier >= chain) {
     return { person: { ...person, onePass: true }, events: chain };
+  }
+  if (person.extraTries !== undefined) {
+    return planPersonalBatch(withExtraTries(person, {}), left, verifierBatches);
   }
   return person.waitWhenLimited ? undefined : { events: 0 };
 }
@@ -1164,6 +1228,7 @@ async function gateOnCredentials(
       legacy: boolean;
       unchecked?: true;
       stored?: string[];
+      furtherAccounts?: FurtherAccounts;
     }
 > {
   const chain = settings.chain;
@@ -1287,7 +1352,7 @@ async function gateOnCredentials(
     return { turnedAway: false, person: undefined, legacy: false };
   }
   // Only the providers the author stored, in the reviewer's order (`personalChainOf`'s).
-  const person = await notCoolingDown(deps, runId, {
+  const chosen = await notCoolingDown(deps, runId, {
     userId,
     providers: personalChainForRole(chain, decision.personal, "reviewer").map((p) => p.id),
     waitWhenLimited: decision.waitWhenLimited,
@@ -1300,6 +1365,17 @@ async function gateOnCredentials(
     // personal one, as `personalChainOf` says. Also when the lookup failed.
     ...(accessPolicy(chain).whenLimited === "shared" ? { moveOnWhenLimited: true as const } : {}),
   });
+  // Under "wait", also of the providers the verifier may stay on (`verifierPerson`).
+  const further =
+    chosen === undefined || unknown === true
+      ? {}
+      : await furtherAccounts(deps, runId, userId, [
+          ...new Set([
+            ...chosen.providers,
+            ...(chosen.stayWhenLimited === true ? (stored ?? []) : []),
+          ]),
+        ]);
+  const person = chosen === undefined ? undefined : withExtraTries(chosen, further);
   return {
     turnedAway: false,
     person,
@@ -1307,6 +1383,9 @@ async function gateOnCredentials(
     ...(unknown === true && decision.waitWhenLimited ? { unchecked: true as const } : {}),
     // Under "wait", the verifier stays on its own role's provider among these.
     ...(person?.stayWhenLimited === true && stored !== undefined ? { stored } : {}),
+    ...(person?.stayWhenLimited === true && Object.keys(further).length > 0
+      ? { furtherAccounts: further }
+      : {}),
   };
 }
 
@@ -3374,6 +3453,9 @@ async function prepareRun(
               person,
               personalEventsLeft: eventsLeft,
               ...(access.stored === undefined ? {} : { stored: access.stored }),
+              ...(access.furtherAccounts === undefined
+                ? {}
+                : { furtherAccounts: access.furtherAccounts }),
               ...(access.unchecked === true ? { unchecked: true as const } : {}),
             },
           }),

@@ -4,6 +4,7 @@ import {
   isCooldownReason,
   LEGACY_PERSONAL_PROVIDER_ID,
   payerOf,
+  FURTHER_PERSON_ACCOUNTS,
   personChainCooldownKey,
   statusLabels,
 } from "@lgtmoose/config";
@@ -77,7 +78,7 @@ import {
   WAITING_ON_AUTHOR_TITLE,
   noteCredentialsAdded,
 } from "./access-gate.js";
-import { brokerCooldown, limitedUntil } from "./credentials.js";
+import { brokerCooldown, limitedUntil, storedSince } from "./credentials.js";
 import { TASK_MISSING } from "./ecs.js";
 import { answerExplanations } from "./explain.js";
 import {
@@ -1387,6 +1388,7 @@ export async function coolDownPeople(
   const cooldowns = deps.runs.personCooldowns;
   if (cooldowns === undefined) return;
   const now = Date.now();
+  const several = await coolDownAccounts(deps, runId, attempts, now);
   for (const attempt of attempts) {
     if (
       attempt.credential.kind !== "person" ||
@@ -1398,6 +1400,7 @@ export async function coolDownPeople(
     }
     const { userId } = attempt.credential;
     const providerId = attempt.credential.providerId ?? LEGACY_PERSONAL_PROVIDER_ID;
+    if (several.has(personChainCooldownKey(userId, providerId))) continue;
     const at = Date.parse(attempt.at);
     let until =
       (Number.isFinite(at) ? Math.min(at, now) : now) + DEFAULT_COOLDOWN_MS[attempt.reason];
@@ -1425,6 +1428,66 @@ export async function coolDownPeople(
       });
     }
   }
+}
+
+/**
+ * For each author and provider the run used where the author has, or had, an account past the
+ * first (NIC-2618): stores each of their accounts' cooldowns under its own key, as the broker
+ * recorded it. The attempts don't say which account they ran on, and a later try's record replaces
+ * an earlier one's. Returns the first accounts' keys of those it covered, which the attempts' own
+ * reasons then don't decide.
+ */
+async function coolDownAccounts(
+  deps: ControlDeps,
+  runId: string,
+  attempts: readonly BatchAttempt[],
+  now: number,
+): Promise<Set<string>> {
+  const covered = new Set<string>();
+  const used = new Map<string, { userId: number; providerId: string }>();
+  for (const { credential } of attempts) {
+    if (credential.kind !== "person") continue;
+    const { userId, providerId = LEGACY_PERSONAL_PROVIDER_ID } = credential;
+    used.set(personChainCooldownKey(userId, providerId), { userId, providerId });
+  }
+  for (const [first, { userId, providerId }] of used) {
+    const look = async (account: number) => ({
+      account,
+      cooldown: await brokerCooldown(deps.store, userId, providerId, account),
+      // Undefined when it can't be told: the cooldown then stands as recorded.
+      state: await deps.authorCredentials
+        ?.current?.(userId, providerId, account)
+        .catch(() => undefined),
+    });
+    try {
+      const further = await Promise.all(FURTHER_PERSON_ACCOUNTS.map(look));
+      // One stored, or removed since it hit a limit in this run or an earlier one.
+      const several = further.some(
+        ({ cooldown, state }) =>
+          cooldown !== undefined || (state !== undefined && state !== "none"),
+      );
+      if (!several) continue;
+      covered.add(first);
+      for (const { account, cooldown, state } of [await look(1), ...further]) {
+        if (cooldown === undefined || cooldown.until <= now) continue;
+        // Removed or stored again since: that limit isn't this credential's.
+        if (state === "none" || (state !== undefined && storedSince(cooldown, state))) continue;
+        if (!isCooldownReason(cooldown.reason)) continue;
+        await deps.runs.personCooldowns?.coolDown(
+          personChainCooldownKey(userId, providerId, account),
+          new Date(cooldown.until),
+          cooldown.reason,
+        );
+      }
+    } catch (error) {
+      deps.log("personal accounts' cooldowns not stored", {
+        runId,
+        personalUserId: userId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  return covered;
 }
 
 /** A run's batches with the attempts recorded for them, and each one's role and tier. */

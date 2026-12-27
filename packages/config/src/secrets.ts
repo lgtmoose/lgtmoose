@@ -53,10 +53,13 @@ export const SECRET_NAMES = {
    * their numeric GitHub user ID and the provider's id. The value is what that provider's auth
    * method stores (a token, an API key, a Codex `auth.json`), tagged with the method
    * (`PERSON_CREDENTIAL_TAGS.auth`). `person(id)` is the deprecated Claude-only name, read for
-   * `LEGACY_PERSONAL_PROVIDER_ID` until it's migrated.
+   * `LEGACY_PERSONAL_PROVIDER_ID` until it's migrated. This is the person's account 1; accounts 2
+   * to `MAX_PERSON_ACCOUNTS` add their number: `lgtmoose/person/<id>/<provider>/<n>`. No provider
+   * id has a `/`, so none can name another's account.
    */
-  personProvider: (githubUserId: number, providerId: string) =>
-    `${PERSON_SECRET_PREFIX}${assertGitHubUserId(githubUserId)}/${assertProviderId(providerId)}`,
+  personProvider: (githubUserId: number, providerId: string, account = 1) =>
+    `${PERSON_SECRET_PREFIX}${assertGitHubUserId(githubUserId)}/${assertProviderId(providerId)}` +
+    (assertPersonAccount(account) === 1 ? "" : `/${account}`),
   /**
    * One verify environment (NIC-1319): the variables a verify run of `owner/name` gets, as a JSON
    * object of names to values, written by `lgtmoose verify env set`. Lowercased, as GitHub
@@ -84,6 +87,23 @@ function assertProviderId(providerId: string): string {
 
 /** Every person's token's name starts with this; the broker may read only these. */
 export const PERSON_SECRET_PREFIX = "lgtmoose/person/";
+
+/** How many accounts one person may store for one personal provider (NIC-2618). */
+export const MAX_PERSON_ACCOUNTS = 5;
+
+/** The numbers past the first a person's accounts for one provider may have. */
+export const FURTHER_PERSON_ACCOUNTS: readonly number[] = Array.from(
+  { length: MAX_PERSON_ACCOUNTS - 1 },
+  (_, i) => i + 2,
+);
+
+/** An account's number: fixed when it's stored, whatever its place in the person's order. */
+export function assertPersonAccount(account: number): number {
+  if (!Number.isInteger(account) || account < 1 || account > MAX_PERSON_ACCOUNTS) {
+    throw new Error(`Not a personal account's number: ${account}`);
+  }
+  return account;
+}
 
 /** The kind tag's value on a person's token (`PERSON_CREDENTIAL_TAGS.kind`). */
 export const PERSON_CREDENTIAL_KIND = "person-credential";
@@ -123,7 +143,8 @@ export function isPersonTokenTombstone(value: string): boolean {
  * their login when they stored it (logins can be renamed: the ID is what counts), `harness`
  * `claude-code` and `auth` `oauth-token`. `firstStored` is when this token was first stored, with
  * its fingerprint (`personFirstStoredTag`): storing the same token again keeps it, so its expiry
- * counts from then. Without it, from the current version's creation date.
+ * counts from then. Without it, from the current version's creation date. `order` is the account's
+ * place among the person's accounts for the provider (`personAccountOrder`).
  */
 export const PERSON_CREDENTIAL_TAGS = {
   app: "app",
@@ -135,7 +156,14 @@ export const PERSON_CREDENTIAL_TAGS = {
   /** The personal provider's id, on `personProvider` secrets. */
   provider: "lgtmoose:provider",
   firstStored: "lgtmoose:first-stored",
+  order: "lgtmoose:order",
 } as const;
+
+/** The `order` tag's place, or undefined without a valid one: the account's number then counts. */
+export function personAccountOrder(value: string | undefined): number | undefined {
+  const text = value?.trim() ?? "";
+  return /^[1-9]\d?$/.test(text) ? Number(text) : undefined;
+}
 
 /**
  * The `firstStored` tag's value: a token's fingerprint (12 hex characters of its SHA-256, never

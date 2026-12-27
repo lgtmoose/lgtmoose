@@ -1110,7 +1110,7 @@ export class ReviewWorkflow extends Construct {
     start.next(noneFellBack).next(noneWaits).next(noLeaseFailed);
     // After the last provider: wait for a slot, or the chain.
     const waited = new Pass(this, `PersonalWaited${label}`, {
-      parameters: { "n.$": "States.MathAdd($.personRound.n, 1)" },
+      parameters: { "n.$": "States.MathAdd($.personRound.n, 1)", tries: 0 },
       resultPath: "$.personRound",
     });
     waited.next(start);
@@ -1253,7 +1253,8 @@ export class ReviewWorkflow extends Construct {
     }
     noLeaseFailed.next(onward);
     const first = new Pass(this, `PersonalStart${label}`, {
-      result: Result.fromObject({ n: 0 }),
+      // `tries`: the extra tries the round used, for an author with several accounts (`Again`).
+      result: Result.fromObject({ n: 0, tries: 0 }),
       resultPath: "$.personRound",
     });
     first.next(start);
@@ -1398,6 +1399,7 @@ export class ReviewWorkflow extends Construct {
       rounds: PERSON_LIMITED_ROUNDS,
       // Set at each round's start (`PersonalRoundOther`). A path only: the value stays a boolean.
       fellBack: JsonPath.stringAt("$.personOther.fellBack"),
+      tries: JsonPath.numberAt("$.personRound.tries"),
     };
     const release = (id: string, failed: boolean) => {
       const step = invoke(
@@ -1529,6 +1531,8 @@ export class ReviewWorkflow extends Construct {
         "limited.$": "$[0].personOutcome.limited",
         "used.$": "$[0].personUsed.used",
         "unusable.$": "$[0].personUsed.unusable",
+        // Whole, since only a release that found another account says `again`.
+        "outcome.$": "$[0].personOutcome",
       },
       resultPath: "$.personal",
     });
@@ -1625,8 +1629,29 @@ export class ReviewWorkflow extends Construct {
     // under "wait", which uses only the first the author has, the round ends there
     // (`PersonalWait?`: failed, never the shared chain).
     attempt.addCatch(leaseFailed, { errors: [Errors.ALL], resultPath: "$.error" });
+    // The author has another account for this provider that can take the batch now (NIC-2618):
+    // the same attempt again, whose lease step picks it. Never more often in a round than the
+    // `extraTries` prepare sized the batch's events by, whatever the broker says: past them, or
+    // without them, the batch goes on as for one account.
+    const again = new Pass(this, `Again${suffix}`, {
+      parameters: {
+        "n.$": "$.personRound.n",
+        "tries.$": "States.MathAdd($.personRound.tries, 1)",
+      },
+      resultPath: "$.personRound",
+    });
+    again.next(attempt);
     attempt.next(
       new Choice(this, `FallBack${suffix}?`)
+        .when(
+          Condition.and(
+            Condition.isPresent("$.personal.outcome.again"),
+            Condition.booleanEquals("$.personal.outcome.again", true),
+            Condition.isPresent("$.item.person.extraTries"),
+            Condition.numberLessThanJsonPath("$.personRound.tries", "$.item.person.extraTries"),
+          ),
+          again,
+        )
         .when(
           Condition.and(
             Condition.booleanEquals("$.personal.fallback", true),
