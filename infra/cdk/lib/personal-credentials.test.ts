@@ -201,7 +201,40 @@ describe("personal Claude tokens on", () => {
     }
   });
 
-  it("starts the person's sandbox with only the batch's URLs in its overrides, and no key anywhere in the state", () => {
+  // A sandbox writes what the state machine asks for (NIC-2612), so what reads it comes first.
+  it("replaces the state machine only after every task definition and Lambda it runs", () => {
+    const machineId = Object.keys(s.resources).find(
+      (id) => s.resources[id]?.Type === "AWS::StepFunctions::StateMachine",
+    )!;
+    const before = new Set<string>();
+    const follow = (id: string) => {
+      const text = JSON.stringify(s.resources[id]);
+      for (const other of Object.keys(s.resources)) {
+        if (before.has(other) || !text.includes(`"${other}"`)) continue;
+        before.add(other);
+        follow(other);
+      }
+    };
+    follow(machineId);
+    const deployedFirst = [...before].filter((id) =>
+      ["AWS::ECS::TaskDefinition", "AWS::Lambda::Function"].includes(s.resources[id]!.Type),
+    );
+    for (const name of [
+      "ControlTask",
+      "Sandbox",
+      "ReviewPresignFunction",
+      "ReviewBrokerFunction",
+    ]) {
+      expect(deployedFirst.some((id) => id.startsWith(name))).toBe(true);
+    }
+    // Every sandbox, a person's included.
+    const tasks = Object.keys(s.resources).filter(
+      (id) => id.startsWith("Sandbox") && s.resources[id]?.Type === "AWS::ECS::TaskDefinition",
+    );
+    expect(deployedFirst).toEqual(expect.arrayContaining(tasks));
+  });
+
+  it("starts the person's sandbox with only the batch's URLs and one switch in its overrides, and no key anywhere in the state", () => {
     const items = s.States.Batches?.ItemProcessor?.States ?? {};
     const branch = items["Attempt-Person-claude-personal"]?.Branches?.[0]?.States ?? {};
     const review = branch["Review-Person-claude-personal"];
@@ -213,6 +246,7 @@ describe("personal Claude tokens on", () => {
     expect(overrides).toHaveLength(1);
     expect(overrides.flatMap((o) => o.Environment.map((e) => e.Name))).toEqual([
       "LGTMOOSE_BATCH_URLS",
+      "LGTMOOSE_REQUEST_FIGURES",
     ]);
     // Nothing in the state machine names a key that opens a handoff, or the token.
     const machine = JSON.stringify(s.States);

@@ -339,6 +339,7 @@ describe("the docker batch runner", () => {
       LGTMOOSE_PROVIDER_CREDENTIAL: "claude-token",
       LGTMOOSE_BATCH_DIR: "/batch/io",
       LGTMOOSE_BATCH_URLS: `${LOCAL_BATCH_ORIGIN}/${name(keys.batchUrls(0))}`,
+      LGTMOOSE_REQUEST_FIGURES: "1",
       HTTPS_PROXY: "http://egress-proxy:3128",
     });
     expect(Object.values(container?.spec.env ?? {}).join(" ")).not.toContain("codex-key");

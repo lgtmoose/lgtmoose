@@ -189,6 +189,8 @@ export interface SummaryInput {
   missingLabels?: readonly string[];
   /** Model usage per provider for this run, from its recorded attempts (NIC-1507). */
   usage?: readonly ProviderUsage[];
+  /** The run's batches by what they did, from the same records (NIC-2612). */
+  batches?: readonly RoleBatches[];
   /**
    * Files the PR changed at an earlier review and no longer changes at all, with the lines it
    * added then and no longer does (from the PR, so untrusted; escaped as text).
@@ -541,6 +543,39 @@ function renderLearningsApplied(ids: readonly string[]): string | undefined {
     .map((id) => (/^[0-9a-z-]{1,64}$/i.test(id) ? `\`${id}\`` : midLine(clip(id, 64))));
   const more = ids.length > LEARNINGS_LISTED ? ` and ${ids.length - LEARNINGS_LISTED} more` : "";
   return `_Applied ${count(ids.length, "learning")}: ${listed.join(", ")}${more}._`;
+}
+
+/** How many batches of one role a run had, for the run details. */
+export interface RoleBatches {
+  /** As `provider_usage.role` names it. */
+  role: string;
+  batches: number;
+  /** Attempts at them that ran and whose answer wasn't used. */
+  abandoned: number;
+}
+
+/** What the run details call each role. */
+const ROLE_NAMES: ReadonlyMap<string, string> = new Map([
+  ["reviewer", "review"],
+  ["replyJudge", "reply check"],
+  ["ticketChecker", "ticket check"],
+  ["namedChecks", "named checks"],
+  ["explainer", "explanation"],
+  ["recheck", "recheck"],
+  ["verifier", "verifier"],
+  ["verifyPlanner", "verify plan"],
+  ["walkthrough", "walkthrough"],
+]);
+
+/** The run's batches by role, with the attempts abandoned on the way, on one line. */
+function renderBatches(batches: readonly RoleBatches[]): string | undefined {
+  if (batches.length === 0) return undefined;
+  const parts = batches.map(({ role, batches: n, abandoned }) => {
+    const name = ROLE_NAMES.get(role) ?? midLine(clip(role, 50));
+    const extra = abandoned === 0 ? "" : ` (${count(abandoned, "abandoned attempt")})`;
+    return `${name} ${n}${extra}`;
+  });
+  return `_Batches: ${parts.join(" · ")}_`;
 }
 
 /** One provider's usage over a run, for the footer. */
@@ -1356,7 +1391,7 @@ function renderUsage(usage: readonly ProviderUsage[]): string | undefined {
 }
 
 /**
- * Run details (NIC-1639): convention files left out, the learnings applied and model usage, in
+ * Run details (NIC-1639): convention files left out, the learnings applied, batches and model usage, in
  * one collapsed block near the end. The HTML holds only fixed text; what's inside follows a blank
  * line, so it's Markdown and its escapes apply. Left out when there's nothing to put in it.
  */
@@ -1380,6 +1415,8 @@ function renderRunDetails(input: SummaryInput): string | undefined {
   const parts = lines.length === 0 ? [] : [lines.join("\n")];
   const learnings = renderLearningsApplied(input.learningsApplied ?? []);
   if (learnings !== undefined) parts.push(learnings);
+  const batches = renderBatches(input.batches ?? []);
+  if (batches !== undefined) parts.push(batches);
   const usage = renderUsage(input.usage ?? []);
   if (usage !== undefined) parts.push(usage);
   if (parts.length === 0) return undefined;

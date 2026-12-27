@@ -85,6 +85,15 @@ export interface HarnessUsage {
   cacheReadTokens?: number;
   cacheWriteTokens?: number;
   costUsd?: number;
+  /**
+   * Requests the model answered, as far as the harness lists them: Claude Code leaves out the ones
+   * it makes to compact its own context. Unset, like the two below, when it lists none.
+   */
+  modelCalls?: number;
+  /** Input tokens of the first of those requests, cached ones included. */
+  firstRequestTokens?: number;
+  /** Input tokens of the largest of those requests, cached ones included. */
+  largestContextTokens?: number;
 }
 
 export interface HarnessResult<T> {

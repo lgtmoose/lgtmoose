@@ -34,6 +34,7 @@ import {
   claudeSchemaFor,
   failIfUnusable,
   isAuthRetryMessage,
+  requestsOf,
   usageOf,
   withReadRetry,
   withRepair,
@@ -361,7 +362,7 @@ async function collect(
       signal: null,
       ...(stopped === undefined ? {} : { stopped }),
     },
-    ...(result === undefined ? {} : { result }),
+    ...(result === undefined ? {} : { result: { ...result, requests: requestsOf(lines) } }),
     ...(error === undefined ? {} : { error }),
   };
 }

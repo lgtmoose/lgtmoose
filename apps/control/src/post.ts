@@ -68,6 +68,7 @@ import {
   openFindingsText,
   syncStatusLabel,
   type ProviderUsage,
+  type RoleBatches,
 } from "@lgtmoose/summary";
 import { z } from "zod";
 import {
@@ -1508,6 +1509,25 @@ function summaryUsage(deps: ControlDeps, attempted: readonly AttemptedBatch[]): 
 }
 
 /**
+ * The run's batches by role, for the summary (NIC-2612), in the order the run lists them. An
+ * attempt is abandoned when it ran (`busy` never did) and its answer wasn't used. A batch none of
+ * whose attempts ran is left out, as `summaryUsage` leaves them out. It names no
+ * provider, so it says nothing about the author's own credentials.
+ */
+function batchesByRole(attempted: readonly AttemptedBatch[]): RoleBatches[] {
+  const roles = new Map<string, RoleBatches>();
+  for (const { role, attempts } of attempted) {
+    const ran = attempts.filter(({ reason }) => reason !== "busy");
+    if (ran.length === 0) continue;
+    const entry = roles.get(role) ?? { role, batches: 0, abandoned: 0 };
+    entry.batches += 1;
+    entry.abandoned += ran.filter(({ outcome }) => outcome !== "reviewed").length;
+    roles.set(role, entry);
+  }
+  return [...roles.values()];
+}
+
+/**
  * Each of the run's batches' recorded attempts (NIC-1230), from the records only the broker and
  * the outcome check write, with the usage its output reported. A batch with no attempts is left
  * out. Undefined, and logged, when a read fails: which batches their author paid for isn't known.
@@ -2568,6 +2588,7 @@ async function postRun(
   const readAttempted = await attemptedBatches(deps, runId, manifest);
   const attempted = readAttempted ?? [];
   const usage = summaryUsage(deps, attempted);
+  const batches = batchesByRole(attempted);
   const work = await deps.workDir();
   let report: ReviewReport;
   let latest: Awaited<ReturnType<typeof github.reader.pull>>;
@@ -2933,6 +2954,7 @@ async function postRun(
         ...(handle === undefined ? {} : { commandHandle: handle }),
         ...(deps.multiTenant === true ? { ackOrg: target.owner } : {}),
         ...(usage.length === 0 ? {} : { usage }),
+        ...(batches.length === 0 ? {} : { batches }),
         earlier: open.map(withoutId),
         outdated: outdatedEntries.filter((entry) => !closing.has(entry.id)).map(withoutId),
         closed,

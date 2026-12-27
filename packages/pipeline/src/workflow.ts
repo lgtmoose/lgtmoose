@@ -390,6 +390,11 @@ const usageSchema = z
     cacheReadTokens: z.number().nonnegative().optional(),
     cacheWriteTokens: z.number().nonnegative().optional(),
     costUsd: z.number().nonnegative().optional(),
+    // The figures about requests (NIC-2612), for the record only: never priced or decided on.
+    // Absent when the harness doesn't report them, and in records from before them.
+    modelCalls: z.number().int().nonnegative().optional(),
+    firstRequestTokens: z.number().nonnegative().optional(),
+    largestContextTokens: z.number().nonnegative().optional(),
   })
   .strict();
 

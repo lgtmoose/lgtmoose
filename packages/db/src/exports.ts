@@ -323,6 +323,10 @@ export interface TenantDataExportPayload {
     /** From `details` (NIC-2143). Null when the harness reported no count, like the others. */
     cacheReadTokens: number | null;
     cacheWriteTokens: number | null;
+    /** The attempt's model calls, and its first and largest request's input tokens (NIC-2612). */
+    modelCalls: number | null;
+    firstRequestTokens: number | null;
+    largestContextTokens: number | null;
     outputTokens: number | null;
     costUsd: string | null;
     limitHit: boolean;
@@ -490,6 +494,11 @@ export async function buildTenantDataExport<
           inputTokens: providerUsage.inputTokens,
           cacheReadTokens: sql<number | null>`${providerUsage.details}->'cacheReadTokens'`,
           cacheWriteTokens: sql<number | null>`${providerUsage.details}->'cacheWriteTokens'`,
+          modelCalls: sql<number | null>`${providerUsage.details}->'modelCalls'`,
+          firstRequestTokens: sql<number | null>`${providerUsage.details}->'firstRequestTokens'`,
+          largestContextTokens: sql<
+            number | null
+          >`${providerUsage.details}->'largestContextTokens'`,
           outputTokens: providerUsage.outputTokens,
           costUsd: providerUsage.costUsd,
           limitHit: providerUsage.limitHit,

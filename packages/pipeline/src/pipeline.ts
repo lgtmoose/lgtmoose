@@ -125,6 +125,7 @@ import {
   type HumanApprovalMatch,
   type MoneyReason,
   type ProviderUsage,
+  type RoleBatches,
   type SummaryCoverage,
   type SummaryInput,
   type TicketCoverage,
@@ -499,6 +500,8 @@ export interface FinishOptions {
    * for the summary's usage line. Left out, or empty: no usage line.
    */
   usage?: readonly ProviderUsage[];
+  /** The run's batches by role (NIC-2612), for the summary's run details. */
+  batches?: readonly RoleBatches[];
   /**
    * The fingerprints of the PR's findings retired from shadow mode since its last full review
    * (NIC-1141). The summary counts those this run doesn't raise again (raised again, they're
@@ -3261,6 +3264,7 @@ export async function finishReview(
       ? { humanApproval }
       : {}),
     ...(options.usage === undefined ? {} : { usage: options.usage }),
+    ...(options.batches === undefined ? {} : { batches: options.batches }),
     ...(shadowRetired > 0 ? { shadowRetired } : {}),
     ...(options.threadsUnread !== undefined && others.length > 0
       ? { threadsUnread: options.threadsUnread }

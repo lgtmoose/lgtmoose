@@ -42,6 +42,9 @@ export interface ProviderUsageAttempt {
     cacheReadTokens?: number;
     cacheWriteTokens?: number;
     costUsd?: number;
+    modelCalls?: number;
+    firstRequestTokens?: number;
+    largestContextTokens?: number;
   };
   /** Normalized review units consumed by this attempt (`NIC-1555`). Defaults to `0`. */
   reviewUnits?: number | undefined;
@@ -85,10 +88,7 @@ export function providerUsageRows(
         outcome: attempt.outcome,
         tier: attempt.tier,
         ...(attempt.model === undefined ? {} : { model: attempt.model }),
-        ...(usage?.cacheReadTokens === undefined ? {} : { cacheReadTokens: usage.cacheReadTokens }),
-        ...(usage?.cacheWriteTokens === undefined
-          ? {}
-          : { cacheWriteTokens: usage.cacheWriteTokens }),
+        ...usageDetails(usage),
         ...(attempt.cooledUntil === undefined
           ? {}
           : { cooledUntil: attempt.cooledUntil.toISOString() }),
@@ -173,6 +173,30 @@ export interface BatchOutputUsage {
   cacheReadTokens?: number | undefined;
   cacheWriteTokens?: number | undefined;
   costUsd?: number | undefined;
+  modelCalls?: number | undefined;
+  firstRequestTokens?: number | undefined;
+  largestContextTokens?: number | undefined;
+}
+
+/**
+ * The parts of an attempt's usage kept in `details`, each only when the harness reported it:
+ * cache counts, and the figures about its requests (NIC-2612).
+ */
+function usageDetails(usage: BatchOutputUsage | undefined): Record<string, number> {
+  const {
+    cacheReadTokens,
+    cacheWriteTokens,
+    modelCalls,
+    firstRequestTokens,
+    largestContextTokens,
+  } = usage ?? {};
+  return {
+    ...(cacheReadTokens === undefined ? {} : { cacheReadTokens }),
+    ...(cacheWriteTokens === undefined ? {} : { cacheWriteTokens }),
+    ...(modelCalls === undefined ? {} : { modelCalls }),
+    ...(firstRequestTokens === undefined ? {} : { firstRequestTokens }),
+    ...(largestContextTokens === undefined ? {} : { largestContextTokens }),
+  };
 }
 
 /**
@@ -233,12 +257,7 @@ export function batchUsageRows(
           reason: attempt.reason.slice(0, ERROR_LIMIT),
           at: attempt.at,
           ...(providerByo ? { isByo: true, billingSource: "byo" } : {}),
-          ...(usage?.cacheReadTokens === undefined
-            ? {}
-            : { cacheReadTokens: usage.cacheReadTokens }),
-          ...(usage?.cacheWriteTokens === undefined
-            ? {}
-            : { cacheWriteTokens: usage.cacheWriteTokens }),
+          ...usageDetails(usage),
           ...(person?.versionId === undefined ? {} : { secretVersionId: person.versionId }),
           ...(person !== undefined && limit && attempt.outcome === "fell_back"
             ? { personFallback: attempt.reason }

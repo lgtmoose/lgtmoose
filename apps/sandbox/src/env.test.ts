@@ -99,6 +99,20 @@ describe("readSandboxEnv", () => {
     });
   });
 
+  it("reads LGTMOOSE_REQUEST_FIGURES=1 only when the control side sets it (NIC-2612)", () => {
+    const base = {
+      LGTMOOSE_PROVIDER: "claude",
+      HTTPS_PROXY: "http://proxy:3128",
+      LGTMOOSE_HARNESS: "claude-code",
+      LGTMOOSE_AUTH: "api-key",
+      LGTMOOSE_BATCH_URLS: "https://bucket/urls.json",
+    };
+    expect(readSandboxEnv(base)).not.toHaveProperty("requestFigures");
+    expect(readSandboxEnv({ ...base, LGTMOOSE_REQUEST_FIGURES: "1" })).toMatchObject({
+      requestFigures: true,
+    });
+  });
+
   it("reads LGTMOOSE_BYO_HANDOFF=1 only when enabled", () => {
     const base = {
       LGTMOOSE_PROVIDER: "claude",
