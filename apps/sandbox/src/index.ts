@@ -123,6 +123,7 @@ async function main(): Promise<void> {
       ...(env.fastThinkingTokens === undefined
         ? {}
         : { fastThinkingTokens: env.fastThinkingTokens }),
+      ...(env.requestFigures === undefined ? {} : { requestFigures: env.requestFigures }),
       log,
     },
     env.batchUrls,

@@ -3,7 +3,8 @@ import { EFFORT_ENV, EFFORT_LEVELS, type EffortLevel, type ModelTier } from "@lg
 
 /**
  * What the sandbox task reads from its environment. The Workflow stack sets the provider and the
- * proxy on the task definition; the review state machine adds `LGTMOOSE_BATCH_URLS` per task.
+ * proxy on the task definition; the review state machine adds `LGTMOOSE_BATCH_URLS` and
+ * `LGTMOOSE_REQUEST_FIGURES` per task.
  * The task role has no S3 access: that one presigned URL leads to the batch's others.
  */
 export interface SandboxEnv {
@@ -54,6 +55,12 @@ export interface SandboxEnv {
    * falling back to shared Cloud pool credentials when `urls.handoff` is absent.
    */
   byoHandoff?: true;
+  /**
+   * `LGTMOOSE_REQUEST_FIGURES`: `1` from a state machine or compose runner whose readers know the
+   * figures about requests in a batch output (NIC-2612). It comes with each batch, never from the
+   * task definition: this image can run before the control side is updated.
+   */
+  requestFigures?: true;
 }
 
 /** `LGTMOOSE_MODEL_PROFILES`, or undefined when unset. Anything else it holds throws. */
@@ -91,6 +98,7 @@ const VARIABLES = {
     | "credentialSource"
     | "profiles"
     | "byoHandoff"
+    | "requestFigures"
   >,
   string
 >;
@@ -137,5 +145,6 @@ export function readSandboxEnv(
       : {}),
     ...(profiles === undefined ? {} : { profiles }),
     ...(env.LGTMOOSE_BYO_HANDOFF?.trim() === "1" ? { byoHandoff: true as const } : {}),
+    ...(env.LGTMOOSE_REQUEST_FIGURES?.trim() === "1" ? { requestFigures: true as const } : {}),
   };
 }

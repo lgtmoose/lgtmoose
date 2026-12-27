@@ -212,6 +212,13 @@ const SANDBOX_TASK_TIMEOUT = BATCH_TIMEOUT.plus(Duration.millis(HARNESS_SETUP_TI
 );
 /** How often a failed sandbox task is started, the first time included (`SANDBOX_TRIES`). */
 const SANDBOX_ATTEMPTS = SANDBOX_TRIES;
+/**
+ * Asks a sandbox for the figures about requests in its output (NIC-2612), which older control code
+ * refuses. It's an override and never on the task definition: a sandbox starts from its family's
+ * latest revision, which a deploy can replace before the code that reads the output. The state
+ * machine is replaced after that code, and an execution keeps the definition it started with.
+ */
+const REQUEST_FIGURES = { name: "LGTMOOSE_REQUEST_FIGURES", value: "1" };
 
 /** How long a batch's presigned URLs last: one attempt, with room to start the task. */
 const URL_TTL = SANDBOX_TASK_TIMEOUT.plus(Duration.minutes(15));
@@ -988,6 +995,7 @@ export class ReviewWorkflow extends Construct {
           containerDefinition: provider.sandbox.container,
           environment: [
             { name: "LGTMOOSE_BATCH_URLS", value: JsonPath.stringAt("$.presigned.urls") },
+            REQUEST_FIGURES,
             ...(provider.model === undefined
               ? []
               : [{ name: "LGTMOOSE_MODEL", value: provider.model }]),
@@ -1364,6 +1372,7 @@ export class ReviewWorkflow extends Construct {
           // The task's own role decrypts that with KMS.
           environment: [
             { name: "LGTMOOSE_BATCH_URLS", value: JsonPath.stringAt("$.presigned.urls") },
+            REQUEST_FIGURES,
             // The verifier's personal chain runs the provider's deep-tier model (NIC-1239).
             ...(provider.model === undefined
               ? []

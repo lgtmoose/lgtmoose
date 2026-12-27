@@ -2078,6 +2078,22 @@ describe("spend caps (NIC-1079)", () => {
       expect(body).toContain("\n_Batches: review 1 (1 abandoned attempt)_\n");
     });
 
+    it("names no batch when none of its attempts ran", async () => {
+      const h = harness();
+      await prepare(h.deps, JOB, EXECUTION, SETTINGS);
+      await attempt(h, {
+        position: 0,
+        credential: { kind: "person", userId: 583231, providerId: "claude" },
+        outcome: "fell_back",
+        reason: "busy",
+      });
+      h.objects.set(runKeys(RUN_ID).batchOutput(0), JSON.stringify(output({})));
+      await post(h.deps, RUN_ID);
+      const body = String(shadowRecords(h.objects, "summary-comment").at(-1)?.body);
+      expect(body).toContain("LGTMoose");
+      expect(body).not.toContain("_Batches:");
+    });
+
     it("leaves the line out for a run with no recorded attempts", async () => {
       const h = harness();
       await prepare(h.deps, JOB, EXECUTION, SETTINGS);

@@ -84,6 +84,11 @@ describe("requestsOf (NIC-2612)", () => {
     expect(requestsOf([...lines, synthetic])).toEqual(expected);
   });
 
+  it("takes the larger size when an answer's blocks disagree", () => {
+    const blocks = [answer("m1", { input_tokens: 9 }), answer("m1", { input_tokens: 4 })];
+    expect(requestsOf(blocks)).toMatchObject({ modelCalls: 1, largestContextTokens: 9 });
+  });
+
   it("says nothing it wasn't told", () => {
     expect(requestsOf(['{"type":"assistant","message":{"content":[]}}', synthetic])).toEqual({});
     expect(requestsOf([...lines, answer("m3", { input_tokens: 0 })])).toEqual({ modelCalls: 3 });
@@ -131,6 +136,10 @@ describe("requests over two attempts (NIC-2612)", () => {
       firstRequestTokens: 100,
     });
     expect(addUsage({ inputTokens: 2 }, second)).toEqual({ inputTokens: 4 });
+  });
+
+  it("takes the later turn's when the earlier one reported no usage", () => {
+    expect(addUsage({}, second)).toEqual(second);
   });
 
   it("keeps the earlier turn's when the later one failed with no usage", () => {

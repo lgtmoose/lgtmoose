@@ -572,6 +572,7 @@ describe("review state machine", () => {
     });
     expect(overrides(batchStates().Review)).toEqual({
       LGTMOOSE_BATCH_URLS: "$:$.presigned.urls",
+      LGTMOOSE_REQUEST_FIGURES: "1",
     });
   });
 

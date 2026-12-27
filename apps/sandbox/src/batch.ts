@@ -96,6 +96,12 @@ export interface SandboxDeps {
   thinkingTokens?: number;
   /** Thinking-token cap for the fast tier (`LGTMOOSE_FAST_THINKING_TOKENS`). Unset: the model's own. */
   fastThinkingTokens?: number;
+  /**
+   * Whether the control side reads the figures about requests in an output's usage
+   * (`LGTMOOSE_REQUEST_FIGURES`, NIC-2612). Undefined: they're left out, since older control code
+   * refuses an output that has them.
+   */
+  requestFigures?: true;
   log(message: string, fields?: Record<string, unknown>): void;
 }
 
@@ -172,6 +178,18 @@ async function put(
     ...(signal === undefined ? {} : { signal }),
   });
   if (!response.ok) throw new Error(`PUT ${where(url)} failed with HTTP ${response.status}.`);
+}
+
+/** Writes the batch's output, with the figures about requests only when asked for them. */
+async function putOutput(deps: SandboxDeps, url: string, output: BatchOutput): Promise<void> {
+  let { usage } = output;
+  if (usage !== undefined && deps.requestFigures !== true) {
+    usage = { ...usage };
+    delete usage.modelCalls;
+    delete usage.firstRequestTokens;
+    delete usage.largestContextTokens;
+  }
+  await put(deps, url, JSON.stringify({ ...output, usage }));
 }
 
 async function fetchAndDeleteHandoff(
@@ -316,7 +334,7 @@ export async function runSandboxBatch(deps: SandboxDeps, batchUrls: string): Pro
       transcriptKeys: judged.transcriptKeys.slice(0, 3),
       ...(judged.usage === undefined ? {} : { usage: judged.usage }),
     });
-    await put(deps, urls.output, JSON.stringify(output));
+    await putOutput(deps, urls.output, output);
     deps.log("reply judged", {
       index: input.index,
       kind: output.judgement?.kind,
@@ -344,7 +362,7 @@ export async function runSandboxBatch(deps: SandboxDeps, batchUrls: string): Pro
       transcriptKeys: verified.transcriptKeys.slice(0, 3),
       ...(verified.usage === undefined ? {} : { usage: verified.usage }),
     });
-    await put(deps, urls.output, JSON.stringify(output));
+    await putOutput(deps, urls.output, output);
     deps.log("findings verified", {
       index: input.index,
       verdicts: output.verdicts?.length,
@@ -373,7 +391,7 @@ export async function runSandboxBatch(deps: SandboxDeps, batchUrls: string): Pro
       transcriptKeys: rechecked.transcriptKeys.slice(0, 3),
       ...(rechecked.usage === undefined ? {} : { usage: rechecked.usage }),
     });
-    await put(deps, urls.output, JSON.stringify(output));
+    await putOutput(deps, urls.output, output);
     deps.log("findings rechecked", {
       index: input.index,
       verdicts: output.verdicts?.length,
@@ -402,7 +420,7 @@ export async function runSandboxBatch(deps: SandboxDeps, batchUrls: string): Pro
       transcriptKeys: explained.transcriptKeys.slice(0, 3),
       ...(explained.usage === undefined ? {} : { usage: explained.usage }),
     });
-    await put(deps, urls.output, JSON.stringify(output));
+    await putOutput(deps, urls.output, output);
     deps.log("finding explained", {
       index: input.index,
       answered: output.explanation !== undefined,
@@ -431,7 +449,7 @@ export async function runSandboxBatch(deps: SandboxDeps, batchUrls: string): Pro
       transcriptKeys: distilled.transcriptKeys.slice(0, 3),
       ...(distilled.usage === undefined ? {} : { usage: distilled.usage }),
     });
-    await put(deps, urls.output, JSON.stringify(output));
+    await putOutput(deps, urls.output, output);
     deps.log("comments distilled", {
       index: input.index,
       candidates: output.candidates?.length,
@@ -466,7 +484,7 @@ export async function runSandboxBatch(deps: SandboxDeps, batchUrls: string): Pro
       transcriptKeys: planned.transcriptKeys.slice(0, 3),
       ...(planned.usage === undefined ? {} : { usage: planned.usage }),
     });
-    await put(deps, urls.output, JSON.stringify(output));
+    await putOutput(deps, urls.output, output);
     deps.log("verification plan made", {
       index: input.index,
       scenarios: output.plan?.scenarios.length,
@@ -511,7 +529,7 @@ export async function runSandboxBatch(deps: SandboxDeps, batchUrls: string): Pro
       transcriptKeys: walked.transcriptKeys.slice(0, 3),
       ...(walked.usage === undefined ? {} : { usage: walked.usage }),
     });
-    await put(deps, urls.output, JSON.stringify(output));
+    await putOutput(deps, urls.output, output);
     deps.log("walkthrough written", {
       index: input.index,
       groups: output.walkthrough?.groups.length,
@@ -539,7 +557,7 @@ export async function runSandboxBatch(deps: SandboxDeps, batchUrls: string): Pro
       transcriptKeys: checked.transcriptKeys.slice(0, 3),
       ...(checked.usage === undefined ? {} : { usage: checked.usage }),
     });
-    await put(deps, urls.output, JSON.stringify(output));
+    await putOutput(deps, urls.output, output);
     deps.log("ticket checked", {
       index: input.index,
       requirements: output.coverage?.requirements.length,
@@ -567,7 +585,7 @@ export async function runSandboxBatch(deps: SandboxDeps, batchUrls: string): Pro
       transcriptKeys: checked.transcriptKeys.slice(0, 3),
       ...(checked.usage === undefined ? {} : { usage: checked.usage }),
     });
-    await put(deps, urls.output, JSON.stringify(output));
+    await putOutput(deps, urls.output, output);
     deps.log("checks judged", {
       index: input.index,
       results: output.checks?.results.length,
@@ -606,7 +624,7 @@ export async function runSandboxBatch(deps: SandboxDeps, batchUrls: string): Pro
     transcriptKeys: outcome.transcriptKeys.slice(0, 3),
     ...(outcome.usage === undefined ? {} : { usage: outcome.usage }),
   });
-  await put(deps, urls.output, JSON.stringify(output));
+  await putOutput(deps, urls.output, output);
   deps.log("batch done", {
     index: input.index,
     findings: output.findings?.length ?? 0,

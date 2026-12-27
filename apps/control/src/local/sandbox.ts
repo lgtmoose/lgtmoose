@@ -538,6 +538,8 @@ async function runContainer(
       ...effortEnv(provider),
       LGTMOOSE_BATCH_URLS: presigned.urls,
       LGTMOOSE_BATCH_DIR: BATCH_DIR,
+      // This runner reads them. An older one doesn't ask, though it may start this image.
+      LGTMOOSE_REQUEST_FIGURES: "1",
       HTTPS_PROXY: deps.proxyUrl,
       HOME: "/tmp",
       ...(credential === undefined ? {} : { LGTMOOSE_PROVIDER_CREDENTIAL: credential }),
