@@ -503,6 +503,13 @@ export function checkAccessProviders(
 export const PROFILES = ["lean", "standard", "cloud"] as const;
 export type Profile = (typeof PROFILES)[number];
 
+/**
+ * When a large pull request needs a full review before it's approved (NIC-2610):
+ * `review.full_before_approval`, or the deployment's `fullBeforeApproval` where it's unset.
+ */
+export const FULL_BEFORE_APPROVAL = ["always", "after_large_changes", "never"] as const;
+export type FullBeforeApproval = (typeof FULL_BEFORE_APPROVAL)[number];
+
 export const deployConfigSchema = z
   .object({
     region: z
@@ -696,6 +703,13 @@ export const deployConfigSchema = z
       .default(5)
       .describe(
         "Most `@lgtmoose explain` requests a model answers per PR per run (one fast-tier model call each, at most one per finding per commit). 0 keeps the stored-finding reply.",
+      ),
+    /** For repositories whose `.lgtmoose.yaml` doesn't set `review.full_before_approval` (NIC-2610). */
+    fullBeforeApproval: z
+      .enum(FULL_BEFORE_APPROVAL)
+      .default("always")
+      .describe(
+        "When a large PR needs a full review before it's approved, for repositories that don't set review.full_before_approval: always, after_large_changes or never. Remove it from this file before going back to a version without it.",
       ),
     /**
      * Other handles that `@`-commands may use besides the App's own (NIC-1119). An App made with

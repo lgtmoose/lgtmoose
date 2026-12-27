@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { type Finding, severityRank } from "@lgtmoose/core";
+import { type Finding, PROTECTED_CATEGORIES, severityRank } from "@lgtmoose/core";
 import { cloneAtSha } from "@lgtmoose/git";
 import type {
   BatchOutput,
@@ -355,6 +355,26 @@ export function memoryRuns(): RunStore & {
     async filesOf(id) {
       return runs.get(id)?.files ?? [];
     },
+    async postedSince(_pr, id, limit) {
+      const posted = [...runs.values()].filter(
+        (run) => run.status === "succeeded" && run.shadow === false,
+      );
+      const at = posted.findIndex((run) => run.runId === id);
+      const full = posted[at];
+      if (full === undefined) return undefined;
+      const later = posted
+        .slice(at + 1)
+        .filter((run) => run.reviewsCode !== false)
+        .reverse()
+        .slice(0, limit)
+        .map((run) => ({
+          runId: run.runId,
+          headSha: run.headSha,
+          complete: run.result?.complete === true,
+          files: run.files,
+        }));
+      return { full: full.files, later };
+    },
     async decisionStale(_pr, headSha, shadow) {
       const decided = [...runs.values()].filter(
         (run) =>
@@ -561,6 +581,11 @@ export function memoryFindings(
   finishedAt: (runId: string) => number = () => 0,
 ): FindingStore & { rows: StoredFinding[] } {
   const rows: StoredFinding[] = [];
+  // `drizzleFindingStore`'s own rules are tested with the database.
+  const closedSince = (row: StoredFinding, runId: string) =>
+    row.severity !== "nit" &&
+    ["fixed", "outdated", "shadow"].includes(row.status) &&
+    (row.closedAt ?? row.retiredAt ?? 0) > finishedAt(runId);
   return {
     rows,
     async trackedFindings() {
@@ -636,13 +661,17 @@ export function memoryFindings(
         .map((row) => row.fingerprint);
     },
     async closedSinceFullReview(_pr, runId) {
-      // `drizzleFindingStore`'s own rules are tested with the database.
-      return rows.some(
-        (row) =>
-          row.severity !== "nit" &&
-          ["fixed", "outdated", "shadow"].includes(row.status) &&
-          (row.closedAt ?? row.retiredAt ?? 0) > finishedAt(runId),
-      );
+      return rows.some((row) => closedSince(row, runId));
+    },
+    async findingsToReread(_pr, runId) {
+      return rows.flatMap((row) => {
+        const { id, path } = row;
+        const guarded = PROTECTED_CATEGORIES.includes(row.ruleCategory);
+        return [
+          ...(closedSince(row, runId) ? [{ id, path, why: "closed" as const }] : []),
+          ...(guarded ? [{ id, path, why: "protected" as const }] : []),
+        ];
+      });
     },
     async markOutdated(ids) {
       for (const row of rows)

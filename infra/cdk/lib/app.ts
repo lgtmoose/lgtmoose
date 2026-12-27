@@ -265,6 +265,7 @@ export function buildApp(
     feedback: config.feedback,
     maxReplyJudgements: config.maxReplyJudgements,
     maxExplanations: config.maxExplanations,
+    fullBeforeApproval: config.fullBeforeApproval,
     commandAliases: config.commandAliases,
     commandHint: config.commandHint,
     // Verify runs (NIC-1319): only when the deployment turned them on.

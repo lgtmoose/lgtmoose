@@ -215,6 +215,8 @@ export interface WorkflowStackProps extends StackProps {
   maxReplyJudgements?: number;
   /** The most `explain`s the explainer answers per PR per run (`maxExplanations`). Left out: 5. */
   maxExplanations?: number;
+  /** When a large PR needs a full review before approval (`fullBeforeApproval`). Left out: always. */
+  fullBeforeApproval?: string;
   /** Other handles `@`-commands may use besides the App's own (`commandAliases`). Left out: none. */
   commandAliases?: readonly string[];
   /** Whether a wrong-handle comment gets the one-time hint (`commandHint`). Left out: on. */
@@ -522,6 +524,7 @@ export class WorkflowStack extends Stack {
         LGTMOOSE_SHADOW: String(props.shadow),
         LGTMOOSE_MAX_REPLY_JUDGEMENTS: String(props.maxReplyJudgements ?? 10),
         LGTMOOSE_MAX_EXPLANATIONS: String(props.maxExplanations ?? 5),
+        LGTMOOSE_FULL_BEFORE_APPROVAL: props.fullBeforeApproval ?? "always",
         // A check run that says how to ask for a review names the handle (NIC-1119).
         LGTMOOSE_COMMAND_ALIASES: (props.commandAliases ?? []).join(","),
         // Prepare's output carries it (with its override) to the batches' wait (NIC-1470).
@@ -1441,6 +1444,7 @@ export class WorkflowStack extends Stack {
         ...(multiTenant ? { MULTI_TENANT: "true" } : {}),
         LGTMOOSE_SHADOW: String(props.shadow),
         RECONCILE_LOOKBACK_HOURS: String(props.reconcileLookbackHours),
+        LGTMOOSE_FULL_BEFORE_APPROVAL: props.fullBeforeApproval ?? "always",
         // The schedule's interval, which an overridden lookback must cover (NIC-1408).
         RECONCILE_INTERVAL_MINUTES: String(props.reconcileIntervalMinutes),
         // Spend caps' prices, to settle runs post never reached (NIC-1079).

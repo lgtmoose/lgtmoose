@@ -1651,6 +1651,12 @@ describe("reconcile: full reviews the approval gate waits for", () => {
     expect(await reconcile(off.deps)).toMatchObject({ fullReviewsQueued: 0 });
     expect(off.sent).toEqual([]);
 
+    // Or the deployment's is never (NIC-2610).
+    const never = held(new Map([[7, HEAD]]));
+    never.deps.fullBeforeApproval = "never";
+    expect(await reconcile(never.deps)).toMatchObject({ fullReviewsQueued: 0 });
+    expect(never.sent).toEqual([]);
+
     const stale = held(new Map([[7, HEAD]]), {
       pulls: [pull({ updatedAt: "2026-11-12T10:00:00Z" })],
     });

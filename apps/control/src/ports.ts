@@ -1,7 +1,7 @@
 import type { HeadLeft } from "@lgtmoose/db";
 import type { AuthorCredentialLookup } from "./author-credentials.js";
 import type { Carried } from "./job.js";
-import type { Budgets, RuntimeProvider } from "@lgtmoose/config";
+import type { Budgets, FullBeforeApproval, RuntimeProvider } from "@lgtmoose/config";
 import type {
   Finding,
   FindingBlocker,
@@ -235,6 +235,12 @@ export interface FindingStore {
    */
   closedSinceFullReview?(pullRequestId: string, runId: string): Promise<boolean>;
   /**
+   * The findings `filesToReread` looks at (NIC-2610): those `closedSinceFullReview` means, and every
+   * one in a protected category, whatever became of it. Without it, a large PR's approval waits
+   * for a full review as with `always`.
+   */
+  findingsToReread?(pullRequestId: string, runId: string): Promise<FindingToReread[]>;
+  /**
    * How many of the PR's verify findings are open and blocking (NIC-1380): raised by a verify
    * run with `verify.blocking`. Each counts as a blocking finding in the review's decision.
    * Without it, none do.
@@ -425,6 +431,22 @@ export interface ReviewAt {
   skippedUnread?: true;
 }
 
+/** An earlier finding whose file may need another look (`FindingStore.findingsToReread`). */
+export interface FindingToReread {
+  id: string;
+  /** Its path where it was raised. Undefined when it has none. */
+  path: string | undefined;
+  why: "closed" | "protected";
+}
+
+/** The PR's posted reviews since a full review (`RunStore.postedSince`). */
+export interface PostedSince {
+  /** What the full review recorded as read. */
+  full: FileRecord[];
+  /** Newest first, with what each recorded as covered at its head. */
+  later: { runId: string; headSha: string; complete: boolean; files: FileRecord[] }[];
+}
+
 /** `review_runs` and `pull_requests` in the database. */
 export interface RunStore {
   /** Records the PR and a running review run for it, with the workflow's execution ARN. */
@@ -514,6 +536,16 @@ export interface RunStore {
   lastFullReview?(
     pullRequestId: string,
   ): Promise<{ runId: string; restOf?: string; kept?: FullReviewFacts } | undefined>;
+  /**
+   * The full review `runId` and the newest `limit` posted runs of its PR since that reviewed code
+   * (NIC-2610). Never a shadow run, whose review nobody saw: undefined when `runId` was one, or is
+   * gone. Optional: without it, a large PR's approval waits for a full review as with `always`.
+   */
+  postedSince?(
+    pullRequestId: string,
+    runId: string,
+    limit: number,
+  ): Promise<PostedSince | undefined>;
   /** Records what the run reviews: how many files, and whether only since `fromSha`. */
   setPlan(
     runId: string,
@@ -938,6 +970,11 @@ export interface ControlDeps {
   shadow?: boolean;
   /** The wait before a dismissal that failed for now is tried again (NIC-2203); 2 s by default. */
   dismissalRetryMs?: number;
+  /**
+   * `fullBeforeApproval` (NIC-2610): when a large PR needs a full review before approval, for
+   * repositories that don't say. Left out: always.
+   */
+  fullBeforeApproval?: FullBeforeApproval;
   /** Org-level default rule pack IDs persisted during onboarding (`NIC-1557`). */
   defaultRulepacks?: readonly string[];
   /** Tenant UUID scoping this control run (`DEFAULT_TENANT_ID` when self-hosted). */

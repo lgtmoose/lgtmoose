@@ -227,9 +227,10 @@ export interface SummaryInput {
   /**
    * A large PR that something else keeps from approval (NIC-2607): the header says to settle that
    * first, and that the full review comes last. `queued`: whether LGTMoose then queues one by
-   * itself, for this commit or only for a new one. Left out of it: not said.
+   * itself, for this commit or only for a new one. Left out of it: not said. `mayCount`: the last
+   * full review can still count when little changed since (NIC-2610).
    */
-  fullReviewLast?: { queued?: "this_commit" | "new_commit" };
+  fullReviewLast?: { queued?: "this_commit" | "new_commit"; mayCount?: true };
   /**
    * The run left files unread that another review may read (NIC-2560): the header names the
    * `review` command. `author`: some waited on the PR author's own credentials, so it helps only
@@ -396,16 +397,21 @@ function fullReviewStartText(slug: string | undefined, tried: boolean, byHand: b
 
 /** What a large PR's summary says while something else holds approval (`fullReviewLast`). */
 function fullReviewLastText(
-  { queued }: NonNullable<SummaryInput["fullReviewLast"]>,
+  { queued, mayCount }: NonNullable<SummaryInput["fullReviewLast"]>,
   slug: string | undefined,
 ): string {
   const command =
     slug !== undefined && SLUG.test(slug) ? `\`@${slug} review\`` : "the `review` command";
   // Not that a push does: with `trigger: command`, `on_push: manual` or a pause, it starts none.
-  const text = `${FULL_REVIEW_LAST} First settle what holds approval above. After a push, ${command} reads only the changes.`;
+  const again =
+    mayCount === true
+      ? " When little has changed since the last full review, that one can still count, and no other is needed."
+      : "";
+  const text = `${FULL_REVIEW_LAST} First settle what holds approval above. After a push, ${command} reads only the changes.${again}`;
   if (queued === undefined) return text;
   const where = queued === "new_commit" ? " on a new commit" : "";
-  return `${text} Once nothing else holds approval${where}, LGTMoose queues the full review itself, once per commit.`;
+  const needed = mayCount === true ? " one that's still needed" : " the full review";
+  return `${text} Once nothing else holds approval${where}, LGTMoose queues${needed} itself, once per commit.`;
 }
 
 /**

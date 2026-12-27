@@ -139,6 +139,7 @@ const LABELS: Readonly<Record<string, string>> = {
   shadow: "Shadow mode",
   maxReplyJudgements: "Replies judged per run",
   maxExplanations: "Explanations per PR per run",
+  fullBeforeApproval: "Full review before a large PR's approval",
   commandHint: "Hint at the working handle",
   reviewDebounceSeconds: "Wait for the next push",
   reconcileLookbackHours: "Reconciler lookback",
@@ -231,6 +232,7 @@ const PIPELINE = new Set([
   "reviewDebounceSeconds",
   "batchStaggerSeconds",
   "reconcileLookbackHours",
+  "fullBeforeApproval",
 ]);
 
 /** The id of the section a setting goes in. */

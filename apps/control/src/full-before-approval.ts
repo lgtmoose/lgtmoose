@@ -12,6 +12,7 @@ import {
 } from "@lgtmoose/pipeline";
 import { fullReviewOfDiff } from "./base-change.js";
 import type { WorkflowJob } from "./job.js";
+import { largeLinesOf } from "./large-pr.js";
 import type { ControlDeps, FullReviewFacts, RunRecord } from "./ports.js";
 import { readManifest, type RunManifest } from "./prepare.js";
 
@@ -31,7 +32,7 @@ export function isLargePr(changedLines: number | undefined, largeLines: number):
 export interface FullReviewInput {
   /** The lines the PR changes (`PullRequest.changedLines`); undefined when GitHub didn't say. */
   changedLines: number | undefined;
-  /** `review.full_before_approval_lines`. */
+  /** `largeLinesOf`. */
   largeLines: number;
   /**
    * This run read the whole PR at its head: a first or full review, not a claims-only run, or the
@@ -105,10 +106,12 @@ const RULE_FILES = /(?:^|\/)(?:REVIEW|AGENTS|CLAUDE)\.md$|^rules\/[^/]+\.md$/;
 
 /**
  * A SHA-256 of a repository's config, as JSON keeps it: without keys that are undefined, and
- * whatever order its keys are in. A key a later version adds changes it.
+ * whatever order its keys are in. A key a later version adds changes it, but not
+ * `review.full_before_approval` (NIC-2610): it changes no review, only which ones count.
  */
 export function configSha256(config: RepoConfig): string {
-  const json = JSON.stringify(config, (_key, value: unknown) =>
+  const review = { ...config.review, full_before_approval: undefined };
+  const json = JSON.stringify({ ...config, review }, (_key, value: unknown) =>
     typeof value === "object" && value !== null && !Array.isArray(value)
       ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1)))
       : value,
@@ -183,13 +186,14 @@ export function factsOf({ pr, mergeBase, config }: PreparedReview): FullReviewFa
  * (`FindingStore.closedSinceFullReview`).
  */
 export async function earlierFullReview(
-  deps: Pick<ControlDeps, "runs" | "store" | "log">,
+  deps: Pick<ControlDeps, "runs" | "store" | "log" | "fullBeforeApproval">,
   repo: Repo,
   run: Pick<RunRecord, "runId" | "pullRequestId">,
   planned: PreparedReview,
 ): Promise<RunManifest["fullReviewOf"]> {
   const { pr, config, mergeBase } = planned;
-  if (!isLargePr(pr.changedLines, config.review.full_before_approval_lines)) return undefined;
+  const largeLines = largeLinesOf(config.review, deps.fullBeforeApproval);
+  if (!isLargePr(pr.changedLines, largeLines)) return undefined;
   const differs = (reason: string) => {
     deps.log("the last full review doesn't count at this head", { runId: run.runId, reason });
     return undefined;

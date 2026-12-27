@@ -218,6 +218,7 @@ async function main(): Promise<void> {
         // Prepare and post report back to Step Functions only on AWS.
         tokens: { succeed: async () => undefined, fail: async () => undefined },
         shadow: values.shadow,
+        fullBeforeApproval: values.fullBeforeApproval,
         embedder,
         ...(tickets === undefined ? {} : { tickets }),
         maxPendingLearnings: values.learnings.maxPendingPerAuthor,
@@ -425,6 +426,7 @@ async function main(): Promise<void> {
     autoReviewBots: config.autoReviewBots,
     shadow: values.shadow,
     lookbackMs: values.reconcileLookbackHours * 3_600_000,
+    fullBeforeApproval: values.fullBeforeApproval,
     log,
     // The access gate: PRs turned away for credentials, queued again once they're stored.
     ...(credentialsAgain === undefined ? {} : { credentials: credentialsAgain }),

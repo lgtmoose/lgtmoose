@@ -534,6 +534,16 @@
       "minimum": 0,
       "maximum": 20
     },
+    "fullBeforeApproval": {
+      "default": "always",
+      "description": "When a large PR needs a full review before it's approved, for repositories that don't set review.full_before_approval: always, after_large_changes or never. Remove it from this file before going back to a version without it.",
+      "type": "string",
+      "enum": [
+        "always",
+        "after_large_changes",
+        "never"
+      ]
+    },
     "commandAliases": {
       "default": [],
       "description": "Other handles @-commands may use besides the App's own, such as lgtmoose when the App is lgtmoose-<org>. Up to 5 GitHub logins.",

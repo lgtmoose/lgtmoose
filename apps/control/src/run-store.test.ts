@@ -1664,7 +1664,14 @@ describe("drizzleFindingStore", () => {
       // An event that isn't the one its status is from.
       ["outdated", "dispute_answered", 30, other, "blocking", false],
     ];
-    const since = (of = pr) => findingStore.closedSinceFullReview?.(of, full.runId);
+    const since = async (of = pr) => {
+      const counts = await findingStore.closedSinceFullReview?.(of, full.runId);
+      // The same ones, by name (NIC-2610).
+      expect(await findingStore.findingsToReread?.(of, full.runId)).toEqual(
+        counts === true ? [{ id, path: "src/a.ts", why: "closed" }] : [],
+      );
+      return counts;
+    };
     for (const [status, type, minute, eventSha, severity, counts] of cases) {
       await db.update(findings).set({ status, severity }).where(eq(findings.id, id));
       await db.delete(findingEvents).where(eq(findingEvents.findingId, id));
@@ -1680,6 +1687,93 @@ describe("drizzleFindingStore", () => {
     expect(await since((await start("arn:exec:2117", 2117)).pullRequestId)).toBe(false);
     await db.update(findings).set({ source: "verify" }).where(eq(findings.id, id));
     expect(await since()).toBe(false);
+  });
+
+  it("names the findings whose files may need another look (NIC-2610)", async () => {
+    const { runId, pullRequestId } = await start("arn:exec:2610-findings", 26101, sha("a"));
+    await findingStore.saveFindings(pullRequestId, runId, sha("a"), [
+      { finding: finding("Charge"), fingerprint: "fp:charge" },
+      { finding: finding("Loop"), fingerprint: "fp:loop" },
+    ]);
+    const charge = eq(findings.fingerprint, "fp:charge");
+    await db.update(findings).set({ ruleCategory: "money" }).where(charge);
+    const [row] = await db.select().from(findings).where(charge);
+    const id = row?.id ?? "";
+    const named = (of = pullRequestId) => findingStore.findingsToReread?.(of, runId);
+    const guarded = { id, path: "src/a.ts", why: "protected" };
+    expect(await named()).toEqual([guarded]);
+    // Whatever became of it. Closed twice, it's named once for that.
+    await db.update(findings).set({ status: "fixed" }).where(charge);
+    for (const n of [1, 2]) {
+      const createdAt = new Date(Date.now() + n * 60_000);
+      await db
+        .insert(findingEvents)
+        .values({ findingId: id, type: "fixed", actor: "self", sha: sha("c"), createdAt });
+    }
+    expect(await named()).toEqual([{ ...guarded, why: "closed" }, guarded]);
+    await db.update(findings).set({ status: "declined" }).where(charge);
+    expect(await named()).toEqual([guarded]);
+    const other = await start("arn:exec:2610-findings-2", 26102);
+    expect(await named(other.pullRequestId)).toEqual([]);
+    const tenant = drizzleFindingStore(db, undefined, randomUUID());
+    expect(await tenant.findingsToReread?.(pullRequestId, runId)).toEqual([]);
+  });
+
+  it("gives what the posted reviews since a full one read (NIC-2610)", async () => {
+    const file = (path: string) => ({
+      path,
+      blobSha: "1".repeat(40),
+      baseBlobSha: undefined,
+      depth: "full" as const,
+    });
+    const at = (minute: number) => new Date(Date.UTC(2030, 0, 1, 0, minute));
+    let minute = 0;
+    const add = async (
+      name: string,
+      set: Partial<typeof reviewRuns.$inferInsert> = {},
+      number = 2610,
+    ) => {
+      const run = await start(`arn:exec:2610-${name}`, number, sha(name.slice(0, 1)));
+      await store.recordFiles(run.runId, [file(`src/${name}.ts`)]);
+      minute += 1;
+      await db
+        .update(reviewRuns)
+        .set({ status: "succeeded", shadow: false, complete: true, createdAt: at(minute), ...set })
+        .where(eq(reviewRuns.id, run.runId));
+      return run;
+    };
+    await add("before");
+    const full = await add("full");
+    const pr = full.pullRequestId;
+    const first = await add("a1", { complete: false });
+    // Not posted, seen by nobody, without the code, and another PR's.
+    await add("b1", { status: "failed" });
+    await add("b2", { status: "superseded" });
+    await add("b3", { shadow: true });
+    await add("b4", { reviewsCode: false });
+    await add("b5", {}, 2611);
+    const last = await add("c1", { reviewsCode: null });
+    const since = {
+      runId: last.runId,
+      headSha: sha("c"),
+      complete: true,
+      files: [file("src/c1.ts")],
+    };
+    expect(await store.postedSince?.(pr, full.runId, 5)).toEqual({
+      full: [file("src/full.ts")],
+      later: [
+        since,
+        { runId: first.runId, headSha: sha("a"), complete: false, files: [file("src/a1.ts")] },
+      ],
+    });
+    expect((await store.postedSince?.(pr, full.runId, 1))?.later).toEqual([since]);
+    // A shadow run, another PR's or another tenant's is no full review here.
+    const other = drizzleRunStore(db, undefined, randomUUID());
+    expect(await other.postedSince?.(pr, full.runId, 5)).toBeUndefined();
+    const elsewhere = await start("arn:exec:2610-x", 2612);
+    expect(await store.postedSince?.(elsewhere.pullRequestId, full.runId, 5)).toBeUndefined();
+    await db.update(reviewRuns).set({ shadow: true }).where(eq(reviewRuns.id, full.runId));
+    expect(await store.postedSince?.(pr, full.runId, 5)).toBeUndefined();
   });
 
   describe("findings raised in shadow mode (NIC-1141)", () => {

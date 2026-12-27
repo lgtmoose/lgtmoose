@@ -142,6 +142,8 @@ import { runBlockers, withRecheckReasons, type RunBlocker } from "./finding-bloc
 import { GraphQlError } from "./threads.js";
 import { assignReviewUnits } from "./review-units.js";
 import { fullReviewOfDiff, sameDiff } from "./base-change.js";
+import { fullBeforeApprovalOf, largeLinesOf } from "./large-pr.js";
+import { readSinceNotice, shownWhole, stillCounts, type ReadSinceFull } from "./read-since-full.js";
 import { stillFinishes } from "./rest-of-review.js";
 import {
   approvalStands,
@@ -2579,6 +2581,8 @@ async function postRun(
   let reportOpen: ReviewReport | undefined;
   /** The review this run finishes no longer counts (`stillFinishes`): it's incomplete. */
   let earlierGone = false;
+  /** The earlier full review this run may count on, though the PR changed since (NIC-2610). */
+  let sinceFull: ReadSinceFull | undefined;
   // To make the decision again once the claims are held, should the recheck saved by then
   // differ from this attempt's plan: the findings it can close, and the report from them.
   let stillOpen: (EarlierFinding & { id: string })[] = [];
@@ -2800,7 +2804,10 @@ async function postRun(
     const handle = await commandHandle(deps, github);
     // A large PR is approved only after a full review of its head (NIC-1643). A claims-only run
     // never counts as one. A manifest from before the setting has no limit: no wait, as before.
-    const largeLines = prepared.config.review.full_before_approval_lines ?? 0;
+    const largeLines = largeLinesOf(prepared.config.review, deps.fullBeforeApproval);
+    const afterLargeChanges =
+      fullBeforeApprovalOf(prepared.config.review, deps.fullBeforeApproval) ===
+      "after_large_changes";
     // One that finishes a first or full review counts as that review once it's complete (NIC-2568).
     const fullRun =
       manifest.reviewedBefore === undefined &&
@@ -2818,7 +2825,7 @@ async function postRun(
     const tried =
       needsFull &&
       (await deps.runs.fullReviewTried?.(run.pullRequestId, prepared.pr.headSha)) === true;
-    const largePr = isLargePr(prepared.pr.changedLines, largeLines)
+    const queued = isLargePr(prepared.pr.changedLines, largeLines)
       ? await fullReviewQueued(deps, {
           repo: `${target.owner}/${target.repo}`,
           number: target.number,
@@ -2827,6 +2834,12 @@ async function postRun(
           capped: manifest.spendCap !== undefined,
         })
       : undefined;
+    const largePr =
+      queued === undefined || !afterLargeChanges ? queued : { ...queued, mayCount: true as const };
+    // Or though it changed since, as prepare found (NIC-2610), until `stillCounts` says otherwise.
+    const { readSince } = manifest;
+    const shown = new Set(shownWhole(prepared));
+    if (needsFull && afterLargeChanges && readSince?.due.length === 0) sinceFull = readSince;
     // The last full review counts while the PR's change is the same (NIC-2116, prepare compared)
     // and no finding stopped counting since: read after `records`; `finish` adds what this run closes.
     const earlierFull = needsFull ? manifest.fullReviewOf : undefined;
@@ -2840,16 +2853,33 @@ async function postRun(
       latest.draft === true ||
       readProgress(await deps.store.getText(keys.posted)).decided?.holds.includes("draft") === true;
     // `closing`: those this run closes, outdated ones among them, left out of the decision.
-    const finish = (open: typeof earlier.open, closing: ReadonlySet<string> = new Set()) => {
-      const closesNow = records.some(
+    const finish = async (open: typeof earlier.open, closing: ReadonlySet<string> = new Set()) => {
+      const closesNow = records.filter(
         ({ id, severity }) => severity !== "nit" && (closing.has(id) || outdated.includes(id)),
       );
-      const waitsForFull = needsFull && (earlierFull === undefined || closedSince || closesNow);
+      // Those this run closes are in files it was shown whole, or their files need another look.
+      const counts = closesNow.every((record) => shown.has(record.path)) ? sinceFull : undefined;
+      if (counts !== undefined) {
+        const made = await finishAs(open, closing, false, readSinceNotice(counts));
+        // Each of those was read: its batch finished and none of its findings were cut.
+        const read = new Set(made.reviewedNow);
+        if ([...shown].every((path) => read.has(path))) return made;
+      }
+      const waitsForFull =
+        needsFull && (earlierFull === undefined || closedSince || closesNow.length > 0);
       const earlierFullNotice =
         waitsForFull || earlierFull === undefined
           ? undefined
           : `The full review of ${earlierFull.headSha.slice(0, 7)} still counts: this pull request's change is the same.`;
-      return finishReview(repo, reviewed, outcomes, latest.headSha, {
+      return finishAs(open, closing, waitsForFull, earlierFullNotice);
+    };
+    const finishAs = (
+      open: typeof earlier.open,
+      closing: ReadonlySet<string>,
+      waitsForFull: boolean,
+      earlierFullNotice: string | undefined,
+    ) =>
+      finishReview(repo, reviewed, outcomes, latest.headSha, {
         ...(isDraft ? { draft: true } : {}),
         ...(waitsForFull ? { fullReviewRequired: true } : {}),
         ...(tried ? { fullReviewTried: true } : {}),
@@ -2929,7 +2959,6 @@ async function postRun(
               ),
             }),
       });
-    };
     report = await finish(earlier.open);
     // Fixes the judge saw are checked against this run's review, which read their files without
     // our comments on them: a re-raise keeps a finding open. Those that hold up are closed, and
@@ -3109,6 +3138,17 @@ async function postRun(
       );
     }
   });
+  /** Makes the decision again, with the recheck's fixes counted open (`reportOpen`) and closed. */
+  const decideAgain = async (decide: NonNullable<typeof finishWith>) => {
+    const closing = new Set(recheckPlan?.writes.fixed.map((fixed) => fixed.findingId));
+    blockers = blockersFor(new Set());
+    reportOpen = await decide(stillOpen, new Set());
+    blockers = blockersFor(closing);
+    report = await decide(
+      stillOpen.filter((entry) => !closing.has(entry.id)),
+      closing,
+    );
+  };
   // The review this run finishes may have been followed by another one, or the PR may have changed,
   // since prepare (NIC-2568). Then what it read no longer counts, and this run is incomplete.
   const { restOf } = manifest;
@@ -3121,14 +3161,16 @@ async function postRun(
       earlier: restOf.runId,
     });
     earlierGone = true;
-    const closing = new Set(recheckPlan?.writes.fixed.map((fixed) => fixed.findingId));
-    blockers = blockersFor(new Set());
-    reportOpen = await finishWith(stillOpen, new Set());
-    blockers = blockersFor(closing);
-    report = await finishWith(
-      stillOpen.filter((entry) => !closing.has(entry.id)),
-      closing,
-    );
+    await decideAgain(finishWith);
+  });
+  // Another run may have posted, a finding closed or the PR changed since prepare (NIC-2610). Then
+  // the earlier full review doesn't count, and the approval waits for one.
+  await keepingWork(async () => {
+    if (sinceFull === undefined || finishWith === undefined) return;
+    if (await stillCounts(deps, github.reader, target, run, sinceFull, prepared)) return;
+    deps.log("the earlier full review no longer counts", { runId });
+    sinceFull = undefined;
+    await decideAgain(finishWith);
   });
   await removeWork();
   const releaseLogged = (key: string, etag: string) =>

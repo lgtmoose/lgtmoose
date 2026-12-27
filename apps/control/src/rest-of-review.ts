@@ -8,6 +8,7 @@ import type {
 } from "@lgtmoose/pipeline";
 import { sameDiff } from "./base-change.js";
 import { factsOf, isLargePr, rulesDiffer, type ReviewRules } from "./full-before-approval.js";
+import { largeLinesOf } from "./large-pr.js";
 import type { ControlDeps, NewestReview, RunRecord } from "./ports.js";
 
 /**
@@ -112,14 +113,15 @@ export async function unfinishedReview(
  * read by it, is planned here or is skipped by this plan, and it left something to read.
  */
 export async function restDiffers(
-  deps: Pick<ControlDeps, "log">,
+  deps: Pick<ControlDeps, "log" | "fullBeforeApproval">,
   repo: Repo,
   run: Pick<RunRecord, "runId">,
   { review, largeOnly }: Unfinished,
   planned: PreparedReview,
 ): Promise<StartOver | undefined> {
   const { pr, config } = planned;
-  if (largeOnly && !isLargePr(pr.changedLines, config.review.full_before_approval_lines)) {
+  const largeLines = largeLinesOf(config.review, deps.fullBeforeApproval);
+  if (largeOnly && !isLargePr(pr.changedLines, largeLines)) {
     return { because: "a spend cap stopped the last review of this commit" };
   }
   try {

@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
-import { isAutoReviewBot, type RepoConfig } from "@lgtmoose/config";
+import { isAutoReviewBot, type FullBeforeApproval, type RepoConfig } from "@lgtmoose/config";
 import { SKIP_LABEL, reviewJobGroupId, type ReviewJob } from "@lgtmoose/core";
 import type { AuthorCredentialLookup } from "./author-credentials.js";
 import { startBootstraps, type BootstrapStarter } from "./bootstrap-start.js";
+import { largeLinesOf } from "./large-pr.js";
 import type { ListedRepository } from "./tenant-repositories.js";
 import { settingsForTarget } from "./trigger.js";
 
@@ -352,6 +353,8 @@ export interface ReconcileDeps {
   shadow: boolean;
   /** Reviews are queued only for PRs updated this recently (milliseconds). */
   lookbackMs: number;
+  /** The deployment's `fullBeforeApproval` (NIC-2610). Left out: always. */
+  fullBeforeApproval?: FullBeforeApproval;
   /**
    * Queues nothing for a PR: neither a run nor a comment (NIC-1457). For when every run would fail
    * as it starts: a head whose run failed isn't queued again.
@@ -1119,7 +1122,7 @@ async function queueReview(
  * the head) it's queued again each sweep, and each copy starts no second review: the queued entry
  * absorbs it; or it's admitted and starts the one review itself, and the queued entry then starts
  * nothing; or the dispatcher drops it as a duplicate (`blocked`). Not when the repo's setting is
- * 0 now (at the PR's base), and only within the lookback window, like a missed head.
+ * 0 or `never` now (at the PR's base), and only within the lookback window, like a missed head.
  * At most `MAX_FULL_REVIEWS_QUEUED` per reconcile; the rest wait for the next.
  */
 async function queueFullForApproval(context: RepoContext, pull: OpenPull): Promise<void> {
@@ -1129,7 +1132,7 @@ async function queueFullForApproval(context: RepoContext, pull: OpenPull): Promi
   if (!(now - Date.parse(pull.updatedAt) <= deps.lookbackMs)) return;
   if (github.reviewSettings !== undefined) {
     const settings = await github.reviewSettings(repo, pull.baseSha);
-    if ((settings.full_before_approval_lines ?? 0) === 0) return;
+    if (largeLinesOf(settings, deps.fullBeforeApproval) === 0) return;
   }
   const deliveryId = fullForApprovalDeliveryId(repo, pull.number, pull.headSha);
   await deps.queue.send(
