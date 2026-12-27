@@ -804,7 +804,7 @@ const PROSE_EXTENSION = /\.(?:md|markdown|rst|adoc)$/i;
 const PROSE_NAME =
   /^(?:README|CHANGELOG|CHANGES|LICENSE|LICENCE|CONTRIBUTING|NOTICE)(?:\.(?:md|mdx|markdown|rst|adoc|txt))?$/i;
 
-function isProse(path: string): boolean {
+export function isProse(path: string): boolean {
   return PROSE_EXTENSION.test(path) || PROSE_NAME.test(posix.basename(path));
 }
 
