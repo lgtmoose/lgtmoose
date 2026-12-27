@@ -32,6 +32,19 @@ describe("spendWarnings (NIC-2606)", () => {
     expect(warning?.message).toContain("`lgtmoose settings` caps spend, but creates no alarm.");
   });
 
+  it("says a cap set only at runtime creates no alarm (NIC-2609)", () => {
+    const capped = { budgets: { monthlyUsd: 50 }, providers: { main: bedrock } };
+    const [warning, ...rest] = spendWarnings(capped, { runtimeCapOnly: true });
+    expect(rest).toEqual([]);
+    expect(warning?.key).toBe("budgets.monthlyUsd");
+    expect(warning?.message).toContain("set only as a runtime setting");
+    // Docker compose has no alarms to promise.
+    expect(warning?.message).toContain("On AWS, ");
+    // With a cap in the deploy config, or nothing billed, there's nothing to say.
+    expect(spendWarnings(capped)).toEqual([]);
+    expect(spendWarnings({ ...capped, providers: { plan } }, { runtimeCapOnly: true })).toEqual([]);
+  });
+
   it("names each access setting that sends reviews to a billed provider, and who pays", () => {
     const providers = { mine, main: bedrock, plan };
     const warned = spendWarnings({ budgets: { monthlyUsd: 0 }, access: SHARED, providers });

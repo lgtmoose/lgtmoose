@@ -41,8 +41,9 @@ import { budgetsWithOverrides, type ResolvedBudgets } from "./spend.js";
  * - Both answer with `priceWarnings` (NIC-1501, `tierPriceWarnings`): each billed provider's tier
  *   that runs a model whose name says no family with a default price, with no price of its own. A change's
  *   answer marks the ones it caused `created`, for the CLI to print.
- * - An owner's answers have `spendWarnings` too (NIC-2606), marked the same way: no monthly cap, and
- *   the access settings that send reviews to a billed provider. None with several tenants.
+ * - An owner's answers have `spendWarnings` too (NIC-2606), marked the same way: no monthly cap,
+ *   or one no alarm watches (NIC-2609), and the access settings that send reviews to a billed
+ *   provider. None with several tenants.
  * - Every change is recorded in `setting_events` (in the same transaction, with the overrides
  *   before and after, who, and whether by session or token) and logged (`dashboard setting
  *   changed`) with who, the key, and the effective value before and after.
@@ -362,7 +363,7 @@ async function changeSetting(
   else beforeOverrides[key] = changed.before.value;
   const had = new Set(priceWarningsWith(file, beforeOverrides, cloud).map(warningId));
   const hadSpend = new Set(
-    spendWarningsWith(file, beforeOverrides, cloud).map((warning) => warning.key),
+    spendWarningsWith(file, beforeOverrides, cloud).map((warning) => warning.message),
   );
   return json(200, {
     key,
@@ -374,7 +375,7 @@ async function changeSetting(
     })),
     spendWarnings: spendWarningsWith(file, afterOverrides, cloud).map((warning) => ({
       ...warning,
-      created: !hadSpend.has(warning.key),
+      created: !hadSpend.has(warning.message),
     })),
   });
 }
@@ -399,7 +400,9 @@ function spendWarningsWith(
 ): SpendWarning[] {
   if (cloud) return [];
   const applied = applyRuntimeSettings(file, overrides);
-  return applied.success ? spendWarnings(applied.config) : [];
+  return applied.success
+    ? spendWarnings(applied.config, { runtimeCapOnly: file.budgets.monthlyUsd === undefined })
+    : [];
 }
 
 /** What makes a price warning the same one before and after a change. */
