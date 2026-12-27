@@ -26,6 +26,7 @@ import { grokBuildAuth } from "./auth.js";
 import { grokBuildCliConfig } from "./policy.js";
 import {
   classifyGrokBuildFailure,
+  grokBuildActionRequired,
   grokBuildUsage,
   findGrokBuildResult,
   isGrokBuildKeyRefusal,
@@ -487,17 +488,24 @@ function failIfUnusable(
   const errorText = (result?.is_error === true ? result.result : undefined)?.trim() || undefined;
   const stderr = proc.stderr.trim() || undefined;
   const detail = [errorText, stderr].filter(Boolean).join("\n") || "no output";
-  // Wording only in the JSON error result; stderr for machine signals, without an error result
-  // or behind a generic one.
+  // Two of the CLI's own errors are only on stderr, as wording: what the account has to do, and
+  // the refusal of its key. Read only on a failed exit with no result, where nothing else ran.
+  const noResult = result === undefined && proc.exitCode !== null && proc.exitCode !== 0;
+  const actionRequired = noResult ? grokBuildActionRequired(proc.stderr) : undefined;
+  const required = actionRequired && classifyGrokBuildFailure(actionRequired);
+  if (required) {
+    const { kind, ...extra } = required;
+    // That line alone: the credential broker reads the reset from this message.
+    throw fail(kind, `agent stopped: ${actionRequired}`, extra);
+  }
+  // Other wording only in the JSON error result; stderr for machine signals, without an error
+  // result or behind a generic one.
   const limit = classifyReportedFailure(errorText, stderr, classifyGrokBuildFailure);
   if (limit !== undefined) {
     const { kind, ...extra } = limit;
     throw fail(kind, `agent stopped: ${detail}`, extra);
   }
-  // The CLI's refusal of its key is only on stderr, as wording; read it only on a failed exit
-  // with no result, where nothing else ran.
-  const failedExit = proc.exitCode !== null && proc.exitCode !== 0;
-  if (result === undefined && failedExit && isGrokBuildKeyRefusal(proc.stderr)) {
+  if (noResult && isGrokBuildKeyRefusal(proc.stderr)) {
     throw fail("auth", `agent stopped: ${detail}`);
   }
   throw fail("process", `agent exited (${exitText(proc)}) without a result: ${detail}`);

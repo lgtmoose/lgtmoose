@@ -22,7 +22,7 @@ import {
   assertRunId,
   attemptOutcome,
   byoHandoffPayload,
-  claudePlanLimitCooldownMs,
+  STATED_PLAN_LIMIT_COOLDOWN_MS,
   recordAttempt,
   handoffKey,
   personRefreshKey,
@@ -2076,20 +2076,18 @@ export async function releasePersonLease(
     // A limit or a refusal: the credential sits out now, so the run's later batches skip it.
     // Whatever follows: the credential is limited for the run's later batches all the same. First,
     // before anything that can throw: a lease handed over on a failure (below) always has its
-    // cooldown on record, so its take-over never uses a just-limited credential. A Claude plan
-    // limit sits out until the reset its message states, when it states one (NIC-1471).
+    // cooldown on record, so its take-over never uses a just-limited credential. A Claude or Grok
+    // Build plan limit sits out until the reset its message states, when it states one
+    // (NIC-1471, NIC-2616).
     // A failed attempt's own output counts here only.
     const cooled = failed === true ? attemptOutcome(text, true) : judged;
     let coolMs =
       cooled.fallback && isCooldownReason(cooled.reason)
         ? DEFAULT_COOLDOWN_MS[cooled.reason]
         : undefined;
-    if (
-      cooled.reason === "plan_limit" &&
-      coolMs !== undefined &&
-      personal.providers[providerId]?.harness === "claude-code"
-    ) {
-      coolMs = claudePlanLimitCooldownMs(text, deps.now());
+    const harness = personal.providers[providerId]?.harness;
+    if (cooled.reason === "plan_limit" && coolMs !== undefined && harness !== undefined) {
+      coolMs = STATED_PLAN_LIMIT_COOLDOWN_MS[harness]?.(text, deps.now()) ?? coolMs;
     }
     limitedOutcome = coolMs !== undefined && isLimit(judged.reason);
     if (coolMs !== undefined) {

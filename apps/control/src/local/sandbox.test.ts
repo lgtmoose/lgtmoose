@@ -8,7 +8,7 @@ import {
   runKeys,
   type BatchOutput,
 } from "@lgtmoose/pipeline";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   leaseKey,
   personLeaseKey,
@@ -140,6 +140,10 @@ function fakeDocker(
   };
 }
 
+/** A Grok Build batch's error once its plan is used up, as its adapter words it (NIC-2616). */
+const WEEKLY_LIMIT =
+  "plan_limit: agent stopped: ActionRequiredError: Weekly usage limit reached. It resets in 5 days. Buy credits to keep going now.";
+
 let tokens = 0;
 /** A new one each time, so the store never takes one lease for another's. */
 const newToken = () => `token-0123456789abcdef-${(tokens += 1)}`;
@@ -160,7 +164,9 @@ const secrets = (values: Record<string, string>): CredentialSecrets => ({
       currentVersion: value === undefined ? undefined : `v-${value.length}`,
       currentSince: new Date(0),
       // A personal provider's secret carries its auth method as a tag.
-      ...(/^lgtmoose\/person\/\d+\/./.test(secretId) ? { auth: "oauth-token" } : {}),
+      ...(/^lgtmoose\/person\/\d+\/./.test(secretId)
+        ? { auth: value?.startsWith("key_") === true ? "api-key" : "oauth-token" }
+        : {}),
     };
   },
   async read(secretId) {
@@ -684,6 +690,29 @@ describe("the docker batch runner", () => {
       expect(t.fake.created.map(({ removed }) => removed)).toEqual([true]);
       expect(leasesIn(t.store)).toEqual([]);
     });
+  });
+
+  it("moves each batch off a shared Grok Build plan that's used up to the next provider (NIC-2616)", async () => {
+    const grok: SandboxProvider = { ...claude, harness: "grok-build", auth: "api-key" };
+    const t = await setup([grok, codex], (_files, env) => ({
+      [name(keys.batchOutput(0))]:
+        env.LGTMOOSE_HARNESS === "grok-build"
+          ? output({ error: WEEKLY_LIMIT })
+          : output({ findings: [] }),
+    }));
+    await t.run();
+    expect(await readAttempts((key) => t.store.getText(key), RUN, 0)).toMatchObject([
+      { outcome: "fell_back", reason: "plan_limit" },
+      { outcome: "reviewed" },
+    ]);
+    // Nothing is stored for a shared provider: the next review tries it again, and moves on again.
+    await t.run();
+    expect(t.fake.created.map((c) => c.spec.env.LGTMOOSE_HARNESS)).toEqual([
+      "grok-build",
+      "codex",
+      "grok-build",
+      "codex",
+    ]);
   });
 
   it("asks for a busy slot about every 20 seconds, spread out, for as long as before (NIC-2529)", async () => {
@@ -1445,6 +1474,8 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
       refresh?: boolean;
       /** A secret whose describe fails, as a passing error would. */
       describeFails?: string;
+      /** The first personal provider is a Grok Build one, with a stored API key. */
+      grokBuild?: boolean;
       running?: (executionArn: string) => Promise<boolean>;
       stopping?: AbortSignal;
       noShared?: boolean;
@@ -1479,6 +1510,11 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
         secrets({
           "lgtmoose/providers/codex": "codex-key",
           ...(stored ? { [`lgtmoose/person/${USER}`]: TOKEN } : {}),
+          ...(options.grokBuild === true
+            ? {
+                [`lgtmoose/person/${USER}/claude-personal`]: "key_0123456789abcdef0123456789abcdef",
+              }
+            : {}),
           ...(options.second === true ? { [`lgtmoose/person/${USER}/claude-two`]: TOKEN } : {}),
         }),
         options.describeFails,
@@ -1512,8 +1548,8 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
         personal: {
           providers: {
             "claude-personal": {
-              harness: "claude-code",
-              authMethods: ["oauth-token"],
+              harness: options.grokBuild === true ? "grok-build" : "claude-code",
+              authMethods: [options.grokBuild === true ? "api-key" : "oauth-token"],
               concurrency: 1,
             },
             "claude-two": { harness: "claude-code", authMethods: ["oauth-token"], concurrency: 1 },
@@ -2065,6 +2101,25 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
     expect(refused.fake.created.slice(before).map((c) => c.spec.env.LGTMOOSE_PROVIDER)).toEqual([
       "codex",
     ]);
+  });
+
+  it("waits for the author's used-up Grok Build plan, and starts nothing on it days later (NIC-2616)", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => void vi.useRealTimers());
+    const t = await personSetup(
+      true,
+      () => ({ [name(keys.batchOutput(0))]: output({ error: WEEKLY_LIMIT }) }),
+      { grokBuild: true, person: { waitWhenLimited: true } },
+    );
+    await t.run(0);
+    expect(t.fake.created).toHaveLength(1);
+    vi.setSystemTime(Date.now() + 4 * 24 * 60 * 60_000);
+    await t.run(1);
+    // No container, on the plan or a shared provider: both end waiting on the author.
+    expect(t.fake.created).toHaveLength(1);
+    expect(
+      t.logs.filter((line) => line === "batch not reviewed: waiting on the author's credentials"),
+    ).toHaveLength(2);
   });
 
   it("waits on the first credential the author has when it's limited, with whenLimited wait", async () => {

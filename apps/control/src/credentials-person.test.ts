@@ -87,6 +87,8 @@ function setup(
     /** When this same token was first stored (its `firstStored` tag). */
     firstStoredAt?: Date;
     limit?: number;
+    /** The provider's harness and the stored credential's method: a Claude token by default. */
+    kind?: { harness: "grok-build"; auth: "api-key" };
     sealFails?: boolean;
   } = {},
 ) {
@@ -104,7 +106,7 @@ function setup(
         currentVersion: exists ? (options.version ?? "pv1") : undefined,
         currentSince: options.since ?? new Date(1_000_000),
         ...(options.firstStoredAt === undefined ? {} : { firstStoredAt: options.firstStoredAt }),
-        auth: "oauth-token",
+        auth: options.kind?.auth ?? "oauth-token",
       };
     },
     async read(secretId) {
@@ -135,8 +137,8 @@ function setup(
     personal: {
       providers: {
         "claude-personal": {
-          harness: "claude-code",
-          authMethods: ["oauth-token"],
+          harness: options.kind?.harness ?? "claude-code",
+          authMethods: [options.kind?.auth ?? "oauth-token"],
           concurrency: options.limit ?? 1,
         },
       },
@@ -359,6 +361,51 @@ describe("a PR author's own token (NIC-1230)", () => {
     });
   });
 
+  it("keeps a Grok Build credential out for the days its limit states (NIC-2616)", async () => {
+    const { deps, store, reads, clock } = setup({
+      limit: 2,
+      kind: { harness: "grok-build", auth: "api-key" },
+      value: "key_0123456789abcdef0123456789abcdef",
+    });
+    const DAY = 24 * 60 * 60_000;
+    const start = clock.now;
+    // Two batches of the run on it at once: both hit the limit, a minute apart.
+    const leases = [held(await acquire(deps, RUN, 0)), held(await acquire(deps, RUN, 1))];
+    for (const [index, lease] of leases.entries()) {
+      const result = await releasePersonLease(
+        deps,
+        {
+          action: "release-person",
+          providerId: "claude-personal",
+          userId: USER,
+          runId: RUN,
+          index,
+          lease: slotOf(lease),
+        },
+        output(
+          "plan_limit: agent stopped: ActionRequiredError: Weekly usage limit reached. It resets in 5 days. Buy credits to keep going now.",
+        ),
+      );
+      expect(result).toEqual({ fallback: true, reason: "plan_limit", limited: true });
+      clock.now += 60_000;
+    }
+    const until = start + 60_000 + 5 * DAY + PLAN_RESET_MARGIN_MS;
+    const read = reads.length;
+    // Four days on, the next review doesn't start on it, and says until when it waits.
+    clock.now = start + 4 * DAY;
+    expect(await acquire(deps, OTHER_RUN, 0, OTHER_EXEC)).toEqual({
+      none: "cooling down after plan_limit",
+      limited: true,
+      stored: true,
+    });
+    expect(reads).toHaveLength(read);
+    const text = { getText: async (key: string) => store.objects.get(key)?.text };
+    const person = { userId: USER, providers: ["claude-personal"] };
+    expect(await limitedUntil(text, person, clock.now, undefined)).toEqual(new Date(until));
+    clock.now = until;
+    held(await acquire(deps, OTHER_RUN, 0, OTHER_EXEC));
+  });
+
   describe("storing the credential again ends its cooldown (NIC-2564)", () => {
     const NOW = Date.parse("2026-12-26T14:00:00.000Z");
     const DAY = 24 * 3_600_000;
@@ -491,11 +538,12 @@ describe("a PR author's own token (NIC-1230)", () => {
     /** Releases a lease on a plan limit, then runs post's cooldown step on the same bucket. */
     async function limitThenPost(
       error: string,
-      harness: "claude-code" | "codex" = "claude-code",
+      harness: "claude-code" | "codex" | "grok-build" = "claude-code",
     ): Promise<{ until: number; released: number }> {
       const { deps, store, clock } = setup();
       clock.now = Date.parse("2026-12-01T23:04:00.000Z");
       const lease = held(await acquire(deps));
+      deps.personal!.providers["claude-personal"]!.harness = harness;
       await releasePersonLease(
         deps,
         {
@@ -547,6 +595,14 @@ describe("a PR author's own token (NIC-1230)", () => {
         "plan_limit: Claude Code stopped: You've hit your limit · resets Nov 18, 10am",
       );
       expect(until).toBe(released + DEFAULT_COOLDOWN_MS.plan_limit);
+    });
+
+    it("ends a Grok Build one at the broker's end too (NIC-2616)", async () => {
+      const { until, released } = await limitThenPost(
+        "plan_limit: agent stopped: ActionRequiredError: Weekly usage limit reached. It resets in 5 days.",
+        "grok-build",
+      );
+      expect(until).toBe(released + 5 * 24 * 60 * 60_000 + PLAN_RESET_MARGIN_MS);
     });
 
     it("leaves another harness's plan limit at the default hour", async () => {

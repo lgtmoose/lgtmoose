@@ -91,6 +91,17 @@ const AUTH_FAILURE =
 /** connect-rpc's code for a quota or rate the server enforces, bracketed or not. */
 const RESOURCE_EXHAUSTED = /\bresource[_ ]exhausted\b/i;
 
+/** "It resets in 5 days": how the CLI says when a plan's limit lifts, a whole number of one unit. */
+const RESETS_IN = /\bresets in (\d{1,4}) (day|hour|minute)s?\b/i;
+const UNIT_SECONDS: Record<string, number> = { day: 86_400, hour: 3600, minute: 60 };
+
+/** The wait until a plan's limit resets, when the message gives one (`RESETS_IN`). */
+function planReset(message: string): { retryAfterSeconds?: number } {
+  const [, count, unit] = RESETS_IN.exec(message) ?? [];
+  const seconds = Number(count) * (UNIT_SECONDS[unit?.toLowerCase() ?? ""] ?? 0);
+  return seconds > 0 ? { retryAfterSeconds: seconds } : {};
+}
+
 /**
  * Whether a Grok Build failure is a plan limit, a rate limit or a refused key, so the fallback chain
  * can move on. Grok Build's plan-limit wording wins, since such messages may carry a 429 or
@@ -101,11 +112,25 @@ export function classifyGrokBuildFailure(whole: string): LimitFailure | undefine
   // Cut down the way stderr is kept; cutting is idempotent, so the shared classifier's own cut
   // below does nothing more.
   const message = HeadTail.of(whole);
-  if (PLAN_LIMIT.test(message)) return { kind: "plan_limit", ...limitTimes(message) };
+  if (PLAN_LIMIT.test(message)) {
+    return { kind: "plan_limit", ...limitTimes(message), ...planReset(message) };
+  }
   const shared = classifyFailure(message);
   if (shared !== undefined) return shared;
   if (RESOURCE_EXHAUSTED.test(message)) return { kind: "rate_limit", ...limitTimes(message) };
   return AUTH_FAILURE.test(message) ? { kind: "auth" } : undefined;
+}
+
+/**
+ * The line the CLI writes to stderr when the account has to do something before it runs, then
+ * exits 1 with no result (NIC-2616): "ActionRequiredError: Weekly usage limit reached. It resets
+ * in 5 days. Buy credits to keep going now." Only a line that starts with the error's name.
+ */
+const ACTION_REQUIRED = /^ActionRequiredError: .+$/m;
+
+/** The CLI's own `ActionRequiredError` line, when stderr has one. */
+export function grokBuildActionRequired(stderr: string): string | undefined {
+  return ACTION_REQUIRED.exec(stderr)?.[0].trim();
 }
 
 /**
