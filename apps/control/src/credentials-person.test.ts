@@ -444,9 +444,10 @@ describe("a PR author's own token (NIC-1230)", () => {
           { userId: USER, providers: ["claude-personal"] },
           s.clock.now,
           {
-            current: async () => {
+            // Their only account.
+            current: async (_user, _id, account = 1) => {
               if (state instanceof Error) throw state;
-              return state;
+              return account === 1 ? state : "none";
             },
           },
         );
