@@ -45,6 +45,12 @@ export function findGrokBuildResult(stdout: string): GrokBuildResult | undefined
   return undefined;
 }
 
+/**
+ * The turn's usage. In the pinned build's print mode (`GROK_BUILD_VERSION`), `inputTokens` is
+ * printed with cache reads and writes already taken out, and the CLI adds the turns of one run up
+ * itself, so a resumed run's figures are taken as its own turns', not the chat's total. The JSON
+ * result says nothing about single requests, so the figures about them stay unset.
+ */
 export function grokBuildUsage(result: GrokBuildResult | undefined): HarnessUsage {
   const usage = result?.usage;
   const out: HarnessUsage = {};

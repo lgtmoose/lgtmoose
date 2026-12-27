@@ -726,6 +726,10 @@ export interface BatchUsage {
   cacheReadTokens?: number;
   cacheWriteTokens?: number;
   costUsd: number;
+  /** For the record only (`HarnessUsage`): they cost nothing here. */
+  modelCalls?: number;
+  firstRequestTokens?: number;
+  largestContextTokens?: number;
 }
 
 /**
@@ -758,6 +762,13 @@ export function pricedUsage(
     ...(usage.cacheReadTokens === undefined ? {} : { cacheReadTokens: usage.cacheReadTokens }),
     ...(usage.cacheWriteTokens === undefined ? {} : { cacheWriteTokens: usage.cacheWriteTokens }),
     costUsd: estimateCost(usage, prices[tierOf(tier)]),
+    ...(usage.modelCalls === undefined ? {} : { modelCalls: usage.modelCalls }),
+    ...(usage.firstRequestTokens === undefined
+      ? {}
+      : { firstRequestTokens: usage.firstRequestTokens }),
+    ...(usage.largestContextTokens === undefined
+      ? {}
+      : { largestContextTokens: usage.largestContextTokens }),
   };
 }
 

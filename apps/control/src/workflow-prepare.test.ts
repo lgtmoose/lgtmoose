@@ -2026,6 +2026,74 @@ describe("spend caps (NIC-1079)", () => {
       );
     });
 
+    it("records each attempt's requests at no cost, and names the batches by role (NIC-2612)", async () => {
+      const h = harness();
+      h.deps.providers = { claude: { harness: "claude-code", auth: "api-key" } };
+      const recorded: unknown[] = [];
+      h.deps.runs.recordBatchCredentials = async (_runId, batches) => void recorded.push(batches);
+      await prepare(h.deps, JOB, EXECUTION, SETTINGS);
+      const abandoned = { modelCalls: 2, firstRequestTokens: 700, largestContextTokens: 800 };
+      const reviewed = { modelCalls: 9, firstRequestTokens: 1_000, largestContextTokens: 50_000 };
+      const tokens = { inputTokens: 100_000, outputTokens: 10_000 };
+      // Never ran, so it isn't an abandoned attempt.
+      await attempt(h, {
+        position: 0,
+        credential: { kind: "person", userId: 583231, providerId: "claude" },
+        outcome: "fell_back",
+        reason: "busy",
+      });
+      await attempt(h, {
+        position: 1,
+        credential: { kind: "provider", providerId: "claude" },
+        outcome: "fell_back",
+        reason: "shallow",
+        usage: { ...tokens, ...abandoned },
+      });
+      await attempt(h, {
+        position: 2,
+        credential: { kind: "provider", providerId: "claude" },
+        outcome: "reviewed",
+      });
+      h.objects.set(
+        runKeys(RUN_ID).batchOutput(0),
+        JSON.stringify(output({ usage: { ...tokens, ...reviewed } })),
+      );
+      await post(h.deps, RUN_ID);
+      // The same price as without the figures, here and in the summary.
+      const costUsd = expect.closeTo(0.45, 6) as number;
+      expect(recorded).toMatchObject([
+        [
+          {
+            role: "reviewer",
+            attempts: [
+              { reason: "busy" },
+              { usage: { ...tokens, ...abandoned, costUsd } },
+              { usage: { ...tokens, ...reviewed, costUsd } },
+            ],
+          },
+        ],
+      ]);
+      expect(usageLine(h)).toContain("claude (200.0k in, 20.0k out, est. $0.90,");
+      const body = String(shadowRecords(h.objects, "summary-comment").at(-1)?.body);
+      expect(body).toContain("\n_Batches: review 1 (1 abandoned attempt)_\n");
+    });
+
+    it("names no batch when none of its attempts ran", async () => {
+      const h = harness();
+      await prepare(h.deps, JOB, EXECUTION, SETTINGS);
+      await attempt(h, {
+        position: 0,
+        credential: { kind: "person", userId: 583231, providerId: "claude" },
+        outcome: "fell_back",
+        reason: "busy",
+      });
+      h.objects.set(runKeys(RUN_ID).batchOutput(0), JSON.stringify(output({})));
+      await post(h.deps, RUN_ID);
+      const body = String(shadowRecords(h.objects, "summary-comment").at(-1)?.body);
+      expect(body).toContain("LGTMoose");
+      expect(body).not.toContain("_Batches:");
+    });
+
     it("leaves the line out for a run with no recorded attempts", async () => {
       const h = harness();
       await prepare(h.deps, JOB, EXECUTION, SETTINGS);

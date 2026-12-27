@@ -2,6 +2,7 @@ import {
   HarnessError,
   type Harness,
   type HarnessRunOptions,
+  type HarnessUsage,
   type TranscriptStore,
 } from "@lgtmoose/harness";
 import { batchTranscriptKeys } from "@lgtmoose/pipeline";
@@ -38,6 +39,8 @@ interface Setup {
   notes?: string[];
   /** What the model returns instead of a finding (a judgement, for a judge batch). */
   output?: unknown;
+  /** What the harness reports the run used. */
+  usage?: HarnessUsage;
 }
 
 function setup(options: Setup = {}) {
@@ -105,7 +108,7 @@ function setup(options: Setup = {}) {
           },
         ),
         transcriptKey: TRANSCRIPT,
-        usage: { costUsd: 0.5 },
+        usage: options.usage ?? { costUsd: 0.5 },
       };
     },
   });
@@ -132,6 +135,43 @@ function setup(options: Setup = {}) {
 }
 
 describe("runSandboxBatch", () => {
+  describe("the figures about requests (NIC-2612)", () => {
+    const tokens = { inputTokens: 5, outputTokens: 1, cacheReadTokens: 9, cacheWriteTokens: 2 };
+    const usage = {
+      ...tokens,
+      costUsd: 0.5,
+      modelCalls: 3,
+      firstRequestTokens: 7,
+      largestContextTokens: 14,
+    };
+    const judge = {
+      input: {
+        version: 1,
+        runId: RUN_ID,
+        index: 1,
+        prompt: "Judge this reply",
+        model: "sonnet",
+        timeoutMs: 60_000,
+        role: "judge",
+      },
+      output: { kind: "fixed", fixed_at_head: false, line: 3, text: "Still off by one." },
+    };
+
+    it.each([
+      ["a review", {}],
+      ["another role", judge],
+    ])("writes them for %s only when the control side asks", async (_, batch) => {
+      const written = async (asked: { requestFigures?: true }) => {
+        const s = setup({ ...batch, usage });
+        await runSandboxBatch({ ...s.deps, ...asked }, `${BASE}/urls.json?X-Amz-Signature=s`);
+        return JSON.parse(s.puts.get("/runs/output.json") ?? "") as { usage: unknown };
+      };
+      // Exactly the fields older control code takes: it refuses an output with any other.
+      expect((await written({})).usage).toEqual({ ...tokens, costUsd: 0.5 });
+      expect((await written({ requestFigures: true })).usage).toEqual(usage);
+    });
+  });
+
   it("runs the batch on the extracted checkout and writes the output and transcripts", async () => {
     const s = setup();
     const output = await runSandboxBatch(s.deps, `${BASE}/urls.json?X-Amz-Signature=s`);

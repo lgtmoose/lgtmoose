@@ -19,6 +19,7 @@ export {
   type HumanApprovalMatch,
   type MoneyReason,
   type ProviderUsage,
+  type RoleBatches,
   type RenderOptions,
   type ReviewEvent,
   type SummaryCoverage,

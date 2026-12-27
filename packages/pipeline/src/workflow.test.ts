@@ -6,6 +6,7 @@ import {
   batchRunId,
   batchTranscriptKeys,
   batchUrlsSchema,
+  parseAttempt,
   runKeys,
   wantsFallback,
 } from "./workflow.js";
@@ -42,6 +43,28 @@ describe("batch transcripts", () => {
       `transcripts/${RUN}-batch-2/2.jsonl`,
       `transcripts/${RUN}-batch-2/3.jsonl`,
     ]);
+  });
+});
+
+describe("the figures about requests in a usage (NIC-2612)", () => {
+  const before = { inputTokens: 5, outputTokens: 1, cacheReadTokens: 9, costUsd: 0.1 };
+  const now = { ...before, modelCalls: 3, firstRequestTokens: 7, largestContextTokens: 14 };
+
+  it.each([
+    ["without them, as written before", before],
+    ["with them", now],
+  ])("reads an output and an attempt's record %s", (_, usage) => {
+    const output = { version: 1, index: 0, transcriptKeys: [], findings: [], usage };
+    expect(batchOutputSchema.parse(output).usage).toEqual(usage);
+    const attempt = {
+      position: 1,
+      credential: { kind: "provider", providerId: "claude" },
+      outcome: "fell_back",
+      reason: "shallow",
+      usage,
+      at: "2026-12-26T00:00:00.000Z",
+    };
+    expect(parseAttempt(JSON.stringify(attempt))).toEqual(attempt);
   });
 });
 

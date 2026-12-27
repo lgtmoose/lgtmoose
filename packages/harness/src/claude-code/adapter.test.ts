@@ -946,6 +946,24 @@ describe("ClaudeCodeHarness usage of a failed run (NIC-2596)", () => {
     expect(error.usage).toEqual(used(3, 0.45));
   });
 
+  it("adds up the turns' requests, from the first turn's first (NIC-2612)", async () => {
+    const answer = (id: string, input: number) => ({
+      type: "assistant",
+      message: { id, usage: { input_tokens: input, cache_read_input_tokens: 1000 } },
+    });
+    const valid = resultLine({ structured_output: { findings: [] } });
+    const harness = await harnessFor([
+      { lines: [answer("m1", 10), valid] },
+      { lines: [answer("m2", 900), answer("m2", 900), answer("m3", 50), valid] },
+    ]);
+    expect((await runShared(harness)).usage).toMatchObject({
+      inputTokens: 200,
+      modelCalls: 3,
+      firstRequestTokens: 1010,
+      largestContextTokens: 1900,
+    });
+  });
+
   it("reports no usage for a run that timed out in its only turn", async () => {
     const harness = await harnessFor([{}]);
     timeOutAfter(0);

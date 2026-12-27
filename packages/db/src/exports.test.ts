@@ -154,7 +154,14 @@ describe("tenant exports (NIC-1558)", () => {
           inputTokens: 1200,
           outputTokens: 300,
           costUsd: "0.0210",
-          details: { outcome: "ok", cacheReadTokens: 40_000, cacheWriteTokens: 0 },
+          details: {
+            outcome: "ok",
+            cacheReadTokens: 40_000,
+            cacheWriteTokens: 0,
+            modelCalls: 6,
+            firstRequestTokens: 20_000,
+            largestContextTokens: 31_000,
+          },
         },
         // Reported no cache counts, and a row with no details at all.
         { ...usage, role: "verifier", inputTokens: 7, details: { outcome: "ok" } },
@@ -258,6 +265,16 @@ describe("tenant exports (NIC-1558)", () => {
     expect(Object.fromEntries(tokensByRole)).toEqual({
       reviewer: [1200, 40_000, 0],
       verifier: [7, null, null],
+      summary: [null, null, null],
+    });
+    // The same for the figures about requests, which older rows don't have (NIC-2612).
+    const requestsByRole = dataExport.providerUsage.map((row) => [
+      row.role,
+      [row.modelCalls, row.firstRequestTokens, row.largestContextTokens],
+    ]);
+    expect(Object.fromEntries(requestsByRole)).toEqual({
+      reviewer: [6, 20_000, 31_000],
+      verifier: [null, null, null],
       summary: [null, null, null],
     });
     expect(dataExport.findings[0]?.title).toBe("Missing auth check");

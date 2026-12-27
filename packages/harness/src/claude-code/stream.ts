@@ -1,6 +1,6 @@
 import { isCooldownReason } from "@lgtmoose/config";
 import { z } from "zod";
-import { HarnessError, type HarnessResult, type HarnessUsage } from "../harness.js";
+import { HarnessError, hasUsage, type HarnessResult, type HarnessUsage } from "../harness.js";
 import { parseAnswer, repairPrompt, schemaJson, schemaPromptSuffix, truncate } from "../answer.js";
 import { success } from "../attempt.js";
 import type { ProcessResult } from "../process.js";
@@ -35,7 +35,31 @@ const resultEvent = z.looseObject({
     })
     .optional(),
 });
-export type ResultEvent = z.infer<typeof resultEvent>;
+/** What a run's stream says about its requests (`requestsOf`). */
+type RequestFigures = Pick<
+  HarnessUsage,
+  "modelCalls" | "firstRequestTokens" | "largestContextTokens"
+>;
+
+/** The CLI's result event, with what the stream before it said about the run's requests. */
+export type ResultEvent = z.infer<typeof resultEvent> & { requests?: RequestFigures };
+
+/** One content block of a model's answer: blocks of the same answer repeat its id and usage. */
+const assistantEvent = z.looseObject({
+  type: z.literal("assistant"),
+  message: z.looseObject({
+    id: z.string(),
+    model: z.string().optional(),
+    usage: z.looseObject({
+      input_tokens: z.number(),
+      cache_read_input_tokens: z.number().nullish(),
+      cache_creation_input_tokens: z.number().nullish(),
+    }),
+  }),
+});
+
+/** The model name on a message the CLI wrote itself, such as a limit's, with no request. */
+const NO_MODEL = "<synthetic>";
 
 const retryEvent = z.looseObject({
   type: z.literal("system"),
@@ -78,9 +102,38 @@ export function findResult(stdout: string): ResultEvent | undefined {
     const line = lines[i]?.trim();
     if (!line) continue;
     const event = resultEvent.safeParse(parseLine(line));
-    if (event.success) return event.data;
+    if (event.success) return { ...event.data, requests: requestsOf(lines) };
   }
   return undefined;
+}
+
+/**
+ * How many requests a stream's answers came from, and the input tokens (cached ones included) of
+ * the first and the largest. Empty for a stream with no answers. Leaves the sizes out when an
+ * answer reports no input, as some gateways' do.
+ */
+export function requestsOf(lines: readonly string[]): RequestFigures {
+  const sizes = new Map<string, number>();
+  for (const line of lines) {
+    if (!line.includes('"assistant"')) continue;
+    const event = assistantEvent.safeParse(parseLine(line));
+    if (!event.success || event.data.message.model === NO_MODEL) continue;
+    const { id, usage } = event.data.message;
+    const size =
+      usage.input_tokens +
+      (usage.cache_read_input_tokens ?? 0) +
+      (usage.cache_creation_input_tokens ?? 0);
+    sizes.set(id, Math.max(size, sizes.get(id) ?? 0));
+  }
+  const [first] = sizes.values();
+  if (first === undefined) return {};
+  const all = [...sizes.values()];
+  if (all.includes(0)) return { modelCalls: all.length };
+  return {
+    modelCalls: all.length,
+    firstRequestTokens: first,
+    largestContextTokens: all.reduce((a, b) => Math.max(a, b)),
+  };
 }
 
 export function usageOf(result: ResultEvent): HarnessUsage {
@@ -93,7 +146,8 @@ export function usageOf(result: ResultEvent): HarnessUsage {
     usage.cacheWriteTokens = u.cache_creation_input_tokens;
   }
   if (result.total_cost_usd !== undefined) usage.costUsd = result.total_cost_usd;
-  return usage;
+  // Only beside a usage: a run that reported none is still one that reported none.
+  return hasUsage(usage) ? { ...usage, ...result.requests } : usage;
 }
 
 /**
