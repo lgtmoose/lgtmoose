@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { Template } from "aws-cdk-lib/assertions";
 import { SECRET_NAMES, isGitHubHost, parseDeployConfig } from "@lgtmoose/config";
 import { RECONCILER_OBJECTS, headKeys, runKeys } from "@lgtmoose/pipeline";
@@ -814,6 +815,37 @@ describe("sandbox non-reuse & batch isolation (NIC-1567)", () => {
     }
   });
 
+  interface Override {
+    Name: string;
+    Value?: unknown;
+    "Value.$"?: string;
+  }
+  /** What a sandbox's overrides may hold: presigned URLs, its model, and one fixed switch. */
+  const allowedOverride = (entry: Override): boolean =>
+    entry["Value.$"] === "$.presigned.urls" ||
+    entry["Value.$"] === "$.presigned.fetch" ||
+    entry["Value.$"] === "$.presigned.executor" ||
+    entry["Value.$"] === "$.presignedSetup.fetch" ||
+    entry["Value.$"] === "$.presignedSetup.carrier" ||
+    entry.Name === "LGTMOOSE_MODEL" ||
+    // NIC-2612: this literal only, never another value or one read from the run's input.
+    isDeepStrictEqual(entry, { Name: "LGTMOOSE_REQUEST_FIGURES", Value: "1" });
+
+  it("allows the request figures' switch in a sandbox's overrides as one literal only (NIC-2612)", () => {
+    const Name = "LGTMOOSE_REQUEST_FIGURES";
+    expect(allowedOverride({ Name, Value: "1" })).toBe(true);
+    for (const entry of [
+      { Name, Value: "0" },
+      { Name, Value: 1 },
+      { Name },
+      { Name, "Value.$": "$.requestFigures" },
+      { Name, Value: "1", "Value.$": "$.requestFigures" },
+      { Name: "LGTMOOSE_REQUEST_FIGURES_2", Value: "1" },
+    ]) {
+      expect(allowedOverride(entry), JSON.stringify(entry)).toBe(false);
+    }
+  });
+
   it("spawns fresh isolated Fargate tasks per batch/recheck/verify attempt with single-batch presigned URLs", () => {
     const machines = ofType(wfResources, "AWS::StepFunctions::StateMachine");
     expect(machines.length).toBe(2);
@@ -864,22 +896,13 @@ describe("sandbox non-reuse & batch isolation (NIC-1567)", () => {
         params.Overrides as {
           ContainerOverrides: {
             Name: string;
-            Environment: { Name: string; "Value.$"?: string }[];
+            Environment: Override[];
           }[];
         }
       ).ContainerOverrides;
       const envEntries = overrides.flatMap((o) => o.Environment);
       expect(envEntries.length).toBeGreaterThan(0);
-      for (const entry of envEntries) {
-        expect(
-          entry["Value.$"] === "$.presigned.urls" ||
-            entry["Value.$"] === "$.presigned.fetch" ||
-            entry["Value.$"] === "$.presigned.executor" ||
-            entry["Value.$"] === "$.presignedSetup.fetch" ||
-            entry["Value.$"] === "$.presignedSetup.carrier" ||
-            entry.Name === "LGTMOOSE_MODEL",
-        ).toBe(true);
-      }
+      for (const entry of envEntries) expect(allowedOverride(entry), entry.Name).toBe(true);
     }
   });
 });
