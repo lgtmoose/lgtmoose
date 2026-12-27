@@ -845,7 +845,7 @@ export async function listContributors(
     ),
   );
   const credentials = contributors.credentials;
-  // One deadline for the page: lookups go through this instance's describer (at most 8 calls at
+  // One deadline for the page: lookups go through this instance's describer (at most 8 at
   // once, shared calls, a short cache; `token-describer.ts`). Rows not answered by the deadline
   // say "Couldn't check", and ones still queued for a call by then never start.
   // Never past the request's own deadline (the Lambda's remaining time, less the margin): slow

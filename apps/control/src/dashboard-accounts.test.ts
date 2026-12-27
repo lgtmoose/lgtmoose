@@ -197,7 +197,10 @@ describe("your own accounts", () => {
     await t.add(1);
     const both = await Promise.all([t.add("a", "A"), t.add("b", "B")]);
     expect(both.map(({ status }) => status)).toEqual([200, 200]);
-    expect((await t.listed())?.toSorted()).toEqual(["1:Account 1", "2:A", "3:B"].toSorted());
+    // Either may come first.
+    const all = (await t.listed()) ?? [];
+    expect(all.map((one) => one.slice(2)).toSorted()).toEqual(["A", "Account 1", "B"]);
+    expect(all.map((one) => one[0]).toSorted()).toEqual(["1", "2", "3"]);
     // A tab whose list is out of date: refused, with nothing changed.
     await t.send("/accounts/3/remove");
     for (const [path, body] of [
@@ -211,7 +214,7 @@ describe("your own accounts", () => {
         expect.stringMatching(/changed since this page loaded|isn't stored any more/),
       );
     }
-    expect(await t.listed()).toEqual(["1:Account 1", "2:A"]);
+    expect(await t.listed()).toEqual(all.filter((one) => !one.startsWith("3:")));
   });
 
   it("refuses a sixth, a name taken or not allowed, and a bad order", async () => {
