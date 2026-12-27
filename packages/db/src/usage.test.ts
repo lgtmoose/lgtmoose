@@ -427,4 +427,29 @@ describe("DbCooldownStore", () => {
     expect(row?.reason).toBe("plan_limit");
     expect(await store.cooledUntil([], NOW)).toEqual(new Map());
   });
+
+  it("dates a kept one from when it was stored, and replaces an earlier credential's", async () => {
+    const store = new DbCooldownStore(db);
+    const table = schema.providerCooldowns;
+    const row = async () =>
+      (await db.select().from(table).where(eq(table.providerId, "person:1:claude")))[0];
+    const at = (minutes: number) => new Date(NOW.getTime() + minutes * 60_000);
+    await store.coolDown("person:1:claude", at(300), "plan_limit");
+    await db
+      .update(table)
+      .set({ updatedAt: at(-60) })
+      .where(eq(table.providerId, "person:1:claude"));
+    // The credential in use since before: its own later limit stands, from when it hit it.
+    await store.coolDown("person:1:claude", at(1), "rate_limit", at(-61));
+    await store.coolDown("person:1:claude", at(1), "rate_limit");
+    expect(await row()).toMatchObject({
+      until: at(300),
+      reason: "plan_limit",
+      updatedAt: at(-60),
+    });
+    // One leased since: LGTMoose wouldn't have, had it been the one resting.
+    await store.coolDown("person:1:claude", at(1), "rate_limit", at(-5));
+    expect(await row()).toMatchObject({ until: at(1), reason: "rate_limit" });
+    expect((await row())!.updatedAt.getTime()).toBeGreaterThan(at(-5).getTime());
+  });
 });

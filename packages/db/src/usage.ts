@@ -584,8 +584,18 @@ export class DbCooldownStore {
     });
   }
 
-  /** Stores the cooldown, keeping a later one that's already there (and its reason). */
-  async coolDown(providerId: string, until: Date, reason: string): Promise<void> {
+  /**
+   * Stores the cooldown, keeping a later one that's already there, with its reason and when it was
+   * stored. `leasedAt`: when the credential this one is for was leased, if known. One stored
+   * before then was an earlier credential's, as a resting one isn't leased, so it isn't kept.
+   */
+  async coolDown(providerId: string, until: Date, reason: string, leasedAt?: Date): Promise<void> {
+    const { until: storedUntil, reason: storedReason, updatedAt } = providerCooldowns;
+    const earlier =
+      leasedAt === undefined
+        ? sql`false`
+        : sql`${updatedAt} < ${leasedAt.toISOString()}::timestamptz`;
+    const takes = sql`(excluded.until > ${storedUntil} or ${earlier})`;
     await withTenant(this.db, this.tenantId, async (tx) => {
       await tx
         .insert(providerCooldowns)
@@ -593,9 +603,9 @@ export class DbCooldownStore {
         .onConflictDoUpdate({
           target: [providerCooldowns.tenantId, providerCooldowns.providerId],
           set: {
-            until: sql`greatest(${providerCooldowns.until}, excluded.until)`,
-            reason: sql`case when excluded.until > ${providerCooldowns.until} then excluded.reason else ${providerCooldowns.reason} end`,
-            updatedAt: sql`now()`,
+            until: sql`case when ${takes} then excluded.until else ${storedUntil} end`,
+            reason: sql`case when ${takes} then excluded.reason else ${storedReason} end`,
+            updatedAt: sql`case when ${takes} then now() else ${updatedAt} end`,
           },
         });
     });

@@ -1,5 +1,6 @@
 import {
   CLI_COMMAND,
+  FURTHER_PERSON_ACCOUNTS,
   LEGACY_PERSONAL_PROVIDER_ID,
   mineCommand as mineCommandFor,
   SECRET_NAMES,
@@ -26,6 +27,11 @@ import {
 } from "@lgtmoose/db";
 import {
   PERSON_RECOVERY_DAYS,
+  PersonAccountError,
+  PersonAddUnconfirmedError,
+  accountLabel,
+  canAddAccount,
+  nextFreeAt,
   OldTokenMayBeLiveError,
   PersonStoreNoTimeError,
   PersonLegacyNotRemovedError,
@@ -33,9 +39,11 @@ import {
   PersonTokenError,
   checkPersonCredential,
   personalTokenWarning,
+  type AccountsOverview,
+  type PersonAccount,
+  type PersonAccountStore,
   type PersonCredential,
   type PersonCredentialInfo,
-  type PersonCredentialStore,
 } from "@lgtmoose/person-credentials";
 import { and, desc, eq, gt, inArray, isNotNull, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -54,7 +62,10 @@ import type { DashboardSession, RunSummary, StoredRunSummary } from "./dashboard
  * - **What a row says:** whether that person's reviews run on their own token or the shared
  *   provider, when the token was stored and when it expires, when it was last used and whether
  *   that use was refused or hit a limit and fell back. Never the token: the store only
- *   describes it (`PersonCredentialStore.describe`), and the dashboard can't read a value.
+ *   describes it (`PersonAccountStore.overview`), and the dashboard can't read a value.
+ * - **Several accounts** (NIC-2618): a row is a person's use of one provider, whatever accounts
+ *   they have for it. Only their own page lists them (`own`), with the names they gave them:
+ *   anyone else sees how many there are.
  * - **The token form:** a person adds, replaces or removes their own token, stored under the
  *   numeric user ID GitHub gave at sign-in, never one from the request. The token is never
  *   logged, echoed or put in an error.
@@ -83,6 +94,14 @@ export interface Contributor {
   lastReviewedAt: Date;
 }
 
+/** One account's cooldown, as post recorded it. */
+export interface AccountCooldown {
+  until: Date;
+  reason: string;
+  /** When it was recorded: one from before the credential was stored doesn't count. */
+  since: Date | undefined;
+}
+
 /** The newest batch that ran on a person's own token, and their cooldown. */
 export interface PersonUse {
   lastUsedAt: Date | undefined;
@@ -99,6 +118,8 @@ export interface PersonUse {
   coolingDownReason: string | undefined;
   /** When that cooldown was recorded: one from before the credential was stored doesn't count. */
   coolingDownSince?: Date | undefined;
+  /** The cooldowns of their accounts past the first, whose own is above, by number (NIC-2618). */
+  furtherCooldowns?: ReadonlyMap<number, AccountCooldown>;
 }
 
 export interface ActiveMonthlyContributor {
@@ -127,7 +148,7 @@ export interface ContributorStore {
    * For each user ID, how the newest run on the person's own token went, and their cooldown at
    * `now`. A run's batches are written together, with one `created_at`, so the newest run counts
    * as a whole, by its worst outcome (`worstUse`). With `repos` (lowercased owner/name), only runs
-   * in those repositories count, and the cooldown, which can come from anywhere, is left out.
+   * in those repositories count, and the cooldowns, which can come from anywhere, are left out.
    */
   personUse(
     userIds: readonly number[],
@@ -328,7 +349,8 @@ export function drizzleContributorStore(
     async personUse(userIds, now, repos, providerId = LEGACY_PERSONAL_PROVIDER_ID) {
       const use = new Map<number, PersonUse>();
       if (userIds.length === 0 || repos?.length === 0) return use;
-      const cooldownKey = (userId: number) => personChainCooldownKey(userId, providerId);
+      const cooldownKey = (userId: number, account = 1) =>
+        personChainCooldownKey(userId, providerId, account);
       // This provider's rows. The personal Claude one's include those recorded before personal
       // providers, as `person` (`PERSON_USAGE_PROVIDER`).
       const ids =
@@ -397,7 +419,9 @@ export function drizzleContributorStore(
                     ),
                   ),
                 );
-        const keys = userIds.map(cooldownKey);
+        const keys = userIds.flatMap((userId) =>
+          [1, ...FURTHER_PERSON_ACCOUNTS].map((account) => cooldownKey(userId, account)),
+        );
         const cooldowns =
           repos !== undefined
             ? []
@@ -417,7 +441,18 @@ export function drizzleContributorStore(
             (row) => toId(row.userId) === userId && row.runId === run?.runId,
           );
           const cooldown = cooldowns.find((entry) => entry.providerId === cooldownKey(userId));
-          if (runRows.length === 0 && cooldown === undefined) continue;
+          const further = new Map(
+            FURTHER_PERSON_ACCOUNTS.flatMap((account): [number, AccountCooldown][] => {
+              const found = cooldowns.find(
+                (entry) => entry.providerId === cooldownKey(userId, account),
+              );
+              if (found === undefined) return [];
+              return [
+                [account, { until: found.until, reason: found.reason, since: found.updatedAt }],
+              ];
+            }),
+          );
+          if (runRows.length === 0 && cooldown === undefined && further.size === 0) continue;
           use.set(userId, {
             ...(runRows.length === 0
               ? { lastUsedAt: undefined, limitHit: false, fellBackTo: undefined, reason: undefined }
@@ -425,6 +460,7 @@ export function drizzleContributorStore(
             coolingDownUntil: cooldown?.until,
             coolingDownReason: cooldown?.reason,
             coolingDownSince: cooldown?.updatedAt,
+            ...(further.size === 0 ? {} : { furtherCooldowns: further }),
           });
         }
         return use;
@@ -442,7 +478,7 @@ export interface ContributorsDeps {
    * never mounts the tokens (a file it could write is one it could read): people manage theirs
    * with the CLI on the host (`CLI_TOKEN_COMMAND`), and the page shows no token status.
    */
-  credentials: PersonCredentialStore | undefined;
+  credentials: PersonAccountStore | undefined;
   /** Whether the deployment uses people's own tokens (`personalCredentials`). */
   enabled: boolean;
   /**
@@ -627,11 +663,115 @@ export const CLI_REMOVE_COMMAND = `${CLI_COMMAND} auth remove --mine --secrets-d
 const USE_THE_CLI = `Under docker compose the dashboard can't store or remove tokens. Manage yours with the CLI on the host: ${CLI_TOKEN_COMMAND} stores it, and ${CLI_REMOVE_COMMAND} removes it.`;
 
 /**
- * Whether the credential was stored after its cooldown was recorded: the broker then uses it, so
- * the page shows no wait (NIC-2576). Without either time, the wait stands.
+ * Whether an account of the person's is sitting out a limit or a refusal, by what's recorded:
+ *
+ * - `resting`: until `until`.
+ * - `unsure`: a wait is recorded, but not whether it's for the credential stored now.
+ * - `ready`: none is, or it was stored since (NIC-2576): the broker then uses it.
  */
-function storedAfter(stored: Date | undefined, cooldown: Date | undefined): boolean {
-  return stored !== undefined && cooldown !== undefined && stored > cooldown;
+type Rest = { state: "ready" } | ({ state: "resting" | "unsure" } & AccountCooldown);
+
+function restOf(one: PersonAccount, use: PersonUse | undefined): Rest {
+  const first: AccountCooldown | undefined =
+    use?.coolingDownUntil === undefined
+      ? undefined
+      : {
+          until: use.coolingDownUntil,
+          reason: use.coolingDownReason ?? "limit",
+          since: use.coolingDownSince,
+        };
+  const cooldown = one.account === 1 ? first : use?.furtherCooldowns?.get(one.account);
+  if (cooldown === undefined) return { state: "ready" };
+  if (one.lastStoredAt === undefined || cooldown.since === undefined) {
+    return { state: "unsure", ...cooldown };
+  }
+  return one.lastStoredAt > cooldown.since ? { state: "ready" } : { state: "resting", ...cooldown };
+}
+
+/** One account, with what the page works out about it: its age, and whether it's resting. */
+interface AccountView {
+  one: PersonAccount;
+  age: ReturnType<typeof tokenExpiry> | undefined;
+  rest: Rest;
+}
+
+function accountViews(
+  accounts: readonly PersonAccount[],
+  harness: Harness,
+  use: PersonUse | undefined,
+  now: Date,
+): AccountView[] {
+  return accounts.map((one) => ({
+    one,
+    // Only a `claude setup-token` token expires; one whose version date the store couldn't give
+    // has no expiry to show.
+    age:
+      one.storedAt === undefined || !expires(harness, one.auth)
+        ? undefined
+        : tokenExpiry(one.storedAt, now),
+    rest: restOf(one, use),
+  }));
+}
+
+/**
+ * The account a person's row speaks for: the first, in their order, that reviews can use now.
+ * With none, the one that rests least long, or else the first.
+ */
+function accountInUse(views: readonly AccountView[]): AccountView | undefined {
+  const live = views.filter(({ age }) => age?.expiry !== "expired");
+  const [soonest] = live.toSorted((a, b) => restEnds(a) - restEnds(b));
+  return live.find(({ rest }) => rest.state === "ready") ?? soonest ?? views[0];
+}
+
+/** The cooldown a person's row shows: only while no account of theirs can be used. */
+function rowCooldown(
+  used: AccountView | undefined,
+  described: unknown,
+  use: PersonUse | undefined,
+): Pick<AccountCooldown, "until" | "reason"> | undefined {
+  if (used !== undefined) return used.rest.state === "ready" ? undefined : used.rest;
+  // Where accounts can't be seen (compose), the first one's, as the database has it.
+  if (typeof described !== "string" || use?.coolingDownUntil === undefined) return undefined;
+  return { until: use.coolingDownUntil, reason: use.coolingDownReason ?? "limit" };
+}
+
+const restEnds = ({ rest }: AccountView) => (rest.state === "ready" ? 0 : rest.until.getTime());
+
+/** When a credential was stored and expires, and by which method, for a reply. */
+function storedReply({ one, age }: AccountView) {
+  return {
+    ...(one.auth === undefined ? {} : { auth: one.auth }),
+    ...(one.storedAt === undefined ? {} : { storedAt: one.storedAt.toISOString() }),
+    ...(age === undefined ? {} : { expiresAt: age.expiresAt.toISOString(), expiry: age.expiry }),
+  };
+}
+
+/**
+ * The viewer's own accounts for one provider, for their page alone: the names they gave them are
+ * theirs (NIC-2618).
+ */
+function ownAccounts(
+  providerId: string,
+  overview: AccountsOverview,
+  views: readonly AccountView[],
+) {
+  const freeAt = nextFreeAt(overview);
+  return {
+    providerId,
+    accounts: views.map((view) => ({
+      account: view.one.account,
+      label: accountLabel(view.one),
+      ...storedReply(view),
+      state: view.rest.state,
+      ...(view.rest.state === "ready"
+        ? {}
+        : { restingUntil: view.rest.until.toISOString(), restingReason: view.rest.reason }),
+    })),
+    canAdd: canAddAccount(overview),
+    // Removed ones hold their numbers until their secrets are deleted.
+    removed: overview.removed.length,
+    ...(freeAt === undefined ? {} : { freeAt: freeAt.toISOString() }),
+  };
 }
 
 /** `GET /api/contributors`. */
@@ -705,7 +845,7 @@ export async function listContributors(
     ),
   );
   const credentials = contributors.credentials;
-  // One deadline for the page: lookups go through this instance's describer (at most 8 calls at
+  // One deadline for the page: lookups go through this instance's describer (at most 8 at
   // once, shared calls, a short cache; `token-describer.ts`). Rows not answered by the deadline
   // say "Couldn't check", and ones still queued for a call by then never start.
   // Never past the request's own deadline (the Lambda's remaining time, less the margin): slow
@@ -721,11 +861,12 @@ export async function listContributors(
   const describe = async (
     person: { login: string; userId?: number | undefined },
     providerId: string,
-  ): Promise<PersonCredentialInfo | "unavailable" | "unknown" | "none"> => {
+    options: { fresh?: boolean },
+  ): Promise<AccountsOverview | "unavailable" | "unknown"> => {
     // Under docker compose the dashboard can't see credentials, a bot's included.
     if (describer === undefined) return "unavailable";
-    if (isBot(person.login)) return "none";
-    if (person.userId === undefined) return "none";
+    if (isBot(person.login)) return NO_ACCOUNTS;
+    if (person.userId === undefined) return NO_ACCOUNTS;
     const userId = person.userId;
     // No time left for lookups: "Couldn't check", without a call.
     if (tooLate) {
@@ -734,10 +875,10 @@ export async function listContributors(
     }
     try {
       const answer = await untilDeadline(
-        describer.describe(userId, providerId, deadline),
+        describer.overview(userId, providerId, deadline, options),
         deadline,
       );
-      if (answer !== LATE) return answer ?? "none";
+      if (answer !== LATE) return answer;
       late += 1;
       return "unknown";
     } catch (error) {
@@ -750,8 +891,12 @@ export async function listContributors(
     }
   };
   const described = await Promise.all(
-    people.map((person) =>
-      Promise.all(providers.map((provider) => describe(person, provider.providerId))),
+    people.map((person, index) =>
+      // The viewer's own as they are now: they may have just changed one, through another
+      // instance than this.
+      Promise.all(
+        providers.map((provider) => describe(person, provider.providerId, { fresh: index === 0 })),
+      ),
     ),
   );
   if (late > 0) {
@@ -760,34 +905,42 @@ export async function listContributors(
       of: people.length * providers.length,
     });
   }
+  const own: ReturnType<typeof ownAccounts>[] = [];
   const rows = people.map((person, index) => {
     const statuses = providers.map((provider, at) => {
-      const stored = described[index]?.[at];
+      const stored = described[index]?.[at] ?? "unknown";
       // A row without an ID (the viewer's own, from an old session) has no use to show.
       const personUse =
         person.userId === undefined ? undefined : useByProvider[at]?.get(person.userId);
-      const info = typeof stored === "string" ? undefined : stored;
-      // Only a `claude setup-token` token expires; one whose version date the store couldn't
-      // give has no expiry to show.
-      const age =
-        info?.storedAt === undefined || !expires(provider.harness, info.auth)
-          ? undefined
-          : tokenExpiry(info.storedAt, now);
+      const views = accountViews(
+        typeof stored === "string" ? [] : stored.accounts,
+        provider.harness,
+        personUse,
+        now,
+      );
+      if (index === 0 && person.userId !== undefined && typeof stored !== "string") {
+        own.push(ownAccounts(provider.providerId, stored, views));
+      }
+      const used = accountInUse(views);
+      const auth = used?.one.auth;
+      const resting = rowCooldown(used, stored, personUse);
       return {
         providerId: provider.providerId,
-        token: tokenState(person.userId, stored, info),
+        token: tokenState(person.userId, stored, used),
         // Whether their reviews run on this credential now: `unknown` where it can't be seen.
         // Without a user ID (an old session's own row, or PRs from before IDs were recorded)
         // it's unknown, unless the deployment doesn't use people's credentials at all.
-        runsOn: runsOn(person.login, person.userId, stored, contributors.enabled, age?.expiry),
+        runsOn: runsOn(
+          person.login,
+          person.userId,
+          typeof stored === "string" ? stored : used,
+          contributors.enabled,
+          used?.age?.expiry,
+        ),
         // Who pays for reviews on it (NIC-1499): the stored credential's auth method decides.
-        ...(info?.auth === undefined
-          ? {}
-          : { auth: info.auth, payer: payerOf({ harness: provider.harness, auth: info.auth }) }),
-        ...(info?.storedAt === undefined ? {} : { storedAt: info.storedAt.toISOString() }),
-        ...(age === undefined
-          ? {}
-          : { expiresAt: age.expiresAt.toISOString(), expiry: age.expiry }),
+        ...(auth === undefined ? {} : { payer: payerOf({ harness: provider.harness, auth }) }),
+        ...(used === undefined ? {} : storedReply(used)),
+        ...(views.length > 1 ? { accounts: views.length } : {}),
         ...(personUse?.lastUsedAt === undefined
           ? {}
           : {
@@ -798,12 +951,11 @@ export async function listContributors(
                 ...(personUse.reason === undefined ? {} : { reason: personUse.reason }),
               },
             }),
-        ...(personUse?.coolingDownUntil === undefined ||
-        storedAfter(info?.lastStoredAt, personUse.coolingDownSince)
+        ...(resting === undefined
           ? {}
           : {
-              coolingDownUntil: personUse.coolingDownUntil.toISOString(),
-              coolingDownReason: personUse.coolingDownReason,
+              coolingDownUntil: resting.until.toISOString(),
+              coolingDownReason: resting.reason,
             }),
       };
     });
@@ -839,6 +991,8 @@ export async function listContributors(
     canChange: credentials !== undefined && session.userId !== undefined,
     providers: providers.map((provider) => providerForm(provider, credentials === undefined)),
     rows,
+    // The viewer's own accounts, per provider; one that couldn't be looked up is left out.
+    own,
     // The viewer's own credentials for providers the config no longer has, to remove.
     orphaned,
   });
@@ -857,7 +1011,17 @@ async function orphanedCredentials(
   userId: number,
   providers: readonly PersonalProviderView[],
   deadline: number,
-): Promise<{ providerId: string; auth?: AuthMethod; storedAt?: string; removeCommand: string }[]> {
+): Promise<
+  {
+    providerId: string;
+    account: number;
+    /** What they call it, when they have several there. */
+    label?: string;
+    auth?: AuthMethod;
+    storedAt?: string;
+    removeCommand: string;
+  }[]
+> {
   if (store.personProviders === undefined) return [];
   const configured = new Set(providers.map((provider) => provider.providerId));
   try {
@@ -866,24 +1030,22 @@ async function orphanedCredentials(
     );
     const found = await Promise.all(
       candidates.map(async (providerId) => {
-        const info = await untilDeadline(
-          describer.describe(userId, providerId, deadline),
+        const found = await untilDeadline(
+          describer.overview(userId, providerId, deadline, { fresh: true }),
           deadline,
         );
-        return { providerId, info: info === LATE ? undefined : info };
+        return { providerId, accounts: found === LATE ? [] : found.accounts };
       }),
     );
-    return found.flatMap(({ providerId, info }) =>
-      info === undefined
-        ? []
-        : [
-            {
-              providerId,
-              ...(info.auth === undefined ? {} : { auth: info.auth }),
-              ...(info.storedAt === undefined ? {} : { storedAt: info.storedAt.toISOString() }),
-              removeCommand: `${CLI_COMMAND} auth remove --mine --id ${providerId}`,
-            },
-          ],
+    return found.flatMap(({ providerId, accounts }) =>
+      accounts.map((one) => ({
+        providerId,
+        account: one.account,
+        ...(accounts.length === 1 ? {} : { label: accountLabel(one) }),
+        ...(one.auth === undefined ? {} : { auth: one.auth }),
+        ...(one.storedAt === undefined ? {} : { storedAt: one.storedAt.toISOString() }),
+        removeCommand: `${CLI_COMMAND} auth remove --mine --id ${providerId}${accounts.length === 1 ? "" : ` --account 'Account ${one.account}'`}`,
+      })),
     );
   } catch (error) {
     deps.log("dashboard orphaned credentials not listed", {
@@ -893,6 +1055,8 @@ async function orphanedCredentials(
     return [];
   }
 }
+
+const NO_ACCOUNTS: AccountsOverview = { accounts: [], removed: [] };
 
 /** Whether `providerId` can name a person's secret (`SECRET_NAMES.personProvider`). */
 function validProviderId(userId: number, providerId: string): boolean {
@@ -964,6 +1128,13 @@ const storeBody = z
   })
   .strict();
 
+/** A further account's: `name` is what the person calls it, checked by the store. */
+const addBody = storeBody.extend({ name: z.string().max(200).optional() }).strict();
+const renameBody = z.object({ name: z.string().max(200) }).strict();
+const orderBody = z
+  .object({ order: z.array(z.number().int().min(1).max(5)).min(1).max(5) })
+  .strict();
+
 /** Why a pasted value isn't a token the form takes, in the page's words. Never quotes it. */
 export function tokenProblem(token: string): string {
   const value = token.trim();
@@ -993,11 +1164,30 @@ export function redactToken(text: string, token?: string): string {
 function changeFailed(
   deps: Deps,
   userId: number,
-  verb: "stored" | "removed",
+  verb: "stored" | "removed" | "renamed" | "ordered",
   error: unknown,
   token?: string,
 ): DashboardResponse {
   const name = error instanceof Error ? redactToken(error.name, token) : "error";
+  if (error instanceof PersonAccountError) {
+    // Its message says why, and never has a name in it. A bad name is the person's to fix in the
+    // form; anything else means the page shows accounts as they no longer are.
+    const theirs = error.refusal === "name" || error.refusal === "name-taken";
+    // The page always sends every account it shows, so a wrong order is an out-of-date list.
+    const reason =
+      error.refusal === "order"
+        ? "Your accounts changed since this page loaded, so their order wasn't changed."
+        : error.message;
+    return json(theirs ? 400 : 409, { error: `account-${error.refusal}`, reason });
+  }
+  if (error instanceof PersonAddUnconfirmedError) {
+    deps.log("dashboard person account: not confirmed as stored", { userId, error: name });
+    return json(503, {
+      error: "account-unconfirmed",
+      reason:
+        "We couldn't confirm that the account was stored. Your other accounts are as they were. If the list doesn't show it in a minute, it's safe to add it again.",
+    });
+  }
   if (error instanceof PersonStoreNoTimeError) {
     deps.log(`dashboard claude token not ${verb}: no time left`, { userId });
     return json(503, {
@@ -1065,37 +1255,121 @@ function providerFor(
     : providers.find((provider) => provider.providerId === providerId);
 }
 
+/** What a change is to: the provider, and which of the person's accounts for it. */
+interface ChangeTarget {
+  deadline?: number | undefined;
+  providerId?: string | undefined;
+  /** The first by default. */
+  account?: number | undefined;
+}
+
+/** Whose accounts a change is to, or why it can't be made here. */
+function changer(
+  deps: Deps,
+  session: DashboardSession,
+):
+  | { contributors: ContributorsDeps; credentials: PersonAccountStore; userId: number }
+  | { refused: DashboardResponse } {
+  const contributors = deps.contributors;
+  if (contributors === undefined) return { refused: json(404, { error: "not found" }) };
+  if (contributors.cloud === true || isCloudModeEnv(process.env)) {
+    const reason = "Personal credentials are disabled in Cloud mode.";
+    return { refused: json(403, { error: "cloud-disallowed", reason }) };
+  }
+  // Docker compose: the dashboard can't reach tokens at all; the CLI on the host does it.
+  const credentials = contributors.credentials;
+  if (credentials === undefined) {
+    return { refused: json(409, { error: "use-the-cli", reason: USE_THE_CLI }) };
+  }
+  const userId = session.userId;
+  if (userId === undefined) return { refused: json(409, { error: "sign-in-again" }) };
+  return { contributors, credentials, userId };
+}
+
+/** When a change must have answered: the Lambda's remaining time, or our budget, less a margin. */
+const changeDeadline = (deadline: number | undefined) =>
+  (deadline ?? Date.now() + REQUEST_BUDGET_MS) - REQUEST_MARGIN_MS;
+
+/**
+ * `POST /api/me/credentials/<provider>/accounts/order`, and `…/accounts/<n>/name` (NIC-2618): the
+ * signed-in person's order for their accounts for one provider, by number, or what they call one.
+ * No credential is touched. The name is never logged, nor in a reply to anyone else.
+ */
+export async function arrangeOwnAccounts(
+  deps: Deps,
+  session: DashboardSession,
+  action: "order" | "name",
+  body: string | undefined,
+  request: ChangeTarget & { providerId: string },
+): Promise<DashboardResponse> {
+  const deadline = changeDeadline(request.deadline);
+  const who = changer(deps, session);
+  if ("refused" in who) return who.refused;
+  const { contributors, credentials, userId } = who;
+  const providerId = providerFor(contributors, request.providerId)?.providerId;
+  if (providerId === undefined) return json(404, { error: "unknown-provider" });
+  const describer = describerFor(credentials);
+  let parsed: unknown;
+  try {
+    if (body === undefined || body.length > MAX_TOKEN_BODY) return json(400, { error: "bad-body" });
+    parsed = JSON.parse(body);
+  } catch {
+    return json(400, { error: "bad-body" });
+  }
+  const fields = { login: session.login, userId, providerId };
+  if (action === "name") {
+    const { data } = renameBody.safeParse(parsed);
+    if (data === undefined) return json(400, { error: "bad-name" });
+    const account = request.account ?? 1;
+    try {
+      await describer.rename(userId, providerId, account, data.name, { deadline });
+    } catch (error) {
+      return changeFailed(deps, userId, "renamed", error);
+    }
+    deps.log("dashboard person account renamed", { ...fields, account });
+    return json(200, { renamed: true });
+  }
+  const { data } = orderBody.safeParse(parsed);
+  if (data === undefined) return json(400, { error: "bad-body" });
+  let result;
+  try {
+    result = await describer.reorder(userId, providerId, data.order, { deadline });
+  } catch (error) {
+    return changeFailed(deps, userId, "ordered", error);
+  }
+  const { accounts, failed } = result;
+  deps.log("dashboard person accounts ordered", {
+    ...fields,
+    order: accounts.map(({ account }) => account),
+    ...(failed === undefined ? {} : { failed: failed instanceof Error ? failed.name : "error" }),
+  });
+  // Partly written: still a valid order, which the page then shows.
+  return json(200, { ordered: failed === undefined });
+}
+
 /**
  * `POST /api/me/credentials/<provider>` (store or replace) and
  * `POST /api/me/credentials/<provider>/remove`, and the personal Claude token's own
- * `POST /api/me/claude-token` and `/remove`: the signed-in person's own credential for one
- * personal provider, under the user ID from their session. The caller has checked the request
+ * `POST /api/me/claude-token` and `/remove`: the first account. Then, of several (NIC-2618),
+ * `POST …/<provider>/accounts` (`add`, which never replaces one), `…/accounts/<n>` (`replace`,
+ * refused when it isn't stored any more) and `…/accounts/<n>/remove`. Each is the signed-in
+ * person's own credential for one personal provider, under the user ID from their session. The caller has checked the request
  * came from the dashboard's own origin. Nothing in a reply, a log line or an error holds the
  * credential.
  */
 export async function changeOwnToken(
   deps: Deps,
   session: DashboardSession,
-  action: "store" | "remove",
+  action: "store" | "add" | "replace" | "remove",
   body: string | undefined,
-  request: { deadline?: number | undefined; providerId?: string | undefined } = {},
+  request: ChangeTarget = {},
 ): Promise<DashboardResponse> {
-  // When this request must have answered: the Lambda's remaining time, less a margin (set by the
-  // handler), or else our own budget from now.
-  const deadline = (request.deadline ?? Date.now() + REQUEST_BUDGET_MS) - REQUEST_MARGIN_MS;
-  const contributors = deps.contributors;
-  if (contributors === undefined) return json(404, { error: "not found" });
-  if (contributors.cloud === true || isCloudModeEnv(process.env)) {
-    return json(403, {
-      error: "cloud-disallowed",
-      reason: "Personal credentials are disabled in Cloud mode.",
-    });
-  }
-  // Docker compose: the dashboard can't reach tokens at all; the CLI on the host does it.
-  const credentials = contributors.credentials;
-  if (credentials === undefined) return json(409, { error: "use-the-cli", reason: USE_THE_CLI });
-  const userId = session.userId;
-  if (userId === undefined) return json(409, { error: "sign-in-again" });
+  const deadline = changeDeadline(request.deadline);
+  const who = changer(deps, session);
+  if ("refused" in who) return who.refused;
+  const { contributors, credentials, userId } = who;
+  const { account = 1 } = request;
+  const which = account === 1 ? {} : { account };
   const view = providerFor(contributors, request.providerId);
   if (action === "remove") {
     // A provider the config no longer has can still be removed, when the person has one stored.
@@ -1109,7 +1383,7 @@ export async function changeOwnToken(
       }
       let stored;
       try {
-        stored = await describerFor(credentials).describe(userId, asked, deadline);
+        stored = await describerFor(credentials).describe(userId, asked, deadline, account);
       } catch (error) {
         return changeFailed(deps, userId, "removed", error);
       }
@@ -1118,7 +1392,7 @@ export async function changeOwnToken(
     }
     let removed;
     try {
-      removed = await describerFor(credentials).remove(userId, providerId, { deadline });
+      removed = await describerFor(credentials).remove(userId, providerId, { deadline, ...which });
     } catch (error) {
       return changeFailed(deps, userId, "removed", error);
     }
@@ -1128,6 +1402,7 @@ export async function changeOwnToken(
       login: session.login,
       userId,
       providerId,
+      ...which,
       status: removed.status,
       ...(unscheduled ? { scheduled: false } : {}),
     });
@@ -1148,15 +1423,19 @@ export async function changeOwnToken(
   const providerId = view.providerId;
   let token: string;
   let auth: AuthMethod;
+  let label: string | undefined;
   try {
     if (body === undefined || body.length > MAX_TOKEN_BODY) return json(400, { error: "bad-body" });
     // A parse error's message can quote the body: never passed on.
-    const parsed = storeBody.safeParse(JSON.parse(body));
+    const parsed = (action === "add" ? addBody : storeBody).safeParse(JSON.parse(body));
     if (!parsed.success) {
       const confirmMissing = parsed.error.issues.some((issue) => issue.path[0] === "confirm");
       return json(400, { error: confirmMissing ? "confirm-terms" : "bad-body" });
     }
     token = parsed.data.token.trim();
+    // Left empty: "Account <n>".
+    const { name } = parsed.data as z.infer<typeof addBody>;
+    if (name !== undefined && name.trim() !== "") label = name;
     const asked = parsed.data.auth;
     const chosen =
       asked ?? (view.authMethods.includes("oauth-token") ? "oauth-token" : view.authMethods[0]);
@@ -1183,13 +1462,25 @@ export async function changeOwnToken(
   }
   const provider: PersonCredential = { providerId, harness: view.harness, auth };
   let outcome;
+  let storedAs = account;
   let tagged = true;
   let dateTagged = true;
   let keptFirst: Date | undefined;
   try {
-    const stored = await describerFor(credentials).store(userId, session.login, provider, token, {
-      deadline,
-    });
+    const describer = describerFor(credentials);
+    let stored;
+    if (action === "add") {
+      const options = { deadline, name: label };
+      const added = await describer.add(userId, session.login, provider, token, options);
+      storedAs = added.account;
+      stored = added;
+    } else {
+      stored = await describer.store(userId, session.login, provider, token, {
+        deadline,
+        ...which,
+        ...(action === "replace" ? { replace: true } : {}),
+      });
+    }
     outcome = stored.outcome;
     if (stored.tagged === false) {
       // Stored all the same, but its tags weren't updated: the login on them may be old, and
@@ -1207,7 +1498,7 @@ export async function changeOwnToken(
   } catch (error) {
     // The token passed the same check above, so the store refused something else, such as the
     // login: its message says what, and never quotes the token (redacted all the same).
-    if (error instanceof PersonTokenError) {
+    if (error instanceof PersonTokenError && !(error instanceof PersonAccountError)) {
       return json(400, { error: "refused", reason: redactToken(error.message, token) });
     }
     return changeFailed(deps, userId, "stored", error, token);
@@ -1216,6 +1507,7 @@ export async function changeOwnToken(
     login: session.login,
     userId,
     providerId,
+    ...(storedAs === 1 ? {} : { account: storedAs }),
     auth,
     outcome,
   });
@@ -1227,7 +1519,7 @@ export async function changeOwnToken(
   if (describeMs >= MIN_AFTER_STORE_DESCRIBE_MS) {
     const deadline = Date.now() + describeMs;
     const answer = await untilDeadline(
-      describerFor(credentials).describe(userId, providerId, deadline),
+      describerFor(credentials).describe(userId, providerId, deadline, storedAs),
       deadline,
     ).catch(() => undefined);
     described = answer === LATE ? undefined : answer;

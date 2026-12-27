@@ -3,7 +3,7 @@ import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { removeConfirmText } from "../format.js";
 import { fakeControls, renderPage, stubApi } from "../testing.js";
-import type { Contributors, ProviderForms } from "../types.js";
+import type { Contributors, OwnAccount, ProviderForms } from "../types.js";
 import { ContributorsPage } from "./contributors.js";
 
 const CLAUDE: ProviderForms = {
@@ -18,6 +18,17 @@ const CLAUDE: ProviderForms = {
   removeCommand: "pnpm lgtmoose auth remove --mine --id claude",
 };
 
+/** Your one Claude token. */
+const ONE: OwnAccount = {
+  account: 1,
+  label: "Account 1",
+  auth: "oauth-token",
+  storedAt: "2026-11-01T00:00:00Z",
+  expiry: "soon",
+  expiresAt: "2026-12-20T00:00:00Z",
+  state: "ready",
+};
+
 function contributors(overrides: Partial<Contributors> = {}): Contributors {
   return {
     scope: "self",
@@ -30,6 +41,7 @@ function contributors(overrides: Partial<Contributors> = {}): Contributors {
     warningDays: 330,
     recoveryDays: 7,
     providers: [CLAUDE],
+    own: [{ providerId: "claude", accounts: [ONE], canAdd: true, removed: 0 }],
     rows: [
       {
         login: "ada",
@@ -54,7 +66,7 @@ function contributors(overrides: Partial<Contributors> = {}): Contributors {
   };
 }
 
-const STORE = "POST /api/me/credentials/claude";
+const STORE = "POST /api/me/credentials/claude/accounts/1";
 
 function field(): HTMLInputElement {
   return screen.getByRole("textbox", { name: "Claude token from claude setup-token" });
@@ -140,7 +152,7 @@ describe("the contributors page", () => {
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]).toEqual({
       method: "POST",
-      path: "/api/me/credentials/claude",
+      path: "/api/me/credentials/claude/accounts/1",
       body: { token: "sk-ant-oat01-test", auth: "oauth-token", confirm: true },
     });
   });
@@ -202,14 +214,16 @@ describe("the contributors page", () => {
   });
 
   it("offers to remove a credential for a provider no longer configured", async () => {
-    const sent = stubApi({ "POST /api/me/credentials/old/remove": { body: {} } });
+    const sent = stubApi({ "POST /api/me/credentials/old/accounts/1/remove": { body: {} } });
     vi.stubGlobal("confirm", () => true);
     const controls = fakeControls();
     renderPage(
       <ContributorsPage
         data={contributors({
           providers: [],
-          orphaned: [{ providerId: "old", removeCommand: "pnpm lgtmoose auth remove --id old" }],
+          orphaned: [
+            { providerId: "old", account: 1, removeCommand: "pnpm lgtmoose auth remove --id old" },
+          ],
         })}
         waiting={undefined}
       />,
@@ -217,7 +231,7 @@ describe("the contributors page", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Remove" }));
     await waitFor(() => expect(controls.reloads).toBe(1));
-    expect(sent[0]?.path).toBe("/api/me/credentials/old/remove");
+    expect(sent[0]?.path).toBe("/api/me/credentials/old/accounts/1/remove");
     // Its own reload, on the same page: the message is shown.
     expect(controls.notices).toEqual([
       "LGTMoose no longer uses your token. If it may have leaked, revoke it where it was issued too.",

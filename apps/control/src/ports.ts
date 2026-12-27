@@ -681,7 +681,8 @@ export interface RunStore {
    */
   personCooldowns?: {
     cooledUntil(keys: readonly string[], now: Date): Promise<Map<string, Date>>;
-    coolDown(key: string, until: Date, reason: string): Promise<void>;
+    /** `leasedAt`: when the credential was leased, if known (`DbCooldownStore.coolDown`). */
+    coolDown(key: string, until: Date, reason: string, leasedAt?: Date): Promise<void>;
   };
   /**
    * Whether a run of the same PR for a later event has written PR-level state: it succeeded,

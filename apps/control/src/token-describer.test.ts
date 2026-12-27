@@ -1,5 +1,11 @@
-import type { PersonCredentialStore } from "@lgtmoose/person-credentials";
+import type {
+  PersonAccount,
+  PersonAccountStore,
+  PersonCredentialStore,
+  RemovedAccount,
+} from "@lgtmoose/person-credentials";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { oneAccountStore } from "./testing/one-account-store.js";
 import { LATE, permits, tokenDescriber, untilDeadline } from "./token-describer.js";
 
 /** The provider every lookup here is for. */
@@ -53,7 +59,7 @@ describe("token lookups under load", () => {
   it("never runs more than 8 calls at once across overlapping pages, and shares calls per person", async () => {
     const { store, starts, most } = slowStore(100);
     // Its timers fire late, so only the clock decides who starts.
-    const describer = tokenDescriber(store, { timer: lateTimer(300) });
+    const describer = tokenDescriber(oneAccountStore(store), { timer: lateTimer(300) });
     const page = (users: number[]) => {
       const deadline = Date.now() + 1000;
       return Promise.all(
@@ -77,7 +83,7 @@ describe("token lookups under load", () => {
 
   it("starts no queued lookup after its page's deadline, even when the deadline timer is late", async () => {
     const { store, starts, most } = slowStore(100);
-    const describer = tokenDescriber(store, { timer: lateTimer(500) });
+    const describer = tokenDescriber(oneAccountStore(store), { timer: lateTimer(500) });
     const begin = Date.now();
     const deadline = begin + 150;
     const results = Promise.all(
@@ -95,7 +101,7 @@ describe("token lookups under load", () => {
 
   it("leaves no rejection unhandled, whether a page waited for it or not", async () => {
     const { store } = slowStore(100, { fail: true });
-    const describer = tokenDescriber(store);
+    const describer = tokenDescriber(oneAccountStore(store));
     const unhandled: unknown[] = [];
     const onUnhandled = (reason: unknown) => unhandled.push(reason);
     process.on("unhandledRejection", onUnhandled);
@@ -121,7 +127,7 @@ describe("token lookups under load", () => {
   it("makes one call for a person however many lookups for them queue for a permit", async () => {
     const { store, starts } = slowStore(100);
     // One permit: the second and third lookups queue behind the first.
-    const describer = tokenDescriber(store, { permits: 1 });
+    const describer = tokenDescriber(oneAccountStore(store), { permits: 1 });
     const deadline = Date.now() + 10_000;
     const answers = Promise.all([
       describer.describe(1, "p", deadline),
@@ -154,7 +160,7 @@ describe("token lookups under load", () => {
       if (broken) throw new Error("clock");
       return Date.now();
     };
-    const describer = tokenDescriber(store, { permits: 1, now });
+    const describer = tokenDescriber(oneAccountStore(store), { permits: 1, now });
     const deadline = Date.now() + 10_000;
     const first = describer.describe(1, "p", deadline).catch((error: unknown) => error);
     await vi.advanceTimersByTimeAsync(10);
@@ -183,7 +189,7 @@ describe("token lookups under load", () => {
       },
     };
     // One permit, so person 2 waits for person 1's.
-    const describer = tokenDescriber(store, { permits: 1, callTimeoutMs: 5000 });
+    const describer = tokenDescriber(oneAccountStore(store), { permits: 1, callTimeoutMs: 5000 });
     const deadline = Date.now() + 60_000;
     const first = describer.describe(1, "p", deadline).catch((error: unknown) => error);
     const second = describer.describe(2, "p", deadline);
@@ -274,7 +280,7 @@ describe("token lookups across a store or remove", () => {
     it(`doesn't keep a lookup that starts during a ${change} and answers after it`, async () => {
       const s = steppedStore();
       s.setToken(change === "remove");
-      const describer = tokenDescriber(s.store);
+      const describer = tokenDescriber(oneAccountStore(s.store));
       const changing = run(describer);
       // Starts while the change is running: reads the old state.
       const old = describer.describe(1, "p", later);
@@ -299,7 +305,7 @@ describe("token lookups across a store or remove", () => {
     it(`doesn't share a lookup that started before a ${change} with one asked during it`, async () => {
       const s = steppedStore();
       s.setToken(change === "remove");
-      const describer = tokenDescriber(s.store);
+      const describer = tokenDescriber(oneAccountStore(s.store));
       const first = describer.describe(1, "p", later);
       // Running before the change starts.
       await settle();
@@ -348,7 +354,7 @@ describe("token lookups across a store or remove", () => {
         return seen ? { storedAt, login: `user${userId}` } : undefined;
       },
     };
-    const describer = tokenDescriber(store);
+    const describer = tokenDescriber(oneAccountStore(store));
     await describer.store(1, "user1", CRED, TOKEN);
     // The answer right after the store lags, and isn't kept...
     // (It says what the store did, stored with no date yet, rather than the lagging "none".)
@@ -387,7 +393,7 @@ describe("token lookups across a store or remove", () => {
         return { storedAt: lagging ? old : storedAt, login: "user1" };
       },
     };
-    const describer = tokenDescriber(store);
+    const describer = tokenDescriber(oneAccountStore(store));
     await describer.store(1, "user1", CRED, TOKEN);
     expect(await describer.describe(1, "p", later)).toEqual({
       storedAt: undefined,
@@ -424,7 +430,7 @@ describe("token lookups across a store or remove", () => {
         return { storedAt: first, versionStoredAt: written, lastStoredAt: written, login: "user1" };
       },
     };
-    const describer = tokenDescriber(store);
+    const describer = tokenDescriber(oneAccountStore(store));
     await describer.store(1, "user1", CRED, TOKEN);
     // Only what the page reads: the first date, when it was stored last, and kept.
     expect(await describer.describe(1, "p", later)).toEqual({
@@ -453,7 +459,7 @@ describe("token lookups across a store or remove", () => {
         };
       },
     };
-    const describer = tokenDescriber(store, { ttlMs: 1000, now: () => clock });
+    const describer = tokenDescriber(oneAccountStore(store), { ttlMs: 1000, now: () => clock });
     const first = await describer.describe(1, "p", later);
     expect(first).toEqual({ storedAt: STORED, login: "user1" });
     expect(JSON.stringify(first)).not.toContain(TOKEN);
@@ -469,5 +475,89 @@ describe("token lookups across a store or remove", () => {
     fail = false;
     await describer.describe(2, "p", later);
     expect(calls).toBe(4);
+  });
+});
+
+describe("a person's several accounts (NIC-2618)", () => {
+  /** A store that still answers what it did until told otherwise, as Secrets Manager may. */
+  function laggingStore(accounts: PersonAccount[]) {
+    const seen = { accounts, removed: [] as RemovedAccount[], calls: 0 };
+    const store: PersonAccountStore = {
+      store: async () => ({ outcome: "updated" }),
+      add: async () => ({ outcome: "created", account: 3 }),
+      remove: async () => ({ status: "removed", deletionDate: new Date(8 * DAY) }),
+      rename: async () => ({}),
+      reorder: async () => ({ accounts: seen.accounts }),
+      describe: async () => undefined,
+      list: async () => seen.accounts,
+      overview: async () => {
+        seen.calls += 1;
+        return { accounts: seen.accounts, removed: seen.removed };
+      },
+    };
+    return { store, seen };
+  }
+  const DAY = 86_400_000;
+  const NOW = 10 * DAY;
+  const at = (account: number, time: number): PersonAccount => ({
+    account,
+    storedAt: new Date(time),
+    lastStoredAt: new Date(time),
+    versionStoredAt: new Date(time),
+    login: "bob",
+  });
+  const later = Date.now() + 60_000;
+  const numbers = async (describer: ReturnType<typeof tokenDescriber>) => {
+    const found = await describer.overview(1, "p", later, { fresh: true });
+    if (found === LATE) throw new Error("late");
+    return {
+      stored: found.accounts.map(({ account }) => account),
+      removed: found.removed.map(({ account }) => account),
+    };
+  };
+
+  it("shows one just added or removed before the store does, leaving the others", async () => {
+    const { store } = laggingStore([at(1, DAY), at(2, DAY)]);
+    const describer = tokenDescriber(store, { now: () => NOW });
+    await describer.add(1, "bob", CRED, "token");
+    expect(await numbers(describer)).toEqual({ stored: [1, 2, 3], removed: [] });
+    await describer.remove(1, "p", { account: 2 });
+    expect(await numbers(describer)).toEqual({ stored: [1, 3], removed: [2] });
+  });
+
+  it("believes a change made elsewhere since: one removed, or stored after a removal", async () => {
+    const { store, seen } = laggingStore([at(1, DAY), at(2, DAY)]);
+    const describer = tokenDescriber(store, { now: () => NOW });
+    await describer.add(1, "bob", CRED, "token");
+    await describer.remove(1, "p", { account: 2 });
+    seen.accounts = [at(1, DAY), at(2, NOW + 600_000)];
+    seen.removed = [{ account: 3, freeAt: undefined }];
+    expect(await numbers(describer)).toEqual({ stored: [1, 2], removed: [3] });
+  });
+
+  it("shows one taken back from a removal before the store does, but not one replaced", async () => {
+    const { store, seen } = laggingStore([at(2, DAY)]);
+    seen.removed = [{ account: 1, freeAt: undefined }];
+    const describer = tokenDescriber(store, { now: () => NOW });
+    await describer.store(1, "bob", CRED, "token");
+    // Replaced, and removed since.
+    expect(await numbers(describer)).toEqual({ stored: [2], removed: [1] });
+    store.store = async () => ({ outcome: "restored" });
+    await describer.store(1, "bob", CRED, "token");
+    expect(await numbers(describer)).toEqual({ stored: [1, 2], removed: [] });
+  });
+
+  it("asks again for a fresh one, and doesn't keep an order it may be behind on", async () => {
+    const { store, seen } = laggingStore([at(1, DAY), at(2, DAY)]);
+    const describer = tokenDescriber(store, { now: () => NOW });
+    await describer.overview(1, "p", later);
+    await describer.overview(1, "p", later);
+    expect(seen.calls).toBe(1);
+    await numbers(describer);
+    expect(seen.calls).toBe(2);
+    await describer.reorder(1, "p", [2, 1]);
+    await describer.overview(1, "p", later);
+    await describer.overview(1, "p", later);
+    expect(seen.calls).toBe(4);
   });
 });

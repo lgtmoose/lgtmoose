@@ -225,7 +225,7 @@ export function answerRefusal(status: number, error: string | undefined): string
   }
 }
 
-/** Why the API refused to store or remove your Claude token, in words for the page (NIC-1231). */
+/** Why the API refused a change to your credentials, in words for the page (NIC-1231). */
 export function tokenRefusal(status: number, error: string | undefined): string {
   switch (error) {
     case "confirm-terms":
@@ -235,10 +235,13 @@ export function tokenRefusal(status: number, error: string | undefined): string 
     case "sign-in-again":
       return "Sign out and in again first: this session doesn't know your GitHub user ID.";
     case "store-failed":
-      return "The token couldn't be saved or removed just now. Try again in a moment.";
+      // For any change: a store, a removal, a rename or a move.
+      return "The change couldn't be made just now. Try again in a moment.";
     case "bad-body":
       // Too long (the API takes 4 KiB at most), or not something the form sent.
       return "That doesn't look like a token. Paste only the token line from claude setup-token: it starts with sk-ant-oat.";
+    case "bad-name":
+      return "That name can't be used. Pick a shorter one.";
     case "not-a-credential":
       return "That isn't the kind of credential you picked. Check it and paste it again.";
     case "bad-auth":
@@ -253,58 +256,120 @@ export function tokenRefusal(status: number, error: string | undefined): string 
 }
 
 /**
- * What the "Your Claude token" section offers (NIC-1231):
+ * What the card for your own credential for one provider offers (NIC-1231, NIC-2618):
  *
  * - `cli`: docker compose, where the dashboard can't reach tokens: the CLI on the host does it.
  * - `sign-in-again`: the session doesn't know the person's GitHub user ID.
- * - `form`: the form, with what it says about the stored token. When the dashboard couldn't
- *   check (`unknown`), it says so and still offers Replace and Remove, rather than claiming
- *   there's none.
+ * - `unknown`: your accounts couldn't be looked up. Nothing is offered then: which one a change
+ *   is to isn't known, and it never claims there's none.
+ * - `accounts`: the ones you have, if any, and the forms.
  */
-export function tokenFormState(
+export function ownCardMode(
   data: { manage?: string | undefined; canChange: boolean },
-  own:
-    | {
-        token: string;
-        storedAt?: string | undefined;
-        expiresAt?: string | undefined;
-        expiry?: string | undefined;
-      }
-    | undefined,
-):
-  | { mode: "cli" }
-  | { mode: "sign-in-again" }
-  | { mode: "form"; status: string; save: string; offerRemove: boolean } {
-  if (data.manage === "cli") return { mode: "cli" };
-  if (!data.canChange) return { mode: "sign-in-again" };
-  switch (own?.token) {
-    case "stored":
-      return {
-        mode: "form",
-        // Without the version's date (Secrets Manager didn't give one), no placeholder dashes.
-        status: storedStatus(own),
-        save: "Replace token",
-        offerRemove: true,
-      };
-    case "none":
-      return {
-        mode: "form",
-        status: "You haven't stored one for this provider.",
-        save: "Store token",
-        offerRemove: false,
-      };
-    default:
-      return {
-        mode: "form",
-        status: "Couldn't check your token just now. You can still replace or remove it.",
-        save: "Store or replace token",
-        offerRemove: true,
-      };
+  own: unknown,
+): "cli" | "sign-in-again" | "unknown" | "accounts" {
+  if (data.manage === "cli") return "cli";
+  if (!data.canChange) return "sign-in-again";
+  return own === undefined ? "unknown" : "accounts";
+}
+
+/**
+ * A moment something ends, by the viewer's clock and with its zone: "14:20 GMT+1" today, else
+ * with the day.
+ */
+export function until(iso: string, now = new Date()): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "—";
+  const today = date.toDateString() === now.toDateString();
+  return date.toLocaleString(undefined, {
+    ...(today ? {} : { day: "numeric", month: "short" }),
+    hour: "numeric",
+    minute: "2-digit",
+    timeZoneName: "short",
+  });
+}
+
+type AccountState = {
+  state: string;
+  expiry?: string | undefined;
+  restingUntil?: string | undefined;
+  restingReason?: string | undefined;
+};
+
+/** Whether one of your accounts can be used now, and what to do when it can't. */
+export function accountState(
+  one: AccountState,
+  now?: Date,
+): { badge: string; tone: "accent" | "warning" | "danger" | "neutral"; hint?: string } {
+  if (one.expiry === "expired") {
+    return {
+      badge: "Expired",
+      tone: "danger",
+      hint: "The provider refuses it by now. Replace it.",
+    };
   }
+  if (one.state === "ready" || one.restingUntil === undefined) {
+    return { badge: "Ready", tone: "accent" };
+  }
+  const time = until(one.restingUntil, now);
+  if (one.state !== "resting") {
+    return {
+      badge: "Not known",
+      tone: "neutral",
+      hint: `It may be resting until ${time}: we couldn't check whether that's from before you last stored it.`,
+    };
+  }
+  if (one.restingReason === "auth") {
+    return {
+      badge: `Refused, resting until ${time}`,
+      tone: "danger",
+      hint: "The provider refused it. If it was revoked, replace it.",
+    };
+  }
+  return {
+    badge: `Resting until ${time}`,
+    tone: "warning",
+    hint: "Bought credits or raised the plan? Replace it, with the same credential if you like, to end the wait.",
+  };
+}
+
+/** What's stored for one account, by the day: "Claude token …, stored 3 Dec 2026, expires …". */
+export function accountDetails(one: {
+  auth?: string | undefined;
+  storedAt?: string | undefined;
+  expiresAt?: string | undefined;
+  expiry?: string | undefined;
+}): string {
+  const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { dateStyle: "medium" });
+  const expires = { ok: "expires", soon: "expires soon, on", expired: "expired" };
+  return [
+    ...(one.auth === undefined ? [] : [authLabel(one.auth)]),
+    one.storedAt === undefined ? "stored" : `stored ${day(one.storedAt)}`,
+    ...(one.expiresAt === undefined
+      ? []
+      : [`${expires[one.expiry as keyof typeof expires] ?? "expires"} ${day(one.expiresAt)}`]),
+  ].join(", ");
+}
+
+/** Why another account can't be added now, and what can be done. */
+export function accountsFullText(own: {
+  accounts: readonly unknown[];
+  removed: number;
+  freeAt?: string | undefined;
+}): string {
+  const count = own.accounts.length;
+  const have = `You have ${count} account${count === 1 ? "" : "s"}`;
+  const replace = "You can replace one you have at any time.";
+  if (own.removed === 0) return `${have}, the most a provider takes. ${replace}`;
+  const counts =
+    own.removed === 1 ? "one you removed still counts" : `${own.removed} you removed still count`;
+  const free =
+    own.freeAt === undefined ? "" : ` There's room again on ${until(own.freeAt)}, or soon after.`;
+  return `${have}, and ${counts} until deleted: that's the most a provider takes.${free} ${replace}`;
 }
 
 /** What the form says about a stored credential: when, and its expiry where it has one. */
-function storedStatus(own: {
+export function storedStatus(own: {
   storedAt?: string | undefined;
   expiresAt?: string | undefined;
   expiry?: string | undefined;
@@ -341,9 +406,15 @@ export function tokenChangeMessage(
   reply: Record<string, unknown>,
   /**
    * The provider: its harness and auth, for where to revoke a removed one (a Claude token's by
-   * default), and its remove command, with its `--id`.
+   * default), and its remove command, with its `--id`. `counts`: a removed one still counts
+   * toward the accounts the provider takes, until it's deleted (NIC-2618).
    */
-  provider: { harness?: string; auth?: string | undefined; removeCommand?: string } = {},
+  provider: {
+    harness?: string;
+    auth?: string | undefined;
+    removeCommand?: string;
+    counts?: boolean;
+  } = {},
 ): string {
   const revoke = revokeAdvice(provider.harness, provider.auth);
   const cliRemove = provider.removeCommand ?? CLI_REMOVE;
@@ -371,7 +442,7 @@ export function tokenChangeMessage(
     return `LGTMoose no longer uses your token, but its secret couldn't be scheduled for deletion. Remove it again with ${cliRemove} to schedule it. ${revoke}`;
   }
   return typeof reply.recoverableUntil === "string"
-    ? `LGTMoose no longer uses your token. Its secret, with every version, is deleted on ${when(reply.recoverableUntil)}. ${keptAfterRestore("before then")} ${revoke}`
+    ? `LGTMoose no longer uses your token. Its secret, with every version, is deleted on ${when(reply.recoverableUntil)}. ${provider.counts === true ? STILL_COUNTS : keptAfterRestore("before then")} ${revoke}`
     : `LGTMoose no longer uses your token. ${revoke}`;
 }
 
@@ -382,6 +453,10 @@ export function tokenChangeMessage(
 function keptAfterRestore(within: string): string {
   return `If you store a new token ${within}, the secret is kept, and the removed token's version stays in it, though LGTMoose never uses it.`;
 }
+
+/** What removing one of several accounts, or any but the first, leaves until it's deleted. */
+const STILL_COUNTS =
+  "Until it's deleted, it still counts toward the most accounts a provider takes.";
 
 /** Removing a token from LGTMoose doesn't revoke it: only Anthropic can. */
 export const REVOKE_ADVICE =
@@ -440,13 +515,15 @@ export function revokeAdvice(harness: string | undefined, auth?: string): string
  */
 export function removeConfirmText(
   recoveryDays: number | undefined,
-  what?: { name: string; harness: string; auth?: string },
+  what?: { name: string; harness: string; auth?: string; counts?: boolean },
 ): string {
   const name = what === undefined ? "your Claude token" : what.name;
   const revoke = revokeAdvice(what?.harness, what?.auth);
+  const after =
+    what?.counts === true ? STILL_COUNTS : keptAfterRestore(`within those ${recoveryDays} days`);
   return recoveryDays === undefined
     ? `Remove ${name}? LGTMoose stops using it at once. ${revoke}`
-    : `Remove ${name}? LGTMoose stops using it at once. Its secret, with every version, is deleted after ${recoveryDays} days. ${keptAfterRestore(`within those ${recoveryDays} days`)} ${revoke}`;
+    : `Remove ${name}? LGTMoose stops using it at once. Its secret, with every version, is deleted after ${recoveryDays} days. ${after} ${revoke}`;
 }
 
 /**

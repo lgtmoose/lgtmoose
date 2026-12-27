@@ -16,6 +16,7 @@ import {
   type PersonUse,
   runForViewer,
 } from "./dashboard-contributors.js";
+import { oneAccountStore } from "./testing/one-account-store.js";
 import type { DashboardGitHub } from "./dashboard-github.js";
 import { SESSION_COOKIE, sha256Hex, type DashboardRequest } from "./dashboard-http.js";
 import type {
@@ -31,6 +32,7 @@ import {
   PersonTokenStateUnknownError,
   secretsManagerPersonStore,
   type PersonCredential,
+  type PersonAccountStore,
   type PersonCredentialStore,
 } from "@lgtmoose/person-credentials";
 import { LEGACY_PERSONAL_PROVIDER_ID } from "@lgtmoose/config";
@@ -261,6 +263,8 @@ function setup(
     /** Docker compose: no credential store, so the token is managed with the CLI. */
     compose?: boolean;
     credentials?: PersonCredentialStore;
+    /** A store with several accounts per provider, in its place. */
+    accounts?: PersonAccountStore;
     describeBudgetMs?: number;
   } = {},
 ) {
@@ -290,7 +294,9 @@ function setup(
           contributors: {
             store: contributors,
             credentials:
-              options.compose === true ? undefined : (options.credentials ?? credentials),
+              options.compose === true
+                ? undefined
+                : (options.accounts ?? oneAccountStore(options.credentials ?? credentials)),
             enabled: options.enabled ?? true,
             ...(options.describeBudgetMs === undefined
               ? {}
@@ -717,7 +723,10 @@ describe("the token form (NIC-1231)", () => {
     const credentials = fakeCredentials();
     credentials.fail = new PersonStoreNoTimeError();
     const { deps } = setup();
-    deps.contributors = { ...(deps.contributors as ContributorsDeps), credentials };
+    deps.contributors = {
+      ...(deps.contributors as ContributorsDeps),
+      credentials: oneAccountStore(credentials),
+    };
     for (const [path, body] of [
       ["", { token: TOKEN, confirm: true }],
       ["/remove", {}],
@@ -1390,6 +1399,7 @@ describe("personal providers on the Contributors page (NIC-1230)", () => {
     expect(body.orphaned).toEqual([
       {
         providerId: "old-grok",
+        account: 1,
         auth: "api-key",
         storedAt: NOW.toISOString(),
         removeCommand: "pnpm lgtmoose auth remove --mine --id old-grok",

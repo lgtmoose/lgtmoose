@@ -1528,6 +1528,67 @@ pre.body {
   gap: var(--space-2);
 }
 
+.credential__status {
+  font-weight: 600;
+}
+
+/* What's wrong with what was typed. */
+.credential form .credential__status {
+  color: var(--blocking);
+}
+
+/* Still there for a screen reader to hear what's put in it, without a gap in the card. */
+.credential__status:empty {
+  position: absolute;
+}
+
+.credential h3 {
+  margin: 0;
+}
+
+.credential__form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.credential__name {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  width: 100%;
+  max-width: 20rem;
+}
+
+/* Your several accounts for one provider, numbered in the order reviews use them. */
+.accounts {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0 0 0 1.5em;
+}
+
+.accounts li {
+  padding: var(--space-4) 0 var(--space-4) var(--space-1);
+  border-top: 1px solid var(--line);
+}
+
+.accounts li::marker {
+  font-weight: 600;
+}
+
+.accounts li > * + * {
+  margin-top: var(--space-3);
+}
+
+.accounts__name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  overflow-wrap: anywhere;
+}
+
 .credential-list {
   margin: var(--space-4) 0 var(--space-2);
   padding: 0;
