@@ -200,7 +200,7 @@ describe("your own accounts", () => {
     // Either may come first.
     const all = (await t.listed()) ?? [];
     expect(all.map((one) => one.slice(2)).toSorted()).toEqual(["A", "Account 1", "B"]);
-    expect(all.map((one) => one[0]).toSorted()).toEqual(["1", "2", "3"]);
+    expect(all.map((one) => one.slice(0, 1)).toSorted()).toEqual(["1", "2", "3"]);
     // A tab whose list is out of date: refused, with nothing changed.
     await t.send("/accounts/3/remove");
     for (const [path, body] of [
