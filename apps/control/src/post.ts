@@ -37,6 +37,7 @@ import {
 import {
   categoriesOf,
   AUTHOR_CREDENTIALS_ERROR,
+  STATED_PLAN_LIMIT_COOLDOWN_MS,
   finishReview,
   headKeys,
   otherReviewerFindings,
@@ -1373,9 +1374,9 @@ function batchRoles(manifest: RunManifest): Map<number, string> {
  * the run's batches hit a limit or a refusal on it (fell back, or failed there), so the author's next runs start on
  * the provider chain until it's over (NIC-1230). Logged, never thrown.
  *
- * A personal Claude provider's plan limit ends when the broker's cooldown for it ends
+ * A personal Claude or Grok Build provider's plan limit ends when the broker's cooldown for it ends
  * (`brokerCooldown`), which the broker read from the limit message's reset
- * (`claudePlanLimitCooldownMs`, NIC-1471), so the Contributors page shows the same time
+ * (`STATED_PLAN_LIMIT_COOLDOWN_MS`, NIC-1471), so the Contributors page shows the same time
  * (NIC-1473). Without a plan limit the broker recorded, the default hour.
  */
 export async function coolDownPeople(
@@ -1400,9 +1401,11 @@ export async function coolDownPeople(
     const at = Date.parse(attempt.at);
     let until =
       (Number.isFinite(at) ? Math.min(at, now) : now) + DEFAULT_COOLDOWN_MS[attempt.reason];
+    const harness = deps.providers?.[providerId]?.harness;
     if (
       attempt.reason === "plan_limit" &&
-      deps.providers?.[providerId]?.harness === "claude-code"
+      harness !== undefined &&
+      STATED_PLAN_LIMIT_COOLDOWN_MS[harness] !== undefined
     ) {
       // Unreadable: the default hour.
       const broker = await brokerCooldown(deps.store, userId, providerId).catch(() => undefined);

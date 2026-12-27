@@ -17,11 +17,13 @@ import {
   VERIFY_APP_NAME,
   VERIFY_APPS_LIMITS,
   VERIFY_ENVIRONMENT_LIMITS,
+  type Harness,
 } from "@lgtmoose/config";
 import {
   EFFORT_LEVELS,
   MODEL_TIERS,
   classifyClaudeFailure,
+  classifyGrokBuildFailure,
   transcriptKey,
 } from "@lgtmoose/harness";
 import { VERIFY_LOGIN_NAME, plannedScenariosSchema } from "@lgtmoose/verify-scenarios";
@@ -644,6 +646,28 @@ export function replacedAttempts(
  * isn't after `now` gets the default hour too.
  */
 export function claudePlanLimitCooldownMs(outputText: string | undefined, now: number): number {
+  return statedCooldownMs(outputText, now, (error) =>
+    classifyClaudeFailure(error, new Date(now - DEFAULT_COOLDOWN_MS.plan_limit)),
+  );
+}
+
+/**
+ * The harnesses whose plan-limit message can state its reset, and how long a person's credential
+ * for one sits out after it. Grok Build's says "It resets in 5 days" (NIC-2616), with the same
+ * margin, limit and default as Claude's (`claudePlanLimitCooldownMs`).
+ */
+export const STATED_PLAN_LIMIT_COOLDOWN_MS: Readonly<
+  Partial<Record<Harness, typeof claudePlanLimitCooldownMs>>
+> = {
+  "claude-code": claudePlanLimitCooldownMs,
+  "grok-build": (outputText, now) => statedCooldownMs(outputText, now, classifyGrokBuildFailure),
+};
+
+function statedCooldownMs(
+  outputText: string | undefined,
+  now: number,
+  classify: typeof classifyGrokBuildFailure,
+): number {
   const fallback = DEFAULT_COOLDOWN_MS.plan_limit;
   let error: string | undefined;
   try {
@@ -652,7 +676,7 @@ export function claudePlanLimitCooldownMs(outputText: string | undefined, now: n
     return fallback;
   }
   if (error?.startsWith("plan_limit:") !== true) return fallback;
-  const limit = classifyClaudeFailure(error, new Date(now - fallback));
+  const limit = classify(error);
   if (limit?.kind !== "plan_limit") return fallback;
   const resets = limit.resetsAt === undefined ? Number.NaN : Date.parse(limit.resetsAt);
   let ms: number | undefined;

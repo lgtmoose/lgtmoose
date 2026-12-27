@@ -569,6 +569,53 @@ describe("GrokBuildHarness", () => {
     },
   );
 
+  describe("the CLI's own ActionRequiredError on stderr (NIC-2616)", () => {
+    const WEEKLY =
+      "ActionRequiredError: Weekly usage limit reached. It resets in 5 days. Buy credits to keep going now.";
+
+    it("is a plan limit with its reset, without a repair turn", async () => {
+      const harness = await harnessFor([
+        { stderr: `Warning: rate limit in 2 minutes\n${WEEKLY}\n`, exitCode: 1 },
+      ]);
+      const error = await failure(run(harness));
+      expect(error.kind).toBe("plan_limit");
+      expect(error.retryAfterSeconds).toBe(5 * 86_400);
+      // The line alone: the broker reads the reset from this message.
+      expect(error.message).toBe(`agent stopped: ${WEEKLY}`);
+      expect(await fake?.calls()).toHaveLength(1);
+    });
+
+    it.each([
+      "Warning: Weekly usage limit reached. It resets in 5 days.",
+      "Note: an ActionRequiredError: Weekly usage limit reached. means your plan is used up.",
+      `Warning: usage limit reached\nActionRequiredError: Accept the new terms to continue.`,
+    ])("leaves %j a process error", async (stderr) => {
+      const harness = await harnessFor([{ stderr, exitCode: 1 }]);
+      expect((await failure(run(harness))).kind).toBe("process");
+    });
+
+    it("still reads a status behind one that isn't a limit", async () => {
+      const stderr = "ActionRequiredError: Accept the new terms to continue.\nHTTP/1.1 401";
+      const harness = await harnessFor([{ stderr, exitCode: 1 }]);
+      expect((await failure(run(harness))).kind).toBe("auth");
+    });
+
+    it("is read only on a failed exit with no result", async () => {
+      const harness = await harnessFor([
+        {
+          stdout: errorResult("The model returned malformed tool calls."),
+          stderr: WEEKLY,
+          exitCode: 1,
+        },
+        { stderr: WEEKLY, exitCode: 0 },
+        { stdout: grokBuildResult(ANSWER), stderr: WEEKLY },
+      ]);
+      expect((await failure(run(harness))).kind).toBe("process");
+      expect((await failure(run(harness))).kind).toBe("process");
+      expect((await run(harness)).output).toBeDefined();
+    });
+  });
+
   it("keeps a key that straddles stderr's cut out of the result", async () => {
     // The kept tail is the last 48 KB; with no line break nearby, its cut lands 6 characters
     // into the key, so an unredacted stream would keep the key's last 26.

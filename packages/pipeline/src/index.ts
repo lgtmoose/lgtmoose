@@ -83,6 +83,7 @@ export {
   MAX_ATTEMPT_POSITION,
   attemptOutcome,
   claudePlanLimitCooldownMs,
+  STATED_PLAN_LIMIT_COOLDOWN_MS,
   batchAttemptSchema,
   firstSharedPosition,
   onOwnKey,
