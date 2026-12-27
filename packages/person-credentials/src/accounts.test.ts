@@ -13,6 +13,7 @@ import {
   PersonAddUnconfirmedError,
   PersonStoreNoTimeError,
   accountLabel,
+  canAddAccount,
   checkAccountName,
   findAccounts,
   personSecretFile,
@@ -43,7 +44,8 @@ interface Secret {
 
 /**
  * Secrets Manager with many secrets, as documented: nothing but a restore changes a secret that's
- * scheduled for deletion, and a version ID is written once. `before` runs ahead of each call, to
+ * scheduled for deletion, and a version ID is written once. Tags are refused without the kind
+ * tag, as the dashboard's role has it (`aws:RequestTag/lgtmoose:kind`). `before` runs ahead of each call, to
  * fail it or let another go first; `after` once it's applied, to lose its answer.
  */
 function secretsManager() {
@@ -63,6 +65,12 @@ function secretsManager() {
   const apply = (command: string, name: string, input: Record<string, unknown>) => {
     const tags = (input.Tags ?? []) as { Key: string; Value: string }[];
     const secret = secrets.get(name);
+    if (
+      ["CreateSecretCommand", "TagResourceCommand"].includes(command) &&
+      !tags.some((tag) => tag.Key === "lgtmoose:kind" && tag.Value === "person-credential")
+    ) {
+      throw named("AccessDeniedException");
+    }
     if (command === "CreateSecretCommand") {
       if (secret !== undefined) {
         throw secret.scheduled
@@ -249,6 +257,17 @@ describe.each(["Secrets Manager", "compose"])("several accounts in %s", (kind) =
     });
     expect(await store.describe(ME, "claude")).toMatchObject({ name: "work" });
     expect((await store.describe(ME, "claude"))?.order).toBeUndefined();
+  });
+
+  it("gives two first accounts at once a number each, and loses neither", async () => {
+    const both = ["a", "b"];
+    const results = await Promise.all(
+      both.map((name) => store.add(ME, "dev", CLAUDE, token(name), { name })),
+    );
+    expect(new Set(results.map((one) => one.account))).toEqual(new Set([1, 2]));
+    expect(new Set(await labels(store))).toEqual(
+      new Set(results.map(({ account }, i) => `${account}:${both[i]}`)),
+    );
   });
 
   it("refuses a sixth, a name in use, and one that's a key, storing nothing", async () => {
@@ -466,13 +485,91 @@ describe("adding on Secrets Manager", () => {
     }
   });
 
-  it("lets the last of two first accounts at once stand, as a store always has", async () => {
-    const { store, value } = aws();
-    const both = [token("a"), token("b")];
-    const results = await Promise.all(both.map((one) => store.add(ME, "dev", CLAUDE, one)));
-    expect(results.map((one) => one.account)).toEqual([1, 1]);
-    expect(both).toContain(value(1));
-    expect(await store.list(ME, "claude")).toHaveLength(1);
+  it("never overwrites another first account, however the calls fall", async () => {
+    for (let seed = 1; seed <= 200; seed++) {
+      const { store, hooks, value, tag } = aws();
+      let state = seed;
+      hooks.before = async () => {
+        state = (state * 48271) % 2147483647;
+        for (let i = state % 9; i > 0; i--) await Promise.resolve();
+      };
+      const names = ["a", "b"];
+      const results = await Promise.all(
+        names.map((name) => store.add(ME, "dev", CLAUDE, token(name), { name })),
+      );
+      for (const [i, { account }] of results.entries()) {
+        expect(value(account)).toBe(token(names[i]!));
+        expect(tag(account, "lgtmoose:name")).toBe(names[i]);
+      }
+    }
+  });
+
+  it("keeps a first account that DescribeSecret doesn't show yet", async () => {
+    const { store, secrets, hooks, value } = aws();
+    await store.add(ME, "dev", CLAUDE, token(1));
+    // As if it weren't there, for the look before the add only.
+    const name = "lgtmoose/person/42/claude";
+    const stored = secrets.get(name)!;
+    secrets.delete(name);
+    hooks.before = (command) => {
+      if (command === "CreateSecretCommand") secrets.set(name, stored);
+    };
+    expect(await store.add(ME, "dev", CLAUDE, token(2))).toMatchObject({ account: 2 });
+    expect([value(1), value(2)]).toEqual([token(1), token(2)]);
+  });
+
+  it("takes account 1 back when its removal never scheduled the deletion", async () => {
+    const { store, hooks, value } = aws();
+    await store.add(ME, "dev", CLAUDE, token(1), { name: "old" });
+    hooks.before = (command) => {
+      if (command === "DeleteSecretCommand") throw named("ThrottlingException");
+    };
+    await store.remove(ME, "claude");
+    expect(await store.add(ME, "dev", CLAUDE, token(2))).toMatchObject({ account: 1 });
+    expect(value(1)).toBe(token(2));
+    expect(await labels(store)).toEqual(["1:Account 1"]);
+  });
+
+  it("takes account 1 back with every other number still held", async () => {
+    const { store } = aws();
+    for (let n = 1; n <= 5; n++) await store.add(ME, "dev", CLAUDE, token(n));
+    for (let n = 1; n <= 5; n++) await store.remove(ME, "claude", { account: n });
+    const overview = await store.overview(ME, "claude");
+    expect(overview.removed).toHaveLength(5);
+    expect(canAddAccount(overview)).toBe(true);
+    expect(await store.add(ME, "dev", CLAUDE, token(6))).toMatchObject({ account: 1 });
+  });
+
+  it("finds a first create that landed unanswered, and says when it can't tell", async () => {
+    const lost = aws();
+    lost.hooks.after = (command) => {
+      if (command === "CreateSecretCommand") throw named("TimeoutError");
+    };
+    expect(await lost.store.add(ME, "dev", CLAUDE, token(1))).toEqual({
+      account: 1,
+      outcome: "created",
+    });
+    const never = aws();
+    never.hooks.before = (command) => {
+      if (command === "CreateSecretCommand") throw named("TimeoutError");
+    };
+    await expect(never.store.add(ME, "dev", CLAUDE, token(1))).rejects.toBeInstanceOf(
+      PersonAddUnconfirmedError,
+    );
+  });
+
+  it("passes on a create that AWS refused, which can't have landed", async () => {
+    const { store, hooks, sent } = aws();
+    await store.add(ME, "dev", CLAUDE, token(1));
+    hooks.before = (command) => {
+      if (command === "CreateSecretCommand") throw named("ThrottlingException");
+    };
+    sent.length = 0;
+    await expect(store.add(ME, "dev", CLAUDE, token(2))).rejects.toMatchObject({
+      name: "ThrottlingException",
+    });
+    // Only the look before it: none for whether it landed.
+    expect(sent.filter(({ command }) => command === "DescribeSecretCommand")).toHaveLength(5);
   });
 
   it("finds a create that landed unanswered, and says when it can't tell", async () => {
@@ -518,6 +615,70 @@ describe("adding on Secrets Manager", () => {
     await store.remove(ME, "claude", { account: 2 });
     expect(warned.join()).toContain("lgtmoose/person/42/claude/2");
     expect(warned.join()).not.toContain("Zebra");
+  });
+});
+
+describe("a replacement while the account is removed", () => {
+  // It looks (two calls), looks again, tags the new method, writes the value, tags the rest.
+  it.each([1, 2, 3, 4, 5, 6])(
+    "brings nothing back when the removal comes before call %i",
+    async (when) => {
+      const { store, hooks, value } = aws();
+      await store.add(ME, "dev", CLAUDE, token(1));
+      await store.add(ME, "dev", CLAUDE, token(2), { name: "b" });
+      let calls = 0;
+      let removing = false;
+      hooks.before = async () => {
+        if (removing || ++calls !== when) return;
+        removing = true;
+        await store.remove(ME, "claude", { account: 2 });
+      };
+      const replace = store.store(ME, "dev", KEY, "sk-ant-api03-abcdefgh", {
+        account: 2,
+        replace: true,
+      });
+      // Once the value is written, the removal takes that one away.
+      if (when === 6) await expect(replace).resolves.toMatchObject({ outcome: "updated" });
+      else await expect(replace).rejects.toMatchObject({ refusal: "not-stored" });
+      expect(removing).toBe(true);
+      expect(value(2)).toBeUndefined();
+      expect(await labels(store)).toEqual(["1:Account 1"]);
+      expect((await store.overview(ME, "claude")).removed).toMatchObject([{ account: 2 }]);
+    },
+  );
+});
+
+describe("without the permission for the dates (ListSecretVersionIds)", () => {
+  it("adds, lists, replaces, orders and removes, with the dates it can't read left out", async () => {
+    const { store, hooks } = aws();
+    hooks.before = (command) => {
+      if (command === "ListSecretVersionIdsCommand") throw named("AccessDeniedException");
+    };
+    await store.store(ME, "dev", CLAUDE, token(1));
+    await store.add(ME, "dev", KEY, "sk-ant-api03-abcdefgh", { name: "b" });
+    const [one] = await store.list(ME, "claude");
+    expect(one).toMatchObject({ account: 1, auth: "oauth-token", login: "dev" });
+    expect(one).toMatchObject({ versionStoredAt: undefined, lastStoredAt: undefined });
+    expect(
+      await store.store(ME, "dev", CLAUDE, token(3), { account: 1, replace: true }),
+    ).toMatchObject({ outcome: "updated" });
+    await store.reorder(ME, "claude", [2, 1]);
+    expect(await labels(store)).toEqual(["2:b", "1:Account 1"]);
+    expect(await store.remove(ME, "claude", { account: 2 })).toMatchObject({ status: "removed" });
+  });
+
+  it("hides no other failure", async () => {
+    for (const [command, error] of [
+      ["ListSecretVersionIdsCommand", "ThrottlingException"],
+      ["DescribeSecretCommand", "AccessDeniedException"],
+    ]) {
+      const { store, hooks } = aws();
+      await store.store(ME, "dev", CLAUDE, token(1));
+      hooks.before = (sent) => {
+        if (sent === command) throw named(error!);
+      };
+      await expect(store.list(ME, "claude")).rejects.toMatchObject({ name: error });
+    }
   });
 });
 
@@ -586,6 +747,9 @@ describe("the compose files of several accounts", () => {
     // One whose method's file is there is another add's, under way.
     await writeFile(`${personSecretFile(dir, ME, "claude", 2)}.auth`, "oauth-token");
     expect(await store.add(ME, "dev", CLAUDE, token(3))).toMatchObject({ account: 3 });
+    // The first's too.
+    await writeFile(`${personSecretFile(dir, 43, "claude")}.auth`, "oauth-token");
+    expect(await store.add(43, "dev", CLAUDE, token(1))).toMatchObject({ account: 2 });
   });
 
   it("says which files the runner can't read after a reorder", async () => {
