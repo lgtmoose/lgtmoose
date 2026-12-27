@@ -1617,9 +1617,9 @@ function isLimit(reason: string): boolean {
 /**
  * When the first of the person's limited credentials is used again (NIC-2560), as the broker
  * recorded it: the reset its limit stated, or a default wait. Undefined when none sits out a limit
- * now, or that can't be read. A credential removed since doesn't count, and one stored since
- * (`storedSince`) can be used now, so there's nothing to wait for. When `credentials` can't
- * tell, the recorded cooldown stands.
+ * now, or that can't be read. A credential removed since doesn't count. One stored since
+ * (`storedSince`), or another account of the person's that isn't resting (NIC-2618), can be used
+ * now, so there's nothing to wait for. When `credentials` can't tell, the recorded cooldown stands.
  */
 export async function limitedUntil(
   store: Pick<ArtifactStore, "getText">,
@@ -1633,16 +1633,20 @@ export async function limitedUntil(
   );
   const limits = await Promise.all(
     accounts.map(async ({ id, account }) => {
-      const cooldown = await brokerCooldown(store, userId, id, account).catch(() => undefined);
-      if (cooldown === undefined || !isLimit(cooldown.reason) || cooldown.until <= now) return [];
       try {
-        const state = await credentials?.current?.(userId, id, account);
+        const cooldown = await brokerCooldown(store, userId, id, account);
+        const resting = cooldown !== undefined && cooldown.until > now ? cooldown : undefined;
+        // Can't tell whether it's stored: as recorded.
+        const state = await credentials?.current?.(userId, id, account).catch(() => undefined);
         if (state === "none") return [];
-        if (state !== undefined && storedSince(cooldown, state)) return [now];
+        if (state !== undefined && (resting === undefined || storedSince(resting, state))) {
+          return [now];
+        }
+        return resting !== undefined && isLimit(resting.reason) ? [resting.until] : [];
       } catch {
-        // Can't tell: as recorded.
+        // Its cooldown can't be read.
+        return [];
       }
-      return [cooldown.until];
     }),
   );
   const ends = limits.flat();

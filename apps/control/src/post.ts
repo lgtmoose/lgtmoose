@@ -1431,11 +1431,11 @@ export async function coolDownPeople(
 }
 
 /**
- * For each author and provider the run used where an account past the first is resting (NIC-2618):
- * stores each of their accounts' cooldowns under its own key, as the broker recorded it. The
- * attempts don't say which account they ran on, and a later try's record replaces an earlier
- * one's. Returns the first accounts' keys of those it covered, which the attempts' own reasons
- * then don't decide.
+ * For each author and provider the run used where the author has, or had, an account past the
+ * first (NIC-2618): stores each of their accounts' cooldowns under its own key, as the broker
+ * recorded it. The attempts don't say which account they ran on, and a later try's record replaces
+ * an earlier one's. Returns the first accounts' keys of those it covered, which the attempts' own
+ * reasons then don't decide.
  */
 async function coolDownAccounts(
   deps: ControlDeps,
@@ -1451,16 +1451,25 @@ async function coolDownAccounts(
     used.set(personChainCooldownKey(userId, providerId), { userId, providerId });
   }
   for (const [first, { userId, providerId }] of used) {
-    const resting = async (account: number) => {
-      const cooldown = await brokerCooldown(deps.store, userId, providerId, account);
-      return cooldown !== undefined && cooldown.until > now ? [{ account, cooldown }] : [];
-    };
+    const look = async (account: number) => ({
+      account,
+      cooldown: await brokerCooldown(deps.store, userId, providerId, account),
+      // Undefined when it can't be told: the cooldown then stands as recorded.
+      state: await deps.authorCredentials
+        ?.current?.(userId, providerId, account)
+        .catch(() => undefined),
+    });
     try {
-      const further = (await Promise.all(FURTHER_PERSON_ACCOUNTS.map(resting))).flat();
-      if (further.length === 0) continue;
+      const further = await Promise.all(FURTHER_PERSON_ACCOUNTS.map(look));
+      // One stored, or removed since it hit a limit in this run or an earlier one.
+      const several = further.some(
+        ({ cooldown, state }) =>
+          cooldown !== undefined || (state !== undefined && state !== "none"),
+      );
+      if (!several) continue;
       covered.add(first);
-      for (const { account, cooldown } of [...(await resting(1)), ...further]) {
-        const state = await deps.authorCredentials?.current?.(userId, providerId, account);
+      for (const { account, cooldown, state } of [await look(1), ...further]) {
+        if (cooldown === undefined || cooldown.until <= now) continue;
         // Removed or stored again since: that limit isn't this credential's.
         if (state === "none" || (state !== undefined && storedSince(cooldown, state))) continue;
         if (!isCooldownReason(cooldown.reason)) continue;
