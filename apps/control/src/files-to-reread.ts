@@ -708,9 +708,13 @@ export function filesToReread(input: RereadInput): FilesToReread {
   for (const { path, why } of findings) {
     if (path !== undefined && paths.has(path)) {
       if (why === "closed" || !flagged.has(path)) flagged.set(path, why);
-    } else if (why === "closed") {
-      // Its fix may be undone where this can't look.
-      return full("a finding closed since the last full review is in no file of the pull request");
+    } else {
+      // Its file was renamed or left the pull request: which file to read again isn't known.
+      return full(
+        why === "closed"
+          ? "a finding closed since the last full review is in no file of the pull request"
+          : "a finding in a protected category is in no file of the pull request",
+      );
     }
   }
 

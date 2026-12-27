@@ -427,7 +427,6 @@ describe("what was read since the change", () => {
       { path: "src/a.ts", why: "protected" as const },
       { path: "src/a.ts", why: "closed" as const },
       { path: "src/b.ts", why: "protected" as const },
-      { path: "gone.ts", why: "protected" as const },
     ];
     expect(afterFix(fix, rest, { findings })).toEqual({
       kind: "files",
@@ -583,6 +582,12 @@ describe("a full review instead", () => {
   it("when a closed finding is in no file of the pull request", () => {
     expect(reason({ findings: [{ path: undefined, why: "closed" }] })).toMatch(/finding closed/);
     expect(reason({ findings: [{ path: "gone.ts", why: "closed" }] })).toMatch(/finding closed/);
+  });
+
+  it("when a protected finding is in no file of the pull request, as after a rename", () => {
+    for (const path of [undefined, "gone.ts"]) {
+      expect(reason({ findings: [{ path, why: "protected" }] })).toMatch(/protected category/);
+    }
   });
 });
 

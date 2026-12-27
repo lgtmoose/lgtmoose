@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import type { WorkflowJob } from "./job.js";
 import { post } from "./post.js";
 import { prepare, readManifest } from "./prepare.js";
-import { shownWhole, SINCE_FULL_LIMITS, stillCounts } from "./read-since-full.js";
+import { readSinceNotice, shownWhole, SINCE_FULL_LIMITS, stillCounts } from "./read-since-full.js";
 import {
   baseSha,
   commit,
@@ -34,6 +34,12 @@ type Harness = ReturnType<typeof harness>;
 
 /** At least `review.full_before_approval_lines` (400). */
 const LARGE = 500;
+const REST: WorkflowJob = {
+  ...JOB,
+  requested: "full_review",
+  actor: "dev",
+  restOnly: true,
+};
 const FULL_REVIEW: WorkflowJob = { ...JOB, requested: "full_review", actor: "dev" };
 const DECIDE: WorkflowJob = {
   ...JOB,
@@ -168,7 +174,9 @@ describe("a push after a full review, with after_large_changes", { timeout: 120_
     expect(summary(h)).toContain(
       `The full review of ${full.slice(0, 7)} still counts: little changed since`,
     );
-    expect(summary(h)).toContain("later ones read 1 of this pull request's 5 files");
+    expect(summary(h)).toContain(
+      "This isn't another full review: later reviews read 1 of the pull request's 5 reviewed files, each one's whole diff with a focus on its newest lines._",
+    );
     // The next push is compared with the full review too, and with what each file was read at.
     await push(edit("bravo"));
     const third = await step(h, 3);
@@ -568,6 +576,135 @@ describe("what prepare can't tell asks for a full review", { timeout: 120_000 },
     expect(next.manifest.review.kind).toBe("full");
     expect(next.manifest.readSince).toBeUndefined();
     expect(next).toMatchObject(approves);
+  });
+});
+
+describe("what later reviews and findings change", { timeout: 120_000 }, () => {
+  const saved = (path: string, more: object = {}) => ({
+    finding: finding({ path, ...more }),
+    fingerprint: `fp:${path}`,
+    githubCommentId: 7,
+  });
+
+  const BIG = "src/large/large.ts";
+  /** A PR of all parts and two files that are each a batch of their own, not reviewed yet. */
+  async function inBatches() {
+    const big = (name: string) =>
+      Array.from({ length: 1600 }, (_, n) => `export const ${name}${n} = ${n};\n`).join("");
+    const parts = PARTS.map((part) => [pathOf(part), partText(part)]);
+    const files = { [BIG]: big("large"), "src/other/other.ts": big("other") };
+    await push({ ...Object.fromEntries(parts), ...files });
+    const { h } = rechecking({ changedLines: LARGE });
+    h.deps.shadow = false;
+    h.deps.fullBeforeApproval = "after_large_changes";
+    return { h };
+  }
+
+  it("a protected finding whose file was renamed asks for a full review", async () => {
+    const { h } = await reviewed();
+    const money = saved(pathOf("bravo"), { rule_category: "money" });
+    await h.findings.saveFindings("pr-1", "x", headSha, [money] as never);
+    Object.assign(h.findings.rows[0] ?? {}, { status: "declined" });
+    await git(work, "mv", pathOf("bravo"), "src/bravo/renamedWork.ts");
+    await push({});
+    await step(h, 2);
+    await push(edit("alpha"));
+    expect(await step(h, 3)).toMatchObject(waits);
+    expect(reasons(h).at(-1)).toMatch(/protected category is in no file/);
+  });
+
+  it("goes by a file's newest read", async () => {
+    const { h } = await reviewed();
+    await push(edit("alpha"));
+    await step(h, 2);
+    await push(edit("alpha", 8));
+    await step(h, 3);
+    await push(edit("bravo"));
+    expect(await step(h, 4)).toMatchObject(approves);
+  });
+
+  it("doesn't take a file as read whose batch had more findings than one may", async () => {
+    const { h } = await inBatches();
+    const nits = Array.from({ length: 60 }, (_, n) =>
+      finding({
+        severity: "nit",
+        path: BIG,
+        line: n + 1,
+        title: `Nit ${n}`,
+        body: `Nit number ${n}.`,
+        evidence: `export const large${n} = ${n};`,
+      }),
+    );
+    const first = await step(h, 1, { found: nits });
+    expect(first.posted).toMatchObject({ event: "APPROVE", complete: true });
+    const recorded = h.runs.runs.get(first.runId)?.files.map((file) => file.path);
+    expect(recorded).toContain(pathOf("alpha"));
+    expect(recorded).not.toContain(BIG);
+    // The next review reads it again, and again can't say it did. A decision made again reads none.
+    await push(edit("alpha"));
+    expect(await step(h, 2, { found: nits })).toMatchObject(waits);
+    expect((await step(h, 3, { job: DECIDE })).posted).toMatchObject({ event: "COMMENT" });
+    expect(reasons(h).at(-1)).toBe("files to read again: 1");
+  });
+
+  it("looks at findings closed since the review began that a later run finished", async () => {
+    const { h } = await inBatches();
+    const first = await step(h, 1, { missed: [BIG] });
+    expect(first.posted).toMatchObject({ complete: false });
+    const late = saved(pathOf("charlie"));
+    await h.findings.saveFindings("pr-1", first.runId, headSha, [late] as never);
+    Object.assign(h.findings.rows[0] ?? {}, { status: "fixed", closedAt: tick() });
+    const rest = await step(h, 2, { job: REST });
+    expect(rest.manifest.restOf).toEqual({ runId: first.runId, root: first.runId });
+    expect(rest.posted).toMatchObject({ event: "APPROVE", complete: true });
+    await push(edit("alpha"));
+    expect(await step(h, 3)).toMatchObject(waits);
+    expect(reasons(h).at(-1)).toBe("files to read again: 1");
+  });
+
+  it("asks for a full review when one commit was reviewed at two merge bases", async () => {
+    // As above: the base has the PR's first commit, then not, and the same head is reviewed twice.
+    await git(work, "checkout", "--quiet", "main");
+    await git(work, "merge", "--quiet", "--ff-only", "feature");
+    setBaseSha(await git(work, "rev-parse", "HEAD"));
+    await git(work, "checkout", "--quiet", "feature");
+    const { h, full } = await reviewed();
+    await git(work, "checkout", "--quiet", "main");
+    await git(work, "reset", "--quiet", "--hard", "HEAD~1");
+    setBaseSha(await git(work, "rev-parse", "HEAD"));
+    await git(work, "checkout", "--quiet", "feature");
+    const again = await step(h, 2);
+    expect(headSha).toBe(full);
+    expect(again.manifest.review.jobs.flatMap((job) => job.files)).toEqual(["src/total.ts"]);
+    await push(edit("alpha"));
+    expect(await step(h, 3)).toMatchObject(waits);
+    expect(reasons(h).at(-1)).toMatch(/isn't the one that was read/);
+  });
+});
+
+describe("readSinceNotice", () => {
+  const answer = {
+    due: [],
+    newest: "r",
+    closed: [],
+    full: { runId: "r", headSha: "a".repeat(64) },
+  };
+  const shown = (read: number, files: number) => {
+    const notice = readSinceNotice({ ...answer, read, files });
+    // As the summary cuts it.
+    expect(notice.length).toBeLessThanOrEqual(300);
+    return notice;
+  };
+
+  it("fits whole in the summary, also with the longest counts", () => {
+    expect(shown(1000, 1000)).toMatch(
+      /This isn't another full review: later reviews read 1000 of the pull request's 1000 reviewed files, each one's whole diff with a focus on its newest lines\.$/,
+    );
+    expect(shown(9999, 9999)).toMatch(/newest lines\.$/);
+  });
+
+  it("says nothing of how files were read when none was", () => {
+    expect(shown(0, 1)).toMatch(/read 0 of the pull request's 1 reviewed file\.$/);
   });
 });
 

@@ -119,6 +119,11 @@ async function workOut(
 
   const pull = await rawDiff(repo, prepared.mergeBase, pr.headSha);
   if (pull.entries.length > REREAD_LIMITS.files) return "the pull request changes too many files";
+  const skipped = new Set(prepared.plan.skipped.map((entry) => entry.file.path));
+  const changes = await diffCommits(repo, prepared.mergeBase, pr.headSha, { raw: pull });
+  const read = changes.filter((file) => !skipped.has(file.path));
+  const texts = await headTexts(repo, pr.headSha, read);
+  if (texts === undefined) return "there is too much text to search";
   const movedSince = new Map<string, MovedFile[]>([[pr.headSha, []]]);
   // Never read, so a change to one says nothing about what else to read.
   const unread = new Set(
@@ -132,16 +137,12 @@ async function workOut(
     movedSince.set(commit, moved);
   }
 
+  // Complete, it still records no file of a batch that had more findings than one may (`overLimit`).
   const readThen = new Set(posted.full.map((file) => file.path));
   const readAt = (path: string) => {
     if (shown.has(path)) return pr.headSha;
     return readLater.get(path)?.headSha ?? (readThen.has(path) ? then.headSha : undefined);
   };
-  const skipped = new Set(prepared.plan.skipped.map((entry) => entry.file.path));
-  const changes = await diffCommits(repo, prepared.mergeBase, pr.headSha, { raw: pull });
-  const read = changes.filter((file) => !skipped.has(file.path));
-  const texts = await headTexts(repo, pr.headSha, read);
-  if (texts === undefined) return "there is too much text to search";
   const files = read.map((file): PullFile => ({
     path: file.path,
     changedLines: linesOf(file, "add").length + linesOf(file, "del").length,
@@ -336,8 +337,11 @@ export async function stillCounts(
   }
 }
 
-/** What the summary says when the full review counts, for a person to judge it by. */
+/**
+ * What the summary says when the full review counts, for a person to judge it by. The summary cuts a
+ * notice at 300 characters, so what the count means comes before the count.
+ */
 export function readSinceNotice({ full, read, files }: ReadSinceFull): string {
-  const count = `${read} of this pull request's ${files} ${files === 1 ? "file" : "files"}`;
-  return `The full review of ${full.headSha.slice(0, 7)} still counts: little changed since, and a text search found no file of this pull request that uses what changed and wasn't read after it. Since that review, later ones read ${count}: each one's whole diff, with a focus on its newest lines. That isn't another full review.`;
+  const how = read === 0 ? "" : ", each one's whole diff with a focus on its newest lines";
+  return `The full review of ${full.headSha.slice(0, 7)} still counts: little changed since, and a text search found no file that uses what changed and wasn't read since. This isn't another full review: later reviews read ${read} of the pull request's ${files} reviewed ${files === 1 ? "file" : "files"}${how}.`;
 }
