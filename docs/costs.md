@@ -128,7 +128,7 @@ budgets: {
 
 Set a cost cap well above what one review costs. A batch starts only when its estimate fits under every cap ([What happens at a cap](#what-happens-at-a-cap)), so a cap below one review batch's estimate stops reviews entirely. That estimate is $0.60 at Sonnet's default prices ($1.00 at Opus's) until the deployment has history, and its own average after that. At $0.60, a cap of $15 a day fits about 25 review batches a day on one PR, and at an average of $1.20, 12.
 
-An owner of an allowed org can change any of `budgets` without a redeploy, with [`lgtmoose settings`](commands.md#runtime-settings-lgtmoose-settings). The deploy config stays the default, and a value set with `lgtmoose settings` overrides it until it's unset. The next task uses the change.
+An owner of an allowed org can change any of `budgets` without a redeploy, with [`lgtmoose settings`](commands.md#runtime-settings-lgtmoose-settings). The deploy config stays the default, and a value set with `lgtmoose settings` overrides it until it's unset. The next task uses the change. A `monthlyUsd` set only that way has [no alarms](#alerts).
 
 A [bootstrap from review history](learning.md#starting-with-your-history) counts against the monthly caps, the repository's and the deployment's, and a tenant's own budgets and cap per repository, like a review run. It belongs to no PR, so the per-PR caps don't apply to it. It also has its own cap, `learnings.bootstrapMaxCostUsd` (5 USD by default).
 
@@ -179,7 +179,7 @@ LGTMoose warns when a billed provider (not a person's plan) runs a tier on a mod
 
 ### When no monthly cap is set
 
-No monthly cap is set by default. When a shared provider is billed for use (not a person's plan), LGTMoose says so while there's none, and names each [`access`](access.md) setting that sends reviews from people's own credentials to it (`whenMissing: "notify"`, `whenLimited: "shared"`, `bots: "shared"`), with who pays (NIC-2606). `lgtmoose deploy` prints both, from the deploy config only: a cap set with `lgtmoose settings` isn't in it. With the deprecated `personalCredentials`, only `lgtmoose deploy` names all of them. Org owners see them on the dashboard's Settings and Usage pages, and `lgtmoose settings set` or `unset` prints one that the change causes. On a deployment with tenants, only `lgtmoose deploy` says it, never an organization's dashboard. These are notes: nothing is stopped, and nobody is notified.
+No monthly cap is set by default. When a shared provider is billed for use (not a person's plan), LGTMoose says so while there's none, or it's set only as a runtime setting and so has [no alarm](#alerts), and names each [`access`](access.md) setting that sends reviews from people's own credentials to it (`whenMissing: "notify"`, `whenLimited: "shared"`, `bots: "shared"`), with who pays (NIC-2606). `lgtmoose deploy` prints both, from the deploy config only: a cap set with `lgtmoose settings` isn't in it. With the deprecated `personalCredentials`, only `lgtmoose deploy` names all of them. Org owners see them on the dashboard's Settings and Usage pages, and `lgtmoose settings set` or `unset` prints one that the change causes. On a deployment with tenants, only `lgtmoose deploy` says it, never an organization's dashboard. These are notes: nothing is stopped, and nobody is notified.
 
 ### What happens at a cap
 
@@ -210,7 +210,19 @@ A run that would run nothing at all, on a head whose last posted run was already
 
 ### Alerts
 
-After each run settles, the control task logs `spend cap alert` as the deployment's or a repository's monthly spend passes 50%, 80% and 100% of its cap. The reconciler logs it for the runs it settles. On a deployment with tenants, it reads the other tenants' totals once per pass and adds what it settles itself, so when other runs reserve or settle during a pass, its alerts and `BudgetUsed` can be a little out of date: a threshold can be alerted twice or missed, and the next run the post step settles puts the metric right. Caps are always checked against a fresh total. The deployment's spend is all its tenants' together, less what ran on an organization's own key. A repository's cap is the lowest that applies: the deployment's, its own or its organization's cap per repository. These alerts are for whoever runs the deployment, so an organization's own daily and monthly budgets have none. On AWS it also writes the `BudgetUsed` metric (percent of `monthlyUsd`, namespace `LGTMoose`), and with `monthlyUsd` set the Workflow stack alarms at 50, 80 and 100. Those alarms notify the topic in `alarms`, like the others. They're created only from the deploy config: a `budgets.monthlyUsd` set only with `lgtmoose settings` or on the Settings page caps spend and logs the alert, but creates no alarm, so nobody is notified.
+After each run settles, the control task logs `spend cap alert` as the deployment's or a repository's monthly spend passes 50%, 80% and 100% of its cap. The reconciler logs it for the runs it settles. On a deployment with tenants, it reads the other tenants' totals once per pass and adds what it settles itself, so when other runs reserve or settle during a pass, its alerts and `BudgetUsed` can be a little out of date: a threshold can be alerted twice or missed, and the next run the post step settles puts the metric right. Caps are always checked against a fresh total. The deployment's spend is all its tenants' together, less what ran on an organization's own key. A repository's cap is the lowest that applies: the deployment's, its own or its organization's cap per repository. These alerts are for whoever runs the deployment, so an organization's own daily and monthly budgets have none. On AWS it also writes the `BudgetUsed` metric (percent of `monthlyUsd`, namespace `LGTMoose`), and with `monthlyUsd` set the Workflow stack alarms at 50, 80 and 100. Those alarms notify the topic in `alarms`, like the others.
+
+**A cap needs to be in the deploy config to have alarms.** On AWS:
+
+| `budgets.monthlyUsd` is set | What stops reviews                   | Alarms                                                |
+| --------------------------- | ------------------------------------ | ----------------------------------------------------- |
+| in the deploy config only   | the deploy config's cap              | at 50%, 80% and 100% of it                            |
+| as a runtime setting only   | the runtime setting                  | none: the alert is only logged, so nobody is notified |
+| in both                     | the runtime setting, higher or lower | at 50%, 80% and 100% of the runtime setting           |
+
+A runtime setting is one set with `lgtmoose settings` or on the dashboard's Settings page. To have a cap with alarms, set `budgets.monthlyUsd` in the deploy config and deploy. The runtime setting still applies over it until you `unset` it. With both set, the alarms' descriptions name the deploy config's amount, though they go off by the runtime one. On a deployment with tenants, an organization's runtime setting caps only its own spend, and the alarms follow the deploy config's cap alone.
+
+Docker compose has no alarms, wherever the cap is set: look for `spend cap alert` in the runner's log.
 
 The dashboard's Usage page shows this month's spend in your repositories against the caps, and the deployment's total to org owners. On a deployment with tenants, that total is the organization's own spend, against its own monthly cap, not the deployment's.
 
