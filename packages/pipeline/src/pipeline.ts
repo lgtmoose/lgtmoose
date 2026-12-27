@@ -3223,7 +3223,8 @@ export async function finishReview(
   const coverage = runCoverage(prepared, options);
   const summaryInput: SummaryInput = {
     headSha: pr.headSha,
-    files: prepared.files,
+    // The files to read again only: prepare also lists files no review reads, such as lockfiles.
+    files: options.rereadOnly === true ? plan.files.map(({ file }) => file) : prepared.files,
     coverage,
     plan,
     ...(notReviewed.length === 0 ? {} : { notReviewed }),

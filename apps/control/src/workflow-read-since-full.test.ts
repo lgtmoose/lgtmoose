@@ -1006,7 +1006,7 @@ describe("the approval gate's own review", { timeout: 120_000 }, () => {
     expect((await step(other, 3, { job: GATE })).manifest.review.kind).toBe("full");
   });
 
-  it("stays a full review when nothing is left to read, or the diff isn't the one reviewed", async () => {
+  it("stays a full review when nothing is left to read", async () => {
     const { h } = await reviewed({}, {}, "always");
     await push(edit("alpha"));
     expect(await step(h, 2)).toMatchObject(waits);
@@ -1014,15 +1014,36 @@ describe("the approval gate's own review", { timeout: 120_000 }, () => {
     const none = await step(h, 3, { job: GATE });
     expect(none.manifest.review.kind).toBe("full");
     expect(none).toMatchObject(approves);
+  });
 
-    const { h: other } = await waiting();
-    // The base has part of the PR now: the same head, with less to review.
+  it("stays a full review when the diff isn't the one reviewed", async () => {
+    await push({ "src/early.ts": "export const earlyValue = 1;\n" });
+    const { h } = await waiting();
+    // The base has the PR's first commits now: the same head, with less to review.
     await git(work, "checkout", "--quiet", "main");
     await git(work, "merge", "--quiet", "--ff-only", "feature~2");
     setBaseSha(await git(work, "rev-parse", "HEAD"));
     await git(work, "push", "--quiet", "--force", "--all", "origin");
     await git(work, "checkout", "--quiet", "feature");
-    expect((await step(other, 3, { job: GATE })).manifest.review.kind).toBe("full");
+    const less = await step(h, 3, { job: GATE });
+    expect(less.manifest.review.kind).toBe("full");
+    expect(readBy(less)).toEqual([...PARTS.map(pathOf), CALLER].toSorted());
+  });
+
+  it("reads nothing again for a job that isn't the approval gate's", async () => {
+    const { h } = await waiting();
+    const plain = await step(h, 3, { job: { ...JOB, kind: "pr_updated" } });
+    expect(readBy(plain)).toEqual([]);
+    expect(plain.manifest.rereadOnly).toBeUndefined();
+    expect(plain.posted).not.toMatchObject({ event: "APPROVE" });
+  });
+
+  it("counts only the files it read, not a lockfile", async () => {
+    const { h } = await waiting({}, { "package-lock.json": "{}\n" });
+    expect(waitLine(h)).toContain("a review of 1 more file,");
+    expect(await step(h, 3, { job: GATE })).toMatchObject(approves);
+    expect(summary(h)).toContain("later changes could affect (1 of 7 files)");
+    expect(summary(h)).toContain("full review could affect: 1 of 7 files the PR changes");
   });
 
   it("stays a full review for a file that a review only glances at", async () => {
