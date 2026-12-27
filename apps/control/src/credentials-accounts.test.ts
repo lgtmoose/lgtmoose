@@ -292,7 +292,7 @@ describe("an account removed during a run", () => {
     await t.acquire({ index: 1 });
     const second = await t.acquire();
     expect(second).toMatchObject({ slot: "2-0" });
-    // Removed, then another added: the lowest free number, so the same secret.
+    // Another under the same number, as an add may take once the removed one's secret is deleted.
     t.clock.now += 1000;
     t.secrets[claude(2)] = { value: token(9), auth: "oauth-token", version: "v9" };
     await t.release(second, LIMITED);

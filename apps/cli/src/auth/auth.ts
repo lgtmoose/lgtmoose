@@ -29,12 +29,14 @@ import {
   PERSON_RECOVERY_DAYS,
   accountLabel,
   accountNumber,
+  accountsFull,
+  canAddAccount,
   checkAccountName,
   checkPersonCredential,
   findAccounts,
-  nextAccountOrder,
   personCredentialName,
   personalTokenWarning,
+  type AccountsOverview,
   type PersonAccount,
   type PersonAccountStore,
   type PersonCredential,
@@ -863,8 +865,6 @@ interface ChosenAccount {
   /** Its number, or the one it'll likely get: an add takes the lowest that's free. */
   account: number;
   name?: string | undefined;
-  /** Its place, when nothing is stored there yet. */
-  order?: number | undefined;
   adds: boolean;
   /** Whether messages name the account: it's not just the person's one credential. */
   several: boolean;
@@ -877,10 +877,11 @@ interface ChosenAccount {
  * first account, as before there were several.
  */
 function chooseAccount(
-  accounts: readonly PersonAccount[],
+  overview: AccountsOverview,
   providerId: string,
   label: string | undefined,
 ): ChosenAccount {
+  const { accounts } = overview;
   const mine = `${countAccounts(accounts)} for ${providerId}: ${calledAll(accounts)}`;
   const inOrder =
     "Reviews use your accounts in order, moving on to the next when one reaches its limit; a new one goes last.";
@@ -901,26 +902,28 @@ function chooseAccount(
       asks: `Replace ${called(existing)}?`,
     };
   }
+  if (label !== undefined) {
+    const check = checkAccountName(label);
+    if (check !== true) throw new AuthError(`${check} Nothing stored.`);
+  }
+  if (!canAddAccount(overview)) {
+    throw new AuthError(
+      `${accountsFull(overview).message}\nYours for ${providerId}: ${calledAll(accounts)}. Replace one with --account <its name>. Nothing stored.`,
+    );
+  }
   if (label === undefined) {
     const several = accounts.length > 0;
     return {
       account: 1,
-      order: nextAccountOrder(accounts),
-      adds: false,
+      adds: several,
       several,
-      says: several ? `You have ${mine}.\nThis adds Account 1. ${inOrder}\n${OWN_ACCOUNTS}` : "",
-      asks: "Add Account 1?",
+      says: several
+        ? `You have ${mine}.\nThis adds another, without a name. ${inOrder}\n${OWN_ACCOUNTS}`
+        : "",
+      asks: "Add another account?",
     };
   }
-  const check = checkAccountName(label);
-  if (check !== true) throw new AuthError(`${check} Nothing stored.`);
   const name = label.trim();
-  if (accounts.length >= MAX_PERSON_ACCOUNTS) {
-    throw new AuthError(
-      `You have ${mine}. That's the most a provider takes, and none is called "${name}". ` +
-        "Replace one with --account <its name>, or remove one first. Nothing stored.",
-    );
-  }
   return {
     account: 1,
     name,
@@ -956,8 +959,9 @@ async function authMine(kind: MineKind, flags: Flags, deps: AuthDeps): Promise<s
   const me = await whoAmI(config.allowedOrgs, deps);
   deps.out(`GitHub says you're ${me.login} (user ID ${me.id}).\n`);
   const store = personStore(config, flags, deps);
-  const accounts = await store.list(me.id, provider.id);
-  const chosen = chooseAccount(accounts, provider.id, flags.account);
+  const overview = await store.overview(me.id, provider.id);
+  const { accounts } = overview;
+  const chosen = chooseAccount(overview, provider.id, flags.account);
   if (chosen.says !== "") deps.out(`${chosen.says}\n`);
   // Hints name the provider, so they act on this credential alone: always, but for the old
   // Claude one, which works without (and may not be configured to take `--id`).
@@ -965,7 +969,13 @@ async function authMine(kind: MineKind, flags: Flags, deps: AuthDeps): Promise<s
   // The removal hint names the provider, and the secrets directory under compose.
   const target: RemoveTarget = {
     ...(named ? { providerId: provider.id } : {}),
-    ...(chosen.several ? { account: shellQuote(accountLabel(chosen)) } : {}),
+    ...(chosen.several
+      ? {
+          // An account added without a name gets its number when it's stored.
+          account:
+            chosen.adds && chosen.name === undefined ? "<name>" : shellQuote(accountLabel(chosen)),
+        }
+      : {}),
     ...(flags.secretsDir === undefined ? {} : { secretsDir: shellQuote(flags.secretsDir) }),
   };
   deps.out(personalTokenWarning(CLI, { harness: provider.harness, auth, ...target }));
@@ -996,8 +1006,8 @@ async function authMine(kind: MineKind, flags: Flags, deps: AuthDeps): Promise<s
     : store
         .store(me.id, me.login, credential, value, {
           account: chosen.account,
-          name: chosen.name,
-          order: chosen.order,
+          // One of several, removed since: refused rather than stored anew.
+          replace: chosen.several,
         })
         .then((stored) => ({ ...stored, account: chosen.account })));
   const { outcome, runnerCannotRead, tagged, dateTagged, firstStoredAt, account } = result;
@@ -1198,6 +1208,8 @@ async function mineAccounts(flags: Flags, deps: AuthDeps) {
   return { id, me, store, accounts };
 }
 
+const UNTIL_DELETED = `Until it's deleted, it still counts toward the ${MAX_PERSON_ACCOUNTS} accounts a provider takes.`;
+
 /** No account of the caller's has the name they gave. */
 function noSuchAccount(accounts: readonly PersonAccount[], id: string, changed: string): AuthError {
   return new AuthError(
@@ -1341,6 +1353,8 @@ async function authRemoveMine(flags: Flags, deps: AuthDeps): Promise<string> {
   for (const { id, account, name, label, others } of targets) {
     const { short } = mineNoun(id);
     const noun = `${mineNoun(id).noun}${label}`;
+    // Only the first account, with no other left, is stored again in the same secret.
+    const counts = others || account !== 1;
     let result: Awaited<ReturnType<typeof store.remove>>;
     try {
       result = await store.remove(me.id, id, { account });
@@ -1355,9 +1369,11 @@ async function authRemoveMine(flags: Flags, deps: AuthDeps): Promise<string> {
         break;
       case "already-removed":
         lines.push(
-          `${name} was already scheduled for deletion, so LGTMoose doesn't use it. If you store ` +
-            `a new ${short} before it's deleted, the secret is kept for it, and the removed ` +
-            `${short}'s version stays in it, though LGTMoose never uses it.`,
+          `${name} was already scheduled for deletion, so LGTMoose doesn't use it. ` +
+            (counts
+              ? UNTIL_DELETED
+              : `If you store a new ${short} before it's deleted, the secret is kept for it, and the removed ` +
+                `${short}'s version stays in it, though LGTMoose never uses it.`),
         );
         break;
       default: {
@@ -1385,9 +1401,11 @@ async function authRemoveMine(flags: Flags, deps: AuthDeps): Promise<string> {
             ? `after ${PERSON_RECOVERY_DAYS} days`
             : `on ${result.deletionDate.toISOString().slice(0, 16).replace("T", " ")} UTC`;
         lines.push(
-          `${stopped} ${name}, with every version, is deleted ${when}. If you store a new ` +
-            `${short} before then${legacy ? ` (${CLI} auth claude --mine)` : ""}, the secret is kept, and the removed ${short}'s version stays ` +
-            "in it, though LGTMoose never uses it.",
+          `${stopped} ${name}, with every version, is deleted ${when}. ` +
+            (counts
+              ? UNTIL_DELETED
+              : `If you store a new ${short} before then${legacy ? ` (${CLI} auth claude --mine)` : ""}, the secret is kept, and the removed ${short}'s version stays ` +
+                "in it, though LGTMoose never uses it."),
         );
       }
     }

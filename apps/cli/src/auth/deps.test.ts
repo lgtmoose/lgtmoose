@@ -9,6 +9,7 @@ import { defaultAuthDeps } from "./deps.js";
 
 const NO_ACCOUNTS = {
   list: async () => [],
+  overview: async () => ({ accounts: [], removed: [] }),
   add: async () => ({ outcome: "created" as const, account: 1 }),
   rename: async () => ({}),
   reorder: async () => ({ accounts: [] }),

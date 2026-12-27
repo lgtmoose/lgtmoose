@@ -14,6 +14,19 @@ export interface PersonAccount extends PersonCredentialInfo {
   account: number;
 }
 
+/** A number that a removed account still holds. */
+export interface RemovedAccount {
+  account: number;
+  /** When it's free again, at the earliest; undefined when its deletion isn't scheduled. */
+  freeAt: Date | undefined;
+}
+
+export interface AccountsOverview {
+  /** In the order reviews use them. */
+  accounts: PersonAccount[];
+  removed: RemovedAccount[];
+}
+
 /** The longest name an account may have, in characters. */
 export const MAX_ACCOUNT_NAME = 32;
 
@@ -122,10 +135,45 @@ export class PersonAccountError extends PersonTokenError {
   }
 }
 
-export function accountsFull(): PersonAccountError {
+export function accountNotStored(): PersonAccountError {
+  return new PersonAccountError(
+    "not-stored",
+    "That account isn't stored any more. Nothing changed.",
+  );
+}
+
+/** Whether an add has a number to take: not one stored, nor one removed and not yet free. */
+export function canAddAccount({ accounts, removed }: AccountsOverview): boolean {
+  return accounts.length === 0 || accounts.length + removed.length < MAX_PERSON_ACCOUNTS;
+}
+
+/** When the first number a removed account holds is free again, when any is scheduled to be. */
+export function nextFreeAt({ removed }: AccountsOverview): Date | undefined {
+  return removed
+    .flatMap(({ freeAt }) => (freeAt === undefined ? [] : [freeAt]))
+    .toSorted((a, b) => a.getTime() - b.getTime())[0];
+}
+
+/** Why there's no room for another account, and what works now. */
+export function accountsFull(overview: AccountsOverview): PersonAccountError {
+  const { accounts, removed } = overview;
+  const most = `the most it takes is ${MAX_PERSON_ACCOUNTS}`;
+  const instead = "You can replace an account you have at any time.";
+  if (removed.length === 0) {
+    return new PersonAccountError(
+      "full",
+      `You have ${accounts.length} accounts stored for this provider: ${most}. ${instead}`,
+    );
+  }
+  const free = nextFreeAt(overview);
+  const when =
+    free === undefined
+      ? ""
+      : ` The first is free again on ${free.toISOString().slice(0, 16).replace("T", " ")} UTC, or soon after.`;
   return new PersonAccountError(
     "full",
-    `You already have ${MAX_PERSON_ACCOUNTS} accounts for this provider, the most it takes. Replace or remove one first.`,
+    `You have ${accounts.length} account${accounts.length === 1 ? "" : "s"} stored for this provider, and ` +
+      `${removed.length} you removed still count${removed.length === 1 ? "s" : ""} until deleted: ${most}.${when} ${instead}`,
   );
 }
 
@@ -196,9 +244,7 @@ export function accountChanges({ list, label, timeFor }: AccountLabels) {
     ): Promise<{ runnerCannotRead?: readonly string[] }> {
       const { accounts, mustNotBeOld } = await stored(userId, providerId);
       const one = accounts.find((other) => other.account === account);
-      if (one === undefined) {
-        throw new PersonAccountError("not-stored", "You have no such account stored.");
-      }
+      if (one === undefined) throw accountNotStored();
       const checked = newAccountName(accounts, name, account);
       mustNotBeOld([one]);
       timeFor(deadline, 1);

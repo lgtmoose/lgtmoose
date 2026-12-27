@@ -1,10 +1,8 @@
-import { mkdtemp, readFile, readdir, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   LEGACY_PERSONAL_PROVIDER_ID,
-  PERSON_REMOVED_DESCRIPTION,
-  PERSON_TOKEN_TOMBSTONE,
   SECRET_NAMES,
   isPersonTokenTombstone,
 } from "@lgtmoose/config";
@@ -12,11 +10,11 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   COMPOSE_RUNNER_UID,
   PersonAccountError,
+  PersonAddUnconfirmedError,
   PersonStoreNoTimeError,
   accountLabel,
   checkAccountName,
   findAccounts,
-  nextAccountOrder,
   personSecretFile,
   secretsDirPersonStore,
   secretsManagerPersonStore,
@@ -40,7 +38,7 @@ interface Secret {
   scheduled: boolean;
   versions: Map<string, { value: string; stages: string[]; created: Date }>;
   tags: Map<string, string>;
-  changed: Date;
+  deleted: Date;
 }
 
 /**
@@ -75,7 +73,7 @@ function secretsManager() {
         description: input.Description as string,
         scheduled: false,
         versions: new Map(),
-        changed: new Date(),
+        deleted: new Date(),
         tags: new Map(tags.map((tag) => [tag.Key, tag.Value])),
       };
       put(made, input.ClientRequestToken as string, input.SecretString as string);
@@ -87,8 +85,7 @@ function secretsManager() {
       case "DescribeSecretCommand":
         return {
           Description: secret.description,
-          LastChangedDate: secret.changed,
-          ...(secret.scheduled ? { DeletedDate: new Date() } : {}),
+          ...(secret.scheduled ? { DeletedDate: secret.deleted } : {}),
           Tags: [...secret.tags].map(([Key, Value]) => ({ Key, Value })),
           VersionIdsToStages: Object.fromEntries(
             [...secret.versions].map(([id, version]) => [id, version.stages]),
@@ -107,7 +104,6 @@ function secretsManager() {
       default:
     }
     if (secret.scheduled) throw named("InvalidRequestException", "marked for deletion");
-    secret.changed = new Date();
     switch (command) {
       case "UpdateSecretCommand":
         put(secret, input.ClientRequestToken as string, input.SecretString as string);
@@ -124,6 +120,7 @@ function secretsManager() {
         return {};
       case "DeleteSecretCommand":
         secret.scheduled = true;
+        secret.deleted = new Date();
         return { DeletionDate: new Date("2027-01-01T00:00:00Z") };
       default:
         throw new Error(`unexpected ${command}`);
@@ -321,19 +318,41 @@ describe.each(["Secrets Manager", "compose"])("several accounts in %s", (kind) =
     expect(await labels(store)).toEqual(["2:b"]);
     // All an older version looks at.
     expect(await store.describe(ME, "claude")).toBeUndefined();
-    // Stored again without a name, it doesn't take the removed one's name, nor its place.
-    const order = nextAccountOrder(await store.list(ME, "claude"));
-    await store.store(ME, "dev", CLAUDE, token("new"), { order });
-    expect(await labels(store)).toEqual(["2:b", "1:Account 1"]);
   });
 
-  it("removes a further account alone, and its number is the next add's, as a new account", async () => {
+  it("stores its first account again when the last is removed, without the old one's name", async () => {
+    for (const name of ["a", "b"]) await store.add(ME, "dev", CLAUDE, token(name), { name });
+    await store.remove(ME, "claude", { account: 2 });
+    await store.remove(ME, "claude");
+    // Its number is in the recovery window on AWS, and it's taken back all the same.
+    expect(await store.add(ME, "dev", KEY, "sk-ant-api03-abcdefgh")).toMatchObject({ account: 1 });
+    expect(await store.list(ME, "claude")).toMatchObject([{ account: 1, auth: "api-key" }]);
+    expect(await labels(store)).toEqual(["1:Account 1"]);
+  });
+
+  it("only replaces an account that's still stored, with `replace`", async () => {
+    await store.add(ME, "dev", CLAUDE, token(1));
+    await store.add(ME, "dev", CLAUDE, token(2), { name: "b" });
+    await store.remove(ME, "claude", { account: 2 });
+    const replace = { account: 2, replace: true };
+    await expect(store.store(ME, "dev", CLAUDE, token(3), replace)).rejects.toMatchObject({
+      refusal: "not-stored",
+    });
+    expect(await labels(store)).toEqual(["1:Account 1"]);
+    expect(
+      await store.store(ME, "dev", CLAUDE, token(3), { account: 1, replace: true }),
+    ).toMatchObject({ outcome: "updated" });
+  });
+
+  it("removes a further account alone, and never adds over one", async () => {
     for (const name of ["a", "b", "c"]) await store.add(ME, "dev", CLAUDE, token(name), { name });
     await store.reorder(ME, "claude", [2, 1, 3]);
     expect(await store.remove(ME, "claude", { account: 2 })).toMatchObject({ status: "removed" });
     expect(await labels(store)).toEqual(["1:a", "3:c"]);
-    expect(await store.add(ME, "dev", KEY, "sk-ant-api03-abcdefgh")).toMatchObject({ account: 2 });
-    expect(await labels(store)).toEqual(["1:a", "3:c", "2:Account 2"]);
+    const { account } = await store.add(ME, "dev", KEY, "sk-ant-api03-abcdefgh");
+    // Compose deletes a removed account's files at once, so its number is free at once.
+    expect(account).toBe(kind === "compose" ? 2 : 4);
+    expect(await labels(store)).toEqual(["1:a", "3:c", `${account}:Account ${account}`]);
     expect((await store.list(ME, "claude"))[2]).toMatchObject({ auth: "api-key", order: 4 });
   });
 
@@ -363,60 +382,63 @@ describe.each(["Secrets Manager", "compose"])("several accounts in %s", (kind) =
   });
 });
 
-describe("adding over a removed account on Secrets Manager", () => {
-  it("restores its secret, brings neither its token nor its labels back, and tags before the value", async () => {
-    const { store, value, tag, sent } = aws();
+describe("adding on Secrets Manager", () => {
+  it("creates in one call, name and place included, and changes no other secret", async () => {
+    const { store, sent, tag } = aws();
     await store.add(ME, "dev", CLAUDE, token(1));
-    await store.add(ME, "dev", CLAUDE, token(2), { name: "old" });
-    await store.remove(ME, "claude", { account: 2 });
     sent.length = 0;
-    expect(await store.add(ME, "dev", KEY, "sk-ant-api03-abcdefgh")).toEqual({
-      account: 2,
-      outcome: "restored",
-    });
-    expect(value(2)).toBe("sk-ant-api03-abcdefgh");
-    expect(tag(2, "lgtmoose:name")).toBe("");
-    expect(tag(2, "lgtmoose:auth")).toBe("api-key");
-    const writes = sent.filter(({ command }) => !/Describe|List|Create/.test(command));
-    expect(writes.map(({ command }) => command)).toEqual([
-      "RestoreSecretCommand",
-      "UpdateSecretCommand",
-      "TagResourceCommand",
-      "UpdateSecretCommand",
+    await store.add(ME, "dev", CLAUDE, token(2), { name: "work" });
+    expect(sent.filter(({ command }) => !/Describe|List/.test(command))).toMatchObject([
+      { command: "CreateSecretCommand", name: "lgtmoose/person/42/claude/2" },
     ]);
-    // The claim: no token to any reader, this version or an older one.
-    const claim = String(writes[1]?.input.SecretString);
-    expect(isPersonTokenTombstone(claim)).toBe(true);
-    expect(writes[1]?.input.Description).toBe(PERSON_REMOVED_DESCRIPTION);
-    // The dashboard's role may tag only with the kind tag.
-    expect(JSON.stringify(writes[2]?.input.Tags)).toContain('"lgtmoose:kind"');
+    expect([tag(2, "lgtmoose:name"), tag(2, "lgtmoose:order")]).toEqual(["work", "2"]);
   });
 
-  it("reuses one whose deletion was never scheduled", async () => {
-    const { store, value, hooks, warned, secrets } = aws();
-    await store.add(ME, "dev", CLAUDE, token(1), { name: "mine" });
+  it("counts removed accounts until they're deleted, and says when there's room", async () => {
+    const { store, secrets, value } = aws();
+    for (let n = 1; n <= 5; n++) await store.add(ME, "dev", CLAUDE, token(n));
+    await store.remove(ME, "claude", { account: 2 });
+    await store.remove(ME, "claude", { account: 4 });
+    // AWS's docs give the date either as the request's or as the deletion's: read either way.
+    const day = 24 * 60 * 60 * 1000;
+    const later = new Date(Date.now() + 3 * day);
+    secrets.get("lgtmoose/person/42/claude/2")!.deleted = new Date(Date.now() - 2 * day);
+    secrets.get("lgtmoose/person/42/claude/4")!.deleted = later;
+    const { removed } = await store.overview(ME, "claude");
+    expect(removed.map((one) => one.account)).toEqual([2, 4]);
+    expect(Math.round((removed[0]!.freeAt!.getTime() - Date.now()) / day)).toBe(5);
+    const refused = store.add(ME, "dev", CLAUDE, token(6));
+    await expect(refused).rejects.toMatchObject({
+      refusal: "full",
+      message: `You have 3 accounts stored for this provider, and 2 you removed still count until deleted: the most it takes is 5. The first is free again on ${later.toISOString().slice(0, 16).replace("T", " ")} UTC, or soon after. You can replace an account you have at any time.`,
+    });
+    // Replacing still works, and once one is deleted, so does adding.
+    await store.store(ME, "dev", CLAUDE, token("new"), { account: 3, replace: true });
+    expect(value(3)).toBe(token("new"));
+    secrets.delete("lgtmoose/person/42/claude/4");
+    expect(await store.add(ME, "dev", CLAUDE, token(6))).toMatchObject({ account: 4 });
+  });
+
+  it("passes over a removed one whose deletion was never scheduled", async () => {
+    const { store, hooks, warned } = aws();
+    await store.add(ME, "dev", CLAUDE, token(1));
+    await store.add(ME, "dev", CLAUDE, token(2), { name: "mine" });
     hooks.before = (command) => {
       if (command === "DeleteSecretCommand") throw named("ThrottlingException");
     };
-    expect(await store.remove(ME, "claude")).toMatchObject({ scheduled: false });
-    expect(await store.list(ME, "claude")).toEqual([]);
-    // Changed just now, it may be another add's claim, so an add passes over it.
-    expect(await store.add(ME, "dev", CLAUDE, token("next"))).toMatchObject({ account: 2 });
-    for (const secret of secrets.values()) secret.changed = new Date(Date.now() - 120_000);
-    expect(await store.add(ME, "dev", CLAUDE, token("new"), { name: "again" })).toMatchObject({
-      account: 1,
-    });
-    expect(value(1)).toBe(token("new"));
-    expect(warned.join()).not.toMatch(/mine|again/);
+    expect(await store.remove(ME, "claude", { account: 2 })).toMatchObject({ scheduled: false });
+    expect((await store.overview(ME, "claude")).removed).toEqual([
+      { account: 2, freeAt: undefined },
+    ]);
+    expect(await store.add(ME, "dev", CLAUDE, token(3))).toMatchObject({ account: 3 });
+    expect(warned.join()).not.toContain("mine");
   });
 
-  // Every interleaving of adds over removed numbers is a store each, or a refusal: none is lost,
-  // none is stored twice, and each keeps its own name and method.
   it("never lets one add overwrite another, however their calls fall", async () => {
-    for (let seed = 1; seed <= 300; seed++) {
+    for (let seed = 1; seed <= 200; seed++) {
       const { store, hooks, value, tag } = aws();
-      for (let n = 1; n <= 5; n++) await store.add(ME, "dev", CLAUDE, token(n));
-      for (const account of [2, 3, 5]) await store.remove(ME, "claude", { account });
+      for (let n = 1; n <= 3; n++) await store.add(ME, "dev", CLAUDE, token(n));
+      await store.remove(ME, "claude", { account: 2 });
       let state = seed;
       hooks.before = async () => {
         state = (state * 48271) % 2147483647;
@@ -425,67 +447,64 @@ describe("adding over a removed account on Secrets Manager", () => {
       const adds = [
         { credential: CLAUDE, value: token("a"), name: "a" },
         { credential: KEY, value: "sk-ant-api03-bbbbbbbb", name: "b" },
+        { credential: CLAUDE, value: token("c"), name: "c" },
       ];
-      const results = await Promise.all(
+      const results = await Promise.allSettled(
         adds.map((add) => store.add(ME, "dev", add.credential, add.value, { name: add.name })),
       );
-      expect(results[0]?.account).not.toBe(results[1]?.account);
-      for (const [i, { account }] of results.entries()) {
+      // Two numbers are left: one add is refused, and the others are each stored whole.
+      const refused = results.filter((one) => one.status === "rejected");
+      expect(refused).toMatchObject([{ reason: { refusal: "full" } }]);
+      for (const [i, one] of results.entries()) {
+        if (one.status === "rejected") continue;
+        const { account } = one.value;
         expect(value(account)).toBe(adds[i]?.value);
         expect(tag(account, "lgtmoose:name")).toBe(adds[i]?.name);
         expect(tag(account, "lgtmoose:auth")).toBe(adds[i]?.credential.auth);
       }
-      expect([value(1), value(4)]).toEqual([token(1), token(4)]);
+      expect([value(1), value(2), value(3)]).toEqual([token(1), undefined, token(3)]);
     }
   });
 
-  it("puts it back up for deletion when the value can't be written, holding no token", async () => {
-    for (const failing of ["TagResourceCommand", "UpdateSecretCommand"]) {
-      const { store, hooks, secrets, value } = aws();
-      await store.add(ME, "dev", CLAUDE, token(1));
-      await store.remove(ME, "claude");
-      let seen = 0;
-      hooks.before = (command) => {
-        // The value's update is the second, after the claim's.
-        if (command !== failing) return;
-        seen += 1;
-        if (failing === "TagResourceCommand" || seen === 2) throw named("ThrottlingException");
-      };
-      await expect(store.add(ME, "dev", CLAUDE, token(2))).rejects.toThrow("ThrottlingException");
-      const [secret] = secrets.values();
-      expect(secret?.scheduled).toBe(true);
-      expect(secret?.description).toBe(PERSON_REMOVED_DESCRIPTION);
-      hooks.before = () => undefined;
-      expect(value(1)).toBeUndefined();
-      expect(await store.add(ME, "dev", CLAUDE, token(3))).toMatchObject({ account: 1 });
-    }
+  it("lets the last of two first accounts at once stand, as a store always has", async () => {
+    const { store, value } = aws();
+    const both = [token("a"), token("b")];
+    const results = await Promise.all(both.map((one) => store.add(ME, "dev", CLAUDE, one)));
+    expect(results.map((one) => one.account)).toEqual([1, 1]);
+    expect(both).toContain(value(1));
+    expect(await store.list(ME, "claude")).toHaveLength(1);
   });
 
-  it("says it's stored when the value landed but its answer was lost", async () => {
+  it("finds a create that landed unanswered, and says when it can't tell", async () => {
     const { store, hooks, value } = aws();
     await store.add(ME, "dev", CLAUDE, token(1));
-    await store.remove(ME, "claude");
-    let updates = 0;
     hooks.after = (command) => {
-      if (command === "UpdateSecretCommand" && ++updates === 2) throw named("TimeoutError");
+      if (command === "CreateSecretCommand") throw named("TimeoutError");
     };
     expect(await store.add(ME, "dev", CLAUDE, token(2))).toEqual({
-      account: 1,
-      outcome: "restored",
+      account: 2,
+      outcome: "created",
     });
-    expect(value(1)).toBe(token(2));
+    hooks.after = () => undefined;
+    hooks.before = (command) => {
+      if (command === "CreateSecretCommand") throw named("TimeoutError");
+    };
+    const lost = store.add(ME, "dev", CLAUDE, token(3));
+    await expect(lost).rejects.toBeInstanceOf(PersonAddUnconfirmedError);
+    await expect(lost).rejects.toThrow("safe to add it again");
+    expect([value(1), value(2)]).toEqual([token(1), token(2)]);
   });
 
-  it("changes nothing without time for every call it may make", async () => {
+  it("changes nothing without time for the calls it may make", async () => {
     const { store, sent } = aws({ callTimeoutMs: 1000 });
     await store.add(ME, "dev", CLAUDE, token(1));
     sent.length = 0;
-    await expect(
-      store.add(ME, "dev", CLAUDE, token(2), { deadline: Date.now() + 5000 }),
-    ).rejects.toBeInstanceOf(PersonStoreNoTimeError);
-    await expect(
+    for (const change of [
+      store.add(ME, "dev", CLAUDE, token(2), { deadline: Date.now() + 1500 }),
       store.rename(ME, "claude", 1, "x", { deadline: Date.now() + 500 }),
-    ).rejects.toBeInstanceOf(PersonStoreNoTimeError);
+    ]) {
+      await expect(change).rejects.toBeInstanceOf(PersonStoreNoTimeError);
+    }
     expect(sent.filter(({ command }) => !/Describe|List/.test(command))).toEqual([]);
   });
 
@@ -558,15 +577,15 @@ describe("the compose files of several accounts", () => {
     expect(await readdir(dir)).toEqual([]);
   });
 
-  it("passes over a number another add has claimed, and takes one a killed add left", async () => {
+  it("leaves nothing behind when an add is refused, and passes over another under way", async () => {
     const store = secretsDirPersonStore(dir, { uid: COMPOSE_RUNNER_UID });
-    const claim = `${personSecretFile(dir, ME, "claude")}.adding`;
-    await writeFile(claim, "");
-    expect(await store.add(ME, "dev", CLAUDE, token(1))).toMatchObject({ account: 2 });
-    const old = new Date(Date.now() - 120_000);
-    await utimes(claim, old, old);
-    expect(await store.add(ME, "dev", CLAUDE, token(2))).toMatchObject({ account: 1 });
-    expect(await readdir(dir)).not.toContain(claim);
+    await store.add(ME, "dev", CLAUDE, token(1));
+    const before = await readdir(dir);
+    await expect(store.add(ME, "dev", CLAUDE, "not a token", { name: "b" })).rejects.toThrow();
+    expect(await readdir(dir)).toEqual(before);
+    // One whose method's file is there is another add's, under way.
+    await writeFile(`${personSecretFile(dir, ME, "claude", 2)}.auth`, "oauth-token");
+    expect(await store.add(ME, "dev", CLAUDE, token(3))).toMatchObject({ account: 3 });
   });
 
   it("says which files the runner can't read after a reorder", async () => {
@@ -575,8 +594,4 @@ describe("the compose files of several accounts", () => {
     const result = await store.reorder(ME, "claude", [1]);
     expect(result.runnerCannotRead).toContain(`${personSecretFile(dir, ME, "claude")}.order`);
   });
-});
-
-it("the tombstone a claim writes is the one older versions know", () => {
-  expect(isPersonTokenTombstone(`${PERSON_TOKEN_TOMBSTONE} \t \t`)).toBe(true);
 });

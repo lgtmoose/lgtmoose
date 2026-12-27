@@ -123,10 +123,12 @@ describe("auth <method> --mine --account", () => {
     expect(several.asked[0]).toContain("Replace Account 1?");
     expect(several.stdout).toContain("--account 'Account 1'");
     expect(await accounts()).toEqual(["1:", "2:work"]);
-    // Removed and stored again, it goes last, as any new one.
+    // With another stored and the first removed, it adds one, last in the order.
     await run(["remove", "--mine", "--id", "claude", "--account", "account 1", "--yes"]);
     const back = await run(["claude", "--mine", "--paste"]);
-    expect(back.said).toContain('You have 1 account for claude: "work".\nThis adds Account 1.');
+    expect(back.said).toContain(
+      'You have 1 account for claude: "work".\nThis adds another, without a name.',
+    );
     expect(await accounts()).toEqual(["2:work", "1:"]);
   });
 
@@ -140,7 +142,8 @@ describe("auth <method> --mine --account", () => {
     const sixth = await add("f");
     expect(sixth.exitCode).toBe(1);
     expect(sixth.stderr).toContain(
-      'You have 5 accounts for claude: "a", "b", "c", "d", "e". That\'s the most a provider takes',
+      "You have 5 accounts stored for this provider: the most it takes is 5. You can replace an account you have at any time.\n" +
+        'Yours for claude: "a", "b", "c", "d", "e". Replace one with --account <its name>. Nothing stored.',
     );
     expect(refused.pastes + sixth.pastes).toBe(0);
     const declined = await run(["claude", "--mine", "--account", "a"], { confirm: false });
@@ -162,6 +165,42 @@ describe("auth <method> --mine --account", () => {
     expect(result.said).toContain("must be your own");
     expect(await accounts("codex")).toEqual(["1:my own"]);
     expect(await accounts()).toEqual(["1:work"]);
+  });
+});
+
+describe("removed accounts on AWS, which hold their numbers for 7 days", () => {
+  it("counts them, says when there's room, and still replaces", async () => {
+    for (const name of ["a", "b", "c"]) await add(name);
+    const holding: PersonAccountStore = {
+      ...store,
+      overview: async (userId, providerId) => ({
+        accounts: await store.list(userId, providerId),
+        removed: [
+          { account: 4, freeAt: new Date("2027-01-03T10:00:00Z") },
+          { account: 5, freeAt: new Date("2027-01-02T09:30:00Z") },
+        ],
+      }),
+    };
+    const paste = ["claude", "--mine", "--paste", "--account"];
+    const refused = await run([...paste, "d"], { store: holding });
+    expect(refused.exitCode).toBe(1);
+    expect(refused.pastes).toBe(0);
+    expect(refused.stderr).toContain(
+      "You have 3 accounts stored for this provider, and 2 you removed still count until deleted: the most it takes is 5. The first is free again on 2027-01-02 09:30 UTC, or soon after. You can replace an account you have at any time.",
+    );
+    expect((await run([...paste, "b"], { store: holding })).exitCode).toBe(0);
+  });
+
+  it("says so when one is removed", async () => {
+    await add("a");
+    await add("b");
+    const result = await run(["remove", "--mine", "--account", "b", "--yes"]);
+    expect(result.stdout).toContain(
+      "Until it's deleted, it still counts toward the 5 accounts a provider takes.",
+    );
+    // The last one's secret is taken back by a new one instead.
+    const last = await run(["remove", "--mine", "--yes"]);
+    expect(last.stdout).toContain("If you store a new credential before then");
   });
 });
 

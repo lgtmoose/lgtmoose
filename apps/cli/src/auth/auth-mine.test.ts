@@ -60,6 +60,10 @@ function harness(
   const where: unknown[] = [];
   const out: string[] = [];
   const answers = [...(options.answers ?? [TOKEN])];
+  const listOf = async (providerId: string) => {
+    const info = await describeOne(providerId);
+    return info === undefined ? [] : [{ ...info, account: 1 }];
+  };
   const describeOne = async (providerId: string) =>
     options.described?.[providerId] as Awaited<ReturnType<PersonAccountStore["describe"]>>;
   const store: PersonAccountStore = {
@@ -88,10 +92,8 @@ function harness(
       );
     },
     describe: async (_userId, providerId) => describeOne(providerId),
-    list: async (_userId, providerId) => {
-      const info = await describeOne(providerId);
-      return info === undefined ? [] : [{ ...info, account: 1 }];
-    },
+    list: async (_userId, providerId) => listOf(providerId),
+    overview: async (_userId, providerId) => ({ accounts: await listOf(providerId), removed: [] }),
   };
   // The same config for lgtmoose.config.ts and docker compose's JSON, unless read from the disk.
   const config = () => ({
@@ -484,6 +486,7 @@ describe("--mine for personal providers", () => {
     const store: PersonAccountStore = {
       ...NO_ACCOUNT_CHANGES,
       list: async () => [],
+      overview: async () => ({ accounts: [], removed: [] }),
       store: async () => {
         throw new Error("not used");
       },

@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { chown, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
@@ -33,12 +33,15 @@ import {
 } from "@lgtmoose/config";
 import {
   accountChanges,
+  accountNotStored,
   accountsFull,
   newAccountName,
   nextAccountOrder,
   sortAccounts,
   storedAccountName,
+  type AccountsOverview,
   type PersonAccount,
+  type RemovedAccount,
   type ReorderResult,
 } from "./accounts.js";
 import {
@@ -125,9 +128,14 @@ export interface PersonCredentialStore {
 export interface PersonAccountStore extends PersonCredentialStore {
   /** Every account stored for `providerId`, in the order reviews use them. */
   list(userId: number, providerId: string): Promise<PersonAccount[]>;
+  /** The same, with the numbers that removed accounts still hold. */
+  overview(userId: number, providerId: string): Promise<AccountsOverview>;
   /**
-   * Stores a further account, last in the order, under the lowest free number. It never replaces
-   * one: a number another add takes meanwhile is passed over for the next.
+   * Stores a further account, last in the order, under the lowest free number. It only creates:
+   * a number another add takes meanwhile is passed over for the next, and on AWS a removed
+   * account's isn't free until its secret is deleted. With no account stored at all, it's
+   * `store`'s first account instead, restored if it was removed: of two of those at once, the
+   * last one's credential stands, perhaps under the other's name.
    */
   add(
     userId: number,
@@ -179,9 +187,10 @@ export interface ChangeOptions {
 export interface StoreOptions extends ChangeOptions {
   /** Which of the person's accounts, by number; the first by default. */
   account?: number | undefined;
-  /** Its name and place when nothing is stored there now. One that's replaced keeps its own. */
+  /** Its name when nothing is stored there now. One that's replaced keeps its own. */
   name?: string | undefined;
-  order?: number | undefined;
+  /** Only replace: refuse (`not-stored`) when the account isn't stored, removed since perhaps. */
+  replace?: boolean | undefined;
 }
 
 export interface RemoveOptions extends ChangeOptions {
@@ -237,6 +246,12 @@ export function authTags(auth: string): { Key: string; Value: string }[] {
   ];
 }
 
+/** An account's name and place, when it has them. */
+interface Labels {
+  name?: string | undefined;
+  order?: number | undefined;
+}
+
 type Tags = readonly { Key?: string | undefined; Value?: string | undefined }[];
 
 const tagValue = (tags: Tags | undefined, key: string) =>
@@ -247,39 +262,11 @@ const tagValue = (tags: Tags | undefined, key: string) =>
  * and stored anew under the same secret must not keep the old one's, and the dashboard's role
  * can't untag them, so a label it hasn't got is written empty, which readers take as none.
  */
-function labelTags(
-  { name, order }: Pick<StoreOptions, "name" | "order">,
-  existing: Tags = [],
-): { Key: string; Value: string }[] {
+function labelTags({ name, order }: Labels, existing: Tags = []): { Key: string; Value: string }[] {
   return [
     { Key: PERSON_CREDENTIAL_TAGS.name, Value: name ?? "" },
     { Key: PERSON_CREDENTIAL_TAGS.order, Value: order === undefined ? "" : String(order) },
   ].filter((tag) => tag.Value !== (tagValue(existing, tag.Key) ?? ""));
-}
-
-/**
- * The version ID an add writes next over version `after` of a secret. Two adds that saw the same
- * version get the same ID, and Secrets Manager refuses a second version under one, so only one of
- * them writes.
- */
-function nextVersionId(name: string, after: string): string {
-  const hex = createHash("sha256").update(`${name}\n${after}`).digest("hex");
-  return [
-    hex.slice(0, 8),
-    hex.slice(8, 12),
-    hex.slice(12, 16),
-    hex.slice(16, 20),
-    hex.slice(20, 32),
-  ].join("-");
-}
-
-/**
- * The tombstone, told apart from any other add's by white space after it, which every reader
- * trims: the same value under the same version ID could be taken as one call made twice.
- */
-function claimValue(): string {
-  const bits = [...randomBytes(8)].map((byte) => byte.toString(2).padStart(8, "0")).join("");
-  return PERSON_TOKEN_TOMBSTONE + bits.replaceAll("0", " ").replaceAll("1", "\t");
 }
 
 /** The tags on a person's credential's secret (`PERSON_CREDENTIAL_TAGS`). */
@@ -340,7 +327,6 @@ export interface PersonSecretsSender {
   ): Promise<{
     DeletionDate?: Date | undefined;
     DeletedDate?: Date | undefined;
-    LastChangedDate?: Date | undefined;
     Description?: string | undefined;
     VersionIdsToStages?: Record<string, string[]> | undefined;
     Tags?: { Key?: string | undefined; Value?: string | undefined }[] | undefined;
@@ -367,28 +353,6 @@ export async function versionLanded(
   callMs = 0,
   reserveCalls = 0,
 ): Promise<true | undefined> {
-  const landed = await landedVersion(
-    client,
-    name,
-    versionId,
-    sleep,
-    deadline,
-    callMs,
-    reserveCalls,
-  );
-  return landed === undefined ? undefined : true;
-}
-
-/** `versionLanded`, with the secret's description as it was when the version was current. */
-async function landedVersion(
-  client: PersonSecretsSender,
-  name: string,
-  versionId: string,
-  sleep: (ms: number) => Promise<void>,
-  deadline: number | undefined,
-  callMs: number,
-  reserveCalls: number,
-): Promise<{ description: string | undefined } | undefined> {
   for (const [attempt, wait] of LANDED_CHECK_WAITS_MS.entries()) {
     // The first check, with no wait, is always made when one call fits: what follows a check
     // that finds it landed needs less than what follows one that doesn't. Each later check, and
@@ -397,12 +361,10 @@ async function landedVersion(
     if (deadline !== undefined && deadline - Date.now() < needs) break;
     if (attempt > 0) await sleep(wait);
     try {
-      const { VersionIdsToStages, Description } = await client.send(
+      const { VersionIdsToStages } = await client.send(
         new DescribeSecretCommand({ SecretId: name }),
       );
-      if (VersionIdsToStages?.[versionId]?.includes("AWSCURRENT")) {
-        return { description: Description };
-      }
+      if (VersionIdsToStages?.[versionId]?.includes("AWSCURRENT")) return true;
     } catch {
       // No answer this time; ask again.
     }
@@ -424,6 +386,21 @@ export class OldTokenMayBeLiveError extends Error {
       { cause },
     );
     this.name = "OldTokenMayBeLiveError";
+  }
+}
+
+/**
+ * Secrets Manager didn't answer an add, and doesn't show the account: it may still appear, whole,
+ * since one call writes all of it. Nothing else was changed.
+ */
+export class PersonAddUnconfirmedError extends Error {
+  constructor(cause: unknown) {
+    super(
+      "Secrets Manager didn't confirm that the account was stored. Your other accounts are as they " +
+        "were. List your accounts: if it isn't there, it's safe to add it again.",
+      { cause },
+    );
+    this.name = "PersonAddUnconfirmedError";
   }
 }
 
@@ -540,15 +517,6 @@ const STORE_FIRST_CALLS = 3;
 const REMOVE_CALLS = 3;
 /** Taking `AWSPREVIOUS` off the token's version: a DescribeSecret, then the stage change. */
 const UNSTAGE_CALLS = 2;
-/**
- * An add over a removed account, from restoring on: restore, claim, tags, the value, a check
- * whether it landed, and giving up (a look at what's there, then `undoRestore`'s).
- */
-const CLAIM_PATH_CALLS = 1 + 1 + 1 + 1 + 1 + 1 + UNDO_CALLS;
-
-/** How long an add's claim on a number stands: past it, the add was killed and left it. */
-const STALE_CLAIM_MS = 60_000;
-
 /** What a removal logs when the token's version keeps `AWSPREVIOUS`. */
 const KEEPS_PREVIOUS = "person token's earlier version keeps AWSPREVIOUS";
 
@@ -703,8 +671,20 @@ export function secretsManagerPersonStore(
       ? undefined
       : { ...old, auth: "oauth-token" as const, legacy: true as const };
   };
-  const list = (userId: number, providerId: string) => listAccounts(describe, userId, providerId);
-  return {
+  const overview = async (userId: number, providerId: string): Promise<AccountsOverview> => {
+    const removed: RemovedAccount[] = [];
+    const accounts = await listAccounts(async (account) => {
+      const [own, legacy] = personCredentialNames(userId, providerId, account);
+      const info = await describeOne(own!, (freeAt) => removed.push({ account, freeAt }));
+      return info === "missing" && legacy !== undefined
+        ? describe(userId, providerId, account)
+        : info;
+    });
+    return { accounts, removed: removed.toSorted((a, b) => a.account - b.account) };
+  };
+  const list = async (userId: number, providerId: string) =>
+    (await overview(userId, providerId)).accounts;
+  const store: SecretsManagerPersonStore = {
     async store(userId, login, credential, token, options = {}) {
       const { deadline, account } = options;
       assertPersonCredentialsAllowed(cloudCheck);
@@ -716,6 +696,12 @@ export function secretsManagerPersonStore(
         cloudCheck,
       );
       const checkedLogin = checkLogin(login);
+      if (
+        options.replace === true &&
+        (await describe(userId, credential.providerId, account)) === undefined
+      ) {
+        throw accountNotStored();
+      }
       // Never the token: 12 hex characters of its hash, to tell whether it's stored again.
       const fingerprint = personTokenFingerprint(value, name);
       // Our own version id, so a failed call can be checked for whether it landed anyway, and
@@ -907,6 +893,7 @@ export function secretsManagerPersonStore(
     removeSecret: (name) => removeOne(name, {}),
     describe,
     list,
+    overview,
     async add(userId, login, credential, token, { deadline, name } = {}) {
       assertPersonCredentialsAllowed(cloudCheck);
       const value = normalizePersonCredential(
@@ -916,16 +903,22 @@ export function secretsManagerPersonStore(
         cloudCheck,
       );
       checkLogin(login);
-      const accounts = await list(userId, credential.providerId);
+      const before = await overview(userId, credential.providerId);
       const labels = {
-        name: name === undefined ? undefined : newAccountName(accounts, name),
-        order: nextAccountOrder(accounts),
+        name: name === undefined ? undefined : newAccountName(before.accounts, name),
+        order: nextAccountOrder(before.accounts),
       };
-      for (const account of freeAccounts(accounts)) {
-        const result = await addOne(userId, login, credential, value, account, labels, deadline);
+      if (before.accounts.length === 0) {
+        const options = { name: labels.name, ...(deadline === undefined ? {} : { deadline }) };
+        const result = await store.store(userId, login, credential, token, options);
+        return { ...result, account: 1 };
+      }
+      for (const account of freeNumbers(before)) {
+        const result = await createOne(userId, login, credential, value, account, labels, deadline);
         if (result !== undefined) return { ...result, account };
       }
-      throw accountsFull();
+      // Full from the start, or since: other adds took what was free.
+      throw accountsFull(await overview(userId, credential.providerId));
     },
     ...accountChanges({
       list,
@@ -947,125 +940,52 @@ export function secretsManagerPersonStore(
       },
     }),
   };
+  return store;
 
   /**
-   * Stores `value` as the person's account `account`, unless one is stored there: undefined then,
-   * nothing of it changed. A removed one's secret is restored first, and claimed: an update under
-   * a version ID that only one add can write (`nextVersionId`), holding a tombstone, so of two
-   * adds at once one gets it and the other moves on before it has tagged anything.
+   * Creates the secret for account `account`, its name and place in the same call: undefined when
+   * there is one already, stored or removed, which stays as it is.
    */
-  async function addOne(
+  async function createOne(
     userId: number,
     login: string,
     credential: PersonCredential,
     value: string,
     account: number,
-    labels: Pick<StoreOptions, "name" | "order">,
+    labels: Labels,
     deadline: number | undefined,
   ): Promise<StoreResult | undefined> {
     const name = personCredentialName(userId, credential.providerId, account);
-    const description = describesCredential(userId, login, credential);
-    const tags = (versionId: string) =>
-      personCredentialTags(
-        userId,
-        login,
-        credential,
-        personFirstStoredTag(personTokenFingerprint(value, name), new Date(), versionId),
-      );
-    // Create and describe, then all a removed one needs.
-    if (!timeFor(deadline, 2 + CLAIM_PATH_CALLS)) throw new PersonStoreNoTimeError();
-    const created = randomUUID();
+    // The create, and a check whether it landed when it isn't answered.
+    if (!timeFor(deadline, 2)) throw new PersonStoreNoTimeError();
+    const versionId = randomUUID();
+    const firstStored = personFirstStoredTag(
+      personTokenFingerprint(value, name),
+      new Date(),
+      versionId,
+    );
     try {
       await sender.send(
         new CreateSecretCommand({
           Name: name,
           SecretString: value,
-          Description: description,
-          ClientRequestToken: created,
-          Tags: [...tags(created), ...labelTags(labels)],
-        }),
-      );
-      return { outcome: "created" };
-    } catch (error) {
-      if (errorName(error) !== "ResourceExistsException" && !isScheduledForDeletion(error)) {
-        throw error;
-      }
-    }
-    const found = await sender.send(new DescribeSecretCommand({ SecretId: name }));
-    const scheduled = found.DeletedDate !== undefined;
-    if (!scheduled) {
-      if (found.Description !== PERSON_REMOVED_DESCRIPTION) return undefined;
-      // Another add's claim, most likely, about to hold its credential.
-      const changed = found.LastChangedDate?.getTime();
-      if (changed !== undefined && Date.now() - changed < STALE_CLAIM_MS) return undefined;
-    }
-    const removed = currentVersion(found.VersionIdsToStages) ?? "";
-    const claim = nextVersionId(name, removed);
-    const versionId = nextVersionId(name, claim);
-    // Back up for deletion, unless it now holds another add's credential.
-    const giveUp = async (cause: unknown) => {
-      const now = await sender
-        .send(new DescribeSecretCommand({ SecretId: name }))
-        .then(({ VersionIdsToStages }) => currentVersion(VersionIdsToStages))
-        .catch(() => undefined);
-      if (now !== undefined && ![removed, claim, versionId].includes(now)) return;
-      await undoRestore(sender, name, cause);
-    };
-    if (!timeFor(deadline, CLAIM_PATH_CALLS)) throw new PersonStoreNoTimeError();
-    try {
-      if (scheduled) await sender.send(new RestoreSecretCommand({ SecretId: name }));
-      await sender.send(
-        new UpdateSecretCommand({
-          SecretId: name,
-          SecretString: claimValue(),
-          Description: PERSON_REMOVED_DESCRIPTION,
-          ClientRequestToken: claim,
-        }),
-      );
-    } catch (error) {
-      // Another add claimed it.
-      if (errorName(error) === "ResourceExistsException") return undefined;
-      await giveUp(error);
-      throw error;
-    }
-    try {
-      // Before the value, as a store does: the broker reads the value under its method.
-      await sender.send(
-        new TagResourceCommand({
-          SecretId: name,
-          Tags: [...tags(versionId), ...labelTags(labels, found.Tags)],
-        }),
-      );
-      await sender.send(
-        new UpdateSecretCommand({
-          SecretId: name,
-          SecretString: value,
-          Description: description,
+          Description: describesCredential(userId, login, credential),
           ClientRequestToken: versionId,
+          Tags: [
+            ...personCredentialTags(userId, login, credential, firstStored),
+            ...labelTags(labels),
+          ],
         }),
       );
     } catch (error) {
-      const landed = await landedVersion(
-        sender,
-        name,
-        versionId,
-        sleep,
-        deadline,
-        call,
-        1 + UNDO_CALLS,
-      );
-      if (landed !== undefined) {
-        // Under this ID it's this value, or the claim of an add that took this one's for stale:
-        // that add has it then.
-        return landed.description === PERSON_REMOVED_DESCRIPTION
-          ? undefined
-          : { outcome: "restored" };
+      if (errorName(error) === "ResourceExistsException" || isScheduledForDeletion(error)) {
+        return undefined;
       }
-      if (errorName(error) === "ResourceExistsException") return undefined;
-      await giveUp(error);
-      throw error;
+      if (!mayHaveLanded(error)) throw error;
+      const landed = await versionLanded(sender, name, versionId, sleep, deadline, call);
+      if (landed !== true) throw new PersonAddUnconfirmedError(error);
     }
-    return { outcome: "restored" };
+    return { outcome: "created" };
   }
 
   async function removeOne(name: string, { deadline }: ChangeOptions): Promise<RemoveOutcome> {
@@ -1151,7 +1071,11 @@ export function secretsManagerPersonStore(
   }
 
   /** One name's credential: undefined when it holds none, "missing" when there's no secret. */
-  async function describeOne(name: string): Promise<PersonCredentialInfo | "missing" | undefined> {
+  async function describeOne(
+    name: string,
+    /** Told of a removed one, and when its name is free again, unless that isn't scheduled. */
+    onRemoved: (freeAt: Date | undefined) => void = () => undefined,
+  ): Promise<PersonCredentialInfo | "missing" | undefined> {
     let secret;
     try {
       secret = await sender.send(new DescribeSecretCommand({ SecretId: name }));
@@ -1161,8 +1085,10 @@ export function secretsManagerPersonStore(
     }
     // Scheduled for deletion, or a tombstone a removal left (restored by a store that then
     // failed): no token.
-    if (secret.DeletedDate !== undefined) return undefined;
-    if (secret.Description === PERSON_REMOVED_DESCRIPTION) return undefined;
+    if (secret.DeletedDate !== undefined || secret.Description === PERSON_REMOVED_DESCRIPTION) {
+      onRemoved(secret.DeletedDate === undefined ? undefined : freeAgainAt(secret.DeletedDate));
+      return undefined;
+    }
     const current = currentVersion(secret.VersionIdsToStages);
     if (current === undefined) return undefined;
     const versions = await sender.send(
@@ -1201,21 +1127,31 @@ function currentVersion(stages: Record<string, string[]> | undefined): string | 
 
 const ACCOUNT_NUMBERS = Array.from({ length: MAX_PERSON_ACCOUNTS }, (_, i) => i + 1);
 
-/** The numbers with no account stored, lowest first. */
-function freeAccounts(accounts: readonly PersonAccount[]): number[] {
-  return ACCOUNT_NUMBERS.filter((number) => !accounts.some((one) => one.account === number));
+/**
+ * When a removed secret's name is free again, at the earliest, from its `DeletedDate`. AWS's docs
+ * give that both as the date of the deletion's request and as the date it's scheduled for: one
+ * that has passed is the request's, and the recovery window follows it.
+ */
+function freeAgainAt(deleted: Date): Date {
+  return deleted.getTime() > Date.now()
+    ? deleted
+    : new Date(deleted.getTime() + PERSON_RECOVERY_DAYS * 24 * 60 * 60 * 1000);
+}
+
+/** The numbers an add may create, lowest first. */
+function freeNumbers({ accounts, removed }: AccountsOverview): number[] {
+  const held = new Set([...accounts, ...removed].map(({ account }) => account));
+  return ACCOUNT_NUMBERS.filter((number) => !held.has(number));
 }
 
 /** Every account `describe` finds, in the order reviews use them. */
 async function listAccounts(
-  describe: PersonCredentialStore["describe"],
-  userId: number,
-  providerId: string,
+  describe: (account: number) => Promise<PersonCredentialInfo | "missing" | undefined>,
 ): Promise<PersonAccount[]> {
   const found = await Promise.all(
     ACCOUNT_NUMBERS.map(async (account) => {
-      const info = await describe(userId, providerId, account);
-      return info === undefined ? [] : [{ ...info, account }];
+      const info = await describe(account);
+      return info === undefined || info === "missing" ? [] : [{ ...info, account }];
     }),
   );
   return sortAccounts(found.flat());
@@ -1286,26 +1222,6 @@ async function replaceFile(file: string, body: string): Promise<void> {
 
 /** The files beside a credential's, by suffix. */
 const BESIDE = ["login", "auth", "name", "order"] as const;
-
-/**
- * Claims a number for an add, by making `<file>.adding`, which only one can: the function that
- * gives it up, or undefined when another add has it.
- */
-async function claimFile(file: string): Promise<(() => Promise<void>) | undefined> {
-  const claim = `${file}.adding`;
-  const since = await stat(claim).then(
-    ({ mtimeMs }) => mtimeMs,
-    () => undefined,
-  );
-  if (since !== undefined && Date.now() - since > STALE_CLAIM_MS) await rm(claim, { force: true });
-  try {
-    await writeFile(claim, "", { mode: 0o600, flag: "wx" });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "EEXIST") return undefined;
-    throw error;
-  }
-  return () => rm(claim, { force: true });
-}
 
 const fileExists = (file: string) =>
   stat(file).then(
@@ -1404,58 +1320,98 @@ export function secretsDirPersonStore(
     }
     return undefined;
   };
-  const list = (userId: number, providerId: string) => listAccounts(describe, userId, providerId);
+  const list = (userId: number, providerId: string) =>
+    listAccounts((account) => describe(userId, providerId, account));
+  // A removal deletes the files at once, so it holds no number.
+  const overview = async (userId: number, providerId: string): Promise<AccountsOverview> => ({
+    accounts: await list(userId, providerId),
+    removed: [],
+  });
   const give = (files: readonly string[]) =>
     giveToRunner(
       [{ path: dir, dir: true }, ...files.map((path) => ({ path, dir: false }))],
       options,
     );
-  const store: PersonAccountStore = {
-    async store(userId, login, credential, token, { account, name: label, order } = {}) {
-      assertPersonCredentialsAllowed(cloudCheck);
-      const file = personSecretFile(dir, userId, credential.providerId, account);
-      const value = normalizePersonCredential(
-        credential.harness,
-        credential.auth,
-        token,
-        cloudCheck,
-      );
-      const name = checkLogin(login);
-      await mkdir(dir, { recursive: true, mode: 0o700 });
-      const existed = await fileExists(file);
-      // Its name and place, unless it replaces one, which keeps its own.
-      const labels = { name: label, order: order === undefined ? undefined : String(order) };
-      const written: string[] = [];
+  /**
+   * Writes a credential and the files beside it. `add`: only where there is none, else undefined,
+   * nothing changed. The method's file comes first, and only one add can make it.
+   */
+  const write = async (
+    file: string,
+    login: string,
+    credential: PersonCredential,
+    token: string,
+    labels: Labels,
+    add: boolean,
+  ): Promise<StoreResult | undefined> => {
+    assertPersonCredentialsAllowed(cloudCheck);
+    const value = normalizePersonCredential(credential.harness, credential.auth, token, cloudCheck);
+    const name = checkLogin(login);
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    const existed = await fileExists(file);
+    if (add && existed) return undefined;
+    // The method first, as on AWS: the runner reads the value under it. A value that then
+    // can't be written puts the old method back.
+    const previousAuth = await readFile(`${file}.auth`, "utf8").catch(() => undefined);
+    if (add) {
+      try {
+        await writeFile(`${file}.auth`, credential.auth, { mode: 0o600, flag: "wx" });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "EEXIST") return undefined;
+        throw error;
+      }
+    } else {
+      await replaceFile(`${file}.auth`, credential.auth);
+    }
+    const written = [file, `${file}.login`, `${file}.auth`];
+    try {
+      // Its name and place, unless it replaces one, which keeps its own. A new one's value comes
+      // last, so that it's stored whole or not at all.
       if (!existed) {
+        await replaceFile(`${file}.login`, name);
         for (const key of ["name", "order"] as const) {
           const text = labels[key];
           if (text === undefined) await rm(`${file}.${key}`, { force: true });
           else {
-            await replaceFile(`${file}.${key}`, text);
+            await replaceFile(`${file}.${key}`, String(text));
             written.push(`${file}.${key}`);
           }
         }
       }
-      // The method first, as on AWS: the runner reads the value under it. A value that then
-      // can't be written puts the old method back.
-      const previousAuth = await readFile(`${file}.auth`, "utf8").catch(() => undefined);
-      await replaceFile(`${file}.auth`, credential.auth);
-      try {
-        await replaceFile(file, value);
-      } catch (error) {
-        await (
-          previousAuth === undefined
-            ? rm(`${file}.auth`, { force: true })
-            : replaceFile(`${file}.auth`, previousAuth)
-        ).catch(() => undefined);
-        throw error;
+      await replaceFile(file, value);
+    } catch (error) {
+      if (!existed) {
+        for (const key of ["login", "name", "order"]) {
+          await rm(`${file}.${key}`, { force: true }).catch(() => undefined);
+        }
       }
-      await replaceFile(`${file}.login`, name);
-      const blocked = await give([file, `${file}.login`, `${file}.auth`, ...written]);
-      return {
-        outcome: existed ? "updated" : "created",
-        ...(blocked.length === 0 ? {} : { runnerCannotRead: blocked }),
-      };
+      await (
+        add || previousAuth === undefined
+          ? rm(`${file}.auth`, { force: true })
+          : replaceFile(`${file}.auth`, previousAuth)
+      ).catch(() => undefined);
+      throw error;
+    }
+    if (existed) await replaceFile(`${file}.login`, name);
+    const blocked = await give(written);
+    return {
+      outcome: existed ? "updated" : "created",
+      ...(blocked.length === 0 ? {} : { runnerCannotRead: blocked }),
+    };
+  };
+  const store: PersonAccountStore = {
+    async store(userId, login, credential, token, { account, name: label, replace } = {}) {
+      if (
+        replace === true &&
+        (await describe(userId, credential.providerId, account)) === undefined
+      ) {
+        throw accountNotStored();
+      }
+      const file = personSecretFile(dir, userId, credential.providerId, account);
+      const labels = { name: label };
+      const result = await write(file, login, credential, token, labels, false);
+      // Only an add is refused a file that's there.
+      return result!;
     },
     async remove(userId, providerId, { account } = {}) {
       let removed = false;
@@ -1469,27 +1425,23 @@ export function secretsDirPersonStore(
     },
     describe,
     list,
+    overview,
     async add(userId, login, credential, token, { name } = {}) {
-      const accounts = await list(userId, credential.providerId);
+      const before = await overview(userId, credential.providerId);
       const labels = {
-        name: name === undefined ? undefined : newAccountName(accounts, name),
-        order: nextAccountOrder(accounts),
+        name: name === undefined ? undefined : newAccountName(before.accounts, name),
+        order: nextAccountOrder(before.accounts),
       };
-      await mkdir(dir, { recursive: true, mode: 0o700 });
-      for (const account of freeAccounts(accounts)) {
-        const file = personSecretFile(dir, userId, credential.providerId, account);
-        const release = await claimFile(file);
-        if (release === undefined) continue;
-        try {
-          // Another add may have finished since the list.
-          if (await fileExists(file)) continue;
-          const options = { ...labels, account };
-          return { ...(await store.store(userId, login, credential, token, options)), account };
-        } finally {
-          await release();
-        }
+      if (before.accounts.length === 0) {
+        const result = await store.store(userId, login, credential, token, { name: labels.name });
+        return { ...result, account: 1 };
       }
-      throw accountsFull();
+      for (const account of freeNumbers(before)) {
+        const file = personSecretFile(dir, userId, credential.providerId, account);
+        const result = await write(file, login, credential, token, labels, true);
+        if (result !== undefined) return { ...result, account };
+      }
+      throw accountsFull(await overview(userId, credential.providerId));
     },
     ...accountChanges({
       list,

@@ -180,15 +180,17 @@ pnpm lgtmoose auth remove --mine --id claude --account office # or --all, for ev
 
 - **Update the deployment first.** A version from before several accounts uses only the first account and ignores the others. If you go back to one, it does so again.
 - **Without `--account`**, `auth <method> --mine` stores your first account, as before. It's called `Account 1` until you rename it. `auth remove --mine` with several accounts for a provider removes nothing, of any provider, and asks for `--account <name>` or `--all`.
-- **A new account goes last.** An account keeps its number, and so its secret, whatever its place: `lgtmoose/person/<user id>/<provider id>` for the first, and the same with `/2` to `/5` for the others. A new account takes the lowest free number, a removed account's included.
-- **If you remove account 1**, reviews go on with the others. An older version then finds nothing stored for you: before you go back to one, store an account 1 again with `auth <method> --mine`.
+- **A new account goes last.** An account keeps its number, and so its secret, whatever its place: `lgtmoose/person/<user id>/<provider id>` for the first, and the same with `/2` to `/5` for the others. A new account takes the lowest free number.
+- **On AWS, a removed account counts toward the 5 until its secret is deleted**, after 7 days. With no number free, adding is refused, with the date the first one is. Replacing an account you have always works. The exception: once you've removed every account, storing one takes account 1 back at once.
+- **Two adds at once** each get a number of their own, or are refused; neither replaces the other. Only when you have none stored yet do both take account 1: the last one stored stands, perhaps under the other's name.
+- **If you remove account 1**, reviews go on with the others. An older version then finds nothing stored for you.
 - **Names** have up to 32 letters, digits, spaces and `_ . / = + - @`. They're for you alone: LGTMoose doesn't log them, or write them to its database or GitHub. They aren't secret, though: each is a tag on the secret, which anyone who can list the AWS account's secrets can read (see [Security](security.md)). A name that looks like a key is refused.
 - **An order that's only partly written**, because AWS refused a change, still has every account in it. The command shows what it is now, and running it again finishes it.
 - **The same account stored twice isn't detected.** It's listed twice, and both reach their limit together.
 - **`auth list` doesn't show which accounts are resting.**
 - **A provider since taken out of the config**: `list`, `order`, `rename` and `remove` still take its `--id`.
 - **An old Claude token** under `lgtmoose/person/<user id>` can't be renamed or moved in the order until [`lgtmoose migrate person-secrets`](#the-deprecated-personalcredentials) has run.
-- **Under docker compose**, add `--secrets-dir deploy/compose/secrets/person` to each command. An account's name and place are files beside it, `….name` and `….order`.
+- **Under docker compose**, add `--secrets-dir deploy/compose/secrets/person` to each command. An account's name and place are files beside it, `….name` and `….order`. An add that was killed can leave a `….auth` file with no credential beside it: adding again is safe and takes the next number, and deleting the file frees the number.
 
 ### When the broker's AWS calls keep failing
 
