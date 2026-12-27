@@ -204,6 +204,43 @@ describe("removed accounts on AWS, which hold their numbers for 7 days", () => {
   });
 });
 
+describe("an account that changes while the command runs", () => {
+  it("isn't stored anew when it was one of several, and is when it was the only one", async () => {
+    await run(["claude", "--mine", "--paste"]);
+    await add("work");
+    const during = (account: number): PersonAccountStore => ({
+      ...store,
+      store: async (...args) => {
+        await store.remove(ME, "claude", { account });
+        return store.store(...args);
+      },
+    });
+    const several = await run(["claude", "--mine", "--paste", "--account", "work"], {
+      store: during(2),
+    });
+    expect(several.exitCode).toBe(1);
+    expect(several.stderr).toContain("That account isn't stored any more. Nothing changed.");
+    expect(await accounts()).toEqual(["1:"]);
+    const only = await run(["claude", "--mine", "--paste"], { store: during(1) });
+    expect(only.exitCode).toBe(0);
+    expect(await accounts()).toEqual(["1:"]);
+  });
+
+  it("removes a lone account that isn't the first, saying it counts until it's deleted", async () => {
+    const credential = {
+      providerId: "claude",
+      harness: "claude-code",
+      auth: "oauth-token",
+    } as const;
+    await store.store(ME, "dev", credential, token("x"), { account: 2 });
+    const removed = await run(["remove", "--mine", "--id", "claude", "--yes"]);
+    expect(removed.stdout).toContain("lgtmoose/person/583231/claude/2, with every version");
+    expect(removed.stdout).toContain("claude credential (Account 2)");
+    expect(removed.stdout).toContain("Until it's deleted, it still counts toward the 5 accounts");
+    expect(removed.stdout).not.toContain("the secret is kept");
+  });
+});
+
 describe("auth list --mine with several accounts", () => {
   it("lists them in the order reviews use them", async () => {
     await run(["claude", "--mine", "--paste"]);
