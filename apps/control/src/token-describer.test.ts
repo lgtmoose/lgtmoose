@@ -535,6 +535,18 @@ describe("a person's several accounts (NIC-2618)", () => {
     expect(await numbers(describer)).toEqual({ stored: [1, 2], removed: [3] });
   });
 
+  it("shows one taken back from a removal before the store does, but not one replaced", async () => {
+    const { store, seen } = laggingStore([at(2, DAY)]);
+    seen.removed = [{ account: 1, freeAt: undefined }];
+    const describer = tokenDescriber(store, { now: () => NOW });
+    await describer.store(1, "bob", CRED, "token");
+    // Replaced, and removed since.
+    expect(await numbers(describer)).toEqual({ stored: [2], removed: [1] });
+    store.store = async () => ({ outcome: "restored" });
+    await describer.store(1, "bob", CRED, "token");
+    expect(await numbers(describer)).toEqual({ stored: [1, 2], removed: [] });
+  });
+
   it("asks again for a fresh one, and doesn't keep an order it may be behind on", async () => {
     const { store, seen } = laggingStore([at(1, DAY), at(2, DAY)]);
     const describer = tokenDescriber(store, { now: () => NOW });

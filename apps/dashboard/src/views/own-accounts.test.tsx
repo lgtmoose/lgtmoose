@@ -118,6 +118,18 @@ describe("with none or one", () => {
     expect(document.activeElement).toBe(button("Add an account"));
   });
 
+  it("says when a wait it shows is from", () => {
+    const until = new Date(Date.now() + 3600_000).toISOString();
+    show(page([account(1, { state: "resting", restingUntil: until })]));
+    expect(screen.getByText(/^Resting until /)).toBeTruthy();
+    expect(screen.getByText(/That's as of your last finished review\.$/)).toBeTruthy();
+    cleanup();
+    // An expiry isn't from a review.
+    show(page([account(1, { state: "resting", restingUntil: until, expiry: "expired" })]));
+    expect(screen.getByText("Expired")).toBeTruthy();
+    expect(screen.queryByText(/last finished review/)).toBeNull();
+  });
+
   it("replaces the one it shows by its number, whichever that is", async () => {
     const sent = stubApi({ [`POST ${PATH}/3`]: {}, [CONTRIBUTORS]: { body: page([account(3)]) } });
     show(page([account(3)]));
@@ -227,9 +239,12 @@ describe("with several", () => {
     const name = screen.getByRole("textbox", { name: /New name for Personal/ }) as HTMLInputElement;
     expect(document.activeElement).toBe(name);
     fireEvent.change(name, { target: { value: "work" } });
+    button("Save name").focus();
     fireEvent.click(button("Save name"));
     expect(await screen.findByText("You already have it.")).toBeTruthy();
     expect(name.value).toBe("work");
+    // Back on the field: it was off while the change was out.
+    await waitFor(() => expect(document.activeElement).toBe(name));
     refuse = false;
     fireEvent.change(name, { target: { value: " Side " } });
     fireEvent.click(button("Save name"));
@@ -240,8 +255,9 @@ describe("with several", () => {
 
   it("adds one with a name, and keeps what's typed when it's refused", async () => {
     let status = 400;
+    let refusal: Record<string, unknown> = { reason: "Too short." };
     const sent = stubApi({
-      [`POST ${PATH}`]: () => ({ status, body: status === 400 ? { reason: "Too short." } : {} }),
+      [`POST ${PATH}`]: () => ({ status, body: status === 400 ? refusal : {} }),
       [CONTRIBUTORS]: { body: page([WORK, PERSONAL, account(3, { label: "Third" })]) },
     });
     show(page([WORK, PERSONAL]));
@@ -252,6 +268,15 @@ describe("with several", () => {
     fill();
     fireEvent.click(button("Add account"));
     expect(await screen.findByText("Too short.")).toBeTruthy();
+    const field = screen.getByDisplayValue("sk-ant-oat01-test");
+    await waitFor(() => expect(document.activeElement).toBe(field));
+    // On the name when that's what was refused.
+    refusal = { error: "account-name-taken", reason: "You already have it." };
+    fireEvent.click(button("Add account"));
+    expect(await screen.findByText("You already have it.")).toBeTruthy();
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole("textbox", { name: /^Name/ })),
+    );
     expect(screen.getByDisplayValue("sk-ant-oat01-test")).toBeTruthy();
     status = 200;
     fireEvent.click(button("Add account"));
@@ -302,6 +327,21 @@ describe("with several", () => {
     expect(button("Replace token")).toBeTruthy();
     expect(screen.queryByRole("list")).toBeNull();
     expect(controls.reloads).toBe(1);
+  });
+
+  it("doesn't call a move or a rename that failed a token that wasn't saved", async () => {
+    const failed = { status: 502, body: { error: "store-failed" } };
+    stubApi({
+      [`POST ${PATH}/order`]: failed,
+      [CONTRIBUTORS]: { body: page([WORK, PERSONAL]) },
+    });
+    show(page([WORK, PERSONAL]));
+    fireEvent.click(button("Move Work down"));
+    expect(
+      await screen.findByText(
+        "The change couldn't be made just now. Try again in a moment. This shows what's stored now.",
+      ),
+    ).toBeTruthy();
   });
 
   it("says why there's no adding when it's full, and leaves the rest working", () => {

@@ -15,8 +15,10 @@ import { Badge, Button, Card, TextField } from "../ui/kit.js";
 import {
   CardStatus,
   StoreForm,
+  useFocusRefused,
   useSendChange,
   type AfterChange,
+  type Refusal,
   type SendChange,
 } from "./own-credential.js";
 
@@ -294,6 +296,7 @@ function Accounts({
           {only.state === "ready" ? undefined : (
             <p>
               <Badge tone={state.tone}>{state.badge}</Badge> {state.hint}
+              {only.expiry === "expired" ? "" : " That's as of your last finished review."}
             </p>
           )}
         </div>
@@ -506,24 +509,27 @@ function RenameForm({
 }: {
   one: OwnAccount;
   busy: boolean;
-  onSend: (name: string) => Promise<string | undefined>;
+  onSend: (name: string) => Promise<Refusal | undefined>;
   onCancel: () => void;
 }): ReactNode {
   const id = useId();
   const [name, setName] = useState(/^Account \d+$/.test(one.label) ? "" : one.label);
-  const [problem, setProblem] = useState("");
+  const field = useRef<HTMLInputElement>(null);
+  const [refused, setRefused] = useState<Refusal>();
+  useFocusRefused(busy, refused, field);
   return (
     <form
       onSubmit={(event) => {
         event.preventDefault();
         if (busy) return;
-        setProblem("");
-        void onSend(name.trim()).then((wrong) => setProblem(wrong ?? ""));
+        setRefused(undefined);
+        void onSend(name.trim()).then(setRefused);
       }}
     >
       <div className="credential__name">
         <label htmlFor={id}>{`New name for ${one.label} (not shown to others in LGTMoose)`}</label>
         <TextField
+          ref={field}
           id={id}
           value={name}
           required
@@ -544,7 +550,7 @@ function RenameForm({
         </Button>
       </div>
       <p role="status" className="credential__status">
-        {problem}
+        {refused?.text}
       </p>
     </form>
   );

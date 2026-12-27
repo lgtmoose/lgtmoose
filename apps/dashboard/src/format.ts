@@ -225,7 +225,7 @@ export function answerRefusal(status: number, error: string | undefined): string
   }
 }
 
-/** Why the API refused to store or remove your Claude token, in words for the page (NIC-1231). */
+/** Why the API refused a change to your credentials, in words for the page (NIC-1231). */
 export function tokenRefusal(status: number, error: string | undefined): string {
   switch (error) {
     case "confirm-terms":
@@ -235,7 +235,8 @@ export function tokenRefusal(status: number, error: string | undefined): string 
     case "sign-in-again":
       return "Sign out and in again first: this session doesn't know your GitHub user ID.";
     case "store-failed":
-      return "The token couldn't be saved or removed just now. Try again in a moment.";
+      // For any change: a store, a removal, a rename or a move.
+      return "The change couldn't be made just now. Try again in a moment.";
     case "bad-body":
       // Too long (the API takes 4 KiB at most), or not something the form sent.
       return "That doesn't look like a token. Paste only the token line from claude setup-token: it starts with sk-ant-oat.";
@@ -301,7 +302,11 @@ export function accountState(
   now?: Date,
 ): { badge: string; tone: "accent" | "warning" | "danger" | "neutral"; hint?: string } {
   if (one.expiry === "expired") {
-    return { badge: "Expired", tone: "danger", hint: "Reviews skip it. Replace it to use it." };
+    return {
+      badge: "Expired",
+      tone: "danger",
+      hint: "The provider refuses it by now. Replace it.",
+    };
   }
   if (one.state === "ready" || one.restingUntil === undefined) {
     return { badge: "Ready", tone: "accent" };

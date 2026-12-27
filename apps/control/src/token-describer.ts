@@ -38,7 +38,9 @@ export const DESCRIBE_PERMITS = 8;
 export const DESCRIBE_CACHE_MS = 90_000;
 /**
  * The longest one lookup may take, and hold its permit: the dashboard's client gives up on a
- * call after 2 s, and a lookup is at most two calls after each other, for each account at once. Past it the call counts as failed, whatever the
+ * call after 2 s, and a lookup makes at most two in a row for each account, all accounts at once
+ * (four for the first of the deprecated `claude-personal`, which has two names to look at, if a
+ * credential is stored under the old one). Past it the lookup counts as failed, whatever the
  * store does, so a permit always comes back.
  */
 export const DESCRIBE_CALL_MS = 5000;

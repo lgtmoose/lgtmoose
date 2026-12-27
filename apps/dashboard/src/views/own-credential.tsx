@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import { SignedOut, errorText, post } from "../api.js";
 import { inputProps } from "../components.js";
 import {
@@ -63,13 +63,19 @@ function refusalText(code: number, body: Record<string, unknown>): string {
   return tokenRefusal(code, typeof body.error === "string" ? body.error : undefined);
 }
 
+/** What's wrong with what was typed, and whether that's the account's name. */
+export interface Refusal {
+  text: string;
+  name: boolean;
+}
+
 export type SendChange = (
   path: string,
   payload: Record<string, unknown>,
   /** What to say once it's done. */
   done: (body: Record<string, unknown>) => string,
   focus?: string,
-) => Promise<string | undefined>;
+) => Promise<Refusal | undefined>;
 
 /**
  * Sends one change at a time from a card. Resolves to what's wrong with what was typed, for its
@@ -89,7 +95,8 @@ export function useSendChange(card: string): { busy: boolean; send: SendChange }
       if (code === 200) {
         await reloadAndSay(page, sent, { card, text: done(body), focus });
       } else if (refillAfter(code)) {
-        return refusalText(code, body);
+        const name = /^(bad|account)-name/.test(String(body.error));
+        return { text: refusalText(code, body), name };
       } else {
         const text = `${refusalText(code, body)} This shows what's stored now.`;
         await reloadAndSay(page, sent, { card, text });
@@ -109,6 +116,20 @@ export function useSendChange(card: string): { busy: boolean; send: SendChange }
     return undefined;
   };
   return { busy, send };
+}
+
+/**
+ * Goes back to the field a form's refusal is about, once it can take the focus: it's off while
+ * the change is out, which drops the focus.
+ */
+export function useFocusRefused(
+  busy: boolean,
+  refused: Refusal | undefined,
+  field: RefObject<HTMLInputElement | null>,
+): void {
+  useEffect(() => {
+    if (!busy && refused !== undefined) field.current?.focus();
+  }, [busy, refused, field]);
 }
 
 /**
@@ -155,7 +176,7 @@ export function StoreForm({
   /** Whether it asks what to call the account. */
   named?: boolean;
   /** Sends it; resolves to what's wrong with it, if anything. */
-  onSend: (payload: Record<string, unknown>) => Promise<string | undefined>;
+  onSend: (payload: Record<string, unknown>) => Promise<Refusal | undefined>;
   onCancel?: (() => void) | undefined;
   /** More buttons, after the form's own. */
   children?: ReactNode;
@@ -164,9 +185,12 @@ export function StoreForm({
   // The auth method picked: the only one, or the first until another is chosen.
   const [method, setMethod] = useState(provider.forms[0]?.auth ?? "");
   const field = useRef<HTMLInputElement>(null);
+  const nameField = useRef<HTMLInputElement>(null);
   const [name, setName] = useState("");
   const [confirmed, setConfirmed] = useState(false);
   const [problem, setProblem] = useState("");
+  const [refused, setRefused] = useState<Refusal>();
+  useFocusRefused(busy, refused, refused?.name === true && named ? nameField : field);
   const submit = async (token: string): Promise<void> => {
     const wrong = await onSend({
       token,
@@ -177,7 +201,8 @@ export function StoreForm({
     if (wrong === undefined) return;
     // A refused paste goes back in the field, to fix rather than paste again.
     if (field.current !== null) field.current.value = token;
-    setProblem(wrong);
+    setProblem(wrong.text);
+    setRefused(wrong);
   };
   return (
     <form
@@ -191,6 +216,7 @@ export function StoreForm({
           return;
         }
         setProblem("");
+        setRefused(undefined);
         // Sent: out of the page at once, whatever the API says.
         if (field.current !== null) field.current.value = "";
         void submit(submission.token);
@@ -200,6 +226,7 @@ export function StoreForm({
         <div className="credential__name">
           <label htmlFor={`${id}-name`}>Name (optional, not shown to others in LGTMoose)</label>
           <TextField
+            ref={nameField}
             id={`${id}-name`}
             value={name}
             maxLength={32}

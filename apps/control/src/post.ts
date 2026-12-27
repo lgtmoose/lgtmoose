@@ -1405,20 +1405,22 @@ export async function coolDownPeople(
     let until =
       (Number.isFinite(at) ? Math.min(at, now) : now) + DEFAULT_COOLDOWN_MS[attempt.reason];
     const harness = deps.providers?.[providerId]?.harness;
+    // Unreadable, or for something else: the default wait, for a credential leased who knows when.
+    const recorded = await brokerCooldown(deps.store, userId, providerId).catch(() => undefined);
+    const broker = recorded?.reason === attempt.reason ? recorded : undefined;
     if (
-      attempt.reason === "plan_limit" &&
+      broker?.reason === "plan_limit" &&
       harness !== undefined &&
       STATED_PLAN_LIMIT_COOLDOWN_MS[harness] !== undefined
     ) {
-      // Unreadable: the default hour.
-      const broker = await brokerCooldown(deps.store, userId, providerId).catch(() => undefined);
-      if (broker?.reason === "plan_limit") until = broker.until;
+      until = broker.until;
     }
     try {
       await cooldowns.coolDown(
         personChainCooldownKey(userId, providerId),
         new Date(until),
         attempt.reason,
+        leasedAt(broker),
       );
     } catch (error) {
       deps.log("personal token cooldown not stored", {
@@ -1429,6 +1431,10 @@ export async function coolDownPeople(
     }
   }
 }
+
+/** When the credential a broker's cooldown is for was leased, where it's recorded. */
+const leasedAt = (cooldown: { takenAt?: number | undefined } | undefined) =>
+  cooldown?.takenAt === undefined ? undefined : new Date(cooldown.takenAt);
 
 /**
  * For each author and provider the run used where the author has, or had, an account past the
@@ -1477,6 +1483,7 @@ async function coolDownAccounts(
           personChainCooldownKey(userId, providerId, account),
           new Date(cooldown.until),
           cooldown.reason,
+          leasedAt(cooldown),
         );
       }
     } catch (error) {

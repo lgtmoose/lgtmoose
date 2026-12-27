@@ -1,6 +1,6 @@
 import { DEFAULT_COOLDOWN_MS, PERSON_TOKEN_TOMBSTONE, SECRET_NAMES } from "@lgtmoose/config";
 import { handoffKey, personRefreshKey } from "@lgtmoose/pipeline";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import {
   CredentialBusyError,
   acquirePersonLease,
@@ -654,8 +654,10 @@ describe("when a person's accounts are used again", () => {
         },
         runs: {
           personCooldowns: {
-            coolDown: async (key: string, at: Date, why: string) =>
-              void cooled.push([key, at.getTime(), why]),
+            coolDown: async (key: string, at: Date, why: string, takenAt?: Date) => {
+              cooled.push([key, at.getTime(), why]);
+              leased.push(takenAt?.getTime());
+            },
           },
         },
         authorCredentials: {
@@ -682,6 +684,21 @@ describe("when a person's accounts are used again", () => {
       return cooled;
     }
     const v1 = { currentVersion: "v1" };
+    // When the credential each was for was leased, as told to the database.
+    const leased: (number | undefined)[] = [];
+    beforeEach(() => void leased.splice(0));
+
+    it("says when the credential was leased, so an earlier one's longer rest isn't kept", async () => {
+      const minute = cooldown(Date.now() + 60_000, "rate_limit");
+      expect(await stored({ 2: minute }, { 1: v1, 2: v1 })).toHaveLength(1);
+      expect(leased).toEqual([1500]);
+      // With one account, whose attempt says the reason.
+      expect(await stored({ 1: minute }, { 1: v1 }, "rate_limit")).toHaveLength(1);
+      expect(leased).toEqual([1500, 1500]);
+      // The broker's is for something else: not known.
+      await stored({ 1: cooldown(Date.now() + HOUR) }, { 1: v1 }, "rate_limit");
+      expect(leased).toEqual([1500, 1500, undefined]);
+    });
 
     it("has the first account's rest when the second then reviewed", async () => {
       const until = Date.now() + 5 * HOUR;

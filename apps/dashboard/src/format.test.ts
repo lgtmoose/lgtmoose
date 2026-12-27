@@ -380,9 +380,10 @@ describe("the Contributors page (NIC-1231)", () => {
       badge: "Not known",
       hint: expect.stringContaining("may be resting until"),
     });
-    // Whatever it's said to rest until: it won't be used.
+    // Whatever it's said to rest until.
     expect(accountState({ state: "resting", restingUntil, expiry: "expired" })).toMatchObject({
       badge: "Expired",
+      hint: "The provider refuses it by now. Replace it.",
     });
   });
 

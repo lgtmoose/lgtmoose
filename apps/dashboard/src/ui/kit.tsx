@@ -10,6 +10,7 @@ import {
   type InputHTMLAttributes,
   type KeyboardEvent,
   type ReactNode,
+  type RefAttributes,
 } from "react";
 
 type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
@@ -33,7 +34,7 @@ export function Button({
 export function TextField({
   className,
   ...props
-}: InputHTMLAttributes<HTMLInputElement>): ReactNode {
+}: InputHTMLAttributes<HTMLInputElement> & RefAttributes<HTMLInputElement>): ReactNode {
   return (
     <input type="text" className={["field", className].filter(Boolean).join(" ")} {...props} />
   );

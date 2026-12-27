@@ -287,6 +287,33 @@ describe("your own accounts", () => {
     });
   });
 
+  it("shows the person's own as they are now, whatever it read a moment ago", async () => {
+    const t = setup();
+    await t.page();
+    // Through another instance than this, or the CLI.
+    await t.real.add(BOB, "bob", { ...CLAUDE, auth: "oauth-token" }, token(1));
+    expect(await t.listed()).toEqual(["1:Account 1"]);
+  });
+
+  it("answers an add with the date of the account it added", async () => {
+    const old = new Date("2026-01-02T03:04:05.000Z");
+    const t = setup({
+      store: (real) => ({
+        ...real,
+        overview: async (userId, providerId) => {
+          const { accounts, removed } = await real.overview(userId, providerId);
+          const dated = accounts.map((one) =>
+            one.account === 1 ? { ...one, storedAt: old, versionStoredAt: new Date() } : one,
+          );
+          return { accounts: dated, removed };
+        },
+      }),
+    });
+    await t.add(1);
+    const { body } = await t.add(2);
+    expect(Date.parse(body.storedAt as string)).toBeGreaterThan(Date.now() - 60_000);
+  });
+
   it("lists every account of a provider the config no longer has, to remove one by one", async () => {
     const t = setup();
     await t.add(1, "Work");
@@ -349,6 +376,32 @@ describe("which account is resting", () => {
     // One can be used, so the person isn't held up.
     expect(rows[0]?.credentials[0]).toMatchObject({ accounts: 4, runsOn: "own" });
     expect(rows[0]?.credentials[0]).not.toHaveProperty("coolingDownUntil");
+  });
+
+  it("has the row speak for an account that hasn't expired, even a resting one", async () => {
+    const t = setup({
+      store: (real) => ({
+        ...real,
+        overview: async (userId, providerId) => {
+          const { accounts, removed } = await real.overview(userId, providerId);
+          const storedAt = new Date(Date.now() - 400 * 24 * HOUR);
+          const aged = accounts.map((one) =>
+            one.account === 1 ? { ...one, storedAt, versionStoredAt: new Date() } : one,
+          );
+          return { accounts: aged, removed };
+        },
+      }),
+    });
+    for (const n of [1, 2]) await t.add(n);
+    expect((await t.page()).rows[0]?.credentials[0]).toMatchObject({ runsOn: "own", expiry: "ok" });
+    const since = new Date(Date.now() + 60_000);
+    t.rests({ 2: { until: soon, reason: "plan_limit", since } });
+    expect((await t.page()).rows[0]?.credentials[0]).toMatchObject({
+      runsOn: "own",
+      coolingDownUntil: soon.toISOString(),
+    });
+    await t.send("/accounts/2/remove");
+    expect((await t.page()).rows[0]?.credentials[0]).toMatchObject({ runsOn: "expired" });
   });
 
   it("has the row cool down only while every account does, until the first is back", async () => {
