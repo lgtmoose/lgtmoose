@@ -9,6 +9,7 @@ import {
   MODEL_MODIFIER,
   TIERS,
   LEGACY_PERSONAL_PROVIDER_ID,
+  MAX_PERSON_ACCOUNTS,
   claudeOauthTermsAdvice,
   isPlanCredential,
   mineAuthMethod,
@@ -26,11 +27,17 @@ import {
 import {
   COMPOSE_RUNNER_UID,
   PERSON_RECOVERY_DAYS,
+  accountLabel,
+  accountNumber,
+  checkAccountName,
   checkPersonCredential,
+  findAccounts,
+  nextAccountOrder,
   personCredentialName,
   personalTokenWarning,
+  type PersonAccount,
+  type PersonAccountStore,
   type PersonCredential,
-  type PersonCredentialStore,
   type RemoveTarget,
 } from "@lgtmoose/person-credentials";
 import { CLI, loadDeployConfig } from "../paths.js";
@@ -82,7 +89,7 @@ export interface AuthDeps {
    * People's own tokens (`--mine`, NIC-1230): in Secrets Manager in the region, or in a docker
    * compose secrets directory.
    */
-  personCredentials?: (where: { region: string } | { secretsDir: string }) => PersonCredentialStore;
+  personCredentials?: (where: { region: string } | { secretsDir: string }) => PersonAccountStore;
   /** Who the person is, from their own GitHub token (`verifyGitHubIdentity`). */
   whoAmI?: (allowedOrgs: readonly string[] | undefined) => Promise<GitHubIdentity>;
 }
@@ -165,15 +172,27 @@ Methods:
                             "personal" in the config), for reviews of the pull requests you
                             open. GitHub says who you are, from your GitHub token; it's
                             stored under your numeric GitHub user ID as
-                            lgtmoose/person/<user id>/<provider id>, never anyone else's
-  list --mine               Show which personal providers you've stored a credential for
+                            lgtmoose/person/<user id>/<provider id>, never anyone else's.
+                            With --account <name>, one of several accounts of your own, up to
+                            5 per provider: replaces the one with that name, or adds it.
+                            Reviews use them in order, moving on when one reaches its limit
+  list --mine               Show which personal providers you've stored a credential for, and
+                            your accounts for each in the order reviews use them
+  order --mine <name>...    Set that order: name every account you have for the provider
+  rename --mine             Rename an account: --account <name> --name <new name>
   remove --mine             Stop LGTMoose using your own credentials: every personal provider's,
-                            or one with --id (on AWS each secret is deleted after 7 days)
+                            or one with --id (on AWS each secret is deleted after 7 days). With
+                            several accounts for one, say which with --account, or --all
 
 Options:
   --id <id>                 The provider in the config to store it for (with --mine, a
                             personal provider). Needed only when more than one provider uses
                             this method
+  --account <name>          With --mine: one of your own accounts for the provider, by name, or
+                            "Account <n>" for one without. Names aren't secret: up to 32
+                            letters, digits, spaces and _ . / = + - @
+  --name <new name>         rename: the account's new name
+  --all                     remove --mine: every account you have
   --paste                   claude: skip \`claude setup-token\` and paste a token you have
   --device-auth             codex: sign in with a device code instead of a browser
   --access-token            codex: paste a Codex access token instead of signing in
@@ -279,6 +298,9 @@ interface Flags {
   accessToken: boolean;
   acceptVendorTerms: boolean;
   mine: boolean;
+  account: string | undefined;
+  name: string | undefined;
+  all: boolean;
   secretsDir: string | undefined;
   yes: boolean;
   help: boolean;
@@ -301,6 +323,9 @@ function parseFlags(argv: readonly string[]): Flags {
         "access-token": { type: "boolean" },
         "accept-vendor-terms": { type: "boolean" },
         mine: { type: "boolean" },
+        account: { type: "string" },
+        name: { type: "string" },
+        all: { type: "boolean" },
         "secrets-dir": { type: "string" },
         yes: { type: "boolean", short: "y" },
         help: { type: "boolean", short: "h" },
@@ -314,6 +339,9 @@ function parseFlags(argv: readonly string[]): Flags {
       accessToken: values["access-token"] === true,
       acceptVendorTerms: values["accept-vendor-terms"] === true,
       mine: values.mine === true,
+      account: values.account,
+      name: values.name,
+      all: values.all === true,
       secretsDir: values["secrets-dir"],
       yes: values.yes === true,
       help: values.help === true,
@@ -327,15 +355,17 @@ function parseFlags(argv: readonly string[]): Flags {
 
 /** Flags only some methods take; any other method rejects them, so a typo isn't ignored. */
 const METHOD_FLAGS: Record<string, readonly (keyof Flags)[]> = {
-  claude: ["id", "paste", "acceptVendorTerms", "mine", "secretsDir"],
-  codex: ["id", "deviceAuth", "accessToken", "acceptVendorTerms", "mine", "secretsDir"],
-  "grok-build": ["id", "acceptVendorTerms", "mine", "secretsDir"],
+  claude: ["id", "paste", "acceptVendorTerms", "mine", "account", "secretsDir"],
+  codex: ["id", "deviceAuth", "accessToken", "acceptVendorTerms", "mine", "account", "secretsDir"],
+  "grok-build": ["id", "acceptVendorTerms", "mine", "account", "secretsDir"],
   bedrock: ["id"],
-  "api-key": ["id", "provider", "acceptVendorTerms", "mine", "secretsDir"],
+  "api-key": ["id", "provider", "acceptVendorTerms", "mine", "account", "secretsDir"],
   vertex: ["id"],
   linear: [],
-  list: ["mine", "secretsDir"],
-  remove: ["id", "yes", "mine", "secretsDir"],
+  list: ["id", "mine", "secretsDir"],
+  order: ["id", "mine", "secretsDir"],
+  rename: ["id", "mine", "account", "name", "secretsDir"],
+  remove: ["id", "yes", "mine", "account", "all", "secretsDir"],
 };
 
 const FLAG_NAMES: Partial<Record<keyof Flags, string>> = {
@@ -346,6 +376,9 @@ const FLAG_NAMES: Partial<Record<keyof Flags, string>> = {
   accessToken: "--access-token",
   acceptVendorTerms: "--accept-vendor-terms",
   mine: "--mine",
+  account: "--account",
+  name: "--name",
+  all: "--all",
   secretsDir: "--secrets-dir",
   yes: "--yes",
 };
@@ -360,9 +393,30 @@ function checkFlags(method: string, flags: Flags): void {
       throw new UsageError(`auth ${method} doesn't take ${name}.`);
     }
   }
+  if (!flags.mine) {
+    if (method === "order" || method === "rename") {
+      throw new UsageError(`auth ${method} is for your own accounts: add --mine.`);
+    }
+    if (method === "list" && flags.id !== undefined) {
+      throw new UsageError("auth list takes --id only with --mine.");
+    }
+    if (flags.account !== undefined) throw new UsageError("--account goes with --mine.");
+    if (flags.all) throw new UsageError("--all goes with --mine.");
+  }
+  if (flags.all && flags.account !== undefined) {
+    throw new UsageError("--account removes one account; --all removes every one. Pick one.");
+  }
+  if (method === "order" && flags.positionals.length < 2) {
+    throw new UsageError(
+      `auth order needs your accounts' names, first to last: ${CLI} auth order --mine --id <provider id> <name>...`,
+    );
+  }
+  if (method === "rename" && (flags.account === undefined || flags.name === undefined)) {
+    throw new UsageError("auth rename needs --account <name> and --name <new name>.");
+  }
   const takesId = (method === "remove" && !flags.mine) || method === "vertex";
   const extra = flags.positionals.slice(takesId ? 2 : 1);
-  if (extra.length > 0) {
+  if (extra.length > 0 && method !== "order") {
     // There's no naming whose token: --mine is always the caller's own.
     throw new UsageError(
       flags.mine
@@ -758,11 +812,126 @@ function secretsDirArg(flags: Flags): string {
 }
 
 /** Where a person's credential is kept, for messages. */
-function mineWhere(config: DeployConfig, flags: Flags, userId: number, providerId: string) {
-  const name = personCredentialName(userId, providerId);
+function mineWhere(
+  config: DeployConfig,
+  flags: Flags,
+  userId: number,
+  providerId: string,
+  account: number,
+) {
+  const name = personCredentialName(userId, providerId, account);
   return flags.secretsDir === undefined
     ? `${name} (${config.region})`
     : `the secrets directory as ${name.replaceAll("/", "__")}`;
+}
+
+/** The command that gives the compose runner files it can't read yet. */
+function chownHint(paths: readonly string[]): string {
+  return `Give it to the runner:\n  sudo chown ${COMPOSE_RUNNER_UID} ${paths.map(shellQuote).join(" ")}\n`;
+}
+
+/** What an account is called in a sentence: its name in quotes, or `Account <n>`. */
+function called(one: Pick<PersonAccount, "account" | "name">): string {
+  return one.name === undefined ? accountLabel(one) : `"${one.name}"`;
+}
+
+const calledAll = (accounts: readonly PersonAccount[]) => accounts.map(called).join(", ");
+
+const countAccounts = (accounts: readonly unknown[]) =>
+  `${accounts.length} account${accounts.length === 1 ? "" : "s"}`;
+
+/** Said wherever a second account is stored, or one of several replaced. */
+const OWN_ACCOUNTS =
+  "Every account you store must be your own: never someone else's, or one you share.";
+
+/** The one account `label` names, or undefined for none. Never quotes a label not stored. */
+function namedAccount(
+  accounts: readonly PersonAccount[],
+  label: string,
+): PersonAccount | undefined {
+  const found = findAccounts(accounts, label);
+  if (found.length > 1) {
+    throw new AuthError(
+      `You have several accounts with that name. Use ${found.map((one) => `"Account ${one.account}"`).join(" or ")} in its place.`,
+    );
+  }
+  return found[0];
+}
+
+/** Which account a `--mine` store writes, and how that's said before the person agrees. */
+interface ChosenAccount {
+  /** Its number, or the one it'll likely get: an add takes the lowest that's free. */
+  account: number;
+  name?: string | undefined;
+  /** Its place, when nothing is stored there yet. */
+  order?: number | undefined;
+  adds: boolean;
+  /** Whether messages name the account: it's not just the person's one credential. */
+  several: boolean;
+  says: string;
+  asks: string;
+}
+
+/**
+ * The account `--account <label>` names, to replace, or a new one with that name. Without it, the
+ * first account, as before there were several.
+ */
+function chooseAccount(
+  accounts: readonly PersonAccount[],
+  providerId: string,
+  label: string | undefined,
+): ChosenAccount {
+  const mine = `${countAccounts(accounts)} for ${providerId}: ${calledAll(accounts)}`;
+  const inOrder =
+    "Reviews use your accounts in order, moving on to the next when one reaches its limit; a new one goes last.";
+  const existing =
+    label === undefined ? accounts.find((one) => one.account === 1) : namedAccount(accounts, label);
+  if (existing !== undefined) {
+    const { account, name } = existing;
+    const several = label !== undefined || accounts.length > 1;
+    const other = `To keep it and add another account, use --account <name>.`;
+    return {
+      account,
+      name,
+      adds: false,
+      several,
+      says: several
+        ? `You have ${mine}.\nThis replaces the credential of ${called(existing)}.${label === undefined ? ` ${other}` : ""}\n${OWN_ACCOUNTS}`
+        : `This replaces the credential you have stored for ${providerId}. ${other}`,
+      asks: `Replace ${called(existing)}?`,
+    };
+  }
+  if (label === undefined) {
+    const several = accounts.length > 0;
+    return {
+      account: 1,
+      order: nextAccountOrder(accounts),
+      adds: false,
+      several,
+      says: several ? `You have ${mine}.\nThis adds Account 1. ${inOrder}\n${OWN_ACCOUNTS}` : "",
+      asks: "Add Account 1?",
+    };
+  }
+  const check = checkAccountName(label);
+  if (check !== true) throw new AuthError(`${check} Nothing stored.`);
+  const name = label.trim();
+  if (accounts.length >= MAX_PERSON_ACCOUNTS) {
+    throw new AuthError(
+      `You have ${mine}. That's the most a provider takes, and none is called "${name}". ` +
+        "Replace one with --account <its name>, or remove one first. Nothing stored.",
+    );
+  }
+  return {
+    account: 1,
+    name,
+    adds: true,
+    several: true,
+    says:
+      accounts.length === 0
+        ? `You have no account for ${providerId} yet. This adds "${name}".\n${OWN_ACCOUNTS}`
+        : `You have ${mine}.\nThis adds another, "${name}". ${inOrder}\n${OWN_ACCOUNTS}`,
+    asks: `Add "${name}"?`,
+  };
 }
 
 /**
@@ -786,12 +955,17 @@ async function authMine(kind: MineKind, flags: Flags, deps: AuthDeps): Promise<s
   );
   const me = await whoAmI(config.allowedOrgs, deps);
   deps.out(`GitHub says you're ${me.login} (user ID ${me.id}).\n`);
+  const store = personStore(config, flags, deps);
+  const accounts = await store.list(me.id, provider.id);
+  const chosen = chooseAccount(accounts, provider.id, flags.account);
+  if (chosen.says !== "") deps.out(`${chosen.says}\n`);
   // Hints name the provider, so they act on this credential alone: always, but for the old
   // Claude one, which works without (and may not be configured to take `--id`).
   const named = flags.id !== undefined || provider.id !== LEGACY_PERSONAL_PROVIDER_ID;
   // The removal hint names the provider, and the secrets directory under compose.
   const target: RemoveTarget = {
     ...(named ? { providerId: provider.id } : {}),
+    ...(chosen.several ? { account: shellQuote(accountLabel(chosen)) } : {}),
     ...(flags.secretsDir === undefined ? {} : { secretsDir: shellQuote(flags.secretsDir) }),
   };
   deps.out(personalTokenWarning(CLI, { harness: provider.harness, auth, ...target }));
@@ -801,10 +975,12 @@ async function authMine(kind: MineKind, flags: Flags, deps: AuthDeps): Promise<s
   if (flags.acceptVendorTerms) {
     deps.out("Going on: --accept-vendor-terms was given.\n");
   } else {
+    const terms = plan ? "Your plan's terms allow this use. " : "";
+    const one = plan ? "" : ` for ${provider.id}`;
     const go = await deps.prompter.confirm({
-      message: plan
-        ? `Your plan's terms allow this use. Store your ${what}?`
-        : `Store your ${what} for ${provider.id}?`,
+      message: chosen.several
+        ? `This account is your own. ${terms}${chosen.asks}`
+        : `${terms}Store your ${what}${one}?`,
       default: false,
     });
     if (!go) throw new AuthError("Nothing stored.");
@@ -815,11 +991,16 @@ async function authMine(kind: MineKind, flags: Flags, deps: AuthDeps): Promise<s
     auth,
   };
   const value = await kind.obtain(auth, flags, deps, credential);
-  const { outcome, runnerCannotRead, tagged, dateTagged, firstStoredAt } = await personStore(
-    config,
-    flags,
-    deps,
-  ).store(me.id, me.login, credential, value);
+  const result = await (chosen.adds
+    ? store.add(me.id, me.login, credential, value, { name: chosen.name })
+    : store
+        .store(me.id, me.login, credential, value, {
+          account: chosen.account,
+          name: chosen.name,
+          order: chosen.order,
+        })
+        .then((stored) => ({ ...stored, account: chosen.account })));
+  const { outcome, runnerCannotRead, tagged, dateTagged, firstStoredAt, account } = result;
   const { noun, short } =
     provider.id === LEGACY_PERSONAL_PROVIDER_ID
       ? mineNoun(provider.id)
@@ -844,15 +1025,17 @@ async function authMine(kind: MineKind, flags: Flags, deps: AuthDeps): Promise<s
   const verb = { created: "Stored", updated: "Replaced", restored: "Restored and replaced" }[
     outcome
   ];
-  const where = mineWhere(config, flags, me.id, provider.id);
-  const remove = `Remove it with ${CLI} auth remove --mine${named ? ` --id ${provider.id}` : ""}${secretsDirArg(flags)}.\n`;
-  const label = `your ${noun}`;
+  const where = mineWhere(config, flags, me.id, provider.id, account);
+  const which = chosen.several
+    ? ` --account ${shellQuote(accountLabel({ account, name: chosen.name }))}`
+    : "";
+  const remove = `Remove it with ${CLI} auth remove --mine${named ? ` --id ${provider.id}` : ""}${which}${secretsDirArg(flags)}.\n`;
+  const label = `your ${noun}${chosen.several ? ` (${called({ account, name: chosen.name })})` : ""}`;
   if (runnerCannotRead !== undefined && runnerCannotRead.length > 0) {
     // Compose: written as this user, mode 0600, so the runner (uid 10001) can't read it yet.
     return (
       `${verb} ${label} in ${where}, but the runner (uid ${COMPOSE_RUNNER_UID}) can't read it yet, ` +
-      `so reviews don't use it. Give it to the runner:\n` +
-      `  sudo chown ${COMPOSE_RUNNER_UID} ${runnerCannotRead.map(shellQuote).join(" ")}\n${remove}`
+      `so reviews don't use it. ${chownHint(runnerCannotRead)}${remove}`
     );
   }
   let off =
@@ -863,6 +1046,10 @@ async function authMine(kind: MineKind, flags: Flags, deps: AuthDeps): Promise<s
       flags.secretsDir === undefined
         ? `${none} and deployed.\n`
         : `${none}. Then ${COMPOSE_APPLY_CONFIG}\n`;
+  } else if (accounts.some((other) => other.account !== account)) {
+    off =
+      "Reviews of the pull requests you open use your accounts in order, moving on to the next when one reaches its limit. " +
+      `See the order with ${CLI} auth list --mine${secretsDirArg(flags)}.\n`;
   } else if (provider.id === LEGACY_PERSONAL_PROVIDER_ID) {
     off =
       "Reviews of the pull requests you open use it from now on; a limit or refusal on it moves them to the configured providers.\n";
@@ -893,11 +1080,38 @@ function minePersonalIds(config: DeployConfig): string[] {
  */
 async function strayLegacy(
   config: DeployConfig,
-  store: PersonCredentialStore,
+  store: PersonAccountStore,
   userId: number,
 ): Promise<boolean> {
   if (minePersonalIds(config).includes(LEGACY_PERSONAL_PROVIDER_ID)) return false;
-  return (await store.describe(userId, LEGACY_PERSONAL_PROVIDER_ID)) !== undefined;
+  return (await store.list(userId, LEGACY_PERSONAL_PROVIDER_ID)).length > 0;
+}
+
+/** `--id` names no personal provider in the config, and nothing is stored for it either. */
+function nothingFor(config: DeployConfig, file: string, id: string): AuthError {
+  return new AuthError(
+    `${file} has no personal provider "${id}", and you have nothing stored ` +
+      `for it. Personal providers: ${minePersonalIds(config).join(", ")}.`,
+  );
+}
+
+const inConfig = (config: DeployConfig, id: string) =>
+  id === LEGACY_PERSONAL_PROVIDER_ID ||
+  personalProviders(config).some((provider) => provider.id === id);
+
+/**
+ * The provider whose accounts a command changes: `--id`'s, which may be gone from the config
+ * since, or the only personal provider.
+ */
+function oneMineId(flags: Flags, config: DeployConfig): string {
+  if (flags.id !== undefined) return flags.id;
+  const [only, ...others] = minePersonalIds(config);
+  if (others.length > 0) {
+    throw new AuthError(
+      `You have several personal providers: ${minePersonalIds(config).join(", ")}. Pick one with --id.`,
+    );
+  }
+  return only!;
 }
 
 /** The command that stores a personal provider's credential, for hints (`mineCommand`). */
@@ -905,44 +1119,136 @@ function mineCommandFor(provider: Pick<ProviderConfig, "id" | "harness" | "authM
   return mineCommand(provider, mineAuthMethod(provider) ?? "oauth-token");
 }
 
-/** `auth list --mine`: which personal providers the caller has stored a credential for. */
+/**
+ * `auth list --mine`: which personal providers the caller has stored a credential for, and their
+ * accounts for each. With `--id`, one, even a provider the config no longer has.
+ */
 async function authListMine(flags: Flags, deps: AuthDeps): Promise<string> {
   const { config, file } = await loadMineConfig(flags, deps);
   const me = await whoAmI(undefined, deps);
   const store = personStore(config, flags, deps);
   const providers = personalProviders(config);
-  const list =
-    providers.length === 0 || (await strayLegacy(config, store, me.id))
-      ? [...providers, legacyClaude(config)]
+  const known =
+    flags.id === LEGACY_PERSONAL_PROVIDER_ID ||
+    providers.length === 0 ||
+    (await strayLegacy(config, store, me.id))
+      ? [...providers.filter(({ id }) => id !== LEGACY_PERSONAL_PROVIDER_ID), legacyClaude(config)]
       : providers;
-  const width = Math.max(...list.map((p) => p.id.length));
+  const ids = flags.id === undefined ? known.map((provider) => provider.id) : [flags.id];
+  const width = Math.max(...ids.map((id) => id.length));
   const lines = [`Your credentials (GitHub user ${me.login}, ${me.id}):`];
-  for (const provider of list) {
-    const info = await store.describe(me.id, provider.id);
-    const head = `  ${provider.id.padEnd(width)}`;
-    if (info === undefined) {
+  for (const id of ids) {
+    const provider = known.find((one) => one.id === id);
+    const accounts = await store.list(me.id, id);
+    const head = `  ${id.padEnd(width)}`;
+    const [only] = accounts;
+    if (only === undefined) {
+      if (provider === undefined) throw nothingFor(config, file, id);
       // The old Claude provider is stored without `--id`, which a config that doesn't list it
       // would refuse.
       const command = mineCommandFor(provider);
-      const add = providers.includes(provider)
+      const add = providers.some((one) => one.id === id)
         ? command
-        : command.replace(` --id ${provider.id}`, "");
+        : command.replace(` --id ${id}`, "");
       lines.push(`${head}  nothing stored: ${add}${secretsDirArg(flags)}`);
       continue;
     }
-    const when =
-      info.storedAt === undefined ? "" : `, stored ${info.storedAt.toISOString().slice(0, 10)}`;
-    const old =
-      info.legacy === true
-        ? ` (the old name: ${CLI} migrate person-secrets${secretsDirArg(flags)} moves it)`
-        : "";
-    lines.push(`${head}  ${provider.harness}/${info.auth ?? "?"}${when}${old}`);
+    const what = (info: PersonAccount) => {
+      const kind = `${provider === undefined ? "" : `${provider.harness}/`}${info.auth ?? "?"}`;
+      const when =
+        info.storedAt === undefined ? "" : `, stored ${info.storedAt.toISOString().slice(0, 10)}`;
+      const old =
+        info.legacy === true
+          ? ` (the old name: ${CLI} migrate person-secrets${secretsDirArg(flags)} moves it)`
+          : "";
+      return `${kind}${when}${old}`;
+    };
+    if (accounts.length === 1 && only.account === 1 && only.name === undefined) {
+      lines.push(`${head}  ${what(only)}`);
+      continue;
+    }
+    lines.push(
+      `${head}  ${countAccounts(accounts)}${accounts.length > 1 ? ", used in this order" : ""}:`,
+    );
+    for (const [i, one] of accounts.entries()) {
+      const number = one.name === undefined ? "" : ` (Account ${one.account})`;
+      lines.push(`    ${i + 1}. ${accountLabel(one)}${number}: ${what(one)}`);
+    }
   }
   if (providers.length === 0) {
     lines.push("", `No personal provider is in ${file}, so nothing uses these.`);
+  } else if (flags.id !== undefined && !providers.some((one) => one.id === flags.id)) {
+    lines.push("", `${file} has no personal provider "${flags.id}", so nothing uses these.`);
   }
   return `${lines.join("\n")}\n`;
 }
+
+/** The caller's accounts for one provider, for a command that changes them: at least one. */
+async function mineAccounts(flags: Flags, deps: AuthDeps) {
+  const { config, file } = await loadMineConfig(flags, deps);
+  const id = oneMineId(flags, config);
+  const me = await whoAmI(undefined, deps);
+  const store = personStore(config, flags, deps);
+  const accounts = await store.list(me.id, id);
+  if (accounts.length === 0) {
+    throw inConfig(config, id)
+      ? new AuthError(`You have nothing stored for ${id}. Nothing changed.`)
+      : nothingFor(config, file, id);
+  }
+  return { id, me, store, accounts };
+}
+
+/** No account of the caller's has the name they gave. */
+function noSuchAccount(accounts: readonly PersonAccount[], id: string, changed: string): AuthError {
+  return new AuthError(
+    `You have no account with that name for ${id}. Yours: ${calledAll(accounts) || "none"}. ${changed}`,
+  );
+}
+
+/** `auth order --mine <name>...`: sets the order reviews use the caller's accounts in. */
+async function authOrderMine(flags: Flags, deps: AuthDeps): Promise<string> {
+  const { id, me, store, accounts } = await mineAccounts(flags, deps);
+  const wanted = flags.positionals.slice(1).map((label) => {
+    const one = namedAccount(accounts, label);
+    if (one === undefined) throw noSuchAccount(accounts, id, "Nothing changed.");
+    return one;
+  });
+  if (new Set(wanted).size !== wanted.length) {
+    throw new AuthError("Name each account once. Nothing changed.");
+  }
+  const left = accounts.filter((one) => !wanted.includes(one));
+  if (left.length > 0) {
+    throw new AuthError(`Name every account: ${calledAll(left)} is missing. Nothing changed.`);
+  }
+  const result = await store.reorder(
+    me.id,
+    id,
+    wanted.map((one) => one.account),
+  );
+  const order = result.accounts.map((one, i) => `  ${i + 1}. ${accountLabel(one)}\n`).join("");
+  const blocked = result.runnerCannotRead ?? [];
+  const chown = blocked.length === 0 ? "" : `The runner can't read it yet. ${chownHint(blocked)}`;
+  if (result.failed !== undefined) {
+    throw new PartlyFailed(
+      `The order was only partly changed: ${errorMessage(result.failed)}\nRun the same command again to finish it.`,
+      `Your ${id} accounts are now in this order:\n${order}${chown}`,
+    );
+  }
+  return `Reviews of the pull requests you open use your ${id} accounts in this order from now on:\n${order}${chown}`;
+}
+
+/** `auth rename --mine --account <name> --name <new name>`. */
+async function authRenameMine(flags: Flags, deps: AuthDeps): Promise<string> {
+  const { id, me, store, accounts } = await mineAccounts(flags, deps);
+  const one = namedAccount(accounts, flags.account!);
+  if (one === undefined) throw noSuchAccount(accounts, id, "Nothing changed.");
+  const { runnerCannotRead = [] } = await store.rename(me.id, id, one.account, flags.name!);
+  return (
+    `Your ${id} account ${called(one)} is now called "${flags.name!.trim()}".\n` +
+    (runnerCannotRead.length === 0 ? "" : chownHint(runnerCannotRead))
+  );
+}
+
 /** A path as one shell word: as is when it's plain, else single-quoted. */
 function shellQuote(path: string): string {
   return /^[A-Za-z0-9_./-]+$/.test(path) ? path : `'${path.replaceAll("'", `'\\''`)}'`;
@@ -972,23 +1278,51 @@ async function authRemoveMine(flags: Flags, deps: AuthDeps): Promise<string> {
   const me = await whoAmI(undefined, deps);
   const store = personStore(config, flags, deps);
   let ids = flags.id === undefined ? minePersonalIds(config) : [flags.id];
-  if (flags.id === undefined && (await strayLegacy(config, store, me.id))) {
+  if (flags.account !== undefined) {
+    ids = [oneMineId(flags, config)];
+  } else if (flags.id === undefined && (await strayLegacy(config, store, me.id))) {
     ids = [...ids, LEGACY_PERSONAL_PROVIDER_ID];
   }
-  const names = ids.map((id) => personCredentialName(me.id, id));
-  if (
-    flags.id !== undefined &&
-    flags.id !== LEGACY_PERSONAL_PROVIDER_ID &&
-    !personalProviders(config).some((provider) => provider.id === flags.id) &&
-    (await store.describe(me.id, flags.id)) === undefined
-  ) {
+  const stored: { id: string; accounts: PersonAccount[] }[] = [];
+  for (const id of ids) stored.push({ id, accounts: await store.list(me.id, id) });
+  if (flags.id !== undefined && !inConfig(config, flags.id) && stored[0]!.accounts.length === 0) {
     // Not one in the config, and nothing stored for it (a provider since taken out still is).
+    throw nothingFor(config, file, flags.id);
+  }
+  const several = stored.filter(({ accounts }) => accounts.length > 1);
+  if (several.length > 0 && !flags.all && flags.account === undefined) {
     throw new AuthError(
-      `${file} has no personal provider "${flags.id}", and you have nothing stored ` +
-        `for it. Personal providers: ${minePersonalIds(config).join(", ")}.`,
+      `${several.map(({ id, accounts }) => `You have ${countAccounts(accounts)} for ${id}: ${calledAll(accounts)}.`).join("\n")}\n` +
+        `Nothing removed. Say which with ${flags.id === undefined ? "--id <provider id> " : ""}--account <name>, or remove every one with --all.`,
     );
   }
-  const all = ids.length === 1 ? mineNoun(ids[0]!).noun : "credentials";
+  const targets = stored.flatMap(({ id, accounts }) => {
+    const target = (one: Pick<PersonAccount, "account" | "name">) => ({
+      id,
+      account: one.account,
+      name: personCredentialName(me.id, id, one.account),
+      // Said only where it isn't just the person's one credential.
+      label:
+        accounts.length > 1 || one.account !== 1 || one.name !== undefined
+          ? ` (${called(one)})`
+          : "",
+      others: accounts.length > 1 && !flags.all,
+    });
+    if (flags.account !== undefined) {
+      // By number, one that's removed too: its secret's deletion may still need scheduling.
+      const number = accountNumber(flags.account);
+      const one =
+        namedAccount(accounts, flags.account) ??
+        (number === undefined ? undefined : { account: number });
+      if (one === undefined) throw noSuchAccount(accounts, id, "Nothing removed.");
+      return [target(one)];
+    }
+    // With nothing stored, the first, which says so, or that it's already removed.
+    return accounts.length === 0 ? [target({ account: 1 })] : accounts.map(target);
+  });
+  const names = targets.map((target) => target.name);
+  const all =
+    targets.length === 1 ? `${mineNoun(targets[0]!.id).noun}${targets[0]!.label}` : "credentials";
   if (!flags.yes) {
     const go = await deps.prompter.confirm({
       message: `Delete your ${all} (${names.join(", ")}, GitHub user ${me.login})?`,
@@ -996,19 +1330,23 @@ async function authRemoveMine(flags: Flags, deps: AuthDeps): Promise<string> {
     });
     if (!go) throw new AuthError("Nothing deleted.");
   }
-  const again = `${CLI} auth remove --mine${flags.id === undefined ? "" : ` --id ${flags.id}`}${secretsDirArg(flags)}`;
+  const againWith = (which: string) =>
+    `${CLI} auth remove --mine${flags.id === undefined ? "" : ` --id ${flags.id}`}${which}${secretsDirArg(flags)}`;
+  let which = flags.all ? " --all" : "";
+  if (flags.account !== undefined) which = ` --account ${shellQuote(flags.account)}`;
+  const again = againWith(which);
   const lines: string[] = [];
   const failed: string[] = [];
   let removed = false;
-  for (const [i, id] of ids.entries()) {
-    const name = names[i]!;
-    const { noun, short } = mineNoun(id);
+  for (const { id, account, name, label, others } of targets) {
+    const { short } = mineNoun(id);
+    const noun = `${mineNoun(id).noun}${label}`;
     let result: Awaited<ReturnType<typeof store.remove>>;
     try {
-      result = await store.remove(me.id, id);
+      result = await store.remove(me.id, id, { account });
     } catch (error) {
-      // One --id: as before. Every provider: the others still go, and this one is reported.
-      if (flags.id !== undefined) throw error;
+      // One --id: as before. Every one: the others still go, and this one is reported.
+      if (flags.id !== undefined && targets.length === 1) throw error;
       failed.push(`${name} wasn't removed: ${errorMessage(error)}`);
       continue;
     }
@@ -1031,12 +1369,14 @@ async function authRemoveMine(flags: Flags, deps: AuthDeps): Promise<string> {
         const legacy = id === LEGACY_PERSONAL_PROVIDER_ID;
         const stopped =
           `LGTMoose no longer uses your ${noun}: reviews of your pull requests use the ` +
-          `${legacy ? "configured providers" : "next credential"} from now on.`;
+          `${legacy && !others ? "configured providers" : "next credential"} from now on.`;
         // The tombstone landed, but the delete didn't.
         if (result.scheduled === false) {
           lines.push(
-            `${stopped} ${name} couldn't be scheduled for deletion: run ${again} again to ` +
-              "schedule it.",
+            `${stopped} ${name} couldn't be scheduled for deletion: run ` +
+              // By number: with nothing stored there any more, it has no name.
+              `${label === "" ? again : againWith(`${flags.id === undefined ? ` --id ${id}` : ""} --account 'Account ${account}'`)} ` +
+              "again to schedule it.",
           );
           break;
         }
@@ -1728,6 +2068,10 @@ export async function runAuth(
         return ok(await authLinear(deps));
       case "list":
         return ok(flags.mine ? await authListMine(flags, deps) : await authList(deps));
+      case "order":
+        return ok(await authOrderMine(flags, deps));
+      case "rename":
+        return ok(await authRenameMine(flags, deps));
       default:
         return ok(await authRemove(flags, deps));
     }

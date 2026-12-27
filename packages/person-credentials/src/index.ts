@@ -21,6 +21,10 @@ export {
   secretsManagerPersonStore,
   type PersonCredentialInfo,
   type PersonCredentialStore,
+  type PersonAccountStore,
+  type StoreOptions,
+  type StoreResult,
+  type RemoveOptions,
   type ChangeOptions,
   type PersonSecretsSender,
   type PersonStoreWarn,
@@ -29,6 +33,18 @@ export {
   type StoreOutcome,
   type SecretsManagerPersonStore,
 } from "./store.js";
+export {
+  MAX_ACCOUNT_NAME,
+  PersonAccountError,
+  accountLabel,
+  accountNumber,
+  checkAccountName,
+  findAccounts,
+  nextAccountOrder,
+  type AccountRefusal,
+  type PersonAccount,
+  type ReorderResult,
+} from "./accounts.js";
 export {
   migratePersonSecretFiles,
   migratePersonSecrets,

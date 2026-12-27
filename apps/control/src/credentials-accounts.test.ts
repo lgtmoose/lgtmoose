@@ -1,4 +1,4 @@
-import { DEFAULT_COOLDOWN_MS, SECRET_NAMES } from "@lgtmoose/config";
+import { DEFAULT_COOLDOWN_MS, PERSON_TOKEN_TOMBSTONE, SECRET_NAMES } from "@lgtmoose/config";
 import { handoffKey, personRefreshKey } from "@lgtmoose/pipeline";
 import { describe, expect, it } from "vitest";
 import {
@@ -283,6 +283,38 @@ describe("a limit in the middle of a run", () => {
     await t.release(second, LIMITED);
     expect(t.objects.has(personCooldownObject(USER, "claude", 2))).toBe(true);
     expect(t.objects.has(personCooldownObject(USER, "claude"))).toBe(false);
+  });
+});
+
+describe("an account removed during a run", () => {
+  it("doesn't rest the account stored under its number since, when the run then hits its limit", async () => {
+    const t = two();
+    await t.acquire({ index: 1 });
+    const second = await t.acquire();
+    expect(second).toMatchObject({ slot: "2-0" });
+    // Removed, then another added: the lowest free number, so the same secret.
+    t.clock.now += 1000;
+    t.secrets[claude(2)] = { value: token(9), auth: "oauth-token", version: "v9" };
+    await t.release(second, LIMITED);
+    expect(await t.acquire({ index: 2 })).toMatchObject({ slot: "2-0", versionId: "v9" });
+  });
+
+  it("isn't written back by the run's refreshed sign-in, and the next account is used", async () => {
+    const t = setup({
+      [codex(2)]: { value: signIn("two"), auth: "chatgpt-login" },
+      [codex(3)]: { value: signIn("three", "acct-3"), auth: "chatgpt-login" },
+    });
+    const lease = await t.acquire({}, "codex");
+    expect(lease).toMatchObject({ slot: "2-0" });
+    await t.deps.store.putText!(personRefreshKey(RUN, 0, "codex"), signIn("two-refreshed"));
+    t.secrets[codex(2)] = {
+      value: PERSON_TOKEN_TOMBSTONE,
+      auth: "chatgpt-login",
+      version: "gone",
+    };
+    await t.release(lease, REVIEWED, { providerId: "codex" });
+    expect(t.secrets[codex(2)]!.value).toBe(PERSON_TOKEN_TOMBSTONE);
+    expect(await t.acquire({ index: 1 }, "codex")).toMatchObject({ slot: "3-0" });
   });
 });
 

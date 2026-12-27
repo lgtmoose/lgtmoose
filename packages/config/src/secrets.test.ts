@@ -55,6 +55,7 @@ describe("secrets", () => {
       "lgtmoose:provider",
       "lgtmoose:first-stored",
       "lgtmoose:order",
+      "lgtmoose:name",
     ]);
   });
 

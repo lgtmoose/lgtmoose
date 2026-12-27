@@ -1,11 +1,18 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import type { PersonCredentialStore } from "@lgtmoose/person-credentials";
+import type { PersonAccountStore } from "@lgtmoose/person-credentials";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { COMPOSE_CONFIG, REPO_ROOT, readJsonConfig } from "../paths.js";
 import { runAuth } from "./auth.js";
 import { defaultAuthDeps } from "./deps.js";
+
+const NO_ACCOUNTS = {
+  list: async () => [],
+  add: async () => ({ outcome: "created" as const, account: 1 }),
+  rename: async () => ({}),
+  reorder: async () => ({ accounts: [] }),
+};
 
 /** The real wiring of `auth --mine --secrets-dir`'s config (NIC-1335). */
 describe("defaultAuthDeps: the docker compose config", () => {
@@ -67,6 +74,7 @@ describe("defaultAuthDeps: the docker compose config", () => {
         personCredentials: () => ({
           store: async () => ({ outcome: "created" }),
           describe: async () => undefined,
+          ...NO_ACCOUNTS,
           remove: async (_userId, providerId) => {
             removed.push(providerId);
             return { status: "removed" };
@@ -99,9 +107,10 @@ describe("defaultAuthDeps: the docker compose config", () => {
         }),
       );
       const removed: string[] = [];
-      const store: PersonCredentialStore = {
+      const store: PersonAccountStore = {
         store: async () => ({ outcome: "created" }),
         describe: async () => undefined,
+        ...NO_ACCOUNTS,
         remove: async (_userId, providerId) => {
           removed.push(providerId);
           return { status: "removed" };

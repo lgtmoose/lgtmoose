@@ -144,7 +144,8 @@ export function isPersonTokenTombstone(value: string): boolean {
  * `claude-code` and `auth` `oauth-token`. `firstStored` is when this token was first stored, with
  * its fingerprint (`personFirstStoredTag`): storing the same token again keeps it, so its expiry
  * counts from then. Without it, from the current version's creation date. `order` is the account's
- * place among the person's accounts for the provider (`personAccountOrder`).
+ * place among the person's accounts for the provider (`personAccountOrder`), and `name` what the
+ * person calls it: shown to them alone, never logged.
  */
 export const PERSON_CREDENTIAL_TAGS = {
   app: "app",
@@ -157,6 +158,7 @@ export const PERSON_CREDENTIAL_TAGS = {
   provider: "lgtmoose:provider",
   firstStored: "lgtmoose:first-stored",
   order: "lgtmoose:order",
+  name: "lgtmoose:name",
 } as const;
 
 /** The `order` tag's place, or undefined without a valid one: the account's number then counts. */
