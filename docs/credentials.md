@@ -4,20 +4,21 @@ Store and manage model provider credentials in AWS Secrets Manager with `lgtmoos
 
 `lgtmoose auth` stores each model provider's credential in AWS Secrets Manager, in the region from `lgtmoose.config.ts`. Values are read without echo, and are never printed, logged or saved to disk. The one exception is `auth codex`, which needs a temporary `CODEX_HOME` for `codex login`. That directory is private (mode 0700) and is deleted as soon as `codex login` finishes, before the upload, whether it worked, failed or was stopped with Ctrl+C.
 
-| Command                             | Harness / auth                                | What it does                                                                                   |
-| ----------------------------------- | --------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `auth claude`                       | `claude-code` / `oauth-token`                 | Runs `claude setup-token`, then asks you to paste the token                                    |
-| `auth codex`                        | `codex` / `chatgpt-login`                     | Runs `codex login` and uploads its `auth.json`                                                 |
-| `auth codex --access-token`         | `codex` / `access-token`                      | Asks for a Codex access token                                                                  |
-| `auth grok-build`                   | `grok-build` / `api-key` or `service-account` | Asks for a Grok Build API key                                                                  |
-| `auth api-key --provider anthropic` | `claude-code` or `agent-sdk` / `api-key`      | Asks for an Anthropic API key                                                                  |
-| `auth api-key --provider openai`    | `codex` / `api-key`                           | Asks for an OpenAI API key                                                                     |
-| `auth vertex <key-file>`            | `claude-code` or `agent-sdk` / `vertex`       | Uploads a Google Cloud service-account key (JSON)                                              |
-| `auth bedrock`                      | any / `bedrock`                               | Checks Anthropic model access in the region. Stores nothing                                    |
-| `auth list`                         |                                               | Shows which providers have a credential, and stray secrets                                     |
-| `auth remove <id>`                  |                                               | Schedules the credential for deletion, recoverable for 7 days                                  |
-| `auth claude --mine`                | `claude-code` / `oauth-token`, your own       | Stores your own Claude token, for the PRs you open (below)                                     |
-| `auth remove --mine`                |                                               | Stops LGTMoose using your own Claude token (a tombstone), then deletes its secret after 7 days |
+| Command                               | Harness / auth                                | What it does                                                                                   |
+| ------------------------------------- | --------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `auth claude`                         | `claude-code` / `oauth-token`                 | Runs `claude setup-token`, then asks you to paste the token                                    |
+| `auth codex`                          | `codex` / `chatgpt-login`                     | Runs `codex login` and uploads its `auth.json`                                                 |
+| `auth codex --access-token`           | `codex` / `access-token`                      | Asks for a Codex access token                                                                  |
+| `auth grok-build`                     | `grok-build` / `api-key` or `service-account` | Asks for a Grok Build API key                                                                  |
+| `auth api-key --provider anthropic`   | `claude-code` or `agent-sdk` / `api-key`      | Asks for an Anthropic API key                                                                  |
+| `auth api-key --provider openai`      | `codex` / `api-key`                           | Asks for an OpenAI API key                                                                     |
+| `auth vertex <key-file>`              | `claude-code` or `agent-sdk` / `vertex`       | Uploads a Google Cloud service-account key (JSON)                                              |
+| `auth bedrock`                        | any / `bedrock`                               | Checks Anthropic model access in the region. Stores nothing                                    |
+| `auth list`                           |                                               | Shows which providers have a credential, and stray secrets                                     |
+| `auth remove <id>`                    |                                               | Schedules the credential for deletion, recoverable for 7 days                                  |
+| `auth claude --mine`                  | `claude-code` / `oauth-token`, your own       | Stores your own Claude token, for the PRs you open (below)                                     |
+| `auth remove --mine`                  |                                               | Stops LGTMoose using your own Claude token (a tombstone), then deletes its secret after 7 days |
+| `auth list`, `order`, `rename --mine` |                                               | Lists, orders and renames [several accounts](#several-accounts-for-one-provider) of your own   |
 
 `auth linear` stores a Linear API key for [ticket coverage](tickets.md), not a model credential. It goes in `lgtmoose/tickets/linear`, and only the control task can read it.
 
@@ -164,6 +165,34 @@ Bedrock, Vertex AI and Grok Build service accounts are shared only: a personal p
 - A batch tries its author's personal providers, the one `roles.reviewer` names first, then the rest in config order, then the shared providers. It tries only the ones its author has stored. What happens when an author has none stored, or theirs are limited, is the `access` policy: see [Access](access.md). By default an author with nothing stored isn't reviewed, and their pull request says how to add a credential; a bot's or a fork's pull request is skipped; and a batch whose author's credentials are all limited waits for a slot, then ends unreviewed rather than use the shared providers. Only `whenLimited: "shared"` falls back to them. To keep the workflow's history within its limit, a run's batches share a budget of events for personal credentials, and the cap covers the whole run: the review batches are planned first, and the verifier's batches get what they left. Every batch gets the author's personal chain first, up to 150 batches with one personal provider (75 with two, 50 with three); what's left lets the first few wait (with one personal provider, 6 of 8 batches, 6 of 20, 5 of 40). The others try each of the author's credentials once, without waiting, and end unreviewed, waiting on the author, when those are limited; batches past the cap end that way without trying. They never use the shared providers either. A run waits about one wait period at most, however its batches are scheduled: once one batch has waited out every round, the run's later batches still try each of the author's credentials, but end unreviewed, waiting on the author, when they're all limited again, rather than wait. The broker keeps that marker under `credentials/person-leases/waited/`, which the bucket expires after two days. Under `whenLimited: "shared"`, the others use the shared providers once tried, and batches past the cap use them alone.
 - A deployment can have only personal providers. The access gate then runs everything on the PR author's credentials: reviews, replies and explains whoever asked, and the verifier, each on their deep-tier model for the verifier. A run whose author has nothing stored, a bot's and a fork's are turned away, and a batch whose author's credentials stay limited ends unreviewed, its findings unverified. Learning from review history (`lgtmoose learnings bootstrap`, or the dashboard's Learn from history page) reads merged PRs by anyone, so it has no author's credentials to run on: it's refused, and says so. See [Access](access.md#when-their-credentials-are-limited).
 - Each personal provider adds a sandbox task definition of its own (no secret), and its hosts to the egress allowlist for every method in `auth`. Any personal provider adds the handoff KMS key and the KMS VPC endpoint.
+
+### Several accounts for one provider
+
+You can store up to 5 accounts of your own for one personal provider, such as two Claude plans. Reviews of the pull requests you open use them in your order: a batch takes the first that isn't resting after a limit, busy or refused, before it goes on to your next provider. Every account must be your own: never someone else's, or one you share.
+
+```bash
+pnpm lgtmoose auth claude --mine --id claude --account work   # add "work", or replace it
+pnpm lgtmoose auth list --mine                                # your accounts, in order
+pnpm lgtmoose auth order --mine --id claude work "Account 1"  # name every one, first to last
+pnpm lgtmoose auth rename --mine --id claude --account work --name office
+pnpm lgtmoose auth remove --mine --id claude --account office # or --all, for every one
+```
+
+- **Update the deployment first.** A version from before several accounts uses only the first account and ignores the others. If you go back to one, it does so again.
+- **Without `--account`**, `auth <method> --mine` stores your first account, as before. It's called `Account 1` until you rename it. `auth remove --mine` with several accounts for a provider removes nothing, of any provider, and asks for `--account <name>` or `--all`.
+- **A new account goes last.** An account keeps its number, and so its secret, whatever its place: `lgtmoose/person/<user id>/<provider id>` for the first, and the same with `/2` to `/5` for the others. A new account takes the lowest free number.
+- **On AWS, a removed account counts toward the 5 until its secret is deleted**, after 7 days. With no number free, adding is refused, with the date the first one is. Replacing an account you have always works. The exception: once you've removed every account, storing one takes account 1 back at once.
+- **Two adds at once** each get a number of their own, or are refused; neither replaces the other. The exception: when you've removed every account in the last 7 days, both take account 1 back, and the last one stored stands, perhaps under the other's name.
+- **If you remove account 1**, reviews go on with the others. An older version then finds nothing stored for you.
+- **A batch that hits a limit goes on to your next account at once**, but not in a large review. With one provider, a review of more than 75 batches with two accounts doesn't do this, nor one of more than 50 with three, 37 with four or 30 with five. Some of its batches can then end waiting on you while another account is idle. Later batches, and your next review, start on the idle one. The deprecated `personalCredentials.claude` never does this.
+- **With more accounts, fewer batches wait for a limit to end** when every account is resting. In a review of 30 batches with one provider: 5 with one account, 2 with two, 1 with three, and none with four or five. The others end waiting on you.
+- **Names** have up to 32 letters, digits, spaces and `_ . / = + - @`. They're for you alone: LGTMoose doesn't log them, or write them to its database or GitHub. They aren't secret, though: each is a tag on the secret, which anyone who can list the AWS account's secrets can read (see [Security](security.md)). A name that looks like a key is refused.
+- **An order that's only partly written**, because AWS refused a change, still has every account in it. The command shows what it is now, and running it again finishes it.
+- **The same account stored twice isn't detected.** It's listed twice, and both reach their limit together.
+- **`auth list` doesn't show which accounts are resting.**
+- **A provider since taken out of the config**: `list`, `order`, `rename` and `remove` still take its `--id`.
+- **An old Claude token** under `lgtmoose/person/<user id>` can't be renamed or moved in the order until [`lgtmoose migrate person-secrets`](#the-deprecated-personalcredentials) has run.
+- **Under docker compose**, add `--secrets-dir deploy/compose/secrets/person` to each command. An account's name and place are files beside it, `….name` and `….order`. An add that was killed can leave a `….auth` file with no credential beside it: adding again is safe and takes the next number, and deleting the file frees the number.
 
 ### When the broker's AWS calls keep failing
 

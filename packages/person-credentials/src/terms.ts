@@ -25,17 +25,30 @@ export interface RemoveTarget {
    * goes into the printed command as it is.
    */
   secretsDir?: string | undefined;
+  /** Which of the person's accounts, with several (`--account`), quoted as `secretsDir` is. */
+  account?: string | undefined;
 }
 
 /** How to take it back, the same for every credential. */
-function removal(cli: string, vendor: string, { providerId, secretsDir }: RemoveTarget): string {
+function removal(
+  cli: string,
+  vendor: string,
+  { providerId, secretsDir, account }: RemoveTarget,
+): string {
   const id = providerId === undefined ? "" : ` --id ${providerId}`;
+  const one = account === undefined ? "" : ` --account ${account}`;
   const dir = secretsDir === undefined ? "" : ` --secrets-dir ${secretsDir}`;
-  return `Removing it stops LGTMoose using it at once; its secret is deleted 7 days later, unless you
-store a new one first (under docker compose, its file is deleted at once). Removing doesn't
+  // One of several isn't stored again in its secret.
+  const deleted =
+    account === undefined
+      ? `its secret is deleted 7 days later, unless you
+store a new one first (under docker compose, its file is deleted at once).`
+      : `its secret is deleted 7 days later
+(under docker compose, its file is deleted at once).`;
+  return `Removing it stops LGTMoose using it at once; ${deleted} Removing doesn't
 revoke it with ${vendor}: do that too if it may have leaked.
 To remove it at any time:
-  ${cli} auth remove --mine${id}${dir}`;
+  ${cli} auth remove --mine${id}${one}${dir}`;
 }
 
 /**

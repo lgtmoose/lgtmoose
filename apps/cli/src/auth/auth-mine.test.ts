@@ -5,7 +5,7 @@ import { LEGACY_PERSONAL_PROVIDER_ID } from "@lgtmoose/config";
 import {
   COMPOSE_RUNNER_UID,
   secretsDirPersonStore,
-  type PersonCredentialStore,
+  type PersonAccountStore,
   type RemoveOutcome,
 } from "@lgtmoose/person-credentials";
 import { describe, expect, it, vi } from "vitest";
@@ -17,6 +17,12 @@ import { COMPOSE_CONFIG, nodeFiles, readJsonConfig } from "../paths.js";
 
 const LEGACY = LEGACY_PERSONAL_PROVIDER_ID;
 const TOKEN = "sk-ant-oat01-PERSONAL-SECRET-abcdefghijklmnop";
+
+/** The changes only someone with several accounts makes: no test here expects one. */
+const unused = async () => {
+  throw new Error("only with several accounts");
+};
+const NO_ACCOUNT_CHANGES = { add: unused, rename: unused, reorder: unused };
 
 function harness(
   options: {
@@ -39,7 +45,7 @@ function harness(
     /** The store says the same token was stored again, keeping this first date. */
     firstStoredAt?: Date;
     /** A real store to use instead of the recording one. */
-    store?: PersonCredentialStore;
+    store?: PersonAccountStore;
     /** What the recording store's remove says. */
     removeOutcome?: RemoveOutcome;
     /** Read the configs from the disk, in place of a lgtmoose.config.ts built from the above. */
@@ -54,7 +60,14 @@ function harness(
   const where: unknown[] = [];
   const out: string[] = [];
   const answers = [...(options.answers ?? [TOKEN])];
-  const store: PersonCredentialStore = {
+  const listOf = async (providerId: string) => {
+    const info = await describeOne(providerId);
+    return info === undefined ? [] : [{ ...info, account: 1 }];
+  };
+  const describeOne = async (providerId: string) =>
+    options.described?.[providerId] as Awaited<ReturnType<PersonAccountStore["describe"]>>;
+  const store: PersonAccountStore = {
+    ...NO_ACCOUNT_CHANGES,
     store: async (userId, login, credential, token) => {
       stored.push({ userId, login, token });
       providers.push(`${credential.providerId}/${credential.harness}/${credential.auth}`);
@@ -78,8 +91,9 @@ function harness(
         }
       );
     },
-    describe: async (_userId, providerId) =>
-      options.described?.[providerId] as Awaited<ReturnType<PersonCredentialStore["describe"]>>,
+    describe: async (_userId, providerId) => describeOne(providerId),
+    list: async (_userId, providerId) => listOf(providerId),
+    overview: async (_userId, providerId) => ({ accounts: await listOf(providerId), removed: [] }),
   };
   // The same config for lgtmoose.config.ts and docker compose's JSON, unless read from the disk.
   const config = () => ({
@@ -469,7 +483,10 @@ describe("--mine for personal providers", () => {
 
   it("removes the others when one provider's remove fails, says which, and exits 1", async () => {
     const tried: string[] = [];
-    const store: PersonCredentialStore = {
+    const store: PersonAccountStore = {
+      ...NO_ACCOUNT_CHANGES,
+      list: async () => [],
+      overview: async () => ({ accounts: [], removed: [] }),
       store: async () => {
         throw new Error("not used");
       },
