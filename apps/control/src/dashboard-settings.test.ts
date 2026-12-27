@@ -818,8 +818,11 @@ describe("spend warnings (NIC-2606)", () => {
       }),
     );
     expect(response.status).toBe(200);
-    return (JSON.parse(response.body) as { spendWarnings?: { key: string; created?: boolean }[] })
-      .spendWarnings;
+    return (
+      JSON.parse(response.body) as {
+        spendWarnings?: { key: string; message: string; created?: boolean }[];
+      }
+    ).spendWarnings;
   };
 
   it("tells an owner, and no one else, that no monthly cap is set", async () => {
@@ -832,11 +835,27 @@ describe("spend warnings (NIC-2606)", () => {
       { key: "budgets.monthlyUsd", created: false },
     ]);
     // A runtime cap ends it, and removing that cap causes it again.
-    expect(await ask(uncapped, OWNER, "PUT", PATH)).toEqual([]);
-    expect(await ask(uncapped, OWNER)).toEqual([]);
+    const none = "None is set";
+    expect((await ask(uncapped, OWNER))?.[0]?.message).toContain(none);
+    expect((await ask(uncapped, OWNER, "PUT", PATH))?.[0]?.message).not.toContain(none);
     expect(await ask(uncapped, OWNER, "DELETE", PATH)).toMatchObject([
-      { key: "budgets.monthlyUsd", created: true },
+      { key: "budgets.monthlyUsd", message: expect.stringContaining(none), created: true },
     ]);
+  });
+
+  it("tells an owner that a cap set only at runtime creates no alarm (NIC-2609)", async () => {
+    const uncapped = { ...deps, budgets: budgetsSchema.parse({}) };
+    const message = expect.stringContaining("set only as a runtime setting") as string;
+    const key = "budgets.monthlyUsd";
+    expect(await ask(uncapped, OWNER, "PUT", PATH)).toEqual([{ key, message, created: true }]);
+    expect(await ask(uncapped, OWNER)).toEqual([{ key, message }]);
+    expect(await ask(uncapped, MEMBER)).toBeUndefined();
+    // Changing the cap again isn't what causes it.
+    expect(await ask(uncapped, OWNER, "PUT", PATH)).toEqual([{ key, message, created: false }]);
+    // The deploy config has a cap too, so the alarms are there, whichever amount applies.
+    const both = { ...deps, budgets: budgetsSchema.parse({ monthlyUsd: 200 }) };
+    expect(await ask(both, OWNER, "PUT", PATH)).toEqual([]);
+    expect(await ask(both, OWNER)).toEqual([]);
   });
 
   it("tells an organization nothing of it with several tenants", async () => {

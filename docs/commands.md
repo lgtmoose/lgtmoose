@@ -328,7 +328,7 @@ With `after_large_changes`, a run on a large PR compares its head with the last 
 - no other file of the PR that wasn't read since uses what changed. LGTMoose searches the PR's files for the names of the functions, types, constants and modules that changed. It's a text search, not a compiler: it also finds a file that only has the same word;
 - each file with a blocking or should-fix finding that stopped counting since, as in the list above, was read after the last change to any of the PR's files. So was each file with a finding about money, access, tenants or secrets, whatever became of it.
 
-Otherwise the approval waits for a full review, as with `always`. It also waits when anything can't be told: another base branch, a changed `.lgtmoose.yaml` or rule file, a commit that's gone, a stored record that expired, more than 10 commits to compare or 20 reviews since, or more text than it can search. A force-push alone is no reason: it compares the commits' files, not their history. The log says why ("approval needs a full review").
+Otherwise the approval waits for a full review, as with `always`. It also waits when anything can't be told: another base branch, a changed `.lgtmoose.yaml` or rule file, a commit that's gone, more than 10 commits to compare, or more text than it can search. Of the later reviews, only the newest 20 whose stored record is still there count. A force-push alone is no reason: it compares the commits' files, not their history. The log says why ("approval needs a full review").
 
 Just before the run posts, it checks that its answer still holds: no other review was posted since, no finding was closed in a file it didn't read, and the head, the base branch and the diff are the same. If not, the approval waits.
 
@@ -754,7 +754,7 @@ It uses the same token, the same access rules and the same dashboard URL as `lgt
 
 `lgtmoose settings` (NIC-1408) changes runtime settings without a redeploy, each by its dotted key in the deploy config, such as `budgets.monthlyUsd`. These are:
 
-- every field of [`budgets`](costs.md#spend-caps). On a deployment with tenants, an organization's `budgets.monthlyUsd` caps its own spend only, not the deployment's, whose amount isn't shown, and `budgets.prices.*` is refused: the deploy config sets the prices;
+- every field of [`budgets`](costs.md#spend-caps). On a deployment with tenants, an organization's `budgets.monthlyUsd` caps its own spend only, not the deployment's, whose amount isn't shown, and `budgets.prices.*` is refused: the deploy config sets the prices. A `budgets.monthlyUsd` set only here creates [no alarms](costs.md#alerts);
 - `shadow`, `maxReplyJudgements`, `maxExplanations`, `fullBeforeApproval`, `commandHint`, `reviewDebounceSeconds` and `reconcileLookbackHours`. On a deployment with tenants, `reviewDebounceSeconds` is refused: the deploy config sets one push wait for every organization;
 - `feedback.acceptanceThreshold`, `feedback.minSamples` and `feedback.maxCommentsPerRun`;
 - `learnings.maxPendingPerAuthor` and `learnings.repeatThreshold`;

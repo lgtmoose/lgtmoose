@@ -22,7 +22,8 @@ const TO_SHARED = [
  * person's plan): that no monthly cap is set, and each `access` setting that sends reviews from
  * people's own credentials to it. `deployFile`: the settings are the deploy config's alone, so a
  * cap may still be set with `lgtmoose settings`. `cloud`: with several tenants, that one caps only
- * the organization that set it.
+ * the organization that set it. `runtimeCapOnly`: a monthly cap in `config` is a runtime setting's,
+ * and the deploy config has none, so no alarm watches it (NIC-2609).
  */
 export function spendWarnings(
   config: {
@@ -30,7 +31,7 @@ export function spendWarnings(
     access?: AccessPolicy | undefined;
     providers: Readonly<Record<string, RuntimeProvider>>;
   },
-  options: { deployFile?: boolean; cloud?: boolean } = {},
+  options: { deployFile?: boolean; cloud?: boolean; runtimeCapOnly?: boolean } = {},
 ): SpendWarning[] {
   const providers = Object.entries(config.providers);
   const billed = providers.flatMap(([id, provider]) => {
@@ -49,10 +50,16 @@ export function spendWarnings(
     options.deployFile === true
       ? `There's none in the deploy config, so no alarm watches the whole deployment's spend. Set budgets.monthlyUsd there and deploy again. One set only with \`lgtmoose settings\` ${runtimeCap}.`
       : "None is set, so nothing warns as the whole deployment's spend grows. Set budgets.monthlyUsd in the deploy config and deploy: on AWS, that creates its alarms too. As a runtime setting, it caps spend but creates no alarm.";
+  let cap: string | undefined;
+  if (config.budgets.monthlyUsd === undefined) cap = none;
+  else if (options.runtimeCapOnly === true) {
+    cap =
+      "It's set only as a runtime setting, which caps spend but creates no alarm. On AWS, set budgets.monthlyUsd in the deploy config too and deploy, to be warned before reviews stop.";
+  }
   return [
-    ...(config.budgets.monthlyUsd === undefined
-      ? [{ key: "budgets.monthlyUsd" as const, message: `Monthly spend cap: ${none}` }]
-      : []),
+    ...(cap === undefined
+      ? []
+      : [{ key: "budgets.monthlyUsd" as const, message: `Monthly spend cap: ${cap}` }]),
     ...TO_SHARED.flatMap(([setting, value, which]) =>
       personal && config.access?.[setting] === value
         ? [
