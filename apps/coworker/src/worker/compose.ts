@@ -626,7 +626,7 @@ export function composeWorker(
     run: async (job, interrupt, attempt) => {
       const startedAt = now();
       const retry = attempt > 1;
-      /** While another attempt is left, an outage or a rate limit puts the turn off rather than hide what is left. */
+      /** While another attempt is left, an outage, or a rate limit too long to wait out, puts the turn off rather than hide what is left. */
       const lookFirst = async (left: TurnJob) => {
         try {
           return await findLeftover(left);

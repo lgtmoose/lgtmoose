@@ -355,7 +355,7 @@ export async function runChatTurn(
     message: SlackReply | WorkingMessage,
     look = deps.retry === true,
   ): Promise<string> => {
-    const leftovers = look ? ((await deps.leftover?.(job)) ?? []) : [];
+    const leftovers = look ? ((await patiently(async () => deps.leftover?.(job))) ?? []) : [];
     const id = await deps.poster.post(where, message);
     for (const left of leftovers) {
       await deps.poster
@@ -494,6 +494,7 @@ export async function runChatTurn(
       replaced,
       firstWorking,
       patiently,
+      waited: () => waitedMs,
     });
   } finally {
     await settle(deps, reservation.id, spent.usd, sleep);
@@ -560,6 +561,8 @@ function unlessAborted(wait: Promise<void>, signal: AbortSignal): Promise<void> 
 interface Started {
   /** Runs a read, again after a rate limit (`runChatTurn`). */
   readonly patiently: <T>(read: () => Promise<T>) => Promise<T>;
+  /** How long those waits took so far, in milliseconds. */
+  readonly waited: () => number;
   readonly principal: RunToken["principal"];
   readonly account: ChatAccount;
   readonly where: ThreadRef;
@@ -585,9 +588,21 @@ async function answer(
   job: TurnRequest,
   deps: TurnDeps,
   interrupt: AbortSignal,
-  { principal, account, where, now, startedAt, spent, replaced, firstWorking, patiently }: Started,
+  {
+    principal,
+    account,
+    where,
+    now,
+    startedAt,
+    spent,
+    replaced,
+    firstWorking,
+    patiently,
+    waited,
+  }: Started,
 ): Promise<TurnResult> {
   const workspace = { platform: job.platform, workspaceId: job.workspaceId };
+  const waitedBefore = waited();
   let workingId = await firstWorking(workingMessage(job.messageId));
   /**
    * Shows the outcome in place of the working message, or as a new one if that was deleted
@@ -651,20 +666,15 @@ async function answer(
   let token: RunToken;
   let tools: readonly ToolDescriptor[];
   let system: string;
-  let reads = 0;
-  const readThread = () => {
-    reads += 1;
-    return deps.thread.read(job);
-  };
   try {
-    messages = await patiently(readThread).catch((error: unknown) => {
+    messages = await patiently(() => deps.thread.read(job)).catch((error: unknown) => {
       // Stopped while it waited: the loop, which reads nothing then, says so.
-      const waited = interrupt.aborted && deps.rateLimitMs?.(error) !== undefined;
-      if (waited && !gaveUp(interrupt)) return [];
+      const stopped = interrupt.aborted && deps.rateLimitMs?.(error) !== undefined;
+      if (stopped && !gaveUp(interrupt)) return [];
       throw error;
     });
     // As in step 2: nothing has gone to the model yet.
-    if (reads > 1 && (await deps.paused())) {
+    if (waited() > waitedBefore && (await deps.paused())) {
       await replaceWorking(noticeReply(PAUSED_NOTICE));
       return { kind: "paused" };
     }

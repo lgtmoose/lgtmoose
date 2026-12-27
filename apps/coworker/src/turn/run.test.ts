@@ -475,6 +475,32 @@ describe("runChatTurn", () => {
       expect(log.at(-1)).toMatchObject({ kind: "update", text: "Fine." });
     });
 
+    it("waits to look for an earlier try's message, then checks the pause again (NIC-2598)", async () => {
+      for (const paused of [false, true]) {
+        const { clock, timing } = limited(0);
+        const { p, log } = poster();
+        const leftover = async () => {
+          if (clock.ms === 0) throw new SlackApiError("conversations.replies", "ratelimited", 20);
+          return ["left"];
+        };
+        const result = await runChatTurn(
+          job,
+          deps({
+            ...timing,
+            caps,
+            poster: p,
+            leftover,
+            retry: true,
+            paused: async () => paused && clock.ms > 0,
+          }),
+          live(),
+        );
+        expect(clock.ms).toBe(20_000);
+        expect(log[1]).toEqual({ kind: "remove", id: "left" });
+        expect(result.kind).toBe(paused ? "paused" : "answered");
+      }
+    });
+
     it("reads the asker again after the limit, and still posts its working message twice", async () => {
       const { timing } = limited(0);
       const { p, log } = poster();
