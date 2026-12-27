@@ -10,7 +10,7 @@ import {
 import { z } from "zod";
 import { repoBudgetsSchema } from "./budgets.js";
 import { BOT_LOGIN } from "./contributors.js";
-import { GITHUB_LOGIN } from "./deploy.js";
+import { FULL_BEFORE_APPROVAL, GITHUB_LOGIN } from "./deploy.js";
 import { ConfigError, formatPath } from "./errors.js";
 import {
   VERIFY_APPS_PER_APP_KEYS,
@@ -354,6 +354,14 @@ export const repoConfigSchema = z
           .default(400)
           .describe(
             "A PR that changes at least this many lines (additions plus deletions, as GitHub counts them) is large: it is approved only after a full review of its head (its first review, a full review, or a push's review that became a full one, also when a later review of that head finished it), or of an earlier commit while the PR's change is the same. A run that would otherwise approve it comments instead and says to comment @lgtmoose full review. 0 turns this off.",
+          ),
+        // NIC-2610: see apps/control/src/read-since-full.ts. Optional, like `skip_target_branches`:
+        // unset, the deployment's default applies. Its text is in no prompt (`describeUsedSettings`).
+        full_before_approval: z
+          .enum(FULL_BEFORE_APPROVAL)
+          .optional()
+          .describe(
+            "When a large PR needs a full review before it's approved. always: at every head whose change isn't the one a full review read. after_large_changes: an earlier full review also counts when little changed since and a text search finds no file of the PR that uses it and wasn't read since. never: no wait, as with full_before_approval_lines: 0, which wins over this setting. Unset: the deployment's fullBeforeApproval, always by default. Remove this key before going back to a version without it, which refuses the whole file.",
           ),
         // NIC-1657: see packages/pipeline/src/related-code.ts.
         related_code: z

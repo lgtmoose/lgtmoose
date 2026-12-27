@@ -340,6 +340,7 @@ function reconcileDeps(): Promise<LambdaParts> {
         ...(env.multiTenant === true ? { multiTenant: true, tenantId } : {}),
         shadow: runtime.shadow,
         lookbackMs: runtime.reconcileLookbackHours * 3_600_000,
+        fullBeforeApproval: runtime.fullBeforeApproval,
         log,
         // The access gate: PRs turned away for credentials, queued again once they're stored.
         ...(credentials === undefined ? {} : { credentials }),

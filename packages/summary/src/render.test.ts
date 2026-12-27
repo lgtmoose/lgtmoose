@@ -378,6 +378,12 @@ describe("renderSummary", () => {
     expect(line({ fullReviewLast: { queued: "new_commit" } })).toBe(
       `${first} Once nothing else holds approval on a new commit, LGTMoose queues the full review itself, once per commit.`,
     );
+    // NIC-2610: with `after_large_changes`, another one isn't certain.
+    const again = `${first} When little has changed since the last full review, that one can still count, and no other is needed.`;
+    expect(line({ fullReviewLast: { mayCount: true } })).toBe(again);
+    expect(line({ fullReviewLast: { queued: "new_commit", mayCount: true } })).toBe(
+      `${again} Once nothing else holds approval on a new commit, LGTMoose queues one that's still needed itself, once per commit.`,
+    );
     expect(line({ fullReviewLast: {}, commandHandle: "not a slug!" })).toContain(
       "After a push, the `review` command reads only the changes.",
     );

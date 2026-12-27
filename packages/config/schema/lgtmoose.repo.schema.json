@@ -275,6 +275,15 @@
           "minimum": 0,
           "maximum": 1000000
         },
+        "full_before_approval": {
+          "description": "When a large PR needs a full review before it's approved. always: at every head whose change isn't the one a full review read. after_large_changes: an earlier full review also counts when little changed since and a text search finds no file of the PR that uses it and wasn't read since. never: no wait, as with full_before_approval_lines: 0, which wins over this setting. Unset: the deployment's fullBeforeApproval, always by default. Remove this key before going back to a version without it, which refuses the whole file.",
+          "type": "string",
+          "enum": [
+            "always",
+            "after_large_changes",
+            "never"
+          ]
+        },
         "related_code": {
           "default": true,
           "description": "On an incremental review, also re-read, in the files read in full, the functions that the changed lines call or that call the changed functions, found by name. At most 20 functions and 400 lines a run. false: only the changed lines, as before.",

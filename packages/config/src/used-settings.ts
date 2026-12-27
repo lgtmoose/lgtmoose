@@ -8,6 +8,12 @@ export interface SettingDescription {
   description: string;
 }
 
+/**
+ * Settings whose description stays out of prompts (NIC-2610): a prompt changes only with an eval
+ * run, and this one is about when a review runs, not about the code.
+ */
+const NOT_IN_PROMPTS: ReadonlySet<string> = new Set(["review.full_before_approval"]);
+
 /** The reference's descriptions by key, in its order. A key that takes several forms has several. */
 let described: Map<string, string[]> | undefined;
 
@@ -15,6 +21,7 @@ function descriptions(): Map<string, string[]> {
   if (described !== undefined) return described;
   described = new Map();
   for (const { key, description } of repoConfigRows()) {
+    if (NOT_IN_PROMPTS.has(key)) continue;
     const all = described.get(key) ?? [];
     if (description !== undefined && !all.includes(description)) all.push(description);
     described.set(key, all);

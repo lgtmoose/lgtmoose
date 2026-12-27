@@ -12,6 +12,7 @@ import { STSClient } from "@aws-sdk/client-sts";
 import { awsAuthorCredentials } from "./author-credentials.js";
 import { SendTaskFailureCommand, SendTaskSuccessCommand, SFNClient } from "@aws-sdk/client-sfn";
 import {
+  PROTECTED_CATEGORIES,
   SEVERITIES,
   readBlocker,
   severityRank,
@@ -49,7 +50,12 @@ import {
   type Database,
 } from "@lgtmoose/db";
 import { onDroppedConnection } from "@lgtmoose/db/errors";
-import { budgetsSchema, isCloudModeEnv, type RuntimeConfig } from "@lgtmoose/config";
+import {
+  budgetsSchema,
+  isCloudModeEnv,
+  type FullBeforeApproval,
+  type RuntimeConfig,
+} from "@lgtmoose/config";
 import { cloneAtSha, githubCloneUrl } from "@lgtmoose/git";
 import { githubPullReader } from "@lgtmoose/pipeline";
 import { graphQlThreadReader, resolveReviewThread } from "./threads.js";
@@ -102,7 +108,14 @@ import { ticketSourceFor } from "./tickets.js";
 import { readTenantTicketSecret, resolveRunTicketSettings } from "./ticket-credentials.js";
 import { embedderFor, learningsRetriever } from "./learnings.js";
 import { buildOverageMeterEvent, emfOverageMeterReporter } from "./overage-meter.js";
-import type { ControlDeps, FindingStore, RunRecord, RunStore, TaskTokens } from "./ports.js";
+import type {
+  ControlDeps,
+  FileRecord,
+  FindingStore,
+  RunRecord,
+  RunStore,
+  TaskTokens,
+} from "./ports.js";
 import { budgetsWithOverrides, type ResolvedBudgets } from "./spend.js";
 import { collaboratorPermission, orgRole } from "./github-access.js";
 import { outcomeLearner } from "./outcome-learning-aws.js";
@@ -349,6 +362,24 @@ export function drizzleRunStore(
           set: { ...values, updatedAt: now() },
         });
     });
+
+  const filesOfRun = async (tx: Pick<Db, "select">, runId: string): Promise<FileRecord[]> => {
+    const rows = await tx
+      .select({
+        path: filesReviewed.path,
+        blobSha: filesReviewed.blobSha,
+        baseBlobSha: filesReviewed.baseBlobSha,
+        depth: filesReviewed.depth,
+      })
+      .from(filesReviewed)
+      .where(and(eq(filesReviewed.tenantId, tenantId), eq(filesReviewed.runId, runId)));
+    // As in `reviewedFiles`.
+    return rows.flatMap((row) =>
+      row.depth === "skipped"
+        ? []
+        : [{ ...row, baseBlobSha: row.baseBlobSha ?? undefined, depth: row.depth }],
+    );
+  };
 
   /** A posted run of the PR that read all of it, and so counts as a full review of its head. */
   const completeFullReview = (pullRequestId: string) =>
@@ -605,23 +636,42 @@ export function drizzleRunStore(
         skippedUnreadAt(tx, tenantId, eq(reviewRuns.pullRequestId, pullRequestId), headSha),
       );
     },
-    async filesOf(runId) {
+    filesOf: (runId) => withTenant(db, tenantId, (tx) => filesOfRun(tx, runId)),
+    async postedSince(pullRequestId, runId, limit) {
       return withTenant(db, tenantId, async (tx) => {
+        const posted = and(
+          eq(reviewRuns.tenantId, tenantId),
+          eq(reviewRuns.pullRequestId, pullRequestId),
+          eq(reviewRuns.status, "succeeded"),
+          eq(reviewRuns.shadow, false),
+        );
+        const [full] = await tx
+          .select({ createdAt: reviewRuns.createdAt })
+          .from(reviewRuns)
+          .where(and(posted, eq(reviewRuns.id, runId)));
+        if (full === undefined) return undefined;
         const rows = await tx
           .select({
-            path: filesReviewed.path,
-            blobSha: filesReviewed.blobSha,
-            baseBlobSha: filesReviewed.baseBlobSha,
-            depth: filesReviewed.depth,
+            runId: reviewRuns.id,
+            headSha: reviewRuns.headSha,
           })
-          .from(filesReviewed)
-          .where(and(eq(filesReviewed.tenantId, tenantId), eq(filesReviewed.runId, runId)));
-        // As in `reviewedFiles`.
-        return rows.flatMap((row) =>
-          row.depth === "skipped"
-            ? []
-            : [{ ...row, baseBlobSha: row.baseBlobSha ?? undefined, depth: row.depth }],
-        );
+          .from(reviewRuns)
+          .where(
+            and(
+              posted,
+              gt(reviewRuns.createdAt, full.createdAt),
+              // As in `headReview`.
+              sql`coalesce(${reviewRuns.reviewsCode}, true)`,
+            ),
+          )
+          .orderBy(desc(reviewRuns.createdAt))
+          .limit(limit);
+        const later = [];
+        for (const row of rows) {
+          const files = await filesOfRun(tx, row.runId);
+          later.push({ ...row, files });
+        }
+        return { full: await filesOfRun(tx, runId), later };
       });
     },
     async decisionStale(pullRequestId, headSha, shadow) {
@@ -1222,6 +1272,33 @@ export function drizzleFindingStore(
   tenantId: string = DEFAULT_TENANT_ID,
 ): FindingStore {
   assertTenantId(tenantId);
+  /**
+   * Blocking or should-fix findings that stopped counting since the joined run, with no person
+   * settling them (`FindingStore.closedSinceFullReview`).
+   */
+  const closedSince = (pullRequestId: string) =>
+    and(
+      eq(findings.tenantId, tenantId),
+      eq(findingEvents.tenantId, tenantId),
+      eq(reviewRuns.tenantId, tenantId),
+      eq(findings.pullRequestId, pullRequestId),
+      // Not a verify finding: a full review runs no scenario, so it couldn't raise one.
+      eq(findings.source, "self"),
+      // The event that gave it the status it has. A severity is only ever raised, but for
+      // one retired from shadow mode and raised again: its earlier one isn't kept, so it
+      // counts whatever it is now, unless a person settled it.
+      sql`(
+        (${findings.severity} <> 'nit' and (${findings.status}::text, ${findingEvents.type}::text) in
+          (('fixed', 'fixed'), ('outdated', 'outdated'), ('disputed', 'dispute_answered'), ('shadow', 'shadow_retired')))
+        or (${findingEvents.type} = 'shadow_retired' and ${findings.status} not in ('shadow', 'declined', 'resolved_by_human'))
+      )`,
+      // When its row was made, on the database's clock as the events are: before it read a line.
+      gt(findingEvents.createdAt, reviewRuns.createdAt),
+      sql`(
+        ${findingEvents.sha} is distinct from ${reviewRuns.headSha}
+        or (${findingEvents.type} <> 'dispute_answered' and ${findingEvents.createdAt} > ${reviewRuns.finishedAt})
+      )`,
+    );
   return {
     async closedFindings(pullRequestId) {
       return withTenant(db, tenantId, async (tx) => {
@@ -1523,32 +1600,43 @@ export function drizzleFindingStore(
           .from(findings)
           .innerJoin(findingEvents, eq(findingEvents.findingId, findings.id))
           .innerJoin(reviewRuns, eq(reviewRuns.id, runId))
+          .where(closedSince(pullRequestId))
+          .limit(1);
+        return row !== undefined;
+      });
+    },
+    async findingsToReread(pullRequestId, runId) {
+      return withTenant(db, tenantId, async (tx) => {
+        const columns = { id: findings.id, path: findings.path };
+        const closed = await tx
+          .selectDistinct(columns)
+          .from(findings)
+          .innerJoin(findingEvents, eq(findingEvents.findingId, findings.id))
+          .innerJoin(reviewRuns, eq(reviewRuns.id, runId))
+          .where(closedSince(pullRequestId));
+        const guarded = await tx
+          .select(columns)
+          .from(findings)
           .where(
             and(
               eq(findings.tenantId, tenantId),
-              eq(findingEvents.tenantId, tenantId),
-              eq(reviewRuns.tenantId, tenantId),
               eq(findings.pullRequestId, pullRequestId),
-              // Not a verify finding: a full review runs no scenario, so it couldn't raise one.
               eq(findings.source, "self"),
-              // The event that gave it the status it has. A severity is only ever raised, but for
-              // one retired from shadow mode and raised again: its earlier one isn't kept, so it
-              // counts whatever it is now, unless a person settled it.
-              sql`(
-                (${findings.severity} <> 'nit' and (${findings.status}::text, ${findingEvents.type}::text) in
-                  (('fixed', 'fixed'), ('outdated', 'outdated'), ('disputed', 'dispute_answered'), ('shadow', 'shadow_retired')))
-                or (${findingEvents.type} = 'shadow_retired' and ${findings.status} not in ('shadow', 'declined', 'resolved_by_human'))
-              )`,
-              // When its row was made, on the database's clock as the events are: before it read a line.
-              gt(findingEvents.createdAt, reviewRuns.createdAt),
-              sql`(
-                ${findingEvents.sha} is distinct from ${reviewRuns.headSha}
-                or (${findingEvents.type} <> 'dispute_answered' and ${findingEvents.createdAt} > ${reviewRuns.finishedAt})
-              )`,
+              inArray(findings.ruleCategory, [...PROTECTED_CATEGORIES]),
             ),
-          )
-          .limit(1);
-        return row !== undefined;
+          );
+        return [
+          ...closed.map(({ id, path }) => ({
+            id,
+            path: path ?? undefined,
+            why: "closed" as const,
+          })),
+          ...guarded.map(({ id, path }) => ({
+            id,
+            path: path ?? undefined,
+            why: "protected" as const,
+          })),
+        ];
       });
     },
     unlinkedFindings: (pullRequestId) => unlinkedFindings(db, tenantId, { id: pullRequestId }),
@@ -1987,6 +2075,7 @@ export async function awsControlDeps(
       store,
       tokens: sfnTaskTokens(new SFNClient({})),
       shadow: runtime.shadow,
+      fullBeforeApproval: runtime.fullBeforeApproval,
       ...(defaultRulepacks === undefined || defaultRulepacks.length === 0
         ? {}
         : { defaultRulepacks }),
@@ -2075,6 +2164,8 @@ export interface ControlParts {
   tokens: TaskTokens;
   shadow: boolean;
   defaultRulepacks?: readonly string[];
+  /** `fullBeforeApproval` (NIC-2610); left out, always. */
+  fullBeforeApproval?: FullBeforeApproval;
   embedder: Parameters<typeof learningsRetriever>[1];
   tickets?: NonNullable<ControlDeps["tickets"]>;
   /** `learnings.maxPendingPerAuthor`; left out, the policy's default. */
@@ -2142,6 +2233,9 @@ export function controlDepsFor(parts: ControlParts): ControlDeps {
     ...(parts.commandAliases === undefined ? {} : { commandAliases: parts.commandAliases }),
     shadow: parts.shadow,
     ...(parts.defaultRulepacks === undefined ? {} : { defaultRulepacks: parts.defaultRulepacks }),
+    ...(parts.fullBeforeApproval === undefined
+      ? {}
+      : { fullBeforeApproval: parts.fullBeforeApproval }),
     ...(parts.firstShared === undefined ? {} : { firstShared: parts.firstShared }),
     ...(parts.providers === undefined ? {} : { providers: parts.providers }),
     async github(installationId) {

@@ -482,9 +482,10 @@ export interface FinishOptions {
    * The PR is large (`review.full_before_approval_lines`): while something else holds approval,
    * the summary says that the full review comes last (NIC-2607). `queues`: LGTMoose would queue
    * that review by itself, so the summary may say so. `byHand`: it queues none for this PR, also
-   * once nothing else holds approval.
+   * once nothing else holds approval. `mayCount`: the last full review can still count when little
+   * changed since (NIC-2610), so another one isn't certain.
    */
-  largePr?: { queues: boolean; byHand?: true };
+  largePr?: { queues: boolean; byHand?: true; mayCount?: true };
   /** The PR is a draft now, as GitHub says at the decision (`DecisionContext.draft`). */
   draft?: boolean;
   /**
@@ -3252,7 +3253,12 @@ export async function finishReview(
         }
       : {}),
     ...(fullReviewLast
-      ? { fullReviewLast: options.largePr?.queues === true ? { queued: queuedOn } : {} }
+      ? {
+          fullReviewLast: {
+            ...(options.largePr?.queues === true ? { queued: queuedOn } : {}),
+            ...(options.largePr?.mayCount === true ? { mayCount: true as const } : {}),
+          },
+        }
       : {}),
     ...(humanApproval !== undefined && decision.holds.includes("human_approval_required")
       ? { humanApproval }

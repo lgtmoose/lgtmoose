@@ -282,6 +282,8 @@ At the same commit, a full review counts for as long as the diff is the one it r
 
 Not covered: a problem caused only by new base code in files the PR doesn't change. The full review read the PR against the older base, so nothing reads the PR again for it. Nor is a changed model, prompt, learning or deployment rule pack a reason for a new full review, as at an unchanged commit. And on a PR of any size, a rule or config change on the base starts no review of a commit that's already reviewed, and a later run there doesn't read a file again for it. A run that only decides again, such as after an override or a verify result, uses the new gate settings and named checks, but reads no file. For one the config no longer skips, see [above](#a-file-the-configuration-no-longer-skips). Comment `@lgtmoose full review` to have the PR read again.
 
+With `review.full_before_approval: after_large_changes`, it can also count [after a small change](#when-a-full-review-counts-after-a-small-change).
+
 A first review, or an incremental one that became full, doesn't always read every file at that commit itself. It reuses the finished batches of recent runs that never posted, such as one a newer push stopped. It reuses a file only when its versions at the head and at the merge base are the same as when it was read, and it was read at least as closely. It reuses nothing of a run that had another base branch, that read `.lgtmoose.yaml` differently at the PR's base, or since which the base changed a file that can hold rules for reviewers (as above), nor of one that can't be compared. A push's review reuses such batches by the same rule. The review still counts as having read its head, so a reused file may have been read before the rest of the PR changed. Comment `@lgtmoose full review` to have every file read again.
 
 Not covered: a changed model, prompt, learning or deployment rule pack doesn't stop that reuse. Shadow mode isn't compared. It doesn't change which files are read or how closely, and reused findings are posted in the new run's own mode. It can change which of our own earlier comments the reviewer was shown, when more than 10 findings are due a recheck.
@@ -299,7 +301,7 @@ The reconciler queues that full review itself. On its next run (every `reconcile
 - a paused PR (`@lgtmoose pause`), until it's resumed or someone comments `full review`;
 - a run held for anything else too (it didn't finish, or a possible prompt injection);
 - a PR whose head moved: the new head's own runs decide;
-- a repository whose `review.full_before_approval_lines` is `0` now, at the PR's base;
+- a repository whose `review.full_before_approval_lines` is `0` now, at the PR's base, or where `review.full_before_approval` (or else the deployment's `fullBeforeApproval`) is `never` now;
 - a PR not updated within `reconcileLookbackHours`;
 - a head whose queued full review was turned away or failed: it isn't queued again.
 
@@ -308,6 +310,40 @@ If a complete full review of the head is posted before the queued one starts, su
 The reconciler queues at most 10 of these a run; the rest wait for the next.
 
 With `auto_pause_after`, the incremental runs count as before. The `full review` command starts the count over, as any review command does, and the run it starts isn't counted.
+
+#### When a full review counts after a small change
+
+`review.full_before_approval` in `.lgtmoose.yaml` (NIC-2610) says when a large PR needs that full review. LGTMoose reads it from the PR's base branch. A repository that doesn't set it gets the deployment's `fullBeforeApproval`, a deploy config key and a [runtime setting](#runtime-settings-lgtmoose-settings), `always` by default.
+
+- `always`: as above. An earlier full review counts only while the PR's change is the same.
+- `after_large_changes`: an earlier full review also counts when little changed since and nothing else needs another look, as below.
+- `never`: approval never waits for a full review, the same as `review.full_before_approval_lines: 0`.
+
+`review.full_before_approval_lines` still says from how many changed lines a PR is large, and `0` turns the wait off whatever `full_before_approval` says. The first review of a PR always reads all of it. `@lgtmoose full review` does what it did. Changing `full_before_approval` itself is no reason for a new full review.
+
+With `after_large_changes`, a run on a large PR compares its head with the last complete full review, and with each commit a later review read. The full review counts when all of these hold:
+
+- the lines changed in the PR's files since are at most a quarter of the PR's own, and at most 3,000. What the base branch changed in those files counts too;
+- every file of the PR that changed since was read since: a posted review, or this run, was shown the file's whole diff, asked to focus on its newest lines, and finished with it. A file in a failed, capped or skipped batch wasn't read, and nor was one that a run took over from a stopped run;
+- no other file of the PR that wasn't read since uses what changed. LGTMoose searches the PR's files for the names of the functions, types, constants and modules that changed. It's a text search, not a compiler: it also finds a file that only has the same word;
+- each file with a blocking or should-fix finding that stopped counting since, as in the list above, was read after the last change to any of the PR's files. So was each file with a finding about money, access, tenants or secrets, whatever became of it. When the file of such a finding was renamed since the finding was raised, or is no longer in the PR, LGTMoose can't tell what to read, so the approval waits for a full review.
+
+Otherwise the approval waits for a full review, as with `always`. It also waits when anything can't be told: another base branch, a changed `.lgtmoose.yaml` or rule file, a commit that's gone, more than 10 commits to compare, or more text than it can search. Of the later reviews, only the newest 20 whose stored record is still there count. A force-push alone is no reason: it compares the commits' files, not their history. The log says why ("approval needs a full review").
+
+Just before the run posts, it checks that its answer still holds: no other review was posted since, no finding was closed in a file it didn't read, and the head, the base branch and the diff are the same. If not, the approval waits.
+
+The summary then says, for example: "The full review of abc1234 still counts: little changed since, and a text search found no file that uses what changed and wasn't read since. This isn't another full review: later reviews read 3 of the pull request's 24 reviewed files, each one's whole diff with a focus on its newest lines." Files that reviews skip, such as lockfiles, aren't in those counts. While something else holds approval, it says that the last full review can still count, so another one may not be needed.
+
+Not covered:
+
+- What the text search can't see: a text value that another file repeats (a route, an event name, a config key), a name built at run time, a value that a third file passes on, and a language or form it doesn't know. It was measured on TypeScript only.
+- What changed on the base branch outside the PR's files, and files outside the PR that use what changed. A submodule change that `.gitmodules` says to ignore isn't seen either, as in any review.
+- Lockfiles and generated files: no review reads them, so a change to one doesn't count.
+- LGTMoose doesn't read the other files again by itself: when one uses what changed, the approval waits for a full review.
+- In shadow mode no review counts for this, since nobody saw it.
+- A review of a `.lgtmoose.yaml` that uses `full_before_approval` isn't told what the key means.
+
+Before you go back to a version without this setting, remove `review.full_before_approval` from each `.lgtmoose.yaml` and `fullBeforeApproval` from the deploy config: that version refuses a key it doesn't know. A value stored with `lgtmoose settings` can stay: that version ignores it.
 
 ### A person's approval by path or size
 
@@ -719,7 +755,7 @@ It uses the same token, the same access rules and the same dashboard URL as `lgt
 `lgtmoose settings` (NIC-1408) changes runtime settings without a redeploy, each by its dotted key in the deploy config, such as `budgets.monthlyUsd`. These are:
 
 - every field of [`budgets`](costs.md#spend-caps). On a deployment with tenants, an organization's `budgets.monthlyUsd` caps its own spend only, not the deployment's, whose amount isn't shown, and `budgets.prices.*` is refused: the deploy config sets the prices. A `budgets.monthlyUsd` set only here creates [no alarms](costs.md#alerts);
-- `shadow`, `maxReplyJudgements`, `maxExplanations`, `commandHint`, `reviewDebounceSeconds` and `reconcileLookbackHours`. On a deployment with tenants, `reviewDebounceSeconds` is refused: the deploy config sets one push wait for every organization;
+- `shadow`, `maxReplyJudgements`, `maxExplanations`, `fullBeforeApproval`, `commandHint`, `reviewDebounceSeconds` and `reconcileLookbackHours`. On a deployment with tenants, `reviewDebounceSeconds` is refused: the deploy config sets one push wait for every organization;
 - `feedback.acceptanceThreshold`, `feedback.minSamples` and `feedback.maxCommentsPerRun`;
 - `learnings.maxPendingPerAuthor` and `learnings.repeatThreshold`;
 - `tickets.maxPerPullRequest` and `tickets.detailsOnPublicRepos`, only while the deploy config turns ticket coverage on (`tickets` with a `provider`): with it off, they're refused;

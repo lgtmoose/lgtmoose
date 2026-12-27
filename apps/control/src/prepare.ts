@@ -125,6 +125,7 @@ import { firstSharedFor } from "./env.js";
 import type { ControlDeps, FindingRecord, RunRecord } from "./ports.js";
 import { sameDiff } from "./base-change.js";
 import { earlierFullReview, gateReviewDone } from "./full-before-approval.js";
+import { readSinceFull, type ReadSinceFull } from "./read-since-full.js";
 import {
   restDiffers,
   sameRules,
@@ -347,6 +348,12 @@ export interface RunManifest {
    * still checks that no finding stopped counting since.
    */
   fullReviewOf?: { runId: string; headSha: string };
+  /**
+   * The earlier full review that still counts though the PR changed since, on a large PR with
+   * `full_before_approval: after_large_changes` (`readSinceFull`, NIC-2610). Left out when none
+   * does, or it can't be told. The post step checks that it still holds (`stillCounts`).
+   */
+  readSince?: ReadSinceFull;
   /**
    * The incomplete review of this head whose missed files are all this run reads (NIC-2568). The
    * post step checks that it still counts (`stillFinishes`).
@@ -3015,6 +3022,14 @@ async function prepareRun(
       conversationOnly || (prepared.kind === "full" && !claimsOnly)
         ? undefined
         : await earlierFullReview(deps, repo, run, prepared);
+    // Nor one a spend cap stopped: it's incomplete whatever counts.
+    const readSince =
+      fullReviewOf !== undefined ||
+      cap !== undefined ||
+      conversationOnly ||
+      (prepared.kind === "full" && !claimsOnly)
+        ? undefined
+        : await readSinceFull(deps, repo, run, prepared);
 
     // A checks batch or a ticket checker that runs, after the spend cap, reads the whole PR with
     // `git diff <merge base> HEAD` (NIC-1241, NIC-1307).
@@ -3286,6 +3301,7 @@ async function prepareRun(
       ...(job.fullForApproval === true ? { fullForApproval: true } : {}),
       ...(diffChanged ? { diffChanged: true } : {}),
       ...(fullReviewOf === undefined ? {} : { fullReviewOf }),
+      ...(readSince === undefined ? {} : { readSince }),
       ...(rest === undefined ? {} : { restOf: { runId: rest.review.runId, root: rest.root } }),
       ...(liftPr ? { liftPrCaps: true } : {}),
       ...(keptJudges.length === 0

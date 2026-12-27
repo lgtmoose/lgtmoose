@@ -181,6 +181,7 @@ describe("parseDeployConfig", () => {
       reconcileLookbackHours: 24,
       maxReplyJudgements: 10,
       maxExplanations: 5,
+      fullBeforeApproval: "always",
       commandAliases: [],
       autoReviewBots: [],
       commandHint: true,

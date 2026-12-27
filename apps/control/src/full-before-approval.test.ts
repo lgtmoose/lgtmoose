@@ -96,6 +96,11 @@ describe("fullReviewRequired (NIC-1643)", () => {
 describe("configSha256 (NIC-2418)", () => {
   const config = parseRepoConfigYaml('skip: ["docs/**", "*.lock"]');
 
+  it("is the same whatever full_before_approval says (NIC-2610)", () => {
+    const review = { ...config.review, full_before_approval: "never" as const };
+    expect(configSha256({ ...config, review })).toBe(configSha256(config));
+  });
+
   it("goes by the values, as the manifest keeps them, not by the order of the keys", () => {
     const turned = Object.fromEntries(Object.entries(config).reverse()) as unknown as RepoConfig;
     expect(Object.keys(turned)).not.toEqual(Object.keys(config));

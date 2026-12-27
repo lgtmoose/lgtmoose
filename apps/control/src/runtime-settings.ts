@@ -118,6 +118,7 @@ export const RUNTIME_READS = {
     "shadow",
     "maxReplyJudgements",
     "maxExplanations",
+    "fullBeforeApproval",
     "learnings",
     "tickets",
     "providers",
@@ -132,6 +133,7 @@ export const RUNTIME_READS = {
     // The models that price the runs it settles (`tierPrices`, NIC-2449).
     "providers",
     "shadow",
+    "fullBeforeApproval",
     "reconcileIntervalMinutes",
     "reconcileLookbackHours",
     "feedback",
@@ -177,6 +179,8 @@ export function readRuntimeFile(env: Env, sections: readonly string[]): Record<s
         : env.LGTMOOSE_SHADOW?.trim() !== "false",
       maxReplyJudgements: number("LGTMOOSE_MAX_REPLY_JUDGEMENTS"),
       maxExplanations: number("LGTMOOSE_MAX_EXPLANATIONS"),
+      // Unset: the schema's default, for a stack from before the setting.
+      fullBeforeApproval: env.LGTMOOSE_FULL_BEFORE_APPROVAL?.trim() || undefined,
       commandHint: readCommandHint(env),
       commandAliases: readCommandAliases(env),
       batchStaggerSeconds: number("LGTMOOSE_BATCH_STAGGER_SECONDS"),
