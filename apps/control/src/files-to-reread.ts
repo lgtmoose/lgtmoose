@@ -28,12 +28,25 @@ import { isProse } from "./recheck.js";
  * - an unnamed change in a test helper;
  * - a JSON file with over 1,000 changed lines that no changed file names;
  * - a change of a file's mode only;
- * - anything outside the pull request.
+ * - anything outside the pull request;
+ * - text that looks like a comment (a `# Heading` in a Python string or YAML block, `//` in a
+ *   template string), and a comment that is an instruction;
+ * - a file under a folder named as for tests that isn't one (`spec/openapi.yaml`);
+ * - a removed import that had an effect, in Python or Go.
+ *
+ * Another file may be due instead of the affected one when that one:
+ *
+ * - comes through an index, and the changed module's name is also another's or a common word, or
+ *   the index passes it on other than with `export … from`;
+ * - uses a member with a name under 4 letters and doesn't name its type.
+ *
+ * It was measured on TypeScript; other languages have only the tests.
  *
  * Pure: the caller reads the records, diffs and texts. It must see to it that:
  *
  * - `readAt` is only for a whole file read by a review that finished;
  * - `files` is complete, has each file once, and has real line counts;
+ * - the texts in `files` and `movedSince` are from the same head;
  * - `movedSince` covers skipped files, deletions, both paths of a rename, mode changes and
  *   binaries, with line numbers of the exact texts, and leaves out a commit that can't be compared;
  * - `findings` has every closed blocking or should-fix finding;
@@ -157,8 +170,14 @@ const MAX_SEGMENT = 100;
  * Which of the `wanted` names a file uses: as a word, whole (`total-cents`) or a part of one. A
  * module (`asModule`) as any word too, except in JavaScript and TypeScript: there only as the end
  * of a quoted path (`"./limits.js"`, `"@acme/limits"`, and `"."` for its own folder's index).
+ * With `onlyPaths` that must look like a path, by a `/` before it or an extension.
  */
-function wordsOf(path: string, text: string, wanted: ReadonlySet<string>): Set<string> {
+function wordsOf(
+  path: string,
+  text: string,
+  wanted: ReadonlySet<string>,
+  onlyPaths = false,
+): Set<string> {
   const words = new Set<string>();
   const quoted = quotesModules(path);
   const note = (name: string) => {
@@ -180,7 +199,7 @@ function wordsOf(path: string, text: string, wanted: ReadonlySet<string>): Set<s
     const segment = before.slice(before.search(/[^\s"'`/]*$/));
     if (segment === "." || segment === "..") {
       note(asModule(posix.basename(posix.join(posix.dirname(path), segment))));
-    } else {
+    } else if (!onlyPaths || segment.includes(".") || before.at(-1 - segment.length) === "/") {
       note(asModule(segment.split(".")[0] ?? ""));
     }
   }
@@ -193,8 +212,11 @@ function wordsOf(path: string, text: string, wanted: ReadonlySet<string>): Set<s
  */
 function moduleNames(path: string): string[] {
   const stem = posix.basename(path).replace(/(?<=.)\..*$/, "");
+  const folder = posix.basename(posix.dirname(path));
+  // `__init__` and `mod` are words in most files of their languages.
+  if (/^(?:mod|__init__)$/.test(stem)) return [asModule(folder)];
   const names = [stem];
-  if (/^(?:index|mod|main|lib|__init__)$/.test(stem)) {
+  if (/^(?:index|main|lib)$/.test(stem)) {
     const folders = posix.dirname(path).split("/");
     names.push(folders.findLast((folder) => !/^(?:src|lib|dist|\.)$/.test(folder)) ?? stem);
   }
@@ -202,6 +224,8 @@ function moduleNames(path: string): string[] {
   return names.map(asModule);
 }
 
+/** A Python package's own file: what it imports, others import from it. */
+const isPackage = (path: string) => posix.basename(path) === "__init__.py";
 const isGo = (path: string) => languageOf(path) === "go";
 /** A Go file's package, as its importers and its other files name it. */
 const packageOf = (path: string) => posix.basename(posix.dirname(path));
@@ -297,6 +321,18 @@ function declaredOn(path: string, line: string, indent: number): Declared {
   return { names: [last], member: true };
 }
 
+/**
+ * Members of a type in forms `declaredOn` doesn't read: `load(): Row`, `Total int64`, `int total;`,
+ * `{ ok: true; total: number }`. The word before the first mark, or the line's first word, and
+ * each word before a `:` or `(` that starts a member.
+ */
+const likelyMembers = (line: string): string[] => {
+  const mark = line.search(/[(:;{=<,]/);
+  const first = (mark === -1 ? undefined : wordsIn(line.slice(0, mark)).at(-1)) ?? wordsIn(line)[0];
+  const others = line.matchAll(/[{;]\s*(?:readonly\s+)?([\w$]+)\??\s*[:(]/g);
+  return [first ?? "", ...[...others].map((match) => match[1] ?? "")];
+};
+
 /** Lines that hold only a comment, by index. Lines of a block comment count from its start. */
 function commentLines(path: string, lines: readonly string[]): Set<number> {
   const hash = /\.(?:py|pyi|rb|sh|ya?ml|toml)$/i.test(path);
@@ -371,6 +407,8 @@ function changedNames(path: string, text: string, changed: readonly number[]): C
   };
   let top: Opener | undefined;
   let created: string[] = [];
+  /** The last function or type at the start of a line. Its body may seem to end early. */
+  let lastOuter: string[] = [];
   let selectors: string[] = [];
   for (const [index, line] of lines.entries()) {
     if (line.trim() === "" || comments.has(index)) continue;
@@ -382,17 +420,18 @@ function changedNames(path: string, text: string, changed: readonly number[]): C
       continue;
     }
     if (imports.has(index + 1)) {
-      if (/^\s*(?:export|pub)\b/.test(line)) reexport = true;
+      if (isPackage(path) || /^\s*(?:export|pub)\b/.test(line)) reexport = true;
       else if (/^\s*(?:import|from|use|using|const|let|var)\b/.test(line)) reexport = false;
       if (!isChanged) continue;
       if (reexport) {
         // What it exports again is what others use. `export *` names nothing.
-        const names = wordsIn(line.split(/\bfrom\b/)[0] ?? "").filter(
-          (word) => !KEYWORDS.has(word),
-        );
+        const named = isPackage(path)
+          ? line.replace(/^\s*from\s.*?\bimport\b/, "")
+          : (line.split(/\bfrom\b/)[0] ?? "");
+        const names = wordsIn(named).filter((word) => !KEYWORDS.has(word));
         add(names);
-        const onlyOpens = /\{\s*$/.test(line);
-        if (!onlyOpens && !allFollowable(names)) found.unnamed = true;
+        const onlyOpens = /[{(]\s*$/.test(line);
+        if (/\w/.test(line) && !onlyOpens && !allFollowable(names)) found.unnamed = true;
       } else {
         for (const word of wordsIn(line)) found.imported.add(word);
         // Imported for what it does.
@@ -423,12 +462,20 @@ function changedNames(path: string, text: string, changed: readonly number[]): C
       const set = /^\s*(?:this|self)\.(\w+)\s*(?::[^=]*)?=(?!=)/.exec(line)?.[1];
       if (set !== undefined) declared = { names: [set], member: true };
     }
+    if (indent === 0 && (own !== undefined || declared.type === true)) {
+      lastOuter = [...declared.names];
+    }
     if (/\.sql$/i.test(path)) {
       const name = SQL_FORM.exec(line)?.[1];
       if (name !== undefined) created = [name];
     }
+    const inType = !inFunction && (declared.type === true || top?.inType === true);
     if (isChanged && /\w/.test(line)) {
-      if (!standsFor(declared, line, top)) found.unnamed = true;
+      if (!standsFor(declared, line, top)) {
+        found.unnamed = true;
+        add(lastOuter);
+        if (inType) add(likelyMembers(line));
+      }
       add(declared.names);
       if (!code) add(styles ? [] : [...created, ...wordsIn(line)]);
       // Up to a block an earlier changed line counted already, so deep nesting costs no more.
@@ -439,7 +486,8 @@ function changedNames(path: string, text: string, changed: readonly number[]): C
     }
     if (!closes) {
       const body = inFunction || own !== undefined || /=>|\bfunction\b/.test(line);
-      const names = declared.names;
+      // `load(` alone, with its parameters on the next lines.
+      const names = inType && declared.names.length === 0 ? likelyMembers(line) : declared.names;
       top = {
         indent,
         names,
@@ -596,13 +644,15 @@ function dueFor(
 function effectWords(file: PullFile, words: ReadonlySet<string>): ReadonlySet<string> {
   const { path } = file;
   const shown = !inTests(path) && !isProse(path) && !isJsonData(file);
-  if (!shown || posix.basename(path) === "__init__.py") return new Set();
+  if (!shown || isPackage(path)) return new Set();
   const text = textOf(file);
+  // A quoted word, such as a `kind`, is no proof that the file names a module.
+  const proven = quotesModules(path) ? wordsOf(path, text, words, true) : words;
   const lines = text.split("\n");
   const imports = [...importLines(path, text)].map((line) => lines[line - 1] ?? "");
-  if (!imports.some((line) => /^\s*(?:export|pub)\b/.test(line))) return words;
+  if (!imports.some((line) => /^\s*(?:export|pub)\b/.test(line))) return proven;
   const passedOn = wordsOf(path, imports.join("\n"), words);
-  return new Set([...words].filter((word) => !passedOn.has(word)));
+  return new Set([...proven].filter((word) => !passedOn.has(word)));
 }
 
 const isJsonData = (file: PullFile) =>
@@ -644,7 +694,13 @@ export function filesToReread(input: RereadInput): FilesToReread {
   if (sum(texts.map((text) => text?.length ?? 0)) > REREAD_LIMITS.characters) {
     return full("there is too much text to search");
   }
-  if (![since, ...compared.map(([, moved]) => moved ?? [])].flat().every(isConsistent)) {
+  const textAt = new Map(files.map((file) => [file.path, file.text]));
+  const agrees = ({ path, after }: MovedFile) => {
+    const text = textAt.get(path);
+    return text === undefined || after === (typeof text === "string" ? text : undefined);
+  };
+  const allMoved = [since, ...compared.map(([, moved]) => moved ?? [])].flat();
+  if (!allMoved.every((file) => isConsistent(file) && agrees(file))) {
     return full("a file's changes don't match its text");
   }
   const paths = new Set(files.map((file) => file.path));

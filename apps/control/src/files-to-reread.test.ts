@@ -493,7 +493,7 @@ describe("a full review instead", () => {
       paths(
         filesToReread({
           files: [
-            file("src/limits.ts", fix.after, { readAt: LATER, changedLines: each }),
+            file("src/limits.ts", added(lines).after, { readAt: LATER, changedLines: each }),
             ...others.slice(0, 9).map((one) => ({ ...one, changedLines: each })),
           ],
           fullReviewAt: FULL,
@@ -563,7 +563,7 @@ describe("a full review instead", () => {
     const text = 'f("./server.js");\n';
     const files = [
       file("src/a.ts", 'import "./server.js";\n'),
-      file("src/server.ts", text, { readAt: LATER }),
+      file("src/server.ts", text.replace("f", "g"), { readAt: LATER }),
     ];
     for (const ordered of [files, files.toReversed()]) {
       expect(
@@ -1119,6 +1119,180 @@ describe("a traceable break", () => {
     }
   });
 
+  it.each<[string, MovedFile, string]>([
+    [
+      "TypeScript, after type parameters on lines of their own",
+      change(
+        "src/plan.ts",
+        "export async function readPlan<\n  T,\n>(\n  id: string,\n): Promise<T> {\n  return load(1);\n}\n",
+        "load(1)",
+        "load(2)",
+      ),
+      "src/user.ts",
+    ],
+    [
+      "Rust, after `where` on its own line",
+      change(
+        "src/plan.rs",
+        "pub fn readPlan<T>(id: T) -> T\nwhere\n    T: Copy,\n{\n    load(1)\n}\n",
+        "load(1)",
+        "load(2)",
+      ),
+      "src/user.rs",
+    ],
+    [
+      "C, after `#ifdef` in the function",
+      change(
+        "src/plan.c",
+        "int readPlan(int id) {\n#ifdef FAST\n  load(1);\n#endif\n}\n",
+        "load(1)",
+        "load(2)",
+      ),
+      "src/user.c",
+    ],
+    [
+      "Python, after a string's text at the line's start",
+      change(
+        "src/plan.py",
+        'def readPlan(id):\n    text = """\nUsage\n"""\n    return load(1)\n',
+        "load(1)",
+        "load(2)",
+      ),
+      "src/user.py",
+    ],
+    [
+      "Python, after a string's text in a class",
+      change(
+        "src/plan.py",
+        'class readPlan:\n    help = """\nUsage\n"""\n    run(1)\n',
+        "run(1)",
+        "run(2)",
+      ),
+      "src/user.py",
+    ],
+    [
+      "TypeScript, after a function inside it and a template string's text",
+      change(
+        "src/plan.ts",
+        "export function readPlan() {\n  function inner() {\n    return 1;\n  }\n  const text = `\nUsage\n`;\n  return load(1);\n}\n",
+        "load(1)",
+        "load(2)",
+      ),
+      "src/user.ts",
+    ],
+    [
+      "TypeScript, a type's method",
+      change(
+        "src/plan.ts",
+        "export interface Basket {\n  readPlan(id: string): Plan[];\n}\n",
+        "Plan[]",
+        "Plan",
+      ),
+      "src/user.ts",
+    ],
+    [
+      "Go, a struct's field",
+      change("src/plan.go", "type Basket struct {\n\treadPlan int64\n}\n", "int64", "int32"),
+      "src/user.go",
+    ],
+    [
+      "Kotlin, a property",
+      change("src/Plan.kt", "class Basket {\n  val readPlan: Int\n}\n", "Int", "Long"),
+      "src/User.kt",
+    ],
+    [
+      "Java, a field",
+      change("src/Plan.java", "class Basket {\n  public long readPlan;\n}\n", "long", "int"),
+      "src/User.java",
+    ],
+    [
+      "C#, a property",
+      change("src/Plan.cs", "class Basket {\n  long readPlan { get; set; }\n}\n", "long", "int"),
+      "src/User.cs",
+    ],
+    [
+      "TypeScript, a parameter of a type's method on a line of its own",
+      change(
+        "src/plan.ts",
+        "export interface Basket {\n  readPlan(\n    id: string,\n  ): Plan;\n}\n",
+        "string",
+        "number",
+      ),
+      "src/user.ts",
+    ],
+    [
+      "TypeScript, a second member on a line",
+      change(
+        "src/plan.ts",
+        "export type Result =\n  | { readonly ok: true; readonly readPlan: string }\n  | { ok: false };\n",
+        "string",
+        "number",
+      ),
+      "src/user.ts",
+    ],
+    [
+      "TypeScript, a member of a one-line type",
+      change("src/plan.ts", "export type Result = { ok: true; readPlan: 1 };\n", "1", "2"),
+      "src/user.ts",
+    ],
+  ])("finds who uses the name too, beside who names the module: %s", (_, fix, user) => {
+    const loader = user.replace(/user/i, "load");
+    const module = loader.endsWith("go") ? 'import "x/src"\n' : 'import "./plan"; // plan Plan\n';
+    expect(paths(afterFix(fix, { [user]: "store.readPlan(id)\n", [loader]: module }))).toEqual([
+      user,
+      loader,
+    ]);
+  });
+
+  it("takes a package's `__init__.py` to export what it imports, under its folder's name", () => {
+    const text = "from .money import to_cents\nfrom .tax import to_tax\nregister(1)\n";
+    const rest = {
+      "worker.py": "from app import to_cents\n",
+      "shop.py": "class Shop:\n    def __init__(self):\n        pass\n",
+    };
+    const gone = change("app/__init__.py", text, "from .money import to_cents\n", "");
+    expect(paths(afterFix(gone, rest))).toEqual(["worker.py"]);
+    expect(paths(afterFix(gone, { ...rest, "bank.py": "money = 1\n" }))).toEqual(["worker.py"]);
+    const block = "from .money import (\n    to_cents,\n)\n";
+    const added = change(
+      "app/__init__.py",
+      "import other\n",
+      "import other\n",
+      `import other\n${block}`,
+    );
+    expect(paths(afterFix(added, { "worker.py": "to_cents()\n" }))).toEqual(["worker.py"]);
+    const statement = change("app/__init__.py", text, "register(1)", "register(2)");
+    expect(paths(afterFix(statement, rest))).toEqual(["worker.py"]);
+    expect(paths(afterFix(statement, { "shop.py": rest["shop.py"] }))).toMatch(/can't be traced/);
+  });
+
+  it("takes a Rust folder's `mod.rs` by the folder's name", () => {
+    const fix = change("src/order/mod.rs", "setup!(1);\n", "1", "2");
+    const rest = { "src/a.rs": "mod other;\n", "src/b.rs": "use crate::order;\n" };
+    expect(paths(afterFix(fix, rest))).toEqual(["src/b.rs"]);
+  });
+
+  it("doesn't take a short method's body for members", () => {
+    const text = "export class Basket {\n  put() {\n    store(1);\n  }\n}\n";
+    const rest = { "src/a.ts": 'import "./order.js";\n', "src/b.ts": "store(3);\n" };
+    expect(paths(afterFix(change("src/order.ts", text, "1", "2"), rest))).toEqual(["src/a.ts"]);
+  });
+
+  it("takes only a quoted path, not a quoted word, as proof that a file names a module", () => {
+    const fix = change("src/order.ts", "app.use(auth);\napp.use(b);\n", "app.use(auth);\n", "");
+    const at = (text: string) => paths(afterFix(fix, { "src/a.ts": text }));
+    for (const path of ["./order", "@/order.js", "order.ts", "../src/order", "~/order"]) {
+      expect(at(`import x from "${path}";\n`)).toEqual(["src/a.ts"]);
+    }
+    for (const word of ["order", "#order"]) {
+      expect(at(`import x from "${word}";\n`)).toMatch(/can't be traced/);
+    }
+    expect(at('export { a } from "./other.js";\nkind = "order";\n')).toMatch(/can't be traced/);
+    // Once traced, a file with only the word is due too.
+    const both = { "src/a.ts": 'import "./order";\n', "src/b.ts": 'kind = "order";\n' };
+    expect(paths(afterFix(fix, both))).toEqual(["src/a.ts", "src/b.ts"]);
+  });
+
   it("asks for a full review when only a file that can't show the effect names the module", () => {
     const fix = hidden("src/order.ts", "app.use(auth);\n", "app.use(auth);\n", "");
     for (const [path, text] of [
@@ -1243,6 +1417,16 @@ describe("input that contradicts itself", () => {
       ]);
       expect(paths(filesToReread({ ...input, movedSince }))).toEqual(expected);
     }
+  });
+
+  it("asks for one when a file's text isn't the one its changes end in", () => {
+    const at = (text: PullFile["text"]) => {
+      const files = [file("src/limits.ts", text, { readAt: LATER }), ...others];
+      return paths(afterFix(fix, {}, { files }));
+    };
+    expect(at(fix.after ?? "")).toEqual([]);
+    expect(at(`${fix.after}// later\n`)).toMatch(/changes don't match/);
+    expect(at({ missing: "deleted" })).toMatch(/changes don't match/);
   });
 
   it("takes an empty file that was added or deleted, and a file that only moved", () => {
