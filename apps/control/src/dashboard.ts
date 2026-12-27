@@ -59,6 +59,7 @@ import {
   type ProviderUse,
 } from "./dashboard-store.js";
 import {
+  arrangeOwnAccounts,
   changeOwnToken,
   listContributors,
   runForViewer,
@@ -1229,6 +1230,14 @@ async function changeLearning(
  * also for one the config no longer has, when the person has something stored under it.
  */
 const CREDENTIAL_ACTION = /^\/api\/me\/credentials\/([a-z0-9][a-z0-9-]{0,62})(\/remove)?$/;
+/**
+ * `POST /api/me/credentials/<provider id>/accounts…` (NIC-2618), of the person's several accounts
+ * for one: add one, put them in `order`, or by number replace, `name` or `remove` one. Their own
+ * path, not a field on the ones above, so that an API from before them answers 404 rather than
+ * act on the first account.
+ */
+const ACCOUNT_ACTION =
+  /^\/api\/me\/credentials\/([a-z0-9][a-z0-9-]{0,62})\/accounts(?:\/(order)|\/([1-5])(?:\/(name|remove))?)?$/;
 const BOOTSTRAP_ACTION = /^\/api\/bootstraps\/([0-9a-f-]{36})\/(approve|reject)$/;
 /** Bootstraps listed, newest first, and their items read for pending learnings. */
 const BOOTSTRAPS_LIMIT = 20;
@@ -1552,6 +1561,18 @@ export async function handleDashboardRequest(
       request.body,
       { ...request, providerId: credential[1] },
     );
+  }
+  const own = request.method === "POST" ? ACCOUNT_ACTION.exec(request.path) : null;
+  if (own?.[1] !== undefined) {
+    const account = own[3] === undefined ? undefined : Number(own[3]);
+    const target = { ...request, providerId: own[1], account };
+    const action = own[2] ?? own[4];
+    if (action === "order" || action === "name") {
+      return arrangeOwnAccounts(deps, session, action, request.body, target);
+    }
+    if (action === "remove") return changeOwnToken(deps, session, action, request.body, target);
+    const change = account === undefined ? "add" : "replace";
+    return changeOwnToken(deps, session, change, request.body, target);
   }
   switch (route) {
     case "GET /api/bootstraps":

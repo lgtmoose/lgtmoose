@@ -44,6 +44,7 @@ export {
   checkAccountName,
   findAccounts,
   nextFreeAt,
+  sortAccounts,
   type AccountRefusal,
   type AccountsOverview,
   type PersonAccount,
