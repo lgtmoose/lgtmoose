@@ -10,6 +10,7 @@ export {
   baseConfig,
   finishReview,
   outsideDiffCandidate,
+  planWholePr,
   prepareReview,
   repoSettingsAt,
   mustReadOf,

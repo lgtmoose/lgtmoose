@@ -62,6 +62,13 @@ describe("trimOwnComment", () => {
     expect(trimOwnComment(renderSummary(last))).toBe(trimOwnComment(renderSummary(INPUT)));
   });
 
+  // NIC-2610
+  it("drops the whole line on the review an approval waits for", () => {
+    const waits = { ...INPUT, awaitsFullReview: true, fullReviewOrFiles: { files: 2 } };
+    expect(renderSummary(waits)).toContain("a review of 2 more files");
+    expect(trimOwnComment(renderSummary(waits))).toBe(trimOwnComment(renderSummary(INPUT)));
+  });
+
   // NIC-2612: figures for the owner, which no later prompt gets.
   it("drops the batches in the run details", () => {
     // A run with batches to name has other run details too: its usage, from the same records.

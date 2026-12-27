@@ -245,6 +245,15 @@ export async function approvalStands(
   }
 }
 
+/** Whether the job is only the approval gate's own: no command or label asks for a review in it. */
+export function onlyForApproval(job: WorkflowJob): boolean {
+  return (
+    job.fullForApproval === true &&
+    job.requested === undefined &&
+    (job.carriedLabels ?? []).length === 0
+  );
+}
+
 /**
  * Whether the approval gate's own full review (`WorkflowJob.fullForApproval`) has nothing left to
  * do (NIC-1738): a complete full review of its head was posted since it was queued, such as one
@@ -264,8 +273,7 @@ export async function gateReviewDone(
   pr: Pick<PullRequest, "headSha" | "baseSha">,
 ): Promise<boolean> {
   const { headSha } = pr;
-  if (job.fullForApproval !== true || job.requested !== undefined) return false;
-  if ((job.carriedLabels ?? []).length > 0) return false;
+  if (!onlyForApproval(job)) return false;
   if ((await fullReviewOfDiff(deps, reader, target, run.pullRequestId, pr)) !== true) return false;
   if (run.lastReviewedSha !== headSha || run.lastReviewEvent === undefined) return false;
   if (deps.shadow !== true && run.reviewLive !== true) return false;
