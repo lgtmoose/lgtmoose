@@ -2327,7 +2327,8 @@ describe("spend caps (NIC-1079)", () => {
       if (currentVersion !== undefined) {
         h.deps.authorCredentials = {
           stored: async () => ["claude"],
-          current: async () => ({ currentVersion }),
+          current: async (_user, id, account = 1) =>
+            id === "claude" && account === 1 ? { currentVersion } : "none",
         };
       }
       expect(await post(h.deps, RUN_ID)).toMatchObject({ posted: true, complete: false });
