@@ -111,8 +111,8 @@ async function deployment(person: boolean) {
       },
       store,
       secrets: {
-        describe: async () => ({
-          exists: true,
+        describe: async (id: string) => ({
+          exists: !/\/[2-5]$/.test(id),
           deleting: false,
           currentVersion: `v${secret.version}`,
           currentSince: new Date(0),

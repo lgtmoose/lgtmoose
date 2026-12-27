@@ -65,6 +65,19 @@ describe("a personal provider's auth method under docker compose (NIC-1230)", ()
     expect(
       (await secrets.describe(SECRET_NAMES.personProvider(43, "codex"))).changedAt?.getTime(),
     ).toBe(later.getTime());
+    // Another account of theirs, and its place, each in its own file (NIC-2618).
+    const second = join(person, "lgtmoose__person__43__codex__2");
+    await writeFile(second, "sk-proj-second");
+    await writeFile(`${second}.auth`, "api-key");
+    await writeFile(`${second}.order`, "1\n");
+    expect(await secrets.describe(SECRET_NAMES.personProvider(43, "codex", 2))).toMatchObject({
+      auth: "api-key",
+      order: 1,
+    });
+    expect(await secrets.describe(SECRET_NAMES.personProvider(43, "codex"))).not.toHaveProperty(
+      "order",
+    );
+    expect(await composeAuthorCredentials(person).accounts(43, "codex")).toBe(2);
     // A provider's own secret has no auth file to read.
     expect(await secrets.describe(SECRET_NAMES.provider("claude"))).not.toHaveProperty("auth");
   });

@@ -12,6 +12,7 @@ import {
   PERSONAL_PROVIDERS_ENV,
   PERSON_CREDENTIAL_TAGS,
   isCloudModeEnv,
+  personAccountOrder,
   personStoredTag,
   personTokenFirstStored,
   readChainConfig,
@@ -52,7 +53,7 @@ export function reportCommercialPoolMetric(
 /** Provider credentials in Secrets Manager. Only `read` and `write` see a value. */
 export function secretsManagerCredentials(client: SecretsManagerClient): CredentialSecrets {
   return {
-    async describe(secretId) {
+    async describe(secretId, { dates = true } = {}) {
       let secret;
       try {
         secret = await client.send(new DescribeSecretCommand({ SecretId: secretId }));
@@ -71,7 +72,7 @@ export function secretsManagerCredentials(client: SecretsManagerClient): Credent
         stages.includes("AWSCURRENT"),
       )?.[0];
       let currentSince: Date | undefined;
-      if (currentVersion !== undefined) {
+      if (dates && currentVersion !== undefined) {
         const versions = await client.send(
           new ListSecretVersionIdsCommand({ SecretId: secretId, IncludeDeprecated: false }),
         );
@@ -81,6 +82,9 @@ export function secretsManagerCredentials(client: SecretsManagerClient): Credent
       const firstStoredAt = personTokenFirstStored(secret.Tags, currentVersion, undefined);
       // A person's credential's auth method, as stored (`PERSON_CREDENTIAL_TAGS.auth`).
       const auth = secret.Tags?.find((tag) => tag.Key === PERSON_CREDENTIAL_TAGS.auth)?.Value;
+      const order = personAccountOrder(
+        secret.Tags?.find((tag) => tag.Key === PERSON_CREDENTIAL_TAGS.order)?.Value,
+      );
       return {
         exists: true,
         deleting: secret.DeletedDate !== undefined,
@@ -89,6 +93,7 @@ export function secretsManagerCredentials(client: SecretsManagerClient): Credent
         ...(firstStoredAt === undefined ? {} : { firstStoredAt }),
         personStoredAt: personStoredTag(secret.Tags),
         ...(auth === undefined ? {} : { auth }),
+        ...(order === undefined ? {} : { order }),
         // Any change, its tags included.
         ...(secret.LastChangedDate === undefined ? {} : { changedAt: secret.LastChangedDate }),
       };

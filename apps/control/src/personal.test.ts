@@ -825,6 +825,25 @@ describe("capPersonalBatches", () => {
     expect(none.spent).toBe(0);
   });
 
+  it("sizes a run by the author's extra accounts, and gives their tries up before a batch's review (NIC-2618)", () => {
+    const person = waits(["claude-personal"], { extraTries: 4 });
+    const run = (count: number) =>
+      capPersonalBatches(Array.from({ length: count }, (_, index) => ({ index, person })));
+    // Each try counts as a provider's.
+    const { waiting, personal, events } = personalBatchPlan(5, 10);
+    expect(personal).toBe(10);
+    expect(run(10)).toMatchObject({ notWaiting: 10 - waiting, exhausted: 0, spent: events });
+    expect(run(10).batches.every((b) => b.person !== undefined && "extraTries" in b.person)).toBe(
+      true,
+    );
+    // More batches than fit with them: the plan of one account, never a batch left unreviewed.
+    const big = personalBatchPlan(5, 1000).personal + 1;
+    const plain = waits(["claude-personal"]);
+    expect(run(big)).toEqual(
+      capPersonalBatches(Array.from({ length: big }, (_, index) => ({ index, person: plain }))),
+    );
+  });
+
   it("keeps stayWhenLimited on a batch that tries once", () => {
     const person = waits(["claude-personal"], { stayWhenLimited: true });
     const batches = Array.from({ length: 40 }, (_, index) => ({ index, person }));
@@ -991,6 +1010,22 @@ describe("prepare with the author's credentials cooling down (NIC-1230)", () => 
     const d = deps(["person:42:codex"]);
     const toShared = { ...person, waitWhenLimited: false, moveOnWhenLimited: true as const };
     expect(await notCoolingDown(d.deps, RUN, toShared)).toEqual(toShared);
+  });
+});
+
+describe("planPersonalBatch with several accounts (NIC-2618)", () => {
+  it("plans the extra tries where they fit, else the one", () => {
+    const one = { userId: 42, providers: ["claude"], waitWhenLimited: true };
+    const person = { ...one, extraTries: 1 };
+    expect(planPersonalBatch(person, personChainEvents(2), 0)).toEqual({
+      person: { ...person, onePass: true },
+      events: personChainEvents(2),
+    });
+    expect(planPersonalBatch(person, personChainEvents(1), 0)).toEqual({
+      person: { ...one, onePass: true },
+      events: personChainEvents(1),
+    });
+    expect(planPersonalBatch(person, 0, 0)).toBeUndefined();
   });
 });
 

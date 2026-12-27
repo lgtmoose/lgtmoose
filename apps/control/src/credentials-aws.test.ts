@@ -48,6 +48,30 @@ describe("secretsManagerCredentials", () => {
     });
   });
 
+  it("reads an account's place, and lists no versions when no date is asked for (NIC-2618)", async () => {
+    // ListSecretVersionIds takes 50 calls a second from the whole account and region.
+    const c = client<SecretsManagerClient>((command) => {
+      if (command.constructor.name !== "DescribeSecretCommand") throw new Error("not asked for");
+      return {
+        VersionIdsToStages: { cur: ["AWSCURRENT"] },
+        Tags: [
+          { Key: "lgtmoose:auth", Value: "oauth-token" },
+          { Key: "lgtmoose:order", Value: "2" },
+        ],
+      };
+    });
+    expect(
+      await secretsManagerCredentials(c).describe("lgtmoose/person/42/claude/3", { dates: false }),
+    ).toEqual({
+      exists: true,
+      deleting: false,
+      currentVersion: "cur",
+      currentSince: undefined,
+      auth: "oauth-token",
+      order: 2,
+    });
+  });
+
   it("reads a person's token's first-stored date, only while its tag names the current version", async () => {
     const since = new Date("2026-11-01T00:00:00Z");
     const first = new Date("2026-01-01T00:00:00Z");

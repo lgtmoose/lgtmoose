@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { readFile, rename, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { PERSON_SECRET_PREFIX } from "@lgtmoose/config";
+import { PERSON_SECRET_PREFIX, personAccountOrder } from "@lgtmoose/config";
 import type { CredentialSecrets } from "../credentials.js";
 
 /**
@@ -100,6 +100,10 @@ export function fileCredentialSecrets(
               () => undefined,
             )
           : undefined;
+        // The account's place, beside it too. Unread, its number counts.
+        const order = person
+          ? personAccountOrder(await readFile(`${file}.order`, "utf8").catch(() => undefined))
+          : undefined;
         const changedAt =
           authSince !== undefined && authSince > info.mtime ? authSince : info.mtime;
         return {
@@ -109,6 +113,7 @@ export function fileCredentialSecrets(
           currentSince: info.mtime,
           changedAt,
           ...(auth === undefined ? {} : { auth }),
+          ...(order === undefined ? {} : { order }),
           // Written with each store by the person, never with a refresh (`write`).
           ...(authSince === undefined ? {} : { personStoredAt: authSince }),
         };

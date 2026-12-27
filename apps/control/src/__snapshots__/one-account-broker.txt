@@ -1,0 +1,93 @@
+lease: {"slot":0,"holder":"holder-0000000000000001","versionId":"v1","handoffKey":"…"}
+busy: throws Lgtmoose.CredentialBusy: All 1 of person 583231 on claude's credential slots are in use.
+release: {"fallback":false,"reason":"reviewed","limited":false}
+resting: {"slot":0,"holder":"holder-0000000000000003","versionId":"v1","handoffKey":"…"}
+lease: {"slot":0,"holder":"holder-0000000000000004","versionId":"v1","handoffKey":"…"}
+busy: throws Lgtmoose.CredentialBusy: All 1 of person 583231 on claude's credential slots are in use.
+release: {"fallback":true,"reason":"rate_limit","limited":true}
+resting: {"none":"cooling down after rate_limit","limited":true,"stored":true}
+lease: {"slot":0,"holder":"holder-0000000000000006","versionId":"v1","handoffKey":"…"}
+busy: throws Lgtmoose.CredentialBusy: All 1 of person 583231 on claude's credential slots are in use.
+release: {"fallback":true,"reason":"auth","limited":false}
+resting: {"none":"cooling down after auth","limited":false,"stored":true}
+lease: {"slot":0,"holder":"holder-0000000000000008","versionId":"v1","handoffKey":"…"}
+busy: throws Lgtmoose.CredentialBusy: All 1 of person 583231 on claude's credential slots are in use.
+release: {"fallback":true,"reason":"plan_limit","limited":true}
+resting: {"none":"cooling down after plan_limit","limited":true,"stored":true}
+held: {"slot":0,"holder":"holder-0000000000000010","versionId":"v1","handoffKey":"…"}
+stale: {"slot":0,"holder":"holder-0000000000000011","versionId":"v1","handoffKey":"…"}
+refreshed: {"fallback":true,"reason":"plan_limit","limited":true}
+codex: {"none":"cooling down after plan_limit","limited":true,"stored":true}
+wait: {"wait":true}
+wait: {"wait":false}
+none: {"none":"none stored","limited":false,"stored":false}
+---
+create credentials/person-leases/583231/claude/0.json {"holder":"holder-0000000000000001","runId":"0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab","index":0,"executionArn":"arn:aws:states:us-east-1:1:execution:review:a","versionId":"v1","takenAt":2000000,"expiresAt":2060000,"auth":"oauth-token"}
+put credentials/handoffs/0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab/0-claude sealed
+delete credentials/handoffs/0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab/0-claude
+delete credentials/person-leases/583231/claude/0.json
+put runs/0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab/batches/0/attempts/0.json {"position":0,"credential":{"kind":"person","userId":583231,"providerId":"claude","versionId":"v1"},"outcome":"reviewed","reason":"reviewed","at":"1970-01-01T00:33:20.000Z"}
+create credentials/person-leases/583231/claude/0.json {"holder":"holder-0000000000000003","runId":"0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab","index":1,"executionArn":"arn:aws:states:us-east-1:1:execution:review:a","versionId":"v1","takenAt":2000000,"expiresAt":2060000,"auth":"oauth-token"}
+put credentials/handoffs/0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab/1-claude sealed
+replace credentials/person-leases/583231/claude/0.json {"holder":"holder-0000000000000004","runId":"0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab","index":0,"executionArn":"arn:aws:states:us-east-1:1:execution:review:a","versionId":"v1","takenAt":5600001,"expiresAt":5660001,"auth":"oauth-token"}
+delete credentials/handoffs/0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab/1-claude
+put credentials/handoffs/0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab/0-claude sealed
+create credentials/person-leases/583231/claude/cooldown.json {"until":5660001,"reason":"rate_limit","holder":"holder-0000000000000004","versionId":"v1","takenAt":5600001}
+delete credentials/handoffs/0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab/0-claude
+delete credentials/person-leases/583231/claude/0.json
+put runs/0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab/batches/0/attempts/0.json {"position":0,"credential":{"kind":"person","userId":583231,"providerId":"claude","versionId":"v1"},"outcome":"fell_back","reason":"rate_limit","at":"1970-01-01T01:33:20.001Z"}
+create credentials/person-leases/583231/claude/0.json {"holder":"holder-0000000000000006","runId":"0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab","index":0,"executionArn":"arn:aws:states:us-east-1:1:execution:review:a","versionId":"v1","takenAt":9200002,"expiresAt":9260002,"auth":"oauth-token"}
+put credentials/handoffs/0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab/0-claude sealed
+replace credentials/person-leases/583231/claude/cooldown.json {"until":9800002,"reason":"auth","holder":"holder-0000000000000006","versionId":"v1","takenAt":9200002}
+delete credentials/handoffs/0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab/0-claude
+delete credentials/person-leases/583231/claude/0.json
+put runs/0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab/batches/0/attempts/0.json {"position":0,"credential":{"kind":"person","userId":583231,"providerId":"claude","versionId":"v1"},"outcome":"fell_back","reason":"auth","at":"1970-01-01T02:33:20.002Z"}
+create credentials/person-leases/583231/claude/0.json {"holder":"holder-0000000000000008","runId":"0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab","index":0,"executionArn":"arn:aws:states:us-east-1:1:execution:review:a","versionId":"v1","takenAt":12800003,"expiresAt":12860003,"auth":"oauth-token"}
+put credentials/handoffs/0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab/0-claude sealed
+replace credentials/person-leases/583231/claude/cooldown.json {"until":16400003,"reason":"plan_limit","holder":"holder-0000000000000008","versionId":"v1","takenAt":12800003}
+delete credentials/handoffs/0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab/0-claude
+delete credentials/person-leases/583231/claude/0.json
+put runs/0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab/batches/0/attempts/0.json {"position":0,"credential":{"kind":"person","userId":583231,"providerId":"claude","versionId":"v1"},"outcome":"fell_back","reason":"plan_limit","at":"1970-01-01T03:33:20.003Z"}
+create credentials/person-leases/583231/claude/0.json {"holder":"holder-0000000000000010","runId":"0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab","index":0,"executionArn":"arn:aws:states:us-east-1:1:execution:review:a","versionId":"v1","takenAt":16400004,"expiresAt":16460004,"auth":"oauth-token"}
+put credentials/handoffs/0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab/0-claude sealed
+replace credentials/person-leases/583231/claude/0.json {"holder":"holder-0000000000000011","runId":"1f0e8c2a-4b1d-4c3e-9a7f-1234567890ab","index":0,"executionArn":"arn:aws:states:us-east-1:1:execution:review:b","versionId":"v1","takenAt":16460005,"expiresAt":16520005,"auth":"oauth-token"}
+delete credentials/handoffs/0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab/0-claude
+put credentials/handoffs/1f0e8c2a-4b1d-4c3e-9a7f-1234567890ab/0-claude sealed
+create credentials/person-leases/583231/codex/0.json {"holder":"holder-0000000000000012","runId":"0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab","index":0,"executionArn":"arn:aws:states:us-east-1:1:execution:review:a","versionId":"v1","takenAt":16460005,"expiresAt":16520005,"auth":"chatgpt-login"}
+put credentials/handoffs/0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab/0-codex sealed
+put credentials/refresh/0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab/0-codex {"tokens":{"access_token":"refreshed","refresh_token":"r","account_id":"acct-1"}}
+create credentials/person-leases/583231/codex/cooldown.json {"until":20060005,"reason":"plan_limit","holder":"holder-0000000000000012","versionId":"v1","takenAt":16460005}
+delete credentials/handoffs/0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab/0-codex
+secret lgtmoose/person/583231/codex
+delete credentials/refresh/0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab/0-codex
+delete credentials/person-leases/583231/codex/0.json
+put runs/0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab/batches/0/attempts/0.json {"position":0,"credential":{"kind":"person","userId":583231,"providerId":"codex","versionId":"v1"},"outcome":"fell_back","reason":"plan_limit","at":"1970-01-01T04:34:20.005Z"}
+put credentials/person-leases/waited/583231/codex/0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab.json {"index":0,"at":16460005}
+---
+personal credential lease taken {"credential":"person","userId":583231,"providerId":"claude","runId":"0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab","index":0,"slot":0,"auth":"oauth-token","versionId":"v1","executionArn":"arn:aws:states:us-east-1:1:execution:review:a"}
+personal credential lease given back {"credential":"person","userId":583231,"providerId":"claude","runId":"0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab","index":0,"slot":0,"held":true,"versionId":"v1","outcome":"reviewed","reason":"reviewed"}
+personal credential lease taken {"credential":"person","userId":583231,"providerId":"claude","runId":"0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab","index":1,"slot":0,"auth":"oauth-token","versionId":"v1","executionArn":"arn:aws:states:us-east-1:1:execution:review:a"}
+credential handoff deleted: its lease expired or was taken over {"credential":"person","userId":583231,"providerId":"claude","runId":"0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab","index":1}
+personal credential lease taken over {"credential":"person","userId":583231,"providerId":"claude","runId":"0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab","index":0,"slot":0,"auth":"oauth-token","versionId":"v1","executionArn":"arn:aws:states:us-east-1:1:execution:review:a","previousRunId":"0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab","previousIndex":1}
+personal credential cooling down {"credential":"person","userId":583231,"providerId":"claude","reason":"rate_limit","until":"1970-01-01T01:34:20.001Z"}
+personal credential lease given back {"credential":"person","userId":583231,"providerId":"claude","runId":"0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab","index":0,"slot":0,"held":true,"versionId":"v1","outcome":"fell_back","reason":"rate_limit"}
+personal credential not used {"credential":"person","userId":583231,"providerId":"claude","runId":"0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab","index":1,"reason":"cooling down after rate_limit"}
+personal credential lease taken {"credential":"person","userId":583231,"providerId":"claude","runId":"0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab","index":0,"slot":0,"auth":"oauth-token","versionId":"v1","executionArn":"arn:aws:states:us-east-1:1:execution:review:a"}
+problem claude: a review run on their credential was refused for auth
+personal credential cooling down {"credential":"person","userId":583231,"providerId":"claude","reason":"auth","until":"1970-01-01T02:43:20.002Z"}
+personal credential lease given back {"credential":"person","userId":583231,"providerId":"claude","runId":"0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab","index":0,"slot":0,"held":true,"versionId":"v1","outcome":"fell_back","reason":"auth"}
+personal credential not used {"credential":"person","userId":583231,"providerId":"claude","runId":"0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab","index":1,"reason":"cooling down after auth"}
+personal credential lease taken {"credential":"person","userId":583231,"providerId":"claude","runId":"0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab","index":0,"slot":0,"auth":"oauth-token","versionId":"v1","executionArn":"arn:aws:states:us-east-1:1:execution:review:a"}
+personal credential cooling down {"credential":"person","userId":583231,"providerId":"claude","reason":"plan_limit","until":"1970-01-01T04:33:20.003Z"}
+personal credential lease given back {"credential":"person","userId":583231,"providerId":"claude","runId":"0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab","index":0,"slot":0,"held":true,"versionId":"v1","outcome":"fell_back","reason":"plan_limit"}
+personal credential not used {"credential":"person","userId":583231,"providerId":"claude","runId":"0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab","index":1,"reason":"cooling down after plan_limit"}
+personal credential lease taken {"credential":"person","userId":583231,"providerId":"claude","runId":"0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab","index":0,"slot":0,"auth":"oauth-token","versionId":"v1","executionArn":"arn:aws:states:us-east-1:1:execution:review:a"}
+credential handoff deleted: its lease expired or was taken over {"credential":"person","userId":583231,"providerId":"claude","runId":"0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab","index":0}
+personal credential lease taken over {"credential":"person","userId":583231,"providerId":"claude","runId":"1f0e8c2a-4b1d-4c3e-9a7f-1234567890ab","index":0,"slot":0,"auth":"oauth-token","versionId":"v1","executionArn":"arn:aws:states:us-east-1:1:execution:review:b","previousRunId":"0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab","previousIndex":0}
+personal credential lease taken {"credential":"person","userId":583231,"providerId":"codex","runId":"0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab","index":0,"slot":0,"auth":"chatgpt-login","versionId":"v1","executionArn":"arn:aws:states:us-east-1:1:execution:review:a"}
+personal credential cooling down {"credential":"person","userId":583231,"providerId":"codex","reason":"plan_limit","until":"1970-01-01T05:34:20.005Z"}
+refreshed credential stored {"providerId":"codex","userId":583231,"runId":"0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab","index":0,"previousVersionId":"v1","versionId":"v26"}
+personal credential lease given back {"credential":"person","userId":583231,"providerId":"codex","runId":"0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab","index":0,"slot":0,"held":true,"versionId":"v1","storedVersionId":"v26","outcome":"fell_back","reason":"plan_limit"}
+personal credential not used {"credential":"person","userId":583231,"providerId":"codex","runId":"0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab","index":0,"reason":"cooling down after plan_limit"}
+personal credentials waited out for this run {"credential":"person","userId":583231,"runId":"0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab","index":0,"round":13}
+personal credential not used {"credential":"person","userId":583231,"providerId":"codex","runId":"0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab","index":3,"reason":"none stored"}

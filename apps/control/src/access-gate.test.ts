@@ -259,12 +259,39 @@ describe("awsAuthorCredentials", () => {
     });
     const lookup = awsAuthorCredentials(send);
     expect(await lookup.stored(7, ["claude", "codex", "cursor", "gone"])).toEqual(["claude"]);
-    expect(asked.sort()).toEqual([
-      "lgtmoose/person/7/claude",
-      "lgtmoose/person/7/codex",
-      "lgtmoose/person/7/cursor",
-      "lgtmoose/person/7/gone",
-    ]);
+    // One stored as the first account is never looked for as another (NIC-2618).
+    const others = (id: string) => [2, 3, 4, 5].map((n) => `lgtmoose/person/7/${id}/${n}`);
+    expect(asked.sort()).toEqual(
+      [
+        "lgtmoose/person/7/claude",
+        "lgtmoose/person/7/codex",
+        "lgtmoose/person/7/cursor",
+        "lgtmoose/person/7/gone",
+        ...["codex", "cursor", "gone"].flatMap(others),
+      ].sort(),
+    );
+  });
+
+  it("counts a person's accounts, and finds one stored past the first alone (NIC-2618)", async () => {
+    const { send } = describer({
+      "lgtmoose/person/7/claude": {},
+      "lgtmoose/person/7/claude/3": {},
+      "lgtmoose/person/7/claude/4": { Description: PERSON_REMOVED_DESCRIPTION },
+      "lgtmoose/person/7/codex": { Description: PERSON_REMOVED_DESCRIPTION },
+      "lgtmoose/person/7/codex/2": { VersionIdsToStages: { v2: ["AWSCURRENT"] } },
+      "lgtmoose/person/7/grok": {},
+      "lgtmoose/person/7/grok/5": "throttled",
+      // Another person's.
+      "lgtmoose/person/8/claude/2": {},
+    });
+    const lookup = awsAuthorCredentials(send);
+    expect(await lookup.accounts(7, "claude")).toBe(2);
+    expect(await lookup.accounts(7, "codex")).toBe(1);
+    expect(await lookup.accounts(7, "gone")).toBe(0);
+    await expect(lookup.accounts(7, "grok")).rejects.toThrow();
+    expect(await lookup.stored(7, ["claude", "codex", "gone"])).toEqual(["claude", "codex"]);
+    expect(await lookup.current(7, "codex")).toBe("none");
+    expect(await lookup.current(7, "codex", 2)).toMatchObject({ currentVersion: "v2" });
   });
 
   it("looks for the legacy provider's token at its old name too", async () => {

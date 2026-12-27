@@ -853,6 +853,7 @@ async function personalChain(
       waitWhenLimited?: boolean;
       stayWhenLimited?: boolean;
       moveOnWhenLimited?: boolean;
+      extraTries?: number;
       onePass?: boolean;
       exhausted?: boolean;
     };
@@ -875,6 +876,8 @@ async function personalChain(
     // Not stored, or stored and not usable now: the batch waits on the author for it.
     let waits = false;
     let leaseFailed = false;
+    // Of the round's extra tries, for an author with several accounts (`PersonBatch.extraTries`).
+    let tries = 0;
     for (const [position, provider] of personal.providers.entries()) {
       if (!names.has(provider.id)) continue;
       // What may follow it, for the broker to judge a fallback by (`followsAttempt`).
@@ -892,12 +895,21 @@ async function personalChain(
           ...(batch.person.moveOnWhenLimited === undefined
             ? {}
             : { moveOnWhenLimited: batch.person.moveOnWhenLimited }),
+          ...(batch.person.extraTries === undefined ? {} : { extraTries: batch.person.extraTries }),
         },
         round,
         rounds,
         fellBack,
       };
-      const result = await personAttempt(deps, broker, personal, provider, position, batch, follow);
+      const attempt = () =>
+        personAttempt(deps, broker, personal, provider, position, batch, { ...follow, tries });
+      let result = await attempt();
+      // A limit or refusal with another of their accounts ready: that one, as on AWS (`Again`).
+      while (typeof result === "object" && tries < (batch.person.extraTries ?? 0)) {
+        tries += 1;
+        result = await attempt();
+      }
+      if (typeof result === "object") result = result.again;
       if (result === "done") return "done";
       // `whenLimited: "wait"`: only the first credential the author has is used. Any other
       // outcome from it ends the round, never the next personal one.
@@ -964,7 +976,8 @@ async function personalChain(
  * `none`: the author stored nothing for it; `limited`: it hit a limit or stayed busy;
  * `unusable`: stored, but not usable now (cooling down after an auth refusal, unreadable);
  * `fell back`: it was used and moved on for another reason (no usable output, a failed task);
- * `lease failed`: the broker's lease step itself failed, so nothing was used.
+ * `lease failed`: the broker's lease step itself failed, so nothing was used;
+ * `{ again }`: `limited` or `fell back`, with another of the author's accounts ready to try.
  */
 async function personAttempt(
   deps: DockerBatchDeps,
@@ -979,7 +992,15 @@ async function personAttempt(
     person: { userId: number; stayWhenLimited?: boolean; moveOnWhenLimited?: boolean };
   },
   follow: ReleasePersonEvent["follow"],
-): Promise<"done" | "limited" | "unusable" | "fell back" | "none" | "lease failed"> {
+): Promise<
+  | "done"
+  | "limited"
+  | "unusable"
+  | "fell back"
+  | "none"
+  | "lease failed"
+  | { again: "limited" | "fell back" }
+> {
   const ref = {
     userId: batch.person.userId,
     providerId: provider.id,
@@ -1085,7 +1106,8 @@ async function personAttempt(
       // Nothing followed its fallback (`followsAttempt`): it failed there, as a fallback that
       // ends the chain does, never as a review.
       if (!fallback) return released.failed === true ? "fell back" : "done";
-      return limited ? "limited" : "fell back";
+      const outcome = limited ? "limited" : "fell back";
+      return released.again === true ? { again: outcome } : outcome;
     } catch (error) {
       deps.log("personal credential lease not given back", {
         ...ref,

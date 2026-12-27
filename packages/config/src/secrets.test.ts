@@ -7,6 +7,7 @@ import {
   isClaudeOauthToken,
   parsePersonFirstStored,
   personCooldownKey,
+  personAccountOrder,
   personProviderCooldownKey,
   personFirstStoredTag,
   personTokenFirstStored,
@@ -16,6 +17,8 @@ import {
   verifySettingRepoPath,
   verifyVariablePrefix,
 } from "./secrets.js";
+import { LEGACY_PERSONAL_PROVIDER_ID } from "./deploy.js";
+import { personChainCooldownKey } from "./personal-env.js";
 
 describe("secrets", () => {
   it("names provider secrets by provider id", () => {
@@ -51,6 +54,7 @@ describe("secrets", () => {
       "lgtmoose:auth",
       "lgtmoose:provider",
       "lgtmoose:first-stored",
+      "lgtmoose:order",
     ]);
   });
 
@@ -86,6 +90,27 @@ describe("personal provider secrets", () => {
     expect(SECRET_NAMES.personProvider(7, "codex")).toBe("lgtmoose/person/7/codex");
     expect(personProviderCooldownKey(7, "codex")).toBe("person:7:codex");
     expect(() => SECRET_NAMES.personProvider(7, "../x")).toThrow();
+  });
+
+  it("keeps the first account's names, and numbers a person's others (NIC-2618)", () => {
+    const { personProvider } = SECRET_NAMES;
+    expect(personProvider(7, "codex", 1)).toBe("lgtmoose/person/7/codex");
+    expect(personProvider(7, "codex", 5)).toBe("lgtmoose/person/7/codex/5");
+    expect(personChainCooldownKey(7, "codex", 1)).toBe("person:7:codex");
+    expect(personChainCooldownKey(7, "codex", 2)).toBe("person:7:codex:2");
+    expect(personChainCooldownKey(7, LEGACY_PERSONAL_PROVIDER_ID)).toBe("person:7");
+    expect(personChainCooldownKey(7, LEGACY_PERSONAL_PROVIDER_ID, 2)).toBe("person:7:2");
+    for (const bad of [0, 6, 1.5, Number.NaN]) {
+      expect(() => personProvider(7, "codex", bad)).toThrow();
+      expect(() => personChainCooldownKey(7, "codex", bad)).toThrow();
+    }
+  });
+
+  it("reads an account's place from its tag, and nothing else as one", () => {
+    expect(personAccountOrder("3")).toBe(3);
+    for (const bad of [undefined, "", "0", "-1", "1.5", "100", "two"]) {
+      expect(personAccountOrder(bad)).toBeUndefined();
+    }
   });
 
   it("names a verify environment's settings and secret variables under it, never as another environment (NIC-1910)", () => {
