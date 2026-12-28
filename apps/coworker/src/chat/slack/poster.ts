@@ -199,12 +199,18 @@ export function createSlackPoster(call: SlackCall, options: SlackPosterOptions =
   };
 }
 
-/** Slack's own error codes for a failure on its side, or of a request cut on the way. */
+/** Slack's own error codes for a failure that passes: on its side, or of a request cut on the way. */
 const SLACK_OUTAGES: ReadonlySet<string> = new Set([
   "fatal_error",
   "internal_error",
+  // Too many messages, from the app or in the workspace. A 429 is `ratelimited`.
+  "message_limit_exceeded",
+  "rate_limited",
+  // The workspace is being moved to an Enterprise organization.
+  "org_login_required",
   "request_timeout",
   "service_unavailable",
+  "team_added_to_org",
   "update_failed",
 ]);
 

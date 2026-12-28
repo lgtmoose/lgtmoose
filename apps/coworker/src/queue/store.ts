@@ -397,7 +397,7 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
            where lease_until <= now()
              and (state = 'interrupted' or (state = 'running' and attempts >= $1::integer))
          ) or exists (
-           select 1 from coworker_turn_jobs where notice_due <= now()
+           select 1 from coworker_turn_jobs where notice_due <= now() and run_after <= now()
          ) and not exists (
            select 1 from coworker_turn_jobs
            where kind <> 'stop' and state in ('queued', 'running', 'interrupted') and attempts > 0
@@ -436,7 +436,8 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
     /**
      * Before a wake-up is sent: counts `RETRY_LOST_AFTER` again from now for the turns it is sent
      * for (NIC-2595). Without it, a worker that can't start would get one a minute, and those left
-     * over would use up a turn's attempts once it can.
+     * over would use up a turn's attempts once it can. For a notice that is due (NIC-2599), the next
+     * wake-up goes out after as long, unless a look for turns comes first.
      */
     async waking(): Promise<void> {
       await pool.query(
@@ -446,6 +447,10 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
          where kind <> 'stop' and state in ('queued', 'running', 'interrupted') and attempts > 0
            and case state when 'queued' then run_after else lease_until end
              <= now() - $1::interval`,
+        [RETRY_LOST_AFTER],
+      );
+      await pool.query(
+        `update coworker_turn_jobs set run_after = now() + $1::interval where notice_due <= now()`,
         [RETRY_LOST_AFTER],
       );
     },
@@ -485,6 +490,8 @@ async function dueNotices(
 ): Promise<{ owed: OwedNotice[]; movedOn: RunJob[] }> {
   const owed: OwedNotice[] = [];
   const gone: RunJob[] = [];
+  // A worker looks now, so the next wake-up for these need not wait (`waking`).
+  await client.query("update coworker_turn_jobs set run_after = now() where notice_due <= now()");
   const due = await client.query<{ id: string; job: RunJob }>(
     `select id::text, job from coworker_turn_jobs
      where notice_due <= now() order by random() limit $1`,

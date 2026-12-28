@@ -265,6 +265,22 @@ describe.skipIf(adminUrl === undefined)("the turn queue on Postgres", () => {
     expect([look.started.length, look.owed.length]).toEqual([1, 1]);
   });
 
+  it("sends no second wake-up for a notice until a worker looked, or the first is lost (NIC-2599)", async () => {
+    // More than one look returns, so some stay due after it.
+    for (let n = 1; n <= 7; n += 1) {
+      await queue.enqueue(turn(`m${n}`, n, { threadId: `t${n}` }), `Ev${n}`);
+    }
+    await pool.query("update coworker_turn_jobs set state = 'failed', notice_due = now()");
+    expect(await queue.untold()).toBe(true);
+    await queue.waking();
+    expect(await queue.untold()).toBe(false);
+    await queue.schedule();
+    expect(await queue.untold()).toBe(true);
+    await queue.waking();
+    await pool.query("update coworker_turn_jobs set run_after = run_after - interval '35 minutes'");
+    expect(await queue.untold()).toBe(true);
+  });
+
   it("returns a few earlier notices at a time, each once (NIC-2599)", async () => {
     for (let n = 1; n <= 7; n += 1) {
       const asked = turn(`m${n}`, n, { threadId: `t${n}`, messageId: `m${n}` });

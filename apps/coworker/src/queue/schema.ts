@@ -40,6 +40,7 @@ export const turnJobs = pgTable(
     dropReason: text(),
     interruptReason: text(),
     attempts: integer().notNull().default(0),
+    /** When it may start. While its notice is owed (`notice_due`): when to send another wake-up for that. */
     runAfter: timestamp(tz).defaultNow().notNull(),
     leaseUntil: timestamp(tz),
     /** Whether this turn's asker is told that it waits (NIC-2355), once. */

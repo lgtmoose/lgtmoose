@@ -6,6 +6,7 @@ import { admit, refuseUnsupportedInstall } from "../chat/index.js";
 import {
   createActionResultSender,
   createApprovalCardSender,
+  createEarlierFinder,
   createFailedLook,
   createLeftoverFinder,
   createSlackCall,
@@ -574,6 +575,7 @@ export function composeWorker(
     }
   };
   const findLeftover = createLeftoverFinder(call, settings.slack.botUserId);
+  const findEarlier = createEarlierFinder(call, settings.slack.botUserId);
   /** The working messages crashed workers left for a question; none when they can't be read. */
   const leftover: Leftover = async (job) => {
     try {
@@ -665,7 +667,7 @@ export function composeWorker(
       /** On a retry with another attempt left, an outage, or a rate limit too long to wait out, puts the turn off rather than hide what is left. */
       const lookFirst = async (left: TurnJob) => {
         try {
-          return await findLeftover(left);
+          return await findEarlier(left);
         } catch (error) {
           if (passing(error) && retry && attempt < settings.queue.maxAttempts) throw error;
           console.warn("coworker: couldn't look for a crashed turn's message", errorText(error));

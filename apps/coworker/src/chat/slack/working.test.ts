@@ -2,7 +2,13 @@ import { expect, it } from "vitest";
 
 import type { TurnJob } from "../../contracts/index.js";
 import { workingMessage } from "../../reply/index.js";
-import { createFailedLook, createLeftoverFinder, failedBlockId, type SlackCall } from "./index.js";
+import {
+  createEarlierFinder,
+  createFailedLook,
+  createLeftoverFinder,
+  failedBlockId,
+  type SlackCall,
+} from "./index.js";
 
 const job = {
   version: 1,
@@ -56,5 +62,8 @@ it("finds only the coworker's own notice that this question failed (NIC-2599)", 
     const call = async () => ({ ok: true, messages });
     const look = await createFailedLook(call as unknown as SlackCall, "UBOT")(job);
     expect(look).toEqual({ left: [said ? "100.6" : "100.7"], told: said });
+    // A new try replaces both.
+    const earlier = await createEarlierFinder(call as unknown as SlackCall, "UBOT")(job);
+    expect(earlier).toEqual(["100.6", "100.7"]);
   }
 });

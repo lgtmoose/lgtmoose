@@ -74,6 +74,7 @@ export { slackChannel, type SlackChannel } from "./channels.js";
 export { createSlackUpload, sendFileByDm, type DirectFile, type SlackUpload } from "./files.js";
 export { createSlackThreadReader, type SlackThreadOptions } from "./thread.js";
 export {
+  createEarlierFinder,
   createFailedLook,
   createLeftoverFinder,
   failedBlockId,

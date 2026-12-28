@@ -44,6 +44,13 @@ export function failedBlockId(job: TurnJob): string {
   return `coworker_failed:${job.messageId}`;
 }
 
+function saysFailed({ blocks }: OwnMessage, job: TurnJob): boolean {
+  const id = failedBlockId(job);
+  return (
+    Array.isArray(blocks) && blocks.some((block: { block_id?: unknown }) => block.block_id === id)
+  );
+}
+
 /** What the thread shows of a question that failed: its unfinished messages, and whether it says so after them. */
 export interface FailedLook {
   readonly left: readonly string[];
@@ -53,17 +60,23 @@ export interface FailedLook {
 export function createFailedLook(call: SlackCall, botUserId: string) {
   return async (job: TurnJob): Promise<FailedLook> => {
     const messages = await ownMessages(call, botUserId, job);
-    const id = failedBlockId(job);
     const left = unfinished(messages, job);
-    const notice = messages.findLastIndex(
-      ({ blocks }) =>
-        Array.isArray(blocks) &&
-        blocks.some((block: { block_id?: unknown }) => block.block_id === id),
-    );
+    const notice = messages.findLastIndex((message) => saysFailed(message, job));
     // A later try went on after an earlier one's notice, so that one doesn't say how it ended.
     const told = notice >= 0 && !messages.slice(notice).some(({ ts }) => left.includes(ts));
     return { left, told };
   };
+}
+
+/**
+ * Finds what earlier tries of a question left, for a new try to replace, oldest first: their
+ * unfinished messages, and their notices that it failed (NIC-2599).
+ */
+export function createEarlierFinder(call: SlackCall, botUserId: string) {
+  return async (job: TurnJob): Promise<string[]> =>
+    (await ownMessages(call, botUserId, job))
+      .filter((message) => stopTarget(message) === job.messageId || saysFailed(message, job))
+      .map(({ ts }) => ts);
 }
 
 /**
