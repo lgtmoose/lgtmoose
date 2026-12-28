@@ -966,6 +966,30 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     30_000,
   );
 
+  it("answers on its first attempt though its first post and the look after it fail (NIC-2598)", async () => {
+    await pool.query("truncate coworker_turn_jobs, coworker_turn_job_keys");
+    const asked: TurnJob = { ...job, threadId: "730.1", messageId: "730.1" };
+    await createTurnQueue(pool, settings.queue).enqueue(asked, "Ev-first");
+    const slack = fakeSlack();
+    const failed: string[] = [];
+    const call = (async (method: string, args: Record<string, unknown>) => {
+      const look = args.oldest !== undefined && args.limit === 200;
+      if ((method === "chat.postMessage" || look) && !failed.includes(method)) {
+        failed.push(method);
+        throw new SlackApiError(method, "http_503");
+      }
+      return slack.call(method, args);
+    }) as SlackCall;
+    const worker = composeWorker(pool, settings, {
+      slackCall: call,
+      modelClient: fakeModel("Hello Ana"),
+    });
+    await wakeWorker({ ...worker, remainingMs: () => 60_000, minRemainingMs: 1000 });
+    expect(failed).toEqual(["chat.postMessage", "conversations.replies"]);
+    const jobs = await pool.query("select state, attempts from coworker_turn_jobs");
+    expect(jobs.rows).toEqual([{ state: "done", attempts: 1 }]);
+  });
+
   it("stops answering in a private channel once it's made public (NIC-1673)", async () => {
     await pool.query("delete from coworker_turn_jobs");
     await createPersonStore(pool).add({ email: "ana@example.com", name: "Ana" });

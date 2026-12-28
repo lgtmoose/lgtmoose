@@ -349,13 +349,43 @@ export async function runChatTurn(
   const where: ThreadRef = { channelId: job.channelId, threadId: job.threadId };
   /** How long the turn has waited for rate limits (`patiently`). */
   let waitedMs = 0;
+  /** How much of that was to look for what earlier tries left (`lookForLeft`). */
+  let lookedMs = 0;
+  /** Those looks failed, so the queue runs the turn again. */
+  let unlooked = false;
 
+  /**
+   * What earlier tries left (`leftover`, NIC-2598), looked for once more after `FIRST_RETRY_MS`. It waits
+   * for rate limits at most a quarter of the turn's time, which isn't taken from the thread read's.
+   */
+  const lookForLeft = async (): Promise<readonly string[]> => {
+    const before = waitedMs;
+    const until = now() - startedAt + deps.caps.maxMs / 4;
+    const look = () =>
+      patiently(
+        async () => deps.leftover?.(job),
+        () => until,
+      );
+    try {
+      const found = await look().catch(async (error: unknown) => {
+        await sleep(FIRST_RETRY_MS);
+        if (interrupt.aborted) throw error;
+        return look();
+      });
+      return found ?? [];
+    } catch (error) {
+      unlooked = true;
+      throw error;
+    } finally {
+      lookedMs += waitedMs - before;
+    }
+  };
   /** Posts the turn's first message, and deletes those that crashed tries left. */
   const first = async (
     message: SlackReply | WorkingMessage,
     look = deps.retry === true,
   ): Promise<string> => {
-    const leftovers = look ? ((await patiently(async () => deps.leftover?.(job))) ?? []) : [];
+    const leftovers = look ? await lookForLeft() : [];
     const id = await deps.poster.post(where, message);
     for (const left of leftovers) {
       await deps.poster
@@ -376,6 +406,7 @@ export async function runChatTurn(
     try {
       return await first(message);
     } catch (error) {
+      if (unlooked) throw error;
       console.warn(
         "coworker: couldn't post a working message, so trying once more",
         failureDetail(error),
@@ -390,17 +421,21 @@ export async function runChatTurn(
   };
 
   /**
-   * Runs `read`, again after each rate limit while the wait ends within half of the turn's time.
+   * Runs `read`, again after each rate limit while the wait ends within `until`, counted from the
+   * turn's start: half of the turn's time, and what `lookForLeft` waited.
    * An interrupt ends the wait, and then the rate limit is thrown.
    */
-  const patiently = async <T>(read: () => Promise<T>): Promise<T> => {
+  const patiently = async <T>(
+    read: () => Promise<T>,
+    until = () => deps.caps.maxMs / 2 + lookedMs,
+  ): Promise<T> => {
     for (;;) {
       try {
         return await read();
       } catch (error) {
         const waitMs = deps.rateLimitMs?.(error);
         if (waitMs === undefined || interrupt.aborted) throw error;
-        if (now() - startedAt + waitMs > deps.caps.maxMs / 2) throw error;
+        if (now() - startedAt + waitMs > until()) throw error;
         console.warn("coworker: a turn waits for a rate limit", {
           waitMs,
           ...failureDetail(error),

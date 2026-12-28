@@ -501,6 +501,57 @@ describe("runChatTurn", () => {
       }
     });
 
+    it("doesn't take the look's wait from the thread read, and bounds it (NIC-2598)", async () => {
+      for (const [lookWait, looks] of [
+        [30, 2],
+        [31, 2],
+      ] as const) {
+        const { clock, timing } = limited(0);
+        const { p, log } = poster();
+        const limit = (seconds: number) =>
+          new SlackApiError("conversations.replies", "ratelimited", seconds);
+        let looked = 0;
+        const leftover = async () => {
+          looked += 1;
+          if (looked === 1 || lookWait === 31) throw limit(lookWait);
+          return [];
+        };
+        let reads = 0;
+        const read = async () => {
+          reads += 1;
+          if (reads === 1) throw limit(60);
+          return [{ role: "user" as const, content: "How are sales?" }];
+        };
+        const retried = { leftover, retry: true, thread: { read }, poster: p, caps };
+        const turn = runChatTurn(job, deps({ ...timing, ...retried }), live());
+        if (lookWait === 30) {
+          expect((await turn).kind).toBe("answered");
+          expect(clock.ms).toBe(90_000);
+        } else {
+          await expect(turn).rejects.toThrow("ratelimited");
+          expect(log).toEqual([]);
+        }
+        expect(looked).toBe(looks);
+      }
+    });
+
+    it("looks once more after an outage before it posts a notice too (NIC-2598)", async () => {
+      const { clock, timing } = limited(0);
+      const { p, log } = poster();
+      const leftover = async () => {
+        if (clock.ms === 0) throw new SlackApiError("conversations.replies", "http_503");
+        return ["left"];
+      };
+      const paused = async () => true;
+      const retried = { leftover, retry: true, poster: p, paused };
+      await runChatTurn(job, deps({ ...timing, ...retried }), live());
+      expect(clock.ms).toBe(1000);
+      expect(log).toEqual([
+        { kind: "post", text: PAUSED_NOTICE, stop: false },
+        { kind: "remove", id: "left" },
+      ]);
+    });
+
     it("reads the asker again after the limit, and still posts its working message twice", async () => {
       const { timing } = limited(0);
       const { p, log } = poster();

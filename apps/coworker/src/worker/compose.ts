@@ -626,13 +626,13 @@ export function composeWorker(
     run: async (job, interrupt, attempt) => {
       const startedAt = now();
       const retry = attempt > 1;
-      /** While another attempt is left, an outage, or a rate limit too long to wait out, puts the turn off rather than hide what is left. */
+      /** On a retry with another attempt left, an outage, or a rate limit too long to wait out, puts the turn off rather than hide what is left. */
       const lookFirst = async (left: TurnJob) => {
         try {
           return await findLeftover(left);
         } catch (error) {
           const passing = isOutage(error) || rateLimitMs(error) !== undefined;
-          if (passing && attempt < settings.queue.maxAttempts) throw error;
+          if (passing && retry && attempt < settings.queue.maxAttempts) throw error;
           console.warn("coworker: couldn't look for a crashed turn's message", errorText(error));
           return [];
         }
