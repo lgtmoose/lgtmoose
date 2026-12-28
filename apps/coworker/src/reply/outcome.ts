@@ -13,6 +13,8 @@ export interface ThreadOutcomeLine {
   readonly askerUserId: string;
   readonly tool: string;
   readonly outcome: ThreadOutcome;
+  /** Set when the thread may have this line already (NIC-2631). */
+  readonly again?: boolean;
 }
 
 export interface ThreadOutcomeDeps {
@@ -47,7 +49,7 @@ export type ThreadOutcomeResult = "posted" | "no-place" | "not-admitted" | "aske
 export function createThreadOutcomePost(deps: ThreadOutcomeDeps) {
   return async (
     action: PendingAction,
-    outcome: { readonly state: ThreadOutcome },
+    outcome: { readonly state: ThreadOutcome; readonly again?: boolean },
   ): Promise<ThreadOutcomeResult> => {
     const place = action.place;
     if (place === undefined) return "no-place";
@@ -75,6 +77,7 @@ export function createThreadOutcomePost(deps: ThreadOutcomeDeps) {
       askerUserId: chat.userId,
       tool: action.tool,
       outcome: outcome.state,
+      ...(outcome.again === true ? { again: true } : {}),
     });
     return "posted";
   };

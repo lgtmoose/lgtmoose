@@ -939,7 +939,7 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     await pool.query("delete from coworker_pending_actions");
   });
 
-  it("sends a write's result again once Slack is back, then no more (NIC-2624)", async () => {
+  it("sends a write's result again once Slack is back, with one thread line, then no more (NIC-2624, NIC-2631)", async () => {
     await pool.query("delete from coworker_pending_actions");
     const { action } = await createPendingActionStore(pool).hold({
       runId: randomUUID(),
@@ -947,6 +947,7 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
         personId: randomUUID(),
         chat: { platform: "slack", workspaceId: "T1", userId: ASKER },
       },
+      place: { channelId: "D1", threadId: "770.1" },
       tool: "linear__save_issue",
       args: {},
       summary: summarizeCall("linear__save_issue", {}),
@@ -978,9 +979,16 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     expect(await wake()).toEqual([]);
     expect(await wake()).toEqual([]);
     down = false;
-    expect(await wake()).toHaveLength(1);
+    // It stops while the DM goes out, and the line still has its time (NIC-2269).
+    const left = [200_000, 200_000];
+    await worker.approvedActions(
+      () => left.shift() ?? 0,
+      undefined,
+      () => 60_000,
+    );
     const sent = await wake();
-    expect(sent).toHaveLength(1);
+    expect(sent.map(({ args }) => args.thread_ts)).toEqual([undefined, "770.1"]);
+    expect(sent[1]?.args.text).toContain("may repeat an earlier one");
     expect(sent[0]?.args.text).toContain("may not have reached you");
     await pool.query("delete from coworker_pending_actions");
   });
