@@ -6,6 +6,7 @@ import { admit, refuseUnsupportedInstall } from "../chat/index.js";
 import {
   createActionResultSender,
   createApprovalCardSender,
+  createFailedLook,
   createLeftoverFinder,
   createSlackCall,
   createSlackNames,
@@ -13,6 +14,8 @@ import {
   createSlackThreadReader,
   createSlackUsers,
   createThreadOutcomePoster,
+  failedBlockId,
+  type FailedLook,
   isOutage,
   slackAsker,
   slackHome,
@@ -100,6 +103,7 @@ import {
   type RunJob,
   type TurnQueue,
 } from "../queue/index.js";
+import type { SlackReply } from "../links/index.js";
 import {
   CHECK_DM_NOTICE,
   CRASHED_NOTICE,
@@ -593,12 +597,13 @@ export function composeWorker(
   const passing = (error: unknown) => isOutage(error) || rateLimitMs(error) !== undefined;
   /** Its own, so that waiting out Slack's rate limit for these takes nothing from an answer's wait. */
   const notices = createSlackPoster(call);
+  const lookFailed = createFailedLook(call, settings.slack.botUserId);
   const failedNotice =
     settings.writes.allow.length > 0 ? `${CRASHED_NOTICE}\n\n${CHECK_DM_NOTICE}` : CRASHED_NOTICE;
   /** Tells the asker of a failed turn. When Slack can't take that now, a later look tries again (NIC-2599). */
   const tellFailed = async ({ id, job }: OwedNotice): Promise<void> => {
     try {
-      await tellCrashed(notices, job, failedNotice, findLeftover, passing);
+      await tellCrashed(notices, job, failedNotice, lookFailed, passing);
       await queue.noticed(id);
     } catch (error) {
       console.error(
@@ -723,27 +728,28 @@ type Leftover = (job: TurnJob) => Promise<readonly string[]>;
 
 /**
  * Writes a notice over the first of these messages that takes it, and deletes the others, whose stop
- * button does nothing now. Resolves with whether the notice was written. Never throws.
+ * button does nothing now. All of them when the thread has the notice already (`written`). Resolves
+ * with whether the notice was written. Never throws.
  */
 async function endWith(
   poster: ChatPoster,
   job: RunJob,
   messages: readonly string[],
-  notice: string,
+  notice: SlackReply,
+  written = false,
 ): Promise<boolean> {
-  let written = false;
   for (const message of messages) {
     try {
       if (written) {
         await poster.remove(job.channelId, message);
       } else {
-        await poster.update(job.channelId, message, noticeReply(notice));
+        await poster.update(job.channelId, message, notice);
         written = true;
       }
     } catch (error) {
       console.warn("coworker: couldn't end a crashed worker's message", errorText(error));
       const other = written
-        ? poster.update(job.channelId, message, noticeReply(notice))
+        ? poster.update(job.channelId, message, notice)
         : poster.remove(job.channelId, message);
       await other.catch(() => undefined);
     }
@@ -753,29 +759,34 @@ async function endWith(
 
 /** Ends the working message of a turn its asker stopped or replaced after its worker crashed (NIC-2321). */
 async function tellStopped(poster: ChatPoster, job: RunJob, leftover: Leftover): Promise<void> {
-  await endWith(poster, job, await leftover(job), STOPPED_NOTICE);
+  await endWith(poster, job, await leftover(job), noticeReply(STOPPED_NOTICE));
 }
 
 /**
  * Says in the thread that the turn stopped, when its worker crashed on its last attempt (NIC-2186):
- * in place of the working message it left, or as a new message. Throws a failure that may pass, and
+ * in place of the working message it left, or as a new message, unless it says so already. Throws a failure that may pass, and
  * logs any other.
  */
 async function tellCrashed(
   poster: ChatPoster,
   job: RunJob,
-  notice: string,
-  look: Leftover,
+  text: string,
+  look: (job: TurnJob) => Promise<FailedLook>,
   passing: (error: unknown) => boolean,
 ): Promise<void> {
-  const left = await look(job).catch((error: unknown) => {
+  const { left, told } = await look(job).catch((error: unknown) => {
     if (passing(error)) throw error;
     console.warn("coworker: couldn't look for a crashed turn's message", errorText(error));
-    return [];
+    return { left: [], told: false };
   });
-  if (await endWith(poster, job, left, notice)) return;
+  const notice = noticeReply(text);
+  const marked = {
+    ...notice,
+    blocks: [{ ...notice.blocks[0], block_id: failedBlockId(job) }] as const,
+  };
+  if (await endWith(poster, job, left, marked, told)) return;
   try {
-    await poster.post({ channelId: job.channelId, threadId: job.threadId }, noticeReply(notice));
+    await poster.post({ channelId: job.channelId, threadId: job.threadId }, marked);
   } catch (error) {
     if (passing(error)) throw error;
     console.error(

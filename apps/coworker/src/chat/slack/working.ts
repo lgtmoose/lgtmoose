@@ -2,6 +2,67 @@ import type { TurnJob } from "../../contracts/index.js";
 import { stopTarget } from "./thread.js";
 import type { SlackCall } from "./web.js";
 
+interface OwnMessage {
+  readonly ts: string;
+  readonly blocks: unknown;
+}
+
+/** The coworker's own messages among the first 200 in the thread from the question on. */
+async function ownMessages(
+  call: SlackCall,
+  botUserId: string,
+  job: TurnJob,
+): Promise<OwnMessage[]> {
+  const page = await call<{ messages?: unknown }>("conversations.replies", {
+    channel: job.channelId,
+    ts: job.threadId,
+    oldest: job.messageId,
+    limit: 200,
+  });
+  const messages = (Array.isArray(page.messages) ? page.messages : []) as ReadonlyArray<{
+    ts?: unknown;
+    user?: unknown;
+    blocks?: unknown;
+  }>;
+  return messages.flatMap(({ ts, user, blocks }) =>
+    user === botUserId && typeof ts === "string" ? [{ ts, blocks }] : [],
+  );
+}
+
+/** Those that still have the question's stop button. */
+function unfinished(messages: readonly OwnMessage[], job: TurnJob): string[] {
+  return messages
+    .filter((message) => stopTarget(message) === job.messageId)
+    .map((message) => message.ts);
+}
+
+/**
+ * The block id of the notice that a question failed, so a look for it finds one that Slack posted
+ * though the request failed (NIC-2599).
+ */
+export function failedBlockId(job: TurnJob): string {
+  return `coworker_failed:${job.messageId}`;
+}
+
+/** What the thread shows of a question that failed: its unfinished messages, and whether it says so. */
+export interface FailedLook {
+  readonly left: readonly string[];
+  readonly told: boolean;
+}
+
+export function createFailedLook(call: SlackCall, botUserId: string) {
+  return async (job: TurnJob): Promise<FailedLook> => {
+    const messages = await ownMessages(call, botUserId, job);
+    const id = failedBlockId(job);
+    const told = messages.some(
+      ({ blocks }) =>
+        Array.isArray(blocks) &&
+        blocks.some((block: { block_id?: unknown }) => block.block_id === id),
+    );
+    return { left: unfinished(messages, job), told };
+  };
+}
+
 /**
  * Finds the coworker's messages for a question that still have its stop button, by their Slack `ts`,
  * oldest first (NIC-2321): what the workers that crashed while they answered left in the thread. A
@@ -9,21 +70,6 @@ import type { SlackCall } from "./web.js";
  * question on.
  */
 export function createLeftoverFinder(call: SlackCall, botUserId: string) {
-  return async (job: TurnJob): Promise<string[]> => {
-    const page = await call<{ messages?: unknown }>("conversations.replies", {
-      channel: job.channelId,
-      ts: job.threadId,
-      oldest: job.messageId,
-      limit: 200,
-    });
-    const messages = (Array.isArray(page.messages) ? page.messages : []) as ReadonlyArray<{
-      ts?: unknown;
-      user?: unknown;
-      blocks?: unknown;
-    }>;
-    return messages
-      .filter((message) => message.user === botUserId && stopTarget(message) === job.messageId)
-      .map(({ ts }) => ts)
-      .filter((ts) => typeof ts === "string");
-  };
+  return async (job: TurnJob): Promise<string[]> =>
+    unfinished(await ownMessages(call, botUserId, job), job);
 }

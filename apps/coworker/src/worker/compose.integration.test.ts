@@ -431,6 +431,7 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     ["the look for its old message", "conversations.replies", "http_503", 1],
     ["the notice", "chat.postMessage", "http_503", 1],
     ["the notice, with a rate limit,", "chat.postMessage", "ratelimited", 1],
+    ["to answer, though it posted the notice,", "chat.postMessage", "timeout", 1],
     ["the notice for good", "chat.postMessage", "is_archived", 0],
   ])(
     "tells the asker of a failed question once Slack is back, when it failed %s (NIC-2599)",
@@ -443,7 +444,14 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
       const slack = fakeSlack();
       let down = true;
       const call = (async (method: string, args: Record<string, unknown>) => {
-        if (down && method === failing) throw new SlackApiError(method, code, 1);
+        if (down && method === failing) {
+          if (code === "timeout") await slack.call(method, args);
+          throw new SlackApiError(method, code, 1);
+        }
+        if (method === "conversations.replies") {
+          const messages = posted().map((post) => ({ ...post.args, user: BOT, ts: "999.9" }));
+          return { ok: true, messages };
+        }
         return slack.call(method, args);
       }) as SlackCall;
       const metrics: Record<string, MetricValue>[] = [];
@@ -466,7 +474,7 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
         );
       };
       await wake();
-      expect(posted()).toEqual([]);
+      expect(posted()).toHaveLength(code === "timeout" ? 1 : 0);
       expect(await queue.untold()).toBe(notices === 1);
       down = false;
       await wake();
