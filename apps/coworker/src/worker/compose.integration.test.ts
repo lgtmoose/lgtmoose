@@ -759,7 +759,10 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     await pool.query("delete from coworker_routines where id = $1", [added.id]);
   });
 
-  it("tells a question in a DM what became of a change held earlier there (NIC-2588)", async () => {
+  it.each([
+    ["there (NIC-2588)", { channelId: "D1", threadId: job.threadId }],
+    ["in the channel it was asked in (NIC-2633)", { channelId: "C1", threadId: "1.1" }],
+  ])("tells a question in a DM what became of a change held earlier %s", async (_, place) => {
     const asked = Date.parse(job.receivedAt);
     const hold = (runId: string) =>
       createPendingActionStore(pool).hold({
@@ -768,7 +771,7 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
           personId: "p-ana",
           chat: { platform: "slack", workspaceId: "T1", userId: ASKER },
         },
-        place: { channelId: "D1", threadId: job.threadId },
+        place,
         tool: "linear__save_issue",
         args: { title: "Fix login" },
         summary: summarizeCall("linear__save_issue", { title: "Fix login" }),
@@ -777,7 +780,10 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
         expiresAt: new Date(asked + 3_600_000),
       });
     await hold(randomUUID());
-    await pool.query("update coworker_pending_actions set state = 'denied'");
+    // Just before the thread's first message, whose id is its time.
+    await pool.query(
+      "update coworker_pending_actions set state = 'denied', created_at = to_timestamp(99)",
+    );
     // As a try of this turn that a crash ended would have.
     await hold(turnIdFor("slack", "T1", "D1", job.messageId));
     const model = fakeModel("No, it was denied.");

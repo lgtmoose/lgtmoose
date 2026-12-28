@@ -5,7 +5,7 @@ type TurnJob = Parameters<ThreadReader["read"]>[0];
 
 /**
  * A thread reader whose last message, in the asker's DM with the coworker, ends with what became of
- * the changes it held earlier in the thread (NIC-2588). Without it, the model has only its own old
+ * the changes it held for them earlier in the thread, or elsewhere shortly before it (NIC-2588). Without it, the model has only its own old
  * answer that a change waits for approval: how it ended goes in a message outside the thread.
  *
  * Only in a DM, where the asker alone reads the answer. Elsewhere an approved change gets a line in
@@ -32,7 +32,7 @@ export function withHeldChanges(
       });
       if (held === undefined || held.lines.length === 0) return messages;
       const lines = held.lines.map((line, index) => `${String(index + 1)}. ${line}`).join("\n");
-      const content = `${last.content}\n\n[The changes you held earlier in this thread, as they stand now. ${held.more ? `Only the latest ${String(held.lines.length)}: older ones are left out. ` : ""}Oldest first, but those held in the same second can be in any order:\n${lines}]`;
+      const content = `${last.content}\n\n[The changes you held for this person earlier in this thread, or in another in the hour before this one started, as they stand now. ${held.more ? `Only the latest ${String(held.lines.length)}: older ones are left out. ` : ""}Oldest first, but those held in the same second can be in any order:\n${lines}]`;
       return [...messages.slice(0, -1), { ...last, content }];
     },
   };

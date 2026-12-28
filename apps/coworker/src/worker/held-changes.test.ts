@@ -33,7 +33,7 @@ describe("withHeldChanges (NIC-2588)", () => {
       {
         role: "user",
         content:
-          "<@U1>: Was it made?\n\n[The changes you held earlier in this thread, as they stand now. Oldest first, but those held in the same second can be in any order:\n1. one\n2. two]",
+          "<@U1>: Was it made?\n\n[The changes you held for this person earlier in this thread, or in another in the hour before this one started, as they stand now. Oldest first, but those held in the same second can be in any order:\n1. one\n2. two]",
       },
     ]);
   });
