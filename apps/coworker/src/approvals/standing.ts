@@ -7,13 +7,13 @@ import { UNSENT_FAILURES, type ActionFailure } from "./runs.js";
 export const MAX_STANDINGS = 10;
 
 /**
- * How long before a DM thread starts the changes held elsewhere are listed in it, in milliseconds:
- * longer than a turn takes to hold a change and then send its answer.
+ * How long before a DM thread starts a change held elsewhere is still taken for one its first message
+ * may be about, in milliseconds: longer than a turn takes to hold a change and send its answer.
  */
 const ELSEWHERE_MS = 60 * 60_000;
 
-/** Slack may stamp a card's message just before the change it is about was stored here. */
-const CLOCK_SLACK_MS = 60_000;
+/** How far this clock may be ahead of Slack's, as a card is sent right after its change is held. */
+const CLOCK_SLACK_MS = 5_000;
 
 interface StandingRow {
   readonly here: boolean | null;
@@ -36,10 +36,12 @@ export interface ChangeStandings {
 
 /**
  * What became of the writes `account` asked for in the thread `place` (NIC-2588), for the model:
- * the tool, when it was held and how it stands at `now`. Also of those they asked for elsewhere in
- * the hour before the thread started (NIC-2633): an answer to a question in a channel can go by DM,
- * and it starts a thread there. So `place` must be one that `account` alone reads. Never a write's arguments, or any text
+ * the tool, when it was held and how it stands at `now`. Never a write's arguments, or any text
  * from a source. Those that the run `exceptRun` held, the turn's own, are left out.
+ *
+ * When the coworker started the thread, as it does when it answers a channel question by DM, also
+ * those of the last run that held one for them in the hour before (NIC-2633). So `place` must be
+ * one that `account` alone reads.
  */
 export async function changeStandings(
   pool: pg.Pool,
@@ -56,7 +58,17 @@ export async function changeStandings(
      from coworker_pending_actions held
      left join coworker_pending_actions undo on undo.undo_of = held.id
      where held.platform = $1 and held.workspace_id = $2 and held.user_id = $3
-       and ((held.channel_id = $4 and held.thread_id = $5) or held.created_at between $7 and $8)
+       and ((held.channel_id = $4 and held.thread_id = $5) or (
+         held.run_id = (
+           select run_id from coworker_pending_actions
+           where platform = $1 and workspace_id = $2 and user_id = $3 and undo_of is null
+             and created_at between $7 and $8
+           order by created_at desc limit 1
+         ) and not exists (
+           select 1 from coworker_turn_jobs
+           where message_id = $5 and job->>'channelId' = $4 and job->>'workspaceId' = $2
+         )
+       ))
        and held.undo_of is null
        and held.run_id <> $6
      order by held.created_at desc, held.id

@@ -70,9 +70,7 @@ describe("readWorkerSettings", () => {
       "a link in angle brackets in it, `<url>` or `<url|label>`, is taken out",
     );
     // NIC-2588: the note from `withHeldChanges`.
-    expect(SYSTEM_PROMPT).toContain(
-      "a note of the changes you held for the asker earlier in the thread, or in another",
-    );
+    expect(SYSTEM_PROMPT).toContain("a note of the changes you held earlier in the thread");
     // NIC-2423: a follow-up in a thread whose answer went by DM.
     expect(SYSTEM_PROMPT).toContain(
       "only the person who asked for it has it, and you can't see that answer here",
