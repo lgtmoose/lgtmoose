@@ -22,6 +22,7 @@ import { turnIdFor } from "../gateway/index.js";
 import { resolvePrincipal, type IdentitySource } from "../identity/index.js";
 import {
   HELD_NOTICE,
+  STOPPED_NOTICE,
   MAX_REPLY_CHARS,
   runTurn,
   statusNotice,
@@ -681,7 +682,12 @@ async function answer(
   const fail = async (stage: Stage, error: unknown, held = false): Promise<TurnResult> => {
     logFailure(stage, error);
     try {
-      const text = calledWrite ? `${FAILED_NOTICE}\n\n${CHECK_DM_OR_ASK_NOTICE}` : FAILED_NOTICE;
+      // An asker who stopped the turn, or asked again, isn't told to ask again.
+      const [notice, checkDm] =
+        interrupt.aborted && !gaveUp(interrupt)
+          ? [STOPPED_NOTICE, CHECK_DM_NOTICE]
+          : [FAILED_NOTICE, CHECK_DM_OR_ASK_NOTICE];
+      const text = calledWrite ? `${notice}\n\n${checkDm}` : notice;
       await replaceWorking(failedReply(job, text));
     } catch (refused) {
       // Not after a timeout: the notice may have landed, and the turn's time may be used up. Nor

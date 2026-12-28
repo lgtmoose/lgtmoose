@@ -1994,8 +1994,16 @@ describe("runChatTurn", () => {
       sent.push(message);
       throw new SlackApiError("chat.update", "http_503");
     };
-    const lost: ToolGateway["call"] = async () => Promise.reject(new Error("the answer was lost"));
-    for (const readOnly of [false, true]) {
+    for (const [readOnly, stopped] of [
+      [false, false],
+      [false, true],
+      [true, false],
+    ] as const) {
+      const stop = new AbortController();
+      const lost: ToolGateway["call"] = async () => {
+        if (stopped) stop.abort();
+        throw new Error("the answer was lost");
+      };
       const source = gateway(anaOnly);
       const tools = async (token: RunToken) =>
         (await source.listTools(token)).map((tool) => ({ ...tool, readOnly }));
@@ -2006,15 +2014,17 @@ describe("runChatTurn", () => {
           gateway: { listTools: tools, call: lost },
           model: model([callTool("partake__sales"), say("I couldn't do that.")]),
         }),
-        live(),
+        stop.signal,
       );
       const acted = readOnly ? undefined : true;
       expect(result).toEqual({ kind: "failed", stage: "deliver", untold: true, acted });
       // Slack may have posted that notice, so the queue's look for one has to find it (NIC-2599).
       expect(sent.at(-1)).toMatchObject({ blocks: [{ block_id: failedBlockId(job) }] });
-      expect(JSON.stringify(sent.at(-1)).includes("If our DM shows neither, ask again")).toBe(
-        !readOnly,
-      );
+      const text = JSON.stringify(sent.at(-1));
+      expect(text.includes("Check our DM first")).toBe(!readOnly);
+      expect(text.includes("If our DM shows neither, ask again")).toBe(!readOnly && !stopped);
+      // Nor is an asker who stopped it told to try again (NIC-2622).
+      expect(text.includes("Try again in a moment")).toBe(!stopped);
     }
     vi.restoreAllMocks();
   });
