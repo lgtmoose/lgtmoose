@@ -237,6 +237,18 @@ describe("handleSlackEvents", () => {
     expect(enqueued.map((e) => e.eventId)).toEqual(["Ev1"]);
   });
 
+  it("says which try is Slack's last (NIC-2625)", async () => {
+    const { deps: d } = deps();
+    const tries: boolean[] = [];
+    const enqueue = async (_job: TurnJob, _eventId: string, last: boolean) => {
+      tries.push(last);
+    };
+    for (const retry of [undefined, "1", "2", "3"]) {
+      await handleSlackEvents({ ...signed(callback(mention)), retry }, { ...d, enqueue });
+    }
+    expect(tries).toEqual([false, false, false, true]);
+  });
+
   it("answers Slack's URL check", async () => {
     const { deps: d } = deps();
     const response = await handleSlackEvents(

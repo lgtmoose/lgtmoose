@@ -10,9 +10,10 @@ export interface SlackHandlerDeps {
   readonly now: () => Date;
   /**
    * Puts a job on the turn queue (NIC-1419), which drops a second job with the same `eventId`.
-   * It must return within Slack's three seconds.
+   * It must return within Slack's three seconds. With `lastTry`, Slack sends the event no more, so
+   * a question that can't be queued now is lost: `enqueue` tells its asker then (NIC-2625).
    */
-  readonly enqueue: (job: TurnJob, eventId: string) => Promise<void>;
+  readonly enqueue: (job: TurnJob, eventId: string, lastTry: boolean) => Promise<void>;
   /**
    * Ends what a deactivated Slack account set up: deletes its sign-ins to custom sources
    * (NIC-1504, NIC-1871), each revoked at its source where it can be (NIC-1919), pauses the
@@ -48,6 +49,9 @@ export interface HomeOpener {
   readonly userId: string;
 }
 
+/** Slack sends an event that failed up to three times more: at once, a minute later and five minutes later. */
+const LAST_RETRY = "3";
+
 export interface SlackResponse {
   readonly status: number;
   readonly body: string;
@@ -76,7 +80,7 @@ export async function handleSlackEvents(
     case "challenge":
       return { status: 200, body: action.challenge };
     case "turn":
-      await deps.enqueue(action.job, action.eventId);
+      await deps.enqueue(action.job, action.eventId, request.retry === LAST_RETRY);
       return { status: 200, body: "" };
     case "deactivated":
       await deps.deactivated(action.userId);
@@ -117,7 +121,7 @@ export async function handleSlackInteractions(
   }
   const action = readSlackInteraction(request.rawBody, now);
   if (action.kind === "stop") {
-    await deps.enqueue(action.job, action.eventId);
+    await deps.enqueue(action.job, action.eventId, false);
   } else if (action.kind === "decide") {
     await deps.decideClick?.(action.click, action.responseUrl);
   } else if (action.kind === "undo") {

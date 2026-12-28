@@ -76,6 +76,7 @@ export { createSlackThreadReader, type SlackThreadOptions } from "./thread.js";
 export {
   createEarlierFinder,
   createFailedLook,
+  tellAlone,
   createLeftoverFinder,
   failedBlockId,
   type FailedLook,

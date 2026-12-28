@@ -20,6 +20,7 @@ import {
   CONNECT_NOT_SET_UP_TEXT,
   createChatHandler,
   MANIFEST_ROUTE,
+  NOT_TAKEN_TEXT,
   SIGNING_SECRET_MAX_AGE_MS,
   SIGNING_SECRET_READ_WAIT_MS,
   type ChatEndpointDeps,
@@ -640,6 +641,29 @@ describe("createChatHandler", () => {
       "coworker: couldn't handle a chat request",
       "no database in this test",
     );
+    error.mockRestore();
+  });
+
+  it("tells the asker, alone, when the queue is down at Slack's last try too (NIC-2625)", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { all } = deps({}, { down: true });
+    const sent: { url: string; body: Record<string, unknown> }[] = [];
+    all.fetch = (async (url: string, init: RequestInit) => {
+      sent.push({ url: String(url), body: Object.fromEntries(init.body as URLSearchParams) });
+      return Response.json({ ok: true });
+    }) as typeof fetch;
+    const handle = createChatHandler(all);
+    for (const retry of ["2", "3"]) {
+      const event = request(mention);
+      const headers = { ...event.headers, "x-slack-retry-num": retry };
+      expect(await handle({ ...event, headers })).toMatchObject({ statusCode: 500 });
+    }
+    expect(sent).toEqual([
+      {
+        url: "https://slack.com/api/chat.postEphemeral",
+        body: { channel: "C1", user: "U1", text: NOT_TAKEN_TEXT },
+      },
+    ]);
     error.mockRestore();
   });
 

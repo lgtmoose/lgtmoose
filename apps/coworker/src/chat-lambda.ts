@@ -40,6 +40,7 @@ import {
   publishHome,
   type HomeSources,
   type SignedRequest,
+  tellAlone,
   type SlackCommandDeps,
   type SlackHandlerDeps,
   type SlackResponse,
@@ -123,6 +124,10 @@ const HANDLERS: Record<
   [CHAT_ROUTES.slackInteractions]: handleSlackInteractions,
   [CHAT_ROUTES.slackCommands]: handleSlackCommands,
 };
+
+/** What an asker is told, alone, when their question couldn't be queued at any of Slack's tries (NIC-2625). */
+export const NOT_TAKEN_TEXT =
+  "I couldn't take your question just now, so I may not answer it. If there's no answer in a few minutes, ask again.";
 
 /** The part of the chat secret the endpoint reads: the Slack app's signing secret. */
 const EndpointSecretSchema = z.object({
@@ -235,6 +240,7 @@ interface ChatRuntime {
  * logged and posted to `coworker.alertChannel` with the chat secret's bot token, waiting at most
  * `SWITCH_ANNOUNCE_TIMEOUT_MS` (NIC-1666). An event or a click puts the job on the
  * turn queue in Postgres and sends a message to the SQS turn queue to wake a worker.
+ * When the job can't be queued at Slack's last try either, its asker is told, alone (NIC-2625).
  * It wakes the worker for a duplicate too: a retry whose first try queued the job but failed to
  * wake anyone then still wakes one. An extra wake-up only finds nothing to start. Slack doesn't
  * retry a click, so a stop whose wake-up failed waits for the next wake-up; the person sees the
@@ -304,6 +310,7 @@ export function createChatHandler(deps: ChatEndpointDeps) {
     const request: SignedRequest = {
       timestamp: event.headers["x-slack-request-timestamp"],
       signature: event.headers["x-slack-signature"],
+      retry: event.headers["x-slack-retry-num"],
       rawBody: rawBody(event),
     };
     try {
@@ -772,8 +779,21 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
         }
       }
     },
-    enqueue: async (job: TurnJob, eventId: string) => {
-      await queue.enqueue(job, eventId);
+    enqueue: async (job: TurnJob, eventId: string, lastTry: boolean) => {
+      try {
+        await queue.enqueue(job, eventId);
+      } catch (error) {
+        // Not a job whose wake-up alone fails: the next minute's pass sends another.
+        if (lastTry && adminCall !== undefined) {
+          await tellAlone(adminCall, job, NOT_TAKEN_TEXT).catch((failed: unknown) => {
+            console.warn(
+              "coworker: couldn't tell an asker that their question wasn't taken",
+              failed instanceof Error ? failed.message : typeof failed,
+            );
+          });
+        }
+        throw error;
+      }
       await deps.sendWake(queueUrl);
     },
     // Whether or not custom sources are set up now: a source removed from the config can still
