@@ -19,11 +19,13 @@ export interface SpendAlertOptions {
 /** How late the second post may start: the turn isn't finished in the queue until it is done. */
 const MAX_ALERT_WAIT_MS = 5000;
 
-/** The failures that pass, and after which Slack surely didn't post the message. */
+/**
+ * The failures that pass soon, and after which Slack surely didn't post the message. Not
+ * `message_limit_exceeded`, which can last: each question until then would write the metric again.
+ */
 const NOT_TAKEN: ReadonlySet<string> = new Set([
   "ratelimited",
   "rate_limited",
-  "message_limit_exceeded",
   "service_unavailable",
   "http_503",
 ]);

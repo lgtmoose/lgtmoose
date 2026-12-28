@@ -189,6 +189,11 @@ describe.skipIf(adminUrl === undefined)("the spend budget on Postgres", () => {
     // Another cap's alerts are its own.
     await createSpendBudget(pool, { capUsd: 20 }).offerAgain([75, 90]);
     expect(await settle(0)).toEqual([]);
+    // 90% was returned meanwhile, and its message covers 75%.
+    await budget.offerAgain([75]);
+    expect(await settle(0)).toEqual([]);
+    await budget.offerAgain([75, 90]);
+    expect(await settle(0)).toEqual([75, 90]);
     await budget.offerAgain([90]);
     expect(await settle(0)).toEqual([90]);
     expect(await settle(0)).toEqual([]);
