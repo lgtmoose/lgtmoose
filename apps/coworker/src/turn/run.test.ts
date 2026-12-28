@@ -7,6 +7,7 @@ import {
   rateLimitMs,
   SlackApiError,
   type SlackCall,
+  failedBlockId,
 } from "../chat/slack/index.js";
 import type { ChatAccount, Label, RunToken, ToolGateway, TurnJob } from "../contracts/index.js";
 import type { IdentitySource } from "../identity/index.js";
@@ -1985,10 +1986,13 @@ describe("runChatTurn", () => {
     expect(unpostedNotice("C1", true)).not.toContain("Ask me again");
   });
 
-  it("doesn't ask for another run once it called a write, even one that may be held unseen (NIC-2598)", async () => {
+  it("says that it called a write, even one that may be held unseen, so it isn't run again (NIC-2598)", async () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
-    const down: ChatPoster["update"] = async (_channel, _id, _message, kind) => {
-      if (kind !== "draft") throw new SlackApiError("chat.update", "http_503");
+    const sent: unknown[] = [];
+    const down: ChatPoster["update"] = async (_channel, _id, message, kind) => {
+      if (kind === "draft") return;
+      sent.push(message);
+      throw new SlackApiError("chat.update", "http_503");
     };
     const lost: ToolGateway["call"] = async () => Promise.reject(new Error("the answer was lost"));
     for (const readOnly of [false, true]) {
@@ -2004,8 +2008,11 @@ describe("runChatTurn", () => {
         }),
         live(),
       );
-      const untold = readOnly ? true : undefined;
-      expect(result).toEqual({ kind: "failed", stage: "deliver", untold });
+      const acted = readOnly ? undefined : true;
+      expect(result).toEqual({ kind: "failed", stage: "deliver", untold: true, acted });
+      // Slack may have posted that notice, so the queue's look for one has to find it (NIC-2599).
+      expect(sent.at(-1)).toMatchObject({ blocks: [{ block_id: failedBlockId(job) }] });
+      expect(JSON.stringify(sent.at(-1)).includes("Check our DM first")).toBe(!readOnly);
     }
     vi.restoreAllMocks();
   });

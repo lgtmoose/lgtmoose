@@ -2,6 +2,7 @@ export {
   AUDIENCE_MS,
   runChatTurn,
   type ChatPoster,
+  CHECK_DM_NOTICE,
   CRASHED_NOTICE,
   GAVE_UP_NOTICE,
   LeaseGivenUp,

@@ -224,14 +224,15 @@ export function createRoutineHandler(deps: RoutineDeps) {
  *   database was down (NIC-2595). Any other turn with attempts left is retried by its own wake-up,
  *   so retries stay as far apart as SQS sends it again.
  *
- * The next wake-up for such a retry goes out only after as long a wait again (`waking`).
+ * The next wake-up for such a retry goes out only after as long a wait again (`waking`). So does the
+ * next one for a notice, unless a worker looked at the queue meanwhile.
  *
  * A failure is logged and the next minute's pass tries again, so it never keeps the routines from
  * running.
  */
 async function wakeForLeftWork(
   pool: pg.Pool,
-  queue: Pick<ReturnType<typeof createTurnQueue>, "untold" | "unwoken" | "waking">,
+  queue: Pick<ReturnType<typeof createTurnQueue>, "untold" | "unwoken" | "waking" | "notWoken">,
   deps: RoutineDeps,
 ): Promise<void> {
   try {
@@ -241,8 +242,13 @@ async function wakeForLeftWork(
       queue.unwoken(),
     ]);
     // First, so the turns are due when the worker looks, and none is sent that can't be counted.
-    if (unwoken) await queue.waking();
-    if (stalled || untold || unwoken) await deps.wake();
+    if (untold || unwoken) await queue.waking();
+    if (stalled || untold || unwoken) {
+      await deps.wake().catch(async (error: unknown) => {
+        if (untold) await queue.notWoken();
+        throw error;
+      });
+    }
   } catch (error) {
     console.error("coworker: couldn't check for work a crashed worker left", errorText(error));
   }
