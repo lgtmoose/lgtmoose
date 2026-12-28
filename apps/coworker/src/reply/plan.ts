@@ -183,11 +183,11 @@ export function noticeReply(text: string): SlackReply {
   };
 }
 
-/** A notice that the question failed, which a look in the thread finds (`createFailedLook`, NIC-2599). */
-export function failedReply(job: TurnJob, text: string): SlackReply {
+/** A notice that the question failed, or that its answer may miss a part (`restLost`), which a look in the thread finds (`createFailedLook`, NIC-2599). */
+export function failedReply(job: TurnJob, text: string, restLost = false): SlackReply {
   const notice = noticeReply(text);
   const [section] = notice.blocks;
-  const marked = { ...section, block_id: failedBlockId(job) };
+  const marked = { ...section, block_id: failedBlockId(job, restLost) };
   return { ...notice, blocks: [marked] };
 }
 

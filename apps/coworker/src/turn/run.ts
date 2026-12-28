@@ -289,7 +289,7 @@ export const unpostedNotice = (channelId: string, held = false): string => {
 export const REST_LOST_NOTICE = "_Part of this answer may be missing: I couldn't post all of it._";
 /** Posted once Slack is back, when `REST_LOST_NOTICE` couldn't be: maybe under later messages (NIC-2626). */
 export const REST_LOST_LATER_NOTICE =
-  "_Part of an earlier answer of mine, here or in our DM, may be missing: I couldn't post all of it. If it stops short, ask again._";
+  "_Part of an earlier answer of mine, here or in our DM, may be missing: I couldn't post all of it. If I stopped before I was done, the missing part said so._";
 export const GAVE_UP_NOTICE =
   "_I lost my hold on this question, so I stopped. If no answer follows, ask again._";
 
@@ -297,7 +297,7 @@ export const GAVE_UP_NOTICE =
 export const CRASHED_NOTICE =
   "_Something went wrong while I worked on this question, so I stopped. If there's no complete answer above, ask again._";
 
-/** Follows a stopped question's notice where writes are on (NIC-2621). */
+/** Follows a stopped question's notice, and `REST_LOST_LATER_NOTICE`, where writes are on (NIC-2621). */
 export const CHECK_DM_NOTICE =
   "_Check our DM first: a change you asked for may already be made, or be waiting for your approval._";
 

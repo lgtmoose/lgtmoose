@@ -512,10 +512,15 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
       return slack.call(method, args);
     }) as SlackCall;
     const long = ["a", "b"].map((letter) => letter.repeat(2990)).join("\n\n");
-    const worker = composeWorker(pool, settings, {
-      slackCall: call,
-      modelClient: fakeModel(long),
-    });
+    const writes = {
+      ...settings.writes,
+      allow: [{ tool: "github__create_issue", people: [ASKER] }],
+    };
+    const worker = composeWorker(
+      pool,
+      { ...settings, writes },
+      { slackCall: call, modelClient: fakeModel(long) },
+    );
     const wake = async () => {
       await wakeWorker({ ...worker, remainingMs: () => 60_000, minRemainingMs: 1000 });
       await pool.query(
@@ -535,6 +540,7 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
          job || '{"messageId":"761.1"}', 'done' from coworker_turn_jobs`,
     );
     await wake();
+    expect(JSON.stringify(slack.calls)).toContain("Check our DM first");
     const notices = said();
     expect(notices).toBeGreaterThan(0);
     await wake();

@@ -606,12 +606,13 @@ export function composeWorker(
   const whereWrites = (notice: string, more: string) =>
     settings.writes.allow.length > 0 ? `${notice}\n\n${more}` : notice;
   const failedNotice = whereWrites(CRASHED_NOTICE, CHECK_DM_OR_ASK_NOTICE);
+  const restLostNotice = whereWrites(REST_LOST_LATER_NOTICE, CHECK_DM_NOTICE);
   const stoppedNotice = whereWrites(STOPPED_NOTICE, CHECK_DM_NOTICE);
   /** Tells the asker of a failed turn, or of an answer that may miss a part. False when that failed, and a later look tries again (NIC-2599). */
-  const tellFailed = async ({ id, job, restLost }: OwedNotice): Promise<boolean> => {
+  const tellFailed = async ({ id, job, restLost = false }: OwedNotice): Promise<boolean> => {
     try {
-      const text = restLost === true ? REST_LOST_LATER_NOTICE : failedNotice;
-      await tellCrashed(notices, job, text, lookFailed, passing);
+      const notice = failedReply(job, restLost ? restLostNotice : failedNotice, restLost);
+      await tellCrashed(notices, job, notice, (asked) => lookFailed(asked, restLost), passing);
       await queue.noticed(id);
       return true;
     } catch (error) {
@@ -785,14 +786,14 @@ async function tellStopped(
 }
 
 /**
- * Says in the thread that the turn stopped, when its worker crashed on its last attempt (NIC-2186):
+ * Posts the notice that the turn stopped, when its worker crashed on its last attempt (NIC-2186):
  * in place of the working message it left, or as a new message, unless it says so already. Throws a failure that may pass, and
  * logs any other.
  */
 async function tellCrashed(
   poster: ChatPoster,
   job: RunJob,
-  text: string,
+  notice: SlackReply,
   look: (job: TurnJob) => Promise<FailedLook>,
   passing: (error: unknown) => boolean,
 ): Promise<void> {
@@ -801,7 +802,6 @@ async function tellCrashed(
     console.warn("coworker: couldn't look for a crashed turn's message", errorText(error));
     return { left: [], told: false };
   });
-  const notice = failedReply(job, text);
   if (await endWith(poster, job, left, notice, told)) return;
   try {
     await poster.post({ channelId: job.channelId, threadId: job.threadId }, notice);

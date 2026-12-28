@@ -49,7 +49,7 @@ export interface OwedNotice {
   readonly id: string;
   readonly job: RunJob;
   /** It answered, but part of the answer may be missing (NIC-2626). */
-  readonly restLost?: true;
+  readonly restLost?: boolean;
 }
 
 export interface ScheduleResult {
