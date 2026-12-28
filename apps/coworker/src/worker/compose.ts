@@ -544,13 +544,11 @@ export function composeWorker(
         rateLimitMs,
       },
       tell: (action, outcome, when) => {
-        const leftMs = when === "ran" ? finishMs : remainingMs;
-        let recorded = true;
+        const leftMs = when === "abandoned" ? remainingMs : finishMs;
         const send = async (ended: typeof action, how: typeof outcome) => {
           await tellAsker(ended, how, when === "again");
           // Before the thread's line, which can take long.
           await actionRuns.told(ended).catch((error: unknown) => {
-            recorded = false;
             console.warn("coworker: couldn't record that an asker was told how a write ended", {
               actionId: ended.id,
               error: error instanceof Error ? error.name : typeof error,
@@ -558,10 +556,7 @@ export function composeWorker(
           });
         };
         const tellPatiently = tellAskerPatiently(send, rateLimitMs, leftMs);
-        // The DM is sent again when that wasn't recorded, and the line goes with that one (NIC-2631).
-        const line = async (ended: typeof action, how: typeof outcome) =>
-          recorded ? postInThread(ended, how) : undefined;
-        return tellAskerThenThread(tellPatiently, line, leftMs)(action, outcome);
+        return tellAskerThenThread(tellPatiently, postInThread, leftMs)(action, outcome);
       },
       now: () => new Date(now()),
       remainingMs,
