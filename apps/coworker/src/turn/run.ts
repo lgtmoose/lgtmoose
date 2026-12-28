@@ -292,10 +292,11 @@ export const CHECK_DM_NOTICE =
 
 /**
  * Follows `CRASHED_NOTICE` where writes are on, and `FAILED_NOTICE` after a write: asking again
- * would hold the same change twice (NIC-2599), unless its card was lost too (NIC-2622).
+ * would hold the same change twice (NIC-2599), unless its card was lost too (NIC-2622). The asker may
+ * have asked again already: the worker hears of that only at its next heartbeat.
  */
 export const CHECK_DM_OR_ASK_NOTICE =
-  "_Check our DM first: a change you asked for may already be made, or be waiting for your approval. If our DM shows neither, ask again: its approval card may not have reached you._";
+  "_Check our DM first: a change you asked for may already be made, or be waiting for your approval. If our DM shows neither, ask again, unless you already have: its approval card may not have reached you._";
 
 /**
  * The reason `interrupt` aborts with when the worker gave up the turn's lease (`driveTurn`). The

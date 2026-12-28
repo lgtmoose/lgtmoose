@@ -2022,7 +2022,9 @@ describe("runChatTurn", () => {
       expect(sent.at(-1)).toMatchObject({ blocks: [{ block_id: failedBlockId(job) }] });
       const text = JSON.stringify(sent.at(-1));
       expect(text.includes("Check our DM first")).toBe(!readOnly);
-      expect(text.includes("If our DM shows neither, ask again")).toBe(!readOnly && !stopped);
+      expect(text.includes("If our DM shows neither, ask again, unless")).toBe(
+        !readOnly && !stopped,
+      );
       // Nor is an asker who stopped it told to try again (NIC-2622).
       expect(text.includes("Try again in a moment")).toBe(!stopped);
     }
