@@ -966,7 +966,7 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     30_000,
   );
 
-  it("answers on its first attempt though its first post and the look after it fail (NIC-2598)", async () => {
+  it("answers on its first attempt though its first post and every look fail (NIC-2598)", async () => {
     await pool.query("truncate coworker_turn_jobs, coworker_turn_job_keys");
     const asked: TurnJob = { ...job, threadId: "730.1", messageId: "730.1" };
     await createTurnQueue(pool, settings.queue).enqueue(asked, "Ev-first");
@@ -974,7 +974,7 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     const failed: string[] = [];
     const call = (async (method: string, args: Record<string, unknown>) => {
       const look = args.oldest !== undefined && args.limit === 200;
-      if ((method === "chat.postMessage" || look) && !failed.includes(method)) {
+      if (look || (method === "chat.postMessage" && !failed.includes(method))) {
         failed.push(method);
         throw new SlackApiError(method, "http_503");
       }
