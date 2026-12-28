@@ -106,9 +106,13 @@ export function notVisiblePersonText(subject: string): string {
 
 export const PERSON_EXPORT_FAILED_TEXT =
   "I couldn't export what I keep about that person. Try `/coworker export` again in a minute.";
-/** It may have worked: the answer to a delete that the database did can be lost (NIC-2387). */
-export const PERSON_FORGET_FAILED_TEXT =
-  "I couldn't confirm that I forgot that person. Run `/coworker forget` again in a minute: that's safe, even if this one worked.";
+/**
+ * It may have worked: the answer to a delete that the database did can be lost (NIC-2387). It can
+ * arrive up to an hour late, so it names the person, by id too as Slack may not show them.
+ */
+export function forgetFailedText(subject: string): string {
+  return `I couldn't confirm that I forgot <@${subject}> (${subject}). If you haven't run \`/coworker forget\` for them again since, run it in a minute: that's safe, even if this one worked.`;
+}
 
 export type ExportOutcome = "sent" | "refused" | "invalid" | "failed";
 
@@ -357,7 +361,8 @@ async function personJob(
 
 /**
  * Tells the admin that a forget may not have happened (NIC-2620). Throws when that fails, so the
- * queue sends the request again (`again`). Not after a second time-out: Slack may have posted both.
+ * queue sends the request again (`again`). A later run first checks that Slack answers: a post that
+ * times out may still arrive, so posting to a slow Slack on each run could repeat the DM.
  */
 async function tellForgetFailed(
   call: SlackCall,
@@ -365,12 +370,14 @@ async function tellForgetFailed(
   again: boolean,
 ): Promise<ExportOutcome> {
   try {
-    await call("chat.postMessage", { channel: request.userId, text: PERSON_FORGET_FAILED_TEXT });
+    if (again) await call("auth.test", {});
+    await call("chat.postMessage", {
+      channel: request.userId,
+      text: forgetFailedText(request.subject),
+    });
   } catch (error) {
     console.error("coworker: couldn't tell the admin it failed", errorText(error));
-    const maybePosted =
-      error instanceof SlackApiError && ["timeout", "invalid_response"].includes(error.code);
-    if (!again || !maybePosted) throw new Error("couldn't tell an admin that a forget failed");
+    throw new Error("couldn't tell an admin that a forget failed");
   }
   return "failed";
 }

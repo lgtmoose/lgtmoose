@@ -12,6 +12,7 @@
  * channels, DMs and group DMs.
  */
 export const SLACK_METHOD_SCOPES: Readonly<Record<string, readonly string[]>> = {
+  "auth.test": [],
   "chat.postMessage": ["chat:write"],
   // Tells an asker, alone, that their question waits (NIC-2355).
   "chat.postEphemeral": ["chat:write"],
