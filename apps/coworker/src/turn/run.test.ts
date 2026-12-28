@@ -2012,6 +2012,7 @@ describe("runChatTurn", () => {
       expect(result).toEqual({ kind: "failed", stage: "deliver", untold: true, acted });
       // Slack may have posted that notice, so the queue's look for one has to find it (NIC-2599).
       expect(sent.at(-1)).toMatchObject({ blocks: [{ block_id: failedBlockId(job) }] });
+      expect(JSON.stringify(sent.at(-1)).includes("Check our DM first")).toBe(!readOnly);
     }
     vi.restoreAllMocks();
   });

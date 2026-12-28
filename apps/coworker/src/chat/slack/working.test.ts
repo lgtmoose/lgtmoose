@@ -42,4 +42,19 @@ it("finds only the coworker's own notice that this question failed (NIC-2599)", 
   expect(await told("UBOT", "100.5")).toBe(true);
   expect(await told("UBOT", "100.4")).toBe(false);
   expect(await told("U2", "100.5")).toBe(false);
+  // A later try's message says that the question went on after an earlier try's notice.
+  const notice = { user: "UBOT", blocks: [{ type: "section", block_id: failedBlockId(job) }] };
+  const working = { user: "UBOT", ...workingMessage("100.5") };
+  for (const [first, second, said] of [
+    [notice, working, false],
+    [working, notice, true],
+  ] as const) {
+    const messages = [
+      { ...first, ts: "100.6" },
+      { ...second, ts: "100.7" },
+    ];
+    const call = async () => ({ ok: true, messages });
+    const look = await createFailedLook(call as unknown as SlackCall, "UBOT")(job);
+    expect(look).toEqual({ left: [said ? "100.6" : "100.7"], told: said });
+  }
 });

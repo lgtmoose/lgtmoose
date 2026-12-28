@@ -285,7 +285,7 @@ export const GAVE_UP_NOTICE =
 export const CRASHED_NOTICE =
   "_Something went wrong while I worked on this question, so I stopped. If there's no complete answer above, ask again._";
 
-/** Follows `CRASHED_NOTICE` where writes are on: asking again would hold the same change twice (NIC-2599). */
+/** Follows `CRASHED_NOTICE` where writes are on, and `FAILED_NOTICE` after a write: asking again would hold the same change twice (NIC-2599). */
 export const CHECK_DM_NOTICE =
   "_Check our DM first: a change you asked for may already be made, or be waiting for your approval._";
 
@@ -674,7 +674,8 @@ async function answer(
   const fail = async (stage: Stage, error: unknown, held = false): Promise<TurnResult> => {
     logFailure(stage, error);
     try {
-      await replaceWorking(failedReply(job, FAILED_NOTICE));
+      const text = calledWrite ? `${FAILED_NOTICE}\n\n${CHECK_DM_NOTICE}` : FAILED_NOTICE;
+      await replaceWorking(failedReply(job, text));
     } catch (refused) {
       // Not after a timeout: the notice may have landed, and the turn's time may be used up. Nor
       // when the answer's own post failed on the way: it may have landed.

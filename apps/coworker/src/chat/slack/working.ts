@@ -44,7 +44,7 @@ export function failedBlockId(job: TurnJob): string {
   return `coworker_failed:${job.messageId}`;
 }
 
-/** What the thread shows of a question that failed: its unfinished messages, and whether it says so. */
+/** What the thread shows of a question that failed: its unfinished messages, and whether it says so after them. */
 export interface FailedLook {
   readonly left: readonly string[];
   readonly told: boolean;
@@ -54,12 +54,15 @@ export function createFailedLook(call: SlackCall, botUserId: string) {
   return async (job: TurnJob): Promise<FailedLook> => {
     const messages = await ownMessages(call, botUserId, job);
     const id = failedBlockId(job);
-    const told = messages.some(
+    const left = unfinished(messages, job);
+    const notice = messages.findLastIndex(
       ({ blocks }) =>
         Array.isArray(blocks) &&
         blocks.some((block: { block_id?: unknown }) => block.block_id === id),
     );
-    return { left: unfinished(messages, job), told };
+    // A later try went on after an earlier one's notice, so that one doesn't say how it ended.
+    const told = notice >= 0 && !messages.slice(notice).some(({ ts }) => left.includes(ts));
+    return { left, told };
   };
 }
 
