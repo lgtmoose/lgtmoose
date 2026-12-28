@@ -76,7 +76,7 @@ export function threadOutcomeText(line: ThreadOutcomeLine): string {
     line.outcome === "done"
       ? `<@${line.askerUserId}>'s write \`${tool}\` was approved and ran.`
       : `<@${line.askerUserId}>'s write \`${tool}\` was approved, but something went wrong. They have the details by DM.`;
-  return line.again ? `${text} If this thread already says so, it's the same change.` : text;
+  return line.again ? `${text} This line was sent late and may repeat an earlier one.` : text;
 }
 
 /**
