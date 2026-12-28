@@ -501,7 +501,8 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     await createPersonStore(pool).add({ email: "ana@example.com", name: "Ana" });
     const queue = createTurnQueue(pool, settings.queue);
     await queue.enqueue({ ...job, threadId: "760.1", messageId: "760.1" }, "Ev-rest");
-    const slack = fakeSlack();
+    const options: { left?: string } = {};
+    const slack = fakeSlack(options);
     let posts = 0;
     let down = false;
     const call = (async (method: string, args: Record<string, unknown>) => {
@@ -534,6 +535,8 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     expect([said(), await queue.untold()]).toEqual([0, true]);
     down = false;
     posts = 10;
+    // The working message stands above the answer, so the notice doesn't go there.
+    options.left = "760.1";
     await pool.query(
       `insert into coworker_turn_jobs (kind, message_id, thread_key, received_at, job, state)
        select kind, '761.1', thread_key, received_at + interval '1 minute',
@@ -541,6 +544,9 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     );
     await wake();
     expect(JSON.stringify(slack.calls)).toContain("Check our DM first");
+    expect(slack.calls.filter(({ args }) => args.ts === "999.9").map((c) => c.method)).toEqual([
+      "chat.delete",
+    ]);
     const notices = said();
     expect(notices).toBeGreaterThan(0);
     await wake();

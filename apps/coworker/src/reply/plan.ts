@@ -185,10 +185,18 @@ export function noticeReply(text: string): SlackReply {
 
 /** A notice that the question failed, or that its answer may miss a part (`restLost`), which a look in the thread finds (`createFailedLook`, NIC-2599). */
 export function failedReply(job: TurnJob, text: string, restLost = false): SlackReply {
-  const notice = noticeReply(text);
-  const [section] = notice.blocks;
-  const marked = { ...section, block_id: failedBlockId(job, restLost) };
-  return { ...notice, blocks: [marked] };
+  return marked(noticeReply(text), failedBlockId(job, restLost));
+}
+
+/** A reply that says that part of the answer may be missing, so that look finds it too (NIC-2626). */
+export function restLostReply(job: TurnJob, reply: SlackReply): SlackReply {
+  return marked(reply, failedBlockId(job, true));
+}
+
+function marked(reply: SlackReply, blockId: string): SlackReply {
+  const [first, ...rest] = reply.blocks;
+  const labelled = { ...first, block_id: blockId };
+  return { ...reply, blocks: [labelled, ...rest] };
 }
 
 /** A notice with no data and no links. */

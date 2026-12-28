@@ -38,6 +38,7 @@ import {
   failedReply,
   noticeReply,
   planReply,
+  restLostReply,
   ReplyStream,
   workingMessage,
   type ReplyPlan,
@@ -897,7 +898,7 @@ async function answer(
         // Slack limits new posts apart from updates, so the thread's notice says it instead.
         console.warn("coworker: couldn't send by DM that part of an answer may be missing");
         const both = noticeReply(`${dmNotice(audience)}\n\n${REST_LOST_NOTICE}`);
-        await replaceWorking(both).catch(() => {
+        await replaceWorking(restLostReply(job, both)).catch(() => {
           told = false;
         });
       }
@@ -905,7 +906,7 @@ async function answer(
     }
     if (begun !== undefined) {
       try {
-        await deps.poster.post(where, noticeReply(lost));
+        await deps.poster.post(where, failedReply(job, lost, true));
       } catch {
         // Slack limits new posts apart from updates, so the first part says it when it has room
         // (NIC-2153), with as much of why the turn stopped as fits.
@@ -917,7 +918,8 @@ async function answer(
         told = text !== undefined;
         if (text !== undefined) {
           const first = wrap(text, { ...context, audience }, "thread-reply");
-          await deps.poster.update(job.channelId, workingId, first).catch(() => {
+          const said = restLostReply(job, first);
+          await deps.poster.update(job.channelId, workingId, said).catch(() => {
             told = false;
           });
         }

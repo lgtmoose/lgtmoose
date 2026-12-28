@@ -612,7 +612,8 @@ export function composeWorker(
   const tellFailed = async ({ id, job, restLost = false }: OwedNotice): Promise<boolean> => {
     try {
       const notice = failedReply(job, restLost ? restLostNotice : failedNotice, restLost);
-      await tellCrashed(notices, job, notice, (asked) => lookFailed(asked, restLost), passing);
+      const look = (asked: TurnJob) => lookFailed(asked, restLost);
+      await tellCrashed(notices, job, notice, look, passing, restLost);
       await queue.noticed(id);
       return true;
     } catch (error) {
@@ -787,7 +788,7 @@ async function tellStopped(
 
 /**
  * Posts the notice that the turn stopped, when its worker crashed on its last attempt (NIC-2186):
- * in place of the working message it left, or as a new message, unless it says so already. Throws a failure that may pass, and
+ * in place of the working message it left, or as a new message (always with `anew`, for an answer that stands below the working message), unless it says so already. Throws a failure that may pass, and
  * logs any other.
  */
 async function tellCrashed(
@@ -796,13 +797,15 @@ async function tellCrashed(
   notice: SlackReply,
   look: (job: TurnJob) => Promise<FailedLook>,
   passing: (error: unknown) => boolean,
+  anew = false,
 ): Promise<void> {
   const { left, told } = await look(job).catch((error: unknown) => {
     if (passing(error)) throw error;
     console.warn("coworker: couldn't look for a crashed turn's message", errorText(error));
     return { left: [], told: false };
   });
-  if (await endWith(poster, job, left, notice, told)) return;
+  const written = await endWith(poster, job, left, notice, told || anew);
+  if (told || (written && !anew)) return;
   try {
     await poster.post({ channelId: job.channelId, threadId: job.threadId }, notice);
   } catch (error) {

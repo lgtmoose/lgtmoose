@@ -1120,14 +1120,17 @@ describe("runChatTurn", () => {
     });
     const { p } = poster();
     let posts = 0;
+    let last: unknown;
     const flaky: ChatPoster = {
       ...p,
       post: async (thread, posted) => {
         posts += 1;
+        last = posted;
         if (posts > 1) throw new Error("http_503");
         return p.post(thread, posted);
       },
       update: async (...args) => {
+        last = args[2];
         if (refused && posts > 1) throw new Error("http_503");
         return p.update(...args);
       },
@@ -1144,6 +1147,8 @@ describe("runChatTurn", () => {
       delivery: "thread",
       restUntold: true,
     });
+    // Slack may have taken it though the request failed, so the later look has to know it.
+    expect(last).toMatchObject({ blocks: [{ block_id: failedBlockId(job, true) }] });
   });
 
   it.each([
