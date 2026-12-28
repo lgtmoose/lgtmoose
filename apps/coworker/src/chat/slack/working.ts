@@ -1,6 +1,6 @@
 import type { TurnJob } from "../../contracts/index.js";
 import { stopTarget } from "./thread.js";
-import type { SlackCall } from "./web.js";
+import { SlackApiError, type SlackCall } from "./web.js";
 
 interface OwnMessage {
   readonly ts: string;
@@ -51,7 +51,10 @@ function saysFailed({ blocks }: OwnMessage, job: TurnJob): boolean {
   );
 }
 
-/** What the thread shows of a question that failed: its unfinished messages, and whether it says so after them. */
+/**
+ * What the thread shows of a question that failed: its unfinished messages, and whether it says so
+ * after them. A thread that is gone counts as told: a notice would have no question to go under (NIC-2623).
+ */
 export interface FailedLook {
   readonly left: readonly string[];
   readonly told: boolean;
@@ -59,7 +62,11 @@ export interface FailedLook {
 
 export function createFailedLook(call: SlackCall, botUserId: string) {
   return async (job: TurnJob): Promise<FailedLook> => {
-    const messages = await ownMessages(call, botUserId, job);
+    const messages = await ownMessages(call, botUserId, job).catch((error: unknown) => {
+      if (error instanceof SlackApiError && error.code === "thread_not_found") return undefined;
+      throw error;
+    });
+    if (messages === undefined) return { left: [], told: true };
     const left = unfinished(messages, job);
     const notice = messages.findLastIndex((message) => saysFailed(message, job));
     // A later try went on after an earlier one's notice, so that one doesn't say how it ended.

@@ -600,8 +600,11 @@ export function composeWorker(
   /** Its own, so that waiting out Slack's rate limit for these takes nothing from an answer's wait. */
   const notices = createSlackPoster(call);
   const lookFailed = createFailedLook(call, settings.slack.botUserId);
-  const failedNotice =
-    settings.writes.allow.length > 0 ? `${CRASHED_NOTICE}\n\n${CHECK_DM_NOTICE}` : CRASHED_NOTICE;
+  /** Where writes are on, the turn may have made or held a change before it ended (NIC-2621). */
+  const withCheckDm = (notice: string) =>
+    settings.writes.allow.length > 0 ? `${notice}\n\n${CHECK_DM_NOTICE}` : notice;
+  const failedNotice = withCheckDm(CRASHED_NOTICE);
+  const stoppedNotice = withCheckDm(STOPPED_NOTICE);
   /** Tells the asker of a failed turn. False when that failed, and a later look tries again (NIC-2599). */
   const tellFailed = async ({ id, job }: OwedNotice): Promise<boolean> => {
     try {
@@ -639,7 +642,9 @@ export function composeWorker(
           pending,
           metrics === undefined ? undefined : writeQueueDepth(queue, metrics),
           tellAllFailed(result.owed),
-          ...result.abandoned.map((abandoned) => tellStopped(poster, abandoned, leftover)),
+          ...result.abandoned.map((abandoned) =>
+            tellStopped(poster, abandoned, stoppedNotice, leftover),
+          ),
           ...result.nowWaiting.map((waiting) => tellWaiting(call, waiting)),
         ]);
         // Not awaited when turns started, so a slow call never delays them; each catches its errors.
@@ -767,8 +772,13 @@ async function endWith(
 }
 
 /** Ends the working message of a turn its asker stopped or replaced after its worker crashed (NIC-2321). */
-async function tellStopped(poster: ChatPoster, job: RunJob, leftover: Leftover): Promise<void> {
-  await endWith(poster, job, await leftover(job), noticeReply(STOPPED_NOTICE));
+async function tellStopped(
+  poster: ChatPoster,
+  job: RunJob,
+  text: string,
+  leftover: Leftover,
+): Promise<void> {
+  await endWith(poster, job, await leftover(job), noticeReply(text));
 }
 
 /**

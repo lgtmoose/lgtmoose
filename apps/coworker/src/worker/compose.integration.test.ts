@@ -433,6 +433,12 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     ["the notice, with a rate limit,", "chat.postMessage", "ratelimited", 1],
     ["to answer, though it posted the notice,", "chat.postMessage", "timeout", 1],
     ["the notice for good", "chat.postMessage", "is_archived", 0],
+    [
+      "to find its thread, as the question was deleted,",
+      "conversations.replies",
+      "thread_not_found",
+      0,
+    ],
   ])(
     "tells the asker of a failed question once Slack is back, when it failed %s (NIC-2599)",
     async (_what, failing, code, notices) => {
@@ -962,12 +968,17 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
       await pool.query("update coworker_turn_jobs set lease_until = now() where state = 'running'");
     };
     /** What the message says once a worker has looked for turns. */
-    const said = async () => {
+    const said = async (allow: typeof settings.writes.allow = []) => {
       const slack = fakeSlack({ left: "710.1" });
-      const worker = composeWorker(pool, settings, {
-        slackCall: slack.call,
-        modelClient: fakeModel("Hello Ana"),
-      });
+      const writes = { ...settings.writes, allow };
+      const worker = composeWorker(
+        pool,
+        { ...settings, writes },
+        {
+          slackCall: slack.call,
+          modelClient: fakeModel("Hello Ana"),
+        },
+      );
       await wakeWorker({ ...worker, remainingMs: () => 60_000, minRemainingMs: 1000 });
       const inThread = slack.calls.filter(
         ({ method, args }) => method.startsWith("chat.") && args.channel === "D1",
@@ -991,7 +1002,14 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     await queue.enqueue({ ...crashing, kind: "stop" }, "Ev-left-stop");
     expect(await said()).toEqual({
       left: "chat.update",
-      last: expect.stringContaining("_Stopped._"),
+      last: expect.not.stringContaining("Check our DM first"),
+    });
+    await fresh();
+    await queue.enqueue({ ...crashing, kind: "stop" }, "Ev-left-stop-writes");
+    // Where writes are on, a change may already be held or made (NIC-2621).
+    expect(await said([{ tool: "github__create_issue", people: [ASKER] }])).toEqual({
+      left: "chat.update",
+      last: expect.stringMatching(/_Stopped\._.*Check our DM first/),
     });
     await fresh();
     await crash();
