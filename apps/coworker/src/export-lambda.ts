@@ -128,7 +128,7 @@ export type ExportOutcome = "sent" | "refused" | "invalid" | "failed";
  *
  * A request that fails isn't sent again by the queue: the failure is logged and,
  * when it can, the person gets a DM saying so and can ask again. Only a forget whose DM fails too
- * throws, so the queue sends it again (NIC-2620). A run that passes the function's
+ * throws, so the queue sends it again, and that run only sends the DM (NIC-2620). A run that passes the function's
  * time limit (a database or Slack call that hangs) sends no notice; the queue sends the request
  * again once it is visible, until the queue's retention ends. A request that isn't valid JSON
  * with a Slack user id is logged and dropped. Settings that are missing or invalid do throw, and
@@ -175,8 +175,12 @@ export function createExportHandler(deps: ExportDeps) {
           continue;
         }
         if (request.kind === "person-export" || request.kind === "person-forget") {
+          // An admin may have added the person again since the first try, so a later one deletes nothing.
+          const again = Number(record.attributes?.ApproximateReceiveCount ?? 1) > 1;
           outcomes.push(
-            await personJob(call, slack.botUserId, deps.upload, people, admins, request),
+            again && request.kind === "person-forget"
+              ? await tellForgetFailed(call, request, true)
+              : await personJob(call, slack.botUserId, deps.upload, people, admins, request),
           );
           continue;
         }
@@ -220,7 +224,7 @@ export function createExportHandler(deps: ExportDeps) {
 /**
  * Runs `/coworker export` or `/coworker forget` for one person (NIC-1698). A failure
  * is logged, and the admin is told when it can. Throws only when a forget failed and the admin
- * couldn't be told, so that it runs again (NIC-2620). A forget runs in one transaction, so a failure
+ * couldn't be told, so that a later run tells them (`tellForgetFailed`). A forget runs in one transaction, so a failure
  * before it commits changes nothing; a failed summary after it is only logged, as is a failed
  * notice of why an export read nothing (NIC-1841).
  */
@@ -340,18 +344,35 @@ async function personJob(
       `coworker: couldn't ${forget ? "forget" : "export"} a person's data`,
       errorText(error),
     );
-    try {
-      await call("chat.postMessage", {
-        channel: request.userId,
-        text: forget ? PERSON_FORGET_FAILED_TEXT : PERSON_EXPORT_FAILED_TEXT,
-      });
-    } catch (notice) {
+    if (forget) return await tellForgetFailed(call, request, false);
+    await call("chat.postMessage", {
+      channel: request.userId,
+      text: PERSON_EXPORT_FAILED_TEXT,
+    }).catch((notice: unknown) => {
       console.error("coworker: couldn't tell the admin it failed", errorText(notice));
-      // Nobody knows that the person's data may still be here. Forgetting twice is safe.
-      if (forget) throw new Error("a forget failed, and its admin couldn't be told");
-    }
+    });
     return "failed";
   }
+}
+
+/**
+ * Tells the admin that a forget may not have happened (NIC-2620). Throws when that fails, so the
+ * queue sends the request again (`again`). Not after a second time-out: Slack may have posted both.
+ */
+async function tellForgetFailed(
+  call: SlackCall,
+  request: PersonRequest,
+  again: boolean,
+): Promise<ExportOutcome> {
+  try {
+    await call("chat.postMessage", { channel: request.userId, text: PERSON_FORGET_FAILED_TEXT });
+  } catch (error) {
+    console.error("coworker: couldn't tell the admin it failed", errorText(error));
+    const maybePosted =
+      error instanceof SlackApiError && ["timeout", "invalid_response"].includes(error.code);
+    if (!again || !maybePosted) throw new Error("couldn't tell an admin that a forget failed");
+  }
+  return "failed";
 }
 
 /** What an export may lack, as people-list entries are found by today's email (NIC-2263). */

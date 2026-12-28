@@ -578,7 +578,7 @@ export class CoworkerStack extends Stack {
 
     // The spend CSV export (NIC-1635): `/coworker spend csv` queues a request here, and the export
     // function sends the CSV by DM. It throws only on missing settings, or
-    // when a forget failed and its admin couldn't be told; an hour's retention caps those retries.
+    // when it couldn't tell an admin that a forget failed; an hour's retention caps those retries.
     // A forget scans two tables that grow, for up to a minute each (`EXPORT_QUERY_TIMEOUT_MS`).
     const exportTimeout = Duration.minutes(5);
     const exportQueue = new Queue(this, "ExportQueue", {

@@ -14,6 +14,7 @@ import {
   SPEND_EXPORT_FAILED_TEXT,
   unknownPersonText,
   type ExportDeps,
+  type PersonRequest,
 } from "./export-lambda.js";
 
 const now = new Date("2026-12-11T09:00:00.000Z");
@@ -194,7 +195,7 @@ function personDeps(
     fail?: boolean;
     failSummary?: boolean;
     /** Every Slack call fails, as in an outage. */
-    down?: boolean;
+    down?: string;
     unknown?: boolean;
     /** The error `users.info` gives for an unknown user. */
     unknownCode?: string;
@@ -224,7 +225,7 @@ function personDeps(
   };
   const call = (async (method: string, body: Readonly<Record<string, unknown>>) => {
     calls.push({ method, body: { ...body } });
-    if (options.down === true) throw new SlackApiError(method, "http_503");
+    if (options.down !== undefined) throw new SlackApiError(method, options.down);
     if (
       options.failSummary === true &&
       method === "chat.postMessage" &&
@@ -656,13 +657,28 @@ describe("a person's export and forget (NIC-1698)", () => {
     });
   });
 
-  it("throws, so the queue runs it again, only when a forget failed and nobody was told (NIC-2620)", async () => {
-    const { all, statements } = personDeps({ down: true });
-    const run = (kind: "person-forget" | "person-export") =>
-      createExportHandler(all)(event(person(kind, "U0ADMIN", "U0ANA")));
-    await expect(run("person-forget")).rejects.toThrow("couldn't be told");
-    expect(statements).toEqual([]);
-    await expect(run("person-export")).resolves.toEqual(["failed"]);
+  it("tries the DM that a forget failed again, and deletes nothing then (NIC-2620)", async () => {
+    const run = (made: ReturnType<typeof personDeps>, kind: PersonRequest["kind"], count = "1") => {
+      const { Records } = event(person(kind, "U0ADMIN", "U0ANA"));
+      const records = Records.map((record) => ({
+        ...record,
+        attributes: { ApproximateReceiveCount: count },
+      }));
+      return createExportHandler(made.all)({ Records: records } as unknown as SQSEvent);
+    };
+    const down = personDeps({ down: "http_503" });
+    await expect(run(down, "person-forget")).rejects.toThrow("couldn't tell an admin");
+    await expect(run(down, "person-forget", "2")).rejects.toThrow("couldn't tell an admin");
+    await expect(run(down, "person-export")).resolves.toEqual(["failed"]);
+    // Slack may have posted a DM that timed out, so that one is sent only once more.
+    const slow = personDeps({ down: "timeout" });
+    await expect(run(slow, "person-forget")).rejects.toThrow("couldn't tell an admin");
+    await expect(run(slow, "person-forget", "2")).resolves.toEqual(["failed"]);
+
+    const back = personDeps();
+    await expect(run(back, "person-forget", "2")).resolves.toEqual(["failed"]);
+    expect(back.calls.map(({ body }) => body.text)).toEqual([PERSON_FORGET_FAILED_TEXT]);
+    expect([...down.statements, ...slow.statements, ...back.statements]).toEqual([]);
   });
 
   it("says what forget did, and what it leaves", () => {

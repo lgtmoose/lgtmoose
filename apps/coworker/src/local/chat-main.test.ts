@@ -35,6 +35,8 @@ describe("retrying an export run under Compose (NIC-1926)", () => {
     retrier.run(run);
     await vi.advanceTimersByTimeAsync(10_000);
     expect(run).toHaveBeenCalledTimes(3);
+    // Each run after the first is told that it is one.
+    expect(run.mock.calls).toEqual([[false], [true], [true]]);
     expect(console.error).toHaveBeenLastCalledWith(
       "coworker: an export request failed, and won't be tried again",
       expect.anything(),
