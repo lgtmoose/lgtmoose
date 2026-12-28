@@ -44,10 +44,12 @@ export interface QueueDepth {
   readonly oldestSeconds: number;
 }
 
-/** A turn that failed, whose asker is still to be told. */
+/** A turn that failed, or lost part of its answer, whose asker is still to be told. */
 export interface OwedNotice {
   readonly id: string;
   readonly job: RunJob;
+  /** It answered, but part of the answer may be missing (NIC-2626). */
+  readonly restLost?: boolean;
 }
 
 export interface ScheduleResult {
@@ -60,7 +62,8 @@ export interface ScheduleResult {
   readonly crashed: readonly RunJob[];
   /**
    * Whom to tell now that their turn failed: those in `crashed`, and those an earlier look returned
-   * and `noticed` hasn't been called for since (NIC-2599). Nobody else tells them.
+   * and `noticed` hasn't been called for since (NIC-2599). Also those whose answer may miss a part
+   * (`finish` with `restUntold`). Nobody else tells them.
    */
   readonly owed: readonly OwedNotice[];
   /**
@@ -311,15 +314,20 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
         : { kind: "continue" };
     },
 
-    /** Marks the turn finished. Returns false when it was no longer this worker's. */
-    async finish(turn: TurnStart): Promise<boolean> {
+    /**
+     * Marks the turn finished. With `restUntold`, a later `schedule` returns it in `owed`, unless its
+     * asker stopped or replaced it. Returns false when it was no longer this worker's.
+     */
+    async finish(turn: TurnStart, restUntold = false): Promise<boolean> {
       const result = await pool.query(
         `update coworker_turn_jobs set state = case when state = 'interrupted'
            then 'dropped' else 'done' end,
-           drop_reason = case when state = 'interrupted' then 'interrupted' else drop_reason end
+           drop_reason = case when state = 'interrupted' then 'interrupted' else drop_reason end,
+           notice_due = case when $3::boolean and state = 'running'
+             then now() + $4::interval else notice_due end
          where id = $1 and attempts = $2 and state in ('running', 'interrupted')
            and lease_until > now()`,
-        [turn.id, turn.attempt],
+        [turn.id, turn.attempt, restUntold, NOTICE_AGAIN_AFTER],
       );
       return result.rowCount === 1;
     },
@@ -492,7 +500,9 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
 
 /**
  * Earlier notices that are due again, picked at random: a look's notices end at the first that
- * fails, so one that always fails would else keep the others from being sent. One whose asker has moved on since is owed no more.
+ * fails, so one that always fails would else keep the others from being sent. One that failed and
+ * whose asker has moved on since is owed no more. One that lost part of its answer still is: the
+ * answer looks complete, so nobody has cause to ask for the rest.
  */
 async function dueNotices(
   client: pg.PoolClient,
@@ -501,12 +511,16 @@ async function dueNotices(
   const gone: RunJob[] = [];
   // A worker looks now, so the next wake-up for these need not wait (`waking`).
   await client.query(NOTICES_NEED_WAKING);
-  const due = await client.query<{ id: string; job: RunJob }>(
-    `select id::text, job from coworker_turn_jobs
+  const due = await client.query<{ id: string; job: RunJob; state: string }>(
+    `select id::text, job, state from coworker_turn_jobs
      where notice_due <= now() order by random() limit $1`,
     [NOTICES_PER_LOOK],
   );
-  for (const { id, job } of due.rows) {
+  for (const { id, job, state } of due.rows) {
+    if (state === "done") {
+      owed.push({ id, job, restLost: true });
+      continue;
+    }
     const later = await client.query<{ job: TurnJob }>(
       `select job from coworker_turn_jobs where id > $1 and thread_key = $2`,
       [id, threadKey(job)],

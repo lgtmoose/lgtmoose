@@ -67,3 +67,12 @@ it("finds only the coworker's own notice that this question failed (NIC-2599)", 
     expect(earlier).toEqual(["100.6", "100.7"]);
   }
 });
+
+it("tells the notice of a lost part apart from an earlier try's failure (NIC-2626)", async () => {
+  const said = async (restLost: boolean) => {
+    const blocks = [{ type: "section", block_id: failedBlockId(job, restLost) }];
+    const call = async () => ({ messages: [{ user: "UBOT", ts: "9.9", blocks }] });
+    return (await createFailedLook(call as unknown as SlackCall, "UBOT")(job, true)).told;
+  };
+  expect([await said(false), await said(true)]).toEqual([false, true]);
+});

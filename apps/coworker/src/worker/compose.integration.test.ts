@@ -496,6 +496,63 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     30_000,
   );
 
+  it("says once Slack is back that part of a long answer may be missing, also after a newer question (NIC-2626)", async () => {
+    await pool.query("truncate coworker_turn_jobs, coworker_turn_job_keys");
+    await createPersonStore(pool).add({ email: "ana@example.com", name: "Ana" });
+    const queue = createTurnQueue(pool, settings.queue);
+    await queue.enqueue({ ...job, threadId: "760.1", messageId: "760.1" }, "Ev-rest");
+    const options: { left?: string } = {};
+    const slack = fakeSlack(options);
+    let posts = 0;
+    let down = false;
+    const call = (async (method: string, args: Record<string, unknown>) => {
+      if (method === "chat.postMessage") posts += 1;
+      // The working message and the answer's first part land, and then Slack goes down.
+      if (posts === 2) down = true;
+      if (down && method.startsWith("chat.")) throw new SlackApiError(method, "http_503");
+      return slack.call(method, args);
+    }) as SlackCall;
+    const long = ["a", "b"].map((letter) => letter.repeat(2990)).join("\n\n");
+    const writes = {
+      ...settings.writes,
+      allow: [{ tool: "github__create_issue", people: [ASKER] }],
+    };
+    const worker = composeWorker(
+      pool,
+      { ...settings, writes },
+      { slackCall: call, modelClient: fakeModel(long) },
+    );
+    const wake = async () => {
+      await wakeWorker({ ...worker, remainingMs: () => 60_000, minRemainingMs: 1000 });
+      await pool.query(
+        "update coworker_turn_jobs set notice_due = now() where notice_due is not null",
+      );
+    };
+    const said = () => JSON.stringify(slack.calls).split("may be missing").length - 1;
+    await wake();
+    expect(JSON.stringify(slack.calls)).toContain("a".repeat(2990));
+    await wake();
+    expect([said(), await queue.untold()]).toEqual([0, true]);
+    down = false;
+    posts = 10;
+    // The working message stands above the answer, so the notice doesn't go there.
+    options.left = "760.1";
+    await pool.query(
+      `insert into coworker_turn_jobs (kind, message_id, thread_key, received_at, job, state)
+       select kind, '761.1', thread_key, received_at + interval '1 minute',
+         job || '{"messageId":"761.1"}', 'done' from coworker_turn_jobs`,
+    );
+    await wake();
+    expect(JSON.stringify(slack.calls)).toContain("Check our DM first");
+    expect(slack.calls.filter(({ args }) => args.ts === "999.9").map((c) => c.method)).toEqual([
+      "chat.delete",
+    ]);
+    const notices = said();
+    expect(notices).toBeGreaterThan(0);
+    await wake();
+    expect([said(), await queue.untold()]).toEqual([notices, false]);
+  }, 30_000);
+
   it("ends a look's notices at the first that Slack can't take now (NIC-2599)", async () => {
     await pool.query("truncate coworker_turn_jobs, coworker_turn_job_keys");
     const queue = createTurnQueue(pool, settings.queue);

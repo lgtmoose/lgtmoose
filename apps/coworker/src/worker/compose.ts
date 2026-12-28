@@ -110,6 +110,7 @@ import {
   CHECK_DM_NOTICE,
   CHECK_DM_OR_ASK_NOTICE,
   CRASHED_NOTICE,
+  REST_LOST_LATER_NOTICE,
   type ChatPoster,
   runChatTurn,
   type DriveOptions,
@@ -617,16 +618,19 @@ export function composeWorker(
   const whereWrites = (notice: string, more: string) =>
     settings.writes.allow.length > 0 ? `${notice}\n\n${more}` : notice;
   const failedNotice = whereWrites(CRASHED_NOTICE, CHECK_DM_OR_ASK_NOTICE);
+  const restLostNotice = whereWrites(REST_LOST_LATER_NOTICE, CHECK_DM_NOTICE);
   const stoppedNotice = whereWrites(STOPPED_NOTICE, CHECK_DM_NOTICE);
-  /** Tells the asker of a failed turn. False when that failed, and a later look tries again (NIC-2599). */
-  const tellFailed = async ({ id, job }: OwedNotice): Promise<boolean> => {
+  /** Tells the asker of a failed turn, or of an answer that may miss a part. False when that failed, and a later look tries again (NIC-2599). */
+  const tellFailed = async ({ id, job, restLost = false }: OwedNotice): Promise<boolean> => {
     try {
-      await tellCrashed(notices, job, failedNotice, lookFailed, passing);
+      const notice = failedReply(job, restLost ? restLostNotice : failedNotice, restLost);
+      const look = (asked: TurnJob) => lookFailed(asked, restLost);
+      await tellCrashed(notices, job, notice, look, passing, restLost);
       await queue.noticed(id);
       return true;
     } catch (error) {
       console.error(
-        "coworker: couldn't say that a question failed, so trying again in a few minutes",
+        "coworker: couldn't say that a question failed or lost part of its answer, so trying again in a few minutes",
         errorText(error),
       );
       return false;
@@ -667,8 +671,8 @@ export function composeWorker(
         return result;
       },
       heartbeat: (turn) => queue.heartbeat(turn),
-      finish: async (turn) => {
-        const finished = await queue.finish(turn);
+      finish: async (turn, restUntold) => {
+        const finished = await queue.finish(turn, restUntold);
         if (finished && failedJobs.has(turn.job)) countFailed(1);
         return finished;
       },
@@ -795,24 +799,25 @@ async function tellStopped(
 }
 
 /**
- * Says in the thread that the turn stopped, when its worker crashed on its last attempt (NIC-2186):
- * in place of the working message it left, or as a new message, unless it says so already. Throws a failure that may pass, and
+ * Posts the notice that the turn stopped, when its worker crashed on its last attempt (NIC-2186):
+ * in place of the working message it left, or as a new message (always with `anew`, for an answer that stands below the working message), unless it says so already. Throws a failure that may pass, and
  * logs any other.
  */
 async function tellCrashed(
   poster: ChatPoster,
   job: RunJob,
-  text: string,
+  notice: SlackReply,
   look: (job: TurnJob) => Promise<FailedLook>,
   passing: (error: unknown) => boolean,
+  anew = false,
 ): Promise<void> {
   const { left, told } = await look(job).catch((error: unknown) => {
     if (passing(error)) throw error;
     console.warn("coworker: couldn't look for a crashed turn's message", errorText(error));
     return { left: [], told: false };
   });
-  const notice = failedReply(job, text);
-  if (await endWith(poster, job, left, notice, told)) return;
+  const written = await endWith(poster, job, left, notice, told || anew);
+  if (told || (written && !anew)) return;
   try {
     await poster.post({ channelId: job.channelId, threadId: job.threadId }, notice);
   } catch (error) {

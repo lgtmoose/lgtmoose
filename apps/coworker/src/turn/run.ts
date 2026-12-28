@@ -38,6 +38,7 @@ import {
   failedReply,
   noticeReply,
   planReply,
+  restLostReply,
   ReplyStream,
   workingMessage,
   type ReplyPlan,
@@ -235,8 +236,16 @@ export type TurnResult =
   | { readonly kind: "refused-asker"; readonly reason: string }
   /** The month's spend cap would be passed, so the turn didn't start: the thread says so. */
   | { readonly kind: "over-budget" }
-  /** The outcome is posted. A thread reply may be only its first parts, if Slack refused the rest. */
-  | { readonly kind: "answered"; readonly status: TurnStatus; readonly delivery: ReplyPlan["kind"] }
+  /**
+   * The outcome is posted. A reply may be only its first parts, if Slack refused the rest. With
+   * `restUntold` nothing says so, since Slack refused that too: the queue does, later (NIC-2626).
+   */
+  | {
+      readonly kind: "answered";
+      readonly status: TurnStatus;
+      readonly delivery: ReplyPlan["kind"];
+      readonly restUntold?: true;
+    }
   /**
    * The worker gave up the turn's lease by the time the loop had ended (the loop may have stopped
    * before asking the model anything), so the turn may be running again elsewhere: the working
@@ -279,6 +288,9 @@ export const unpostedNotice = (channelId: string, held = false): string => {
 };
 /** Posted after a reply when a later part failed (NIC-2146). Slack may still have taken that part. */
 export const REST_LOST_NOTICE = "_Part of this answer may be missing: I couldn't post all of it._";
+/** Posted once Slack is back, when `REST_LOST_NOTICE` couldn't be: maybe under later messages (NIC-2626). */
+export const REST_LOST_LATER_NOTICE =
+  "_Part of an earlier answer of mine, here or in our DM, may be missing: I couldn't post all of it. If I stopped before I was done, the missing part said so._";
 export const GAVE_UP_NOTICE =
   "_I lost my hold on this question, so I stopped. If no answer follows, ask again._";
 
@@ -286,7 +298,7 @@ export const GAVE_UP_NOTICE =
 export const CRASHED_NOTICE =
   "_Something went wrong while I worked on this question, so I stopped. If there's no complete answer above, ask again._";
 
-/** Follows a stopped question's notice where writes are on (NIC-2621). */
+/** Follows a stopped question's notice, and `REST_LOST_LATER_NOTICE`, where writes are on (NIC-2621). */
 export const CHECK_DM_NOTICE =
   "_Check our DM first: a change you asked for may already be made, or be waiting for your approval._";
 
@@ -877,6 +889,8 @@ async function answer(
     const why = statusNotice(outcome);
     const lost = why === undefined ? REST_LOST_NOTICE : `${REST_LOST_NOTICE}\n\n${why}`;
     if (dmBegun !== undefined || begun !== undefined) logFailure("deliver", error);
+    let told = true;
+    const untold = () => (told ? {} : { restUntold: true as const });
     if (dmBegun !== undefined) {
       try {
         await deps.poster.dm(account, [noticeReply(lost)], undefined, dmBegun.messageId);
@@ -884,13 +898,15 @@ async function answer(
         // Slack limits new posts apart from updates, so the thread's notice says it instead.
         console.warn("coworker: couldn't send by DM that part of an answer may be missing");
         const both = noticeReply(`${dmNotice(audience)}\n\n${REST_LOST_NOTICE}`);
-        await replaceWorking(both).catch(() => undefined);
+        await replaceWorking(restLostReply(job, both)).catch(() => {
+          told = false;
+        });
       }
-      return { kind: "answered", status: outcome.status, delivery: "dm" };
+      return { kind: "answered", status: outcome.status, delivery: "dm", ...untold() };
     }
     if (begun !== undefined) {
       try {
-        await deps.poster.post(where, noticeReply(lost));
+        await deps.poster.post(where, failedReply(job, lost, true));
       } catch {
         // Slack limits new posts apart from updates, so the first part says it when it has room
         // (NIC-2153), with as much of why the turn stopped as fits.
@@ -899,12 +915,16 @@ async function answer(
         const text = [reasons, reasons.slice(-1), reasons.slice(0, 1), []]
           .map((shown) => [begun?.text ?? "", REST_LOST_NOTICE, ...shown].join("\n\n"))
           .find((full) => full.length <= MAX_REPLY_CHARS);
+        told = text !== undefined;
         if (text !== undefined) {
           const first = wrap(text, { ...context, audience }, "thread-reply");
-          await deps.poster.update(job.channelId, workingId, first).catch(() => undefined);
+          const said = restLostReply(job, first);
+          await deps.poster.update(job.channelId, workingId, said).catch(() => {
+            told = false;
+          });
         }
       }
-      return { kind: "answered", status: outcome.status, delivery: "thread" };
+      return { kind: "answered", status: outcome.status, delivery: "thread", ...untold() };
     }
     return fail("deliver", error, outcome.held);
   }

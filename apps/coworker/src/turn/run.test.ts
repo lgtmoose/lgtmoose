@@ -1110,6 +1110,48 @@ describe("runChatTurn", () => {
   );
 
   it.each([
+    ["has no room to say so", 2990, false],
+    ["can't be updated to say so", 2000, true],
+  ])("tells the worker when a cut-off answer %s (NIC-2626)", async (_, length, refused) => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    onTestFinished(() => {
+      vi.restoreAllMocks();
+    });
+    const { p } = poster();
+    let posts = 0;
+    let last: unknown;
+    const flaky: ChatPoster = {
+      ...p,
+      post: async (thread, posted) => {
+        posts += 1;
+        last = posted;
+        if (posts > 1) throw new Error("http_503");
+        return p.post(thread, posted);
+      },
+      update: async (...args) => {
+        last = args[2];
+        if (refused && posts > 1) throw new Error("http_503");
+        return p.update(...args);
+      },
+    };
+    const text = ["a", "b"].map((letter) => letter.repeat(length)).join("\n\n");
+    const result = await runChatTurn(
+      job,
+      deps({ poster: flaky, model: model([say(text)]) }),
+      live(),
+    );
+    expect(result).toEqual({
+      kind: "answered",
+      status: { kind: "done" },
+      delivery: "thread",
+      restUntold: true,
+    });
+    // Slack may have taken it though the request failed, so the later look has to know it.
+    expect(last).toMatchObject({ blocks: [{ block_id: failedBlockId(job, true) }] });
+  });
+
+  it.each([
     ["after its first part, keeps the thread notice and says part may be missing", true, true],
     ["after its first part, and the notice too, says it in the thread", true, false],
     ["before its first part, fails the turn", false, false],

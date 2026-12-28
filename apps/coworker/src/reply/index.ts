@@ -3,6 +3,7 @@ export {
   dmNotice,
   UNREAD_DM_NOTICE,
   failedReply,
+  restLostReply,
   noticeReply,
   planReply,
   REFUSED_NOTICE,

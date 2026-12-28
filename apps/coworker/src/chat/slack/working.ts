@@ -51,15 +51,15 @@ function unfinished(messages: readonly OwnMessage[], job: TurnJob): string[] {
 }
 
 /**
- * The block id of the notice that a question failed, so a look for it finds one that Slack posted
- * though the request failed (NIC-2599).
+ * The block id of the notice that a question failed, or that its answer may miss a part
+ * (`restLost`), so a look for it finds one that Slack posted though the request failed (NIC-2599).
  */
-export function failedBlockId(job: TurnJob): string {
-  return `coworker_failed:${job.messageId}`;
+export function failedBlockId(job: TurnJob, restLost = false): string {
+  return `${restLost ? "coworker_rest_lost" : "coworker_failed"}:${job.messageId}`;
 }
 
-function saysFailed({ blocks }: OwnMessage, job: TurnJob): boolean {
-  const id = failedBlockId(job);
+function saysFailed({ blocks }: OwnMessage, job: TurnJob, restLost = false): boolean {
+  const id = failedBlockId(job, restLost);
   return (
     Array.isArray(blocks) && blocks.some((block: { block_id?: unknown }) => block.block_id === id)
   );
@@ -67,7 +67,7 @@ function saysFailed({ blocks }: OwnMessage, job: TurnJob): boolean {
 
 /**
  * What the thread shows of a question that failed: its unfinished messages, and whether it says so
- * after them. A thread that is gone counts as told: a notice would have no question to go under (NIC-2623).
+ * after them, or with `restLost` that its answer may miss a part. A thread that is gone counts as told: a notice would have no question to go under (NIC-2623).
  */
 export interface FailedLook {
   readonly left: readonly string[];
@@ -75,14 +75,14 @@ export interface FailedLook {
 }
 
 export function createFailedLook(call: SlackCall, botUserId: string) {
-  return async (job: TurnJob): Promise<FailedLook> => {
+  return async (job: TurnJob, restLost = false): Promise<FailedLook> => {
     const messages = await ownMessages(call, botUserId, job).catch((error: unknown) => {
       if (error instanceof SlackApiError && error.code === "thread_not_found") return undefined;
       throw error;
     });
     if (messages === undefined) return { left: [], told: true };
     const left = unfinished(messages, job);
-    const notice = messages.findLastIndex((message) => saysFailed(message, job));
+    const notice = messages.findLastIndex((message) => saysFailed(message, job, restLost));
     // A later try went on after an earlier one's notice, so that one doesn't say how it ended.
     const told = notice >= 0 && !messages.slice(notice).some(({ ts }) => left.includes(ts));
     return { left, told };
