@@ -322,13 +322,17 @@ describe("the routine scheduler Lambda (NIC-1961)", () => {
     expect(d.wakes()).toBe(1);
   });
 
-  it("lets the next pass try again when the wake-up for a notice can't be sent (NIC-2599)", async () => {
+  it.each([
+    ["a notice", "NIC-2599", { untold: true }],
+    ["a question", "NIC-2632", { unwoken: true }],
+  ])("lets the next pass try again when the wake-up for %s can't be sent (%s)", async (...test) => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
-    const d = deps({ due: false, untold: true });
+    const d = deps({ due: false, ...test[2] });
     const wake = async () => Promise.reject(new Error("SQS timed out"));
     await createRoutineHandler({ ...d.deps, wake })();
     const spaced = d.queries.filter((q) => q.endsWith("where notice_due <= now()"));
     expect(spaced.map((q) => q.includes("interval"))).toEqual([true, false]);
+    expect(d.queries.filter((q) => q.includes("where id = any("))).toHaveLength(1);
     vi.restoreAllMocks();
   });
 

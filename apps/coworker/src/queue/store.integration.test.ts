@@ -527,11 +527,15 @@ describe.skipIf(adminUrl === undefined)("the turn queue on Postgres", () => {
     expect(await queue.unwoken()).toBe(false);
     await age("lease_until", 36);
     expect(await queue.unwoken()).toBe(true);
+    // When none could be sent, the next pass sends one (NIC-2632).
+    await queue.notWoken(await queue.waking());
+    expect(await queue.unwoken()).toBe(true);
     // Once one is sent, the next one waits as long again, and the turn can still start.
-    await queue.waking();
+    const woken = await queue.waking();
     expect([await queue.unwoken(), await queue.startable()]).toEqual([false, 1]);
-    // The worker it wakes starts it again.
+    // The worker it wakes starts it again, also when the send seemed to fail.
     expect((await queue.schedule()).started).toHaveLength(1);
+    await queue.notWoken(woken);
     expect(await queue.unwoken()).toBe(false);
     // The first attempt of another one fails.
     await pool.query("delete from coworker_turn_jobs");
@@ -541,6 +545,7 @@ describe.skipIf(adminUrl === undefined)("the turn queue on Postgres", () => {
     await age("run_after", 34);
     expect(await queue.unwoken()).toBe(false);
     await age("run_after", 36);
+    await queue.notWoken(await queue.waking());
     expect(await queue.unwoken()).toBe(true);
     // Another turn was started meanwhile, and its own wake-up may still come: not while it runs,
     // nor once it crashed, nor once it failed.

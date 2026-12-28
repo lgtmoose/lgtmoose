@@ -449,26 +449,40 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
      * Before a wake-up is sent: counts `RETRY_LOST_AFTER` again from now for the turns it is sent
      * for (NIC-2595). Without it, a worker that can't start would get one a minute, and those left
      * over would use up a turn's attempts once it can. For a notice that is due (NIC-2599), the next
-     * wake-up goes out after as long, unless a look for turns comes first.
+     * wake-up goes out after as long, unless a look for turns comes first. Returns those turns' ids,
+     * for `notWoken`.
      */
-    async waking(): Promise<void> {
-      await pool.query(
+    async waking(): Promise<string[]> {
+      const { rows } = await pool.query<{ id: string }>(
         `update coworker_turn_jobs
          set run_after = case state when 'queued' then now() else run_after end,
            lease_until = case state when 'queued' then lease_until else now() end
          where kind <> 'stop' and state in ('queued', 'running', 'interrupted') and attempts > 0
            and case state when 'queued' then run_after else lease_until end
-             <= now() - $1::interval`,
+             <= now() - $1::interval
+         returning id::text`,
         [RETRY_LOST_AFTER],
       );
       await pool.query(
         `update coworker_turn_jobs set run_after = now() + $1::interval where notice_due <= now()`,
         [RETRY_LOST_AFTER],
       );
+      return rows.map(({ id }) => id);
     },
 
-    /** The wake-up couldn't be sent, so the next one for a due notice need not wait (NIC-2599). */
-    async notWoken(): Promise<void> {
+    /**
+     * The wake-up couldn't be sent, so the next one need not wait, for a due notice (NIC-2599) or
+     * for `turns`, as `waking` returned them (NIC-2632), but not for one a worker has started since.
+     */
+    async notWoken(turns: readonly string[]): Promise<void> {
+      await pool.query(
+        `update coworker_turn_jobs
+         set run_after = case state when 'queued' then now() - $2::interval else run_after end,
+           lease_until = case state when 'queued' then lease_until else now() - $2::interval end
+         where id = any($1::bigint[])
+           and (state = 'queued' or (state in ('running', 'interrupted') and lease_until <= now()))`,
+        [turns, RETRY_LOST_AFTER],
+      );
       await pool.query(NOTICES_NEED_WAKING);
     },
   };

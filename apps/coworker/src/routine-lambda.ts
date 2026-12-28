@@ -225,7 +225,8 @@ export function createRoutineHandler(deps: RoutineDeps) {
  *   so retries stay as far apart as SQS sends it again.
  *
  * The next wake-up for such a retry goes out only after as long a wait again (`waking`). So does the
- * next one for a notice, unless a worker looked at the queue meanwhile.
+ * next one for a notice, unless a worker looked at the queue meanwhile. One that couldn't be sent
+ * is sent by the next minute's pass (`notWoken`).
  *
  * A failure is logged and the next minute's pass tries again, so it never keeps the routines from
  * running.
@@ -242,10 +243,10 @@ async function wakeForLeftWork(
       queue.unwoken(),
     ]);
     // First, so the turns are due when the worker looks, and none is sent that can't be counted.
-    if (untold || unwoken) await queue.waking();
+    const turns = untold || unwoken ? await queue.waking() : [];
     if (stalled || untold || unwoken) {
       await deps.wake().catch(async (error: unknown) => {
-        if (untold) await queue.notWoken();
+        if (untold || unwoken) await queue.notWoken(turns);
         throw error;
       });
     }
