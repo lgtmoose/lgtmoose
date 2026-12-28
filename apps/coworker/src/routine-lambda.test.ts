@@ -332,7 +332,7 @@ describe("the routine scheduler Lambda (NIC-1961)", () => {
     await createRoutineHandler({ ...d.deps, wake })();
     const spaced = d.queries.filter((q) => q.endsWith("where notice_due <= now()"));
     expect(spaced.map((q) => q.includes("interval"))).toEqual([true, false]);
-    expect(d.queries.filter((q) => q.includes("where id = any("))).toHaveLength(1);
+    expect(d.queries.filter((q) => q.includes("= any($1::text[])"))).toHaveLength(1);
     vi.restoreAllMocks();
   });
 

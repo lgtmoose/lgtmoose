@@ -537,6 +537,12 @@ describe.skipIf(adminUrl === undefined)("the turn queue on Postgres", () => {
     expect((await queue.schedule()).started).toHaveLength(1);
     await queue.notWoken(woken);
     expect(await queue.unwoken()).toBe(false);
+    // Nor when that try failed at once: it keeps its wait.
+    await pool.query(
+      "update coworker_turn_jobs set state = 'queued', lease_until = null, run_after = now()",
+    );
+    await queue.notWoken(woken);
+    expect(await queue.unwoken()).toBe(false);
     // The first attempt of another one fails.
     await pool.query("delete from coworker_turn_jobs");
     await queue.enqueue(turn("m3", 3), "Ev3");
