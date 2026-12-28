@@ -111,6 +111,10 @@ const RETRY_LOST_AFTER = "35 minutes";
 /** How long the notice of a failed turn may take before the next look returns it again (NIC-2599). */
 const NOTICE_AGAIN_AFTER = "2 minutes";
 
+/** Lets the next pass send a wake-up for the notices that are due. */
+const NOTICES_NEED_WAKING =
+  "update coworker_turn_jobs set run_after = now() where notice_due <= now()";
+
 /** How many earlier notices one look returns, so an outage's don't all go out at once. */
 const NOTICES_PER_LOOK = 5;
 
@@ -454,6 +458,11 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
         [RETRY_LOST_AFTER],
       );
     },
+
+    /** The wake-up couldn't be sent, so the next one for a due notice need not wait (NIC-2599). */
+    async notWoken(): Promise<void> {
+      await pool.query(NOTICES_NEED_WAKING);
+    },
   };
 
   /**
@@ -491,7 +500,7 @@ async function dueNotices(
   const owed: OwedNotice[] = [];
   const gone: RunJob[] = [];
   // A worker looks now, so the next wake-up for these need not wait (`waking`).
-  await client.query("update coworker_turn_jobs set run_after = now() where notice_due <= now()");
+  await client.query(NOTICES_NEED_WAKING);
   const due = await client.query<{ id: string; job: RunJob }>(
     `select id::text, job from coworker_turn_jobs
      where notice_due <= now() order by random() limit $1`,
