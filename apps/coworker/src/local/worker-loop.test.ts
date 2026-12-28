@@ -209,8 +209,7 @@ describe("the Compose worker's timers (NIC-1927)", () => {
   it("prunes at start and daily, and sends the summary on Mondays at 09:00 UTC", async () => {
     vi.setSystemTime(new Date("2026-12-20T09:00:00Z"));
     const prune = vi.fn().mockResolvedValue(undefined);
-    const summary = vi.fn().mockRejectedValueOnce(new Error("Slack is down"));
-    summary.mockResolvedValue(undefined);
+    const summary = vi.fn().mockResolvedValue(undefined);
     const schedules = startSchedules({ prune, summary });
     expect(prune).toHaveBeenCalledTimes(1);
     expect(summary).not.toHaveBeenCalled();
@@ -219,7 +218,6 @@ describe("the Compose worker's timers (NIC-1927)", () => {
     // Monday 09:00 UTC: the day's prune and the summary.
     expect(prune).toHaveBeenCalledTimes(2);
     expect(summary).toHaveBeenCalledTimes(1);
-    // A failed summary is logged, and next week's runs on time.
     await vi.advanceTimersByTimeAsync(7 * DAY_MS);
     expect(prune).toHaveBeenCalledTimes(9);
     expect(summary).toHaveBeenCalledTimes(2);
@@ -228,6 +226,42 @@ describe("the Compose worker's timers (NIC-1927)", () => {
     await vi.advanceTimersByTimeAsync(14 * DAY_MS);
     expect(prune).toHaveBeenCalledTimes(9);
     expect(summary).toHaveBeenCalledTimes(2);
+  });
+
+  it("runs a failed summary up to twice more, and next week's on time (NIC-2628)", async () => {
+    vi.setSystemTime(new Date("2026-12-21T08:59:00Z"));
+    const prune = vi.fn().mockResolvedValue(undefined);
+    const summary = vi.fn().mockRejectedValue(new Error("Slack is down"));
+    const schedules = startSchedules({ prune, summary });
+    const minutes = async (count: number) => vi.advanceTimersByTimeAsync(count * 60_000);
+    await minutes(1);
+    expect(summary).toHaveBeenCalledTimes(1);
+    await minutes(1);
+    expect(summary).toHaveBeenCalledTimes(2);
+    await minutes(2);
+    expect(summary).toHaveBeenCalledTimes(3);
+    await minutes(60);
+    expect(summary).toHaveBeenCalledTimes(3);
+
+    summary.mockRejectedValueOnce(new Error("Slack is down")).mockResolvedValue(undefined);
+    await vi.advanceTimersByTimeAsync(7 * DAY_MS);
+    expect(summary).toHaveBeenCalledTimes(5);
+
+    // A stop drops the next try, also when the run under way fails after it.
+    let fail: (error: Error) => void = () => undefined;
+    summary.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          fail = reject;
+        }),
+    );
+    await vi.advanceTimersByTimeAsync(7 * DAY_MS);
+    expect(summary).toHaveBeenCalledTimes(6);
+    const stopping = schedules.stop();
+    fail(new Error("Slack is down"));
+    await stopping;
+    await minutes(60);
+    expect(summary).toHaveBeenCalledTimes(6);
   });
 });
 
