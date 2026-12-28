@@ -289,6 +289,28 @@ describe.skipIf(adminUrl === undefined)("running approved actions on Postgres (N
     expect(await runs.untold(at(6))).toBeUndefined();
     expect(await runs.stalled(at(6))).toBe(false);
     expect(await runs.stalled(at(7))).toBe(true);
+    // A wake-up now would start another person's question before its retry is due (NIC-2630).
+    await pool.query(
+      `insert into coworker_turn_jobs (kind, message_id, thread_key, received_at, job, attempts)
+       values ('mention', '1.1', 'T1:C1:1.1', now(), '{}', 1)`,
+    );
+    expect(await runs.stalled(at(7))).toBe(false);
+    await held("waits", "approved", 1);
+    expect(await runs.stalled(at(7))).toBe(true);
+    await pool.query("delete from coworker_pending_actions where result_due is null");
+    // One that runs isn't started by a wake-up, and its worker may have no time left for results.
+    for (const [lease, stalled] of [
+      ["1 minute", true],
+      ["-1 minute", false],
+    ] as const) {
+      await pool.query(
+        "update coworker_turn_jobs set state = 'running', lease_until = now() + $1::interval",
+        [lease],
+      );
+      expect(await runs.stalled(at(7))).toBe(stalled);
+    }
+    await pool.query("update coworker_turn_jobs set state = 'done'");
+    expect(await runs.stalled(at(7))).toBe(true);
     const [one, two] = await Promise.all([runs.untold(at(7)), runs.untold(at(7))]);
     expect([one, two].filter((owed) => owed !== undefined)).toHaveLength(1);
     expect(one ?? two).toMatchObject({
