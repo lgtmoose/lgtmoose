@@ -487,7 +487,9 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
       await wake();
       expect(posted()).toHaveLength(notices);
       expect(JSON.stringify(posted())).toContain(notices === 1 ? "ask again" : "[]");
-      expect(JSON.stringify(posted()).includes("Check our DM first")).toBe(code === "ratelimited");
+      expect(JSON.stringify(posted()).includes("DM shows neither, ask again")).toBe(
+        code === "ratelimited",
+      );
       const failures = metrics.map((m) => ("FailedTurns" in m ? (m.FailedTurns?.value ?? 0) : 0));
       expect(failures.reduce((sum, value) => sum + value, 0)).toBe(1);
     },
@@ -1009,7 +1011,7 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     // Where writes are on, a change may already be held or made (NIC-2621).
     expect(await said([{ tool: "github__create_issue", people: [ASKER] }])).toEqual({
       left: "chat.update",
-      last: expect.stringMatching(/_Stopped\._.*Check our DM first/),
+      last: expect.stringMatching(/_Stopped\._(?!.*ask again).*Check our DM first/),
     });
     await fresh();
     await crash();
