@@ -85,9 +85,12 @@ export interface ExportDeps extends DeployedDeps {
   upload: SlackUpload;
 }
 
-/** Can arrive up to an hour late, as `forgetFailedText` can, so it names the month. */
+/**
+ * Sent when a spend CSV failed, or its first run did (NIC-2629). It can arrive up to an hour late
+ * and Slack may have taken the file, so it names the month and doesn't say that none was sent.
+ */
 export function spendExportFailedText(period: string | undefined): string {
-  return `I couldn't send the spend CSV you asked for, for ${period ?? "the current month"}. Unless you have asked for it again since, run the same command again in a minute.`;
+  return `Something went wrong with the spend CSV you asked for, for ${period ?? "the current month"}. If no file came, and you haven't asked for it again since, run the same command again in a minute.`;
 }
 
 /**
@@ -106,9 +109,9 @@ export function notVisiblePersonText(subject: string): string {
   return `Slack won't show me the user ${subject}, as it may for a Slack Connect user whose organization disconnected, so I didn't export anything. Trying again won't help while Slack hides them.`;
 }
 
-/** Can arrive up to an hour late, as `forgetFailedText` can, so it names the person. */
+/** The same for a person's export. */
 export function personExportFailedText(subject: string): string {
-  return `I couldn't send you what I keep about <@${subject}> (${subject}). Unless you have run \`/coworker export\` for them again since, run it again in a minute.`;
+  return `Something went wrong with the export of what I keep about <@${subject}> (${subject}). If no file came, and you haven't run \`/coworker export\` for them again since, run it again in a minute.`;
 }
 
 /**
@@ -193,9 +196,16 @@ export function createExportHandler(deps: ExportDeps) {
           Number(record.attributes?.ApproximateReceiveCount ?? 1) > 1
             ? new Date(Number(record.attributes.SentTimestamp))
             : undefined;
-        // A file that timed out may still arrive, so sending one to a slow Slack on each run could
-        // repeat it. A failure here ends the run, and the queue sends the request again.
-        if (askedAt !== undefined && request.kind !== "person-forget") await call("auth.test", {});
+        // A later run of an export only says that it failed: its first run may have sent the file, and
+        // by now the person may have been forgotten, so the file would look as if we kept nothing.
+        if (askedAt !== undefined && request.kind !== "person-forget") {
+          const text =
+            request.kind === "person-export"
+              ? personExportFailedText(request.subject)
+              : spendExportFailedText("period" in request ? request.period : undefined);
+          outcomes.push(await tellFailed(call, request.userId, text, true));
+          continue;
+        }
         if (request.kind === "person-export" || request.kind === "person-forget") {
           outcomes.push(
             await personJob(call, slack.botUserId, deps.upload, people, admins, request, askedAt),
@@ -220,13 +230,7 @@ export function createExportHandler(deps: ExportDeps) {
         } catch (error) {
           console.error("coworker: couldn't send a spend export", errorText(error));
           outcomes.push(
-            await tellFailed(
-              call,
-              request.userId,
-              spendExportFailedText(period),
-              askedAt !== undefined,
-              error,
-            ),
+            await tellFailed(call, request.userId, spendExportFailedText(period), false),
           );
         }
       }
@@ -256,7 +260,7 @@ async function personJob(
   const forget = request.kind === "person-forget";
   const again = askedAt !== undefined;
   // Why an export read nothing.
-  const nothingExported = (text: string) => tellFailed(call, request.userId, text, again);
+  const nothingExported = (text: string) => tellFailed(call, request.userId, text, false);
   try {
     let user: SlackUser | undefined;
     let notVisible = false;
@@ -359,7 +363,7 @@ async function personJob(
     let text = personExportFailedText(request.subject);
     if (error instanceof AddedSinceError) text = addedSinceText(request.subject);
     else if (forget) text = forgetFailedText(request.subject);
-    return await tellFailed(call, request.userId, text, again, error);
+    return await tellFailed(call, request.userId, text, again);
   }
 }
 
@@ -379,19 +383,12 @@ async function tellFailed(
   userId: string,
   text: string,
   again: boolean,
-  why?: unknown,
 ): Promise<ExportOutcome> {
   try {
     if (again) await call("auth.test", {});
     await call("chat.postMessage", { channel: userId, text });
   } catch (error) {
     console.error("coworker: couldn't tell the admin it failed", errorText(error));
-    // Slack may have taken the file though the request failed. Once more is enough: it could take
-    // each run's file, and answer none in time.
-    const sent = why instanceof SlackApiError && why.method === "files.completeUploadExternal";
-    if (again && sent && ["timeout", "network", "invalid_response"].includes(why.code)) {
-      return "failed";
-    }
     throw new UntoldError("couldn't tell an admin that their request failed");
   }
   return "failed";

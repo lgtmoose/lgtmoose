@@ -97,11 +97,11 @@ Not covered:
 - the export queue and the logs, which hold only Slack ids and expire within an hour and after the log retention (above); these commands add log lines with the person's user id;
 - a turn of theirs that is running during a forget, which can still write its own rows;
 - their words quoted in a write someone else asked for: a held write's arguments can quote anyone in the thread, and it is kept and found under the asker alone, until `coworker.auditRetentionDays` after its approval would expire;
-- an export's notice that it read nothing, for a user Slack doesn't know or won't show the coworker, when the post fails: the coworker logs that and runs the export again, as below;
+- an export's notice that it read nothing, for a user Slack doesn't know or won't show the coworker, when the post fails: the coworker logs that and later tells the admin only that something went wrong;
 - backups, which keep deleted rows for up to about 8 days, and the copies a restore keeps (below);
 - what Slack and the model provider keep.
 
-An export or a forget that fails while Slack is down, so that the admin can't be told, runs again for up to an hour on AWS and about 13 minutes under Docker Compose. An export may then arrive twice, when Slack took the first file though the request failed. When the person was added to the people list again after the admin asked, such a run of a forget deletes nothing and tells the admin (NIC-2620).
+An export or a forget that fails while Slack is down, so that the admin can't be told, is tried again for up to an hour on AWS and about 13 minutes under Docker Compose. A later try of an export sends no file: it only tells the admin that something went wrong, since the first file may have come, and a forget may have run since. When the person was added to the people list again after the admin asked, a later try of a forget deletes nothing and tells the admin (NIC-2620).
 
 A forget that runs again, because the queue delivered it twice or an admin ran it again, doesn't find what an earlier run deleted. Its summary counts only what was left or written since, such as by a turn of theirs that was running (above), so it often counts nothing. That doesn't mean the earlier run did nothing. For a user id Slack doesn't know, such a run says nothing changed and asks the admin to check the id, or that an earlier forget already deleted them.
 

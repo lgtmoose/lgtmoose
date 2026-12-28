@@ -197,8 +197,6 @@ function personDeps(
     failSummary?: boolean;
     /** Every Slack call fails, as in an outage. */
     down?: string;
-    /** Slack takes a shared file or a post, but answers too late. */
-    slowWrites?: boolean;
     unknown?: boolean;
     /** The error `users.info` gives for an unknown user. */
     unknownCode?: string;
@@ -229,9 +227,6 @@ function personDeps(
   const call = (async (method: string, body: Readonly<Record<string, unknown>>) => {
     calls.push({ method, body: { ...body } });
     if (options.down !== undefined) throw new SlackApiError(method, options.down);
-    if (options.slowWrites === true && /completeUpload|postMessage/.test(method)) {
-      throw new SlackApiError(method, "timeout");
-    }
     if (
       options.failSummary === true &&
       method === "chat.postMessage" &&
@@ -682,7 +677,9 @@ describe("a person's export and forget (NIC-1698)", () => {
     await expect(run(down, "person-export")).rejects.toThrow("couldn't tell an admin");
     // Slack may have posted a DM that timed out, so a later run posts nothing until Slack answers.
     const slow = personDeps({ down: "timeout" });
-    await expect(run(slow, "person-export", again(after))).rejects.toThrow("timeout");
+    await expect(run(slow, "person-export", again(after))).rejects.toThrow(
+      "couldn't tell an admin",
+    );
     expect(slow.calls.map(({ method }) => method)).toEqual(["auth.test"]);
     await expect(run(slow, "person-forget", again(after))).rejects.toThrow(
       "couldn't tell an admin",
@@ -690,10 +687,17 @@ describe("a person's export and forget (NIC-1698)", () => {
     expect(slow.calls.map(({ method }) => method)).not.toContain("chat.postMessage");
     expect([...down.statements, ...slow.statements]).toEqual([]);
 
-    // Slack answers the check but not the writes it takes: the file goes out twice, not each time.
-    const slowWrites = personDeps({ slowWrites: true });
-    await expect(run(slowWrites, "person-export")).rejects.toThrow("couldn't tell an admin");
-    await expect(run(slowWrites, "person-export", again(after))).resolves.toEqual(["failed"]);
+    // A later run of an export sends no file: the first may have come, or a forget run since (NIC-2629).
+    const late = personDeps();
+    await expect(run(late, "person-export", again(after))).resolves.toEqual(["failed"]);
+    expect(late.calls).toEqual([
+      { method: "auth.test", body: {} },
+      {
+        method: "chat.postMessage",
+        body: { channel: "U0ADMIN", text: personExportFailedText("U0ANA") },
+      },
+    ]);
+    expect([...late.statements, ...late.uploads]).toEqual([]);
 
     const back = personDeps();
     await expect(run(back, "person-forget", again(after))).resolves.toEqual(["sent"]);
