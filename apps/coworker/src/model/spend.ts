@@ -325,6 +325,18 @@ export function createSpendBudget(pool: pg.Pool, options: SpendOptions) {
       });
     },
 
+    /**
+     * Forgets that these alerts were returned this month under this cap, so the next turn to settle
+     * or be refused returns them as new: they couldn't be sent (NIC-2627).
+     */
+    async offerAgain(percents: readonly number[]): Promise<void> {
+      await pool.query(
+        `delete from coworker_spend_alerts
+         where period = ${PERIOD} and cap_usd = $1 and percent = any($2::integer[])`,
+        [options.capUsd, [...percents]],
+      );
+    },
+
     /** The month's spend per channel, settled turns at their cost and open ones at their reservation. */
     async byChannel(): Promise<ChannelSpend[]> {
       const result = await pool.query<{

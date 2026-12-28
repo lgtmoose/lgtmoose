@@ -1,4 +1,4 @@
-import { SlackApiError, type SlackCall } from "../chat/slack/index.js";
+import { isOutage, SlackApiError, type SlackCall } from "../chat/slack/index.js";
 import { METRIC_NAMES, type MetricSink } from "../metrics/index.js";
 
 export interface SpendAlertOptions {
@@ -6,6 +6,8 @@ export interface SpendAlertOptions {
   readonly channel?: string | undefined;
   /** The month's spend cap, in US dollars. */
   readonly capUsd: number;
+  /** Makes the alerts new again, so a later turn sends them (`SpendBudget.offerAgain`, NIC-2627). */
+  readonly offerAgain?: (percents: readonly number[]) => Promise<void>;
   /** Where the highest percent is written as a metric, for the stack's alarm (NIC-1669). */
   readonly metrics?: MetricSink | undefined;
   /** For tests: the wait before the post is sent again. */
@@ -34,13 +36,16 @@ export function spendAlertText(percent: number, capUsd: number): string {
  * once. With `metrics`, it also writes that percent as a metric, whether or not a channel is set.
  * A post that failed is sent once more (NIC-2400), except after a timeout, when Slack may have it,
  * when that would start later than `MAX_ALERT_WAIT_MS` after the first, or in the next month, which
- * the text would be wrong about. One that fails for good is logged, not thrown.
+ * the text would be wrong about. One that still fails is logged, not thrown. When Slack may take it
+ * later and can't have it already, `offerAgain` leaves it to a later turn (NIC-2627); any other, such
+ * as a channel the bot isn't in, would fail for every turn to come, so it isn't sent again.
  */
 export function createSpendAlert(
   call: SlackCall,
   {
     channel,
     capUsd,
+    offerAgain,
     metrics,
     sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     now = Date.now,
@@ -69,6 +74,15 @@ export function createSpendAlert(
       log("coworker: couldn't post the spend alert", {
         percent,
         error: error instanceof Error ? error.message : "unknown error",
+      });
+      const { code } = error instanceof SlackApiError ? error : { code: "" };
+      const mayHaveIt = code === "timeout" || code === "invalid_response";
+      if (mayHaveIt || !(isOutage(error) || code === "ratelimited")) return;
+      await offerAgain?.(percents).catch((failed: unknown) => {
+        log("coworker: couldn't leave the spend alert to a later turn", {
+          percent,
+          error: failed instanceof Error ? failed.message : "unknown error",
+        });
       });
     }
   };

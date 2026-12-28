@@ -2,4 +2,4 @@
 "lgtmoose": patch
 ---
 
-A spend alert that Slack refuses for a moment is now posted again. An answer that runs past the month's end no longer alerts as if the new month's limit were near.
+A spend alert that Slack couldn't take because of an outage or a rate limit is sent by a later question instead of being lost for the month.
