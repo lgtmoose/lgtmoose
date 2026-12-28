@@ -182,7 +182,8 @@ export interface TurnDeps {
   /**
    * The coworker's messages in the thread that still have this question's stop button, as a crashed
    * try, or a post that failed after the chat app took it, leaves them. They are deleted once the
-   * turn's own first message is there (NIC-2321). Must not throw.
+   * turn's own first message is there (NIC-2321). When it throws, that message isn't posted, and the
+   * queue runs the turn again (NIC-2598).
    */
   readonly leftover?: (job: TurnRequest) => Promise<readonly string[]>;
   /** Whether the turn started before, so a crashed try may have left messages. */
@@ -244,8 +245,12 @@ export type TurnResult =
   | { readonly kind: "question-gone" }
   /** Its routine was deleted or paused before the run read it, and the thread says so. */
   | { readonly kind: "routine-gone" }
-  /** Something failed outside the model loop: the working message says so. */
-  | { readonly kind: "failed"; readonly stage: Stage };
+  /**
+   * Something failed outside the model loop: the working message says so. With `untold` it doesn't,
+   * since Slack failed that too, so the queue runs the turn again (`driveTurn`, NIC-2598). Never for
+   * a turn that called a write, which may be held: the model could word it otherwise, and hold it twice.
+   */
+  | { readonly kind: "failed"; readonly stage: Stage; readonly untold?: true };
 
 /**
  * Where a turn failed: checking the kill switch, checking admission, checking the spend cap,
@@ -344,13 +349,39 @@ export async function runChatTurn(
   const where: ThreadRef = { channelId: job.channelId, threadId: job.threadId };
   /** How long the turn has waited for rate limits (`patiently`). */
   let waitedMs = 0;
+  /** How much of that was to look for what earlier tries left (`lookForLeft`). */
+  let lookedMs = 0;
+  /** Those looks failed, so the queue runs the turn again. */
+  let unlooked = false;
 
+  /**
+   * What earlier tries left (`leftover`, NIC-2598), looked for once more after `FIRST_RETRY_MS`. It waits
+   * for rate limits at most a quarter of the turn's time, over all looks, which isn't taken from the thread read's.
+   */
+  const lookForLeft = async (): Promise<readonly string[]> => {
+    const before = waitedMs;
+    const fits = (waitMs: number) => lookedMs + waitedMs - before + waitMs <= deps.caps.maxMs / 4;
+    const look = () => patiently(async () => deps.leftover?.(job), fits);
+    try {
+      const found = await look().catch(async (error: unknown) => {
+        await sleep(FIRST_RETRY_MS);
+        if (interrupt.aborted) throw error;
+        return look();
+      });
+      return found ?? [];
+    } catch (error) {
+      unlooked = true;
+      throw error;
+    } finally {
+      lookedMs += waitedMs - before;
+    }
+  };
   /** Posts the turn's first message, and deletes those that crashed tries left. */
   const first = async (
     message: SlackReply | WorkingMessage,
     look = deps.retry === true,
   ): Promise<string> => {
-    const leftovers = look ? ((await deps.leftover?.(job)) ?? []) : [];
+    const leftovers = look ? await lookForLeft() : [];
     const id = await deps.poster.post(where, message);
     for (const left of leftovers) {
       await deps.poster
@@ -371,6 +402,7 @@ export async function runChatTurn(
     try {
       return await first(message);
     } catch (error) {
+      if (unlooked) throw error;
       console.warn(
         "coworker: couldn't post a working message, so trying once more",
         failureDetail(error),
@@ -385,17 +417,21 @@ export async function runChatTurn(
   };
 
   /**
-   * Runs `read`, again after each rate limit while the wait ends within half of the turn's time.
+   * Runs `read`, again after each rate limit while the wait `fits`: unless given, while it ends within
+   * half of the turn's time, and what `lookForLeft` waited.
    * An interrupt ends the wait, and then the rate limit is thrown.
    */
-  const patiently = async <T>(read: () => Promise<T>): Promise<T> => {
+  const patiently = async <T>(
+    read: () => Promise<T>,
+    fits = (waitMs: number) => now() - startedAt + waitMs <= deps.caps.maxMs / 2 + lookedMs,
+  ): Promise<T> => {
     for (;;) {
       try {
         return await read();
       } catch (error) {
         const waitMs = deps.rateLimitMs?.(error);
         if (waitMs === undefined || interrupt.aborted) throw error;
-        if (now() - startedAt + waitMs > deps.caps.maxMs / 2) throw error;
+        if (!fits(waitMs)) throw error;
         console.warn("coworker: a turn waits for a rate limit", {
           waitMs,
           ...failureDetail(error),
@@ -489,6 +525,7 @@ export async function runChatTurn(
       replaced,
       firstWorking,
       patiently,
+      waited: () => waitedMs,
     });
   } finally {
     await settle(deps, reservation.id, spent.usd, sleep);
@@ -555,6 +592,8 @@ function unlessAborted(wait: Promise<void>, signal: AbortSignal): Promise<void> 
 interface Started {
   /** Runs a read, again after a rate limit (`runChatTurn`). */
   readonly patiently: <T>(read: () => Promise<T>) => Promise<T>;
+  /** How long those waits took so far, in milliseconds. */
+  readonly waited: () => number;
   readonly principal: RunToken["principal"];
   readonly account: ChatAccount;
   readonly where: ThreadRef;
@@ -580,9 +619,21 @@ async function answer(
   job: TurnRequest,
   deps: TurnDeps,
   interrupt: AbortSignal,
-  { principal, account, where, now, startedAt, spent, replaced, firstWorking, patiently }: Started,
+  {
+    principal,
+    account,
+    where,
+    now,
+    startedAt,
+    spent,
+    replaced,
+    firstWorking,
+    patiently,
+    waited,
+  }: Started,
 ): Promise<TurnResult> {
   const workspace = { platform: job.platform, workspaceId: job.workspaceId };
+  const waitedBefore = waited();
   let workingId = await firstWorking(workingMessage(job.messageId));
   /**
    * Shows the outcome in place of the working message, or as a new one if that was deleted
@@ -600,6 +651,15 @@ async function answer(
       if (error instanceof UpdateLimitedError) replaced.push(old);
     }
   };
+  /** The model called a write, whatever came of it: the call may be cut short, or its answer lost. */
+  let calledWrite = false;
+  const watched: ToolGateway = {
+    listTools: (run) => deps.gateway.listTools(run),
+    call: (run, call) => {
+      calledWrite ||= tools.some((tool) => tool.name === call.name && !tool.readOnly);
+      return deps.gateway.call(run, call);
+    },
+  };
   const fail = async (stage: Stage, error: unknown, held = false): Promise<TurnResult> => {
     logFailure(stage, error);
     try {
@@ -612,6 +672,10 @@ async function answer(
         await deps.poster
           .dm(account, [noticeReply(unpostedNotice(job.channelId, held))])
           .catch(() => undefined);
+      }
+      if (!calledWrite && (isOutage(refused) || deps.rateLimitMs?.(refused) !== undefined)) {
+        logFailure(stage, refused);
+        return { kind: "failed", stage, untold: true };
       }
     }
     return { kind: "failed", stage };
@@ -633,20 +697,15 @@ async function answer(
   let token: RunToken;
   let tools: readonly ToolDescriptor[];
   let system: string;
-  let reads = 0;
-  const readThread = () => {
-    reads += 1;
-    return deps.thread.read(job);
-  };
   try {
-    messages = await patiently(readThread).catch((error: unknown) => {
+    messages = await patiently(() => deps.thread.read(job)).catch((error: unknown) => {
       // Stopped while it waited: the loop, which reads nothing then, says so.
-      const waited = interrupt.aborted && deps.rateLimitMs?.(error) !== undefined;
-      if (waited && !gaveUp(interrupt)) return [];
+      const stopped = interrupt.aborted && deps.rateLimitMs?.(error) !== undefined;
+      if (stopped && !gaveUp(interrupt)) return [];
       throw error;
     });
     // As in step 2: nothing has gone to the model yet.
-    if (reads > 1 && (await deps.paused())) {
+    if (waited() > waitedBefore && (await deps.paused())) {
       await replaceWorking(noticeReply(PAUSED_NOTICE));
       return { kind: "paused" };
     }
@@ -722,7 +781,7 @@ async function answer(
   try {
     outcome = await runTurn({
       model: deps.model,
-      gateway: deps.gateway,
+      gateway: watched,
       token,
       system,
       tools,

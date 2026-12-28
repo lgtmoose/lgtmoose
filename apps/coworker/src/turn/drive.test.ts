@@ -267,6 +267,27 @@ describe("driveTurn", () => {
     ).rejects.toThrow(RangeError);
   });
 
+  it("gives a turn that couldn't say it failed back to the queue, stopped or not (NIC-2598)", async () => {
+    const failed = { kind: "failed", stage: "deliver" } as const;
+    for (const [untold, stopped, outcome, last] of [
+      [true, false, "retry", "fail a#1"],
+      [undefined, false, "finished", "finish a#1"],
+      [true, true, "finished", "fail a#1"],
+    ] as const) {
+      const { fake, log } = leases([{ kind: "interrupted", reason: "stop-pressed" }]);
+      const run = (_job: unknown, signal: AbortSignal) =>
+        new Promise<TurnResult>((resolve) => {
+          const end = () => resolve(untold ? { ...failed, untold } : failed);
+          if (stopped) signal.addEventListener("abort", end);
+          else end();
+        });
+      const driven = driveTurn(turn("a"), fake, run, OPTS);
+      await vi.advanceTimersByTimeAsync(OPTS.heartbeatMs);
+      await expect(driven).resolves.toBe(outcome);
+      expect(log.at(-1)).toBe(last);
+    }
+  });
+
   it("reports lost when the queue no longer lets it fail the turn", async () => {
     const { fake } = leases();
     await expect(

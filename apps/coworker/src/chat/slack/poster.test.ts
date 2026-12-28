@@ -217,11 +217,29 @@ describe("createSlackPoster", () => {
         const { poster, tries, clock } = failing([code]);
         await poster.update("C1", "5.0", noticeReply("answer"));
         expect(tries()).toBe(2);
-        expect(clock()).toBe(UPDATE_RETRY_MS);
+        expect(clock()).toBe(UPDATE_RETRY_MS[0]);
       }
     });
 
-    it("sends an update to each message again once, whatever other messages used", async () => {
+    it("keeps sending it for 7 seconds while Slack fails at once (NIC-2598)", async () => {
+      const down = (count: number) => Array.from({ length: count }, () => "http_503");
+      const { poster, tries, clock } = failing(down(3), 100);
+      await poster.update("C1", "5.0", noticeReply("answer"));
+      expect([tries(), clock()]).toEqual([4, 7300]);
+      // Slower to fail: the last wait is cut, so the last try starts 8 seconds after the first failure.
+      const slower = failing(down(3), 1500);
+      await slower.poster.update("C1", "5.0", noticeReply("answer"));
+      expect([slower.tries(), slower.clock()]).toEqual([4, 9500]);
+
+      const longer = failing(down(9), 100);
+      await expect(longer.poster.update("C1", "5.0", noticeReply("a"))).rejects.toThrow("http_503");
+      expect(longer.tries()).toBe(4);
+      // The notice that follows is sent once.
+      await expect(longer.poster.update("C1", "5.0", noticeReply("b"))).rejects.toThrow("http_503");
+      expect(longer.tries()).toBe(5);
+    });
+
+    it("sends an update that is slow to fail again once for each message, whatever other messages used", async () => {
       const { poster, tries } = failing(
         Array.from({ length: 6 }, () => "timeout"),
         10_000,

@@ -475,6 +475,103 @@ describe("runChatTurn", () => {
       expect(log.at(-1)).toMatchObject({ kind: "update", text: "Fine." });
     });
 
+    it("waits to look for an earlier try's message, then checks the pause again (NIC-2598)", async () => {
+      for (const paused of [false, true]) {
+        const { clock, timing } = limited(0);
+        const { p, log } = poster();
+        const leftover = async () => {
+          if (clock.ms === 0) throw new SlackApiError("conversations.replies", "ratelimited", 20);
+          return ["left"];
+        };
+        const result = await runChatTurn(
+          job,
+          deps({
+            ...timing,
+            caps,
+            poster: p,
+            leftover,
+            retry: true,
+            paused: async () => paused && clock.ms > 0,
+          }),
+          live(),
+        );
+        expect(clock.ms).toBe(20_000);
+        expect(log[1]).toEqual({ kind: "remove", id: "left" });
+        expect(result.kind).toBe(paused ? "paused" : "answered");
+      }
+    });
+
+    it("doesn't take the look's wait from the thread read, and bounds it (NIC-2598)", async () => {
+      for (const [lookWait, looks] of [
+        [30, 2],
+        [31, 2],
+      ] as const) {
+        const { clock, timing } = limited(0);
+        const { p, log } = poster();
+        const limit = (seconds: number) =>
+          new SlackApiError("conversations.replies", "ratelimited", seconds);
+        let looked = 0;
+        const leftover = async () => {
+          looked += 1;
+          clock.ms += 200; // Slack takes a moment to answer.
+          if (looked === 1 || lookWait === 31) throw limit(lookWait);
+          return [];
+        };
+        let reads = 0;
+        const read = async () => {
+          reads += 1;
+          if (reads === 1) throw limit(59);
+          return [{ role: "user" as const, content: "How are sales?" }];
+        };
+        const retried = { leftover, retry: true, thread: { read }, poster: p, caps };
+        const turn = runChatTurn(job, deps({ ...timing, ...retried }), live());
+        if (lookWait === 30) {
+          expect((await turn).kind).toBe("answered");
+          expect(clock.ms).toBe(89_400);
+        } else {
+          await expect(turn).rejects.toThrow("ratelimited");
+          expect(log).toEqual([]);
+        }
+        expect(looked).toBe(looks);
+      }
+    });
+
+    it("shares the look's wait between the looks before and after a failed post (NIC-2598)", async () => {
+      const { clock, timing } = limited(0);
+      const { p, log } = poster();
+      let looked = 0;
+      const leftover = async () => {
+        looked += 1;
+        if (looked !== 2) throw new SlackApiError("conversations.replies", "ratelimited", 20);
+        return [];
+      };
+      const post = async () => Promise.reject(new SlackApiError("chat.postMessage", "http_503"));
+      const retried = { leftover, retry: true, poster: { ...p, post }, caps };
+      await expect(runChatTurn(job, deps({ ...timing, ...retried }), live())).rejects.toThrow(
+        "ratelimited",
+      );
+      // One wait of 20 seconds, and a second each before the second post and the last look.
+      expect(clock.ms).toBe(22_000);
+      expect(log).toEqual([]);
+    });
+
+    it("looks once more after an outage before it posts a notice too (NIC-2598)", async () => {
+      const { clock, timing } = limited(0);
+      const { p, log } = poster();
+      const leftover = async () => {
+        if (clock.ms === 0) throw new SlackApiError("conversations.replies", "http_503");
+        return ["left"];
+      };
+      const paused = async () => true;
+      const retried = { leftover, retry: true, poster: p, paused };
+      await runChatTurn(job, deps({ ...timing, ...retried }), live());
+      expect(clock.ms).toBe(1000);
+      expect(log).toEqual([
+        { kind: "post", text: PAUSED_NOTICE, stop: false },
+        { kind: "remove", id: "left" },
+      ]);
+    });
+
     it("reads the asker again after the limit, and still posts its working message twice", async () => {
       const { timing } = limited(0);
       const { p, log } = poster();
@@ -1207,6 +1304,21 @@ describe("runChatTurn", () => {
       expect(log[1]).toMatchObject({ kind: "post", stop: false });
     });
 
+    it("says so when neither the answer nor the failure notice could be posted (NIC-2598)", async () => {
+      const failures = [
+        [new SlackApiError("chat.update", "http_503"), true],
+        [new SlackApiError("chat.update", "ratelimited", 30), true],
+        [new SlackApiError("chat.update", "is_archived"), undefined],
+      ] as const;
+      for (const [failure, untold] of failures) {
+        const { gone } = deleted(failure);
+        const rateLimitMs = (error: unknown) =>
+          error instanceof SlackApiError && error.code === "ratelimited" ? 30_000 : undefined;
+        const result = await runChatTurn(job, deps({ poster: gone, rateLimitMs }), live());
+        expect(result).toEqual({ kind: "failed", stage: "deliver", untold });
+      }
+    });
+
     it("posts nothing new when the update failed for another reason", async () => {
       const { gone, log } = deleted(new Error("http_503"));
       const result = await runChatTurn(job, deps({ poster: gone }), live());
@@ -1823,7 +1935,8 @@ describe("runChatTurn", () => {
         live(),
       );
       vi.restoreAllMocks();
-      expect(result).toEqual({ kind: "failed", stage: "deliver" });
+      const untold = code === "timeout" ? true : undefined;
+      expect(result).toEqual({ kind: "failed", stage: "deliver", untold });
       const sent = { kind: "dm", to: job.userId, texts: [unpostedNotice(channelId)] };
       expect(log.filter((entry) => entry.kind === "dm")).toEqual(dms === 1 ? [sent] : []);
     },
@@ -1870,6 +1983,31 @@ describe("runChatTurn", () => {
     expect(sent).toMatchObject({ texts: [unpostedNotice("C1", true)] });
     expect(unpostedNotice("C1", true)).toContain("approve by DM may still be waiting");
     expect(unpostedNotice("C1", true)).not.toContain("Ask me again");
+  });
+
+  it("doesn't ask for another run once it called a write, even one that may be held unseen (NIC-2598)", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const down: ChatPoster["update"] = async (_channel, _id, _message, kind) => {
+      if (kind !== "draft") throw new SlackApiError("chat.update", "http_503");
+    };
+    const lost: ToolGateway["call"] = async () => Promise.reject(new Error("the answer was lost"));
+    for (const readOnly of [false, true]) {
+      const source = gateway(anaOnly);
+      const tools = async (token: RunToken) =>
+        (await source.listTools(token)).map((tool) => ({ ...tool, readOnly }));
+      const result = await runChatTurn(
+        job,
+        deps({
+          poster: { ...poster().p, update: down },
+          gateway: { listTools: tools, call: lost },
+          model: model([callTool("partake__sales"), say("I couldn't do that.")]),
+        }),
+        live(),
+      );
+      const untold = readOnly ? true : undefined;
+      expect(result).toEqual({ kind: "failed", stage: "deliver", untold });
+    }
+    vi.restoreAllMocks();
   });
 
   it("answers before it records the cost", async () => {

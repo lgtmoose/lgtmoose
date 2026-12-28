@@ -11,8 +11,8 @@ export interface TurnLeases {
   fail(turn: TurnStart, told: boolean): Promise<boolean>;
 }
 
-/** Runs a turn. `retry` when it started before and is tried again. */
-export type RunTurn = (job: RunJob, interrupt: AbortSignal, retry: boolean) => Promise<TurnResult>;
+/** Runs a turn. `attempt` is 1 the first time it starts. */
+export type RunTurn = (job: RunJob, interrupt: AbortSignal, attempt: number) => Promise<TurnResult>;
 
 export interface DriveOptions {
   /** The time between heartbeats, in milliseconds. Less than a third of `leaseMs`. */
@@ -54,11 +54,14 @@ export type DriveOutcome = "finished" | "retry" | "lost";
  * held after all, the queue acts on it as below; if not, the turn isn't touched.
  *
  * A turn that returns is finished whatever its result (a failure already replaced the working
- * message with a notice, so running it again would answer twice), except `gave-up`, below. A turn
+ * message with a notice, so running it again would answer twice), except `gave-up` and `untold`, below. A turn
  * that throws failed before its working message was posted (`runChatTurn` throws only from the
- * asker check, a notice it posts in place of the turn, or its first post), so it is retried. A
+ * asker check, a notice it posts in place of the turn, or its first post or the look before it), so it is retried. A
  * turn that returns `gave-up` is retried too: it posted no answer, only a notice that it stopped.
- * Either is finished instead when a heartbeat said it was stopped, which drops it. A stop this
+ * So is one that failed and couldn't say so (`untold`, NIC-2598): the next run ends the message it
+ * left, or, after the last attempt, the queue's next look does. One that already says the answer went by
+ * DM stays: the next run sends that DM.
+ * Any of these is finished instead when a heartbeat said it was stopped, which drops it. A stop this
  * worker didn't hear of (its heartbeats were failing) makes the retry fail, so the outcome is
  * `lost`, and the queue drops the stopped turn once its lease runs out.
  * A turn whose finish the queue couldn't be told would run again and answer twice, so that call is
@@ -133,14 +136,17 @@ export async function driveTurn(
   const timer = setInterval(tick, options.heartbeatMs);
 
   let threw = false;
+  /** The run failed, and the thread doesn't say so. */
+  let untold = false;
   /** The run gave up after the worker gave up the lease, posting only `GAVE_UP_NOTICE`. */
   let gaveUp = false;
   /** That notice was written. */
   let told = false;
   try {
-    const result = await run(turn.job, controller.signal, turn.attempt > 1);
+    const result = await run(turn.job, controller.signal, turn.attempt);
     gaveUp = result.kind === "gave-up";
     told = result.kind === "gave-up" && result.told;
+    untold = result.kind === "failed" && result.untold === true;
   } catch (error) {
     threw = true;
     console.error("coworker: a turn stopped before it posted its working message", {
@@ -158,11 +164,11 @@ export async function driveTurn(
     // Giving up on the lease isn't a stop: a turn that threw is still retried, if the queue agrees.
     // So is a run that gave up: it posted no answer, so if the queue still held the lease after
     // all, the turn runs again rather than ending with only the notice.
-    if ((threw || gaveUp) && !stopped) {
+    if ((threw || gaveUp || untold) && !stopped) {
       return (await leases.fail(turn, told)) ? "retry" : "lost";
     }
-    // A crashed try may have left its message, which the queue's next look then ends (NIC-2321).
-    if (threw) return (await leases.fail(turn, false)) ? "finished" : "lost";
+    // This try, or a crashed one, may have left its message, which the queue's next look then ends (NIC-2321).
+    if (threw || untold) return (await leases.fail(turn, false)) ? "finished" : "lost";
     return (await finish(turn, leases, now, extendedAt + options.leaseMs)) ? "finished" : "lost";
   } catch {
     // The queue couldn't be told. The lease runs out, and the queue's recovery takes it from there.
