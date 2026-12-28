@@ -4,16 +4,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { SlackApiError, type SlackCall } from "./chat/slack/index.js";
 import {
+  addedSinceText,
   createExportHandler,
   exportCaveat,
   EXPORT_QUERY_TIMEOUT_MS,
+  forgetFailedText,
   forgetText,
   notVisiblePersonText,
   PERSON_EXPORT_FAILED_TEXT,
-  PERSON_FORGET_FAILED_TEXT,
   SPEND_EXPORT_FAILED_TEXT,
   unknownPersonText,
   type ExportDeps,
+  type PersonRequest,
 } from "./export-lambda.js";
 
 const now = new Date("2026-12-11T09:00:00.000Z");
@@ -193,6 +195,8 @@ function personDeps(
     teamId?: string;
     fail?: boolean;
     failSummary?: boolean;
+    /** Every Slack call fails, as in an outage. */
+    down?: string;
     unknown?: boolean;
     /** The error `users.info` gives for an unknown user. */
     unknownCode?: string;
@@ -222,6 +226,7 @@ function personDeps(
   };
   const call = (async (method: string, body: Readonly<Record<string, unknown>>) => {
     calls.push({ method, body: { ...body } });
+    if (options.down !== undefined) throw new SlackApiError(method, options.down);
     if (
       options.failSummary === true &&
       method === "chat.postMessage" &&
@@ -591,7 +596,7 @@ describe("a person's export and forget (NIC-1698)", () => {
       createExportHandler(all)(event(person("person-forget", "U0ADMIN", "U0GONE"))),
     ).resolves.toEqual(["failed"]);
     expect(statements).toEqual([]);
-    expect(calls.at(-1)?.body.text).toBe(PERSON_FORGET_FAILED_TEXT);
+    expect(calls.at(-1)?.body.text).toBe(forgetFailedText("U0GONE"));
   });
 
   it("says nothing changed, and to check the id, when a user id Slack doesn't know matches nothing", async () => {
@@ -618,7 +623,7 @@ describe("a person's export and forget (NIC-1698)", () => {
     await expect(
       createExportHandler(all)(event(person("person-forget", "U0ADMIN", "U0TYPO"))),
     ).resolves.toEqual(["failed"]);
-    expect(calls.map((c) => c.body.text)).not.toContain(PERSON_FORGET_FAILED_TEXT);
+    expect(calls.map((c) => c.body.text)).not.toContain(forgetFailedText("U0TYPO"));
   });
 
   it("doesn't say nothing changed when only the summary after a forget fails", async () => {
@@ -627,7 +632,7 @@ describe("a person's export and forget (NIC-1698)", () => {
       createExportHandler(all)(event(person("person-forget", "U0ADMIN", "U0ANA"))),
     ).resolves.toEqual(["failed"]);
     expect(statements.map((s) => s.text.trim())).toContain("commit");
-    expect(calls.map((c) => c.body.text)).not.toContain(PERSON_FORGET_FAILED_TEXT);
+    expect(calls.map((c) => c.body.text)).not.toContain(forgetFailedText("U0ANA"));
   });
 
   it("tells the admin when a forget fails, rolls it back, and refuses someone not an admin", async () => {
@@ -649,8 +654,54 @@ describe("a person's export and forget (NIC-1698)", () => {
     );
     expect(calls.at(-1)).toEqual({
       method: "chat.postMessage",
-      body: { channel: "U0ADMIN", text: PERSON_FORGET_FAILED_TEXT },
+      body: { channel: "U0ADMIN", text: forgetFailedText("U0ANA") },
     });
+  });
+
+  it("runs a forget again when it failed and the admin couldn't be told (NIC-2620)", async () => {
+    // `now` is when the person's people-list entry was made.
+    const before = String(now.getTime() - 1);
+    const after = String(now.getTime() + 1);
+    const run = (
+      made: ReturnType<typeof personDeps>,
+      kind: PersonRequest["kind"],
+      attributes = { ApproximateReceiveCount: "1", SentTimestamp: before },
+    ) => {
+      const { Records } = event(person(kind, "U0ADMIN", "U0ANA"));
+      const records = Records.map((record) => ({ ...record, attributes }));
+      return createExportHandler(made.all)({ Records: records } as unknown as SQSEvent);
+    };
+    const again = (SentTimestamp: string) => ({ ApproximateReceiveCount: "2", SentTimestamp });
+    const down = personDeps({ down: "http_503" });
+    await expect(run(down, "person-forget")).rejects.toThrow("couldn't tell an admin");
+    await expect(run(down, "person-export")).resolves.toEqual(["failed"]);
+    // Slack may have posted a DM that timed out, so a later run posts nothing until Slack answers.
+    const slow = personDeps({ down: "timeout" });
+    await expect(run(slow, "person-forget", again(after))).rejects.toThrow(
+      "couldn't tell an admin",
+    );
+    expect(slow.calls.map(({ method }) => method)).not.toContain("chat.postMessage");
+    expect([...down.statements, ...slow.statements]).toEqual([]);
+
+    const back = personDeps();
+    await expect(run(back, "person-forget", again(after))).resolves.toEqual(["sent"]);
+    expect(back.statements.map(({ text }) => text)).toContain("commit");
+    expect(back.calls.at(-1)?.body.text).toContain("I've forgotten <@U0ANA>");
+
+    // Added again since the admin asked: only a later run can tell, and it deletes nothing.
+    const added = personDeps();
+    vi.mocked(console.warn).mockClear();
+    await expect(run(added, "person-forget", again(before))).resolves.toEqual(["failed"]);
+    expect(added.statements.map(({ text }) => text).filter((t) => /delete|commit/.test(t))).toEqual(
+      [],
+    );
+    // A forget is run again after a restore from that line, so there is none.
+    expect(vi.mocked(console.warn).mock.calls.map(([line]) => line)).toEqual([]);
+    expect(added.calls.at(-1)?.body).toEqual({
+      channel: "U0ADMIN",
+      text: addedSinceText("U0ANA"),
+    });
+    await expect(run(personDeps(), "person-forget")).resolves.toEqual(["sent"]);
   });
 
   it("says what forget did, and what it leaves", () => {

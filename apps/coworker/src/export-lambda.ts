@@ -106,9 +106,18 @@ export function notVisiblePersonText(subject: string): string {
 
 export const PERSON_EXPORT_FAILED_TEXT =
   "I couldn't export what I keep about that person. Try `/coworker export` again in a minute.";
-/** It may have worked: the answer to a delete that the database did can be lost (NIC-2387). */
-export const PERSON_FORGET_FAILED_TEXT =
-  "I couldn't confirm that I forgot that person. Run `/coworker forget` again in a minute: that's safe, even if this one worked.";
+/**
+ * It may have worked: the answer to a delete that the database did can be lost (NIC-2387). It can
+ * arrive up to an hour late, so it names the person, by id too as Slack may not show them.
+ */
+export function forgetFailedText(subject: string): string {
+  return `I couldn't confirm that I forgot <@${subject}> (${subject}). Unless you have run \`/coworker forget\` for them again or added them back since, run it again in a minute: that's safe, even if this one worked.`;
+}
+
+/** Sent when a later run finds that the person was added again, so it deletes nothing (NIC-2620). */
+export function addedSinceText(subject: string): string {
+  return `I didn't run your earlier \`/coworker forget\` of <@${subject}> (${subject}) again: they were added to the people list after you asked for it. To forget them now, run the command again.`;
+}
 
 export type ExportOutcome = "sent" | "refused" | "invalid" | "failed";
 
@@ -126,8 +135,9 @@ export type ExportOutcome = "sent" | "refused" | "invalid" | "failed";
  * the admin (NIC-1741). Each is logged with
  * the admin's and the person's ids and the counts, never the data.
  *
- * It never throws for one request, so the queue never sends it again: a failure is logged and,
- * when it can, the person gets a DM saying so and can ask again. A run that passes the function's
+ * A request that fails isn't sent again by the queue: the failure is logged and,
+ * when it can, the person gets a DM saying so and can ask again. Only a forget whose DM fails too
+ * throws, so the queue sends it again (NIC-2620). A run that passes the function's
  * time limit (a database or Slack call that hangs) sends no notice; the queue sends the request
  * again once it is visible, until the queue's retention ends. A request that isn't valid JSON
  * with a Slack user id is logged and dropped. Settings that are missing or invalid do throw, and
@@ -174,8 +184,13 @@ export function createExportHandler(deps: ExportDeps) {
           continue;
         }
         if (request.kind === "person-export" || request.kind === "person-forget") {
+          // Only on a later run, when an admin may have added the person again since they asked.
+          const askedAt =
+            Number(record.attributes?.ApproximateReceiveCount ?? 1) > 1
+              ? new Date(Number(record.attributes.SentTimestamp))
+              : undefined;
           outcomes.push(
-            await personJob(call, slack.botUserId, deps.upload, people, admins, request),
+            await personJob(call, slack.botUserId, deps.upload, people, admins, request, askedAt),
           );
           continue;
         }
@@ -217,8 +232,10 @@ export function createExportHandler(deps: ExportDeps) {
 }
 
 /**
- * Runs `/coworker export` or `/coworker forget` for one person (NIC-1698). Never throws: a failure
- * is logged, and the admin is told when it can. A forget runs in one transaction, so a failure
+ * Runs `/coworker export` or `/coworker forget` for one person (NIC-1698). A failure
+ * is logged, and the admin is told when it can. Throws only when a forget failed and the admin
+ * couldn't be told, so that the queue runs it again. A later run has `askedAt`, and deletes nothing when the
+ * person was added again after it (NIC-2620). A forget runs in one transaction, so a failure
  * before it commits changes nothing; a failed summary after it is only logged, as is a failed
  * notice of why an export read nothing (NIC-1841).
  */
@@ -229,6 +246,7 @@ async function personJob(
   people: PersonData,
   admins: ReadonlySet<string>,
   request: PersonRequest,
+  askedAt: Date | undefined,
 ): Promise<ExportOutcome> {
   const forget = request.kind === "person-forget";
   // Why an export read nothing. The same request fails the same way again, so a failed post of
@@ -281,6 +299,10 @@ async function personJob(
     // workspace, could name someone else's entry.
     const email = await homeEmail(users, botUserId, user);
     if (forget) {
+      // Before the line below, from which a forget is run again after a restore.
+      if (askedAt !== undefined && (await people.addedSince(email, askedAt))) {
+        throw new AddedSinceError("the person was added again after the forget was asked for");
+      }
       let lookup: ForgetLookup = "email";
       if (notVisible) lookup = "not-visible";
       else if (user === undefined) lookup = "unknown";
@@ -338,14 +360,42 @@ async function personJob(
       `coworker: couldn't ${forget ? "forget" : "export"} a person's data`,
       errorText(error),
     );
+    if (forget) return await tellForgetFailed(call, request, error, askedAt !== undefined);
     await call("chat.postMessage", {
       channel: request.userId,
-      text: forget ? PERSON_FORGET_FAILED_TEXT : PERSON_EXPORT_FAILED_TEXT,
+      text: PERSON_EXPORT_FAILED_TEXT,
     }).catch((notice: unknown) => {
       console.error("coworker: couldn't tell the admin it failed", errorText(notice));
     });
     return "failed";
   }
+}
+
+/** Why a later run of a forget deletes nothing (NIC-2620). */
+class AddedSinceError extends Error {}
+
+/**
+ * Tells the admin that a forget may not have happened, or why it didn't (NIC-2620). Throws when that fails, so the
+ * queue sends the request again (`again`). A later run first checks that Slack answers: a post that
+ * times out may still arrive, so posting to a slow Slack on each run could repeat the DM.
+ */
+async function tellForgetFailed(
+  call: SlackCall,
+  request: PersonRequest,
+  why: unknown,
+  again: boolean,
+): Promise<ExportOutcome> {
+  try {
+    if (again) await call("auth.test", {});
+    await call("chat.postMessage", {
+      channel: request.userId,
+      text: (why instanceof AddedSinceError ? addedSinceText : forgetFailedText)(request.subject),
+    });
+  } catch (error) {
+    console.error("coworker: couldn't tell the admin it failed", errorText(error));
+    throw new Error("couldn't tell an admin that a forget failed");
+  }
+  return "failed";
 }
 
 /** What an export may lack, as people-list entries are found by today's email (NIC-2263). */

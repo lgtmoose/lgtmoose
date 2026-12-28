@@ -135,6 +135,8 @@ export interface PersonData {
    * data.
    */
   forget(userId: string, email: string | undefined): Promise<ForgetResult>;
+  /** Whether the people-list entry under `email` was made after `since` (NIC-2620). */
+  addedSince(email: string | undefined, since: Date): Promise<boolean>;
 }
 
 type Query = Pick<pg.Pool | pg.PoolClient, "query">;
@@ -348,6 +350,11 @@ export function createPersonData(pool: pg.Pool): PersonData {
           pausedReason: row.paused_reason,
         })),
       };
+    },
+
+    async addedSince(email, since) {
+      const person = await personRow(pool, email);
+      return person !== undefined && new Date(person.createdAt) > since;
     },
 
     async forget(userId, email) {
