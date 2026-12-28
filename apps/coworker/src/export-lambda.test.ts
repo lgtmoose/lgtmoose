@@ -11,8 +11,8 @@ import {
   forgetFailedText,
   forgetText,
   notVisiblePersonText,
-  PERSON_EXPORT_FAILED_TEXT,
-  SPEND_EXPORT_FAILED_TEXT,
+  personExportFailedText,
+  spendExportFailedText,
   unknownPersonText,
   type ExportDeps,
   type PersonRequest,
@@ -156,7 +156,7 @@ describe("createExportHandler (NIC-1635)", () => {
       await expect(createExportHandler(all)(event(ask("U0ADMIN")))).resolves.toEqual(["failed"]);
       expect(calls.at(-1)).toEqual({
         method: "chat.postMessage",
-        body: { channel: "U0ADMIN", text: SPEND_EXPORT_FAILED_TEXT },
+        body: { channel: "U0ADMIN", text: spendExportFailedText(undefined) },
       });
       expect(calls.map((c) => c.method)).not.toContain("files.completeUploadExternal");
       expect(ended()).toBe(true);
@@ -197,6 +197,8 @@ function personDeps(
     failSummary?: boolean;
     /** Every Slack call fails, as in an outage. */
     down?: string;
+    /** Slack takes a shared file or a post, but answers too late. */
+    slowWrites?: boolean;
     unknown?: boolean;
     /** The error `users.info` gives for an unknown user. */
     unknownCode?: string;
@@ -227,6 +229,9 @@ function personDeps(
   const call = (async (method: string, body: Readonly<Record<string, unknown>>) => {
     calls.push({ method, body: { ...body } });
     if (options.down !== undefined) throw new SlackApiError(method, options.down);
+    if (options.slowWrites === true && /completeUpload|postMessage/.test(method)) {
+      throw new SlackApiError(method, "timeout");
+    }
     if (
       options.failSummary === true &&
       method === "chat.postMessage" &&
@@ -587,7 +592,7 @@ describe("a person's export and forget (NIC-1698)", () => {
     ).resolves.toEqual(["failed"]);
     expect(statements).toEqual([]);
     const posted = calls.filter((c) => c.method === "chat.postMessage");
-    expect(posted.map((c) => c.body.text)).toEqual([PERSON_EXPORT_FAILED_TEXT]);
+    expect(posted.map((c) => c.body.text)).toEqual([personExportFailedText("U0GONE")]);
   });
 
   it("still fails a forget on any other Slack error, changing nothing", async () => {
@@ -684,6 +689,11 @@ describe("a person's export and forget (NIC-1698)", () => {
     );
     expect(slow.calls.map(({ method }) => method)).not.toContain("chat.postMessage");
     expect([...down.statements, ...slow.statements]).toEqual([]);
+
+    // Slack answers the check but not the writes it takes: the file goes out twice, not each time.
+    const slowWrites = personDeps({ slowWrites: true });
+    await expect(run(slowWrites, "person-export")).rejects.toThrow("couldn't tell an admin");
+    await expect(run(slowWrites, "person-export", again(after))).resolves.toEqual(["failed"]);
 
     const back = personDeps();
     await expect(run(back, "person-forget", again(after))).resolves.toEqual(["sent"]);

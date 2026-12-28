@@ -85,8 +85,10 @@ export interface ExportDeps extends DeployedDeps {
   upload: SlackUpload;
 }
 
-export const SPEND_EXPORT_FAILED_TEXT =
-  "I couldn't make the spend CSV you asked for. Try the same command again in a minute.";
+/** Can arrive up to an hour late, as `forgetFailedText` can, so it names the month. */
+export function spendExportFailedText(period: string | undefined): string {
+  return `I couldn't send the spend CSV you asked for, for ${period ?? "the current month"}. Unless you have asked for it again since, run the same command again in a minute.`;
+}
 
 /**
  * Sent when an export names a user id Slack doesn't know (NIC-1698): nothing is read. A forget of
@@ -104,8 +106,11 @@ export function notVisiblePersonText(subject: string): string {
   return `Slack won't show me the user ${subject}, as it may for a Slack Connect user whose organization disconnected, so I didn't export anything. Trying again won't help while Slack hides them.`;
 }
 
-export const PERSON_EXPORT_FAILED_TEXT =
-  "I couldn't export what I keep about that person. Try `/coworker export` again in a minute.";
+/** Can arrive up to an hour late, as `forgetFailedText` can, so it names the person. */
+export function personExportFailedText(subject: string): string {
+  return `I couldn't send you what I keep about <@${subject}> (${subject}). Unless you have run \`/coworker export\` for them again since, run it again in a minute.`;
+}
+
 /**
  * It may have worked: the answer to a delete that the database did can be lost (NIC-2387). It can
  * arrive up to an hour late, so it names the person, by id too as Slack may not show them.
@@ -197,10 +202,9 @@ export function createExportHandler(deps: ExportDeps) {
           );
           continue;
         }
+        const period = "period" in request ? request.period : undefined;
         try {
-          const { period: month, turns } = await budget.turns(
-            "period" in request ? request.period : undefined,
-          );
+          const { period: month, turns } = await budget.turns(period);
           await sendFileByDm(call, deps.upload, {
             userId: request.userId,
             filename: `coworker-spend-${month}.csv`,
@@ -216,7 +220,13 @@ export function createExportHandler(deps: ExportDeps) {
         } catch (error) {
           console.error("coworker: couldn't send a spend export", errorText(error));
           outcomes.push(
-            await tellFailed(call, request.userId, SPEND_EXPORT_FAILED_TEXT, askedAt !== undefined),
+            await tellFailed(
+              call,
+              request.userId,
+              spendExportFailedText(period),
+              askedAt !== undefined,
+              error,
+            ),
           );
         }
       }
@@ -346,10 +356,10 @@ async function personJob(
       `coworker: couldn't ${forget ? "forget" : "export"} a person's data`,
       errorText(error),
     );
-    let text = PERSON_EXPORT_FAILED_TEXT;
+    let text = personExportFailedText(request.subject);
     if (error instanceof AddedSinceError) text = addedSinceText(request.subject);
     else if (forget) text = forgetFailedText(request.subject);
-    return await tellFailed(call, request.userId, text, again);
+    return await tellFailed(call, request.userId, text, again, error);
   }
 }
 
@@ -369,12 +379,19 @@ async function tellFailed(
   userId: string,
   text: string,
   again: boolean,
+  why?: unknown,
 ): Promise<ExportOutcome> {
   try {
     if (again) await call("auth.test", {});
     await call("chat.postMessage", { channel: userId, text });
   } catch (error) {
     console.error("coworker: couldn't tell the admin it failed", errorText(error));
+    // Slack may have taken the file though the request failed. Once more is enough: it could take
+    // each run's file, and answer none in time.
+    const sent = why instanceof SlackApiError && why.method === "files.completeUploadExternal";
+    if (again && sent && ["timeout", "network", "invalid_response"].includes(why.code)) {
+      return "failed";
+    }
     throw new UntoldError("couldn't tell an admin that their request failed");
   }
   return "failed";
