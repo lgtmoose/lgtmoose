@@ -6,7 +6,8 @@ import { LeaseGivenUp, type TurnResult } from "./run.js";
 export interface TurnLeases {
   schedule(): Promise<{ readonly started: readonly StartedTurn[] }>;
   heartbeat(turn: TurnStart): Promise<Heartbeat>;
-  finish(turn: StartedTurn): Promise<boolean>;
+  /** `restUntold` when part of its answer is missing and nothing says so (NIC-2626). */
+  finish(turn: StartedTurn, restUntold?: boolean): Promise<boolean>;
   /** `told` when the thread already says that the turn stopped, `final` when it may not run again. */
   fail(turn: TurnStart, told: boolean, final?: boolean): Promise<boolean>;
 }
@@ -140,6 +141,8 @@ export async function driveTurn(
   let untold = false;
   /** It called a write, so it may not run again: the queue only tells its asker (NIC-2599). */
   let acted = false;
+  /** Part of its answer is missing, and nothing says so: the queue tells its asker (NIC-2626). */
+  let restUntold = false;
   /** The run gave up after the worker gave up the lease, posting only `GAVE_UP_NOTICE`. */
   let gaveUp = false;
   /** That notice was written. */
@@ -150,6 +153,7 @@ export async function driveTurn(
     told = result.kind === "gave-up" && result.told;
     untold = result.kind === "failed" && result.untold === true;
     acted = result.kind === "failed" && result.acted === true;
+    restUntold = result.kind === "answered" && result.restUntold === true;
   } catch (error) {
     threw = true;
     console.error("coworker: a turn stopped before it posted its working message", {
@@ -171,7 +175,8 @@ export async function driveTurn(
       return (await leases.fail(turn, told)) ? "retry" : "lost";
     }
     // This try, or a crashed one, may have left its message, which the queue's next look then ends (NIC-2321).
-    const end = () => (threw || untold ? leases.fail(turn, false, acted) : leases.finish(turn));
+    const end = () =>
+      threw || untold ? leases.fail(turn, false, acted) : leases.finish(turn, restUntold);
     return (await finish(end, now, extendedAt + options.leaseMs)) ? "finished" : "lost";
   } catch {
     // The queue couldn't be told. The lease runs out, and the queue's recovery takes it from there.

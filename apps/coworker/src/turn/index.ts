@@ -13,6 +13,7 @@ export {
   PAUSED_NOTICE,
   QuestionGoneError,
   RoutineGoneError,
+  REST_LOST_LATER_NOTICE,
   REST_LOST_NOTICE,
   unpostedNotice,
   type RunIssuer,
