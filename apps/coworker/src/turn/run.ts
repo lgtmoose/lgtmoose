@@ -34,6 +34,7 @@ import {
 import { channelRefused, failureDetail } from "./failure.js";
 import {
   dmNotice,
+  failedReply,
   noticeReply,
   planReply,
   ReplyStream,
@@ -458,7 +459,7 @@ export async function runChatTurn(
     paused = await deps.paused();
   } catch (error) {
     logFailure("pause", error);
-    await first(noticeReply(FAILED_NOTICE));
+    await first(failedReply(job, FAILED_NOTICE));
     return { kind: "failed", stage: "pause" };
   }
   if (paused) {
@@ -473,7 +474,7 @@ export async function runChatTurn(
     // Stopped, or its lease given up, during a wait: nothing is posted, so the queue can decide.
     if (interrupt.aborted) throw error;
     logFailure("admission", error);
-    await first(noticeReply(FAILED_NOTICE));
+    await first(failedReply(job, FAILED_NOTICE));
     return { kind: "failed", stage: "admission" };
   }
   if (!admission.admit) {
@@ -508,7 +509,7 @@ export async function runChatTurn(
     );
   } catch (error) {
     logFailure("budget", error);
-    await first(noticeReply(FAILED_NOTICE));
+    await first(failedReply(job, FAILED_NOTICE));
     return { kind: "failed", stage: "budget" };
   }
   if (!reservation.ok) {
@@ -673,7 +674,7 @@ async function answer(
   const fail = async (stage: Stage, error: unknown, held = false): Promise<TurnResult> => {
     logFailure(stage, error);
     try {
-      await replaceWorking(noticeReply(FAILED_NOTICE));
+      await replaceWorking(failedReply(job, FAILED_NOTICE));
     } catch (refused) {
       // Not after a timeout: the notice may have landed, and the turn's time may be used up. Nor
       // when the answer's own post failed on the way: it may have landed.
@@ -739,7 +740,7 @@ async function answer(
       logFailure("thread", failed);
       // Never as a new message: there is no question to put it under.
       await deps.poster
-        .update(job.channelId, workingId, noticeReply(FAILED_NOTICE))
+        .update(job.channelId, workingId, failedReply(job, FAILED_NOTICE))
         .catch(() => undefined);
     }
     return { kind: "question-gone" };

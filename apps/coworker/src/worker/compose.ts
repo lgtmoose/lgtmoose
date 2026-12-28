@@ -14,7 +14,6 @@ import {
   createSlackThreadReader,
   createSlackUsers,
   createThreadOutcomePoster,
-  failedBlockId,
   type FailedLook,
   isOutage,
   slackAsker,
@@ -91,6 +90,7 @@ import { createDecide } from "../policy/index.js";
 import { createPrivacyNotice } from "../privacy/index.js";
 import {
   createThreadOutcomePost,
+  failedReply,
   noticeReply,
   tellAskerPatiently,
   tellAskerThenThread,
@@ -786,14 +786,10 @@ async function tellCrashed(
     console.warn("coworker: couldn't look for a crashed turn's message", errorText(error));
     return { left: [], told: false };
   });
-  const notice = noticeReply(text);
-  const marked = {
-    ...notice,
-    blocks: [{ ...notice.blocks[0], block_id: failedBlockId(job) }] as const,
-  };
-  if (await endWith(poster, job, left, marked, told)) return;
+  const notice = failedReply(job, text);
+  if (await endWith(poster, job, left, notice, told)) return;
   try {
-    await poster.post({ channelId: job.channelId, threadId: job.threadId }, marked);
+    await poster.post({ channelId: job.channelId, threadId: job.threadId }, notice);
   } catch (error) {
     if (passing(error)) throw error;
     console.error(

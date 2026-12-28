@@ -1,4 +1,5 @@
-import type { AudienceMember, Decide, Label, Principal } from "../contracts/index.js";
+import { failedBlockId } from "../chat/slack/index.js";
+import type { AudienceMember, Decide, Label, Principal, TurnJob } from "../contracts/index.js";
 import { buildReply, escapeOtherTokens, type SlackReply } from "../links/index.js";
 import { splitReply } from "../loop/index.js";
 
@@ -180,6 +181,14 @@ export function noticeReply(text: string): SlackReply {
     unfurl_links: false,
     unfurl_media: false,
   };
+}
+
+/** A notice that the question failed, which a look in the thread finds (`createFailedLook`, NIC-2599). */
+export function failedReply(job: TurnJob, text: string): SlackReply {
+  const notice = noticeReply(text);
+  const [section] = notice.blocks;
+  const marked = { ...section, block_id: failedBlockId(job) };
+  return { ...notice, blocks: [marked] };
 }
 
 /** A notice with no data and no links. */
