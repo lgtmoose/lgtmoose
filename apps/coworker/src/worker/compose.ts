@@ -8,6 +8,7 @@ import {
   createApprovalCardSender,
   createEarlierFinder,
   createFailedLook,
+  tellAlone,
   createLeftoverFinder,
   createSlackCall,
   createSlackNames,
@@ -827,20 +828,10 @@ async function tellCrashed(
 export const WAITING_TEXT =
   "I got your question. I'm still working on others, and I'll start on yours as soon as I can.";
 
-/**
- * Tells the asker that their question waits (NIC-2355), in a message only they see, so nobody else
- * is notified and nothing has to be taken out of the thread later. Slack shows one in a thread only
- * once the thread has a reply, so for a question that starts its thread it goes in the channel.
- * Tried once: a failure is logged.
- */
+/** Tells the asker, alone, that their question waits (NIC-2355). Tried once: a failure is logged. */
 async function tellWaiting(call: SlackCall, job: RunJob): Promise<void> {
   try {
-    await call("chat.postEphemeral", {
-      channel: job.channelId,
-      user: job.userId,
-      text: WAITING_TEXT,
-      ...(job.threadId === job.messageId ? {} : { thread_ts: job.threadId }),
-    });
+    await tellAlone(call, job, WAITING_TEXT);
   } catch (error) {
     console.warn("coworker: couldn't say that a question waits", errorText(error));
   }

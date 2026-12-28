@@ -10,6 +10,8 @@ export interface SignedRequest {
   readonly signature: string | undefined;
   /** The body exactly as received. Parsing it first would change the bytes that were signed. */
   readonly rawBody: string;
+  /** The `X-Slack-Retry-Num` header, on an event Slack sends again: "1" to "3". */
+  readonly retry?: string | undefined;
 }
 
 export type VerifyResult =
