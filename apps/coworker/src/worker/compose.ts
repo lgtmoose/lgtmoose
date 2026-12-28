@@ -355,6 +355,7 @@ export function composeWorker(
       writesOff,
     },
   });
+  const spend = createSpendBudget(pool, { capUsd: settings.monthlyCapUsd });
   const model = createModel(
     overrides.modelClient ?? createClient(settings.model.provider),
     settings.model.settings,
@@ -448,10 +449,11 @@ export function composeWorker(
     gateway,
     model,
     decide,
-    spend: createSpendBudget(pool, { capUsd: settings.monthlyCapUsd }),
+    spend,
     spendAlert: createSpendAlert(call, {
       channel: settings.alertChannel,
       capUsd: settings.monthlyCapUsd,
+      offerAgain: (percents) => spend.offerAgain(percents),
       metrics: overrides.metrics,
     }),
     system: settings.system,

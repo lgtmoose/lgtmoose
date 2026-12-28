@@ -325,6 +325,26 @@ export function createSpendBudget(pool: pg.Pool, options: SpendOptions) {
       });
     },
 
+    /**
+     * Forgets that these alerts were returned this month under this cap, so the next turn to settle
+     * or be refused returns them as new: they couldn't be sent (NIC-2627). Not when a higher one was
+     * returned meanwhile, whose message covers them: sent later, they would look like spend that fell.
+     */
+    async offerAgain(percents: readonly number[]): Promise<void> {
+      await inTransaction((client) =>
+        client.query(
+          `delete from coworker_spend_alerts
+         where period = ${PERIOD} and cap_usd = $1 and percent = any($2::integer[])
+           and not exists (
+             select 1 from coworker_spend_alerts higher
+             where higher.period = ${PERIOD} and higher.cap_usd = $1
+               and higher.percent > all($2::integer[])
+           )`,
+          [options.capUsd, [...percents]],
+        ),
+      );
+    },
+
     /** The month's spend per channel, settled turns at their cost and open ones at their reservation. */
     async byChannel(): Promise<ChannelSpend[]> {
       const result = await pool.query<{

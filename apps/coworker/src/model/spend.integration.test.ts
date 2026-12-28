@@ -178,6 +178,27 @@ describe.skipIf(adminUrl === undefined)("the spend budget on Postgres", () => {
     expect(await budget.settle(reservation.id, 9.5)).toEqual({ alerts: [] });
   });
 
+  it("returns an alert again once it couldn't be sent (NIC-2627)", async () => {
+    const budget = createSpendBudget(pool, { capUsd: 10 });
+    const settle = async (costUsd: number) => {
+      const reservation = await budget.reserve(general, 0);
+      if (!reservation.ok) throw new Error("refused");
+      return (await budget.settle(reservation.id, costUsd)).alerts;
+    };
+    expect(await settle(9)).toEqual([75, 90]);
+    // Another cap's alerts are its own.
+    await createSpendBudget(pool, { capUsd: 20 }).offerAgain([75, 90]);
+    expect(await settle(0)).toEqual([]);
+    // 90% was returned meanwhile, and its message covers 75%.
+    await budget.offerAgain([75]);
+    expect(await settle(0)).toEqual([]);
+    await budget.offerAgain([75, 90]);
+    expect(await settle(0)).toEqual([75, 90]);
+    await budget.offerAgain([90]);
+    expect(await settle(0)).toEqual([90]);
+    expect(await settle(0)).toEqual([]);
+  });
+
   it("alerts again under a raised cap, once each (NIC-2136)", async () => {
     const spend = async (capUsd: number, costUsd: number) => {
       const budget = createSpendBudget(pool, { capUsd });
