@@ -74,7 +74,7 @@ export const DEFAULT_CHAT_PORT = 8080;
  * handler passes is ignored. An export or forget request starts here, through the export Lambda's
  * own handler, and runs on while the command is answered. A run that throws (its settings or a
  * secret couldn't be read) is tried again after each of `EXPORT_RETRY_MS`, as the queue would retry
- * it on AWS (NIC-1926), and so is the DM that a forget failed (NIC-2620);
+ * it on AWS (NIC-1926), and so is a forget that failed when its admin couldn't be told (NIC-2620);
  * the handler itself tells the admin when any other request fails. A retry still
  * waiting when the service stops is dropped, and logged. The admin isn't told of a retry, so a
  * command they run again meanwhile runs beside it.
@@ -121,9 +121,10 @@ export function localChatDeps(
       await notifyWake(await wakePool);
     },
     sendExport: async (_queueUrl, body) => {
+      const SentTimestamp = String(Date.now());
       retries.run((again) => {
-        // As SQS counts it.
-        const attributes = { ApproximateReceiveCount: again ? "2" : "1" };
+        // As SQS gives them.
+        const attributes = { ApproximateReceiveCount: again ? "2" : "1", SentTimestamp };
         return exports({ Records: [{ body, attributes }] } as Parameters<typeof exports>[0]);
       });
     },

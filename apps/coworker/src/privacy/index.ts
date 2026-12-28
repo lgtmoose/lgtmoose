@@ -7,6 +7,7 @@ export {
   type PrivacyNoticeOptions,
 } from "./notice.js";
 export {
+  AddedSinceError,
   createPersonData,
   type ForgetResult,
   type PersonData,

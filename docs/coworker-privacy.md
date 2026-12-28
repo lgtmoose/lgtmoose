@@ -101,6 +101,8 @@ Not covered:
 - backups, which keep deleted rows for up to about 8 days, and the copies a restore keeps (below);
 - what Slack and the model provider keep.
 
+A forget that fails while Slack is down, so that the admin can't be told, runs again for up to an hour on AWS and about 13 minutes under Docker Compose. When the person was added to the people list again after the admin asked, such a run deletes nothing and tells the admin (NIC-2620).
+
 A forget that runs again, because the queue delivered it twice or an admin ran it again, doesn't find what an earlier run deleted. Its summary counts only what was left or written since, such as by a turn of theirs that was running (above), so it often counts nothing. That doesn't mean the earlier run did nothing. For a user id Slack doesn't know, such a run says nothing changed and asks the admin to check the id, or that an earlier forget already deleted them.
 
 ## Copies
