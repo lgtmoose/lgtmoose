@@ -193,6 +193,8 @@ function personDeps(
     teamId?: string;
     fail?: boolean;
     failSummary?: boolean;
+    /** Every Slack call fails, as in an outage. */
+    down?: boolean;
     unknown?: boolean;
     /** The error `users.info` gives for an unknown user. */
     unknownCode?: string;
@@ -222,6 +224,7 @@ function personDeps(
   };
   const call = (async (method: string, body: Readonly<Record<string, unknown>>) => {
     calls.push({ method, body: { ...body } });
+    if (options.down === true) throw new SlackApiError(method, "http_503");
     if (
       options.failSummary === true &&
       method === "chat.postMessage" &&
@@ -651,6 +654,15 @@ describe("a person's export and forget (NIC-1698)", () => {
       method: "chat.postMessage",
       body: { channel: "U0ADMIN", text: PERSON_FORGET_FAILED_TEXT },
     });
+  });
+
+  it("throws, so the queue runs it again, only when a forget failed and nobody was told (NIC-2620)", async () => {
+    const { all, statements } = personDeps({ down: true });
+    const run = (kind: "person-forget" | "person-export") =>
+      createExportHandler(all)(event(person(kind, "U0ADMIN", "U0ANA")));
+    await expect(run("person-forget")).rejects.toThrow("couldn't be told");
+    expect(statements).toEqual([]);
+    await expect(run("person-export")).resolves.toEqual(["failed"]);
   });
 
   it("says what forget did, and what it leaves", () => {

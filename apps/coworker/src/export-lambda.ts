@@ -126,8 +126,9 @@ export type ExportOutcome = "sent" | "refused" | "invalid" | "failed";
  * the admin (NIC-1741). Each is logged with
  * the admin's and the person's ids and the counts, never the data.
  *
- * It never throws for one request, so the queue never sends it again: a failure is logged and,
- * when it can, the person gets a DM saying so and can ask again. A run that passes the function's
+ * A request that fails isn't sent again by the queue: the failure is logged and,
+ * when it can, the person gets a DM saying so and can ask again. Only a forget whose DM fails too
+ * throws, so the queue sends it again (NIC-2620). A run that passes the function's
  * time limit (a database or Slack call that hangs) sends no notice; the queue sends the request
  * again once it is visible, until the queue's retention ends. A request that isn't valid JSON
  * with a Slack user id is logged and dropped. Settings that are missing or invalid do throw, and
@@ -217,8 +218,9 @@ export function createExportHandler(deps: ExportDeps) {
 }
 
 /**
- * Runs `/coworker export` or `/coworker forget` for one person (NIC-1698). Never throws: a failure
- * is logged, and the admin is told when it can. A forget runs in one transaction, so a failure
+ * Runs `/coworker export` or `/coworker forget` for one person (NIC-1698). A failure
+ * is logged, and the admin is told when it can. Throws only when a forget failed and the admin
+ * couldn't be told, so that it runs again (NIC-2620). A forget runs in one transaction, so a failure
  * before it commits changes nothing; a failed summary after it is only logged, as is a failed
  * notice of why an export read nothing (NIC-1841).
  */
@@ -338,12 +340,16 @@ async function personJob(
       `coworker: couldn't ${forget ? "forget" : "export"} a person's data`,
       errorText(error),
     );
-    await call("chat.postMessage", {
-      channel: request.userId,
-      text: forget ? PERSON_FORGET_FAILED_TEXT : PERSON_EXPORT_FAILED_TEXT,
-    }).catch((notice: unknown) => {
+    try {
+      await call("chat.postMessage", {
+        channel: request.userId,
+        text: forget ? PERSON_FORGET_FAILED_TEXT : PERSON_EXPORT_FAILED_TEXT,
+      });
+    } catch (notice) {
       console.error("coworker: couldn't tell the admin it failed", errorText(notice));
-    });
+      // Nobody knows that the person's data may still be here. Forgetting twice is safe.
+      if (forget) throw new Error("a forget failed, and its admin couldn't be told");
+    }
     return "failed";
   }
 }
