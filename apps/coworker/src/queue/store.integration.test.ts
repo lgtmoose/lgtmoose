@@ -254,6 +254,17 @@ describe.skipIf(adminUrl === undefined)("the turn queue on Postgres", () => {
     }
   });
 
+  it("leaves a due notice to the wake-up of a retry that waits (NIC-2599)", async () => {
+    await queue.enqueue(turn("m1", 1), "Ev1");
+    await pool.query("update coworker_turn_jobs set state = 'failed', notice_due = now()");
+    await queue.enqueue(turn("m2", 2, { userId: "U-ben", threadId: "t2" }), "Ev2");
+    expect(await queue.untold()).toBe(true);
+    await pool.query("update coworker_turn_jobs set attempts = 1 where state = 'queued'");
+    expect(await queue.untold()).toBe(false);
+    const look = await queue.schedule();
+    expect([look.started.length, look.owed.length]).toEqual([1, 1]);
+  });
+
   it("returns a few earlier notices at a time, each once (NIC-2599)", async () => {
     for (let n = 1; n <= 7; n += 1) {
       const asked = turn(`m${n}`, n, { threadId: `t${n}`, messageId: `m${n}` });

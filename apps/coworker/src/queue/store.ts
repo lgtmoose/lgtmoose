@@ -386,7 +386,9 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
     /**
      * Whether a turn's worker crashed on its last attempt and its asker hasn't been told (NIC-2248),
      * or after its asker stopped it (NIC-2321): the next look for turns ends it and returns it in
-     * `crashed` or `abandoned`. Or whether an earlier look's notice is due again (NIC-2599).
+     * `crashed` or `abandoned`. Or whether an earlier look's notice is due again (NIC-2599)
+     * and no turn that was started is open: that turn's own worker or wake-up looks for turns too, and
+     * a wake-up before it would start its retry early, and use up its attempts in an outage.
      */
     async untold(): Promise<boolean> {
       const { rows } = await pool.query<{ untold: boolean }>(
@@ -396,6 +398,9 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
              and (state = 'interrupted' or (state = 'running' and attempts >= $1::integer))
          ) or exists (
            select 1 from coworker_turn_jobs where notice_due <= now()
+         ) and not exists (
+           select 1 from coworker_turn_jobs
+           where kind <> 'stop' and state in ('queued', 'running', 'interrupted') and attempts > 0
          ) as untold`,
         [options.maxAttempts],
       );
