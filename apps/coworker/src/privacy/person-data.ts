@@ -133,19 +133,10 @@ export interface PersonData {
    * they created, and blanks the user id on their spend rows. Channel switches, the pause and writes turned off, which
    * record an admin's action, stay, and so does a tombstone of each held write, with no personal
    * data.
-   *
-   * With `askedAt`, it deletes nothing and throws `AddedSinceError` when their people-list entry
-   * was made after then (NIC-2620).
    */
-  forget(userId: string, email: string | undefined, askedAt?: Date): Promise<ForgetResult>;
-}
-
-/** The person was added to the people list again after the forget was asked for (NIC-2620). */
-export class AddedSinceError extends Error {
-  constructor() {
-    super("the person was added again after the forget was asked for");
-    this.name = "AddedSinceError";
-  }
+  forget(userId: string, email: string | undefined): Promise<ForgetResult>;
+  /** Whether the people-list entry under `email` was made after `since` (NIC-2620). */
+  addedSince(email: string | undefined, since: Date): Promise<boolean>;
 }
 
 type Query = Pick<pg.Pool | pg.PoolClient, "query">;
@@ -361,14 +352,16 @@ export function createPersonData(pool: pg.Pool): PersonData {
       };
     },
 
-    async forget(userId, email, askedAt) {
+    async addedSince(email, since) {
+      const person = await personRow(pool, email);
+      return person !== undefined && new Date(person.createdAt) > since;
+    },
+
+    async forget(userId, email) {
       const client = await pool.connect();
       try {
         await client.query("begin");
         const person = await personRow(client, email);
-        if (askedAt !== undefined && person !== undefined && new Date(person.createdAt) > askedAt) {
-          throw new AddedSinceError();
-        }
         const ids = await personIds(client, userId, person?.id);
         // Read first: what names them is deleted below.
         const others = await otherRows(client, userId, person?.id);

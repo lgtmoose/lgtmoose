@@ -690,10 +690,13 @@ describe("a person's export and forget (NIC-1698)", () => {
 
     // Added again since the admin asked: only a later run can tell, and it deletes nothing.
     const added = personDeps();
+    vi.mocked(console.warn).mockClear();
     await expect(run(added, "person-forget", again(before))).resolves.toEqual(["failed"]);
     expect(added.statements.map(({ text }) => text).filter((t) => /delete|commit/.test(t))).toEqual(
       [],
     );
+    // A forget is run again after a restore from that line, so there is none.
+    expect(vi.mocked(console.warn).mock.calls.map(([line]) => line)).toEqual([]);
     expect(added.calls.at(-1)?.body).toEqual({
       channel: "U0ADMIN",
       text: addedSinceText("U0ANA"),

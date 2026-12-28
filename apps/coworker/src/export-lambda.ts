@@ -24,7 +24,6 @@ import {
 } from "./deployed.js";
 import { createSpendBudget, spendCsv } from "./model/index.js";
 import {
-  AddedSinceError,
   createPersonData,
   type ForgetResult,
   type PersonData,
@@ -300,6 +299,10 @@ async function personJob(
     // workspace, could name someone else's entry.
     const email = await homeEmail(users, botUserId, user);
     if (forget) {
+      // Before the line below, from which a forget is run again after a restore.
+      if (askedAt !== undefined && (await people.addedSince(email, askedAt))) {
+        throw new AddedSinceError("the person was added again after the forget was asked for");
+      }
       let lookup: ForgetLookup = "email";
       if (notVisible) lookup = "not-visible";
       else if (user === undefined) lookup = "unknown";
@@ -312,7 +315,7 @@ async function personJob(
         subject: request.subject,
         lookup,
       });
-      const result = await people.forget(request.subject, email, askedAt);
+      const result = await people.forget(request.subject, email);
       console.warn("coworker: an admin forgot a person", {
         by: request.userId,
         subject: request.subject,
@@ -367,6 +370,9 @@ async function personJob(
     return "failed";
   }
 }
+
+/** Why a later run of a forget deletes nothing (NIC-2620). */
+class AddedSinceError extends Error {}
 
 /**
  * Tells the admin that a forget may not have happened, or why it didn't (NIC-2620). Throws when that fails, so the
