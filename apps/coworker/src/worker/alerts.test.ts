@@ -40,33 +40,41 @@ describe("createSpendAlert", () => {
   });
 
   it.each([
-    ["an outage", "http_503", true],
-    ["a rate limit", "ratelimited", true],
-    ["a time-out, when Slack may have it", "timeout", false],
-    ["a channel the bot isn't in", "not_in_channel", false],
-  ])("after %s, leaves the alert to a later turn: %s, %s (NIC-2627)", async (_why, code, again) => {
-    const r = recorder();
-    const offered: unknown[] = [];
-    const call = (async (method: string) => {
-      throw new SlackApiError(method, code);
-    }) as unknown as SlackCall;
-    await createSpendAlert(call, {
-      channel: "C0ALERTS",
-      capUsd: 100,
-      log: r.log,
-      sleep: async () => undefined,
-      offerAgain: async (percents) => {
-        offered.push(percents);
-        throw new Error("no database in this test");
-      },
-    })([75, 90]);
-    expect(offered).toEqual(again ? [[75, 90]] : []);
-    expect(r.logs.at(-1)?.message).toBe(
-      again
-        ? "coworker: couldn't leave the spend alert to a later turn"
-        : "coworker: couldn't post the spend alert",
-    );
-  });
+    ["an outage", ["http_503", "http_503"], true],
+    ["a rate limit", ["ratelimited", "ratelimited"], true],
+    ["a time-out, when Slack may have it", ["timeout"], false],
+    ["a first try that Slack may have", ["invalid_response", "http_503"], false],
+    ["a second try that Slack may have", ["http_503", "internal_error"], false],
+    ["a channel the bot isn't in", ["not_in_channel", "not_in_channel"], false],
+  ])(
+    "after %s, leaves the alert to a later turn: %s, %s (NIC-2627)",
+    async (_why, codes, again) => {
+      const r = recorder();
+      const offered: unknown[] = [];
+      let tries = 0;
+      const call = (async (method: string) => {
+        tries += 1;
+        throw new SlackApiError(method, codes[tries - 1] ?? "too_many_tries");
+      }) as unknown as SlackCall;
+      await createSpendAlert(call, {
+        channel: "C0ALERTS",
+        capUsd: 100,
+        log: r.log,
+        sleep: async () => undefined,
+        offerAgain: async (percents) => {
+          offered.push(percents);
+          throw new Error("no database in this test");
+        },
+      })([75, 90]);
+      expect(tries).toBe(codes.length);
+      expect(offered).toEqual(again ? [[75, 90]] : []);
+      expect(r.logs.at(-1)?.message).toBe(
+        again
+          ? "coworker: couldn't leave the spend alert to a later turn"
+          : "coworker: couldn't post the spend alert",
+      );
+    },
+  );
 
   it("only logs when no channel is set", async () => {
     const r = recorder();

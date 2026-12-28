@@ -1,4 +1,4 @@
-import { isOutage, SlackApiError, type SlackCall } from "../chat/slack/index.js";
+import { SlackApiError, type SlackCall } from "../chat/slack/index.js";
 import { METRIC_NAMES, type MetricSink } from "../metrics/index.js";
 
 export interface SpendAlertOptions {
@@ -19,6 +19,15 @@ export interface SpendAlertOptions {
 /** How late the second post may start: the turn isn't finished in the queue until it is done. */
 const MAX_ALERT_WAIT_MS = 5000;
 
+/** The failures that pass, and after which Slack surely didn't post the message. */
+const NOT_TAKEN: ReadonlySet<string> = new Set([
+  "ratelimited",
+  "rate_limited",
+  "message_limit_exceeded",
+  "service_unavailable",
+  "http_503",
+]);
+
 /**
  * What the alert says when a month's spend first reaches `percent` of the cap. The spend can be far
  * past that already: a lowered cap's alert goes out as the next question is refused (NIC-2577).
@@ -36,9 +45,9 @@ export function spendAlertText(percent: number, capUsd: number): string {
  * once. With `metrics`, it also writes that percent as a metric, whether or not a channel is set.
  * A post that failed is sent once more (NIC-2400), except after a timeout, when Slack may have it,
  * when that would start later than `MAX_ALERT_WAIT_MS` after the first, or in the next month, which
- * the text would be wrong about. One that still fails is logged, not thrown. When Slack may take it
- * later and can't have it already, `offerAgain` leaves it to a later turn (NIC-2627); any other, such
- * as a channel the bot isn't in, would fail for every turn to come, so it isn't sent again.
+ * the text would be wrong about. One that still fails is logged, not thrown. When each try
+ * ended in one of `NOT_TAKEN`, `offerAgain` leaves it to a later turn (NIC-2627). Not after any other:
+ * Slack may have it, or, as for a channel the bot isn't in, every later turn would fail the same way.
  */
 export function createSpendAlert(
   call: SlackCall,
@@ -58,9 +67,15 @@ export function createSpendAlert(
     log("coworker: monthly spend alert", { percents: [...percents], capUsd });
     metrics?.({ [METRIC_NAMES.spendAlertPercent]: { value: percent, unit: "Percent" } });
     if (channel === undefined) return;
+    const failures: string[] = [];
     try {
       const post = () =>
-        call("chat.postMessage", { channel, text: spendAlertText(percent, capUsd) });
+        call("chat.postMessage", { channel, text: spendAlertText(percent, capUsd) }).catch(
+          (error: unknown) => {
+            failures.push(error instanceof SlackApiError ? error.code : "");
+            throw error;
+          },
+        );
       const startedAt = now();
       await post().catch(async (error: unknown) => {
         const { code, retryAfter = 1 } = error instanceof SlackApiError ? error : { code: "" };
@@ -75,9 +90,7 @@ export function createSpendAlert(
         percent,
         error: error instanceof Error ? error.message : "unknown error",
       });
-      const { code } = error instanceof SlackApiError ? error : { code: "" };
-      const mayHaveIt = code === "timeout" || code === "invalid_response";
-      if (mayHaveIt || !(isOutage(error) || code === "ratelimited")) return;
+      if (!failures.every((code) => NOT_TAKEN.has(code))) return;
       await offerAgain?.(percents).catch((failed: unknown) => {
         log("coworker: couldn't leave the spend alert to a later turn", {
           percent,
