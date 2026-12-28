@@ -74,8 +74,8 @@ export const DEFAULT_CHAT_PORT = 8080;
  * handler passes is ignored. An export or forget request starts here, through the export Lambda's
  * own handler, and runs on while the command is answered. A run that throws (its settings or a
  * secret couldn't be read) is tried again after each of `EXPORT_RETRY_MS`, as the queue would retry
- * it on AWS (NIC-1926), and so is a forget that failed when its admin couldn't be told (NIC-2620);
- * the handler itself tells the admin when any other request fails. A retry still
+ * it on AWS (NIC-1926), and so is a request that failed when its admin couldn't be told (NIC-2620,
+ * NIC-2629). A retry still
  * waiting when the service stops is dropped, and logged. The admin isn't told of a retry, so a
  * command they run again meanwhile runs beside it.
  */

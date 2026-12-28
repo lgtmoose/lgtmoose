@@ -183,12 +183,12 @@ export function createExportHandler(deps: ExportDeps) {
           outcomes.push("refused");
           continue;
         }
+        // Only on a later run, when an admin may have added the person again since they asked.
+        const askedAt =
+          Number(record.attributes?.ApproximateReceiveCount ?? 1) > 1
+            ? new Date(Number(record.attributes.SentTimestamp))
+            : undefined;
         if (request.kind === "person-export" || request.kind === "person-forget") {
-          // Only on a later run, when an admin may have added the person again since they asked.
-          const askedAt =
-            Number(record.attributes?.ApproximateReceiveCount ?? 1) > 1
-              ? new Date(Number(record.attributes.SentTimestamp))
-              : undefined;
           outcomes.push(
             await personJob(call, slack.botUserId, deps.upload, people, admins, request, askedAt),
           );
@@ -212,16 +212,9 @@ export function createExportHandler(deps: ExportDeps) {
           outcomes.push("sent");
         } catch (error) {
           console.error("coworker: couldn't send a spend export", errorText(error));
-          await call("chat.postMessage", {
-            channel: request.userId,
-            text: SPEND_EXPORT_FAILED_TEXT,
-          }).catch((notice: unknown) => {
-            console.error(
-              "coworker: couldn't tell the person the export failed",
-              errorText(notice),
-            );
-          });
-          outcomes.push("failed");
+          outcomes.push(
+            await tellFailed(call, request.userId, SPEND_EXPORT_FAILED_TEXT, askedAt !== undefined),
+          );
         }
       }
     } finally {
@@ -233,11 +226,10 @@ export function createExportHandler(deps: ExportDeps) {
 
 /**
  * Runs `/coworker export` or `/coworker forget` for one person (NIC-1698). A failure
- * is logged, and the admin is told when it can. Throws only when a forget failed and the admin
- * couldn't be told, so that the queue runs it again. A later run has `askedAt`, and deletes nothing when the
+ * is logged, and the admin is told. Throws only when it failed and the admin couldn't be told
+ * (`tellFailed`), so that the queue runs it again. A later run has `askedAt`, and deletes nothing when the
  * person was added again after it (NIC-2620). A forget runs in one transaction, so a failure
- * before it commits changes nothing; a failed summary after it is only logged, as is a failed
- * notice of why an export read nothing (NIC-1841).
+ * before it commits changes nothing; a failed summary after it is only logged.
  */
 async function personJob(
   call: SlackCall,
@@ -249,20 +241,9 @@ async function personJob(
   askedAt: Date | undefined,
 ): Promise<ExportOutcome> {
   const forget = request.kind === "person-forget";
-  // Why an export read nothing. The same request fails the same way again, so a failed post of
-  // it must not reach the "try again" notice below (NIC-1841).
-  const nothingExported = async (text: string): Promise<ExportOutcome> => {
-    try {
-      await call("chat.postMessage", { channel: request.userId, text });
-    } catch (error) {
-      console.error("coworker: couldn't tell the admin why nothing was exported", {
-        by: request.userId,
-        subject: request.subject,
-        error: errorText(error),
-      });
-    }
-    return "failed";
-  };
+  const again = askedAt !== undefined;
+  // Why an export read nothing.
+  const nothingExported = (text: string) => tellFailed(call, request.userId, text, again);
   try {
     let user: SlackUser | undefined;
     let notVisible = false;
@@ -356,44 +337,42 @@ async function personJob(
     }
     return "sent";
   } catch (error) {
+    // The admin would ask again for what fails the same way each time (NIC-1841).
+    if (error instanceof UntoldError) throw error;
     console.error(
       `coworker: couldn't ${forget ? "forget" : "export"} a person's data`,
       errorText(error),
     );
-    if (forget) return await tellForgetFailed(call, request, error, askedAt !== undefined);
-    await call("chat.postMessage", {
-      channel: request.userId,
-      text: PERSON_EXPORT_FAILED_TEXT,
-    }).catch((notice: unknown) => {
-      console.error("coworker: couldn't tell the admin it failed", errorText(notice));
-    });
-    return "failed";
+    let text = PERSON_EXPORT_FAILED_TEXT;
+    if (error instanceof AddedSinceError) text = addedSinceText(request.subject);
+    else if (forget) text = forgetFailedText(request.subject);
+    return await tellFailed(call, request.userId, text, again);
   }
 }
 
 /** Why a later run of a forget deletes nothing (NIC-2620). */
 class AddedSinceError extends Error {}
 
+/** A request failed and its admin couldn't be told. */
+class UntoldError extends Error {}
+
 /**
- * Tells the admin that a forget may not have happened, or why it didn't (NIC-2620). Throws when that fails, so the
- * queue sends the request again (`again`). A later run first checks that Slack answers: a post that
+ * Tells the admin that their request failed, or why. Throws `UntoldError` when that fails, so the
+ * queue sends the request again (`again`; NIC-2620, NIC-2629). A later run first checks that Slack answers: a post that
  * times out may still arrive, so posting to a slow Slack on each run could repeat the DM.
  */
-async function tellForgetFailed(
+async function tellFailed(
   call: SlackCall,
-  request: PersonRequest,
-  why: unknown,
+  userId: string,
+  text: string,
   again: boolean,
 ): Promise<ExportOutcome> {
   try {
     if (again) await call("auth.test", {});
-    await call("chat.postMessage", {
-      channel: request.userId,
-      text: (why instanceof AddedSinceError ? addedSinceText : forgetFailedText)(request.subject),
-    });
+    await call("chat.postMessage", { channel: userId, text });
   } catch (error) {
     console.error("coworker: couldn't tell the admin it failed", errorText(error));
-    throw new Error("couldn't tell an admin that a forget failed");
+    throw new UntoldError("couldn't tell an admin that their request failed");
   }
   return "failed";
 }

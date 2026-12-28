@@ -163,12 +163,12 @@ describe("createExportHandler (NIC-1635)", () => {
     });
   }
 
-  it("goes on to the next request when even the failure notice can't be sent", async () => {
-    const { all } = deps({ fail: "notice" });
-    await expect(createExportHandler(all)(event(ask("U0ADMIN"), ask("U0BEN")))).resolves.toEqual([
-      "failed",
-      "refused",
-    ]);
+  it("throws when even the failure notice can't be sent, so the queue retries (NIC-2629)", async () => {
+    const { all, ended } = deps({ fail: "notice" });
+    await expect(createExportHandler(all)(event(ask("U0ADMIN")))).rejects.toThrow(
+      "couldn't tell an admin",
+    );
+    expect(ended()).toBe(true);
   });
 
   it("throws when its environment is incomplete, so the queue retries", async () => {
@@ -568,14 +568,14 @@ describe("a person's export and forget (NIC-1698)", () => {
       });
       await expect(
         createExportHandler(all)(event(person("person-export", "U0ADMIN", "U0GONE"))),
-      ).resolves.toEqual(["failed"]);
+      ).rejects.toThrow("couldn't tell an admin");
       expect(statements).toEqual([]);
       const posted = calls.filter((c) => c.method === "chat.postMessage");
       expect(posted).toHaveLength(1);
       expect(posted[0]?.body.text).toBe(notice);
       expect(vi.mocked(console.error).mock.calls.at(-1)).toEqual([
-        "coworker: couldn't tell the admin why nothing was exported",
-        { by: "U0ADMIN", subject: "U0GONE", error: expect.any(String) },
+        "coworker: couldn't tell the admin it failed",
+        expect.any(String),
       ]);
     }
   });
@@ -674,7 +674,7 @@ describe("a person's export and forget (NIC-1698)", () => {
     const again = (SentTimestamp: string) => ({ ApproximateReceiveCount: "2", SentTimestamp });
     const down = personDeps({ down: "http_503" });
     await expect(run(down, "person-forget")).rejects.toThrow("couldn't tell an admin");
-    await expect(run(down, "person-export")).resolves.toEqual(["failed"]);
+    await expect(run(down, "person-export")).rejects.toThrow("couldn't tell an admin");
     // Slack may have posted a DM that timed out, so a later run posts nothing until Slack answers.
     const slow = personDeps({ down: "timeout" });
     await expect(run(slow, "person-forget", again(after))).rejects.toThrow(
