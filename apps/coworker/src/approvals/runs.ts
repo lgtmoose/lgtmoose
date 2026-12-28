@@ -108,9 +108,8 @@ export interface ActionRuns {
    * Whether a worker woken now would find work nobody else will do (NIC-2067): a claim
    * `failAbandoned` would fail, a result `untold` would return, or an action approved more than `APPROVED_WAIT_MS` ago that `claim`
    * would hand out. The wake-up its approval sent is used up when its source was busy then.
-   * A result counts only while no turn that was started is open (NIC-2630): that turn's own worker
-   * or wake-up sends results too, and a wake-up before it would start its retry early, and use up
-   * its attempts in an outage.
+   * A result counts only while no turn waits to be tried again (NIC-2630): a wake-up now would start
+   * that try before the turn's own wake-up, and use up its attempts in an outage.
    */
   stalled(now: Date): Promise<boolean>;
 }
@@ -269,7 +268,8 @@ export function createActionRuns(pool: pg.Pool): ActionRuns {
            select 1 from coworker_pending_actions where result_due <= $3
          ) and not exists (
            select 1 from coworker_turn_jobs
-           where kind <> 'stop' and state in ('queued', 'running', 'interrupted') and attempts > 0
+           where kind <> 'stop' and attempts > 0
+             and (state = 'queued' or (state = 'running' and lease_until <= now()))
          ) as stalled`,
         [
           new Date(now.getTime() - CLAIM_TIMEOUT_MS),
