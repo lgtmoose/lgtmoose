@@ -563,7 +563,7 @@ describe("createChatHandler", () => {
     }) as typeof fetch;
     const handle = createChatHandler({ ...all, env: { ...env, COWORKER_CONFIG: undoConfig } });
     expect(await handle(undoClick())).toMatchObject({ statusCode: 200 });
-    expect(statements.some((text) => text.startsWith("insert into coworker_pending_actions"))).toBe(
+    expect(statements.some((text) => text.includes("insert into coworker_pending_actions"))).toBe(
       true,
     );
     expect(answered).toHaveLength(1);
@@ -585,7 +585,7 @@ describe("createChatHandler", () => {
       }) as typeof fetch;
       const handle = createChatHandler({ ...all, env: { ...env, COWORKER_CONFIG: config } });
       expect(await handle(undoClick())).toMatchObject({ statusCode: 200 });
-      expect(statements.some((text) => text.startsWith("insert into"))).toBe(false);
+      expect(statements.some((text) => text.includes("insert into"))).toBe(false);
       expect(answered).toHaveLength(1);
       expect(answered[0]).toContain(said);
       expect(wakes).toEqual([]);

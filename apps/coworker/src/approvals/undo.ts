@@ -130,8 +130,12 @@ export function createActionUndos(pool: pg.Pool): ActionUndos {
         return { kind: "too-late", action: write };
       }
 
+      // The click shows that the asker had the write's result, so it isn't sent again (NIC-2624).
       const inserted = await pool.query<ActionRow>(
-        `insert into coworker_pending_actions
+        `with seen as (
+           update coworker_pending_actions set result_due = null where id = $5
+         )
+         insert into coworker_pending_actions
            (id, run_id, person_id, platform, workspace_id, user_id, tool, args, args_key, summary,
             revision, approvers, state, created_at, expires_at, decided_by, decided_at, undo_of,
             channel_id, thread_id)
@@ -149,7 +153,7 @@ export function createActionUndos(pool: pg.Pool): ActionUndos {
       const again = await pool.query<ActionRow>(
         `update coworker_pending_actions
          set state = 'approved', tool = $2, decided_at = $3, expires_at = $3,
-             claimed_at = null, finished_at = null, failure = null
+             claimed_at = null, finished_at = null, failure = null, result_due = null
          where undo_of = $1 and state = 'failed' and failure = any($4::text[])
          returning ${ACTION_COLUMNS}`,
         [actionId, undoTool, now, UNSENT_FAILURES],

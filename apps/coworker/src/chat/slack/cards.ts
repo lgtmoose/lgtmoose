@@ -27,7 +27,7 @@ export function createApprovalCardSender(call: SlackCall) {
  * action's card, whether it ran, and for a failure why, in fixed wording (`resultCard`). A write
  * that ran and may be undone (`undoOffer`, NIC-1912), or an undo that failed unsent and may be tried
  * again (NIC-2261), gets an Undo button and until when it works; if that can't be read, the card
- * goes without it. No text from the source's answer
+ * goes without it. `again` when an earlier message may have reached them (NIC-2624). No text from the source's answer
  * is sent. Links aren't unfurled. Throws when Slack can't open the DM or refuses the message.
  */
 export function createActionResultSender(
@@ -36,7 +36,7 @@ export function createActionResultSender(
   log: (message: string, detail: Readonly<Record<string, unknown>>) => void = (message, detail) =>
     console.warn(message, detail),
 ) {
-  return async (action: PendingAction, outcome: ActionOutcome): Promise<void> => {
+  return async (action: PendingAction, outcome: ActionOutcome, again = false): Promise<void> => {
     let offer: UndoOffer | undefined;
     if (outcome.state === "done" || UNSENT_FAILURES.includes(outcome.failure)) {
       try {
@@ -48,7 +48,7 @@ export function createActionResultSender(
         });
       }
     }
-    await sendToAsker(call, action, resultCard(action, outcome, offer));
+    await sendToAsker(call, action, resultCard(action, outcome, offer, again));
   };
 }
 

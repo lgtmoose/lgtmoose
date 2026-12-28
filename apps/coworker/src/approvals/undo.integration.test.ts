@@ -138,6 +138,13 @@ describe.skipIf(adminUrl === undefined)("undoing a done write on Postgres (NIC-1
     expect(rows[0]?.args_key).toBe(JSON.stringify({ issue: "ENG-1", label: "bug" }));
   });
 
+  it("ends the write's owed result: its asker had it, to click Undo (NIC-2624)", async () => {
+    const write = await ran();
+    expect(await createActionRuns(pool).stalled(at(6))).toBe(true);
+    await undo(write, { now: at(6) });
+    expect(await createActionRuns(pool).untold(at(6))).toBeUndefined();
+  });
+
   it("has its write's thread, or none when the write has none (NIC-1896)", async () => {
     const place = { channelId: "C1", threadId: "100.0" };
     const write = await ran({ state: "done" }, { place });

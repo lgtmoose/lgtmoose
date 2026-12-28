@@ -157,6 +157,14 @@ describe("a done write's card (NIC-1912)", () => {
     expect(resultCard(action, { state: "done" })).toEqual(decidedCard(action, "done"));
   });
 
+  it("says when it is sent again, so it isn't taken for a second change (NIC-2624)", () => {
+    const card = resultCard(action, { state: "done" }, undefined, true);
+    expect(card.text).toContain(
+      "Approved, and it ran. This is about a change you already approved",
+    );
+    expect(JSON.stringify(card.blocks)).toContain("may not have reached you");
+  });
+
   it("adds until when it may be undone and an Undo button carrying only the write's id", () => {
     const card = resultCard(
       action,

@@ -882,6 +882,52 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     await pool.query("delete from coworker_pending_actions");
   });
 
+  it("sends a write's result again once Slack is back, then no more (NIC-2624)", async () => {
+    await pool.query("delete from coworker_pending_actions");
+    const { action } = await createPendingActionStore(pool).hold({
+      runId: randomUUID(),
+      principal: {
+        personId: randomUUID(),
+        chat: { platform: "slack", workspaceId: "T1", userId: ASKER },
+      },
+      tool: "linear__save_issue",
+      args: {},
+      summary: summarizeCall("linear__save_issue", {}),
+      approvers: [],
+      createdAt: new Date(),
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+    await pool.query(
+      "update coworker_pending_actions set state = 'approved', decided_at = now() where id = $1",
+      [action.id],
+    );
+    const slack = fakeSlack();
+    let down = true;
+    const call = (async (method: string, args: Record<string, unknown>) => {
+      if (down && method === "conversations.open") throw new SlackApiError(method, "http_503");
+      return slack.call(method, args);
+    }) as SlackCall;
+    const worker = composeWorker(pool, settings, {
+      slackCall: call,
+      modelClient: fakeModel("Hello Ana"),
+    });
+    const wake = async () => {
+      await worker.approvedActions(() => 200_000);
+      await pool.query(
+        "update coworker_pending_actions set result_due = now() where result_due is not null",
+      );
+      return slack.calls.filter(({ method }) => method === "chat.postMessage");
+    };
+    expect(await wake()).toEqual([]);
+    expect(await wake()).toEqual([]);
+    down = false;
+    expect(await wake()).toHaveLength(1);
+    const sent = await wake();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.args.text).toContain("may not have reached you");
+    await pool.query("delete from coworker_pending_actions");
+  });
+
   it("answers nothing while the kill switch is on (NIC-2546)", async () => {
     await pool.query("truncate coworker_turn_jobs, coworker_turn_job_keys");
     await createPersonStore(pool).add({ email: "ana@example.com", name: "Ana" });
