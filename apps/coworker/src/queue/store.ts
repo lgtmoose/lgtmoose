@@ -44,14 +44,25 @@ export interface QueueDepth {
   readonly oldestSeconds: number;
 }
 
+/** A turn that failed, whose asker is still to be told. */
+export interface OwedNotice {
+  readonly id: string;
+  readonly job: RunJob;
+}
+
 export interface ScheduleResult {
   readonly started: readonly StartedTurn[];
   /**
    * Turns this look marked failed, because their worker crashed on their last attempt (NIC-2186).
-   * Each is returned once, and nobody else tells the asker. One whose asker wrote a
+   * Each is returned once. One whose asker wrote a
    * newer message in the thread, or stopped it, is left out: they have moved on.
    */
   readonly crashed: readonly RunJob[];
+  /**
+   * Whom to tell now that their turn failed: those in `crashed`, and those an earlier look returned
+   * and `noticed` hasn't been called for since (NIC-2599). Nobody else tells them.
+   */
+  readonly owed: readonly OwedNotice[];
   /**
    * Turns this look ended that a worker had started and no longer runs, and whose asker moved on or
    * stopped them (NIC-2321). Their working message may still be in the thread.
@@ -96,6 +107,12 @@ function isReadTimeout(error: unknown): error is Error {
  * of a turn whose own wake-up still comes (NIC-2248).
  */
 const RETRY_LOST_AFTER = "35 minutes";
+
+/** How long the notice of a failed turn may take before the next look returns it again (NIC-2599). */
+const NOTICE_AGAIN_AFTER = "2 minutes";
+
+/** How many earlier notices one look returns, oldest first, so an outage's don't all go out at once. */
+const NOTICES_PER_LOOK = 20;
 
 /**
  * The turn queue on Postgres (NIC-1419). The pure rules are `dedupeKeys` and `plan`; this applies
@@ -184,12 +201,21 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
            from coworker_turn_jobs
            where state in ('queued', 'running') order by enqueued_at, id`,
         );
-        const crashed = outOfAttempts.filter(
-          (job) => !open.rows.some((row) => movedOn(job, row.job)),
+        const late = await dueNotices(client);
+        const failed = outOfAttempts.filter(
+          ({ job }) => !open.rows.some((row) => movedOn(job, row.job)),
+        );
+        const crashed = failed.map(({ job }) => job);
+        const owed = [...failed, ...late.owed];
+        await client.query(
+          `update coworker_turn_jobs set notice_due = now() + $2::interval
+           where id = any($1::bigint[])`,
+          [owed.map(({ id }) => id), NOTICE_AGAIN_AFTER],
         );
         const abandoned = [
           ...interrupted,
-          ...outOfAttempts.filter((job) => !crashed.includes(job)),
+          ...outOfAttempts.map(({ job }) => job).filter((job) => !crashed.includes(job)),
+          ...late.movedOn,
         ];
         const queued: QueuedJob[] = [];
         const running: RunningTurn[] = [];
@@ -256,7 +282,7 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
           [waiting],
         );
         const nowWaiting = told.rows.map((row) => row.job);
-        return { started, crashed, abandoned, waiting, nowWaiting };
+        return { started, crashed, owed, abandoned, waiting, nowWaiting };
       });
     },
 
@@ -298,23 +324,30 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
      * The turn failed: queue it again after a backoff. Out of attempts, its lease ends now, so the
      * next `schedule` marks it failed and returns it to be told, as after a crash (NIC-2321).
      * With `told`, the thread already says that it stopped, so it is marked failed at once. One
-     * asked to stop isn't tried again: the next `schedule` returns it in `abandoned`.
+     * asked to stop isn't tried again: the next `schedule` returns it in `abandoned`. Nor is one
+     * that may not run again (`final`): it is out of attempts now.
      * Returns false, and does nothing, when the turn is no longer this worker's.
      */
-    async fail(turn: TurnStart, told = false): Promise<boolean> {
+    async fail(turn: TurnStart, told = false, final = false): Promise<boolean> {
       const result = await pool.query(
         `update coworker_turn_jobs set
            state = case when state = 'interrupted' then state
-             when attempts < $2::integer then 'queued'
+             when attempts < $2::integer and not $6::boolean then 'queued'
              when $5::boolean then 'failed' else state end,
            lease_until = case when state = 'running' and attempts < $2::integer
-             then null else now() end,
+             and not $6::boolean then null else now() end,
+           attempts = case when $6::boolean then greatest(attempts, $2::integer) else attempts end,
            run_after = ${retryAfter("$3")}
          where id = $1 and attempts = $4 and state in ('running', 'interrupted')
            and lease_until > now()`,
-        [turn.id, options.maxAttempts, options.retryAfterSeconds, turn.attempt, told],
+        [turn.id, options.maxAttempts, options.retryAfterSeconds, turn.attempt, told, final],
       );
       return result.rowCount === 1;
+    },
+
+    /** A turn returned in `owed` needs no more tries: its asker was told, or can't be. */
+    async noticed(id: string): Promise<void> {
+      await pool.query("update coworker_turn_jobs set notice_due = null where id = $1", [id]);
     },
 
     /**
@@ -353,7 +386,7 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
     /**
      * Whether a turn's worker crashed on its last attempt and its asker hasn't been told (NIC-2248),
      * or after its asker stopped it (NIC-2321): the next look for turns ends it and returns it in
-     * `crashed` or `abandoned`.
+     * `crashed` or `abandoned`. Or whether an earlier look's notice is due again (NIC-2599).
      */
     async untold(): Promise<boolean> {
       const { rows } = await pool.query<{ untold: boolean }>(
@@ -361,6 +394,8 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
            select 1 from coworker_turn_jobs
            where lease_until <= now()
              and (state = 'interrupted' or (state = 'running' and attempts >= $1::integer))
+         ) or exists (
+           select 1 from coworker_turn_jobs where notice_due <= now()
          ) as untold`,
         [options.maxAttempts],
       );
@@ -417,30 +452,55 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
    */
   async function recoverExpired(
     client: pg.PoolClient,
-  ): Promise<{ outOfAttempts: RunJob[]; interrupted: RunJob[] }> {
+  ): Promise<{ outOfAttempts: OwedNotice[]; interrupted: RunJob[] }> {
     const stopped = await client.query<{ job: TurnJob }>(
       `update coworker_turn_jobs set state = 'dropped', drop_reason = 'interrupted'
        where state = 'interrupted' and lease_until <= now() returning job`,
     );
-    const recovered = await client.query<{ state: string; job: TurnJob }>(
+    const recovered = await client.query<{ id: string; state: string; job: TurnJob }>(
       `update coworker_turn_jobs set ${retryOrFail("$1", "$2")}
-       where state = 'running' and lease_until <= now() returning state, job`,
+       where state = 'running' and lease_until <= now() returning id::text, state, job`,
       [options.maxAttempts, 0],
     );
     return {
-      outOfAttempts: recovered.rows
-        .filter((row) => row.state === "failed")
-        .map((row) => row.job)
-        .filter(isRunJob),
+      outOfAttempts: recovered.rows.flatMap(({ id, state, job }) =>
+        state === "failed" && isRunJob(job) ? [{ id, job }] : [],
+      ),
       interrupted: stopped.rows.map((row) => row.job).filter(isRunJob),
     };
   }
 }
 
-/** Whether the open job says the turn's asker no longer waits: their newer message in the thread, or their stop. */
-function movedOn(turn: RunJob, open: TurnJob): boolean {
-  if (threadKey(open) !== threadKey(turn) || open.userId !== turn.userId) return false;
-  return isRunJob(open) ? newer(open, turn) : open.messageId === turn.messageId;
+/** The earlier notices that are due again. One whose asker has moved on since is owed no more. */
+async function dueNotices(
+  client: pg.PoolClient,
+): Promise<{ owed: OwedNotice[]; movedOn: RunJob[] }> {
+  const owed: OwedNotice[] = [];
+  const gone: RunJob[] = [];
+  const due = await client.query<{ id: string; job: RunJob }>(
+    `select id::text, job from coworker_turn_jobs
+     where notice_due <= now() order by notice_due, id limit $1`,
+    [NOTICES_PER_LOOK],
+  );
+  for (const { id, job } of due.rows) {
+    const later = await client.query<{ job: TurnJob }>(
+      `select job from coworker_turn_jobs where id > $1 and thread_key = $2`,
+      [id, threadKey(job)],
+    );
+    if (later.rows.some((row) => movedOn(job, row.job))) {
+      await client.query("update coworker_turn_jobs set notice_due = null where id = $1", [id]);
+      gone.push(job);
+    } else {
+      owed.push({ id, job });
+    }
+  }
+  return { owed, movedOn: gone };
+}
+
+/** Whether the later job says the turn's asker no longer waits: their newer message in the thread, or their stop. */
+function movedOn(turn: RunJob, later: TurnJob): boolean {
+  if (threadKey(later) !== threadKey(turn) || later.userId !== turn.userId) return false;
+  return isRunJob(later) ? newer(later, turn) : later.messageId === turn.messageId;
 }
 
 /** The update for a turn that crashed. Takes the parameters for max attempts and the first wait. */

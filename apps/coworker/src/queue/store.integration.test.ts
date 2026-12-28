@@ -224,6 +224,36 @@ describe.skipIf(adminUrl === undefined)("the turn queue on Postgres", () => {
     expect(await queue.schedule()).toMatchObject({ started: [], crashed: [] });
   });
 
+  it("returns a failed turn's notice again until it's told or its asker moves on (NIC-2599)", async () => {
+    const due = () =>
+      pool.query("update coworker_turn_jobs set notice_due = now() where notice_due is not null");
+    for (const next of [undefined, turn("m2", 2), { ...turn("m1", 2), kind: "stop" } as TurnJob]) {
+      await pool.query("truncate coworker_turn_jobs, coworker_turn_job_keys");
+      await queue.enqueue(turn("m1", 1), "Ev1");
+      const [started] = (await queue.schedule()).started;
+      // It called a write, so it's out of attempts after its first.
+      expect(await queue.fail(started!, false, true)).toBe(true);
+      const owed = [{ id: started!.id, job: turn("m1", 1) }];
+      const first = await queue.schedule();
+      expect(first).toMatchObject({ started: [], crashed: [turn("m1", 1)], owed });
+      expect([(await queue.schedule()).owed, await queue.untold()]).toEqual([[], false]);
+
+      await due();
+      expect(await queue.untold()).toBe(true);
+      expect(await queue.schedule()).toMatchObject({ crashed: [], owed, abandoned: [] });
+      await due();
+      if (next === undefined) {
+        await queue.noticed(started!.id);
+        expect((await queue.schedule()).owed).toEqual([]);
+      } else {
+        await queue.enqueue(next, "Ev2");
+        expect(await queue.schedule()).toMatchObject({ owed: [], abandoned: [turn("m1", 1)] });
+      }
+      await due();
+      expect(await queue.untold()).toBe(false);
+    }
+  });
+
   it("leaves out a crashed turn only when its asker asked again or stopped it (NIC-2186)", async () => {
     const stop = { ...turn("m1", 2), kind: "stop" } as TurnJob;
     const cases: [TurnJob, TurnJob[]][] = [

@@ -7,8 +7,8 @@ export interface TurnLeases {
   schedule(): Promise<{ readonly started: readonly StartedTurn[] }>;
   heartbeat(turn: TurnStart): Promise<Heartbeat>;
   finish(turn: StartedTurn): Promise<boolean>;
-  /** `told` when the thread already says that the turn stopped. */
-  fail(turn: TurnStart, told: boolean): Promise<boolean>;
+  /** `told` when the thread already says that the turn stopped, `final` when it may not run again. */
+  fail(turn: TurnStart, told: boolean, final?: boolean): Promise<boolean>;
 }
 
 /** Runs a turn. `attempt` is 1 the first time it starts. */
@@ -138,6 +138,8 @@ export async function driveTurn(
   let threw = false;
   /** The run failed, and the thread doesn't say so. */
   let untold = false;
+  /** It called a write, so it may not run again: the queue only tells its asker (NIC-2599). */
+  let acted = false;
   /** The run gave up after the worker gave up the lease, posting only `GAVE_UP_NOTICE`. */
   let gaveUp = false;
   /** That notice was written. */
@@ -147,6 +149,7 @@ export async function driveTurn(
     gaveUp = result.kind === "gave-up";
     told = result.kind === "gave-up" && result.told;
     untold = result.kind === "failed" && result.untold === true;
+    acted = result.kind === "failed" && result.acted === true;
   } catch (error) {
     threw = true;
     console.error("coworker: a turn stopped before it posted its working message", {
@@ -164,11 +167,11 @@ export async function driveTurn(
     // Giving up on the lease isn't a stop: a turn that threw is still retried, if the queue agrees.
     // So is a run that gave up: it posted no answer, so if the queue still held the lease after
     // all, the turn runs again rather than ending with only the notice.
-    if ((threw || gaveUp || untold) && !stopped) {
+    if ((threw || gaveUp || (untold && !acted)) && !stopped) {
       return (await leases.fail(turn, told)) ? "retry" : "lost";
     }
     // This try, or a crashed one, may have left its message, which the queue's next look then ends (NIC-2321).
-    if (threw || untold) return (await leases.fail(turn, false)) ? "finished" : "lost";
+    if (threw || untold) return (await leases.fail(turn, false, acted)) ? "finished" : "lost";
     return (await finish(turn, leases, now, extendedAt + options.leaseMs)) ? "finished" : "lost";
   } catch {
     // The queue couldn't be told. The lease runs out, and the queue's recovery takes it from there.

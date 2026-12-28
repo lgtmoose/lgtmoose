@@ -427,6 +427,52 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     );
   });
 
+  it.each([
+    ["the look for its old message", "conversations.replies", "http_503", 1],
+    ["the notice", "chat.postMessage", "http_503", 1],
+    ["the notice, with a rate limit,", "chat.postMessage", "ratelimited", 1],
+    ["the notice for good", "chat.postMessage", "is_archived", 0],
+  ])(
+    "tells the asker of a failed question once Slack is back, when it failed %s (NIC-2599)",
+    async (_what, failing, code, notices) => {
+      await pool.query("truncate coworker_turn_jobs, coworker_turn_job_keys");
+      const queue = createTurnQueue(pool, settings.queue);
+      await queue.enqueue({ ...job, threadId: "740.1", messageId: "740.1" }, "Ev-owed");
+      const [started] = (await queue.schedule()).started;
+      await queue.fail(started!, false, true);
+      const slack = fakeSlack();
+      let down = true;
+      const call = (async (method: string, args: Record<string, unknown>) => {
+        if (down && method === failing) throw new SlackApiError(method, code, 1);
+        return slack.call(method, args);
+      }) as SlackCall;
+      const metrics: Record<string, MetricValue>[] = [];
+      const worker = composeWorker(pool, settings, {
+        slackCall: call,
+        modelClient: fakeModel("Hello Ana"),
+        metrics: (written) => metrics.push({ ...written }),
+      });
+      const posted = () => slack.calls.filter(({ method }) => method === "chat.postMessage");
+      const wake = async () => {
+        await wakeWorker({ ...worker, remainingMs: () => 60_000, minRemainingMs: 1000 });
+        await pool.query(
+          "update coworker_turn_jobs set notice_due = now() where notice_due is not null",
+        );
+      };
+      await wake();
+      expect(posted()).toEqual([]);
+      expect(await queue.untold()).toBe(notices === 1);
+      down = false;
+      await wake();
+      await wake();
+      expect(posted()).toHaveLength(notices);
+      expect(JSON.stringify(posted())).toContain(notices === 1 ? "ask again" : "[]");
+      const failures = metrics.map((m) => ("FailedTurns" in m ? (m.FailedTurns?.value ?? 0) : 0));
+      expect(failures.reduce((sum, value) => sum + value, 0)).toBe(1);
+    },
+    30_000,
+  );
+
   it("waits for a crashed turn's notice when it starts nothing, and else only at the end (NIC-2552)", async () => {
     await pool.query("truncate coworker_turn_jobs, coworker_turn_job_keys");
     const queue = createTurnQueue(pool, settings.queue);

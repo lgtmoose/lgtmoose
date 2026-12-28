@@ -41,8 +41,8 @@ function leases(beats: Array<Heartbeat | Error | "hang"> = []) {
       log.push(`finish ${id}#${attempt}`);
       return true;
     },
-    fail: async ({ id, attempt }) => {
-      log.push(`fail ${id}#${attempt}`);
+    fail: async ({ id, attempt }, _told, final) => {
+      log.push(`fail ${id}#${attempt}${final === true ? " for good" : ""}`);
       return true;
     },
   };
@@ -269,15 +269,18 @@ describe("driveTurn", () => {
 
   it("gives a turn that couldn't say it failed back to the queue, stopped or not (NIC-2598)", async () => {
     const failed = { kind: "failed", stage: "deliver" } as const;
-    for (const [untold, stopped, outcome, last] of [
-      [true, false, "retry", "fail a#1"],
-      [undefined, false, "finished", "finish a#1"],
-      [true, true, "finished", "fail a#1"],
+    for (const [untold, acted, stopped, outcome, last] of [
+      [true, undefined, false, "retry", "fail a#1"],
+      [undefined, undefined, false, "finished", "finish a#1"],
+      [true, undefined, true, "finished", "fail a#1"],
+      // It called a write, so it doesn't run again (NIC-2599).
+      [true, true, false, "finished", "fail a#1 for good"],
     ] as const) {
       const { fake, log } = leases([{ kind: "interrupted", reason: "stop-pressed" }]);
       const run = (_job: unknown, signal: AbortSignal) =>
         new Promise<TurnResult>((resolve) => {
-          const end = () => resolve(untold ? { ...failed, untold } : failed);
+          const end = () =>
+            resolve({ ...failed, ...(untold ? { untold } : {}), ...(acted ? { acted } : {}) });
           if (stopped) signal.addEventListener("abort", end);
           else end();
         });

@@ -1,0 +1,2 @@
+ALTER TABLE "coworker_turn_jobs" ADD COLUMN "notice_due" timestamp with time zone;--> statement-breakpoint
+CREATE INDEX "coworker_turn_jobs_notice_due" ON "coworker_turn_jobs" USING btree ("notice_due") WHERE "coworker_turn_jobs"."notice_due" is not null;

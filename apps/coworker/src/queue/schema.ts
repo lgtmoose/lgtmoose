@@ -46,6 +46,8 @@ export const turnJobs = pgTable(
     waitingTold: boolean().notNull().default(false),
     /** Its place in the queue: when it was queued, or the older message it replaced was (NIC-2571). */
     enqueuedAt: timestamp(tz).defaultNow().notNull(),
+    /** When to try again to tell its asker that it failed (NIC-2599). Null when nothing is left to say. */
+    noticeDue: timestamp(tz),
   },
   (table) => [
     index("coworker_turn_jobs_open")
@@ -53,5 +55,8 @@ export const turnJobs = pgTable(
       .where(sql`${table.state} in ('queued', 'running', 'interrupted')`),
     // The admin page's Live tab reads the turns queued since the start of the day (`readLiveRows`).
     index("coworker_turn_jobs_enqueued_at").on(table.enqueuedAt),
+    index("coworker_turn_jobs_notice_due")
+      .on(table.noticeDue)
+      .where(sql`${table.noticeDue} is not null`),
   ],
 );

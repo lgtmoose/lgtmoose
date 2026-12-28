@@ -1985,7 +1985,7 @@ describe("runChatTurn", () => {
     expect(unpostedNotice("C1", true)).not.toContain("Ask me again");
   });
 
-  it("doesn't ask for another run once it called a write, even one that may be held unseen (NIC-2598)", async () => {
+  it("says that it called a write, even one that may be held unseen, so it isn't run again (NIC-2598)", async () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     const down: ChatPoster["update"] = async (_channel, _id, _message, kind) => {
       if (kind !== "draft") throw new SlackApiError("chat.update", "http_503");
@@ -2004,8 +2004,8 @@ describe("runChatTurn", () => {
         }),
         live(),
       );
-      const untold = readOnly ? true : undefined;
-      expect(result).toEqual({ kind: "failed", stage: "deliver", untold });
+      const acted = readOnly ? undefined : true;
+      expect(result).toEqual({ kind: "failed", stage: "deliver", untold: true, acted });
     }
     vi.restoreAllMocks();
   });
