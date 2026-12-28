@@ -291,6 +291,24 @@ describe("driveTurn", () => {
     }
   });
 
+  it("tells the queue again that a turn that called a write may not run again (NIC-2599)", async () => {
+    const { fake, log } = leases();
+    let tries = 0;
+    const fail: TurnLeases["fail"] = async (...args) => {
+      tries += 1;
+      if (tries < 3) throw new Error("the database is restarting");
+      return fake.fail(...args);
+    };
+    const failed = { kind: "failed", stage: "deliver", untold: true, acted: true } as const;
+    const outcome = driveTurn(turn("a"), { ...fake, fail }, async () => failed, {
+      ...OPTS,
+      leaseMs: 60_000,
+    });
+    await vi.advanceTimersByTimeAsync(3000);
+    await expect(outcome).resolves.toBe("finished");
+    expect([tries, log]).toEqual([3, ["fail a#1 for good"]]);
+  });
+
   it("reports lost when the queue no longer lets it fail the turn", async () => {
     const { fake } = leases();
     await expect(

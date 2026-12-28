@@ -284,6 +284,10 @@ export const GAVE_UP_NOTICE =
 export const CRASHED_NOTICE =
   "_Something went wrong while I worked on this question, so I stopped. If there's no complete answer above, ask again._";
 
+/** Follows `CRASHED_NOTICE` where writes are on: asking again would hold the same change twice (NIC-2599). */
+export const CHECK_DM_NOTICE =
+  "_Check our DM first: a change you asked for may already be made, or be waiting for your approval._";
+
 /**
  * The reason `interrupt` aborts with when the worker gave up the turn's lease (`driveTurn`). The
  * queue may already have started the turn again, so the run posts no reply of its own.

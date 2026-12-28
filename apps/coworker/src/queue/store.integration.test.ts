@@ -254,6 +254,22 @@ describe.skipIf(adminUrl === undefined)("the turn queue on Postgres", () => {
     }
   });
 
+  it("returns a few earlier notices at a time, those that waited longest first (NIC-2599)", async () => {
+    for (let n = 1; n <= 7; n += 1) {
+      const asked = turn(`m${n}`, n, { threadId: `t${n}`, messageId: `m${n}` });
+      await queue.enqueue(asked, `Ev${n}`);
+      await pool.query(
+        `update coworker_turn_jobs set state = 'failed', notice_due = now() - interval '1 minute'
+         where state = 'queued'`,
+      );
+    }
+    const looks = [];
+    for (let look = 0; look < 3; look += 1) {
+      looks.push((await queue.schedule()).owed.map(({ job }) => job.messageId));
+    }
+    expect(looks).toEqual([["m1", "m2", "m3", "m4", "m5"], ["m6", "m7"], []]);
+  });
+
   it("leaves out a crashed turn only when its asker asked again or stopped it (NIC-2186)", async () => {
     const stop = { ...turn("m1", 2), kind: "stop" } as TurnJob;
     const cases: [TurnJob, TurnJob[]][] = [

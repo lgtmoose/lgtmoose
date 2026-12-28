@@ -447,7 +447,13 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
         return slack.call(method, args);
       }) as SlackCall;
       const metrics: Record<string, MetricValue>[] = [];
-      const worker = composeWorker(pool, settings, {
+      // Where writes are on, asking again may hold the same change twice.
+      const writes = {
+        ...settings.writes,
+        allow: [{ tool: "github__create_issue", people: [ASKER] }],
+      };
+      const withWrites = code === "ratelimited" ? { ...settings, writes } : settings;
+      const worker = composeWorker(pool, withWrites, {
         slackCall: call,
         modelClient: fakeModel("Hello Ana"),
         metrics: (written) => metrics.push({ ...written }),
@@ -467,6 +473,7 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
       await wake();
       expect(posted()).toHaveLength(notices);
       expect(JSON.stringify(posted())).toContain(notices === 1 ? "ask again" : "[]");
+      expect(JSON.stringify(posted()).includes("Check our DM first")).toBe(code === "ratelimited");
       const failures = metrics.map((m) => ("FailedTurns" in m ? (m.FailedTurns?.value ?? 0) : 0));
       expect(failures.reduce((sum, value) => sum + value, 0)).toBe(1);
     },

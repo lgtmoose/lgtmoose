@@ -24,7 +24,7 @@ export interface DriveOptions {
 
 /** The wait before a heartbeat that failed is sent again (NIC-2250). */
 export const HEARTBEAT_RETRY_MS = 1000;
-/** How often a worker tells the queue that a turn is finished before it gives up (NIC-2185). */
+/** How often a worker tells the queue that a turn may not run again before it gives up (NIC-2185). */
 const FINISH_TRIES = 3;
 /** The wait between those tries. */
 const FINISH_RETRY_MS = 1000;
@@ -171,24 +171,23 @@ export async function driveTurn(
       return (await leases.fail(turn, told)) ? "retry" : "lost";
     }
     // This try, or a crashed one, may have left its message, which the queue's next look then ends (NIC-2321).
-    if (threw || untold) return (await leases.fail(turn, false, acted)) ? "finished" : "lost";
-    return (await finish(turn, leases, now, extendedAt + options.leaseMs)) ? "finished" : "lost";
+    const end = () => (threw || untold ? leases.fail(turn, false, acted) : leases.finish(turn));
+    return (await finish(end, now, extendedAt + options.leaseMs)) ? "finished" : "lost";
   } catch {
     // The queue couldn't be told. The lease runs out, and the queue's recovery takes it from there.
     return "lost";
   }
 }
 
-/** Marks the turn finished, trying again after a failure while another try fits before `leaseEnds`. */
+/** Ends the turn, trying again after a failure while another try fits before `leaseEnds`. */
 async function finish(
-  turn: StartedTurn,
-  leases: Pick<TurnLeases, "finish">,
+  end: () => Promise<boolean>,
   now: () => number,
   leaseEnds: number,
 ): Promise<boolean> {
   for (let tries = 1; ; tries += 1) {
     try {
-      return await leases.finish(turn);
+      return await end();
     } catch (error) {
       if (tries >= FINISH_TRIES || now() + FINISH_RETRY_MS >= leaseEnds) throw error;
     }

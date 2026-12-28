@@ -112,7 +112,7 @@ const RETRY_LOST_AFTER = "35 minutes";
 const NOTICE_AGAIN_AFTER = "2 minutes";
 
 /** How many earlier notices one look returns, oldest first, so an outage's don't all go out at once. */
-const NOTICES_PER_LOOK = 20;
+const NOTICES_PER_LOOK = 5;
 
 /**
  * The turn queue on Postgres (NIC-1419). The pure rules are `dedupeKeys` and `plan`; this applies
