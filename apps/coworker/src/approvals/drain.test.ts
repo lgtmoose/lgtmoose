@@ -34,6 +34,8 @@ function setup(
   waiting: PendingAction[],
   options: {
     abandoned?: PendingAction[];
+    /** Ended actions whose askers are owed the result. */
+    untold?: PendingAction[];
     finished?: boolean;
     /** How many tries to record an outcome fail first. */
     finishFails?: number;
@@ -64,6 +66,11 @@ function setup(
     failAbandoned: async (claimedBefore, at) => {
       log.push(`sweep ${String(at.getTime() - claimedBefore.getTime())}`);
       return options.abandoned ?? [];
+    },
+    told: async () => undefined,
+    untold: async () => {
+      const action = options.untold?.shift();
+      return action === undefined ? undefined : { action, outcome: { state: "done" } };
     },
     stalled: async () => false,
     waiting: async () => {
@@ -210,6 +217,20 @@ describe("runApprovedActions (NIC-1899)", () => {
     await runApprovedActions(passedOver.deps);
     expect(passedOver.log).not.toContainEqual(expect.stringMatching(/^waiting/));
     expect(wakes).toBe(1);
+  });
+
+  it("sends at most five owed results a wake-up, after the actions, while time is left (NIC-2624)", async () => {
+    const owed = ["a", "b", "c", "d", "e", "f"].map(approved);
+    const sent: string[] = [];
+    const tell: ApprovedActionsDeps["tell"] = async (action, _outcome, when) => {
+      sent.push(`${when} ${action.id}`);
+      if (when === "again") throw new Error("Slack is down");
+    };
+    const { deps } = setup([approved("new")], { untold: owed, tell });
+    expect(await runApprovedActions(deps)).toBe(1);
+    expect(sent).toEqual(["ran new", "again a", "again b", "again c", "again d", "again e"]);
+    await runApprovedActions({ ...deps, remainingMs: () => ACTION_RESERVE_MS - 1 });
+    expect(sent).toHaveLength(6);
   });
 
   it("doesn't tell an outcome a sweep recorded first", async () => {

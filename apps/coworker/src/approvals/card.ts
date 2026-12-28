@@ -80,6 +80,9 @@ export function approvalCard(action: PendingAction): CardMessage {
   };
 }
 
+const AGAIN_TEXT =
+  "This is about a change you already approved: an earlier message with its result may not have reached you.";
+
 const OUTCOME_TEXT: Record<CardOutcome, string> = {
   // The card never changes again, so this must stay true once the write has run (NIC-2432).
   approved: "Approved. How it went comes as a new message in this DM, outside this card's thread.",
@@ -131,15 +134,26 @@ export function decidedCard(
 /**
  * The card for an action that ended: `decidedCard`, and, when its asker may undo a write (NIC-1912),
  * or try again an undo that failed unsent (NIC-2261), until when, and an Undo button that carries
- * only the write's id.
+ * only the write's id. `again` when an earlier message with it may have arrived, which it then says,
+ * so two of them don't look like two changes (NIC-2624).
  */
 export function resultCard(
   action: PendingAction,
   outcome: ActionOutcome,
   undo?: UndoOffer,
+  again = false,
 ): CardMessage {
   const failure = outcome.state === "failed" ? outcome.failure : undefined;
-  const card = decidedCard(action, outcome.state, failure);
+  const decided = decidedCard(action, outcome.state, failure);
+  const card = again
+    ? {
+        text: `${decided.text} ${AGAIN_TEXT}`,
+        blocks: [
+          ...decided.blocks,
+          { type: "context", elements: [{ type: "plain_text", text: AGAIN_TEXT }] },
+        ],
+      }
+    : decided;
   if (undo === undefined) return card;
   const can =
     outcome.state === "done" ? "You can undo it until" : "You can try the undo again until";

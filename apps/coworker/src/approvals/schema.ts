@@ -47,6 +47,8 @@ export const pendingActions = pgTable(
     claimedAt: timestamp({ ...tz, precision: 3 }),
     /** When it was recorded `done` or `failed`. */
     finishedAt: timestamp({ ...tz, precision: 3 }),
+    /** When its asker is next sent its result, until a DM with it was sent (NIC-2624). */
+    resultDue: timestamp({ ...tz, precision: 3 }),
     /** Why it failed, one of `ACTION_FAILURES`; null unless `failed`. Never text from a source. */
     failure: text(),
     /**
@@ -73,6 +75,9 @@ export const pendingActions = pgTable(
     index("coworker_pending_actions_approved")
       .on(table.decidedAt)
       .where(sql`${table.state} = 'approved'`),
+    index("coworker_pending_actions_result_due")
+      .on(table.resultDue)
+      .where(sql`${table.resultDue} is not null`),
   ],
 );
 

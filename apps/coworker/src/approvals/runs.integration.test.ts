@@ -281,6 +281,38 @@ describe.skipIf(adminUrl === undefined)("running approved actions on Postgres (N
     expect(await runs.stalled(at(3))).toBe(true);
   });
 
+  it("owes an ended action's asker its result until told, ever later, for a day (NIC-2624)", async () => {
+    const runs = createActionRuns(pool);
+    const { id } = await held("ran", "approved", 1);
+    await runs.claim(at(1));
+    await runs.finish(id, { state: "failed", failure: "paused" }, at(2), at(1));
+    expect(await runs.untold(at(6))).toBeUndefined();
+    expect(await runs.stalled(at(6))).toBe(false);
+    expect(await runs.stalled(at(7))).toBe(true);
+    const [one, two] = await Promise.all([runs.untold(at(7)), runs.untold(at(7))]);
+    expect([one, two].filter((owed) => owed !== undefined)).toHaveLength(1);
+    expect(one ?? two).toMatchObject({
+      action: { id, state: "failed" },
+      outcome: { state: "failed", failure: "paused" },
+    });
+    const tries: number[] = [];
+    for (let minute = 8; minute < 2 * 24 * 60; minute += 1) {
+      if ((await runs.stalled(at(minute))) && (await runs.untold(at(minute))))
+        tries.push(minute - 2);
+    }
+    expect(tries).toEqual([10, 20, 40, 80, 160, 320, 640, 1280]);
+
+    const crashed = await held("crashed", "approved", 1);
+    await runs.claim(at(1));
+    await runs.failAbandoned(at(2), at(20));
+    expect(await runs.untold(at(25))).toMatchObject({
+      action: { id: crashed.id },
+      outcome: { state: "failed", failure: "interrupted" },
+    });
+    await runs.told(crashed.id);
+    expect(await runs.untold(at(60))).toBeUndefined();
+  }, 30_000);
+
   /** Two workers' runs of the approved actions, sharing one source that counts its calls. */
   function workers(at: Date) {
     const calls: string[] = [];

@@ -56,6 +56,14 @@ export const CLAIM_TIMEOUT_MS = 16 * 60_000;
 /** How long an approved action waits for the worker its approval woke before it counts as stalled. */
 export const APPROVED_WAIT_MS = 60_000;
 
+/**
+ * How long after an outcome is recorded its asker is owed the result again, unless `told` was called
+ * (NIC-2624): longer than a worker takes to send it. Each next try waits as long as has passed
+ * since the outcome, so they are ever further apart, and none comes after `RESULT_TRIES_MS`.
+ */
+export const RESULT_AGAIN_MS = 5 * 60_000;
+export const RESULT_TRIES_MS = 24 * 60 * 60_000;
+
 /** The advisory lock that takes claims one at a time, so two runners never claim for one source. */
 export const CLAIM_LOCK = 0x636c6d73; // "clms"
 
@@ -81,11 +89,21 @@ export interface ActionRuns {
    * to one caller only. Pass `now` less `CLAIM_TIMEOUT_MS`.
    */
   failAbandoned(claimedBefore: Date, now: Date): Promise<readonly PendingAction[]>;
+  /** Records that the action's asker was sent its result, so `untold` returns it no more. */
+  told(actionId: string): Promise<void>;
+  /**
+   * An ended action whose asker is owed its result (`RESULT_AGAIN_MS`) and how it ended, or undefined
+   * when there is none. Two callers never get the same one at once, and it is owed again later
+   * unless `told` is called.
+   */
+  untold(
+    now: Date,
+  ): Promise<{ readonly action: PendingAction; readonly outcome: ActionOutcome } | undefined>;
   /** Whether an approved action waits that no runner has claimed (NIC-1907). */
   waiting(): Promise<boolean>;
   /**
    * Whether a worker woken now would find work nobody else will do (NIC-2067): a claim
-   * `failAbandoned` would fail, or an action approved more than `APPROVED_WAIT_MS` ago that `claim`
+   * `failAbandoned` would fail, a result `untold` would return, or an action approved more than `APPROVED_WAIT_MS` ago that `claim`
    * would hand out. The wake-up its approval sent is used up when its source was busy then.
    */
   stalled(now: Date): Promise<boolean>;
@@ -156,12 +174,19 @@ export function createActionRuns(pool: pg.Pool): ActionRuns {
       }
       const finished = await pool.query(
         `update coworker_pending_actions
-         set state = $2, failure = $3, finished_at = coalesce(finished_at, $4)
+         set state = $2, failure = $3, finished_at = coalesce(finished_at, $4), result_due = $6
          where id = $1 and (
            (state = 'approved' and claimed_at = coalesce($5::timestamptz, claimed_at))
            or (claimed_at = $5::timestamptz and state = $2 and failure is not distinct from $3)
          )`,
-        [actionId, outcome.state, failure, now, claimedAt ?? null],
+        [
+          actionId,
+          outcome.state,
+          failure,
+          now,
+          claimedAt ?? null,
+          new Date(now.getTime() + RESULT_AGAIN_MS),
+        ],
       );
       return finished.rowCount === 1;
     },
@@ -171,12 +196,41 @@ export function createActionRuns(pool: pg.Pool): ActionRuns {
       assertDate(now, "now");
       const failed = await pool.query<ActionRow>(
         `update coworker_pending_actions
-         set state = 'failed', failure = 'interrupted', finished_at = $2
+         set state = 'failed', failure = 'interrupted', finished_at = $2, result_due = $3
          where state = 'approved' and claimed_at < $1
          returning ${ACTION_COLUMNS}`,
-        [claimedBefore, now],
+        [claimedBefore, now, new Date(now.getTime() + RESULT_AGAIN_MS)],
       );
       return failed.rows.map(fromRow);
+    },
+
+    async told(actionId) {
+      await pool.query("update coworker_pending_actions set result_due = null where id = $1", [
+        actionId,
+      ]);
+    },
+
+    async untold(now) {
+      assertDate(now, "now");
+      const { rows } = await pool.query<ActionRow & { failure: ActionFailure | null }>(
+        `update coworker_pending_actions
+         set result_due = case when $1 < finished_at + $3::float8 * interval '0.5 ms'
+           then greatest($1 + $2::float8 * interval '1 ms', $1 + ($1 - finished_at)) end
+         where id = (
+           select id from coworker_pending_actions
+           where result_due <= $1 and state in ('done', 'failed')
+           order by result_due, id
+           limit 1
+           for update skip locked
+         )
+         returning ${ACTION_COLUMNS}, failure`,
+        [now, RESULT_AGAIN_MS, RESULT_TRIES_MS],
+      );
+      const row = rows[0];
+      if (row === undefined) return undefined;
+      const outcome: ActionOutcome =
+        row.failure === null ? { state: "done" } : { state: "failed", failure: row.failure };
+      return { action: fromRow(row), outcome };
     },
 
     async waiting() {
@@ -201,8 +255,14 @@ export function createActionRuns(pool: pg.Pool): ActionRuns {
                  and split_part(running.tool, '__', 1) = split_part(waiting.tool, '__', 1)
              ))
            )
+         ) or exists (
+           select 1 from coworker_pending_actions where result_due <= $3
          ) as stalled`,
-        [new Date(now.getTime() - CLAIM_TIMEOUT_MS), new Date(now.getTime() - APPROVED_WAIT_MS)],
+        [
+          new Date(now.getTime() - CLAIM_TIMEOUT_MS),
+          new Date(now.getTime() - APPROVED_WAIT_MS),
+          now,
+        ],
       );
       return found.rows[0]?.stalled === true;
     },

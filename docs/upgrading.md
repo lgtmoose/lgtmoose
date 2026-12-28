@@ -130,7 +130,7 @@ To go back to an earlier version, check out that commit and deploy it. Migration
 
 One more thing that isn't a migration: going back past the version that records each attempt's model calls (`modelCalls`, 2026-12-26) is best done while no reviews are running. Older code refuses the newer output of a batch that is still running, so that batch is tried again or fails.
 
-This list covers the migrations up to `0077` in `packages/db/migrations` and `0029` in `apps/coworker/migrations`. For a later one, read its SQL file.
+This list covers the migrations up to `0077` in `packages/db/migrations` and `0030` in `apps/coworker/migrations`. For a later one, read its SQL file.
 
 ## Removing it
 

@@ -539,10 +539,20 @@ export function composeWorker(
         writers,
         rateLimitMs,
       },
-      tell: (action, outcome, abandoned) => {
-        const leftMs = abandoned ? remainingMs : finishMs;
+      tell: (action, outcome, when) => {
+        const leftMs = when === "ran" ? finishMs : remainingMs;
+        const send = async (ended: typeof action, how: typeof outcome) => {
+          await tellAsker(ended, how, when === "again");
+          // Before the thread's line, which can take long.
+          await actionRuns.told(ended.id).catch((error: unknown) => {
+            console.warn("coworker: couldn't record that an asker was told how a write ended", {
+              actionId: ended.id,
+              error: error instanceof Error ? error.name : typeof error,
+            });
+          });
+        };
         return tellAskerThenThread(
-          tellAskerPatiently(tellAsker, rateLimitMs, leftMs),
+          tellAskerPatiently(send, rateLimitMs, leftMs),
           postInThread,
           leftMs,
         )(action, outcome);

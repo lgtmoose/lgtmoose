@@ -149,7 +149,7 @@ export function createActionUndos(pool: pg.Pool): ActionUndos {
       const again = await pool.query<ActionRow>(
         `update coworker_pending_actions
          set state = 'approved', tool = $2, decided_at = $3, expires_at = $3,
-             claimed_at = null, finished_at = null, failure = null
+             claimed_at = null, finished_at = null, failure = null, result_due = null
          where undo_of = $1 and state = 'failed' and failure = any($4::text[])
          returning ${ACTION_COLUMNS}`,
         [actionId, undoTool, now, UNSENT_FAILURES],

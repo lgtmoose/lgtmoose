@@ -14,6 +14,8 @@ export const ACTION_RESERVE_MS = 2 * 60_000;
 
 /** How often a write's outcome is recorded before its database error is thrown. */
 const FINISH_TRIES = 3;
+/** The most owed results one wake-up sends, so a chat app that is down can't hold it long. */
+const RESULTS_PER_WAKE = 5;
 /** The wait between two tries. */
 const FINISH_RETRY_MS = 1000;
 
@@ -23,10 +25,15 @@ export interface ApprovedActionsDeps {
   /** The runner's checks and write connections (`runApprovedAction`). */
   readonly runner: ActionRunnerDeps;
   /**
-   * Tells the asker how their action ended (`createActionResultSender`). `abandoned` when a crashed
-   * worker left it, and this one didn't run it.
+   * Tells the asker how their action ended (`createActionResultSender`), and calls `runs.told` once
+   * the DM was sent. `ran` when this worker just ran it, `abandoned` when a crashed worker left it,
+   * and `again` when an earlier message may not have reached them.
    */
-  tell(action: PendingAction, outcome: ActionOutcome, abandoned: boolean): Promise<void>;
+  tell(
+    action: PendingAction,
+    outcome: ActionOutcome,
+    when: "ran" | "abandoned" | "again",
+  ): Promise<void>;
   readonly now: () => Date;
   /** The time left before the worker is stopped, in milliseconds. */
   readonly remainingMs: () => number;
@@ -52,7 +59,8 @@ export interface ApprovedActionsDeps {
  * the claim and the outcome leaves the action for a later `failAbandoned`, which fails it as
  * `interrupted` and tells its asker then. An outcome that can't be recorded because the action was
  * already failed as abandoned isn't told again. A message to the asker that can't be sent is
- * logged, and the outcome stands. A database error is thrown; recording an outcome is first tried
+ * logged, and the outcome stands; a later wake-up sends it again (`untold`, NIC-2624), at most
+ * `RESULTS_PER_WAKE` of them, after the approved actions and with the same time left. A database error is thrown; recording an outcome is first tried
  * `FINISH_TRIES` times (NIC-2384), because without it the asker hears that nobody can tell.
  *
  * A worker that ran at least one action and then has too little time left, while approved actions
@@ -60,15 +68,18 @@ export interface ApprovedActionsDeps {
  * may have found its source busy (NIC-1907) and ended. A worker that ran none sends none, so a worker
  * whose time is too short never wakes itself in a loop. A wake-up that can't be sent is thrown.
  *
- * Not covered: an asker whose result message can't be sent, even after waiting out one rate limit
- * (`tellAskerPatiently`), is never told; the activity page will
- * show it (NIC-1441).
+ * Not covered: an asker whose result message can't be sent for a day (`RESULT_TRIES_MS`) is never
+ * told; the activity page shows it (NIC-1441).
  */
 export async function runApprovedActions(deps: ApprovedActionsDeps): Promise<number> {
   const log = deps.log ?? ((message, detail) => console.warn(message, detail));
-  const tell = async (action: PendingAction, outcome: ActionOutcome, abandoned = false) => {
+  const tell = async (
+    action: PendingAction,
+    outcome: ActionOutcome,
+    when: "ran" | "abandoned" | "again",
+  ) => {
     try {
-      await deps.tell(action, outcome, abandoned);
+      await deps.tell(action, outcome, when);
     } catch (error) {
       log("coworker: couldn't tell an asker how their approved write ended", {
         actionId: action.id,
@@ -84,7 +95,7 @@ export async function runApprovedActions(deps: ApprovedActionsDeps): Promise<num
     swept,
   );
   for (const action of abandoned) {
-    await tell(action, { state: "failed", failure: "interrupted" }, true);
+    await tell(action, { state: "failed", failure: "interrupted" }, "abandoned");
   }
 
   let ran = 0;
@@ -100,12 +111,18 @@ export async function runApprovedActions(deps: ApprovedActionsDeps): Promise<num
     ran += 1;
     const outcome = await runApprovedAction(action, deps.runner);
     if (await record(deps, action.id, outcome, claimedAt)) {
-      await tell(action, outcome);
+      await tell(action, outcome, "ran");
     } else {
       log("coworker: an approved write's outcome was recorded before its run ended", {
         actionId: action.id,
       });
     }
+  }
+  for (let sent = 0; sent < RESULTS_PER_WAKE; sent += 1) {
+    if (deps.remainingMs() < ACTION_RESERVE_MS) break;
+    const owed = await deps.runs.untold(deps.now());
+    if (owed === undefined) break;
+    await tell(owed.action, owed.outcome, "again");
   }
   if (short && ran > 0 && deps.wakeAgain !== undefined && (await deps.runs.waiting())) {
     await deps.wakeAgain();

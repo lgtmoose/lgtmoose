@@ -1,0 +1,2 @@
+ALTER TABLE "coworker_pending_actions" ADD COLUMN "result_due" timestamp (3) with time zone;--> statement-breakpoint
+CREATE INDEX "coworker_pending_actions_result_due" ON "coworker_pending_actions" USING btree ("result_due") WHERE "coworker_pending_actions"."result_due" is not null;
