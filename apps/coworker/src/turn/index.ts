@@ -3,6 +3,7 @@ export {
   runChatTurn,
   type ChatPoster,
   CHECK_DM_NOTICE,
+  CHECK_DM_OR_ASK_NOTICE,
   CRASHED_NOTICE,
   GAVE_UP_NOTICE,
   LeaseGivenUp,

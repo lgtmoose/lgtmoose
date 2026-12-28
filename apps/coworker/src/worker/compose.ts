@@ -107,6 +107,7 @@ import {
 import type { SlackReply } from "../links/index.js";
 import {
   CHECK_DM_NOTICE,
+  CHECK_DM_OR_ASK_NOTICE,
   CRASHED_NOTICE,
   type ChatPoster,
   runChatTurn,
@@ -601,10 +602,10 @@ export function composeWorker(
   const notices = createSlackPoster(call);
   const lookFailed = createFailedLook(call, settings.slack.botUserId);
   /** Where writes are on, the turn may have made or held a change before it ended (NIC-2621). */
-  const withCheckDm = (notice: string) =>
-    settings.writes.allow.length > 0 ? `${notice}\n\n${CHECK_DM_NOTICE}` : notice;
-  const failedNotice = withCheckDm(CRASHED_NOTICE);
-  const stoppedNotice = withCheckDm(STOPPED_NOTICE);
+  const whereWrites = (notice: string, more: string) =>
+    settings.writes.allow.length > 0 ? `${notice}\n\n${more}` : notice;
+  const failedNotice = whereWrites(CRASHED_NOTICE, CHECK_DM_OR_ASK_NOTICE);
+  const stoppedNotice = whereWrites(STOPPED_NOTICE, CHECK_DM_NOTICE);
   /** Tells the asker of a failed turn. False when that failed, and a later look tries again (NIC-2599). */
   const tellFailed = async ({ id, job }: OwedNotice): Promise<boolean> => {
     try {

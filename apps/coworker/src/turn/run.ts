@@ -22,6 +22,7 @@ import { turnIdFor } from "../gateway/index.js";
 import { resolvePrincipal, type IdentitySource } from "../identity/index.js";
 import {
   HELD_NOTICE,
+  STOPPED_NOTICE,
   MAX_REPLY_CHARS,
   runTurn,
   statusNotice,
@@ -285,9 +286,17 @@ export const GAVE_UP_NOTICE =
 export const CRASHED_NOTICE =
   "_Something went wrong while I worked on this question, so I stopped. If there's no complete answer above, ask again._";
 
-/** Follows `CRASHED_NOTICE` where writes are on, and `FAILED_NOTICE` after a write: asking again would hold the same change twice (NIC-2599). */
+/** Follows a stopped question's notice where writes are on (NIC-2621). */
 export const CHECK_DM_NOTICE =
   "_Check our DM first: a change you asked for may already be made, or be waiting for your approval._";
+
+/**
+ * Follows `CRASHED_NOTICE` where writes are on, and `FAILED_NOTICE` after a write: asking again
+ * would hold the same change twice (NIC-2599), unless its card was lost too (NIC-2622). The asker may
+ * have asked again already: the worker hears of that only at its next heartbeat.
+ */
+export const CHECK_DM_OR_ASK_NOTICE =
+  "_Check our DM first: a change you asked for may already be made, or be waiting for your approval. If our DM shows neither, ask again, unless you already have: its approval card may not have reached you._";
 
 /**
  * The reason `interrupt` aborts with when the worker gave up the turn's lease (`driveTurn`). The
@@ -674,7 +683,12 @@ async function answer(
   const fail = async (stage: Stage, error: unknown, held = false): Promise<TurnResult> => {
     logFailure(stage, error);
     try {
-      const text = calledWrite ? `${FAILED_NOTICE}\n\n${CHECK_DM_NOTICE}` : FAILED_NOTICE;
+      // An asker who stopped the turn, or asked again, isn't told to ask again.
+      const [notice, checkDm] =
+        interrupt.aborted && !gaveUp(interrupt)
+          ? [STOPPED_NOTICE, CHECK_DM_NOTICE]
+          : [FAILED_NOTICE, CHECK_DM_OR_ASK_NOTICE];
+      const text = calledWrite ? `${notice}\n\n${checkDm}` : notice;
       await replaceWorking(failedReply(job, text));
     } catch (refused) {
       // Not after a timeout: the notice may have landed, and the turn's time may be used up. Nor
