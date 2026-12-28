@@ -536,6 +536,25 @@ describe("runChatTurn", () => {
       }
     });
 
+    it("shares the look's wait between the looks before and after a failed post (NIC-2598)", async () => {
+      const { clock, timing } = limited(0);
+      const { p, log } = poster();
+      let looked = 0;
+      const leftover = async () => {
+        looked += 1;
+        if (looked !== 2) throw new SlackApiError("conversations.replies", "ratelimited", 20);
+        return [];
+      };
+      const post = async () => Promise.reject(new SlackApiError("chat.postMessage", "http_503"));
+      const retried = { leftover, retry: true, poster: { ...p, post }, caps };
+      await expect(runChatTurn(job, deps({ ...timing, ...retried }), live())).rejects.toThrow(
+        "ratelimited",
+      );
+      // One wait of 20 seconds, and a second each before the second post and the last look.
+      expect(clock.ms).toBe(22_000);
+      expect(log).toEqual([]);
+    });
+
     it("looks once more after an outage before it posts a notice too (NIC-2598)", async () => {
       const { clock, timing } = limited(0);
       const { p, log } = poster();

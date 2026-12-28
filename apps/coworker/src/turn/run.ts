@@ -356,11 +356,11 @@ export async function runChatTurn(
 
   /**
    * What earlier tries left (`leftover`, NIC-2598), looked for once more after `FIRST_RETRY_MS`. It waits
-   * for rate limits at most a quarter of the turn's time, which isn't taken from the thread read's.
+   * for rate limits at most a quarter of the turn's time, over all looks, which isn't taken from the thread read's.
    */
   const lookForLeft = async (): Promise<readonly string[]> => {
     const before = waitedMs;
-    const fits = (waitMs: number) => waitedMs - before + waitMs <= deps.caps.maxMs / 4;
+    const fits = (waitMs: number) => lookedMs + waitedMs - before + waitMs <= deps.caps.maxMs / 4;
     const look = () => patiently(async () => deps.leftover?.(job), fits);
     try {
       const found = await look().catch(async (error: unknown) => {
