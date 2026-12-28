@@ -544,18 +544,17 @@ export function composeWorker(
         const send = async (ended: typeof action, how: typeof outcome) => {
           await tellAsker(ended, how, when === "again");
           // Before the thread's line, which can take long.
-          await actionRuns.told(ended.id).catch((error: unknown) => {
+          await actionRuns.told(ended).catch((error: unknown) => {
             console.warn("coworker: couldn't record that an asker was told how a write ended", {
               actionId: ended.id,
               error: error instanceof Error ? error.name : typeof error,
             });
           });
         };
-        return tellAskerThenThread(
-          tellAskerPatiently(send, rateLimitMs, leftMs),
-          postInThread,
-          leftMs,
-        )(action, outcome);
+        const tellPatiently = tellAskerPatiently(send, rateLimitMs, leftMs);
+        // The first message may have arrived, and then the thread has its line.
+        if (when === "again") return tellPatiently(action, outcome);
+        return tellAskerThenThread(tellPatiently, postInThread, leftMs)(action, outcome);
       },
       now: () => new Date(now()),
       remainingMs,

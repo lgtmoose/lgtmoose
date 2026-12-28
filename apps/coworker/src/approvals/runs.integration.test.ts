@@ -300,7 +300,7 @@ describe.skipIf(adminUrl === undefined)("running approved actions on Postgres (N
       if ((await runs.stalled(at(minute))) && (await runs.untold(at(minute))))
         tries.push(minute - 2);
     }
-    expect(tries).toEqual([10, 20, 40, 80, 160, 320, 640, 1280]);
+    expect(tries).toEqual([10, 20, 40, 80, 160, 320, 640, 1280, 1440]);
 
     const crashed = await held("crashed", "approved", 1);
     await runs.claim(at(1));
@@ -309,8 +309,11 @@ describe.skipIf(adminUrl === undefined)("running approved actions on Postgres (N
       action: { id: crashed.id },
       outcome: { state: "failed", failure: "interrupted" },
     });
-    await runs.told(crashed.id);
-    expect(await runs.untold(at(60))).toBeUndefined();
+    // Told of an earlier run, as of an undo approved again since.
+    await runs.told({ ...crashed, decidedAt: at(0).toISOString() });
+    expect(await runs.untold(at(60))).toBeDefined();
+    await runs.told(crashed);
+    expect(await runs.untold(at(600))).toBeUndefined();
   }, 30_000);
 
   /** Two workers' runs of the approved actions, sharing one source that counts its calls. */

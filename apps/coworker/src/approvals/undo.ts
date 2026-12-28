@@ -130,8 +130,12 @@ export function createActionUndos(pool: pg.Pool): ActionUndos {
         return { kind: "too-late", action: write };
       }
 
+      // The click shows that the asker had the write's result, so it isn't sent again (NIC-2624).
       const inserted = await pool.query<ActionRow>(
-        `insert into coworker_pending_actions
+        `with seen as (
+           update coworker_pending_actions set result_due = null where id = $5
+         )
+         insert into coworker_pending_actions
            (id, run_id, person_id, platform, workspace_id, user_id, tool, args, args_key, summary,
             revision, approvers, state, created_at, expires_at, decided_by, decided_at, undo_of,
             channel_id, thread_id)

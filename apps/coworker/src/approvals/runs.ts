@@ -59,7 +59,7 @@ export const APPROVED_WAIT_MS = 60_000;
 /**
  * How long after an outcome is recorded its asker is owed the result again, unless `told` was called
  * (NIC-2624): longer than a worker takes to send it. Each next try waits as long as has passed
- * since the outcome, so they are ever further apart, and none comes after `RESULT_TRIES_MS`.
+ * since the outcome, so they are ever further apart, and the last comes at `RESULT_TRIES_MS`.
  */
 export const RESULT_AGAIN_MS = 5 * 60_000;
 export const RESULT_TRIES_MS = 24 * 60 * 60_000;
@@ -89,8 +89,11 @@ export interface ActionRuns {
    * to one caller only. Pass `now` less `CLAIM_TIMEOUT_MS`.
    */
   failAbandoned(claimedBefore: Date, now: Date): Promise<readonly PendingAction[]>;
-  /** Records that the action's asker was sent its result, so `untold` returns it no more. */
-  told(actionId: string): Promise<void>;
+  /**
+   * Records that the action's asker was sent its result, so `untold` returns it no more. An undo
+   * approved again since is unchanged: its new result is still owed.
+   */
+  told(action: PendingAction): Promise<void>;
   /**
    * An ended action whose asker is owed its result (`RESULT_AGAIN_MS`) and how it ended, or undefined
    * when there is none. Two callers never get the same one at once, and it is owed again later
@@ -204,18 +207,22 @@ export function createActionRuns(pool: pg.Pool): ActionRuns {
       return failed.rows.map(fromRow);
     },
 
-    async told(actionId) {
-      await pool.query("update coworker_pending_actions set result_due = null where id = $1", [
-        actionId,
-      ]);
+    async told({ id, decidedAt }) {
+      await pool.query(
+        `update coworker_pending_actions set result_due = null
+         where id = $1 and decided_at is not distinct from $2::timestamptz`,
+        [id, decidedAt ?? null],
+      );
     },
 
     async untold(now) {
       assertDate(now, "now");
       const { rows } = await pool.query<ActionRow & { failure: ActionFailure | null }>(
         `update coworker_pending_actions
-         set result_due = case when $1 < finished_at + $3::float8 * interval '0.5 ms'
-           then greatest($1 + $2::float8 * interval '1 ms', $1 + ($1 - finished_at)) end
+         set result_due = case when $1 < finished_at + $3::float8 * interval '1 ms' then least(
+           $1 + greatest($2::float8 * interval '1 ms', $1 - finished_at),
+           finished_at + $3::float8 * interval '1 ms'
+         ) end
          where id = (
            select id from coworker_pending_actions
            where result_due <= $1 and state in ('done', 'failed')
