@@ -360,12 +360,8 @@ export async function runChatTurn(
    */
   const lookForLeft = async (): Promise<readonly string[]> => {
     const before = waitedMs;
-    const until = now() - startedAt + deps.caps.maxMs / 4;
-    const look = () =>
-      patiently(
-        async () => deps.leftover?.(job),
-        () => until,
-      );
+    const fits = (waitMs: number) => waitedMs - before + waitMs <= deps.caps.maxMs / 4;
+    const look = () => patiently(async () => deps.leftover?.(job), fits);
     try {
       const found = await look().catch(async (error: unknown) => {
         await sleep(FIRST_RETRY_MS);
@@ -421,13 +417,13 @@ export async function runChatTurn(
   };
 
   /**
-   * Runs `read`, again after each rate limit while the wait ends within `until`, counted from the
-   * turn's start: half of the turn's time, and what `lookForLeft` waited.
+   * Runs `read`, again after each rate limit while the wait `fits`: unless given, while it ends within
+   * half of the turn's time, and what `lookForLeft` waited.
    * An interrupt ends the wait, and then the rate limit is thrown.
    */
   const patiently = async <T>(
     read: () => Promise<T>,
-    until = () => deps.caps.maxMs / 2 + lookedMs,
+    fits = (waitMs: number) => now() - startedAt + waitMs <= deps.caps.maxMs / 2 + lookedMs,
   ): Promise<T> => {
     for (;;) {
       try {
@@ -435,7 +431,7 @@ export async function runChatTurn(
       } catch (error) {
         const waitMs = deps.rateLimitMs?.(error);
         if (waitMs === undefined || interrupt.aborted) throw error;
-        if (now() - startedAt + waitMs > until()) throw error;
+        if (!fits(waitMs)) throw error;
         console.warn("coworker: a turn waits for a rate limit", {
           waitMs,
           ...failureDetail(error),

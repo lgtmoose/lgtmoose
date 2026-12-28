@@ -513,20 +513,21 @@ describe("runChatTurn", () => {
         let looked = 0;
         const leftover = async () => {
           looked += 1;
+          clock.ms += 200; // Slack takes a moment to answer.
           if (looked === 1 || lookWait === 31) throw limit(lookWait);
           return [];
         };
         let reads = 0;
         const read = async () => {
           reads += 1;
-          if (reads === 1) throw limit(60);
+          if (reads === 1) throw limit(59);
           return [{ role: "user" as const, content: "How are sales?" }];
         };
         const retried = { leftover, retry: true, thread: { read }, poster: p, caps };
         const turn = runChatTurn(job, deps({ ...timing, ...retried }), live());
         if (lookWait === 30) {
           expect((await turn).kind).toBe("answered");
-          expect(clock.ms).toBe(90_000);
+          expect(clock.ms).toBe(89_400);
         } else {
           await expect(turn).rejects.toThrow("ratelimited");
           expect(log).toEqual([]);
