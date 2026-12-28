@@ -488,6 +488,35 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     30_000,
   );
 
+  it("ends a look's notices at the first that Slack can't take now (NIC-2599)", async () => {
+    await pool.query("truncate coworker_turn_jobs, coworker_turn_job_keys");
+    const queue = createTurnQueue(pool, settings.queue);
+    for (const id of ["750.1", "751.1", "752.1"]) {
+      await queue.enqueue({ ...job, threadId: id, messageId: id }, `Ev-${id}`);
+    }
+    await pool.query("update coworker_turn_jobs set state = 'failed', notice_due = now()");
+    const slack = fakeSlack();
+    let failures = 0;
+    const call = (async (method: string, args: Record<string, unknown>) => {
+      if (method === "chat.postMessage" && failures === 0) {
+        failures += 1;
+        throw new SlackApiError(method, "http_503");
+      }
+      return slack.call(method, args);
+    }) as SlackCall;
+    const worker = composeWorker(pool, settings, {
+      slackCall: call,
+      modelClient: fakeModel("Hello Ana"),
+    });
+    const wake = () => wakeWorker({ ...worker, remainingMs: () => 60_000, minRemainingMs: 1000 });
+    const posts = () => slack.calls.filter(({ method }) => method === "chat.postMessage").length;
+    await wake();
+    expect([failures, posts()]).toEqual([1, 0]);
+    await pool.query("update coworker_turn_jobs set notice_due = now()");
+    await wake();
+    expect(posts()).toBe(3);
+  });
+
   it("waits for a crashed turn's notice when it starts nothing, and else only at the end (NIC-2552)", async () => {
     await pool.query("truncate coworker_turn_jobs, coworker_turn_job_keys");
     const queue = createTurnQueue(pool, settings.queue);

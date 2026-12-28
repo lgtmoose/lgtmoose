@@ -111,7 +111,7 @@ const RETRY_LOST_AFTER = "35 minutes";
 /** How long the notice of a failed turn may take before the next look returns it again (NIC-2599). */
 const NOTICE_AGAIN_AFTER = "2 minutes";
 
-/** How many earlier notices one look returns, oldest first, so an outage's don't all go out at once. */
+/** How many earlier notices one look returns, so an outage's don't all go out at once. */
 const NOTICES_PER_LOOK = 5;
 
 /**
@@ -471,7 +471,10 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
   }
 }
 
-/** The earlier notices that are due again. One whose asker has moved on since is owed no more. */
+/**
+ * Earlier notices that are due again, picked at random: a look's notices end at the first that
+ * fails, so one that always fails would else keep the others from being sent. One whose asker has moved on since is owed no more.
+ */
 async function dueNotices(
   client: pg.PoolClient,
 ): Promise<{ owed: OwedNotice[]; movedOn: RunJob[] }> {
@@ -479,7 +482,7 @@ async function dueNotices(
   const gone: RunJob[] = [];
   const due = await client.query<{ id: string; job: RunJob }>(
     `select id::text, job from coworker_turn_jobs
-     where notice_due <= now() order by notice_due, id limit $1`,
+     where notice_due <= now() order by random() limit $1`,
     [NOTICES_PER_LOOK],
   );
   for (const { id, job } of due.rows) {

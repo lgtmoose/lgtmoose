@@ -600,21 +600,28 @@ export function composeWorker(
   const lookFailed = createFailedLook(call, settings.slack.botUserId);
   const failedNotice =
     settings.writes.allow.length > 0 ? `${CRASHED_NOTICE}\n\n${CHECK_DM_NOTICE}` : CRASHED_NOTICE;
-  /** Tells the asker of a failed turn. When Slack can't take that now, a later look tries again (NIC-2599). */
-  const tellFailed = async ({ id, job }: OwedNotice): Promise<void> => {
+  /** Tells the asker of a failed turn. False when that failed, and a later look tries again (NIC-2599). */
+  const tellFailed = async ({ id, job }: OwedNotice): Promise<boolean> => {
     try {
       await tellCrashed(notices, job, failedNotice, lookFailed, passing);
       await queue.noticed(id);
+      return true;
     } catch (error) {
       console.error(
         "coworker: couldn't say that a question failed, so trying again in a few minutes",
         errorText(error),
       );
+      return false;
     }
   };
-  /** One at a time, since an outage may have failed many in one channel. */
+  /**
+   * One at a time, since an outage may have failed many in one channel. Ends at the first that
+   * fails, so slow failures don't add up to more time than the worker has: a later look returns the rest.
+   */
   const tellAllFailed = async (owed: readonly OwedNotice[]): Promise<void> => {
-    for (const one of owed) await tellFailed(one);
+    for (const one of owed) {
+      if (!(await tellFailed(one))) return;
+    }
   };
   /** What earlier looks for turns still send or read; it never rejects. */
   let pending: Promise<unknown> = Promise.resolve();
