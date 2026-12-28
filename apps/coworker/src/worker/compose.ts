@@ -556,7 +556,9 @@ export function composeWorker(
           });
         };
         const tellPatiently = tellAskerPatiently(send, rateLimitMs, leftMs);
-        return tellAskerThenThread(tellPatiently, postInThread, leftMs)(action, outcome);
+        const line = (ended: typeof action, { state }: typeof outcome) =>
+          postInThread(ended, { state, again: when === "again" });
+        return tellAskerThenThread(tellPatiently, line, leftMs)(action, outcome);
       },
       now: () => new Date(now()),
       remainingMs,

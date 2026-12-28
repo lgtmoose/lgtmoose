@@ -988,6 +988,7 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     );
     const sent = await wake();
     expect(sent.map(({ args }) => args.thread_ts)).toEqual([undefined, "770.1"]);
+    expect(sent[1]?.args.text).toContain("it's the same change");
     expect(sent[0]?.args.text).toContain("may not have reached you");
     await pool.query("delete from coworker_pending_actions");
   });

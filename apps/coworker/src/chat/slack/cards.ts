@@ -72,9 +72,11 @@ export function threadOutcomeText(line: ThreadOutcomeLine): string {
   // A tool's name comes from its source, which a custom source sets itself: escaped, and with no
   // backtick to end the code span early.
   const tool = escapeMrkdwn(line.tool.replaceAll("`", "'"));
-  return line.outcome === "done"
-    ? `<@${line.askerUserId}>'s write \`${tool}\` was approved and ran.`
-    : `<@${line.askerUserId}>'s write \`${tool}\` was approved, but something went wrong. They have the details by DM.`;
+  const text =
+    line.outcome === "done"
+      ? `<@${line.askerUserId}>'s write \`${tool}\` was approved and ran.`
+      : `<@${line.askerUserId}>'s write \`${tool}\` was approved, but something went wrong. They have the details by DM.`;
+  return line.again ? `${text} If this thread already says so, it's the same change.` : text;
 }
 
 /**
