@@ -287,7 +287,7 @@ export const CRASHED_NOTICE =
 
 /** Follows `CRASHED_NOTICE` where writes are on, and `FAILED_NOTICE` after a write: asking again would hold the same change twice (NIC-2599). */
 export const CHECK_DM_NOTICE =
-  "_Check our DM first: a change you asked for may already be made, or be waiting for your approval._";
+  "_Check our DM first: a change you asked for may already be made, or be waiting for your approval. If our DM shows neither, ask again: its approval card may not have reached you._";
 
 /**
  * The reason `interrupt` aborts with when the worker gave up the turn's lease (`driveTurn`). The
