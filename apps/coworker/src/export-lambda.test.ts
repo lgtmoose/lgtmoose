@@ -677,6 +677,8 @@ describe("a person's export and forget (NIC-1698)", () => {
     await expect(run(down, "person-export")).rejects.toThrow("couldn't tell an admin");
     // Slack may have posted a DM that timed out, so a later run posts nothing until Slack answers.
     const slow = personDeps({ down: "timeout" });
+    await expect(run(slow, "person-export", again(after))).rejects.toThrow("timeout");
+    expect(slow.calls.map(({ method }) => method)).toEqual(["auth.test"]);
     await expect(run(slow, "person-forget", again(after))).rejects.toThrow(
       "couldn't tell an admin",
     );

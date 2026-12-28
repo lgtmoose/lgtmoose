@@ -188,6 +188,9 @@ export function createExportHandler(deps: ExportDeps) {
           Number(record.attributes?.ApproximateReceiveCount ?? 1) > 1
             ? new Date(Number(record.attributes.SentTimestamp))
             : undefined;
+        // A file that timed out may still arrive, so sending one to a slow Slack on each run could
+        // repeat it. A failure here ends the run, and the queue sends the request again.
+        if (askedAt !== undefined && request.kind !== "person-forget") await call("auth.test", {});
         if (request.kind === "person-export" || request.kind === "person-forget") {
           outcomes.push(
             await personJob(call, slack.botUserId, deps.upload, people, admins, request, askedAt),
