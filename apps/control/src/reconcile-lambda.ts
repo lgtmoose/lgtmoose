@@ -37,6 +37,7 @@ import {
   getTenantBudgetConfig,
   listActiveInstallationTenants,
   listTenantRepositories,
+  paidByDayUsd,
   postgresSpend,
   readSettingOverrides,
   resolveTenantForInstallation,
@@ -75,6 +76,7 @@ import {
 import {
   budgetsWithOverrides,
   readBudgets,
+  reportSpendRise,
   settleStaleSpend,
   sweepStores,
   type ResolvedBudgets,
@@ -544,6 +546,8 @@ async function handle(
     throw failedInvocation.error;
   }
   const parts = await reconcileDeps();
+  // Before the pass, so no failure in it keeps a rise in spend from its alarm (NIC-2606).
+  await reportSpendRise((now, days) => paidByDayUsd(parts.db, now, days), new Date(), log);
   const runtimeFile = readRuntimeFile(process.env, RUNTIME_READS.reconcile);
   const controlFile = readControlFile(process.env);
   const budgets = readBudgets(process.env);

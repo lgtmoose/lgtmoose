@@ -818,6 +818,21 @@ describe("review state machine", () => {
   }, 120_000);
 });
 
+describe("the spend rise alarm (NIC-2606)", () => {
+  it("watches the reconciler's metric with no monthly cap, and keeps its state between runs", () => {
+    template.hasResourceProperties("AWS::CloudWatch::Alarm", {
+      Namespace: "LGTMoose",
+      MetricName: "DailySpendRise",
+      Dimensions: Match.absent(),
+      Statistic: "Maximum",
+      Threshold: 100,
+      ComparisonOperator: "GreaterThanThreshold",
+      EvaluationPeriods: 1,
+      TreatMissingData: "ignore",
+    });
+  });
+});
+
 describe("dispatcher", () => {
   function dispatcher() {
     const entry = Object.entries(resources).find(

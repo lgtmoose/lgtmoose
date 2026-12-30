@@ -22,11 +22,13 @@ import {
   planSpend as planSpendWith,
   quietlyCapped,
   readBudgets,
+  reportSpendRise,
   reserveSpend,
   runCost,
   settledCost,
   settleStaleSpend,
   spendAlerts,
+  spendRise,
   sweepStores,
   type PlannedBatch,
   type SpendSnapshot,
@@ -1738,5 +1740,82 @@ describe("settleSpend (NIC-1672)", () => {
       "spend settled",
       "spend alerts not checked: this month's totals unread",
     ]);
+  });
+});
+
+describe("spendRise (NIC-2606)", () => {
+  /** What was paid today, yesterday, the day before, and so on. */
+  const paid = (...usd: number[]) =>
+    new Map(
+      usd.map((cost, daysAgo) => [
+        new Date(NOW.getTime() - daysAgo * 24 * 3600 * 1000).toISOString().slice(0, 10),
+        cost,
+      ]),
+    );
+  const rises = (...usd: number[]) => spendRise(paid(...usd), NOW).percent > 100;
+
+  it("is over 100 percent only past $50, with no history or a low average", () => {
+    expect(spendRise(new Map(), NOW)).toEqual({
+      spentUsd: 0,
+      averageUsd: 0,
+      limitUsd: 50,
+      percent: 0,
+    });
+    expect([rises(49.99), rises(50), rises(50.01)]).toEqual([false, false, true]);
+    // Three times $10 is less than $50.
+    const low = Array.from({ length: 7 }, () => 10);
+    expect([rises(50, ...low), rises(50.01, ...low)]).toEqual([false, true]);
+  });
+
+  it("is over 100 percent only past three times a higher average", () => {
+    const week = Array.from({ length: 7 }, () => 33.41);
+    expect(spendRise(paid(100.23, ...week), NOW)).toEqual({
+      spentUsd: 100.23,
+      averageUsd: 33.41,
+      limitUsd: 100.23,
+      percent: 100,
+    });
+    expect([rises(100.22, ...week), rises(100.24, ...week)]).toEqual([false, true]);
+  });
+
+  it("averages a younger deployment over its own days, and counts a later gap as $0", () => {
+    // Two days old: $60 a day is its ordinary spend.
+    expect(spendRise(paid(60, 60, 60), NOW)).toMatchObject({ averageUsd: 60, limitUsd: 180 });
+    // $120 four days ago, and nothing since.
+    expect(spendRise(paid(80, 0, 0, 0, 120), NOW)).toMatchObject({ averageUsd: 30, limitUsd: 90 });
+    const gap = new Map([
+      ["2026-11-15", 80],
+      ["2026-11-11", 120],
+    ]);
+    expect(spendRise(gap, NOW)).toEqual(spendRise(paid(80, 0, 0, 0, 120), NOW));
+  });
+
+  it("raises the limit for the week after an expensive day, then forgets it", () => {
+    expect(spendRise(paid(0, 700, 10, 10, 10, 10, 10, 10), NOW).limitUsd).toBeCloseTo(325.71, 2);
+    expect(spendRise(paid(0, 10, 10, 10, 10, 10, 10, 10, 700), NOW).limitUsd).toBe(50);
+  });
+
+  it("logs the metric on every run, at 0 too, and only logs when the days can't be read", async () => {
+    const log = vi.fn();
+    const readDays = vi.fn(async () => paid(600, 20));
+    await reportSpendRise(readDays, NOW, log);
+    expect(readDays).toHaveBeenCalledWith(NOW, 7);
+    expect(log.mock.calls).toEqual([
+      [
+        "daily spend",
+        expect.objectContaining({
+          DailySpendRise: 1000,
+          spentUsd: 600,
+          averageUsd: 20,
+          limitUsd: 60,
+        }),
+      ],
+    ]);
+    log.mockClear();
+    await reportSpendRise(async () => new Map(), NOW, log);
+    expect(log.mock.calls[0]?.[1]).toMatchObject({ DailySpendRise: 0 });
+    log.mockClear();
+    await reportSpendRise(() => Promise.reject(new Error("connection lost")), NOW, log);
+    expect(log.mock.calls).toEqual([["daily spend not read", { error: "connection lost" }]]);
   });
 });

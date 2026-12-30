@@ -948,6 +948,77 @@ export async function spendAlerts(
   }
 }
 
+/** How many days before today the average a rise is measured against is taken from. */
+export const SPEND_RISE_DAYS = 7;
+/** Today's spend is never a rise at or below this, in USD, whatever the average. */
+const SPEND_RISE_FLOOR_USD = 50;
+/** How many times the average today's spend has to pass. */
+const SPEND_RISE_FACTOR = 3;
+
+/**
+ * Today's spend against what makes it a sudden rise (NIC-2606): the larger of $50 and three times
+ * the daily average. `percent` is of that limit, so a rise is over 100. `days` is what was paid on
+ * each UTC day. The average is over the 7 days before today, from the first of them with any spend:
+ * a day with none after that counts as $0, and a deployment younger than 7 days has only its own.
+ */
+export function spendRise(
+  days: ReadonlyMap<string, number>,
+  now: Date,
+): { spentUsd: number; averageUsd: number; limitUsd: number; percent: number } {
+  const paidOn = (daysAgo: number) =>
+    days.get(new Date(now.getTime() - daysAgo * DAY_MS).toISOString().slice(0, 10)) ?? 0;
+  let total = 0;
+  let counted = 0;
+  for (let daysAgo = SPEND_RISE_DAYS; daysAgo > 0; daysAgo -= 1) {
+    total += paidOn(daysAgo);
+    if (total > 0) counted += 1;
+  }
+  const averageUsd = counted === 0 ? 0 : total / counted;
+  // In whole cents, so spend that equals the limit is exactly 100 percent.
+  const spentCents = Math.round(100 * paidOn(0));
+  const limitCents = Math.round(
+    100 * Math.max(SPEND_RISE_FLOOR_USD, SPEND_RISE_FACTOR * averageUsd),
+  );
+  return {
+    spentUsd: spentCents / 100,
+    averageUsd: Math.round(100 * averageUsd) / 100,
+    limitUsd: limitCents / 100,
+    percent: (100 * spentCents) / limitCents,
+  };
+}
+
+/**
+ * Logs `spendRise` on each reconciler run as the `DailySpendRise` metric, which the Workflow stack
+ * alarms on above 100, with a monthly cap or without. The figures are the whole deployment's, so
+ * they go to this log only. It stops no review and never throws: when the days can't be read,
+ * that's logged, and without a metric the alarm stays as it is.
+ */
+export async function reportSpendRise(
+  readDays: (now: Date, days: number) => Promise<ReadonlyMap<string, number>>,
+  now: Date,
+  log: (message: string, fields?: Record<string, unknown>) => void,
+): Promise<void> {
+  try {
+    const { percent, ...figures } = spendRise(await readDays(now, SPEND_RISE_DAYS), now);
+    log("daily spend", {
+      _aws: {
+        Timestamp: now.getTime(),
+        CloudWatchMetrics: [
+          {
+            Namespace: "LGTMoose",
+            Dimensions: [[]],
+            Metrics: [{ Name: "DailySpendRise", Unit: "Percent" }],
+          },
+        ],
+      },
+      DailySpendRise: percent,
+      ...figures,
+    });
+  } catch (error) {
+    log("daily spend not read", { error: error instanceof Error ? error.message : String(error) });
+  }
+}
+
 /** Permissions that may lift a PR's caps with a review command. */
 const LIFTS_PR_CAPS: ReadonlySet<string> = new Set(["admin", "maintain", "write"]);
 

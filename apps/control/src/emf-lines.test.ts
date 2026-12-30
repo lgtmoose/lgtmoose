@@ -19,7 +19,7 @@ import {
   emitRunTimingMetrics,
   emitSchedulerTickMetrics,
 } from "./scheduler-metrics.js";
-import { spendAlerts } from "./spend.js";
+import { reportSpendRise, spendAlerts } from "./spend.js";
 
 /**
  * CloudWatch publishes a metric from an embedded-metric-format (EMF) log line only when the line
@@ -287,6 +287,15 @@ const BUILDERS: Builder[] = [
         emit,
       );
       return lines.filter((line) => "_aws" in line);
+    },
+  },
+  {
+    file: "spend.ts",
+    name: "reportSpendRise DailySpendRise",
+    lines: async () => {
+      const { lines, emit } = emitted();
+      await reportSpendRise(async () => new Map([["2026-12-01", 60]]), NOW, emit);
+      return lines;
     },
   },
 ];

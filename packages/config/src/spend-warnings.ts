@@ -23,7 +23,7 @@ const TO_SHARED = [
  * people's own credentials to it. `deployFile`: the settings are the deploy config's alone, so a
  * cap may still be set with `lgtmoose settings`. `cloud`: with several tenants, that one caps only
  * the organization that set it. `runtimeCapOnly`: a monthly cap in `config` is a runtime setting's,
- * and the deploy config has none, so no alarm watches it (NIC-2609).
+ * and the deploy config has none, so no alarm watches the cap (NIC-2609).
  */
 export function spendWarnings(
   config: {
@@ -48,8 +48,8 @@ export function spendWarnings(
       : "caps spend, but creates no alarm";
   const none =
     options.deployFile === true
-      ? `There's none in the deploy config, so no alarm watches the whole deployment's spend. Set budgets.monthlyUsd there and deploy again. One set only with \`lgtmoose settings\` ${runtimeCap}.`
-      : "None is set, so nothing warns as the whole deployment's spend grows. Set budgets.monthlyUsd in the deploy config and deploy: on AWS, that creates its alarms too. As a runtime setting, it caps spend but creates no alarm.";
+      ? `There's none in the deploy config, so nothing stops reviews as the whole deployment's spend grows, and the only alarm is for a sudden rise in a day's spend. Set budgets.monthlyUsd there and deploy again. One set only with \`lgtmoose settings\` ${runtimeCap}.`
+      : "None is set, so nothing stops reviews as the whole deployment's spend grows, and the only alarm, on AWS, is for a sudden rise in a day's spend. Set budgets.monthlyUsd in the deploy config and deploy: on AWS, that creates its alarms too. As a runtime setting, it caps spend but creates no alarm.";
   let cap: string | undefined;
   if (config.budgets.monthlyUsd === undefined) cap = none;
   else if (options.runtimeCapOnly === true) {

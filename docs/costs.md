@@ -15,7 +15,7 @@ These run whether or not anyone opens a PR. `profile` in `lgtmoose.config.ts` pi
 | Egress proxy (Fargate, ARM64, 0.25 vCPU, 512 MiB)                    | one task                                             | two tasks                                                            |
 | Interface VPC endpoints (ECR API, ECR Docker, Secrets Manager, Logs) | 4, in one AZ                                         | 4 in each of two AZs: 8                                              |
 | Log retention                                                        | a week (the credential audit log: 3 months)          | a month (the credential audit log: a year)                           |
-| Alarms                                                               | dead-letter queues and credentials                   | those, plus database CPU, free storage and failed reviews            |
+| Alarms                                                               | dead-letter queues, credentials and a rise in spend  | those, plus database CPU, free storage and failed reviews            |
 
 Also always there, but small: Secrets Manager secrets (one for the GitHub App, one for the webhook secret, the database's, and one per stored provider credential), the S3 artifact bucket, and CloudWatch logs.
 
@@ -35,7 +35,7 @@ Both profiles span two AZs, because an RDS subnet group needs two; `lean` puts i
 | Database storage (20 GiB gp3)                              | $0.115/GB-mo: $2.30                        | Multi-AZ, $0.23/GB-mo: $4.60              |
 | Egress proxy (Fargate ARM: $0.03238/vCPU-h, $0.00356/GB-h) | 1 task: $7.21                              | 2 tasks: $14.42                           |
 | Secrets Manager ($0.40 each; 4 with one stored provider)   | $1.60                                      | $1.60                                     |
-| CloudWatch alarms ($0.10 each, one stored provider)        | 3: $0.30                                   | 6: $0.60                                  |
+| CloudWatch alarms ($0.10 each, one stored provider)        | 5: $0.50                                   | 8: $0.80                                  |
 | **Fixed total**                                            | **about $63 a month**                      | **about $200 a month**                    |
 
 On top of the fixed total, and growing with use:
@@ -128,7 +128,7 @@ budgets: {
 
 Set a cost cap well above what one review costs. A batch starts only when its estimate fits under every cap ([What happens at a cap](#what-happens-at-a-cap)), so a cap below one review batch's estimate stops reviews entirely. That estimate is $0.60 at Sonnet's default prices ($1.00 at Opus's) until the deployment has history, and its own average after that. At $0.60, a cap of $15 a day fits about 25 review batches a day on one PR, and at an average of $1.20, 12.
 
-An owner of an allowed org can change any of `budgets` without a redeploy, with [`lgtmoose settings`](commands.md#runtime-settings-lgtmoose-settings). The deploy config stays the default, and a value set with `lgtmoose settings` overrides it until it's unset. The next task uses the change. A `monthlyUsd` set only that way has [no alarms](#alerts).
+An owner of an allowed org can change any of `budgets` without a redeploy, with [`lgtmoose settings`](commands.md#runtime-settings-lgtmoose-settings). The deploy config stays the default, and a value set with `lgtmoose settings` overrides it until it's unset. The next task uses the change. A `monthlyUsd` set only that way has [no alarms of its own](#alerts).
 
 A [bootstrap from review history](learning.md#starting-with-your-history) counts against the monthly caps, the repository's and the deployment's, and a tenant's own budgets and cap per repository, like a review run. It belongs to no PR, so the per-PR caps don't apply to it. It also has its own cap, `learnings.bootstrapMaxCostUsd` (5 USD by default).
 
@@ -179,7 +179,9 @@ LGTMoose warns when a billed provider (not a person's plan) runs a tier on a mod
 
 ### When no monthly cap is set
 
-No monthly cap is set by default. When a shared provider is billed for use (not a person's plan), LGTMoose says so while there's none, or it's set only as a runtime setting and so has [no alarm](#alerts), and names each [`access`](access.md) setting that sends reviews from people's own credentials to it (`whenMissing: "notify"`, `whenLimited: "shared"`, `bots: "shared"`), with who pays (NIC-2606). `lgtmoose deploy` prints both, from the deploy config only: a cap set with `lgtmoose settings` isn't in it. With the deprecated `personalCredentials`, only `lgtmoose deploy` names all of them. Org owners see them on the dashboard's Settings and Usage pages, and `lgtmoose settings set` or `unset` prints one that the change causes. On a deployment with tenants, only `lgtmoose deploy` says it, never an organization's dashboard. These are notes: nothing is stopped, and nobody is notified.
+No monthly cap is set by default. When a shared provider is billed for use (not a person's plan), LGTMoose says so while there's none, or it's set only as a runtime setting and so has [no alarm of its own](#alerts), and names each [`access`](access.md) setting that sends reviews from people's own credentials to it (`whenMissing: "notify"`, `whenLimited: "shared"`, `bots: "shared"`), with who pays (NIC-2606). `lgtmoose deploy` prints both, from the deploy config only: a cap set with `lgtmoose settings` isn't in it. With the deprecated `personalCredentials`, only `lgtmoose deploy` names all of them. Org owners see them on the dashboard's Settings and Usage pages, and `lgtmoose settings set` or `unset` prints one that the change causes. On a deployment with tenants, only `lgtmoose deploy` says it, never an organization's dashboard. These are notes: nothing is stopped, and nobody is notified.
+
+On AWS, one alarm works without a cap: the one for [a sudden rise in spend](#a-sudden-rise-in-spend). It only warns, and spend that grows slowly doesn't set it off. Docker compose has no such warning.
 
 ### What happens at a cap
 
@@ -217,12 +219,28 @@ After each run settles, the control task logs `spend cap alert` as the deploymen
 | `budgets.monthlyUsd` is set | What stops reviews                   | Alarms                                                |
 | --------------------------- | ------------------------------------ | ----------------------------------------------------- |
 | in the deploy config only   | the deploy config's cap              | at 50%, 80% and 100% of it                            |
-| as a runtime setting only   | the runtime setting                  | none: the alert is only logged, so nobody is notified |
+| as a runtime setting only   | the runtime setting                  | none for the cap: the alert is logged, nobody is told |
 | in both                     | the runtime setting, higher or lower | at 50%, 80% and 100% of the runtime setting           |
 
 A runtime setting is one set with `lgtmoose settings` or on the dashboard's Settings page. To have a cap with alarms, set `budgets.monthlyUsd` in the deploy config and deploy. The runtime setting still applies over it until you `unset` it. With both set, the alarms' descriptions name the deploy config's amount, though they go off by the runtime one. On a deployment with tenants, an organization's runtime setting caps only its own spend, and the alarms follow the deploy config's cap alone.
 
 Docker compose has no alarms, wherever the cap is set: look for `spend cap alert` in the runner's log.
+
+### A sudden rise in spend
+
+On AWS, `SpendRiseAlarm` in `Lgtmoose-Workflow` goes off when today's estimated spend passes both $50 and three times the recent daily average. It works with a monthly cap or without one, in every profile, and notifies the topic in `alarms`, like the others. Without `alarms`, it only changes state in CloudWatch, and nobody is notified. It only warns: no review is stopped or delayed. To stop them, see [Stop reviews now](#stop-reviews-now).
+
+- **What counts.** The [estimated cost](#how-the-cost-is-estimated) of settled runs, for all tenants together, less what ran on an organization's own key. A shared provider on a plan sign-in counts at what its tokens would cost at API prices, as in the monthly cap, though nobody is billed for them. Batches on people's own credentials settle at $0, with one exception: where `whenLimited: "shared"` or the deprecated `personalCredentials` lets a batch move on to a shared provider, one that a newer push cut off can have no record of who paid. It then settles at its reserved estimate, as in the monthly cap. A run counts once it's settled, on the UTC day it was prepared. Unlike in the monthly cap, a reservation doesn't count, because until a run settles nothing says whether it ran on a person's own credentials.
+- **The average.** It's over the 7 UTC days before today, starting from the first of them with any spend. A day without spend after that counts as $0. A deployment with no spend in those 7 days has no average, so its limit is $50. An expensive day raises the limit for the 7 days after it: one $700 day in a week of small ones makes it about $300. If that was the only day so far, the average is $700, so the limit is $2,100 the next day and falls from there.
+- **How late it is.** Each reconciler run checks it: every 30 minutes by default, and as rarely as you set `reconcileIntervalMinutes`. So it can be late by that long, plus a few minutes for CloudWatch, after the runs that pass the limit settle. A run settles when its review is posted. One that a newer push stopped settles after 6 hours.
+- **How often it notifies.** Once, when the limit is passed. It clears at a later check within the limit, usually the first one after midnight UTC, so a rise that goes on for days can notify once a day. If an earlier day's runs settle late, they change the average, so it can clear and notify again on the same day.
+- **What it misses.** Spend that settles only after midnight UTC counts on the day before, which is no longer checked. A run that a newer push cut off settles 6 hours after it was prepared, so one prepared after 18:00 UTC never counts on a day that's checked. When the ledger can't be read, the reconciler logs `daily spend not read` and the alarm stays as it is.
+
+The amounts are in the reconciler's log, in its `daily spend` lines: `spentUsd`, `averageUsd` and `limitUsd`. The metric is `DailySpendRise` (namespace `LGTMoose`), today's spend as a percent of the limit. They're for whoever runs the deployment: no organization on a deployment with tenants sees them. A cap's alarm and this one can both notify on the same day, for different reasons.
+
+It adds about $0.40 a month on AWS: $0.10 for the alarm and $0.30 for the metric. No setting turns it off or changes its limits. To silence it, disable its actions in CloudWatch (`aws cloudwatch disable-alarm-actions`).
+
+Docker compose doesn't have it, not even as a log line. Set `budgets.monthlyUsd` there.
 
 The dashboard's Usage page shows this month's spend in your repositories against the caps, and the deployment's total to org owners. On a deployment with tenants, that total is the organization's own spend, against its own monthly cap, not the deployment's.
 
