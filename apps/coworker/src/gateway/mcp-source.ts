@@ -230,18 +230,18 @@ const MIN_FILE_CHARS = 5000;
  */
 function withoutFiles(json: string): string {
   if (!/"[^"]{5000}/.test(json)) return json;
-  const parts = json.split('"').map((part, i) => {
+  // Some JSON writers escape a quote, a slash, a plus or an equals sign.
+  const parts = json.split(/("|(?<!\\)\\+u0022)/).map((part, i) => {
     if (i === 0 || part.length < MIN_FILE_CHARS) return part;
     // What escapes the quote that ends it, in JSON inside a string.
     const end = /\\*$/.exec(part.slice(-20))?.[0] ?? "";
     const value = part.slice(0, part.length - end.length);
-    // Some JSON writers escape a slash, a plus or an equals sign.
     const bytes = value
       .replace(/^data:[^,]{0,200};\s*base64,/i, "")
-      .replace(/\\+(?:\/|u002[bf]|u003d)/gi, "");
+      .replace(/(?<!\\)\\+(?:\/|u002[bf]|u003d)/gi, "");
     return /[^\w+/=-]/.test(bytes) ? part : notShown(value) + end;
   });
-  return parts.join('"');
+  return parts.join("");
 }
 
 function fieldsOf(structured: unknown): unknown {

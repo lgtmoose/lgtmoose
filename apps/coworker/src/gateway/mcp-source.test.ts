@@ -122,17 +122,18 @@ describe("an MCP tool source", () => {
     const shown = { ...file, base64: "[6000 characters of data, not shown]" };
     const text = { type: "text", text: JSON.stringify(file) };
     const plain = { type: "text", text: "The latest report." };
+    const json = (text: string) => ({ content: [{ type: "text", text }] });
     const results: McpCallResult[] = [
       { structuredContent: file, content: [text] },
       { structuredContent: { result: text.text }, content: [text] },
       { content: [text, plain] },
-      { content: [{ type: "text", text: escaped }] },
-      {
-        content: [
-          { type: "text", text: `{"id":1234567890123456789,"v":1.10,"b":"${file.base64}"}` },
-        ],
-      },
+      json(escaped),
+      json(`{"id":1234567890123456789,"v":1.10,"b":"${file.base64}"}`),
     ];
+    // Quotes as .NET writes them, after a run that a pattern could take minutes on.
+    const inner = (b: string) =>
+      `{"a":"${"\\".repeat(200_000)}","c":"{\\u0022b\\u0022:\\u0022${b}\\u0022}"}`;
+    results.push(json(inner(file.base64)));
     const { connect } = fakeConnection({ callTool: async () => results.shift()! });
     const source = createMcpSource({ name: "s", connect, label: () => [] });
     const read = () => source.call(principal, "t", {});
@@ -142,12 +143,9 @@ describe("an MCP tool source", () => {
       content: [{ type: "text", text: JSON.stringify(shown) }, plain],
     });
     const note = `[${String(escaped.length - 14)} characters of data, not shown]`;
-    expect(await read()).toEqual({ content: [{ type: "text", text: `{"b":"${note}","n":1}` }] });
-    expect(await read()).toEqual({
-      content: [
-        { type: "text", text: `{"id":1234567890123456789,"v":1.10,"b":"${shown.base64}"}` },
-      ],
-    });
+    expect(await read()).toEqual(json(`{"b":"${note}","n":1}`));
+    expect(await read()).toEqual(json(`{"id":1234567890123456789,"v":1.10,"b":"${shown.base64}"}`));
+    expect(await read()).toEqual(json(inner(shown.base64)));
   });
 
   it("tells an error the server answered with from a failed request (NIC-2659)", async () => {
