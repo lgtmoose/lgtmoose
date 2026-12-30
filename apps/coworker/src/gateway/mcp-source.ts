@@ -9,6 +9,7 @@ import { ErrorCode, McpError, ToolSchema } from "@modelcontextprotocol/sdk/types
 import { z } from "zod";
 
 import type { LabelledField, Principal, ToolDescriptor } from "../contracts/index.js";
+import { failingCutStreams } from "./cut-stream.js";
 import type { ToolSource } from "./gateway.js";
 import { withoutNullMeta } from "./null-meta.js";
 import { retryOn429, type RetryOn429Options } from "./rate-limit.js";
@@ -345,8 +346,8 @@ export async function connectHttp(options: HttpConnectionOptions): Promise<McpCo
   const transport = new StreamableHTTPClientTransport(options.url, {
     requestInit: { headers: { ...options.headers } },
     redirectPolicy: "same-origin",
-    fetch: withoutNullMeta(
-      retryOn429(fetch, { budgetMs: options.timeoutMs, ...options.rateLimit }),
+    fetch: failingCutStreams(
+      withoutNullMeta(retryOn429(fetch, { budgetMs: options.timeoutMs, ...options.rateLimit })),
     ),
   });
   const client = new Client({ name: "lgtmoose-coworker", version: "0.0.0" });
