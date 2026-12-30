@@ -300,6 +300,17 @@ describe("registering the coworker at a source", () => {
     await expect(register(resetOnce)).rejects.toThrow("doesn't support OAuth sign-in");
   });
 
+  it("uses no other settings when the first are cut off part-way (NIC-2643)", async () => {
+    const servers = fakeServers();
+    const cutOff: typeof fetch = async (input, init) =>
+      new URL(input instanceof Request ? input.url : input).pathname ===
+      "/.well-known/oauth-authorization-server"
+        ? new Response(new ReadableStream({ start: (b) => b.error(new TypeError("terminated")) }))
+        : servers.doFetch(input, init);
+    await expect(registerSource(serverUrl, redirectUri, cutOff)).rejects.toThrow("Couldn't read");
+    expect(servers.requests).toHaveLength(1);
+  });
+
   it("doesn't wait for the rest of a refusal while it looks for the settings (NIC-2643)", async () => {
     const servers = fakeServers({
       metadata: {

@@ -151,8 +151,9 @@ function watched(
     fetchFn: async (input, init) => {
       const { href } = new URL(input instanceof Request ? input.url : input);
       const asked = redirected.get(href) ?? href;
+      let response: Response | undefined;
       try {
-        const response = await send(input, init);
+        response = await send(input, init);
         const { status } = response;
         const target = response.headers.get("location");
         if (status >= 300 && status < 400 && target !== null && URL.canParse(target, href)) {
@@ -167,6 +168,8 @@ function watched(
       } catch (error) {
         const code = networkCode(error);
         answers.set(asked, code === undefined ? {} : { code });
+        // The SDK would take a body cut off here for a failed connection, and use other settings.
+        if (response !== undefined) return response;
         throw error;
       }
     },
