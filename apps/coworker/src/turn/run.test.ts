@@ -2292,11 +2292,18 @@ describe("runChatTurn", () => {
       const { systems, port } = recording();
       const controller = new AbortController();
       const { p, log } = poster();
+      let shown: unknown;
       const result = await runChatTurn(
         job,
         deps({
           poster: p,
           model: port,
+          // A sign-in's refresh, which the turn waits for only after it showed the stop.
+          unconnected: async () => {
+            await new Promise((done) => setTimeout(done, 50));
+            shown = log.at(-1);
+            return [];
+          },
           gateway: {
             ...gateway(workspaceLabel),
             listTools: () => {
@@ -2308,7 +2315,7 @@ describe("runChatTurn", () => {
         controller.signal,
       );
       expect(result).toMatchObject({ status: { kind: "interrupted" } });
-      expect(log.at(-1)).toMatchObject({ kind: "update", text: "_Stopped._" });
+      expect(shown).toMatchObject({ kind: "update", text: "_Stopped._" });
       expect(systems).toEqual([]);
     });
 
