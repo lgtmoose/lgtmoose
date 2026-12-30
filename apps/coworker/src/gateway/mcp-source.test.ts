@@ -111,15 +111,16 @@ describe("an MCP tool source", () => {
 
   it("leaves out a file in structured content and in JSON text (NIC-2648)", async () => {
     const other = {
-      nextCursor: "aUJ1".repeat(500),
+      nextCursor: "AAEb".repeat(500),
+      gene: "ACGT".repeat(1500),
       paths: "projects/Acme-1/environments/Production/services/Checkout-Api/releases\n".repeat(90),
       page: `data:image/png;base64,${"aUJ1".repeat(1500)}\n\nThe order is overdue.`,
-      mail: Buffer.from("Grüße, Ana. ".repeat(500)).subarray(3).toString("base64url"),
+      mail: Buffer.from("Grüße, \x1b[1mAna. ".repeat(500)).subarray(3).toString("base64url"),
       csv: `data:text/csv;base64,${Buffer.from("é,1\n".repeat(1500), "latin1").toString("base64")}`,
     };
     // As .NET, Gson and PHP write `+`, `=` and `/`.
     const escaped = `{"b":"data:image/a; base64,${"aUJ1\\u002B\\u003d\\/".repeat(500)}","n":1}`;
-    const file = { base64: "AAEC".repeat(1500), ...other };
+    const file = { base64: "AAEb".repeat(1500), ...other };
     const shown = { ...file, base64: "[6000 characters of data, not shown]" };
     const text = { type: "text", text: JSON.stringify(file) };
     const json = (text: string) => ({ content: [{ type: "text", text }] });

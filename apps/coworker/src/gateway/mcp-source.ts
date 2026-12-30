@@ -242,10 +242,9 @@ function withoutFiles(json: string): string {
       .replace(/(?<!\\)\\+(?:\/|u(002[bf]|003d))/gi, (_, code: string | undefined) =>
         String.fromCharCode(parseInt(code ?? "002f", 16)),
       );
-    if (/[^\w+/=-]/.test(base64)) return part;
-    const bytes = Buffer.from(base64, "base64");
-    // A file has control characters that no text has. A picture may be text, such as an SVG.
-    const isText = !/^data:image/i.test(value) && !bytes.some((b) => b < 9 || (b > 13 && b < 32));
+    if (/[^\w+/=-]|^[^a-z]*$|^[^A-Z]*$/.test(base64)) return part;
+    // Unlike hex or a gene, base64 has both cases. A file has a zero byte, but an SVG has none.
+    const isText = !/^data:image/i.test(value) && !Buffer.from(base64, "base64").includes(0);
     return isText ? part : notShown(value) + end;
   });
   return parts.join("");
