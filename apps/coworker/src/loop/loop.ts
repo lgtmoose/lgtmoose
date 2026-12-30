@@ -554,8 +554,9 @@ export function statusNotice({
   return notice === undefined || !held ? notice : `${notice}\n\n${HELD_NOTICE}`;
 }
 
+/** Doesn't say that it is a change: guests may read the thread (NIC-2637). */
 export const HELD_NOTICE =
-  "_A change I asked you to approve by DM may still be waiting. Deny it there if you no longer want it._";
+  "_Something in our DM may still be waiting for your yes or no, so look there first._";
 
 function stopNotice(status: TurnStatus): string | undefined {
   switch (status.kind) {

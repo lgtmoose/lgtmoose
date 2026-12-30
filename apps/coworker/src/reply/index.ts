@@ -2,7 +2,6 @@ export {
   DM_NOTICE,
   PARTIAL_DM_NOTICE,
   dmNotice,
-  threadMayRead,
   UNREAD_DM_NOTICE,
   failedReply,
   markAnswer,

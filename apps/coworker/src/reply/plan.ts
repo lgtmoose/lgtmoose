@@ -17,10 +17,7 @@ export interface ReplyInput {
    */
   readonly audience: readonly AudienceMember[];
   readonly decide: Decide;
-  /**
-   * Why the turn stopped early, as fixed text, for a thread that isn't given the reply. It must not
-   * say that a change was held: not everyone in that thread may know.
-   */
+  /** Why the turn stopped early, as fixed text (`statusNotice`), for a thread that isn't given the reply. */
   readonly stopped?: string | undefined;
 }
 

@@ -398,7 +398,9 @@ describe("runTurn", () => {
     const outcome = await runTurn(turn({ model, gateway: gw, interrupt: stop.signal }));
 
     expect(outcome.status).toEqual({ kind: "interrupted" });
-    expect(statusNotice(outcome)).toMatch(/^_Stopped\._\n\n_A change I asked you to approve/);
+    expect(statusNotice(outcome)).toMatch(
+      /^_Stopped\._\n\n_Something in our DM may still be waiting/,
+    );
     // A finished answer has its own words for it.
     expect(statusNotice({ status: { kind: "done" }, held: true })).toBeUndefined();
   });

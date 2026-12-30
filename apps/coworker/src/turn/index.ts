@@ -2,7 +2,6 @@ export {
   AUDIENCE_MS,
   runChatTurn,
   type ChatPoster,
-  CHECK_DM_FIRST_NOTICE,
   CHECK_DM_NOTICE,
   CHECK_DM_OR_ASK_NOTICE,
   CRASHED_NOTICE,
