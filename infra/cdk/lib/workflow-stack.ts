@@ -918,6 +918,7 @@ export class WorkflowStack extends Stack {
     }
 
     this.budgetAlarms(props.budgets);
+    this.spendRiseAlarm();
 
     this.conversationQueue = this.conversationQueueOf();
     this.queueRefreshTriggerQueue = multiTenant ? this.queueRefreshTriggerQueueOf() : undefined;
@@ -1720,6 +1721,30 @@ export class WorkflowStack extends Stack {
         treatMissingData: TreatMissingData.IGNORE,
       });
     }
+  }
+
+  /**
+   * Alarms when a UTC day's spend passes the larger of $50 and three times the recent daily average,
+   * from the `DailySpendRise` metric each reconciler run logs (`reportSpendRise` in
+   * @lgtmoose/control), with a monthly cap or without (NIC-2606). Missing data keeps the alarm where
+   * it is: the metric comes once per run, far apart next to the period, which is short so the alarm
+   * follows the run. So it notifies once, and clears when a later run is within the limit.
+   */
+  private spendRiseAlarm(): void {
+    new Alarm(this, "SpendRiseAlarm", {
+      alarmDescription:
+        "What LGTMoose's reviews cost the deployment today (UTC, estimated) passed both $50 and three times the daily average of the last 7 days. The reconciler's log has the figures (daily spend). See docs/costs.md, Stop reviews now.",
+      metric: new Metric({
+        namespace: "LGTMoose",
+        metricName: "DailySpendRise",
+        statistic: "Maximum",
+        period: Duration.minutes(5),
+      }),
+      threshold: 100,
+      comparisonOperator: ComparisonOperator.GREATER_THAN_THRESHOLD,
+      evaluationPeriods: 1,
+      treatMissingData: TreatMissingData.IGNORE,
+    });
   }
 
   /**

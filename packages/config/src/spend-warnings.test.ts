@@ -23,12 +23,14 @@ describe("spendWarnings (NIC-2606)", () => {
     expect(warning?.key).toBe("budgets.monthlyUsd");
     expect(warning?.message).toContain("Set budgets.monthlyUsd in the deploy config");
     expect(warning?.message).toContain("creates no alarm");
+    expect(warning?.message).toContain("the only alarm, on AWS, is for a sudden rise");
   });
 
   it("says only what the deploy config shows, since a cap may be set at runtime", () => {
     const config = { budgets: {}, providers: { main: bedrock } };
     const [warning] = spendWarnings(config, { deployFile: true });
     expect(warning?.message).toContain("There's none in the deploy config");
+    expect(warning?.message).toContain("the only alarm is for a sudden rise");
     expect(warning?.message).toContain("`lgtmoose settings` caps spend, but creates no alarm.");
   });
 

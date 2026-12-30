@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, inArray, isNotNull, lt, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, inArray, isNotNull, lt, lte, ne, sql } from "drizzle-orm";
 import { DEFAULT_TENANT_ID, reviewRuns, spendLedger, tenants, type SettleFacts } from "./schema.js";
 import { assertTenantId, withTenant } from "./tenant.js";
 import type { Database } from "./usage.js";
@@ -184,6 +184,47 @@ export async function tenantMonthsUsd(db: Database, now: Date): Promise<Map<stri
     months.set(id, await paidMonthUsd(db, id, month));
   }
   return months;
+}
+
+/**
+ * What the deployment paid for all its tenants' settled runs, for each UTC day from `days` days
+ * ago to today (NIC-2606); a day with none isn't in it. A run counts on the day it was prepared.
+ * What ran on a tenant's own key is left out, as in the deployment's monthly cap. Unlike in the
+ * cap, a run that isn't settled is too: until then nothing says whether a person's plan pays for
+ * it. Only for the reconciler: it's never shown to a tenant. Call it outside a tenant transaction.
+ */
+export async function paidByDayUsd(
+  db: Database,
+  now: Date,
+  days: number,
+): Promise<Map<string, number>> {
+  const first = spendPeriod(new Date(now.getTime() - days * 24 * 3600 * 1000));
+  const today = spendPeriod(now);
+  const byDay = new Map<string, number>();
+  for (const { id } of await db.select({ id: tenants.id }).from(tenants)) {
+    const rows = await withTenant(db, id, (tx) =>
+      tx
+        .select({
+          day: spendLedger.day,
+          cost: sql<string>`sum(${spendLedger.costUsd} - ${ownKeyCost})`,
+        })
+        .from(spendLedger)
+        .where(
+          and(
+            eq(spendLedger.tenantId, id),
+            // The index has the month, not the day.
+            gte(spendLedger.month, first.month),
+            gte(spendLedger.day, first.day),
+            lte(spendLedger.day, today.day),
+            eq(spendLedger.kind, MODEL),
+            eq(spendLedger.settled, true),
+          ),
+        )
+        .groupBy(spendLedger.day),
+    );
+    for (const { day, cost } of rows) byDay.set(day, (byDay.get(day) ?? 0) + money(cost));
+  }
+  return byDay;
 }
 
 async function snapshotOf(

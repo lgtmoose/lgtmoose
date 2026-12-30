@@ -4,7 +4,14 @@ import { vector } from "@electric-sql/pglite-pgvector";
 import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { S3Client } from "@aws-sdk/client-s3";
 import { SQSClient } from "@aws-sdk/client-sqs";
-import { DEFAULT_TENANT_ID, settings, tenantTicketCredentials, tenants } from "@lgtmoose/db";
+import {
+  DEFAULT_TENANT_ID,
+  postgresSpend,
+  settings,
+  spendLedger,
+  tenantTicketCredentials,
+  tenants,
+} from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
@@ -228,6 +235,42 @@ const ALL = {
 const NO_JOBS = { missedPush: false, comment: false };
 
 const SECRET = "not-a-valid-value";
+
+describe("the day's spend (NIC-2606)", () => {
+  const target = { repo: "acme/web", prNumber: 1 };
+  afterEach(() => db.delete(spendLedger));
+
+  it("is logged once per run for all tenants together, naming none, whatever the pass does", async () => {
+    const now = new Date();
+    for (const tenantId of [ACME, OTHER]) {
+      const [spend, runId] = [postgresSpend(db, tenantId), randomUUID()];
+      await spend.reserve(runId, target, now, () => ({ costUsd: 1, batches: 1 }));
+      await spend.settle(runId, 40);
+    }
+    await store("feedback.minSamples", SECRET, ACME);
+    const { logged } = await invoke(await load(true));
+    const lines = logged.filter((line) => "DailySpendRise" in line);
+    expect(lines).toHaveLength(1);
+    expect(Object.keys(lines[0] ?? {}).sort()).toEqual(
+      ["DailySpendRise", "_aws", "averageUsd", "limitUsd", "message", "spentUsd"].sort(),
+    );
+  });
+
+  it("stops nothing when it can't be read", async () => {
+    const query = pool.query.bind(pool);
+    vi.spyOn(pool, "query").mockImplementation((config, values) =>
+      config.text.includes("own_key_cost_usd")
+        ? Promise.reject(new Error("connection lost"))
+        : query(config, values),
+    );
+    const { error, logged } = await invoke(await load());
+    expect(error).toBeUndefined();
+    expect(logged.filter((line) => line.message === "daily spend not read")).toHaveLength(1);
+    expect(logged.some((line) => "DailySpendRise" in line)).toBe(false);
+    expect(ran()).toEqual(ALL);
+    expect(logged.at(-1)).toMatchObject({ ReconcileErrors: 0 });
+  });
+});
 
 describe("an invalid stored override, one tenant", () => {
   it("changes nothing when every override is valid", async () => {

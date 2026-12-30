@@ -1279,7 +1279,8 @@ describe("the reconciler's sweep over several tenants, $60 of the file's $100 sp
       );
       query.mockRestore();
       expect(counts.errors, lines.join("")).toBe(0);
-      expect(readings).toHaveLength(1);
+      // One for the alerts, and one for the day's spend (`paidByDayUsd`, NIC-2606).
+      expect(readings).toHaveLength(2);
       expect(alertsIn(logged)).toEqual(alerts);
     }
   }, 60_000);

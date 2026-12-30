@@ -51,6 +51,7 @@ export {
 export {
   MIN_HISTORY_BATCHES,
   STALE_RESERVATION_MS,
+  paidByDayUsd,
   postgresSpend,
   spendPeriod,
   tenantMonthsUsd,

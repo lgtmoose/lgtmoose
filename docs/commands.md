@@ -768,7 +768,7 @@ It uses the same token, the same access rules and the same dashboard URL as `lgt
 
 `lgtmoose settings` (NIC-1408) changes runtime settings without a redeploy, each by its dotted key in the deploy config, such as `budgets.monthlyUsd`. These are:
 
-- every field of [`budgets`](costs.md#spend-caps). On a deployment with tenants, an organization's `budgets.monthlyUsd` caps its own spend only, not the deployment's, whose amount isn't shown, and `budgets.prices.*` is refused: the deploy config sets the prices. A `budgets.monthlyUsd` set only here creates [no alarms](costs.md#alerts);
+- every field of [`budgets`](costs.md#spend-caps). On a deployment with tenants, an organization's `budgets.monthlyUsd` caps its own spend only, not the deployment's, whose amount isn't shown, and `budgets.prices.*` is refused: the deploy config sets the prices. A `budgets.monthlyUsd` set only here creates [no alarms of its own](costs.md#alerts);
 - `shadow`, `maxReplyJudgements`, `maxExplanations`, `fullBeforeApproval`, `commandHint`, `reviewDebounceSeconds` and `reconcileLookbackHours`. On a deployment with tenants, `reviewDebounceSeconds` is refused: the deploy config sets one push wait for every organization;
 - `feedback.acceptanceThreshold`, `feedback.minSamples` and `feedback.maxCommentsPerRun`;
 - `learnings.maxPendingPerAuthor` and `learnings.repeatThreshold`;

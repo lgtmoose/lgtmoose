@@ -14,6 +14,7 @@ import { DEFAULT_TENANT_ID, pullRequests, reviewRuns, spendLedger, tenants } fro
 import {
   MIN_HISTORY_BATCHES,
   STALE_RESERVATION_MS,
+  paidByDayUsd,
   postgresSpend,
   spendPeriod,
   tenantMonthsUsd,
@@ -698,5 +699,41 @@ describe("otherTenantsMonthUsd (NIC-2435)", () => {
     } finally {
       await alone.exec("reset role; set role lgtmoose_app");
     }
+  });
+
+  it("adds up what the deployment paid per UTC day, for settled runs only (NIC-2606)", async () => {
+    const [a, b] = [postgresSpend(fresh, A), postgresSpend(fresh, B)];
+    const id = (n: number) => `00000000-0000-4000-8000-00000000260${n}`;
+    // Across a month's end, away from the rows above.
+    const now = new Date("2027-03-02T00:30:00Z");
+    const spent = async (
+      n: number,
+      store: typeof a,
+      at: string,
+      usd: number,
+      ownKeyUsd?: number,
+    ) => {
+      await store.reserve(id(n), target, new Date(at), reserve(1000));
+      await store.settle(id(n), usd, undefined, ownKeyUsd);
+    };
+    expect(await paidByDayUsd(fresh, now, 7)).toEqual(new Map());
+    await spent(1, a, "2027-02-22T23:59:59Z", 100);
+    await spent(2, a, "2027-02-23T00:00:00Z", 1);
+    await spent(3, a, "2027-03-02T00:10:00Z", 2);
+    await spent(4, b, "2027-03-02T00:20:00Z", 5, 3);
+    // All on a tenant's own key, then on people's own plans.
+    await spent(5, b, "2027-03-01T12:00:00Z", 80, 80);
+    await spent(6, b, "2027-03-01T12:00:00Z", 0);
+    // Not settled, and runner compute.
+    await a.reserve(id(7), target, now, reserve(500));
+    await a.reserveVerify(id(8), target, 100, 1000, now);
+    await a.settle(id(8), 100);
+    expect(await paidByDayUsd(fresh, now, 7)).toEqual(
+      new Map([
+        ["2027-02-23", 1],
+        ["2027-03-02", 4],
+        ["2027-03-01", 0],
+      ]),
+    );
   });
 });
