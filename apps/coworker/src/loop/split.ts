@@ -3,9 +3,9 @@ export const MAX_REPLY_CHARS = 3000;
 
 /**
  * Never split inside one of these: a Slack token in angle brackets (a link, whose label may have a
- * line break, a mention or a broadcast), or a code fence.
+ * line break, a mention or a broadcast), a code fence, or an escaped character.
  */
-const TOKEN = /<[^<>]*>|```/g;
+const TOKEN = /<[^<>]*>|```|&(?:lt|gt|amp);/g;
 
 const FENCE = "```";
 /** What reopens a code block at the start of a part, and closes it at the end of one. */

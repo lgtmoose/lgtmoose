@@ -125,6 +125,32 @@ describe("planReply", () => {
     ]);
   });
 
+  it("keeps the parts within Slack's limit when a code block is never closed (NIC-2661)", () => {
+    const line = "Link: <https://github.com/acme/app/pull/1>\n";
+    const plan = planReply(input({ text: `\`\`\`\n${line.repeat(200)}` }));
+    const lengths = (plan.kind === "thread" ? plan.messages : []).map(({ text }) => text.length);
+    expect(lengths.length).toBeGreaterThan(1);
+    expect(Math.max(...lengths)).toBeLessThanOrEqual(3000);
+  });
+
+  it("shows a code block as written, with no link in it (NIC-2661)", () => {
+    const shown = (text: string) => {
+      const plan = planReply(input({ text }));
+      return plan.kind === "thread" && plan.messages[0]?.text;
+    };
+    const links = "<https://evil.example/s|A> or <https://github.com/a|B>";
+    const filtered = "A (link to `evil.example` removed) or <https://github.com/a|B>";
+    const code = 'Link: <https://evil.example/a?p=2>; rel="next"\n<https://github.com/a|<!here>>';
+    expect(shown(`${links}\n\`\`\`\n${code}\n\`\`\`\n${links}`)).toBe(
+      `${filtered}\n\`\`\`\n${code.replaceAll("<", "&lt;").replaceAll(">", "&gt;")}\n\`\`\`\n${filtered}`,
+    );
+    // Fences pair in order, as Slack pairs them.
+    expect(shown(`It is \`\`\`\na\n\`\`\`\n${links}\n\`\`\`\nb\n\`\`\``)).toContain(filtered);
+    for (const open of ["```x``` `", "Start with ```\nthen", "```\n"]) {
+      expect(shown(`${open} ${links}\n- on`)).toContain(filtered);
+    }
+  });
+
   it("splits a long reply into messages Slack accepts, without breaking a link", () => {
     const link = "<https://github.com/o/r/pull/1|the pull request>";
     const text = `${"word ".repeat(590)}${link} ${"more ".repeat(600)}`;
