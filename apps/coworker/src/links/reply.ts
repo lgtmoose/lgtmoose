@@ -104,8 +104,8 @@ export function buildReply(
     input
       .replace(
         SLACK_SPECIAL,
-        (_match, body: string, linkLabel: string | undefined, at: number, whole: string) =>
-          special(body, linkLabel, removedHosts, inCode(whole.slice(0, at))),
+        (match, body: string, linkLabel: string | undefined, at: number, whole: string) =>
+          special(body, linkLabel, removedHosts, inCode(match, at, whole)),
       )
       .replace(SLACK_MENTION, (match, id: string, name: string | undefined) => {
         if (keepMentions) return match;
@@ -126,7 +126,7 @@ export function buildReply(
           // Code such as `<image:tag>` or `<std::string>` (NIC-2147). Escaped, it can't be a link.
           if (linkLabel === undefined && !LINK_START.test(url)) return `&lt;${url}&gt;`;
           // Any link in code: someone may copy it, and it is as harmless as a bare address (NIC-2661).
-          if (inCode((whole as string).slice(0, at))) return escaped(url, linkLabel);
+          if (inCode(match, at, whole as string)) return escaped(url, linkLabel);
           const words = linkLabel?.trim() ? `${linkLabel.trim()} ` : "";
           const other = url.toLowerCase().startsWith("mailto:") ? "mailto" : "other";
           removedHosts.push(host ?? other);
@@ -197,11 +197,13 @@ function escaped(body: string, label: string | undefined): string {
   return `&lt;${body}${label === undefined ? "" : `|${label}`}&gt;`;
 }
 
-/** Whether text goes on inside a code block, or a code span of its last line. */
-function inCode(before: string): boolean {
-  const blocks = before.split("```");
+/** Whether the match lies in a code block, or in a code span of its line. Either must be closed. */
+function inCode(match: string, at: number, whole: string): boolean {
+  const blocks = whole.slice(0, at).split("```");
   const line = (blocks.at(-1) ?? "").split("\n").at(-1) ?? "";
-  return blocks.length % 2 === 0 || line.split("`").length % 2 === 0;
+  const after = whole.slice(at + match.length);
+  if (blocks.length % 2 === 0) return after.includes("```");
+  return line.split("`").length % 2 === 0 && /^[^\n]*`/.test(after);
 }
 
 /** What stands for a removed link: its host, when it has one, and never its path. */

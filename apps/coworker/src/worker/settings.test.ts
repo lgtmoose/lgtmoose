@@ -64,7 +64,7 @@ describe("readWorkerSettings", () => {
     });
     expect(settings.system).toBe(SYSTEM_PROMPT);
     expect(read({ ...config, linkHosts: ["github.com"] }).system).toBe(
-      `${SYSTEM_PROMPT}\nOnly when you use no tool for an answer, links in angle brackets to these hosts stay, so you may write them: \`github.com\`.`,
+      `${SYSTEM_PROMPT}\nOnly when you use no tool for an answer, and the question holds nothing marked \`untrusted\`, links in angle brackets to these hosts stay, so you may write them: \`github.com\`.`,
     );
     // NIC-2266: held writes, and where their card is.
     expect(SYSTEM_PROMPT).toContain("approves it on a card they get by DM");

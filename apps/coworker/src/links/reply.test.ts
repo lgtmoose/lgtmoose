@@ -184,6 +184,12 @@ describe("buildReply", () => {
       '```Link: &lt;https://evil.example/a?page=2&gt;; rel="next"``` `&lt;env:staging|prod&gt;` a (link to `evil.example` removed)',
     );
     expect(removedHosts).toEqual(["evil.example"]);
+    // Not in code: a backtick or a fence that nothing closes.
+    for (const open of ["Press ` for", "Start with ```\nthen"]) {
+      expect(build(`${open} <https://evil.example/a|a>\nand on`).reply.text).toBe(
+        `${open} a (link to \`evil.example\` removed)\nand on`,
+      );
+    }
   });
 
   it("filters a link nested in a token's label, and a token nested in a link's label", () => {
