@@ -5,14 +5,15 @@ import { SlackApiError, type SlackCall } from "./web.js";
 /**
  * Tells a question's asker something that only they see (NIC-2355), so nobody else is notified and
  * nothing has to be taken out of the thread later. Slack shows one in a thread only once the thread
- * has a reply, so for a question that starts its thread it goes in the channel. Tried once.
+ * has a reply, so for a question that starts its thread it goes in the channel. A Stop button is on
+ * a reply, so whoever pressed one is told in the thread (NIC-2640). Tried once.
  */
 export async function tellAlone(call: SlackCall, job: TurnJob, text: string): Promise<void> {
   await call("chat.postEphemeral", {
     channel: job.channelId,
     user: job.userId,
     text,
-    ...(job.threadId === job.messageId ? {} : { thread_ts: job.threadId }),
+    ...(job.threadId === job.messageId && job.kind !== "stop" ? {} : { thread_ts: job.threadId }),
   });
 }
 

@@ -885,7 +885,7 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
       slackCall: slack.call,
       modelClient: fakeModel("Hello Ana"),
     });
-    const place = { ...job, channelId: "C-stop", threadId: "820.1", messageId: "820.2" };
+    const place = { ...job, channelId: "C-stop", threadId: "820.1", messageId: "820.1" };
     await queue.enqueue(place, "Ev-s1");
     const [running] = (await worker.leases.schedule()).started;
     await queue.enqueue({ ...place, kind: "stop", userId: "U-ben" }, "click-1");
