@@ -1,3 +1,4 @@
+import { UpdateSecretCommand } from "@aws-sdk/client-secrets-manager";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -646,6 +647,123 @@ describe("a replacement while the account is removed", () => {
       expect((await store.overview(ME, "claude")).removed).toMatchObject([{ account: 2 }]);
     },
   );
+});
+
+describe("an overview without version dates (NIC-2619)", () => {
+  const FIRST = SECRET_NAMES.personProvider(ME, "claude");
+  const DAY = 86_400_000;
+  /** The first account, and how many ListSecretVersionIds calls it took. */
+  const seen = async ({ store, sent }: ReturnType<typeof aws>) => {
+    sent.length = 0;
+    const [one] = (await store.overview(ME, "claude", { versionDates: false })).accounts;
+    const asked = sent.filter(({ command }) => command === "ListSecretVersionIdsCommand").length;
+    // Always the date shown with the version dates.
+    const [full] = (await store.overview(ME, "claude")).accounts;
+    expect(one?.storedAt).toEqual(full?.storedAt);
+    return { one, asked, versionAt: full?.versionStoredAt };
+  };
+  const stored = async () => {
+    const manager = aws();
+    await manager.store.store(ME, "dev", CLAUDE, token(1));
+    return manager;
+  };
+  /** Moves every date so far a day back, tag and version, as if stored then. */
+  const aDayOn = ({ secrets }: ReturnType<typeof aws>) => {
+    const secret = secrets.get(FIRST)!;
+    for (const version of secret.versions.values()) {
+      version.created = new Date(version.created.getTime() - DAY);
+    }
+    const [fingerprint, at, version] = secret.tags.get("lgtmoose:first-stored")!.split("/");
+    const earlier = new Date(Date.parse(at!) - DAY).toISOString();
+    secret.tags.set("lgtmoose:first-stored", `${fingerprint}/${earlier}/${version}`);
+    return new Date(earlier);
+  };
+
+  it("takes the date from the tag, for every method and account, and after a replacement", async () => {
+    const manager = await stored();
+    await manager.store.add(ME, "dev", KEY, "sk-ant-api03-abcdefgh");
+    await manager.store.store(ME, "dev", CLAUDE, token(2));
+    manager.sent.length = 0;
+    const { accounts } = await manager.store.overview(ME, "claude", { versionDates: false });
+    expect(accounts).toHaveLength(2);
+    for (const one of accounts) {
+      expect(one.storedAt).toBeInstanceOf(Date);
+      expect(one).toMatchObject({ versionStoredAt: undefined, lastStoredAt: undefined });
+    }
+    expect(manager.sent.map(({ command }) => command)).not.toContain("ListSecretVersionIdsCommand");
+  });
+
+  it("keeps the first date of the same token stored again", async () => {
+    const manager = await stored();
+    const first = aDayOn(manager);
+    await manager.store.store(ME, "dev", CLAUDE, token(1));
+    expect(await seen(manager)).toMatchObject({ asked: 0, one: { storedAt: first } });
+  });
+
+  it("asks for a credential with no tag, or one that isn't a date", async () => {
+    for (const tag of [undefined, "yesterday"]) {
+      const manager = await stored();
+      const { tags } = manager.secrets.get(FIRST)!;
+      if (tag === undefined) tags.delete("lgtmoose:first-stored");
+      else tags.set("lgtmoose:first-stored", tag);
+      const { one, asked, versionAt } = await seen(manager);
+      expect(asked).toBe(1);
+      expect(one?.storedAt).toEqual(versionAt);
+      expect(one?.lastStoredAt).toEqual(versionAt);
+    }
+  });
+
+  it("asks when the value was replaced and the tag wasn't", async () => {
+    // The tags' write failed after the value's.
+    const failed = await stored();
+    const old = aDayOn(failed);
+    failed.hooks.before = (command) => {
+      if (command === "TagResourceCommand") throw named("ThrottlingException");
+    };
+    expect(await failed.store.store(ME, "dev", CLAUDE, token(2))).toMatchObject({ tagged: false });
+    // Something that knows no such tag wrote the value.
+    const other = await stored();
+    aDayOn(other);
+    await other.client.send(
+      new UpdateSecretCommand({
+        SecretId: FIRST,
+        SecretString: token(2),
+        ClientRequestToken: "other",
+      }),
+    );
+    for (const manager of [failed, other]) {
+      const { one, asked, versionAt } = await seen(manager);
+      expect(asked).toBe(1);
+      expect(one?.storedAt).toEqual(versionAt);
+      expect(one?.storedAt?.getTime()).toBeGreaterThan(old.getTime());
+    }
+  });
+
+  it("keeps the date when a replacement's value doesn't land", async () => {
+    const manager = await stored();
+    const first = aDayOn(manager);
+    manager.hooks.before = (command) => {
+      if (command === "UpdateSecretCommand") throw named("ValidationException");
+    };
+    await expect(manager.store.store(ME, "dev", KEY, "sk-ant-api03-abcdefgh")).rejects.toThrow();
+    expect(await seen(manager)).toMatchObject({ asked: 0, one: { storedAt: first } });
+  });
+
+  it("shows none once removed, scheduled for deletion or not, and a new date once stored again", async () => {
+    for (const scheduled of [true, false]) {
+      const manager = await stored();
+      const old = aDayOn(manager);
+      manager.hooks.before = (command) => {
+        if (command === "DeleteSecretCommand" && !scheduled) throw named("ThrottlingException");
+      };
+      await manager.store.remove(ME, "claude");
+      expect(await seen(manager)).toMatchObject({ asked: 0, one: undefined });
+      await manager.store.store(ME, "dev", CLAUDE, token(2));
+      const { one, asked } = await seen(manager);
+      expect(asked).toBe(0);
+      expect(one?.storedAt?.getTime()).toBeGreaterThan(old.getTime());
+    }
+  });
 });
 
 describe("without the permission for the dates (ListSecretVersionIds)", () => {

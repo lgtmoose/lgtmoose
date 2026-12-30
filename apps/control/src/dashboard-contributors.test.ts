@@ -397,6 +397,63 @@ describe("the Contributors page (NIC-1231)", () => {
     });
   });
 
+  it("lists many people without a ListSecretVersionIds call for a tagged credential (NIC-2619)", async () => {
+    const storedAt = new Date(NOW.getTime() - 20 * DAY);
+    const versionAt = new Date(NOW.getTime() - 10 * DAY);
+    const ids = Array.from({ length: 200 }, (_, i) => 1000 + i);
+    // One stored before the tag, and one whose value was replaced without it.
+    const untagged = 1007;
+    const stale = 1008;
+    const sent: string[] = [];
+    const idOf = (name: string) => Number(name.split("/")[2]);
+    const accounts = secretsManagerPersonStore({
+      async send(command) {
+        const { SecretId = "" } = command.input as { SecretId?: string };
+        const userId = idOf(SecretId);
+        if (command.constructor.name === "ListSecretVersionIdsCommand") {
+          sent.push(SecretId);
+          return { Versions: [{ VersionId: "v2", CreatedDate: versionAt }] } as never;
+        }
+        // Each person has one account; the viewer too.
+        if (/\/\d$/.test(SecretId)) {
+          throw Object.assign(new Error("none"), { name: "ResourceNotFoundException" });
+        }
+        const version = userId === stale ? "v1" : "v2";
+        return {
+          VersionIdsToStages: { v2: ["AWSCURRENT"], v1: ["AWSPREVIOUS"] },
+          Tags: [
+            { Key: "lgtmoose:auth", Value: "oauth-token" },
+            ...(userId === untagged
+              ? []
+              : [
+                  {
+                    Key: "lgtmoose:first-stored",
+                    Value: `0123456789ab/${storedAt.toISOString()}/${version}`,
+                  },
+                ]),
+          ],
+        } as never;
+      },
+    });
+    const { deps } = setup({
+      accounts,
+      people: {
+        "acme/api": ids.map((userId) => ({ userId, login: `u${userId}`, lastReviewedAt: NOW })),
+      },
+    });
+    const list = (await rows(deps, "owner")).rows;
+    expect(list).toHaveLength(ids.length + 1);
+    for (const row of list) {
+      const known = row.userId !== untagged && row.userId !== stale;
+      expect(cred(row)).toMatchObject({
+        token: "stored",
+        storedAt: (known ? storedAt : versionAt).toISOString(),
+      });
+    }
+    // Those two, and the viewer's own, whose cooldown goes by when it was last stored.
+    expect(sent.map(idOf).toSorted((a, b) => a - b)).toEqual([ALICE, untagged, stale]);
+  });
+
   it("shows no wait from before the credential was stored again, though its first date stays (NIC-2576)", async () => {
     const bob = async (lastStoredAt: Date) => {
       const { deps, credentials } = setup();
