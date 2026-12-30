@@ -101,8 +101,10 @@ export function buildReply(
   const keepMentions = label.trusted || askerOnly;
   const filterOnce = (input: string): string =>
     input
-      .replace(SLACK_SPECIAL, (_match, body: string, linkLabel: string | undefined) =>
-        special(body, linkLabel, removedHosts),
+      .replace(
+        SLACK_SPECIAL,
+        (_match, body: string, linkLabel: string | undefined, at: number, whole: string) =>
+          special(body, linkLabel, removedHosts, inCode(whole.slice(0, at))),
       )
       .replace(SLACK_MENTION, (match, id: string, name: string | undefined) => {
         if (keepMentions) return match;
@@ -162,20 +164,33 @@ export function escapeOtherTokens(filtered: string): string {
 /**
  * The plain text for a special token, which notifies no one and links nowhere. A date's link is
  * dropped and its host recorded in `removedHosts`. A token Slack doesn't define, such as
- * `<!DOCTYPE html>` in a code answer, is shown as written, escaped so Slack doesn't read it.
+ * `<!DOCTYPE html>` in a code answer, is shown as written, escaped so Slack doesn't read it. So is a
+ * broadcast or user group inside code, where someone may copy it (NIC-2649).
  */
-function special(body: string, label: string | undefined, removedHosts: string[]): string {
+function special(
+  body: string,
+  label: string | undefined,
+  removedHosts: string[],
+  code: boolean,
+): string {
   const parts = body.split("^");
   const name = (parts[0] ?? "").trim().toLowerCase();
   const words = label?.trim() ?? "";
-  if (BROADCASTS.has(name)) return `\`@${name}\``;
-  if (name === "subteam") return `\`${words === "" ? "@group" : words}\``;
+  if (!code && BROADCASTS.has(name)) return `\`@${name}\``;
+  if (!code && name === "subteam") return `\`${words === "" ? "@group" : words}\``;
   if (name === "date") {
     const link = parts[3]?.trim();
     if (link !== undefined && link !== "") removedHosts.push(hostOf(link) ?? "other");
     return words === "" ? "(date)" : words;
   }
   return `&lt;!${body}${label === undefined ? "" : `|${label}`}&gt;`;
+}
+
+/** Whether text goes on inside a code block, or a code span of its last line. */
+function inCode(before: string): boolean {
+  const blocks = before.split("```");
+  const line = (blocks.at(-1) ?? "").split("\n").at(-1) ?? "";
+  return blocks.length % 2 === 0 || line.split("`").length % 2 === 0;
 }
 
 /** What stands for a removed link: its host, when it has one, and never its path. */
