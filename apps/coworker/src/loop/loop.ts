@@ -371,6 +371,8 @@ function aborted(signal: AbortSignal): Promise<{ readonly aborted: true }> {
 
 /** The names the Messages API accepts for a tool, from its documentation (December 2026). */
 const MODEL_TOOL_NAME = /^[a-zA-Z0-9_-]{1,128}$/;
+/** The names it accepts for an argument, from its refusal of `$filter` (NIC-2647). */
+const MODEL_ARGUMENT_NAME = /^[a-zA-Z0-9_.-]{1,64}$/;
 /** What the Messages API doesn't accept at the top level of a tool's schema. */
 const REFUSED_SCHEMA_KEYS = ["anyOf", "oneOf", "allOf"] as const;
 
@@ -379,7 +381,9 @@ function toolRefusal(tool: ToolDescriptor): string | undefined {
   if (!MODEL_TOOL_NAME.test(tool.name)) return "its name";
   if (tool.inputSchema["type"] !== "object") return "its schema isn't an object";
   const key = REFUSED_SCHEMA_KEYS.find((name) => tool.inputSchema[name] !== undefined);
-  return key === undefined ? undefined : `${key} at the top level of its schema`;
+  if (key !== undefined) return `${key} at the top level of its schema`;
+  const names = Object.keys(Object(tool.inputSchema["properties"]) as object);
+  return names.every((name) => MODEL_ARGUMENT_NAME.test(name)) ? undefined : "an argument's name";
 }
 
 /**

@@ -128,20 +128,20 @@ export function createMcpSource(config: McpSourceConfig): ToolSource {
  * so that text is left out (`repeats`); other text, such as "only the first 50 are listed", is kept.
  */
 function readableResult({ structuredContent, content }: McpCallResult): unknown {
-  const blocks = (content ?? []).map(withoutBytes);
+  const blocks = content ?? [];
   const structured = structuredContent ?? undefined;
-  if (structured === undefined) return { content: blocks };
+  if (structured === undefined) return withoutBytes({ content: blocks });
   const texts = blocks.filter((block) => textOf(block) !== undefined);
   const text = repeats(texts, structured)
     ? []
     : texts.filter((block) => !repeats([block], structured));
   const others = blocks.filter((block) => textOf(block) === undefined);
-  if (text.length + others.length === 0) return structured;
-  return {
+  if (text.length + others.length === 0) return withoutBytes(structured);
+  return withoutBytes({
     ...(text.length > 0 && { content: text }),
     structuredContent: structured,
     ...(others.length > 0 && { otherContent: others }),
-  };
+  });
 }
 
 /** The text of a text block, or of a text file embedded in one. */
@@ -199,13 +199,24 @@ function isBytes(value: string): boolean {
   return (firstLine === -1 || firstLine >= 60) && !/[^\w+/=\r\n-]/.test(value);
 }
 
-/** The block with any bytes in it, wherever they are, replaced by a note: they'd crowd out the text. */
-function withoutBytes(block: unknown): unknown {
-  return JSON.parse(JSON.stringify(block), (key, value: unknown) =>
-    key !== "text" && typeof value === "string" && isBytes(value)
-      ? `[${String(value.length)} characters of data, not shown]`
-      : value,
-  );
+/**
+ * The value with any bytes in it, wherever they are, replaced by a note: they'd crowd out the text.
+ * A `text` is what the source wants read, so only bytes inside one that is JSON are (NIC-2648).
+ */
+function withoutBytes(value: unknown): unknown {
+  return JSON.parse(JSON.stringify(value), (key, part: unknown) => {
+    if (typeof part !== "string" || part.length < MIN_BYTES_CHARS) return part;
+    if (key === "text") return jsonWithoutBytes(part);
+    return isBytes(part) ? `[${String(part.length)} characters of data, not shown]` : part;
+  });
+}
+
+/** The text, written anew only when it is a JSON object or list with bytes in it. */
+function jsonWithoutBytes(text: string): string {
+  const value = parsed(text);
+  if (typeof value !== "object" || value === null) return text;
+  const clean = withoutBytes(value);
+  return isDeepStrictEqual(clean, value) ? text : JSON.stringify(clean);
 }
 
 async function withConnection<T>(

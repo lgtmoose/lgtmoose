@@ -267,8 +267,11 @@ describe("runTurn", () => {
       ...["anyOf", "oneOf", "allOf"].map((key) =>
         descriptor(`acme__${key}`, { type: "object", [key]: [{ required: ["id"] }] }),
       ),
+      ...["$filter", "page[size]", "x".repeat(65)].map((name, i) =>
+        descriptor(`acme__argument${String(i)}`, { type: "object", properties: { [name]: {} } }),
+      ),
     ];
-    const nested = { type: "object", properties: { id: { anyOf: [{ type: "string" }] } } };
+    const nested = { type: "object", properties: { "a.b-c_D1": { anyOf: [{ type: "string" }] } } };
     const fits = [descriptor(`acme__${"x".repeat(122)}`), descriptor("linear__get_issue", nested)];
     const { gw } = gateway(undefined, [...refused, ...fits]);
 

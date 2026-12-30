@@ -109,6 +109,30 @@ describe("an MCP tool source", () => {
     expect(opened).toEqual({ count: 3, closed: 3 });
   });
 
+  it("leaves out bytes in structured content and in JSON text (NIC-2648)", async () => {
+    const file = { base64: "QUJD".repeat(500), name: "q3.pdf", text: "Overdue." };
+    const shown = { ...file, base64: "[2000 characters of data, not shown]" };
+    const text = { type: "text", text: JSON.stringify(file) };
+    const plain = {
+      type: "text",
+      text: JSON.stringify({ about: "one, two ".repeat(200) }, null, 2),
+    };
+    const results: McpCallResult[] = [
+      { structuredContent: file, content: [text] },
+      { structuredContent: file, content: [plain] },
+      { content: [text, plain] },
+    ];
+    const { connect } = fakeConnection({ callTool: async () => results.shift()! });
+    const source = createMcpSource({ name: "s", connect, label: () => [] });
+
+    const read = () => source.call(principal, "t", {});
+    expect(await read()).toEqual(shown);
+    expect(await read()).toEqual({ content: [plain], structuredContent: shown });
+    expect(await read()).toEqual({
+      content: [{ type: "text", text: JSON.stringify(shown) }, plain],
+    });
+  });
+
   it("puts text before structured content, and leaves out bytes wherever they are (NIC-2397)", async () => {
     const note = { type: "text", text: "Only the first 1 is listed." };
     const file = { type: "resource", resource: { uri: "file:///a.md", text: "Overdue." } };
