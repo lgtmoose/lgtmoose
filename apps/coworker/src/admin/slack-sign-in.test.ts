@@ -90,10 +90,10 @@ describe("exchangeCode", () => {
 
   it("fails as a sign-in error when Slack can't be reached", async () => {
     const doFetch = vi.fn(async () => {
-      throw new TypeError("fetch failed");
+      throw new TypeError("fetch failed", { cause: { code: "ENOTFOUND" } });
     });
-    await expect(exchangeCode(CLIENT, "c", REDIRECT, "n", NOW, doFetch)).rejects.toThrow(
-      SignInError,
-    );
+    const failure = exchangeCode(CLIENT, "c", REDIRECT, "n", NOW, doFetch);
+    await expect(failure).rejects.toThrow(SignInError);
+    await expect(failure).rejects.toThrow("couldn't reach Slack's token endpoint (ENOTFOUND)");
   });
 });

@@ -269,6 +269,47 @@ describe("registering the coworker at a source", () => {
     await expect(register(answers(403))).rejects.toThrow(`${unread} (HTTP 403).`);
     await expect(register(answers(503))).rejects.toThrow(`${unread} (HTTP 503).`);
     await expect(register(answers(404))).rejects.toThrow("doesn't support OAuth sign-in");
+    // A redirect that was followed, or a failure that was tried again, isn't the cause.
+    const slashed: typeof fetch = async (input) => {
+      const { href } = new URL(input instanceof Request ? input.url : input);
+      return href.endsWith("/")
+        ? new Response(null, { status: 404 })
+        : new Response(null, { status: 301, headers: { location: `${href}/` } });
+    };
+    await expect(register(slashed)).rejects.toThrow("doesn't support OAuth sign-in");
+    let failed = false;
+    const resetOnce = async () => {
+      if (failed) return new Response(null, { status: 404 });
+      failed = true;
+      throw new TypeError("fetch failed", { cause: { code: "ECONNRESET" } });
+    };
+    await expect(register(resetOnce)).rejects.toThrow("doesn't support OAuth sign-in");
+  });
+
+  it("doesn't wait for the rest of a refusal while it looks for the settings (NIC-2643)", async () => {
+    const servers = fakeServers({
+      metadata: {
+        ...authMetadata,
+        jwks_uri: "https://auth.example.test/keys",
+        subject_types_supported: ["public"],
+        id_token_signing_alg_values_supported: ["RS256"],
+      },
+    });
+    const open: typeof fetch = async (input, init) =>
+      new URL(input instanceof Request ? input.url : input).pathname ===
+      "/.well-known/oauth-authorization-server"
+        ? new Response(new ReadableStream(), { status: 404 })
+        : servers.doFetch(input, init);
+    const source = await registerSource(serverUrl, redirectUri, open);
+    expect(source.client.client_id).toBe("cid-1");
+  });
+
+  it("names the code of a refusal that came as a 200, as some servers send (NIC-2643)", async () => {
+    const servers = fakeServers({ tokens: { error: "bad_verification_code" } });
+    const source = await registerSource(serverUrl, redirectUri, servers.doFetch);
+    await expect(
+      finishSignIn(source, "code", "verifier", redirectUri, now, servers.doFetch),
+    ).rejects.toThrow("The source refused the sign-in (HTTP 200, bad_verification_code).");
   });
 
   it("names the code of a refused registration, never its description (NIC-2643)", async () => {

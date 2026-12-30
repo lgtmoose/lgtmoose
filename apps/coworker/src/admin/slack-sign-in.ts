@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import { networkCode } from "../grants/index.js";
+
 /** The Slack app's OAuth client, from the chat secret (`slack.clientId`, `slack.clientSecret`). */
 export interface SlackClient {
   readonly clientId: string;
@@ -79,13 +81,15 @@ export async function exchangeCode(
       }).toString(),
       signal: AbortSignal.timeout(TOKEN_TIMEOUT_MS),
     });
-  } catch {
-    throw new SignInError("couldn't reach Slack's token endpoint");
+  } catch (error) {
+    throw unreached(error);
   }
   let body: unknown;
   try {
     body = await response.json();
-  } catch {
+  } catch (error) {
+    // Cut off part-way, or not JSON.
+    if (!(error instanceof SyntaxError)) throw unreached(error);
     throw new SignInError(`Slack's token endpoint answered ${response.status} without JSON`);
   }
   const token = TokenResponseSchema.safeParse(body);
@@ -105,6 +109,13 @@ export async function exchangeCode(
   if (claims.data.exp * 1000 <= now.getTime()) throw new SignInError("the ID token has expired");
   if (claims.data.nonce !== nonce) throw new SignInError("the ID token's nonce doesn't match");
   return { userId: claims.data["https://slack.com/user_id"] };
+}
+
+function unreached(error: unknown): SignInError {
+  const code = networkCode(error);
+  return new SignInError(
+    `couldn't reach Slack's token endpoint${code === undefined ? "" : ` (${code})`}`,
+  );
 }
 
 /** The JSON payload of a JWT, unchecked, or undefined if it isn't one. */

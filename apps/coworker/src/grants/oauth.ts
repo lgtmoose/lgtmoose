@@ -134,26 +134,39 @@ interface Answer {
   readonly refusal?: string;
 }
 
-/** `timed`, which also keeps what came back for each request, in order. */
+/**
+ * `timed`, which also keeps the last thing that came back for each URL asked for, in order. The SDK
+ * may ask again after a failure, or follow a redirect: only what that led to counts.
+ */
 function watched(
   doFetch: Fetch,
   limit?: AbortSignal,
-): { readonly fetchFn: Fetch; readonly answers: readonly Answer[] } {
+): { readonly fetchFn: Fetch; readonly answers: () => readonly Answer[] } {
   const send = timed(doFetch, limit);
-  const answers: Answer[] = [];
+  const answers = new Map<string, Answer>();
+  /** The URL first asked for, by the one it redirects to. */
+  const redirected = new Map<string, string>();
   return {
-    answers,
-    fetchFn: async (url, init) => {
+    answers: () => [...answers.values()],
+    fetchFn: async (input, init) => {
+      const { href } = new URL(input instanceof Request ? input.url : input);
+      const asked = redirected.get(href) ?? href;
       try {
-        const response = await send(url, init);
-        // An answer cut off part-way is no answer.
-        const text = await response.clone().text();
-        const refusal = response.ok ? undefined : refusalCode(text);
-        answers.push({ status: response.status, ...(refusal === undefined ? {} : { refusal }) });
+        const response = await send(input, init);
+        const { status } = response;
+        const target = response.headers.get("location");
+        if (status >= 300 && status < 400 && target !== null && URL.canParse(target, href)) {
+          redirected.set(new URL(target, href).href, asked);
+        }
+        // Only a POST's answer is read here: an answer cut off part-way is no answer. The search for
+        // the settings goes on from a refusal without reading it.
+        const refusal =
+          init?.method === "POST" ? refusalCode(await response.clone().text()) : undefined;
+        answers.set(asked, { status, ...(refusal === undefined ? {} : { refusal }) });
         return response;
       } catch (error) {
         const code = networkCode(error);
-        answers.push(code === undefined ? {} : { code });
+        answers.set(asked, code === undefined ? {} : { code });
         throw error;
       }
     },
@@ -171,7 +184,7 @@ function refusalCode(text: string): string | undefined {
 }
 
 /** A failed fetch's code, which Node puts on its cause. */
-function networkCode(error: unknown): string | undefined {
+export function networkCode(error: unknown): string | undefined {
   if (!(error instanceof Error)) return undefined;
   if (error.name === "TimeoutError") return "ETIMEDOUT";
   const { code } = (error.cause ?? {}) as { code?: unknown };
@@ -182,7 +195,9 @@ function networkCode(error: unknown): string | undefined {
 function because(answer: Answer | undefined): string {
   const { status, code, refusal } = answer ?? {};
   // The request was answered, but not as OAuth has it.
-  if (status !== undefined && status < 300) return " (an answer it can't use)";
+  if (status !== undefined && status < 300 && refusal === undefined) {
+    return " (an answer it can't use)";
+  }
   const parts = [status === undefined ? code : `HTTP ${String(status)}`, refusal];
   const known = parts.filter((part) => part !== undefined);
   return known.length === 0 ? "" : ` (${known.join(", ")})`;
@@ -218,13 +233,13 @@ export async function registerSource(
     info = await discoverOAuthServerInfo(serverUrl, { fetchFn });
   } catch {
     throw new SourceAuthError(
-      `Couldn't read the source's sign-in settings${because(answers.at(-1))}.`,
+      `Couldn't read the source's sign-in settings${because(answers().at(-1))}.`,
     );
   }
   const metadata = info.authorizationServerMetadata;
   if (metadata === undefined) {
     // The SDK also finds none when it can't connect or is refused (NIC-2643). Only a 404 says so.
-    const failed = answers.findLast(({ status }) => status !== 404 && (status ?? 400) >= 300);
+    const failed = answers().findLast(({ status }) => status !== 404 && (status ?? 400) >= 300);
     if (failed !== undefined) {
       throw new SourceAuthError(`Couldn't read the source's sign-in settings${because(failed)}.`);
     }
@@ -278,7 +293,7 @@ export async function registerSource(
     });
   } catch {
     throw new SourceAuthError(
-      `The source didn't register the coworker as a client${because(answers.at(-1))}.`,
+      `The source didn't register the coworker as a client${because(answers().at(-1))}.`,
     );
   }
   return {
@@ -369,7 +384,7 @@ export async function finishSignIn(
   } catch (error) {
     // First, whatever the status: only a new registration gets past it.
     if (error instanceof InvalidClientError) throw new SourceClientError();
-    const answer = answers.at(-1);
+    const answer = answers().at(-1);
     if (couldNotAnswer(answer?.status, error)) throw new SourceUnansweredError(because(answer));
     throw new SourceAuthError(`The source refused the sign-in${because(answer)}.`);
   }
@@ -450,7 +465,7 @@ export async function refreshGrant(
       fetchFn,
     });
   } catch (error) {
-    const answer = answers.at(-1);
+    const answer = answers().at(-1);
     if (couldNotAnswer(answer?.status, error)) {
       throw new RefreshUnansweredError(answer?.status, answer?.code);
     }
