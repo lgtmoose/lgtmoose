@@ -283,6 +283,12 @@ describe("registering the coworker at a source", () => {
         ? new Response("<html>")
         : new Response(null, { status: 404 });
     await expect(register(page)).rejects.toThrow(`${unread} (an answer it can't use).`);
+    // Nor does the sign-in page of a guessed address hide why the settings can't be read.
+    const guessed: typeof fetch = async (input) =>
+      String(input instanceof Request ? input.url : input).includes("protected-resource")
+        ? new Response(null, { status: 503 })
+        : new Response("<html>");
+    await expect(register(guessed)).rejects.toThrow(`${unread} (HTTP 503).`);
     const cutOff = async () =>
       new Response(
         new ReadableStream({

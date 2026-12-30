@@ -124,6 +124,8 @@ function timed(doFetch: Fetch, limit?: AbortSignal): Fetch {
   };
 }
 
+const RESOURCE_PATH = "/.well-known/oauth-protected-resource";
+
 /** What came back for one request. Only codes: a source's own words are never kept (NIC-1678). */
 interface Answer {
   /** The status of a whole answer. */
@@ -132,6 +134,8 @@ interface Answer {
   readonly code?: string;
   /** The `error` of a refusal (OAuth 2.0), such as `invalid_grant`. */
   readonly refusal?: string;
+  /** Whether the MCP server's own settings were asked for. */
+  readonly ofResource?: boolean;
 }
 
 /**
@@ -151,6 +155,7 @@ function watched(
     fetchFn: async (input, init) => {
       const { href } = new URL(input instanceof Request ? input.url : input);
       const asked = redirected.get(href) ?? href;
+      const ofResource = asked.includes(RESOURCE_PATH);
       let response: Response | undefined;
       try {
         response = await send(input, init);
@@ -163,11 +168,11 @@ function watched(
         // goes on from a refusal without reading it.
         const read = response.ok || init?.method === "POST";
         const refusal = read ? refusalCode(await response.clone().text()) : undefined;
-        answers.set(asked, { status, ...(refusal === undefined ? {} : { refusal }) });
+        answers.set(asked, { status, ofResource, ...(refusal === undefined ? {} : { refusal }) });
         return response;
       } catch (error) {
         const code = networkCode(error);
-        answers.set(asked, code === undefined ? {} : { code });
+        answers.set(asked, { ofResource, ...(code === undefined ? {} : { code }) });
         // The SDK would take a body cut off here for a failed connection, and use other settings.
         if (response !== undefined) return response;
         throw error;
@@ -231,20 +236,29 @@ export async function registerSource(
   doFetch: Fetch = fetch,
 ): Promise<SourceClient> {
   const { fetchFn, answers } = watched(doFetch, AbortSignal.timeout(REGISTER_TIMEOUT_MS));
+  // Without the MCP server's own settings the SDK only guesses where to sign in, so why they
+  // couldn't be read comes before what the guess led to.
+  const unreadResource = () =>
+    answers()
+      .filter(({ ofResource }) => ofResource)
+      .slice(-1)
+      .find(({ status }) => status !== 200 && status !== 404);
   let info;
   try {
     info = await discoverOAuthServerInfo(serverUrl, { fetchFn });
   } catch {
     throw new SourceAuthError(
-      `Couldn't read the source's sign-in settings${because(answers().at(-1))}.`,
+      `Couldn't read the source's sign-in settings${because(unreadResource() ?? answers().at(-1))}.`,
     );
   }
   const metadata = info.authorizationServerMetadata;
   if (metadata === undefined) {
     // The SDK also finds none when it can't connect or is refused (NIC-2643). Only a 404 says so.
-    const failed = answers().findLast(
-      ({ status = 0 }) => status !== 404 && (status !== 200 || info.resourceMetadata === undefined),
-    );
+    const failed =
+      unreadResource() ??
+      answers().findLast(
+        ({ status }) => status !== 404 && (status !== 200 || info.resourceMetadata === undefined),
+      );
     if (failed !== undefined) {
       throw new SourceAuthError(`Couldn't read the source's sign-in settings${because(failed)}.`);
     }
