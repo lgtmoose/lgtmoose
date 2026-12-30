@@ -184,6 +184,8 @@ describe("buildReply", () => {
       '```Link: &lt;https://evil.example/a?page=2&gt;; rel="next"``` `&lt;env:staging|prod&gt;` a (link to `evil.example` removed)',
     );
     expect(removedHosts).toEqual(["evil.example"]);
+    // To a listed host too, or Slack would show it without its brackets.
+    expect(build("`<https://github.com/a>`").reply.text).toBe("`&lt;https://github.com/a&gt;`");
     // Not in code: a backtick or a fence that nothing closes.
     for (const open of ["Press ` for", "Start with ```\nthen"]) {
       expect(build(`${open} <https://evil.example/a|a>\nand on`).reply.text).toBe(
