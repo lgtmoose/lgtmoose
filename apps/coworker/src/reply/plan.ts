@@ -147,23 +147,18 @@ const CODE_BLOCK = /```[^]*?(?:```|$)/g;
 const LANGUAGE =
   /^```(?:bash|c|console|cpp|csharp|css|csv|diff|dockerfile|go|graphql|hcl|html|http|ini|java|javascript|js|json|jsonc|jsonl|jsx|kotlin|kt|makefile|markdown|md|mermaid|nginx|php|plaintext|powershell|promql|py|python|rb|ruby|rs|rust|scala|scss|sh|shell|sql|swift|terraform|tf|text|toml|ts|tsx|txt|typescript|xml|yaml|yml|zsh)[ \t]*(?=\n)/i;
 
-/** Slack has no language names on code blocks and shows one as the code's first line (NIC-2413). */
-function withoutLanguages(text: string): string {
-  return text.replace(CODE_BLOCK, (block) => block.replace(LANGUAGE, "```"));
-}
-
-/** A closed code block whose fence starts a line. */
-const CLOSED_BLOCK = /^```[^]*?```/gm;
-
 /**
- * Shows what is in a code block as written, brackets included, so that it holds no link: someone may
- * copy it (NIC-2661). An address is as harmless there as a bare one. Run once, on the model's own
- * text: the filter writes backticks of its own.
+ * Code blocks as Slack needs them. Without the language name, which it shows as the code's first line
+ * (NIC-2413). And, in a closed one, with every bracket escaped, so that it shows as written and holds
+ * no link: someone may copy it (NIC-2661). An address is as harmless there as a bare one. Run once,
+ * on the model's own text: the filter writes backticks of its own.
  */
 function withPlainBlocks(text: string): string {
-  return text.replace(CLOSED_BLOCK, (block) =>
-    block.replaceAll("<", "&lt;").replaceAll(">", "&gt;"),
-  );
+  return text.replace(CODE_BLOCK, (block) => {
+    const code = block.replace(LANGUAGE, "```");
+    if (!/^```[^]*```$/.test(code)) return code;
+    return code.replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+  });
 }
 
 /**
@@ -176,7 +171,7 @@ export function filterLinks(
   context: ReplyContext,
   within: "thread-reply" | "dm",
 ): string {
-  let text = withPlainBlocks(withoutLanguages(input));
+  let text = withPlainBlocks(input);
   // A question asked in a DM is answered in that DM, as a thread only the asker reads.
   const { audience, principal } = context;
   const askerOnly =

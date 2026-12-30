@@ -144,7 +144,8 @@ describe("planReply", () => {
     expect(shown(`${links}\n\`\`\`\n${code}\n\`\`\`\n${links}`)).toBe(
       `${filtered}\n\`\`\`\n${code.replaceAll("<", "&lt;").replaceAll(">", "&gt;")}\n\`\`\`\n${filtered}`,
     );
-    // Not a closed block of its own.
+    // Fences pair in order, as Slack pairs them.
+    expect(shown(`It is \`\`\`\na\n\`\`\`\n${links}\n\`\`\`\nb\n\`\`\``)).toContain(filtered);
     for (const open of ["```x``` `", "Start with ```\nthen", "```\n"]) {
       expect(shown(`${open} ${links}\n- on`)).toContain(filtered);
     }

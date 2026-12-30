@@ -50,6 +50,10 @@ describe("splitReply", () => {
     }
   });
 
+  it("never cuts an escaped character in two (NIC-2661)", () => {
+    expect(splitReply("ab&lt;cd&gt;", 5)).toEqual(["ab", "&lt;c", "d&gt;"]);
+  });
+
   it("keeps a link whole when its label has a line break (NIC-2176)", () => {
     const link = "<https://x.io/a|two\nlines>";
     expect(splitReply(`See it at ${link} now`, 34)).toEqual(["See it at", `${link} now`]);
