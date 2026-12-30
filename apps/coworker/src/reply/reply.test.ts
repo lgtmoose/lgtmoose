@@ -143,12 +143,17 @@ describe("planReply", () => {
         '```\nLink: <https://evil.example/a?p=2>; rel="next"\n``` or `<https://github.com/a|b>`',
       ),
     ).toBe(
-      '```\nLink: &lt;https://evil.example/a?p=2>; rel="next"\n``` or `&lt;https://github.com/a|b>`',
+      '```\nLink: &lt;https://evil.example/a?p=2&gt;; rel="next"\n``` or `&lt;https://github.com/a|b&gt;`',
     );
     // Nor one whose label holds another.
     expect(shown("`<https://github.com/a|<https://evil.example/s|x>>`")).toBe(
-      "`&lt;https://github.com/a|&lt;https://evil.example/s|x>>`",
+      "`&lt;https://github.com/a|&lt;https://evil.example/s|x&gt;&gt;`",
     );
+    // Code in a link's label, and a backtick there that nothing in the label closes.
+    const label = "<https://github.com/a|`vector<std::string>` crashes>";
+    expect(shown(label)).toBe("<https://github.com/a|`vector&lt;std::string&gt;` crashes>");
+    const cut = "<https://github.com/a|Fix `parse…>, <https://github.com/b|Fix `rend…>";
+    expect(shown(cut)).toBe(cut);
     // Not in code: a backtick or a fence that nothing in the model's text closes.
     for (const open of ["Press ` for", "```x``` ` for", "Start with ```\nthen"]) {
       expect(shown(`${open} <https://evil.example/s|A> or <https://github.com/a|B>\n- on`)).toBe(

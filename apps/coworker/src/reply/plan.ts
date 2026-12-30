@@ -152,16 +152,19 @@ function withoutLanguages(text: string): string {
   return text.replace(CODE_BLOCK, (block) => block.replace(LANGUAGE, "```"));
 }
 
-/** A closed code block, or a closed code span on one line. */
-const CLOSED_CODE = /```[^]*?```|(?<!`)`[^`\n]+`(?!`)/g;
+/** A link, a closed code block, or a closed code span on one line: a backtick in a label opens no code. */
+const LINK_OR_CODE = /<[a-z][a-z0-9+.-]*:[^<>\n]*>|```[^]*?```|(?<!`)`[^`\n]+`(?!`)/gi;
 
 /**
- * Shows each link inside code as written, its `<` escaped so that it is no link, since someone may copy it
+ * Shows each link inside code as written, escaped so that it is no link, since someone may copy it
  * (NIC-2661). Its address is as harmless there as a bare one. Run once, on the model's own text: the
  * filter writes backticks of its own.
  */
 function withCodeLinks(text: string): string {
-  return text.replace(CLOSED_CODE, (code) => code.replace(/<(?=[a-z][a-z0-9+.-]*:)/gi, "&lt;"));
+  return text.replace(LINK_OR_CODE, (match) => {
+    const escaped = match.replace(/<(?=[a-z][a-z0-9+.-]*:)/gi, "&lt;");
+    return match.startsWith("<") || escaped === match ? match : escaped.replaceAll(">", "&gt;");
+  });
 }
 
 /**
