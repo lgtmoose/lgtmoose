@@ -104,7 +104,8 @@ export interface TurnInput {
 export type CapKind = "tool-calls" | "tokens" | "time" | "cost" | "reply-length";
 
 export type TurnStatus =
-  | { readonly kind: "done" }
+  /** `empty` when the last answer had no text, after earlier text such as "I'll look that up". */
+  | { readonly kind: "done"; readonly empty?: true }
   | { readonly kind: "interrupted" }
   | { readonly kind: "capped"; readonly cap: CapKind }
   /** The model declined the request. */
@@ -278,8 +279,7 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
       case "stop_sequence":
         if (text !== "" || texts.length === 0) return outcome({ kind: "done" });
         console.warn("coworker: the model ended a turn with an empty answer");
-        texts.push(EMPTY_NOTICE);
-        return outcome({ kind: "done" });
+        return outcome({ kind: "done", empty: true });
       case "max_tokens":
         return outcome({ kind: "capped", cap: "reply-length" });
       case "refusal":
@@ -584,6 +584,8 @@ export function statusNotice({
   status,
   held,
 }: Pick<TurnOutcome, "status" | "held">): string | undefined {
+  // Not both: asking again would hold the same change twice.
+  if (status.kind === "done" && status.empty) return held ? HELD_NOTICE : EMPTY_NOTICE;
   const notice = stopNotice(status);
   return notice === undefined || !held ? notice : `${notice}\n\n${HELD_NOTICE}`;
 }
@@ -605,7 +607,7 @@ function stopNotice(status: TurnStatus): string | undefined {
     case "interrupted":
       return STOPPED_NOTICE;
     case "refused":
-      return "_I can't help with that request. If you want to try again, put it in other words in a new thread: here I'd read the same words again._";
+      return "_I can't help with that request. If you want to try again, put it in other words in a new thread._";
     case "failed":
       if (status.account) return ACCOUNT_NOTICE;
       return status.busy
