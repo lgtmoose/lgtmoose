@@ -37,18 +37,20 @@ const WRITTEN_SUBTYPES: readonly unknown[] = [
 const QUESTION_MIN_CHARS = 10;
 const CJK = /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}]/gu;
 /**
- * A question mark that ends a sentence, or that an emoji follows, such as `:pray:`. Chinese and Japanese put no space after theirs, so the
+ * A question mark that ends a sentence. Chinese and Japanese put no space after theirs, so the
  * full-width one counts whatever follows it (NIC-2519).
  */
-const QUESTION_MARK = /？|[?؟](?=[\s?!)"'*_~]|:[\w+'-]+:|$)/;
+const QUESTION_MARK = /？|[?؟](?=[\s?!)"'*_~]|$)/;
+/** A mention of a person or a group. */
+const MENTION = /<@|<!subteam/;
 
 /**
  * The unanswered questions in a channel's messages, oldest first (NIC-1982). Plain
  * rules and no model: a person's message that holds a question, has waited two hours to a day,
- * and that no one has replied to, reacted to or spoken after for half an hour. Nor has its asker
- * asked again in that time: they may have been answered there (NIC-2679). A question that
- * mentions someone waits for them, so it isn't picked. A bot's message never is, so two bots can't
- * set each other off.
+ * and that no one has replied to, reacted to or spoken after for half an hour. Questions that one
+ * person asks within half an hour count as one (NIC-2679): the first is picked, and none when one of
+ * them may have been answered. A question that mentions someone waits for them, so it isn't picked.
+ * A bot's message never is, so two bots can't set each other off.
  */
 export function unansweredQuestions(
   messages: readonly ChannelMessage[],
@@ -59,39 +61,45 @@ export function unansweredQuestions(
     if (typeof ts !== "string" || typeof user !== "string") return [];
     if (message.bot_id !== undefined || user === "USLACKBOT") return [];
     if (!WRITTEN_SUBTYPES.includes(message.subtype)) return [];
-    const text = typeof message.text === "string" ? message.text : "";
-    return [{ message, ts, user, text, at: Number(ts) * 1000 }];
+    return [{ message, ts, user, at: Number(ts) * 1000 }];
   });
-  return people
-    .filter(({ message, user, text, at }) => {
-      const age = now.getTime() - at;
+  type Said = (typeof people)[number];
+  const soonAfter = (first: Said, later: Said) =>
+    later.at > first.at && later.at - first.at <= ANSWER_WINDOW_MS;
+  const toChannel = ({ message }: Said) =>
+    message.subtype === undefined && !MENTION.test(String(message.text));
+  const maybeAnswered = (question: Said) =>
+    Boolean(question.message.reply_count) ||
+    (Array.isArray(question.message.reactions) && question.message.reactions.length > 0) ||
+    MENTION.test(String(question.message.text)) ||
+    people.some((other) => other.user !== question.user && soonAfter(question, other));
+  const asked = people.filter(
+    ({ message }) => typeof message.text === "string" && asks(message.text),
+  );
+  return asked
+    .filter((question) => {
+      const age = now.getTime() - question.at;
+      const own = asked.filter(({ user }) => user === question.user);
       return (
         age >= QUESTION_MIN_AGE_MS &&
-        age <= QUESTION_MAX_AGE_MS &&
-        message.subtype === undefined &&
-        !message.reply_count &&
-        !(Array.isArray(message.reactions) && message.reactions.length > 0) &&
-        !/<@|<!subteam/.test(text) &&
-        asks(text) &&
-        !people.some(
-          (other) =>
-            (other.user !== user || asks(other.text)) &&
-            other.at > at &&
-            other.at - at <= ANSWER_WINDOW_MS,
-        )
+        // While an earlier question of theirs can still be among the messages read.
+        age <= QUESTION_MAX_AGE_MS - ANSWER_WINDOW_MS &&
+        toChannel(question) &&
+        !maybeAnswered(question) &&
+        !own.some((other) => soonAfter(question, other) && maybeAnswered(other)) &&
+        !own.some((other) => soonAfter(other, question) && toChannel(other))
       );
     })
     .sort((a, b) => a.at - b.at)
     .map(({ ts, user }) => ({ messageId: ts, userId: user }));
 }
 
-/** Whether a message asks something, outside code, quotes, links and struck-out text (NIC-2680). */
+/** Whether a message asks something, outside code, quotes and links. */
 function asks(text: string): boolean {
   const said = text
     .replace(/```[\s\S]*?```|`[^`]*`/g, " ")
     .replace(/^&gt;.*$/gm, " ")
     .replace(/<[^>]*>/g, " ")
-    .replace(/(?<![\w~])~(?=[^\s~])[^~\n]*~(?![\w~])/g, " ")
     .trim();
   const length = said.length + (said.match(CJK)?.length ?? 0);
   return length >= QUESTION_MIN_CHARS && QUESTION_MARK.test(said);

@@ -29,7 +29,7 @@ describe("unansweredQuestions (NIC-1982)", () => {
 
   it.each<[string, Partial<ChannelMessage>]>([
     ["is too recent", { ts: ago(119) }],
-    ["is over a day old", { ts: ago(24 * 60 + 1) }],
+    ["is about a day old", { ts: ago(23.5 * 60 + 1) }],
     ["has a reply", { reply_count: 1 }],
     ["has a reaction", { reactions: [{ name: "eyes" }] }],
     ["comes from a bot", { bot_id: "B1" }],
@@ -41,7 +41,6 @@ describe("unansweredQuestions (NIC-1982)", () => {
     ["has its question mark in a link", { text: "Docs are at <https://example.com/?a=1>" }],
     ["has its question mark in code", { text: "This works now: `a ? b : c`" }],
     ["quotes a question", { text: "&gt; how does it work?\nI wrote that up" }],
-    ["has its question struck out", { text: "~Does anyone know the password?~ found it, thanks" }],
     ["is only a word or two", { text: "lunch?" }],
     ["is only a word or two in Chinese", { text: "午饭？" }],
   ])("skips a message that %s", (_why, extra) => {
@@ -57,25 +56,18 @@ describe("unansweredQuestions (NIC-1982)", () => {
     expect(unansweredQuestions([ask({ text })], now)).toHaveLength(1);
   });
 
-  it.each([
-    "Can anyone help me with the deploy?:pray:",
-    "Is ~the old key~ the new key in use now?",
-    "It takes ~5 minutes, is that normal? Mine took ~20 minutes",
-  ])("picks a question that ends in an emoji or has a tilde (NIC-2680): %s", (text) => {
-    expect(unansweredQuestions([ask({ text })], now)).toHaveLength(1);
-  });
-
-  it("picks only the last of the questions one person asks close together (NIC-2679)", () => {
+  it("picks the first of the questions one person asks close together (NIC-2679)", () => {
     const first = ask({ text: "Is staging down for anyone else?" });
-    const second = ask({ ts: ago(160), text: "Or is it just my VPN?" });
-    const third = ask({ ts: ago(140), text: "Should I restart it?" });
-    expect(unansweredQuestions([first, second, third], now)).toEqual([ago(140)]);
-    const answered = { ...third, reply_count: 1 };
-    expect(unansweredQuestions([first, second, answered], now)).toEqual([]);
-    const toCoworker = ask({ ts: ago(170), text: "<@UBOT> is staging down?" });
-    expect(unansweredQuestions([first, toCoworker], now)).toEqual([]);
-    const later = ask({ ts: ago(149), text: "Is staging back up now?" });
-    expect(unansweredQuestions([first, later], now)).toEqual([ago(180), ago(149)]);
+    const second = (extra: Partial<ChannelMessage> = {}) =>
+      ask({ ts: ago(160), text: "Can anyone help?", ...extra });
+    expect(unansweredQuestions([first, second()], now)).toEqual([ago(180)]);
+    expect(unansweredQuestions([first, second({ subtype: "file_share" })], now)).toHaveLength(1);
+    expect(unansweredQuestions([first, second({ reply_count: 1 })], now)).toEqual([]);
+    expect(unansweredQuestions([first, second({ text: "<@UBOT> is it down?" })], now)).toEqual([]);
+    expect(unansweredQuestions([{ ...first, reply_count: 1 }, second()], now)).toEqual([]);
+    // One that can't be picked itself, such as to a person, doesn't stand for a later one.
+    const toBen = { ...first, text: "<@U2> is staging down?" };
+    expect(unansweredQuestions([toBen, second()], now)).toEqual([ago(160)]);
   });
 
   it("skips a question someone else spoke after within half an hour, as that may answer it", () => {
