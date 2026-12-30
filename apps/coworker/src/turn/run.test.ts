@@ -2298,17 +2298,14 @@ describe("runChatTurn", () => {
         deps({
           poster: p,
           model: port,
-          // A sign-in's refresh, which the turn waits for only after it showed the stop.
-          unconnected: async () => {
-            await new Promise((done) => setTimeout(done, 50));
-            shown = log.at(-1);
-            return [];
-          },
           gateway: {
             ...gateway(workspaceLabel),
-            listTools: () => {
+            // It may be refreshing a sign-in, so the turn ends only after it.
+            listTools: async () => {
               controller.abort();
-              return new Promise(() => undefined);
+              await new Promise((done) => setTimeout(done, 50));
+              shown = log.at(-1);
+              return [];
             },
           },
         }),

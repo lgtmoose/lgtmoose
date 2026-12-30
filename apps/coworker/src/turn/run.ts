@@ -550,7 +550,7 @@ export async function runChatTurn(
   const spent = { usd: 0 };
   // Deleted last, so a slow deletion can't hold the answer (NIC-2383).
   const replaced: string[] = [];
-  const refreshes: Promise<unknown>[] = [];
+  const unread: Promise<unknown>[] = [];
   try {
     return await answer(job, deps, interrupt, {
       principal,
@@ -560,7 +560,7 @@ export async function runChatTurn(
       startedAt,
       spent,
       replaced,
-      refreshes,
+      unread,
       firstWorking,
       patiently,
       waited: () => waitedMs,
@@ -575,7 +575,7 @@ export async function runChatTurn(
         );
       });
     }
-    await Promise.allSettled(refreshes);
+    await Promise.allSettled(unread);
   }
 }
 
@@ -644,8 +644,11 @@ interface Started {
   readonly spent: { usd: number };
   /** The messages the turn posted its outcome in place of, for `runChatTurn` to delete. */
   readonly replaced: string[];
-  /** What a stopped turn left refreshing the asker's sign-ins: ended early, the new one is lost. */
-  readonly refreshes: Promise<unknown>[];
+  /**
+   * The tool list a stopped turn didn't wait for. `runChatTurn` does at its end: the list may be
+   * refreshing the asker's sign-in, and a worker that ends before it is stored loses it.
+   */
+  readonly unread: Promise<unknown>[];
   /** Posts the working message, and resolves with its id. */
   readonly firstWorking: (message: WorkingMessage) => Promise<string>;
 }
@@ -684,7 +687,7 @@ async function answer(
     startedAt,
     spent,
     replaced,
-    refreshes,
+    unread,
     firstWorking,
     patiently,
     waited,
@@ -822,8 +825,7 @@ async function answer(
     );
     await unlessAborted(read, interrupt);
     ({ tools, system } = interrupt.aborted ? { tools: [], system: deps.system } : await reading);
-    // Joins any refresh that the listing started (`freshGrants`).
-    if (interrupt.aborted && deps.unconnected) refreshes.push(deps.unconnected(principal));
+    if (interrupt.aborted) unread.push(reading);
   } catch (error) {
     return fail("start", error);
   }
