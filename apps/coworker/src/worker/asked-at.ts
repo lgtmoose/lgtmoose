@@ -31,11 +31,13 @@ export interface Asker {
 /** Longer than Slack lets a display name be. */
 const MAX_NAME = 80;
 
-/** At most this many people are named besides the asker, those mentioned last first. */
+/** At most this many people are named besides the asker, and as many channels, the last first. */
 export const MAX_NAMED = 5;
 
 /** Slack's own mentions, which start each person's line too. A typed one keeps its `&lt;`. */
 const MENTION = /<@([UW][A-Z0-9]+)(?:\|[^<>]*)?>/g;
+/** A channel's mention that holds no name. */
+const CHANNEL = /<#([CG][A-Z0-9]+)\|?>/g;
 
 /**
  * The name in quotes, or nothing. People choose their name, so it can't close the note or add a
@@ -62,24 +64,34 @@ export interface ThreadPeople {
   readonly names: SlackNames;
 }
 
-/** ` <@U2> is "Ben".` for each person the messages mention or quote, but the asker (NIC-2381). */
+/**
+ * ` <@U2> is "Ben".` for each person the messages mention or quote, but the asker (NIC-2381), and
+ * ` <#C2> is "#alerts".` for each public channel they mention (NIC-2677).
+ */
 async function others(
   messages: Awaited<ReturnType<ThreadReader["read"]>>,
   asker: string,
   { botUserId, names }: ThreadPeople,
 ): Promise<string> {
-  const ids = messages.flatMap(({ content }) =>
-    typeof content === "string" ? Array.from(content.matchAll(MENTION), ([, id = ""]) => id) : [],
-  );
-  const latest = [...new Set(ids.toReversed())]
-    .filter((id) => id !== asker && id !== botUserId)
-    .slice(0, MAX_NAMED);
-  const known = await names(latest);
-  const named = latest.map((id) => {
+  const latest = (mention: RegExp): string[] => {
+    const ids = messages.flatMap(({ content }) =>
+      typeof content === "string" ? Array.from(content.matchAll(mention), ([, id = ""]) => id) : [],
+    );
+    return [...new Set(ids.toReversed())]
+      .filter((id) => id !== asker && id !== botUserId)
+      .slice(0, MAX_NAMED);
+  };
+  const people = latest(MENTION);
+  const channels = latest(CHANNEL);
+  const known = await names([...people, ...channels]);
+  const named = (id: string, mention: string): string => {
     const name = quoted(known.get(id));
-    return name === "" ? "" : ` <@${id}> is ${name}.`;
-  });
-  return named.join("");
+    return name === "" ? "" : ` ${mention} is ${name}.`;
+  };
+  return [
+    ...people.map((id) => named(id, `<@${id}>`)),
+    ...channels.map((id) => named(id, `<#${id}>`)),
+  ].join("");
 }
 
 /** `askedAt`, and the asker's time zone: UTC when it isn't known or valid, or the lookup fails. */
@@ -95,8 +107,8 @@ export function askedOn(askerOf: (job: TurnJob) => Promise<Asker>) {
  * issues" (NIC-2285) and "today" (NIC-2229) mean. `askerOf` gives the asker's name, left out when
  * there is none, and the zone for `askedAt`: UTC when it gives none or one that isn't known, or
  * the lookup fails. The same instant follows in UTC, for a tool that takes one. Then it names the
- * others in the thread, whom Slack gives by id alone, with `people` (NIC-2381): tools look people up
- * by name.
+ * others in the thread, and the public channels it mentions, which Slack gives by id alone, with
+ * `people` (NIC-2381): tools look them up by name.
  */
 export function withAsked(
   reader: ThreadReader,

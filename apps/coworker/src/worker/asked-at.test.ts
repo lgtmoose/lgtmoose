@@ -125,6 +125,18 @@ describe("withAsked (NIC-2229)", () => {
       expect(await note(["<@U1>: <@U2>?"], async () => new Map())).toBe("]");
     });
 
+    it("names a public channel that is mentioned without its name (NIC-2677)", async () => {
+      const contents = ["<@U1>: errors in <#C2|> or <#C3>, not <#C4|ops> or &lt;#C5>, <@U2>?"];
+      const asked: string[] = [];
+      const read: SlackNames = async (ids) => {
+        asked.push(...ids);
+        // As for a private channel, C3 has no name.
+        return new Map([...names, ["C2", "#alerts"]]);
+      };
+      expect(await note(contents, read)).toBe(' <@U2> is "Ben". <#C2> is "#alerts".]');
+      expect(asked).toEqual(["U2", "C3", "C2"]);
+    });
+
     it(`names at most ${String(MAX_NAMED)}`, async () => {
       const ids = Array.from({ length: MAX_NAMED + 5 }, (_, index) => `<@U10${String(index)}>`);
       const asked: string[] = [];
