@@ -236,13 +236,16 @@ describe("createModel stopped while the provider is busy (NIC-2249)", () => {
     new Response("{}", { status, headers });
 
   it("doesn't wait to retry a spending limit (NIC-2644)", async () => {
-    const limit = new Response(JSON.stringify(SPEND_LIMIT), {
-      status: 429,
-      headers: { "retry-after": "3600", "content-type": "application/json" },
-    });
-    const { error, sent } = await stopAfter(2, [limit]);
+    const limit = () =>
+      new Response(JSON.stringify(SPEND_LIMIT), {
+        status: 429,
+        headers: { "retry-after": "3600", "content-type": "application/json" },
+      });
+    const { error, sent } = await stopAfter(2, [limit()]);
     expect(error).toMatchObject({ name: "ModelAccountError", status: 429 });
     expect(sent).toBe(1);
+    const lost = await stopAfter(3, [new TypeError("fetch failed"), limit()]);
+    expect(lost.error).toMatchObject({ name: "ModelAccountError", status: undefined });
   });
 
   it("retries a 429 whose body is cut off or never ends", async () => {

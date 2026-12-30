@@ -542,15 +542,15 @@ export class ModelBusyError extends Error {
 
 /**
  * What a `ModelPort` throws when the provider refuses the team's account, key or model, so asking
- * again won't help until an admin fixes it (NIC-2644). Nothing was run.
+ * again won't help until an admin fixes it (NIC-2644).
  */
 export class ModelAccountError extends Error {
   override readonly name = "ModelAccountError";
 
   constructor(
     message: string,
-    /** The HTTP status the provider answered with. */
-    readonly status: number,
+    /** The HTTP status, or undefined when an earlier attempt got no answer: it may have cost. */
+    readonly status?: number,
     options?: ErrorOptions,
   ) {
     super(message, options);

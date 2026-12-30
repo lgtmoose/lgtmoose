@@ -144,7 +144,8 @@ export function createModel(
         }
         const refusal = accountRefusal(error);
         if (refusal !== undefined) {
-          throw new ModelAccountError(refusal.reason, refusal.status, { cause: error });
+          const status = unanswered ? undefined : refusal.status;
+          throw new ModelAccountError(refusal.reason, status, { cause: error });
         }
         if (isBusy(error)) {
           const { status } = error as { status?: number };
