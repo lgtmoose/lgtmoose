@@ -36,11 +36,17 @@ const WRITTEN_SUBTYPES: readonly unknown[] = [
  */
 const QUESTION_MIN_CHARS = 10;
 const CJK = /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}]/gu;
+/** Slack's API gives an emoji as its name between colons. */
+const EMOJI = /:[^\s:]+:/g;
+/** Text struck out as Slack does it: not two paths such as `~/a`, or two amounts such as `~5`. */
+const STRUCK = /(?<![\p{L}\p{N}~])~(?=[^\s~])[^~\n]*(?<=[^\s~])~(?![\p{L}\p{N}~/$])/gu;
+/** Stands for code, a link or a mention, so the text around it still reads as it did. */
+const LEFT_OUT = "\uFFFC";
 /**
- * A question mark that ends a sentence. Chinese and Japanese put no space after theirs, so the
+ * A question mark that ends a sentence, or that an emoji follows. Chinese and Japanese put no space after theirs, so the
  * full-width one counts whatever follows it (NIC-2519).
  */
-const QUESTION_MARK = /？|[?؟](?=[\s?!)"'*_~]|$)/;
+const QUESTION_MARK = /？|[?؟](?=[\s?!)"'*_~\uFFFC]|:[^\s:]+:|$)/;
 
 /**
  * The unanswered questions in a channel's messages, oldest first (NIC-1982). Plain
@@ -80,14 +86,15 @@ export function unansweredQuestions(
     .map(({ ts, user }) => ({ messageId: ts, userId: user }));
 }
 
-/** Whether a message asks the channel something, outside code, quotes and links. */
+/** Whether a message asks the channel something, outside code, quotes, links and struck-out text. */
 function asks(text: string): boolean {
   if (/<@|<!subteam/.test(text)) return false;
   const said = text
-    .replace(/```[\s\S]*?```|`[^`]*`/g, " ")
+    .replace(/```[\s\S]*?```|`[^`]*`/g, LEFT_OUT)
     .replace(/^&gt;.*$/gm, " ")
-    .replace(/<[^>]*>/g, " ")
-    .trim();
-  const length = said.length + (said.match(CJK)?.length ?? 0);
-  return length >= QUESTION_MIN_CHARS && QUESTION_MARK.test(said);
+    .replace(/<[^>]*>/g, LEFT_OUT)
+    .replace(STRUCK, " ");
+  const words = said.replaceAll(LEFT_OUT, " ").replace(EMOJI, " ").trim();
+  const length = words.length + (words.match(CJK)?.length ?? 0);
+  return length >= QUESTION_MIN_CHARS && QUESTION_MARK.test(said.trim());
 }

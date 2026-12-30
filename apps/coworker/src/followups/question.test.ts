@@ -42,6 +42,8 @@ describe("unansweredQuestions (NIC-1982)", () => {
     ["has its question mark in code", { text: "This works now: `a ? b : c`" }],
     ["quotes a question", { text: "&gt; how does it work?\nI wrote that up" }],
     ["is only a word or two", { text: "lunch?" }],
+    ["is only a word and an emoji", { text: "lunch?:pray:" }],
+    ["is only a word and a link", { text: "lunch? <https://example.com/menu>" }],
     ["is only a word or two in Chinese", { text: "午饭？" }],
   ])("skips a message that %s", (_why, extra) => {
     expect(unansweredQuestions([ask(extra)], now)).toEqual([]);
@@ -53,6 +55,29 @@ describe("unansweredQuestions (NIC-1982)", () => {
     "部署为什么失败了？",
     "배포가 왜 실패했나요?",
   ])("picks a Chinese, Japanese or Korean question (NIC-2519): %s", (text) => {
+    expect(unansweredQuestions([ask({ text })], now)).toHaveLength(1);
+  });
+
+  it.each([
+    "~Does anyone know the wifi password?~ found it, thanks",
+    "~`npm test` fails for anyone else?~ fixed it",
+    "~<!here> is staging down?~ it's back",
+    "_~Does anyone know the password?~_",
+    "*~Does anyone know the password?~*",
+  ])("skips a question that is struck out (NIC-2680): %s", (text) => {
+    expect(unansweredQuestions([ask({ text })], now)).toEqual([]);
+  });
+
+  it.each([
+    "Can anyone help me with the deploy?:pray:",
+    "Anyone know why deploys fail?:お願いします:",
+    "Does anyone know how to run this?`make deploy`",
+    "~The old key is gone.~ Where is the new key?",
+    "Should this go in ~/.aws/config? I only have ~/.aws/credentials",
+    "Does it go in ~/a? (~/b has none)",
+    "Is the bill really ~$500 a month? I expected ~$50",
+    "It takes ~5 minutes, is that normal? Mine took ~20 minutes",
+  ])("picks a question with an emoji or a tilde (NIC-2680): %s", (text) => {
     expect(unansweredQuestions([ask({ text })], now)).toHaveLength(1);
   });
 
