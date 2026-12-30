@@ -1,4 +1,7 @@
 import { randomBytes } from "node:crypto";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -36,5 +39,20 @@ describe.skipIf(adminUrl === undefined)("the migrations on Postgres", () => {
     await expect(runMigrations({ connectionString: url.href })).rejects.toThrow(
       /^A database migration failed \(42P0\d: .* already exists\)\. Failed query: CREATE /,
     );
+  });
+
+  it("leaves out a value that a failed migration's reason quotes", async () => {
+    const folder = await mkdtemp(join(tmpdir(), "migrations-"));
+    try {
+      await mkdir(join(folder, "meta"));
+      const entries = [{ idx: 0, when: 4102444800000, tag: "0000_cast", breakpoints: true }];
+      await writeFile(join(folder, "meta", "_journal.json"), JSON.stringify({ entries }));
+      await writeFile(join(folder, "0000_cast.sql"), "select concat('ana', '@example.test')::int");
+      const failure = runMigrations({ connectionString: url.href }, folder);
+      await expect(failure).rejects.toThrow(/^A database migration failed \(22P02\)\. /);
+      await expect(failure).rejects.not.toThrow(/ana@example/);
+    } finally {
+      await rm(folder, { recursive: true });
+    }
   });
 });

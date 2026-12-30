@@ -14,7 +14,7 @@ export const MIGRATIONS_FOLDER = fileURLToPath(new URL("../../migrations", impor
  * Applies every pending migration, forward only. Safe to run repeatedly: applied migrations are
  * skipped. drizzle keeps its own record in the `drizzle` schema, so this database must be the
  * coworker's own, not the reviewer's. A failure's message starts with Postgres's own reason
- * (NIC-2645), without its `detail`, which can quote a row.
+ * (NIC-2645): only its code when that is about a value (class 22), as its message quotes the value.
  */
 export async function runMigrations(
   connection: pg.ClientConfig,
@@ -28,10 +28,8 @@ export async function runMigrations(
     // drizzle's message is only the SQL; Postgres's error is its cause.
     if (!(error instanceof Error && error.cause instanceof pg.DatabaseError)) throw error;
     const { code, message } = error.cause;
-    throw new Error(
-      `A database migration failed (${code ?? "no code"}: ${message}). ${error.message}`,
-      { cause: error },
-    );
+    const reason = code?.startsWith("22") ? code : `${code ?? "no code"}: ${message}`;
+    throw new Error(`A database migration failed (${reason}). ${error.message}`, { cause: error });
   } finally {
     await client.end();
   }
