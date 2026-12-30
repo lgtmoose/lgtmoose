@@ -622,6 +622,7 @@ function unlessAborted(wait: Promise<void>, signal: AbortSignal): Promise<void> 
     };
     signal.addEventListener("abort", end);
     void wait.then(end);
+    if (signal.aborted) end();
   });
 }
 
@@ -794,7 +795,14 @@ async function answer(
     );
     // The tools are listed before the note, so a source that refused the asker's sign-in while
     // listing (a 401) is named in it too (NIC-1881).
-    tools = await deps.gateway.listTools(token);
+    // A stop doesn't wait for a slow source (NIC-2658): `runTurn` then ends before it asks the model.
+    const listing = deps.gateway.listTools(token);
+    const listed = listing.then(
+      () => undefined,
+      () => undefined,
+    );
+    await unlessAborted(listed, interrupt);
+    tools = interrupt.aborted ? [] : await listing;
     const unconnected = (await deps.unconnected?.(principal)) ?? [];
     const unanswered = (deps.unanswered?.(token) ?? []).filter(
       (name) => !unconnected.includes(name),
