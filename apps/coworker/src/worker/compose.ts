@@ -203,13 +203,16 @@ export interface ComposeOverrides {
  * this keeps them all to a small part of the `users.info` calls the access checks use too.
  */
 const NAMES_PER_MINUTE = 5;
+/** The same for channels: Slack allows about half as many `conversations.info` calls. */
+const CHANNEL_NAMES_PER_MINUTE = 2;
 
-/** Reads the names of the people in a thread (NIC-2381). */
+/** Reads the names of the people in a thread (NIC-2381) and of its channels (NIC-2677). */
 export function workerNames(settings: WorkerSettings, slackCall?: SlackCall): SlackNames {
   const call =
     slackCall ?? createSlackCall({ token: settings.slack.botToken, timeoutMs: NAME_TIMEOUT_MS });
   return createSlackNames(call, Date.now, {
     peoplePerMinute: NAMES_PER_MINUTE,
+    channelsPerMinute: CHANNEL_NAMES_PER_MINUTE,
     firstMatters: true,
   });
 }
