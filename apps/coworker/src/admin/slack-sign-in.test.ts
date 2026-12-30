@@ -72,6 +72,15 @@ describe("exchangeCode", () => {
     }
   });
 
+  it("names Slack's error code, and no other text (NIC-2643)", async () => {
+    const refused = (error: string) =>
+      exchangeCode(CLIENT, "c", REDIRECT, "n", NOW, slack({ ok: false, error }));
+    await expect(refused("bad_client_secret")).rejects.toThrow(
+      "Slack refused the sign-in (bad_client_secret)",
+    );
+    await expect(refused("The secret s3cret")).rejects.toThrow(/^Slack refused the sign-in$/);
+  });
+
   it("says Slack answered without JSON, apart from not reaching it", async () => {
     const doFetch = vi.fn(async () => new Response("<html>bad gateway</html>", { status: 502 }));
     await expect(exchangeCode(CLIENT, "c", REDIRECT, "n", NOW, doFetch)).rejects.toThrow(

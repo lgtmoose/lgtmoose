@@ -11,6 +11,7 @@ export {
   registerSource,
   REVOKE_TIMEOUT_MS,
   revokeGrant,
+  RefreshUnansweredError,
   SourceAuthError,
   withPublishedResource,
   SourceClientError,

@@ -38,6 +38,9 @@ export function authorizeUrl(
 
 const TokenResponseSchema = z.object({ ok: z.literal(true), id_token: z.string().min(1) });
 
+/** A refusal's code, such as `bad_client_secret`: never any other text (NIC-2643). */
+const RefusalSchema = z.object({ error: z.string().regex(/^[a-z_]{1,64}$/) });
+
 const ClaimsSchema = z.object({
   iss: z.string(),
   aud: z.union([z.string(), z.array(z.string())]),
@@ -86,7 +89,12 @@ export async function exchangeCode(
     throw new SignInError(`Slack's token endpoint answered ${response.status} without JSON`);
   }
   const token = TokenResponseSchema.safeParse(body);
-  if (!token.success) throw new SignInError("Slack refused the sign-in code");
+  if (!token.success) {
+    const refusal = RefusalSchema.safeParse(body);
+    throw new SignInError(
+      `Slack refused the sign-in${refusal.success ? ` (${refusal.data.error})` : ""}`,
+    );
+  }
   const claims = ClaimsSchema.safeParse(tokenClaims(token.data.id_token));
   if (!claims.success) throw new SignInError("Slack's ID token is missing a claim");
   const audience = Array.isArray(claims.data.aud) ? claims.data.aud : [claims.data.aud];

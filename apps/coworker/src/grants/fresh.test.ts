@@ -12,7 +12,12 @@ import {
   unconnectedSources,
   type FreshGrantDeps,
 } from "./fresh.js";
-import { SourceAuthError, SourceClientError, type SourceClient } from "./oauth.js";
+import {
+  RefreshUnansweredError,
+  SourceAuthError,
+  SourceClientError,
+  type SourceClient,
+} from "./oauth.js";
 import type { Grant } from "./seal.js";
 
 const now = new Date("2026-12-16T12:00:00.000Z");
@@ -573,6 +578,22 @@ describe("unconnectedSources (NIC-1871)", () => {
       throw new SourceAuthError("refused");
     });
     expect(await unconnectedSources(grants, ana, ["crm"])).toEqual(["crm"]);
+  });
+
+  it("logs why a sign-in server couldn't refresh a grant (NIC-2643)", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const lookup = { get: () => Promise.reject(new RefreshUnansweredError(503, undefined)) };
+      await unconnectedSources(lookup, ana, ["crm"]);
+      expect(warn).toHaveBeenCalledWith("coworker: couldn't read a grant to check it", {
+        source: "crm",
+        error: "RefreshUnansweredError",
+        status: 503,
+        code: undefined,
+      });
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("leaves out a source whose grant can't be read now, and checks the rest", async () => {

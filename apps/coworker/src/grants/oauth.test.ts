@@ -258,6 +258,33 @@ describe("registering the coworker at a source", () => {
     );
   });
 
+  it("tells a source it can't reach or that refuses it from one with no OAuth (NIC-2643)", async () => {
+    const register = (doFetch: typeof fetch) => registerSource(serverUrl, redirectUri, doFetch);
+    const answers = (status: number) => async () => new Response("Go away, s3cret", { status });
+    const unreached = async () => {
+      throw new TypeError("fetch failed", { cause: { code: "ENOTFOUND" } });
+    };
+    const unread = "Couldn't read the source's sign-in settings";
+    await expect(register(unreached)).rejects.toThrow(`${unread} (ENOTFOUND).`);
+    await expect(register(answers(403))).rejects.toThrow(`${unread} (HTTP 403).`);
+    await expect(register(answers(503))).rejects.toThrow(`${unread} (HTTP 503).`);
+    await expect(register(answers(404))).rejects.toThrow("doesn't support OAuth sign-in");
+  });
+
+  it("names the code of a refused registration, never its description (NIC-2643)", async () => {
+    const servers = fakeServers();
+    const refusing: typeof fetch = async (input, init) =>
+      new URL(input instanceof Request ? input.url : input).pathname === "/register"
+        ? new Response(
+            JSON.stringify({ error: "invalid_redirect_uri", error_description: "s3cret" }),
+            { status: 400 },
+          )
+        : servers.doFetch(input, init);
+    await expect(registerSource(serverUrl, redirectUri, refusing)).rejects.toThrow(
+      /^The source didn't register the coworker as a client \(HTTP 400, invalid_redirect_uri\)\.$/,
+    );
+  });
+
   it("refuses endpoints that aren't https, or no registration endpoint", async () => {
     for (const metadata of [
       { ...authMetadata, token_endpoint: "http://auth.example.test/token" },
@@ -548,6 +575,10 @@ describe("refreshing a grant", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     for (const refusal of refusals) expect(await unconnected(refusal)).toEqual(["crm"]);
     for (const outage of outages) expect(await unconnected(outage)).toEqual([]);
+    // The log says why (NIC-2643).
+    const logged = warn.mock.calls.map(([, detail]) => detail as object);
+    expect(logged).toContainEqual(expect.objectContaining({ code: "ETIMEDOUT" }));
+    expect(logged).toContainEqual(expect.objectContaining({ status: 503 }));
     warn.mockRestore();
   });
 });
