@@ -383,8 +383,10 @@ export function composeWorker(
     const routine = await routineStore.get(job.platform, job.workspaceId, id);
     return { name: user?.name, timeZone: routine?.timeZone };
   };
-  // A question in the asker's DM then says what became of the changes held earlier there, or
-  // shortly before in the thread whose answer went by DM (NIC-2588, NIC-2633).
+  /** The turn whose answer by DM started the thread a job is in, kept as the thread is read. */
+  const answered = new WeakMap<TurnJob, string>();
+  // A question in the asker's DM then says what became of the changes held earlier there (NIC-2588),
+  // or by the question that the thread's first message answers (NIC-2633).
   // Not the turn's own, held by an earlier try: the gateway tells it of those.
   const heldChanges = (job: TurnJob) =>
     changeStandings(
@@ -393,6 +395,7 @@ export function composeWorker(
       { channelId: job.channelId, threadId: job.threadId },
       new Date((overrides.now ?? Date.now)()),
       turnIdFor(job.platform, job.workspaceId, job.channelId, job.messageId),
+      answered.get(job),
     );
   const threadReader = (retry: boolean) =>
     withHeldChanges(
@@ -407,6 +410,7 @@ export function composeWorker(
             retry,
             threadStart: routineThreadStart(routineStore),
             askedOn: askedOn(askerOf),
+            underAnswer: (job, turnId) => answered.set(job, turnId),
           }),
         ),
         askerOf,

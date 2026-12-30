@@ -58,6 +58,20 @@ export function failedBlockId(job: TurnJob, restLost = false): string {
   return `${restLost ? "coworker_rest_lost" : "coworker_failed"}:${job.messageId}`;
 }
 
+/**
+ * The block id of an answer sent by DM (NIC-2633): the turn it answers, so a question asked under it
+ * is told what became of the changes that turn held.
+ */
+export function answerBlockId(turnId: string): string {
+  return `coworker_answer:${turnId}`;
+}
+
+/** The turn that a message of the coworker's own answers by DM, if it does. */
+export function answeredTurn(blocks: unknown): string | undefined {
+  const id = Array.isArray(blocks) ? (blocks[0] as { block_id?: unknown } | null)?.block_id : "";
+  return typeof id === "string" ? /^coworker_answer:([\da-f-]{36})$/.exec(id)?.[1] : undefined;
+}
+
 function saysFailed({ blocks }: OwnMessage, job: TurnJob, restLost = false): boolean {
   const id = failedBlockId(job, restLost);
   return (

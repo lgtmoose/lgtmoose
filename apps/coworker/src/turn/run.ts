@@ -36,6 +36,7 @@ import { channelRefused, failureDetail } from "./failure.js";
 import {
   dmNotice,
   failedReply,
+  markAnswer,
   noticeReply,
   planReply,
   restLostReply,
@@ -875,7 +876,10 @@ async function answer(
     // A turn that wrote nothing has only the notice or the empty reply, both fixed text that holds
     // nothing the turn read, so the thread gets it, not a DM called an answer (NIC-2230).
     const labels = outcome.text === "" ? [] : outcome.labels;
-    plan = planReply({ ...context, text, labels, audience });
+    plan = markAnswer(
+      planReply({ ...context, text, labels, audience }),
+      turnIdFor(job.platform, job.workspaceId, job.channelId, job.messageId),
+    );
     await deliver(plan, deps.poster, replaceWorking, where, account, {
       thread: (first) => {
         begun = first;

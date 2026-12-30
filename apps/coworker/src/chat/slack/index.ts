@@ -77,6 +77,7 @@ export {
   createEarlierFinder,
   createFailedLook,
   tellAlone,
+  answerBlockId,
   createLeftoverFinder,
   failedBlockId,
   type FailedLook,

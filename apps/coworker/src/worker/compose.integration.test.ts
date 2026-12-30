@@ -4,7 +4,7 @@ import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { createPendingActionStore, summarizeCall } from "../approvals/index.js";
-import { SlackApiError, type SlackCall } from "../chat/slack/index.js";
+import { answerBlockId, SlackApiError, type SlackCall } from "../chat/slack/index.js";
 import type { TurnJob } from "../contracts/index.js";
 import { turnIdFor } from "../gateway/index.js";
 import { createPersonStore } from "../identity/index.js";
@@ -760,10 +760,27 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
   });
 
   it.each([
-    ["there (NIC-2588)", { channelId: "D1", threadId: job.threadId }],
-    ["in the channel it was asked in (NIC-2633)", { channelId: "C1", threadId: "1.1" }],
-  ])("tells a question in a DM what became of a change held earlier %s", async (_, place) => {
+    ["earlier there (NIC-2588)", { channelId: "D1", threadId: job.threadId }],
+    ["by the question its thread answers (NIC-2633)", { channelId: "C1", threadId: "1.1" }],
+  ])("tells a question in a DM what became of a change held %s", async (_, place) => {
     const asked = Date.parse(job.receivedAt);
+    const answered = turnIdFor("slack", "T1", "C1", "1.1");
+    const question = { ...job, messageId: "100.2" };
+    const slackCall = (async (method: string, args: Record<string, unknown>) =>
+      method === "conversations.replies"
+        ? {
+            ok: true,
+            messages: [
+              {
+                ts: "100.1",
+                user: BOT,
+                text: "Held.",
+                blocks: [{ block_id: answerBlockId(answered) }],
+              },
+              { ts: "100.2", user: ASKER, text: "Was it made?" },
+            ],
+          }
+        : fakeSlack().call(method, args)) as SlackCall;
     const hold = (runId: string) =>
       createPendingActionStore(pool).hold({
         runId,
@@ -779,13 +796,10 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
         createdAt: new Date(asked),
         expiresAt: new Date(asked + 3_600_000),
       });
-    await hold(randomUUID());
-    // Just before the thread's first message, whose id is its time.
-    await pool.query(
-      "update coworker_pending_actions set state = 'denied', created_at = to_timestamp(99)",
-    );
+    await hold(answered);
+    await pool.query("update coworker_pending_actions set state = 'denied'");
     // As a try of this turn that a crash ended would have.
-    await hold(turnIdFor("slack", "T1", "D1", job.messageId));
+    await hold(turnIdFor("slack", "T1", "D1", question.messageId));
     const model = fakeModel("No, it was denied.");
     const stream = model.messages.stream;
     const sent: string[] = [];
@@ -795,11 +809,11 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     }) as typeof stream;
     await createPersonStore(pool).add({ email: "ana@example.com", name: "Ana" });
     const { run } = composeWorker(pool, settings, {
-      slackCall: fakeSlack().call,
+      slackCall,
       modelClient: model,
       now: () => asked + 120_000,
     });
-    for (const attempt of [1, 2]) await run(job, new AbortController().signal, attempt);
+    for (const attempt of [1, 2]) await run(question, new AbortController().signal, attempt);
     expect(sent).toHaveLength(2);
     for (const messages of sent) {
       expect(messages).toContain("denied, so it wasn't made");

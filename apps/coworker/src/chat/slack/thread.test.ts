@@ -4,6 +4,7 @@ import type { TurnJob } from "../../contracts/index.js";
 import { QuestionGoneError } from "../../turn/index.js";
 import { STOP_ACTION_ID } from "./interactions.js";
 import {
+  answerBlockId,
   createSlackThreadReader,
   SlackApiError,
   type SlackCall,
@@ -49,6 +50,30 @@ function reader(
     }),
   };
 }
+
+describe("the turn whose answer by DM started the thread (NIC-2633)", () => {
+  const turnId = "0f8fad5b-d9cb-869f-8165-70867728950e";
+  it.each([
+    ["the coworker's answer", "UBOT", answerBlockId(turnId), [turnId]],
+    ["another message of the coworker's", "UBOT", "coworker_failed:1.1", []],
+    ["someone else's message", "U2", answerBlockId(turnId), []],
+  ])("under %s", async (_, user, blockId, expected) => {
+    const told: string[] = [];
+    const messages = [
+      { ts: "100.000100", user, text: "Held.", blocks: [{ type: "section", block_id: blockId }] },
+      { ts: "100.000500", user: "U1", text: "Was it made?" },
+    ];
+    const call = (async () => ({ ok: true, messages })) as unknown as SlackCall;
+    await createSlackThreadReader(call, {
+      botUserId: "UBOT",
+      maxMessages: 50,
+      maxMessageChars: 40,
+      maxQuestionChars: 60,
+      underAnswer: (_job, id) => told.push(id),
+    }).read(job);
+    expect(told).toEqual(expected);
+  });
+});
 
 describe("createSlackThreadReader", () => {
   it("reads the thread up to the asker's message as alternating turns, naming each speaker", async () => {
