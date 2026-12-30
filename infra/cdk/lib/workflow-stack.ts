@@ -1509,6 +1509,8 @@ export class WorkflowStack extends Stack {
       }),
     );
     this.reviewWorkflow.stateMachine.grantStartExecution(fn);
+    // Whether a review was stopped by hand, to end it (NIC-2608). Read-only.
+    this.reviewWorkflow.stateMachine.grantExecution(fn, "states:DescribeExecution");
     if (multiTenant) {
       fn.addToRolePolicy(
         new PolicyStatement({

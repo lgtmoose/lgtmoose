@@ -186,10 +186,11 @@ export interface SpendStore {
     review?: { costUsd: number; batches: number },
     ownKeyUsd?: number,
   ): Promise<{ repo: string; month: string; reservedUsd: number; wasSettled: boolean } | undefined>;
-  /** Reservations made before `before` that no post settled, oldest first. */
+  /** Reservations made before `before` that no post settled, oldest first; of `runIds`, if given. */
   unsettled(
     before: Date,
     limit: number,
+    runIds?: readonly string[],
   ): Promise<
     {
       runId: string;
@@ -1075,7 +1076,7 @@ export function sweepStores(
   let reading: { month: string; usd: Map<string, number> } | undefined;
   const monthOf = (now: Date) => now.toISOString().slice(0, 7);
   return (tenantId, store) => ({
-    unsettled: (before, limit) => store.unsettled(before, limit),
+    unsettled: (...which) => store.unsettled(...which),
     release: (runId) => store.release(runId),
     settle: (...run) => store.settle(...run),
     async monthTotals(repos, now) {

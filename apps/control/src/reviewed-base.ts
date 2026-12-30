@@ -35,12 +35,15 @@ export async function reviewedBaseAt(
   return { runId: row.runId, baseSha: row.baseSha };
 }
 
+/** The error a run is failed with when its execution was stopped outside LGTMoose (NIC-2608). */
+export const EXECUTION_STOPPED = "Lgtmoose.ExecutionStopped";
+
 /**
  * Whether a run after `reviewed` at the same head has a base change in hand: one still going, or
  * one turned away at `baseSha` to wait or by a cap, whose check says so. Not one a spend cap or
  * a size limit turned away that only answers (`ONLY_ANSWERS`, NIC-2390, NIC-2404): it writes no
  * check run. One from before its request was kept can't be told from a review, and has the change in
- * hand.
+ * hand. So has one stopped by hand at `baseSha` (NIC-2608): only a person asks for it again.
  */
 export async function baseInHand(
   tx: Pick<Db, "select">,
@@ -73,6 +76,11 @@ export async function baseInHand(
         eq(reviewRuns.tenantId, tenantId),
         or(
           inArray(reviewRuns.status, ["queued", "running"]),
+          and(
+            eq(reviewRuns.status, "failed"),
+            eq(reviewRuns.error, EXECUTION_STOPPED),
+            eq(reviewRuns.baseSha, baseSha),
+          ),
           and(
             eq(reviewRuns.status, "turned_away"),
             inArray(reviewRuns.turnedAway, [...LEAVES_CHECK]),

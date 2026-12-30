@@ -94,6 +94,8 @@ export interface RunRecord {
   headSha: string;
   /** The execution the run belongs to. */
   executionArn: string | undefined;
+  /** The run was marked failed. One whose execution is redriven after that stays so until it posts. */
+  failed?: true;
   /** ISO timestamps for run duration and time-to-first-comment telemetry (`NIC-1060`). */
   createdAt?: string | undefined;
   startedAt?: string | undefined;

@@ -559,9 +559,14 @@ export function postgresSpend(db: Database, tenantId: string = DEFAULT_TENANT_ID
     },
     /**
      * Reservations made before `before` that no post settled, oldest first, at most `limit`:
-     * runs a newer push stopped, or that failed after their batches ran.
+     * runs a newer push stopped, or that failed after their batches ran. Only `runIds`, when
+     * given.
      */
-    async unsettled(before: Date, limit: number): Promise<UnsettledRun[]> {
+    async unsettled(
+      before: Date,
+      limit: number,
+      runIds?: readonly string[],
+    ): Promise<UnsettledRun[]> {
       return withTenant(db, tenantId, async (tx) => {
         const rows = await tx
           .select({
@@ -580,6 +585,7 @@ export function postgresSpend(db: Database, tenantId: string = DEFAULT_TENANT_ID
               eq(spendLedger.kind, MODEL),
               eq(spendLedger.settled, false),
               lt(spendLedger.createdAt, before),
+              runIds === undefined ? undefined : inArray(spendLedger.runId, [...runIds]),
             ),
           )
           .orderBy(asc(spendLedger.createdAt))

@@ -43,12 +43,13 @@ import {
   tenantMonthsUsd,
 } from "@lgtmoose/db";
 import type { RuntimeConfig } from "@lgtmoose/config";
-import { assertTenantPrefix, scopeArtifactKey } from "@lgtmoose/pipeline";
+import { assertTenantPrefix, githubPullReader, scopeArtifactKey } from "@lgtmoose/pipeline";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { z } from "zod";
 import { databasePool, parseSecret, readSecret } from "./database.js";
 import { awsDsarPurgePorts, runDueTenantDeletions, type DsarPurgePorts } from "./dsar-deletion.js";
-import { GitHubClient, installationTokenProvider } from "@lgtmoose/poster";
+import { GitHubClient, GitHubPoster, installationTokenProvider } from "@lgtmoose/poster";
+import { drizzleRunStore } from "./aws.js";
 import { firstSharedFor, readBootstrapMaxCost, readReconcileEnv } from "./env.js";
 import { drizzleAnswerLearningStore, outcomeLearner } from "./outcome-learning-aws.js";
 import { learnFromAnswers, type AnswerLearningDeps } from "./finding-answers.js";
@@ -81,6 +82,12 @@ import {
   type SettleStore,
   type TenantBudgetCaps,
 } from "./spend.js";
+import {
+  drizzleStoppedRunStore,
+  endStoppedRuns,
+  stoppedExecutions,
+  type StoppedRunsDeps,
+} from "./stopped-runs.js";
 import { tenantRepositories, type TenantRepositories } from "./tenant-repositories.js";
 
 /**
@@ -118,6 +125,8 @@ type LambdaDeps = ReconcileDeps & {
   runOutputs: { getText(key: string): Promise<string | undefined> };
   /** Findings declined from the CLI or the dashboard, for outcome learning (NIC-1140). */
   answers?: AnswerLearningDeps;
+  /** Ends reviews whose execution was stopped outside LGTMoose (NIC-2608): AWS only. */
+  stopped?: StoppedRunsDeps;
 };
 
 /** The database, and the deps for a run's runtime settings (NIC-1408). */
@@ -136,6 +145,8 @@ interface LambdaParts {
     /** The sweep's `sweepStores`; left out, each alert reads the other tenants' total. */
     sweepStore?: ReturnType<typeof sweepStores>,
   ): LambdaDeps;
+  /** One tenant's stopped reviews, for a run of the reconciler. Undefined without a workflow. */
+  stoppedRuns: (() => (tenantId?: string) => StoppedRunsDeps) | undefined;
 }
 
 let deps: Promise<LambdaParts> | undefined;
@@ -346,6 +357,26 @@ function reconcileDeps(): Promise<LambdaParts> {
         ...(credentials === undefined ? {} : { credentials }),
       };
     };
+    const stoppedRuns = (workflowArn: string) => () => {
+      const stoppedAt = stoppedExecutions(sfn, log);
+      return (tenantId?: string): StoppedRunsDeps => ({
+        store: drizzleStoppedRunStore(db, workflowArn, undefined, tenantId),
+        stoppedAt,
+        runs: drizzleRunStore(db, undefined, tenantId),
+        async github(installationId) {
+          const token = installationTokenProvider({
+            ...app,
+            installationId,
+            timeoutMs: GITHUB_TIMEOUT_MS,
+          });
+          const client = new GitHubClient({ token, timeoutMs: GITHUB_TIMEOUT_MS });
+          return {
+            reader: githubPullReader((path) => client.request("GET", path)),
+            poster: () => new GitHubPoster(client, { appId: app.appId, log }),
+          };
+        },
+      });
+    };
     return {
       db,
       s3,
@@ -354,6 +385,7 @@ function reconcileDeps(): Promise<LambdaParts> {
       github: baseGithub,
       dsarPorts,
       deps: forRuntime,
+      stoppedRuns: stateMachineArn === undefined ? undefined : stoppedRuns(stateMachineArn),
     };
   })().catch((error: unknown) => {
     // Try again on the next invocation rather than keep a failed setup.
@@ -385,7 +417,11 @@ export function withoutInvalid(
   }
   if (any("reconcileLookbackHours")) deps.lookbackMs = LOOKBACK_UNKNOWN;
   // Unknown: a label is never written on a guess.
-  if (any("shadow")) deps.shadow = true;
+  if (any("shadow")) {
+    deps.shadow = true;
+    // Its check run couldn't be ended.
+    delete deps.stopped;
+  }
   if (any("budgets", "providers")) delete deps.spend;
   if (any("learnings")) {
     delete deps.answers;
@@ -426,6 +462,15 @@ export async function runReconcilePass(ready: LambdaDeps): Promise<ReconcileCoun
   } catch (error) {
     counts.errors += 1;
     log("reconcile: answers not learned from", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+  // Reviews stopped by hand (NIC-2608). Logged, never thrown.
+  try {
+    if (ready.stopped !== undefined) await endStoppedRuns(ready.stopped, ready);
+  } catch (error) {
+    counts.errors += 1;
+    log("reconcile: stopped reviews not ended", {
       error: error instanceof Error ? error.message : String(error),
     });
   }
@@ -547,6 +592,7 @@ async function handle(
   const runtimeFile = readRuntimeFile(process.env, RUNTIME_READS.reconcile);
   const controlFile = readControlFile(process.env);
   const budgets = readBudgets(process.env);
+  const stoppedOf = parts.stoppedRuns?.();
   /**
    * What a tenant's control tasks have: in Cloud, tickets only with its own Linear key active, as
    * `resolveRunTicketSettings` has it. Only looked up when there's an override to check.
@@ -589,6 +635,7 @@ async function handle(
         {
           ...parts.deps(runtime, resolved, tenantId, github, sweepStore),
           ...(turnedOff === undefined ? {} : { turnedOff }),
+          ...(stoppedOf === undefined ? {} : { stopped: stoppedOf(tenantId) }),
         },
         invalid,
         sections,
