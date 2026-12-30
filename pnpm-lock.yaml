@@ -236,13 +236,13 @@ importers:
         specifier: ^1.25.0
         version: 1.25.0(zod@4.6.7)
       '@aws-sdk/client-cloudformation':
-        specifier: ^3.1197.0
+        specifier: ^3.1179.0
         version: 3.1197.0
       '@aws-sdk/client-secrets-manager':
-        specifier: ^3.1197.0
+        specifier: ^3.1179.0
         version: 3.1197.0
       '@aws-sdk/client-sqs':
-        specifier: ^3.1197.0
+        specifier: ^3.1179.0
         version: 3.1197.0
       '@cfworker/json-schema':
         specifier: 4.1.9
