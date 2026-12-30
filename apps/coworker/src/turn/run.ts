@@ -299,9 +299,12 @@ export const GAVE_UP_NOTICE =
 export const CRASHED_NOTICE =
   "_Something went wrong while I worked on this question, so I stopped. If there's no complete answer above, ask again._";
 
-/** Follows a stopped question's notice, and `REST_LOST_LATER_NOTICE`, where writes are on (NIC-2621). */
+/**
+ * Follows a stopped question's notice, and `REST_LOST_LATER_NOTICE`, where writes are on (NIC-2621).
+ * Doesn't say that it is a change: guests may read the thread (NIC-2642).
+ */
 export const CHECK_DM_NOTICE =
-  "_Check our DM first: a change you asked for may already be made, or be waiting for your approval._";
+  "_Check our DM first: something may already be done, or be waiting there for your yes or no._";
 
 /**
  * Follows `CRASHED_NOTICE` where writes are on, and `FAILED_NOTICE` after a write: asking again
@@ -309,7 +312,7 @@ export const CHECK_DM_NOTICE =
  * have asked again already: the worker hears of that only at its next heartbeat.
  */
 export const CHECK_DM_OR_ASK_NOTICE =
-  "_Check our DM first: a change you asked for may already be made, or be waiting for your approval. If our DM shows neither, ask again, unless you already have: its approval card may not have reached you._";
+  "_Check our DM first: something may already be done, or be waiting there for your yes or no. If our DM shows neither, ask again, unless you already have: my message there may not have reached you._";
 
 /**
  * The reason `interrupt` aborts with when the worker gave up the turn's lease (`driveTurn`). The

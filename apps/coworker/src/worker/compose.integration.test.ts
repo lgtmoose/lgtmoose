@@ -14,7 +14,7 @@ import { createRoutineStore, CREATOR_REFUSED_REASON } from "../routines/index.js
 import { createSpendBudget, type MessagesClient } from "../model/index.js";
 import { createTurnQueue, runMigrations } from "../queue/index.js";
 import { workingMessage } from "../reply/index.js";
-import { wakeWorker } from "../turn/index.js";
+import { CHECK_DM_NOTICE, CHECK_DM_OR_ASK_NOTICE, wakeWorker } from "../turn/index.js";
 import { composeWorker, NOT_ASKER_TEXT, WAITING_TEXT, type WorkerSettings } from "./index.js";
 import { dropTestDatabase } from "../testing/database.js";
 
@@ -544,6 +544,8 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     );
     await wake();
     expect(JSON.stringify(slack.calls)).toContain("Check our DM first");
+    // Guests may read the thread (NIC-2642).
+    expect(`${CHECK_DM_NOTICE} ${CHECK_DM_OR_ASK_NOTICE}`).not.toMatch(/change|approv/);
     expect(slack.calls.filter(({ args }) => args.ts === "999.9").map((c) => c.method)).toEqual([
       "chat.delete",
     ]);
