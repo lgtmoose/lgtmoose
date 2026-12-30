@@ -2,7 +2,7 @@ import { ErrorCode } from "@modelcontextprotocol/sdk/types.js";
 
 /**
  * Wraps `fetch` so a request whose event stream ends before its result fails at once (NIC-2657). The
- * SDK opens such a stream again only when an event in it had an id, and else says nothing, so the
+ * SDK opens such a stream again only when a whole event in it had an id, and else says nothing, so the
  * request would wait for its time limit. An error for the request is added at the end of the stream:
  * the SDK drops it when the result has come. Give it a `fetch` that passes on whole lines.
  */
@@ -19,9 +19,17 @@ export function failingCutStreams(fetchFn: typeof fetch): typeof fetch {
     const lines = body.pipeThrough(new TextDecoderStream());
     const whole = async function* () {
       let resumable = false;
+      // What the event being read has so far. A blank line ends it, and without data it is none.
+      let event = { id: false, data: false };
       try {
         for await (const chunk of lines) {
-          resumable ||= /^id: ?\S/m.test(chunk);
+          for (const [, line = ""] of chunk.matchAll(/([^\r\n]*)(?:\r\n|\r|\n)/g)) {
+            if (/^id: ?\S/.test(line)) event.id = true;
+            if (line.startsWith("data")) event.data = true;
+            if (line !== "") continue;
+            resumable ||= event.id && event.data;
+            event = { id: false, data: false };
+          }
           yield chunk;
         }
       } catch (failure) {

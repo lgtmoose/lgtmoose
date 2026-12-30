@@ -57,6 +57,8 @@ describe("failingCutStreams (NIC-2657)", () => {
   it.each<[string, (res: ServerResponse, result: string) => void]>([
     ["ends", (res) => res.end(": wait\n\n")],
     ["ends inside its result", (res, result) => res.end(result.slice(0, -9))],
+    ["ends inside a result with an id", (res, result) => res.end(`id: 1\n${result.slice(0, -9)}`)],
+    ["ends after an id without data", (res) => res.end("id: 1\n\n")],
     ["breaks", (res) => res.write(": wait\n\n", () => setTimeout(() => res.destroy(), 20))],
   ])("fails a request at once when its stream %s", async (_, list) => {
     await expect(listed(await serve(list))).rejects.toMatchObject({ code: -32000 });
