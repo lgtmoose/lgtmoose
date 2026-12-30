@@ -15,7 +15,13 @@ import type { IdentitySource } from "../identity/index.js";
 import type { SlackReply } from "../links/index.js";
 import type { ModelPort } from "../loop/index.js";
 import { createDecide } from "../policy/index.js";
-import { WORKING_TEXT, DM_NOTICE, UNREAD_DM_NOTICE, type WorkingMessage } from "../reply/index.js";
+import {
+  WORKING_TEXT,
+  DM_NOTICE,
+  PARTIAL_DM_NOTICE,
+  UNREAD_DM_NOTICE,
+  type WorkingMessage,
+} from "../reply/index.js";
 import {
   unpostedNotice,
   AUDIENCE_MS,
@@ -873,6 +879,38 @@ describe("runChatTurn", () => {
       { kind: "update", id: "m1", text: "Checking.", stop: true },
       { kind: "update", id: "m1", text: DM_NOTICE, stop: false },
       { kind: "dm", to: "U1", texts: ["Checking.\n\nYour sales are 12."] },
+    ]);
+  });
+
+  it("says in the thread that it stopped, not that it answered, when only part goes by DM (NIC-2637)", async () => {
+    const { p, log } = poster();
+    const result = await runChatTurn(
+      job,
+      deps({
+        poster: p,
+        gateway: gateway(anaOnly),
+        model: {
+          send: async (request, { onText }) => {
+            if (request.messages.length > 1) throw new Error("the provider failed");
+            onText("Checking.");
+            return message(
+              [
+                { type: "text", text: "Checking.", citations: null },
+                { type: "tool_use", id: "t1", name: "partake__sales", input: {} },
+              ],
+              "tool_use",
+            );
+          },
+        },
+      }),
+      live(),
+    );
+
+    const why = "_Something went wrong, so I stopped. Try again in a moment._";
+    expect(result).toMatchObject({ status: { kind: "failed" }, delivery: "dm" });
+    expect(log.slice(-2)).toEqual([
+      { kind: "update", id: "m1", text: `${why}\n\n${PARTIAL_DM_NOTICE}`, stop: false },
+      { kind: "dm", to: "U1", texts: [`Checking.\n\n${why}`] },
     ]);
   });
 

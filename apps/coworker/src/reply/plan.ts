@@ -17,6 +17,8 @@ export interface ReplyInput {
    */
   readonly audience: readonly AudienceMember[];
   readonly decide: Decide;
+  /** Why the turn stopped early, as fixed text (`statusNotice`), for a thread that isn't given the reply. */
+  readonly stopped?: string | undefined;
 }
 
 /** Where each message of a reply goes. */
@@ -36,6 +38,12 @@ export const DM_NOTICE =
 /** `DM_NOTICE` when who can see the thread couldn't be read. */
 export const UNREAD_DM_NOTICE =
   "I've sent you my answer by DM, because I couldn't check who can see this thread. To follow up on it, reply in its thread there.";
+/** For a turn that stopped early: it has no answer, only what it wrote until then (NIC-2637). */
+export const PARTIAL_DM_NOTICE =
+  "I've sent you what I had written so far by DM, because someone here may not read all of it.";
+/** `PARTIAL_DM_NOTICE` when who can see the thread couldn't be read. */
+export const UNREAD_PARTIAL_DM_NOTICE =
+  "I've sent you what I had written so far by DM, because I couldn't check who can see this thread.";
 export const REFUSED_NOTICE = "I can't share this answer here or by DM.";
 const EMPTY_REPLY = "_I have no answer to give._";
 
@@ -62,19 +70,22 @@ export function planReply(input: ReplyInput): ReplyPlan {
     return {
       kind: "dm",
       messages: messagesFor(input, "dm"),
-      threadNotice: plain(dmNotice(input.audience), input),
+      threadNotice: plain(dmNotice(input.audience, input.stopped), input),
     };
   }
   return { kind: "refused", threadNotice: plain(REFUSED_NOTICE, input) };
 }
 
-/** What the thread is told when the answer goes by DM. */
-export function dmNotice(audience: readonly AudienceMember[]): string {
+/** What the thread is told when the answer goes by DM: for a turn that stopped early, why first. */
+export function dmNotice(audience: readonly AudienceMember[], stopped?: string): string {
+  if (stopped !== undefined) {
+    return `${stopped}\n\n${audience.length === 0 ? UNREAD_PARTIAL_DM_NOTICE : PARTIAL_DM_NOTICE}`;
+  }
   return audience.length === 0 ? UNREAD_DM_NOTICE : DM_NOTICE;
 }
 
 /** Everything about a reply but its text and labels. */
-export type ReplyContext = Omit<ReplyInput, "text" | "labels">;
+export type ReplyContext = Omit<ReplyInput, "text" | "labels" | "stopped">;
 
 function runsFor(
   decide: Decide,

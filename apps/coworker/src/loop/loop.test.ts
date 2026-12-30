@@ -14,6 +14,7 @@ import {
   runTurn,
   ModelBusyError,
   ModelUnreachedError,
+  HELD_NOTICE,
   statusNotice,
   type ModelPort,
   type ModelRequest,
@@ -604,6 +605,30 @@ describe("runTurn", () => {
     expect(outcome.status).toEqual({ kind: "interrupted" });
     expect(outcome.labels).toEqual([workspace]);
   });
+
+  it.each([
+    ["a write", false, true],
+    ["a read", true, false],
+  ])(
+    "says a card may still wait when it is stopped while %s is under way (NIC-2639)",
+    async (_, readOnly, held) => {
+      const stop = new AbortController();
+      const { model } = scripted([callTools(["a", "linear__save_issue", {}])]);
+      let release: () => void = () => {};
+      const { gw } = gateway(() => {
+        setTimeout(() => stop.abort(), 5);
+        return new Promise<ToolResult>((resolve) => {
+          release = () => resolve({ ok: true, fields: [] });
+        });
+      }, [{ ...descriptor("linear__save_issue"), readOnly }]);
+
+      const outcome = await runTurn(turn({ model, gateway: gw, interrupt: stop.signal }));
+      release();
+
+      expect(outcome).toMatchObject({ status: { kind: "interrupted" }, held });
+      expect(statusNotice(outcome)?.includes(HELD_NOTICE)).toBe(held);
+    },
+  );
 
   it("keeps the time cap with a clock that has fractions of a millisecond", async () => {
     const { model } = scripted([say("ok")]);
