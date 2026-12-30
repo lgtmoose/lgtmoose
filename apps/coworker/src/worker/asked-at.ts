@@ -28,8 +28,8 @@ export interface Asker {
   readonly name?: string | undefined;
 }
 
-/** Longer than Slack lets a display name be. */
-const MAX_NAME = 80;
+/** As long as Slack lets a channel's name be, with its `#`. A display name is no longer. */
+const MAX_NAME = 81;
 
 /** At most this many people are named besides the asker, and as many channels, the last first. */
 export const MAX_NAMED = 5;
