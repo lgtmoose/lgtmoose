@@ -71,6 +71,10 @@ describe("readWorkerSettings", () => {
     );
     // NIC-2588: the note from `withHeldChanges`.
     expect(SYSTEM_PROMPT).toContain("a note of the changes you held earlier in the thread");
+    // NIC-2636: no line is posted in a thread that a guest or another app reads.
+    expect(SYSTEM_PROMPT).toContain("words that a change waits for approval may be out of date");
+    // NIC-2638: the button on the result message.
+    expect(SYSTEM_PROMPT).toContain("can have an Undo button for a while");
     // NIC-2423: a follow-up in a thread whose answer went by DM.
     expect(SYSTEM_PROMPT).toContain(
       "only the person who asked for it has it, and you can't see that answer here",

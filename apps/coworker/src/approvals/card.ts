@@ -51,7 +51,8 @@ export interface CardMessage {
 export function approvalCard(action: PendingAction): CardMessage {
   const value = `${action.id}:${String(action.revision)}`;
   return {
-    text: `${changeName(action)} waits for your approval.`,
+    // With until when: the text stays as it is once the card has expired (NIC-2638).
+    text: `${changeName(action)} waits for your approval until ${action.expiresAt}.`,
     blocks: [
       ...summaryBlocks(action),
       {
@@ -135,7 +136,8 @@ export function decidedCard(
  * The card for an action that ended: `decidedCard`, and, when its asker may undo a write (NIC-1912),
  * or try again an undo that failed unsent (NIC-2261), until when, and an Undo button that carries
  * only the write's id. `again` when an earlier message with it may have arrived, which it then says,
- * so two of them don't look like two changes (NIC-2624).
+ * so two of them don't look like two changes (NIC-2624). The message's own text says until when too,
+ * for a question asked under it, such as "undo that" (NIC-2638).
  */
 export function resultCard(
   action: PendingAction,
@@ -157,13 +159,14 @@ export function resultCard(
   if (undo === undefined) return card;
   const can =
     outcome.state === "done" ? "You can undo it until" : "You can try the undo again until";
+  const until = `${can} ${undo.until.toISOString()}`;
   return {
-    text: card.text,
+    text: `${card.text} ${until}, with this message's Undo button.`,
     blocks: [
       ...card.blocks,
       {
         type: "context",
-        elements: [{ type: "plain_text", text: `${can} ${undo.until.toISOString()}.` }],
+        elements: [{ type: "plain_text", text: `${until}.` }],
       },
       {
         type: "actions",
