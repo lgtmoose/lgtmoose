@@ -65,9 +65,11 @@ export async function peopleCommand(
   const match = SLACK_SUBJECT.exec(words[1] ?? "");
   const subject = match?.[1] ?? match?.[2];
   if (verb === "list") {
-    return subject === undefined
+    // Not a bare id: an email's part in capitals, such as WILSON, looks like one.
+    const mentioned = match?.[1];
+    return mentioned === undefined
       ? listText(await deps.store.list(), words[1])
-      : isListed(deps, subject);
+      : isListed(deps, mentioned);
   }
   if (subject !== undefined) {
     return verb === "add" ? add(deps, subject, adminId) : removeUser(deps, subject, adminId);
@@ -87,6 +89,10 @@ export async function peopleCommand(
   // The list doesn't say whose Slack account an email is.
   return `${removedText(escapeMrkdwn(email))} If they are in \`coworker.admins\`, ${STILL_ADMIN_TEXT}`;
 }
+
+/** The switch isn't read for it: that could fail once the change is made (NIC-2641). */
+export const IF_PAUSED_TEXT =
+  "If I'm paused everywhere, nothing starts until an admin runs `/coworker resume`.";
 
 async function add(deps: PeopleCommandDeps, subject: string, adminId: string): Promise<string> {
   // A bot id (`B…`) or app id in the secret (NIC-2339), which names no workspace.
@@ -111,14 +117,14 @@ async function add(deps: PeopleCommandDeps, subject: string, adminId: string): P
     return refused("Slack shows me no confirmed email for them.");
   }
   if ((await deps.store.personByEmail(profile.email)) !== undefined) {
-    return `${who} was already on the people list, so nothing changed.`;
+    return `${who} was already on the people list, so nothing changed. ${IF_PAUSED_TEXT}`;
   }
   await deps.store.add({ email: profile.email });
   console.warn("coworker: an admin added a person to the people list", { by: adminId, subject });
-  return `Added ${who} to the people list. They can ask me questions now, or if I'm paused, once an admin runs \`/coworker resume\`.`;
+  return `Added ${who} to the people list. They can ask me questions now. ${IF_PAUSED_TEXT}`;
 }
 
-/** The reply to `list` with a mention or a user id: whether that person is on the list (NIC-2641). */
+/** The reply to `list` with a mention: whether that person is on the list (NIC-2641). */
 async function isListed(deps: PeopleCommandDeps, subject: string): Promise<string> {
   const email = await homeEmail(deps.users, deps.botUserId, await readUser(deps.users, subject));
   if (email === undefined) {
