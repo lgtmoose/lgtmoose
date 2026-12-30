@@ -1,4 +1,5 @@
 import type { Judgement } from "@lgtmoose/core";
+import { GitHubError } from "@lgtmoose/poster";
 import { THREAD_NOT_RESOLVED } from "@lgtmoose/summary";
 import { describe, expect, it } from "vitest";
 import {
@@ -351,8 +352,8 @@ describe("writeReplies", () => {
     it("asks a person to, in its reply or in one of its own", async () => {
       const { bodies, logs, refused } = await writeTwo(refusal);
       expect(bodies).toEqual([
-        `This no longer counts against this pull request.\n\n${asked}`,
         `Say \`remember\`.\n\n${asked}`,
+        `This no longer counts against this pull request.\n\n${asked}`,
       ]);
       expect(refused).toBe(2);
       expect(logs).toEqual([]);
@@ -365,6 +366,55 @@ describe("writeReplies", () => {
       expect(other.bodies).toEqual(plain);
       expect(other.refused).toBe(0);
       expect(other.logs).toEqual(["review thread not resolved", "review thread not resolved"]);
+    });
+
+    it("asks once when another reply fails and the step runs again", async () => {
+      const events: string[] = [];
+      let down = true;
+      const write = { commentId: 501, author: "dev" };
+      const attempt = () =>
+        writeReplies(
+          {
+            version: 1,
+            judged: ["r1", "r2"],
+            failed: ["r3"],
+            skipped: [],
+            closed: 1,
+            writes: [
+              { ...write, findingId: "f1", threadRootId: 100, threadId: "t1" },
+              { ...write, findingId: "f2", threadRootId: 200, reply: "Still here." },
+            ],
+          },
+          {
+            reply: async (root) => {
+              if (root === 200 && down) {
+                down = false;
+                throw new GitHubError(502, "Bad Gateway", "POST", "/replies");
+              }
+              events.push(`reply ${root}`);
+            },
+            resolveThread: async () => {
+              throw refusal;
+            },
+            threadResolved: () => false,
+            resolveRefused: () => {},
+            recordReply: async () => {},
+            replies: {
+              finish: async (_ids, status) => {
+                events.push(status);
+              },
+              failed: async () => {
+                events.push("failed");
+              },
+            },
+            runId: "run-1",
+            log: () => {},
+          },
+        );
+      await expect(attempt()).rejects.toThrow("Bad Gateway");
+      await attempt();
+      // The note goes out last, once nothing is left that could run the step again.
+      expect(events).toEqual(["reply 200", "judged", "skipped", "failed", "reply 100"]);
     });
 
     it("goes on when a reply of its own can't be written", async () => {

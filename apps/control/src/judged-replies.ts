@@ -320,6 +320,8 @@ export async function writeReplies(
   deps: WriteDeps,
 ): Promise<{ replied: number; outcomes: Pick<ReplyWrites, "fixed" | "rejected"> }> {
   let replied = 0;
+  /** Threads left to a person, where there's no other reply to say it in. */
+  const notes: { findingId: string; threadRootId: number }[] = [];
   for (const write of writes.writes) {
     const held = await deps.replies.stillHeld?.(deps.runId, [write.commentId]);
     if (held !== undefined && !held.has(write.commentId)) {
@@ -354,18 +356,7 @@ export async function writeReplies(
       await deps.recordReply(write.findingId, write.replyEvent ?? "replied", write.commentId);
       replied += 1;
     } else if (askPerson && write.threadRootId !== undefined) {
-      try {
-        await deps.reply(
-          write.threadRootId,
-          `This no longer counts against this pull request.\n\n${THREAD_NOT_RESOLVED}\n\n${JUDGE_REPLY_MARKER}`,
-        );
-      } catch (error) {
-        // Only a note, on a finding that's closed: it never holds the post step up.
-        deps.log("not said that the thread is left to resolve", {
-          findingId: write.findingId,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
+      notes.push({ findingId: write.findingId, threadRootId: write.threadRootId });
     }
     if (write.learning !== undefined && deps.proposeLearning !== undefined) {
       try {
@@ -396,6 +387,21 @@ export async function writeReplies(
   await deps.replies.finish(writes.judged, "judged", deps.runId);
   await deps.replies.finish(writes.skipped, "skipped", deps.runId);
   await deps.replies.failed(writes.failed, deps.runId);
+  // Last, once nothing above can fail: a retry runs the whole list again, and would repeat them.
+  for (const { findingId, threadRootId } of notes) {
+    try {
+      await deps.reply(
+        threadRootId,
+        `This no longer counts against this pull request.\n\n${THREAD_NOT_RESOLVED}\n\n${JUDGE_REPLY_MARKER}`,
+      );
+    } catch (error) {
+      // Only a note, on a finding that's closed: it never holds the post step up.
+      deps.log("not said that the thread is left to resolve", {
+        findingId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
   return {
     replied,
     outcomes: {

@@ -601,7 +601,7 @@ interface PostProgress {
   rechecksResolved?: string[];
   /** Those of them GitHub wouldn't let the App resolve: their reply asks a person to (NIC-2654). */
   rechecksRefused?: string[];
-  /** The log says that GitHub refuses to resolve threads (`refusalLogger`): said once a run. */
+  /** The log says that GitHub refuses to resolve threads (`refusalLogger`). */
   refusalLogged?: boolean;
   /** How many attempts have tried the recheck's writes: after a few, the rest are given up. */
   recheckAttempts?: number;
@@ -1074,9 +1074,10 @@ function transient(error: unknown): boolean {
 }
 
 /**
- * Logs, once per run, that GitHub won't let the App resolve review threads (NIC-2654). It's
- * expected with the permissions the App asks for, and every other resolve would say the same.
- * The progress keeps that it was said, with the save that follows.
+ * Logs, at most once per attempt, that GitHub won't let the App resolve review threads
+ * (NIC-2654). It's expected with the permissions the App asks for, and every other resolve would
+ * say the same. The save that follows keeps that it was said, so a retry says it again only when
+ * the attempt before it failed first.
  */
 function refusalLogger(deps: ControlDeps, runId: string, progress: PostProgress): () => void {
   return () => {
