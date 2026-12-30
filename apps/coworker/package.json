@@ -16,7 +16,7 @@
     "@anthropic-ai/bedrock-sdk": "^1.4.2",
     "@anthropic-ai/sdk": "^1.25.0",
     "@aws-sdk/client-cloudformation": "^3.1179.0",
-    "@aws-sdk/client-secrets-manager": "^3.1179.0",
+    "@aws-sdk/client-secrets-manager": "^3.1197.0",
     "@aws-sdk/client-sqs": "^3.1179.0",
     "@cfworker/json-schema": "4.1.9",
     "@lgtmoose/config": "workspace:*",
