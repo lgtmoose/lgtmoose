@@ -132,7 +132,6 @@ describe("an MCP tool source", () => {
     ];
     const { connect } = fakeConnection({ callTool: async () => results.shift()! });
     const source = createMcpSource({ name: "s", connect, label: () => [] });
-
     const read = () => source.call(principal, "t", {});
     expect(await read()).toEqual(shown);
     expect(await read()).toEqual({ result: JSON.stringify(shown) });
