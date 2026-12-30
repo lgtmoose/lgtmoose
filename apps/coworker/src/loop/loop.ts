@@ -141,7 +141,8 @@ export interface TurnOutcome {
   /**
    * The label of every field a tool returned to the model in the turn, or that the turn read
    * before it stopped, so the reply can be checked against each one before it goes anywhere. A cut
-   * result keeps the labels of all its fields.
+   * result keeps the labels of all its fields. A held write counts as something only the workspace's
+   * staff may read.
    */
   readonly labels: readonly Label[];
   /**
@@ -185,6 +186,13 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
   }
   const texts: string[] = [];
   let held = false;
+  // Guests may not learn of a change that waits for approval (NIC-2646).
+  const { platform, workspaceId } = input.token.principal.chat;
+  const heldLabel: Label = {
+    source: "chat",
+    readers: { kind: "workspace", workspace: { platform, workspaceId } },
+    trusted: true,
+  };
   const usage = new UsageMeter(input.pricing);
 
   let unansweredUsd = 0;
@@ -309,6 +317,7 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
         if (result.held === true) held = true;
         // A result that arrives after the turn stopped is not read, so its labels aren't kept.
         if (finished) return undefined;
+        if (result.held === true) labels.push(heldLabel);
         if (result.fields !== undefined) labels.push(...result.fields.map((field) => field.label));
         return toolResultBlock(call.id, result, input.maxToolResultChars);
       }),

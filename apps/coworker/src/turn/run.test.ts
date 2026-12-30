@@ -370,6 +370,36 @@ describe("runChatTurn", () => {
       expect(JSON.stringify(dm.mock.calls)).toContain(`"block_id":"coworker_answer:${turn}"`);
     });
 
+    it("tells only staff of a change that waits for approval (NIC-2646)", async () => {
+      const source = audienceSource();
+      const guest = { account: { ...slack, userId: "U9" }, kind: "guest" as const };
+      const error = { code: "held-for-approval", message: "Held.", actionId: "a1" } as const;
+      const holding = { ...gateway(anaOnly), call: async () => ({ ok: false as const, error }) };
+      for (const [guests, delivery] of [
+        [[guest], "dm"],
+        [[], "thread"],
+      ] as const) {
+        const { p, log } = poster();
+        const members: typeof source.members = async (...asked) => [
+          ...(await source.members(...asked)),
+          ...guests,
+        ];
+        const result = await runChatTurn(
+          job,
+          deps({
+            poster: p,
+            audience: { ...source, members },
+            gateway: holding,
+            model: model([callTool("partake__sales"), say("The new issue waits for your yes.")]),
+          }),
+          live(),
+        );
+        expect(result).toMatchObject({ kind: "answered", delivery });
+        const inThread = JSON.stringify(log.filter((entry) => entry.kind !== "dm"));
+        expect(inThread.includes("The new issue")).toBe(delivery === "thread");
+      }
+    });
+
     it("fails the turn when it can't be read, before asking the model", async () => {
       const result = await runChatTurn(
         job,
