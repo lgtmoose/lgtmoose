@@ -166,6 +166,11 @@ describe("buildReply", () => {
   });
 
   it("shows a token Slack doesn't define as written, escaped", () => {
+    // Inside code, so are the tokens Slack knows, as someone may copy them (NIC-2649).
+    const code = 'Send ```{"text":\n"<!here> hi"}``` or `<!subteam^S1|@ops>`, <!here>';
+    expect(build(code).reply.text).toBe(
+      'Send ```{"text":\n"&lt;!here&gt; hi"}``` or `&lt;!subteam^S1|@ops&gt;`, `@here`',
+    );
     expect(build("Start with <!DOCTYPE html> and <!x|y>.").reply.text).toBe(
       "Start with &lt;!DOCTYPE html&gt; and &lt;!x|y&gt;.",
     );
