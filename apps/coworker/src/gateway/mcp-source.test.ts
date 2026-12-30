@@ -119,7 +119,8 @@ describe("an MCP tool source", () => {
       csv: `data:text/csv;base64,${Buffer.from("é,1\n".repeat(1500), "latin1").toString("base64")}`,
     };
     // As .NET, Gson and PHP write `+`, `=` and `/`.
-    const escaped = `{"b":"data:image/a; base64,${"aUJ1\\u002B\\u003d\\/".repeat(500)}","n":1}`;
+    const rest = `"next":"${"AAEb\\u002B".repeat(600)}"}`;
+    const escaped = `{"b":"data:image/a; base64,${"aUJ1\\u002B\\u003d\\/".repeat(1000)}",${rest}`;
     const file = { base64: "AAEb".repeat(1500), ...other };
     const shown = { ...file, base64: "[6000 characters of data, not shown]" };
     const text = { type: "text", text: JSON.stringify(file) };
@@ -141,8 +142,7 @@ describe("an MCP tool source", () => {
     expect(await read()).toEqual(shown);
     expect(await read()).toEqual({ result: JSON.stringify(shown) });
     expect(await read()).toMatchObject({ content: [{ text: JSON.stringify(shown) }, {}] });
-    const note = `[${String(escaped.length - 14)} characters of data, not shown]`;
-    expect(await read()).toEqual(json(`{"b":"${note}","n":1}`));
+    expect(await read()).toEqual(json(`{"b":"[7000 characters of data, not shown]",${rest}`));
     expect(await read()).toEqual(json(`{"id":1234567890123456789,"v":1.10,"b":"${shown.base64}"}`));
     expect(await read()).toEqual(json(inner(shown.base64)));
   });
