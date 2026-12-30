@@ -143,7 +143,11 @@ describe("planReply", () => {
         '```\nLink: <https://evil.example/a?p=2>; rel="next"\n``` or `<https://github.com/a|b>`',
       ),
     ).toBe(
-      '```\nLink: &lt;https://evil.example/a?p=2&gt;; rel="next"\n``` or `&lt;https://github.com/a|b&gt;`',
+      '```\nLink: &lt;https://evil.example/a?p=2>; rel="next"\n``` or `&lt;https://github.com/a|b>`',
+    );
+    // Nor one whose label holds another.
+    expect(shown("`<https://github.com/a|<https://evil.example/s|x>>`")).toBe(
+      "`&lt;https://github.com/a|&lt;https://evil.example/s|x>>`",
     );
     // Not in code: a backtick or a fence that nothing in the model's text closes.
     for (const open of ["Press ` for", "```x``` ` for", "Start with ```\nthen"]) {

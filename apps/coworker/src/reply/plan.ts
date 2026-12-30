@@ -1,6 +1,6 @@
 import { answerBlockId, failedBlockId } from "../chat/slack/index.js";
 import type { AudienceMember, Decide, Label, Principal, TurnJob } from "../contracts/index.js";
-import { buildReply, escapeOtherTokens, SLACK_LINK, type SlackReply } from "../links/index.js";
+import { buildReply, escapeOtherTokens, type SlackReply } from "../links/index.js";
 import { splitReply } from "../loop/index.js";
 
 export interface ReplyInput {
@@ -156,14 +156,12 @@ function withoutLanguages(text: string): string {
 const CLOSED_CODE = /```[^]*?```|(?<!`)`[^`\n]+`(?!`)/g;
 
 /**
- * Shows each link inside code as written, escaped so that it is no link, since someone may copy it
+ * Shows each link inside code as written, its `<` escaped so that it is no link, since someone may copy it
  * (NIC-2661). Its address is as harmless there as a bare one. Run once, on the model's own text: the
  * filter writes backticks of its own.
  */
 function withCodeLinks(text: string): string {
-  return text.replace(CLOSED_CODE, (code) =>
-    code.replace(SLACK_LINK, (link) => `&lt;${link.slice(1, -1)}&gt;`),
-  );
+  return text.replace(CLOSED_CODE, (code) => code.replace(/<(?=[a-z][a-z0-9+.-]*:)/gi, "&lt;"));
 }
 
 /**

@@ -30,7 +30,7 @@ export interface LinkFilterResult {
  * An explicit Slack link with any scheme: `<url>` or `<url|label>`. Mentions and broadcasts
  * (`<@U1>`, `<#C1>`, `<!here>`) don't start with a scheme, so they don't match.
  */
-export const SLACK_LINK = /<([a-z][a-z0-9+.-]*:[^<>|\s]*)(?:\|([^<>]*))?>/gi;
+const SLACK_LINK = /<([a-z][a-z0-9+.-]*:[^<>|\s]*)(?:\|([^<>]*))?>/gi;
 
 /**
  * A `<` that opens none of the tokens a filtered reply may hold (NIC-2152): an http(s) link
