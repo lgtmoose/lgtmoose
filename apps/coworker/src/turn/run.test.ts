@@ -1325,14 +1325,34 @@ describe("runChatTurn", () => {
       const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
       const { gone, log } = deleted(new UpdateLimitedError());
       const remove = vi.fn().mockRejectedValue(new Error("http_503"));
+      const sleep = async () => undefined;
+      const answer = model([say("Sales are up 4%.")]);
       const result = await runChatTurn(
         job,
-        deps({ poster: { ...gone, remove }, model: model([say("Sales are up 4%.")]) }),
+        deps({ poster: { ...gone, remove }, model: answer, sleep }),
         live(),
       );
       expect(result).toMatchObject({ kind: "answered", delivery: "thread" });
       expect(log.slice(1)).toEqual([{ kind: "post", text: "Sales are up 4%.", stop: false }]);
-      expect(remove).toHaveBeenCalledOnce();
+      expect(remove).toHaveBeenCalledTimes(2);
+      expect(warn).toHaveBeenCalledOnce();
+      warn.mockRestore();
+    });
+
+    it("deletes the half-written message on a second try (NIC-2681)", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const { gone } = deleted(new UpdateLimitedError());
+      const remove = vi
+        .fn()
+        .mockRejectedValueOnce(new Error("http_503"))
+        .mockResolvedValue(undefined);
+      const waits: number[] = [];
+      const sleep = async (ms: number) => void waits.push(ms);
+      const answer = model([say("Sales are up 4%.")]);
+      await runChatTurn(job, deps({ poster: { ...gone, remove }, model: answer, sleep }), live());
+      expect(remove.mock.calls).toEqual(Array(2).fill(["C1", "m1", "once"]));
+      expect(waits).toEqual([2_000]);
+      expect(warn).not.toHaveBeenCalled();
       warn.mockRestore();
     });
 

@@ -568,12 +568,19 @@ export async function runChatTurn(
   } finally {
     await settle(deps, reservation.id, spent.usd, sleep);
     for (const old of replaced) {
-      await deps.poster.remove(job.channelId, old, "once").catch((error: unknown) => {
+      const remove = () => deps.poster.remove(job.channelId, old, "once");
+      try {
+        // Nothing deletes it later, and its Stop button does nothing by now (NIC-2681).
+        await remove().catch(async () => {
+          await sleep(REMOVE_RETRY_MS);
+          await remove();
+        });
+      } catch (error) {
         console.warn(
           "coworker: couldn't delete a message that its answer replaced",
           failureDetail(error),
         );
-      });
+      }
     }
     await Promise.allSettled(unread);
   }
@@ -672,6 +679,8 @@ async function readTools(deps: TurnDeps, principal: RunToken["principal"], token
 const FIRST_RETRY_MS = 1000;
 /** The wait before a cost that couldn't be recorded is sent again. */
 const SETTLE_RETRY_MS = 1000;
+/** How long before a message that the answer replaced is deleted again, when that failed. */
+const REMOVE_RETRY_MS = 2_000;
 /** Ends a crashed try's message that can't be deleted. */
 const MOVED_NOTICE = "_I started again below._";
 
