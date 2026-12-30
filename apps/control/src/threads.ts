@@ -175,12 +175,17 @@ const PERMANENT_TYPES = new Set(["NOT_FOUND", "FORBIDDEN", "UNPROCESSABLE"]);
 /**
  * A GraphQL request GitHub answered with errors (HTTP 200). `permanent` when it failed for good
  * (the thread is gone, the App may not resolve it), so retrying would fail the same way.
+ * `refused` when that's for lack of permission.
  */
 export class GraphQlError extends Error {
   readonly permanent: boolean;
+  readonly refused: boolean;
   constructor(errors: readonly { message: string; type?: string | undefined }[]) {
     super(`GitHub GraphQL: ${errors.map((error) => error.message).join("; ")}`);
     this.name = "GraphQlError";
+    this.refused = errors.some(
+      (error) => error.type === "FORBIDDEN" || /resource not accessible/i.test(error.message),
+    );
     this.permanent = errors.some(
       (error) =>
         (error.type !== undefined && PERMANENT_TYPES.has(error.type)) ||

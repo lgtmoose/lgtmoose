@@ -1,5 +1,5 @@
 import type { Judgement } from "@lgtmoose/core";
-import { codeSpan } from "@lgtmoose/summary";
+import { codeSpan, THREAD_NOT_RESOLVED } from "@lgtmoose/summary";
 import { z } from "zod";
 import {
   JUDGE_REPLY_MARKER,
@@ -9,6 +9,7 @@ import {
 } from "./replies.js";
 import type { AuthorDecline } from "./author-decline.js";
 import { authorDeclineDetail, type Permission } from "./thread-policy.js";
+import { GraphQlError } from "./threads.js";
 
 /**
  * The post step's two halves of acting on judged replies (`decideReply` has the policy):
@@ -291,6 +292,10 @@ export async function confirmFixes(
 export interface WriteDeps {
   reply(threadRootId: number, body: string): Promise<void>;
   resolveThread(threadId: string): Promise<void>;
+  /** Whether the thread read as resolved already: nobody is asked to resolve such a one. */
+  threadResolved(threadId: string): boolean;
+  /** Called when GitHub wouldn't let the App resolve a thread (`GraphQlError.refused`). */
+  resolveRefused(): void;
   recordReply(
     findingId: string,
     type: "replied" | "dispute_answered",
@@ -315,6 +320,8 @@ export async function writeReplies(
   deps: WriteDeps,
 ): Promise<{ replied: number; outcomes: Pick<ReplyWrites, "fixed" | "rejected"> }> {
   let replied = 0;
+  /** Threads left to a person, where there's no other reply to say it in. */
+  const notes: { findingId: string; threadRootId: number }[] = [];
   for (const write of writes.writes) {
     const held = await deps.replies.stillHeld?.(deps.runId, [write.commentId]);
     if (held !== undefined && !held.has(write.commentId)) {
@@ -324,22 +331,32 @@ export async function writeReplies(
       });
       continue;
     }
+    // GitHub wouldn't let the App resolve the thread: a person is asked to (NIC-2654).
+    let askPerson = false;
     if (write.threadId !== undefined) {
       try {
         await deps.resolveThread(write.threadId);
       } catch (error) {
         // The finding is closed either way; the thread just stays open on GitHub.
-        deps.log("review thread not resolved", {
-          findingId: write.findingId,
-          error: error instanceof Error ? error.message : String(error),
-        });
+        if (error instanceof GraphQlError && error.refused) {
+          deps.resolveRefused();
+          askPerson = !deps.threadResolved(write.threadId);
+        } else {
+          deps.log("review thread not resolved", {
+            findingId: write.findingId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
       }
     }
     if (write.reply !== undefined && write.threadRootId !== undefined) {
       // To the thread's first comment: GitHub has no replies to replies.
-      await deps.reply(write.threadRootId, `${write.reply}\n\n${JUDGE_REPLY_MARKER}`);
+      const asked = askPerson ? `\n\n${THREAD_NOT_RESOLVED}` : "";
+      await deps.reply(write.threadRootId, `${write.reply}${asked}\n\n${JUDGE_REPLY_MARKER}`);
       await deps.recordReply(write.findingId, write.replyEvent ?? "replied", write.commentId);
       replied += 1;
+    } else if (askPerson && write.threadRootId !== undefined) {
+      notes.push({ findingId: write.findingId, threadRootId: write.threadRootId });
     }
     if (write.learning !== undefined && deps.proposeLearning !== undefined) {
       try {
@@ -370,6 +387,21 @@ export async function writeReplies(
   await deps.replies.finish(writes.judged, "judged", deps.runId);
   await deps.replies.finish(writes.skipped, "skipped", deps.runId);
   await deps.replies.failed(writes.failed, deps.runId);
+  // Last, once nothing above can fail: a retry runs the whole list again, and would repeat them.
+  for (const { findingId, threadRootId } of notes) {
+    try {
+      await deps.reply(
+        threadRootId,
+        `This no longer counts against this pull request.\n\n${THREAD_NOT_RESOLVED}\n\n${JUDGE_REPLY_MARKER}`,
+      );
+    } catch (error) {
+      // Only a note, on a finding that's closed: it never holds the post step up.
+      deps.log("not said that the thread is left to resolve", {
+        findingId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
   return {
     replied,
     outcomes: {

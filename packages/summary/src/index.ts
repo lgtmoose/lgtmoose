@@ -28,7 +28,7 @@ export {
   type TicketCoverage,
   type TicketCoverageLevel,
 } from "./render.js";
-export { trimOwnComment } from "./own-comment.js";
+export { THREAD_NOT_RESOLVED, trimOwnComment } from "./own-comment.js";
 export {
   syncStatusLabel,
   type LabelClient,

@@ -24,13 +24,21 @@ export const FULL_REVIEW_LAST = "- **Large PR, so the full review comes last.**"
 /** Opens the line on the review an approval waits for, where it may read only some files (NIC-2610). */
 export const ONE_MORE_REVIEW = "- **Approval waits for one more review.**";
 
+/**
+ * The line in a reply on a closed finding's thread that GitHub wouldn't let LGTMoose resolve
+ * (NIC-2654). It asks a person to do something, so later prompts don't get it.
+ */
+export const THREAD_NOT_RESOLVED =
+  "LGTMoose couldn't resolve this thread, so please resolve it by hand.";
+
 const RECHECK_WORDS = / ?\*\*The recheck\u2060 said\*\* \(`[0-9a-f]+`\): .* \|$/;
 
 /**
  * One of LGTMoose's own comments as its models read it back: without its hidden marker, the
  * summary's collapsed tables and the prompt for AI agents (NIC-1640), without the lines on when to
- * ask for a full review (`FULL_REVIEW_LAST`, `ONE_MORE_REVIEW`), and without what a recheck said (NIC-2353): a model's words, which no later one should take as fact. The blocks are matched by the
- * whole lines the renderers write, since a finding's code spans and a path can hold `<!--` or
+ * ask for a full review (`FULL_REVIEW_LAST`, `ONE_MORE_REVIEW`) or the one that asks a person to resolve
+ * the thread (`THREAD_NOT_RESOLVED`), and without what a recheck said (NIC-2353): a model's
+ * words, which no later one should take as fact. The blocks are matched by the whole lines the renderers write, since a finding's code spans and a path can hold `<!--` or
  * `</details>` within a line (NIC-1658). The prompt quotes the finding's body, which can have
  * `</details>` on a line of its own, so it ends at the comment's last one (NIC-1655). A block
  * that's never closed stays.
@@ -50,7 +58,11 @@ export function trimOwnComment(body: string): string {
     const opens = line === "<details>" || line === "<details open>";
     if (opens && i < lastClose && BLOCKS.has(summary)) {
       i = summary === PROMPT ? lastClose : lines.indexOf("</details>", i);
-    } else if (!line.startsWith(FULL_REVIEW_LAST) && !line.startsWith(ONE_MORE_REVIEW)) {
+    } else if (
+      !line.startsWith(FULL_REVIEW_LAST) &&
+      !line.startsWith(ONE_MORE_REVIEW) &&
+      line !== THREAD_NOT_RESOLVED
+    ) {
       kept.push(line.startsWith("| ") ? line.replace(RECHECK_WORDS, " |") : line);
     }
   }

@@ -22,7 +22,7 @@ import {
   codeExcerpt,
   type RecheckTarget,
 } from "@lgtmoose/roles";
-import { clip, paragraphs } from "@lgtmoose/summary";
+import { clip, paragraphs, THREAD_NOT_RESOLVED } from "@lgtmoose/summary";
 import { z } from "zod";
 import type { ArtifactStore, FileRecord, FindingRecord } from "./ports.js";
 import { NO_WORKSPACES, readWorkspaces, type WorkspaceLayout } from "./workspaces.js";
@@ -2366,7 +2366,10 @@ export const recheckWritesSchema = z.object({
 
 export type RecheckWrites = z.infer<typeof recheckWritesSchema>;
 
-/** The reply in a fixed finding's thread: where the recheck saw the fix. Escaped. */
-export function recheckReply(headSha: string, reason: string): string {
-  return `This looks fixed at ${headSha.slice(0, 7)}, so it no longer counts against this pull request.\n\n${paragraphs(reason)}`;
+/**
+ * The reply in a fixed finding's thread: where the recheck saw the fix. Escaped. With `refused`,
+ * GitHub wouldn't let LGTMoose resolve the thread, and it asks a person to (NIC-2654).
+ */
+export function recheckReply(headSha: string, reason: string, refused = false): string {
+  return `This looks fixed at ${headSha.slice(0, 7)}, so it no longer counts against this pull request.\n\n${paragraphs(reason)}${refused ? `\n\n${THREAD_NOT_RESOLVED}` : ""}`;
 }

@@ -1479,8 +1479,8 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     expect(input.prompt).toContain("+++ b/src/total.ts");
     expect(h.findings.rows).toMatchObject([{ status: "fixed" }]);
     expect(posted).toMatchObject({ event: "APPROVE" });
-    expect(writes[0]).toMatch(/^reply 1000: This looks fixed at [0-9a-f]{7}/);
-    expect(writes[1]).toBe("resolve PRRT_1");
+    expect(writes[0]).toBe("resolve PRRT_1");
+    expect(writes[1]).toMatch(/^reply 1000: This looks fixed at [0-9a-f]{7}/);
   });
 
   it("leaves a finding whose cited line was edited without the fix outdated and unresolved", async () => {
@@ -1533,8 +1533,8 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     expect(manifest.recheck).toMatchObject({ targets: [{ findingId: "f0", outdated: true }] });
     expect(h.findings.rows).toMatchObject([{ status: "fixed" }]);
     expect(writes).toEqual([
-      expect.stringMatching(/^reply 1000: This looks fixed at/),
       "resolve PRRT_1",
+      expect.stringMatching(/^reply 1000: This looks fixed at/),
     ]);
   });
 
@@ -2394,8 +2394,8 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     });
     expect(h.findings.rows).toMatchObject([{ status: "fixed" }]);
     expect(writes).toEqual([
-      expect.stringMatching(/^reply 1000: This looks fixed at/),
       "resolve PRRT_1",
+      expect.stringMatching(/^reply 1000: This looks fixed at/),
     ]);
   });
 

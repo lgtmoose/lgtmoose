@@ -3,6 +3,7 @@ import { budgetsSchema } from "@lgtmoose/config";
 import { blockerText } from "@lgtmoose/core";
 import { runKeys } from "@lgtmoose/pipeline";
 import { GitHubError } from "@lgtmoose/poster";
+import { THREAD_NOT_RESOLVED } from "@lgtmoose/summary";
 import { describe, expect, it } from "vitest";
 import type { WorkflowJob } from "./job.js";
 import { GraphQlError } from "./threads.js";
@@ -710,15 +711,19 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     await expect(post(h.deps, prepared.runId, offEcs("a1"))).rejects.toThrow(
       "weren't written; the retry writes them",
     );
-    expect(writes).toEqual([expect.stringMatching(/^reply 1000: /), "resolve PRRT_1"]);
+    expect(writes).toEqual([
+      "resolve PRRT_1",
+      expect.stringMatching(/^reply 1000: /),
+      "resolve PRRT_2",
+    ]);
 
     await post(h.deps, prepared.runId, offEcs("a2"));
-    // The first one isn't written again: each write was saved as it went.
+    // Nothing is written again: each write was saved as it went.
     expect(writes).toEqual([
-      expect.stringMatching(/^reply 1000: /),
       "resolve PRRT_1",
-      expect.stringMatching(/^reply 1001: /),
+      expect.stringMatching(/^reply 1000: /),
       "resolve PRRT_2",
+      expect.stringMatching(/^reply 1001: /),
     ]);
     // A third attempt finds the step done.
     await post(h.deps, prepared.runId, offEcs("a3"));
@@ -735,28 +740,29 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     // Its thread is resolved all the same: the finding is closed.
     expect(writes).toEqual([
       "resolve PRRT_1",
-      expect.stringMatching(/^reply 1001: /),
       "resolve PRRT_2",
+      expect.stringMatching(/^reply 1001: /),
     ]);
     expect(h.findings.rows.map((row) => row.status)).toEqual(["fixed", "fixed"]);
     expect(h.logs).toContain("recheck reply can't be written");
   });
 
-  it("retries only the resolve when the reply went out and the resolve failed", async () => {
+  it("holds a reply until the retry when its resolve failed for now", async () => {
     const { h, writes, fail } = rechecking();
     const prepared = await twoFixed(h);
     fail.resolves.push(new GitHubError(503, "Service Unavailable", "POST", "/graphql"));
     await expect(post(h.deps, prepared.runId, offEcs("a1"))).rejects.toThrow("retry writes them");
-    expect(replies(writes)).toHaveLength(2);
-    expect(writes.filter((write) => write.startsWith("resolve "))).toEqual(["resolve PRRT_2"]);
+    expect(writes).toEqual(["resolve PRRT_2", expect.stringMatching(/^reply 1001: /)]);
 
     await post(h.deps, prepared.runId, offEcs("a2"));
-    // No reply twice: only the resolve that failed.
-    expect(replies(writes)).toHaveLength(2);
-    expect(writes.filter((write) => write.startsWith("resolve "))).toEqual([
+    expect(writes).toEqual([
       "resolve PRRT_2",
+      expect.stringMatching(/^reply 1001: /),
       "resolve PRRT_1",
+      expect.stringMatching(/^reply 1000: /),
     ]);
+    // Resolved in the end: nobody is asked to.
+    expect(writes.join("\n")).not.toContain(THREAD_NOT_RESOLVED);
   });
 
   it("leaves a finding's step open while its thread can't be read, and resolves it on the retry", async () => {
@@ -778,8 +784,7 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       };
     };
     await expect(post(h.deps, prepared.runId, offEcs("a1"))).rejects.toThrow("retry writes them");
-    expect(writes.filter((write) => write.startsWith("resolve "))).toEqual([]);
-    expect(replies(writes)).toHaveLength(2);
+    expect(writes).toEqual([]);
 
     threadsDown = false;
     await post(h.deps, prepared.runId, offEcs("a2"));
@@ -1193,7 +1198,8 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     await expect(post(h.deps, prepared.runId, offEcs("a1"))).rejects.toThrow("retry writes them");
     // Once before the decision, once for the resolves: not again for the second finding.
     expect(reads).toBe(2);
-    expect(replies(writes)).toHaveLength(2);
+    // The replies wait for the retry too, which knows how the resolves went.
+    expect(writes).toEqual([]);
   });
 
   it("treats the step's real last attempt as last when an earlier one was never counted", async () => {
@@ -1361,6 +1367,117 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     expect(writes.filter((write) => write.startsWith("resolve "))).toEqual([]);
     expect(h.logs).toContain("recheck resolve can't be written");
     expect(h.findings.rows.map((row) => row.status)).toEqual(["fixed", "fixed"]);
+    // Only the refused one asks a person: the other's thread is gone.
+    expect(replies(writes)[0]).not.toContain(THREAD_NOT_RESOLVED);
+    expect(replies(writes)[1]).toContain(THREAD_NOT_RESOLVED);
+  });
+
+  describe("when GitHub won't let the App resolve threads (NIC-2654)", () => {
+    const refusal = () =>
+      new GraphQlError([{ type: "FORBIDDEN", message: "Resource not accessible by integration" }]);
+    const refusals = (logs: string[]) =>
+      logs.filter((line) => line.startsWith("GitHub doesn't let the App resolve"));
+    const asks = (writes: string[]) =>
+      replies(writes).map((write) => write.includes(`\n\n${THREAD_NOT_RESOLVED}\n\n`));
+
+    it("says so in each reply, and once in the log", async () => {
+      const { h, writes, fail } = rechecking();
+      const prepared = await twoFixed(h);
+      fail.resolves.push(refusal(), refusal());
+      await post(h.deps, prepared.runId, offEcs("a1"));
+      expect(asks(writes)).toEqual([true, true]);
+      expect(refusals(h.logs)).toHaveLength(1);
+      expect(h.logs).not.toContain("recheck resolve can't be written");
+      expect(h.findings.rows.map((row) => row.status)).toEqual(["fixed", "fixed"]);
+    });
+
+    it("leaves the reply as it was when the thread is resolved", async () => {
+      const { h, writes } = rechecking();
+      const prepared = await twoFixed(h);
+      await post(h.deps, prepared.runId, offEcs("a1"));
+      expect(replies(writes)).toHaveLength(2);
+      for (const write of replies(writes)) {
+        expect(write).toMatch(/\n\nsrc\/checkout\.ts line 1 adds the item\.\n\n<!-- [\w:-]+ -->$/);
+      }
+      expect(refusals(h.logs)).toEqual([]);
+    });
+
+    it("says so when the resolve fails for now first and is refused on the retry", async () => {
+      const { h, writes, fail } = rechecking();
+      const prepared = await twoFixed(h);
+      fail.resolves.push(new GitHubError(503, "Service Unavailable", "POST", "/graphql"));
+      await expect(post(h.deps, prepared.runId, offEcs("a1"))).rejects.toThrow("retry writes them");
+      expect(replies(writes)).toEqual([expect.stringMatching(/^reply 1001: /)]);
+      fail.resolves.push(refusal());
+      await post(h.deps, prepared.runId, offEcs("a2"));
+      expect(replies(writes)[1]).toMatch(/^reply 1000: /);
+      expect(asks(writes)).toEqual([false, true]);
+    });
+
+    it("still says so, and logs nothing more, on a retry with only the reply left", async () => {
+      const { h, writes, fail } = rechecking();
+      const prepared = await twoFixed(h);
+      fail.resolves.push(refusal(), refusal());
+      fail.replies.push(new GitHubError(502, "Bad Gateway", "POST", "/replies"));
+      await expect(post(h.deps, prepared.runId, offEcs("a1"))).rejects.toThrow("retry writes them");
+      await post(h.deps, prepared.runId, offEcs("a2"));
+      // The retry resolves nothing: that would have gone through this time.
+      expect(writes.map((write) => write.slice(0, 10))).toEqual(["reply 1001", "reply 1000"]);
+      expect(asks(writes)).toEqual([true, true]);
+      expect(refusals(h.logs)).toHaveLength(1);
+    });
+
+    it("replies without it when the last attempt's resolve only fails for now", async () => {
+      const { h, writes, fail } = rechecking();
+      const prepared = await twoFixed(h);
+      fail.resolves.push(new GitHubError(503, "Service Unavailable", "POST", "/graphql"));
+      await post(h.deps, prepared.runId, {
+        attempt: { id: "a1", taskArn: undefined, number: 1, of: 1 },
+      });
+      expect(asks(writes)).toEqual([false, false]);
+      expect(h.logs).toContain("recheck replies or resolves given up");
+    });
+
+    it("doesn't reply again when an older version's attempt replied before the resolve", async () => {
+      const { h, writes, fail } = rechecking();
+      const prepared = await twoFixed(h);
+      fail.resolves.push(new GitHubError(503, "Service Unavailable", "POST", "/graphql"));
+      await expect(post(h.deps, prepared.runId, offEcs("a1"))).rejects.toThrow("retry writes them");
+      const key = runKeys(prepared.runId).posted;
+      const progress = JSON.parse(h.objects.get(key) ?? "{}") as Record<string, unknown>;
+      const ids = h.findings.rows.map((row) => row.id);
+      delete progress.rechecksRefused;
+      h.objects.set(key, JSON.stringify({ ...progress, rechecksReplied: ids }));
+      writes.length = 0;
+      fail.resolves.push(refusal());
+      await post(h.deps, prepared.runId, offEcs("a2"));
+      expect(writes).toEqual([]);
+      expect(refusals(h.logs)).toHaveLength(1);
+    });
+
+    it("asks nobody to resolve a thread that's resolved already", async () => {
+      const { h, writes, fail } = rechecking();
+      const prepared = await twoFixed(h);
+      const github = h.deps.github.bind(h.deps);
+      h.deps.github = async (installationId) => {
+        const client = await github(installationId);
+        return {
+          ...client,
+          // The PR's author, who can't clear a blocking finding: it stays open for the recheck.
+          threads: {
+            reviewThreads: async (target) =>
+              (await client.threads.reviewThreads(target)).map((thread) => ({
+                ...thread,
+                resolved: true,
+                resolvedBy: "dev",
+              })),
+          },
+        };
+      };
+      fail.resolves.push(refusal(), refusal());
+      await post(h.deps, prepared.runId, offEcs("a1"));
+      expect(asks(writes)).toEqual([false, false]);
+    });
   });
 
   it("writes the review, check run, summary and label before a reply that fails for now", async () => {
@@ -1644,8 +1761,8 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     expect(input.prompt).toContain("+++ b/src/checkout.ts");
     expect(h.findings.rows).toMatchObject([{ status: "fixed" }]);
     expect(posted).toMatchObject({ event: "APPROVE" });
-    expect(writes[0]).toMatch(/^reply 1000: This looks fixed at [0-9a-f]{7}/);
-    expect(writes[1]).toBe("resolve PRRT_1");
+    expect(writes[0]).toBe("resolve PRRT_1");
+    expect(writes[1]).toMatch(/^reply 1000: This looks fixed at [0-9a-f]{7}/);
   });
 
   it("keeps a finding a full review's recheck still finds open, and logs why", async () => {
