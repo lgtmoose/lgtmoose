@@ -25,6 +25,10 @@ import {
  * - **Answers kept for `ttlMs`** (`DESCRIBE_CACHE_MS`), per user ID: only when each was stored,
  *   the login, its name and its place, never a token, which the store doesn't give. A person's
  *   own page asks for a `fresh` one, since another instance may have made their last change.
+ * - **Few `ListSecretVersionIds` calls.** AWS allows an account about 50 a second, and the
+ *   credential broker makes them too. An answer that isn't `fresh` goes without the date of the
+ *   current version where a tag gives the stored date (`OverviewOptions.versionDates`), so it may
+ *   have no `lastStoredAt`.
  * - **A deadline per page.** A lookup still waiting for a permit at its page's deadline never
  *   starts: `acquire` checks the time itself when it would hand one over, so a late timer can't
  *   let one start. The page gets `LATE` for it.
@@ -121,7 +125,8 @@ export function permits(count: number, options: { now?: () => number; timer?: Ti
 export interface TokenDescriber {
   /**
    * The person's accounts for `providerId`, or `LATE` past `deadline`. `fresh`: read now, never
-   * an answer from before this was asked.
+   * an answer from before this was asked. Only that is sure to have each account's
+   * `lastStoredAt`, which says whether a cooldown still counts.
    */
   overview(
     userId: number,
@@ -227,6 +232,10 @@ export function tokenDescriber(
     if (info === undefined) return !removed || change.restored;
     return written !== undefined && written < change.began - DESCRIBE_CLOCK_SKEW_MS;
   };
+  // `contradicted` goes by when the current version was written, so while a change may still be
+  // settling, lookups ask for that.
+  const settling = (key: string) =>
+    [...(lastChanges.get(key)?.accounts.values() ?? [])].some(({ at }) => now() - at < settleMs);
   const settled = (
     key: string,
     overview: AccountsOverview,
@@ -315,7 +324,7 @@ export function tokenDescriber(
       gate.release();
     };
     const call: Promise<AccountsOverview> = bounded(
-      store.overview(userId, providerId),
+      store.overview(userId, providerId, { versionDates: anew || settling(key) }),
       callTimeoutMs,
       timer,
     ).then(

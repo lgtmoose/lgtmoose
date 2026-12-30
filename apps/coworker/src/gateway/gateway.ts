@@ -145,6 +145,8 @@ const LISTABLE_TOOL = /^[a-z]+__[\w.-]{1,128}$/;
  *   token that differs from it is refused. Run ids must be unguessable (random UUIDs).
  * - may name only a tool that the run's record lists, that isn't excluded by name, and that its
  *   source marks read-only or that `writes` lets the asker ask for (below);
+ * - is checked against the tools its source listed when `listTools` ran for this token, or lists
+ *   them now if it didn't, so a source that changes a tool during a turn is seen at the next one;
  * - goes to the source with the run's principal, and comes back with the source's labels;
  * - is written to the audit log, with argument names but not their values.
  *
@@ -173,6 +175,8 @@ const LISTABLE_TOOL = /^[a-z]+__[\w.-]{1,128}$/;
  */
 export function createGateway(config: GatewayConfig): TurnGateway {
   const unanswered = new WeakMap<RunToken, readonly string[]>();
+  /** The tools each source offered a run, by the source's name, so a call doesn't list them again. */
+  const offers = new WeakMap<RunToken, Map<string, Awaited<ReturnType<typeof readTools>>>>();
   const now = config.now ?? (() => new Date());
   const sources = new Map(config.sources.map((source) => [source.name, source]));
   const excluded = new Set(config.excluded);
@@ -263,8 +267,11 @@ export function createGateway(config: GatewayConfig): TurnGateway {
         ),
       );
       const failed: string[] = [];
+      const offer = new Map<string, Awaited<ReturnType<typeof readTools>>>();
+      offers.set(token, offer);
       config.sources.forEach(({ name }, index) => {
         const list = lists[index];
+        if (list?.status === "fulfilled") offer.set(name, list.value);
         // One the asker hasn't connected isn't a failure: the turn's own note names it.
         if (list?.status !== "rejected" || list.reason instanceof NotConnectedError) return;
         log("coworker: a tool source failed to list its tools", {
@@ -333,7 +340,7 @@ export function createGateway(config: GatewayConfig): TurnGateway {
       }
       let offered;
       try {
-        offered = await readTools(source, run);
+        offered = offers.get(token)?.get(source.name) ?? (await readTools(source, run));
       } catch (error) {
         return failed(error, { source: source.name });
       }

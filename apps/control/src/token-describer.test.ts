@@ -442,6 +442,44 @@ describe("token lookups across a store or remove", () => {
     expect(calls).toBe(1);
   });
 
+  it("asks for version dates only for a fresh answer, or just after a change (NIC-2619)", async () => {
+    const first = new Date(Date.now() - 200 * 24 * 3600 * 1000);
+    let written = first;
+    let clock = Date.now();
+    const asked: (boolean | undefined)[] = [];
+    const one = oneAccountStore({
+      async store() {
+        written = new Date(clock);
+        return { outcome: "updated" as const };
+      },
+      remove: async () => ({ status: "removed" as const }),
+      describe: async () => undefined,
+    });
+    const store: PersonAccountStore = {
+      ...one,
+      async overview(_userId, _providerId, { versionDates } = {}) {
+        asked.push(versionDates);
+        const dates = versionDates ? { versionStoredAt: written, lastStoredAt: written } : {};
+        return {
+          accounts: [{ account: 1, storedAt: first, login: "user1", ...dates }],
+          removed: [],
+        };
+      },
+    };
+    const describer = tokenDescriber(store, { ttlMs: 0, settleMs: 1000, now: () => clock });
+    const until = clock + 3_600_000;
+    await describer.overview(1, "p", until);
+    await describer.overview(1, "p", until, { fresh: true });
+    expect(asked).toEqual([false, true]);
+    // The same token stored again: its first date is right, which only the version's date shows.
+    await describer.store(1, "user1", CRED, TOKEN);
+    expect(await describer.describe(1, "p", until)).toMatchObject({ storedAt: first });
+    await describer.overview(2, "p", until);
+    clock += 1000;
+    await describer.overview(1, "p", until);
+    expect(asked).toEqual([false, true, true, false, false]);
+  });
+
   it("keeps an answer a while per person, only what the page reads, and never a failure", async () => {
     let calls = 0;
     let fail = false;

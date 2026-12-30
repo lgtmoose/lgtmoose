@@ -1,8 +1,9 @@
 /**
  * Why a credential sits out for a while: a rate limit, a used-up plan, or a rejected credential.
- * The fallback chain (`@lgtmoose/harness`) cools a provider down for these, and the credential
- * broker a PR author's own token (NIC-1230). Kept here, with no runtime of its own, so both use
- * the same numbers without the broker depending on the harness.
+ * The credential broker cools a PR author's own credential down for these (NIC-1230), and so does
+ * `FallbackHarness` (`@lgtmoose/harness`) a provider, but only tests use that one: in a review, no
+ * cooldown is stored for a self-hosted deployment's shared providers. Kept here, with no runtime
+ * of its own, so both use the same numbers without the broker depending on the harness.
  */
 export const COOLDOWN_REASONS = ["rate_limit", "plan_limit", "auth"] as const;
 

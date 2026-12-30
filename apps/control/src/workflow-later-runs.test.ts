@@ -9,9 +9,10 @@ import {
   runKeys,
 } from "@lgtmoose/pipeline";
 import { GitHubError, type Poster } from "@lgtmoose/poster";
+import { THREAD_NOT_RESOLVED } from "@lgtmoose/summary";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { WorkflowJob } from "./job.js";
-import type { ReviewThread } from "./threads.js";
+import { GraphQlError, type ReviewThread } from "./threads.js";
 import { post, reasonTitle } from "./post.js";
 import { prepare, readManifest, RESUME_RUNS, type RunManifest } from "./prepare.js";
 import { SPEND_CAP_TITLE } from "./spend.js";
@@ -1100,6 +1101,59 @@ describe("later runs", { timeout: 30_000 }, () => {
       expect(posted).toMatchObject({ event: "APPROVE" });
       expect(r.writes).toEqual(["resolve PRRT_1"]);
       expect(r.marked).toMatchObject({ judged: ["r1"] });
+    });
+
+    // NIC-2654. A thread its author resolved already needs nobody to.
+    it.each([
+      ["asks a person to resolve the thread of a fix when GitHub refuses", false],
+      ["says nothing when GitHub refuses to resolve a thread that's resolved", true],
+    ])("%s", async (_name, resolved) => {
+      let now = false;
+      const h = harness({
+        commentIds: true,
+        threads: () => [
+          {
+            resolved: now,
+            firstCommentId: 1000,
+            id: "PRRT_1",
+            ...(now ? { resolvedBy: "dev" } : {}),
+          },
+        ],
+      });
+      await review(h, 1, [finding()]);
+      const r = withReplies(h, { body: "Fixed now.", author: "dev" });
+      const github = h.deps.github.bind(h.deps);
+      h.deps.github = async (installationId) => {
+        const client = await github(installationId);
+        const { conversation } = client;
+        if (conversation === undefined) throw new Error("no conversation");
+        return {
+          ...client,
+          conversation: {
+            ...conversation,
+            resolveThread: async () => {
+              throw new GraphQlError([{ message: "Resource not accessible by integration" }]);
+            },
+          },
+        };
+      };
+      now = resolved;
+      setHeadSha(
+        await commit(
+          {
+            "src/total.ts": HEAD_TOTAL.replace("sum += items[i].price;", "sum += items[i].price!;"),
+          },
+          "fix",
+        ),
+      );
+      const { posted } = await judgedRun(h, 2, { kind: "fixed", fixed_at_head: true });
+      expect(posted).toMatchObject({ event: "APPROVE" });
+      expect(h.findings.rows).toMatchObject([{ status: "fixed" }]);
+      expect(r.writes).toEqual(resolved ? [] : [expect.stringContaining(THREAD_NOT_RESOLVED)]);
+      expect(r.marked).toMatchObject({ judged: ["r1"] });
+      expect(
+        h.logs.filter((line) => line.startsWith("GitHub doesn't let the App resolve")),
+      ).toHaveLength(1);
     });
 
     // NIC-1780: an outdated money finding that still holds approval leaves the decision once

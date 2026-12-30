@@ -23,8 +23,9 @@ export interface ChainProvider {
 }
 
 /**
- * Where providers' cooldowns are kept, so one run's limit hit is seen by the next batch and the
- * next run. `@lgtmoose/db` has a Postgres one; `MemoryCooldownStore` is for tests and the CLI.
+ * Where a `FallbackHarness` keeps providers' cooldowns, so one run's limit hit is seen by the next.
+ * Only tests use `FallbackHarness`: a review's batches fall back between providers in the workflow,
+ * which stores no cooldown for a shared provider. `MemoryCooldownStore` is for tests.
  */
 export interface CooldownStore {
   /** When each of these providers can be used again; providers not cooling down are left out. */

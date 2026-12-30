@@ -370,6 +370,29 @@ describe("runChatTurn", () => {
       expect(JSON.stringify(dm.mock.calls)).toContain(`"block_id":"coworker_answer:${turn}"`);
     });
 
+    it("says only in the answer that it ended with no more text (NIC-2653)", async () => {
+      vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const { p, log } = poster();
+      const looks = callTool("partake__sales");
+      const text = { type: "text", text: "I'll look.", citations: null } as Anthropic.TextBlock;
+      const script = [
+        { ...looks, content: [text, ...looks.content] },
+        { ...say(""), content: [] },
+      ];
+      await runChatTurn(
+        job,
+        deps({ poster: p, gateway: gateway(anaOnly), model: model(script) }),
+        live(),
+      );
+      vi.restoreAllMocks();
+      const [dm, thread] = ["dm", "update"].map((kind) =>
+        JSON.stringify(log.findLast((entry) => entry.kind === kind)),
+      );
+      expect(dm).toContain("That's all I wrote");
+      expect(thread).toContain(DM_NOTICE);
+      expect(thread).not.toContain("That's all I wrote");
+    });
+
     it("fails the turn when it can't be read, before asking the model", async () => {
       const result = await runChatTurn(
         job,
@@ -2263,6 +2286,34 @@ describe("runChatTurn", () => {
       // A source that answers the asker's sign-in with 401 while listing is named in the note.
       expect(order).toEqual(["list", "unconnected"]);
       expect(offered).toEqual([["partake__sales"]]);
+    });
+
+    it("stops at once while a slow source lists its tools (NIC-2658)", async () => {
+      const { systems, port } = recording();
+      const controller = new AbortController();
+      const { p, log } = poster();
+      let shown: unknown;
+      const result = await runChatTurn(
+        job,
+        deps({
+          poster: p,
+          model: port,
+          gateway: {
+            ...gateway(workspaceLabel),
+            // It may be refreshing a sign-in, so the turn ends only after it.
+            listTools: async () => {
+              controller.abort();
+              await new Promise((done) => setTimeout(done, 50));
+              shown = log.at(-1);
+              return [];
+            },
+          },
+        }),
+        controller.signal,
+      );
+      expect(result).toMatchObject({ status: { kind: "interrupted" } });
+      expect(shown).toMatchObject({ kind: "update", text: "_Stopped._" });
+      expect(systems).toEqual([]);
     });
 
     it("fails at the start when it can't list the tools, and asks the model nothing", async () => {

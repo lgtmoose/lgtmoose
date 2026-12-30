@@ -152,6 +152,18 @@ describe("resolveReviewThread", () => {
     }
   });
 
+  it("tells a refusal for lack of permission from other errors", () => {
+    for (const [error, refused] of [
+      [{ type: "FORBIDDEN", message: "Resource not accessible by integration" }, true],
+      [{ message: "Resource not accessible by integration" }, true],
+      [{ type: "NOT_FOUND", message: "Could not resolve to a node" }, false],
+      [{ type: "UNPROCESSABLE", message: "Thread is locked" }, false],
+      [{ type: "INTERNAL", message: "Something went wrong" }, false],
+    ] as const) {
+      expect(new GraphQlError([error]).refused).toBe(refused);
+    }
+  });
+
   it("throws a transient error for anything else", async () => {
     const error: unknown = await resolveReviewThread(
       failing([{ type: "INTERNAL", message: "Something went wrong" }]),

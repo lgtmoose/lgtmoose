@@ -1,7 +1,7 @@
 import type { FileDiff } from "@lgtmoose/git";
 import type { Finding } from "@lgtmoose/core";
 import { describe, expect, it } from "vitest";
-import { FULL_REVIEW_LAST, trimOwnComment } from "./own-comment.js";
+import { FULL_REVIEW_LAST, THREAD_NOT_RESOLVED, trimOwnComment } from "./own-comment.js";
 import { renderSummary, type SummaryInput } from "./render.js";
 
 const INPUT: SummaryInput = {
@@ -77,6 +77,15 @@ describe("trimOwnComment", () => {
     const body = renderSummary({ ...before, batches });
     expect(body).toContain("_Batches: review 2");
     expect(trimOwnComment(body)).toBe(trimOwnComment(renderSummary(before)));
+  });
+
+  // NIC-2654: it asks a person to do something, which no later prompt gets.
+  it("drops the line that asks a person to resolve the thread", () => {
+    const reply = "This looks fixed at 0123456.\n\nThe caller adds it.";
+    const body = `${reply}\n\n${THREAD_NOT_RESOLVED}\n\n<!-- lgtmoose:reply -->`;
+    expect(trimOwnComment(body)).toBe(reply);
+    const quoted = `It says: ${THREAD_NOT_RESOLVED}`;
+    expect(trimOwnComment(quoted)).toBe(quoted);
   });
 
   it("keeps a line that only quotes that one", () => {

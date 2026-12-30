@@ -893,7 +893,8 @@ export async function listContributors(
   const described = await Promise.all(
     people.map((person, index) =>
       // The viewer's own as they are now: they may have just changed one, through another
-      // instance than this.
+      // instance than this. And only theirs can show a cooldown (`personUse`), which needs
+      // `lastStoredAt`.
       Promise.all(
         providers.map((provider) => describe(person, provider.providerId, { fresh: index === 0 })),
       ),

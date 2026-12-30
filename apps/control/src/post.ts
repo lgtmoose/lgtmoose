@@ -299,6 +299,7 @@ async function postConversation(
   const claim = await holdClaim(deps, options, keys.reviewClaim, runId);
   const saved = await deps.store.getTagged(keys.posted);
   const progress = readProgress(saved?.text);
+  const resolveRefused = refusalLogger(deps, runId, progress);
   let progressEtag = saved?.etag;
   const save = async () => {
     progress.attempt = options.attempt.id;
@@ -321,6 +322,8 @@ async function postConversation(
       const written = await writeReplies(replyWrites, {
         reply: (root, body) => writer.reply(target, root, body),
         resolveThread: (id) => writer.resolveThread(id),
+        threadResolved: (id) => threads.some((thread) => thread.id === id && thread.resolved),
+        resolveRefused,
         recordReply: (id, type, commentId) => recordReply(id, type, commentId, pr.headSha),
         ...(propose === undefined
           ? {}
@@ -596,6 +599,10 @@ interface PostProgress {
   rechecksReplied?: string[];
   /** The recheck's fixed findings whose thread is resolved (or has none to resolve). */
   rechecksResolved?: string[];
+  /** Those of them GitHub wouldn't let the App resolve: their reply asks a person to (NIC-2654). */
+  rechecksRefused?: string[];
+  /** The log says that GitHub refuses to resolve threads (`refusalLogger`). */
+  refusalLogged?: boolean;
   /** How many attempts have tried the recheck's writes: after a few, the rest are given up. */
   recheckAttempts?: number;
 }
@@ -629,6 +636,8 @@ const postProgressSchema = z.object({
   rechecks: z.boolean().optional(),
   rechecksReplied: z.array(z.string()).optional(),
   rechecksResolved: z.array(z.string()).optional(),
+  rechecksRefused: z.array(z.string()).optional(),
+  refusalLogged: z.boolean().optional(),
   recheckAttempts: z.number().int().nonnegative().optional(),
 });
 
@@ -1062,6 +1071,23 @@ function transient(error: unknown): boolean {
     return RETRIED_STATUSES.has(status);
   }
   return networkFailure(error);
+}
+
+/**
+ * Logs, at most once per attempt, that GitHub won't let the App resolve review threads
+ * (NIC-2654). It's expected with the permissions the App asks for, and every other resolve would
+ * say the same. The save that follows keeps that it was said, so a retry says it again only when
+ * the attempt before it failed first.
+ */
+function refusalLogger(deps: ControlDeps, runId: string, progress: PostProgress): () => void {
+  return () => {
+    if (progress.refusalLogged === true) return;
+    progress.refusalLogged = true;
+    deps.log(
+      "GitHub doesn't let the App resolve review threads: closed findings' threads stay open for a person to resolve",
+      { runId },
+    );
+  };
 }
 
 /** How often a dismissal of our earlier reviews is tried while it fails for now (NIC-2203). */
@@ -3295,6 +3321,7 @@ async function postRun(
     });
   const saved = await deps.store.getTagged(keys.posted);
   const progress = readProgress(saved?.text);
+  const resolveRefused = refusalLogger(deps, runId, progress);
   // Each save is conditional on the version this attempt last wrote (or read), so two
   // overlapping attempts can't overwrite each other's progress: the second fails its step.
   let progressEtag = saved?.etag;
@@ -3370,6 +3397,9 @@ async function postRun(
         const written = await writeReplies(toWrite, {
           reply: (root, body) => writer.reply(target, root, body),
           resolveThread: (id) => writer.resolveThread(id),
+          threadResolved: (id) =>
+            (threads ?? []).some((thread) => thread.id === id && thread.resolved),
+          resolveRefused,
           recordReply: (id, type, commentId) => recordReply(id, type, commentId, pr.headSha),
           ...(propose === undefined
             ? {}
@@ -3860,7 +3890,8 @@ async function postRun(
   };
   /**
    * The recheck's fixes (NIC-1120): a reply in each finding's thread saying where it was fixed,
-   * and the thread resolved, as for a fix the judge saw. Written after the review, check run,
+   * and the thread resolved, as for a fix the judge saw. The resolve goes first: when GitHub
+   * refuses it, the reply asks a person to do it (NIC-2654). Written after the review, check run,
    * summary and label, so a write that keeps failing never holds those up. Each one written is
    * saved; the step is done only when all are, so a failed one is written by the step's retry.
    */
@@ -3881,15 +3912,19 @@ async function postRun(
     // Counted before any write, so an attempt that fails part way still counts.
     const tries = (progress.recheckAttempts ?? 0) + 1;
     progress.recheckAttempts = tries;
+    // Whether what fails for now is given up rather than left to a retry.
+    const lastTry = lastAttempt || tries >= RECHECK_WRITE_ATTEMPTS;
     await save();
     const writer = github.conversation;
     const replied = new Set(progress.rechecksReplied ?? []);
     const resolved = new Set(progress.rechecksResolved ?? []);
+    const refused = new Set(progress.rechecksRefused ?? []);
     // Saved after each write, so an attempt that dies part way never writes one twice.
     const mark = async (set: Set<string>, findingId: string) => {
       set.add(findingId);
       progress.rechecksReplied = [...replied];
       progress.rechecksResolved = [...resolved];
+      progress.rechecksRefused = [...refused];
       await save();
     };
     // The threads, read again here if the read before the decision failed: a thread is
@@ -3899,7 +3934,9 @@ async function postRun(
     let known = threads;
     // A read that failed isn't tried again in this attempt: the retry reads them.
     let unreadable = false;
-    const threadOf = async (root: number): Promise<string | undefined | null> => {
+    const threadOf = async (
+      root: number,
+    ): Promise<{ id: string; resolved: boolean } | undefined | null> => {
       if (known === undefined) {
         if (unreadable) return null;
         try {
@@ -3910,7 +3947,8 @@ async function postRun(
         }
       }
       const thread = known.find((entry) => entry.firstCommentId === root);
-      if (thread !== undefined) return thread.id ?? null;
+      if (thread?.id !== undefined) return { id: thread.id, resolved: thread.resolved };
+      if (thread !== undefined) return null;
       return known.partial === true ? null : undefined;
     };
     let later = 0;
@@ -3932,6 +3970,30 @@ async function postRun(
       await mark(what === "reply" ? replied : resolved, findingId);
       return false;
     };
+    /** Resolves a finding's thread. False when it failed for now, and the step's retry may do it. */
+    const resolve = async (findingId: string, root: number): Promise<boolean> => {
+      const thread = await threadOf(root);
+      if (thread === null) {
+        later += 1;
+        return false;
+      }
+      // No thread to resolve (its comment is gone): nothing more to do.
+      if (thread !== undefined) {
+        try {
+          await writer?.resolveThread(thread.id);
+        } catch (error) {
+          if (!(error instanceof GraphQlError && error.refused)) {
+            return !(await failed(findingId, "resolve", error));
+          }
+          resolveRefused();
+          // Saved with the mark below, so a retry that has only the reply left still says it.
+          // Nobody is asked to resolve one that's resolved already, by the PR's author, say.
+          if (!thread.resolved) refused.add(findingId);
+        }
+      }
+      await mark(resolved, findingId);
+      return true;
+    };
     if (deps.shadow === true) {
       // Shadow findings have no thread, so there is nothing to reply in or resolve. What would
       // have been written is logged instead, so a shadow run shows this path (NIC-1125).
@@ -3947,49 +4009,33 @@ async function postRun(
       for (const fixed of recheckWrites.fixed) {
         const root = fixed.githubCommentId;
         if (root === undefined) continue;
-        if (!replied.has(fixed.findingId)) {
-          // A reply that failed for now (a timeout, a 5xx) may have reached GitHub all the
-          // same; its retry then posts it again. Rare, and harmless: the same note twice.
-          let sent = false;
-          try {
-            await writer.reply(
-              target,
-              root,
-              `${recheckReply(pr.headSha, fixed.reason)}\n\n${JUDGE_REPLY_MARKER}`,
-            );
-            sent = true;
-          } catch (error) {
-            // Failed for good, the thread is still resolved: the finding is closed. Failed for
-            // now, the step's retry writes both, unless there's none: then resolve it anyway.
-            if ((await failed(fixed.findingId, "reply", error)) && !lastAttempt) continue;
-          }
-          // Saved straight after it went out, outside the catch: a reply on GitHub is never
-          // taken for one that failed.
-          if (sent) await mark(replied, fixed.findingId);
-        }
-        if (resolved.has(fixed.findingId)) continue;
-        const threadId = await threadOf(root);
-        if (threadId === null) {
-          later += 1;
+        // The resolve first, so the reply can say when GitHub refused it. One that failed for
+        // now holds the reply for the step's retry, unless there's none: then it's sent as it is.
+        if (!resolved.has(fixed.findingId) && !(await resolve(fixed.findingId, root)) && !lastTry) {
           continue;
         }
-        if (threadId === undefined) {
-          // No thread to resolve (its comment is gone): nothing more to do.
-          await mark(resolved, fixed.findingId);
-          continue;
-        }
+        // An attempt by an older version replied first: that reply stays as it was.
+        if (replied.has(fixed.findingId)) continue;
+        // A reply that failed for now (a timeout, a 5xx) may have reached GitHub all the
+        // same; its retry then posts it again. Rare, and harmless: the same note twice.
         try {
-          await writer.resolveThread(threadId);
+          await writer.reply(
+            target,
+            root,
+            `${recheckReply(pr.headSha, fixed.reason, refused.has(fixed.findingId))}\n\n${JUDGE_REPLY_MARKER}`,
+          );
         } catch (error) {
-          await failed(fixed.findingId, "resolve", error);
+          await failed(fixed.findingId, "reply", error);
           continue;
         }
-        await mark(resolved, fixed.findingId);
+        // Saved straight after it went out, outside the catch: a reply on GitHub is never
+        // taken for one that failed.
+        await mark(replied, fixed.findingId);
       }
     }
     // The post step's last attempt never fails here: its review is out, and failing would
     // mark the run failed over a note on a thread.
-    if (later > 0 && tries < RECHECK_WRITE_ATTEMPTS && !lastAttempt) {
+    if (later > 0 && !lastTry) {
       throw new Error(
         `${later} recheck replies or resolves weren't written; the retry writes them.`,
       );
@@ -4006,6 +4052,7 @@ async function postRun(
     progress.rechecks = true;
     delete progress.rechecksReplied;
     delete progress.rechecksResolved;
+    delete progress.rechecksRefused;
     delete progress.recheckAttempts;
     await save();
   };
