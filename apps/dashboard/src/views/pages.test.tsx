@@ -260,6 +260,21 @@ describe("the simpler pages", () => {
     );
   });
 
+  it("doesn't say every provider is available when no cooldown is recorded", () => {
+    renderPage(
+      <Usage
+        days={30}
+        providers={[]}
+        cooldowns={[]}
+        spend={{ month: "2026-12", caps: {}, repos: [] }}
+      />,
+    );
+    const section = screen.getByRole("region", { name: "Recorded cooldowns" });
+    expect(section.textContent).toContain("No cooldown is recorded.");
+    expect(section.textContent).toContain("Limit hits");
+    expect(section.textContent).not.toContain("available");
+  });
+
   it("marks limit hits and says why a provider sits out", () => {
     renderPage(
       <Usage

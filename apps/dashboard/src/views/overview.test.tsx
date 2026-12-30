@@ -189,7 +189,7 @@ describe("the Overview", () => {
       "acme/web",
     ]);
 
-    const cooldowns = await card("Sitting out now");
+    const cooldowns = await card("Recorded cooldowns");
     expect(moreLink(cooldowns)).toBe("/usage");
     expect(within(cooldowns).getByText("claude")).toBeTruthy();
     expect(within(cooldowns).getByText("rate limit")).toBeTruthy();
@@ -255,7 +255,7 @@ describe("the Overview", () => {
       },
     });
     renderPage(<Overview loads={loadOverview()} owner={false} />);
-    await card("Sitting out now");
+    await card("Recorded cooldowns");
     await card("Latest review runs");
     await waitFor(() => expect(screen.queryAllByText("Loading…")).toHaveLength(0));
     expect(screen.queryByRole("region", { name: "Spend this month" })).toBeNull();
@@ -277,7 +277,7 @@ describe("the Overview", () => {
     it("shows an owner the spend card's error when the usage call fails, and the cooldowns' too", async () => {
       stubAll({ "GET /api/usage": { status: 503 } });
       renderPage(<Overview loads={loadOverview()} owner />);
-      for (const title of ["Spend this month", "Sitting out now"]) {
+      for (const title of ["Spend this month", "Recorded cooldowns"]) {
         expect(within(await card(title)).getByRole("alert").textContent).toBe(
           "The dashboard API answered 503.",
         );
@@ -287,14 +287,14 @@ describe("the Overview", () => {
     it("leaves the spend card out for anyone else when the usage call answers", async () => {
       stubAll({ "GET /api/usage": { body: MEMBER_USAGE } });
       renderPage(<Overview loads={loadOverview()} owner={false} />);
-      await card("Sitting out now");
+      await card("Recorded cooldowns");
       expect(screen.queryByRole("region", { name: "Spend this month" })).toBeNull();
     });
 
     it("leaves the spend card out for anyone else when the usage call fails, and still shows the cooldowns' error", async () => {
       stubAll({ "GET /api/usage": { status: 503 } });
       renderPage(<Overview loads={loadOverview()} owner={false} />);
-      const cooldowns = await card("Sitting out now");
+      const cooldowns = await card("Recorded cooldowns");
       expect(within(cooldowns).getByRole("alert").textContent).toBe(
         "The dashboard API answered 503.",
       );
@@ -309,7 +309,7 @@ describe("the Overview", () => {
       await card("Open findings");
       expect(screen.queryByRole("region", { name: "Spend this month" })).toBeNull();
       // The cooldowns card is still loading: it waits on the same call.
-      expect(screen.getByRole("region", { name: "Sitting out now" }).textContent).toContain(
+      expect(screen.getByRole("region", { name: "Recorded cooldowns" }).textContent).toContain(
         "Loading…",
       );
       unmount();
@@ -320,7 +320,7 @@ describe("the Overview", () => {
     });
   });
 
-  it("says what a new install looks like: no runs, no findings, nothing sitting out", async () => {
+  it("says what a new install looks like: no runs, no findings, no cooldown recorded", async () => {
     stubAll({
       "GET /api/findings": { body: { findings: [] } },
       "GET /api/runs": { body: { runs: [] } },
@@ -337,7 +337,7 @@ describe("the Overview", () => {
       [...findings.querySelectorAll(".severity-tile__value")].map((e) => e.textContent),
     ).toEqual(["0", "0", "0"]);
     expect(
-      within(await card("Sitting out now")).getByText("Every provider is available."),
+      within(await card("Recorded cooldowns")).getByText(/^No cooldown is recorded\./),
     ).toBeTruthy();
     expect(
       within(await card("Credentials needing attention")).getByText("Nothing needs attention."),
