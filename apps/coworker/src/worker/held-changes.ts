@@ -5,7 +5,8 @@ type TurnJob = Parameters<ThreadReader["read"]>[0];
 
 /**
  * A thread reader whose last message, in the asker's DM with the coworker, ends with what became of
- * the changes it held earlier in the thread (NIC-2588). Without it, the model has only its own old
+ * the changes it held earlier in the thread (NIC-2588), or in the turn that the thread's first
+ * message answers (NIC-2633). Without it, the model has only its own old
  * answer that a change waits for approval: how it ended goes in a message outside the thread.
  *
  * Only in a DM, where the asker alone reads the answer. Elsewhere an approved change gets a line in

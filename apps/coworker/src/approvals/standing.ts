@@ -25,7 +25,8 @@ export interface ChangeStandings {
 }
 
 /**
- * What became of the writes `account` asked for in the thread `place` (NIC-2588), for the model:
+ * What became of the writes `account` asked for in the thread `place` (NIC-2588), or in the run
+ * `answeredRun`, whose answer started that thread (NIC-2633), for the model:
  * the tool, when it was held and how it stands at `now`. Never a write's arguments, or any text
  * from a source. Those that the run `exceptRun` held, the turn's own, are left out.
  */
@@ -35,6 +36,7 @@ export async function changeStandings(
   place: RunPlace,
   now: Date,
   exceptRun: string,
+  answeredRun?: string,
 ): Promise<ChangeStandings> {
   const { rows } = await pool.query<StandingRow>(
     `select held.tool, held.state, held.failure, held.created_at, held.expires_at,
@@ -42,7 +44,8 @@ export async function changeStandings(
      from coworker_pending_actions held
      left join coworker_pending_actions undo on undo.undo_of = held.id
      where held.platform = $1 and held.workspace_id = $2 and held.user_id = $3
-       and held.channel_id = $4 and held.thread_id = $5 and held.undo_of is null
+       and ((held.channel_id = $4 and held.thread_id = $5) or held.run_id = $7)
+       and held.undo_of is null
        and held.run_id <> $6
      order by held.created_at desc, held.id
      limit ${String(MAX_STANDINGS + 1)}`,
@@ -53,6 +56,7 @@ export async function changeStandings(
       place.channelId,
       place.threadId,
       exceptRun,
+      answeredRun ?? null,
     ],
   );
   const lines = rows

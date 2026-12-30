@@ -4,6 +4,7 @@ import type { TurnJob } from "../../contracts/index.js";
 import { QuestionGoneError, type ThreadReader } from "../../turn/index.js";
 import { STOP_ACTION_ID } from "./interactions.js";
 import { SlackApiError, type SlackCall } from "./web.js";
+import { answeredTurn } from "./working.js";
 
 export interface SlackThreadOptions {
   /** The coworker's own bot user id: its messages are the assistant's. */
@@ -35,6 +36,8 @@ export interface SlackThreadOptions {
     rootText: string,
     job: Extract<TurnJob, { kind: "turn" }>,
   ) => Promise<string | undefined>;
+  /** Told the turn whose answer by DM started the thread, if one did (NIC-2633). */
+  readonly underAnswer?: (job: TurnJob, turnId: string) => void;
 }
 
 interface SlackMessage {
@@ -131,6 +134,11 @@ export function createSlackThreadReader(
       }
 
       const root = upTo[0];
+      const answered =
+        root?.ts === job.threadId && root.user === options.botUserId
+          ? answeredTurn(root.blocks)
+          : undefined;
+      if (answered !== undefined) options.underAnswer?.(job, answered);
       // Under the asker's own first message, a later answer is to someone who asked after them.
       const meanwhile =
         root === last || options.retry === true

@@ -10,6 +10,7 @@ import {
   failedBlockId,
 } from "../chat/slack/index.js";
 import type { ChatAccount, Label, RunToken, ToolGateway, TurnJob } from "../contracts/index.js";
+import { turnIdFor } from "../gateway/index.js";
 import type { IdentitySource } from "../identity/index.js";
 import type { SlackReply } from "../links/index.js";
 import type { ModelPort } from "../loop/index.js";
@@ -345,6 +346,7 @@ describe("runChatTurn", () => {
 
     it("sends the answer to the asker by DM when a guest is in the channel", async () => {
       const { p, log } = poster();
+      const dm = vi.spyOn(p, "dm");
       const source = audienceSource();
       const members = async () => [
         ...(await source.members({ platform: "slack", workspaceId: "T1" }, "C1")),
@@ -357,6 +359,9 @@ describe("runChatTurn", () => {
       );
       expect(result).toMatchObject({ kind: "answered", delivery: "dm" });
       expect(log.at(-1)).toMatchObject({ kind: "dm" });
+      // The turn it answers, for a question asked under it (NIC-2633).
+      const turn = turnIdFor("slack", job.workspaceId, job.channelId, job.messageId);
+      expect(JSON.stringify(dm.mock.calls)).toContain(`"block_id":"coworker_answer:${turn}"`);
     });
 
     it("fails the turn when it can't be read, before asking the model", async () => {

@@ -1,4 +1,4 @@
-import { failedBlockId } from "../chat/slack/index.js";
+import { answerBlockId, failedBlockId } from "../chat/slack/index.js";
 import type { AudienceMember, Decide, Label, Principal, TurnJob } from "../contracts/index.js";
 import { buildReply, escapeOtherTokens, type SlackReply } from "../links/index.js";
 import { splitReply } from "../loop/index.js";
@@ -191,6 +191,15 @@ export function failedReply(job: TurnJob, text: string, restLost = false): Slack
 /** A reply that says that part of the answer may be missing, so that look finds it too (NIC-2626). */
 export function restLostReply(job: TurnJob, reply: SlackReply): SlackReply {
   return marked(reply, failedBlockId(job, true));
+}
+
+/** The plan, with an answer that goes by DM marked as this turn's (`answerBlockId`, NIC-2633). */
+export function markAnswer(plan: ReplyPlan, turnId: string): ReplyPlan {
+  if (plan.kind !== "dm") return plan;
+  const messages = plan.messages.map((message, index) =>
+    index === 0 ? marked(message, answerBlockId(turnId)) : message,
+  );
+  return { ...plan, messages };
 }
 
 function marked(reply: SlackReply, blockId: string): SlackReply {

@@ -99,6 +99,20 @@ describe.skipIf(adminUrl === undefined)("what became of held changes (NIC-2588)"
     await expect(read()).resolves.toEqual(one(said));
   });
 
+  it("lists those of the turn whose answer started the thread, only for their asker (NIC-2633)", async () => {
+    const ben: Principal = { personId: "p-ben", chat: { ...ana.chat, userId: "U0BEN" } };
+    const place = { channelId: "C1", threadId: "90.1" };
+    const runId = randomUUID();
+    await held(0, { place, runId });
+    await held(1, { place });
+    const read = (account = ana.chat) =>
+      changeStandings(pool, account, PLACE, at(30), randomUUID(), runId);
+    const said =
+      "not decided yet, so it wasn't made: it waits for approval if its card could be sent";
+    await expect(read()).resolves.toEqual(one(said));
+    await expect(read(ben.chat)).resolves.toEqual({ lines: [], more: false });
+  });
+
   it("says a pending change past its time expired", async () => {
     await held(-31);
     const { lines } = await read();
