@@ -55,7 +55,9 @@ LGTMoose reads untrusted content (pull requests, comments, code) with a model, a
 | Source code of the reviewed repositories                    | Control task's clone; the sandbox's read-only checkout |
 | Run artifacts and transcripts                               | The S3 artifact bucket                                 |
 | Verify environments (test or staging values, opt-in)        | Secrets Manager `lgtmoose/verify/<owner>/<repo>/<env>` |
-| The review decision (approve / request changes / check run) | GitHub, written only by the control task.              |
+| The review decision (approve / request changes / check run) | GitHub, written only by the control task               |
+
+Two other parts can close a check run, without a decision of their own: the priority queue's pass (a queued review that was canceled or didn't start) and the reconciler (a review stopped by hand). The check run then says that the review ended, or shows a result the commit already has. When someone asks GitHub to re-run the check, the conversation Lambda can write its earlier result again, with a note.
 
 ### Trust boundaries
 

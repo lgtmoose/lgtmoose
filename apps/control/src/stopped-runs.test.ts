@@ -24,6 +24,7 @@ import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { drizzleRunStore } from "./aws.js";
+import type { Carried } from "./job.js";
 import { drizzleReconcileStore } from "./reconcile-aws.js";
 import { EXECUTION_STOPPED } from "./reviewed-base.js";
 import {
@@ -162,6 +163,7 @@ async function review(
     run?: boolean;
     pool?: boolean;
     eventAt?: Date;
+    request?: Carried;
   } = {},
 ) {
   const { tenantId = DEFAULT_TENANT_ID, number = 1, started = 60 } = options;
@@ -175,6 +177,7 @@ async function review(
     headSha: HEAD,
     eventAt,
     createdAt: minutesAgo(started),
+    request: options.request ?? null,
     ...(options.pool === true ? { poolReservedUnits: "1.0000", poolBillingPeriod: "2026-12" } : {}),
   });
   if (options.run === false) return "";
@@ -405,26 +408,56 @@ describe("stopped reviews (NIC-2608)", () => {
     expect((await statusOf(runId))?.status).toBe("failed");
   });
 
-  it("doesn't make the reconciler queue the base change it was reviewing", async () => {
-    const runs = drizzleRunStore(db);
-    const reviewed = await review("reviewed", { started: 120 });
-    await runs.succeedRun(reviewed, {
-      filesDone: 1,
-      costUsd: undefined,
-      headSha: HEAD,
-      statusLabel: undefined,
-      summaryCommentId: undefined,
+  describe("at a base the head wasn't reviewed at", () => {
+    /** Stops a run there, and says whether the reconciler then queues the base change. */
+    async function leavesBaseChange(request: Carried | undefined, reviewsCode?: boolean) {
+      const runs = drizzleRunStore(db);
+      const reviewed = await review("reviewed", { started: 120 });
+      await runs.succeedRun(reviewed, {
+        filesDone: 1,
+        costUsd: undefined,
+        headSha: HEAD,
+        statusLabel: undefined,
+        summaryCommentId: undefined,
+      });
+      await db.update(reviewRuns).set({ createdAt: minutesAgo(120), baseSha: "c".repeat(40) });
+      const runId = await review("later", request === undefined ? {} : { request });
+      if (reviewsCode !== undefined) {
+        await runs.setPlan(runId, { reviewsCode, filesTotal: 0, kind: "full", fromSha: undefined });
+      }
+      stopped("later");
+      await pass();
+      const row = await statusOf(runId);
+      expect(row?.status).toBe("failed");
+      const store = drizzleReconcileStore(db);
+      const pullRequestId = row?.pullRequestId ?? "";
+      // Another base is always another change.
+      expect(await store.baseBefore?.(pullRequestId, HEAD, "d".repeat(40))).toBeDefined();
+      return (await store.baseBefore?.(pullRequestId, HEAD, BASE)) !== undefined;
+    }
+
+    const baseChange: Carried = { labels: [], baseChanged: true };
+    const command: Carried = { labels: [], command: { kind: "review", actor: "dev" } };
+    const answers: Carried = { labels: [], conversation: true };
+
+    it.each<[string, Carried | undefined, boolean | undefined]>([
+      ["the base change's review", baseChange, true],
+      ["the base change's review, before its plan", baseChange, undefined],
+      ["the base change's run that only decides again", baseChange, false],
+      ["a review command's", command, true],
+      ["a review nobody asked for", undefined, true],
+    ])("doesn't queue the base change again for %s", async (_, request, reviewsCode) => {
+      expect(await leavesBaseChange(request, reviewsCode)).toBe(false);
     });
-    await db.update(reviewRuns).set({ createdAt: minutesAgo(120), baseSha: "c".repeat(40) });
-    const runId = await review("base-change");
-    const row = await statusOf(runId);
-    stopped("base-change");
-    await pass();
-    const store = drizzleReconcileStore(db);
-    const pullRequestId = row?.pullRequestId ?? "";
-    expect(await store.baseBefore?.(pullRequestId, HEAD, BASE)).toBeUndefined();
-    // Another base is another change.
-    expect(await store.baseBefore?.(pullRequestId, HEAD, "d".repeat(40))).toBeDefined();
+
+    it.each<[string, Carried | undefined, boolean | undefined]>([
+      ["replies or an explain", answers, true],
+      ["replies or an explain, before its plan", answers, undefined],
+      ["replies or an explain, beside another run", { ...answers, answersOnly: true }, false],
+      ["a verification plan", undefined, false],
+    ])("leaves it to be queued for a run for %s", async (_, request, reviewsCode) => {
+      expect(await leavesBaseChange(request, reviewsCode)).toBe(true);
+    });
   });
 
   describe("a later redrive", () => {
