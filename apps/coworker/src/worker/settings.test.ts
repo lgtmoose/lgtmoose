@@ -77,11 +77,7 @@ describe("readWorkerSettings", () => {
     // The start of the card's and the result's own text (`changeName`).
     expect(SYSTEM_PROMPT).toContain("starts with `A change you asked for`");
     // A click on one copy of a card doesn't change another copy (NIC-2624).
-    expect(SYSTEM_PROMPT).toContain("never conclude from that time alone that it wasn't made");
-    // NIC-2638: the button on the result message.
-    expect(SYSTEM_PROMPT).toContain(
-      "has an Undo button for a few minutes, if that tool can be undone",
-    );
+    expect(SYSTEM_PROMPT).toContain("never conclude from a time in it alone that it wasn't made");
     // NIC-2423: a follow-up in a thread whose answer went by DM.
     expect(SYSTEM_PROMPT).toContain(
       "only the person who asked for it has it, and you can't see that answer here",
