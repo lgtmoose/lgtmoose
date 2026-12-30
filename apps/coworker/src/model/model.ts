@@ -124,7 +124,16 @@ export function createModel(
           ],
         },
       );
-      stream.on("text", (delta) => onText(delta));
+      let sent = "";
+      stream.on("text", (delta, block) => {
+        // `block` is the text block so far. Its first words start a paragraph (NIC-2652).
+        const starts = block.slice(0, block.length - delta.length).trim() === "";
+        const words = starts ? delta.trimStart() : delta;
+        if (words === "") return;
+        const blank = "\n\n".slice(/\n{0,2}$/.exec(sent)?.[0].length);
+        onText(starts && sent !== "" ? blank + words : words);
+        sent = (sent + words).slice(-2);
+      });
       stream.on("streamEvent", (event) => {
         if (event.type === "message_start") onStart?.(event.message.usage);
       });

@@ -24,7 +24,7 @@ const request: ModelRequest = {
   messages: [{ role: "user", content: "hi" }],
 };
 
-/** A client whose stream emits `deltas` as text, then resolves with `final` or throws `fail`. */
+/** A client whose stream emits `deltas` as text, "¶" starting another text block, then resolves with `final` or throws `fail`. */
 function fakeClient(deltas: string[] = [], fail?: unknown) {
   const calls: Array<{ params: Anthropic.MessageStreamParams; signal: AbortSignal | undefined }> =
     [];
@@ -32,14 +32,18 @@ function fakeClient(deltas: string[] = [], fail?: unknown) {
     messages: {
       stream: ((params: Anthropic.MessageStreamParams, options?: { signal?: AbortSignal }) => {
         calls.push({ params, signal: options?.signal });
-        const listeners: Array<(delta: string) => void> = [];
+        const listeners: Array<(delta: string, block: string) => void> = [];
         return {
-          on(event: string, listener: (delta: string) => void) {
+          on(event: string, listener: (delta: string, block: string) => void) {
             if (event === "text") listeners.push(listener);
             return this;
           },
           async finalMessage() {
-            for (const delta of deltas) for (const listener of listeners) listener(delta);
+            let block = "";
+            for (const delta of deltas) {
+              block = delta === "¶" ? "" : block + delta;
+              if (delta !== "¶") for (const listener of listeners) listener(delta, block);
+            }
             if (fail !== undefined) throw fail;
             return final;
           },
@@ -96,7 +100,7 @@ describe("createModel", () => {
   });
 
   it("streams text to onText", async () => {
-    const { client } = fakeClient(["Hello", " there"]);
+    const { client } = fakeClient(["Hello", " there\n", "¶", " \n", "¶", "\n", "\nAnd", " more"]);
     const model = createModel(client, { model: "m", maxTokens: 100, effort: "medium" });
     const text: string[] = [];
 
@@ -105,7 +109,8 @@ describe("createModel", () => {
       onText: (d) => text.push(d),
     });
 
-    expect(text).toEqual(["Hello", " there"]);
+    // A blank line before another text block (NIC-2652).
+    expect(text).toEqual(["Hello", " there\n", "\nAnd", " more"]);
   });
 });
 

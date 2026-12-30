@@ -370,6 +370,29 @@ describe("runChatTurn", () => {
       expect(JSON.stringify(dm.mock.calls)).toContain(`"block_id":"coworker_answer:${turn}"`);
     });
 
+    it("says only in the answer that it ended with no more text (NIC-2653)", async () => {
+      vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const { p, log } = poster();
+      const looks = callTool("partake__sales");
+      const text = { type: "text", text: "I'll look.", citations: null } as Anthropic.TextBlock;
+      const script = [
+        { ...looks, content: [text, ...looks.content] },
+        { ...say(""), content: [] },
+      ];
+      await runChatTurn(
+        job,
+        deps({ poster: p, gateway: gateway(anaOnly), model: model(script) }),
+        live(),
+      );
+      vi.restoreAllMocks();
+      const [dm, thread] = ["dm", "update"].map((kind) =>
+        JSON.stringify(log.findLast((entry) => entry.kind === kind)),
+      );
+      expect(dm).toContain("That's all I wrote");
+      expect(thread).toContain(DM_NOTICE);
+      expect(thread).not.toContain("That's all I wrote");
+    });
+
     it("fails the turn when it can't be read, before asking the model", async () => {
       const result = await runChatTurn(
         job,

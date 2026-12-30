@@ -22,7 +22,7 @@ export interface ModelRequest {
 export interface ModelPort {
   /**
    * Sends one request and resolves with the whole message. Calls `onText` with each piece of reply
-   * text as it streams, and `onStart` with what the provider counted of the request's input when
+   * text as it streams, with a blank line between two texts of one message, and `onStart` with what the provider counted of the request's input when
    * its answer begins (NIC-2574). Rejects once `signal` aborts.
    */
   send(
@@ -104,7 +104,8 @@ export interface TurnInput {
 export type CapKind = "tool-calls" | "tokens" | "time" | "cost" | "reply-length";
 
 export type TurnStatus =
-  | { readonly kind: "done" }
+  /** `empty` when the last answer had no text, after earlier text such as "I'll look that up". */
+  | { readonly kind: "done"; readonly empty?: true }
   | { readonly kind: "interrupted" }
   | { readonly kind: "capped"; readonly cap: CapKind }
   /** The model declined the request. */
@@ -267,18 +268,25 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
     usage.add(response.usage);
     unansweredUsd = 0;
     messages.push({ role: "assistant", content: response.content });
-    // Any other reason, such as a refusal or a full context, may stop the text part-way.
+    // Any other reason, such as a full context, may stop the text part-way.
     const ended = ["end_turn", "stop_sequence", "tool_use"].includes(response.stop_reason ?? "");
     const text = ended ? textOf(response) : whole(textOf(response)).trimEnd();
-    if (text.length > 0) texts.push(text);
+    // What the model wrote before the provider stopped it as a refusal isn't an answer (NIC-2651).
+    if (text.length > 0 && response.stop_reason !== "refusal") texts.push(text);
 
     switch (response.stop_reason) {
       case "end_turn":
       case "stop_sequence":
-        return outcome({ kind: "done" });
+        if (text !== "" || texts.length === 0) return outcome({ kind: "done" });
+        console.warn("coworker: the model ended a turn with an empty answer");
+        return outcome({ kind: "done", empty: true });
       case "max_tokens":
         return outcome({ kind: "capped", cap: "reply-length" });
       case "refusal":
+        // The category names a policy, never what was asked.
+        console.warn("coworker: the model declined", {
+          category: response.stop_details?.category ?? undefined,
+        });
         return outcome({ kind: "refused" });
       case "tool_use":
         break;
@@ -476,9 +484,9 @@ function trim(json: string, maxChars: number): string {
 function textOf(message: Anthropic.Message): string {
   return message.content
     .filter((block): block is Anthropic.TextBlock => block.type === "text")
-    .map((block) => block.text)
-    .join("")
-    .trim();
+    .map((block) => block.text.trim())
+    .filter((text) => text !== "")
+    .join("\n\n");
 }
 
 class UsageMeter {
@@ -576,6 +584,8 @@ export function statusNotice({
   status,
   held,
 }: Pick<TurnOutcome, "status" | "held">): string | undefined {
+  // Not both: asking again would hold the same change twice.
+  if (status.kind === "done" && status.empty) return held ? HELD_NOTICE : EMPTY_NOTICE;
   const notice = stopNotice(status);
   return notice === undefined || !held ? notice : `${notice}\n\n${HELD_NOTICE}`;
 }
@@ -583,6 +593,9 @@ export function statusNotice({
 /** Doesn't say that it is a change: guests may read the thread (NIC-2637). */
 export const HELD_NOTICE =
   "_Something in our DM may still be waiting for your yes or no, so look there first._";
+
+/** The text before it may be the answer, or only say that one follows (NIC-2653). */
+const EMPTY_NOTICE = "_That's all I wrote. If it doesn't answer your question, ask again._";
 
 const ACCOUNT_NOTICE =
   "_I can't use the model right now, so I stopped. An admin needs to check my model account._";
@@ -594,7 +607,7 @@ function stopNotice(status: TurnStatus): string | undefined {
     case "interrupted":
       return STOPPED_NOTICE;
     case "refused":
-      return "_I can't help with that request._";
+      return "_I can't help with that request. If you want to try again, put it in other words in a new thread._";
     case "failed":
       if (status.account) return ACCOUNT_NOTICE;
       return status.busy

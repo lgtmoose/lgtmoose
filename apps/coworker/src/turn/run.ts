@@ -866,6 +866,8 @@ async function answer(
     audience = [];
   }
 
+  /** Why the turn stopped early, which is also said where the answer isn't. */
+  const why = outcome.status.kind === "done" ? undefined : statusNotice(outcome);
   let plan: ReplyPlan;
   /** The thread holds the reply's first part, which a later failure must not overwrite. */
   let begun: SlackReply | undefined;
@@ -880,7 +882,7 @@ async function answer(
     // nothing the turn read, so the thread gets it, not a DM called an answer (NIC-2230).
     const labels = outcome.text === "" ? [] : outcome.labels;
     plan = markAnswer(
-      planReply({ ...context, text, labels, audience, stopped: notice }),
+      planReply({ ...context, text, labels, audience, stopped: why }),
       turnIdFor(job.platform, job.workspaceId, job.channelId, job.messageId),
     );
     await deliver(plan, deps.poster, replaceWorking, where, account, {
@@ -893,7 +895,6 @@ async function answer(
     });
   } catch (error) {
     // Why the turn stopped was at the end of the reply, so it is said again.
-    const why = statusNotice(outcome);
     const lost = why === undefined ? REST_LOST_NOTICE : `${REST_LOST_NOTICE}\n\n${why}`;
     if (dmBegun !== undefined || begun !== undefined) logFailure("deliver", error);
     let told = true;

@@ -643,7 +643,7 @@ describe("runTurn", () => {
   });
 
   it("drops a half-written link from a reply that stops part-way (NIC-2411)", async () => {
-    for (const reason of ["max_tokens", "refusal", "model_context_window_exceeded"] as const) {
+    for (const reason of ["max_tokens", "model_context_window_exceeded"] as const) {
       const { model } = scripted([
         message(
           [{ type: "text", text: "- One\n- <https://x.io/2?token=abc|Tw", citations: null }],
@@ -654,6 +654,47 @@ describe("runTurn", () => {
       expect(outcome.status.kind).not.toBe("done");
       expect(outcome.text).toBe("- One\n-");
     }
+  });
+
+  it("puts the texts of one message in paragraphs of their own (NIC-2652)", async () => {
+    const text = (words: string) => ({ type: "text", text: words, citations: null });
+    const { model } = scripted([
+      message([text("- One\n"), { type: "thinking" }, text("- Two"), text(" ")], "end_turn"),
+    ]);
+    expect((await runTurn(turn({ model, gateway: gateway().gw }))).text).toBe("- One\n\n- Two");
+  });
+
+  it("says so when the model ends with no text after earlier text (NIC-2653)", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const looks = message(
+      [
+        { type: "text", text: "I'll look that up.", citations: null },
+        { type: "tool_use", id: "a", name: "linear__get_issue", input: {} },
+      ],
+      "tool_use",
+    );
+    const { model } = scripted([looks, message([], "end_turn")]);
+    const outcome = await runTurn(turn({ model, gateway: gateway().gw }));
+    expect(outcome).toMatchObject({ status: { kind: "done", empty: true } });
+    expect(statusNotice(outcome)).toMatch(/^_That's all I wrote\..*ask again/);
+    expect(statusNotice({ ...outcome, held: true })).toBe(HELD_NOTICE);
+    expect(warn).toHaveBeenCalledWith("coworker: the model ended a turn with an empty answer");
+    warn.mockRestore();
+  });
+
+  it("drops what a declined request wrote, and logs why it was declined (NIC-2651)", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const declined = {
+      ...message([{ type: "text", text: "First, you", citations: null }], "refusal"),
+      stop_details: { type: "refusal", category: "cyber", explanation: "About Ana's question." },
+    } as Anthropic.Message;
+    const outcome = await runTurn(
+      turn({ model: scripted([declined]).model, gateway: gateway().gw }),
+    );
+    expect(outcome).toMatchObject({ status: { kind: "refused" }, text: "" });
+    expect(statusNotice(outcome)).toContain("in a new thread");
+    expect(warn.mock.calls).toEqual([["coworker: the model declined", { category: "cyber" }]]);
+    warn.mockRestore();
   });
 
   it("runs no tools when the reply was cut at max_tokens", async () => {
