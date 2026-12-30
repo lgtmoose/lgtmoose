@@ -251,6 +251,9 @@ describe("the day's spend (NIC-2606)", () => {
     const { logged } = await invoke(await load(true));
     const lines = logged.filter((line) => "DailySpendRise" in line);
     expect(lines).toHaveLength(1);
+    // Both, also when midnight UTC passes meanwhile and today's spend is yesterday's.
+    const { spentUsd, averageUsd } = lines[0] as { spentUsd: number; averageUsd: number };
+    expect(spentUsd + averageUsd).toBe(80);
     expect(Object.keys(lines[0] ?? {}).sort()).toEqual(
       ["DailySpendRise", "_aws", "averageUsd", "limitUsd", "message", "spentUsd"].sort(),
     );
