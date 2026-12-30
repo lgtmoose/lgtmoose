@@ -16,6 +16,9 @@ describe("migration journal", () => {
     expect(journal.entries.map((entry) => entry.idx)).toEqual(
       journal.entries.map((_, index) => index),
     );
+    expect(journal.entries.map((entry) => Number(entry.tag.slice(0, 4)))).toEqual(
+      journal.entries.map((_, index) => index),
+    );
   });
 
   // drizzle's migrator applies only migrations dated after the last one applied, so one dated
