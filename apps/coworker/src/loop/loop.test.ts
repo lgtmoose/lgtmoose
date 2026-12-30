@@ -675,8 +675,8 @@ describe("runTurn", () => {
     );
     const { model } = scripted([looks, message([], "end_turn")]);
     const outcome = await runTurn(turn({ model, gateway: gateway().gw }));
-    expect(outcome).toMatchObject({ status: { kind: "done", empty: true } });
-    expect(statusNotice(outcome)).toContain("ask again");
+    expect(outcome.status).toEqual({ kind: "done" });
+    expect(outcome.text).toMatch(/^I'll look that up\.\n\n_That's all I wrote\..*ask again/);
     expect(warn).toHaveBeenCalledWith("coworker: the model ended a turn with an empty answer");
     warn.mockRestore();
   });

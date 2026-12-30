@@ -104,8 +104,7 @@ export interface TurnInput {
 export type CapKind = "tool-calls" | "tokens" | "time" | "cost" | "reply-length";
 
 export type TurnStatus =
-  /** `empty` when the last answer had no text, after earlier text such as "I'll look that up". */
-  | { readonly kind: "done"; readonly empty?: true }
+  | { readonly kind: "done" }
   | { readonly kind: "interrupted" }
   | { readonly kind: "capped"; readonly cap: CapKind }
   /** The model declined the request. */
@@ -279,7 +278,8 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
       case "stop_sequence":
         if (text !== "" || texts.length === 0) return outcome({ kind: "done" });
         console.warn("coworker: the model ended a turn with an empty answer");
-        return outcome({ kind: "done", empty: true });
+        texts.push(EMPTY_NOTICE);
+        return outcome({ kind: "done" });
       case "max_tokens":
         return outcome({ kind: "capped", cap: "reply-length" });
       case "refusal":
@@ -601,7 +601,7 @@ const ACCOUNT_NOTICE =
 function stopNotice(status: TurnStatus): string | undefined {
   switch (status.kind) {
     case "done":
-      return status.empty ? EMPTY_NOTICE : undefined;
+      return undefined;
     case "interrupted":
       return STOPPED_NOTICE;
     case "refused":

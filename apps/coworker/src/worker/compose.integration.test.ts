@@ -164,14 +164,14 @@ function fakeModel(text: string): MessagesClient {
   return {
     messages: {
       stream: (() => {
-        const listeners: Array<(delta: string) => void> = [];
+        const listeners: Array<(delta: string, block: string) => void> = [];
         return {
-          on(event: string, listener: (delta: string) => void) {
+          on(event: string, listener: (delta: string, block: string) => void) {
             if (event === "text") listeners.push(listener);
             return this;
           },
           async finalMessage() {
-            for (const listener of listeners) listener(text);
+            for (const listener of listeners) listener(text, text);
             return final;
           },
         };

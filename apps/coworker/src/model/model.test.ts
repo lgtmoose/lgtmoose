@@ -100,7 +100,7 @@ describe("createModel", () => {
   });
 
   it("streams text to onText", async () => {
-    const { client } = fakeClient(["Hello", " there", "¶", "", "And", " more"]);
+    const { client } = fakeClient(["Hello", " there\n", "¶", " \n", "¶", "\n", "\nAnd", " more"]);
     const model = createModel(client, { model: "m", maxTokens: 100, effort: "medium" });
     const text: string[] = [];
 
@@ -110,7 +110,7 @@ describe("createModel", () => {
     });
 
     // A blank line before another text block (NIC-2652).
-    expect(text).toEqual(["Hello", " there", "\n\nAnd", " more"]);
+    expect(text).toEqual(["Hello", " there\n", "\nAnd", " more"]);
   });
 });
 
