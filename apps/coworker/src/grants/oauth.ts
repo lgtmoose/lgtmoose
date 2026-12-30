@@ -158,10 +158,10 @@ function watched(
         if (status >= 300 && status < 400 && target !== null && URL.canParse(target, href)) {
           redirected.set(new URL(target, href).href, asked);
         }
-        // Only a POST's answer is read here: an answer cut off part-way is no answer. The search for
-        // the settings goes on from a refusal without reading it.
-        const refusal =
-          init?.method === "POST" ? refusalCode(await response.clone().text()) : undefined;
+        // An answer cut off part-way is no answer. But the search for the settings, which only GETs,
+        // goes on from a refusal without reading it.
+        const read = response.ok || init?.method === "POST";
+        const refusal = read ? refusalCode(await response.clone().text()) : undefined;
         answers.set(asked, { status, ...(refusal === undefined ? {} : { refusal }) });
         return response;
       } catch (error) {
@@ -239,7 +239,9 @@ export async function registerSource(
   const metadata = info.authorizationServerMetadata;
   if (metadata === undefined) {
     // The SDK also finds none when it can't connect or is refused (NIC-2643). Only a 404 says so.
-    const failed = answers().findLast(({ status }) => status !== 404 && (status ?? 400) >= 300);
+    const failed = answers().findLast(
+      ({ status = 0 }) => status !== 404 && (status !== 200 || info.resourceMetadata === undefined),
+    );
     if (failed !== undefined) {
       throw new SourceAuthError(`Couldn't read the source's sign-in settings${because(failed)}.`);
     }
@@ -470,7 +472,7 @@ export async function refreshGrant(
       throw new RefreshUnansweredError(answer?.status, answer?.code);
     }
     if (error instanceof InvalidClientError) throw new SourceClientError();
-    throw new SourceAuthError("The source refused to refresh the sign-in.");
+    throw new SourceAuthError(`The source refused to refresh the sign-in${because(answer)}.`);
   }
   const refreshed = { ...tokens, refresh_token: tokens.refresh_token ?? grant.refreshToken };
   return grantFrom(source, resource, refreshed, now);

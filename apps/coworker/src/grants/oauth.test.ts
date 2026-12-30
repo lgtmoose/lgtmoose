@@ -277,6 +277,20 @@ describe("registering the coworker at a source", () => {
         : new Response(null, { status: 301, headers: { location: `${href}/` } });
     };
     await expect(register(slashed)).rejects.toThrow("doesn't support OAuth sign-in");
+    // The sign-in server is named only in the settings, which can't be read.
+    const page: typeof fetch = async (input) =>
+      String(input instanceof Request ? input.url : input).includes("protected-resource")
+        ? new Response("<html>")
+        : new Response(null, { status: 404 });
+    await expect(register(page)).rejects.toThrow(`${unread} (an answer it can't use).`);
+    const cutOff = async () =>
+      new Response(
+        new ReadableStream({
+          start: (body) =>
+            body.error(new TypeError("terminated", { cause: { code: "UND_ERR_SOCKET" } })),
+        }),
+      );
+    await expect(register(cutOff)).rejects.toThrow(`${unread} (UND_ERR_SOCKET).`);
     let failed = false;
     const resetOnce = async () => {
       if (failed) return new Response(null, { status: 404 });
@@ -620,6 +634,8 @@ describe("refreshing a grant", () => {
     const logged = warn.mock.calls.map(([, detail]) => detail as object);
     expect(logged).toContainEqual(expect.objectContaining({ code: "ETIMEDOUT" }));
     expect(logged).toContainEqual(expect.objectContaining({ status: 503 }));
+    const reason = "The source refused to refresh the sign-in (HTTP 400, invalid_grant).";
+    expect(logged).toContainEqual({ source: "crm", reason });
     warn.mockRestore();
   });
 });
