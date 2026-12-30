@@ -130,18 +130,18 @@ export function createMcpSource(config: McpSourceConfig): ToolSource {
 function readableResult({ structuredContent, content }: McpCallResult): unknown {
   const blocks = content ?? [];
   const structured = structuredContent ?? undefined;
-  if (structured === undefined) return withoutBytes({ content: blocks });
+  if (structured === undefined) return { content: blocks.map(withoutBytes) };
   const texts = blocks.filter((block) => textOf(block) !== undefined);
   const text = repeats(texts, structured)
     ? []
     : texts.filter((block) => !repeats([block], structured));
   const others = blocks.filter((block) => textOf(block) === undefined);
-  if (text.length + others.length === 0) return withoutBytes(structured);
-  return withoutBytes({
-    ...(text.length > 0 && { content: text }),
-    structuredContent: structured,
-    ...(others.length > 0 && { otherContent: others }),
-  });
+  if (text.length + others.length === 0) return withoutFiles(structured);
+  return {
+    ...(text.length > 0 && { content: text.map(withoutBytes) }),
+    structuredContent: withoutFiles(structured),
+    ...(others.length > 0 && { otherContent: others.map(withoutBytes) }),
+  };
 }
 
 /** The text of a text block, or of a text file embedded in one. */
@@ -199,25 +199,52 @@ function isBytes(value: string): boolean {
   return (firstLine === -1 || firstLine >= 60) && !/[^\w+/=\r\n-]/.test(value);
 }
 
-/**
- * The value with any bytes in it, wherever they are, replaced by a note: they'd crowd out the text.
- * A `text` is what the source wants read, so only bytes inside one that is JSON are (NIC-2648).
- */
-function withoutBytes(value: unknown): unknown {
-  return JSON.parse(JSON.stringify(value), (key, part: unknown) => {
-    if (typeof part !== "string" || part.length < MIN_BYTES_CHARS) return part;
-    if (key === "text") return jsonWithoutBytes(part);
-    return isBytes(part) ? `[${String(part.length)} characters of data, not shown]` : part;
+/** The block with any bytes in it, wherever they are, replaced by a note: they'd crowd out the text. */
+function withoutBytes(block: unknown): unknown {
+  return JSON.parse(JSON.stringify(block), (key, value: unknown) => {
+    if (typeof value !== "string") return value;
+    if (key === "text") return jsonWithoutFiles(value);
+    return isBytes(value) ? notShown(value) : value;
   });
 }
 
-/** The text, written anew only when it is a JSON object or list with bytes in it. */
-function jsonWithoutBytes(text: string): string {
-  const value = parsed(text);
-  if (typeof value !== "object" || value === null) return text;
-  const clean = withoutBytes(value);
-  return isDeepStrictEqual(clean, value) ? text : JSON.stringify(clean);
+const notShown = (value: string) => `[${String(value.length)} characters of data, not shown]`;
+
+/** A file in a source's own fields is at least this long: a page's cursor may be base64 too. */
+const MIN_FILE_CHARS = 5000;
+
+/** Whether a string in a source's own fields is a file as base64 (NIC-2648), not a list of hashes. */
+function isFile(value: string): boolean {
+  if (value.length < MIN_FILE_CHARS || !isBytes(value)) return false;
+  const start = value.slice(0, MIN_FILE_CHARS);
+  if (/^data:/i.test(start)) return /^[^,]*;\s*base64,/i.test(start);
+  return /[a-z]/.test(start) && /[A-Z]/.test(start) && /\d/.test(start);
 }
+
+/** The value with any file in it replaced by a note. */
+const withoutFiles = (value: unknown): unknown =>
+  JSON.parse(jsonWithoutFiles(JSON.stringify(value)));
+
+/** The same for a text that is JSON. Any other text, and a number in this one, stays as written. */
+function jsonWithoutFiles(text: string): string {
+  if (text.length < MIN_FILE_CHARS) return text;
+  let found = false;
+  const reviver = (_key: string, part: unknown, { source }: { source?: string }): unknown => {
+    if (typeof part === "number") return rawJSON(source ?? String(part));
+    if (typeof part !== "string" || !isFile(part)) return part;
+    found = true;
+    return notShown(part);
+  };
+  try {
+    const value: unknown = JSON.parse(text, reviver as Parameters<typeof JSON.parse>[1]);
+    return found ? JSON.stringify(value) : text;
+  } catch {
+    return text;
+  }
+}
+
+/** `JSON.rawJSON`, which TypeScript has no type for yet: a number as its source wrote it. */
+const { rawJSON } = JSON as unknown as { rawJSON: (text: string) => unknown };
 
 async function withConnection<T>(
   config: McpSourceConfig,

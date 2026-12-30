@@ -109,18 +109,26 @@ describe("an MCP tool source", () => {
     expect(opened).toEqual({ count: 3, closed: 3 });
   });
 
-  it("leaves out bytes in structured content and in JSON text (NIC-2648)", async () => {
-    const file = { base64: "QUJD".repeat(500), name: "q3.pdf", text: "Overdue." };
-    const shown = { ...file, base64: "[2000 characters of data, not shown]" };
-    const text = { type: "text", text: JSON.stringify(file) };
-    const plain = {
-      type: "text",
-      text: JSON.stringify({ about: "one, two ".repeat(200) }, null, 2),
+  it("leaves out a file in structured content and in JSON text (NIC-2648)", async () => {
+    const other = {
+      nextCursor: "aUJ1".repeat(500),
+      hashes: `${"0a".repeat(32)}\n`.repeat(100),
+      page: `data:text/html,${"<p>Hi</p>".repeat(600)}`,
+      text: "Overdue.",
     };
+    const file = { base64: "aUJ1".repeat(1500), ...other };
+    const shown = { ...file, base64: "[6000 characters of data, not shown]" };
+    const text = { type: "text", text: JSON.stringify(file) };
+    const plain = { type: "text", text: "The latest report." };
     const results: McpCallResult[] = [
       { structuredContent: file, content: [text] },
       { structuredContent: file, content: [plain] },
       { content: [text, plain] },
+      {
+        content: [
+          { type: "text", text: `{"id":1234567890123456789,"v":1.10,"b":"${file.base64}"}` },
+        ],
+      },
     ];
     const { connect } = fakeConnection({ callTool: async () => results.shift()! });
     const source = createMcpSource({ name: "s", connect, label: () => [] });
@@ -130,6 +138,11 @@ describe("an MCP tool source", () => {
     expect(await read()).toEqual({ content: [plain], structuredContent: shown });
     expect(await read()).toEqual({
       content: [{ type: "text", text: JSON.stringify(shown) }, plain],
+    });
+    expect(await read()).toEqual({
+      content: [
+        { type: "text", text: `{"id":1234567890123456789,"v":1.10,"b":"${shown.base64}"}` },
+      ],
     });
   });
 
