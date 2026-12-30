@@ -213,7 +213,7 @@ const notShown = (value: string) => `[${String(value.length)} characters of data
 /** A file in a source's own fields is at least this long: a page's cursor may be base64 too. */
 const MIN_FILE_CHARS = 5000;
 
-/** Whether a string in a source's own fields is a file as base64 (NIC-2648), not a list of hashes. */
+/** Whether a string in a source's own fields is a file as base64 (NIC-2648), not a list of hex hashes. */
 function isFile(value: string): boolean {
   if (value.length < MIN_FILE_CHARS || !isBytes(value)) return false;
   const start = value.slice(0, MIN_FILE_CHARS);
@@ -231,9 +231,10 @@ function jsonWithoutFiles(text: string): string {
   let found = false;
   const reviver = (_key: string, part: unknown, { source }: { source?: string }): unknown => {
     if (typeof part === "number") return rawJSON(source ?? String(part));
-    if (typeof part !== "string" || !isFile(part)) return part;
-    found = true;
-    return notShown(part);
+    if (typeof part !== "string") return part;
+    const shown = isFile(part) ? notShown(part) : jsonWithoutFiles(part);
+    found ||= shown !== part;
+    return shown;
   };
   try {
     const value: unknown = JSON.parse(text, reviver as Parameters<typeof JSON.parse>[1]);

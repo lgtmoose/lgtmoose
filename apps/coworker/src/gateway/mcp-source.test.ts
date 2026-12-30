@@ -122,7 +122,7 @@ describe("an MCP tool source", () => {
     const plain = { type: "text", text: "The latest report." };
     const results: McpCallResult[] = [
       { structuredContent: file, content: [text] },
-      { structuredContent: file, content: [plain] },
+      { structuredContent: { result: text.text }, content: [text] },
       { content: [text, plain] },
       {
         content: [
@@ -135,7 +135,7 @@ describe("an MCP tool source", () => {
 
     const read = () => source.call(principal, "t", {});
     expect(await read()).toEqual(shown);
-    expect(await read()).toEqual({ content: [plain], structuredContent: shown });
+    expect(await read()).toEqual({ result: JSON.stringify(shown) });
     expect(await read()).toEqual({
       content: [{ type: "text", text: JSON.stringify(shown) }, plain],
     });
