@@ -1,5 +1,6 @@
 export {
   composeWorker,
+  NOT_ASKER_TEXT,
   WAITING_TEXT,
   countsAsFailed,
   countsAsReply,

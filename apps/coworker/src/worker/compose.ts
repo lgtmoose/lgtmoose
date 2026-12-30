@@ -667,7 +667,8 @@ export function composeWorker(
           ...result.abandoned.map((abandoned) =>
             tellStopped(poster, abandoned, stoppedNotice, leftover),
           ),
-          ...result.nowWaiting.map((waiting) => tellWaiting(call, waiting)),
+          ...result.nowWaiting.map((waiting) => tellOnce(call, waiting, WAITING_TEXT)),
+          ...result.notAsker.map((stop) => tellOnce(call, stop, NOT_ASKER_TEXT)),
         ]);
         // Not awaited when turns started, so a slow call never delays them; each catches its errors.
         // Awaited when none did, since the worker may then return, and Lambda freeze, before an
@@ -838,12 +839,19 @@ async function tellCrashed(
 export const WAITING_TEXT =
   "I got your question. I'm still working on others, and I'll start on yours as soon as I can.";
 
-/** Tells the asker, alone, that their question waits (NIC-2355). Tried once: a failure is logged. */
-async function tellWaiting(call: SlackCall, job: RunJob): Promise<void> {
+/** What someone who pressed Stop on another person's answer is told, alone (NIC-2640). */
+export const NOT_ASKER_TEXT =
+  "I didn't stop this answer: only the person who asked for it can, or for a routine, the admin who added it.";
+
+/**
+ * Tells the person who sent `job`, alone, that their question waits (NIC-2355) or that their Stop
+ * did nothing. Tried once: a failure is logged.
+ */
+async function tellOnce(call: SlackCall, job: TurnJob, text: string): Promise<void> {
   try {
-    await tellAlone(call, job, WAITING_TEXT);
+    await tellAlone(call, job, text);
   } catch (error) {
-    console.warn("coworker: couldn't say that a question waits", errorText(error));
+    console.warn("coworker: couldn't tell someone about their question or Stop", errorText(error));
   }
 }
 
