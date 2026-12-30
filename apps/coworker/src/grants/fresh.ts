@@ -5,6 +5,7 @@ import type { SourceClientStore } from "./clients.js";
 import {
   hasLapsed,
   needsRefresh,
+  RefreshUnansweredError,
   SourceAuthError,
   SourceClientError,
   type SourceClient,
@@ -155,6 +156,8 @@ async function refreshed(
       if (!(error instanceof SourceAuthError)) throw error;
       console.warn("coworker: a source refused to refresh a grant; its person must connect again", {
         source,
+        // The coworker's own words, with at most a status and a code.
+        reason: error.message,
       });
     }
     return current;
@@ -262,6 +265,9 @@ export async function unconnectedSources(
       console.warn("coworker: couldn't read a grant to check it", {
         source,
         error: error instanceof Error ? error.name : typeof error,
+        ...(error instanceof RefreshUnansweredError
+          ? { status: error.status, code: error.code }
+          : {}),
       });
       continue;
     }

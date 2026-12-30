@@ -66,9 +66,23 @@ export class SourceClientError extends SourceAuthError {
 
 /** The source couldn't answer as a sign-in finished (NIC-2244): nothing was refused. */
 export class SourceUnansweredError extends SourceAuthError {
-  constructor() {
-    super("The source's sign-in server couldn't finish the sign-in now.");
+  constructor(why = "") {
+    super(`The source's sign-in server couldn't finish the sign-in now${why}.`);
     this.name = "SourceUnansweredError";
+  }
+}
+
+/** The source's sign-in server couldn't refresh a grant now, which may still be good (NIC-2643). */
+export class RefreshUnansweredError extends Error {
+  override readonly name = "RefreshUnansweredError";
+
+  constructor(
+    /** The HTTP status it answered with, if it answered. */
+    readonly status: number | undefined,
+    /** The network failure's code, such as `ENOTFOUND`, if it didn't. */
+    readonly code: string | undefined,
+  ) {
+    super("The source's sign-in server couldn't refresh the sign-in now.");
   }
 }
 
@@ -110,27 +124,91 @@ function timed(doFetch: Fetch, limit?: AbortSignal): Fetch {
   };
 }
 
-/** `timed`, which also keeps the status of the last whole answer: undefined when there was none. */
+const RESOURCE_PATH = "/.well-known/oauth-protected-resource";
+
+/** What came back for one request. Only codes: a source's own words are never kept (NIC-1678). */
+interface Answer {
+  /** The status of a whole answer. */
+  readonly status?: number;
+  /** Why there was no whole answer, such as `ENOTFOUND`. */
+  readonly code?: string;
+  /** The `error` of a refusal (OAuth 2.0), such as `invalid_grant`. */
+  readonly refusal?: string;
+  /** Whether the MCP server's own settings were asked for. */
+  readonly ofResource?: boolean;
+}
+
+/**
+ * `timed`, which also keeps the last thing that came back for each URL asked for, in order. The SDK
+ * may ask again after a failure, or follow a redirect: only what that led to counts.
+ */
 function watched(
   doFetch: Fetch,
   limit?: AbortSignal,
-): {
-  readonly fetchFn: Fetch;
-  readonly status: () => number | undefined;
-} {
+): { readonly fetchFn: Fetch; readonly answers: () => readonly Answer[] } {
   const send = timed(doFetch, limit);
-  let status: number | undefined;
+  const answers = new Map<string, Answer>();
+  /** The URL first asked for, by the one it redirects to. */
+  const redirected = new Map<string, string>();
   return {
-    status: () => status,
-    fetchFn: async (url, init) => {
-      status = undefined;
-      const response = await send(url, init);
-      // An answer cut off part-way is no answer.
-      await response.clone().arrayBuffer();
-      status = response.status;
-      return response;
+    answers: () => [...answers.values()],
+    fetchFn: async (input, init) => {
+      const { href } = new URL(input instanceof Request ? input.url : input);
+      const asked = redirected.get(href) ?? href;
+      const ofResource = asked.includes(RESOURCE_PATH);
+      let response: Response | undefined;
+      try {
+        response = await send(input, init);
+        const { status } = response;
+        const target = response.headers.get("location");
+        if (status >= 300 && status < 400 && target !== null && URL.canParse(target, href)) {
+          redirected.set(new URL(target, href).href, asked);
+        }
+        // An answer cut off part-way is no answer. But the search for the settings, which only GETs,
+        // goes on from a refusal without reading it.
+        const read = response.ok || init?.method === "POST";
+        const refusal = read ? refusalCode(await response.clone().text()) : undefined;
+        answers.set(asked, { status, ofResource, ...(refusal === undefined ? {} : { refusal }) });
+        return response;
+      } catch (error) {
+        const code = networkCode(error);
+        answers.set(asked, { ofResource, ...(code === undefined ? {} : { code }) });
+        // The SDK would take a body cut off here for a failed connection, and use other settings.
+        if (response !== undefined) return response;
+        throw error;
+      }
     },
   };
+}
+
+/** The `error` of an OAuth error answer, when it reads as a code. */
+function refusalCode(text: string): string | undefined {
+  try {
+    const { error } = JSON.parse(text) as { error?: unknown };
+    return typeof error === "string" && /^[a-z_]{1,64}$/.test(error) ? error : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A failed fetch's code, which Node puts on its cause. */
+export function networkCode(error: unknown): string | undefined {
+  if (!(error instanceof Error)) return undefined;
+  if (error.name === "TimeoutError") return "ETIMEDOUT";
+  const { code } = (error.cause ?? {}) as { code?: unknown };
+  return typeof code === "string" && /^[A-Z][A-Z0-9_]{0,63}$/.test(code) ? code : undefined;
+}
+
+/** What an error message adds about a failed request, such as ` (HTTP 400, invalid_grant)`. */
+function because(answer: Answer | undefined): string {
+  const { status, code, refusal } = answer ?? {};
+  // The request was answered, but not as OAuth has it.
+  if (status !== undefined && status < 300 && refusal === undefined) {
+    return " (an answer it can't use)";
+  }
+  const parts = [status === undefined ? code : `HTTP ${String(status)}`, refusal];
+  const known = parts.filter((part) => part !== undefined);
+  return known.length === 0 ? "" : ` (${known.join(", ")})`;
 }
 
 function isHttps(value: string | undefined): boolean {
@@ -157,15 +235,33 @@ export async function registerSource(
   redirectUri: string,
   doFetch: Fetch = fetch,
 ): Promise<SourceClient> {
-  const fetchFn = timed(doFetch, AbortSignal.timeout(REGISTER_TIMEOUT_MS));
+  const { fetchFn, answers } = watched(doFetch, AbortSignal.timeout(REGISTER_TIMEOUT_MS));
+  // Without the MCP server's own settings the SDK only guesses where to sign in, so why they
+  // couldn't be read comes before what the guess led to.
+  const unreadResource = () =>
+    answers()
+      .filter(({ ofResource }) => ofResource)
+      .slice(-1)
+      .find(({ status }) => status !== 200 && status !== 404);
   let info;
   try {
     info = await discoverOAuthServerInfo(serverUrl, { fetchFn });
   } catch {
-    throw new SourceAuthError("Couldn't read the source's sign-in settings.");
+    throw new SourceAuthError(
+      `Couldn't read the source's sign-in settings${because(unreadResource() ?? answers().at(-1))}.`,
+    );
   }
   const metadata = info.authorizationServerMetadata;
   if (metadata === undefined) {
+    // The SDK also finds none when it can't connect or is refused (NIC-2643). Only a 404 says so.
+    const failed =
+      unreadResource() ??
+      answers().findLast(
+        ({ status }) => status !== 404 && (status !== 200 || info.resourceMetadata === undefined),
+      );
+    if (failed !== undefined) {
+      throw new SourceAuthError(`Couldn't read the source's sign-in settings${because(failed)}.`);
+    }
     throw new SourceAuthError("The source doesn't support OAuth sign-in.");
   }
   for (const endpoint of [
@@ -215,7 +311,9 @@ export async function registerSource(
       fetchFn,
     });
   } catch {
-    throw new SourceAuthError("The source didn't register the coworker as a client.");
+    throw new SourceAuthError(
+      `The source didn't register the coworker as a client${because(answers().at(-1))}.`,
+    );
   }
   return {
     authorizationServerUrl: info.authorizationServerUrl,
@@ -290,7 +388,7 @@ export async function finishSignIn(
   now: Date,
   doFetch: Fetch = fetch,
 ): Promise<Grant> {
-  const { fetchFn, status } = watched(doFetch);
+  const { fetchFn, answers } = watched(doFetch);
   let tokens: OAuthTokens;
   try {
     tokens = await exchangeAuthorization(source.authorizationServerUrl, {
@@ -305,8 +403,9 @@ export async function finishSignIn(
   } catch (error) {
     // First, whatever the status: only a new registration gets past it.
     if (error instanceof InvalidClientError) throw new SourceClientError();
-    if (couldNotAnswer(status(), error)) throw new SourceUnansweredError();
-    throw new SourceAuthError("The source refused the sign-in.");
+    const answer = answers().at(-1);
+    if (couldNotAnswer(answer?.status, error)) throw new SourceUnansweredError(because(answer));
+    throw new SourceAuthError(`The source refused the sign-in${because(answer)}.`);
   }
   return grantFrom(source, source.resource, tokens, now);
 }
@@ -374,7 +473,7 @@ export async function refreshGrant(
   const resource =
     grant.client?.resource ??
     (source.resource === undefined ? undefined : new URL(source.resource).href);
-  const { fetchFn, status } = watched(doFetch, AbortSignal.timeout(OAUTH_TIMEOUT_MS));
+  const { fetchFn, answers } = watched(doFetch, AbortSignal.timeout(OAUTH_TIMEOUT_MS));
   let tokens: OAuthTokens;
   try {
     tokens = await refreshAuthorization(source.authorizationServerUrl, {
@@ -385,11 +484,12 @@ export async function refreshGrant(
       fetchFn,
     });
   } catch (error) {
-    if (couldNotAnswer(status(), error)) {
-      throw new Error("The source's sign-in server couldn't refresh the sign-in now.");
+    const answer = answers().at(-1);
+    if (couldNotAnswer(answer?.status, error)) {
+      throw new RefreshUnansweredError(answer?.status, answer?.code);
     }
     if (error instanceof InvalidClientError) throw new SourceClientError();
-    throw new SourceAuthError("The source refused to refresh the sign-in.");
+    throw new SourceAuthError(`The source refused to refresh the sign-in${because(answer)}.`);
   }
   const refreshed = { ...tokens, refresh_token: tokens.refresh_token ?? grant.refreshToken };
   return grantFrom(source, resource, refreshed, now);
