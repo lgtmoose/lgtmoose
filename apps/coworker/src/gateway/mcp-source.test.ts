@@ -109,6 +109,44 @@ describe("an MCP tool source", () => {
     expect(opened).toEqual({ count: 3, closed: 3 });
   });
 
+  it("leaves out a file in structured content and in JSON text (NIC-2648)", async () => {
+    const other = {
+      nextCursor: "AAEb".repeat(500),
+      gene: "ACGT".repeat(1500),
+      paths: "projects/Acme-1/environments/Production/services/Checkout-Api/releases\n".repeat(90),
+      page: `data:image/png;base64,${"aUJ1".repeat(1500)}\n\nThe order is overdue.`,
+      mail: Buffer.from("Grüße, \x1b[1mAna. ".repeat(500)).subarray(3).toString("base64url"),
+      csv: `data:text/csv;base64,${Buffer.from("é,1\n".repeat(1500), "latin1").toString("base64")}`,
+    };
+    // As .NET, Gson and PHP write `+`, `=` and `/`.
+    const rest = `"next":"${"AAEb\\u002B".repeat(600)}"}`;
+    const escaped = `{"b":"data:image/a; base64,${"aUJ1\\u002B\\u003d\\/".repeat(1000)}",${rest}`;
+    const file = { base64: "AAEb".repeat(1500), ...other };
+    const shown = { ...file, base64: "[6000 characters of data, not shown]" };
+    const text = { type: "text", text: JSON.stringify(file) };
+    const json = (text: string) => ({ content: [{ type: "text", text }] });
+    const results: McpCallResult[] = [
+      { structuredContent: file, content: [text] },
+      { structuredContent: { result: text.text }, content: [text] },
+      { content: [text, { type: "text", text: "The latest report." }] },
+      json(escaped),
+      json(`{"id":1234567890123456789,"v":1.10,"b":"${file.base64}"}`),
+    ];
+    // Quotes as .NET writes them, after a run that a pattern could take minutes on.
+    const inner = (b: string) =>
+      `{"a":"${"\\".repeat(200_000)}","c":"{\\u0022b\\u0022:\\u0022${b}\\u0022}"}`;
+    results.push(json(inner(file.base64)));
+    const { connect } = fakeConnection({ callTool: async () => results.shift()! });
+    const source = createMcpSource({ name: "s", connect, label: () => [] });
+    const read = () => source.call(principal, "t", {});
+    expect(await read()).toEqual(shown);
+    expect(await read()).toEqual({ result: JSON.stringify(shown) });
+    expect(await read()).toMatchObject({ content: [{ text: JSON.stringify(shown) }, {}] });
+    expect(await read()).toEqual(json(`{"b":"[7000 characters of data, not shown]",${rest}`));
+    expect(await read()).toEqual(json(`{"id":1234567890123456789,"v":1.10,"b":"${shown.base64}"}`));
+    expect(await read()).toEqual(json(inner(shown.base64)));
+  });
+
   it("tells an error the server answered with from a failed request (NIC-2659)", async () => {
     const codes = [ErrorCode.InvalidParams, ErrorCode.RequestTimeout, ErrorCode.ConnectionClosed];
     const { connect } = fakeConnection({

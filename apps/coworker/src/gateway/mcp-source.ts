@@ -139,19 +139,19 @@ export function createMcpSource(config: McpSourceConfig): ToolSource {
  * so that text is left out (`repeats`); other text, such as "only the first 50 are listed", is kept.
  */
 function readableResult({ structuredContent, content }: McpCallResult): unknown {
-  const blocks = (content ?? []).map(withoutBytes);
+  const blocks = content ?? [];
   const structured = structuredContent ?? undefined;
-  if (structured === undefined) return { content: blocks };
+  if (structured === undefined) return { content: blocks.map(withoutBytes) };
   const texts = blocks.filter((block) => textOf(block) !== undefined);
   const text = repeats(texts, structured)
     ? []
     : texts.filter((block) => !repeats([block], structured));
   const others = blocks.filter((block) => textOf(block) === undefined);
-  if (text.length + others.length === 0) return structured;
+  if (text.length + others.length === 0) return fieldsOf(structured);
   return {
-    ...(text.length > 0 && { content: text }),
-    structuredContent: structured,
-    ...(others.length > 0 && { otherContent: others }),
+    ...(text.length > 0 && { content: text.map(withoutBytes) }),
+    structuredContent: fieldsOf(structured),
+    ...(others.length > 0 && { otherContent: others.map(withoutBytes) }),
   };
 }
 
@@ -212,11 +212,48 @@ function isBytes(value: string): boolean {
 
 /** The block with any bytes in it, wherever they are, replaced by a note: they'd crowd out the text. */
 function withoutBytes(block: unknown): unknown {
-  return JSON.parse(JSON.stringify(block), (key, value: unknown) =>
-    key !== "text" && typeof value === "string" && isBytes(value)
-      ? `[${String(value.length)} characters of data, not shown]`
-      : value,
-  );
+  return JSON.parse(JSON.stringify(block), (key, value: unknown) => {
+    if (typeof value !== "string") return value;
+    if (key === "text") return withoutFiles(value);
+    return isBytes(value) ? notShown(value) : value;
+  });
+}
+
+const notShown = (value: string) => `[${String(value.length)} characters of data, not shown]`;
+
+/** A file in a source's own fields is at least this long: a page's cursor may be base64 too. */
+const MIN_FILE_CHARS = 5000;
+
+/**
+ * JSON text with each string in it that is only a file's base64 replaced by a note (NIC-2648), but
+ * not encoded text, such as a mail. It is never parsed, so everything else stays as written, and
+ * JSON inside a string is read too.
+ */
+function withoutFiles(json: string): string {
+  if (!/"[^"]{5000}/.test(json)) return json;
+  // Some JSON writers escape a quote, a slash, a plus or an equals sign.
+  const parts = json.split(/("|(?<!\\)\\+u0022)/).map((part, i) => {
+    if (i === 0 || part.length < MIN_FILE_CHARS) return part;
+    // What escapes the quote that ends it, in JSON inside a string.
+    const end = /\\*$/.exec(part.slice(-20))?.[0] ?? "";
+    const value = part.slice(0, part.length - end.length);
+    const base64 = value
+      .replace(/^data:[^,]{0,200};\s*base64,/i, "")
+      .replace(/(?<!\\)\\+(?:\/|u(002[bf]|003d))/gi, (_, code: string | undefined) =>
+        String.fromCharCode(parseInt(code ?? "002f", 16)),
+      );
+    if (base64.length < MIN_FILE_CHARS || /[^\w+/=-]|^[^a-z]*$|^[^A-Z]*$/.test(base64)) return part;
+    // Unlike hex or a gene, base64 has both cases. A file has a zero byte, but an SVG has none.
+    const isText = !/^data:image/i.test(value) && !Buffer.from(base64, "base64").includes(0);
+    return isText ? part : notShown(base64) + end;
+  });
+  return parts.join("");
+}
+
+function fieldsOf(structured: unknown): unknown {
+  const json = JSON.stringify(structured);
+  const clean = withoutFiles(json);
+  return clean === json ? structured : JSON.parse(clean);
 }
 
 /** Whether the server answered with a protocol error. The SDK makes the other two codes itself. */
