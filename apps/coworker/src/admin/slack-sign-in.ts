@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import { networkCode } from "../grants/index.js";
+
 /** The Slack app's OAuth client, from the chat secret (`slack.clientId`, `slack.clientSecret`). */
 export interface SlackClient {
   readonly clientId: string;
@@ -37,6 +39,9 @@ export function authorizeUrl(
 }
 
 const TokenResponseSchema = z.object({ ok: z.literal(true), id_token: z.string().min(1) });
+
+/** A refusal's code, such as `bad_client_secret`: never any other text (NIC-2643). */
+const RefusalSchema = z.object({ error: z.string().regex(/^[a-z_]{1,64}$/) });
 
 const ClaimsSchema = z.object({
   iss: z.string(),
@@ -76,17 +81,24 @@ export async function exchangeCode(
       }).toString(),
       signal: AbortSignal.timeout(TOKEN_TIMEOUT_MS),
     });
-  } catch {
-    throw new SignInError("couldn't reach Slack's token endpoint");
+  } catch (error) {
+    throw unreached(error);
   }
   let body: unknown;
   try {
     body = await response.json();
-  } catch {
+  } catch (error) {
+    // Cut off part-way, or not JSON.
+    if (!(error instanceof SyntaxError)) throw unreached(error);
     throw new SignInError(`Slack's token endpoint answered ${response.status} without JSON`);
   }
   const token = TokenResponseSchema.safeParse(body);
-  if (!token.success) throw new SignInError("Slack refused the sign-in code");
+  if (!token.success) {
+    const refusal = RefusalSchema.safeParse(body);
+    throw new SignInError(
+      `Slack refused the sign-in${refusal.success ? ` (${refusal.data.error})` : ""}`,
+    );
+  }
   const claims = ClaimsSchema.safeParse(tokenClaims(token.data.id_token));
   if (!claims.success) throw new SignInError("Slack's ID token is missing a claim");
   const audience = Array.isArray(claims.data.aud) ? claims.data.aud : [claims.data.aud];
@@ -97,6 +109,13 @@ export async function exchangeCode(
   if (claims.data.exp * 1000 <= now.getTime()) throw new SignInError("the ID token has expired");
   if (claims.data.nonce !== nonce) throw new SignInError("the ID token's nonce doesn't match");
   return { userId: claims.data["https://slack.com/user_id"] };
+}
+
+function unreached(error: unknown): SignInError {
+  const code = networkCode(error);
+  return new SignInError(
+    `couldn't reach Slack's token endpoint${code === undefined ? "" : ` (${code})`}`,
+  );
 }
 
 /** The JSON payload of a JWT, unchecked, or undefined if it isn't one. */

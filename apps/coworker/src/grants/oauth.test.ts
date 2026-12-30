@@ -258,6 +258,105 @@ describe("registering the coworker at a source", () => {
     );
   });
 
+  it("tells a source it can't reach or that refuses it from one with no OAuth (NIC-2643)", async () => {
+    const register = (doFetch: typeof fetch) => registerSource(serverUrl, redirectUri, doFetch);
+    const answers = (status: number) => async () => new Response("Go away, s3cret", { status });
+    const unreached = async () => {
+      throw new TypeError("fetch failed", { cause: { code: "ENOTFOUND" } });
+    };
+    const unread = "Couldn't read the source's sign-in settings";
+    await expect(register(unreached)).rejects.toThrow(`${unread} (ENOTFOUND).`);
+    await expect(register(answers(403))).rejects.toThrow(`${unread} (HTTP 403).`);
+    await expect(register(answers(503))).rejects.toThrow(`${unread} (HTTP 503).`);
+    await expect(register(answers(404))).rejects.toThrow("doesn't support OAuth sign-in");
+    // A redirect that was followed, or a failure that was tried again, isn't the cause.
+    const slashed: typeof fetch = async (input) => {
+      const { href } = new URL(input instanceof Request ? input.url : input);
+      return href.endsWith("/")
+        ? new Response(null, { status: 404 })
+        : new Response(null, { status: 301, headers: { location: `${href}/` } });
+    };
+    await expect(register(slashed)).rejects.toThrow("doesn't support OAuth sign-in");
+    // The sign-in server is named only in the settings, which can't be read.
+    const page: typeof fetch = async (input) =>
+      String(input instanceof Request ? input.url : input).includes("protected-resource")
+        ? new Response("<html>")
+        : new Response(null, { status: 404 });
+    await expect(register(page)).rejects.toThrow(`${unread} (an answer it can't use).`);
+    // Nor does the sign-in page of a guessed address hide why the settings can't be read.
+    const guessed: typeof fetch = async (input) =>
+      String(input instanceof Request ? input.url : input).includes("protected-resource")
+        ? new Response(null, { status: 503 })
+        : new Response("<html>");
+    await expect(register(guessed)).rejects.toThrow(`${unread} (HTTP 503).`);
+    const cutOff = async () =>
+      new Response(
+        new ReadableStream({
+          start: (body) =>
+            body.error(new TypeError("terminated", { cause: { code: "UND_ERR_SOCKET" } })),
+        }),
+      );
+    await expect(register(cutOff)).rejects.toThrow(`${unread} (UND_ERR_SOCKET).`);
+    let failed = false;
+    const resetOnce = async () => {
+      if (failed) return new Response(null, { status: 404 });
+      failed = true;
+      throw new TypeError("fetch failed", { cause: { code: "ECONNRESET" } });
+    };
+    await expect(register(resetOnce)).rejects.toThrow("doesn't support OAuth sign-in");
+  });
+
+  it("uses no other settings when the first are cut off part-way (NIC-2643)", async () => {
+    const servers = fakeServers();
+    const cutOff: typeof fetch = async (input, init) =>
+      new URL(input instanceof Request ? input.url : input).pathname ===
+      "/.well-known/oauth-authorization-server"
+        ? new Response(new ReadableStream({ start: (b) => b.error(new TypeError("terminated")) }))
+        : servers.doFetch(input, init);
+    await expect(registerSource(serverUrl, redirectUri, cutOff)).rejects.toThrow("Couldn't read");
+    expect(servers.requests).toHaveLength(1);
+  });
+
+  it("doesn't wait for the rest of a refusal while it looks for the settings (NIC-2643)", async () => {
+    const servers = fakeServers({
+      metadata: {
+        ...authMetadata,
+        jwks_uri: "https://auth.example.test/keys",
+        subject_types_supported: ["public"],
+        id_token_signing_alg_values_supported: ["RS256"],
+      },
+    });
+    const open: typeof fetch = async (input, init) =>
+      new URL(input instanceof Request ? input.url : input).pathname ===
+      "/.well-known/oauth-authorization-server"
+        ? new Response(new ReadableStream(), { status: 404 })
+        : servers.doFetch(input, init);
+    const source = await registerSource(serverUrl, redirectUri, open);
+    expect(source.client.client_id).toBe("cid-1");
+  });
+
+  it("names the code of a refusal that came as a 200, as some servers send (NIC-2643)", async () => {
+    const servers = fakeServers({ tokens: { error: "bad_verification_code" } });
+    const source = await registerSource(serverUrl, redirectUri, servers.doFetch);
+    await expect(
+      finishSignIn(source, "code", "verifier", redirectUri, now, servers.doFetch),
+    ).rejects.toThrow("The source refused the sign-in (HTTP 200, bad_verification_code).");
+  });
+
+  it("names the code of a refused registration, never its description (NIC-2643)", async () => {
+    const servers = fakeServers();
+    const refusing: typeof fetch = async (input, init) =>
+      new URL(input instanceof Request ? input.url : input).pathname === "/register"
+        ? new Response(
+            JSON.stringify({ error: "invalid_redirect_uri", error_description: "s3cret" }),
+            { status: 400 },
+          )
+        : servers.doFetch(input, init);
+    await expect(registerSource(serverUrl, redirectUri, refusing)).rejects.toThrow(
+      /^The source didn't register the coworker as a client \(HTTP 400, invalid_redirect_uri\)\.$/,
+    );
+  });
+
   it("refuses endpoints that aren't https, or no registration endpoint", async () => {
     for (const metadata of [
       { ...authMetadata, token_endpoint: "http://auth.example.test/token" },
@@ -548,6 +647,12 @@ describe("refreshing a grant", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     for (const refusal of refusals) expect(await unconnected(refusal)).toEqual(["crm"]);
     for (const outage of outages) expect(await unconnected(outage)).toEqual([]);
+    // The log says why (NIC-2643).
+    const logged = warn.mock.calls.map(([, detail]) => detail as object);
+    expect(logged).toContainEqual(expect.objectContaining({ code: "ETIMEDOUT" }));
+    expect(logged).toContainEqual(expect.objectContaining({ status: 503 }));
+    const reason = "The source refused to refresh the sign-in (HTTP 400, invalid_grant).";
+    expect(logged).toContainEqual({ source: "crm", reason });
     warn.mockRestore();
   });
 });

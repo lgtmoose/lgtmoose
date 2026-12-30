@@ -945,10 +945,11 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
       modelClient: fakeModel("Hello Ana"),
     });
     // One that a crashed worker left, and two that wait: this worker runs the first of them.
-    for (const [threadId, claimed] of [
-      ["720.1", "now() - interval '1 hour'"],
-      ["720.2", "null"],
-      ["720.3", "null"],
+    // Each is approved at a time of its own: within one millisecond their random ids would decide.
+    for (const [threadId, claimed, ago] of [
+      ["720.1", "now() - interval '1 hour'", "3 seconds"],
+      ["720.2", "null", "2 seconds"],
+      ["720.3", "null", "1 second"],
     ] as const) {
       const { action } = await actions.hold({
         runId: randomUUID(),
@@ -965,7 +966,7 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
         expiresAt: new Date(Date.now() + 60_000),
       });
       await pool.query(
-        `update coworker_pending_actions set state = 'approved', decided_at = now(),
+        `update coworker_pending_actions set state = 'approved', decided_at = now() - interval '${ago}',
            claimed_at = ${claimed} where id = $1`,
         [action.id],
       );
