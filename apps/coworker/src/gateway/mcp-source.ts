@@ -136,10 +136,10 @@ function readableResult({ structuredContent, content }: McpCallResult): unknown 
     ? []
     : texts.filter((block) => !repeats([block], structured));
   const others = blocks.filter((block) => textOf(block) === undefined);
-  if (text.length + others.length === 0) return withoutFiles(structured);
+  if (text.length + others.length === 0) return fieldsOf(structured);
   return {
     ...(text.length > 0 && { content: text.map(withoutBytes) }),
-    structuredContent: withoutFiles(structured),
+    structuredContent: fieldsOf(structured),
     ...(others.length > 0 && { otherContent: others.map(withoutBytes) }),
   };
 }
@@ -203,7 +203,7 @@ function isBytes(value: string): boolean {
 function withoutBytes(block: unknown): unknown {
   return JSON.parse(JSON.stringify(block), (key, value: unknown) => {
     if (typeof value !== "string") return value;
-    if (key === "text") return jsonWithoutFiles(value);
+    if (key === "text") return withoutFiles(value);
     return isBytes(value) ? notShown(value) : value;
   });
 }
@@ -213,39 +213,28 @@ const notShown = (value: string) => `[${String(value.length)} characters of data
 /** A file in a source's own fields is at least this long: a page's cursor may be base64 too. */
 const MIN_FILE_CHARS = 5000;
 
-/** Whether a string in a source's own fields is a file as base64 (NIC-2648), not a list of hex hashes. */
-function isFile(value: string): boolean {
-  if (value.length < MIN_FILE_CHARS || !isBytes(value)) return false;
-  const start = value.slice(0, MIN_FILE_CHARS);
-  if (/^data:/i.test(start)) return /^[^,]*;\s*base64,/i.test(start);
-  return /[a-z]/.test(start) && /[A-Z]/.test(start) && /\d/.test(start);
+/**
+ * JSON text with each string in it that is only a file's base64 replaced by a note (NIC-2648). It is
+ * never parsed, so everything else stays as written, and JSON inside a string is read too.
+ */
+function withoutFiles(json: string): string {
+  if (!/"[^"]{5000}/.test(json)) return json;
+  const parts = json.split('"').map((part, i) => {
+    if (i === 0 || part.length < MIN_FILE_CHARS) return part;
+    // What escapes the quote that ends it, in JSON inside a string.
+    const end = /\\*$/.exec(part.slice(-20))?.[0] ?? "";
+    const value = part.slice(0, part.length - end.length);
+    const bytes = value.replace(/^data:[^,]{0,200};base64,/i, "").replaceAll("\\/", "/");
+    return /[^\w+/=-]/.test(bytes) ? part : notShown(value) + end;
+  });
+  return parts.join('"');
 }
 
-/** The value with any file in it replaced by a note. */
-const withoutFiles = (value: unknown): unknown =>
-  JSON.parse(jsonWithoutFiles(JSON.stringify(value)));
-
-/** The same for a text that is JSON. Any other text, and a number in this one, stays as written. */
-function jsonWithoutFiles(text: string): string {
-  if (text.length < MIN_FILE_CHARS) return text;
-  let found = false;
-  const reviver = (_key: string, part: unknown, { source }: { source?: string }): unknown => {
-    if (typeof part === "number") return rawJSON(source ?? String(part));
-    if (typeof part !== "string") return part;
-    const shown = isFile(part) ? notShown(part) : jsonWithoutFiles(part);
-    found ||= shown !== part;
-    return shown;
-  };
-  try {
-    const value: unknown = JSON.parse(text, reviver as Parameters<typeof JSON.parse>[1]);
-    return found ? JSON.stringify(value) : text;
-  } catch {
-    return text;
-  }
+function fieldsOf(structured: unknown): unknown {
+  const json = JSON.stringify(structured);
+  const clean = withoutFiles(json);
+  return clean === json ? structured : JSON.parse(clean);
 }
-
-/** `JSON.rawJSON`, which TypeScript has no type for yet: a number as its source wrote it. */
-const { rawJSON } = JSON as unknown as { rawJSON: (text: string) => unknown };
 
 async function withConnection<T>(
   config: McpSourceConfig,

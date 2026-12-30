@@ -112,8 +112,8 @@ describe("an MCP tool source", () => {
   it("leaves out a file in structured content and in JSON text (NIC-2648)", async () => {
     const other = {
       nextCursor: "aUJ1".repeat(500),
-      hashes: `${"0a".repeat(32)}\n`.repeat(100),
-      page: `data:text/html,${"<p>Hi</p>".repeat(600)}`,
+      paths: "projects/Acme-1/environments/Production/services/Checkout-Api/releases\n".repeat(90),
+      page: `data:image/png;base64,${"aUJ1".repeat(1500)}\n\nThe order is overdue.`,
       text: "Overdue.",
     };
     const file = { base64: "aUJ1".repeat(1500), ...other };
