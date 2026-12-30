@@ -1351,8 +1351,19 @@ describe("runChatTurn", () => {
       const answer = model([say("Sales are up 4%.")]);
       await runChatTurn(job, deps({ poster: { ...gone, remove }, model: answer, sleep }), live());
       expect(remove.mock.calls).toEqual(Array(2).fill(["C1", "m1", "once"]));
-      expect(waits).toEqual([2_000]);
+      expect(waits).toEqual([1_000]);
       expect(warn).not.toHaveBeenCalled();
+
+      // Not after one that failed slowly, as the turn's end must still be recorded in time.
+      let at = Date.parse(job.receivedAt);
+      const slow = vi.fn(async () => {
+        at += 10_000;
+        throw new Error("timeout");
+      });
+      const late = { poster: { ...deleted(new UpdateLimitedError()).gone, remove: slow } };
+      const again = model([say("Sales are up 4%.")]);
+      await runChatTurn(job, deps({ ...late, model: again, sleep, now: () => at }), live());
+      expect(slow).toHaveBeenCalledOnce();
       warn.mockRestore();
     });
 

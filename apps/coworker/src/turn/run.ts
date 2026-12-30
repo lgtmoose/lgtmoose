@@ -570,8 +570,11 @@ export async function runChatTurn(
     for (const old of replaced) {
       const remove = () => deps.poster.remove(job.channelId, old, "once");
       try {
-        // Nothing deletes it later, and its Stop button does nothing by now (NIC-2681).
-        await remove().catch(async () => {
+        // Nothing deletes it later, and its Stop button does nothing by now (NIC-2681). One that
+        // failed slowly isn't tried again: the turn must still be recorded in the time left.
+        const started = now();
+        await remove().catch(async (error: unknown) => {
+          if (now() - started > REMOVE_RETRY_MS) throw error;
           await sleep(REMOVE_RETRY_MS);
           await remove();
         });
@@ -680,7 +683,7 @@ const FIRST_RETRY_MS = 1000;
 /** The wait before a cost that couldn't be recorded is sent again. */
 const SETTLE_RETRY_MS = 1000;
 /** How long before a message that the answer replaced is deleted again, when that failed. */
-const REMOVE_RETRY_MS = 2_000;
+const REMOVE_RETRY_MS = 1_000;
 /** Ends a crashed try's message that can't be deleted. */
 const MOVED_NOTICE = "_I started again below._";
 
