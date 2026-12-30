@@ -77,9 +77,7 @@ describe("readWorkerSettings", () => {
     // The start of the card's and the result's own text (`changeName`).
     expect(SYSTEM_PROMPT).toContain("starts with `A change you asked for`");
     // A click on one copy of a card doesn't change another copy (NIC-2624).
-    expect(SYSTEM_PROMPT).toContain(
-      "Never conclude from a time in it alone that the change wasn't made",
-    );
+    expect(SYSTEM_PROMPT).toContain("never conclude from that time alone that it wasn't");
     // NIC-2423: a follow-up in a thread whose answer went by DM.
     expect(SYSTEM_PROMPT).toContain(
       "only the person who asked for it has it, and you can't see that answer here",
