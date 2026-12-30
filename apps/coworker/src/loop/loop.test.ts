@@ -629,6 +629,7 @@ describe("runTurn", () => {
       release();
 
       expect(outcome).toMatchObject({ status: { kind: "interrupted" }, held });
+      expect(outcome.labels.map((label) => label.readers.kind)).toEqual(held ? ["workspace"] : []);
       expect(statusNotice(outcome)?.includes(HELD_NOTICE)).toBe(held);
     },
   );

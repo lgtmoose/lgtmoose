@@ -330,6 +330,7 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
     if (!("results" in stopped)) {
       // Its card may still go out.
       held ||= [...underWay].some((call) => writes.has(call.name));
+      if (held) labels.push(heldLabel);
       return outcome(
         input.interrupt.aborted ? { kind: "interrupted" } : { kind: "capped", cap: "time" },
       );
