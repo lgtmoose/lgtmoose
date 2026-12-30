@@ -124,7 +124,13 @@ export function createModel(
           ],
         },
       );
-      stream.on("text", (delta) => onText(delta));
+      let wrote = false;
+      stream.on("text", (delta, block) => {
+        if (delta === "") return;
+        // `block` is the text block so far: this delta starts another one (NIC-2652).
+        onText(wrote && delta === block ? `\n\n${delta}` : delta);
+        wrote = true;
+      });
       stream.on("streamEvent", (event) => {
         if (event.type === "message_start") onStart?.(event.message.usage);
       });
