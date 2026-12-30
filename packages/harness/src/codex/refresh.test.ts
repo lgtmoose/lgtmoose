@@ -45,10 +45,15 @@ function start(handBack: (json: string) => Promise<void> | void) {
       await settle();
     }
   };
+  let settled = 0;
   /** Waits for every read started so far, and for what follows it. */
   const settle = async () => {
     await new Promise((resolve) => setImmediate(resolve));
-    await Promise.all(read.mock.results.map((result) => result.value as Promise<unknown>));
+    // Only the reads no earlier call waited for: waiting for all of them again each time takes
+    // seconds over an hour of checks.
+    const reads = read.mock.results.slice(settled);
+    settled += reads.length;
+    await Promise.all(reads.map((result) => result.value as Promise<unknown>));
     await new Promise((resolve) => setImmediate(resolve));
   };
   return { auth, read, pass, settle };

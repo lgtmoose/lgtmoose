@@ -814,10 +814,10 @@ export const providerUsage = pgTable(
 );
 
 /**
- * Providers sitting out after a rate limit, a used-up plan or a rejected credential, until
- * `until`. One row per provider, shared by every run, so a limit one batch hits is skipped by
- * the next batch and the next run without another call. A PR author's own token sits out under
- * `person:<github user id>` (`personCooldownKey`, NIC-1230).
+ * Credentials sitting out after a rate limit, a used-up plan or a rejected credential, until
+ * `until`. Reviews store only PR authors' own here, under `person:<github user id>`
+ * (`personCooldownKey`, NIC-1230), or that and the provider's id. Nothing stores a row for a
+ * shared provider, so every batch tries a limited one again.
  */
 export const providerCooldowns = pgTable(
   "provider_cooldowns",

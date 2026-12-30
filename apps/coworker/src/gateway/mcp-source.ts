@@ -33,9 +33,18 @@ export interface McpCallResult {
   readonly content?: readonly unknown[] | null | undefined;
 }
 
-/** The server answered a call with `isError`; its name tells that from a failed request in the log. */
+/**
+ * The server answered a call with an error: `isError`, or a protocol error with its code, as older
+ * MCP specs ask for with invalid arguments. Its name tells that from a failed request in the log.
+ */
 export class ToolReportedError extends Error {
   override readonly name = "ToolReportedError";
+  constructor(
+    message: string,
+    readonly code?: number,
+  ) {
+    super(message);
+  }
 }
 
 /** One open connection to an MCP server, for one person. */
@@ -111,9 +120,11 @@ export function createMcpSource(config: McpSourceConfig): ToolSource {
 
     async call(principal, tool, args) {
       return withConnection(config, principal, async (connection) => {
-        const result = await connection.callTool(tool, args);
-        if (result.isError === true)
-          throw new ToolReportedError(`The tool ${tool} reported an error.`);
+        const message = `The tool ${tool} reported an error.`;
+        const result = await connection.callTool(tool, args).catch((error: unknown) => {
+          throw isAnswer(error) ? new ToolReportedError(message, error.code) : error;
+        });
+        if (result.isError === true) throw new ToolReportedError(message);
         return readableResult(result);
       });
     },
@@ -208,6 +219,12 @@ function withoutBytes(block: unknown): unknown {
   );
 }
 
+/** Whether the server answered with a protocol error. The SDK makes the other two codes itself. */
+function isAnswer(error: unknown): error is McpError {
+  const own: number[] = [ErrorCode.RequestTimeout, ErrorCode.ConnectionClosed];
+  return error instanceof McpError && !own.includes(error.code);
+}
+
 async function withConnection<T>(
   config: McpSourceConfig,
   principal: Principal,
@@ -247,7 +264,7 @@ const ListedToolSchema = ToolSchema.pick({
 });
 const ListedPageSchema = z.object({
   tools: z.array(z.unknown()),
-  nextCursor: z.string().optional(),
+  nextCursor: z.string().nullish(),
 });
 /**
  * A call's result, its blocks unchecked: the SDK's `callTool` refuses the whole result for one block
@@ -332,7 +349,7 @@ export async function connectHttp(options: HttpConnectionOptions): Promise<McpCo
         if (tool.success) tools.push(tool.data);
         else unreadable.push(ToolNameSchema.safeParse(listed).data?.name ?? "(no name)");
       }
-      return { tools, unreadable, nextCursor: page.nextCursor };
+      return { tools, unreadable, nextCursor: page.nextCursor ?? undefined };
     },
     async callTool(name, args, meta) {
       return client.request(

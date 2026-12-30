@@ -129,7 +129,11 @@ export interface PersonAccountStore extends PersonCredentialStore {
   /** Every account stored for `providerId`, in the order reviews use them. */
   list(userId: number, providerId: string): Promise<PersonAccount[]>;
   /** The same, with the numbers that removed accounts still hold. */
-  overview(userId: number, providerId: string): Promise<AccountsOverview>;
+  overview(
+    userId: number,
+    providerId: string,
+    options?: OverviewOptions,
+  ): Promise<AccountsOverview>;
   /**
    * Stores a further account, last in the order, under the lowest free number. It only creates:
    * a number another add takes meanwhile is passed over for the next, and on AWS a removed
@@ -162,6 +166,15 @@ export interface PersonAccountStore extends PersonCredentialStore {
     order: readonly number[],
     options?: ChangeOptions,
   ): Promise<ReorderResult>;
+}
+
+export interface OverviewOptions {
+  /**
+   * False: on AWS, leave out when the current version was written (`versionStoredAt`, and the
+   * `lastStoredAt` that comes from it) where the `firstStored` tag already gives `storedAt`. That
+   * saves a `ListSecretVersionIds` call, of which AWS allows an account about 50 a second.
+   */
+  versionDates?: boolean;
 }
 
 /** What `store` says it did. */
@@ -663,24 +676,33 @@ export function secretsManagerPersonStore(
   // CLI), always.
   const timeFor = (deadline: number | undefined, calls: number) =>
     deadline === undefined || deadline - Date.now() >= calls * call;
-  const describe = async (userId: number, providerId: string, account = 1) => {
+  const describe = async (
+    userId: number,
+    providerId: string,
+    account = 1,
+    options: OverviewOptions = {},
+  ) => {
     const [own, legacy] = personCredentialNames(userId, providerId, account);
-    const info = await describeOne(own!);
+    const info = await describeOne(own!, options);
     // The old Claude-only name only while the provider's own was never made: one removed
     // (scheduled, or holding the tombstone) means none, never the old token again.
     if (info !== "missing" || legacy === undefined) return info === "missing" ? undefined : info;
-    const old = await describeOne(legacy);
+    const old = await describeOne(legacy, options);
     return old === "missing" || old === undefined
       ? undefined
       : { ...old, auth: "oauth-token" as const, legacy: true as const };
   };
-  const overview = async (userId: number, providerId: string): Promise<AccountsOverview> => {
+  const overview = async (
+    userId: number,
+    providerId: string,
+    options: OverviewOptions = {},
+  ): Promise<AccountsOverview> => {
     const removed: RemovedAccount[] = [];
     const accounts = await listAccounts(async (account) => {
       const [own, legacy] = personCredentialNames(userId, providerId, account);
-      const info = await describeOne(own!, (freeAt) => removed.push({ account, freeAt }));
+      const info = await describeOne(own!, options, (freeAt) => removed.push({ account, freeAt }));
       return info === "missing" && legacy !== undefined
-        ? describe(userId, providerId, account)
+        ? describe(userId, providerId, account, options)
         : info;
     });
     return { accounts, removed: removed.toSorted((a, b) => a.account - b.account) };
@@ -1098,6 +1120,7 @@ export function secretsManagerPersonStore(
   /** One name's credential: undefined when it holds none, "missing" when there's no secret. */
   async function describeOne(
     name: string,
+    { versionDates = true }: OverviewOptions,
     /** Told of a removed one, and when its name is free again, unless that isn't scheduled. */
     onRemoved: (freeAt: Date | undefined) => void = () => undefined,
   ): Promise<PersonCredentialInfo | "missing" | undefined> {
@@ -1116,12 +1139,15 @@ export function secretsManagerPersonStore(
     }
     const current = currentVersion(secret.VersionIdsToStages);
     if (current === undefined) return undefined;
-    const versionStoredAt = await versionCreatedAt(name, current);
+    // The tag's date counts only while it names the current version (`personTokenFirstStored`).
+    const tagged = personTokenFirstStored(secret.Tags, current, undefined);
+    const versionStoredAt =
+      versionDates || tagged === undefined ? await versionCreatedAt(name, current) : undefined;
     const auth = tagValue(secret.Tags, PERSON_CREDENTIAL_TAGS.auth) as AuthMethod | undefined;
     const label = storedAccountName(tagValue(secret.Tags, PERSON_CREDENTIAL_TAGS.name));
     const order = personAccountOrder(tagValue(secret.Tags, PERSON_CREDENTIAL_TAGS.order));
     return {
-      storedAt: personTokenFirstStored(secret.Tags, current, versionStoredAt),
+      storedAt: tagged ?? versionStoredAt,
       versionStoredAt,
       lastStoredAt: auth === "chatgpt-login" ? personStoredTag(secret.Tags) : versionStoredAt,
       login: tagValue(secret.Tags, PERSON_CREDENTIAL_TAGS.login),

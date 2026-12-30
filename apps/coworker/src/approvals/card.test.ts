@@ -125,7 +125,9 @@ describe("the approval card (NIC-1891)", () => {
       "A change you asked for (`linear__save_issue`): Approved. How it went comes as a new message in this DM, outside this card's thread.",
     );
     expect(text("a`<!channel>*b*")).toContain("(`achannelb`)");
-    expect(approvalCard(action).text).toContain("(`linear__save_issue`) waits for your approval.");
+    expect(approvalCard(action).text).toContain(
+      `(\`linear__save_issue\`) waits for your approval until ${action.expiresAt}.`,
+    );
   });
 
   it("says a run ran, or failed and why in fixed wording (NIC-1899)", () => {
@@ -171,7 +173,10 @@ describe("a done write's card (NIC-1912)", () => {
       { state: "done" },
       { writeId: action.id, until: new Date("2030-01-02T04:10:00.000Z") },
     );
-    expect(card.text).toBe(decidedCard(action, "done").text);
+    // A question asked under it reads only this (NIC-2638).
+    expect(card.text).toBe(
+      `${decidedCard(action, "done").text} You can undo it until 2030-01-02T04:10:00.000Z, with this message's Undo button.`,
+    );
     expect(card.blocks.slice(0, -2)).toEqual(decidedCard(action, "done").blocks);
     expect(card.blocks.at(-2)).toEqual({
       type: "context",

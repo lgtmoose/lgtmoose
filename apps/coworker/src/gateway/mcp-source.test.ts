@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { ErrorCode, ListToolsRequestSchema, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
@@ -107,6 +107,21 @@ describe("an MCP tool source", () => {
       message: "The tool t reported an error.",
     });
     expect(opened).toEqual({ count: 3, closed: 3 });
+  });
+
+  it("tells an error the server answered with from a failed request (NIC-2659)", async () => {
+    const codes = [ErrorCode.InvalidParams, ErrorCode.RequestTimeout, ErrorCode.ConnectionClosed];
+    const { connect } = fakeConnection({
+      callTool: async () => Promise.reject(new McpError(codes.shift()!, "No item x")),
+    });
+    const source = createMcpSource({ name: "s", connect, label: () => [] });
+    await expect(source.call(principal, "t", {})).rejects.toMatchObject({
+      name: "ToolReportedError",
+      code: -32602,
+      message: "The tool t reported an error.",
+    });
+    await expect(source.call(principal, "t", {})).rejects.toMatchObject({ name: "McpError" });
+    await expect(source.call(principal, "t", {})).rejects.toMatchObject({ name: "McpError" });
   });
 
   it("puts text before structured content, and leaves out bytes wherever they are (NIC-2397)", async () => {
@@ -324,6 +339,8 @@ describe("connecting over Streamable HTTP", () => {
               },
               ...oddTools,
             ],
+            // As some servers end a list (NIC-2655).
+            nextCursor: null as never,
           }));
         }
         const transport = new StreamableHTTPServerTransport(

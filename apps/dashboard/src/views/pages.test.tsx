@@ -260,6 +260,21 @@ describe("the simpler pages", () => {
     );
   });
 
+  it("doesn't say every provider is available when no cooldown is recorded", () => {
+    renderPage(
+      <Usage
+        days={30}
+        providers={[]}
+        cooldowns={[]}
+        spend={{ month: "2026-12", caps: {}, repos: [] }}
+      />,
+    );
+    expect(screen.getByRole("heading", { name: "Recorded cooldowns" })).toBeTruthy();
+    expect(screen.getByText("No cooldown is recorded.")).toBeTruthy();
+    expect(screen.getByText(/its limits count under Limit hits above/)).toBeTruthy();
+    expect(screen.queryByText(/provider is available/)).toBeNull();
+  });
+
   it("marks limit hits and says why a provider sits out", () => {
     renderPage(
       <Usage

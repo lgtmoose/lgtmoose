@@ -42,7 +42,7 @@ function settle<T>(promise: Promise<T>): Promise<Settled<T>> {
 export interface OverviewLoads {
   findings: Promise<Settled<FindingsReply>>;
   runs: Promise<Settled<{ runs: Run[] }>>;
-  /** Spend and the providers sitting out: both cards come from the Usage page's one call. */
+  /** Spend and the recorded cooldowns: both cards come from the Usage page's one call. */
   usage: Promise<Settled<UsageData>>;
   learnings: Promise<Settled<{ learnings: Learning[] }>>;
   contributors: Promise<Settled<ContributorsData>>;
@@ -251,10 +251,14 @@ function spendBody(usage: UsageData): ReactNode | null {
   );
 }
 
-/** Providers sitting out a cooldown now: everyone signed in sees them, as on Usage. */
+/** Recorded provider cooldowns: everyone signed in sees them, as on Usage. */
 function CooldownsBody({ usage }: { usage: UsageData }): ReactNode {
   if (usage.cooldowns.length === 0) {
-    return <p className="overview-card__calm">Every provider is available.</p>;
+    return (
+      <p className="overview-card__calm">
+        No cooldown is recorded. A shared provider's limits show on Usage, under Limit hits.
+      </p>
+    );
   }
   return (
     <ul className="overview-list">
@@ -405,7 +409,7 @@ export function Overview({ loads, owner }: { loads: OverviewLoads; owner: boolea
           />
         ) : undefined}
         <OverviewCard
-          title="Sitting out now"
+          title="Recorded cooldowns"
           to={{ page: "usage" }}
           linkText="Usage"
           settled={usage}

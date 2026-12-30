@@ -85,7 +85,7 @@ export interface ProviderUse {
   fallbacks: number;
 }
 
-/** A provider sitting out after a limit, for every run of the deployment. */
+/** A provider's recorded cooldown. Nothing records one for a shared provider today (NIC-2617). */
 export interface ProviderCooldown {
   providerId: string;
   until: string;

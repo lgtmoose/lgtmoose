@@ -556,8 +556,9 @@ export async function tenantUsageRollups(
 }
 
 /**
- * Provider cooldowns in Postgres, shared by every run and task. It has the shape of
- * `@lgtmoose/harness`'s `CooldownStore`, so a `FallbackHarness` can use it directly.
+ * Cooldowns in Postgres, shared by every run. Reviews store only people's own credentials here
+ * (`person:` keys), not shared providers. It has the shape of `@lgtmoose/harness`'s
+ * `CooldownStore`.
  */
 export class DbCooldownStore {
   constructor(
