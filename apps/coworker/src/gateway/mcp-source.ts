@@ -224,7 +224,10 @@ function withoutFiles(json: string): string {
     // What escapes the quote that ends it, in JSON inside a string.
     const end = /\\*$/.exec(part.slice(-20))?.[0] ?? "";
     const value = part.slice(0, part.length - end.length);
-    const bytes = value.replace(/^data:[^,]{0,200};base64,/i, "").replaceAll("\\/", "/");
+    // Some JSON writers escape a slash, a plus or an equals sign.
+    const bytes = value
+      .replace(/^data:[^,]{0,200};\s*base64,/i, "")
+      .replace(/\\+(?:\/|u002[bf]|u003d)/gi, "");
     return /[^\w+/=-]/.test(bytes) ? part : notShown(value) + end;
   });
   return parts.join('"');

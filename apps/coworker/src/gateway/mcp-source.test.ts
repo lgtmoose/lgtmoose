@@ -116,6 +116,8 @@ describe("an MCP tool source", () => {
       page: `data:image/png;base64,${"aUJ1".repeat(1500)}\n\nThe order is overdue.`,
       text: "Overdue.",
     };
+    // As .NET, Gson and PHP write `+`, `=` and `/`.
+    const escaped = `{"b":"data:a/b; base64,${"aUJ1\\u002B\\u003d\\/".repeat(500)}","n":1}`;
     const file = { base64: "aUJ1".repeat(1500), ...other };
     const shown = { ...file, base64: "[6000 characters of data, not shown]" };
     const text = { type: "text", text: JSON.stringify(file) };
@@ -124,6 +126,7 @@ describe("an MCP tool source", () => {
       { structuredContent: file, content: [text] },
       { structuredContent: { result: text.text }, content: [text] },
       { content: [text, plain] },
+      { content: [{ type: "text", text: escaped }] },
       {
         content: [
           { type: "text", text: `{"id":1234567890123456789,"v":1.10,"b":"${file.base64}"}` },
@@ -138,6 +141,8 @@ describe("an MCP tool source", () => {
     expect(await read()).toEqual({
       content: [{ type: "text", text: JSON.stringify(shown) }, plain],
     });
+    const note = `[${String(escaped.length - 14)} characters of data, not shown]`;
+    expect(await read()).toEqual({ content: [{ type: "text", text: `{"b":"${note}","n":1}` }] });
     expect(await read()).toEqual({
       content: [
         { type: "text", text: `{"id":1234567890123456789,"v":1.10,"b":"${shown.base64}"}` },
