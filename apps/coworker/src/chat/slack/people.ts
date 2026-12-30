@@ -44,7 +44,8 @@ export interface PeopleCommandDeps {
 
 /**
  * `/coworker people add`, `remove` and `list` (NIC-2056), for an admin: the caller checks that.
- * `list <text>` shows only the emails that contain the text (NIC-2264). `words` is what follows `people`, and the result is the reply.
+ * `list <text>` shows only the emails that contain the text (NIC-2264), and with a mention, whether that person
+ * is on the list. `words` is what follows `people`, and the result is the reply.
  *
  * A person is added by the confirmed email Slack shows for them, the one a question's asker is
  * matched by (`resolvePrincipal`), so nobody is added whom the coworker would still refuse: a guest,
@@ -57,10 +58,17 @@ export async function peopleCommand(
   adminId: string,
 ): Promise<string> {
   const verb = words[0]?.toLowerCase();
-  if (verb === "list" && words.length <= 2) return listText(await deps.store.list(), words[1]);
-  if ((verb !== "add" && verb !== "remove") || words.length !== 2) return PEOPLE_USAGE_TEXT;
+  if (verb === "list" && words.length === 1) return listText(await deps.store.list());
+  if ((verb !== "add" && verb !== "remove" && verb !== "list") || words.length !== 2) {
+    return PEOPLE_USAGE_TEXT;
+  }
   const match = SLACK_SUBJECT.exec(words[1] ?? "");
   const subject = match?.[1] ?? match?.[2];
+  if (verb === "list") {
+    return subject === undefined
+      ? listText(await deps.store.list(), words[1])
+      : isListed(deps, subject);
+  }
   if (subject !== undefined) {
     return verb === "add" ? add(deps, subject, adminId) : removeUser(deps, subject, adminId);
   }
@@ -107,7 +115,18 @@ async function add(deps: PeopleCommandDeps, subject: string, adminId: string): P
   }
   await deps.store.add({ email: profile.email });
   console.warn("coworker: an admin added a person to the people list", { by: adminId, subject });
-  return `Added ${who} to the people list. They can ask me questions now.`;
+  return `Added ${who} to the people list. They can ask me questions now, or if I'm paused, once an admin runs \`/coworker resume\`.`;
+}
+
+/** The reply to `list` with a mention or a user id: whether that person is on the list (NIC-2641). */
+async function isListed(deps: PeopleCommandDeps, subject: string): Promise<string> {
+  const email = await homeEmail(deps.users, deps.botUserId, await readUser(deps.users, subject));
+  if (email === undefined) {
+    return `Slack shows me no confirmed email for <@${subject}> in my workspace, so I can't look them up. Give part of their email instead: \`/coworker people list <text>\`.`;
+  }
+  return (await deps.store.personByEmail(email)) === undefined
+    ? `<@${subject}> isn't on the people list under the email Slack shows for them now.`
+    : `<@${subject}> is on the people list, as ${escapeMrkdwn(email)}.`;
 }
 
 async function removeUser(

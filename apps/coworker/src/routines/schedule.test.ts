@@ -123,6 +123,8 @@ describe("routine schedules (NIC-1940)", () => {
 
   it("refuses bad cron, and says which field", () => {
     expect(reason("0 8 * *")).toContain("five fields");
+    // Five words, but no cron (NIC-2641).
+    expect(reason("every day at 9 am")).toContain("`daily at 08:00`");
     expect(reason("60 8 * * *")).toContain("minute field");
     expect(reason("0 24 * * *")).toContain("hour field");
     expect(reason("0 8 0 * *")).toContain("day of the month field");

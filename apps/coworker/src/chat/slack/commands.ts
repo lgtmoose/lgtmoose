@@ -250,19 +250,20 @@ const INVITE_ME =
   "If I'm not in this channel yet, invite me too: I don't see mentions here until then.";
 export const TURNED_ON_TEXT =
   `I'm on in this channel now. ${INVITE_ME} ` +
-  "If I'm paused here because it was made public, an admin also needs to run `/coworker allow`. I never answer in a channel shared with another workspace.";
+  "If I'm paused here because it was made public, an admin also needs to run `/coworker allow`. If I'm paused everywhere, I start once an admin runs `/coworker resume`. I never answer in a channel shared with another workspace.";
 export const ALREADY_ON_TEXT = `I was already on in this channel, so nothing changed. ${INVITE_ME}`;
 export const TURNED_OFF_TEXT =
   "I'm off in this channel now: I won't answer here until an admin runs `/coworker on`. Answers already being written finish.";
 export const ALREADY_OFF_TEXT = "I wasn't on in this channel, so nothing changed.";
-export const DIRECT_SWITCH_TEXT = "DMs are always on, so there's nothing to turn on or off here.";
+export const DIRECT_SWITCH_TEXT =
+  "I'm always on in a DM with me and in a group DM I'm in, so there's nothing to turn on or off here. I can't join a DM between two people: ask me in our own DM, a group DM or a channel.";
 
 export const FOLLOWUPS_REFUSED_TEXT =
   "Only the coworker's admins can turn follow-ups on or off in a channel.";
 export const FOLLOWUPS_USAGE_TEXT =
   "Use `/coworker followups on` or `/coworker followups off` in a channel. When they're on, I look for questions there that nobody has answered and offer once to help. They're off unless an admin turns them on.";
 export const FOLLOWUPS_ON_TEXT =
-  "Follow-ups are on in this channel. I'll post a message here to say so in the next few minutes, and then read new messages for questions nobody has answered. If this month's spending limit is reached, both wait until there's room again. If I'm not in this channel, invite me first and run this again: I turn follow-ups off where I can't post. If I'm paused here because the channel was made public, an admin also needs to run `/coworker allow`. I never read a channel shared with another workspace this way.";
+  "Follow-ups are on in this channel. I'll post a message here to say so in the next few minutes, and then read new messages for questions nobody has answered. If this month's spending limit is reached, both wait until there's room again, and if I'm paused everywhere, until an admin runs `/coworker resume`. If I'm not in this channel, invite me first and run this again: I turn follow-ups off where I can't post. If I'm paused here because the channel was made public, an admin also needs to run `/coworker allow`. I never read a channel shared with another workspace this way.";
 export const FOLLOWUPS_ALREADY_ON_TEXT =
   "Follow-ups were already on in this channel, so nothing changed.";
 export const FOLLOWUPS_OFF_TEXT =
