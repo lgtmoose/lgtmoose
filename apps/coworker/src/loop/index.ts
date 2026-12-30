@@ -1,5 +1,6 @@
 export {
   runTurn,
+  ModelAccountError,
   ModelBusyError,
   ModelUnreachedError,
   HELD_NOTICE,

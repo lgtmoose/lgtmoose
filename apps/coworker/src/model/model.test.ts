@@ -5,7 +5,12 @@ import Anthropic from "@anthropic-ai/sdk";
 import { AnthropicBedrockMantle } from "@anthropic-ai/bedrock-sdk";
 import { describe, expect, it } from "vitest";
 
-import { ModelBusyError, ModelUnreachedError, type ModelRequest } from "../loop/index.js";
+import {
+  ModelAccountError,
+  ModelBusyError,
+  ModelUnreachedError,
+  type ModelRequest,
+} from "../loop/index.js";
 import { createClient, createModel, type MessagesClient } from "./index.js";
 
 const final = { id: "msg", content: [], stop_reason: "end_turn" } as unknown as Anthropic.Message;
@@ -120,6 +125,31 @@ describe("createModel when the provider is busy", () => {
     await expect(send(apiError(429, "rate_limit_error"))).rejects.toBeInstanceOf(ModelBusyError);
     await expect(send(apiError(429, "rate_limit_error"))).rejects.toHaveProperty("status", 429);
     await expect(send(apiError(529, "overloaded_error"))).rejects.toBeInstanceOf(ModelBusyError);
+  });
+
+  it("reports a spending limit or a refused account as such, not as busy (NIC-2644)", async () => {
+    const limit = Anthropic.APIError.generate(
+      429,
+      {
+        type: "error",
+        error: {
+          type: "rate_limit_error",
+          message: "limit",
+          details: { error_code: "enforced_spend_limit_reached" },
+        },
+      },
+      "limit",
+      new Headers(),
+    );
+    await expect(send(limit)).rejects.toMatchObject({
+      name: "ModelAccountError",
+      message: "The model provider's spending limit is reached.",
+      status: 429,
+    });
+    for (const status of [401, 402, 403, 404]) {
+      await expect(send(apiError(status, "error"))).rejects.toBeInstanceOf(ModelAccountError);
+    }
+    await expect(send(apiError(400, "error"))).rejects.not.toBeInstanceOf(ModelAccountError);
   });
 
   it("reports an overload inside a stream that had started as busy", async () => {

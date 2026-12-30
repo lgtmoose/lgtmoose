@@ -111,9 +111,15 @@ export type TurnStatus =
   | { readonly kind: "refused" }
   /**
    * The model call failed, or the model stopped for a reason the loop doesn't handle. `busy` when
-   * the provider was rate-limited or overloaded (`ModelBusyError`).
+   * the provider was rate-limited or overloaded (`ModelBusyError`), `account` when it refused the
+   * team's account (`ModelAccountError`).
    */
-  | { readonly kind: "failed"; readonly reason: string; readonly busy?: true };
+  | {
+      readonly kind: "failed";
+      readonly reason: string;
+      readonly busy?: true;
+      readonly account?: true;
+    };
 
 export interface TurnUsage {
   readonly requests: number;
@@ -252,6 +258,9 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
         return outcome({ kind: "failed", reason: "The model provider is busy.", busy: true });
       }
       if (timeout.aborted) return outcome({ kind: "capped", cap: "time" });
+      if (error instanceof ModelAccountError) {
+        return outcome({ kind: "failed", reason: error.message, account: true });
+      }
       return outcome({ kind: "failed", reason: "The model call failed." });
     }
 
@@ -532,6 +541,23 @@ export class ModelBusyError extends Error {
 }
 
 /**
+ * What a `ModelPort` throws when the provider refuses the team's account, key or model, so asking
+ * again won't help until an admin fixes it (NIC-2644). Nothing was run.
+ */
+export class ModelAccountError extends Error {
+  override readonly name = "ModelAccountError";
+
+  constructor(
+    message: string,
+    /** The HTTP status the provider answered with. */
+    readonly status: number,
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
+  }
+}
+
+/**
  * What a `ModelPort` throws when no attempt of the request reached the provider, or each that did
  * was refused with an HTTP status, so it cost nothing (NIC-2601).
  */
@@ -558,6 +584,9 @@ export function statusNotice({
 export const HELD_NOTICE =
   "_Something in our DM may still be waiting for your yes or no, so look there first._";
 
+const ACCOUNT_NOTICE =
+  "_I can't use the model right now, so I stopped. An admin needs to check my model account._";
+
 function stopNotice(status: TurnStatus): string | undefined {
   switch (status.kind) {
     case "done":
@@ -567,6 +596,7 @@ function stopNotice(status: TurnStatus): string | undefined {
     case "refused":
       return "_I can't help with that request._";
     case "failed":
+      if (status.account) return ACCOUNT_NOTICE;
       return status.busy
         ? "_The model is busy right now, so I stopped. Try again in a few minutes._"
         : "_Something went wrong, so I stopped. Try again in a moment._";

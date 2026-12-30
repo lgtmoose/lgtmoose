@@ -112,6 +112,20 @@ The admin page is at `https://coworker.example.com/admin`, and people connect to
 - **Logs:** `docker compose logs chat worker`. When the coworker says something went wrong, the worker's log has a line with the step that failed and the kind of error, never anyone's text. The worker's metrics are lines in its log in CloudWatch's embedded metric format. The logs name Slack user and channel ids in some lines. Docker keeps up to about 50 MB of them for each service, the oldest dropped first, with no limit on age. `docker compose down` removes the containers and their logs and keeps the database; `docker compose up -d` starts them again. To send the logs elsewhere, set `logging` for the services in a `compose.override.yaml`.
 - **Backups:** the Postgres data is in the `coworker_postgres` volume. Back it up outside the checkout, readable by you alone, for example `(umask 077; docker compose exec -T postgres pg_dump -U coworker coworker > ~/coworker-$(date +%F).sql)`. Keep the dump as carefully as the database: it holds what [What the coworker keeps](coworker-privacy.md) lists.
 
+### When the model refuses a call
+
+The person who asked sees a short notice, and the worker logs `coworker: the model call failed` with the `status` the provider answered with:
+
+| Status | What it means                                                                                                                             | What to do                                                                                   |
+| ------ | ----------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| 400    | The provider refused the request. That can be a spending limit you set in the Claude Console, or a model that doesn't take these settings | Check the limit, then `model.id`                                                             |
+| 401    | The key is wrong or has been revoked                                                                                                      | Put a working key in the chat secret                                                         |
+| 402    | The account can't pay, for example because it is out of credit                                                                            | Check billing in the Claude Console                                                          |
+| 403    | The account may not use the API or this model                                                                                             | Check the key's workspace, or on Bedrock, the access key's permissions                       |
+| 404    | The provider doesn't know the model, or the account can't use it                                                                          | Check `model.id`                                                                             |
+| 429    | Too many requests at once. With the error `EnforcedSpendLimitReachedError` or `ContractSpendLimitReachedError`, a spending limit          | Wait a few minutes; for a spending limit, raise it with the provider or wait until it resets |
+| 529    | The provider is overloaded                                                                                                                | Wait a few minutes                                                                           |
+
 ## Using Bedrock
 
 The worker can call the model on Amazon Bedrock with an AWS access key instead of the team's API key. The setup below hasn't been run against Bedrock.
