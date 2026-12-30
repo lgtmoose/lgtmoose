@@ -13,9 +13,15 @@ import type { ChatAccount, Label, RunToken, ToolGateway, TurnJob } from "../cont
 import { turnIdFor } from "../gateway/index.js";
 import type { IdentitySource } from "../identity/index.js";
 import type { SlackReply } from "../links/index.js";
-import type { ModelPort } from "../loop/index.js";
+import { HELD_NOTICE, type ModelPort } from "../loop/index.js";
 import { createDecide } from "../policy/index.js";
-import { WORKING_TEXT, DM_NOTICE, UNREAD_DM_NOTICE, type WorkingMessage } from "../reply/index.js";
+import {
+  WORKING_TEXT,
+  DM_NOTICE,
+  PARTIAL_DM_NOTICE,
+  UNREAD_DM_NOTICE,
+  type WorkingMessage,
+} from "../reply/index.js";
 import {
   unpostedNotice,
   AUDIENCE_MS,
@@ -874,6 +880,39 @@ describe("runChatTurn", () => {
       { kind: "update", id: "m1", text: DM_NOTICE, stop: false },
       { kind: "dm", to: "U1", texts: ["Checking.\n\nYour sales are 12."] },
     ]);
+  });
+
+  it("says in the thread that it stopped, not that it answered, when only part goes by DM (NIC-2637)", async () => {
+    const { p, log } = poster();
+    const reads = gateway(anaOnly);
+    const tools: ToolGateway = {
+      listTools: (run) => reads.listTools(run),
+      call: async (run, call) =>
+        call.name === "partake__save"
+          ? { ok: false, error: { code: "held-for-approval", message: "Held.", actionId: "a1" } }
+          : reads.call(run, call),
+    };
+    // The next model call fails.
+    const once = model([
+      message(
+        [
+          { type: "text", text: "Checking.", citations: null },
+          { type: "tool_use", id: "t1", name: "partake__sales", input: {} },
+          { type: "tool_use", id: "t2", name: "partake__save", input: {} },
+        ],
+        "tool_use",
+      ),
+    ]);
+    await runChatTurn(job, deps({ poster: p, gateway: tools, model: once }), live());
+
+    const why = `_Something went wrong, so I stopped. Try again in a moment._\n\n${HELD_NOTICE}`;
+    expect(log.slice(-2)).toEqual([
+      { kind: "update", id: "m1", text: `${why}\n\n${PARTIAL_DM_NOTICE}`, stop: false },
+      { kind: "dm", to: "U1", texts: [`Checking.\n\n${why}`] },
+    ]);
+    expect(PARTIAL_DM_NOTICE).toContain("reply in its thread there");
+    // Guests may read the thread.
+    expect(HELD_NOTICE).not.toMatch(/change|approv/);
   });
 
   it("answers by DM in a public channel the asker is alone in, once it read their data (NIC-1710)", async () => {
@@ -2029,7 +2068,7 @@ describe("runChatTurn", () => {
     vi.restoreAllMocks();
     const [sent] = log.filter((entry) => entry.kind === "dm");
     expect(sent).toMatchObject({ texts: [unpostedNotice("C1", true)] });
-    expect(unpostedNotice("C1", true)).toContain("approve by DM may still be waiting");
+    expect(unpostedNotice("C1", true)).toContain("Something in our DM may still be waiting");
     expect(unpostedNotice("C1", true)).not.toContain("Ask me again");
   });
 

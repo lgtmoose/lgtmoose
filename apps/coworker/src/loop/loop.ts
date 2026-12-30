@@ -138,7 +138,10 @@ export interface TurnOutcome {
    * result keeps the labels of all its fields.
    */
   readonly labels: readonly Label[];
-  /** The gateway held a write of this turn for approval, or said that it already had. */
+  /**
+   * The gateway held a write of this turn for approval, or said that it already had, or may yet: the
+   * turn stopped while the call was under way (NIC-2639).
+   */
   readonly held: boolean;
   readonly usage: TurnUsage;
   /**
@@ -205,8 +208,11 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
   };
 
   let tools: Anthropic.Tool[];
+  let writes: ReadonlySet<string>;
   try {
-    tools = toModelTools(input.tools ?? (await input.gateway.listTools(input.token)));
+    const listed = input.tools ?? (await input.gateway.listTools(input.token));
+    tools = toModelTools(listed);
+    writes = new Set(listed.filter((tool) => !tool.readOnly).map((tool) => tool.name));
   } catch {
     return outcome({ kind: "failed", reason: "The tool list could not be read." });
   }
@@ -286,9 +292,11 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
     // or on an interrupt, and a call still running is left to finish unread.
     const toolTimeout = AbortSignal.timeout(timerMs(timeLeft()));
     let finished = false;
+    const underWay = new Set(calls);
     const round = Promise.all(
       calls.map(async (call) => {
         const result = await callTool(input.gateway, input.token, call);
+        underWay.delete(call);
         if (result.held === true) held = true;
         // A result that arrives after the turn stopped is not read, so its labels aren't kept.
         if (finished) return undefined;
@@ -302,6 +310,8 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
     ]);
     finished = true;
     if (!("results" in stopped)) {
+      // Its card may still go out.
+      held ||= [...underWay].some((call) => writes.has(call.name));
       return outcome(
         input.interrupt.aborted ? { kind: "interrupted" } : { kind: "capped", cap: "time" },
       );
@@ -544,8 +554,9 @@ export function statusNotice({
   return notice === undefined || !held ? notice : `${notice}\n\n${HELD_NOTICE}`;
 }
 
+/** Doesn't say that it is a change: guests may read the thread (NIC-2637). */
 export const HELD_NOTICE =
-  "_A change I asked you to approve by DM may still be waiting. Deny it there if you no longer want it._";
+  "_Something in our DM may still be waiting for your yes or no, so look there first._";
 
 function stopNotice(status: TurnStatus): string | undefined {
   switch (status.kind) {

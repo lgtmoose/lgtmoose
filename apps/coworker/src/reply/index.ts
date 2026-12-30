@@ -1,5 +1,6 @@
 export {
   DM_NOTICE,
+  PARTIAL_DM_NOTICE,
   dmNotice,
   UNREAD_DM_NOTICE,
   failedReply,
