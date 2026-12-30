@@ -17,7 +17,10 @@ export interface ReplyInput {
    */
   readonly audience: readonly AudienceMember[];
   readonly decide: Decide;
-  /** Why the turn stopped early, as fixed text (`statusNotice`), for a thread that isn't given the reply. */
+  /**
+   * Why the turn stopped early, as fixed text, for a thread that isn't given the reply. It must not
+   * say that a change was held: not everyone in that thread may know.
+   */
   readonly stopped?: string | undefined;
 }
 
@@ -40,10 +43,10 @@ export const UNREAD_DM_NOTICE =
   "I've sent you my answer by DM, because I couldn't check who can see this thread. To follow up on it, reply in its thread there.";
 /** For a turn that stopped early: it has no answer, only what it wrote until then (NIC-2637). */
 export const PARTIAL_DM_NOTICE =
-  "I've sent you what I had written so far by DM, because someone here may not read all of it.";
+  "I've sent you what I had written so far by DM, because someone here may not read all of it. To follow up on it, reply in its thread there.";
 /** `PARTIAL_DM_NOTICE` when who can see the thread couldn't be read. */
 export const UNREAD_PARTIAL_DM_NOTICE =
-  "I've sent you what I had written so far by DM, because I couldn't check who can see this thread.";
+  "I've sent you what I had written so far by DM, because I couldn't check who can see this thread. To follow up on it, reply in its thread there.";
 export const REFUSED_NOTICE = "I can't share this answer here or by DM.";
 const EMPTY_REPLY = "_I have no answer to give._";
 

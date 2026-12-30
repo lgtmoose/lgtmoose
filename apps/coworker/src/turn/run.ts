@@ -864,6 +864,8 @@ async function answer(
   }
 
   let plan: ReplyPlan;
+  /** Why the turn stopped, and not whether it held a change: guests may read the thread. */
+  const stopped = statusNotice({ status: outcome.status, held: false });
   /** The thread holds the reply's first part, which a later failure must not overwrite. */
   let begun: SlackReply | undefined;
   /** The asker's DM holds the reply's first part, and the thread says so (NIC-2167). */
@@ -877,7 +879,7 @@ async function answer(
     // nothing the turn read, so the thread gets it, not a DM called an answer (NIC-2230).
     const labels = outcome.text === "" ? [] : outcome.labels;
     plan = markAnswer(
-      planReply({ ...context, text, labels, audience, stopped: notice }),
+      planReply({ ...context, text, labels, audience, stopped }),
       turnIdFor(job.platform, job.workspaceId, job.channelId, job.messageId),
     );
     await deliver(plan, deps.poster, replaceWorking, where, account, {
@@ -901,7 +903,7 @@ async function answer(
       } catch {
         // Slack limits new posts apart from updates, so the thread's notice says it instead.
         console.warn("coworker: couldn't send by DM that part of an answer may be missing");
-        const both = noticeReply(`${dmNotice(audience, why)}\n\n${REST_LOST_NOTICE}`);
+        const both = noticeReply(`${dmNotice(audience, stopped)}\n\n${REST_LOST_NOTICE}`);
         await replaceWorking(restLostReply(job, both)).catch(() => {
           told = false;
         });

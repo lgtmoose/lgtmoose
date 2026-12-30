@@ -13,7 +13,7 @@ import type { ChatAccount, Label, RunToken, ToolGateway, TurnJob } from "../cont
 import { turnIdFor } from "../gateway/index.js";
 import type { IdentitySource } from "../identity/index.js";
 import type { SlackReply } from "../links/index.js";
-import type { ModelPort } from "../loop/index.js";
+import { HELD_NOTICE, type ModelPort } from "../loop/index.js";
 import { createDecide } from "../policy/index.js";
 import {
   WORKING_TEXT,
@@ -884,11 +884,20 @@ describe("runChatTurn", () => {
 
   it("says in the thread that it stopped, not that it answered, when only part goes by DM (NIC-2637)", async () => {
     const { p, log } = poster();
+    const reads = gateway(anaOnly);
+    // It holds a change as well, which only the DM says.
+    const tools: ToolGateway = {
+      listTools: (run) => reads.listTools(run),
+      call: async (run, call) =>
+        call.name === "partake__save"
+          ? { ok: false, error: { code: "held-for-approval", message: "Held.", actionId: "a1" } }
+          : reads.call(run, call),
+    };
     const result = await runChatTurn(
       job,
       deps({
         poster: p,
-        gateway: gateway(anaOnly),
+        gateway: tools,
         model: {
           send: async (request, { onText }) => {
             if (request.messages.length > 1) throw new Error("the provider failed");
@@ -897,6 +906,7 @@ describe("runChatTurn", () => {
               [
                 { type: "text", text: "Checking.", citations: null },
                 { type: "tool_use", id: "t1", name: "partake__sales", input: {} },
+                { type: "tool_use", id: "t2", name: "partake__save", input: {} },
               ],
               "tool_use",
             );
@@ -910,8 +920,9 @@ describe("runChatTurn", () => {
     expect(result).toMatchObject({ status: { kind: "failed" }, delivery: "dm" });
     expect(log.slice(-2)).toEqual([
       { kind: "update", id: "m1", text: `${why}\n\n${PARTIAL_DM_NOTICE}`, stop: false },
-      { kind: "dm", to: "U1", texts: [`Checking.\n\n${why}`] },
+      { kind: "dm", to: "U1", texts: [`Checking.\n\n${why}\n\n${HELD_NOTICE}`] },
     ]);
+    expect(PARTIAL_DM_NOTICE).toContain("reply in its thread there");
   });
 
   it("answers by DM in a public channel the asker is alone in, once it read their data (NIC-1710)", async () => {
