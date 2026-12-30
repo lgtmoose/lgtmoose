@@ -1,3 +1,5 @@
+import { setTimeout as wait } from "node:timers/promises";
+
 import Anthropic from "@anthropic-ai/sdk";
 import { AnthropicBedrockMantle } from "@anthropic-ai/bedrock-sdk";
 
@@ -106,12 +108,17 @@ export function createModel(
               });
               if (BUSY_STATUSES.has(response.status)) refused = response.status;
               if (response.status !== 429) return response;
-              const text = await response.clone().text();
-              if (!SPEND_LIMIT_CODES.has(spendCode(text))) return response;
-              // Waiting to retry it can't help, and would end as a busy provider (NIC-2644).
-              refused = undefined;
+              // Without its whole body, soon, it is retried as any other.
+              const text = await Promise.race([
+                response.text().catch(() => ""),
+                wait(BODY_WAIT_MS, "", { ref: false }),
+              ]);
               const headers = new Headers(response.headers);
-              headers.set("x-should-retry", "false");
+              if (SPEND_LIMIT_CODES.has(spendCode(text))) {
+                // Waiting to retry it can't help, and would end as a busy provider (NIC-2644).
+                refused = undefined;
+                headers.set("x-should-retry", "false");
+              }
               return new Response(text, { status: response.status, headers });
             },
           ],
@@ -151,6 +158,9 @@ export function createModel(
 
 /** Spending limits the Anthropic API reports as a 429, which lasts until an admin or a new month. */
 const SPEND_LIMIT_CODES = new Set(["contract_spend_limit_reached", "enforced_spend_limit_reached"]);
+/** How long a 429's body may take to say that it is a spending limit. */
+const BODY_WAIT_MS = 1000;
+
 /** The `error_code` of an error answer, or "" when it has none. */
 function spendCode(text: string): string {
   try {

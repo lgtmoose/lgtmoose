@@ -109,6 +109,11 @@ describe("createModel", () => {
   });
 });
 
+const SPEND_LIMIT = {
+  type: "error",
+  error: { type: "rate_limit_error", details: { error_code: "enforced_spend_limit_reached" } },
+};
+
 describe("createModel when the provider is busy", () => {
   const options = { signal: new AbortController().signal, onText: () => {} };
   const send = (fail: unknown) =>
@@ -128,19 +133,7 @@ describe("createModel when the provider is busy", () => {
   });
 
   it("reports a spending limit or a refused account as such, not as busy (NIC-2644)", async () => {
-    const limit = Anthropic.APIError.generate(
-      429,
-      {
-        type: "error",
-        error: {
-          type: "rate_limit_error",
-          message: "limit",
-          details: { error_code: "enforced_spend_limit_reached" },
-        },
-      },
-      "limit",
-      new Headers(),
-    );
+    const limit = Anthropic.APIError.generate(429, SPEND_LIMIT, "limit", new Headers());
     await expect(send(limit)).rejects.toMatchObject({
       name: "ModelAccountError",
       message: "The model provider's spending limit is reached.",
@@ -243,20 +236,22 @@ describe("createModel stopped while the provider is busy (NIC-2249)", () => {
     new Response("{}", { status, headers });
 
   it("doesn't wait to retry a spending limit (NIC-2644)", async () => {
-    const limit = new Response(
-      JSON.stringify({
-        type: "error",
-        error: {
-          type: "rate_limit_error",
-          message: "limit",
-          details: { error_code: "enforced_spend_limit_reached" },
-        },
-      }),
-      { status: 429, headers: { "retry-after": "3600", "content-type": "application/json" } },
-    );
+    const limit = new Response(JSON.stringify(SPEND_LIMIT), {
+      status: 429,
+      headers: { "retry-after": "3600", "content-type": "application/json" },
+    });
     const { error, sent } = await stopAfter(2, [limit]);
     expect(error).toMatchObject({ name: "ModelAccountError", status: 429 });
     expect(sent).toBe(1);
+  });
+
+  it("retries a 429 whose body is cut off or never ends", async () => {
+    const cutOff = new ReadableStream({ start: (body) => body.error(new Error("terminated")) });
+    for (const body of [cutOff, new ReadableStream()]) {
+      const headers = { "retry-after-ms": "1" };
+      const { sent } = await stopAfter(2, [new Response(body, { status: 429, headers })]);
+      expect(sent).toBe(2);
+    }
   });
 
   it.each([429, 529])("reports a %s it was waiting to retry, and logs it", async (status) => {
