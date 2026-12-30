@@ -152,19 +152,18 @@ function withoutLanguages(text: string): string {
   return text.replace(CODE_BLOCK, (block) => block.replace(LANGUAGE, "```"));
 }
 
-/** A link, a closed code block, or a closed code span on one line: a backtick in a label opens no code. */
-const LINK_OR_CODE = /<[a-z][a-z0-9+.-]*:[^<>\n]*>|```[^]*?```|(?<!`)`[^`\n]+`(?!`)/gi;
+/** A closed code block whose fence starts a line. */
+const CLOSED_BLOCK = /^```[^]*?```/gm;
 
 /**
- * Shows each link inside code as written, escaped so that it is no link, since someone may copy it
- * (NIC-2661). Its address is as harmless there as a bare one. Run once, on the model's own text: the
- * filter writes backticks of its own.
+ * Shows what is in a code block as written, brackets included, so that it holds no link: someone may
+ * copy it (NIC-2661). An address is as harmless there as a bare one. Run once, on the model's own
+ * text: the filter writes backticks of its own.
  */
-function withCodeLinks(text: string): string {
-  return text.replace(LINK_OR_CODE, (match) => {
-    const escaped = match.replace(/<(?=[a-z][a-z0-9+.-]*:)/gi, "&lt;");
-    return match.startsWith("<") || escaped === match ? match : escaped.replaceAll(">", "&gt;");
-  });
+function withPlainBlocks(text: string): string {
+  return text.replace(CLOSED_BLOCK, (block) =>
+    block.replaceAll("<", "&lt;").replaceAll(">", "&gt;"),
+  );
 }
 
 /**
@@ -177,7 +176,7 @@ export function filterLinks(
   context: ReplyContext,
   within: "thread-reply" | "dm",
 ): string {
-  let text = withCodeLinks(withoutLanguages(input));
+  let text = withPlainBlocks(withoutLanguages(input));
   // A question asked in a DM is answered in that DM, as a thread only the asker reads.
   const { audience, principal } = context;
   const askerOnly =
