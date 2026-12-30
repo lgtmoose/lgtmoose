@@ -73,6 +73,7 @@ const BROADCASTS = new Set(["here", "channel", "everyone"]);
  *   path or query can carry data.
  * - Text in angle brackets that only looks like a link, such as `<image:tag>`, has no label and no
  *   `//`: it is shown as written, escaped so Slack doesn't read it as one (NIC-2147).
+ * - Inside code, a link is shown as written too, escaped, since someone may copy it (NIC-2661).
  * - A link nested in another's label is filtered too: it filters until nothing changes, so no link
  *   is left that `decide` didn't run.
  * - Slack's special tokens go out as plain text: a broadcast (`@here`, `@channel`, `@everyone`)
@@ -112,21 +113,26 @@ export function buildReply(
         const words = name?.replace(/https?:[^<>|\s]*/gi, "").trim();
         return `\`@${(words || id).replace(/[`<]/g, "")}\``;
       })
-      .replace(SLACK_LINK, (match, url: string, linkLabel: string | undefined) => {
-        const host = hostOf(url);
-        if (
-          host !== undefined &&
-          decide({ kind: "link", host, within }, label, principal).outcome === "run"
-        ) {
-          return match;
-        }
-        // Code such as `<image:tag>` or `<std::string>` (NIC-2147). Escaped, it can't be a link.
-        if (linkLabel === undefined && !LINK_START.test(url)) return `&lt;${url}&gt;`;
-        const words = linkLabel?.trim() ? `${linkLabel.trim()} ` : "";
-        const other = url.toLowerCase().startsWith("mailto:") ? "mailto" : "other";
-        removedHosts.push(host ?? other);
-        return `${words}${removed(host)}`;
-      });
+      .replace(
+        SLACK_LINK,
+        (match, url: string, linkLabel: string | undefined, at: number, whole) => {
+          const host = hostOf(url);
+          if (
+            host !== undefined &&
+            decide({ kind: "link", host, within }, label, principal).outcome === "run"
+          ) {
+            return match;
+          }
+          // Code such as `<image:tag>` or `<std::string>` (NIC-2147). Escaped, it can't be a link.
+          if (linkLabel === undefined && !LINK_START.test(url)) return `&lt;${url}&gt;`;
+          // Any link in code: someone may copy it, and it is as harmless as a bare address (NIC-2661).
+          if (inCode((whole as string).slice(0, at))) return escaped(url, linkLabel);
+          const words = linkLabel?.trim() ? `${linkLabel.trim()} ` : "";
+          const other = url.toLowerCase().startsWith("mailto:") ? "mailto" : "other";
+          removedHosts.push(host ?? other);
+          return `${words}${removed(host)}`;
+        },
+      );
   // A removed link's or token's text holds no `<` or `>`, so removing one nested in another's
   // label can complete the outer one, after its pass has matched. Filter again until nothing
   // changes: each pass that changes the text removes a `<`, so this ends.
@@ -183,7 +189,12 @@ function special(
     if (link !== undefined && link !== "") removedHosts.push(hostOf(link) ?? "other");
     return words === "" ? "(date)" : words;
   }
-  return `&lt;!${body}${label === undefined ? "" : `|${label}`}&gt;`;
+  return escaped(`!${body}`, label);
+}
+
+/** A token as written, which Slack then doesn't read as one. */
+function escaped(body: string, label: string | undefined): string {
+  return `&lt;${body}${label === undefined ? "" : `|${label}`}&gt;`;
 }
 
 /** Whether text goes on inside a code block, or a code span of its last line. */

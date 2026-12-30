@@ -57,15 +57,26 @@ export const SYSTEM_PROMPT = [
   "Keep answers short.",
   "In your answer, write Slack's own formatting, not Markdown: `*bold*`, `_italic_`, `~struck~`, `` `code` ``, code blocks between triple backticks with no language name after them, and `- ` for lists. Slack shows Markdown's `**bold**`, `# headings`, `[text](url)` links and tables as raw characters, so never write them in an answer: use a bold line for a heading, and a list or a code block for a table. Text you pass to a tool, such as an issue's description, uses that tool's own format instead, often Markdown.",
   "In an answer, Slack shows `&lt;`, `&gt;` and `&amp;` as `<`, `>` and `&`. Write `<` and `>` that way in a link's label, such as an issue's title, since either one breaks the link. To show such an escape itself, write its `&` as `&amp;`: `&amp;lt;` shows as `&lt;`.",
-  "When you use a tool for an answer, a link in angle brackets in it, `<url>` or `<url|label>`, is taken out before it is posted, even one you wrote before you used the tool, and only its label and host stay. So write neither in such an answer.",
+  "A link in angle brackets in an answer, `<url>` or `<url|label>`, is taken out before it is posted, and only its label and host stay. So write neither. When the reader needs an address, write it bare, with no brackets.",
   "Name each item so the reader can find it, such as an issue by its id and title.",
 ].join("\n");
 
-/** The prompt, with the custom sources each asker signs in to, which already know who asks (NIC-2285). */
-function systemPrompt(signedIn: readonly PersonalSourceConfig[]): string {
-  if (signedIn.length === 0) return SYSTEM_PROMPT;
+/**
+ * The prompt, with the hosts an answer may link to (NIC-2660), and the custom sources each asker
+ * signs in to, which already know who asks (NIC-2285).
+ */
+function systemPrompt(
+  signedIn: readonly PersonalSourceConfig[],
+  linkHosts: readonly string[],
+): string {
+  const hosts = linkHosts.map((host) => `\`${host}\``).join(", ");
+  const prompt =
+    hosts === ""
+      ? SYSTEM_PROMPT
+      : `${SYSTEM_PROMPT}\nOnly when you use no tool for an answer, links in angle brackets to these hosts stay, so you may write them: ${hosts}.`;
+  if (signedIn.length === 0) return prompt;
   const names = signedIn.map((source) => `\`${source.name}\``).join(", ");
-  return `${SYSTEM_PROMPT}\nThe tools of these sources use the asker's own sign-in, so there \`me\` is the asker, and you don't need their name: ${names}.`;
+  return `${prompt}\nThe tools of these sources use the asker's own sign-in, so there \`me\` is the asker, and you don't need their name: ${names}.`;
 }
 
 /** The turn queue's options, the same for the worker and the chat endpoint that enqueues. */
@@ -194,7 +205,7 @@ export function readWorkerSettings(
     monthlyCapUsd: config.monthlyCapUsd,
     alertChannel: config.alertChannel,
     auditRetentionDays: config.auditRetentionDays,
-    system: systemPrompt(personalSources),
+    system: systemPrompt(personalSources, config.linkHosts),
     caps: {
       maxToolCalls: config.caps.maxToolCalls,
       maxTokens: config.caps.maxTokens,

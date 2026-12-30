@@ -145,7 +145,7 @@ const CODE_BLOCK = /```[^]*?(?:```|$)/g;
 
 /** A language name on a line of its own after the fence, as Markdown has it. */
 const LANGUAGE =
-  /^```(?:bash|c|console|cpp|csharp|css|csv|diff|dockerfile|go|graphql|hcl|html|http|ini|java|javascript|js|json|jsonc|jsx|kotlin|kt|markdown|md|mermaid|php|plaintext|py|python|rb|ruby|rs|rust|sh|shell|sql|swift|terraform|text|toml|ts|tsx|txt|typescript|xml|yaml|yml|zsh)[ \t]*(?=\n)/i;
+  /^```(?:bash|c|console|cpp|csharp|css|csv|diff|dockerfile|env|go|graphql|hcl|html|http|ini|java|javascript|js|json|jsonc|jsonl|jsx|kotlin|kt|log|make|makefile|markdown|md|mermaid|nginx|perl|php|plaintext|powershell|promql|py|python|rb|ruby|rs|rust|scala|scss|sh|shell|sql|swift|terraform|tf|text|toml|ts|tsx|txt|typescript|xml|yaml|yml|zsh)[ \t]*(?=\n)/i;
 
 /** Slack has no language names on code blocks and shows one as the code's first line (NIC-2413). */
 function withoutLanguages(text: string): string {

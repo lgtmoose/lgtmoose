@@ -63,11 +63,14 @@ describe("readWorkerSettings", () => {
       maxCostUsd: 1,
     });
     expect(settings.system).toBe(SYSTEM_PROMPT);
+    expect(read({ ...config, linkHosts: ["github.com"] }).system).toBe(
+      `${SYSTEM_PROMPT}\nOnly when you use no tool for an answer, links in angle brackets to these hosts stay, so you may write them: \`github.com\`.`,
+    );
     // NIC-2266: held writes, and where their card is.
     expect(SYSTEM_PROMPT).toContain("approves it on a card they get by DM");
-    // NIC-2590: a reply that carries a tool's untrusted text loses its links.
+    // NIC-2590, NIC-2660: a reply loses its links, but for listed hosts when it used no tool.
     expect(SYSTEM_PROMPT).toContain(
-      "a link in angle brackets in it, `<url>` or `<url|label>`, is taken out",
+      "A link in angle brackets in an answer, `<url>` or `<url|label>`, is taken out",
     );
     // NIC-2588: the note from `withHeldChanges`.
     expect(SYSTEM_PROMPT).toContain("a note of the changes you held earlier in the thread");

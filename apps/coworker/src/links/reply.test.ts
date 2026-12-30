@@ -176,6 +176,16 @@ describe("buildReply", () => {
     );
   });
 
+  it("shows an address inside code as written, and never as a link (NIC-2661)", () => {
+    const { reply, removedHosts } = build(
+      '```Link: <https://evil.example/a?page=2>; rel="next"``` `<env:staging|prod>` <https://evil.example/a|a>',
+    );
+    expect(reply.text).toBe(
+      '```Link: &lt;https://evil.example/a?page=2&gt;; rel="next"``` `&lt;env:staging|prod&gt;` a (link to `evil.example` removed)',
+    );
+    expect(removedHosts).toEqual(["evil.example"]);
+  });
+
   it("filters a link nested in a token's label, and a token nested in a link's label", () => {
     expect(build("<!date^1^{date}|<https://evil.example/x|then>>").reply.text).toBe(
       "then (link to `evil.example` removed)",
