@@ -116,15 +116,15 @@ The admin page is at `https://coworker.example.com/admin`, and people connect to
 
 The person who asked sees a short notice, and the worker logs `coworker: the model call failed` with the `status` the provider answered with:
 
-| Status | What it means                                                                                                                             | What to do                                                                                   |
-| ------ | ----------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| 400    | The provider refused the request. That can be a spending limit you set in the Claude Console, or a model that doesn't take these settings | Check the limit, then `model.id`                                                             |
-| 401    | The key is wrong or has been revoked                                                                                                      | Put a working key in the chat secret                                                         |
-| 402    | The account can't pay, for example because it is out of credit                                                                            | Check billing in the Claude Console                                                          |
-| 403    | The account may not use the API or this model                                                                                             | Check the key's workspace, or on Bedrock, the access key's permissions                       |
-| 404    | The provider doesn't know the model, or the account can't use it                                                                          | Check `model.id`                                                                             |
-| 429    | Too many requests at once. With the error `EnforcedSpendLimitReachedError` or `ContractSpendLimitReachedError`, a spending limit          | Wait a few minutes; for a spending limit, raise it with the provider or wait until it resets |
-| 529    | The provider is overloaded                                                                                                                | Wait a few minutes                                                                           |
+| Status | What it means                                                                                                                                                      | What to do                                                                                   |
+| ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
+| 400    | The provider refused the request. That can be an empty credit balance, a spending limit you set in the Claude Console, or a model that doesn't take these settings | Check the balance and the limit, then `model.id`                                             |
+| 401    | The key is wrong or has been revoked                                                                                                                               | Put a working key in the chat secret                                                         |
+| 402    | There is a problem with billing                                                                                                                                    | Check billing in the Claude Console                                                          |
+| 403    | The account may not use the API or this model                                                                                                                      | Check the key's workspace, or on Bedrock, the access key's permissions                       |
+| 404    | The provider doesn't know the model, or the account can't use it                                                                                                   | Check `model.id`                                                                             |
+| 429    | Too many requests at once. With the error `EnforcedSpendLimitReachedError` or `ContractSpendLimitReachedError`, a spending limit                                   | Wait a few minutes; for a spending limit, raise it with the provider or wait until it resets |
+| 529    | The provider is overloaded                                                                                                                                         | Wait a few minutes                                                                           |
 
 ## Using Bedrock
 

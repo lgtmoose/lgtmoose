@@ -150,6 +150,16 @@ describe("createModel when the provider is busy", () => {
       await expect(send(apiError(status, "error"))).rejects.toBeInstanceOf(ModelAccountError);
     }
     await expect(send(apiError(400, "error"))).rejects.not.toBeInstanceOf(ModelAccountError);
+    const noCredit = Anthropic.APIError.generate(
+      400,
+      { error: { message: "Your credit balance is too low to access the Anthropic API." } },
+      undefined,
+      new Headers(),
+    );
+    await expect(send(noCredit)).rejects.toHaveProperty(
+      "message",
+      "The model provider refused the call for billing.",
+    );
   });
 
   it("reports an overload inside a stream that had started as busy", async () => {
@@ -231,6 +241,23 @@ describe("createModel stopped while the provider is busy (NIC-2249)", () => {
   };
   const busy = (status: number, headers: Record<string, string>) =>
     new Response("{}", { status, headers });
+
+  it("doesn't wait to retry a spending limit (NIC-2644)", async () => {
+    const limit = new Response(
+      JSON.stringify({
+        type: "error",
+        error: {
+          type: "rate_limit_error",
+          message: "limit",
+          details: { error_code: "enforced_spend_limit_reached" },
+        },
+      }),
+      { status: 429, headers: { "retry-after": "3600", "content-type": "application/json" } },
+    );
+    const { error, sent } = await stopAfter(2, [limit]);
+    expect(error).toMatchObject({ name: "ModelAccountError", status: 429 });
+    expect(sent).toBe(1);
+  });
 
   it.each([429, 529])("reports a %s it was waiting to retry, and logs it", async (status) => {
     const { error, logs, sent } = await stopAfter(1, [busy(status, { "retry-after": "30" })]);

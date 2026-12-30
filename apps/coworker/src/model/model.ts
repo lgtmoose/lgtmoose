@@ -105,7 +105,14 @@ export function createModel(
                 throw error;
               });
               if (BUSY_STATUSES.has(response.status)) refused = response.status;
-              return response;
+              if (response.status !== 429) return response;
+              const text = await response.clone().text();
+              if (!SPEND_LIMIT_CODES.has(spendCode(text))) return response;
+              // Waiting to retry it can't help, and would end as a busy provider (NIC-2644).
+              refused = undefined;
+              const headers = new Headers(response.headers);
+              headers.set("x-should-retry", "false");
+              return new Response(text, { status: response.status, headers });
             },
           ],
         },
@@ -144,6 +151,19 @@ export function createModel(
 
 /** Spending limits the Anthropic API reports as a 429, which lasts until an admin or a new month. */
 const SPEND_LIMIT_CODES = new Set(["contract_spend_limit_reached", "enforced_spend_limit_reached"]);
+/** The `error_code` of an error answer, or "" when it has none. */
+function spendCode(text: string): string {
+  try {
+    const body = JSON.parse(text) as { error?: { details?: { error_code?: unknown } } };
+    const code = body.error?.details?.error_code;
+    return typeof code === "string" ? code : "";
+  } catch {
+    return "";
+  }
+}
+
+/** How the Messages API words an empty prepaid balance: a 400 that nothing else tells apart. */
+const NO_CREDIT = /credit balance is too low/i;
 const ACCOUNT_REASONS = new Map([
   [401, "The model provider refused the key."],
   [402, "The model provider refused the call for billing."],
@@ -161,7 +181,8 @@ function accountRefusal(
   if (typeof errorCode === "string" && SPEND_LIMIT_CODES.has(errorCode)) {
     return { status, reason: "The model provider's spending limit is reached." };
   }
-  const reason = ACCOUNT_REASONS.get(status);
+  const noCredit = status === 400 && error instanceof Error && NO_CREDIT.test(error.message);
+  const reason = ACCOUNT_REASONS.get(noCredit ? 402 : status);
   return reason === undefined ? undefined : { status, reason };
 }
 
