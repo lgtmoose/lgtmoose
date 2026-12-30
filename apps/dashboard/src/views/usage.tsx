@@ -129,7 +129,7 @@ function LiveQueueSection({ cloud }: { cloud: CloudUsageHeadroom }): ReactNode {
   );
 }
 
-/** Provider use over the last days, this month's spend, and providers sitting out. */
+/** Provider use over the last days, this month's spend, and recorded provider cooldowns. */
 export function Usage({
   days,
   providers,
@@ -188,11 +188,11 @@ export function Usage({
         )}
       </Section>
       <Section
-        title="Sitting out now"
-        description="Providers skipped by every review after a rate limit, a used-up plan or a rejected credential."
+        title="Recorded cooldowns"
+        description="A shared provider that hits a limit isn't listed here: its limits count under Limit hits above."
       >
         {cooldowns.length === 0 ? (
-          <EmptyState title="None">Every provider is available.</EmptyState>
+          <EmptyState title="None">No cooldown is recorded.</EmptyState>
         ) : (
           <Table
             headings={["Provider", "Until", "Why"]}
