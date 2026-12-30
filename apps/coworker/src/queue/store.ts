@@ -82,6 +82,11 @@ export interface ScheduleResult {
    * routine's run, and a follow-up to its asker's own running turn, which shows its progress.
    */
   readonly nowWaiting: readonly RunJob[];
+  /**
+   * The stops this look dropped because someone other than the asker pressed them (NIC-2640), each
+   * returned once. Whoever pressed one should be told: the button shows for everyone.
+   */
+  readonly notAsker: readonly TurnJob[];
 }
 
 export type Heartbeat =
@@ -236,6 +241,7 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
 
         const started: StartedTurn[] = [];
         const waiting: string[] = [];
+        const notAsker: TurnJob[] = [];
         for (const step of plan(queued, running, options, mayReplace)) {
           if (step.kind === "drop") {
             await client.query(
@@ -255,6 +261,7 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
               );
             }
             const dropped = queued.find((entry) => entry.id === step.id);
+            if (dropped !== undefined && step.reason === "not-asker") notAsker.push(dropped.job);
             if (dropped?.retry === true && isRunJob(dropped.job)) abandoned.push(dropped.job);
           } else if (step.kind === "interrupt") {
             await client.query(
@@ -289,7 +296,7 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
           [waiting],
         );
         const nowWaiting = told.rows.map((row) => row.job);
-        return { started, crashed, owed, abandoned, waiting, nowWaiting };
+        return { started, crashed, owed, abandoned, waiting, nowWaiting, notAsker };
       });
     },
 

@@ -15,7 +15,7 @@ import { createSpendBudget, type MessagesClient } from "../model/index.js";
 import { createTurnQueue, runMigrations } from "../queue/index.js";
 import { workingMessage } from "../reply/index.js";
 import { wakeWorker } from "../turn/index.js";
-import { composeWorker, WAITING_TEXT, type WorkerSettings } from "./index.js";
+import { composeWorker, NOT_ASKER_TEXT, WAITING_TEXT, type WorkerSettings } from "./index.js";
 import { dropTestDatabase } from "../testing/database.js";
 
 /**
@@ -875,6 +875,28 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     const third = { ...place, threadId: "812.1", messageId: "812.1", userId: "U-ben" };
     await queue.enqueue(third, "Ev-w4");
     expect(await look()).toEqual([{ method: "chat.postEphemeral", args: told }]);
+  });
+
+  it("tells whoever presses Stop on another person's answer, once and alone, that it goes on (NIC-2640)", async () => {
+    await pool.query("truncate coworker_turn_jobs, coworker_turn_job_keys");
+    const queue = createTurnQueue(pool, settings.queue);
+    const slack = fakeSlack();
+    const worker = composeWorker(pool, settings, {
+      slackCall: slack.call,
+      modelClient: fakeModel("Hello Ana"),
+    });
+    const place = { ...job, channelId: "C-stop", threadId: "820.1", messageId: "820.2" };
+    await queue.enqueue(place, "Ev-s1");
+    const [running] = (await worker.leases.schedule()).started;
+    await queue.enqueue({ ...place, kind: "stop", userId: "U-ben" }, "click-1");
+    await worker.leases.schedule();
+    await worker.leases.schedule();
+    await worker.settled();
+    const told = slack.calls.filter(({ method }) => method === "chat.postEphemeral");
+    expect(told.map(({ args }) => args)).toEqual([
+      { channel: "C-stop", user: "U-ben", text: NOT_ASKER_TEXT, thread_ts: "820.1" },
+    ]);
+    expect(await worker.leases.heartbeat(running!)).toEqual({ kind: "continue" });
   });
 
   it("lets a running answer finish when its asker's follow-up would be refused (NIC-2322)", async () => {
