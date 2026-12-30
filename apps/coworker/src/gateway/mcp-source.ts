@@ -1,4 +1,3 @@
-import { isUtf8 } from "node:buffer";
 import { isDeepStrictEqual } from "node:util";
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -245,7 +244,8 @@ function withoutFiles(json: string): string {
       );
     if (/[^\w+/=-]/.test(base64)) return part;
     const bytes = Buffer.from(base64, "base64");
-    const isText = isUtf8(bytes) && !bytes.includes(0) && !/^data:/i.test(value);
+    // A file has control characters that no text has. A picture may be text, such as an SVG.
+    const isText = !/^data:image/i.test(value) && !bytes.some((b) => b < 9 || (b > 13 && b < 32));
     return isText ? part : notShown(value) + end;
   });
   return parts.join("");

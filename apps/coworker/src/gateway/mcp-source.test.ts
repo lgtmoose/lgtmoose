@@ -114,12 +114,12 @@ describe("an MCP tool source", () => {
       nextCursor: "aUJ1".repeat(500),
       paths: "projects/Acme-1/environments/Production/services/Checkout-Api/releases\n".repeat(90),
       page: `data:image/png;base64,${"aUJ1".repeat(1500)}\n\nThe order is overdue.`,
-      text: "Overdue.",
-      mail: Buffer.from("Grüße, Ana. ".repeat(500)).toString("base64url"),
+      mail: Buffer.from("Grüße, Ana. ".repeat(500)).subarray(3).toString("base64url"),
+      csv: `data:text/csv;base64,${Buffer.from("é,1\n".repeat(1500), "latin1").toString("base64")}`,
     };
     // As .NET, Gson and PHP write `+`, `=` and `/`.
-    const escaped = `{"b":"data:a/b; base64,${"aUJ1\\u002B\\u003d\\/".repeat(500)}","n":1}`;
-    const file = { base64: "/9j/".repeat(1500), ...other };
+    const escaped = `{"b":"data:image/a; base64,${"aUJ1\\u002B\\u003d\\/".repeat(500)}","n":1}`;
+    const file = { base64: "AAEC".repeat(1500), ...other };
     const shown = { ...file, base64: "[6000 characters of data, not shown]" };
     const text = { type: "text", text: JSON.stringify(file) };
     const json = (text: string) => ({ content: [{ type: "text", text }] });
