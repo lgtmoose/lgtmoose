@@ -58,6 +58,7 @@ describe("failingCutStreams (NIC-2657)", () => {
     ["ends", (res) => res.end(": wait\n\n")],
     ["ends inside its result", (res, result) => res.end(result.slice(0, -9))],
     ["ends inside a result with an id", (res, result) => res.end(`id: 1\n${result.slice(0, -9)}`)],
+    ["ends inside a long result", (res) => res.end(`data: ${"x".repeat(1_000_000)}`)],
     ["ends after an id without data", (res) => res.end("id: 1\n\n")],
     ["breaks", (res) => res.write(": wait\n\n", () => setTimeout(() => res.destroy(), 20))],
   ])("fails a request at once when its stream %s", async (_, list) => {
@@ -68,7 +69,11 @@ describe("failingCutStreams (NIC-2657)", () => {
     const whole = await serve((res, result) => res.end(result));
     expect((await listed(whole)).tools).toEqual([]);
     const resumed = await serve(
-      (res) => res.end("id: 1\nretry: 10\ndata: \n\n"),
+      // A line end may arrive in two parts.
+      (res) => {
+        res.write("id: 1\r");
+        setTimeout(() => res.end("\nretry: 10\r\ndata: \r\n\r\n"), 20);
+      },
       (res, result) => res.writeHead(200, { "content-type": "text/event-stream" }).end(result),
     );
     expect((await listed(resumed)).tools).toEqual([]);
