@@ -1,7 +1,14 @@
+import { setTimeout as wait } from "node:timers/promises";
+
 import Anthropic from "@anthropic-ai/sdk";
 import { AnthropicBedrockMantle } from "@anthropic-ai/bedrock-sdk";
 
-import { ModelBusyError, ModelUnreachedError, type ModelPort } from "../loop/index.js";
+import {
+  ModelAccountError,
+  ModelBusyError,
+  ModelUnreachedError,
+  type ModelPort,
+} from "../loop/index.js";
 
 /**
  * The deployment's one model credential (NIC-1491): an Anthropic API key, or Bedrock through the
@@ -58,6 +65,8 @@ export function createClient(provider: ModelProvider, maxRetries = 2): MessagesC
  *   `overloaded_error` in the stream) after the client's retries throws `ModelBusyError`; other
  *   errors are thrown as they are. Either has a numeric `status` only when the provider answered
  *   the request with that HTTP status and no stream.
+ * - A request the provider refuses for the team's account, key or model, a spending limit it has
+ *   reached included, throws `ModelAccountError` (NIC-2644).
  * - A request whose last attempt couldn't connect, and of which no other attempt went unanswered,
  *   throws `ModelUnreachedError`: it can't have been billed (NIC-2601).
  */
@@ -98,7 +107,19 @@ export function createModel(
                 throw error;
               });
               if (BUSY_STATUSES.has(response.status)) refused = response.status;
-              return response;
+              if (response.status !== 429) return response;
+              // Without its whole body, soon, it is retried as any other.
+              const text = await Promise.race([
+                response.text().catch(() => ""),
+                wait(BODY_WAIT_MS, "", { ref: false }),
+              ]);
+              const headers = new Headers(response.headers);
+              if (SPEND_LIMIT_CODES.has(spendCode(text))) {
+                // Waiting to retry it can't help, and would end as a busy provider (NIC-2644).
+                refused = undefined;
+                headers.set("x-should-retry", "false");
+              }
+              return new Response(text, { status: response.status, headers });
             },
           ],
         },
@@ -121,6 +142,11 @@ export function createModel(
         if (unreached && !unanswered) {
           throw new ModelUnreachedError("The model provider can't be reached.", { cause: error });
         }
+        const refusal = accountRefusal(error);
+        if (refusal !== undefined) {
+          const status = unanswered ? undefined : refusal.status;
+          throw new ModelAccountError(refusal.reason, status, { cause: error });
+        }
         if (isBusy(error)) {
           const { status } = error as { status?: number };
           throw new ModelBusyError("The model provider is busy.", status, { cause: error });
@@ -129,6 +155,46 @@ export function createModel(
       }
     },
   };
+}
+
+/** Spending limits the Anthropic API reports as a 429, which lasts until an admin or a new month. */
+const SPEND_LIMIT_CODES = new Set(["contract_spend_limit_reached", "enforced_spend_limit_reached"]);
+/** How long a 429's body may take to say that it is a spending limit. */
+const BODY_WAIT_MS = 1000;
+
+/** The `error_code` of an error answer, or "" when it has none. */
+function spendCode(text: string): string {
+  try {
+    const body = JSON.parse(text) as { error?: { details?: { error_code?: unknown } } };
+    const code = body.error?.details?.error_code;
+    return typeof code === "string" ? code : "";
+  } catch {
+    return "";
+  }
+}
+
+/** How the Messages API words an empty prepaid balance: a 400 that nothing else tells apart. */
+const NO_CREDIT = /credit balance is too low/i;
+const ACCOUNT_REASONS = new Map([
+  [401, "The model provider refused the key."],
+  [402, "The model provider refused the call for billing."],
+  [403, "The model provider doesn't allow the call."],
+  [404, "The model provider doesn't know the model."],
+]);
+
+/** Why the provider refused the team's account, or undefined for any other error. Read by shape. */
+function accountRefusal(
+  error: unknown,
+): { readonly status: number; readonly reason: string } | undefined {
+  if (typeof error !== "object" || error === null) return undefined;
+  const { status, errorCode } = error as { status?: unknown; errorCode?: unknown };
+  if (typeof status !== "number") return undefined;
+  if (typeof errorCode === "string" && SPEND_LIMIT_CODES.has(errorCode)) {
+    return { status, reason: "The model provider's spending limit is reached." };
+  }
+  const noCredit = status === 400 && error instanceof Error && NO_CREDIT.test(error.message);
+  const reason = ACCOUNT_REASONS.get(noCredit ? 402 : status);
+  return reason === undefined ? undefined : { status, reason };
 }
 
 const BUSY_STATUSES = new Set([429, 529]);

@@ -12,6 +12,7 @@ import type {
 } from "../contracts/index.js";
 import {
   runTurn,
+  ModelAccountError,
   ModelBusyError,
   ModelUnreachedError,
   HELD_NOTICE,
@@ -696,6 +697,24 @@ describe("runTurn", () => {
     expect(refused.status).toEqual({ kind: "refused" });
     expect(failed.status).toEqual({ kind: "failed", reason: "The model call failed." });
     expect(paused.status).toEqual({ kind: "failed", reason: "The model stopped: pause_turn." });
+  });
+
+  it("sends the asker to an admin when the provider refuses the account (NIC-2644)", async () => {
+    const outcome = await runTurn(
+      turn({
+        model: {
+          send: () => Promise.reject(new ModelAccountError("The spending limit is reached.", 429)),
+        },
+        gateway: gateway().gw,
+      }),
+    );
+    expect(outcome.status).toEqual({
+      kind: "failed",
+      reason: "The spending limit is reached.",
+      account: true,
+    });
+    expect(outcome.unansweredUsd).toBe(0);
+    expect(statusNotice(outcome)).toContain("An admin needs to check my model account");
   });
 
   it("reports a busy provider as busy, with its own notice", async () => {
