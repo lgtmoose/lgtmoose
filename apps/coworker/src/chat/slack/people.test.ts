@@ -178,12 +178,25 @@ describe("peopleCommand (NIC-2056)", () => {
     expect(text).not.toContain("p104@");
   });
 
+  it("says whether a mentioned person is on the list (NIC-2641)", async () => {
+    const { run } = setup([user("UANA"), user("UGUS", { emailConfirmed: false })]);
+    expect(await run("list <@UANA|ana>")).toContain("<@UANA> isn't on the people list");
+    expect(await run("add <@UANA|ana>")).toContain("until an admin runs `/coworker resume`");
+    expect(await run("list <@UANA|ana>")).toBe(
+      "<@UANA> is on the people list, as uana@example.test.",
+    );
+    expect(await run("list <@UGUS>")).toContain("Give part of their email instead");
+  });
+
   it("lists only the emails that contain the text, however Slack sends it (NIC-2264)", async () => {
     const { run, emails } = setup([]);
     for (let i = 0; i < PEOPLE_LIST_MAX; i += 1) emails.push(`p${String(i)}@example.test`);
     emails.push("zoe@acme.test", "r&d@acme.test");
     const zoe = "On the people list with zoe in their email: 1.\n• zoe@acme.test";
     expect(await run("list Zoe")).toBe(zoe);
+    // Capitals can look like a user id.
+    emails.push("wilson@acme.org");
+    expect(await run("list WILSON")).toContain("• wilson@acme.org");
     expect(await run("list <mailto:zoe@acme.test|zoe@acme.test>")).toContain("• zoe@acme.test");
     expect(await run("list @<http://acme.test|acme.test>")).toContain(
       "On the people list with @acme.test in their email: 2.",

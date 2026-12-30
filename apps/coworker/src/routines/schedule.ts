@@ -78,9 +78,10 @@ function phraseAsCron(words: readonly string[]): string | ParsedSchedule | undef
 
 function parseCron(text: string): ParsedSchedule {
   const fields = text.split(" ");
-  if (fields.length !== 5) {
+  // Cron has no words, so one that starts with a word was meant as a phrase (NIC-2641).
+  if (fields.length !== 5 || /^[a-z]/.test(text)) {
     return refuse(
-      "A schedule is a phrase, such as `weekdays at 08:00`, or cron's five fields, such as `0 8 * * 1-5`.",
+      "A schedule is a phrase, `daily at 08:00`, `weekdays at 08:00` or `weekly on monday at 08:00`, or cron's five fields, such as `0 8 * * 1-5`. Either can end with a time zone, such as `in Europe/London`.",
     );
   }
   const [minuteField, hourField, domField, monthField, dowField] = fields as [
