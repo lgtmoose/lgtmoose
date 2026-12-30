@@ -269,10 +269,10 @@ describe("the simpler pages", () => {
         spend={{ month: "2026-12", caps: {}, repos: [] }}
       />,
     );
-    const section = screen.getByRole("region", { name: "Recorded cooldowns" });
-    expect(section.textContent).toContain("No cooldown is recorded.");
-    expect(section.textContent).toContain("Limit hits");
-    expect(section.textContent).not.toContain("available");
+    expect(screen.getByRole("heading", { name: "Recorded cooldowns" })).toBeTruthy();
+    expect(screen.getByText("No cooldown is recorded.")).toBeTruthy();
+    expect(screen.getByText(/its limits count under Limit hits above/)).toBeTruthy();
+    expect(screen.queryByText(/provider is available/)).toBeNull();
   });
 
   it("marks limit hits and says why a provider sits out", () => {
