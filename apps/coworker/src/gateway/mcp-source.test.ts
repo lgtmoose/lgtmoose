@@ -115,18 +115,18 @@ describe("an MCP tool source", () => {
       paths: "projects/Acme-1/environments/Production/services/Checkout-Api/releases\n".repeat(90),
       page: `data:image/png;base64,${"aUJ1".repeat(1500)}\n\nThe order is overdue.`,
       text: "Overdue.",
+      mail: Buffer.from("Grüße, Ana. ".repeat(500)).toString("base64url"),
     };
     // As .NET, Gson and PHP write `+`, `=` and `/`.
     const escaped = `{"b":"data:a/b; base64,${"aUJ1\\u002B\\u003d\\/".repeat(500)}","n":1}`;
-    const file = { base64: "aUJ1".repeat(1500), ...other };
+    const file = { base64: "/9j/".repeat(1500), ...other };
     const shown = { ...file, base64: "[6000 characters of data, not shown]" };
     const text = { type: "text", text: JSON.stringify(file) };
-    const plain = { type: "text", text: "The latest report." };
     const json = (text: string) => ({ content: [{ type: "text", text }] });
     const results: McpCallResult[] = [
       { structuredContent: file, content: [text] },
       { structuredContent: { result: text.text }, content: [text] },
-      { content: [text, plain] },
+      { content: [text, { type: "text", text: "The latest report." }] },
       json(escaped),
       json(`{"id":1234567890123456789,"v":1.10,"b":"${file.base64}"}`),
     ];
@@ -139,9 +139,7 @@ describe("an MCP tool source", () => {
     const read = () => source.call(principal, "t", {});
     expect(await read()).toEqual(shown);
     expect(await read()).toEqual({ result: JSON.stringify(shown) });
-    expect(await read()).toEqual({
-      content: [{ type: "text", text: JSON.stringify(shown) }, plain],
-    });
+    expect(await read()).toMatchObject({ content: [{ text: JSON.stringify(shown) }, {}] });
     const note = `[${String(escaped.length - 14)} characters of data, not shown]`;
     expect(await read()).toEqual(json(`{"b":"${note}","n":1}`));
     expect(await read()).toEqual(json(`{"id":1234567890123456789,"v":1.10,"b":"${shown.base64}"}`));

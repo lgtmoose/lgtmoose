@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import { isDeepStrictEqual } from "node:util";
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -225,8 +226,9 @@ const notShown = (value: string) => `[${String(value.length)} characters of data
 const MIN_FILE_CHARS = 5000;
 
 /**
- * JSON text with each string in it that is only a file's base64 replaced by a note (NIC-2648). It is
- * never parsed, so everything else stays as written, and JSON inside a string is read too.
+ * JSON text with each string in it that is only a file's base64 replaced by a note (NIC-2648), but
+ * not encoded text, such as a mail. It is never parsed, so everything else stays as written, and
+ * JSON inside a string is read too.
  */
 function withoutFiles(json: string): string {
   if (!/"[^"]{5000}/.test(json)) return json;
@@ -236,10 +238,15 @@ function withoutFiles(json: string): string {
     // What escapes the quote that ends it, in JSON inside a string.
     const end = /\\*$/.exec(part.slice(-20))?.[0] ?? "";
     const value = part.slice(0, part.length - end.length);
-    const bytes = value
+    const base64 = value
       .replace(/^data:[^,]{0,200};\s*base64,/i, "")
-      .replace(/(?<!\\)\\+(?:\/|u002[bf]|u003d)/gi, "");
-    return /[^\w+/=-]/.test(bytes) ? part : notShown(value) + end;
+      .replace(/(?<!\\)\\+(?:\/|u(002[bf]|003d))/gi, (_, code: string | undefined) =>
+        String.fromCharCode(parseInt(code ?? "002f", 16)),
+      );
+    if (/[^\w+/=-]/.test(base64)) return part;
+    const bytes = Buffer.from(base64, "base64");
+    const isText = isUtf8(bytes) && !bytes.includes(0) && !/^data:/i.test(value);
+    return isText ? part : notShown(value) + end;
   });
   return parts.join("");
 }
