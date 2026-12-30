@@ -1078,7 +1078,7 @@ Lgtmoose-Workflow/SchedulerRoleForTarget55debfE07298B4 {"Action":"lambda:InvokeF
 Lgtmoose-Workflow/SchedulerRoleForTargetdad7bbDefaultPolicyEF789570 Roles ["⟪Ref:SchedulerRoleForTargetdad7bbE7FDE99A⟫"]
 Lgtmoose-Workflow/SchedulerRoleForTargetdad7bbE7FDE99A trust {"Action":"sts:AssumeRole","Condition":{"StringEquals":{"aws:SourceAccount":"⟪Account⟫","aws:SourceArn":"arn:⟪Partition⟫:scheduler:⟪Region⟫:⟪Account⟫:schedule-group/default"}},"Effect":"Allow","Principal":{"Service":"scheduler.amazonaws.com"}}
 Lgtmoose-Workflow/SchedulerRoleForTargetdad7bbE7FDE99A {"Action":"lambda:InvokeFunction","Effect":"Allow","Resource":["⟪GetAtt:LearningsSyncFunction65E7C305.Arn⟫","⟪GetAtt:LearningsSyncFunction65E7C305.Arn⟫:*"]}
-Lgtmoose-Workflow/SpendRiseAlarmDE01B220 AlarmDescription "What LGTMoose's reviews cost the deployment today (UTC, estimated) passed both $50 and three times the daily average of the last 7 days. The reconciler's log has the figures (daily spend). See docs/costs.md, Stop reviews now."
+Lgtmoose-Workflow/SpendRiseAlarmDE01B220 AlarmDescription "LGTMoose's estimated model spend today (UTC) passed both $50 and three times the daily average of the last 7 days. The reconciler's log has the figures (daily spend). See docs/costs.md, Stop reviews now."
 Lgtmoose-Workflow/SpendRiseAlarmDE01B220 ComparisonOperator "GreaterThanThreshold"
 Lgtmoose-Workflow/SpendRiseAlarmDE01B220 EvaluationPeriods 1
 Lgtmoose-Workflow/SpendRiseAlarmDE01B220 MetricName "DailySpendRise"

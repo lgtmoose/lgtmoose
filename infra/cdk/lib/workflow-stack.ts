@@ -1733,7 +1733,7 @@ export class WorkflowStack extends Stack {
   private spendRiseAlarm(): void {
     new Alarm(this, "SpendRiseAlarm", {
       alarmDescription:
-        "What LGTMoose's reviews cost the deployment today (UTC, estimated) passed both $50 and three times the daily average of the last 7 days. The reconciler's log has the figures (daily spend). See docs/costs.md, Stop reviews now.",
+        "LGTMoose's estimated model spend today (UTC) passed both $50 and three times the daily average of the last 7 days. The reconciler's log has the figures (daily spend). See docs/costs.md, Stop reviews now.",
       metric: new Metric({
         namespace: "LGTMoose",
         metricName: "DailySpendRise",
