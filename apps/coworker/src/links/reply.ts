@@ -113,26 +113,23 @@ export function buildReply(
         const words = name?.replace(/https?:[^<>|\s]*/gi, "").trim();
         return `\`@${(words || id).replace(/[`<]/g, "")}\``;
       })
-      .replace(
-        SLACK_LINK,
-        (match, url: string, linkLabel: string | undefined, at: number, whole) => {
-          // Any link in code: someone may copy it, and it is as harmless as a bare address (NIC-2661).
-          if (inCode(match, at, whole as string)) return escaped(url, linkLabel);
-          const host = hostOf(url);
-          if (
-            host !== undefined &&
-            decide({ kind: "link", host, within }, label, principal).outcome === "run"
-          ) {
-            return match;
-          }
-          // Code such as `<image:tag>` or `<std::string>` (NIC-2147). Escaped, it can't be a link.
-          if (linkLabel === undefined && !LINK_START.test(url)) return `&lt;${url}&gt;`;
-          const words = linkLabel?.trim() ? `${linkLabel.trim()} ` : "";
-          const other = url.toLowerCase().startsWith("mailto:") ? "mailto" : "other";
-          removedHosts.push(host ?? other);
-          return `${words}${removed(host)}`;
-        },
-      );
+      .replace(SLACK_LINK, (match, url: string, name: string | undefined, at: number, all) => {
+        // Any link in code: someone may copy it, and it is as harmless as a bare address (NIC-2661).
+        if (inCode(match, at, all as string)) return escaped(url, name);
+        const host = hostOf(url);
+        if (
+          host !== undefined &&
+          decide({ kind: "link", host, within }, label, principal).outcome === "run"
+        ) {
+          return match;
+        }
+        // Code such as `<image:tag>` or `<std::string>` (NIC-2147). Escaped, it can't be a link.
+        if (name === undefined && !LINK_START.test(url)) return `&lt;${url}&gt;`;
+        const words = name?.trim() ? `${name.trim()} ` : "";
+        const other = url.toLowerCase().startsWith("mailto:") ? "mailto" : "other";
+        removedHosts.push(host ?? other);
+        return `${words}${removed(host)}`;
+      });
   // A removed link's or token's text holds no `<` or `>`, so removing one nested in another's
   // label can complete the outer one, after its pass has matched. Filter again until nothing
   // changes: each pass that changes the text removes a `<`, so this ends.

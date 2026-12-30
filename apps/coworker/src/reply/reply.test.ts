@@ -125,6 +125,14 @@ describe("planReply", () => {
     ]);
   });
 
+  it("keeps the parts within Slack's limit when a code block is never closed (NIC-2661)", () => {
+    const line = "Link: <https://github.com/acme/app/pull/1>\n";
+    const plan = planReply(input({ text: `\`\`\`\n${line.repeat(200)}` }));
+    const lengths = (plan.kind === "thread" ? plan.messages : []).map(({ text }) => text.length);
+    expect(lengths.length).toBeGreaterThan(1);
+    expect(Math.max(...lengths)).toBeLessThanOrEqual(3000);
+  });
+
   it("splits a long reply into messages Slack accepts, without breaking a link", () => {
     const link = "<https://github.com/o/r/pull/1|the pull request>";
     const text = `${"word ".repeat(590)}${link} ${"more ".repeat(600)}`;

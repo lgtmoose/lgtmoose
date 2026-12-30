@@ -44,7 +44,6 @@ import {
   workingMessage,
   type ReplyPlan,
   type WorkingMessage,
-  wrap,
 } from "../reply/index.js";
 
 /** A turn, or a scheduled routine's run, which runs the same way (NIC-1959). */
@@ -925,8 +924,7 @@ async function answer(
           .find((full) => full.length <= MAX_REPLY_CHARS);
         told = text !== undefined;
         if (text !== undefined) {
-          const first = wrap(text, { ...context, audience }, "thread-reply");
-          const said = restLostReply(job, first);
+          const said = restLostReply(job, noticeReply(text));
           await deps.poster.update(job.channelId, workingId, said).catch(() => {
             told = false;
           });

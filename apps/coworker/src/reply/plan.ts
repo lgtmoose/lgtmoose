@@ -125,9 +125,9 @@ function messagesFor(input: ReplyInput, within: "thread-reply" | "dm"): SlackRep
     within,
   );
   // A part is a slice of the text, plus at most the fences of a code block it splits, so every link
-  // in it is a link of the whole, which passed: building each part again changes nothing and only
-  // wraps it as a message.
-  return splitReply(text).map((part) => wrap(part, input, within));
+  // in it is a link of the whole, which passed. Filtering a part again would escape links in a code
+  // block that only the split closed, past Slack's limit.
+  return splitReply(text).map(noticeReply);
 }
 
 /** Wraps text whose links already passed as a message. It holds no link `decide` didn't run. */
@@ -145,7 +145,7 @@ const CODE_BLOCK = /```[^]*?(?:```|$)/g;
 
 /** A language name on a line of its own after the fence, as Markdown has it. */
 const LANGUAGE =
-  /^```(?:bash|c|console|cpp|csharp|css|csv|diff|dockerfile|env|go|graphql|hcl|html|http|ini|java|javascript|js|json|jsonc|jsonl|jsx|kotlin|kt|log|make|makefile|markdown|md|mermaid|nginx|perl|php|plaintext|powershell|promql|py|python|rb|ruby|rs|rust|scala|scss|sh|shell|sql|swift|terraform|tf|text|toml|ts|tsx|txt|typescript|xml|yaml|yml|zsh)[ \t]*(?=\n)/i;
+  /^```(?:bash|c|console|cpp|csharp|css|csv|diff|dockerfile|go|graphql|hcl|html|http|ini|java|javascript|js|json|jsonc|jsonl|jsx|kotlin|kt|makefile|markdown|md|mermaid|nginx|php|plaintext|powershell|promql|py|python|rb|ruby|rs|rust|scala|scss|sh|shell|sql|swift|terraform|tf|text|toml|ts|tsx|txt|typescript|xml|yaml|yml|zsh)[ \t]*(?=\n)/i;
 
 /** Slack has no language names on code blocks and shows one as the code's first line (NIC-2413). */
 function withoutLanguages(text: string): string {
@@ -183,7 +183,7 @@ export function filterLinks(
 
 /**
  * A message of fixed text the coworker wrote itself, such as a refusal or a failure notice. Pass
- * only text written in code: it carries no data and isn't filtered.
+ * only text written in code, or that passed `filterLinks`: it isn't filtered here.
  */
 export function noticeReply(text: string): SlackReply {
   return {
