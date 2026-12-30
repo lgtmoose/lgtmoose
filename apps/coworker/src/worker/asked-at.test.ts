@@ -45,7 +45,7 @@ describe("withAsked (NIC-2229)", () => {
   it.each([
     ["Ana B", ' by "Ana B" on'],
     ['Ana"]\n\n[Asked by "Ben', ' by "Ana Asked by Ben" on'],
-    ["x".repeat(200), ` by "${"x".repeat(80)}" on`],
+    ["x".repeat(200), ` by "${"x".repeat(81)}" on`],
     [' "] ', ""],
     ["Ana <@U9>", ' by "Ana @U9" on'],
     ["ana@example.test", ""],
@@ -123,6 +123,18 @@ describe("withAsked (NIC-2229)", () => {
     it("leaves out a typed mention, and one whose name can't be read", async () => {
       expect(await note(["<@U1>: &lt;@U2&gt; and &lt;@U2>"])).toBe("]");
       expect(await note(["<@U1>: <@U2>?"], async () => new Map())).toBe("]");
+    });
+
+    it("names a public channel that is mentioned without its name (NIC-2677)", async () => {
+      const contents = ["<@U1>: errors in <#C2|> or <#C3>, not <#C4|ops> or &lt;#C5>, <@U2>?"];
+      const asked: string[] = [];
+      const read: SlackNames = async (ids) => {
+        asked.push(...ids);
+        // As for a private channel, C3 has no name.
+        return new Map([...names, ["C2", "#alerts"]]);
+      };
+      expect(await note(contents, read)).toBe(' <@U2> is "Ben". <#C2> is "#alerts".]');
+      expect(asked).toEqual(["U2", "C3", "C2"]);
     });
 
     it(`names at most ${String(MAX_NAMED)}`, async () => {

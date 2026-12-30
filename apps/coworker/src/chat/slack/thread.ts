@@ -207,6 +207,7 @@ export function createSlackThreadReader(
             : text,
         );
         if (side === "assistant" && isBeingWritten(message)) say("user", UNFINISHED);
+        if (side === "assistant" && hasFile(message)) say("user", OWN_FILE);
       }
       if (turns.at(-1)?.role !== "user") {
         throw new Error("The thread doesn't end with the asker's message");
@@ -233,6 +234,9 @@ function dayOf(at: Date, timeZone: string): string {
 
 const UNFINISHED =
   "[Your message above isn't finished: it holds only what you had written so far.]";
+
+/** Such as an export or a spend report, which an admin may ask about (NIC-2678). */
+const OWN_FILE = "[Your message above has a file, which you can't read here.]";
 
 const PERSON_SUBTYPES: ReadonlySet<unknown> = new Set([
   "thread_broadcast",
@@ -305,10 +309,12 @@ function leftOutNote(earlier: number, otherApps: number): string[] {
   return parts.length === 0 ? [] : [`[Left out of this thread, ${parts.join(", ")}.]`];
 }
 
+function hasFile(message: SlackMessage): boolean {
+  return Array.isArray(message.files) && message.files.length > 0;
+}
+
 function fileNote(message: SlackMessage): string {
-  return Array.isArray(message.files) && message.files.length > 0
-    ? "\n[This message has a file, which you can't read.]"
-    : "";
+  return hasFile(message) ? "\n[This message has a file, which you can't read.]" : "";
 }
 
 /** Slack puts a forwarded message in `attachments`, marked `is_share`. A link's preview isn't. */

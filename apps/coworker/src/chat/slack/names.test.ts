@@ -69,6 +69,12 @@ describe("createSlackNames (NIC-2221)", () => {
     expect([started("U"), started("C")]).toEqual([PEOPLE_PER_MINUTE + 5, 2 * CHANNELS_PER_MINUTE]);
   });
 
+  it("looks up fewer channels in a minute when told to (NIC-2677)", async () => {
+    const { asked, call } = slack();
+    await createSlackNames(call, () => 1, { channelsPerMinute: 1 })(["C0GENERAL", "C0SECRET"]);
+    expect(asked).toEqual(["C0GENERAL"]);
+  });
+
   it("leaves out an id Slack refused, logs no id, and asks again after a while", async () => {
     let now = 1;
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);

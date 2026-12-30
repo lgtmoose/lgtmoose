@@ -457,6 +457,22 @@ describe("createSlackThreadReader", () => {
     ]);
   });
 
+  it("says when its own message has a file (NIC-2678)", async () => {
+    const { read: thread } = reader([
+      {
+        messages: [
+          { ts: "100.000100", user: "UBOT", bot_id: "B1", text: "Spend for May.", files: [{}] },
+          { ts: "100.000500", user: "U1", text: "Who used the most?" },
+        ],
+      },
+    ]);
+    const messages = await thread.read(job);
+    expect(messages.at(-2)).toEqual({ role: "assistant", content: "Spend for May." });
+    expect(messages.at(-1)?.content).toBe(
+      "[Your message above has a file, which you can't read here.]\n\n<@U1>: Who used the most?",
+    );
+  });
+
   it("counts the last messages after skipping the ones it doesn't read", async () => {
     const call = (async () => ({
       ok: true,
