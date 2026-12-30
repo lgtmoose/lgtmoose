@@ -370,6 +370,24 @@ describe("drizzleDispatchStore", () => {
     ]);
   });
 
+  // GitHub may refuse our resolve, so a person resolves a fixed finding's thread (NIC-2654).
+  it("changes nothing when a person resolves the thread of a finding that's fixed already", async () => {
+    const { add, status, events } = await threadPr(33);
+    for (const [commentId, severity] of [
+      [3_000_000_021, "blocking"],
+      [3_000_000_022, "should_fix"],
+    ] as const) {
+      const id = await add(commentId, severity);
+      await db.update(findings).set({ status: "fixed" }).where(eq(findings.id, id));
+      expect(await store.followThread("acme/shop", 33, commentId, true, "dev")).toEqual({
+        changed: 0,
+        held: 0,
+      });
+      expect(await status(id)).toBe("fixed");
+      expect(await events(id)).toEqual([]);
+    }
+  });
+
   it("holds a blocking or protected finding's resolution: it stays open, recorded as not counted", async () => {
     const { add, status, events } = await threadPr(32);
     const blocking = await add(3_000_000_011, "blocking");

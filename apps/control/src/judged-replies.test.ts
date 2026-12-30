@@ -1,4 +1,5 @@
 import type { Judgement } from "@lgtmoose/core";
+import { THREAD_NOT_RESOLVED } from "@lgtmoose/summary";
 import { describe, expect, it } from "vitest";
 import {
   confirmFixes,
@@ -10,6 +11,7 @@ import {
   type SettleDeps,
 } from "./judged-replies.js";
 import { JUDGE_REPLY_MARKER } from "./replies.js";
+import { GraphQlError } from "./threads.js";
 
 const reply = (overrides: Partial<JudgedReply> = {}): JudgedReply => ({
   index: 3,
@@ -198,6 +200,8 @@ describe("writeReplies", () => {
           calls.push(`resolve ${id}`);
           throw new Error("GraphQL down");
         },
+        threadResolved: () => false,
+        resolveRefused: () => {},
         recordReply: async (id, type) => {
           calls.push(`record ${id} ${type}`);
         },
@@ -233,6 +237,8 @@ describe("writeReplies", () => {
       {
         reply: async () => {},
         resolveThread: async () => {},
+        threadResolved: () => false,
+        resolveRefused: () => {},
         recordReply: async () => {},
         replies: {
           finish: async (ids, status, runId) => {
@@ -274,6 +280,8 @@ describe("writeReplies", () => {
         resolveThread: async (id) => {
           calls.push(`resolve ${id}`);
         },
+        threadResolved: () => false,
+        resolveRefused: () => {},
         recordReply: async (id) => {
           calls.push(`record ${id}`);
         },
@@ -290,5 +298,80 @@ describe("writeReplies", () => {
       },
     );
     expect(calls).toEqual(["check run-1 501", "check run-1 502", "reply 200", "record f2"]);
+  });
+
+  describe("when GitHub won't let the App resolve a thread (NIC-2654)", () => {
+    /** Writes one closed finding whose resolve fails with `error`, and one with a reply too. */
+    async function writeTwo(error: Error, options: { resolved?: boolean; locked?: boolean } = {}) {
+      const bodies: string[] = [];
+      const logs: string[] = [];
+      let refused = 0;
+      let judged: readonly string[] = [];
+      const write = { threadRootId: 100, commentId: 501, author: "dev" };
+      await writeReplies(
+        {
+          version: 1,
+          judged: ["r1", "r2"],
+          failed: [],
+          skipped: [],
+          closed: 2,
+          writes: [
+            { ...write, findingId: "f1", threadId: "t1" },
+            { ...write, findingId: "f2", threadId: "t2", reply: "Say `remember`." },
+          ],
+        },
+        {
+          reply: async (_root, body) => {
+            if (options.locked === true && !body.startsWith("Say")) throw new Error("locked");
+            bodies.push(body);
+          },
+          resolveThread: async () => {
+            throw error;
+          },
+          threadResolved: () => options.resolved === true,
+          resolveRefused: () => {
+            refused += 1;
+          },
+          recordReply: async () => {},
+          replies: {
+            finish: async (ids, status) => {
+              if (status === "judged") judged = ids;
+            },
+            failed: async () => {},
+          },
+          runId: "run-1",
+          log: (message) => logs.push(message),
+        },
+      );
+      return { bodies, logs, refused, judged };
+    }
+    const refusal = new GraphQlError([{ message: "Resource not accessible by integration" }]);
+    const asked = `${THREAD_NOT_RESOLVED}\n\n${JUDGE_REPLY_MARKER}`;
+
+    it("asks a person to, in its reply or in one of its own", async () => {
+      const { bodies, logs, refused } = await writeTwo(refusal);
+      expect(bodies).toEqual([
+        `This no longer counts against this pull request.\n\n${asked}`,
+        `Say \`remember\`.\n\n${asked}`,
+      ]);
+      expect(refused).toBe(2);
+      expect(logs).toEqual([]);
+    });
+
+    it("says nothing for a thread that's resolved already, or a resolve that failed otherwise", async () => {
+      const plain = [`Say \`remember\`.\n\n${JUDGE_REPLY_MARKER}`];
+      expect((await writeTwo(refusal, { resolved: true })).bodies).toEqual(plain);
+      const other = await writeTwo(new Error("GraphQL down"));
+      expect(other.bodies).toEqual(plain);
+      expect(other.refused).toBe(0);
+      expect(other.logs).toEqual(["review thread not resolved", "review thread not resolved"]);
+    });
+
+    it("goes on when a reply of its own can't be written", async () => {
+      const { bodies, logs, judged } = await writeTwo(refusal, { locked: true });
+      expect(bodies).toHaveLength(1);
+      expect(logs).toEqual(["not said that the thread is left to resolve"]);
+      expect(judged).toEqual(["r1", "r2"]);
+    });
   });
 });

@@ -1764,11 +1764,11 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     expect(h.findings.rows).toMatchObject([{ status: "fixed" }]);
     expect(posted).toMatchObject({ event: "APPROVE" });
     expect(writes).toHaveLength(2);
-    expect(writes[0]).toMatch(/^reply 1000: This looks fixed at [0-9a-f]{7}/);
+    expect(writes[1]).toMatch(/^reply 1000: This looks fixed at [0-9a-f]{7}/);
     // The verdict's reason, escaped: it's model output.
-    expect(writes[0]).toContain("src/checkout.ts line 1 adds the item");
-    expect(writes[0]).toContain("<!-- lgtmoose:reply -->");
-    expect(writes[1]).toBe("resolve PRRT_1");
+    expect(writes[1]).toContain("src/checkout.ts line 1 adds the item");
+    expect(writes[1]).toContain("<!-- lgtmoose:reply -->");
+    expect(writes[0]).toBe("resolve PRRT_1");
   });
 
   it("in shadow mode, logs the reply and resolve a fixed finding would get, and writes neither", async () => {

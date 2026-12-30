@@ -2065,6 +2065,20 @@ describe("drizzleFindingStore", () => {
       { type: "resolved", actor: "human", sha: sha("2") },
       { type: "unresolved", actor: "human", sha: sha("4") },
     ]);
+
+    // One we closed as fixed, whose thread GitHub wouldn't let us resolve (NIC-2654): a person
+    // resolving it, or nobody doing so, leaves it fixed.
+    expect(await findingStore.closeFixed?.(inline?.id ?? "", sha("5"))).toBe("closed");
+    for (const resolved of [false, true]) {
+      expect(
+        await findingStore.syncThreads(
+          run.pullRequestId,
+          [{ resolved, firstCommentId: 601 }],
+          sha("6"),
+        ),
+      ).toEqual({ resolved: 0, unresolved: 0 });
+    }
+    expect(await tracked()).toEqual(["fp1:body", "fp1:other"]);
   });
 
   // NIC-2353
