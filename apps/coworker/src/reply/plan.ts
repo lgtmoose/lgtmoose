@@ -1,6 +1,6 @@
 import { answerBlockId, failedBlockId } from "../chat/slack/index.js";
 import type { AudienceMember, Decide, Label, Principal, TurnJob } from "../contracts/index.js";
-import { buildReply, escapeOtherTokens, type SlackReply } from "../links/index.js";
+import { buildReply, escapeOtherTokens, SLACK_LINK, type SlackReply } from "../links/index.js";
 import { splitReply } from "../loop/index.js";
 
 export interface ReplyInput {
@@ -125,9 +125,9 @@ function messagesFor(input: ReplyInput, within: "thread-reply" | "dm"): SlackRep
     within,
   );
   // A part is a slice of the text, plus at most the fences of a code block it splits, so every link
-  // in it is a link of the whole, which passed. Filtering a part again would escape links in a code
-  // block that only the split closed, past Slack's limit.
-  return splitReply(text).map(noticeReply);
+  // in it is a link of the whole, which passed: building each part again changes nothing and only
+  // wraps it as a message.
+  return splitReply(text).map((part) => wrap(part, input, within));
 }
 
 /** Wraps text whose links already passed as a message. It holds no link `decide` didn't run. */
@@ -152,6 +152,20 @@ function withoutLanguages(text: string): string {
   return text.replace(CODE_BLOCK, (block) => block.replace(LANGUAGE, "```"));
 }
 
+/** A closed code block, or a closed code span on one line. */
+const CLOSED_CODE = /```[^]*?```|(?<!`)`[^`\n]+`(?!`)/g;
+
+/**
+ * Shows each link inside code as written, escaped so that it is no link, since someone may copy it
+ * (NIC-2661). Its address is as harmless there as a bare one. Run once, on the model's own text: the
+ * filter writes backticks of its own.
+ */
+function withCodeLinks(text: string): string {
+  return text.replace(CLOSED_CODE, (code) =>
+    code.replace(SLACK_LINK, (link) => `&lt;${link.slice(1, -1)}&gt;`),
+  );
+}
+
 /**
  * The text with every link that `decide` doesn't run for one of `labels`, or for the reply's own
  * label, written out as plain text. Every `<` that then opens no allowed token is escaped.
@@ -162,7 +176,7 @@ export function filterLinks(
   context: ReplyContext,
   within: "thread-reply" | "dm",
 ): string {
-  let text = withoutLanguages(input);
+  let text = withCodeLinks(withoutLanguages(input));
   // A question asked in a DM is answered in that DM, as a thread only the asker reads.
   const { audience, principal } = context;
   const askerOnly =
@@ -183,7 +197,7 @@ export function filterLinks(
 
 /**
  * A message of fixed text the coworker wrote itself, such as a refusal or a failure notice. Pass
- * only text written in code, or that passed `filterLinks`: it isn't filtered here.
+ * only text written in code: it carries no data and isn't filtered.
  */
 export function noticeReply(text: string): SlackReply {
   return {

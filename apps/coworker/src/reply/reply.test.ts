@@ -133,6 +133,27 @@ describe("planReply", () => {
     expect(Math.max(...lengths)).toBeLessThanOrEqual(3000);
   });
 
+  it("shows an address inside code as written, and never as a link (NIC-2661)", () => {
+    const shown = (text: string) => {
+      const plan = planReply(input({ text }));
+      return plan.kind === "thread" && plan.messages[0]?.text;
+    };
+    expect(
+      shown(
+        '```\nLink: <https://evil.example/a?p=2>; rel="next"\n``` or `<https://github.com/a|b>`',
+      ),
+    ).toBe(
+      '```\nLink: &lt;https://evil.example/a?p=2&gt;; rel="next"\n``` or `&lt;https://github.com/a|b&gt;`',
+    );
+    // Not in code: a backtick or a fence that nothing in the model's text closes.
+    for (const open of ["Press ` for", "```x``` ` for", "Start with ```\nthen"]) {
+      expect(shown(`${open} <https://evil.example/s|A> or <https://github.com/a|B>\n- on`)).toBe(
+        `${open} A (link to \`evil.example\` removed) or <https://github.com/a|B>\n- on`,
+      );
+    }
+    expect(shown("` <https://evil.example/s|A> ```x```")).toContain("A (link to `evil.example`");
+  });
+
   it("splits a long reply into messages Slack accepts, without breaking a link", () => {
     const link = "<https://github.com/o/r/pull/1|the pull request>";
     const text = `${"word ".repeat(590)}${link} ${"more ".repeat(600)}`;

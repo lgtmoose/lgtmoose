@@ -30,7 +30,7 @@ export interface LinkFilterResult {
  * An explicit Slack link with any scheme: `<url>` or `<url|label>`. Mentions and broadcasts
  * (`<@U1>`, `<#C1>`, `<!here>`) don't start with a scheme, so they don't match.
  */
-const SLACK_LINK = /<([a-z][a-z0-9+.-]*:[^<>|\s]*)(?:\|([^<>]*))?>/gi;
+export const SLACK_LINK = /<([a-z][a-z0-9+.-]*:[^<>|\s]*)(?:\|([^<>]*))?>/gi;
 
 /**
  * A `<` that opens none of the tokens a filtered reply may hold (NIC-2152): an http(s) link
@@ -73,7 +73,6 @@ const BROADCASTS = new Set(["here", "channel", "everyone"]);
  *   path or query can carry data.
  * - Text in angle brackets that only looks like a link, such as `<image:tag>`, has no label and no
  *   `//`: it is shown as written, escaped so Slack doesn't read it as one (NIC-2147).
- * - Inside code, any link is shown as written too, escaped, since someone may copy it (NIC-2661).
  * - A link nested in another's label is filtered too: it filters until nothing changes, so no link
  *   is left that `decide` didn't run.
  * - Slack's special tokens go out as plain text: a broadcast (`@here`, `@channel`, `@everyone`)
@@ -104,8 +103,8 @@ export function buildReply(
     input
       .replace(
         SLACK_SPECIAL,
-        (match, body: string, linkLabel: string | undefined, at: number, whole: string) =>
-          special(body, linkLabel, removedHosts, inCode(match, at, whole)),
+        (_match, body: string, linkLabel: string | undefined, at: number, whole: string) =>
+          special(body, linkLabel, removedHosts, inCode(whole.slice(0, at))),
       )
       .replace(SLACK_MENTION, (match, id: string, name: string | undefined) => {
         if (keepMentions) return match;
@@ -113,9 +112,7 @@ export function buildReply(
         const words = name?.replace(/https?:[^<>|\s]*/gi, "").trim();
         return `\`@${(words || id).replace(/[`<]/g, "")}\``;
       })
-      .replace(SLACK_LINK, (match, url: string, name: string | undefined, at: number, all) => {
-        // Any link in code: someone may copy it, and it is as harmless as a bare address (NIC-2661).
-        if (inCode(match, at, all as string)) return escaped(url, name);
+      .replace(SLACK_LINK, (match, url: string, linkLabel: string | undefined) => {
         const host = hostOf(url);
         if (
           host !== undefined &&
@@ -124,8 +121,8 @@ export function buildReply(
           return match;
         }
         // Code such as `<image:tag>` or `<std::string>` (NIC-2147). Escaped, it can't be a link.
-        if (name === undefined && !LINK_START.test(url)) return `&lt;${url}&gt;`;
-        const words = name?.trim() ? `${name.trim()} ` : "";
+        if (linkLabel === undefined && !LINK_START.test(url)) return `&lt;${url}&gt;`;
+        const words = linkLabel?.trim() ? `${linkLabel.trim()} ` : "";
         const other = url.toLowerCase().startsWith("mailto:") ? "mailto" : "other";
         removedHosts.push(host ?? other);
         return `${words}${removed(host)}`;
@@ -186,21 +183,14 @@ function special(
     if (link !== undefined && link !== "") removedHosts.push(hostOf(link) ?? "other");
     return words === "" ? "(date)" : words;
   }
-  return escaped(`!${body}`, label);
+  return `&lt;!${body}${label === undefined ? "" : `|${label}`}&gt;`;
 }
 
-/** A token as written, which Slack then doesn't read as one. */
-function escaped(body: string, label: string | undefined): string {
-  return `&lt;${body}${label === undefined ? "" : `|${label}`}&gt;`;
-}
-
-/** Whether the match lies in a code block, or in a code span of its line. Either must be closed. */
-function inCode(match: string, at: number, whole: string): boolean {
-  const blocks = whole.slice(0, at).split("```");
+/** Whether text goes on inside a code block, or a code span of its last line. */
+function inCode(before: string): boolean {
+  const blocks = before.split("```");
   const line = (blocks.at(-1) ?? "").split("\n").at(-1) ?? "";
-  const after = whole.slice(at + match.length);
-  if (blocks.length % 2 === 0) return after.includes("```");
-  return line.split("`").length % 2 === 0 && /^[^\n]*`/.test(after);
+  return blocks.length % 2 === 0 || line.split("`").length % 2 === 0;
 }
 
 /** What stands for a removed link: its host, when it has one, and never its path. */
