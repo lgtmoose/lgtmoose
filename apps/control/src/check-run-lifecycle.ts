@@ -25,7 +25,7 @@ const IN_PROGRESS_SUMMARY =
  * can make the commit the PR's head again (NIC-2098).
  */
 export type CheckRunEnd =
-  "superseded" | "stopped" | "not_reviewed" | "no_decision" | "failed" | "canceled";
+  "superseded" | "stopped" | "aborted" | "not_reviewed" | "no_decision" | "failed" | "canceled";
 
 const ENDS: Record<CheckRunEnd, { title: string; summary: string; reason: string }> = {
   superseded: {
@@ -38,6 +38,13 @@ const ENDS: Record<CheckRunEnd, { title: string; summary: string; reason: string
     title: "Stopped",
     summary:
       "The run was stopped before this review finished. A newer run, or a push or a review command, reviews the commit.",
+    reason: "it was stopped",
+  },
+  // Its execution was stopped outside LGTMoose, and the reconciler found it (NIC-2608).
+  aborted: {
+    title: "Stopped",
+    summary:
+      "This review was stopped before it finished. To ask for it again, comment `@lgtmoose review` on the pull request, or push a commit.",
     reason: "it was stopped",
   },
   not_reviewed: {
@@ -89,8 +96,11 @@ const startedSchema = z.object({
   standIn: z.enum(["action_required", "neutral"]),
   /** Why the run is about to fail, when it's known: the base's config is invalid (NIC-2112). */
   invalidConfig: z.string().optional(),
-  /** The PR's diff changed since the head's earlier result (NIC-2363). */
-  diffChanged: z.literal(true).optional(),
+  /**
+   * The PR's diff changed since the head's earlier result (NIC-2363). `unknown` when the reconciler
+   * ends a stopped run (NIC-2608).
+   */
+  diffChanged: z.union([z.literal(true), z.literal("unknown")]).optional(),
 });
 
 /**
@@ -177,7 +187,7 @@ export async function noteSameDiff(
  * What `gate.check_run` says at the PR's base, for a run that never started its own check run:
  * the PR's own changes can't alter it. `required` when it can't be read.
  */
-async function checkRunGate(
+export async function checkRunGate(
   reader: Pick<PullReader, "pull" | "fileAt"> | undefined,
   target: PullRef,
 ): Promise<RepoConfig["gate"]["check_run"]> {

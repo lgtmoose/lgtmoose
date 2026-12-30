@@ -1041,13 +1041,15 @@ describe("reconciler", () => {
     ]);
     const secrets = granted.filter((s) => actions([s]).includes("secretsmanager:GetSecretValue"));
     expect(secrets).toHaveLength(2);
-    // Starting bootstraps from review history (NIC-1080) on the review workflow, and nothing
-    // else in Step Functions.
+    // Starting bootstraps from review history (NIC-1080) on the review workflow, looking up its
+    // executions (NIC-2608), and nothing else in Step Functions.
     const states = granted.filter((s) => actions([s]).some((a) => a.startsWith("states:")));
-    expect(actions(states)).toEqual(["states:StartExecution"]);
+    expect(actions(states)).toEqual(["states:StartExecution", "states:DescribeExecution"]);
     for (const statement of states) {
       expect(JSON.stringify(statement.Resource)).toContain("ReviewStateMachine");
     }
+    const lookups = states.filter((s) => actions([s]).includes("states:DescribeExecution"));
+    expect(JSON.stringify(lookups.map((s) => s.Resource))).toMatch(/:execution:.*:\*"/);
     expect(actions(granted)).not.toContain("sqs:ReceiveMessage");
     // In the artifact bucket, only writing the feedback report and reading batch outputs (to
     // settle spend for runs post never reached, NIC-1079): no other object, and no deletes.

@@ -1478,6 +1478,41 @@ describe("post", () => {
     expect(calls).toEqual([]);
   });
 
+  describe("a run redriven after it was ended as failed (NIC-2608)", () => {
+    const redriven = async (newer: boolean) => {
+      const h = harness();
+      await prepare(h.deps, JOB, EXECUTION, SETTINGS);
+      h.objects.set(runKeys(RUN_ID).batchOutput(0), JSON.stringify(output()));
+      const calls = countingPoster(h);
+      const getRun = h.runs.getRun.bind(h.runs);
+      h.runs.getRun = async (id) => {
+        const run = await getRun(id);
+        return run === undefined ? undefined : { ...run, failed: true };
+      };
+      h.runs.newer.posted = newer;
+      return { h, calls };
+    };
+
+    it("posts nothing over a newer run's result", async () => {
+      const { h, calls } = await redriven(true);
+      expect(await post(h.deps, RUN_ID)).toMatchObject({ posted: false, stale: "stopped" });
+      expect(calls).toEqual([]);
+    });
+
+    it("doesn't complete its check run after a newer run's, with its review out", async () => {
+      const { h, calls } = await redriven(true);
+      h.addReview(headSha, reviewMarker(RUN_ID, true));
+      await post(h.deps, RUN_ID);
+      expect(calls).toEqual([]);
+    });
+
+    it("posts as usual when it's still the newest", async () => {
+      const { h, calls } = await redriven(false);
+      expect(await post(h.deps, RUN_ID)).toMatchObject({ posted: true });
+      expect(calls).toEqual(["submitReview", "completeCheckRun", "upsertSummaryComment", "labels"]);
+    });
+  });
+
   it("leaves the summary and label to a run for a later event that already posted", async () => {
     const h = harness();
     await prepare(h.deps, JOB, EXECUTION, SETTINGS);

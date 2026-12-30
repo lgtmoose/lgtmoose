@@ -3430,11 +3430,16 @@ async function postRun(
     }
   };
 
+  /** Whether the run was ended as failed, such as one stopped by hand, and a newer one posted. */
+  const outrun = async () => run.failed === true && (await deps.runs.newerRunPosted(run));
+
   // Why the run no longer counts, if it doesn't. Marked superseded here, since the dispatcher
   // may never stop this execution (it may not have seen the event that made it stale).
   let stale: string | undefined;
   if (!progress.review) {
     stale = (await running()) ? staleReason(latest, pr.headSha) : "its execution was stopped";
+    // Redriven after it was ended as failed (NIC-2608): the newer run's result stands.
+    if (stale === undefined && (await outrun())) stale = "a newer run posted since it was ended";
   }
   // A base change leaves a run that only decides again going, as one that reviews no code. Its
   // decision is for the diff that was reviewed: it doesn't count for another one, nor when
@@ -3789,7 +3794,7 @@ async function postRun(
   });
   const writeCheckRun = async () => {
     const { conclusion } = decidedThen ?? decision;
-    if (conclusion === undefined || progress.checkRun) return;
+    if (conclusion === undefined || progress.checkRun || (await outrun())) return;
     await saveIntent();
     await poster.completeCheckRun(pull, {
       headSha: pr.headSha,
