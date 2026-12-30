@@ -2288,6 +2288,34 @@ describe("runChatTurn", () => {
       expect(offered).toEqual([["partake__sales"]]);
     });
 
+    it("stops at once while a slow source lists its tools (NIC-2658)", async () => {
+      const { systems, port } = recording();
+      const controller = new AbortController();
+      const { p, log } = poster();
+      let shown: unknown;
+      const result = await runChatTurn(
+        job,
+        deps({
+          poster: p,
+          model: port,
+          gateway: {
+            ...gateway(workspaceLabel),
+            // It may be refreshing a sign-in, so the turn ends only after it.
+            listTools: async () => {
+              controller.abort();
+              await new Promise((done) => setTimeout(done, 50));
+              shown = log.at(-1);
+              return [];
+            },
+          },
+        }),
+        controller.signal,
+      );
+      expect(result).toMatchObject({ status: { kind: "interrupted" } });
+      expect(shown).toMatchObject({ kind: "update", text: "_Stopped._" });
+      expect(systems).toEqual([]);
+    });
+
     it("fails at the start when it can't list the tools, and asks the model nothing", async () => {
       const { systems, port } = recording();
       const result = await runChatTurn(

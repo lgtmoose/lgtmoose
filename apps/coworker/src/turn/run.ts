@@ -550,6 +550,7 @@ export async function runChatTurn(
   const spent = { usd: 0 };
   // Deleted last, so a slow deletion can't hold the answer (NIC-2383).
   const replaced: string[] = [];
+  const unread: Promise<unknown>[] = [];
   try {
     return await answer(job, deps, interrupt, {
       principal,
@@ -559,6 +560,7 @@ export async function runChatTurn(
       startedAt,
       spent,
       replaced,
+      unread,
       firstWorking,
       patiently,
       waited: () => waitedMs,
@@ -573,6 +575,7 @@ export async function runChatTurn(
         );
       });
     }
+    await Promise.allSettled(unread);
   }
 }
 
@@ -622,6 +625,7 @@ function unlessAborted(wait: Promise<void>, signal: AbortSignal): Promise<void> 
     };
     signal.addEventListener("abort", end);
     void wait.then(end);
+    if (signal.aborted) end();
   });
 }
 
@@ -640,8 +644,28 @@ interface Started {
   readonly spent: { usd: number };
   /** The messages the turn posted its outcome in place of, for `runChatTurn` to delete. */
   readonly replaced: string[];
+  /**
+   * The tool list a stopped turn didn't wait for. `runChatTurn` does at its end: the list may be
+   * refreshing the asker's sign-in, and a worker that ends before it is stored loses it.
+   */
+  readonly unread: Promise<unknown>[];
   /** Posts the working message, and resolves with its id. */
   readonly firstWorking: (message: WorkingMessage) => Promise<string>;
+}
+
+/**
+ * The tools the run may use, and the system prompt with its notes on sources. The tools are listed
+ * before the note, so a source that refused the asker's sign-in while listing (a 401) is named in
+ * it too (NIC-1881).
+ */
+async function readTools(deps: TurnDeps, principal: RunToken["principal"], token: RunToken) {
+  const tools = await deps.gateway.listTools(token);
+  const unconnected = (await deps.unconnected?.(principal)) ?? [];
+  const unanswered = (deps.unanswered?.(token) ?? []).filter((name) => !unconnected.includes(name));
+  return {
+    tools,
+    system: withUnansweredNote(withConnectNote(deps.system, unconnected), unanswered),
+  };
 }
 
 /** The wait before a working message that couldn't be posted is posted again. */
@@ -663,6 +687,7 @@ async function answer(
     startedAt,
     spent,
     replaced,
+    unread,
     firstWorking,
     patiently,
     waited,
@@ -792,14 +817,15 @@ async function answer(
       { channelId: job.channelId, threadId: job.threadId },
       turnIdFor(job.platform, job.workspaceId, job.channelId, job.messageId),
     );
-    // The tools are listed before the note, so a source that refused the asker's sign-in while
-    // listing (a 401) is named in it too (NIC-1881).
-    tools = await deps.gateway.listTools(token);
-    const unconnected = (await deps.unconnected?.(principal)) ?? [];
-    const unanswered = (deps.unanswered?.(token) ?? []).filter(
-      (name) => !unconnected.includes(name),
+    // A stop doesn't wait for a slow source (NIC-2658): `runTurn` then ends before it asks the model.
+    const reading = readTools(deps, principal, token);
+    const read = reading.then(
+      () => undefined,
+      () => undefined,
     );
-    system = withUnansweredNote(withConnectNote(deps.system, unconnected), unanswered);
+    await unlessAborted(read, interrupt);
+    ({ tools, system } = interrupt.aborted ? { tools: [], system: deps.system } : await reading);
+    if (interrupt.aborted) unread.push(reading);
   } catch (error) {
     return fail("start", error);
   }
