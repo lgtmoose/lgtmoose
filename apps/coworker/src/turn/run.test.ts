@@ -25,6 +25,7 @@ import {
 import {
   unpostedNotice,
   AUDIENCE_MS,
+  CHECK_DM_FIRST_NOTICE,
   GAVE_UP_NOTICE,
   REST_LOST_NOTICE,
   LeaseGivenUp,
@@ -919,11 +920,55 @@ describe("runChatTurn", () => {
     const why = "_Something went wrong, so I stopped. Try again in a moment._";
     expect(result).toMatchObject({ status: { kind: "failed" }, delivery: "dm" });
     expect(log.slice(-2)).toEqual([
-      { kind: "update", id: "m1", text: `${why}\n\n${PARTIAL_DM_NOTICE}`, stop: false },
+      {
+        kind: "update",
+        id: "m1",
+        text: `${why}\n\n${CHECK_DM_FIRST_NOTICE}\n\n${PARTIAL_DM_NOTICE}`,
+        stop: false,
+      },
       { kind: "dm", to: "U1", texts: [`Checking.\n\n${why}\n\n${HELD_NOTICE}`] },
     ]);
     expect(PARTIAL_DM_NOTICE).toContain("reply in its thread there");
   });
+
+  it.each([
+    ["a channel's thread", "C1", CHECK_DM_FIRST_NOTICE],
+    ["the asker's DM", "D1", HELD_NOTICE],
+  ])(
+    "tells %s, when it stopped after it held a change, what may wait (NIC-2637)",
+    async (_, channelId, said) => {
+      const { p, log } = poster();
+      const held: ToolGateway = {
+        listTools: (run) => gateway(anaOnly).listTools(run),
+        call: async () => ({
+          ok: false,
+          error: { code: "held-for-approval", message: "Held.", actionId: "a1" },
+        }),
+      };
+      let asked = 0;
+      await runChatTurn(
+        { ...job, channelId },
+        deps({
+          poster: p,
+          gateway: held,
+          model: {
+            send: async () => {
+              asked += 1;
+              if (asked > 1) throw new Error("the provider failed");
+              return message(
+                [{ type: "tool_use", id: "t1", name: "partake__save", input: {} }],
+                "tool_use",
+              );
+            },
+          },
+        }),
+        live(),
+      );
+      expect(log.at(-1)).toMatchObject({
+        text: `_Something went wrong, so I stopped. Try again in a moment._\n\n${said}`,
+      });
+    },
+  );
 
   it("answers by DM in a public channel the asker is alone in, once it read their data (NIC-1710)", async () => {
     const alone = (publicChannel: boolean): AudienceSource => ({

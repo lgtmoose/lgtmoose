@@ -41,6 +41,7 @@ import {
   planReply,
   restLostReply,
   ReplyStream,
+  threadMayRead,
   workingMessage,
   type ReplyPlan,
   type WorkingMessage,
@@ -298,6 +299,13 @@ export const GAVE_UP_NOTICE =
 /** Posted when a turn's worker crashed on its last attempt, maybe after it had answered (NIC-2186). */
 export const CRASHED_NOTICE =
   "_Something went wrong while I worked on this question, so I stopped. If there's no complete answer above, ask again._";
+
+/**
+ * In a channel's thread, instead of `HELD_NOTICE`, after why a turn stopped: guests may read it, so
+ * it doesn't say that a change was held (NIC-2637).
+ */
+export const CHECK_DM_FIRST_NOTICE =
+  "_Before you ask again, check our DM: something there may be waiting for you._";
 
 /** Follows a stopped question's notice, and `REST_LOST_LATER_NOTICE`, where writes are on (NIC-2621). */
 export const CHECK_DM_NOTICE =
@@ -864,20 +872,25 @@ async function answer(
   }
 
   let plan: ReplyPlan;
-  /** Why the turn stopped, and not whether it held a change: guests may read the thread. */
-  const stopped = statusNotice({ status: outcome.status, held: false });
+  /** Why the turn stopped, for the asker's DM, and for a channel's thread. */
+  const why = statusNotice(outcome);
+  const reason = statusNotice({ status: outcome.status, held: false });
+  const stopped =
+    reason === undefined || !outcome.held || job.channelId.startsWith("D")
+      ? why
+      : `${reason}\n\n${CHECK_DM_FIRST_NOTICE}`;
   /** The thread holds the reply's first part, which a later failure must not overwrite. */
   let begun: SlackReply | undefined;
   /** The asker's DM holds the reply's first part, and the thread says so (NIC-2167). */
   let dmBegun: { readonly messageId: string | undefined } | undefined;
   try {
-    const notice = statusNotice(outcome);
-    const text = [notice === undefined ? outcome.text : closeCode(outcome.text), notice]
-      .filter((part) => part !== undefined && part !== "")
-      .join("\n\n");
     // A turn that wrote nothing has only the notice or the empty reply, both fixed text that holds
     // nothing the turn read, so the thread gets it, not a DM called an answer (NIC-2230).
     const labels = outcome.text === "" ? [] : outcome.labels;
+    const notice = threadMayRead({ ...context, audience }, labels) ? stopped : why;
+    const text = [notice === undefined ? outcome.text : closeCode(outcome.text), notice]
+      .filter((part) => part !== undefined && part !== "")
+      .join("\n\n");
     plan = markAnswer(
       planReply({ ...context, text, labels, audience, stopped }),
       turnIdFor(job.platform, job.workspaceId, job.channelId, job.messageId),
@@ -892,8 +905,8 @@ async function answer(
     });
   } catch (error) {
     // Why the turn stopped was at the end of the reply, so it is said again.
-    const why = statusNotice(outcome);
-    const lost = why === undefined ? REST_LOST_NOTICE : `${REST_LOST_NOTICE}\n\n${why}`;
+    const again = dmBegun === undefined ? stopped : why;
+    const lost = again === undefined ? REST_LOST_NOTICE : `${REST_LOST_NOTICE}\n\n${again}`;
     if (dmBegun !== undefined || begun !== undefined) logFailure("deliver", error);
     let told = true;
     const untold = () => (told ? {} : { restUntold: true as const });
@@ -917,7 +930,7 @@ async function answer(
         // Slack limits new posts apart from updates, so the first part says it when it has room
         // (NIC-2153), with as much of why the turn stopped as fits.
         console.warn("coworker: couldn't post that part of an answer may be missing");
-        const reasons = why === undefined ? [] : why.split("\n\n");
+        const reasons = again === undefined ? [] : again.split("\n\n");
         const text = [reasons, reasons.slice(-1), reasons.slice(0, 1), []]
           .map((shown) => [begun?.text ?? "", REST_LOST_NOTICE, ...shown].join("\n\n"))
           .find((full) => full.length <= MAX_REPLY_CHARS);
