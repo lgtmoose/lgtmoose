@@ -71,6 +71,13 @@ describe("readWorkerSettings", () => {
     );
     // NIC-2588: the note from `withHeldChanges`.
     expect(SYSTEM_PROMPT).toContain("a note of the changes you held earlier in the thread");
+    // NIC-2636: no line is posted in a thread that a guest or another app reads.
+    expect(SYSTEM_PROMPT).toContain("words that a change waits for approval may be out of date");
+    expect(SYSTEM_PROMPT).toContain("only the person who asked for the change sees how it stands");
+    // The start of the card's and the result's own text (`changeName`).
+    expect(SYSTEM_PROMPT).toContain("starts with `A change you asked for`");
+    // A click on one copy of a card doesn't change another copy (NIC-2624).
+    expect(SYSTEM_PROMPT).toContain("never conclude from that time alone that it wasn't");
     // NIC-2423: a follow-up in a thread whose answer went by DM.
     expect(SYSTEM_PROMPT).toContain(
       "only the person who asked for it has it, and you can't see that answer here",
