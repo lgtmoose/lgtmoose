@@ -85,6 +85,30 @@ describe("the tool gateway", () => {
     expect(names).toEqual(["linear__get_issue"]);
   });
 
+  it("lists a source's tools once for a run, and checks each call against them (NIC-2656)", async () => {
+    let lists = 0;
+    const source: ToolSource = {
+      name: "linear",
+      listTools: async () => {
+        lists++;
+        return [tool("get_issue"), tool("list_teams")];
+      },
+      call: async () => ({}),
+      label: () => [],
+    };
+    const { gateway } = setup({ source });
+    await gateway.listTools(token);
+    expect(await gateway.call(token, getIssue)).toMatchObject({ ok: true });
+    expect(await gateway.call(token, getIssue)).toMatchObject({ ok: true });
+    expect(await gateway.call(token, { name: "linear__list_teams", args: {} })).toMatchObject({
+      error: { code: "tool-not-allowed" },
+    });
+    expect(lists).toBe(1);
+    // Another token of the same run has no list yet.
+    await gateway.call({ ...token }, getIssue);
+    expect(lists).toBe(2);
+  });
+
   it("tells the model to have the asker connect again when their sign-in stops working (NIC-2401)", async () => {
     let connected = true;
     const logs: string[] = [];
