@@ -73,8 +73,13 @@ describe("readWorkerSettings", () => {
     expect(SYSTEM_PROMPT).toContain("a note of the changes you held earlier in the thread");
     // NIC-2636: no line is posted in a thread that a guest or another app reads.
     expect(SYSTEM_PROMPT).toContain("words that a change waits for approval may be out of date");
+    expect(SYSTEM_PROMPT).toContain("only the person who asked for the change sees how it stands");
+    // The start of the card's and the result's own text (`changeName`).
+    expect(SYSTEM_PROMPT).toContain("starts with `A change you asked for`");
     // NIC-2638: the button on the result message.
-    expect(SYSTEM_PROMPT).toContain("can have an Undo button for a while");
+    expect(SYSTEM_PROMPT).toContain(
+      "has an Undo button for a few minutes, if that tool can be undone",
+    );
     // NIC-2423: a follow-up in a thread whose answer went by DM.
     expect(SYSTEM_PROMPT).toContain(
       "only the person who asked for it has it, and you can't see that answer here",
