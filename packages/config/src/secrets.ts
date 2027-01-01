@@ -1,5 +1,6 @@
+import { VERIFY_ENVIRONMENT_NAME } from "./browser.js";
 import type { ProviderConfig } from "./deploy.js";
-import { REPO_FULL_NAME, VERIFY_ENVIRONMENT_NAME, VERIFY_VARIABLE_NAME } from "./verify-runs.js";
+import { REPO_FULL_NAME, VERIFY_VARIABLE_NAME } from "./verify-runs.js";
 
 /**
  * Secrets Manager names. `lgtmoose setup` and `lgtmoose auth` write these; the CDK stacks only
@@ -276,12 +277,6 @@ export function providerNeedsSecret(provider: Pick<ProviderConfig, "auth">): boo
 /** Every verify environment's name starts with this. */
 export const VERIFY_SECRET_PREFIX = "lgtmoose/verify/";
 
-/**
- * How long a removed verify environment can be restored on AWS, as for provider credentials. The
- * dashboard's role may not delete one with less (NIC-1875).
- */
-export const VERIFY_RECOVERY_DAYS = 7;
-
 /** The kind tag's value on a verify environment. */
 export const VERIFY_ENVIRONMENT_KIND = "verify-environment";
 
@@ -311,12 +306,6 @@ export const VERIFY_ENVIRONMENT_TAGS = {
    */
   variable: "lgtmoose:variable",
 } as const;
-
-/**
- * The prefix of a verify environment's variables that a scenario may type into the app
- * (`fromEnv`, NIC-1874): test accounts' sign-in details.
- */
-export const VERIFY_LOGIN_PREFIX = "VERIFY_LOGIN_";
 
 function assertRepo(repo: string): string {
   if (!REPO_FULL_NAME.test(repo) || /\/\.{1,2}$/.test(repo)) {
