@@ -2708,6 +2708,7 @@ pre.body {
 .repo-facts .against {
   flex-wrap: wrap;
   gap: 0 var(--space-3);
+  white-space: normal;
 }
 
 .latest-runs {
