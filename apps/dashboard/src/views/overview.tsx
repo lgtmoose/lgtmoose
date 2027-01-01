@@ -316,8 +316,8 @@ function reviewState(run: Run): { says: string; label: string; href: string } {
   const runs = { label: "See its runs", href: routePath({ page: "runs", repo, pr: number }) };
   const github = pullRequestUrl(repo, number);
   const ask = github === undefined ? runs : { label: "Ask for a review on GitHub", href: github };
-  if (status === "queued") return { says: "a review is queued", ...runs };
-  if (status === "running") return { says: "a review is running", ...runs };
+  if (status === "queued") return { says: "a run is queued", ...runs };
+  if (status === "running") return { says: "a run is under way", ...runs };
   switch (turnedAway) {
     case "trigger":
       return { says: "its review waits until someone asks for it", ...ask };
@@ -339,7 +339,7 @@ function reviewState(run: Run): { says: string; label: string; href: string } {
         href: CONTRIBUTORS,
       };
     default:
-      return { says: "its latest review failed", ...ask };
+      return { says: "its latest run failed", ...ask };
   }
 }
 

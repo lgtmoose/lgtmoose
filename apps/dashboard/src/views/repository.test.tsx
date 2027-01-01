@@ -109,6 +109,22 @@ describe("a repository's page", () => {
     expect(pulls()).toEqual(["#4failed"]);
   });
 
+  it.each([
+    [{ status: "failed" }, "#4failed"],
+    [{ status: "turned_away", turnedAway: "trigger" }, "#4turned away: waiting for a trigger"],
+  ])("looks past a run that only answered someone, which ends superseded (%#)", (review, row) => {
+    const answer = run(4, { status: "superseded" });
+    show([], [answer, run(4, review)]);
+    expect(pulls()).toEqual([row]);
+    cleanup();
+    // And with a finding open.
+    show([finding(4)], [answer, run(4, review)]);
+    expect(pulls()).toEqual([row.replace("#4", "#4 · 1 should-fix")]);
+    cleanup();
+    show([], [answer, run(4, { decision: "approve" })]);
+    expect(pulls()).toEqual([]);
+  });
+
   it("counts what's open and what was spent, whatever the address's case", () => {
     show([finding(1, { severity: "blocking" }), finding(2)], []);
     expect(fact("Open findings")).toBe("2");
