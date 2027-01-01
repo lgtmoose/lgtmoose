@@ -31,6 +31,8 @@ The button beside the logo collapses the menu to icons, and this browser remembe
 - its number alone, which finds it in the repository you're looking at and among the latest 100 runs;
 - its GitHub link, which opens its page here, not GitHub.
 
+It doesn't check that a pull request you name exists: the page of one LGTMoose hasn't reviewed says no review has decided anything.
+
 It loads the repositories and runs the first time you open it, and keeps them until you reload the page or switch organization.
 
 Above a page's title is where it is, with links to the pages above it. A repository's summary, findings and runs are tabs of one another, and so are a pull request's findings and runs, and Learnings and Learn from history. While a page loads, its outline shows. If it can't load, it says why, and **Try again** loads it again.
