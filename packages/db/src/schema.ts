@@ -879,7 +879,10 @@ export const pullRequestDispatches = pgTable(
      * fewer commands than that on one PR.
      */
     commandDeliveries: text("command_deliveries").array(),
-    /** Set while the newest event closed the PR. */
+    /**
+     * The closing event's time, set while the newest event closed the PR. The reconciler clears it
+     * too, for a PR GitHub lists as open.
+     */
     closedAt: timestamp("closed_at", { withTimezone: true }),
     /**
      * Set while automatic reviews are paused (`@lgtmoose pause`), with who paused them. A review
