@@ -22,10 +22,14 @@ function crumbsOf(route: Route): Crumb[] {
   if (route.page === "bootstrap") {
     crumbs.push({ label: PAGE_LABELS.learnings, route: { page: "learnings", status: "pending" } });
   }
-  if ((route.page !== "findings" && route.page !== "runs") || route.repo === undefined) {
+  if (
+    (route.page !== "findings" && route.page !== "runs" && route.page !== "repos") ||
+    route.repo === undefined
+  ) {
     return [...crumbs, { label: PAGE_LABELS[route.page], route }];
   }
-  const { page, repo, pr } = route;
+  const { page, repo } = route;
+  const pr = route.page === "repos" ? undefined : route.pr;
   crumbs.push({ label: PAGE_LABELS[page], route: { page, repo: undefined } });
   crumbs.push({ label: repo, route: { page, repo } });
   if (pr !== undefined) crumbs.push({ label: `#${pr}`, route });
@@ -60,11 +64,16 @@ function tabsOf(route: Route): { label: string; tabs: Route[] } | undefined {
       tabs: [{ page: "learnings", status: "pending" }, { page: "bootstrap" }],
     };
   }
-  if ((route.page === "findings" || route.page === "runs") && route.repo !== undefined) {
-    const { repo, pr } = route;
+  if (
+    (route.page === "findings" || route.page === "runs" || route.page === "repos") &&
+    route.repo !== undefined
+  ) {
+    const { repo } = route;
+    const pr = route.page === "repos" ? undefined : route.pr;
     return {
       label: pr === undefined ? repo : `${repo}#${pr}`,
       tabs: [
+        ...(pr === undefined ? [{ page: "repos" as const, repo }] : []),
         { page: "findings", repo, pr },
         { page: "runs", repo, pr },
       ],
@@ -80,7 +89,7 @@ export function PageTabs({ route }: { route: Route }): ReactNode {
     <nav className="page-tabs" aria-label={found.label}>
       {found.tabs.map((tab) => (
         <RouteLink key={tab.page} route={tab} current={tab.page === route.page}>
-          {PAGE_LABELS[tab.page as keyof typeof PAGE_LABELS]}
+          {tab.page === "repos" ? "Summary" : PAGE_LABELS[tab.page as keyof typeof PAGE_LABELS]}
         </RouteLink>
       ))}
     </nav>

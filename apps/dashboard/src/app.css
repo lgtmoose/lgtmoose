@@ -2701,6 +2701,10 @@ pre.body {
   display: none;
 }
 
+.repo-facts {
+  margin: 0;
+}
+
 .latest-runs {
   margin: 0;
   padding: 0;

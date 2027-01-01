@@ -4,7 +4,8 @@ export type Route =
   /** The home page after sign-in (NIC-1502): a card per page, with what needs looking at. */
   | { page: "overview" }
   | { page: "welcome" }
-  | { page: "repos" }
+  /** `repo`: one repository's own page. */
+  | { page: "repos"; repo?: string | undefined }
   /** `pr` only with `repo`: one pull request's findings (NIC-1142). */
   | { page: "findings"; repo: string | undefined; pr?: number | undefined }
   /** `pr` only with `repo`: one pull request's runs (NIC-1145). */
@@ -106,7 +107,7 @@ export function parseRoute(
     case "/welcome":
       return { page: "welcome" };
     case "/repos":
-      return { page: "repos" };
+      return repo === undefined ? { page: "repos" } : { page: "repos", repo };
     case "/findings": {
       const pr = repo === undefined ? undefined : pullNumber(params.get("pr"));
       return pr === undefined ? { page: "findings", repo } : { page: "findings", repo, pr };
@@ -148,7 +149,6 @@ export function routePath(route: Route): string {
   }
   if (
     route.page === "welcome" ||
-    route.page === "repos" ||
     route.page === "usage" ||
     route.page === "acceptance" ||
     route.page === "bootstrap" ||
@@ -162,7 +162,7 @@ export function routePath(route: Route): string {
   }
   if (route.repo === undefined) return `/${route.page}`;
   const repo = `/${route.page}?repo=${encodeURIComponent(route.repo)}`;
-  return route.pr !== undefined ? `${repo}&pr=${route.pr}` : repo;
+  return route.page !== "repos" && route.pr !== undefined ? `${repo}&pr=${route.pr}` : repo;
 }
 
 const LEARNING_TITLES: Readonly<Record<LearningStatus, string>> = {
@@ -179,7 +179,7 @@ export function routeTitle(route: Route): string | undefined {
     case "welcome":
       return "Welcome to LGTMoose Cloud";
     case "repos":
-      return "Repositories";
+      return route.repo ?? "Repositories";
     case "findings":
       if (route.repo === undefined) return "Open findings";
       return route.pr === undefined

@@ -148,17 +148,17 @@ export function PullRequestStatus({
   );
 }
 
-const LATEST = 3;
-
-/** The latest few runs, and the way to all of them. */
+/** The latest few runs of a pull request, or of a repository, and the way to all of them. */
 export function LatestRuns({
   repo,
   pr,
   runs,
+  count = 3,
 }: {
   repo: string;
-  pr: number;
+  pr?: number;
   runs: PullRequestRuns;
+  count?: number;
 }): ReactNode {
   if ("failed" in runs || runs.runs.length === 0) return undefined;
   return (
@@ -167,9 +167,17 @@ export function LatestRuns({
       actions={<RouteLink route={{ page: "runs", repo, pr }}>All runs</RouteLink>}
     >
       <ul className="latest-runs">
-        {runs.runs.slice(0, LATEST).map((run) => (
+        {runs.runs.slice(0, count).map((run) => (
           <li key={run.id}>
             <span>
+              {pr === undefined ? (
+                <>
+                  <RouteLink route={{ page: "runs", repo, pr: run.number }}>
+                    {`#${run.number}`}
+                  </RouteLink>
+                  {" · "}
+                </>
+              ) : undefined}
               <code>{shortSha(run.headSha)}</code> · {run.kind} ·{" "}
               <Ago iso={run.startedAt ?? run.createdAt} />
             </span>

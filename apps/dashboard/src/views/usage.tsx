@@ -214,7 +214,7 @@ function shareOf(usd: number, cap: number): number {
 }
 
 /** An amount against its cap, with a meter; just the amount without one. */
-function Against({ usd, cap }: { usd: number; cap: number | undefined }): ReactNode {
+export function Against({ usd, cap }: { usd: number; cap: number | undefined }): ReactNode {
   if (cap === undefined) return money(usd);
   const share = shareOf(usd, cap);
   return (
