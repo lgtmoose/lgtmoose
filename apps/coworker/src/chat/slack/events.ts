@@ -41,9 +41,15 @@ const EventCallback = z.object({
   type: z.literal("event_callback"),
   team_id: z.string().min(1),
   event_id: z.string().min(1),
-  /** Whose install the event is for: the app's own bot user, marked `is_bot`. */
+  /** Whose install the event is for: the app's own bot user, marked `is_bot`, and its workspace. */
   authorizations: z
-    .array(z.object({ user_id: z.string().nullish(), is_bot: z.boolean().optional() }))
+    .array(
+      z.object({
+        team_id: z.string().nullish(),
+        user_id: z.string().nullish(),
+        is_bot: z.boolean().optional(),
+      }),
+    )
     .optional(),
   event: z.unknown(),
 });
@@ -76,7 +82,8 @@ export type SlackEventAction =
  * can't read the file, and the thread reader tells the model so (NIC-2214). A `user_change` for an
  * account Slack marks `deleted` says it was deactivated; any other account change is ignored. An
  * `app_home_opened` for the Home tab asks for the opener's App Home; one for the Messages tab is
- * ignored.
+ * ignored. The workspace is the one the app is installed in: on Enterprise Grid, `team_id` can be
+ * another one, which the person is signed in to (NIC-2695).
  */
 export function readSlackEvent(rawBody: string, receivedAt: Date): SlackEventAction {
   let json: unknown;
@@ -93,6 +100,7 @@ export function readSlackEvent(rawBody: string, receivedAt: Date): SlackEventAct
   if (body.type === "url_verification") {
     return { kind: "challenge", challenge: body.challenge };
   }
+  const workspaceId = body.authorizations?.find((one) => one.is_bot)?.team_id || body.team_id;
   const change = UserChangeEvent.safeParse(body.event);
   if (change.success) {
     const { user } = change.data;
@@ -101,7 +109,7 @@ export function readSlackEvent(rawBody: string, receivedAt: Date): SlackEventAct
   const opened = AppHomeOpenedEvent.safeParse(body.event);
   if (opened.success) {
     return opened.data.tab === "home"
-      ? { kind: "home", workspaceId: body.team_id, userId: opened.data.user }
+      ? { kind: "home", workspaceId, userId: opened.data.user }
       : { kind: "ignore" };
   }
   const message = SlackMessageEvent.safeParse(body.event);
@@ -129,7 +137,7 @@ export function readSlackEvent(rawBody: string, receivedAt: Date): SlackEventAct
       kind: "turn",
       messageId: event.ts,
       platform: "slack",
-      workspaceId: body.team_id,
+      workspaceId,
       channelId: event.channel,
       // A message that starts a thread is its own thread.
       threadId: event.thread_ts ?? event.ts,
