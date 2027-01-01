@@ -14,6 +14,9 @@ export const MAX_DUE_PER_PASS = 50;
  */
 export const RUN_BUDGET_MS = 40_000;
 
+/** The time a pass keeps to send one DM: two calls of up to 10 seconds, and the 15 a DM may wait out a rate limit. */
+export const TELL_BUDGET_MS = 35_000;
+
 /** The longest a pass waits to post a header again after Slack rate-limits it (NIC-1966). */
 export const MAX_RETRY_WAIT_MS = 5_000;
 
@@ -36,6 +39,8 @@ export interface SchedulerDeps {
   readonly channelOn: (channelId: string) => Promise<boolean>;
   /** Posts the routine's header in its channel and resolves with the message's id (`ts`). */
   readonly postHeader: (channelId: string, text: string) => Promise<string>;
+  /** Sends the routine's creator a DM. */
+  readonly tellCreator: (routine: Routine, text: string) => Promise<void>;
   /** Queues the routine's run on the turn queue (`TurnQueue.enqueue`). */
   readonly enqueue: (job: TurnJob, eventId: string) => Promise<unknown>;
   /** Wakes a worker to run what was queued. */
@@ -86,6 +91,17 @@ export function routineCappedText(routine: Routine): string {
   return `*Routine ${String(routine.id)}* has stopped for this month: it has reached its monthly spend cap. <@${routine.createdBy}>, it runs again on its schedule from the 1st (UTC), or sooner if \`coworker.routineMonthlyCapUsd\` is raised.`;
 }
 
+/** What a routine's creator is told by DM when it is paused because its channel is gone (NIC-2704). */
+export function routineStoppedText(routine: Routine): string {
+  const direct = routine.channelId.startsWith("D");
+  const where = direct ? "a DM" : `<#${routine.channelId}>`;
+  // Nobody can add an app to a DM between people, or to a group DM that exists.
+  const fix = direct
+    ? "To have it again, an admin adds it in a DM with me, or in a channel I'm in,"
+    : "To have it again, make sure I'm in that channel and may post there. Then, in that channel (for a group DM, in a new one that I'm in), an admin adds it again";
+  return `*Routine ${String(routine.id)}* in ${where} has stopped, because I can't post there, and it won't start again by itself. ${fix} with \`/coworker routine add\`, sets up its webhook again if it had one, and deletes the old one. \`/coworker routine list\` shows what it asks.`;
+}
+
 /** The routine a header names (`routineHeaderText`), or undefined for any other text (NIC-1960). */
 export function routineIdOfHeader(text: string): number | undefined {
   const match = /^\*Routine (\d{1,15})\*: /.exec(text);
@@ -120,12 +136,23 @@ export function nextRunOf(routine: Routine, now: Date): Date | undefined {
  * Any other run that fails to post or queue is logged and not retried: the routine's next run is
  * on time.
  * One whose channel Slack says the bot can never post in (`channelGone`) pauses its routine
- * instead (NIC-1962).
+ * instead (NIC-1962), and its creator is told by DM (NIC-2704), after the wake-up and only while there is time. A DM not sent is only logged.
  * Once anything is queued, it wakes a worker; a wake-up that can't be sent throws. The kill switch
  * is read before the claim, so a failed read claims nothing. The worker runs the job as a turn: admission, the
  * creator's rights, the spend cap and the audience check apply then (NIC-1959).
  */
 export async function startDueRoutines(deps: SchedulerDeps): Promise<SchedulerResult> {
+  const stopped: DueRoutine[] = [];
+  try {
+    return await startDue(deps, stopped);
+  } finally {
+    // Also when the pass failed: no later pass looks at a paused routine.
+    for (const routine of stopped) await tellStopped(deps, routine);
+  }
+}
+
+/** The pass, which adds each routine it paused to `stopped`. */
+async function startDue(deps: SchedulerDeps, stopped: DueRoutine[]): Promise<SchedulerResult> {
   const now = deps.now();
   // Read before the claim, so a failed read claims nothing and every due run waits for the next
   // pass.
@@ -175,6 +202,7 @@ export async function startDueRoutines(deps: SchedulerDeps): Promise<SchedulerRe
       started += 1;
     } catch (error) {
       if (deps.channelGone(error) && (await pauseGone(deps, routine))) {
+        stopped.push(routine);
         pausedRoutines += 1;
         continue;
       }
@@ -203,6 +231,18 @@ async function pauseGone(deps: SchedulerDeps, routine: DueRoutine): Promise<bool
     channel: routine.channelId,
   });
   return true;
+}
+
+async function tellStopped(deps: SchedulerDeps, routine: DueRoutine): Promise<void> {
+  try {
+    if (deps.timeLeft() < TELL_BUDGET_MS) throw new Error("out of time");
+    await deps.tellCreator(routine, routineStoppedText(routine));
+  } catch (error) {
+    console.warn("coworker: couldn't tell a routine's creator that it stopped", {
+      routine: routine.id,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
 }
 
 /** What the log says of a run that was skipped, by why. */

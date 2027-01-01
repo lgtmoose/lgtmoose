@@ -62,6 +62,8 @@ function deps(
     unlisted?: boolean;
     /** Header posts Slack rate-limits before one goes through. */
     rateLimited?: number;
+    /** The bot isn't in the routine's channel. */
+    gone?: boolean;
   } = {},
 ) {
   const queries: string[] = [];
@@ -150,6 +152,9 @@ function deps(
           const asked = { ts: question, user: "U1", text: "Who owns billing?" };
           return { ok: true, messages: [asked] } as T;
         }
+        if (method === "conversations.open") return { ok: true, channel: { id: "D9" } } as T;
+        if (options.gone && body.channel === "C1")
+          throw new SlackApiError(method, "not_in_channel");
         if (limited > 0) {
           limited -= 1;
           throw new SlackApiError(method, "ratelimited", 0);
@@ -172,6 +177,17 @@ function deps(
 }
 
 describe("the routine scheduler Lambda (NIC-1961)", () => {
+  it("tells a routine's creator by DM that it stopped, its channel gone (NIC-2704)", async () => {
+    const d = deps({ gone: true });
+    expect(await createRoutineHandler(d.deps)()).toMatchObject({ failed: 0, paused: 1 });
+    const [, opened, sent] = d.posts;
+    expect(opened).toMatchObject({ method: "conversations.open", body: { users: "U-admin" } });
+    expect(sent?.body).toMatchObject({
+      channel: "D9",
+      text: expect.stringContaining("has stopped"),
+    });
+  });
+
   it("offers on an unanswered question after the routines, in its thread (NIC-1982)", async () => {
     const d = deps({ due: false, followUps: true });
     await createRoutineHandler(d.deps)();

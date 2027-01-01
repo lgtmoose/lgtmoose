@@ -6,6 +6,7 @@ import { z } from "zod";
 import { createActionRuns } from "./approvals/index.js";
 import {
   createSlackCall,
+  createSlackPoster,
   createSlackUsers,
   SlackApiError,
   slackAsker,
@@ -26,6 +27,7 @@ import { readMonthSpend, readRoutineSpend } from "./model/index.js";
 import { createChannelPauses, createPauseSwitch } from "./pause/index.js";
 import { queueSender } from "./queue-sender.js";
 import { createTurnQueue } from "./queue/index.js";
+import { noticeReply } from "./reply/index.js";
 import {
   createRoutineStore,
   routineCapUsd,
@@ -139,6 +141,10 @@ export function createRoutineHandler(deps: RoutineDeps) {
           if (typeof posted.ts !== "string") throw new Error("Slack returned no ts for the header");
           return posted.ts;
         },
+        tellCreator: ({ platform, workspaceId, createdBy }, text) =>
+          createSlackPoster(slack).dm({ platform, workspaceId, userId: createdBy }, [
+            noticeReply(text),
+          ]),
         enqueue: (job, eventId) => queue.enqueue(job, eventId),
         wake: () => deps.wake(),
         now: () => deps.now(),
