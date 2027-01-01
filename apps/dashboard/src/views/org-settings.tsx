@@ -100,7 +100,11 @@ export function useOrgSettings({
   const [repoEnabled, setRepoEnabled] = useState<Record<string, boolean>>({});
   /** The ones sent by a save whose answer was lost: to send again, whatever is stored. */
   const [keptRepos, setKeptRepos] = useState<ReadonlySet<string>>(new Set());
-  const [packsDraft, setPacksDraft] = useState<ReadonlySet<string>>();
+  /** The packs picked, and the list they were picked from: another card's save can load a newer one. */
+  const [packsDraft, setPacksDraft] = useState<{
+    from: readonly string[];
+    picked: ReadonlySet<string>;
+  }>();
   /** The lists sent by saves whose answer was lost: any of them may be the stored one by now. */
   const [lostPacks, setLostPacks] = useState<readonly ReadonlySet<string>[]>([]);
   const [linearApiKey, setLinearApiKey] = useState("");
@@ -129,10 +133,9 @@ export function useOrgSettings({
   const [refused, setRefused] = useState<Partial<Record<CardId, { text: string }>>>({});
 
   if (state === undefined) return undefined;
-  const { selectedRulePacks } = state;
-  const selectedPacks = packsDraft ?? new Set(selectedRulePacks);
-  const packsEdited =
-    lostPacks.length > 0 || (packsDraft !== undefined && !sameIds(packsDraft, selectedRulePacks));
+  const loadedPacks = packsDraft?.from ?? state.selectedRulePacks;
+  const selectedPacks = packsDraft?.picked ?? new Set(loadedPacks);
+  const packsEdited = lostPacks.length > 0 || !sameIds(selectedPacks, loadedPacks);
   const changedRepos = state.repositories.flatMap(({ repo, enabled }) => {
     const wanted = repoEnabled[repo] ?? enabled;
     return wanted === enabled && !keptRepos.has(repo) ? [] : [{ repo, enabled: wanted }];
@@ -195,14 +198,14 @@ export function useOrgSettings({
     }
   }
 
-  async function saveRulePacks(was: readonly string[] = selectedRulePacks): Promise<void> {
+  async function saveRulePacks(was: readonly string[] = loadedPacks): Promise<void> {
     forget("packs");
     setBusyKey("rulepacks");
     setPackMsg("");
     /** It may have been stored all the same: what's ticked now stays to send. */
     const keep = () => {
       setLostPacks((now) => [...now, selectedPacks]);
-      setPacksDraft(selectedPacks);
+      setPacksDraft({ from: loadedPacks, picked: selectedPacks });
     };
     try {
       const res = await post("/api/org/settings/rule-packs", {
@@ -219,7 +222,7 @@ export function useOrgSettings({
         }
         // The stored list, with what was ticked or unticked here, since the page loaded or since a
         // save whose answer was lost, done to it.
-        const before = [new Set(selectedRulePacks), ...lostPacks];
+        const before = [new Set(loadedPacks), ...lostPacks];
         const changed = (id: string) =>
           before.some((list) => list.has(id) !== selectedPacks.has(id));
         const mine = new Set(
@@ -228,7 +231,7 @@ export function useOrgSettings({
           ),
         );
         setState((now) => now && { ...now, selectedRulePacks: stored });
-        setPacksDraft(mine);
+        setPacksDraft({ from: stored, picked: mine });
         setLostPacks([]);
         refuse(
           "packs",
@@ -479,7 +482,7 @@ export function useOrgSettings({
                         const next = new Set(selectedPacks);
                         if (isChecked) next.add(pack.id);
                         else next.delete(pack.id);
-                        setPacksDraft(next);
+                        setPacksDraft({ from: loadedPacks, picked: next });
                       }}
                     />
                     <span>
