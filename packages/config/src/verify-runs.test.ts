@@ -22,6 +22,7 @@ import {
   unapprovedVerifyHosts,
   verifyAppsBlockSchema,
   verifyRunSetup,
+  verifyRunsAfterReview,
   verifyRunsAllowBranch,
   verifyRunsAllowRepo,
   verifyRunsEnv,
@@ -356,6 +357,68 @@ describe("verify in lgtmoose.config.ts", () => {
       ),
     ]);
     expect(issuesOf(long, hosts, false)).toEqual([]);
+  });
+});
+
+describe("automatic verify runs (NIC-1987)", () => {
+  const verify = {
+    enabled: true,
+    repos: ["acme/web"],
+    images: [
+      { name: "node24", ref: `public.ecr.aws/docker/library/node@sha256:${"a".repeat(64)}` },
+    ],
+  };
+  const policy = (allow: object) =>
+    verifyRunsPolicy(parseDeployConfig({ ...minimal, verify: { ...verify, ...allow } }));
+
+  it("adds allowAfterReview to the policy only when it's true", () => {
+    for (const allow of [{}, { allowAfterReview: false }]) {
+      expect(policy(allow)).not.toHaveProperty("allowAfterReview");
+    }
+    expect(policy({ allowAfterReview: true })).toMatchObject({ allowAfterReview: true });
+    expect(policy({ enabled: false, allowAfterReview: true })).toBeUndefined();
+    expect(parseDeployConfig({ ...minimal, verify }).verify).not.toHaveProperty("allowAfterReview");
+  });
+
+  it("reads it back for the conversation Lambda only as true", () => {
+    for (const value of [undefined, "", "false", "1", "after_review"]) {
+      expect(readVerifyRunsEnv("acme/web;", "node24", value)).not.toHaveProperty(
+        "allowAfterReview",
+      );
+    }
+    expect(readVerifyRunsEnv("acme/web;", "node24", "true")).toMatchObject({
+      allowAfterReview: true,
+    });
+    // Never on by itself.
+    expect(readVerifyRunsEnv("", "node24", "true")).toBeUndefined();
+  });
+
+  const single =
+    "verify:\n  image: node24\n  start: [a]\n  ready: { port: 1 }\n  environment: qa\n  branches: [main]\n";
+  const apps =
+    "verify:\n  image: node24\n  branches: [main]\n  apps:\n    - { name: web, paths: [web/**], start: [a], ready: { port: 1 }, environment: qa }\n";
+
+  it.each([single, apps])("reads verify.trigger from a block's top level: %j", (text) => {
+    const plain = parseVerifyRunsBlock(text)!;
+    // As it parsed before the key existed, so the config's hash stays the same.
+    expect(plain).not.toHaveProperty("trigger");
+    expect(verifyRunsAfterReview(plain)).toBe(false);
+    const commanded = parseVerifyRunsBlock(`${text}  trigger: command\n`)!;
+    expect(verifyRunsAfterReview(commanded)).toBe(false);
+    const automatic = parseVerifyRunsBlock(`${text}  trigger: after_review\n`)!;
+    expect(verifyRunsAfterReview(automatic)).toBe(true);
+    // It's about when runs start, so it's no part of what a run is given.
+    expect(verifyApps(automatic)).toEqual(verifyApps(plain));
+    expect(blockIssues(`${text}  trigger: always\n`)).toEqual([
+      expect.objectContaining({ path: "verify.trigger" }),
+    ]);
+  });
+
+  it("refuses a trigger on an app", () => {
+    const text = apps.replace("name: web,", "name: web, trigger: after_review,");
+    expect(blockIssues(text)).toEqual([
+      expect.objectContaining({ path: "verify.apps[0].trigger" }),
+    ]);
   });
 });
 
@@ -837,7 +900,7 @@ describe("verify.apps in .lgtmoose.yaml (NIC-1873)", () => {
     expect(blockIssues(appsBlock(app("web"), top))).toEqual(
       ["start", "ready", "environment", "hosts"].map((key) => ({
         path: `verify.${key}`,
-        message: `with verify.apps, ${key} goes on each app, not the top level: the top level takes only apps, branches, image, setup, timeout_minutes and blocking`,
+        message: `with verify.apps, ${key} goes on each app, not the top level: the top level takes only apps, branches, trigger, image, setup, timeout_minutes and blocking`,
       })),
     );
     // Any other unknown key is still just unknown, at the top level or on an app.

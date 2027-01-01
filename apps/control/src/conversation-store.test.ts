@@ -878,4 +878,74 @@ describe("drizzleConversationStore", () => {
     const rows = await db.select().from(verifyRuns).where(eq(verifyRuns.prNumber, 8));
     expect(rows.map((row) => row.app).sort()).toEqual(["", "api", "web"]);
   });
+
+  it("gives the apps with a run at a head, a blocked one left out (NIC-1987)", async () => {
+    const head = "a".repeat(40);
+    const run = {
+      repo: "acme/verified",
+      prNumber: 9,
+      headSha: head,
+      baseRef: "main",
+      configSha: "b".repeat(40),
+      requestedBy: "maint",
+      requestKey: "902",
+      environment: "staging",
+      app: "web",
+      setup: {
+        image: "node24",
+        start: { commands: ["pnpm dev"] },
+        ready: { port: 3000 },
+        readyTimeoutMinutes: 10,
+        environment: "staging",
+        hosts: [],
+      },
+      blocking: false,
+      status: "queued" as const,
+    };
+    const ran = async (sha = head, key = `auto-${sha}`) =>
+      [...((await store.verifiedApps?.("Acme/Verified", 9, sha, key)) ?? [])].sort();
+    expect(await ran()).toEqual([]);
+    await store.recordVerifyRun?.(run);
+    await store.recordVerifyRun?.({ ...run, app: "api", status: "blocked", reason: "no runner" });
+    await store.recordVerifyRun?.({ ...run, app: "docs", requestKey: `auto-${head}` });
+    await store.recordVerifyRun?.({ ...run, app: "old", headSha: "f".repeat(40) });
+    await store.recordVerifyRun?.({ ...run, app: "other", prNumber: 10 });
+    // The same request's own rows aren't counted: handled again, it finds and starts them.
+    expect(await ran()).toEqual(["web"]);
+    expect(await ran(head, "another")).toEqual(["docs", "web"]);
+    expect(await ran("f".repeat(40))).toEqual(["old"]);
+  });
+
+  it("reads what a review run ended as, and nothing for an unknown one (NIC-1987)", async () => {
+    const pullRequestId = await pull(1987);
+    const [row] = await db
+      .insert(reviewRuns)
+      .values({
+        pullRequestId,
+        baseSha: "b",
+        headSha: "a".repeat(40),
+        kind: "first",
+        status: "succeeded",
+        reviewsCode: true,
+        complete: true,
+        decision: "comment",
+        decisionBlocking: 0,
+        decisionHolds: ["human_approval_required"],
+      })
+      .returning({ id: reviewRuns.id });
+    if (row === undefined) throw new Error("no review run");
+    expect(await store.reviewOutcome?.(row.id)).toMatchObject({
+      repo: expect.stringMatching(/^acme\/shop$/i),
+      prNumber: 1987,
+      installationId: 1,
+      headSha: "a".repeat(40),
+      status: "succeeded",
+      reviewsCode: true,
+      complete: true,
+      decision: "comment",
+      blocking: 0,
+      holds: ["human_approval_required"],
+    });
+    expect(await store.reviewOutcome?.("00000000-0000-4000-8000-000000000000")).toBeUndefined();
+  });
 });

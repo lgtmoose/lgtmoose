@@ -10,9 +10,12 @@ export interface SettingDescription {
 
 /**
  * Settings whose description stays out of prompts (NIC-2610): a prompt changes only with an eval
- * run, and this one is about when a review runs, not about the code.
+ * run, and these are about when a review or a verify run (NIC-1987) starts, not about the code.
  */
-const NOT_IN_PROMPTS: ReadonlySet<string> = new Set(["review.full_before_approval"]);
+const NOT_IN_PROMPTS: ReadonlySet<string> = new Set([
+  "review.full_before_approval",
+  "verify.trigger",
+]);
 
 /** The reference's descriptions by key, in its order. A key that takes several forms has several. */
 let described: Map<string, string[]> | undefined;

@@ -1678,7 +1678,9 @@ describe("reconcile: full reviews the approval gate waits for", () => {
     const { deps, sent } = held(new Map([[7, HEAD]]));
     await reconcile(deps);
     const job = parseQueuedJob(JSON.stringify(sent[0]?.job));
-    if (!("prNumber" in job)) throw new Error("not a review job");
+    if (!("prNumber" in job) || job.kind === "verify_after_review") {
+      throw new Error("not a review job");
+    }
     expect(job).toMatchObject({ fullForApproval: true, kind: "pr_updated" });
     // A spend cap stays, even with an admin's name on it.
     expect(

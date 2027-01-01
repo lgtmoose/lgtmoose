@@ -7,7 +7,9 @@ import {
   FURTHER_PERSON_ACCOUNTS,
   personChainCooldownKey,
   statusLabels,
+  verifyRunsAfterReview,
 } from "@lgtmoose/config";
+import type { ReviewedClean } from "./verify-after-review-job.js";
 import {
   isMoneyOrSecurity,
   plainLine,
@@ -448,6 +450,11 @@ export interface PostOutput {
    * run's review covers the head.
    */
   reviewed: boolean;
+  /**
+   * Set when a verify run may follow (NIC-1987): this run reviewed code, completely, left nothing
+   * blocking, posted live, and the base branch's `verify.trigger` is `after_review`.
+   */
+  verifyAfter?: ReviewedClean;
 }
 
 /** The check run's title, before the open findings' counts or the reason (`checkTitle`). */
@@ -4572,5 +4579,22 @@ async function postRun(
     complete: report.complete,
     findings: fresh,
     reviewed: !quiet,
+    ...(reviewedCode &&
+    manifest.reviewedBefore === undefined &&
+    manifest.verifySettled !== true &&
+    progress.coveredBy === undefined &&
+    deps.shadow !== true &&
+    report.complete &&
+    event !== "REQUEST_CHANGES" &&
+    prepared.config.verify !== undefined &&
+    verifyRunsAfterReview(prepared.config.verify)
+      ? {
+          verifyAfter: {
+            installationId: manifest.installationId,
+            repo: `${target.owner}/${target.repo}`,
+            prNumber: target.number,
+          },
+        }
+      : {}),
   };
 }

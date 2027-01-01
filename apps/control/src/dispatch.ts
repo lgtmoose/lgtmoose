@@ -32,6 +32,7 @@ import {
 import { logTenantGateDrop } from "./log.js";
 import { emitOnboardingFunnelEvent } from "./onboarding-telemetry.js";
 import type { ChecksWaitStore } from "./ports.js";
+import { verifyAfterReviewSchema, type VerifyAfterReviewJob } from "./verify-after-review-job.js";
 import type {
   PriorityQueueAdmissionResult,
   PriorityQueuePort,
@@ -133,6 +134,10 @@ export const reviewJobSchema = workflowJobSchema.extend({
 
 /** A queued job, as the dispatcher accepts it: with the event time it orders jobs by. */
 export type DispatchJob = ReviewJob & { eventAt: string };
+
+/** Any job on the queue: a webhook's, or the one a clean review leaves (NIC-1987). */
+export type AnyJob =
+  DispatchJob | CommitStatusJob | CheckRerunJob | InstallationLifecycleJob | VerifyAfterReviewJob;
 
 const COMMIT_SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 
@@ -446,7 +451,7 @@ export interface DispatchDeps {
    * The conversation queue, for comment jobs and checks to run again. Unset, they're
    * acknowledged and dropped, as before commands.
    */
-  conversation?: { send(job: DispatchJob | CheckRerunJob): Promise<void> };
+  conversation?: { send(job: DispatchJob | CheckRerunJob | VerifyAfterReviewJob): Promise<void> };
   /** How long a push's review waits (`reviewDebounceSeconds`). Left out: `PUSH_DEBOUNCE_SECONDS`. */
   pushDebounceSeconds?: number;
   /**
@@ -1682,12 +1687,17 @@ async function statusJob(deps: DispatchDeps, job: CommitStatusJob): Promise<Disp
  */
 async function conversation(
   deps: DispatchDeps,
-  job: DispatchJob | CheckRerunJob,
+  job: DispatchJob | CheckRerunJob | VerifyAfterReviewJob,
 ): Promise<DispatchResult> {
   if (deps.conversation === undefined) {
     return { action: "deferred", reason: `${job.kind} jobs arrive with M5` };
   }
-  if (job.kind === "comment" || job.kind === "review_comment" || job.kind === "check_rerun") {
+  if (
+    job.kind === "comment" ||
+    job.kind === "review_comment" ||
+    job.kind === "check_rerun" ||
+    job.kind === "verify_after_review"
+  ) {
     await deps.conversation.send(job);
     return { action: "forwarded" };
   }
@@ -1801,7 +1811,7 @@ export type ResolveTenant = (
 
 /** What the gate follows a renamed repository by. A status or a re-run has no time of its own. */
 export function renameFacts(
-  job: DispatchJob | CommitStatusJob | CheckRerunJob,
+  job: Exclude<AnyJob, InstallationLifecycleJob>,
 ): Omit<GatedRepository, "repo"> {
   return {
     ...(job.githubRepoId === undefined ? {} : { githubRepoId: job.githubRepoId }),
@@ -1813,7 +1823,7 @@ export function renameFacts(
  * A job the gate let through: its tenant's, under the name its repository is stored by, with the
  * ID the prepare step finds a later name by.
  */
-export function asGated<T extends DispatchJob | CommitStatusJob | CheckRerunJob>(
+export function asGated<T extends Exclude<AnyJob, InstallationLifecycleJob>>(
   job: T,
   { tenantId, repo, githubRepoId }: Extract<TenantGateDecision, { allowed: true }>,
 ): T {
@@ -1826,10 +1836,7 @@ export function asGated<T extends DispatchJob | CommitStatusJob | CheckRerunJob>
 }
 
 /** Handles one job. Throws when it should be retried (and, in the end, dead-lettered). */
-export async function dispatch(
-  deps: DispatchDeps,
-  job: DispatchJob | CommitStatusJob | CheckRerunJob | InstallationLifecycleJob,
-): Promise<DispatchResult> {
+export async function dispatch(deps: DispatchDeps, job: AnyJob): Promise<DispatchResult> {
   if (isInstallationLifecycleJob(job)) return installationJob(deps, job);
   if (deps.multiTenant === true) {
     if (deps.resolveTenant === undefined) {
@@ -1860,7 +1867,9 @@ export async function dispatch(
     job = asGated(job, decision);
   }
   if (job.kind === "commit_status") return statusJob(deps, job);
-  if (job.kind === "check_rerun") return conversation(deps, job);
+  if (job.kind === "check_rerun" || job.kind === "verify_after_review") {
+    return conversation(deps, job);
+  }
   switch (job.kind) {
     case "comment":
     case "review":
@@ -1977,9 +1986,7 @@ async function settled(
 }
 
 /** A queue message's job. Errors name the bad fields, never their values. */
-export function parseQueuedJob(
-  body: string,
-): DispatchJob | CommitStatusJob | CheckRerunJob | InstallationLifecycleJob {
+export function parseQueuedJob(body: string): AnyJob {
   let value: unknown;
   try {
     value = JSON.parse(body);
@@ -1993,6 +2000,8 @@ export function parseQueuedJob(
     parsed = commitStatusSchema.safeParse(value);
   } else if (kind === "check_rerun") {
     parsed = checkRerunSchema.safeParse(value);
+  } else if (kind === "verify_after_review") {
+    parsed = verifyAfterReviewSchema.safeParse(value);
   } else if (kind === "installation" || kind === "installation_repositories") {
     parsed = installationJobSchema.safeParse(value);
   } else {
@@ -2004,7 +2013,7 @@ export function parseQueuedJob(
   }
   // JSON has no undefined, so an optional field is absent rather than set to undefined, as
   // ReviewJob's exact optional properties want.
-  return parsed.data as DispatchJob | CommitStatusJob | CheckRerunJob | InstallationLifecycleJob;
+  return parsed.data as AnyJob;
 }
 
 /** One SQS record, as Lambda delivers it. */
@@ -2014,9 +2023,7 @@ export interface QueueRecord {
   attributes?: { MessageGroupId?: string };
 }
 
-function dispatchedLogFields(
-  job: DispatchJob | CommitStatusJob | CheckRerunJob | InstallationLifecycleJob,
-): Record<string, unknown> {
+function dispatchedLogFields(job: AnyJob): Record<string, unknown> {
   if (isInstallationLifecycleJob(job)) {
     return {
       installationId: job.installationId,
@@ -2054,7 +2061,7 @@ export async function dispatchBatch(
       failures.push({ itemIdentifier: record.messageId });
       continue;
     }
-    let job: DispatchJob | CommitStatusJob | CheckRerunJob | InstallationLifecycleJob | undefined;
+    let job: AnyJob | undefined;
     try {
       try {
         job = parseQueuedJob(record.body);

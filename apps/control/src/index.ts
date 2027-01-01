@@ -94,8 +94,10 @@ async function main(): Promise<void> {
     requestHandler: { connectionTimeout: 5_000, requestTimeout: 10_000 },
   });
   const region = process.env.AWS_REGION?.trim() || process.env.AWS_DEFAULT_REGION?.trim();
-  // Set only where verify runs are on: a verify run asks for the PR's decision again (NIC-1396).
+  // Set only for a verify run's finish steps, which ask for the PR's decision again (NIC-1396), and
+  // for the post step with `verify.allowAfterReview` (NIC-1987), which asks for a verify run.
   const jobQueueUrl = process.env.JOB_QUEUE_URL?.trim();
+  const jobQueue = jobQueueUrl ? sqsJobQueue(new SQSClient({}), jobQueueUrl) : undefined;
   try {
     await runCommand(
       {
@@ -104,7 +106,9 @@ async function main(): Promise<void> {
         heartbeat: (token) => sendHeartbeat(sfn, token),
         taskArn: () => currentTaskArn(process.env),
         taskStatus: (arn) => taskStatus(ecs, arn),
-        ...(jobQueueUrl ? { reviewQueue: sqsJobQueue(new SQSClient({}), jobQueueUrl) } : {}),
+        ...(jobQueue === undefined
+          ? {}
+          : { reviewQueue: jobQueue, verifyAfterReviewQueue: jobQueue }),
         verifyCompute: {
           hourlyUsd: cachedHourlyUsd(
             async () => {

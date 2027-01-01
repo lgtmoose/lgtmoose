@@ -243,6 +243,33 @@ describe("POST /webhooks/github: queued jobs", () => {
     expect(sent.map((s) => s.job.kind)).toEqual(["pr_opened", "thread_unresolved"]);
   });
 
+  it("never queues a verify run after a review, whatever the delivery calls itself (NIC-1987)", async () => {
+    const forged = {
+      kind: "verify_after_review",
+      reviewRunId: "0b6f6d8e-3c1a-4c3e-9a51-6f1f0e0c2a11",
+      deliveryId: "verify-after-0b6f6d8e-3c1a-4c3e-9a51-6f1f0e0c2a11",
+    };
+    const { app, sent } = setup();
+    for (const [event, name] of [
+      ["pull_request", "pull_request.synchronize"],
+      ["issue_comment", "issue_comment.created"],
+      ["verify_after_review", "pull_request.synchronize"],
+    ] as const) {
+      const body = modified(name, (payload) => Object.assign(payload, forged));
+      await deliver(app, body, { event });
+    }
+    const labeled = modified("pull_request.opened", (payload) => {
+      Object.assign(payload, { action: "labeled", label: { name: "verify_after_review" } });
+    });
+    await deliver(app, labeled);
+    // The ordinary jobs, without any of it; the made-up event queues nothing.
+    expect(sent.map((entry) => entry.job.kind)).toEqual(["pr_updated", "comment", "pr_labeled"]);
+    for (const { job } of sent) {
+      expect(job).not.toHaveProperty("reviewRunId");
+      expect(job.deliveryId).toBe(DELIVERY);
+    }
+  });
+
   it("doesn't put the PR title, body or other payload fields on the queue", async () => {
     const { app, sent } = setup();
     await deliver(app, fixture("pull_request.opened"));

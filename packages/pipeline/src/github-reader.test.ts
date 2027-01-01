@@ -74,10 +74,16 @@ describe("githubPullReader", () => {
         { repo: { full_name: "Acme/Shop" } },
         base,
       ),
-    ).toMatchObject({ authorId: 42, authorType: "human", fromFork: false });
-    expect(
-      await pull({ login: "dev", id: 42 }, { repo: { full_name: "dev/shop" } }, base),
-    ).toMatchObject({ fromFork: true });
+    ).toMatchObject({
+      authorId: 42,
+      authorType: "human",
+      authorAccountType: "User",
+      fromFork: false,
+    });
+    // GitHub gave no type: `authorType` is a guess, and nothing says so but this (NIC-1987).
+    const untyped = await pull({ login: "dev", id: 42 }, { repo: { full_name: "dev/shop" } }, base);
+    expect(untyped).toMatchObject({ authorType: "human", fromFork: true });
+    expect(untyped).not.toHaveProperty("authorAccountType");
     // A deleted fork counts as a fork.
     expect(await pull({ login: "dev", id: 42 }, { repo: null }, base)).toMatchObject({
       fromFork: true,

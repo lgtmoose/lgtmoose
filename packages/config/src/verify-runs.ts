@@ -201,6 +201,13 @@ export const verifyRunsDeploySchema = z
       .describe(
         "Hosts the verify setup task may reach besides the built-in package registries (npm, PyPI, crates.io, the Go module proxy, Maven Central, RubyGems, Packagist and NuGet), such as a private registry: at most 20. Exact hostnames; GitHub's are refused. Only the setup proxy allows them, never the run.",
       ),
+    // Optional, not a default, so a config without it is what it was before the key existed.
+    allowAfterReview: z
+      .boolean()
+      .optional()
+      .describe(
+        "true: a repository's verify.trigger: after_review counts, so a clean review starts a verify run that nobody asked for. It runs code that perhaps no person has read, with the environment's credentials: use throwaway test accounts and a short hosts list. Left out or false: only @lgtmoose verify starts a run.",
+      ),
   })
   .strict()
   .superRefine((verify, ctx) => {
@@ -251,6 +258,8 @@ export interface VerifyRunsPolicy {
   repos: readonly string[];
   hosts: readonly string[];
   images: readonly string[];
+  /** `verify.allowAfterReview` (NIC-1987), only when it's true. */
+  allowAfterReview?: true;
 }
 
 /** The deployment's verify-run policy, or undefined when verify runs are off (the default). */
@@ -263,6 +272,7 @@ export function verifyRunsPolicy(config: {
     repos: [...new Set(verify.repos.map((repo) => repo.toLowerCase()))],
     hosts: [...new Set(verify.hosts)],
     images: [...new Set(verify.images.map((image) => image.name))],
+    ...(verify.allowAfterReview === true ? { allowAfterReview: true as const } : {}),
   };
 }
 
@@ -312,13 +322,21 @@ export function verifyRunsEnv(policy: Pick<VerifyRunsPolicy, "repos" | "hosts">)
 export const VERIFY_IMAGES_ENV = "LGTMOOSE_VERIFY_IMAGES";
 
 /**
+ * Set to `true` for the conversation Lambda only with `verify.allowAfterReview` (NIC-1987), so a
+ * deployment without it has the same environment as before.
+ */
+export const VERIFY_AFTER_REVIEW_ENV = "LGTMOOSE_VERIFY_AFTER_REVIEW";
+
+/**
  * `VERIFY_RUNS_ENV` read back: undefined when unset or empty (verify runs off). A value that
  * isn't a policy throws, so a broken deploy fails at start rather than being read as on or off.
  * `images` is `VERIFY_IMAGES_ENV`'s value: left out (the control task), the policy names none.
+ * `afterReview` is `VERIFY_AFTER_REVIEW_ENV`'s: anything but `true` allows no automatic run.
  */
 export function readVerifyRunsEnv(
   value: string | undefined,
   images?: string,
+  afterReview?: string,
 ): VerifyRunsPolicy | undefined {
   const text = value?.trim() ?? "";
   if (text === "") return undefined;
@@ -340,6 +358,7 @@ export function readVerifyRunsEnv(
       verify: { enabled: true, ...result.data, images: [], setupHosts: [] },
     })!,
     images: [...new Set(names.data)],
+    ...(afterReview?.trim() === "true" ? { allowAfterReview: true as const } : {}),
   };
 }
 
@@ -453,6 +472,26 @@ const branchesField = z
   .max(20)
   .describe("Base branches whose pull requests may start a verify run, such as [main].");
 
+/** What starts a repository's verify runs (`verify.trigger`, NIC-1987). */
+export const VERIFY_TRIGGERS = ["command", "after_review"] as const;
+export type VerifyTrigger = (typeof VERIFY_TRIGGERS)[number];
+
+/**
+ * Optional, not a default: a block without it parses as it did before the key existed, so the
+ * config's hash, which says whether a full review still counts, stays the same.
+ */
+const triggerField = z
+  .enum(VERIFY_TRIGGERS)
+  .optional()
+  .describe(
+    "What starts a verify run. command (the default): only @lgtmoose verify. after_review: also a clean review, once for each head and app, when the deployment sets verify.allowAfterReview. Code that perhaps no person has read then runs with the environment's credentials. Read from the tip of the base branch, and the default branch must say after_review too. The pull request's author and whoever pushed its head must be people with write access. Only the latest push is checked, so commits a bot pushed before it run too.",
+  );
+
+/** Whether a block asks for a run after a clean review (NIC-1987). */
+export function verifyRunsAfterReview(block: Pick<VerifyRunsBlock, "trigger">): boolean {
+  return block.trigger === "after_review";
+}
+
 const BLOCKING_DESCRIPTION =
   "true: a failed verify run blocks the merge. Off by default: results are advice.";
 
@@ -491,6 +530,7 @@ export const verifySingleAppSchema = z
     environment: environmentField,
     hosts: hostsField,
     branches: branchesField,
+    trigger: triggerField,
     blocking: z.boolean().default(false).describe(BLOCKING_DESCRIPTION),
   })
   .strict()
@@ -518,7 +558,7 @@ export const VERIFY_APPS_PER_APP_KEYS: readonly string[] = [
 
 /** What a refused top-level key of an apps block reads as. */
 export function verifyAppsTopLevelIssue(key: string): string {
-  return `with verify.apps, ${key} goes on each app, not the top level: the top level takes only apps, branches, image, setup, timeout_minutes and blocking`;
+  return `with verify.apps, ${key} goes on each app, not the top level: the top level takes only apps, branches, trigger, image, setup, timeout_minutes and blocking`;
 }
 
 const verifyAppSchema = z
@@ -560,7 +600,7 @@ const verifyAppSchema = z
 /**
  * The `verify:` block with `verify.apps` (NIC-1873): several apps in one repository, each with
  * its own paths, start commands, ready check, environment and hosts. The top level keeps
- * `branches`, the gate for every app, and may set `image`, `setup`, `timeout_minutes` and
+ * `branches` and `trigger`, for every app, and may set `image`, `setup`, `timeout_minutes` and
  * `blocking` as each app's defaults. `verifyApps` resolves them.
  */
 export const verifyAppsBlockSchema = z
@@ -576,6 +616,7 @@ export const verifyAppsBlockSchema = z
     setup: setupField,
     timeout_minutes: timeoutMinutes.default(10).describe(TIMEOUT_DESCRIPTION),
     branches: branchesField,
+    trigger: triggerField,
     blocking: z.boolean().default(false).describe(BLOCKING_DESCRIPTION),
   })
   .strict()
@@ -650,8 +691,8 @@ export interface VerifyRunSetup {
   hosts: string[];
 }
 
-/** One app as a run would be set up for it: a single-app block's keys, without `branches`. */
-export type VerifyAppConfig = Omit<VerifySingleAppBlock, "branches">;
+/** One app as a run would be set up for it: a single-app block's keys, without `branches` and `trigger`. */
+export type VerifyAppConfig = Omit<VerifySingleAppBlock, "branches" | "trigger">;
 
 /**
  * An app from `verifyApps`, with the top level's defaults applied: its name and paths, and what
