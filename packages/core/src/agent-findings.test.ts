@@ -371,7 +371,7 @@ describe("a PR's decision (NIC-1145)", () => {
     expect(requested.split("\n").slice(2, 5)).toEqual([
       "Latest decision: Changes requested (shadow) at abc1234 · 1 blocking · 2 should-fix · 0 nits · run 5eba8380",
       "",
-      "It requests changes: every blocking finding must be fixed, or declined, before it can approve.",
+      "It requests changes: every blocking and should-fix finding must be fixed, or declined, before it can approve.",
     ]);
     // No blocking finding counted: `gate.fail_on: should_fix` made it request changes (NIC-2364).
     const shouldFix = agentFindingsMarkdown({
@@ -433,8 +433,13 @@ describe("why a decision held (NIC-1145)", () => {
     nits: 0,
     shadow: false,
   };
-  const markdown = (decision: RunDecision) =>
-    agentFindingsMarkdown({ repo: "acme/app", number: 7, findings: [], decision });
+  /** With the findings it counted still open, unless given others. */
+  const markdown = (decision: RunDecision, findings = stillOpen(decision)) =>
+    agentFindingsMarkdown({ repo: "acme/app", number: 7, findings, decision });
+  const stillOpen = ({ blocking = 0, shouldFix = 0 }: RunDecision): AgentFinding[] => [
+    ...Array.from({ length: blocking }, () => finding({ severity: "blocking" })),
+    ...Array.from({ length: shouldFix }, () => finding()),
+  ];
 
   // From what `decide` really returns, as post records it, so the wording can't drift from it.
   const fromDecide = (
@@ -550,7 +555,9 @@ describe("why a decision held (NIC-1145)", () => {
     const oldApprove = markdown({ ...base, decision: "approve", holds: undefined });
     expect(oldApprove).toContain("LGTMoose has nothing left to ask for at that commit.");
     expect(oldApprove).not.toContain("approving");
-    const oldRequest = markdown({ ...base, decision: "request_changes", holds: undefined });
+    const oldRequest = markdown({ ...base, decision: "request_changes", holds: undefined }, [
+      finding({ severity: "blocking" }),
+    ]);
     expect(oldRequest).toContain("every blocking finding must be fixed");
     expect(oldRequest).toContain("Whether anything else holds approval isn't known here");
   });
@@ -567,19 +574,145 @@ describe("why a decision held (NIC-1145)", () => {
     expect(decisionMeaning({ ...base, holds: [] }, []).join()).toContain(other);
   });
 
-  it("doesn't say there's nothing left once a blocking finding was raised after an approval", () => {
+  it("says what was raised or reopened after an approval, and that it takes a new review", () => {
     const approved: RunDecision = { ...base, decision: "approve", holds: [] };
     const raised = { severity: "blocking", source: "verify", status: "open" } as const;
+    const reopened = { severity: "should_fix", source: "self", status: "open" } as const;
+    const then =
+      "must be fixed, or declined. Then it takes a new review to decide again: comment `review`.";
     expect(decisionMeaning(approved, [raised])).toEqual([
-      "It had nothing to ask for at that commit, but a blocking finding has been raised since: it must be fixed, or declined.",
+      `A blocking finding has been raised or reopened since: it ${then}`,
+    ]);
+    expect(decisionMeaning(approved, [reopened])).toEqual([
+      `A should-fix finding has been raised or reopened since: it ${then}`,
+    ]);
+    expect(decisionMeaning(approved, [raised, reopened])).toEqual([
+      `Blocking and should-fix findings have been raised or reopened since: they ${then}`,
     ]);
     for (const listed of [
       { ...raised, status: "outdated" },
       { ...raised, source: "human" },
       { ...raised, severity: "nit" },
+      { ...raised, severity: "should_fix" },
     ] as const) {
       expect(decisionMeaning(approved, [listed]).join()).toContain("nothing left to ask for");
     }
+  });
+
+  it("names the should-fix findings with the blocking ones", () => {
+    expect(markdown(fromDecide(["blocking", "should_fix"]))).toContain(
+      "every blocking and should-fix finding must be fixed, or declined",
+    );
+    expect(markdown(fromDecide(["blocking"]))).toContain("every blocking finding must be fixed");
+  });
+
+  it("asks for a new review once every finding it counted is answered", () => {
+    for (const severity of ["blocking", "should_fix"] as const) {
+      const text = markdown(fromDecide([severity]), []);
+      expect(text).toContain("so a new review is needed: comment `review`.");
+      // What the list can't show may still hold it, so it doesn't promise an approval.
+      expect(text).toContain("can still hold approval");
+      expect(text).not.toContain("must be fixed");
+    }
+  });
+
+  // Every decision the gate can make, with its findings as they were, answered, or with more
+  // raised or reopened since. Each rule compares the words with what the gate would count now.
+  it("agrees with the gate, whatever it decided and whatever changed since", () => {
+    const own = { source: "self", status: "open" } as const;
+    const ignored = [
+      { severity: "should_fix", source: "verify", status: "open" },
+      { severity: "blocking", source: "self", status: "outdated" },
+      { severity: "blocking", source: "human", status: "open" },
+      { severity: "nit", ...own },
+    ] as const;
+    const sets = [[], ["blocking"], ["should_fix"], ["blocking", "should_fix"]] as const;
+    const wrong = new Set<string>();
+    let cases = 0;
+    for (const failOn of ["blocking", "should_fix"])
+      for (const approve of [true, false])
+        for (const bits of Array.from({ length: 32 }, (_, index) => index))
+          for (const ours of sets)
+            for (const unlisted of sets)
+              for (const now of sets)
+                for (const recorded of [true, false]) {
+                  const { gate, labels } = parseRepoConfig({ gate: { fail_on: failOn, approve } });
+                  const on = (bit: number) => (bits & (1 << bit)) !== 0;
+                  const context = {
+                    complete: !on(0),
+                    injectionFlagged: on(1),
+                    draft: on(2),
+                    fullReviewRequired: on(3),
+                    humanApprovalRequired: on(4),
+                    headMoved: false,
+                  };
+                  const gated = (...severities: ("blocking" | "should_fix")[]) =>
+                    decide(
+                      severities.map((severity) => ({ severity })),
+                      context,
+                      { gate, labels },
+                    );
+                  const { outcome, counts, holds } = gated(...ours, ...unlisted);
+                  if (outcome === "skipped") throw new Error("not a recorded decision");
+                  const kept = {
+                    blocking: counts.blocking,
+                    shouldFix: counts.should_fix,
+                    nits: counts.nit,
+                    holds,
+                  };
+                  const lines = decisionMeaning(
+                    {
+                      ...base,
+                      blocking: undefined,
+                      shouldFix: undefined,
+                      decision: outcome,
+                      ...(recorded ? kept : {}),
+                    },
+                    [...ignored, ...now.map((severity) => ({ severity, ...own }))],
+                  );
+                  const text = lines.join("\n");
+                  const toFix = lines
+                    .filter((line) => line.includes("must be fixed"))
+                    .join()
+                    .toLowerCase();
+                  const counted = counts.blocking + counts.should_fix > 0;
+                  const nothingLeft = /nothing left|Nothing needs fixing/.test(text);
+                  const rules = {
+                    "says something, once":
+                      lines.length > 0 && new Set(lines).size === lines.length,
+                    "names each open severity": now.every((severity) =>
+                      toFix.includes(severity === "blocking" ? "blocking" : "should-fix"),
+                    ),
+                    "names each counted severity while one is open":
+                      !recorded ||
+                      now.length === 0 ||
+                      ((counts.blocking === 0 || toFix.includes("blocking")) &&
+                        (counts.should_fix === 0 || toFix.includes("should-fix"))),
+                    "asks to fix nothing that isn't open": now.length > 0 || toFix === "",
+                    "never says nothing is left with a finding open":
+                      now.length === 0 || !nothingLeft,
+                    "says nothing is left where the gate approved and would still":
+                      outcome !== "approve" || now.length > 0 || text.includes("nothing left"),
+                    "never says nothing is left where it didn't approve":
+                      outcome === "approve" || !text.includes("nothing left"),
+                    "asks for a new review once all it counted are answered":
+                      !recorded ||
+                      !counted ||
+                      now.length > 0 ||
+                      text.includes("a new review is needed"),
+                    "says each hold, unless it's only approving off":
+                      !recorded ||
+                      lines.length >=
+                        holds.filter((hold) => hold !== "approve_disabled").length +
+                          (counted || now.length > 0 ? 1 : 0),
+                  };
+                  cases += 1;
+                  for (const [rule, kept] of Object.entries(rules)) {
+                    if (!kept) wrong.add(`${rule}: ${outcome}, open now: ${now.join()}: ${text}`);
+                  }
+                }
+    expect([...wrong]).toEqual([]);
+    expect(cases).toBe(2 * 2 * 32 * 4 * 4 * 4 * 2);
   });
 
   it("notes counts beyond the open findings listed, and only then", () => {
