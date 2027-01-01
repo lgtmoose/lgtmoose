@@ -141,6 +141,9 @@ describe("the approval card (NIC-1891)", () => {
     );
     expect(last(failed)).toContain("The source answered with an error, or didn't answer in time.");
     expect(last(decidedCard(action, "failed", "interrupted"))).toContain("It won't run again");
+    // A newer version's code, read during a deploy or after going back (NIC-2712).
+    const unknown = last(decidedCard(action, "failed", "new-reason" as never));
+    expect(unknown).toContain("it failed when it ran. I can't tell why");
     // A failure code only shows on a failed card.
     expect(last(decidedCard(action, "done", "paused"))).not.toContain("paused");
   });
