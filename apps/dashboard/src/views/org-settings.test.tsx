@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { openMenu, renderSettings, stubApi, stubRadixDom } from "../testing.js";
 import type { OrgSettingsState, Setting } from "../types.js";
 import { SettingsPage } from "./settings.js";
@@ -218,7 +218,11 @@ describe("Cloud Organization Settings UI (NIC-1566)", () => {
     goTo("spend");
     fireEvent.click(screen.getByRole("button", { name: "Save spend caps" }));
     expect(await screen.findByText("Saved organization spend caps.")).toBeTruthy();
-    expect(sent.at(-1)?.body).toEqual({ monthlyUsd: 300, overageEnabled: true });
+    expect(sent.at(-1)?.body).toEqual({
+      monthlyUsd: 300,
+      overageCapUsd: null,
+      overageEnabled: true,
+    });
     expect(monthly.value).toBe("150");
     expect(web.checked).toBe(false);
     expect(typescript.checked).toBe(true);
@@ -267,9 +271,94 @@ describe("Cloud Organization Settings UI (NIC-1566)", () => {
     expect(sent.map(({ body }) => body)).toEqual([
       { repositories: [{ repo: "acme/r500", enabled: false }] },
       { perRepoMonthlyUsd: null },
-      { overageEnabled: true },
+      { overageCapUsd: null, overageEnabled: true },
     ]);
   });
+
+  it("sends overage and its cap together, as shown, when either was changed", async () => {
+    const overage = (overageCapUsd: number) =>
+      makeOrg({ spend: { overageCapUsd, overageEnabled: false, overageUnitPriceUsd: 0.25 } });
+    const sent = stubApi({ "POST /api/org/settings/spend": { body: overage(100) } });
+    renderSettings(
+      <SettingsPage settings={[]} owner={true} login="alice" org={overage(100)} />,
+      "spend",
+    );
+    const save = async (count: number) => {
+      fireEvent.click(screen.getByText("Save spend caps"));
+      await waitFor(() => expect(sent).toHaveLength(count));
+      await screen.findByText("Saved organization spend caps.");
+    };
+    fireEvent.click(screen.getByRole("switch", { name: "Allow pay-as-you-go overage" }));
+    await save(1);
+    fireEvent.change(screen.getByLabelText("Overage cap (USD)"), { target: { value: "200" } });
+    await save(2);
+    expect(sent.map(({ body }) => body)).toEqual([
+      { overageCapUsd: 100, overageEnabled: true },
+      { overageCapUsd: 200, overageEnabled: false },
+    ]);
+  });
+
+  it.each([
+    ["the connection drops", "lost"],
+    ["the API answers 502", 502],
+    ["the API refuses it", 400],
+  ] as const)(
+    "sends a save's fields again after %s, unless nothing was stored",
+    async (_, answer) => {
+      const initial = makeOrg();
+      const sent = stubApi({
+        "POST /api/org/settings/repositories": { body: initial },
+        "POST /api/org/settings/spend": { body: initial },
+      });
+      const working = globalThis.fetch;
+      const fail = () =>
+        vi.stubGlobal("fetch", () =>
+          answer === "lost"
+            ? Promise.reject(new TypeError("Failed to fetch"))
+            : Promise.resolve(new Response(JSON.stringify({ error: "No." }), { status: answer })),
+        );
+      const { goTo } = renderSettings(
+        <SettingsPage settings={[]} owner={true} login="alice" org={initial} />,
+        "spend",
+      );
+      const again = answer === 400 ? 0 : 1;
+      const message = answer === "lost" ? "Failed to fetch" : "No.";
+
+      fail();
+      fireEvent.change(cap(), { target: { value: "300" } });
+      fireEvent.click(screen.getByText("Save spend caps"));
+      await screen.findByText(message);
+      vi.stubGlobal("fetch", working);
+      // Back to what was stored before that save.
+      fireEvent.change(cap(), { target: { value: "150" } });
+      expect(unsaved()).toBe(again);
+      fireEvent.click(screen.getByText("Save spend caps"));
+      await screen.findByText(again ? "Saved organization spend caps." : "No changes to save.");
+      expect(unsaved()).toBe(0);
+
+      goTo("repositories");
+      const api = () => screen.getByRole("checkbox", { name: /acme\/api/ });
+      fail();
+      fireEvent.click(api());
+      fireEvent.click(screen.getByText("Save repositories"));
+      await screen.findByText(message);
+      vi.stubGlobal("fetch", working);
+      fireEvent.click(api());
+      expect(unsaved()).toBe(again);
+      fireEvent.click(screen.getByText("Save repositories"));
+      if (again) await screen.findByText("Saved repositories in scope.");
+      else expect(screen.getAllByText("No changes to save.")).toHaveLength(2);
+      expect(unsaved()).toBe(0);
+
+      expect(sent.map(({ body }) => body)).toEqual(
+        again ? [{ monthlyUsd: 150 }, { repositories: [{ repo: "acme/api", enabled: true }] }] : [],
+      );
+      // Once a save succeeded, a value put back is no edit again.
+      fireEvent.click(api());
+      fireEvent.click(api());
+      expect(unsaved()).toBe(0);
+    },
+  );
 
   it("holds nothing typed and put back, so another owner's change shows as stored", async () => {
     // The answer to one card's save has what someone else changed in the others.
