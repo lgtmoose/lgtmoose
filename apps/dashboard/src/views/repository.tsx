@@ -131,9 +131,10 @@ function PullRequests({ repo, pulls }: { repo: string; pulls: readonly PullReque
               <RouteLink route={{ page: "findings", repo, pr: pull.number }}>
                 {`#${pull.number}`}
               </RouteLink>
-              {rest === "" ? undefined : ` · ${rest}`}
-              {" · "}
-              <Ago iso={pull.at} />
+              {rest === "" ? undefined : ` · ${rest}`}{" "}
+              <span className="latest-runs__when">
+                · <Ago iso={pull.at} />
+              </span>
             </span>
             <span className="cell-badges">
               {blocking === 0 ? undefined : <Badge tone="danger">{`${blocking} blocking`}</Badge>}

@@ -218,7 +218,8 @@ describe("the Overview", () => {
       "GET /api/runs": { body: { runs: [run(8, { status: "failed" })] } },
     });
     show();
-    const DATE = /\d+\/\d+\/\d+(, [\d:]+\s[AP]M)?/;
+    // No seconds.
+    const DATE = /[A-Z][a-z]{2} \d+, (\d{4}|\d+:\d\d\s[AP]M [^:]+)(?=[.:])/;
     expect((await todos()).map((line) => line.replace(DATE, "DATE"))).toEqual([
       "This month's spend has reached its cap: $100.00 of $100.00. -> /settings",
       "Your claude credentials expired. -> /contributors",
@@ -263,7 +264,9 @@ describe("the Overview", () => {
       "acme/api#4: its review waits for CI. -> https://github.com/acme/api/pull/4/checks",
     ];
     // An owner's line for credentials counts #6.
-    expect(await todos()).toEqual([seven, web, four]);
+    const two =
+      "1 pull request has should-fix findings open. They don't block, but they hold approval. -> /findings?severity=should_fix";
+    expect(await todos()).toEqual([seven, web, four, two]);
     expect(screen.getByText(/merged ones can still be listed/)).toBeTruthy();
     cleanup();
     show(MEMBER);
@@ -272,7 +275,74 @@ describe("the Overview", () => {
       web,
       "acme/api#6: its review waits until its author stores credentials. -> /contributors",
       four,
+      two,
     ]);
+  });
+
+  // Each latest decision with what's open since, against what the gate would still count.
+  it.each<[string, Partial<Run>, [string, object?][], string | undefined]>([
+    [
+      "changes requested, with only should-fix findings open (gate.fail_on)",
+      { decision: "request_changes", blocking: 0, shouldFix: 2 },
+      [["should_fix"], ["should_fix"]],
+      "acme/api#7 has changes requested for 2 should-fix findings.",
+    ],
+    [
+      "changes requested, its blocking finding answered and a should-fix one open",
+      { decision: "request_changes", blocking: 1, shouldFix: 1 },
+      [["should_fix"]],
+      "acme/api#7 has changes requested for 1 should-fix finding.",
+    ],
+    [
+      "changes requested, and every finding answered since",
+      { decision: "request_changes", blocking: 1, shouldFix: 0 },
+      [],
+      "acme/api#7: its findings are answered, but it needs a new review to clear its last decision.",
+    ],
+    [
+      "held for should-fix findings, all answered but an outdated one and another reviewer's",
+      { decision: "comment", blocking: 0, shouldFix: 2 },
+      [
+        ["should_fix", { status: "outdated" }],
+        ["should_fix", { source: "human" }],
+      ],
+      "acme/api#7: its findings are answered, but it needs a new review to clear its last decision.",
+    ],
+    [
+      "approved, and a should-fix finding reopened since",
+      { decision: "approve", blocking: 0, shouldFix: 0 },
+      [["should_fix"]],
+      "1 pull request has should-fix findings open. They don't block, but they hold approval.",
+    ],
+    [
+      "approved, and a blocking finding raised since",
+      { decision: "approve", blocking: 0, shouldFix: 0 },
+      [["blocking", { source: "verify" }]],
+      "acme/api#7 has 1 blocking finding.",
+    ],
+    [
+      "approved, with a nit",
+      { decision: "approve", blocking: 0, shouldFix: 0 },
+      [["nit"]],
+      undefined,
+    ],
+    [
+      "changes requested in shadow mode, where nothing was posted",
+      { decision: "request_changes", blocking: 1, shadow: true },
+      [],
+      undefined,
+    ],
+  ])("agrees with the gate on one %s", async (_, decided, open, line) => {
+    const findings = open.map(([severity, more], index) => finding(severity, `f${index}`, more));
+    const older = run(7, { id: "older", decision: "request_changes", blocking: 3 });
+    stubAll({
+      ...CALM,
+      "GET /api/findings": { body: { findings } },
+      "GET /api/runs": { body: { runs: [run(7, decided), older] } },
+    });
+    show();
+    expect(await lines()).toEqual(line === undefined ? [] : [line]);
+    expect(screen.queryByText("Nothing needs you right now.") === null).toBe(line !== undefined);
   });
 
   it("lists five pull requests, and says where the rest are", async () => {

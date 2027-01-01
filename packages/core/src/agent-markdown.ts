@@ -233,7 +233,7 @@ type ListedFinding = Pick<AgentFinding, "severity" | "source" | "status">;
  * The open findings listed that the gate would count: LGTMoose's own, still at their line. It
  * counts a verify run's only when it's blocking (NIC-1399).
  */
-function countedByGate(listed: readonly ListedFinding[]): ListedFinding[] {
+export function countedByGate<Listed extends ListedFinding>(listed: readonly Listed[]): Listed[] {
   return listed.filter(
     (finding) =>
       isOwnFinding(finding) &&

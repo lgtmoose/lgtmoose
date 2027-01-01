@@ -6,10 +6,19 @@
  * only to some) is left out.
  */
 import { DASHBOARD_LIST_LIMITS } from "@lgtmoose/config/browser";
+import { countedByGate } from "@lgtmoose/core/agent-markdown";
 import { useEffect, useReducer, type ReactNode } from "react";
 import { ApiError, SignedOut, api, errorText } from "../api.js";
 import { A, LocalLink, RouteLink } from "../components.js";
-import { count, lastUseLabel, money, percent, pullRequestUrl, routePath, when } from "../format.js";
+import {
+  count,
+  lastUseLabel,
+  money,
+  percent,
+  pullRequestUrl,
+  routePath,
+  until,
+} from "../format.js";
 import { usePage } from "../page.js";
 import type { CredentialStatus, Finding, Learning, Me, Run } from "../types.js";
 import { Button, EmptyState, PageHeader } from "../ui/kit.js";
@@ -108,6 +117,7 @@ const RANKS = [
   "credentials broken",
   "waiting on credentials",
   "pull request",
+  "should-fix findings",
   "own credentials",
   "credentials",
   "cap near",
@@ -161,12 +171,12 @@ function capTodos({ spend }: UsageData, me: Me): Todo[] {
 
 /** Recorded cooldowns, and for an owner the spend and what to know about it. */
 function usageTodos(usage: UsageData, me: Me, owner: boolean): Todo[] {
-  const cooldowns = usage.cooldowns.map(({ providerId, until, reason }): Todo => ({
+  const cooldowns = usage.cooldowns.map(({ providerId, until: ends, reason }): Todo => ({
     key: `cooldown ${providerId}`,
     rank: "cooldown",
     what: (
       <>
-        <strong>{providerId}</strong> {`isn't used until ${when(until)}: ${reason}.`}
+        <strong>{providerId}</strong> {`isn't used until ${until(ends)}: ${reason}.`}
       </>
     ),
     action: { href: USAGE, label: "See provider usage", about: providerId },
@@ -201,7 +211,10 @@ function problemOf(credential: CredentialStatus): Problem | undefined {
     return { broken: true, says, fix: "Check them" };
   }
   if (expiry === "soon") {
-    const day = expiresAt === undefined ? "soon" : `on ${new Date(expiresAt).toLocaleDateString()}`;
+    const day =
+      expiresAt === undefined
+        ? "soon"
+        : `on ${new Date(expiresAt).toLocaleDateString(undefined, { dateStyle: "medium" })}`;
     return { broken: false, says: `expire ${day}`, fix };
   }
   return outcome === "ok" ? undefined : { broken: false, says, fix: "Check them" };
@@ -323,55 +336,136 @@ function reviewState(run: Run): { says: string; label: string; href: string } {
   }
 }
 
-/** The pull requests with blocking findings, or whose review failed or waits, blocking first. */
-function pullsToDo(findings: readonly Finding[], runs: readonly Run[], me: Me): PullRequest[] {
+/**
+ * Whether a decision still holds the pull request once none of its findings is open: answering them
+ * starts no review. In shadow mode nothing was posted, so nothing is held.
+ */
+function needsNewReview({ decision, blocking = 0, shouldFix = 0, shadow }: Run): boolean {
+  if (shadow === true || decision === "approve") return false;
+  return decision === "request_changes" || blocking > 0 || shouldFix > 0;
+}
+
+interface PullTodos {
+  todos: Todo[];
+  /** Pull requests not in `todos`, with should-fix findings open: the gate doesn't approve them. */
+  shouldFix: number;
+}
+
+/**
+ * The pull requests that need someone, as the gate decides: with blocking findings, changes
+ * requested, or a review that failed or waits. Blocking ones first, then newest.
+ */
+function pullTodos(
+  findings: readonly Finding[] | undefined,
+  runs: readonly Run[],
+  me: Me,
+): PullTodos {
   const owned = (repo: string) =>
     me.ownerOrgs.some((org) => org.toLowerCase() === repo.split("/")[0]?.toLowerCase());
-  return pullRequestsOf(findings, runs).filter(({ repo, findings: open, unfinished }) => {
-    if (open.some(isBlocking)) return true;
-    if (unfinished === undefined) return false;
-    if (unfinished.status === "queued" || unfinished.status === "running") return false;
+  const keyOf = ({ repo, number }: { repo: string; number: number }) => `${repo}#${number}`;
+  const decided = new Map<string, Run>();
+  // Newest first, as the API lists them.
+  for (const run of runs) {
+    if (run.decision !== undefined && !decided.has(keyOf(run))) decided.set(keyOf(run), run);
+  }
+  const pulls = new Map(pullRequestsOf(findings ?? [], runs).map((pull) => [keyOf(pull), pull]));
+  // That a pull request has no finding open is known only from the whole list.
+  const allFindings = findings !== undefined && findings.length < DASHBOARD_LIST_LIMITS.findings;
+  if (allFindings) {
+    for (const [key, { repo, number, createdAt: at }] of decided) {
+      if (!pulls.has(key))
+        pulls.set(key, { repo, number, findings: [], unfinished: undefined, at });
+    }
+  }
+
+  const found: { pull: PullRequest; blocking: number; todo: Todo }[] = [];
+  let shouldFix = 0;
+  for (const [about, pull] of pulls) {
+    const { repo, number, unfinished } = pull;
+    const last = decided.get(about);
+    const blocking = pull.findings.filter(isBlocking);
+    const counted = countedByGate(pull.findings).filter((one) => one.severity !== "nit");
+    const requested = last?.decision === "request_changes" && counted.length > 0;
+    const todo = { key: about, rank: "pull request" as const };
+    const state = unfinished === undefined ? undefined : reviewState(unfinished);
+    const name = <strong>{about}</strong>;
+    if (blocking.length > 0 || requested) {
+      const open = blocking.length > 0 ? blocking : counted;
+      const what =
+        blocking.length > 0
+          ? ` has ${plural(blocking.length, "blocking finding")}`
+          : ` has changes requested for ${plural(counted.length, "should-fix finding")}`;
+      const answers = open.some((finding) => finding.canAnswer === true);
+      found.push({
+        pull,
+        blocking: blocking.length,
+        todo: {
+          ...todo,
+          what: (
+            <>
+              {name}
+              {`${what}${state === undefined ? "" : `, and ${state.says}`}.`}
+            </>
+          ),
+          action: {
+            label: answers ? "Fix or answer" : "See what to fix",
+            href: routePath({ page: "findings", repo, pr: number }),
+            about,
+          },
+        },
+      });
+      continue;
+    }
+    const active = unfinished?.status === "queued" || unfinished?.status === "running";
+    const answered =
+      allFindings && counted.length === 0 && last !== undefined && needsNewReview(last)
+        ? {
+            says: "its findings are answered, but it needs a new review to clear its last decision",
+            label: "See what to do",
+            href: routePath({ page: "findings", repo, pr: number }),
+          }
+        : undefined;
     // Contributors tells an owner which of theirs wait on credentials: one line counts those.
-    return unfinished.turnedAway !== "credentials_required" || !owned(repo);
-  });
+    const elsewhere = unfinished?.turnedAway === "credentials_required" && owned(repo);
+    const next = active || elsewhere ? undefined : (state ?? answered);
+    if (next !== undefined) {
+      const { says, label, href } = next;
+      const what = (
+        <>
+          {name}
+          {`: ${says}.`}
+        </>
+      );
+      found.push({ pull, blocking: 0, todo: { ...todo, what, action: { label, href, about } } });
+    } else if (counted.length > 0) shouldFix += 1;
+  }
+  found.sort(
+    (a, b) =>
+      b.blocking - a.blocking ||
+      b.pull.at.localeCompare(a.pull.at) ||
+      b.pull.number - a.pull.number,
+  );
+  return { todos: found.map(({ todo }) => todo), shouldFix };
 }
 
 /** How many pull requests the page lists. */
 const SHOWN = 5;
 
-function pullTodo({ repo, number, findings, unfinished }: PullRequest): Todo {
-  const about = `${repo}#${number}`;
-  const state = unfinished === undefined ? undefined : reviewState(unfinished);
-  const blocking = findings.filter(isBlocking);
-  const todo = { key: about, rank: "pull request" as const };
-  if (blocking.length === 0 && state !== undefined) {
-    const { says, label, href } = state;
-    return {
-      ...todo,
-      what: (
-        <>
-          <strong>{about}</strong>
-          {`: ${says}.`}
-        </>
-      ),
-      action: { label, href, about },
-    };
-  }
-  const answers = blocking.some((finding) => finding.canAnswer === true);
-  return {
-    ...todo,
-    what: (
-      <>
-        <strong>{about}</strong>
-        {` has ${plural(blocking.length, "blocking finding")}${state === undefined ? "" : `, and ${state.says}`}.`}
-      </>
-    ),
-    action: {
-      label: answers ? "Fix or answer" : "See what to fix",
-      href: routePath({ page: "findings", repo, pr: number }),
-      about,
+/** The ones with only should-fix findings, on one line: they hold approval, but can wait longest. */
+function shouldFixTodos(pulls: number): Todo[] {
+  if (pulls === 0) return [];
+  return [
+    {
+      key: "should-fix",
+      rank: "should-fix findings",
+      tone: "neutral",
+      what: `${plural(pulls, "pull request has", "pull requests have")} should-fix findings open. They don't block, but they hold approval.`,
+      action: {
+        href: `${routePath({ page: "findings", repo: undefined })}?severity=should_fix`,
+        label: "See them",
+      },
     },
-  };
+  ];
 }
 
 function learningTodos(learnings: readonly Learning[], me: Me): Todo[] {
@@ -433,9 +527,17 @@ function TodoItem({ todo: { what, tone, action, rank } }: { todo: Todo }): React
 }
 
 /** Under the pull requests: where the rest are, and what this page can't know. */
-function PullNotes({ pulls, allRuns }: { pulls: number; allRuns: boolean }): ReactNode {
+function PullNotes({
+  pulls,
+  shouldFix,
+  allRuns,
+}: {
+  pulls: number;
+  shouldFix: number;
+  allRuns: boolean;
+}): ReactNode {
   const unknown = [
-    pulls === 0
+    pulls + shouldFix === 0
       ? ""
       : "This page can't tell which pull requests are merged, so merged ones can still be listed.",
     allRuns
@@ -559,7 +661,7 @@ export function Overview({
 
   const findings = valueOf(replies.findings)?.findings;
   const runs = valueOf(replies.runs)?.runs;
-  const pulls = pullsToDo(findings ?? [], runs ?? [], me);
+  const pulls = pullTodos(findings, runs ?? [], me);
   const usageName = owner ? "spend and provider cooldowns" : "provider cooldowns";
   const checks: { name: string; sources: readonly Source[]; todos: Todo[] }[] = [
     {
@@ -577,7 +679,8 @@ export function Overview({
       name: "pull requests",
       sources: ["findings", "runs"],
       todos: [
-        ...pulls.slice(0, SHOWN).map(pullTodo),
+        ...pulls.todos.slice(0, SHOWN),
+        ...shouldFixTodos(pulls.shouldFix),
         ...check("open findings", replies.findings, () => []),
         ...check("review runs", replies.runs, () => []),
       ],
@@ -627,7 +730,8 @@ export function Overview({
           )}
           {pullsIn ? (
             <PullNotes
-              pulls={pulls.length}
+              pulls={pulls.todos.length}
+              shouldFix={pulls.shouldFix}
               allRuns={(runs?.length ?? 0) < DASHBOARD_LIST_LIMITS.runs}
             />
           ) : undefined}

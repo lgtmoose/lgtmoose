@@ -178,8 +178,10 @@ export function LatestRuns({
                   {" · "}
                 </>
               ) : undefined}
-              <code>{shortSha(run.headSha)}</code> · {run.kind} ·{" "}
-              <Ago iso={run.startedAt ?? run.createdAt} />
+              <code>{shortSha(run.headSha)}</code> · {run.kind}{" "}
+              <span className="latest-runs__when">
+                · <Ago iso={run.startedAt ?? run.createdAt} />
+              </span>
             </span>
             {run.decision === undefined ? (
               <RunStatusBadge run={run} />

@@ -2552,7 +2552,7 @@ pre.body {
   border-top: 1px solid var(--line);
 }
 
-.latest-runs time {
+.latest-runs__when {
   white-space: nowrap;
 }
 
