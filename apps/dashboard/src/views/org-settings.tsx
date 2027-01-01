@@ -9,7 +9,7 @@ import type {
 } from "../types.js";
 import { Badge, Button, Select, Switch, TextField } from "../ui/kit.js";
 import { useDraft } from "./draft.js";
-import { cardText, FormState, FoundCard, type CardText } from "./settings-sections.js";
+import { cardText, FormState, FoundCard, type Cards, type CardText } from "./settings-sections.js";
 
 /**
  * Owner-only Cloud Organization Settings (`NIC-1566`), cards in several of Settings' sections in
@@ -43,6 +43,8 @@ const NO_CHANGES = "No changes to save.";
 /** The sections of Settings that have some of the organization's cards. */
 type OrgSection = "repositories" | "spend" | "tickets" | "access";
 
+type CardId = "repos" | "packs" | "linear" | "spend" | "billing" | "members";
+
 /** What each card says it's for. */
 const CARDS = {
   repos: {
@@ -75,15 +77,7 @@ const CARDS = {
     description:
       "Dashboard access roles for verified organization members. The last remaining owner cannot be demoted.",
   },
-} satisfies Record<string, CardText>;
-
-/** What search can find in them. */
-export const ORG_TEXTS: Readonly<Record<OrgSection, readonly string[]>> = {
-  repositories: [cardText(CARDS.repos), cardText(CARDS.packs)],
-  spend: [cardText(CARDS.spend), cardText(CARDS.billing)],
-  tickets: [cardText(CARDS.linear)],
-  access: [cardText(CARDS.members)],
-};
+} satisfies Record<CardId, CardText>;
 
 /**
  * The organization's cards, by the section of Settings each is in; none without `initial`. They
@@ -95,7 +89,7 @@ export function useOrgSettings({
 }: {
   initial?: OrgSettingsState | undefined;
   onTicketsChanged?: () => Promise<void> | void;
-}): Partial<Record<OrgSection, ReactNode>> {
+}): Readonly<Record<OrgSection, Cards>> | undefined {
   const [state, setState] = useState<OrgSettingsState | undefined>(initial);
   // What's been edited and not saved, apart from `state`: a card's save empties only its own.
   const [repoEnabled, setRepoEnabled] = useState<Record<string, boolean>>({});
@@ -118,10 +112,10 @@ export function useOrgSettings({
   const [linearMsg, setLinearMsg] = useState("");
   const [spendMsg, setSpendMsg] = useState("");
   const [memberMsg, setMemberMsg] = useState("");
-  /** Why the last change wasn't made, and where it was asked for. */
-  const [refused, setRefused] = useState<{ card: keyof typeof CARDS; text: string }>();
+  /** Why each card's last change wasn't made. */
+  const [refused, setRefused] = useState<Partial<Record<CardId, { text: string }>>>({});
 
-  if (state === undefined) return {};
+  if (state === undefined) return undefined;
   const selectedPacks = packsDraft ?? new Set(state.selectedRulePacks);
   const packsEdited =
     packsDraft !== undefined &&
@@ -139,16 +133,19 @@ export function useOrgSettings({
 
   const spendEdited = monthlyEdited || perRepoEdited || overageCapEdited || overageEnabledEdited;
 
-  const refuse = (card: keyof typeof CARDS, say: (text: string) => void, text: string): void => {
+  const refuse = (card: CardId, say: (text: string) => void, text: string): void => {
     say(text);
-    setRefused({ card, text });
+    setRefused((now) => ({ ...now, [card]: { text } }));
   };
+  /** As a card asks again. */
+  const forget = (card: CardId): void => setRefused((now) => ({ ...now, [card]: undefined }));
   /** Tells the section around a card about it. */
-  const formState = (card: keyof typeof CARDS, unsaved: boolean): ReactNode => (
-    <FormState unsaved={unsaved} problem={refused?.card === card ? refused : undefined} />
+  const formState = (card: CardId, unsaved: boolean): ReactNode => (
+    <FormState unsaved={unsaved} problem={refused[card]} />
   );
 
   async function saveRepositories(): Promise<void> {
+    forget("repos");
     if (changedRepos.length === 0) {
       setRepoMsg(NO_CHANGES);
       return;
@@ -178,6 +175,7 @@ export function useOrgSettings({
   }
 
   async function saveRulePacks(): Promise<void> {
+    forget("packs");
     setBusyKey("rulepacks");
     setPackMsg("");
     try {
@@ -204,6 +202,7 @@ export function useOrgSettings({
   }
 
   async function saveLinear(): Promise<void> {
+    forget("linear");
     if (linearApiKey.trim() === "") {
       setLinearMsg("Enter a Linear API key starting with lin_api_.");
       return;
@@ -240,6 +239,7 @@ export function useOrgSettings({
   }
 
   async function removeLinear(): Promise<void> {
+    forget("linear");
     setBusyKey("linear-remove");
     setLinearMsg("");
     try {
@@ -265,6 +265,7 @@ export function useOrgSettings({
   }
 
   async function saveSpendCaps(): Promise<void> {
+    forget("spend");
     // Only what was edited: another owner may have changed the rest since.
     const caps = [
       ...(monthlyEdited ? [["monthlyUsd", parseCapDraft(monthly)] as const] : []),
@@ -312,6 +313,7 @@ export function useOrgSettings({
     member: OrgSettingsMemberView,
     role: "owner" | "member",
   ): Promise<void> {
+    forget("members");
     setBusyKey(`member:${member.id}`);
     setMemberMsg("");
     try {
@@ -338,7 +340,11 @@ export function useOrgSettings({
 
   const linear: OrgSettingsLinearTicketView = state.tickets.linear;
 
-  return {
+  const spendCard = {
+    ...CARDS.spend,
+    description: `${CARDS.spend.description.slice(0, -1)} ($${state.spend.overageUnitPriceUsd.toFixed(2)}/unit).`,
+  };
+  const content: Record<OrgSection, ReactNode> = {
     repositories: (
       <>
         <FoundCard {...CARDS.repos}>
@@ -501,10 +507,7 @@ export function useOrgSettings({
     ),
     spend: (
       <>
-        <FoundCard
-          {...CARDS.spend}
-          description={`${CARDS.spend.description.slice(0, -1)} ($${state.spend.overageUnitPriceUsd.toFixed(2)}/unit).`}
-        >
+        <FoundCard {...spendCard}>
           {formState("spend", spendEdited)}
           <div className="org-stack">
             <div className="byo-form__row">
@@ -631,5 +634,15 @@ export function useOrgSettings({
         </FoundCard>
       </>
     ),
+  };
+  const section = (id: OrgSection, ...cards: CardText[]): Cards => ({
+    texts: cards.map(cardText),
+    content: content[id],
+  });
+  return {
+    repositories: section("repositories", CARDS.repos, CARDS.packs),
+    spend: section("spend", spendCard, CARDS.billing),
+    tickets: section("tickets", CARDS.linear),
+    access: section("access", CARDS.members),
   };
 }

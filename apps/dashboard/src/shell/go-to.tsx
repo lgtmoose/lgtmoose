@@ -270,6 +270,8 @@ export function GoTo({
   const [loaded, setLoaded] = useState<Loaded>();
   const asked = useRef(false);
   const from = useRef<Element>(null);
+  /** Whether it closed by going somewhere. */
+  const went = useRef(false);
 
   useEffect(() => {
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
@@ -314,9 +316,18 @@ export function GoTo({
           aria-describedby={undefined}
           onOpenAutoFocus={() => {
             from.current = document.activeElement;
+            went.current = false;
           }}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
+            // Settings gives a section the focus as it's gone to, which the dialog took back.
+            const section = went.current
+              ? document.querySelector<HTMLElement>(".settings-sections > section:not([hidden])")
+              : null;
+            if (section !== null) {
+              section.focus({ preventScroll: true });
+              return;
+            }
             const back = from.current?.isConnected === true ? from.current : undefined;
             const to = back instanceof HTMLElement ? back : document.getElementById("main");
             to?.focus({ preventScroll: true });
@@ -332,7 +343,10 @@ export function GoTo({
             sections={sections}
             current={current}
             loaded={loaded}
-            onDone={() => onOpenChange(false)}
+            onDone={() => {
+              went.current = true;
+              onOpenChange(false);
+            }}
           />
         </RadixDialog.Content>
       </RadixDialog.Portal>

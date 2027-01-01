@@ -42,12 +42,13 @@ import {
   TextField,
 } from "../ui/kit.js";
 import { ToastProvider, useToast } from "../ui/toast.js";
-import { BYO_CARD, ByoKeysSection } from "./byo-keys.js";
+import { byoCard, ByoKeysSection } from "./byo-keys.js";
 import { useDraft } from "./draft.js";
-import { ORG_TEXTS, useOrgSettings } from "./org-settings.js";
+import { useOrgSettings } from "./org-settings.js";
 import {
   cardText,
   FoundCard,
+  type Cards,
   HiddenContext,
   SettingsSections,
   useFormState,
@@ -943,9 +944,6 @@ function IgnoredRow({ override }: { override: IgnoredOverride }): ReactNode {
   );
 }
 
-/** Cards of a section, and what search can find in them. */
-type Cards = Pick<SettingsSection, "content" | "texts">;
-
 const OWNERS_ONLY = (
   <p role="note" className="callout">
     Only org owners can change settings.
@@ -998,8 +996,6 @@ export function SettingsPage({
     initial: owner ? org : undefined,
     onTicketsChanged: refreshRuntimeSettings,
   });
-  const orgSection = (id: keyof typeof ORG_TEXTS): Cards | undefined =>
-    orgCards[id] === undefined ? undefined : { texts: ORG_TEXTS[id], content: orgCards[id] };
   const warnings = placed(priceWarnings, settings);
   /** The runtime settings' cards of a section. */
   const runtimeCards = (section: SettingsSectionId): { texts: string[]; card: ReactNode }[] =>
@@ -1061,22 +1057,22 @@ export function SettingsPage({
     fields: ignored.map(({ key }) => key).join(" "),
   };
   const sections = [
-    ...section("repositories", { before: orgSection("repositories") }),
+    ...section("repositories", { before: orgCards?.repositories }),
     ...section("models", {
       after: showByo
         ? {
-            texts: [cardText(BYO_CARD)],
+            texts: [cardText(byoCard(byo))],
             content: (
               <ByoKeysSection initial={byo} loadError={byoError} onAlertsChanged={onByoAlerts} />
             ),
           }
         : undefined,
     }),
-    ...section("spend", { before: orgSection("spend") }),
+    ...section("spend", { before: orgCards?.spend }),
     ...section("reviews"),
     ...section("commands"),
-    ...section("tickets", { before: orgSection("tickets") }),
-    ...section("access", { after: orgSection("access") }),
+    ...section("tickets", { before: orgCards?.tickets }),
+    ...section("access", { after: orgCards?.access }),
     ...section("verify", {
       after:
         owner && verify !== undefined

@@ -534,17 +534,54 @@ describe("the sections of Settings", () => {
     expect(sent).toHaveLength(asked);
   });
 
-  it("leave the keyboard on the page when Go to shows one", async () => {
+  it("show the one chosen in Go to or the menu though it's shown already, with nothing loaded", async () => {
+    const sent = await at("/settings");
+    const settingsAsked = () => sent.filter(({ path }) => path === "/api/settings").length;
+    expect(shown()).toBe("Spend");
+    fireEvent.change(field(), { target: { value: "250" } });
+    const box = () =>
+      screen.getByRole("searchbox", { name: "Search settings" }) as HTMLInputElement;
+    const goTo = async (text: string) => {
+      fireEvent.keyDown(document.activeElement!, { key: "k", ctrlKey: true });
+      const combobox = await screen.findByRole("combobox");
+      fireEvent.change(combobox, { target: { value: text } });
+      fireEvent.keyDown(combobox, { key: "Enter" });
+    };
+    const menu = () => fireEvent.click(nav.querySelector('a[href="/settings"]')!);
+    const choices: [() => unknown, string][] = [
+      [menu, ""],
+      // From plain /settings, where it's the one shown, and again at its own address.
+      [() => goTo("spend"), "?section=spend"],
+      [() => goTo("spend"), "?section=spend"],
+      [menu, ""],
+      [() => goTo("settings"), ""],
+    ];
+    for (const [choose, address] of choices) {
+      box().focus();
+      fireEvent.change(box(), { target: { value: "shadow" } });
+      expect(shown()).toBe("Reviews");
+      await choose();
+      await waitFor(() => expect(shown()).toBe("Spend"));
+      await waitFor(() =>
+        expect(document.activeElement).toBe(screen.getByRole("region", { name: "Spend" })),
+      );
+      expect(window.location.search).toBe(address);
+      expect(box().value).toBe("");
+      expect(field().value).toBe("250");
+    }
+    expect(settingsAsked()).toBe(1);
+  });
+
+  it("have the keyboard when Go to shows one", async () => {
     await at("/settings?section=reviews");
-    const main = document.querySelector("main")!;
-    main.id = "main";
-    main.tabIndex = -1;
     expect(document.activeElement).toBe(document.body);
     fireEvent.keyDown(document.body, { key: "k", ctrlKey: true });
     fireEvent.change(await screen.findByRole("combobox"), { target: { value: "settings" } });
     fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
     await waitFor(() => expect(shown()).toBe("Spend"));
-    await waitFor(() => expect(document.activeElement).toBe(main));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole("region", { name: "Spend" })),
+    );
   });
 
   it("load again with nothing typed after an organization switch, at the same address", async () => {

@@ -164,6 +164,8 @@ interface Shown {
   route?: Route;
   /** Where to scroll to once it's shown; left where it is when undefined. */
   scroll?: number | undefined;
+  /** How many times a section of this Settings page has been gone to. */
+  sectionAsked?: number;
 }
 
 /** A notice above the page, which stays where it's scrolled. */
@@ -269,10 +271,11 @@ export function App({
 
   /**
    * Loads the page the address names. `back` returns to where it was scrolled; `anew` shows the
-   * page's outline even on the address already shown.
+   * page's outline even on the address already shown; `reload` loads it even if it's the Settings
+   * page that's shown, which going to one of its sections doesn't.
    */
   const render = useCallback(
-    async ({ back = false, anew = false } = {}): Promise<void> => {
+    async ({ back = false, anew = false, reload: again = false } = {}): Promise<void> => {
       const activeExtensions = extensionsRef.current;
       const legacyPath = legacyHashToPath(window.location.hash || "");
       if (legacyPath !== undefined && typeof window.history?.replaceState === "function") {
@@ -288,9 +291,19 @@ export function App({
       setMenuOpen(false);
       setGoToOpen(false);
       const scroll = moved && back ? scrolls.current.get(activeLocation) : undefined;
-      // Another section of the Settings page shown: nothing to load, and what's typed is kept.
-      if (!anew && moved && route.page === "settings" && settingsLoad.current === renders.current) {
-        setShown((now) => ({ ...now, route, scroll: back ? scroll : 0 }));
+      // A section of the Settings page shown: nothing to load, and what's typed is kept.
+      if (
+        !anew &&
+        !again &&
+        route.page === "settings" &&
+        settingsLoad.current === renders.current
+      ) {
+        setShown((now) => ({
+          ...now,
+          route,
+          scroll: back ? scroll : 0,
+          sectionAsked: (now.sectionAsked ?? 0) + 1,
+        }));
         return;
       }
       renders.current += 1;
@@ -328,7 +341,7 @@ export function App({
     [onByoAlerts, showSignIn],
   );
 
-  const reload = useCallback((): Promise<void> => render(), [render]);
+  const reload = useCallback((): Promise<void> => render({ reload: true }), [render]);
   const retry = useCallback(() => void render({ anew: true }), [render]);
 
   const navigate = useCallback(
@@ -418,7 +431,7 @@ export function App({
     };
   }, [navigate, render]);
 
-  const { route, page } = shown;
+  const { route, page, sectionAsked } = shown;
   const section = route?.page === "settings" ? route.section : undefined;
   const controls = useMemo<PageControls>(
     () => ({
@@ -434,8 +447,9 @@ export function App({
           now.load === renders.current && now.page !== undefined ? withNotice(now, message) : now,
         ),
       section,
+      sectionAsked,
     }),
-    [navigate, reload, section],
+    [navigate, reload, section, sectionAsked],
   );
 
   const signedOut = route?.page === "signed-out";
