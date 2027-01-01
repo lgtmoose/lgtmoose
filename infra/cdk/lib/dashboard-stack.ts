@@ -629,6 +629,9 @@ export class DashboardStack extends Stack {
       distributionPaths: ["/*"],
     });
     site.node.addDependency(fonts);
+    // The API goes before the page, so a new page doesn't ask an old API for what it doesn't have.
+    // An old page can still meet the new API: a tab stays open.
+    site.node.addDependency(this.apiFunction);
 
     const primaryDomain = domainNames[0];
     const origin =
