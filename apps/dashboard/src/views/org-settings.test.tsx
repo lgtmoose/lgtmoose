@@ -178,6 +178,51 @@ describe("Cloud Organization Settings UI (NIC-1566)", () => {
     ]);
   });
 
+  it("keeps what's typed in the other cards when one is saved", async () => {
+    const initial = makeOrg();
+    const sent = stubApi({
+      "POST /api/org/settings/repositories": { body: initial },
+      "POST /api/org/settings/rule-packs": { body: { rulepacks: [], state: initial } },
+      "POST /api/org/settings/spend": { body: initial },
+    });
+    render(<SettingsPage settings={[]} owner={true} login="alice" org={initial} />);
+    const monthly = screen.getByLabelText("Monthly spend cap (USD)") as HTMLInputElement;
+    const teams = screen.getByLabelText(
+      "Team keys (comma-separated, optional)",
+    ) as HTMLInputElement;
+    const typescript = screen.getByRole("checkbox", { name: /TypeScript/ }) as HTMLInputElement;
+    const web = screen.getByRole("checkbox", { name: /acme\/web/ }) as HTMLInputElement;
+    fireEvent.change(monthly, { target: { value: "300" } });
+    fireEvent.click(screen.getByRole("switch", { name: "Allow pay-as-you-go overage" }));
+    fireEvent.change(teams, { target: { value: "ENG" } });
+    fireEvent.click(typescript);
+
+    fireEvent.click(screen.getByRole("button", { name: "Save repositories" }));
+    expect(await screen.findByText("Saved repositories in scope.")).toBeTruthy();
+    expect(monthly.value).toBe("300");
+    expect(
+      screen
+        .getByRole("switch", { name: "Allow pay-as-you-go overage" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+    expect(teams.value).toBe("ENG");
+    expect(typescript.checked).toBe(true);
+
+    // And a save still sends its whole card, then shows what the API stored.
+    fireEvent.click(web);
+    fireEvent.click(screen.getByRole("button", { name: "Save spend caps" }));
+    expect(await screen.findByText("Saved organization spend caps.")).toBeTruthy();
+    expect(sent.at(-1)?.body).toEqual({
+      monthlyUsd: 300,
+      perRepoMonthlyUsd: 50,
+      overageCapUsd: null,
+      overageEnabled: true,
+    });
+    expect(monthly.value).toBe("150");
+    expect(web.checked).toBe(false);
+    expect(typescript.checked).toBe(true);
+  });
+
   it("never renders org settings sections for non-owners", () => {
     render(
       <PageProvider

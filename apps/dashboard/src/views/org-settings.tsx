@@ -42,6 +42,23 @@ function parseCapDraft(text: string): number | null | "invalid" {
   return num;
 }
 
+/** The spend card's fields, as they're typed. */
+interface SpendFields {
+  monthlyUsd: string;
+  perRepoMonthlyUsd: string;
+  overageCapUsd: string;
+  overageEnabled: boolean;
+}
+
+function spendFields({ spend }: OrgSettingsState): SpendFields {
+  return {
+    monthlyUsd: String(spend.monthlyUsd ?? ""),
+    perRepoMonthlyUsd: String(spend.perRepoMonthlyUsd ?? ""),
+    overageCapUsd: String(spend.overageCapUsd ?? ""),
+    overageEnabled: spend.overageEnabled === true,
+  };
+}
+
 export function OrgSettingsSections({
   initial,
   loadError,
@@ -52,49 +69,18 @@ export function OrgSettingsSections({
   onTicketsChanged?: () => Promise<void> | void;
 }): ReactNode {
   const [state, setState] = useState<OrgSettingsState | undefined>(initial);
-  const [repoEnabled, setRepoEnabled] = useState<Record<string, boolean>>(() =>
-    Object.fromEntries(initial?.repositories.map((item) => [item.repo, item.enabled]) ?? []),
-  );
-  const [selectedPacks, setSelectedPacks] = useState<Set<string>>(
-    () => new Set(initial?.selectedRulePacks ?? []),
-  );
+  // What's been edited and not saved, apart from `state`: a card's save empties only its own.
+  const [repoEnabled, setRepoEnabled] = useState<Record<string, boolean>>({});
+  const [packsDraft, setPacksDraft] = useState<ReadonlySet<string>>();
   const [linearApiKey, setLinearApiKey] = useState("");
-  const [linearTeamKeys, setLinearTeamKeys] = useState(
-    () => initial?.tickets.linear.teamKeys.join(", ") ?? "",
-  );
-  const [monthlyUsd, setMonthlyUsd] = useState(() =>
-    initial?.spend.monthlyUsd === undefined ? "" : String(initial.spend.monthlyUsd),
-  );
-  const [perRepoMonthlyUsd, setPerRepoMonthlyUsd] = useState(() =>
-    initial?.spend.perRepoMonthlyUsd === undefined ? "" : String(initial.spend.perRepoMonthlyUsd),
-  );
-  const [overageCapUsd, setOverageCapUsd] = useState(() =>
-    initial?.spend.overageCapUsd === undefined ? "" : String(initial.spend.overageCapUsd),
-  );
-  const [overageEnabled, setOverageEnabled] = useState(
-    () => initial?.spend.overageEnabled === true,
-  );
+  const [teamKeysDraft, setTeamKeysDraft] = useState<string>();
+  const [spendDraft, setSpendDraft] = useState<Partial<SpendFields>>({});
   const [busyKey, setBusyKey] = useState<string | undefined>();
   const [repoMsg, setRepoMsg] = useState("");
   const [packMsg, setPackMsg] = useState("");
   const [linearMsg, setLinearMsg] = useState("");
   const [spendMsg, setSpendMsg] = useState("");
   const [memberMsg, setMemberMsg] = useState("");
-
-  function syncState(next: OrgSettingsState): void {
-    setState(next);
-    setRepoEnabled(Object.fromEntries(next.repositories.map((item) => [item.repo, item.enabled])));
-    setSelectedPacks(new Set(next.selectedRulePacks));
-    setLinearTeamKeys(next.tickets.linear.teamKeys.join(", "));
-    setMonthlyUsd(next.spend.monthlyUsd === undefined ? "" : String(next.spend.monthlyUsd));
-    setPerRepoMonthlyUsd(
-      next.spend.perRepoMonthlyUsd === undefined ? "" : String(next.spend.perRepoMonthlyUsd),
-    );
-    setOverageCapUsd(
-      next.spend.overageCapUsd === undefined ? "" : String(next.spend.overageCapUsd),
-    );
-    setOverageEnabled(next.spend.overageEnabled === true);
-  }
 
   if (loadError !== undefined) {
     return (
@@ -106,6 +92,12 @@ export function OrgSettingsSections({
     );
   }
   if (state === undefined) return undefined;
+  const selectedPacks = packsDraft ?? new Set(state.selectedRulePacks);
+  const linearTeamKeys = teamKeysDraft ?? state.tickets.linear.teamKeys.join(", ");
+  const spend: SpendFields = { ...spendFields(state), ...spendDraft };
+  const { overageEnabled } = spend;
+  const setSpend = (edited: Partial<SpendFields>) =>
+    setSpendDraft((now) => ({ ...now, ...edited }));
 
   async function saveRepositories(): Promise<void> {
     if (state === undefined || state.repositories.length === 0) return;
@@ -123,7 +115,8 @@ export function OrgSettingsSections({
         setRepoMsg(responseError(res.status, res.body, "Could not save repositories"));
         return;
       }
-      syncState(res.body as unknown as OrgSettingsState);
+      setState(res.body as unknown as OrgSettingsState);
+      setRepoEnabled({});
       setRepoMsg("Saved repositories in scope.");
     } catch (error) {
       setRepoMsg(errorText(error));
@@ -144,7 +137,8 @@ export function OrgSettingsSections({
         return;
       }
       const next = res.body.state as OrgSettingsState | undefined;
-      if (next !== undefined) syncState(next);
+      if (next !== undefined) setState(next);
+      setPacksDraft(undefined);
       setPackMsg("Saved default rule packs.");
     } catch (error) {
       setPackMsg(errorText(error));
@@ -174,7 +168,8 @@ export function OrgSettingsSections({
         return;
       }
       setLinearApiKey("");
-      syncState(res.body as unknown as OrgSettingsState);
+      setTeamKeysDraft(undefined);
+      setState(res.body as unknown as OrgSettingsState);
       setLinearMsg("Saved encrypted Linear credentials.");
       await onTicketsChanged?.();
     } catch (error) {
@@ -194,7 +189,8 @@ export function OrgSettingsSections({
         return;
       }
       setLinearApiKey("");
-      syncState(res.body as unknown as OrgSettingsState);
+      setTeamKeysDraft(undefined);
+      setState(res.body as unknown as OrgSettingsState);
       setLinearMsg("Removed Linear credentials.");
       await onTicketsChanged?.();
     } catch (error) {
@@ -205,9 +201,9 @@ export function OrgSettingsSections({
   }
 
   async function saveSpendCaps(): Promise<void> {
-    const monthly = parseCapDraft(monthlyUsd);
-    const perRepo = parseCapDraft(perRepoMonthlyUsd);
-    const overage = parseCapDraft(overageCapUsd);
+    const monthly = parseCapDraft(spend.monthlyUsd);
+    const perRepo = parseCapDraft(spend.perRepoMonthlyUsd);
+    const overage = parseCapDraft(spend.overageCapUsd);
     if (monthly === "invalid" || perRepo === "invalid" || overage === "invalid") {
       setSpendMsg("Spend and overage caps must be non-negative numbers (or blank to unset).");
       return;
@@ -225,7 +221,8 @@ export function OrgSettingsSections({
         setSpendMsg(responseError(res.status, res.body, "Could not update spend caps"));
         return;
       }
-      syncState(res.body as unknown as OrgSettingsState);
+      setState(res.body as unknown as OrgSettingsState);
+      setSpendDraft({});
       setSpendMsg("Saved organization spend caps.");
     } catch (error) {
       setSpendMsg(errorText(error));
@@ -249,7 +246,7 @@ export function OrgSettingsSections({
         setMemberMsg(responseError(res.status, res.body, "Could not update member role"));
         return;
       }
-      syncState(res.body as unknown as OrgSettingsState);
+      setState(res.body as unknown as OrgSettingsState);
       setMemberMsg(`Updated ${member.login} to ${role}.`);
     } catch (error) {
       setMemberMsg(errorText(error));
@@ -325,12 +322,10 @@ export function OrgSettingsSections({
                     onChange={(event) => {
                       if (pack.mandatory) return;
                       const isChecked = event.target.checked;
-                      setSelectedPacks((prev) => {
-                        const next = new Set(prev);
-                        if (isChecked) next.add(pack.id);
-                        else next.delete(pack.id);
-                        return next;
-                      });
+                      const next = new Set(selectedPacks);
+                      if (isChecked) next.add(pack.id);
+                      else next.delete(pack.id);
+                      setPacksDraft(next);
                     }}
                   />
                   <span>
@@ -400,7 +395,7 @@ export function OrgSettingsSections({
               value={linearTeamKeys}
               placeholder="ENG, PLATFORM"
               disabled={busyKey !== undefined}
-              onChange={(event) => setLinearTeamKeys(event.target.value)}
+              onChange={(event) => setTeamKeysDraft(event.target.value)}
             />
           </div>
           <div className="welcome-step__actions">
@@ -438,7 +433,7 @@ export function OrgSettingsSections({
               label="Allow pay-as-you-go overage"
               checked={overageEnabled}
               disabled={busyKey !== undefined}
-              onChange={(checked) => setOverageEnabled(checked)}
+              onChange={(checked) => setSpend({ overageEnabled: checked })}
             />
             <span className="muted">
               {overageEnabled
@@ -453,10 +448,10 @@ export function OrgSettingsSections({
               </label>
               <TextField
                 id="org-monthly-cap"
-                value={monthlyUsd}
+                value={spend.monthlyUsd}
                 placeholder="150"
                 disabled={busyKey !== undefined}
-                onChange={(event) => setMonthlyUsd(event.target.value)}
+                onChange={(event) => setSpend({ monthlyUsd: event.target.value })}
               />
             </div>
             <div className="byo-form__row">
@@ -465,10 +460,10 @@ export function OrgSettingsSections({
               </label>
               <TextField
                 id="org-repo-cap"
-                value={perRepoMonthlyUsd}
+                value={spend.perRepoMonthlyUsd}
                 placeholder="50"
                 disabled={busyKey !== undefined}
-                onChange={(event) => setPerRepoMonthlyUsd(event.target.value)}
+                onChange={(event) => setSpend({ perRepoMonthlyUsd: event.target.value })}
               />
             </div>
             <div className="byo-form__row">
@@ -477,10 +472,10 @@ export function OrgSettingsSections({
               </label>
               <TextField
                 id="org-overage-cap"
-                value={overageCapUsd}
+                value={spend.overageCapUsd}
                 placeholder="100"
                 disabled={busyKey !== undefined}
-                onChange={(event) => setOverageCapUsd(event.target.value)}
+                onChange={(event) => setSpend({ overageCapUsd: event.target.value })}
               />
             </div>
           </div>
