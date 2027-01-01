@@ -14,7 +14,7 @@ const coworkerModelSchema = z
       .enum(["anthropic", "bedrock"])
       .default("anthropic")
       .describe(
-        "anthropic: the team's Anthropic API key, from the coworker's chat secret (`anthropicApiKey`); put it there before you deploy a switch to `anthropic`, or nobody gets an answer. bedrock: Amazon Bedrock in this account and region, through the worker's role; no key.",
+        "anthropic: the team's Anthropic API key, from the coworker's chat secret (`anthropicApiKey`); put it there before you deploy a switch to `anthropic`, or nobody gets an answer. bedrock: Amazon Bedrock in this account and region, through the worker's role; no key. Call the model once yourself first, in an account that hasn't used it: Bedrock enables a model at its first call, which takes AWS Marketplace permissions that the role doesn't have, so the coworker's questions would fail with a 403 (docs/coworker-self-hosting.md, Using Bedrock).",
       ),
     id: z
       .string()
