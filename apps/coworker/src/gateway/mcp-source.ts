@@ -262,8 +262,8 @@ const LINE_CHARS = [60, 64, 72, 76];
 
 /**
  * A file's base64, without what its `data:` URL starts with and the escaped line breaks that encoders
- * put in the whole string or after that start (NIC-2687). Text in lines that is no known file and has
- * no such start may be ids, and base64 that isn't whole has something else below it: both stay.
+ * put in the whole string or after that start (NIC-2687). Text in lines that doesn't start as a known
+ * file may be ids, and base64 that isn't whole has something else below it: both stay.
  */
 function unwrapped(value: string): string {
   const whole = oneLine(value);
@@ -271,13 +271,13 @@ function unwrapped(value: string): string {
   const base64 = oneLine(data);
   if (whole === value && base64 === data) return data;
   const isWhole = base64.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(base64);
-  const isFile = isWhole && (DATA_URL.test(whole) || FILE_START.test(base64));
-  return isFile ? base64 : value;
+  return isWhole && FILE_START.test(base64) ? base64 : value;
 }
 
 /**
- * Lines of one length joined, the last maybe shorter. Lines that all start as a file does may be ids,
- * one on each, and ones of differing lengths hold something else too: they stay as they are.
+ * Lines of one length joined, the last maybe shorter. When most start as a file does they may be ids,
+ * one on each, and ones of differing lengths hold something else too: they stay as they are. A few
+ * may start so within one file, as a ZIP has a header for each file in it.
  */
 function oneLine(text: string): string {
   const lines = text.split(/(?<!\\)\\+[nr]/).filter((line) => line !== "");
@@ -286,7 +286,7 @@ function oneLine(text: string): string {
     // All on one line, maybe with a break at its end.
     rest.length === 0 ||
     (LINE_CHARS.includes(first.length) &&
-      !rest.every((line) => FILE_START.test(line)) &&
+      rest.filter((line) => FILE_START.test(line)).length < rest.length / 2 &&
       rest.slice(0, -1).every((line) => line.length === first.length) &&
       (rest.at(-1)?.length ?? 0) <= first.length);
   return isWrapped ? lines.join("") : text;
