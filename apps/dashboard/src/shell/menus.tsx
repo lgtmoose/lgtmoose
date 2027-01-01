@@ -1,0 +1,162 @@
+import * as RadixMenu from "@radix-ui/react-dropdown-menu";
+import { useState, type ReactNode } from "react";
+import type { Me } from "../types.js";
+import { chooseTheme, themeChoice, type ThemeChoice } from "../ui/theme.js";
+import { Icon } from "./icons.js";
+
+/** A name's first letter on a coloured tile, for the organization and the account. */
+function Initial({ name, round = false }: { name: string; round?: boolean }): ReactNode {
+  return (
+    <span className={round ? "initial initial--round" : "initial"} aria-hidden="true">
+      {name.charAt(0).toUpperCase()}
+    </span>
+  );
+}
+
+/** A choice in a menu, with a check on the one chosen. */
+function Choice({
+  value,
+  keepOpen = false,
+  children,
+}: {
+  value: string;
+  /** Leave the menu open when it's chosen. */
+  keepOpen?: boolean;
+  children: string;
+}): ReactNode {
+  return (
+    <RadixMenu.RadioItem
+      value={value}
+      className="menu__item"
+      onSelect={(event) => {
+        if (keepOpen) event.preventDefault();
+      }}
+    >
+      {children}
+      <RadixMenu.ItemIndicator className="menu__check">
+        <Icon name="check" />
+      </RadixMenu.ItemIndicator>
+    </RadixMenu.RadioItem>
+  );
+}
+
+/**
+ * The organization shown: a menu to switch it for someone in several, its name for someone in
+ * one, and nothing in a deployment without tenants.
+ */
+export function OrgSwitcher({
+  me,
+  switching,
+  onSwitch,
+}: {
+  me: Me;
+  switching: boolean;
+  onSwitch: (tenantId: string) => void;
+}): ReactNode {
+  const tenants = me.tenants ?? [];
+  const active = tenants.find((tenant) => tenant.tenantId === me.activeTenantId) ?? tenants[0];
+  if (active === undefined) return undefined;
+  const name = (
+    <>
+      <Initial name={active.login} />
+      <span className="sidebar-menu__name">
+        <span className="sr-only">Organization:</span> {active.login}
+      </span>
+    </>
+  );
+  if (tenants.length === 1) return <div className="sidebar-menu">{name}</div>;
+  return (
+    <RadixMenu.Root modal={false}>
+      <RadixMenu.Trigger className="sidebar-menu sidebar-menu--button" disabled={switching}>
+        {name}
+        <span className="sidebar-menu__more">
+          <Icon name="chevrons" />
+        </span>
+      </RadixMenu.Trigger>
+      <RadixMenu.Portal>
+        <RadixMenu.Content className="menu menu--dropdown" align="start" sideOffset={4}>
+          <RadixMenu.Label className="menu__label">Switch organization</RadixMenu.Label>
+          <RadixMenu.RadioGroup
+            value={active.tenantId}
+            onValueChange={(tenantId) => {
+              if (tenantId !== active.tenantId) onSwitch(tenantId);
+            }}
+          >
+            {tenants.map((tenant) => (
+              <Choice key={tenant.tenantId} value={tenant.tenantId}>
+                {tenant.login}
+              </Choice>
+            ))}
+          </RadixMenu.RadioGroup>
+        </RadixMenu.Content>
+      </RadixMenu.Portal>
+    </RadixMenu.Root>
+  );
+}
+
+const THEMES: readonly { value: ThemeChoice; label: string }[] = [
+  { value: "system", label: "System" },
+  { value: "light", label: "Light" },
+  { value: "dark", label: "Dark" },
+];
+
+/** The theme's choices. Mounted when the menu opens, so it starts from the choice now. */
+function ThemeChoices(): ReactNode {
+  const [choice, setChoice] = useState(themeChoice);
+  return (
+    <RadixMenu.RadioGroup
+      value={choice}
+      aria-label="Theme"
+      onValueChange={(value) => {
+        chooseTheme(value as ThemeChoice);
+        setChoice(value as ThemeChoice);
+      }}
+    >
+      {THEMES.map(({ value, label }) => (
+        <Choice key={value} value={value} keepOpen>
+          {label}
+        </Choice>
+      ))}
+    </RadixMenu.RadioGroup>
+  );
+}
+
+/** Ends the session, then loads the sign-in page, whether or not the API answered. */
+function signOut(): void {
+  void fetch("/api/auth/logout", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "content-type": "application/json" },
+    body: "{}",
+  }).finally(() => {
+    window.history.replaceState(null, "", "/signed-out");
+    window.location.reload();
+  });
+}
+
+/** Who is signed in, and a menu with the theme and Sign out. */
+export function AccountMenu({ me }: { me: Me }): ReactNode {
+  return (
+    <RadixMenu.Root modal={false}>
+      <RadixMenu.Trigger className="sidebar-menu sidebar-menu--button">
+        <Initial name={me.login} round />
+        <span className="sidebar-menu__name">
+          <span className="sr-only">Account:</span> {me.login}
+        </span>
+        <span className="sidebar-menu__more">
+          <Icon name="chevrons" />
+        </span>
+      </RadixMenu.Trigger>
+      <RadixMenu.Portal>
+        <RadixMenu.Content className="menu menu--dropdown" side="top" align="start" sideOffset={4}>
+          <RadixMenu.Label className="menu__label">Theme</RadixMenu.Label>
+          <ThemeChoices />
+          <RadixMenu.Separator className="menu__separator" />
+          <RadixMenu.Item className="menu__item" onSelect={signOut}>
+            Sign out
+          </RadixMenu.Item>
+        </RadixMenu.Content>
+      </RadixMenu.Portal>
+    </RadixMenu.Root>
+  );
+}

@@ -1,5 +1,5 @@
 /** Helpers for the pages' tests (jsdom): a stub of the dashboard API, and a page's controls. */
-import { render, type RenderResult } from "@testing-library/react";
+import { fireEvent, render, type RenderResult } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { vi } from "vitest";
 import { PageProvider, type PageControls } from "./page.js";
@@ -97,6 +97,12 @@ export function learning(overrides: Partial<Learning> = {}): Learning {
     retiredAt: undefined,
     ...overrides,
   };
+}
+
+/** Opens a Radix menu from its button, as the keyboard does: jsdom has no pointer events. */
+export function openMenu(button: HTMLElement): void {
+  button.focus();
+  fireEvent.keyDown(button, { key: "Enter" });
 }
 
 /**

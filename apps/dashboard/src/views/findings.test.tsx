@@ -102,9 +102,6 @@ describe("the findings page", () => {
     );
     expect(card.getByText(/Raised by LGTMoose/)).toBeTruthy();
     expect(screen.getByRole("link", { name: "All of acme/api" })).toBeTruthy();
-    expect(screen.getByRole("link", { name: "All runs" }).getAttribute("href")).toBe(
-      "/runs?repo=acme%2Fapi&pr=7",
-    );
   });
 
   it("says when there are no open findings", () => {

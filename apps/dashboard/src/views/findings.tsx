@@ -16,6 +16,7 @@ import {
   DECLINE_REASON_LIMIT,
   declineReasonProblem,
   findingsQuery,
+  routeTitle,
 } from "../format.js";
 import { usePage } from "../page.js";
 import type { Finding } from "../types.js";
@@ -291,9 +292,6 @@ export function Findings({
       delete claimed.blocker;
       return [claimed];
     });
-  let heading = "Open findings";
-  if (onePr) heading = `Findings on ${repo}#${pr}`;
-  else if (repo !== undefined) heading = `Open findings in ${repo}`;
   const note = onePr && knowsDecision ? countsNote(decision, findings) : undefined;
   // The earlier answer's line, which a new answer replaces.
   const state = (finding: Finding): ReactNode =>
@@ -361,13 +359,7 @@ export function Findings({
   }
   return (
     <>
-      <PageHeader title={heading}>
-        {onePr && knowsDecision ? (
-          <nav className="page-links" aria-label="Related pages">
-            <RouteLink route={{ page: "runs", repo, pr }}>All runs</RouteLink>
-          </nav>
-        ) : undefined}
-      </PageHeader>
+      <PageHeader title={routeTitle({ page: "findings", repo, pr }) ?? ""} />
       {onePr && knowsDecision ? (
         <div className="decision-panel">
           <strong>{decisionLine(decision)}</strong>

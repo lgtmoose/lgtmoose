@@ -61,7 +61,6 @@ describe("the simpler pages", () => {
     cleanup();
     renderPage(<Runs repo="acme/api" pr={7} runs={[RUN]} />);
     expect(screen.queryByRole("link", { name: "Just this PR" })).toBeNull();
-    expect(screen.getByRole("link", { name: "Findings on this PR" })).toBeTruthy();
   });
 
   it("shows a run's status and decision as badges with their tones", () => {
