@@ -171,7 +171,7 @@ With no `status` and the `reason` `no AWS credentials found`, the worker on Bedr
 
 ## Removing it
 
-Step 2 deletes the coworker's database for good. To be able to go back, first make a dump and keep the files it needs ([Backups](#running-it-day-to-day)), and leave those out of step 5.
+These steps delete the coworker's database, app and keys for good. If you may want it back, run only `docker compose down`, which keeps them.
 
 1. Ask each person who connected a custom source to run `/coworker disconnect <name>`. Once the database is gone, only they can end the coworker's access, in the source's own settings.
 2. In `deploy/coworker`, run `docker compose down -v`. It deletes the containers, their logs and the database.
