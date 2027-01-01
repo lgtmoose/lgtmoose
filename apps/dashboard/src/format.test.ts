@@ -7,6 +7,7 @@ import {
   blockerText,
   type AgentFinding,
 } from "@lgtmoose/core/agent-markdown";
+import { MAX_RETURN_LENGTH } from "@lgtmoose/config/browser";
 import { describe, expect, it } from "vitest";
 import {
   accountDetails,
@@ -86,8 +87,24 @@ describe("routes", () => {
     expect(safeRootPath("/\t/evil.com")).toBeUndefined();
     expect(safeRootPath("https://evil.com")).toBeUndefined();
     expect(signInHref("/welcome")).toBe("/api/auth/login?next=%2Fwelcome");
-    expect(signInHref("#/welcome")).toBe("/api/auth/login?next=%2Fwelcome");
+    expect(signInHref("#/welcome")).toBe("/api/auth/login?next=%23%2Fwelcome");
     expect(signInHref("/")).toBe("/api/auth/login");
+  });
+
+  it("signs in and returns to the address asked for, as one value (NIC-2716)", () => {
+    const address = "/findings?repo=acme%2Fapi.js&pr=7&q=a+b%2Bc";
+    const href = new URL(signInHref(address), "https://dashboard.invalid");
+    expect(href.pathname).toBe("/api/auth/login");
+    expect([...href.searchParams]).toEqual([["next", address]]);
+    // A page address right at the limit, of characters that each encode to three, still fits what
+    // CloudFront takes (8,192 bytes); one more is left out, so the button works (NIC-2716).
+    const longest = "/findings?q=".padEnd(MAX_RETURN_LENGTH, "%");
+    expect(signInHref(longest)).toContain("?next=%2Ffindings%3Fq%3D%25");
+    expect(signInHref(longest).length).toBeGreaterThan(5900);
+    expect(signInHref(longest).length).toBeLessThan(6100);
+    expect(signInHref(`${longest}%`)).toBe("/api/auth/login");
+    // After a failed sign-in or a sign-out there's nothing to return to.
+    expect(signInHref("/signed-out?error=expired")).toBe("/api/auth/login");
   });
 
   it("reads the bootstrap page, and links to a source comment it builds itself", () => {

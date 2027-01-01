@@ -293,8 +293,10 @@ export function App({
         if (current()) setShown({ load, page: { content }, route, scroll });
       } catch (error) {
         if (!current()) return;
-        if (error instanceof SignedOut) showSignIn(load, undefined, activeLocation);
-        else setShown({ load, page: { error }, route });
+        if (error instanceof SignedOut) {
+          // As it is now: a filter may have changed it while this loaded.
+          showSignIn(load, undefined, readLocation());
+        } else setShown({ load, page: { error }, route });
       }
     },
     [onByoAlerts, showSignIn],
