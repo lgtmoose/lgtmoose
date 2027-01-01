@@ -1154,6 +1154,10 @@ describe("runChatTurn", () => {
       return [...log, kind];
     };
     expect(await turnWith({})).toEqual(["start", "asked", "end", "start", "end", "answered"]);
+    // A routine's run with a webhook's body reads it first.
+    const attached = async () => ({ path: "body", value: "{}", label: workspaceLabel });
+    const first = await turnWith({ attached });
+    expect(first).toEqual(["start", "end", "asked", "start", "end", "answered"]);
     // A turn that ends early waits for it, so the worker doesn't end in the middle of it.
     const issue = async () => Promise.reject(new Error("no database"));
     expect(await turnWith({ runs: { issue } })).toEqual(["start", "end", "failed"]);

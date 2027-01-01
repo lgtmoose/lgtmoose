@@ -857,6 +857,9 @@ async function answer(
   );
   // A worker that ended before it would leave a listing that the next question may wait for.
   unread.push(startRead);
+  // A webhook's body may be shown to the whole channel, so its run has both reads apart, as its answer
+  // is refused when they fall on the same partial listing. Nobody waits for a routine.
+  if (attached !== undefined) await startRead;
   try {
     token = await deps.runs.issue(
       principal,
