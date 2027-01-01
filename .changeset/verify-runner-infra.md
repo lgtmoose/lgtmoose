@@ -1,5 +1,0 @@
----
-"lgtmoose": minor
----
-
-With verify runs on, deploy adds the isolated verify runner: its own Fargate task definition, task role, execution role and security group, apart from the review sandboxes, running `apps/verify-runner` from a new image. Its task role has no permissions and its container gets no secret. Its only way out is its own egress proxy (`verify-egress-proxy.lgtmoose.internal`), which allows the deployment's `verify.hosts` and nothing else; with no `verify.hosts` there's no verify proxy at all. The config refuses GitHub's hosts in `verify.hosts`, but not a model API host, or a host that's also in `extraEgressHosts`. It isn't the review sandboxes' proxy, and nothing from `verify.hosts` is added to theirs. With verify runs off, nothing is added. Verify runs need `images: { source: "build" }` for now: a release has no runner image yet. Under docker compose, the `verify` profile starts the verify egress proxy on its own internal network, with `LGTMOOSE_VERIFY_HOSTS`, which nothing checks against `verify.hosts`. Nothing starts the runner yet: an accepted `@lgtmoose verify` is still recorded as blocked. See docs/verify.md.
