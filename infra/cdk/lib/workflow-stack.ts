@@ -60,6 +60,7 @@ import {
   RUNTIME_PROVIDERS_ENV,
   SECRET_NAMES,
   STACK_OUTPUTS,
+  VERIFY_AFTER_REVIEW_ENV,
   VERIFY_IMAGES_ENV,
   VERIFY_RUNS_ENV,
   verifyRunsEnv,
@@ -887,6 +888,9 @@ export class WorkflowStack extends Stack {
       sandboxSubnets: props.sandboxSubnets,
       sandboxSecurityGroup: props.sandboxSecurityGroup,
       maxConcurrency: props.maxConcurrency,
+      ...(props.verifyRuns?.allowAfterReview === true
+        ? { verifyAfterReviewQueueUrl: props.jobQueue.queueUrl }
+        : {}),
       auditRetention: lean ? RetentionDays.THREE_MONTHS : RetentionDays.ONE_YEAR,
       ...(chainEnv === undefined || handoffKey === undefined
         ? {}
@@ -1283,6 +1287,10 @@ export class WorkflowStack extends Stack {
           : {
               [VERIFY_RUNS_ENV]: verifyRunsEnv(props.verifyRuns),
               [VERIFY_IMAGES_ENV]: props.verifyRuns.images.join(","),
+              // Whether a clean review may start one (NIC-1987).
+              ...(props.verifyRuns.allowAfterReview === true
+                ? { [VERIFY_AFTER_REVIEW_ENV]: "true" }
+                : {}),
             }),
         // Starts an accepted verify run's workflow (NIC-1357), only with verify runs on.
         ...(this.verifyWorkflow === undefined

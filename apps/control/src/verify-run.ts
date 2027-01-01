@@ -69,7 +69,10 @@ export interface VerifyRunRecord {
   /** The base branch's commit the block was read at. */
   configSha: string;
   requestedBy: string;
-  /** The comment's ID, or `review-<id>`: a redelivery records nothing new. */
+  /**
+   * The comment's ID, or `review-<id>`: a redelivery records nothing new. `auto-<head SHA>` for a
+   * run nobody asked for (`automaticRequestKey`, NIC-1987), so a head gets one for each app.
+   */
   requestKey: string;
   environment: string;
   /**
@@ -88,7 +91,7 @@ export interface VerifyRunRequest {
   policy: VerifyRunsPolicy | undefined;
   repo: string;
   prNumber: number;
-  /** Who commented. */
+  /** Who commented; the pull request's author for a run nobody asked for (NIC-1987). */
   requester: string;
   requestKey: string;
   /** The app `verify <app>` names (NIC-1873); undefined for a bare `verify`. */
@@ -119,6 +122,11 @@ export interface VerifyRunRequest {
    * nothing. Optional: without it, the run is recorded `blocked`, as the runner can't start.
    */
   start?: (verifyRunId: string) => Promise<void>;
+  /**
+   * The apps that already have a run at a head, which then get none (NIC-1987). Only a run nobody
+   * asked for passes it: a person's `verify` always runs.
+   */
+  alreadyRun?: (headSha: string) => Promise<ReadonlySet<string>>;
   log(message: string, fields?: Record<string, unknown>): void;
 }
 
@@ -244,7 +252,9 @@ export async function verifyRunCommand(request: VerifyRunRequest): Promise<Verif
   }
   const chosen = appsToRun(block, request.app, files, base);
   if ("refused" in chosen) return refuse(chosen.refused + editsNote);
-  const { apps } = chosen;
+  const ran = await request.alreadyRun?.(pull.headSha);
+  const apps = chosen.apps.filter((app) => ran?.has(app.name) !== true);
+  if (apps.length === 0) return refuse("Each app already has a verify run at this commit.");
   for (const app of apps) {
     // For a single-app block, as before `verify.apps`; else the reply names the app.
     const of = app.name === "" ? "" : ` for app \`${app.name}\``;

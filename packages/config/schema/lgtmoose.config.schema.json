@@ -863,6 +863,10 @@
             "type": "string",
             "pattern": "^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,}$"
           }
+        },
+        "allowAfterReview": {
+          "description": "true: a repository's verify.trigger: after_review counts, so a clean review starts a verify run that nobody asked for. It runs code that perhaps no person has read, with the environment's credentials: use throwaway test accounts and a short hosts list. Left out or false: only @lgtmoose verify starts a run.",
+          "type": "boolean"
         }
       },
       "additionalProperties": false

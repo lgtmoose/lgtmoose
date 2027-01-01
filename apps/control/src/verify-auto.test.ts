@@ -1,9 +1,13 @@
 import { parseVerifyRunsBlock } from "@lgtmoose/config";
+import { GitHubError } from "@lgtmoose/poster";
 import { describe, expect, it } from "vitest";
+import { latestBranchActivity } from "./github-access.js";
 import {
+  AUTOMATIC_READ_FAILED,
   automaticRequestKey,
   automaticRunRefusal,
   isAutomaticRun,
+  personType,
   requestAutomaticRun,
   type AutomaticFacts,
   type AutomaticPull,
@@ -37,6 +41,7 @@ const refusal = (facts: Partial<AutomaticFacts> = {}) =>
     pull: async () => PULL,
     permission: async () => "write",
     latestActivity: async () => PUSH,
+    log: () => undefined,
     ...facts,
   });
 
@@ -82,6 +87,40 @@ describe("automaticRunRefusal: which heads may get a run nobody asked for (NIC-1
     expect(await refusal({ permission: only("dev") })).toBe("pusher_without_write_access");
   });
 
+  it.each<[string, () => Promise<never>, object]>([
+    [
+      "a refusal, with GitHub's status",
+      async () => {
+        throw new GitHubError(403, "Resource not accessible by integration", "GET", "/activity");
+      },
+      { status: 403, error: expect.stringContaining("Resource not accessible by integration") },
+    ],
+    ["any other failure", fails, { error: "GitHub is down" }],
+    [
+      "an answer in another format, without what it said",
+      () =>
+        latestBranchActivity(
+          { request: async () => [{ ref: "secret" }] } as never,
+          { owner: "acme", repo: "web" },
+          "feature",
+        ) as Promise<never>,
+      { error: "GitHub's answer had another format" },
+    ],
+  ])("logs why a read failed: %s", async (_, read, why) => {
+    const logs: unknown[] = [];
+    const log = (message: string, fields?: object) => logs.push({ message, ...fields });
+    await refusal({ latestActivity: read, log });
+    await refusal({ pull: read, log });
+    expect(logs).toEqual(
+      ["pusher_unread", "pull_unread"].map((reason) => ({
+        message: AUTOMATIC_READ_FAILED,
+        reason,
+        headSha: HEAD,
+        ...why,
+      })),
+    );
+  });
+
   it("refuses, and never throws, on a read that fails", async () => {
     expect(await refusal({ pull: fails })).toBe("pull_unread");
     expect(await refusal({ permission: fails })).toBe("author_without_write_access");
@@ -89,7 +128,19 @@ describe("automaticRunRefusal: which heads may get a run nobody asked for (NIC-1
   });
 });
 
-describe("requestAutomaticRun (NIC-1987), which nothing calls yet", () => {
+describe("personType", () => {
+  it("takes only a User without a bot's login for a person, and nothing as unknown", () => {
+    expect(personType("dev", "User")).toBe("human");
+    for (const type of ["Bot", "Organization", "Mannequin"]) {
+      expect(personType("dev", type)).toBe("bot");
+    }
+    expect(personType("helper[bot]", "User")).toBe("bot");
+    expect(personType("renovate", undefined)).toBe("bot");
+    expect(personType("dev", undefined)).toBeUndefined();
+  });
+});
+
+describe("requestAutomaticRun (NIC-1987)", () => {
   const block = parseVerifyRunsBlock(`
 verify:
   image: node24
@@ -97,6 +148,7 @@ verify:
   ready: { port: 3000 }
   environment: staging
   branches: [main]
+  trigger: after_review
 `);
 
   function request(overrides: Partial<AutomaticRunRequest> = {}) {
@@ -104,12 +156,10 @@ verify:
     const started: string[] = [];
     const logs: unknown[] = [];
     const given: AutomaticRunRequest = {
-      policy: { repos: ["acme/web"], hosts: [], images: ["node24"] },
+      policy: { repos: ["acme/web"], hosts: [], images: ["node24"], allowAfterReview: true },
       repo: "acme/web",
       prNumber: 12,
       headSha: HEAD,
-      allowAfterReview: true,
-      triggers: { base: "after_review", defaultBranch: "after_review" },
       pull: async () => ({
         headSha: HEAD,
         headRef: "feature",
@@ -117,7 +167,7 @@ verify:
         baseRef: "main",
         defaultBranch: "main",
         author: "dev",
-        authorType: "human",
+        authorAccountType: "User",
         open: true,
         draft: false,
       }),
@@ -139,7 +189,7 @@ verify:
 
   it("records and starts one under the head's own key, in the author's name", async () => {
     const r = request();
-    expect(await r.run()).toBe(true);
+    expect(await r.run()).toEqual({ started: true });
     expect(r.recorded).toEqual([
       expect.objectContaining({
         headSha: HEAD,
@@ -160,37 +210,67 @@ verify:
         return reads === 1 ? first : { ...first, headSha: "a".repeat(40) };
       },
     });
-    expect(await r.run()).toBe(true);
+    expect(await r.run()).toEqual({ started: true });
     expect(r.recorded.map((run) => run.headSha)).toEqual([HEAD]);
     expect(reads).toBe(1);
   });
 
-  it.each<[string, Partial<AutomaticRunRequest>]>([
-    ["the deployment doesn't allow it", { allowAfterReview: false }],
-    ["the base branch doesn't", { triggers: { base: "command", defaultBranch: "after_review" } }],
-    [
-      "the default branch doesn't",
-      { triggers: { base: "after_review", defaultBranch: "command" } },
-    ],
-  ])("reads and records nothing when %s", async (_, overrides) => {
-    const r = request({ ...overrides, pull: fails });
-    expect(await r.run()).toBe(false);
+  it("reads nothing when the deployment doesn't allow it", async () => {
+    const r = request({
+      policy: { repos: ["acme/web"], hosts: [], images: ["node24"] },
+      pull: fails,
+      branchTip: fails,
+    });
+    expect(await r.run()).toEqual({ started: false, reason: "trigger" });
     expect(r.recorded).toEqual([]);
     expect(r.logs).toEqual([]);
   });
 
-  it("logs why a head doesn't qualify, and records nothing", async () => {
-    const r = request({ latestActivity: async () => undefined });
-    expect(await r.run()).toBe(false);
-    expect(r.recorded).toEqual([]);
-    expect(r.logs).toEqual(["pusher_no_entry"]);
+  it("reads each branch's block once, so what's recorded is what was checked", async () => {
+    const tips = ["d".repeat(40), "f".repeat(40)];
+    let reads = 0;
+    const r = request({ branchTip: async () => tips[reads++]! });
+    expect(await r.run()).toEqual({ started: true });
+    expect(reads).toBe(1);
+    expect(r.recorded.map((run) => run.configSha)).toEqual([tips[0]]);
+  });
+
+  it("records nothing when the pull request or a block can't be read, and says why", async () => {
+    const pull = request({ pull: fails });
+    expect(await pull.run()).toEqual({ started: false, reason: "pull_unread" });
+    const tip = request({ branchTip: fails });
+    expect(await tip.run()).toEqual({ started: false, reason: "verify_block_unread" });
+    expect([pull.recorded, tip.recorded]).toEqual([[], []]);
+    expect([pull.logs, tip.logs]).toEqual([["pull_unread"], ["verify_block"]]);
   });
 
   it("refuses what the command refuses: a repository the deployment doesn't list", async () => {
-    const r = request({ policy: { repos: ["acme/other"], hosts: [], images: ["node24"] } });
-    expect(await r.run()).toBe(false);
+    const policy = { repos: ["acme/other"], hosts: [], images: ["node24"], allowAfterReview: true };
+    const r = request({ policy: { ...policy, allowAfterReview: true } });
+    expect(await r.run()).toEqual({
+      started: false,
+      reason: expect.stringContaining("`verify.repos`"),
+    });
     expect(r.recorded).toEqual([]);
-    expect(r.logs).toEqual([expect.stringContaining("`verify.repos`")]);
+  });
+
+  it("runs only the apps without a run at the head", async () => {
+    const app = (name: string) =>
+      `    - { name: ${name}, paths: ["**"], start: [a], ready: { port: 1 }, environment: qa }`;
+    const apps = parseVerifyRunsBlock(
+      `verify:\n  image: node24\n  branches: [main]\n  trigger: after_review\n  apps:\n${app("web")}\n${app("api")}\n`,
+    );
+    const asked: string[] = [];
+    const r = request({
+      blockAt: async () => apps,
+      alreadyRun: async (sha) => {
+        asked.push(sha);
+        return new Set(["web"]);
+      },
+    });
+    expect(await r.run()).toEqual({ started: true });
+    expect(asked).toEqual([HEAD]);
+    expect(r.recorded.map((run) => run.app)).toEqual(["api"]);
   });
 });
 

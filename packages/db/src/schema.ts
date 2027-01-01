@@ -1388,11 +1388,11 @@ export const verifyRuns = pgTable(
     baseRef: text("base_ref").notNull(),
     /** The base branch's commit the `verify:` block was read at. */
     configSha: text("config_sha").notNull(),
-    /** Who asked: a login with write access. */
+    /** Who asked, a login with write access; the pull request's author for an automatic run. */
     requestedBy: text("requested_by").notNull(),
     /**
      * What asked, so a redelivered comment records one run: the comment's ID, or `review-<id>`
-     * for a submitted review.
+     * for a submitted review. `auto-<head SHA>` for an automatic run, which nobody asked for.
      */
     requestKey: text("request_key").notNull(),
     /** The named environment, never its values. */

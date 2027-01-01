@@ -26,6 +26,8 @@ const STEP_CLEAN_MS = 1000;
 export const NOT_CLEANED = "[not shown: it couldn't be cleaned in time]";
 /** Extra time past a step's timeout before the runner gives up on Playwright itself. */
 const HARD_TIMEOUT_GRACE_MS = 2000;
+/** How long before the run's deadline a failed step still counts as out of time. */
+const DEADLINE_SLACK_MS = 20;
 /**
  * A page-produced string is held raw, until it's cleaned, up to this many characters. Past it, the
  * cleaned text stays clear of where the raw text was cut (see `Redactor.cleanCut`).
@@ -279,7 +281,7 @@ export async function runScenario(
         block("runner_error", r`Step ${index + 1} didn't finish: ` + message);
         break;
       }
-      if (failed && limitedByDeadline && Date.now() >= options.deadline) {
+      if (failed && limitedByDeadline && timeRanOut(Date.now(), options.deadline)) {
         steps.push(
           stepResult(
             index,
@@ -579,6 +581,14 @@ export interface PendingEvidence {
 
 export function pendingEvidence(): PendingEvidence {
   return { refusedOrigins: [], seenOrigins: new Set(), consoleErrors: [], failedRequests: [] };
+}
+
+/**
+ * Whether a step that failed at `now` failed because the run's time ran out. A timer can fire up to
+ * a millisecond before the clock reaches its time, so a failure just before the deadline counts.
+ */
+export function timeRanOut(now: number, deadline: number): boolean {
+  return now >= deadline - DEADLINE_SLACK_MS;
 }
 
 /**
