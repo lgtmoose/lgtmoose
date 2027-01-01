@@ -106,6 +106,21 @@ describe("coworkerQuotaNotes", () => {
     );
   });
 
+  it("says so in a warning too, whichever quota is low", async () => {
+    const quotas = [
+      { name: name("input", "Claude Sonnet 4.5"), value: 4000 },
+      { name: name("output", "Claude Sonnet 4.5"), value: 40_000 },
+    ];
+    for (const at of [0, 1]) {
+      const { list } = lister(quotas.map((one, i) => ({ ...one, isDefault: i === at })));
+      const note = await coworkerQuotaNotes(bedrock, list);
+      expect(note).toContain("are too low");
+      expect(note).toContain(
+        `\n  AWS gave only its default for the ${at === 0 ? "input" : "output"} quota, and`,
+      );
+    }
+  });
+
   it("warns when the input quota allows fewer than two requests, or output can't fit one reply", async () => {
     const { list } = lister([
       { name: name("input", "Claude Sonnet 4.5"), value: 31_999 },

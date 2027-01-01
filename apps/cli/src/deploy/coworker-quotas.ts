@@ -91,17 +91,18 @@ export async function coworkerQuotaNotes(
       `  - output: ${tokens(found.output)} tokens a minute, under one reply of ${tokens(model.maxTokens)}`,
     );
   }
+  const caveat =
+    defaults.size === 0
+      ? ""
+      : ` AWS gave only its default for the ${[...defaults].join(" and ")} quota, and a new account's own can be lower: check it in ${where}.`;
   const values = `input ${tokens(found.input)}, output ${tokens(found.output)} tokens a minute`;
   if (problems.length === 0) {
-    const caveat =
-      defaults.size === 0
-        ? ""
-        : ` AWS gave only its default for the ${[...defaults].join(" and ")} quota, and a new account's own can be lower: check it in ${where}.`;
     return `The coworker's Bedrock Mantle quotas for ${model.id}: ${values}.${caveat}\n`;
   }
   return [
     `Warning: the coworker's Bedrock Mantle quotas for ${model.id} are too low; its turns will be throttled:`,
     ...problems,
+    ...(caveat === "" ? [] : [` ${caveat}`]),
     `  Ask AWS Support for an increase (${QUOTA_INCREASE_URL}): Amazon Bedrock, endpoint bedrock-mantle, ${config.region}, ${model.id}.`,
     "Deploying anyway.",
     "",
