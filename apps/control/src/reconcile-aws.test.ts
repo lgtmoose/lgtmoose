@@ -1025,6 +1025,132 @@ describe("closed PRs", () => {
   });
 });
 
+describe("PRs reopened after the close recorded for them (NIC-2717)", () => {
+  const REPO = "acme/reopened";
+  const CLOSED = new Date("2026-11-14T10:00:00Z");
+  const LATER = "2026-11-14T10:00:01Z";
+  const dispatch = drizzleDispatchStore(db);
+  const rowOf = async (number: number, repo = REPO) => {
+    const [row] = await db
+      .select()
+      .from(pullRequestDispatches)
+      .where(and(eq(pullRequestDispatches.repo, repo), eq(pullRequestDispatches.number, number)));
+    return row;
+  };
+  /** A PR the dispatcher saw at `X`, and then closed at `CLOSED`. */
+  async function closed(number: number, repo = REPO) {
+    await dispatch.advance(repo, number, new Date("2026-11-14T09:00:00Z"), false, X);
+    await dispatch.advance(repo, number, CLOSED, true);
+  }
+
+  it("clears the close of a PR GitHub updated since, and nothing else of its record", async () => {
+    await closed(1);
+    const before = await rowOf(1);
+    const at = new Date("2026-11-14T11:00:00Z");
+    const open = [{ number: 1, updatedAt: LATER }];
+    expect(await drizzleReconcileStore(db, () => at).clearClosed?.("Acme/Reopened", open)).toBe(1);
+    expect(await rowOf(1)).toEqual({ ...before, closedAt: null, updatedAt: at });
+    // Once: a PR not recorded closed isn't written again.
+    expect(await store.clearClosed?.(REPO, open)).toBe(0);
+    expect((await rowOf(1))?.updatedAt).toEqual(at);
+  });
+
+  it("keeps a close GitHub's list doesn't show is over", async () => {
+    await closed(2);
+    // The list was read before it closed, or in the same second.
+    for (const updatedAt of ["2026-11-14T09:59:59Z", "2026-11-14T10:00:00Z"]) {
+      expect(await store.clearClosed?.(REPO, [{ number: 2, updatedAt }])).toBe(0);
+    }
+    // Reopened at `LATER` and listed, and then closed again before the write.
+    await dispatch.advance(REPO, 2, new Date("2026-11-14T10:00:05Z"), true);
+    expect(await store.clearClosed?.(REPO, [{ number: 2, updatedAt: LATER }])).toBe(0);
+    // Not listed: a list cut short, or none open.
+    expect(await store.clearClosed?.(REPO, [{ number: 3, updatedAt: LATER }])).toBe(0);
+    expect(await store.clearClosed?.(REPO, [])).toBe(0);
+    // A time that can't be read clears none of them.
+    await expect(
+      store.clearClosed?.(REPO, [
+        { number: 2, updatedAt: "2026-11-14T12:00:00Z" },
+        { number: 3, updatedAt: "soon" },
+      ]),
+    ).rejects.toThrow();
+    expect((await rowOf(2))?.closedAt).toEqual(new Date("2026-11-14T10:00:05Z"));
+  });
+
+  it("leaves another repository's and another tenant's PR of that number", async () => {
+    await closed(4);
+    await closed(4, "acme/other");
+    const tenantId = "7b0c7c55-1d2b-4c1e-9a43-6b0f2d6f1a27";
+    await db
+      .insert(tenants)
+      .values({ id: tenantId, login: "reopened-beta", accountType: "Organization" });
+    const open = [{ number: 4, updatedAt: LATER }];
+    expect(
+      await drizzleReconcileStore(db, () => new Date(), tenantId).clearClosed?.(REPO, open),
+    ).toBe(0);
+    expect(await store.clearClosed?.(REPO, open)).toBe(1);
+    expect((await rowOf(4, "acme/other"))?.closedAt).toEqual(CLOSED);
+  });
+
+  it("keeps the close of a PR whose review still waits for CI, so its checks start nothing", async () => {
+    await closed(5);
+    await db
+      .update(pullRequestDispatches)
+      .set({ checksWaitSha: X, checksWaitSince: CLOSED })
+      .where(and(eq(pullRequestDispatches.repo, REPO), eq(pullRequestDispatches.number, 5)));
+    expect(await store.clearClosed?.(REPO, [{ number: 5, updatedAt: LATER }])).toBe(0);
+    expect((await rowOf(5))?.closedAt).toEqual(CLOSED);
+  });
+
+  it("starts, repeats and stops nothing, and the next push and close do as before", async () => {
+    await closed(6);
+    const started: string[] = [];
+    const stopped: string[] = [];
+    const send = async (kind: string, eventAt: string, headSha: string) => {
+      const job = {
+        kind,
+        deliveryId: `${kind}-${eventAt}`,
+        installationId: 5,
+        repo: REPO,
+        prNumber: 6,
+        headSha,
+        actor: "dev",
+        receivedAt: eventAt,
+        eventAt,
+      };
+      await dispatchBatch(
+        {
+          executions: {
+            arnOf: (name) => name,
+            start: async (name) => {
+              started.push(name);
+              return { started: true };
+            },
+            status: async () => "RUNNING",
+            deliveryOf: async () => undefined,
+            stop: async (arn) => void stopped.push(arn),
+          },
+          store: dispatch,
+          deadLetter: async () => {
+            throw new Error("not a job");
+          },
+          log: () => {},
+        },
+        [{ messageId: job.deliveryId, body: JSON.stringify(job) }],
+      );
+    };
+    expect(await store.clearClosed?.(REPO, [{ number: 6, updatedAt: LATER }])).toBe(1);
+    // Delivered again: the push from before the close is still older than the PR's newest event.
+    await send("pr_updated", "2026-11-14T09:00:00.000Z", X);
+    expect([started, stopped]).toEqual([[], []]);
+    await send("pr_updated", "2026-11-14T10:30:00.000Z", Y);
+    expect(started).toHaveLength(1);
+    await send("pr_closed", "2026-11-14T10:40:00.000Z", Y);
+    expect(stopped).toEqual(started);
+    expect((await rowOf(6))?.closedAt).toEqual(new Date("2026-11-14T10:40:00Z"));
+  });
+});
+
 describe("sqsReconcileQueue", () => {
   it("sends a job the dispatcher accepts, in the PR's message group", async () => {
     const sent: { input: Record<string, unknown> }[] = [];
