@@ -925,12 +925,13 @@ async function answer(
     // The loop's own words, never the provider's. A failed model call also logs its error itself.
     console.error("coworker: a turn failed", { stage: "run", reason: outcome.status.reason });
   }
+  // The answer's own read isn't made beside it: both would share one listing of the accounts, and
+  // fail together.
+  await startRead;
   await stream.finish(deps.previewSettleMs);
   if (gaveUp(interrupt)) return giveUp();
 
   let audience: AudienceMember[] = [];
-  // Not beside it: both would share one listing of the accounts, and fail together.
-  await startRead;
   try {
     audience = await inTime(
       resolveAudience(deps.audience, workspace, job.channelId, resourcesOf(outcome.labels)),

@@ -1135,35 +1135,9 @@ describe("runChatTurn", () => {
     expect(settled.at(-1)).toEqual({ id: 7, usd: 0 });
   });
 
-  it("asks the model before it has read who can see the thread (NIC-2714)", async () => {
-    const { p, log } = poster();
+  it("asks the model beside its first read of the audience, and reads it again after (NIC-2714)", async () => {
     const source = audienceSource();
-    let asked = () => {};
-    const modelAsked = new Promise<void>((resolve) => {
-      asked = resolve;
-    });
-    const result = await runChatTurn(
-      job,
-      deps({
-        poster: p,
-        audience: {
-          ...source,
-          members: async (...args) => {
-            await modelAsked;
-            return source.members(...args);
-          },
-        },
-        model: model([callTool("partake__sales"), say("Done.")], asked),
-      }),
-      live(),
-    );
-    expect(result).toMatchObject({ kind: "answered", delivery: "thread" });
-    expect(log.at(-1)).toMatchObject({ kind: "update", text: "Done." });
-  });
-
-  it("reads the audience for the answer once the first read ended, which every turn waits for (NIC-2714)", async () => {
-    const source = audienceSource();
-    const turnWith = async (over: Partial<TurnDeps>) => {
+    const turnWith = async (over: Partial<TurnDeps>, onSend = () => {}, interrupt = live()) => {
       const log: string[] = [];
       const members: AudienceSource["members"] = async (...args) => {
         log.push("start");
@@ -1171,17 +1145,23 @@ describe("runChatTurn", () => {
         log.push("end");
         return source.members(...args);
       };
-      await runChatTurn(job, deps({ audience: { ...source, members }, ...over }), live());
-      return log;
+      const answers = model([say("Done.")], () => {
+        log.push("asked");
+        onSend();
+      });
+      const turn = deps({ audience: { ...source, members }, model: answers, ...over });
+      const { kind } = await runChatTurn(job, turn, interrupt);
+      return [...log, kind];
     };
-    expect(await turnWith({ model: model([say("Done.")]) })).toEqual([
-      "start",
-      "end",
-      "start",
-      "end",
-    ]);
+    expect(await turnWith({})).toEqual(["start", "asked", "end", "start", "end", "answered"]);
+    // A turn that ends early waits for it, so the worker doesn't end in the middle of it.
     const issue = async () => Promise.reject(new Error("no database"));
-    expect(await turnWith({ runs: { issue } })).toEqual(["start", "end"]);
+    expect(await turnWith({ runs: { issue } })).toEqual(["start", "end", "failed"]);
+    // A turn whose lease is lost in that wait posts no answer.
+    const lease = new AbortController();
+    const lose = () => void setTimeout(() => lease.abort(new LeaseGivenUp()), 5);
+    const lost = await turnWith({}, lose, lease.signal);
+    expect(lost).toEqual(["start", "asked", "end", "gave-up"]);
   });
 
   it("answers by DM, with no preview, when its audience can't be read at all (NIC-2062)", async () => {
