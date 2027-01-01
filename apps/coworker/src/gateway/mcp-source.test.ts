@@ -147,6 +147,58 @@ describe("an MCP tool source", () => {
     expect(await read()).toEqual(json(inner(shown.base64)));
   });
 
+  it("leaves out a file whose base64 is wrapped, in JSON, and keeps wrapped text (NIC-2687)", async () => {
+    const wrap = (data: string, width: number, end = "\n") =>
+      data.replace(new RegExp(`.{${String(width)}}`, "g"), `$&${end}`);
+    const file = `iVBORw0KGgoA${"AAEb".repeat(1500)}AA==`;
+    // An Office file is a ZIP, in which each entry starts as the whole does, here on a line of its own.
+    const zip = `${`UEsDBBQA${"AAEb".repeat(17)}`.repeat(2)}${"AAEb".repeat(1465)}AA==`;
+    const ids = `${"AAEb".repeat(15)}\n`.repeat(100);
+    const kept = {
+      paths: "projects/Acme-1/environments/Production/services/Checkout-Api/releases/v1\n".repeat(
+        90,
+      ),
+      mail: wrap(Buffer.from("The order is overdue. ".repeat(400)).toString("base64"), 76),
+      ids,
+      signed: `${wrap(file, 76)}\nRegards`,
+      approved: `${wrap(`iVBORw0KGgoA${"AAEb".repeat(1500)}`, 76)}\nApproved\nINV-2026-0031`,
+      below: `iVBORw0KGgoA${"AAEb".repeat(1500)}\nINV-2026-0031`,
+      tokens: `${`H4sIAAAA${"AAEb".repeat(13)}\n`.repeat(120)}Done`,
+      breaks: "\n".repeat(200_000),
+      picture: `data:image/gif;base64,${"AAEb".repeat(15)}\n${ids}`,
+      invoice: `${wrap(`iVBORw0KGgoA${"AAEb".repeat(1517)}`, 76)}INV-2026-0031`,
+      hex: wrap("00ff".repeat(1500), 64),
+      slashes: "\\".repeat(200_000),
+    };
+    for (const data of [
+      wrap(file, 76, "\r\n"),
+      `\n${wrap(file, 64)}\n`,
+      wrap(zip, 76),
+      `data:image/png;base64,${wrap(file, 76)}`,
+      wrap(`data:image/png;base64,${file}`, 76),
+      // The break falls in the word "base64".
+      wrap(
+        `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${zip}`,
+        76,
+      ),
+    ]) {
+      const shown = { file: "[6016 characters of data, not shown]", ...kept };
+      const text = JSON.stringify({ file: data, ...kept });
+      const results: McpCallResult[] = [
+        { structuredContent: { file: data, ...kept } },
+        { content: [{ type: "text", text }] },
+        { structuredContent: { result: text } },
+      ];
+      const { connect } = fakeConnection({ callTool: async () => results.shift()! });
+      const source = createMcpSource({ name: "s", connect, label: () => [] });
+      expect(await source.call(principal, "t", {})).toEqual(shown);
+      expect(await source.call(principal, "t", {})).toEqual({
+        content: [{ type: "text", text: JSON.stringify(shown) }],
+      });
+      expect(await source.call(principal, "t", {})).toEqual({ result: JSON.stringify(shown) });
+    }
+  });
+
   it("tells an error the server answered with from a failed request (NIC-2659)", async () => {
     const codes = [ErrorCode.InvalidParams, ErrorCode.RequestTimeout, ErrorCode.ConnectionClosed];
     const { connect } = fakeConnection({

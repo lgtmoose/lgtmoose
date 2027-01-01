@@ -238,17 +238,58 @@ function withoutFiles(json: string): string {
     // What escapes the quote that ends it, in JSON inside a string.
     const end = /\\*$/.exec(part.slice(-20))?.[0] ?? "";
     const value = part.slice(0, part.length - end.length);
-    const base64 = value
-      .replace(/^data:[^,]{0,200};\s*base64,/i, "")
-      .replace(/(?<!\\)\\+(?:\/|u(002[bf]|003d))/gi, (_, code: string | undefined) =>
+    const base64 = unwrapped(
+      value.replace(/(?<!\\)\\+(?:\/|u(002[bf]|003d))/gi, (_, code: string | undefined) =>
         String.fromCharCode(parseInt(code ?? "002f", 16)),
-      );
+      ),
+    );
     if (base64.length < MIN_FILE_CHARS || /[^\w+/=-]|^[^a-z]*$|^[^A-Z]*$/.test(base64)) return part;
     // Unlike hex or a gene, base64 has both cases. A file has a zero byte, but an SVG has none.
     const isText = !/^data:image/i.test(value) && !Buffer.from(base64, "base64").includes(0);
     return isText ? part : notShown(base64) + end;
   });
   return parts.join("");
+}
+
+/** How the base64 of a PNG, JPEG, GIF, WebP, PDF, ZIP (an Office file too) or gzip file starts. */
+const FILE_START = /^(?:iVBORw0KGgo|\/9j\/|R0lGOD|UklGR|JVBERi0|UEsDB|H4sI)/;
+
+/** What a `data:` URL of base64 starts with. */
+const DATA_URL = /^data:[^,]{0,200};\s*base64,/i;
+
+/** The lengths of line that encoders break base64 into. */
+const LINE_CHARS = [60, 64, 72, 76];
+
+/**
+ * A file's base64, without what its `data:` URL starts with and the escaped line breaks that encoders
+ * put in the whole string or after that start (NIC-2687). Text in lines that doesn't start as a known
+ * file may be ids, and base64 that isn't whole has something else below it: both stay.
+ */
+function unwrapped(value: string): string {
+  const whole = oneLine(value);
+  const data = whole.replace(DATA_URL, "");
+  const base64 = oneLine(data);
+  if (whole === value && base64 === data) return data;
+  const isWhole = base64.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(base64);
+  return isWhole && FILE_START.test(base64) ? base64 : value;
+}
+
+/**
+ * Lines of one length joined, the last maybe shorter. When most start as a file does they may be ids,
+ * one on each, and ones of differing lengths hold something else too: they stay as they are. A few
+ * may start so within one file, as a ZIP has a header for each file in it.
+ */
+function oneLine(text: string): string {
+  const lines = text.split(/(?<!\\)\\+[nr]/).filter((line) => line !== "");
+  const [first = "", ...rest] = lines;
+  const isWrapped =
+    // All on one line, maybe with a break at its end.
+    rest.length === 0 ||
+    (LINE_CHARS.includes(first.length) &&
+      rest.filter((line) => FILE_START.test(line)).length < rest.length / 2 &&
+      rest.slice(0, -1).every((line) => line.length === first.length) &&
+      (rest.at(-1)?.length ?? 0) <= first.length);
+  return isWrapped ? lines.join("") : text;
 }
 
 function fieldsOf(structured: unknown): unknown {
