@@ -35,7 +35,7 @@ function learningStatus(value: string | null): LearningStatus {
     : "pending";
 }
 
-const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+export const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
 /** The largest pull request number the API takes: Postgres's `int4`, as the server checks. */
 export const MAX_PR_NUMBER = 2_147_483_647;

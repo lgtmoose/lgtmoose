@@ -5,11 +5,12 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DASHBOARD_CSP } from "@lgtmoose/config";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { AccountMenu } from "./shell/menus.js";
+import { GoTo } from "./shell/go-to.js";
 import { NavLinks } from "./shell/nav.js";
 import { Drawer } from "./shell/sidebar.js";
-import { openMenu, stubRadixDom } from "./testing.js";
+import { openMenu, stubApi, stubRadixDom } from "./testing.js";
 import { Select } from "./ui/kit.js";
 
 /** The page under its Content-Security-Policy (NIC-1498). */
@@ -83,6 +84,14 @@ describe("the dashboard under its CSP", () => {
     openMenu(screen.getByRole("button", { name: "Account: ada" }));
     expect(screen.getByRole("menuitem", { name: "Sign out" })).toBeTruthy();
     expect(allowedStyles()).toHaveLength(1);
+  });
+
+  it("needs no style of its own for Go to", async () => {
+    stubApi({ "GET /api/repos": { body: { repos: [] } }, "GET /api/runs": { body: { runs: [] } } });
+    render(<GoTo menu={[]} route={undefined} open onOpenChange={() => undefined} />);
+    expect(await screen.findByText(/Nothing matches/)).toBeTruthy();
+    expect(allowedStyles()).toEqual([]);
+    vi.unstubAllGlobals();
   });
 
   it("needs no style of its own for a tooltip", async () => {

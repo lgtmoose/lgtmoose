@@ -19,6 +19,7 @@ import type {
 import { legacyHashToPath, parseRoute, routeTitle, signInHref, type Route } from "./format.js";
 import { PageProvider, type PageControls } from "./page.js";
 import { Breadcrumbs, PageError, PageSkeleton, PageTabs } from "./shell/frame.js";
+import { GoTo, GoToButton } from "./shell/go-to.js";
 import { AccountMenu, OrgSwitcher } from "./shell/menus.js";
 import { isActiveOwner, navGroups, NavLinks, type NavGroup } from "./shell/nav.js";
 import { CollapseButton, Drawer, useCollapsed } from "./shell/sidebar.js";
@@ -222,18 +223,21 @@ export function App({
   nav,
   account,
   organization = account,
+  search,
   tools,
   extensions = EMPTY_EXTENSIONS,
 }: {
   nav: Element;
   account: Element;
   organization?: Element | undefined;
+  search?: Element | undefined;
   tools?: Element | undefined;
   extensions?: readonly DashboardExtension[];
 }): ReactNode {
   const [me, setMe] = useState<Me>();
   const [switchingTenant, setSwitchingTenant] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [goToOpen, setGoToOpen] = useState(false);
   const [collapsed, toggleCollapsed] = useCollapsed();
   const [shown, setShown] = useState<Shown>({ load: 0 });
   const extensionsRef = useRef(extensions);
@@ -281,6 +285,7 @@ export function App({
       }
       address.current = activeLocation;
       setMenuOpen(false);
+      setGoToOpen(false);
       if (route.page === "signed-out") {
         showSignIn(load, route.error, activeLocation);
         return;
@@ -473,6 +478,20 @@ export function App({
       {createPortal(<NavLinks groups={groups} collapsed={collapsed} />, nav)}
       {createPortal(organizationMenu, organization)}
       {createPortal(accountMenu, account)}
+      {me === undefined ? undefined : (
+        <>
+          {search === undefined
+            ? undefined
+            : createPortal(<GoToButton onOpen={() => setGoToOpen(true)} />, search)}
+          <GoTo
+            key={me.activeTenantId ?? ""}
+            menu={groups}
+            route={route}
+            open={goToOpen}
+            onOpenChange={setGoToOpen}
+          />
+        </>
+      )}
       {tools === undefined
         ? undefined
         : createPortal(
@@ -480,6 +499,7 @@ export function App({
               {signedOut ? <ThemeToggle /> : undefined}
               {me === undefined ? undefined : (
                 <>
+                  <GoToButton compact onOpen={() => setGoToOpen(true)} />
                   <CollapseButton collapsed={collapsed} onToggle={toggleCollapsed} />
                   <Drawer open={menuOpen} onOpenChange={setMenuOpen}>
                     {organizationMenu}
