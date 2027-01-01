@@ -7,6 +7,7 @@ import {
   ownCardMode,
   payerLabel,
   removeConfirmText,
+  restReason,
   runsOnLabel,
   storedStatus,
   tokenChangeMessage,
@@ -159,11 +160,15 @@ export function OwnCredential({
       </>
     );
   }
+  // The accounts below say when each can be used again.
+  const saysRest = mode === "accounts" && own?.accounts.some(({ state }) => state !== "ready");
   const what = (own?.accounts.length ?? 0) > 1 ? "accounts" : "credential";
   return (
     <Card title={`Your ${provider.providerId} ${what} (${provider.harness})`}>
       <div className="credential">
-        {you === undefined ? undefined : <Use you={you} providerId={provider.providerId} />}
+        {you === undefined ? undefined : (
+          <Use you={you} providerId={provider.providerId} withRest={saysRest !== true} />
+        )}
         {content}
       </div>
     </Card>
@@ -171,7 +176,16 @@ export function OwnCredential({
 }
 
 /** How your reviews use a provider: of several accounts, the one they'd use now. */
-function Use({ you, providerId }: { you: ContributorRow; providerId: string }): ReactNode {
+function Use({
+  you,
+  providerId,
+  withRest,
+}: {
+  you: ContributorRow;
+  providerId: string;
+  /** Whether to say until when it can't be used. */
+  withRest: boolean;
+}): ReactNode {
   const status = you.credentials.find((one) => one.providerId === providerId);
   if (status === undefined) return undefined;
   const facts: [string, ReactNode][] = [
@@ -188,12 +202,9 @@ function Use({ you, providerId }: { you: ContributorRow; providerId: string }): 
     ["Last use", status.lastUse === undefined ? undefined : lastUseText(status)],
     [
       "Cooling down",
-      status.coolingDownUntil === undefined ? undefined : (
-        <>
-          {`Until ${when(status.coolingDownUntil)}`}{" "}
-          <Badge tone="warning">{status.coolingDownReason ?? "limit"}</Badge>
-        </>
-      ),
+      status.coolingDownUntil === undefined || !withRest
+        ? undefined
+        : `Until ${when(status.coolingDownUntil)} (${restReason(status.coolingDownReason)})`,
     ],
   ];
   return (

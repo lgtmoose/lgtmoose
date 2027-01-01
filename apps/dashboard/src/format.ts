@@ -706,6 +706,11 @@ const LIMIT_NAMES: Record<string, string> = {
   plan_limit: "plan limit",
 };
 
+/** Why a credential can't be used for now: a limit, or "refused". */
+export function restReason(reason: string | undefined): string {
+  return reason === "auth" ? "refused" : (LIMIT_NAMES[reason ?? ""] ?? "limit");
+}
+
 /** How the last use of a person's token went (NIC-1231), in words for the page. */
 export function lastUseLabel(
   lastUse:

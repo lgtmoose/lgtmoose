@@ -83,6 +83,7 @@ const FILTERS = [
 
 const SEARCH = { label: "Search people", text: ({ person }: Row) => person.login };
 
+/** Those who need attention first, then by name. */
 function rowsOf({ data, waiting }: ContributorsData): Row[] {
   const needed = needAttention(data, waiting);
   return data.rows
@@ -97,7 +98,11 @@ function rowsOf({ data, waiting }: ContributorsData): Row[] {
         attention:
           needed.has(person.login.toLowerCase()) && (waits || problemOf(credential) !== undefined),
       }));
-    });
+    })
+    .sort(
+      (a, b) =>
+        Number(b.attention) - Number(a.attention) || a.person.login.localeCompare(b.person.login),
+    );
 }
 
 export function Team(props: ContributorsData): ReactNode {
@@ -120,7 +125,7 @@ export function Team(props: ContributorsData): ReactNode {
           filters={FILTERS}
           search={SEARCH}
           columns={COLUMNS}
-          defaultSort="person"
+          givenOrder="Needs attention first"
           empty="No one else's pull requests have been reviewed yet."
         />
       </Section>

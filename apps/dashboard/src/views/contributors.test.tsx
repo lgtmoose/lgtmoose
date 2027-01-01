@@ -124,7 +124,7 @@ describe("the contributors page", () => {
       ["Paid by", "Person's plan"],
       ["Last used", when("2026-11-02T00:00:00Z")],
       ["Last use", "Hit a rate limit, fell back to bedrock"],
-      ["Cooling down", `Until ${when("2026-11-03T00:00:00Z")} rate_limit`],
+      ["Cooling down", `Until ${when("2026-11-03T00:00:00Z")} (rate limit)`],
     ]);
     unmount();
     renderPage(
@@ -350,6 +350,7 @@ describe("the contributors page", () => {
       const data = owners(
         person("zoe"),
         person("bob", { expiry: "expired" }),
+        person("abe"),
         person("Cy", { token: "none", runsOn: "shared" }),
         person("dee", { lastUse: { outcome: "refused" } }),
         person("eve", { lastUse: { outcome: "limit" } }),
@@ -361,12 +362,18 @@ describe("the contributors page", () => {
       renderPage(<ContributorsPage view="team" data={data} waiting={waiting} />);
       expect(people()).toEqual(["bob", "Cy", "dee"]);
       fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
-      expect(people()).toEqual(["bob", "Cy", "dee", "eve", "zoe"]);
+      // The same ones first, until it's sorted.
+      expect(people()).toEqual(["bob", "Cy", "dee", "abe", "eve", "zoe"]);
+      expect(screen.getByRole("status").textContent).toBe("6 rows, needs attention first");
+      const byPerson = screen.getByRole("button", { name: "Person" });
+      fireEvent.click(byPerson);
+      expect(people()).toEqual(["abe", "bob", "Cy", "dee", "eve", "zoe"]);
+      expect(window.location.search).toBe("?view=team&sort=person");
       const search = screen.getByRole("searchbox", { name: "Search people" });
       fireEvent.change(search, { target: { value: "E" } });
-      expect(people()).toEqual(["dee", "eve", "zoe"]);
+      expect(people()).toEqual(["abe", "dee", "eve", "zoe"]);
       fireEvent.blur(search);
-      expect(window.location.search).toBe("?view=team&q=E");
+      expect(window.location.search).toBe("?view=team&sort=person&q=E");
       // The list is of people, not of one repository's rows.
       expect(screen.queryByRole("combobox", { name: "Repository" })).toBeNull();
     });

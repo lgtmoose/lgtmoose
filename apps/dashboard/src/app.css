@@ -3325,7 +3325,7 @@ td .badge {
     content: "Sort: ";
   }
 
-  .filters__sort > button:last-child {
+  .filters__way {
     flex: none;
     min-width: 34px;
     padding: 0;
