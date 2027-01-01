@@ -238,17 +238,31 @@ function withoutFiles(json: string): string {
     // What escapes the quote that ends it, in JSON inside a string.
     const end = /\\*$/.exec(part.slice(-20))?.[0] ?? "";
     const value = part.slice(0, part.length - end.length);
-    const base64 = value
+    const typed = value
       .replace(/^data:[^,]{0,200};\s*base64,/i, "")
       .replace(/(?<!\\)\\+(?:\/|u(002[bf]|003d))/gi, (_, code: string | undefined) =>
         String.fromCharCode(parseInt(code ?? "002f", 16)),
       );
+    const base64 = unwrapped(typed);
     if (base64.length < MIN_FILE_CHARS || /[^\w+/=-]|^[^a-z]*$|^[^A-Z]*$/.test(base64)) return part;
     // Unlike hex or a gene, base64 has both cases. A file has a zero byte, but an SVG has none.
     const isText = !/^data:image/i.test(value) && !Buffer.from(base64, "base64").includes(0);
     return isText ? part : notShown(base64) + end;
   });
   return parts.join("");
+}
+
+/**
+ * Base64 without the escaped line breaks that encoders put in it, as in a mail (NIC-2687): every line
+ * but the last is as long, 60 characters or more, and holds whole groups of 4. Else the value as it is.
+ */
+function unwrapped(value: string): string {
+  const lines = value.split(/(?<!\\)(?:\\+[nr])+/);
+  const width = lines[0]?.length ?? 0;
+  const last = lines.findLastIndex((line) => line !== "");
+  const isWrapped =
+    width >= 60 && width % 4 === 0 && lines.every((line, i) => i >= last || line.length === width);
+  return isWrapped ? lines.join("") : value;
 }
 
 function fieldsOf(structured: unknown): unknown {

@@ -147,6 +147,41 @@ describe("an MCP tool source", () => {
     expect(await read()).toEqual(json(inner(shown.base64)));
   });
 
+  it("leaves out a file whose base64 is wrapped, in JSON, and keeps wrapped text (NIC-2687)", async () => {
+    const wrap = (data: string, width: number, end = "\n") =>
+      data.replace(new RegExp(`.{${String(width)}}`, "g"), `$&${end}`);
+    const file = `${"AAEb".repeat(1500)}AA==`;
+    const kept = {
+      paths: "projects/Acme-1/environments/Production/services/Checkout-Api/releases/v1\n".repeat(
+        90,
+      ),
+      mail: wrap(Buffer.from("The order is overdue. ".repeat(400)).toString("base64"), 76),
+      uneven: `${wrap(file, 76)}\nAAEb\n${wrap(file, 76)}`,
+      hex: wrap("00ff".repeat(1500), 64),
+      slashes: "\\".repeat(200_000),
+    };
+    for (const [width, end] of [
+      [76, "\r\n"],
+      [64, "\n"],
+    ] as const) {
+      const data = wrap(file, width, end);
+      const shown = { file: "[6004 characters of data, not shown]", ...kept };
+      const text = JSON.stringify({ file: data, ...kept });
+      const results: McpCallResult[] = [
+        { structuredContent: { file: data, ...kept } },
+        { content: [{ type: "text", text }] },
+        { structuredContent: { result: text } },
+      ];
+      const { connect } = fakeConnection({ callTool: async () => results.shift()! });
+      const source = createMcpSource({ name: "s", connect, label: () => [] });
+      expect(await source.call(principal, "t", {})).toEqual(shown);
+      expect(await source.call(principal, "t", {})).toEqual({
+        content: [{ type: "text", text: JSON.stringify(shown) }],
+      });
+      expect(await source.call(principal, "t", {})).toEqual({ result: JSON.stringify(shown) });
+    }
+  });
+
   it("tells an error the server answered with from a failed request (NIC-2659)", async () => {
     const codes = [ErrorCode.InvalidParams, ErrorCode.RequestTimeout, ErrorCode.ConnectionClosed];
     const { connect } = fakeConnection({
