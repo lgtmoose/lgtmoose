@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { ChatAccount, PendingAction } from "../contracts/index.js";
-import type { McpCallResult, McpConnection } from "../gateway/index.js";
+import { TeamTokenRefusedError, type McpCallResult, type McpConnection } from "../gateway/index.js";
 import type { PrincipalResult } from "../identity/index.js";
 import { IDEMPOTENCY_META_KEY, runApprovedAction, type ActionRunnerDeps } from "./execute.js";
 
@@ -278,6 +278,17 @@ describe("running an approved action (NIC-1898)", () => {
     for (const { logs } of [isError, thrown, unreachable]) {
       expect(logs).toHaveLength(1);
       expect(JSON.stringify(logs)).not.toContain("Fix login");
+    }
+  });
+
+  it("fails as token-refused when the source refuses the write token, at any request (NIC-2686)", async () => {
+    const refuse = async () => {
+      throw new TeamTokenRefusedError("linear");
+    };
+    const connecting = setup({ writers: new Map([["linear", refuse]]) });
+    const calling = setup({}, refuse);
+    for (const { deps } of [connecting, calling]) {
+      expect(await runApprovedAction(action, deps)).toMatchObject({ failure: "token-refused" });
     }
   });
 

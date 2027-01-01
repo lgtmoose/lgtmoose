@@ -22,7 +22,7 @@ import type {
   ToolResult,
 } from "../contracts/index.js";
 import { ToolReportedError } from "./mcp-source.js";
-import { NotConnectedError } from "./sources.js";
+import { NotConnectedError, TeamTokenRefusedError } from "./sources.js";
 
 /** One place tools come from: GitHub, Linear, Sentry or a custom MCP server. */
 export interface ToolSource {
@@ -122,13 +122,19 @@ export interface GatewayConfig {
   readonly writes?: WriteHold;
 }
 
+/** A source that failed to list its tools. `refused`: it refused the team's token (NIC-2686). */
+export interface UnansweredSource {
+  readonly name: string;
+  readonly refused: boolean;
+}
+
 /** The gateway with what a turn asks it besides the tools. */
 export interface TurnGateway extends ToolGateway {
   /**
    * The sources that failed when `listTools` last ran for this token, of those the run lists a
    * tool of (NIC-2243). Empty before it ran.
    */
-  unanswered(token: RunToken): readonly string[];
+  unanswered(token: RunToken): readonly UnansweredSource[];
 }
 
 const SEPARATOR = "__";
@@ -174,7 +180,7 @@ const LISTABLE_TOOL = /^[a-z]+__[\w.-]{1,128}$/;
  *   what became of one that no longer waits.
  */
 export function createGateway(config: GatewayConfig): TurnGateway {
-  const unanswered = new WeakMap<RunToken, readonly string[]>();
+  const unanswered = new WeakMap<RunToken, readonly UnansweredSource[]>();
   /** The tools each source offered a run, by the source's name, so a call doesn't list them again. */
   const offers = new WeakMap<RunToken, Map<string, Awaited<ReturnType<typeof readTools>>>>();
   const now = config.now ?? (() => new Date());
@@ -266,7 +272,7 @@ export function createGateway(config: GatewayConfig): TurnGateway {
           readTools(source, run, (tools) => reportUnusable(source, tools, run)),
         ),
       );
-      const failed: string[] = [];
+      const failed: UnansweredSource[] = [];
       const offer = new Map<string, Awaited<ReturnType<typeof readTools>>>();
       offers.set(token, offer);
       config.sources.forEach(({ name }, index) => {
@@ -279,7 +285,7 @@ export function createGateway(config: GatewayConfig): TurnGateway {
           ...errorKind(list.reason),
         });
         if (run.allowedTools.some((tool) => tool.startsWith(`${name}${SEPARATOR}`))) {
-          failed.push(name);
+          failed.push({ name, refused: list.reason instanceof TeamTokenRefusedError });
         }
       });
       unanswered.set(token, failed);
@@ -322,6 +328,12 @@ export function createGateway(config: GatewayConfig): TurnGateway {
         }
         // Names the source or a tool it offers, never `call.name`, which the model wrote (NIC-2573).
         log("coworker: a tool call failed", { ...from, ...errorKind(error) });
+        if (error instanceof TeamTokenRefusedError) {
+          return refuse(
+            "tool-failed",
+            `The tool ${call.name} failed: \`${error.source}\` refused the team's token. Say that an admin must check that token, since trying again won't help.`,
+          );
+        }
         // The source answered with an error, as MCP servers do for an unknown id or a value they don't
         // take, and often for no access or trouble of their own (NIC-2589). Its text stays out.
         const reported =

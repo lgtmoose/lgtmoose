@@ -217,7 +217,7 @@ export interface TurnDeps {
    * tools are listed. The turn tells the model the names of those that aren't in `unconnected`.
    * Without it, the model isn't told.
    */
-  readonly unanswered?: (token: RunToken) => readonly string[];
+  readonly unanswered?: (token: RunToken) => readonly Unanswered[];
   readonly caps: TurnCaps;
   readonly pricing: Pricing;
   /** The longest reply one model request may write, in tokens, thinking included. */
@@ -671,7 +671,9 @@ interface Started {
 async function readTools(deps: TurnDeps, principal: RunToken["principal"], token: RunToken) {
   const tools = await deps.gateway.listTools(token);
   const unconnected = (await deps.unconnected?.(principal)) ?? [];
-  const unanswered = (deps.unanswered?.(token) ?? []).filter((name) => !unconnected.includes(name));
+  const unanswered = (deps.unanswered?.(token) ?? []).filter(
+    ({ name }) => !unconnected.includes(name),
+  );
   return {
     tools,
     system: withUnansweredNote(withConnectNote(deps.system, unconnected), unanswered),
@@ -1104,12 +1106,35 @@ export function withConnectNote(system: string, unconnected: readonly string[]):
   return `${system}\nThe asker hasn't connected these sources, so you have none of their tools: ${names}. If answering needs one of them, say so, and tell them to run \`/coworker connect <source>\`, which sends them a link only they see.`;
 }
 
+/** A source that failed to list its tools. `refused`: it refused the team's token (NIC-2686). */
+interface Unanswered {
+  readonly name: string;
+  readonly refused: boolean;
+}
+
 /**
  * The system prompt with a note naming the sources that failed to list their tools for this turn
  * (NIC-2243), so an answer that needs one says so. The names come from the deploy config.
  */
-export function withUnansweredNote(system: string, unanswered: readonly string[]): string {
-  if (unanswered.length === 0) return system;
-  const names = unanswered.map((name) => `\`${name}\``).join(", ");
-  return `${system}\nThese sources couldn't be reached just now, so you have none of their tools: ${names}. If answering needs one of them, say that you couldn't reach it, and suggest trying again later.`;
+export function withUnansweredNote(system: string, unanswered: readonly Unanswered[]): string {
+  const named = (refused: boolean) =>
+    unanswered
+      .filter((source) => source.refused === refused)
+      .map(({ name }) => `\`${name}\``)
+      .join(", ");
+  const unreached = named(false);
+  const refused = named(true);
+  return [
+    system,
+    ...(unreached === ""
+      ? []
+      : [
+          `These sources couldn't be reached just now, so you have none of their tools: ${unreached}. If answering needs one of them, say that you couldn't reach it, and suggest trying again later.`,
+        ]),
+    ...(refused === ""
+      ? []
+      : [
+          `These sources refused the team's token, so you have none of their tools: ${refused}. If answering needs one of them, say so, and that an admin must check that token, since trying again won't help.`,
+        ]),
+  ].join("\n");
 }

@@ -2276,12 +2276,16 @@ describe("runChatTurn", () => {
           model: port,
           unconnected: async () => ["crm"],
           // A source the asker hasn't connected fails to list too.
-          unanswered: () => ["crm", "linear"],
+          unanswered: () => [
+            { name: "crm", refused: false },
+            { name: "linear", refused: false },
+            { name: "github", refused: true },
+          ],
         }),
         live(),
       );
       expect(systems).toEqual([
-        `${withConnectNote("You are the coworker.", ["crm"])}\nThese sources couldn't be reached just now, so you have none of their tools: \`linear\`. If answering needs one of them, say that you couldn't reach it, and suggest trying again later.`,
+        `${withConnectNote("You are the coworker.", ["crm"])}\nThese sources couldn't be reached just now, so you have none of their tools: \`linear\`. If answering needs one of them, say that you couldn't reach it, and suggest trying again later.\nThese sources refused the team's token, so you have none of their tools: \`github\`. If answering needs one of them, say so, and that an admin must check that token, since trying again won't help.`,
       ]);
     });
 

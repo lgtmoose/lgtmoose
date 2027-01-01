@@ -16,6 +16,7 @@ import { ACTION_COLUMNS, fromRow, type ActionRow } from "./store.js";
  *   failed, so nothing was sent.
  * - `no-write-token`: its source has no write token.
  * - `not-connected`: the connection to its source couldn't be opened, so the call wasn't sent.
+ * - `token-refused`: its source refused the write token (NIC-2686), so nothing was changed.
  * - `source-failed`: the source answered with an error, or didn't answer. One that didn't answer
  *   in time may still have made the change.
  */
@@ -27,6 +28,7 @@ export const ACTION_FAILURES = [
   "check-failed",
   "no-write-token",
   "not-connected",
+  "token-refused",
   "source-failed",
 ] as const;
 
@@ -40,6 +42,7 @@ export const UNSENT_FAILURES: readonly ActionFailure[] = [
   "check-failed",
   "no-write-token",
   "not-connected",
+  "token-refused",
 ];
 
 /** How a claimed action ended. */
