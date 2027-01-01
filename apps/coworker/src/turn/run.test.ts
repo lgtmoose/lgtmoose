@@ -1135,6 +1135,39 @@ describe("runChatTurn", () => {
     expect(settled.at(-1)).toEqual({ id: 7, usd: 0 });
   });
 
+  it("asks the model beside its first read of the audience, and reads it again after (NIC-2714)", async () => {
+    const source = audienceSource();
+    const turnWith = async (over: Partial<TurnDeps>, onSend = () => {}, interrupt = live()) => {
+      const log: string[] = [];
+      const members: AudienceSource["members"] = async (...args) => {
+        log.push("start");
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        log.push("end");
+        return source.members(...args);
+      };
+      const answers = model([say("Done.")], () => {
+        log.push("asked");
+        onSend();
+      });
+      const turn = deps({ audience: { ...source, members }, model: answers, ...over });
+      const { kind } = await runChatTurn(job, turn, interrupt);
+      return [...log, kind];
+    };
+    expect(await turnWith({})).toEqual(["start", "asked", "end", "start", "end", "answered"]);
+    // A routine's run with a webhook's body reads it first.
+    const attached = async () => ({ path: "body", value: "{}", label: workspaceLabel });
+    const first = await turnWith({ attached });
+    expect(first).toEqual(["start", "end", "asked", "start", "end", "answered"]);
+    // A turn that ends early waits for it, so the worker doesn't end in the middle of it.
+    const issue = async () => Promise.reject(new Error("no database"));
+    expect(await turnWith({ runs: { issue } })).toEqual(["start", "end", "failed"]);
+    // A turn whose lease is lost in that wait posts no answer.
+    const lease = new AbortController();
+    const lose = () => void setTimeout(() => lease.abort(new LeaseGivenUp()), 5);
+    const lost = await turnWith({}, lose, lease.signal);
+    expect(lost).toEqual(["start", "asked", "end", "gave-up"]);
+  });
+
   it("answers by DM, with no preview, when its audience can't be read at all (NIC-2062)", async () => {
     const { p, log } = poster();
     const result = await runChatTurn(
