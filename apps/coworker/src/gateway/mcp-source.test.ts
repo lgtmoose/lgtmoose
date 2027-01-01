@@ -165,6 +165,7 @@ describe("an MCP tool source", () => {
       below: `iVBORw0KGgoA${"AAEb".repeat(1500)}\nINV-2026-0031`,
       tokens: `H4sIAAAA${"AAEb".repeat(10)}\n`.repeat(120),
       breaks: "\n".repeat(200_000),
+      picture: `data:image/gif;base64,${"AAEb".repeat(14)}\n${ids}`,
       hex: wrap("00ff".repeat(1500), 64),
       slashes: "\\".repeat(200_000),
     };
@@ -174,6 +175,11 @@ describe("an MCP tool source", () => {
       wrap(zip, 76),
       `data:image/png;base64,${wrap(file, 76)}`,
       wrap(`data:image/png;base64,${file}`, 76),
+      // The break falls in the word "base64".
+      wrap(
+        `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${zip}`,
+        76,
+      ),
     ]) {
       const shown = { file: "[6016 characters of data, not shown]", ...kept };
       const text = JSON.stringify({ file: data, ...kept });
