@@ -309,6 +309,10 @@ export function GoTo({
             const back = from.current?.isConnected === true ? from.current : undefined;
             const to = back instanceof HTMLElement ? back : document.getElementById("main");
             to?.focus({ preventScroll: true });
+            // Nothing had focus, or what had it is in a section of Settings that's hidden now.
+            if (document.activeElement === document.body) {
+              document.getElementById("main")?.focus({ preventScroll: true });
+            }
           }}
         >
           <RadixDialog.Title className="sr-only">Go to</RadixDialog.Title>

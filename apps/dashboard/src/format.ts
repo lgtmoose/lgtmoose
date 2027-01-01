@@ -19,9 +19,24 @@ export type Route =
   /** Who opened reviewed PRs, and their own Claude tokens (NIC-1231). */
   | { page: "contributors" }
   /** Runtime settings (NIC-1408): changed by org owners, read by everyone else. */
-  | { page: "settings" }
+  | { page: "settings"; section?: SettingsSectionId }
   | { page: "extension"; extensionId: string; path: string; search: string }
   | { page: "signed-out"; error: string | undefined };
+
+/** The Settings page's sections, as `/settings?section=` names them, in the page's order. */
+export const SETTINGS_SECTIONS = [
+  "repositories",
+  "models",
+  "spend",
+  "reviews",
+  "commands",
+  "tickets",
+  "access",
+  "verify",
+  "ignored",
+  "other",
+] as const;
+export type SettingsSectionId = (typeof SETTINGS_SECTIONS)[number];
 
 export interface RouteExtensionMatcher {
   id: string;
@@ -134,8 +149,10 @@ export function parseRoute(
       return { page: "bootstrap" };
     case "/contributors":
       return { page: "contributors" };
-    case "/settings":
-      return { page: "settings" };
+    case "/settings": {
+      const section = SETTINGS_SECTIONS.find((id) => id === params.get("section"));
+      return section === undefined ? { page: "settings" } : { page: "settings", section };
+    }
     case "/signed-out":
       return { page: "signed-out", error: params.get("error") ?? undefined };
     default: {
@@ -160,10 +177,12 @@ export function routePath(route: Route): string {
     route.page === "usage" ||
     route.page === "acceptance" ||
     route.page === "bootstrap" ||
-    route.page === "contributors" ||
-    route.page === "settings"
+    route.page === "contributors"
   ) {
     return `/${route.page}`;
+  }
+  if (route.page === "settings") {
+    return route.section === undefined ? "/settings" : `/settings?section=${route.section}`;
   }
   if (route.page === "learnings") {
     return route.status === "pending" ? "/learnings" : `/learnings?status=${route.status}`;

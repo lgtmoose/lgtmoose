@@ -1,4 +1,5 @@
 import schema from "@lgtmoose/config/schema/lgtmoose.config.schema.json" with { type: "json" };
+import type { SettingsSectionId } from "./format.js";
 import type { Setting } from "./types.js";
 
 /**
@@ -173,52 +174,68 @@ export function settingLabel(key: string): string {
   return LABELS[key] ?? key;
 }
 
-/** A section of the Settings page. */
-export interface Section {
+/** A card of runtime settings on the Settings page. */
+export interface SettingsCard {
   id: string;
+  /** The section it's in. */
+  section: SettingsSectionId;
   title: string;
   description: string;
 }
 
-export const SECTIONS: readonly Section[] = [
+export const SETTINGS_CARDS: readonly SettingsCard[] = [
   {
     id: "models",
+    section: "models",
     title: "Models and providers",
     description:
       "Which model each provider runs per tier, how hard Claude Code thinks, and how many thinking tokens it may use. Which providers exist stays in the deploy file.",
   },
   {
-    id: "access",
-    title: "Access",
-    description:
-      "What happens to a pull request when a personal provider can't review it. Only applies when a provider uses personal credentials.",
-  },
-  {
     id: "budgets",
+    section: "spend",
     title: "Budgets and prices",
     description:
       "Spend caps on estimated model cost, and the prices the estimate uses. A cap left unset doesn't apply.",
   },
   {
-    id: "commands",
-    title: "Commands",
-    description: "How LGTMoose answers @-commands and replies on its findings.",
-  },
-  {
-    id: "pipeline",
-    title: "Pipeline and batching",
-    description:
-      "When reviews start, how batches share the prompt cache, and how feedback, learnings and tickets are read.",
-  },
-  {
     id: "mode",
+    section: "reviews",
     title: "Mode",
     description: "Whether reviews are posted to GitHub or only recorded.",
   },
   {
+    id: "pipeline",
+    section: "reviews",
+    title: "Pipeline and batching",
+    description:
+      "When reviews start, how batches share the prompt cache, and how feedback and learnings are read.",
+  },
+  {
+    id: "commands",
+    section: "commands",
+    title: "Commands",
+    description: "How LGTMoose answers @-commands and replies on its findings.",
+  },
+  {
+    id: "tickets",
+    section: "tickets",
+    title: "Ticket checks",
+    description: "How many linked tickets a review checks, and where their details may show.",
+  },
+  {
+    id: "access",
+    section: "access",
+    title: "Access",
+    description:
+      "What happens to a pull request when a personal provider can't review it. Only applies when a provider uses personal credentials.",
+  },
+  {
     id: "other",
+    section: "other",
     title: "Other",
-    description: "Settings this page has no section for yet.",
+    description:
+      "Settings this page doesn't know by name, such as ones added after it was built. They work like the rest.",
   },
 ];
 
@@ -235,26 +252,32 @@ const PIPELINE = new Set([
   "fullBeforeApproval",
 ]);
 
-/** The id of the section a setting goes in. */
-export function sectionOf(key: string): string {
+/** The id of the card a setting goes in. */
+export function cardOf(key: string): string {
   if (key.startsWith("providers.")) return "models";
   if (key.startsWith("access.")) return "access";
   if (key.startsWith("budgets.")) return "budgets";
   if (COMMANDS.has(key)) return "commands";
-  if (PIPELINE.has(key) || /^(feedback|learnings|tickets)\./.test(key)) return "pipeline";
+  if (PIPELINE.has(key) || /^(feedback|learnings)\./.test(key)) return "pipeline";
+  if (key.startsWith("tickets.")) return "tickets";
   if (key === "shadow") return "mode";
   return "other";
+}
+
+/** The section of the Settings page a setting is in. */
+export function sectionOf(key: string): SettingsSectionId {
+  const id = cardOf(key);
+  return SETTINGS_CARDS.find((card) => card.id === id)?.section ?? "other";
 }
 
 const SUBGROUPS: Readonly<Record<string, string>> = {
   feedback: "Feedback",
   learnings: "Learnings",
-  tickets: "Tickets",
 };
 
 /**
- * The heading a setting goes under inside its section: the provider's id, or Feedback, Learnings
- * and Tickets in the pipeline. Undefined for the section's own settings.
+ * The heading a setting goes under inside its card: the provider's id, or Feedback and Learnings
+ * in the pipeline. Undefined for the card's own settings.
  */
 export function subgroupOf(key: string): string | undefined {
   const provider = PROVIDER_KEY.exec(key);

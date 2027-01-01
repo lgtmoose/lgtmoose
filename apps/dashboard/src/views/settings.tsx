@@ -1,15 +1,15 @@
 import { useState, type ReactNode } from "react";
 import { ApiError, SignedOut, api, errorText, send } from "../api.js";
 import { PriceWarnings, SpendWarnings, Table } from "../components.js";
-import { listValue, settingSource, settingValue } from "../format.js";
+import { listValue, settingSource, settingValue, type SettingsSectionId } from "../format.js";
 import { usePage } from "../page.js";
 import {
-  SECTIONS,
+  SETTINGS_CARDS,
+  cardOf,
   controlOf,
   numberProblem,
   priceOf,
   rangeText,
-  sectionOf,
   settingLabel,
   subgroupOf,
   type Control,
@@ -37,7 +37,8 @@ import {
 } from "../ui/kit.js";
 import { ToastProvider, useToast } from "../ui/toast.js";
 import { ByoKeysSection } from "./byo-keys.js";
-import { ORG_SETTINGS_TOC, OrgSettingsSections } from "./org-settings.js";
+import { useOrgSettings } from "./org-settings.js";
+import { SettingsSections, useFormState, type SettingsSection } from "./settings-sections.js";
 import {
   loadVerifyEnvironments,
   VerifyEnvironmentsSection,
@@ -49,7 +50,8 @@ import {
  * signed in can read them (`GET /api/settings`); an owner of an allowed org can change one
  * (`PUT /api/settings/{key}`) or reset it to the file's value (`DELETE`). The API checks the
  * owner rule and the value; the page only hides the controls from people who aren't owners.
- * Each setting gets the control its type calls for (`controlOf`), in sections by what it's for.
+ * Each setting gets the control its type calls for (`controlOf`), in sections by what it's for,
+ * beside the organization's own settings, model keys and verify environments.
  */
 
 export interface SettingsData {
@@ -449,6 +451,8 @@ function SettingEditor({
 }): ReactNode {
   const [draft, setDraft] = useState(() => draftOf(setting.value, control));
   const { busy, message, setMessage, request, reset } = useChange(setting, login, changed);
+  const dirty = isDirty(draft, control, setting);
+  useFormState(dirty, message);
   const save = async (): Promise<void> => {
     const next = valueOf(draft, control);
     if (!("value" in next)) {
@@ -477,12 +481,7 @@ function SettingEditor({
           busy={busy}
         />
         <span className="setting__actions">
-          <Button
-            type="submit"
-            size="sm"
-            variant={isDirty(draft, control, setting) ? "primary" : "secondary"}
-            disabled={busy}
-          >
+          <Button type="submit" size="sm" variant={dirty ? "primary" : "secondary"} disabled={busy}>
             Save
           </Button>
           {setting.source === "database" ? (
@@ -608,6 +607,8 @@ function PriceCell({
   const control = controlOf(setting);
   const [draft, setDraft] = useState(() => draftOf(setting.value, control));
   const { busy, message, setMessage, request, reset } = useChange(setting, login, changed);
+  const dirty = isDirty(draft, control, setting);
+  useFormState(dirty, message);
   if (!owner) {
     return (
       <div className="price-cell" data-setting={setting.key} title={setting.key}>
@@ -627,7 +628,6 @@ function PriceCell({
     const updated = await request("PUT", next.value);
     if (updated !== undefined) setDraft(draftOf(updated.value, control));
   };
-  const dirty = isDirty(draft, control, setting);
   return (
     <form
       className="price-cell"
@@ -753,8 +753,8 @@ function PriceTable({
   );
 }
 
-/** A section's settings, under their subgroup's heading, and the prices as a table. */
-function SectionBody({
+/** A card's settings, under their subgroup's heading, and the prices as a table. */
+function CardBody({
   settings,
   warnings,
   ...props
@@ -830,6 +830,7 @@ function ResetStored({
   const { reload } = usePage();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  useFormState(false, message);
 
   const reset = async (): Promise<void> => {
     const question = ignored
@@ -904,8 +905,9 @@ const OWNERS_ONLY = (
 );
 
 /**
- * Every runtime setting by section; owners get a control per setting to change it. When the API
- * can't list them, its message instead, with each stored override and, for an owner, its Reset.
+ * Every setting by section; owners get a control per setting to change it. When the API can't list
+ * the runtime settings, its message above the sections that are left, with each stored override
+ * and, for an owner, its Reset.
  */
 export function SettingsPage({
   settings: initial,
@@ -935,9 +937,6 @@ export function SettingsPage({
     if (spend !== undefined) setSpendWarnings(spend);
   };
   const showByo = owner && (byo !== undefined || byoError !== undefined);
-  const showOrg = owner && (org !== undefined || orgError !== undefined);
-  const showVerify = owner && verify !== undefined;
-  const showIgnored = owner && ignored.length > 0;
   const refreshRuntimeSettings = async (): Promise<void> => {
     try {
       const fresh = await api<SettingsData>("/api/settings");
@@ -947,174 +946,124 @@ export function SettingsPage({
       // Non-fatal refresh if settings endpoint is unavailable in a test stub.
     }
   };
-  if (failed !== undefined) {
-    return (
-      <>
-        <PageHeader title="Settings" />
+  const orgCards = useOrgSettings({
+    initial: owner ? org : undefined,
+    onTicketsChanged: refreshRuntimeSettings,
+  });
+  const warnings = placed(priceWarnings, settings);
+  /** The runtime settings' cards of a section. */
+  const runtimeCards = (section: SettingsSectionId): ReactNode[] =>
+    SETTINGS_CARDS.filter((card) => card.section === section).flatMap((card) => {
+      const listed = settings.filter((setting) => cardOf(setting.key) === card.id);
+      return listed.length === 0
+        ? []
+        : [
+            <Card key={card.id} title={card.title} description={card.description}>
+              <CardBody
+                settings={listed}
+                warnings={warnings}
+                owner={owner}
+                login={login}
+                changed={changed}
+              />
+            </Card>,
+          ];
+    });
+  const section = (
+    id: SettingsSectionId,
+    title: string,
+    { before, after }: { before?: ReactNode; after?: ReactNode } = {},
+  ): SettingsSection[] => {
+    const cards = runtimeCards(id);
+    if (before === undefined && after === undefined && cards.length === 0) return [];
+    return [
+      {
+        id,
+        title,
+        content: (
+          <>
+            {before}
+            {cards}
+            {after}
+          </>
+        ),
+      },
+    ];
+  };
+  const sections = [
+    ...section("repositories", "Repositories and rules", { before: orgCards.repositories }),
+    ...section("models", showByo ? "Models and keys" : "Models", {
+      after: showByo ? (
+        <ByoKeysSection initial={byo} loadError={byoError} onAlertsChanged={onByoAlerts} />
+      ) : undefined,
+    }),
+    ...section("spend", "Spend", { before: orgCards.spend }),
+    ...section("reviews", "Reviews"),
+    ...section("commands", "Commands"),
+    ...section("tickets", "Tickets", { before: orgCards.tickets }),
+    ...section("access", "Access", { after: orgCards.access }),
+    ...section("verify", "Verify environments", {
+      after: owner && verify !== undefined ? <VerifyEnvironmentsSection {...verify} /> : undefined,
+    }),
+    ...section("ignored", "Ignored overrides", {
+      after:
+        owner && ignored.length > 0 ? (
+          <Card
+            title="Ignored overrides"
+            description="Stored overrides that apply to nothing. Unset the ones you no longer need."
+          >
+            <div className="setting-group">
+              {ignored.map((override) => (
+                <IgnoredRow key={override.key} override={override} />
+              ))}
+            </div>
+          </Card>
+        ) : undefined,
+    }),
+    ...section("other", "Other"),
+  ];
+  const showOrgError = owner && orgError !== undefined;
+  return (
+    <ToastProvider>
+      <PageHeader
+        title="Settings"
+        description={
+          failed === undefined
+            ? "Runtime settings: the deploy file's values, with any overrides on top. A change applies to work that starts after it. Reset to file removes the override, so the deploy file's value applies again."
+            : undefined
+        }
+      />
+      {failed === undefined ? undefined : (
         <div className="callout callout--danger">
           <pre className="setting__error" role="alert">
             {failed.error}
           </pre>
         </div>
-        {owner ? undefined : OWNERS_ONLY}
-        {failed.stored.length === 0 ? undefined : (
-          <Card
-            title="Stored overrides"
-            description="Reset the invalid override, and the deploy file's value applies again."
-          >
-            <Table
-              headings={["Stored override", ...(owner ? ["Change"] : [])]}
-              rows={failed.stored.map((key) => [
-                <code>{key}</code>,
-                ...(owner ? [<ResetStored settingKey={key} />] : []),
-              ])}
-            />
-          </Card>
-        )}
-        {showOrg ? (
-          <OrgSettingsSections
-            initial={org}
-            loadError={orgError}
-            onTicketsChanged={refreshRuntimeSettings}
-          />
-        ) : undefined}
-        {showVerify ? <VerifyEnvironmentsSection {...verify} /> : undefined}
-        {showByo ? (
-          <ByoKeysSection initial={byo} loadError={byoError} onAlertsChanged={onByoAlerts} />
-        ) : undefined}
-      </>
-    );
-  }
-  const sections = SECTIONS.map((section) => ({
-    ...section,
-    settings: settings.filter((setting) => sectionOf(setting.key) === section.id),
-  })).filter((section) => section.settings.length > 0);
-  return (
-    <ToastProvider>
-      <PageHeader
-        title="Settings"
-        description="Runtime settings: the deploy file's values, with any overrides on top. A change applies to work that starts after it. Reset to file removes the override, so the deploy file's value applies again."
-      />
-      {owner ? <SpendWarnings warnings={spendWarnings} /> : OWNERS_ONLY}
-      {sections.length === 0 && !showByo && !showOrg && !showVerify ? (
-        <EmptyState title="No runtime settings">This deployment has none to show.</EmptyState>
-      ) : (
-        <div className="settings-layout">
-          <nav className="settings-toc" aria-label="Settings sections">
-            {showOrg
-              ? ORG_SETTINGS_TOC.map((entry) => (
-                  <button
-                    key={entry.id}
-                    type="button"
-                    className="settings-toc__link"
-                    onClick={() =>
-                      document
-                        .getElementById(entry.id)
-                        ?.scrollIntoView({ behavior: "smooth", block: "start" })
-                    }
-                  >
-                    {entry.label}
-                  </button>
-                ))
-              : undefined}
-            {sections.map((section) => (
-              <button
-                key={section.id}
-                type="button"
-                className="settings-toc__link"
-                onClick={() =>
-                  document
-                    .getElementById(`settings-${section.id}`)
-                    ?.scrollIntoView({ behavior: "smooth", block: "start" })
-                }
-              >
-                {section.title}
-              </button>
-            ))}
-            {showIgnored ? (
-              <button
-                type="button"
-                className="settings-toc__link"
-                onClick={() =>
-                  document
-                    .getElementById("settings-ignored")
-                    ?.scrollIntoView({ behavior: "smooth", block: "start" })
-                }
-              >
-                Ignored overrides
-              </button>
-            ) : undefined}
-            {showVerify ? (
-              <button
-                type="button"
-                className="settings-toc__link"
-                onClick={() =>
-                  document
-                    .getElementById("settings-verify-envs")
-                    ?.scrollIntoView({ behavior: "smooth", block: "start" })
-                }
-              >
-                Verify environments
-              </button>
-            ) : undefined}
-            {showByo ? (
-              <button
-                type="button"
-                className="settings-toc__link"
-                onClick={() =>
-                  document
-                    .getElementById("settings-byo")
-                    ?.scrollIntoView({ behavior: "smooth", block: "start" })
-                }
-              >
-                Model keys (BYO)
-              </button>
-            ) : undefined}
-          </nav>
-          <div className="settings-sections">
-            {showOrg ? (
-              <OrgSettingsSections
-                initial={org}
-                loadError={orgError}
-                onTicketsChanged={refreshRuntimeSettings}
-              />
-            ) : undefined}
-            {sections.map((section) => (
-              <Card
-                key={section.id}
-                id={`settings-${section.id}`}
-                title={section.title}
-                description={section.description}
-              >
-                <SectionBody
-                  settings={section.settings}
-                  warnings={placed(priceWarnings, settings)}
-                  owner={owner}
-                  login={login}
-                  changed={changed}
-                />
-              </Card>
-            ))}
-            {showIgnored ? (
-              <Card
-                id="settings-ignored"
-                title="Ignored overrides"
-                description="Stored overrides that apply to nothing. Unset the ones you no longer need."
-              >
-                <div className="setting-group">
-                  {ignored.map((override) => (
-                    <IgnoredRow key={override.key} override={override} />
-                  ))}
-                </div>
-              </Card>
-            ) : undefined}
-            {showVerify ? <VerifyEnvironmentsSection {...verify} /> : undefined}
-            {showByo ? (
-              <ByoKeysSection initial={byo} loadError={byoError} onAlertsChanged={onByoAlerts} />
-            ) : undefined}
-          </div>
-        </div>
       )}
+      {owner ? <SpendWarnings warnings={spendWarnings} /> : OWNERS_ONLY}
+      {showOrgError ? (
+        <p role="alert" className="callout callout--danger">
+          {`The organization's settings couldn't be loaded: ${orgError}`}
+        </p>
+      ) : undefined}
+      {failed === undefined || failed.stored.length === 0 ? undefined : (
+        <Card
+          title="Stored overrides"
+          description="Reset the invalid override, and the deploy file's value applies again."
+        >
+          <Table
+            headings={["Stored override", ...(owner ? ["Change"] : [])]}
+            rows={failed.stored.map((key) => [
+              <code>{key}</code>,
+              ...(owner ? [<ResetStored settingKey={key} />] : []),
+            ])}
+          />
+        </Card>
+      )}
+      {sections.length === 0 && failed === undefined && !showOrgError ? (
+        <EmptyState title="No runtime settings">This deployment has none to show.</EmptyState>
+      ) : undefined}
+      {sections.length === 0 ? undefined : <SettingsSections sections={sections} />}
     </ToastProvider>
   );
 }

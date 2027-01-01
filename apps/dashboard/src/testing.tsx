@@ -2,6 +2,7 @@
 import { fireEvent, render, type RenderResult } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { vi } from "vitest";
+import type { SettingsSectionId } from "./format.js";
 import { PageProvider, type PageControls } from "./page.js";
 import type { Learning } from "./types.js";
 
@@ -78,6 +79,22 @@ export function fakeControls(): PageControls & {
 /** Renders a page with `controls` around it. */
 export function renderPage(page: ReactNode, controls: PageControls = fakeControls()): RenderResult {
   return render(<PageProvider value={controls}>{page}</PageProvider>);
+}
+
+/**
+ * Renders the Settings page at a section's address; `goTo` shows another one as the router does,
+ * without a load.
+ */
+export function renderSettings(
+  page: ReactNode,
+  section?: SettingsSectionId,
+  controls: PageControls = fakeControls(),
+): { goTo: (section: SettingsSectionId) => void } {
+  const at = (now: SettingsSectionId | undefined) => (
+    <PageProvider value={{ ...controls, section: now }}>{page}</PageProvider>
+  );
+  const { rerender } = render(at(section));
+  return { goTo: (next) => rerender(at(next)) };
 }
 
 /** A learning, for a page's test. */

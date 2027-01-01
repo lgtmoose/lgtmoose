@@ -224,7 +224,7 @@ describe("the Overview", () => {
     // No seconds.
     const DATE = /[A-Z][a-z]{2} \d+, (\d{4}|\d+:\d\d\s[AP]M [^:]+)(?=[.:])/;
     expect((await todos()).map((line) => line.replace(DATE, "DATE"))).toEqual([
-      "This month's spend has reached its cap: $100.00 of $100.00. -> /settings",
+      "This month's spend has reached its cap: $100.00 of $100.00. -> /settings?section=spend",
       "Your claude credentials expired. -> /contributors",
       "claude isn't used until DATE: rate limit. -> /usage",
       "bob, cy and 1 more: credentials that stopped working. Only they can store new ones. -> /contributors",
@@ -234,7 +234,7 @@ describe("the Overview", () => {
       "Your codex credentials expire on DATE. -> /contributors",
       "eve's claude credentials expire on DATE. Only they can store new ones. -> /contributors",
       "2 learnings wait for approval. -> /learnings",
-      "Reviews are billed. -> /settings",
+      "Reviews are billed. -> /settings?section=access",
     ]);
     // Each link says which line it's for.
     expect(screen.getByRole("link", { name: "Fix or answer: acme/api#7" })).toBeTruthy();
@@ -676,7 +676,7 @@ describe("the Overview", () => {
   });
 
   it.each([
-    ["an owner", OWNER, "Your organization's model key needs a look. -> /settings"],
+    ["an owner", OWNER, "Your organization's model key needs a look. -> /settings?section=models"],
     [
       "a member, who can't change it",
       MEMBER,

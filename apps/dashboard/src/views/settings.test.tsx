@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { fakeControls, renderPage, stubApi, stubRadixDom } from "../testing.js";
+import { fakeControls, renderPage, renderSettings, stubApi, stubRadixDom } from "../testing.js";
 import type { Setting } from "../types.js";
 import { loadSettings, SettingsPage } from "./settings.js";
 
@@ -72,6 +72,10 @@ function choose(key: string, option: string, name = `New value for ${key}`): voi
   fireEvent.click(screen.getByRole("option", { name: option }));
 }
 
+/** The cards of the section shown. */
+const headings = () =>
+  screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent);
+
 beforeAll(stubRadixDom);
 
 afterEach(() => {
@@ -86,9 +90,11 @@ describe("the settings page", () => {
     expect(
       screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent),
     ).toEqual(["Budgets and prices"]);
-    // A jump link per section.
+    // A link per section.
     const toc = screen.getByRole("navigation", { name: "Settings sections" });
-    expect(within(toc).getByRole("button", { name: "Budgets and prices" })).toBeTruthy();
+    const link = within(toc).getByRole("link", { name: "Spend" });
+    expect(link.getAttribute("href")).toBe("/settings?section=spend");
+    expect(link.getAttribute("aria-current")).toBe("page");
     expect(within(row(MONTHLY)).getByText("Monthly cap")).toBeTruthy();
     expect(within(row(MONTHLY)).getByText(MONTHLY)).toBeTruthy();
     expect(shown(MONTHLY)).toEqual({
@@ -268,14 +274,19 @@ describe("a setting that is on or off", () => {
   const toggle = (key: string) => within(row(key)).getByRole("switch");
 
   it("gets a switch holding its value, in its section", () => {
-    renderPage(<SettingsPage settings={switches()} owner={true} login="ada" />);
-    expect(
-      screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent),
-    ).toEqual(["Budgets and prices", "Pipeline and batching", "Mode"]);
+    const { goTo } = renderSettings(
+      <SettingsPage settings={switches()} owner={true} login="ada" />,
+      "reviews",
+    );
+    expect(headings()).toEqual(["Mode"]);
     expect(toggle(SHADOW).getAttribute("aria-checked")).toBe("true");
-    expect(toggle(DETAILS).getAttribute("aria-checked")).toBe("false");
     expect(within(row(SHADOW)).queryByRole("spinbutton")).toBeNull();
+    goTo("tickets");
+    expect(headings()).toEqual(["Ticket checks"]);
+    expect(toggle(DETAILS).getAttribute("aria-checked")).toBe("false");
     // Numbers keep their number field.
+    goTo("spend");
+    expect(headings()).toEqual(["Budgets and prices"]);
     expect(field(MONTHLY).value).toBe("100");
   });
 
@@ -283,7 +294,7 @@ describe("a setting that is on or off", () => {
     const sent = stubApi({
       [`PUT /api/settings/${SHADOW}`]: { body: { key: SHADOW, value: false, source: "database" } },
     });
-    renderPage(<SettingsPage settings={switches()} owner={true} login="ada" />);
+    renderSettings(<SettingsPage settings={switches()} owner={true} login="ada" />, "reviews");
     fireEvent.click(toggle(SHADOW));
     expect(toggle(SHADOW).getAttribute("aria-checked")).toBe("false");
     // Nothing is sent until Save.
@@ -300,7 +311,7 @@ describe("a setting that is on or off", () => {
   it("shows the API's refusal, such as for tickets with coverage off", async () => {
     const refusal = "✖ Invalid option\n  → at tickets.provider";
     stubApi({ [`PUT /api/settings/${DETAILS}`]: { status: 400, body: { error: refusal } } });
-    renderPage(<SettingsPage settings={switches()} owner={true} login="ada" />);
+    renderSettings(<SettingsPage settings={switches()} owner={true} login="ada" />, "tickets");
     fireEvent.click(toggle(DETAILS));
     fireEvent.click(button(DETAILS, "Save"));
     expect((await within(row(DETAILS)).findByRole("alert")).textContent).toBe(refusal);
@@ -309,7 +320,7 @@ describe("a setting that is on or off", () => {
 
   it("shows a non-owner no switch", () => {
     renderPage(<SettingsPage settings={switches()} owner={false} login="mo" />);
-    expect(screen.queryByRole("switch")).toBeNull();
+    expect(screen.queryByRole("switch", { hidden: true })).toBeNull();
     expect(shown(SHADOW)).toMatchObject({ current: "true", default: "true" });
   });
 });
@@ -337,8 +348,7 @@ describe("a provider's settings (NIC-1469)", () => {
 
   it("puts them under their provider, with a control for each", () => {
     renderPage(<SettingsPage settings={providers()} owner={true} login="ada" />);
-    const headings = screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
-    expect(headings).toEqual(["Models and providers", "Budgets and prices"]);
+    expect(headings()).toEqual(["Models and providers"]);
     const subheadings = screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent);
     expect(subheadings).toEqual(["claude-api", "codex"]);
     expect(within(row(MODEL)).getByText("Standard model")).toBeTruthy();
@@ -492,12 +502,18 @@ describe("access, command aliases and the batch stagger (NIC-1470)", () => {
     }) as HTMLInputElement;
 
   it("puts each in its section, with a choice for access and tags for the aliases", () => {
-    renderPage(<SettingsPage settings={more()} owner={true} login="ada" />);
-    const headings = screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
-    expect(headings).toEqual(["Access", "Budgets and prices", "Commands", "Pipeline and batching"]);
+    const { goTo } = renderSettings(
+      <SettingsPage settings={more()} owner={true} login="ada" />,
+      "commands",
+    );
+    expect(headings()).toEqual(["Commands"]);
     expect(within(row(ALIASES)).getByText("lgtmoose")).toBeTruthy();
+    goTo("access");
+    expect(headings()).toEqual(["Access"]);
     expect(within(row(MISSING)).getByRole("combobox").textContent).toBe("block");
     expect(within(row(BOTS)).getByRole("combobox").textContent).toBe("skip");
+    goTo("reviews");
+    expect(headings()).toEqual(["Pipeline and batching"]);
     expect(field(STAGGER).max).toBe("120");
     expect(within(row(STAGGER)).getByText("seconds")).toBeTruthy();
   });
@@ -508,7 +524,7 @@ describe("access, command aliases and the batch stagger (NIC-1470)", () => {
         body: { key: ALIASES, value: (body as { value: unknown }).value, source: "database" },
       }),
     });
-    renderPage(<SettingsPage settings={more()} owner={true} login="ada" />);
+    renderSettings(<SettingsPage settings={more()} owner={true} login="ada" />, "commands");
     fireEvent.change(tagField(), { target: { value: "reviewer" } });
     fireEvent.keyDown(tagField(), { key: "Enter" });
     expect(tagField().value).toBe("");
@@ -535,7 +551,7 @@ describe("access, command aliases and the batch stagger (NIC-1470)", () => {
   });
 
   it("stops adding tags at the schema's most", () => {
-    renderPage(<SettingsPage settings={more()} owner={true} login="ada" />);
+    renderSettings(<SettingsPage settings={more()} owner={true} login="ada" />, "commands");
     fireEvent.change(tagField(), { target: { value: "a1, a2, a3, a4" } });
     fireEvent.keyDown(tagField(), { key: "Enter" });
     expect(tagField().disabled).toBe(true);
@@ -548,7 +564,7 @@ describe("access, command aliases and the batch stagger (NIC-1470)", () => {
         body: { key: MISSING, value: "notify", source: "database" },
       },
     });
-    renderPage(<SettingsPage settings={more()} owner={true} login="ada" />);
+    renderSettings(<SettingsPage settings={more()} owner={true} login="ada" />, "access");
     fireEvent.click(within(row(MISSING)).getByRole("combobox"));
     expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
       "block",
@@ -683,10 +699,14 @@ describe("price warnings (NIC-1501)", () => {
         body: { key: PRICE, value: 5, source: "database", priceWarnings: [] },
       },
     });
-    renderPage(<SettingsPage settings={page()} owner={true} login="ada" />);
+    const { goTo } = renderSettings(
+      <SettingsPage settings={page()} owner={true} login="ada" />,
+      "models",
+    );
     expect(warned(MODEL)).toEqual([]);
     fireEvent.click(button(MODEL, "Save"));
     await waitFor(() => expect(warned(MODEL)).toEqual([warning("claude-api", "opus").message]));
+    goTo("spend");
     fireEvent.change(field(PRICE), { target: { value: "5" } });
     fireEvent.click(button(PRICE, "Save"));
     await waitFor(() => expect(warned(MODEL)).toEqual([]));
@@ -713,9 +733,12 @@ describe("overrides the deployment ignores (NIC-1474)", () => {
     screen.getByText(key).closest("[data-ignored]") as HTMLElement;
 
   it("lists each for an owner, its value as text, apart from the settings", () => {
-    renderPage(<SettingsPage settings={settings()} ignored={ignored} owner={true} login="ada" />);
+    renderSettings(
+      <SettingsPage settings={settings()} ignored={ignored} owner={true} login="ada" />,
+      "ignored",
+    );
     expect(screen.getByRole("heading", { name: "Ignored overrides" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Ignored overrides" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Ignored overrides" })).toBeTruthy();
     const text = ignoredRow(KEY).textContent;
     expect(text).toContain("<img src=x onerror=alert(1)>");
     expect(text).toContain("Ignored: provider not in deploy file");
@@ -734,7 +757,7 @@ describe("overrides the deployment ignores (NIC-1474)", () => {
     const controls = fakeControls();
     renderPage(
       <SettingsPage settings={settings()} ignored={ignored} owner={true} login="ada" />,
-      controls,
+      Object.assign(controls, { section: "ignored" as const }),
     );
     fireEvent.click(within(ignoredRow(KEY)).getByRole("button", { name: `Unset ${KEY}` }));
     await waitFor(() => expect(controls.reloads).toBe(1));
