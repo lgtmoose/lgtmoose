@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
-import { cleanup, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fakeControls, learning, renderPage, stubApi } from "../testing.js";
-import type { Run } from "../types.js";
-import { loadOverview, Overview } from "./overview.js";
+import type { Me, Run } from "../types.js";
+import { loadOverview, Overview, WAIT_MS, type OverviewLoads } from "./overview.js";
 
-function finding(severity: string, id: string) {
+function finding(severity: string, id: string, overrides = {}) {
   return {
     id,
     repo: "acme/api",
@@ -19,6 +19,8 @@ function finding(severity: string, id: string) {
     status: "open",
     source: "self",
     sourceLogin: undefined,
+    canAnswer: true,
+    ...overrides,
   };
 }
 
@@ -121,25 +123,70 @@ function stubAll(overrides: Record<string, { status?: number; body?: unknown }> 
   });
 }
 
-/** A card by its title, once it has loaded. */
-async function card(title: string): Promise<HTMLElement> {
-  const element = await screen.findByRole("region", { name: title });
-  await waitFor(() => expect(element.querySelector("[aria-busy]")).toBeNull());
-  return element;
+const OWNER: Me = {
+  login: "ada",
+  orgs: ["acme"],
+  repos: 2,
+  writeRepos: 2,
+  ownerOrgs: ["acme"],
+  expiresAt: "",
+};
+const MEMBER: Me = { ...OWNER, ownerOrgs: [] };
+
+/** Renders the page for someone, with what its calls answer; an owner unless said. */
+function show(me: Me = OWNER, loads: OverviewLoads = loadOverview(), controls = fakeControls()) {
+  renderPage(<Overview loads={loads} me={me} owner={me.ownerOrgs.length > 0} />, controls);
+  return controls;
 }
 
-/** The card's link to its full page. */
-function moreLink(element: HTMLElement): string | null {
-  return element.querySelector(".overview-card__more a")?.getAttribute("href") ?? null;
+const shown = () => waitFor(() => expect(document.querySelector("[aria-busy]")).toBeNull());
+
+/** The list once the page is shown: what each line says, and where its link goes. */
+async function todos(): Promise<string[]> {
+  await shown();
+  return [...document.querySelectorAll(".todo li")].map((item) => {
+    const to =
+      item.querySelector("a")?.getAttribute("href") ??
+      item.querySelector("button")?.textContent ??
+      "";
+    return `${item.querySelector(".todo__what")?.textContent ?? ""} -> ${to}`;
+  });
 }
+
+/** What each line says. */
+const lines = async () => (await todos()).map((line) => line.split(" -> ")[0] ?? "");
+
+/** The value under a number's label. */
+const fact = (term: string) => screen.queryByText(term)?.closest("div")?.querySelector("dd");
+
+/** A reply that comes when the test says. */
+function later<T>() {
+  let come!: (value: T) => void;
+  const promise = new Promise<T>((resolve) => {
+    come = resolve;
+  });
+  return { promise, come };
+}
+
+const fakeTimers = () => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+/** Nothing to do anywhere, and reviews that went through. */
+const CALM = {
+  "GET /api/findings": { body: { findings: [finding("nit", "f1")] } },
+  "GET /api/usage": { body: { ...USAGE, cooldowns: [] } },
+  "GET /api/learnings?status=pending": { body: { learnings: [] } },
+  "GET /api/contributors": { body: { ...CONTRIBUTORS, rows: [] } },
+  "GET /api/contributors/waiting": { body: { ...WAITING, pulls: [] } },
+};
 
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 describe("the Overview", () => {
-  it("starts every card's load at once", () => {
+  it("starts every load at once", () => {
     const sent = stubAll();
     void loadOverview();
     expect(sent.map((request) => request.path)).toEqual([
@@ -151,204 +198,487 @@ describe("the Overview", () => {
     ]);
   });
 
-  it("shows each card from what the pages' endpoints return, each linking to its page", async () => {
-    stubAll();
-    renderPage(<Overview loads={loadOverview()} owner />);
-
-    const findings = await card("Open findings");
-    expect(moreLink(findings)).toBe("/findings");
-    const tiles = [...findings.querySelectorAll(".severity-tiles a")];
-    expect(tiles.map((tile) => tile.textContent)).toEqual(["2Blocking", "1Should fix", "0Nit"]);
-    expect(tiles.map((tile) => tile.getAttribute("href"))).toEqual([
-      "/findings",
-      "/findings",
-      "/findings",
-    ]);
-
-    const runs = await card("Latest review runs");
-    expect(moreLink(runs)).toBe("/runs");
-    const runLinks = within(runs).getAllByRole("link", { name: /^acme\/api#/ });
-    // The latest five, each to its pull request's runs.
-    expect(runLinks.map((link) => link.textContent)).toEqual([
-      "acme/api#1",
-      "acme/api#2",
-      "acme/api#3",
-      "acme/api#4",
-      "acme/api#5",
-    ]);
-    expect(runLinks[0]?.getAttribute("href")).toBe("/runs?repo=acme%2Fapi&pr=1");
-    expect(within(runs).getAllByText("succeeded")).toHaveLength(5);
-
-    const spend = await card("Spend this month");
-    expect(moreLink(spend)).toBe("/usage");
-    expect(within(spend).getByText("$25.00")).toBeTruthy();
-    expect(within(spend).getByRole("meter", { name: "25% of the monthly cap" })).toBeTruthy();
-    // Most spent first.
-    expect([...spend.querySelectorAll(".overview-spend__repo")].map((e) => e.textContent)).toEqual([
-      "acme/api",
-      "acme/web",
-    ]);
-
-    const cooldowns = await card("Recorded cooldowns");
-    expect(moreLink(cooldowns)).toBe("/usage");
-    expect(within(cooldowns).getByText("claude")).toBeTruthy();
-    expect(within(cooldowns).getByText("rate limit")).toBeTruthy();
-
-    const learnings = await card("Learnings waiting for approval");
-    expect(moreLink(learnings)).toBe("/learnings");
-    expect(learnings.querySelector(".stat__value")?.textContent).toBe("2");
-
-    const credentials = await card("Credentials needing attention");
-    expect(moreLink(credentials)).toBe("/contributors");
-    expect(within(credentials).getByText("1 pull request waiting on credentials")).toBeTruthy();
-    // Bob's expiring token; not Ada's, which is fine.
-    expect(within(credentials).getByText("bob")).toBeTruthy();
-    expect(within(credentials).queryByText("ada (you)")).toBeNull();
-  });
-
-  it("shows a card that fails as its error, and the others still", async () => {
-    stubAll({ "GET /api/findings": { status: 500 } });
-    renderPage(<Overview loads={loadOverview()} owner />);
-    const findings = await card("Open findings");
-    expect(within(findings).getByRole("alert").textContent).toBe("The dashboard API answered 500.");
-    const runs = await card("Latest review runs");
-    expect(within(runs).getAllByRole("link", { name: /^acme\/api#/ })).toHaveLength(5);
-    expect(await card("Learnings waiting for approval")).toBeTruthy();
-  });
-
-  it("says that the pull requests waiting on credentials couldn't be loaded, not that nothing needs attention (NIC-2558)", async () => {
-    stubAll({
-      "GET /api/contributors": { body: { ...CONTRIBUTORS, rows: [] } },
-      "GET /api/contributors/waiting": { status: 500 },
+  it("lists what stops LGTMoose first, then pull requests, then what can wait", async () => {
+    const person = (login: string, credential: object, you = false) => ({
+      ...CONTRIBUTORS.rows[1],
+      login,
+      you,
+      credentials: [{ ...CONTRIBUTORS.rows[1]?.credentials[0], ...credential }],
     });
-    renderPage(<Overview loads={loadOverview()} owner />);
-    const credentials = await card("Credentials needing attention");
-    expect(within(credentials).getByRole("alert").textContent).toBe(
-      "Pull requests waiting on credentials: The dashboard API answered 500.",
+    const rows = [
+      person("bob", { expiry: "expired" }),
+      person("cy", { expiry: "ok", lastUse: { outcome: "refused" } }),
+      person("dee", { runsOn: "expired" }),
+      person("eve", { expiry: "soon" }),
+      person("ada", { expiry: "expired" }, true),
+      person("ada", { expiry: "soon", providerId: "codex" }, true),
+    ];
+    const spendWarnings = [{ key: "access.whenMissing", message: "Reviews are billed." }];
+    const spend = { ...USAGE.spend, deploymentUsd: 100, spendWarnings };
+    stubAll({
+      "GET /api/usage": { body: { ...USAGE, spend } },
+      "GET /api/contributors": { body: { ...CONTRIBUTORS, rows } },
+      "GET /api/runs": { body: { runs: [run(8, { status: "failed" })] } },
+    });
+    show();
+    // No seconds.
+    const DATE = /[A-Z][a-z]{2} \d+, (\d{4}|\d+:\d\d\s[AP]M [^:]+)(?=[.:])/;
+    expect((await todos()).map((line) => line.replace(DATE, "DATE"))).toEqual([
+      "This month's spend has reached its cap: $100.00 of $100.00. -> /settings",
+      "Your claude credentials expired. -> /contributors",
+      "claude isn't used until DATE: rate limit. -> /usage",
+      "bob, cy and 1 more: credentials that stopped working. Only they can store new ones. -> /contributors",
+      "1 pull request waits until its author stores credentials. -> /contributors",
+      "acme/api#7 has 2 blocking findings. -> /findings?repo=acme%2Fapi&pr=7",
+      "acme/api#8: a run failed. -> https://github.com/acme/api/pull/8",
+      "Your codex credentials expire on DATE. -> /contributors",
+      "eve's claude credentials expire on DATE. Only they can store new ones. -> /contributors",
+      "2 learnings wait for approval. -> /learnings",
+      "Reviews are billed. -> /settings",
+    ]);
+    // Each link says which line it's for.
+    expect(screen.getByRole("link", { name: "Fix or answer: acme/api#7" })).toBeTruthy();
+  });
+
+  it("lists a pull request once, and only when someone has something to do", async () => {
+    const findings = [
+      finding("blocking", "f1", { canAnswer: false }),
+      finding("should_fix", "f2", { number: 2 }),
+      finding("blocking", "f3", { repo: "acme/web" }),
+    ];
+    const turnedAway = (number: number, reason: string) =>
+      run(number, { status: "turned_away", turnedAway: reason });
+    const runs = [
+      run(7, { status: "failed" }),
+      run(3, { status: "running" }),
+      turnedAway(4, "checks"),
+      turnedAway(5, "bot_or_fork"),
+      turnedAway(6, "credentials_required"),
+    ];
+    stubAll({
+      ...CALM,
+      "GET /api/findings": { body: { findings } },
+      "GET /api/runs": { body: { runs } },
+    });
+    show();
+    const [seven, web, four] = [
+      "acme/api#7 has 1 blocking finding, and a run failed. -> /findings?repo=acme%2Fapi&pr=7",
+      "acme/web#7 has 1 blocking finding. -> /findings?repo=acme%2Fweb&pr=7",
+      "acme/api#4: its review waits for CI. -> https://github.com/acme/api/pull/4/checks",
+    ];
+    // An owner's line for credentials counts #6.
+    const two =
+      "1 more pull request has should-fix findings open. LGTMoose can't approve until they're fixed or declined. -> /findings?severity=should_fix";
+    expect(await todos()).toEqual([seven, web, four, two]);
+    cleanup();
+    show(MEMBER);
+    expect(await todos()).toEqual([
+      seven,
+      web,
+      "acme/api#6: its review waits until its author stores credentials. -> /contributors",
+      four,
+      two,
+    ]);
+  });
+
+  // Each latest decision with what's open since, against what the gate would still count.
+  it.each<[string, Partial<Run>, [string, object?][], string | undefined]>([
+    [
+      "changes requested, with only should-fix findings open (gate.fail_on)",
+      { decision: "request_changes", blocking: 0, shouldFix: 2 },
+      [["should_fix"], ["should_fix"]],
+      "acme/api#7 has changes requested, with 2 should-fix findings open.",
+    ],
+    [
+      "changes requested, its blocking finding declined and a should-fix one open",
+      { decision: "request_changes", blocking: 1, shouldFix: 1 },
+      [["should_fix"]],
+      "acme/api#7 has changes requested, with 1 should-fix finding open.",
+    ],
+    [
+      "changes requested, and every finding declined or closed since",
+      { decision: "request_changes", blocking: 1, shouldFix: 0 },
+      [],
+      "acme/api#7: its last review still holds approval, though none of LGTMoose's own open findings do.",
+    ],
+    [
+      "held for a should-fix finding that isn't one of LGTMoose's, with a nit of its own open",
+      { decision: "comment", blocking: 0, shouldFix: 1 },
+      [["nit"]],
+      "acme/api#7: its last review still holds approval, though none of LGTMoose's own open findings do.",
+    ],
+    [
+      "approved, and a should-fix finding reopened since",
+      { decision: "approve", blocking: 0, shouldFix: 0 },
+      [["should_fix"]],
+      "1 pull request has should-fix findings open. LGTMoose can't approve until they're fixed or declined.",
+    ],
+    [
+      "approved, and a blocking finding raised since",
+      { decision: "approve", blocking: 0, shouldFix: 0 },
+      [["blocking", { source: "verify" }]],
+      "acme/api#7 has 1 blocking finding.",
+    ],
+    [
+      "approved, with a nit",
+      { decision: "approve", blocking: 0, shouldFix: 0 },
+      [["nit"]],
+      undefined,
+    ],
+    [
+      "changes requested in shadow mode, where nothing was posted",
+      { decision: "request_changes", blocking: 1, shadow: true },
+      [],
+      undefined,
+    ],
+  ])("agrees with the gate on one %s", async (_, decided, open, line) => {
+    const findings = open.map(([severity, more], index) => finding(severity, `f${index}`, more));
+    const older = run(7, { id: "older", decision: "request_changes", blocking: 3 });
+    stubAll({
+      ...CALM,
+      "GET /api/findings": { body: { findings } },
+      "GET /api/runs": { body: { runs: [run(7, decided), older] } },
+    });
+    show();
+    expect(await lines()).toEqual(line === undefined ? [] : [line]);
+    expect(screen.queryByText("Nothing needs you right now.") === null).toBe(line !== undefined);
+  });
+
+  it("sends someone where the findings are, and says which wait for a check", async () => {
+    const claimed = { fixClaimedAt: "2026-12-02T00:00:00Z", fixClaimedBy: "ada" };
+    // A recheck looked at it, and it's still open.
+    const checked = { ...claimed, blocker: { reason: "still_present" } };
+    const findings = [
+      finding("blocking", "f1", { number: 4, ...claimed }),
+      finding("blocking", "f2", { number: 4, ...claimed }),
+      finding("blocking", "f3", { number: 4, ...claimed }),
+      finding("blocking", "f4", { number: 3, ...claimed }),
+      finding("blocking", "f5", { number: 3, ...checked }),
+      finding("blocking", "f6", { number: 2, canAnswer: false }),
+    ];
+    stubAll({
+      ...CALM,
+      "GET /api/findings": { body: { findings } },
+      "GET /api/runs": { body: { runs: [] } },
+    });
+    show();
+    expect(await todos()).toEqual([
+      "acme/api#4 has 3 blocking findings, marked fixed but not checked yet. -> /findings?repo=acme%2Fapi&pr=4",
+      "acme/api#3 has 2 blocking findings. -> /findings?repo=acme%2Fapi&pr=3",
+      "acme/api#2 has 1 blocking finding. -> /findings?repo=acme%2Fapi&pr=2",
+    ]);
+    for (const name of ["See its page: acme/api#4", "Fix or answer: acme/api#3"]) {
+      expect(screen.getByRole("link", { name })).toBeTruthy();
+    }
+    expect(screen.getByRole("link", { name: "See what to fix: acme/api#2" })).toBeTruthy();
+  });
+
+  it("still lists an unfinished review after a run that only answered someone", async () => {
+    const answer = (number: number) => run(number, { id: `a${number}`, status: "superseded" });
+    const runs = [
+      answer(8),
+      run(8, { status: "failed" }),
+      answer(7),
+      run(7, { status: "turned_away", turnedAway: "trigger" }),
+    ];
+    stubAll({ ...CALM, "GET /api/runs": { body: { runs } } });
+    show();
+    expect(await lines()).toEqual([
+      "acme/api#8: a run failed.",
+      "acme/api#7: its review waits until someone asks for it.",
+    ]);
+  });
+
+  it("lists those with no finding open after the others", async () => {
+    const runs = [
+      run(9, { decision: "request_changes", blocking: 1 }),
+      run(8, { status: "failed", createdAt: "2026-11-30T10:00:00Z" }),
+    ];
+    stubAll({ ...CALM, "GET /api/runs": { body: { runs } } });
+    show();
+    expect((await lines()).map((line) => line.split(":")[0])).toEqual(["acme/api#8", "acme/api#9"]);
+  });
+
+  it("lists five pull requests, and says where the rest are", async () => {
+    const findings = [1, 2, 3, 4, 5, 6, 7].map((n) => finding("blocking", `f${n}`, { number: n }));
+    stubAll({ ...CALM, "GET /api/findings": { body: { findings } } });
+    show();
+    expect(await lines()).toHaveLength(5);
+    expect(screen.getByText(/^Only the first 5 of 7 /).textContent).toBe(
+      "Only the first 5 of 7 pull requests that need a look are listed. The rest are in Findings and Runs.",
     );
-    expect(within(credentials).queryByText("Nothing needs attention.")).toBeNull();
+  });
+
+  it("shows the numbers, each linking to its list, and the latest five runs", async () => {
+    stubAll();
+    show();
+    await shown();
+    const numbers = ["Open findings", "Blocking", "Should fix"].map((term) => {
+      const link = fact(term)?.querySelector("a");
+      return [link?.textContent, link?.getAttribute("href")];
+    });
+    expect(numbers).toEqual([
+      ["3", "/findings"],
+      ["2", "/findings?severity=blocking"],
+      ["1", "/findings?severity=should_fix"],
+    ]);
+    expect(fact("Estimated spend this month")?.textContent).toBe("$25.00 of $100.00 (25%)");
+    expect(screen.getByRole("meter", { name: "25% of the cap" })).toBeTruthy();
+    const runs = screen.getAllByRole("link", { name: /^acme\/api#\d$/ });
+    expect(runs.map((link) => link.textContent)).toEqual(
+      [1, 2, 3, 4, 5].map((number) => `acme/api#${number}`),
+    );
+    expect(runs[0]?.getAttribute("href")).toBe("/runs?repo=acme%2Fapi&pr=1");
+    expect(screen.getByRole("link", { name: "All runs" }).getAttribute("href")).toBe("/runs");
+  });
+
+  describe("with nothing to do", () => {
+    const calm = () => screen.queryByText("Nothing needs you right now.");
+
+    it("says so once every reply is in", async () => {
+      stubAll(CALM);
+      show();
+      expect(await lines()).toEqual([]);
+      expect(calm()).toBeTruthy();
+      expect(screen.queryByText(/^Approval can still wait/)).toBeNull();
+    });
+
+    it("says approval can wait for something else when a review held it without a finding", async () => {
+      const held = run(1, { decision: "comment", blocking: 0, shouldFix: 0 });
+      for (const [shadow, expected] of [
+        [false, 1],
+        [true, 0],
+      ] as const) {
+        stubAll({ ...CALM, "GET /api/runs": { body: { runs: [{ ...held, shadow }] } } });
+        show();
+        await shown();
+        expect(calm()).toBeTruthy();
+        expect(screen.queryAllByText(/^Approval can still wait/)).toHaveLength(expected);
+        cleanup();
+      }
+    });
+
+    it("says what couldn't be checked, not that nothing needs you (NIC-2558)", async () => {
+      stubAll({ ...CALM, "GET /api/contributors/waiting": { status: 500 } });
+      const controls = show();
+      expect(await todos()).toEqual([
+        "Couldn't check pull requests waiting on credentials: The dashboard API answered 500. -> Try again",
+      ]);
+      expect(screen.getAllByRole("alert")).toHaveLength(1);
+      expect(calm()).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      expect(controls.reloads).toBe(1);
+    });
+
+    it("says what it's still checking, not that nothing needs you", async () => {
+      fakeTimers();
+      stubAll(CALM);
+      show(OWNER, { ...loadOverview(), learnings: later<never>().promise });
+      await act(() => vi.advanceTimersByTimeAsync(WAIT_MS));
+      expect(screen.getByText("Still checking learnings…")).toBeTruthy();
+      expect(calm()).toBeNull();
+    });
+  });
+
+  it("waits a moment for every reply, then shows a slow one's lines under the others", async () => {
+    fakeTimers();
+    stubAll({ "GET /api/runs": { body: { runs: [] } } });
+    const all = loadOverview();
+    const slow = later<void>();
+    show(OWNER, { ...all, contributors: slow.promise.then(() => all.contributors) });
+    await act(() => vi.advanceTimersByTimeAsync(WAIT_MS - 1));
+    expect(document.querySelector("[aria-busy]")).toBeTruthy();
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    vi.useRealTimers();
+    const before = await lines();
+    expect(before.map((line) => line.split(" ")[0])).toEqual(["claude", "acme/api#7", "2"]);
+    expect(screen.getByText("Still checking credentials…")).toBeTruthy();
+    slow.come();
+    await screen.findByText("Everything else is checked.");
+    const after = await lines();
+    // The ones already there haven't moved, though one of these would have come before them.
+    expect(after.slice(0, 3)).toEqual(before);
+    expect(after.slice(3).map((line) => line.split(" ")[0])).toEqual(["1", "bob's"]);
+  });
+
+  it("shows the rest when a call fails", async () => {
+    stubAll({ "GET /api/findings": { status: 500 } });
+    show();
+    expect(await lines()).toEqual(
+      expect.arrayContaining([
+        "Couldn't check open findings: The dashboard API answered 500.",
+        "2 learnings wait for approval.",
+      ]),
+    );
+    expect(fact("Blocking")?.textContent).toBe("Couldn't load");
+    expect(screen.getAllByRole("link", { name: /^acme\/api#/ })).toHaveLength(5);
   });
 
   it("still shows the credentials needing attention when the waiting list fails (NIC-2558)", async () => {
     stubAll({ "GET /api/contributors/waiting": { status: 500 } });
-    renderPage(<Overview loads={loadOverview()} owner />);
-    const credentials = await card("Credentials needing attention");
-    expect(within(credentials).getByRole("alert")).toBeTruthy();
-    expect(within(credentials).getByText("bob")).toBeTruthy();
+    show();
+    const about = (await lines()).filter((line) => /^bob's|waiting on credentials:/.test(line));
+    expect(about).toHaveLength(2);
   });
 
-  it("shows the sign-in when the session ended before the waiting list loaded (NIC-2558)", async () => {
-    stubAll({ "GET /api/contributors/waiting": { status: 401 } });
-    const controls = fakeControls();
-    renderPage(<Overview loads={loadOverview()} owner />, controls);
-    await waitFor(() => expect(controls.reloads).toBe(1));
-  });
+  it.each(["/api/contributors/waiting", "/api/runs"])(
+    "shows the sign-in when the session ended before %s answered (NIC-2558)",
+    async (path) => {
+      stubAll({ [`GET ${path}`]: { status: 401 } });
+      const controls = show();
+      await waitFor(() => expect(controls.reloads).toBe(1));
+    },
+  );
 
-  it("leaves out a card the viewer can't see: a 403, spend for a member, credentials not set up", async () => {
+  it("leaves out what the viewer can't see: a 403, and credentials not set up", async () => {
     stubAll({
+      ...CALM,
       "GET /api/learnings?status=pending": { status: 403 },
-      "GET /api/usage": {
-        body: { ...USAGE, spend: { month: "2026-12", caps: {}, repos: [] } },
-      },
-      "GET /api/contributors": {
-        body: { ...CONTRIBUTORS, scope: "self", available: false, rows: [] },
-      },
+      "GET /api/findings": { status: 403 },
+      "GET /api/contributors": { body: { ...CONTRIBUTORS, scope: "self", available: false } },
     });
-    renderPage(<Overview loads={loadOverview()} owner={false} />);
-    await card("Recorded cooldowns");
-    await card("Latest review runs");
-    await waitFor(() => expect(screen.queryAllByText("Loading…")).toHaveLength(0));
-    expect(screen.queryByRole("region", { name: "Spend this month" })).toBeNull();
-    expect(screen.queryByRole("region", { name: "Learnings waiting for approval" })).toBeNull();
-    expect(screen.queryByRole("region", { name: "Credentials needing attention" })).toBeNull();
+    show(MEMBER);
+    expect(await lines()).toEqual([]);
     expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText("Open findings")).toBeNull();
   });
 
-  describe("the spend card, for an owner and for anyone else (NIC-1505)", () => {
-    /** Usage as the API sends it to someone who isn't an owner: no deployment total. */
-    const MEMBER_USAGE = { ...USAGE, spend: { month: "2026-12", caps: {}, repos: [] } };
+  it("asks only someone with write access to approve learnings", async () => {
+    stubAll();
+    show({ ...MEMBER, writeRepos: 0 });
+    expect((await lines()).filter((line) => line.includes("learning"))).toEqual([]);
+  });
 
-    it("shows an owner the spend when the usage call answers", async () => {
-      stubAll();
-      renderPage(<Overview loads={loadOverview()} owner />);
-      expect(within(await card("Spend this month")).getByText("$25.00")).toBeTruthy();
+  it("asks only an organization's owner to approve its own learnings", async () => {
+    const wide = (id: string, org: string) => learning({ id, org, repo: undefined });
+    const learnings = [wide("l1", "Acme"), wide("l2", "other")];
+    stubAll({ ...CALM, "GET /api/learnings?status=pending": { body: { learnings } } });
+    show();
+    expect(await lines()).toEqual(["1 learning waits for approval."]);
+    cleanup();
+    show(MEMBER);
+    expect(await lines()).toEqual([]);
+    expect(screen.getByText("Nothing needs you right now.")).toBeTruthy();
+  });
+
+  const AT = ["2026-12-01T00:00:00Z", "2026-12-02T00:00:00Z"] as const;
+  it.each<[string, object, string[]]>([
+    ["refused", { lastUse: { outcome: "refused" } }, ["were refused at their last use."]],
+    [
+      "refused, stored before that use",
+      { lastUse: { outcome: "refused" }, storedAt: AT[0], lastUsedAt: AT[1] },
+      ["were refused at their last use."],
+    ],
+    [
+      "refused, and replaced since",
+      { lastUse: { outcome: "refused" }, storedAt: AT[1], lastUsedAt: AT[0] },
+      [],
+    ],
+    ["refused, and removed since", { lastUse: { outcome: "refused" }, token: "none" }, []],
+    ["failed", { lastUse: { outcome: "failed" } }, []],
+    ["at a limit", { lastUse: { outcome: "limit", reason: "weekly_limit" } }, []],
+    ["fell back", { lastUse: { outcome: "fell-back", fellBackTo: "bedrock" } }, []],
+  ])("lists credentials only when new ones would fix them: %s", async (_, state, says) => {
+    const person = CONTRIBUTORS.rows[0];
+    const rows = [
+      { ...person, credentials: [{ ...person?.credentials[0], lastUsedAt: AT[1], ...state }] },
+    ];
+    stubAll({ ...CALM, "GET /api/contributors": { body: { ...CONTRIBUTORS, rows } } });
+    show();
+    expect(await lines()).toEqual(says.map((one) => `Your claude credentials ${one}`));
+  });
+
+  it.each([
+    ["an owner", OWNER, "Your organization's model key needs a look. -> /settings"],
+    [
+      "a member, who can't change it",
+      MEMBER,
+      "Your organization's model key needs a look. Only an owner can update it. -> ",
+    ],
+  ])("isn't calm while a model key has a problem, for %s", async (_who, me, line) => {
+    const alert = {
+      credentialId: "c1",
+      kind: "anthropic_api_key" as const,
+      reason: "The key was refused.",
+      fallbackToPool: false,
+      paused: true,
+      updatedAt: AT[0],
+    };
+    stubAll(CALM);
+    show({ ...me, byoAlerts: [alert] });
+    expect(await todos()).toEqual([line]);
+    expect(screen.queryByText("Nothing needs you right now.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
+  describe("the spend, for an owner and for anyone else (NIC-1505)", () => {
+    it("tells an owner once it's near its cap", async () => {
+      const spend = { ...USAGE.spend, deploymentUsd: 80 };
+      stubAll({ ...CALM, "GET /api/usage": { body: { ...USAGE, cooldowns: [], spend } } });
+      show();
+      expect(await lines()).toEqual(["This month's spend is at 80% of its cap of $100.00."]);
     });
 
-    it("shows an owner the spend card's error when the usage call fails, and the cooldowns' too", async () => {
+    it("never shows it to anyone else, even if the API sent it", async () => {
+      const spend = { ...USAGE.spend, deploymentUsd: 100 };
+      stubAll({ "GET /api/usage": { body: { ...USAGE, spend } } });
+      show(MEMBER);
+      expect((await lines())[0]).toMatch(/^claude isn't used until/);
+      expect(document.body.textContent).not.toMatch(/spen[dt]/i);
+    });
+
+    it("says it couldn't load to an owner, and that cooldowns couldn't be checked to everyone", async () => {
       stubAll({ "GET /api/usage": { status: 503 } });
-      renderPage(<Overview loads={loadOverview()} owner />);
-      for (const title of ["Spend this month", "Recorded cooldowns"]) {
-        expect(within(await card(title)).getByRole("alert").textContent).toBe(
-          "The dashboard API answered 503.",
-        );
-      }
-    });
-
-    it("leaves the spend card out for anyone else when the usage call answers", async () => {
-      stubAll({ "GET /api/usage": { body: MEMBER_USAGE } });
-      renderPage(<Overview loads={loadOverview()} owner={false} />);
-      await card("Recorded cooldowns");
-      expect(screen.queryByRole("region", { name: "Spend this month" })).toBeNull();
-    });
-
-    it("leaves the spend card out for anyone else when the usage call fails, and still shows the cooldowns' error", async () => {
-      stubAll({ "GET /api/usage": { status: 503 } });
-      renderPage(<Overview loads={loadOverview()} owner={false} />);
-      const cooldowns = await card("Recorded cooldowns");
-      expect(within(cooldowns).getByRole("alert").textContent).toBe(
-        "The dashboard API answered 503.",
+      show();
+      expect(await lines()).toContain(
+        "Couldn't check spend and provider cooldowns: The dashboard API answered 503.",
       );
-      expect(screen.queryByRole("region", { name: "Spend this month" })).toBeNull();
-      expect(screen.getAllByRole("alert")).toHaveLength(1);
+      expect(fact("Estimated spend this month")?.textContent).toBe("Couldn't load");
+      cleanup();
+      show(MEMBER);
+      expect(await lines()).toContain(
+        "Couldn't check provider cooldowns: The dashboard API answered 503.",
+      );
+      expect(document.body.textContent).not.toMatch(/spen[dt]/i);
     });
 
-    it("shows a spend card loading only to an owner", async () => {
+    it.each([
+      ["an owner", OWNER, "Loading…"],
+      ["not to a member", MEMBER, undefined],
+    ])("shows it loading to %s", async (_who, me, text) => {
+      fakeTimers();
       stubAll();
-      const loads = { ...loadOverview(), usage: new Promise<never>(() => {}) };
-      const { unmount } = renderPage(<Overview loads={loads} owner={false} />);
-      await card("Open findings");
-      expect(screen.queryByRole("region", { name: "Spend this month" })).toBeNull();
-      // The cooldowns card is still loading: it waits on the same call.
-      expect(screen.getByRole("region", { name: "Recorded cooldowns" }).textContent).toContain(
-        "Loading…",
-      );
-      unmount();
-      renderPage(<Overview loads={loads} owner />);
-      expect(screen.getByRole("region", { name: "Spend this month" }).textContent).toContain(
-        "Loading…",
-      );
+      show(me, { ...loadOverview(), usage: later<never>().promise });
+      await act(() => vi.advanceTimersByTimeAsync(WAIT_MS));
+      expect(screen.getByText(/^Still checking /)).toBeTruthy();
+      expect(fact("Estimated spend this month")?.textContent).toBe(text);
     });
   });
 
-  it("says what a new install looks like: no runs, no findings, no cooldown recorded", async () => {
-    stubAll({
+  describe("where nothing has been reviewed yet", () => {
+    const NEW = {
+      ...CALM,
       "GET /api/findings": { body: { findings: [] } },
       "GET /api/runs": { body: { runs: [] } },
-      "GET /api/usage": { body: { ...USAGE, cooldowns: [] } },
-      "GET /api/learnings?status=pending": { body: { learnings: [] } },
-      "GET /api/contributors": { body: { ...CONTRIBUTORS, rows: [] } },
-      "GET /api/contributors/waiting": { body: { ...WAITING, pulls: [] } },
-    });
-    renderPage(<Overview loads={loadOverview()} owner />);
-    const runs = await card("Latest review runs");
-    expect(within(runs).getByText("No reviews yet")).toBeTruthy();
-    const findings = await card("Open findings");
-    expect(
-      [...findings.querySelectorAll(".severity-tile__value")].map((e) => e.textContent),
-    ).toEqual(["0", "0", "0"]);
-    expect(
-      within(await card("Recorded cooldowns")).getByText(/^No cooldown is recorded\./),
-    ).toBeTruthy();
-    expect(
-      within(await card("Credentials needing attention")).getByText("Nothing needs attention."),
-    ).toBeTruthy();
-  });
+    };
 
-  it("loads the page again when a card finds the session ended, so the router shows the sign-in", async () => {
-    stubAll({ "GET /api/runs": { status: 401 } });
-    const controls = fakeControls();
-    renderPage(<Overview loads={loadOverview()} owner />, controls);
-    await card("Open findings");
-    await waitFor(() => expect(controls.reloads).toBe(1));
+    it("says what to do first, in place of empty lists and zeros", async () => {
+      stubAll(NEW);
+      show();
+      await shown();
+      expect(screen.getByText("Open a pull request")).toBeTruthy();
+      expect(screen.getByText(/one of the 2 repositories you can see/)).toBeTruthy();
+      expect(screen.getByRole("link", { name: "Check the settings first" })).toBeTruthy();
+      expect(screen.getAllByRole("heading", { level: 2 })).toHaveLength(1);
+      expect(screen.queryByText("Open findings")).toBeNull();
+    });
+
+    it("says to install it first with no repository, and still what's wrong", async () => {
+      stubAll({ ...NEW, "GET /api/usage": { body: USAGE } });
+      show({ ...MEMBER, repos: 0, multiTenant: true });
+      expect((await lines())[0]).toMatch(/^claude isn't used until/);
+      expect(screen.getByText("Give LGTMoose a repository")).toBeTruthy();
+      expect(screen.getByRole("link", { name: /Welcome/ }).getAttribute("href")).toBe("/welcome");
+    });
   });
 });

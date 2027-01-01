@@ -230,7 +230,7 @@ type ListedFinding = Pick<AgentFinding, "severity" | "source" | "status" | "rule
  * blocking (NIC-1399), and one whose line has gone only when it's about money or security, at
  * should-fix or above (NIC-1769).
  */
-function countedByGate(listed: readonly ListedFinding[]): ListedFinding[] {
+export function countedByGate<Listed extends ListedFinding>(listed: readonly Listed[]): Listed[] {
   return listed.filter(
     ({ severity, source, status, ruleCategory }) =>
       isOwnFinding({ source }) &&

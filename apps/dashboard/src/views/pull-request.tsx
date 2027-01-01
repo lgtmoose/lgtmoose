@@ -148,14 +148,14 @@ export function PullRequestStatus({
   );
 }
 
-/** The latest few runs of a pull request, or of a repository, and the way to all of them. */
+/** The latest few runs of a pull request, a repository or all of them, and the way to the rest. */
 export function LatestRuns({
   repo,
   pr,
   runs,
   count = 3,
 }: {
-  repo: string;
+  repo: string | undefined;
   pr?: number;
   runs: PullRequestRuns;
   count?: number;
@@ -172,14 +172,16 @@ export function LatestRuns({
             <span>
               {pr === undefined ? (
                 <>
-                  <RouteLink route={{ page: "runs", repo, pr: run.number }}>
-                    {`#${run.number}`}
+                  <RouteLink route={{ page: "runs", repo: repo ?? run.repo, pr: run.number }}>
+                    {`${repo === undefined ? run.repo : ""}#${run.number}`}
                   </RouteLink>
                   {" · "}
                 </>
               ) : undefined}
-              <code>{shortSha(run.headSha)}</code> · {run.kind} ·{" "}
-              <Ago iso={run.startedAt ?? run.createdAt} />
+              <code>{shortSha(run.headSha)}</code> · {run.kind}{" "}
+              <span className="latest-runs__when">
+                · <Ago iso={run.startedAt ?? run.createdAt} />
+              </span>
             </span>
             {run.decision === undefined ? (
               <RunStatusBadge run={run} />

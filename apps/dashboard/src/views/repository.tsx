@@ -4,7 +4,6 @@
  * it can't say more than they do, and it stops where they stop.
  */
 import { DASHBOARD_LIST_LIMITS } from "@lgtmoose/config/browser";
-import { isOwnFinding } from "@lgtmoose/core/agent-markdown";
 import type { ReactNode } from "react";
 import { SignedOut } from "../api.js";
 import { LocalLink, RouteLink } from "../components.js";
@@ -45,7 +44,8 @@ export async function loadRepository(repo: string): Promise<RepositoryData> {
 /** When a run started, or was queued: what its row in the latest runs says. */
 const startOf = (run: Run): string => run.startedAt ?? run.createdAt;
 
-interface PullRequest {
+export interface PullRequest {
+  repo: string;
   number: number;
   findings: Finding[];
   /** Its latest run, when that one didn't finish a review. */
@@ -55,25 +55,28 @@ interface PullRequest {
 }
 
 /** The pull requests with open findings or an unfinished review: blocking first, then newest. */
-function pullRequestsOf(findings: readonly Finding[], runs: readonly Run[]): PullRequest[] {
-  const pulls = new Map<number, PullRequest>();
-  const pull = (number: number): PullRequest => {
-    const known = pulls.get(number) ?? { number, findings: [], unfinished: undefined, at: "" };
-    pulls.set(number, known);
+export function pullRequestsOf(findings: readonly Finding[], runs: readonly Run[]): PullRequest[] {
+  const pulls = new Map<string, PullRequest>();
+  const keyOf = (row: { repo: string; number: number }) => `${row.repo}#${row.number}`;
+  const pull = (row: { repo: string; number: number }): PullRequest => {
+    const { repo, number } = row;
+    const none = { repo, number, findings: [], unfinished: undefined, at: "" };
+    const known = pulls.get(keyOf(row)) ?? none;
+    pulls.set(keyOf(row), known);
     return known;
   };
   for (const finding of findings) {
-    const one = pull(finding.number);
+    const one = pull(finding);
     one.findings.push(finding);
     if ((finding.createdAt ?? "") > one.at) one.at = finding.createdAt ?? "";
   }
-  const seen = new Set<number>();
+  const seen = new Set<string>();
   // Newest first, as the API lists them.
   for (const run of runs) {
-    if (seen.has(run.number) || leavesReview(run)) continue;
-    seen.add(run.number);
-    if (!unfinished(run) && !pulls.has(run.number)) continue;
-    const one = pull(run.number);
+    if (seen.has(keyOf(run)) || leavesReview(run)) continue;
+    seen.add(keyOf(run));
+    if (!unfinished(run) && !pulls.has(keyOf(run))) continue;
+    const one = pull(run);
     if (unfinished(run)) one.unfinished = run;
     const at = startOf(run);
     if (at > one.at) one.at = at;
@@ -84,23 +87,15 @@ function pullRequestsOf(findings: readonly Finding[], runs: readonly Run[]): Pul
   );
 }
 
-const isBlocking = (finding: Finding): boolean => finding.severity === "blocking";
+export const isBlocking = (finding: Finding): boolean => finding.severity === "blocking";
 
-/**
- * "1 should-fix · 2 nits · 2 from other reviewers (1 blocking)", without what's zero, or our own
- * blocking ones, which have a badge.
- */
+/** "1 should-fix · 2 nits", without what's zero, or the blocking ones, which have a badge. */
 function otherCounts(findings: readonly Finding[]): string {
-  const own = findings.filter(isOwnFinding);
-  const shouldFix = own.filter((finding) => finding.severity === "should_fix").length;
-  const nits = own.filter((finding) => finding.severity === "nit").length;
-  const others = findings.length - own.length;
-  const blocking = findings.filter((finding) => isBlocking(finding) && !isOwnFinding(finding));
-  const severe = blocking.length > 0 ? ` (${blocking.length} blocking)` : "";
+  const shouldFix = findings.filter((finding) => finding.severity === "should_fix").length;
+  const nits = findings.filter((finding) => finding.severity === "nit").length;
   return [
     shouldFix > 0 ? `${shouldFix} should-fix` : "",
     nits > 0 ? `${nits} ${nits === 1 ? "nit" : "nits"}` : "",
-    others > 0 ? `${others} from other reviewers${severe}` : "",
   ]
     .filter(Boolean)
     .join(" · ");
@@ -113,9 +108,7 @@ function PullRequests({ repo, pulls }: { repo: string; pulls: readonly PullReque
   return (
     <ul className="latest-runs">
       {pulls.slice(0, SHOWN).map((pull) => {
-        const blocking = pull.findings.filter(
-          (finding) => isBlocking(finding) && isOwnFinding(finding),
-        ).length;
+        const blocking = pull.findings.filter(isBlocking).length;
         const rest = otherCounts(pull.findings);
         return (
           <li key={pull.number}>
@@ -123,9 +116,10 @@ function PullRequests({ repo, pulls }: { repo: string; pulls: readonly PullReque
               <RouteLink route={{ page: "findings", repo, pr: pull.number }}>
                 {`#${pull.number}`}
               </RouteLink>
-              {rest === "" ? undefined : ` · ${rest}`}
-              {" · "}
-              <Ago iso={pull.at} />
+              {rest === "" ? undefined : ` · ${rest}`}{" "}
+              <span className="latest-runs__when">
+                · <Ago iso={pull.at} />
+              </span>
             </span>
             <span className="cell-badges">
               {blocking === 0 ? undefined : <Badge tone="danger">{`${blocking} blocking`}</Badge>}
@@ -139,26 +133,44 @@ function PullRequests({ repo, pulls }: { repo: string; pulls: readonly PullReque
 }
 
 /** Nothing reads as $0.00, not money()'s four places for small amounts. */
-const dollars = (usd: number): string => (usd === 0 ? "$0.00" : money(usd));
+export const dollars = (usd: number): string => (usd === 0 ? "$0.00" : money(usd));
 
 const spentOn = (repo: string, spend: Spend | undefined) =>
   spend?.repos.find((entry) => entry.repo.toLowerCase() === repo.toLowerCase());
 
-/** The repository's estimated spend this month, against its cap. */
-function Spent({ repo, spend }: { repo: string; spend: Spend | undefined }): ReactNode {
-  if (spend === undefined) return <span className="muted">Couldn&apos;t load</span>;
-  const spent = spentOn(repo, spend)?.usd;
-  const cap = spend.caps.perRepoMonthlyUsd;
-  // A cap of 0 stops every review, so it's shown before anything is spent.
-  if (spent === undefined && cap !== 0) return <span className="muted">Nothing yet</span>;
-  const usd = spent ?? 0;
-  if (cap === undefined) return money(usd);
+/** An amount spent, against its cap when there is one. */
+export function Spent({ usd, cap }: { usd: number; cap: number | undefined }): ReactNode {
+  if (cap === undefined) return dollars(usd);
   const share = shareOf(usd, cap);
   return (
     <>
       {dollars(usd)} <span className="muted">{`of ${dollars(cap)} (${percent(share)})`}</span>
       <Meter share={share} label={`${percent(share)} of the cap`} />
     </>
+  );
+}
+
+/** The repository's estimated spend this month. */
+function RepositorySpend({ repo, spend }: { repo: string; spend: Spend | undefined }): ReactNode {
+  if (spend === undefined) return <span className="muted">Couldn&apos;t load</span>;
+  const spent = spentOn(repo, spend)?.usd;
+  const cap = spend.caps.perRepoMonthlyUsd;
+  // A cap of 0 stops every review, so it's shown before anything is spent.
+  if (spent === undefined && cap !== 0) return <span className="muted">Nothing yet</span>;
+  return <Spent usd={spent ?? 0} cap={cap} />;
+}
+
+/** The numbers at the top of a page, each larger than its label. */
+export function Numbers({ facts }: { facts: readonly [string, ReactNode][] }): ReactNode {
+  return (
+    <dl className="facts repo-facts">
+      {facts.map(([term, value]) => (
+        <div key={term} className="facts__item">
+          <dt>{term}</dt>
+          <dd>{value}</dd>
+        </div>
+      ))}
+    </dl>
   );
 }
 
@@ -186,7 +198,7 @@ export function Repository({
       </LocalLink>,
     ],
     ["Last run", <Ago iso={runs[0] && startOf(runs[0])} />],
-    ["Estimated spend this month", <Spent repo={repo} spend={spend} />],
+    ["Estimated spend this month", <RepositorySpend repo={repo} spend={spend} />],
   ];
   const description =
     pulls.length === 0
@@ -201,14 +213,7 @@ export function Repository({
   return (
     <>
       <PageHeader title={repo} />
-      <dl className="facts repo-facts">
-        {facts.map(([term, value]) => (
-          <div key={term} className="facts__item">
-            <dt>{term}</dt>
-            <dd>{value}</dd>
-          </div>
-        ))}
-      </dl>
+      <Numbers facts={facts} />
       {stopped && shownCap !== undefined && shownUsd < shownCap ? (
         <p className="muted">
           A spend cap stopped a review. It can be one that isn&apos;t shown here, such as a lower

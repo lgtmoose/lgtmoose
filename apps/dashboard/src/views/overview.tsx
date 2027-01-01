@@ -1,35 +1,36 @@
-import { useEffect, useState, type ReactNode } from "react";
+/**
+ * The Overview (NIC-1502): the home page after sign-in. First what needs a person, each line with
+ * what they can do about it, then the numbers and the latest runs. It reads only what the other
+ * pages read, from the same endpoints. Every call starts at once, and one that fails says so in
+ * its place while the rest still shows. What the viewer can't see (a 403, or what a page shows
+ * only to some) is left out.
+ */
+import { DASHBOARD_LIST_LIMITS } from "@lgtmoose/config/browser";
+import { countedByGate } from "@lgtmoose/core/agent-markdown";
+import { useEffect, useReducer, type ReactNode } from "react";
 import { ApiError, SignedOut, api, errorText } from "../api.js";
-import { RouteLink } from "../components.js";
-import {
-  count,
-  expiryLabel,
-  lastUseLabel,
-  money,
-  percent,
-  severityLabel,
-  when,
-  type Route,
-} from "../format.js";
+import { A, LocalLink, RouteLink } from "../components.js";
+import { count, money, percent, pullRequestUrl, routePath, until } from "../format.js";
 import { usePage } from "../page.js";
-import type { CredentialStatus, Learning, Run } from "../types.js";
-import { Badge, EmptyState, PageHeader } from "../ui/kit.js";
-import { Meter } from "../ui/meter.js";
+import type { CredentialStatus, Finding, Learning, Me, Run } from "../types.js";
+import { Button, EmptyState, PageHeader } from "../ui/kit.js";
+import { Section } from "../ui/section.js";
 import { loadContributors, type ContributorsData } from "./contributors.js";
 import { loadFindings, type FindingsReply } from "./findings.js";
-import { DecisionBadge, RunStatusBadge, severityTone } from "./review-badges.js";
+import { useFreshDates } from "./list.js";
+import { LatestRuns } from "./pull-request.js";
+import {
+  dollars,
+  isBlocking,
+  Numbers,
+  pullRequestsOf,
+  Spent,
+  type PullRequest,
+} from "./repository.js";
 import { loadRuns } from "./runs.js";
-import { loadUsage, type UsageData } from "./usage.js";
+import { loadUsage, shareOf, type UsageData } from "./usage.js";
 
-/**
- * The Overview (NIC-1502): the home page after sign-in, a card per page with what needs looking
- * at, each linking to its full page. It reads only what those pages read, from the same
- * endpoints. Every call starts at once, and each card shows its own answer as it comes: one
- * that fails says so in its card, and the others still show. A card the viewer can't see (the
- * API answered 403, or the page itself only shows it to some) is left out.
- */
-
-/** A load's outcome, so a failure waits for its card instead of rejecting unheard. */
+/** A load's outcome, so a failure waits for its place instead of rejecting unheard. */
 type Settled<T> = { ok: true; value: T } | { ok: false; error: unknown };
 
 function settle<T>(promise: Promise<T>): Promise<Settled<T>> {
@@ -42,13 +43,15 @@ function settle<T>(promise: Promise<T>): Promise<Settled<T>> {
 export interface OverviewLoads {
   findings: Promise<Settled<FindingsReply>>;
   runs: Promise<Settled<{ runs: Run[] }>>;
-  /** Spend and the recorded cooldowns: both cards come from the Usage page's one call. */
   usage: Promise<Settled<UsageData>>;
   learnings: Promise<Settled<{ learnings: Learning[] }>>;
   contributors: Promise<Settled<ContributorsData>>;
 }
 
-/** Starts every card's load at once; the page shows each as it settles. */
+type Source = keyof OverviewLoads;
+type Replies = { [Key in Source]?: Awaited<OverviewLoads[Key]> };
+
+/** Starts every load at once. */
 export function loadOverview(): OverviewLoads {
   return {
     findings: settle(loadFindings(undefined, undefined)),
@@ -59,377 +62,694 @@ export function loadOverview(): OverviewLoads {
   };
 }
 
-/** A load's outcome once it has settled; undefined until then. */
-function useSettled<T>(load: Promise<Settled<T>>): Settled<T> | undefined {
+const SOURCES: readonly Source[] = ["findings", "runs", "usage", "learnings", "contributors"];
+
+/** How long the page waits for every reply before it shows the ones it has. */
+export const WAIT_MS = 1000;
+
+interface Arrivals {
+  replies: Replies;
+  /** The page is shown: every reply is in, or it has waited long enough. */
+  shown: boolean;
+  /** The replies that came after that, in the order they came. */
+  late: readonly Source[];
+}
+
+function arrive({ replies, shown, late }: Arrivals, change: Replies | "waited"): Arrivals {
+  if (change === "waited") return { replies, shown: true, late };
+  const now = { ...replies, ...change };
+  return {
+    replies: now,
+    shown: shown || SOURCES.every((source) => now[source] !== undefined),
+    late: shown ? [...late, ...(Object.keys(change) as Source[])] : late,
+  };
+}
+
+/** The replies as they come. */
+function useArrivals(loads: OverviewLoads): Arrivals {
   const { reload } = usePage();
-  const [settled, setSettled] = useState<Settled<T>>();
+  const [arrivals, change] = useReducer(arrive, { replies: {}, shown: false, late: [] });
   useEffect(() => {
-    let shown = true;
-    void load.then((outcome) => {
-      if (!shown) return;
-      // Signed out since the page loaded: the router shows the sign-in.
-      if (!outcome.ok && outcome.error instanceof SignedOut) void reload();
-      else setSettled(outcome);
-    });
+    let left = false;
+    for (const source of SOURCES) {
+      void loads[source].then((outcome) => {
+        if (left) return;
+        // Signed out since the page loaded: the router shows the sign-in.
+        if (!outcome.ok && outcome.error instanceof SignedOut) void reload();
+        else change({ [source]: outcome } as Replies);
+      });
+    }
+    const timer = window.setTimeout(() => change("waited"), WAIT_MS);
     return () => {
-      shown = false;
+      left = true;
+      window.clearTimeout(timer);
     };
-  }, [load, reload]);
-  return settled;
+  }, [loads, reload]);
+  return arrivals;
 }
 
-/**
- * One card: its title and a link to its full page, then its body once its load has settled.
- * `body` returns null for a viewer the full page doesn't show this to; a 403 is the same.
- */
-function OverviewCard<T>({
-  title,
-  to,
-  linkText,
-  wide,
-  settled,
-  body,
-}: {
-  title: string;
-  to: Route;
-  linkText: string;
-  wide?: boolean;
-  settled: Settled<T> | undefined;
-  body: (value: T) => ReactNode | null;
-}): ReactNode {
-  let content: ReactNode;
-  if (settled === undefined) {
-    content = (
-      <p className="overview-card__loading muted" aria-busy="true">
-        Loading…
-      </p>
-    );
-  } else if (!settled.ok) {
-    if (settled.error instanceof ApiError && settled.error.status === 403) return null;
-    content = (
-      <p role="alert" className="overview-card__error">
-        {errorText(settled.error)}
-      </p>
-    );
-  } else {
-    content = body(settled.value);
-    if (content === null) return null;
-  }
-  return (
-    <section
-      className={["card", "overview-card", wide === true ? "overview-card--wide" : ""]
-        .filter(Boolean)
-        .join(" ")}
-      aria-label={title}
-    >
-      <header className="overview-card__header">
-        <h2 className="overview-card__title">{title}</h2>
-        <span className="overview-card__more">
-          <RouteLink route={to}>{linkText}</RouteLink>
-        </span>
-      </header>
-      {content}
-    </section>
-  );
+/** What comes first: what stops LGTMoose's work, then pull requests, then what can wait a little. */
+const RANKS = [
+  "cap reached",
+  "model key",
+  "own credentials broken",
+  "cooldown",
+  "credentials broken",
+  "waiting on credentials",
+  "pull request",
+  "should-fix findings",
+  "own credentials",
+  "credentials",
+  "cap near",
+  "learnings",
+  "spend warning",
+  "failed check",
+] as const;
+
+/** One thing to do: what's wrong, and a link to what the person can do about it. */
+interface Todo {
+  key: string;
+  rank: (typeof RANKS)[number];
+  what: ReactNode;
+  tone?: "danger" | "neutral";
+  /** `about` says which line it's for, to someone who hears only the link. */
+  action?: { href: string; label: string; about?: string };
 }
 
-const SEVERITIES = ["blocking", "should_fix", "nit"] as const;
+const CONTRIBUTORS = routePath({ page: "contributors" });
+const USAGE = routePath({ page: "usage" });
+const SETTINGS = routePath({ page: "settings" });
 
-/** Open findings by severity, each count linking to the findings. */
-function FindingsBody({ reply }: { reply: FindingsReply }): ReactNode {
-  const counts = new Map<string, number>();
-  for (const finding of reply.findings) {
-    counts.set(finding.severity, (counts.get(finding.severity) ?? 0) + 1);
-  }
-  const findingsRoute: Route = { page: "findings", repo: undefined };
-  return (
-    <ul className="severity-tiles">
-      {SEVERITIES.map((severity) => {
-        const value = counts.get(severity) ?? 0;
-        return (
-          <li key={severity}>
-            <RouteLink route={findingsRoute}>
-              <span className={`severity-tile severity-tile--${severityTone(severity)}`}>
-                <span className="severity-tile__value">{count(value)}</span>
-                <span className="severity-tile__label">{severityLabel(severity)}</span>
-              </span>
-            </RouteLink>
-          </li>
-        );
-      })}
-    </ul>
-  );
+const plural = (value: number, one: string, many = `${one}s`): string =>
+  `${count(value)} ${value === 1 ? one : many}`;
+
+/** From this share of the cap, spend is something to look at: where its meter changes colour. */
+const NEAR_CAP = 0.8;
+
+/** An organization's own model key with a problem. The banner above the page says what it is. */
+function modelKeyTodos(me: Me, owner: boolean): Todo[] {
+  if ((me.byoAlerts ?? []).length === 0) return [];
+  return [
+    {
+      key: "model key",
+      rank: "model key",
+      tone: "danger",
+      what: `Your organization's model key needs a look.${owner ? "" : " Only an owner can update it."}`,
+      ...(owner ? { action: { href: SETTINGS, label: "See the model keys" } } : {}),
+    },
+  ];
 }
 
-const LATEST_RUNS = 5;
-
-/** The latest runs, each linking to its pull request's runs. */
-function RunsBody({ runs }: { runs: Run[] }): ReactNode {
-  if (runs.length === 0) {
-    return (
-      <EmptyState title="No reviews yet">
-        LGTMoose hasn't reviewed a pull request in the repositories you can see yet. Open one, and
-        its review shows up here.
-      </EmptyState>
-    );
-  }
-  return (
-    <ul className="overview-list">
-      {runs.slice(0, LATEST_RUNS).map((run) => (
-        <li key={run.id} className="overview-run">
-          <span className="overview-run__what">
-            <RouteLink route={{ page: "runs", repo: run.repo, pr: run.number }}>
-              {`${run.repo}#${run.number}`}
-            </RouteLink>
-            <span className="muted">{`${run.kind} · ${when(run.startedAt ?? run.createdAt)}`}</span>
-          </span>
-          <span className="cell-badges">
-            <RunStatusBadge run={run} />
-            {run.decision === undefined ? undefined : (
-              <DecisionBadge decision={run.decision} shadow={run.shadow === true} />
-            )}
-          </span>
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-/** A share of a cap, as the Usage page's meter shows it: a cap of 0 is used up. */
-function shareOf(usd: number, cap: number): number {
-  return cap > 0 ? usd / cap : 1;
-}
-
-const TOP_REPOS = 3;
-
-/**
- * This month's spend against the caps. The Overview renders the card only for an owner of one of
- * the deployment's orgs, the same people the API sends the deployment's total to.
- */
-function spendBody(usage: UsageData): ReactNode | null {
-  const { spend } = usage;
-  if (spend.deploymentUsd === undefined) return null;
+/** An owner's spend once it's near its cap, or has reached it. */
+function capTodos({ spend }: UsageData, me: Me): Todo[] {
+  const usd = spend.deploymentUsd;
   const cap = spend.caps.monthlyUsd;
-  const share = cap === undefined ? undefined : shareOf(spend.deploymentUsd, cap);
-  const perRepo = spend.caps.perRepoMonthlyUsd;
-  const top = [...spend.repos].sort((a, b) => b.usd - a.usd).slice(0, TOP_REPOS);
-  return (
-    <>
-      {/* Nothing spent yet reads as $0.00, not money()'s four places for small amounts. */}
-      <p className="stat__value">
-        {spend.deploymentUsd === 0 ? "$0.00" : money(spend.deploymentUsd)}
-      </p>
-      {share === undefined ? (
-        <p className="stat__caption">{`Spent in ${spend.month}. No monthly cap.`}</p>
-      ) : (
-        <>
-          <Meter share={share} label={`${percent(share)} of the monthly cap`} />
-          <p className="stat__caption">{`${percent(share)} of ${money(cap)} in ${spend.month}`}</p>
-        </>
-      )}
-      {top.length === 0 ? undefined : (
-        <ul className="overview-list overview-spend">
-          {top.map((entry) => (
-            <li key={entry.repo}>
-              <span className="overview-spend__repo">{entry.repo}</span>
-              {perRepo === undefined ? (
-                <span>{money(entry.usd)}</span>
-              ) : (
-                <span className="overview-spend__against">
-                  <Meter
-                    share={shareOf(entry.usd, perRepo)}
-                    label={`${entry.repo}: ${percent(shareOf(entry.usd, perRepo))} of its cap`}
-                  />
-                  <span>{`${money(entry.usd)} of ${money(perRepo)}`}</span>
-                </span>
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
-    </>
-  );
+  if (usd === undefined || cap === undefined || shareOf(usd, cap) < NEAR_CAP) return [];
+  const reached = shareOf(usd, cap) >= 1;
+  return [
+    {
+      key: "cap",
+      rank: reached ? "cap reached" : "cap near",
+      ...(reached ? { tone: "danger" } : {}),
+      what: reached
+        ? `This month's spend has reached its cap: ${dollars(usd)} of ${dollars(cap)}.`
+        : `This month's spend is at ${percent(shareOf(usd, cap))} of its cap of ${money(cap)}.`,
+      // With several organizations the cap isn't one of the Settings page's.
+      action:
+        me.multiTenant === true
+          ? { href: USAGE, label: "See what it went on" }
+          : { href: SETTINGS, label: "Change the cap" },
+    },
+  ];
 }
 
-/** Recorded provider cooldowns: everyone signed in sees them, as on Usage. */
-function CooldownsBody({ usage }: { usage: UsageData }): ReactNode {
-  if (usage.cooldowns.length === 0) {
-    return (
-      <p className="overview-card__calm">
-        No cooldown is recorded. A shared provider's limits show on Usage, under Limit hits.
-      </p>
-    );
-  }
-  return (
-    <ul className="overview-list">
-      {usage.cooldowns.map((cooldown) => (
-        <li key={cooldown.providerId}>
-          <span className="overview-run__what">
-            <strong>{cooldown.providerId}</strong>
-            <span className="muted">{`Until ${when(cooldown.until)}`}</span>
-          </span>
-          <Badge tone="warning">{cooldown.reason}</Badge>
-        </li>
-      ))}
-    </ul>
-  );
+/** Recorded cooldowns, and for an owner the spend and what to know about it. */
+function usageTodos(usage: UsageData, me: Me, owner: boolean): Todo[] {
+  const cooldowns = usage.cooldowns.map(({ providerId, until: ends, reason }): Todo => ({
+    key: `cooldown ${providerId}`,
+    rank: "cooldown",
+    what: (
+      <>
+        <strong>{providerId}</strong> {`isn't used until ${until(ends)}: ${reason}.`}
+      </>
+    ),
+    action: { href: USAGE, label: "See provider usage", about: providerId },
+  }));
+  if (!owner) return cooldowns;
+  const warnings = (usage.spend.spendWarnings ?? []).map(({ key, message }): Todo => ({
+    key: `warning ${key}`,
+    rank: "spend warning",
+    what: message,
+    action: { href: SETTINGS, label: "See the settings", about: key },
+  }));
+  return [...capTodos(usage, me), ...cooldowns, ...warnings];
 }
 
-/** How many learnings wait for approval. */
-function LearningsBody({ learnings }: { learnings: Learning[] }): ReactNode {
-  return (
-    <>
-      <p className="stat__value">{count(learnings.length)}</p>
-      <p className="stat__caption">
-        {learnings.length === 0
-          ? "Nothing waiting. New learnings show up here for approval."
-          : "Proposed from your team's answers, waiting for someone with write access."}
-      </p>
-    </>
-  );
+interface Problem {
+  /** It has stopped working, so reviews can't use it. */
+  broken: boolean;
+  /** After "credentials". */
+  says: string;
 }
 
-/** A credential that needs looking at: expiring, expired, or its last use didn't go through. */
-function needsAttention(credential: CredentialStatus): boolean {
-  return (
-    credential.expiry === "soon" ||
-    credential.expiry === "expired" ||
-    credential.runsOn === "expired" ||
-    (credential.lastUse !== undefined && credential.lastUse.outcome !== "ok")
-  );
+/** Whether the provider refused the credential stored now, not one removed or replaced since. */
+function isRefused({ token, storedAt, lastUsedAt, lastUse }: CredentialStatus): boolean {
+  if (lastUse?.outcome !== "refused" || token === "none") return false;
+  return storedAt === undefined || lastUsedAt === undefined || storedAt <= lastUsedAt;
 }
 
-function attentionText(credential: CredentialStatus): string {
-  if (credential.expiry === "soon" || credential.expiry === "expired") {
-    return expiryLabel(credential.expiresAt, credential.expiry);
-  }
-  if (credential.runsOn === "expired") return "Expired token: not used";
-  return `Last use: ${lastUseLabel(credential.lastUse)}`;
+/** What's wrong with a credential, if anything that new ones would fix. */
+function problemOf(credential: CredentialStatus): Problem | undefined {
+  const { expiry, expiresAt, runsOn } = credential;
+  if (expiry === "expired" || runsOn === "expired") return { broken: true, says: "expired" };
+  if (isRefused(credential)) return { broken: true, says: "were refused at their last use" };
+  if (expiry !== "soon") return undefined;
+  const day =
+    expiresAt === undefined
+      ? "soon"
+      : `on ${new Date(expiresAt).toLocaleDateString(undefined, { dateStyle: "medium" })}`;
+  return { broken: false, says: `expire ${day}` };
+}
+
+/** How many people a line names before it counts the rest. */
+const NAMED = 2;
+
+/** Other people's credentials, on one line. */
+function othersTodo(theirs: readonly (Problem & { login: string; providerId: string })[]): Todo[] {
+  const [first] = theirs;
+  if (first === undefined) return [];
+  const { broken, login, providerId, says } = first;
+  const people = [...new Set(theirs.map((one) => one.login))];
+  const rest = people.length > NAMED ? ` and ${count(people.length - NAMED)} more` : "";
+  const many = `${people.slice(0, NAMED).join(", ")}${rest}: credentials that ${broken ? "stopped working" : "expire soon"}.`;
+  return [
+    {
+      key: `others ${broken}`,
+      rank: broken ? "credentials broken" : "credentials",
+      ...(broken ? { tone: "danger" } : {}),
+      what: `${theirs.length === 1 ? `${login}'s ${providerId} credentials ${says}.` : many} Only they can store new ones.`,
+      action: {
+        href: CONTRIBUTORS,
+        label: "See who to ask",
+        about: broken ? "credentials that stopped working" : "credentials that expire soon",
+      },
+    },
+  ];
 }
 
 /**
- * The credentials the Contributors page shows the viewer that need looking at (everyone's for an
- * owner, your own otherwise), and, for an owner, the pull requests waiting on credentials, or why
- * those couldn't be loaded. Left out where the page says they aren't set up.
+ * Your own credentials that need looking at, each on its line; then other people's, which only
+ * an owner is sent, and how many pull requests wait on someone's.
  */
-function credentialsBody(data: ContributorsData): ReactNode | null {
-  if (!data.data.available) return null;
-  const items = data.data.rows.flatMap((row) =>
-    row.credentials.filter(needsAttention).map((credential) => ({
-      key: `${row.login}/${credential.providerId}`,
-      who: row.you ? `${row.login} (you)` : row.login,
-      provider: credential.providerId,
-      text: attentionText(credential),
-    })),
+function credentialTodos({ data, waiting, waitingError }: ContributorsData): Todo[] {
+  if (!data.available) return [];
+  const problems = data.rows.flatMap(({ login, you, credentials }) =>
+    credentials.flatMap((credential) => {
+      const problem = problemOf(credential);
+      const { providerId } = credential;
+      return problem === undefined ? [] : [{ login, you, providerId, ...problem }];
+    }),
   );
-  const waiting =
-    data.waiting !== undefined && data.waiting.scope === "owner" && data.waiting.available
-      ? data.waiting.pulls.length
-      : 0;
-  const failed =
-    data.waitingError === undefined ? undefined : (
-      <p role="alert" className="overview-card__error">
-        {`Pull requests waiting on credentials: ${data.waitingError}`}
-      </p>
-    );
-  if (items.length === 0 && waiting === 0) {
-    return failed ?? <p className="overview-card__calm">Nothing needs attention.</p>;
+  const own = problems
+    .filter(({ you }) => you)
+    .map(({ providerId, broken, says }): Todo => ({
+      key: `own ${providerId}`,
+      rank: broken ? "own credentials broken" : "own credentials",
+      ...(broken ? { tone: "danger" } : {}),
+      what: (
+        <>
+          Your <strong>{providerId}</strong> {`credentials ${says}.`}
+        </>
+      ),
+      action: { href: CONTRIBUTORS, label: "Store new ones", about: providerId },
+    }));
+  const others = problems.filter(({ you }) => !you);
+  const pulls = waiting?.scope === "owner" && waiting.available ? waiting.pulls.length : 0;
+  return [
+    ...own,
+    ...othersTodo(others.filter(({ broken }) => broken)),
+    ...othersTodo(others.filter(({ broken }) => !broken)),
+    ...(pulls === 0
+      ? []
+      : [
+          {
+            key: "waiting",
+            rank: "waiting on credentials",
+            what: `${plural(pulls, "pull request waits", "pull requests wait")} until ${pulls === 1 ? "its author stores" : "their authors store"} credentials.`,
+            action: { href: CONTRIBUTORS, label: "See who to ask", about: "pull requests" },
+          } satisfies Todo,
+        ]),
+    ...(waitingError === undefined
+      ? []
+      : [failedCheck("pull requests waiting on credentials", waitingError)]),
+  ];
+}
+
+function failedCheck(what: string, message: string): Todo {
+  return {
+    key: `failed ${what}`,
+    rank: "failed check",
+    tone: "neutral",
+    what: `Couldn't check ${what}: ${message}`,
+  };
+}
+
+/** What a pull request's latest run left to do: in words, and the link for it. */
+function reviewState(run: Run): { says: string; label: string; href: string } {
+  const { repo, number, status, turnedAway } = run;
+  const runs = { label: "See its runs", href: routePath({ page: "runs", repo, pr: number }) };
+  const github = pullRequestUrl(repo, number);
+  const ask = github === undefined ? runs : { label: "Ask for a review on GitHub", href: github };
+  if (status === "queued") return { says: "a run is queued", ...runs };
+  if (status === "running") return { says: "a run is under way", ...runs };
+  switch (turnedAway) {
+    case "trigger":
+      return { says: "its review waits until someone asks for it", ...ask };
+    case "checks":
+      return {
+        says: "its review waits for CI",
+        ...(github === undefined
+          ? runs
+          : { label: "See its checks on GitHub", href: `${github}/checks` }),
+      };
+    case "spend_cap":
+      return { says: "a spend cap stopped its review", label: "See the spend", href: USAGE };
+    case "size_limit":
+      return { says: "it's too large for the free tier to review", ...runs };
+    case "credentials_required":
+      return {
+        says: "its review waits until its author stores credentials",
+        label: "Store yours if it's your pull request",
+        href: CONTRIBUTORS,
+      };
+    default:
+      return { says: "a run failed", ...ask };
   }
-  const list = (
-    <ul className="overview-list">
-      {waiting === 0 ? undefined : (
-        <li>
-          <strong>
-            {waiting === 1
-              ? "1 pull request waiting on credentials"
-              : `${count(waiting)} pull requests waiting on credentials`}
-          </strong>
-        </li>
-      )}
-      {items.map((item) => (
-        <li key={item.key}>
-          <span className="overview-run__what">
-            <strong>{item.who}</strong>
-            <span className="muted">{item.provider}</span>
-          </span>
-          <span className="overview-attention">{item.text}</span>
-        </li>
-      ))}
-    </ul>
+}
+
+/**
+ * Whether the last decision holds approval for findings. In shadow mode nothing was posted, so
+ * nothing is held.
+ */
+function heldForFindings({ decision, blocking = 0, shouldFix = 0, shadow }: Run): boolean {
+  if (shadow === true || decision === "approve") return false;
+  return decision === "request_changes" || blocking > 0 || shouldFix > 0;
+}
+
+interface PullTodos {
+  todos: Todo[];
+  /** Pull requests not in `todos`, with should-fix findings open: the gate doesn't approve them. */
+  shouldFix: number;
+  /** Whether a last review held approval without counting a finding, such as for a draft. */
+  otherwiseHeld: boolean;
+}
+
+/**
+ * The pull requests that need someone, as the gate decides: with blocking findings, changes
+ * requested, or a review that failed or waits. Blocking ones first, then newest, and those
+ * held with no finding open last.
+ */
+function pullTodos(
+  findings: readonly Finding[] | undefined,
+  runs: readonly Run[],
+  me: Me,
+): PullTodos {
+  const owned = (repo: string) =>
+    me.ownerOrgs.some((org) => org.toLowerCase() === repo.split("/")[0]?.toLowerCase());
+  const keyOf = ({ repo, number }: { repo: string; number: number }) => `${repo}#${number}`;
+  const decided = new Map<string, Run>();
+  // Newest first, as the API lists them.
+  for (const run of runs) {
+    if (run.decision !== undefined && !decided.has(keyOf(run))) decided.set(keyOf(run), run);
+  }
+  const pulls = new Map(pullRequestsOf(findings ?? [], runs).map((pull) => [keyOf(pull), pull]));
+  // That a pull request has no finding open is known only from the whole list.
+  const allFindings = findings !== undefined && findings.length < DASHBOARD_LIST_LIMITS.findings;
+  if (allFindings) {
+    for (const [key, { repo, number, createdAt: at }] of decided) {
+      if (!pulls.has(key))
+        pulls.set(key, { repo, number, findings: [], unfinished: undefined, at });
+    }
+  }
+
+  const found: { pull: PullRequest; weight: number; todo: Todo }[] = [];
+  let shouldFix = 0;
+  let otherwiseHeld = false;
+  for (const [about, pull] of pulls) {
+    const { repo, number, unfinished } = pull;
+    const last = decided.get(about);
+    const blocking = pull.findings.filter(isBlocking);
+    const counted = countedByGate(pull.findings).filter((one) => one.severity !== "nit");
+    const requested = last?.decision === "request_changes" && counted.length > 0;
+    const todo = { key: about, rank: "pull request" as const };
+    const state = unfinished === undefined ? undefined : reviewState(unfinished);
+    const name = <strong>{about}</strong>;
+    if (blocking.length > 0 || requested) {
+      const open = blocking.length > 0 ? blocking : counted;
+      const what =
+        blocking.length > 0
+          ? ` has ${plural(blocking.length, "blocking finding")}`
+          : ` has changes requested, with ${plural(counted.length, "should-fix finding")} open`;
+      // With a blocker, a run has since said why it's still open.
+      const claimed = open.every(
+        ({ fixClaimedAt, blocker }) => fixClaimedAt !== undefined && blocker === undefined,
+      );
+      const answers = open.some((finding) => finding.canAnswer === true);
+      const label = answers ? "Fix or answer" : "See what to fix";
+      found.push({
+        pull,
+        weight: blocking.length,
+        todo: {
+          ...todo,
+          what: (
+            <>
+              {name}
+              {`${what}${claimed ? ", marked fixed but not checked yet" : ""}${state === undefined ? "" : `, and ${state.says}`}.`}
+            </>
+          ),
+          action: {
+            label: claimed ? "See its page" : label,
+            href: routePath({ page: "findings", repo, pr: number }),
+            about,
+          },
+        },
+      });
+      continue;
+    }
+    const active = unfinished?.status === "queued" || unfinished?.status === "running";
+    const held =
+      allFindings && counted.length === 0 && last !== undefined && heldForFindings(last)
+        ? {
+            // Declined or closed since, outdated, or never listed: its page tells them apart.
+            says: "its last review still holds approval, though none of LGTMoose's own open findings do",
+            label: "See why",
+            href: routePath({ page: "findings", repo, pr: number }),
+          }
+        : undefined;
+    // Contributors tells an owner which of theirs wait on credentials: one line counts those.
+    const elsewhere = unfinished?.turnedAway === "credentials_required" && owned(repo);
+    const next = active || elsewhere ? undefined : (state ?? held);
+    if (next !== undefined) {
+      const { says, label, href } = next;
+      const what = (
+        <>
+          {name}
+          {`: ${says}.`}
+        </>
+      );
+      // Those with no finding open come last: one merged since stays here, and mustn't push others out.
+      const weight = state === undefined ? -1 : 0;
+      found.push({ pull, weight, todo: { ...todo, what, action: { label, href, about } } });
+    } else if (counted.length > 0) shouldFix += 1;
+    else if (!active && last?.decision === "comment" && last.shadow !== true) otherwiseHeld = true;
+  }
+  found.sort(
+    (a, b) =>
+      b.weight - a.weight || b.pull.at.localeCompare(a.pull.at) || b.pull.number - a.pull.number,
   );
+  return { todos: found.map(({ todo }) => todo), shouldFix, otherwiseHeld };
+}
+
+/** How many pull requests the page lists. */
+const SHOWN = 5;
+
+/** The ones with only should-fix findings, on one line: they hold approval, but can wait longest. */
+function shouldFixTodos(pulls: number, listed: number): Todo[] {
+  if (pulls === 0) return [];
+  const more = listed > 0 ? "more " : "";
+  return [
+    {
+      key: "should-fix",
+      rank: "should-fix findings",
+      tone: "neutral",
+      what: `${plural(pulls, `${more}pull request has`, `${more}pull requests have`)} should-fix findings open. LGTMoose can't approve until they're fixed or declined.`,
+      action: {
+        href: `${routePath({ page: "findings", repo: undefined })}?severity=should_fix`,
+        label: "See them",
+      },
+    },
+  ];
+}
+
+/** The learnings to approve. One for a whole organization takes an owner of it. */
+function learningTodos(learnings: readonly Learning[], me: Me): Todo[] {
+  const owned = new Set(me.ownerOrgs.map((org) => org.toLowerCase()));
+  const waiting = learnings.filter(
+    ({ repo, org }) => repo !== undefined || owned.has(org.toLowerCase()),
+  ).length;
+  if (waiting === 0 || me.writeRepos === 0) return [];
+  return [
+    {
+      key: "learnings",
+      rank: "learnings",
+      tone: "neutral",
+      what: `${plural(waiting, "learning waits", "learnings wait")} for approval.`,
+      action: {
+        href: routePath({ page: "learnings", status: "pending" }),
+        label: "See them",
+        about: "learnings",
+      },
+    },
+  ];
+}
+
+const isForbidden = (settled: Settled<unknown> | undefined): boolean =>
+  settled?.ok === false && settled.error instanceof ApiError && settled.error.status === 403;
+
+const valueOf = <T,>(settled: Settled<T> | undefined): T | undefined =>
+  settled?.ok === true ? settled.value : undefined;
+
+/** What a reply leaves to do, or that it couldn't be checked; nothing for what isn't shown. */
+function check<T>(
+  name: string,
+  settled: Settled<T> | undefined,
+  find: (value: T) => Todo[],
+): Todo[] {
+  if (settled === undefined || isForbidden(settled)) return [];
+  return settled.ok ? find(settled.value) : [failedCheck(name, errorText(settled.error))];
+}
+
+function TodoItem({ todo: { what, tone, action, rank } }: { todo: Todo }): ReactNode {
+  const { reload } = usePage();
+  const Link = action?.href.startsWith("https:") === true ? A : LocalLink;
   return (
-    <>
-      {failed}
-      {list}
-    </>
+    <li className={tone === undefined ? undefined : `todo__item--${tone}`}>
+      <span className="todo__what" role={rank === "failed check" ? "alert" : undefined}>
+        {what}
+      </span>
+      {rank === "failed check" ? (
+        <Button size="sm" onClick={() => void reload()}>
+          Try again
+        </Button>
+      ) : undefined}
+      {action === undefined ? undefined : (
+        <span className="todo__do">
+          <Link href={action.href}>
+            {action.label}
+            {action.about === undefined ? undefined : (
+              <span className="sr-only">{`: ${action.about}`}</span>
+            )}
+          </Link>
+        </span>
+      )}
+    </li>
+  );
+}
+
+/** In place of a number that hasn't come, or couldn't. */
+function Missing({ settled }: { settled: unknown }): ReactNode {
+  return <span className="muted">{settled === undefined ? "Loading…" : "Couldn't load"}</span>;
+}
+
+/** Open findings and their severities, each linking to its list, and an owner's spend. */
+function OverviewNumbers({ replies, owner }: { replies: Replies; owner: boolean }): ReactNode {
+  const findings = valueOf(replies.findings)?.findings;
+  const spend = valueOf(replies.usage)?.spend;
+  const all = routePath({ page: "findings", repo: undefined });
+  const capped = (findings?.length ?? 0) >= DASHBOARD_LIST_LIMITS.findings;
+  const link = (severity?: string) => {
+    if (findings === undefined) return <Missing settled={replies.findings} />;
+    const listed = findings.filter((one) => severity === undefined || one.severity === severity);
+    // The most severe come first, so a list cut off only misses some of its last severity, or less.
+    const atLeast =
+      capped && (severity === undefined || findings.at(-1)?.severity === severity) ? "+" : "";
+    return (
+      <LocalLink href={severity === undefined ? all : `${all}?severity=${severity}`}>
+        {`${count(listed.length)}${atLeast}`}
+      </LocalLink>
+    );
+  };
+  const facts: [string, ReactNode][] = isForbidden(replies.findings)
+    ? []
+    : [
+        ["Open findings", link()],
+        ["Blocking", link("blocking")],
+        ["Should fix", link("should_fix")],
+      ];
+  if (spend?.deploymentUsd !== undefined && owner) {
+    facts.push([
+      "Estimated spend this month",
+      <Spent usd={spend.deploymentUsd} cap={spend.caps.monthlyUsd} />,
+    ]);
+  } else if (spend === undefined && owner && !isForbidden(replies.usage)) {
+    facts.push(["Estimated spend this month", <Missing settled={replies.usage} />]);
+  }
+  return facts.length === 0 ? undefined : <Numbers facts={facts} />;
+}
+
+/** What to do first, where nothing has been reviewed yet. */
+function StartHere({ me, owner }: { me: Me; owner: boolean }): ReactNode {
+  const where = me.repos === 1 ? "the repository" : `one of the ${count(me.repos)} repositories`;
+  return (
+    <Section title="Start here">
+      {me.repos === 0 ? (
+        <EmptyState title="Give LGTMoose a repository">
+          LGTMoose has no repository you can see yet. Install its GitHub App on one, or ask an owner
+          of your organization to, then sign in again.
+        </EmptyState>
+      ) : (
+        <EmptyState title="Open a pull request">
+          {`No reviews yet. Open a pull request in ${where} you can see, and its review shows up here.`}
+        </EmptyState>
+      )}
+      {me.multiTenant === true ? (
+        <p>
+          <RouteLink route={{ page: "welcome" }}>Finish setting up in Welcome</RouteLink>
+        </p>
+      ) : undefined}
+      {me.multiTenant !== true && owner ? (
+        <p>
+          <RouteLink route={{ page: "settings" }}>Check the settings first</RouteLink>
+        </p>
+      ) : undefined}
+    </Section>
   );
 }
 
 /**
  * `owner`: the viewer owns one of the deployment's orgs (`me.ownerOrgs`), the rule the API uses
- * to send the deployment's total. Anyone else never sees the spend card: not loading, not on a
- * failed call.
+ * to send the deployment's total. Anyone else never sees its spend: not loading, not on a failed
+ * call.
+ *
+ * Once the list is shown, its lines stay where they are: a slower reply's go under them, in the
+ * place of the line that said it was still being checked.
  */
-export function Overview({ loads, owner }: { loads: OverviewLoads; owner: boolean }): ReactNode {
-  const findings = useSettled(loads.findings);
-  const runs = useSettled(loads.runs);
-  const usage = useSettled(loads.usage);
-  const learnings = useSettled(loads.learnings);
-  const contributors = useSettled(loads.contributors);
+export function Overview({
+  loads,
+  me,
+  owner,
+}: {
+  loads: OverviewLoads;
+  me: Me;
+  owner: boolean;
+}): ReactNode {
+  useFreshDates();
+  const { replies, shown, late } = useArrivals(loads);
+  if (!shown) {
+    return (
+      <>
+        <PageHeader title="Overview" />
+        <p className="muted" aria-busy="true">
+          Loading…
+        </p>
+      </>
+    );
+  }
+
+  const findings = valueOf(replies.findings)?.findings;
+  const runs = valueOf(replies.runs)?.runs;
+  const pulls = pullTodos(findings, runs ?? [], me);
+  const usageName = owner ? "spend and provider cooldowns" : "provider cooldowns";
+  const checks: { name: string; sources: readonly Source[]; todos: Todo[] }[] = [
+    { name: "model keys", sources: [], todos: modelKeyTodos(me, owner) },
+    {
+      name: usageName,
+      sources: ["usage"],
+      todos: check(usageName, replies.usage, (usage) => usageTodos(usage, me, owner)),
+    },
+    {
+      name: "credentials",
+      sources: ["contributors"],
+      todos: check("credentials", replies.contributors, credentialTodos),
+    },
+    {
+      // Both, so a pull request is listed once, with all there is to say about it.
+      name: "pull requests",
+      sources: ["findings", "runs"],
+      todos: [
+        ...pulls.todos.slice(0, SHOWN),
+        ...shouldFixTodos(pulls.shouldFix, pulls.todos.length),
+        ...check("open findings", replies.findings, () => []),
+        ...check("review runs", replies.runs, () => []),
+      ],
+    },
+    {
+      name: "learnings",
+      sources: ["learnings"],
+      todos: check("learnings", replies.learnings, (reply) => learningTodos(reply.learnings, me)),
+    },
+  ];
+  const isIn = ({ sources }: { sources: readonly Source[] }) =>
+    sources.every((source) => replies[source] !== undefined);
+  const pending = checks.filter((one) => !isIn(one));
+  const todos = checks
+    .filter(isIn)
+    .flatMap(({ sources, todos: found }) => {
+      // When its last reply came after the list was shown; -1 for one that was in it.
+      const at = Math.max(-1, ...sources.map((source) => late.indexOf(source)));
+      return found.map((todo) => ({ todo, at }));
+    })
+    .sort((a, b) => a.at - b.at || RANKS.indexOf(a.todo.rank) - RANKS.indexOf(b.todo.rank))
+    .map(({ todo }) => todo);
+  const pullsIn = isIn({ sources: ["findings", "runs"] });
+
+  const nothingYet = findings?.length === 0 && runs?.length === 0;
+  const calm = todos.length === 0 && pending.length === 0;
   return (
     <>
-      <PageHeader
-        title="Overview"
-        description="What needs looking at in the repositories you can see."
-      />
-      <div className="overview">
-        <OverviewCard
-          title="Open findings"
-          to={{ page: "findings", repo: undefined }}
-          linkText="All findings"
-          wide
-          settled={findings}
-          body={(reply) => <FindingsBody reply={reply} />}
-        />
-        <OverviewCard
-          title="Latest review runs"
-          to={{ page: "runs", repo: undefined }}
-          linkText="All runs"
-          wide
-          settled={runs}
-          body={(reply) => <RunsBody runs={reply.runs} />}
-        />
-        {owner ? (
-          <OverviewCard
-            title="Spend this month"
-            to={{ page: "usage" }}
-            linkText="Usage"
-            settled={usage}
-            body={spendBody}
-          />
-        ) : undefined}
-        <OverviewCard
-          title="Recorded cooldowns"
-          to={{ page: "usage" }}
-          linkText="Usage"
-          settled={usage}
-          body={(value) => <CooldownsBody usage={value} />}
-        />
-        <OverviewCard
-          title="Learnings waiting for approval"
-          to={{ page: "learnings", status: "pending" }}
-          linkText="Learnings"
-          settled={learnings}
-          body={(reply) => <LearningsBody learnings={reply.learnings} />}
-        />
-        <OverviewCard
-          title="Credentials needing attention"
-          to={{ page: "contributors" }}
-          linkText="Contributors"
-          settled={contributors}
-          body={credentialsBody}
-        />
-      </div>
+      <PageHeader title="Overview" />
+      {nothingYet ? <StartHere me={me} owner={owner} /> : undefined}
+      {nothingYet && calm ? undefined : (
+        <Section title="Needs attention">
+          {todos.length === 0 ? undefined : (
+            <ul className="todo">
+              {todos.map((todo) => (
+                <TodoItem key={todo.key} todo={todo} />
+              ))}
+            </ul>
+          )}
+          {calm ? <p className="calm">Nothing needs you right now.</p> : undefined}
+          {calm && pulls.otherwiseHeld ? (
+            <p className="muted">
+              Approval can still wait for something else, such as a draft or a person&apos;s
+              approval: see the pull request&apos;s own page.
+            </p>
+          ) : undefined}
+          {pending.length === 0 && late.length === 0 ? undefined : (
+            <p role="status" className="muted">
+              {pending.length === 0
+                ? "Everything else is checked."
+                : `Still checking ${pending.map(({ name }) => name).join(", ")}…`}
+            </p>
+          )}
+          {pullsIn && pulls.todos.length > SHOWN ? (
+            <p className="muted">
+              {`Only the first ${SHOWN} of ${count(pulls.todos.length)} pull requests that need a look are listed. The rest are in `}
+              <RouteLink route={{ page: "findings", repo: undefined }}>Findings</RouteLink>
+              {" and "}
+              <RouteLink route={{ page: "runs", repo: undefined }}>Runs</RouteLink>.
+            </p>
+          ) : undefined}
+        </Section>
+      )}
+      {nothingYet ? undefined : (
+        <>
+          <OverviewNumbers replies={replies} owner={owner} />
+          {runs === undefined ? undefined : (
+            <LatestRuns repo={undefined} runs={{ runs }} count={5} />
+          )}
+        </>
+      )}
     </>
   );
 }
