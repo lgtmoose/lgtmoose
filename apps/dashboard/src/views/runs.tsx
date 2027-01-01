@@ -119,7 +119,11 @@ const COLUMNS: readonly Column<Run>[] = [
   { key: "kind", heading: "Kind", cell: (run) => run.kind },
   // A turned-away run says why: "turned away: waiting for CI" (NIC-1221).
   { key: "status", heading: "Status", cell: (run) => <RunStatusBadge run={run} /> },
-  { key: "decision", heading: "Decision", cell: (run) => <Decision run={run} /> },
+  {
+    key: "decision",
+    heading: "Decision",
+    cell: (run) => (run.decision === undefined ? "—" : <Decision run={run} />),
+  },
   { key: "files", heading: "Files", cell: files },
   {
     key: "took",

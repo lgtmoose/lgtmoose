@@ -44,7 +44,7 @@ Above a page's title is where it is, with links to the pages above it. A reposit
 
 Findings, runs and repositories can be filtered to one repository.
 
-**Findings** and **Runs** are tables you can sort by the headings with arrows. Blocking findings and the latest runs come first. Findings can be filtered by severity and state, and searched by title and path; runs can be filtered by outcome and kind. The page says how many match, and **Clear filters** takes every filter off at once. The address holds the filters, the search and the sorting, so a link to the page shows the same list to anyone who can see those repositories. A pull request's own pages have the same filters, without the sorting. Point at a date for the exact time. On a narrow screen each row is a card, with the buttons to sort by above them.
+**Findings** and **Runs** are tables you can sort by the headings with arrows. Blocking findings and the latest runs come first. Findings can be filtered by severity and state, and searched by title and path; runs can be filtered by outcome and kind. The page says how many match, and **Clear filters** takes every filter off at once. The address holds the filters, the search and the sorting, so a link to the page shows the same list to anyone who can see those repositories. A pull request's own pages have the same filters, without the sorting. Point at a date for the exact time. On a narrow screen each row is a card, and one control above them sorts.
 
 A list has a limit: the 500 most severe open findings or the latest 100 runs, and 200 findings or 50 runs for one pull request. Sorting, filters and search cover only what was loaded, and a list at its limit says so above it. Choosing a repository loads that repository's own 500 or 100.
 

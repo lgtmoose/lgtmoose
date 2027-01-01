@@ -172,16 +172,39 @@ describe("a list", () => {
 
   it("names each value for the cards on a narrow screen, and stays a table there", () => {
     showRuns(RUNS.slice(0, 1));
-    const headings = screen.getAllByRole("columnheader").map((one) => one.firstChild?.textContent);
-    const buttons = screen.getAllByRole("columnheader").map((one) => one.querySelector("button"));
     const cells = screen.getAllByRole("cell");
-    expect(cells.map((cell) => cell.dataset["label"])).toEqual(
-      headings.map((heading, index) => buttons[index]?.firstChild?.textContent ?? heading),
-    );
+    expect(cells.slice(0, 3).map((cell) => cell.dataset["label"])).toEqual([
+      "Started",
+      "Pull request",
+      "Kind",
+    ]);
+    // What a card leaves out: a run with no cost.
+    const none = cells.filter((cell) => cell.classList.contains("list__none"));
+    expect(none.map((cell) => [cell.dataset["label"], cell.textContent])).toContainEqual([
+      "Cost",
+      "—",
+    ]);
+    expect(none.every((cell) => cell.textContent === "—")).toBe(true);
     // Said outright: a browser drops the built-in role of a table that CSS lays out as cards.
     for (const part of document.querySelectorAll("table, thead, tbody, tr, th, td")) {
       expect(part.getAttribute("role")).toBeTruthy();
     }
+  });
+
+  it("sorts from the one control of a narrow screen as from the headings", () => {
+    showRuns();
+    choose("Sort by", "Cost");
+    expect(address()).toBe("/runs?sort=-cost");
+    expect(shown()).toEqual([4, 3, 2, 1]);
+    fireEvent.click(screen.getByRole("button", { name: "Sort ascending" }));
+    expect(address()).toBe("/runs?sort=cost");
+    expect(screen.getByRole("columnheader", { name: "Cost" }).ariaSort).toBe("ascending");
+    fireEvent.click(screen.getByRole("button", { name: "Sort descending" }));
+    choose("Sort by", "Started");
+    expect(address()).toBe("/runs");
+    cleanup();
+    showRuns([]);
+    expect(screen.queryByRole("combobox", { name: "Sort by" })).toBeNull();
   });
 
   it("gives a date's exact time on hover and to a screen reader", () => {
