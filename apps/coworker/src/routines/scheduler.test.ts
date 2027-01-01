@@ -11,6 +11,7 @@ import {
   RUN_BUDGET_MS,
   routineStoppedText,
   startDueRoutines,
+  TELL_BUDGET_MS,
   type SchedulerDeps,
 } from "./scheduler.js";
 import { CHANNEL_GONE_REASON, type DueRoutine, type Routine } from "./store.js";
@@ -277,20 +278,31 @@ describe("the routine scheduler (NIC-1961)", () => {
     expect(jobs).toEqual([]);
   });
 
-  it.each([false, true])(
-    "tells the creator once that the routine stopped, and goes on when that fails: %s (NIC-2704)",
-    async (failDm) => {
+  it.each([
+    ["sends it", {}, 1, 0],
+    ["logs that the DM failed", { failDm: true }, 1, 1],
+    ["logs that no time was left", { timeLeft: [60_000, 60_000, TELL_BUDGET_MS - 1] }, 0, 1],
+  ])(
+    "tells a stopped routine's creator, and %s (NIC-2704)",
+    async (_what, options, sent, warned) => {
       const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
       const routine = due(7);
-      const { deps: d, log } = deps([routine], { failPost: "gone", failDm });
+      const { deps: d, log } = deps([routine], { failPost: "gone", ...options });
       expect(await startDueRoutines(d)).toMatchObject({ failed: 0, paused: 1 });
       const told = log.filter((line) => line.startsWith("dm "));
-      expect(told).toEqual([`dm ${routine.createdBy} ${routineStoppedText(routine)}`]);
-      expect(told[0]).toContain(`I can't post in <#${routine.channelId}>`);
-      expect(warn).toHaveBeenCalledTimes(failDm ? 1 : 0);
+      expect(told).toHaveLength(sent);
+      if (sent > 0) expect(told[0]).toBe(`dm ${routine.createdBy} ${routineStoppedText(routine)}`);
+      expect(warn).toHaveBeenCalledTimes(warned);
       warn.mockRestore();
     },
   );
+
+  it("names a fix that works for the place the routine was in (NIC-2704)", () => {
+    expect(routineStoppedText(due(7))).toContain("make sure I'm in that channel");
+    const direct = routineStoppedText({ ...due(7), channelId: "D1" });
+    expect(direct).toContain("adds it in a DM with me");
+    expect(direct).not.toContain("<#");
+  });
 
   it("counts the run as failed when its gone channel's routine can't be paused", async () => {
     const { deps: d } = deps([due(7)], { failPost: "gone", failPause: true });
