@@ -367,6 +367,31 @@ describe("routine commands (NIC-1943)", () => {
     expect(running).toContain(`"${"y".repeat(80)}…"`);
   });
 
+  it("keeps a long list under Slack's limit, with every routine and the next steps (NIC-2708)", () => {
+    const routine: Routine = {
+      id: 100,
+      platform: "slack",
+      workspaceId: "T1",
+      channelId: "C1",
+      createdBy: "U1",
+      schedule: "daily at 08:00",
+      timeZone: "UTC",
+      prompt: "&".repeat(2000),
+      nextRunAt: now,
+      pausedAt: now,
+      pausedReason: "its creator left",
+    };
+    const routines = Array.from({ length: 50 }, (_, index) => ({ ...routine, id: 100 + index }));
+    const text = routineListText(routines, new Map(), 25);
+    expect(text.length).toBeLessThan(40_000);
+    for (const { id } of routines) expect(text).toContain(`• ${String(id)} in`);
+    expect(text).toContain("add it again in its own channel");
+    expect(text).toContain("I cut the prompts of some paused routines");
+    // The first is whole, so there is always one to deal with.
+    expect(text).toContain(`"${"&amp;".repeat(2000)}"`);
+    expect(routineListText([routine], new Map(), 25)).not.toContain("I cut the prompts");
+  });
+
   it("writes a time as people in its zone read it", () => {
     expect(localTime(new Date("2027-07-01T16:00:00.000Z"), "Europe/Amsterdam")).toBe(
       "Thu, 1 Jul 2027, 18:00 Europe/Amsterdam",
