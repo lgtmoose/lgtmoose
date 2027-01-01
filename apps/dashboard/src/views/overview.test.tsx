@@ -288,25 +288,22 @@ describe("the Overview", () => {
       "acme/api#7 has changes requested for 2 should-fix findings.",
     ],
     [
-      "changes requested, its blocking finding answered and a should-fix one open",
+      "changes requested, its blocking finding declined and a should-fix one open",
       { decision: "request_changes", blocking: 1, shouldFix: 1 },
       [["should_fix"]],
       "acme/api#7 has changes requested for 1 should-fix finding.",
     ],
     [
-      "changes requested, and every finding answered since",
+      "changes requested, and every finding declined or closed since",
       { decision: "request_changes", blocking: 1, shouldFix: 0 },
       [],
-      "acme/api#7: its findings are answered, but it needs a new review to clear its last decision.",
+      "acme/api#7: its last review still holds approval, though no finding open now does.",
     ],
     [
-      "held for should-fix findings, all answered but an outdated one and another reviewer's",
+      "held for should-fix findings, none of them open now but another reviewer's",
       { decision: "comment", blocking: 0, shouldFix: 2 },
-      [
-        ["should_fix", { status: "outdated" }],
-        ["should_fix", { source: "human" }],
-      ],
-      "acme/api#7: its findings are answered, but it needs a new review to clear its last decision.",
+      [["should_fix", { source: "human" }]],
+      "acme/api#7: its last review still holds approval, though no finding open now does.",
     ],
     [
       "approved, and a should-fix finding reopened since",
@@ -345,7 +342,7 @@ describe("the Overview", () => {
     expect(screen.queryByText("Nothing needs you right now.") === null).toBe(line !== undefined);
   });
 
-  it("lists those that only need a new review after the others", async () => {
+  it("lists those with no finding open after the others", async () => {
     const runs = [
       run(9, { decision: "request_changes", blocking: 1 }),
       run(8, { status: "failed", createdAt: "2026-11-30T10:00:00Z" }),

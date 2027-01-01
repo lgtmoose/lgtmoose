@@ -166,7 +166,7 @@ describe("lgtmoose findings: the PR's decision (NIC-1145)", () => {
       "Latest decision: Changes requested (shadow) at abc1234 · 1 blocking · 2 should-fix · 0 nits · run 5eba8380";
     const md = await run(["findings", "acme/app#232"], { findingsDeps: async () => d });
     expect(md.stdout).toContain(line);
-    expect(md.stdout).toContain("It requests changes");
+    expect(md.stdout).toContain("LGTMoose's next decision can approve only once every");
     const text = await run(["findings", "acme/app#232", "--format", "text"], {
       findingsDeps: async () => d,
     });
