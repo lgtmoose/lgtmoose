@@ -6,7 +6,7 @@
  * only to some) is left out.
  */
 import { DASHBOARD_LIST_LIMITS } from "@lgtmoose/config/browser";
-import { countedByGate } from "@lgtmoose/core/agent-markdown";
+import { countedByGate, isOwnFinding } from "@lgtmoose/core/agent-markdown";
 import { useEffect, useReducer, type ReactNode } from "react";
 import { ApiError, SignedOut, api, errorText } from "../api.js";
 import { A, LocalLink, RouteLink } from "../components.js";
@@ -27,7 +27,14 @@ import { loadContributors, type ContributorsData } from "./contributors.js";
 import { loadFindings, type FindingsReply } from "./findings.js";
 import { useFreshDates } from "./list.js";
 import { LatestRuns } from "./pull-request.js";
-import { isBlocking, Numbers, pullRequestsOf, Spent, type PullRequest } from "./repository.js";
+import {
+  dollars,
+  isBlocking,
+  Numbers,
+  pullRequestsOf,
+  Spent,
+  type PullRequest,
+} from "./repository.js";
 import { loadRuns } from "./runs.js";
 import { loadUsage, shareOf, type UsageData } from "./usage.js";
 
@@ -158,7 +165,7 @@ function capTodos({ spend }: UsageData, me: Me): Todo[] {
       rank: reached ? "cap reached" : "cap near",
       ...(reached ? { tone: "danger" } : {}),
       what: reached
-        ? `This month's spend has reached its cap: ${money(usd)} of ${money(cap)}.`
+        ? `This month's spend has reached its cap: ${dollars(usd)} of ${dollars(cap)}.`
         : `This month's spend is at ${percent(shareOf(usd, cap))} of its cap of ${money(cap)}.`,
       // With several organizations the cap isn't one of the Settings page's.
       action:
@@ -349,6 +356,16 @@ interface PullTodos {
   todos: Todo[];
   /** Pull requests not in `todos`, with should-fix findings open: the gate doesn't approve them. */
   shouldFix: number;
+  /** Whether a last review held approval without counting a finding, such as for a draft. */
+  otherwiseHeld: boolean;
+}
+
+/** "2 blocking findings and 1 more from another reviewer": ours first, as only ours are listed. */
+function blockingWords(ours: number, others: number): string {
+  if (others === 0) return plural(ours, "blocking finding");
+  const from = others === 1 ? "another reviewer" : "other reviewers";
+  if (ours === 0) return `${plural(others, "blocking finding")} from ${from}`;
+  return `${plural(ours, "blocking finding")} and ${count(others)} more from ${from}`;
 }
 
 /**
@@ -381,10 +398,12 @@ function pullTodos(
 
   const found: { pull: PullRequest; weight: number; todo: Todo }[] = [];
   let shouldFix = 0;
+  let otherwiseHeld = false;
   for (const [about, pull] of pulls) {
     const { repo, number, unfinished } = pull;
     const last = decided.get(about);
     const blocking = pull.findings.filter(isBlocking);
+    const others = blocking.filter((one) => !isOwnFinding(one)).length;
     const counted = countedByGate(pull.findings).filter((one) => one.severity !== "nit");
     const requested = last?.decision === "request_changes" && counted.length > 0;
     const todo = { key: about, rank: "pull request" as const };
@@ -394,9 +413,13 @@ function pullTodos(
       const open = blocking.length > 0 ? blocking : counted;
       const what =
         blocking.length > 0
-          ? ` has ${plural(blocking.length, "blocking finding")}`
-          : ` has changes requested for ${plural(counted.length, "should-fix finding")}`;
+          ? ` has ${blockingWords(blocking.length - others, others)}`
+          : ` has changes requested, with ${plural(counted.length, "should-fix finding")} open`;
+      const claimed = open.every((finding) => finding.fixClaimedAt !== undefined);
       const answers = open.some((finding) => finding.canAnswer === true);
+      const label = answers ? "Fix or answer" : "See what to fix";
+      // A pull request's page lists only LGTMoose's findings; other reviewers' are on GitHub.
+      const github = open.some(isOwnFinding) ? undefined : pullRequestUrl(repo, number);
       found.push({
         pull,
         weight: blocking.length,
@@ -405,14 +428,17 @@ function pullTodos(
           what: (
             <>
               {name}
-              {`${what}${state === undefined ? "" : `, and ${state.says}`}.`}
+              {`${what}${claimed ? ", marked fixed but not checked yet" : ""}${state === undefined ? "" : `, and ${state.says}`}.`}
             </>
           ),
-          action: {
-            label: answers ? "Fix or answer" : "See what to fix",
-            href: routePath({ page: "findings", repo, pr: number }),
-            about,
-          },
+          action:
+            github === undefined
+              ? {
+                  label: claimed ? "See its page" : label,
+                  href: routePath({ page: "findings", repo, pr: number }),
+                  about,
+                }
+              : { label: "See it on GitHub", href: github, about },
         },
       });
       continue;
@@ -442,26 +468,28 @@ function pullTodos(
       const weight = state === undefined ? -1 : 0;
       found.push({ pull, weight, todo: { ...todo, what, action: { label, href, about } } });
     } else if (counted.length > 0) shouldFix += 1;
+    else if (!active && last?.decision === "comment" && last.shadow !== true) otherwiseHeld = true;
   }
   found.sort(
     (a, b) =>
       b.weight - a.weight || b.pull.at.localeCompare(a.pull.at) || b.pull.number - a.pull.number,
   );
-  return { todos: found.map(({ todo }) => todo), shouldFix };
+  return { todos: found.map(({ todo }) => todo), shouldFix, otherwiseHeld };
 }
 
 /** How many pull requests the page lists. */
 const SHOWN = 5;
 
 /** The ones with only should-fix findings, on one line: they hold approval, but can wait longest. */
-function shouldFixTodos(pulls: number): Todo[] {
+function shouldFixTodos(pulls: number, listed: number): Todo[] {
   if (pulls === 0) return [];
+  const more = listed > 0 ? "more " : "";
   return [
     {
       key: "should-fix",
       rank: "should-fix findings",
       tone: "neutral",
-      what: `${plural(pulls, "pull request has", "pull requests have")} should-fix findings open. They don't block, but they hold approval.`,
+      what: `${plural(pulls, `${more}pull request has`, `${more}pull requests have`)} should-fix findings open. LGTMoose can't approve until they're fixed or declined.`,
       action: {
         href: `${routePath({ page: "findings", repo: undefined })}?severity=should_fix`,
         label: "See them",
@@ -480,7 +508,8 @@ function learningTodos(learnings: readonly Learning[], me: Me): Todo[] {
       what: `${plural(learnings.length, "learning waits", "learnings wait")} for approval.`,
       action: {
         href: routePath({ page: "learnings", status: "pending" }),
-        label: "Approve or reject",
+        label: "See them",
+        about: "learnings",
       },
     },
   ];
@@ -528,39 +557,6 @@ function TodoItem({ todo: { what, tone, action, rank } }: { todo: Todo }): React
   );
 }
 
-/** Under the pull requests: where the rest are, and what this page can't know. */
-function PullNotes({
-  pulls,
-  shouldFix,
-  allRuns,
-}: {
-  pulls: number;
-  shouldFix: number;
-  allRuns: boolean;
-}): ReactNode {
-  const unknown = [
-    pulls + shouldFix === 0
-      ? ""
-      : "This page can't tell which pull requests are merged, so merged ones can still be listed.",
-    allRuns
-      ? ""
-      : `Failed and waiting reviews are from the latest ${DASHBOARD_LIST_LIMITS.runs} runs.`,
-  ].filter(Boolean);
-  return (
-    <>
-      {pulls > SHOWN ? (
-        <p className="muted">
-          {`${plural(pulls - SHOWN, "more pull request is", "more pull requests are")} in `}
-          <RouteLink route={{ page: "findings", repo: undefined }}>Findings</RouteLink>
-          {" and "}
-          <RouteLink route={{ page: "runs", repo: undefined }}>Runs</RouteLink>.
-        </p>
-      ) : undefined}
-      {unknown.length === 0 ? undefined : <p className="muted">{unknown.join(" ")}</p>}
-    </>
-  );
-}
-
 /** In place of a number that hasn't come, or couldn't. */
 function Missing({ settled }: { settled: unknown }): ReactNode {
   return <span className="muted">{settled === undefined ? "Loading…" : "Couldn't load"}</span>;
@@ -593,11 +589,11 @@ function OverviewNumbers({ replies, owner }: { replies: Replies; owner: boolean 
       ];
   if (spend?.deploymentUsd !== undefined && owner) {
     facts.push([
-      "Spent this month",
+      "Estimated spend this month",
       <Spent usd={spend.deploymentUsd} cap={spend.caps.monthlyUsd} />,
     ]);
   } else if (spend === undefined && owner && !isForbidden(replies.usage)) {
-    facts.push(["Spent this month", <Missing settled={replies.usage} />]);
+    facts.push(["Estimated spend this month", <Missing settled={replies.usage} />]);
   }
   return facts.length === 0 ? undefined : <Numbers facts={facts} />;
 }
@@ -682,7 +678,7 @@ export function Overview({
       sources: ["findings", "runs"],
       todos: [
         ...pulls.todos.slice(0, SHOWN),
-        ...shouldFixTodos(pulls.shouldFix),
+        ...shouldFixTodos(pulls.shouldFix, pulls.todos.length),
         ...check("open findings", replies.findings, () => []),
         ...check("review runs", replies.runs, () => []),
       ],
@@ -723,6 +719,12 @@ export function Overview({
             </ul>
           )}
           {calm ? <p className="calm">Nothing needs you right now.</p> : undefined}
+          {calm && pulls.otherwiseHeld ? (
+            <p className="muted">
+              Approval can still wait for something else, such as a draft or a person&apos;s
+              approval: see the pull request&apos;s own page.
+            </p>
+          ) : undefined}
           {pending.length === 0 && late.length === 0 ? undefined : (
             <p role="status" className="muted">
               {pending.length === 0
@@ -730,12 +732,13 @@ export function Overview({
                 : `Still checking ${pending.map(({ name }) => name).join(", ")}…`}
             </p>
           )}
-          {pullsIn ? (
-            <PullNotes
-              pulls={pulls.todos.length}
-              shouldFix={pulls.shouldFix}
-              allRuns={(runs?.length ?? 0) < DASHBOARD_LIST_LIMITS.runs}
-            />
+          {pullsIn && pulls.todos.length > SHOWN ? (
+            <p className="muted">
+              {`${plural(pulls.todos.length - SHOWN, "more pull request is", "more pull requests are")} in `}
+              <RouteLink route={{ page: "findings", repo: undefined }}>Findings</RouteLink>
+              {" and "}
+              <RouteLink route={{ page: "runs", repo: undefined }}>Runs</RouteLink>.
+            </p>
           ) : undefined}
         </Section>
       )}

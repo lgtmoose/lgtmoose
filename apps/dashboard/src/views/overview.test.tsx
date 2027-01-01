@@ -265,9 +265,8 @@ describe("the Overview", () => {
     ];
     // An owner's line for credentials counts #6.
     const two =
-      "1 pull request has should-fix findings open. They don't block, but they hold approval. -> /findings?severity=should_fix";
+      "1 more pull request has should-fix findings open. LGTMoose can't approve until they're fixed or declined. -> /findings?severity=should_fix";
     expect(await todos()).toEqual([seven, web, four, two]);
-    expect(screen.getByText(/merged ones can still be listed/)).toBeTruthy();
     cleanup();
     show(MEMBER);
     expect(await todos()).toEqual([
@@ -285,13 +284,13 @@ describe("the Overview", () => {
       "changes requested, with only should-fix findings open (gate.fail_on)",
       { decision: "request_changes", blocking: 0, shouldFix: 2 },
       [["should_fix"], ["should_fix"]],
-      "acme/api#7 has changes requested for 2 should-fix findings.",
+      "acme/api#7 has changes requested, with 2 should-fix findings open.",
     ],
     [
       "changes requested, its blocking finding declined and a should-fix one open",
       { decision: "request_changes", blocking: 1, shouldFix: 1 },
       [["should_fix"]],
-      "acme/api#7 has changes requested for 1 should-fix finding.",
+      "acme/api#7 has changes requested, with 1 should-fix finding open.",
     ],
     [
       "changes requested, and every finding declined or closed since",
@@ -309,7 +308,7 @@ describe("the Overview", () => {
       "approved, and a should-fix finding reopened since",
       { decision: "approve", blocking: 0, shouldFix: 0 },
       [["should_fix"]],
-      "1 pull request has should-fix findings open. They don't block, but they hold approval.",
+      "1 pull request has should-fix findings open. LGTMoose can't approve until they're fixed or declined.",
     ],
     [
       "approved, and a blocking finding raised since",
@@ -340,6 +339,33 @@ describe("the Overview", () => {
     show();
     expect(await lines()).toEqual(line === undefined ? [] : [line]);
     expect(screen.queryByText("Nothing needs you right now.") === null).toBe(line !== undefined);
+  });
+
+  it("sends someone where the findings are, and says which wait for a check", async () => {
+    const theirs = { source: "human", canAnswer: false };
+    const claimed = { fixClaimedAt: "2026-12-02T00:00:00Z", fixClaimedBy: "ada" };
+    const findings = [
+      finding("blocking", "f1", { number: 4, ...claimed }),
+      finding("blocking", "f2", { number: 4, ...claimed }),
+      finding("blocking", "f3", { number: 4, ...claimed }),
+      finding("blocking", "f4", { number: 3 }),
+      finding("blocking", "f5", { number: 3, ...theirs }),
+      finding("blocking", "f6", { number: 2, ...theirs }),
+      finding("should_fix", "f7", { number: 2 }),
+    ];
+    stubAll({
+      ...CALM,
+      "GET /api/findings": { body: { findings } },
+      "GET /api/runs": { body: { runs: [] } },
+    });
+    show();
+    expect(await todos()).toEqual([
+      "acme/api#4 has 3 blocking findings, marked fixed but not checked yet. -> /findings?repo=acme%2Fapi&pr=4",
+      "acme/api#3 has 1 blocking finding and 1 more from another reviewer. -> /findings?repo=acme%2Fapi&pr=3",
+      // A pull request's page lists only LGTMoose's own.
+      "acme/api#2 has 1 blocking finding from another reviewer. -> https://github.com/acme/api/pull/2",
+    ]);
+    expect(screen.getByRole("link", { name: /^See its page: / })).toBeTruthy();
   });
 
   it("lists those with no finding open after the others", async () => {
@@ -375,7 +401,7 @@ describe("the Overview", () => {
       ["2", "/findings?severity=blocking"],
       ["1", "/findings?severity=should_fix"],
     ]);
-    expect(fact("Spent this month")?.textContent).toBe("$25.00 of $100.00 (25%)");
+    expect(fact("Estimated spend this month")?.textContent).toBe("$25.00 of $100.00 (25%)");
     expect(screen.getByRole("meter", { name: "25% of the cap" })).toBeTruthy();
     const runs = screen.getAllByRole("link", { name: /^acme\/api#\d$/ });
     expect(runs.map((link) => link.textContent)).toEqual(
@@ -393,6 +419,22 @@ describe("the Overview", () => {
       show();
       expect(await lines()).toEqual([]);
       expect(calm()).toBeTruthy();
+      expect(screen.queryByText(/^Approval can still wait/)).toBeNull();
+    });
+
+    it("says approval can wait for something else when a review held it without a finding", async () => {
+      const held = run(1, { decision: "comment", blocking: 0, shouldFix: 0 });
+      for (const [shadow, expected] of [
+        [false, 1],
+        [true, 0],
+      ] as const) {
+        stubAll({ ...CALM, "GET /api/runs": { body: { runs: [{ ...held, shadow }] } } });
+        show();
+        await shown();
+        expect(calm()).toBeTruthy();
+        expect(screen.queryAllByText(/^Approval can still wait/)).toHaveLength(expected);
+        cleanup();
+      }
     });
 
     it("says what couldn't be checked, not that nothing needs you (NIC-2558)", async () => {
@@ -508,7 +550,7 @@ describe("the Overview", () => {
       expect(await lines()).toContain(
         "Couldn't check spend and provider cooldowns: The dashboard API answered 503.",
       );
-      expect(fact("Spent this month")?.textContent).toBe("Couldn't load");
+      expect(fact("Estimated spend this month")?.textContent).toBe("Couldn't load");
       cleanup();
       show(MEMBER);
       expect(await lines()).toContain(
@@ -526,7 +568,7 @@ describe("the Overview", () => {
       show(me, { ...loadOverview(), usage: later<never>().promise });
       await act(() => vi.advanceTimersByTimeAsync(WAIT_MS));
       expect(screen.getByText(/^Still checking /)).toBeTruthy();
-      expect(fact("Spent this month")?.textContent).toBe(text);
+      expect(fact("Estimated spend this month")?.textContent).toBe(text);
     });
   });
 
