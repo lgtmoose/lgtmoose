@@ -880,13 +880,12 @@ describe("prepareVerifyRun: an automatic run is checked again (NIC-1987)", () =>
   async function prepare(row: VerifyRunRow, github: object, objects = new Map<string, string>()) {
     objects.set(headKeys("acme/web", 12, HEAD).verifyPlan, PLAN);
     const f = fakeDeps(objects);
-    const given = f.deps.github;
     let asked = 0;
     const deps = {
       ...f.deps,
       github: async (id: number) => {
         asked += 1;
-        return { ...(await given(id)), ...github };
+        return { ...(await f.deps.github(id)), ...github };
       },
     };
     const runs = fakeStore(row);
