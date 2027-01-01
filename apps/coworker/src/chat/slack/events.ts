@@ -83,7 +83,7 @@ export type SlackEventAction =
  * account Slack marks `deleted` says it was deactivated; any other account change is ignored. An
  * `app_home_opened` for the Home tab asks for the opener's App Home; one for the Messages tab is
  * ignored. The workspace is the one the app is installed in: on Enterprise Grid, `team_id` can be
- * another one, which the person is signed in to (NIC-2695).
+ * another one, which the person is signed in to (NIC-2695). A button's `team` is the app's too.
  */
 export function readSlackEvent(rawBody: string, receivedAt: Date): SlackEventAction {
   let json: unknown;
