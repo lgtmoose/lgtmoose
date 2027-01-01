@@ -100,9 +100,21 @@ describe("a pull request's page", () => {
     const status = show(decision);
     expect(title(status)).toBe(words);
     expect(status.textContent).not.toMatch(/ready to merge|can be merged/i);
-    expect(
-      within(status).getByRole("link", { name: "acme/api#7 on GitHub" }).getAttribute("href"),
-    ).toBe("https://github.com/acme/api/pull/7");
+    expect(within(status).getByRole("link", { name: "on GitHub" }).getAttribute("href")).toBe(
+      "https://github.com/acme/api/pull/7",
+    );
+  });
+
+  it("leaves out the filters only when there's nothing to filter", () => {
+    window.history.replaceState(null, "", "/findings?repo=acme%2Fapi&pr=7&severity=nit");
+    show(APPROVED);
+    expect(screen.getByText("No open findings.")).toBeTruthy();
+    expect(screen.queryByRole("search")).toBeNull();
+    cleanup();
+    show(DECISION, { findings: [FINDING] });
+    expect(screen.getByText("No open findings match these filters.")).toBeTruthy();
+    expect(screen.getByRole("search")).toBeTruthy();
+    window.history.replaceState(null, "", "/");
   });
 
   it("says there's nothing left to ask for only with no blocking finding and no hold", () => {

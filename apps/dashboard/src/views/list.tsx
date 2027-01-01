@@ -227,7 +227,10 @@ export function List<Row extends { id: string; repo: string }>({
   if (cutOff && !filtered) count = `Showing ${whole}`;
 
   let list: ReactNode;
-  if (rows.length === 0) list = <EmptyState title={empty} />;
+  // One pull request with no rows has nothing to filter, and a line says so.
+  const nothing = rows.length === 0 && card !== undefined;
+  if (nothing) list = <p className="list-count muted">{empty}</p>;
+  else if (rows.length === 0) list = <EmptyState title={empty} />;
   else if (card !== undefined) {
     // Hidden, not gone: a card's answer, or the reason being typed in it, outlasts a filter.
     const visible = new Set(shown.map((row) => row.id));
@@ -304,7 +307,7 @@ export function List<Row extends { id: string; repo: string }>({
 
   return (
     <>
-      {rows.length === 0 && repo === undefined ? undefined : (
+      {nothing || (rows.length === 0 && repo === undefined) ? undefined : (
         <div
           ref={bar}
           className="filters"

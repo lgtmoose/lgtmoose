@@ -8,13 +8,14 @@ import { DASHBOARD_LIST_LIMITS } from "@lgtmoose/config/browser";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { SignedOut, api, errorText, post } from "../api.js";
-import { PrLink, RouteLink } from "../components.js";
+import { A, PrLink, RouteLink } from "../components.js";
 import {
   answerRefusal,
   answerState,
   DECLINE_REASON_LIMIT,
   declineReasonProblem,
   findingsQuery,
+  pullRequestUrl,
   routeTitle,
   severityLabel,
 } from "../format.js";
@@ -192,7 +193,7 @@ export function AnswerControls({
 }
 
 /** Copies `text`; where the Clipboard API isn't allowed, shows it selected to copy by hand. */
-function CopyForAgent({ text, repo }: { text: () => string; repo: string }): ReactNode {
+function CopyForAgent({ text, url }: { text: () => string; url: string | undefined }): ReactNode {
   // A new object for each fallback, so a second click selects the text again.
   const [said, setSaid] = useState<{ copied: true } | { fallback: string }>();
   const area = useRef<HTMLTextAreaElement>(null);
@@ -224,7 +225,15 @@ function CopyForAgent({ text, repo }: { text: () => string; repo: string }): Rea
       >
         Copy for agent
       </Button>
-      <RouteLink route={{ page: "findings", repo }}>{`All of ${repo}`}</RouteLink>
+      {url === undefined ? undefined : (
+        <span>
+          Checks, approvals and newer commits are{" "}
+          <A href={url} rel="noopener noreferrer">
+            on GitHub
+          </A>
+          .
+        </span>
+      )}
       <div role="status" className="copy-for-agent__status muted">
         {said !== undefined && "copied" in said ? "Copied." : undefined}
         {said !== undefined && "fallback" in said ? (
@@ -470,15 +479,9 @@ export function Findings({
       <PageHeader title={routeTitle({ page: "findings", repo, pr }) ?? ""} />
       {onePr ? (
         <>
-          <PullRequestStatus
-            repo={repo}
-            pr={pr}
-            decision={decision}
-            findings={forAgent()}
-            runs={runs ?? { runs: [] }}
-          >
+          <PullRequestStatus decision={decision} findings={forAgent()} runs={runs ?? { runs: [] }}>
             <CopyForAgent
-              repo={repo}
+              url={pullRequestUrl(repo, pr)}
               // The same markdown as `lgtmoose findings <repo>#<pr> --format md`.
               text={() =>
                 agentFindingsMarkdown({

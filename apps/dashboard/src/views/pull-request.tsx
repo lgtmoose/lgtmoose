@@ -12,8 +12,7 @@ import {
 } from "@lgtmoose/core/agent-markdown";
 import { Fragment, type ReactNode } from "react";
 import { SignedOut, errorText } from "../api.js";
-import { A, RouteLink } from "../components.js";
-import { pullRequestUrl } from "../format.js";
+import { RouteLink } from "../components.js";
 import type { Finding, Run } from "../types.js";
 import { Section } from "../ui/section.js";
 import { Ago, useFreshDates } from "./list.js";
@@ -84,15 +83,11 @@ function Newer({
 
 /** The top of a pull request's page: what was decided, what holds it, and what to do next. */
 export function PullRequestStatus({
-  repo,
-  pr,
   decision,
   findings,
   runs,
   children,
 }: {
-  repo: string;
-  pr: number;
   /** Null when no run has decided yet; undefined when the API couldn't read what one did. */
   decision: RunDecision | null | undefined;
   /** As the page shows them, with the answers given on it. */
@@ -101,7 +96,6 @@ export function PullRequestStatus({
   children: ReactNode;
 }): ReactNode {
   useFreshDates();
-  const url = pullRequestUrl(repo, pr);
   const counts = decision ? decisionCounts(decision) : undefined;
   const note = decision ? countsNote(decision, findings) : undefined;
   const unknown =
@@ -150,12 +144,6 @@ export function PullRequestStatus({
         </>
       ) : undefined}
       {children}
-      {url === undefined ? undefined : (
-        <p className="muted">
-          <A href={url} rel="noopener noreferrer">{`${repo}#${pr} on GitHub`}</A> has the review,
-          the checks, the approvals and any newer commits.
-        </p>
-      )}
     </section>
   );
 }

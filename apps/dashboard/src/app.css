@@ -2690,7 +2690,15 @@ pre.body {
 }
 
 .pr-status .copy-for-agent {
-  margin: var(--space-4) 0 var(--space-3);
+  margin: var(--space-4) 0 0;
+}
+
+.copy-for-agent a {
+  white-space: nowrap;
+}
+
+.copy-for-agent__status:empty {
+  display: none;
 }
 
 .latest-runs {

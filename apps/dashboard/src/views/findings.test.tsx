@@ -101,7 +101,6 @@ describe("the findings page", () => {
       "https://github.com/acme/api/pull/7",
     );
     expect(card.getByText(/Raised by LGTMoose/)).toBeTruthy();
-    expect(screen.getByRole("link", { name: "All of acme/api" })).toBeTruthy();
   });
 
   it("says when there are no open findings", () => {
