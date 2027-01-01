@@ -101,7 +101,6 @@ describe("the findings page", () => {
       "https://github.com/acme/api/pull/7",
     );
     expect(card.getByText(/Raised by LGTMoose/)).toBeTruthy();
-    expect(screen.getByRole("link", { name: "All of acme/api" })).toBeTruthy();
   });
 
   it("says when there are no open findings", () => {
@@ -112,7 +111,7 @@ describe("the findings page", () => {
 
   it("shows the decision, and offers Fixed only where a recheck can check it", () => {
     renderPage(onePr([finding(), finding({ id: OTHER, title: "File-level", recheckable: false })]));
-    expect(screen.getByText("Latest decision: none recorded yet.")).toBeTruthy();
+    expect(screen.getByText("No review has decided anything yet.")).toBeTruthy();
     expect(within(rowOf("Token logged")).getByRole("button", { name: "Fixed" })).toBeTruthy();
     const fileLevel = within(rowOf("File-level"));
     expect(fileLevel.queryByRole("button", { name: "Fixed" })).toBeNull();

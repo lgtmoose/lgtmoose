@@ -192,7 +192,7 @@ export function routeTitle(route: Route): string | undefined {
       if (route.repo === undefined) return "Open findings";
       return route.pr === undefined
         ? `Open findings in ${route.repo}`
-        : `Findings on ${route.repo}#${route.pr}`;
+        : `${route.repo}#${route.pr}`;
     case "runs":
       if (route.repo === undefined) return "Review runs";
       return route.pr === undefined

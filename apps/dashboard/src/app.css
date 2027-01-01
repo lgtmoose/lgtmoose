@@ -2633,18 +2633,88 @@ pre.body {
   overflow-wrap: anywhere;
 }
 
-.decision-panel {
+/* The top of a pull request's page: its edge has the decision's tone. */
+.pr-status {
   margin: 0 0 var(--space-4);
-  padding: var(--space-3) var(--space-4);
+  padding: var(--space-4) var(--space-5);
   border: 1px solid var(--line);
-  border-left: 3px solid var(--lime);
+  border-left: 3px solid var(--line-strong);
   border-radius: var(--radius-md);
   background: var(--surface-raised);
   overflow-wrap: anywhere;
 }
 
-.decision-panel p {
+@media (max-width: 720px) {
+  .pr-status {
+    padding: var(--space-3) var(--space-4);
+  }
+}
+
+.pr-status--accent {
+  border-left-color: var(--lime);
+}
+
+.pr-status--warning {
+  border-left-color: var(--changes);
+}
+
+.pr-status__title {
+  margin: 0;
+  font: 600 18px/26px var(--font-sans);
+}
+
+.pr-status__title time {
+  white-space: nowrap;
+}
+
+.pr-status__next {
+  margin: var(--space-4) 0 0;
+  font: 600 14px/20px var(--font-sans);
+}
+
+.pr-status p {
   margin: var(--space-1) 0 0;
+}
+
+.pr-status .pr-status__counts {
+  font-weight: 600;
+}
+
+.pr-status ul {
+  margin: var(--space-1) 0 0;
+  padding-left: var(--space-4);
+}
+
+.pr-status li + li {
+  margin-top: var(--space-1);
+}
+
+.pr-status .copy-for-agent {
+  margin: var(--space-4) 0 0;
+}
+
+.copy-for-agent a {
+  white-space: nowrap;
+}
+
+.copy-for-agent__status:empty {
+  display: none;
+}
+
+.latest-runs {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.latest-runs li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-3);
+  padding: var(--space-2) 0;
+  border-top: 1px solid var(--line);
 }
 
 .copy-for-agent {
@@ -2671,6 +2741,16 @@ textarea.copy {
   max-width: 80ch;
   font-size: 13px;
   line-height: 20px;
+}
+
+.answer-help summary {
+  width: fit-content;
+  padding: 6px 0;
+  cursor: pointer;
+}
+
+.answer-help p {
+  margin: var(--space-1) 0 0;
 }
 
 .finding-card__header {

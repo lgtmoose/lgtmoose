@@ -1,4 +1,4 @@
-import { isProtectedCategory } from "./categories.js";
+import { isMoneyOrSecurity, isProtectedCategory } from "./categories.js";
 import { blockerText, orgOption, type FindingBlocker } from "./finding-blocker.js";
 
 export {
@@ -197,88 +197,158 @@ export function decisionLine(decision: RunDecision | undefined): string {
 }
 
 /** What a hold that kept a run from approving means, for the holds that do (not approve-off). */
-const HOLD_MEANING: Record<Exclude<RunHold, "approve_disabled">, string> = {
+const HOLD_MEANING: Readonly<Record<Exclude<RunHold, "approve_disabled">, string>> = {
   incomplete:
     "Approval is held: the review didn't finish (some files weren't reviewed), so it can't approve until a review does. Comment `review` to finish it, not `full review`.",
   prompt_injection:
     "A person must look: something in this pull request may have tried to steer the review (possible prompt injection), so it won't approve.",
   draft:
-    "Approval waits until this pull request is ready for review: LGTMoose never approves a draft. Nothing needs fixing: mark it ready, and LGTMoose decides again.",
+    "Approval waits until this pull request is ready for review: LGTMoose never approves a draft. Mark it ready, and LGTMoose decides again.",
   full_review_required:
-    "Approval waits for a full review: a large pull request is approved only after a full review of its head. Nothing needs fixing. LGTMoose queues one by itself, once per commit, unless reviews are paused; only if none starts, ask for a `full review`.",
+    "Approval waits for a full review: a large pull request is approved only after a full review of its head. LGTMoose queues one by itself, once per commit, unless reviews are paused; only if none starts, ask for a `full review`.",
   human_approval_required:
-    "Approval waits for a person: this pull request changes paths, or more lines, that the repository wants a person to approve (gate.human_approval). Nothing needs fixing, and another review won't approve it: ask a person to review it.",
+    "Approval waits for a person: this pull request changes paths, or more lines, that the repository wants a person to approve (gate.human_approval). Another review won't approve it: ask a person to review it.",
 };
 
-/** Said with findings to fix, so an agent doesn't ask for a full review after each fix (NIC-2607). */
-const FULL_REVIEW_LAST =
-  "After you push a fix, `review` reads only the changes. Don't ask for a `full review` while anything else holds approval; a large pull request needs one, last.";
+/** Said of a hold this version has no words for, so that it's never left out. */
+const OTHER_HOLD =
+  "There's another reason approval is held, which isn't known here: see the review on GitHub.";
+
+const NOTHING_LEFT = "LGTMoose has nothing left to ask for at that commit";
+
+/** Holds named only when no finding holds approval: then there's nothing to fix either. */
+const NOTHING_TO_FIX: readonly RunHold[] = [
+  "draft",
+  "full_review_required",
+  "human_approval_required",
+];
+
+type ListedFinding = Pick<AgentFinding, "severity" | "source" | "status" | "ruleCategory">;
 
 /**
- * What the decision means for a coding agent: only what the run recorded. Its holds first (a run
- * that didn't finish, a possible prompt injection), then the findings it counted. `decide` names
- * approving turned off (`approve_disabled`) on every decision of such a repository, but it only
- * changes an approval, which then posts a comment: so it's said with `approve` alone. A run from
- * before holds and counts were kept says only what its outcome was.
+ * The findings listed that the gate would count: LGTMoose's own, a verify run's only when it's
+ * blocking (NIC-1399), and one whose line has gone only when it's about money or security, at
+ * should-fix or above (NIC-1769).
  */
-function decisionMeaning(decision: RunDecision): string[] {
+function countedByGate(listed: readonly ListedFinding[]): ListedFinding[] {
+  return listed.filter(
+    ({ severity, source, status, ruleCategory }) =>
+      isOwnFinding({ source }) &&
+      (source !== "verify" || severity === "blocking") &&
+      (status !== "outdated" || (severity !== "nit" && isMoneyOrSecurity(ruleCategory))),
+  );
+}
+
+/**
+ * What the findings leave to do. The list can't say why one is gone, what else was counted, or
+ * whether a review is running, so the words don't claim to know.
+ */
+function findingsMeaning(decision: RunDecision, listed: readonly ListedFinding[]): string[] {
+  const { decision: outcome, blocking = 0, shouldFix = 0, holds } = decision;
+  const counts = { blocking, should_fix: shouldFix, nit: 0 };
+  // The gate drops an outdated one whose file the pull request no longer changes, which the list
+  // can't say: it's named only when the decision counted one like it, or requested changes.
+  const open = countedByGate(listed).filter(
+    ({ severity, status }) =>
+      severity !== "nit" &&
+      (status !== "outdated" || counts[severity] > 0 || outcome === "request_changes"),
+  );
+  const names = [
+    open.some(({ severity }) => severity === "blocking") ? "blocking" : "",
+    open.some(({ severity }) => severity === "should_fix") ? "should-fix" : "",
+  ].filter(Boolean);
+  if (names.length > 0) {
+    const lines = [
+      `LGTMoose's next decision can approve only once every ${names.join(" and ")} finding below is fixed or declined.`,
+    ];
+    if (open.some(({ source }) => source !== "verify")) {
+      // So that an agent doesn't ask for a full review after each fix (NIC-2607).
+      lines.push(
+        "The next review reads only what changed, and checks the fixes: comment `review` if none starts. Don't ask for a `full review` while anything else holds approval; a large pull request needs one, last.",
+      );
+    }
+    if (open.some(({ source }) => source === "verify")) {
+      lines.push(
+        "A verify run's finding isn't closed by a review, but by a later verify run that passes: comment `@lgtmoose verify`.",
+      );
+    }
+    return lines;
+  }
+  // A run from before counts were kept requested changes for a finding all the same.
+  const counted = blocking > 0 || shouldFix > 0 || outcome === "request_changes";
+  if (outcome === "approve" || !counted) return [];
+  // A review doesn't decide again for a declined verify finding, unless it has files left to read.
+  const verify =
+    holds?.includes("incomplete") === true
+      ? ""
+      : " (after declining a verify run's finding, `full review`)";
+  return [
+    `None of LGTMoose's own findings listed here holds approval now. If one was just declined or closed, comment \`review\`, unless one is already running${verify}. Otherwise it's something that isn't listed here, such as a ticket's requirement or another reviewer's comment: settle that first.`,
+  ];
+}
+
+/**
+ * What the decision means, and so what to do next, one sentence or more for each reason: the
+ * dashboard's pull request page and the markdown for a coding agent both say it. `listed` is the
+ * open findings shown with it, which can have changed since. Its holds come first (a run that
+ * didn't finish, a possible prompt injection), then the findings. `decide` names approving turned
+ * off (`approve_disabled`) on every decision of such a repository, but it only changes an
+ * approval, which then posts a comment: so it's said with `approve` alone. A run from before holds
+ * and counts were kept says only what its outcome was; the API leaves the holds out too when it
+ * can't read one. Never empty.
+ */
+export function decisionMeaning(decision: RunDecision, listed: readonly ListedFinding[]): string[] {
   const { holds, blocking, shouldFix } = decision;
-  const requested =
-    "It requests changes: every blocking finding must be fixed, or declined, before it can approve.";
+  const findings = findingsMeaning(decision, listed);
   if (holds === undefined || blocking === undefined || shouldFix === undefined) {
-    if (decision.decision === "request_changes") return [requested];
+    if (decision.decision === "request_changes") {
+      return [
+        ...findings,
+        "Whether anything else holds approval isn't known here: see the review on GitHub.",
+      ];
+    }
     // Whether it posted an approval or (approving off) a comment isn't known for an older run.
     if (decision.decision === "approve") {
-      return ["Nothing holds the pull request up. Nits never block."];
+      return findings.length > 0 ? findings : [`${NOTHING_LEFT}. Nits never block.`];
     }
-    return ["It holds back approval; this older run didn't record why."];
+    return [
+      "It holds back approval for a reason that isn't known here (an older run didn't record it): see the review on GitHub.",
+      ...findings,
+    ];
   }
-  const lines: string[] = [];
-  if (holds.includes("incomplete")) lines.push(HOLD_MEANING.incomplete);
-  if (holds.includes("prompt_injection")) lines.push(HOLD_MEANING.prompt_injection);
-  if (holds.includes("draft")) lines.push(HOLD_MEANING.draft);
-  if (holds.includes("full_review_required")) lines.push(HOLD_MEANING.full_review_required);
-  if (holds.includes("human_approval_required")) lines.push(HOLD_MEANING.human_approval_required);
-  if (decision.decision === "request_changes") {
-    // Without a blocking finding, only `gate.fail_on: should_fix` requests changes (NIC-2364).
-    lines.push(
-      blocking > 0
-        ? requested
-        : "It requests changes: this repository fails the check on should-fix findings (gate.fail_on: should_fix), so each must be fixed, or declined, before it can approve.",
-      FULL_REVIEW_LAST,
+  const lines = (Object.keys(HOLD_MEANING) as (keyof typeof HOLD_MEANING)[])
+    .filter((hold) => holds.includes(hold))
+    .map((hold) =>
+      findings.length === 0 && NOTHING_TO_FIX.includes(hold)
+        ? `${HOLD_MEANING[hold]} Nothing needs fixing.`
+        : HOLD_MEANING[hold],
     );
-  } else if (decision.decision === "comment" && shouldFix > 0) {
-    lines.push(
-      "It holds back approval: no finding blocks, but the should-fix findings must be fixed, or declined, before it can approve.",
-      FULL_REVIEW_LAST,
-    );
-  } else if (decision.decision === "approve") {
+  const other = holds.some(
+    (hold) => hold !== "approve_disabled" && !Object.hasOwn(HOLD_MEANING, hold),
+  );
+  if (other) lines.push(OTHER_HOLD);
+  lines.push(...findings);
+  if (decision.decision === "approve" && findings.length === 0 && !other) {
     lines.push(
       holds.includes("approve_disabled")
-        ? "Nothing holds it up, but approving is turned off for this repository (gate.approve: false), so it posts a comment instead of approving."
-        : "It approves: nothing holds the pull request up. Nits never block.",
+        ? `${NOTHING_LEFT}, but approving is turned off for this repository (gate.approve: false), so it posts a comment instead of approving.`
+        : `${NOTHING_LEFT}. Nits never block.`,
     );
   }
-  return lines;
+  return lines.length === 0 ? [OTHER_HOLD] : lines;
 }
 
 /**
  * Said when the decision counted more findings, at some severity, than are listed here open
  * (NIC-1145): its counts can include other reviewers' findings, unmet ticket requirements, or
- * findings answered since. Undefined when they don't exceed what's listed, or weren't kept.
+ * findings declined or closed since. Undefined when they don't exceed what's listed, or weren't kept.
  */
 export function countsNote(
   decision: RunDecision | undefined,
-  listed: readonly Pick<AgentFinding, "severity" | "source" | "status">[],
+  listed: readonly ListedFinding[],
 ): string | undefined {
   if (decision === undefined) return undefined;
-  // The decision counts a verify finding only when it's blocking (NIC-1399).
-  const open = listed.filter(
-    (finding) =>
-      isOwnFinding(finding) &&
-      finding.status !== "outdated" &&
-      (finding.source !== "verify" || finding.severity === "blocking"),
-  );
+  const open = countedByGate(listed);
   const of = (severity: AgentFinding["severity"]) =>
     open.filter((finding) => finding.severity === severity).length;
   const more =
@@ -286,7 +356,7 @@ export function countsNote(
     (decision.shouldFix ?? 0) > of("should_fix") ||
     (decision.nits ?? 0) > of("nit");
   return more
-    ? "The decision counted more findings than are listed here (it can include other reviewers' findings, unmet ticket requirements, or findings answered since)."
+    ? "The decision counted more findings than are listed here (it can include other reviewers' findings, unmet ticket requirements, or findings declined or closed since)."
     : undefined;
 }
 
@@ -405,7 +475,7 @@ export function agentFindingsMarkdown(input: {
   if ("decision" in input) {
     lines.push(decisionLine(input.decision), "");
     if (input.decision !== undefined) {
-      for (const line of decisionMeaning(input.decision)) lines.push(line, "");
+      for (const line of decisionMeaning(input.decision, findings)) lines.push(line, "");
       const note = countsNote(input.decision, findings);
       if (note !== undefined) lines.push(note, "");
     }

@@ -58,7 +58,13 @@ A run's Status says how it ended: `succeeded`, `covered` (another run's review a
 
 Each review run decides: approve, changes requested or comment, from the open findings it counted. **Runs** shows that in a Decision column, with "(shadow)" when the run was in shadow mode and nothing was posted, and the counts of open blocking, should-fix and nit findings. A covered, superseded, turned away or failed run decided nothing and shows `—`, as does one whose head moved before it decided (skipped), which never counts as the pull request's latest decision. **Just this PR** next to a pull request lists only its runs.
 
-A pull request's findings page starts with its latest decision, the newest run's that decided anything; all its runs are in the **Runs** tab. For example: "Latest decision: Changes requested (shadow) at abc1234 · 1 blocking · 2 should-fix · 0 nits · run 5eba8380". When the decision counted more findings at some severity than the page lists open (its counts can include other reviewers' findings, unmet ticket requirements, or findings answered since), the page says so. "Copy for agent" starts with the same line, followed by what held approval back, as `lgtmoose findings --format md` does.
+A pull request's page, its **Findings** tab, starts with its latest decision: what the newest run that decided anything came to, on which commit, when, and the open findings it counted. For example: "Changes requested at abc1234, 2 hours ago". In shadow mode, or with approving turned off, an approval reads "Would approve". Under that:
+
+- **A newer run** that's queued or running, failed or was turned away, with its commit.
+- **What to do next**: what holds approval besides findings, then which findings do, in the same words as "Copy for agent" and `lgtmoose findings --format md`. It goes by the findings open now, so one raised or reopened since the decision counts. When none of them holds approval any more, it says when to ask for a new review, and that something the page doesn't list may hold it. With nothing to fix and nothing holding approval, it says LGTMoose has nothing left to ask for at that commit. A reason the page doesn't know is never left out: it says there's another one and to see the review on GitHub.
+- **A link to GitHub** for the checks, the approvals and any newer commits. The page doesn't know those, so it never says whether the pull request can be merged.
+
+The findings follow, then the latest three runs; all of them are in the **Runs** tab. If the runs can't load, the page says so and still shows the findings. When the decision counted more findings at some severity than the page lists open (its counts can include other reviewers' findings, unmet ticket requirements, or findings declined or closed since), the page says so.
 
 ### Answering findings
 

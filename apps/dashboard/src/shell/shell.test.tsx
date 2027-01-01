@@ -301,7 +301,7 @@ describe("around a page", () => {
       "POST /api/tenant": { body: { activeTenantId: "beta" } },
     });
     start();
-    await screen.findByRole("heading", { name: "Findings on acme/api#7" });
+    await screen.findByRole("heading", { name: "acme/api#7" });
     openMenu(screen.getByRole("button", { name: "Organization: acme" }));
     fireEvent.click(screen.getByRole("menuitemradio", { name: "beta" }));
     await screen.findByRole("heading", { name: "Open findings" });

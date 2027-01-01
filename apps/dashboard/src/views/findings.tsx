@@ -1,8 +1,6 @@
 import {
   agentFindingsMarkdown,
   blockerText,
-  countsNote,
-  decisionLine,
   isOwnFinding,
   type RunDecision,
 } from "@lgtmoose/core/agent-markdown";
@@ -10,13 +8,14 @@ import { DASHBOARD_LIST_LIMITS } from "@lgtmoose/config/browser";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { SignedOut, api, errorText, post } from "../api.js";
-import { PrLink, RouteLink } from "../components.js";
+import { A, PrLink, RouteLink } from "../components.js";
 import {
   answerRefusal,
   answerState,
   DECLINE_REASON_LIMIT,
   declineReasonProblem,
   findingsQuery,
+  pullRequestUrl,
   routeTitle,
   severityLabel,
 } from "../format.js";
@@ -24,6 +23,7 @@ import { usePage } from "../page.js";
 import type { Finding } from "../types.js";
 import { Button, Card, PageHeader } from "../ui/kit.js";
 import { Ago, List, type Column, type Filter } from "./list.js";
+import { LatestRuns, PullRequestStatus, type PullRequestRuns } from "./pull-request.js";
 import { SeverityBadge } from "./review-badges.js";
 
 export interface FindingsReply {
@@ -193,7 +193,7 @@ export function AnswerControls({
 }
 
 /** Copies `text`; where the Clipboard API isn't allowed, shows it selected to copy by hand. */
-function CopyForAgent({ text, repo }: { text: () => string; repo: string }): ReactNode {
+function CopyForAgent({ text, url }: { text: () => string; url: string | undefined }): ReactNode {
   // A new object for each fallback, so a second click selects the text again.
   const [said, setSaid] = useState<{ copied: true } | { fallback: string }>();
   const area = useRef<HTMLTextAreaElement>(null);
@@ -225,7 +225,15 @@ function CopyForAgent({ text, repo }: { text: () => string; repo: string }): Rea
       >
         Copy for agent
       </Button>
-      <RouteLink route={{ page: "findings", repo }}>{`All of ${repo}`}</RouteLink>
+      {url === undefined ? undefined : (
+        <span>
+          Checks, approvals and newer commits are{" "}
+          <A href={url} rel="noopener noreferrer">
+            on GitHub
+          </A>
+          .
+        </span>
+      )}
       <div role="status" className="copy-for-agent__status muted">
         {said !== undefined && "copied" in said ? "Copied." : undefined}
         {said !== undefined && "fallback" in said ? (
@@ -236,6 +244,28 @@ function CopyForAgent({ text, repo }: { text: () => string; repo: string }): Rea
         ) : undefined}
       </div>
     </div>
+  );
+}
+
+/** How answering works, for someone who can; else why there are no buttons. */
+function AnswerHelp({ findings }: { findings: readonly Finding[] }): ReactNode {
+  if (findings.length === 0) return undefined;
+  if (!findings.some((finding) => finding.canAnswer === true)) {
+    return (
+      <p className="answer-help muted">
+        You can read these findings. Answering them needs write access to the repository.
+      </p>
+    );
+  }
+  return (
+    <details className="answer-help muted">
+      <summary>How answering works</summary>
+      <p>
+        Fixed doesn't close a finding: the next review checks it again and closes it if the problem
+        is gone. Decline closes it at once, with your reason; a pull request's author can't decline
+        a blocking or protected finding.
+      </p>
+    </details>
   );
 }
 
@@ -323,19 +353,21 @@ export function Findings({
   login,
   multiTenant,
   reply,
+  runs,
 }: {
   repo: string | undefined;
   pr: number | undefined;
   login: string;
   multiTenant?: boolean;
   reply: FindingsReply;
+  /** One pull request's runs, for its page. */
+  runs?: PullRequestRuns;
 }): ReactNode {
   const { findings } = reply;
   // With several tenants, `findings ack` needs the finding's organization (NIC-2509).
   const ackOrg = (of: string) => (multiTenant === true ? of.split("/")[0] : undefined);
   const onePr = repo !== undefined && pr !== undefined;
-  const knowsDecision = reply.decision !== undefined;
-  const decision = reply.decision ?? undefined;
+  const { decision } = reply;
   // Answers given on this page, so Copy for agent matches what the page now shows without
   // fetching the list again: a declined finding is left out, a fixed one is marked claimed.
   const [answers, setAnswers] = useState<ReadonlyMap<string, Answered>>(new Map());
@@ -355,7 +387,6 @@ export function Findings({
       delete claimed.blocker;
       return [claimed];
     });
-  const note = onePr && knowsDecision ? countsNote(decision, findings) : undefined;
   // The earlier answer's line, which a new answer replaces.
   const state = (finding: Finding): ReactNode =>
     answers.has(finding.id) ? (
@@ -446,34 +477,25 @@ export function Findings({
   return (
     <>
       <PageHeader title={routeTitle({ page: "findings", repo, pr }) ?? ""} />
-      {onePr && knowsDecision ? (
-        <div className="decision-panel">
-          <strong>{decisionLine(decision)}</strong>
-          {note === undefined ? undefined : <p className="muted">{note}</p>}
-        </div>
-      ) : undefined}
       {onePr ? (
-        <CopyForAgent
-          repo={repo}
-          // The same markdown as `lgtmoose findings <repo>#<pr> --format md`.
-          text={() =>
-            agentFindingsMarkdown({
-              repo,
-              number: pr,
-              findings: forAgent(),
-              org: ackOrg(repo),
-              ...(knowsDecision ? { decision } : {}),
-            })
-          }
-        />
-      ) : undefined}
-      {onePr ? (
-        <p className="answer-help muted">
-          Fixed doesn't close a finding: the next review checks it again and closes it if the
-          problem is gone. Decline closes it at once, with your reason; a pull request's author
-          can't decline a blocking or protected finding. Answering needs write access to the
-          repository.
-        </p>
+        <>
+          <PullRequestStatus decision={decision} findings={forAgent()} runs={runs ?? { runs: [] }}>
+            <CopyForAgent
+              url={pullRequestUrl(repo, pr)}
+              // The same markdown as `lgtmoose findings <repo>#<pr> --format md`.
+              text={() =>
+                agentFindingsMarkdown({
+                  repo,
+                  number: pr,
+                  findings: forAgent(),
+                  org: ackOrg(repo),
+                  ...(decision === undefined ? {} : { decision: decision ?? undefined }),
+                })
+              }
+            />
+          </PullRequestStatus>
+          <AnswerHelp findings={findings} />
+        </>
       ) : undefined}
       <List
         noun="open finding"
@@ -488,6 +510,7 @@ export function Findings({
         card={onePr ? card : undefined}
         empty="No open findings."
       />
+      {onePr && runs !== undefined ? <LatestRuns repo={repo} pr={pr} runs={runs} /> : undefined}
     </>
   );
 }
