@@ -51,7 +51,11 @@ describe.skipIf(adminUrl === undefined)("the Compose worker service on Postgres"
     if (adminUrl !== undefined) await dropTestDatabase(adminUrl, database);
   });
 
-  it("applies the migrations at start, wakes, runs due routines, and stops cleanly", async () => {
+  it("applies the migrations at start, wakes once Slack answers, runs due routines, and stops cleanly", async () => {
+    // The network isn't up yet, as after a power cut (NIC-2698).
+    const request = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () => Promise.reject(new TypeError("fetch failed")));
     // The secrets as Docker would mount them, one file each.
     const secrets = await mkdtemp(join(tmpdir(), "coworker-worker-secrets-"));
     await writeFile(
@@ -101,10 +105,20 @@ describe.skipIf(adminUrl === undefined)("the Compose worker service on Postgres"
       expect(log).toHaveBeenCalledWith("coworker: pruned old records", expect.anything());
     });
 
-    // It looks for turns queued while it was down, then again at the chat service's notification.
+    const passes = () => intervals.mock.calls.find(([, ms]) => ms === MINUTE_MS)?.[0];
+    passes()?.();
     await vi.waitFor(() => {
-      expect(wakeWorker).toHaveBeenCalledTimes(1);
+      expect(log).toHaveBeenCalledWith("coworker: Slack can't be reached; work waits");
     });
+    await notifyWake(pool);
+    await vi.waitFor(() => {
+      expect(request.mock.calls.length).toBeGreaterThan(1);
+    });
+    expect(wakeWorker).not.toHaveBeenCalled();
+    expect(log).not.toHaveBeenCalledWith("coworker: ran the routine scheduler", expect.anything());
+
+    // Any answer will do. It looks for turns queued while it was down, and at each notification.
+    request.mockImplementation(async () => new Response("", { status: 500 }));
     await vi.waitFor(async () => {
       await notifyWake(pool);
       expect(vi.mocked(wakeWorker).mock.calls.length).toBeGreaterThan(1);
@@ -123,8 +137,7 @@ describe.skipIf(adminUrl === undefined)("the Compose worker service on Postgres"
       nextRunAt: new Date("2020-01-01T08:00:00.000Z"),
     });
     expect(routine.ok).toBe(true);
-    const [pass] = intervals.mock.calls.find(([, ms]) => ms === MINUTE_MS) ?? [];
-    pass?.();
+    passes()?.();
     await vi.waitFor(() => {
       expect(log).toHaveBeenCalledWith(
         "coworker: ran the routine scheduler",
@@ -135,6 +148,7 @@ describe.skipIf(adminUrl === undefined)("the Compose worker service on Postgres"
     await service.stop();
     service = undefined;
     intervals.mockRestore();
+    request.mockRestore();
     log.mockRestore();
   });
 
