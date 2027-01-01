@@ -160,6 +160,8 @@ describe("an MCP tool source", () => {
       ids,
       signed: `${wrap(file, 76)}\nRegards`,
       approved: `${wrap(`iVBORw0KGgoA${"AAEb".repeat(1500)}`, 76)}\nApproved\nINV-2026-0031`,
+      below: `iVBORw0KGgoA${"AAEb".repeat(1500)}\nINV-2026-0031`,
+      tokens: `H4sIAAAA${"AAEb".repeat(10)}\n`.repeat(120),
       breaks: "\n".repeat(4_000_000),
       hex: wrap("00ff".repeat(1500), 64),
       slashes: "\\".repeat(200_000),

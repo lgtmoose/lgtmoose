@@ -256,16 +256,20 @@ function withoutFiles(json: string): string {
 const FILE_START = /^(?:iVBORw0KGgo|\/9j\/|R0lGOD|UklGR|JVBERi0|UEsDB|H4sI)/;
 
 /**
- * A file's base64 without the escaped line breaks that encoders put in it, after each so many
- * characters (NIC-2687). Lines that don't start as a known file does may be ids, one on each, and
- * ones of differing lengths hold something else too: both stay as they are.
+ * A file's base64 without the escaped line breaks that encoders put in it, mostly after each 64 or 76
+ * characters (NIC-2687). Lines that don't start as a known file does, or all do, may be ids, one on
+ * each, and ones of differing lengths hold something else too: they stay as they are.
  */
 function unwrapped(base64: string, isDataUrl: boolean): string {
   const lines = base64.split(/(?<!\\)\\+[nr]/).filter((line) => line !== "");
-  const width = lines[0]?.length ?? 0;
-  const isWrapped = lines.every(
-    (line, i) => line.length === width || (i === lines.length - 1 && line.length < width),
-  );
+  const [first = "", ...rest] = lines;
+  const isWrapped =
+    // All on one line, maybe with a break at its end.
+    rest.length === 0 ||
+    (first.length <= 76 &&
+      !rest.some((line) => FILE_START.test(line)) &&
+      rest.slice(0, -1).every((line) => line.length === first.length) &&
+      (rest.at(-1)?.length ?? 0) <= first.length);
   const joined = lines.join("");
   const isFile = isWrapped && (isDataUrl || FILE_START.test(joined)) && !/=[^=]/.test(joined);
   return isFile ? joined : base64;
