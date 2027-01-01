@@ -191,6 +191,22 @@ describe("a list", () => {
     }
   });
 
+  it("counts a run's files on a card, one of them as a file", () => {
+    showRuns([
+      run("r1"),
+      run("r2", { filesTotal: undefined }),
+      run("r3", { filesTotal: 2 }),
+      run("r4", { filesDone: 0, filesTotal: undefined }),
+    ]);
+    const cells = screen.getAllByRole("cell").filter((cell) => cell.dataset["label"] === "Files");
+    expect(cells.map((cell) => cell.textContent)).toEqual([
+      "1/1 file",
+      "1 file",
+      "1/2 files",
+      "0 files",
+    ]);
+  });
+
   it("sorts from the one control of a narrow screen as from the headings", () => {
     showRuns();
     choose("Sort by", "Cost");
