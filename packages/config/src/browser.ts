@@ -65,13 +65,14 @@ export const VERIFY_LOGIN_PREFIX = "VERIFY_LOGIN_";
 
 /**
  * The most rows the dashboard's API sends for a list: all a person's repositories or one of them,
- * or one pull request. A list this long may be cut off, and the page says so.
+ * one pull request, or learnings of one status. A list this long may be cut off, and the page says so.
  */
 export const DASHBOARD_LIST_LIMITS = {
   findings: 500,
   runs: 100,
   prFindings: 200,
   prRuns: 50,
+  learnings: 200,
 } as const;
 
 /**

@@ -1094,7 +1094,7 @@ async function pullStates(
 
 const LEARNING_STATUSES: readonly LearningStatus[] = ["pending", "active", "retired"];
 /** The most learnings one list shows, newest first. */
-const LEARNINGS_LIMIT = 200;
+const LEARNINGS_LIMIT = DASHBOARD_LIST_LIMITS.learnings;
 const LEARNING_ACTION = /^\/api\/learnings\/([0-9a-f-]{36})\/(approve|reject)$/;
 
 /** Whether the person may see a learning: one of their repositories', or an org-wide one of theirs. */

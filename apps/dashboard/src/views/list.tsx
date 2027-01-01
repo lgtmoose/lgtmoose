@@ -1,7 +1,7 @@
 /**
- * The list on the Findings and Runs pages and Contributors' Team tab: filters, search and sorting, all kept in the address,
- * over the rows the API sent. The address is the only store, so a link shows someone else the same
- * list, and Back or a reload brings it back.
+ * The list on the Findings, Runs and Learnings pages and Contributors' Team tab: filters, search
+ * and sorting, all kept in the address, over the rows the API sent. The address is the only store,
+ * so a link shows someone else the same list, and Back or a reload brings it back.
  */
 import { useEffect, useLayoutEffect, useReducer, useRef, useState, type ReactNode } from "react";
 import { api } from "../api.js";
@@ -33,7 +33,7 @@ export interface Filter<Row> {
   matches: (row: Row, value: string) => boolean;
 }
 
-interface ListProps<Row extends { id: string; repo?: string }> {
+interface ListProps<Row extends { id: string; repo?: string | undefined }> {
   /** What a row is, such as "open finding". */
   noun: string;
   rows: readonly Row[];
@@ -54,6 +54,8 @@ interface ListProps<Row extends { id: string; repo?: string }> {
   /** One pull request's page: each row as a card, in the API's order, in place of the table. */
   card?: ((row: Row) => ReactNode) | undefined;
   empty: string;
+  /** More to say after the count. */
+  note?: string | undefined;
 }
 
 const ALL = "all";
@@ -75,7 +77,7 @@ export function Ago({ iso }: { iso: string | undefined }): ReactNode {
 
 /** The repositories to choose from: every reviewed one, or those in the list until that's known. */
 function useRepositories(
-  rows: readonly { repo?: string }[],
+  rows: readonly { repo?: string | undefined }[],
   repo: string | undefined,
   on: boolean,
 ) {
@@ -146,7 +148,7 @@ function addressWith(changes: Readonly<Record<string, string | undefined>>): str
 /** How long typing pauses before the search goes in the address: browsers limit those changes. */
 const SEARCH_PAUSE_MS = 300;
 
-export function List<Row extends { id: string; repo?: string }>({
+export function List<Row extends { id: string; repo?: string | undefined }>({
   noun,
   rows,
   limit = Infinity,
@@ -160,6 +162,7 @@ export function List<Row extends { id: string; repo?: string }>({
   givenOrder,
   card,
   empty,
+  note,
 }: ListProps<Row>): ReactNode {
   const { navigate, replace } = usePage();
   useFreshDates();
@@ -427,7 +430,7 @@ export function List<Row extends { id: string; repo?: string }>({
       ) : undefined}
       {rows.length === 0 ? undefined : (
         <p role="status" className="list-count muted">
-          {count}
+          {note === undefined ? count : `${count} · ${note}`}
           {card === undefined && order !== undefined ? (
             <span className="sr-only">{`, ${order}`}</span>
           ) : undefined}
