@@ -730,6 +730,17 @@ describe("the tabs of Contributors", () => {
     expect(tabs()?.textContent).toBe("Your credentialsTeam");
   });
 
+  it("aren't there when personal credentials aren't set up, nor is Team in the title", async () => {
+    const owner = answers(true);
+    const { body } = owner["GET /api/contributors"];
+    stubApi({ ...owner, "GET /api/contributors": { body: { ...body, available: false } } });
+    window.history.replaceState(null, "", "/contributors?view=team");
+    start();
+    await screen.findByText("Not set up");
+    expect(document.title).toBe("Your credentials · LGTMoose");
+    expect(tabs()).toBeNull();
+  });
+
   it("have the first one in the account's menu", async () => {
     stubApi({ ...answers(false), "GET /api/repos": { body: REPOS } });
     window.history.replaceState(null, "", "/repos");

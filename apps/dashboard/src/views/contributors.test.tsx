@@ -313,6 +313,17 @@ describe("the contributors page", () => {
       expect(show(waitingOn())).toEqual([undefined, undefined]);
       // Their own isn't someone else's.
       expect(show(waitingOn(pull(1, "Ada")))).toEqual([undefined, undefined]);
+      const yours = screen.getByText(/until you store credentials/);
+      expect(yours.textContent).toBe(
+        "Your pull request acme/api#1 waits until you store credentials.",
+      );
+      expect(screen.getByRole("link", { name: "acme/api#1" }).getAttribute("href")).toBe(
+        "https://github.com/acme/api/pull/1",
+      );
+      show(waitingOn(pull(1, "ada"), pull(4, "ada")));
+      expect(screen.getByText(/until you store credentials/).textContent).toBe(
+        "Your pull requests acme/api#1, acme/api#4 wait until you store credentials.",
+      );
       expect(show(waitingOn(pull(1, "ada"), pull(2, "cy")))).toEqual([
         "1 pull request waits until its author stores credentials. See who to ask",
         team,
@@ -322,7 +333,7 @@ describe("the contributors page", () => {
         team,
       ]);
       expect(show(undefined, "No answer.")).toEqual([
-        "Couldn't check whether pull requests wait on someone else's credentials. See why",
+        "Couldn't check whether pull requests wait on credentials. See why",
         team,
       ]);
       expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Your credentials");
@@ -334,7 +345,11 @@ describe("the contributors page", () => {
     it("lists the team's status, without theirs or a form, flagging an expiry soon", () => {
       const soon = person("bob", { expiry: "soon", expiresAt: "2026-12-20T00:00:00Z" });
       renderPage(
-        <ContributorsPage view="team" data={owners(soon)} waiting={waitingOn(pull(9, "cy"))} />,
+        <ContributorsPage
+          view="team"
+          data={owners(soon)}
+          waiting={waitingOn(pull(9, "cy"), pull(8, "ada"))}
+        />,
       );
       expect(people()).toEqual(["bob"]);
       const row = screen.getByText("bob").closest("tr") as HTMLElement;
@@ -344,6 +359,8 @@ describe("the contributors page", () => {
       expect(screen.getByRole("link", { name: "acme/api#9" }).getAttribute("href")).toBe(
         "https://github.com/acme/api/pull/9",
       );
+      // Their own is on the first tab.
+      expect(screen.queryByText("acme/api#8")).toBeNull();
     });
 
     it("finds who needs attention and a person by name, from the address too", () => {

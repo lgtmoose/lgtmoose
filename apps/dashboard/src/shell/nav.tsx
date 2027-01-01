@@ -113,11 +113,11 @@ export function navGroups(
   return added.length === 0 ? groups : [...groups, { label: "More", items: added }];
 }
 
-/** The parts of Contributors that Go to offers by name: an owner's has two. */
-export function contributorPlaces(me: Me): Place[] {
+/** The parts of Contributors that Go to offers by name: an owner's has two, unless not set up. */
+export function contributorPlaces(me: Me, team = true): Place[] {
   const routes: Route[] = [
     { page: "contributors" },
-    ...(isActiveOwner(me) ? [{ page: "contributors", view: "team" } as const] : []),
+    ...(team && isActiveOwner(me) ? [{ page: "contributors", view: "team" } as const] : []),
   ];
   return routes.map((route) => ({
     key: `place:${routePath(route)}`,

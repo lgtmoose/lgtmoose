@@ -34,12 +34,16 @@ export function problemOf(credential: CredentialStatus): Problem | undefined {
 }
 
 /** The pull requests waiting on someone's credentials, which only an owner is sent. */
-export function waitingPulls(waiting: Waiting | undefined): Waiting["pulls"] {
+function waitingPulls(waiting: Waiting | undefined): Waiting["pulls"] {
   return waiting?.scope === "owner" && waiting.available ? waiting.pulls : [];
 }
 
 const isYou = (data: Contributors, login: string): boolean =>
   data.rows.some((row) => row.you && row.login.toLowerCase() === login.toLowerCase());
+
+/** Your own ones that wait, which an owner is sent with the rest. */
+export const ownPulls = (data: Contributors, waiting: Waiting | undefined): Waiting["pulls"] =>
+  waitingPulls(waiting).filter(({ author }) => isYou(data, author));
 
 /** Those waiting on someone else's. */
 export const othersPulls = (data: Contributors, waiting: Waiting | undefined): Waiting["pulls"] =>

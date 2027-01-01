@@ -601,6 +601,33 @@ describe("the Overview", () => {
     expect(screen.getAllByRole("link", { name: /^acme\/api#/ })).toHaveLength(5);
   });
 
+  it("tells an owner apart from the others when their own pull requests wait", async () => {
+    const pull = (number: number, author: string) => ({ ...WAITING.pulls[0], number, author });
+    const shown = async (...pulls: object[]) => {
+      cleanup();
+      stubAll({
+        ...CALM,
+        // The same pull request, whose line the ones above replace.
+        "GET /api/runs": {
+          body: { runs: [run(9, { status: "turned_away", turnedAway: "credentials_required" })] },
+        },
+        "GET /api/contributors": { body: { ...CONTRIBUTORS, rows: [CONTRIBUTORS.rows[0]] } },
+        "GET /api/contributors/waiting": { body: { ...WAITING, pulls } },
+      });
+      show();
+      return todos();
+    };
+    const own = "Your pull request acme/api#9 waits until you store credentials. -> /contributors";
+    expect(await shown(pull(9, "Ada"))).toEqual([own]);
+    expect(await shown(pull(9, "ada"), pull(10, "carol"))).toEqual([
+      own,
+      "1 pull request waits until its author stores credentials. -> /contributors?view=team",
+    ]);
+    expect(await shown(pull(9, "ada"), pull(10, "ada"))).toEqual([
+      "2 of your pull requests wait until you store credentials. -> /contributors",
+    ]);
+  });
+
   it("still shows the credentials needing attention when the waiting list fails (NIC-2558)", async () => {
     stubAll({ "GET /api/contributors/waiting": { status: 500 } });
     show();
