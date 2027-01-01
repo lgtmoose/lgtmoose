@@ -9,6 +9,7 @@ import {
   createReachable,
   DAY_MS,
   MAX_WAKES,
+  MINUTE_MS,
   nextWeeklySummary,
   REACHABLE_MS,
   startSchedules,
@@ -312,18 +313,57 @@ class FakeClient extends EventEmitter implements ListenClient {
   }) as unknown as ListenClient["end"];
 }
 
-describe("the weekly summary's timer when the clock steps back (NIC-1927)", () => {
-  it("sends one summary, even when its timer fires a little early by the wall clock", async () => {
-    vi.setSystemTime(new Date("2026-12-21T08:00:00Z"));
+describe("the schedules when the clock jumps (NIC-1927, NIC-2701)", () => {
+  /** Starts the schedules at `start`, and counts their runs. */
+  function scheduled(start: string) {
+    vi.setSystemTime(new Date(start));
+    const prune = vi.fn().mockResolvedValue(undefined);
     const summary = vi.fn().mockResolvedValue(undefined);
-    const schedules = startSchedules({ prune: vi.fn().mockResolvedValue(undefined), summary });
-    // The clock is stepped back 2 s: the timer fires when the wall clock reads 08:59:58.
-    await vi.advanceTimersByTimeAsync(60 * 60 * 1000 - 2_000);
-    vi.setSystemTime(new Date("2026-12-21T08:59:58Z"));
-    await vi.advanceTimersByTimeAsync(2_000);
-    expect(summary).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(DAY_MS);
-    expect(summary).toHaveBeenCalledTimes(1);
+    const schedules = startSchedules({ prune, summary });
+    const runs = () => [prune.mock.calls.length, summary.mock.calls.length];
+    /** Sets the clock with no timer run, as a sleep or a clock step does, then lets a minute pass. */
+    const jumpTo = async (time: string) => {
+      vi.setSystemTime(new Date(time));
+      await vi.advanceTimersByTimeAsync(MINUTE_MS);
+    };
+    return { schedules, runs, jumpTo };
+  }
+
+  it("runs what came due while the computer slept, and next week's on time", async () => {
+    const { schedules, runs, jumpTo } = scheduled("2026-12-18T17:00:00Z");
+    await jumpTo("2026-12-21T10:30:00Z");
+    expect(runs()).toEqual([2, 1]);
+    await jumpTo("2026-12-28T08:58:00Z");
+    expect(runs()).toEqual([3, 1]);
+    await vi.advanceTimersByTimeAsync(MINUTE_MS);
+    expect(runs()).toEqual([3, 2]);
+    await schedules.stop();
+  });
+
+  it("skips a summary over a day late, as when a clock that started wrong is set", async () => {
+    const { schedules, runs, jumpTo } = scheduled("1970-01-01T00:00:00Z");
+    await jumpTo("2026-12-23T10:00:00Z");
+    expect(runs()).toEqual([2, 0]);
+    await jumpTo("2026-12-28T09:00:00Z");
+    expect(runs()).toEqual([3, 1]);
+    await schedules.stop();
+  });
+
+  it("sends one summary when the clock steps back a little after it", async () => {
+    const { schedules, runs, jumpTo } = scheduled("2026-12-21T08:59:00Z");
+    await vi.advanceTimersByTimeAsync(MINUTE_MS);
+    expect(runs()).toEqual([1, 1]);
+    await jumpTo("2026-12-21T08:59:00Z");
+    expect(runs()).toEqual([1, 1]);
+    await schedules.stop();
+  });
+
+  it("goes by the right time after a clock far ahead is set back", async () => {
+    const { schedules, runs, jumpTo } = scheduled("2030-01-01T00:00:00Z");
+    await jumpTo("2026-12-21T08:58:00Z");
+    expect(runs()).toEqual([2, 0]);
+    await vi.advanceTimersByTimeAsync(MINUTE_MS);
+    expect(runs()).toEqual([2, 1]);
     await schedules.stop();
   });
 });

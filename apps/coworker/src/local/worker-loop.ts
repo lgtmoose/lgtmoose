@@ -178,10 +178,12 @@ export const MINUTE_MS = 60 * 1000;
 /**
  * The worker service's timers (NIC-1927), in place of the Lambdas' schedules: the prune runs at
  * start and every `DAY_MS` after, the weekly summary on Mondays at 09:00 UTC, and the routine
- * scheduler, when given, every `MINUTE_MS` (NIC-1961). A run that fails is logged; the next run
+ * scheduler, when given, every `MINUTE_MS` (NIC-1961). What is due is read from the wall clock each
+ * minute, because a long timer stands still while the computer sleeps (NIC-2701). A run that fails is logged; the next run
  * is on time, and a prune's next run deletes what this one left. A failed summary runs again after
  * each of `SUMMARY_RETRY_MS`. A stop waits for the runs under way, and drops a summary's next try.
- * Not covered: a summary whose Monday 09:00 passed while the service was down is skipped, not sent late.
+ * Not covered: a summary whose Monday 09:00 passed while the service was down, or over a day before
+ * the computer woke, is skipped.
  */
 export function startSchedules(options: ScheduleOptions): { stop(): Promise<void> } {
   // Runs under way, so a stop waits for them to close their pools.
@@ -199,38 +201,37 @@ export function startSchedules(options: ScheduleOptions): { stop(): Promise<void
     running.add(done);
     void done.then(() => running.delete(done));
   };
-  run("prune", options.prune);
-  const prune = setInterval(() => run("prune", options.prune), DAY_MS);
-  const routineJob = options.routines;
-  const routines =
-    routineJob === undefined
-      ? undefined
-      : setInterval(() => run("routine scheduler", routineJob), MINUTE_MS);
   const runSummary = ([delay, ...later]: readonly number[]) => {
     run("weekly summary", options.summary, () => {
       if (delay === undefined || stopped) return;
       summaryRetry = setTimeout(() => runSummary(later), delay);
     });
   };
-  let summary: NodeJS.Timeout;
-  // Each next run is found from the later of now and the run just due, so a timer that fires a
-  // little early by the wall clock (a clock stepped back) never sends the same week's twice.
-  const scheduleSummary = (after: number) => {
+  let prunedAt = Date.now();
+  let summaryAt = nextWeeklySummary(new Date()).getTime();
+  run("prune", options.prune);
+  const tick = setInterval(() => {
     const now = Date.now();
-    const next = nextWeeklySummary(new Date(Math.max(now, after))).getTime();
-    summary = setTimeout(() => {
-      runSummary(SUMMARY_RETRY_MS);
-      scheduleSummary(next);
-    }, next - now);
-  };
-  scheduleSummary(0);
+    // Either way round: a clock set back far must not hold the prune for as long.
+    if (Math.abs(now - prunedAt) >= DAY_MS) {
+      prunedAt = now;
+      run("prune", options.prune);
+    }
+    const lateMs = now - summaryAt;
+    if (lateMs >= 0) {
+      summaryAt = nextWeeklySummary(new Date(now)).getTime();
+      if (lateMs < DAY_MS) runSummary(SUMMARY_RETRY_MS);
+    } else if (lateMs < -8 * DAY_MS) {
+      // The clock was set back. A day more than a week, so a small step never sends one twice.
+      summaryAt = nextWeeklySummary(new Date(now)).getTime();
+    }
+    if (options.routines !== undefined) run("routine scheduler", options.routines);
+  }, MINUTE_MS);
   return {
     async stop() {
       stopped = true;
       clearTimeout(summaryRetry);
-      clearInterval(prune);
-      clearInterval(routines);
-      clearTimeout(summary);
+      clearInterval(tick);
       await Promise.all(running);
     },
   };
