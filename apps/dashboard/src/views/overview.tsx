@@ -734,7 +734,7 @@ export function Overview({
           )}
           {pullsIn && pulls.todos.length > SHOWN ? (
             <p className="muted">
-              {`${plural(pulls.todos.length - SHOWN, "more pull request is", "more pull requests are")} in `}
+              {`Only the first ${SHOWN} of ${count(pulls.todos.length)} pull requests that need a look are listed. The rest are in `}
               <RouteLink route={{ page: "findings", repo: undefined }}>Findings</RouteLink>
               {" and "}
               <RouteLink route={{ page: "runs", repo: undefined }}>Runs</RouteLink>.
