@@ -1161,6 +1161,29 @@ describe("runChatTurn", () => {
     expect(log.at(-1)).toMatchObject({ kind: "update", text: "Done." });
   });
 
+  it("reads the audience for the answer once the first read ended, which every turn waits for (NIC-2714)", async () => {
+    const source = audienceSource();
+    const turnWith = async (over: Partial<TurnDeps>) => {
+      const log: string[] = [];
+      const members: AudienceSource["members"] = async (...args) => {
+        log.push("start");
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        log.push("end");
+        return source.members(...args);
+      };
+      await runChatTurn(job, deps({ audience: { ...source, members }, ...over }), live());
+      return log;
+    };
+    expect(await turnWith({ model: model([say("Done.")]) })).toEqual([
+      "start",
+      "end",
+      "start",
+      "end",
+    ]);
+    const issue = async () => Promise.reject(new Error("no database"));
+    expect(await turnWith({ runs: { issue } })).toEqual(["start", "end"]);
+  });
+
   it("answers by DM, with no preview, when its audience can't be read at all (NIC-2062)", async () => {
     const { p, log } = poster();
     const result = await runChatTurn(

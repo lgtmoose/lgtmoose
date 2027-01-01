@@ -684,8 +684,9 @@ interface Started {
   /** The messages the turn posted its outcome in place of, for `runChatTurn` to delete. */
   readonly replaced: string[];
   /**
-   * The tool list a stopped turn didn't wait for. `runChatTurn` does at its end: the list may be
-   * refreshing the asker's sign-in, and a worker that ends before it is stored loses it.
+   * The reads a turn may end without, which `runChatTurn` waits for at its end: who can see the
+   * thread, for previews, and the tool list a stopped turn didn't wait for. That may be refreshing
+   * the asker's sign-in, and a worker that ends before it is stored loses it.
    */
   readonly unread: Promise<unknown>[];
   /** Posts the working message, and resolves with its id. */
@@ -848,9 +849,14 @@ async function answer(
   // Resources aren't known yet: a field labelled for one stops the stream, and the finished reply
   // reads the audience again with its resources. Until it is read, or when it can't be, it is empty,
   // and the stream stops at the first label (NIC-2062).
-  void inTime(resolveAudience(deps.audience, workspace, job.channelId, [])).then((read) => {
-    startAudience = read;
-  }, logUnreadAudience);
+  const startRead = inTime(resolveAudience(deps.audience, workspace, job.channelId, [])).then(
+    (read) => {
+      startAudience = read;
+    },
+    logUnreadAudience,
+  );
+  // A worker that ended before it would leave a listing that the next question may wait for.
+  unread.push(startRead);
   try {
     token = await deps.runs.issue(
       principal,
@@ -923,6 +929,8 @@ async function answer(
   if (gaveUp(interrupt)) return giveUp();
 
   let audience: AudienceMember[] = [];
+  // Not beside it: both would share one listing of the accounts, and fail together.
+  await startRead;
   try {
     audience = await inTime(
       resolveAudience(deps.audience, workspace, job.channelId, resourcesOf(outcome.labels)),
