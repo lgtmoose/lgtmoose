@@ -115,11 +115,13 @@ function emptyNote(loaded: Loaded | undefined): string {
 /** The field and the places it finds. Mounted as Go to opens, so each time starts empty. */
 function Search({
   menu,
+  sections,
   current,
   loaded,
   onDone,
 }: {
   menu: readonly NavGroup[];
+  sections: readonly Place[];
   current: string | undefined;
   loaded: Loaded | undefined;
   onDone: () => void;
@@ -134,7 +136,13 @@ function Search({
   const [reserved] = useState(loaded === undefined);
   const searched = loaded !== undefined && "searched" in loaded ? loaded.searched : undefined;
   const failed = loaded !== undefined && "error" in loaded;
-  const groups = placesFor(text, menu, failed ? { repos: [], pulls: [] } : searched, current);
+  const groups = placesFor(
+    text,
+    menu,
+    failed ? { repos: [], pulls: [] } : searched,
+    current,
+    sections,
+  );
   const places = groups.flatMap((group) => group.places);
   const empty = text.trim() === "";
   // The latest pull requests go first: until they're here, Enter would open something else.
@@ -246,11 +254,14 @@ function Search({
  */
 export function GoTo({
   menu,
+  sections,
   route,
   open,
   onOpenChange,
 }: {
   menu: readonly NavGroup[];
+  /** The sections of Settings. */
+  sections: readonly Place[];
   route: Route | undefined;
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -318,6 +329,7 @@ export function GoTo({
           <RadixDialog.Title className="sr-only">Go to</RadixDialog.Title>
           <Search
             menu={menu}
+            sections={sections}
             current={current}
             loaded={loaded}
             onDone={() => onOpenChange(false)}

@@ -8,8 +8,8 @@ import type {
   OrgSettingsRepositoryItem,
   OrgSettingsState,
 } from "../types.js";
-import { Badge, Button, Card, Select, Switch, TextField } from "../ui/kit.js";
-import { FormState } from "./settings-sections.js";
+import { Badge, Button, Select, Switch, TextField } from "../ui/kit.js";
+import { cardText, FormState, FoundCard, type CardText } from "./settings-sections.js";
 
 /**
  * Owner-only Cloud Organization Settings (`NIC-1566`), cards in several of Settings' sections in
@@ -54,6 +54,48 @@ function spendFields({ spend }: OrgSettingsState): SpendFields {
 /** The sections of Settings that have some of the organization's cards. */
 type OrgSection = "repositories" | "spend" | "tickets" | "access";
 
+/** What each card says it's for. */
+const CARDS = {
+  repos: {
+    title: "Repositories in scope",
+    description: "Choose which installed repositories LGTMoose monitors and reviews automatically.",
+  },
+  packs: {
+    title: "Rule packs",
+    description:
+      "Organization-wide review rule packs applied whenever a repository's .lgtmoose.yaml leaves rulepacks unset.",
+  },
+  linear: {
+    title: "Ticket provider (Linear)",
+    description:
+      "Connect a KMS-sealed Linear API key so LGTMoose verifies PR changes against linked issues.",
+    fields: "Linear API key. Team keys (comma-separated, optional).",
+  },
+  spend: {
+    title: "Spend & overage caps",
+    description: "Set monthly, per-repository, and opt-in pay-as-you-go overage USD guardrails.",
+    fields:
+      "Allow pay-as-you-go overage. Monthly spend cap (USD). Per-repo monthly cap (USD). Overage cap (USD).",
+  },
+  billing: {
+    title: "Plan & billing",
+    description: "Active subscription tier and billing portal for this organization.",
+  },
+  members: {
+    title: "Members & roles",
+    description:
+      "Dashboard access roles for verified organization members. The last remaining owner cannot be demoted.",
+  },
+} satisfies Record<string, CardText>;
+
+/** What search can find in them. */
+export const ORG_TEXTS: Readonly<Record<OrgSection, readonly string[]>> = {
+  repositories: [cardText(CARDS.repos), cardText(CARDS.packs)],
+  spend: [cardText(CARDS.spend), cardText(CARDS.billing)],
+  tickets: [cardText(CARDS.linear)],
+  access: [cardText(CARDS.members)],
+};
+
 /**
  * The organization's cards, by the section of Settings each is in; none without `initial`. They
  * share one state, since every save answers with all of it, and one is saved at a time.
@@ -79,7 +121,7 @@ export function useOrgSettings({
   const [spendMsg, setSpendMsg] = useState("");
   const [memberMsg, setMemberMsg] = useState("");
   /** Why the last change wasn't made, and where it was asked for. */
-  const [refused, setRefused] = useState<{ section: OrgSection; text: string }>();
+  const [refused, setRefused] = useState<{ card: keyof typeof CARDS; text: string }>();
 
   if (state === undefined) return {};
   const selectedPacks = packsDraft ?? new Set(state.selectedRulePacks);
@@ -89,13 +131,13 @@ export function useOrgSettings({
   const setSpend = (edited: Partial<SpendFields>) =>
     setSpendDraft((now) => ({ ...now, ...edited }));
 
-  const refuse = (section: OrgSection, say: (text: string) => void, text: string): void => {
+  const refuse = (card: keyof typeof CARDS, say: (text: string) => void, text: string): void => {
     say(text);
-    setRefused({ section, text });
+    setRefused({ card, text });
   };
-  /** Tells a section about its cards. */
-  const formState = (section: OrgSection, unsaved: boolean): ReactNode => (
-    <FormState unsaved={unsaved} problem={refused?.section === section ? refused : undefined} />
+  /** Tells the section around a card about it. */
+  const formState = (card: keyof typeof CARDS, unsaved: boolean): ReactNode => (
+    <FormState unsaved={unsaved} problem={refused?.card === card ? refused : undefined} />
   );
 
   async function saveRepositories(): Promise<void> {
@@ -112,7 +154,7 @@ export function useOrgSettings({
       const res = await post("/api/org/settings/repositories", { repositories: payload });
       if (res.status >= 400) {
         refuse(
-          "repositories",
+          "repos",
           setRepoMsg,
           responseError(res.status, res.body, "Could not save repositories"),
         );
@@ -122,7 +164,7 @@ export function useOrgSettings({
       setRepoEnabled({});
       setRepoMsg("Saved repositories in scope.");
     } catch (error) {
-      refuse("repositories", setRepoMsg, errorText(error));
+      refuse("repos", setRepoMsg, errorText(error));
     } finally {
       setBusyKey(undefined);
     }
@@ -137,7 +179,7 @@ export function useOrgSettings({
       });
       if (res.status >= 400) {
         refuse(
-          "repositories",
+          "packs",
           setPackMsg,
           responseError(res.status, res.body, "Could not save rule packs"),
         );
@@ -148,7 +190,7 @@ export function useOrgSettings({
       setPacksDraft(undefined);
       setPackMsg("Saved default rule packs.");
     } catch (error) {
-      refuse("repositories", setPackMsg, errorText(error));
+      refuse("packs", setPackMsg, errorText(error));
     } finally {
       setBusyKey(undefined);
     }
@@ -172,7 +214,7 @@ export function useOrgSettings({
       });
       if (res.status >= 400) {
         refuse(
-          "tickets",
+          "linear",
           setLinearMsg,
           responseError(res.status, res.body, "Could not save Linear credentials"),
         );
@@ -184,7 +226,7 @@ export function useOrgSettings({
       setLinearMsg("Saved encrypted Linear credentials.");
       await onTicketsChanged?.();
     } catch (error) {
-      refuse("tickets", setLinearMsg, errorText(error));
+      refuse("linear", setLinearMsg, errorText(error));
     } finally {
       setBusyKey(undefined);
     }
@@ -197,7 +239,7 @@ export function useOrgSettings({
       const res = await post("/api/org/settings/tickets/linear/remove", {});
       if (res.status >= 400) {
         refuse(
-          "tickets",
+          "linear",
           setLinearMsg,
           responseError(res.status, res.body, "Could not remove Linear credentials"),
         );
@@ -209,7 +251,7 @@ export function useOrgSettings({
       setLinearMsg("Removed Linear credentials.");
       await onTicketsChanged?.();
     } catch (error) {
-      refuse("tickets", setLinearMsg, errorText(error));
+      refuse("linear", setLinearMsg, errorText(error));
     } finally {
       setBusyKey(undefined);
     }
@@ -263,7 +305,7 @@ export function useOrgSettings({
       });
       if (res.status >= 400) {
         refuse(
-          "access",
+          "members",
           setMemberMsg,
           responseError(res.status, res.body, "Could not update member role"),
         );
@@ -272,7 +314,7 @@ export function useOrgSettings({
       setState(res.body as unknown as OrgSettingsState);
       setMemberMsg(`Updated ${member.login} to ${role}.`);
     } catch (error) {
-      refuse("access", setMemberMsg, errorText(error));
+      refuse("members", setMemberMsg, errorText(error));
     } finally {
       setBusyKey(undefined);
     }
@@ -288,17 +330,13 @@ export function useOrgSettings({
   return {
     repositories: (
       <>
-        {formState(
-          "repositories",
-          packsEdited ||
+        <FoundCard {...CARDS.repos}>
+          {formState(
+            "repos",
             state.repositories.some(
               ({ repo, enabled }) => (repoEnabled[repo] ?? enabled) !== enabled,
             ),
-        )}
-        <Card
-          title="Repositories in scope"
-          description="Choose which installed repositories LGTMoose monitors and reviews automatically."
-        >
+          )}
           {state.repositories.length === 0 ? (
             <p className="muted">No repositories synced from the GitHub App installation yet.</p>
           ) : (
@@ -337,12 +375,10 @@ export function useOrgSettings({
               </div>
             </div>
           )}
-        </Card>
+        </FoundCard>
 
-        <Card
-          title="Rule packs"
-          description="Organization-wide review rule packs applied whenever a repository's .lgtmoose.yaml leaves rulepacks unset."
-        >
+        <FoundCard {...CARDS.packs}>
+          {formState("packs", packsEdited)}
           <div className="org-stack">
             <div className="welcome-list">
               {state.availableRulePacks.map((pack) => {
@@ -384,16 +420,16 @@ export function useOrgSettings({
               </span>
             </div>
           </div>
-        </Card>
+        </FoundCard>
       </>
     ),
     tickets: (
       <>
-        {formState("tickets", linearApiKey !== "" || linearTeamKeys !== linear.teamKeys.join(", "))}
-        <Card
-          title="Ticket provider (Linear)"
-          description="Connect a KMS-sealed Linear API key so LGTMoose verifies PR changes against linked issues."
-        >
+        <FoundCard {...CARDS.linear}>
+          {formState(
+            "linear",
+            linearApiKey !== "" || linearTeamKeys !== linear.teamKeys.join(", "),
+          )}
           <div className="org-stack">
             <div className="byo-item__title-row">
               <Badge tone={linear.configured ? "accent" : "neutral"}>
@@ -457,22 +493,22 @@ export function useOrgSettings({
               </span>
             </div>
           </div>
-        </Card>
+        </FoundCard>
       </>
     ),
     spend: (
       <>
-        {formState(
-          "spend",
-          spend.monthlyUsd !== stored.monthlyUsd ||
-            spend.perRepoMonthlyUsd !== stored.perRepoMonthlyUsd ||
-            spend.overageCapUsd !== stored.overageCapUsd ||
-            overageEnabled !== stored.overageEnabled,
-        )}
-        <Card
-          title="Spend & overage caps"
-          description={`Set monthly, per-repository, and opt-in pay-as-you-go overage USD guardrails ($${state.spend.overageUnitPriceUsd.toFixed(2)}/unit).`}
+        <FoundCard
+          {...CARDS.spend}
+          description={`${CARDS.spend.description.slice(0, -1)} ($${state.spend.overageUnitPriceUsd.toFixed(2)}/unit).`}
         >
+          {formState(
+            "spend",
+            spend.monthlyUsd !== stored.monthlyUsd ||
+              spend.perRepoMonthlyUsd !== stored.perRepoMonthlyUsd ||
+              spend.overageCapUsd !== stored.overageCapUsd ||
+              overageEnabled !== stored.overageEnabled,
+          )}
           <div className="org-stack">
             <div className="byo-form__row">
               <Switch
@@ -538,12 +574,9 @@ export function useOrgSettings({
               </span>
             </div>
           </div>
-        </Card>
+        </FoundCard>
 
-        <Card
-          title="Plan & billing"
-          description="Active subscription tier and billing portal for this organization."
-        >
+        <FoundCard {...CARDS.billing}>
           <div className="org-plan-row">
             <div className="byo-item__title-row">
               <strong>{state.organization.login}</strong>
@@ -560,16 +593,13 @@ export function useOrgSettings({
               </A>
             )}
           </div>
-        </Card>
+        </FoundCard>
       </>
     ),
     access: (
       <>
-        {formState("access", false)}
-        <Card
-          title="Members & roles"
-          description="Dashboard access roles for verified organization members. The last remaining owner cannot be demoted."
-        >
+        <FoundCard {...CARDS.members}>
+          {formState("members", false)}
           {state.members.length === 0 ? (
             <p className="muted">No organization members recorded yet.</p>
           ) : (
@@ -601,7 +631,7 @@ export function useOrgSettings({
               </span>
             </div>
           )}
-        </Card>
+        </FoundCard>
       </>
     ),
   };

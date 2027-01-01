@@ -2,8 +2,16 @@ import * as RadixTooltip from "@radix-ui/react-tooltip";
 import { useId, type ReactNode } from "react";
 import { LocalLink } from "../components.js";
 import { visibleExtensionNavItems, type DashboardExtension } from "../extensions.js";
-import { legacyHashToPath, routePath, safeRootPath, type Route } from "../format.js";
+import {
+  legacyHashToPath,
+  routePath,
+  safeRootPath,
+  SETTINGS_SECTIONS,
+  settingsTitle,
+  type Route,
+} from "../format.js";
 import type { Me } from "../types.js";
+import type { Place } from "./go-to-results.js";
 import { Icon, type IconName } from "./icons.js";
 
 /** One link of the menu. */
@@ -102,6 +110,23 @@ export function navGroups(
     }),
   );
   return added.length === 0 ? groups : [...groups, { label: "More", items: added }];
+}
+
+/**
+ * The sections of Settings that Go to offers: an owner's, as the menu's Settings is, and those
+ * every owner has. Ignored overrides and Other are there only when something is in them.
+ */
+export function settingsPlaces(me: Me): Place[] {
+  if (!isActiveOwner(me)) return [];
+  const cloud = me.multiTenant === true;
+  return SETTINGS_SECTIONS.filter(
+    (id) => id !== "ignored" && id !== "other" && (cloud || id !== "repositories"),
+  ).map((section) => ({
+    key: `settings:${section}`,
+    label: settingsTitle(section, { keys: cloud }),
+    href: routePath({ page: "settings", section }),
+    icon: "settings",
+  }));
 }
 
 function ItemLink({ item, collapsed }: { item: NavItem; collapsed: boolean }): ReactNode {

@@ -88,7 +88,7 @@ describe("the dashboard under its CSP", () => {
 
   it("needs no style of its own for Go to", async () => {
     stubApi({ "GET /api/repos": { body: { repos: [] } }, "GET /api/runs": { body: { runs: [] } } });
-    render(<GoTo menu={[]} route={undefined} open onOpenChange={() => undefined} />);
+    render(<GoTo menu={[]} sections={[]} route={undefined} open onOpenChange={() => undefined} />);
     expect(await screen.findByText(/Nothing matches/)).toBeTruthy();
     expect(allowedStyles()).toEqual([]);
     vi.unstubAllGlobals();

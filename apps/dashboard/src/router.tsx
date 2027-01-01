@@ -21,7 +21,7 @@ import { PageProvider, type PageControls } from "./page.js";
 import { Breadcrumbs, PageError, PageSkeleton, PageTabs } from "./shell/frame.js";
 import { GoTo, GoToButton } from "./shell/go-to.js";
 import { AccountMenu, OrgSwitcher } from "./shell/menus.js";
-import { isActiveOwner, navGroups, NavLinks, type NavGroup } from "./shell/nav.js";
+import { isActiveOwner, navGroups, NavLinks, settingsPlaces, type NavGroup } from "./shell/nav.js";
 import { CollapseButton, Drawer, useCollapsed } from "./shell/sidebar.js";
 import type { ByoAlert, Me } from "./types.js";
 import { ThemeToggle } from "./ui/theme.js";
@@ -502,6 +502,7 @@ export function App({
           <GoTo
             key={me.activeTenantId ?? ""}
             menu={groups}
+            sections={settingsPlaces(me)}
             route={route}
             open={goToOpen}
             onOpenChange={setGoToOpen}

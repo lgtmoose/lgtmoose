@@ -9,8 +9,8 @@ import type {
   ByoCredentialsState,
   ByoProviderKind,
 } from "../types.js";
-import { Badge, Button, Card, Select, Switch, TextField, type BadgeTone } from "../ui/kit.js";
-import { useFormState } from "./settings-sections.js";
+import { Badge, Button, Select, Switch, TextField, type BadgeTone } from "../ui/kit.js";
+import { FormState, FoundCard, useFormState, type CardText } from "./settings-sections.js";
 
 /**
  * Owner-only BYO Model Keys management section (`NIC-1564`), rendered inside Settings in Cloud
@@ -294,6 +294,14 @@ function ApiKeyForm({
   );
 }
 
+export const BYO_CARD: CardText = {
+  title: "Model keys (BYO)",
+  description:
+    "Bring your own Anthropic, OpenAI, or Amazon Bedrock credentials for multi-tenant Cloud reviews.",
+  fields:
+    "API keys. Fall back to Cloud pool on auth failure. Tenant ExternalId. IAM Role ARN. AWS Region.",
+};
+
 export function ByoKeysSection({
   initial,
   loadError,
@@ -325,23 +333,13 @@ export function ByoKeysSection({
       ? bedrockFallbackOverride.value
       : (baseBedrockFallback ?? false);
 
-  useFormState(
-    roleArn.trim() !== (existingBedrock?.roleArn ?? "") ||
-      region !== (existingBedrock?.region ?? "us-east-1") ||
-      bedrockFallback !== (baseBedrockFallback ?? false),
-    formNotice?.ok === false ? formNotice : undefined,
-  );
-
   if (loadError !== undefined && state === undefined) {
     return (
-      <Card
-        title="Model keys (BYO)"
-        description="Bring your own Anthropic, OpenAI, or Amazon Bedrock credentials for multi-tenant Cloud reviews."
-      >
+      <FoundCard {...BYO_CARD}>
         <div className="callout callout--danger" role="alert">
           {loadError}
         </div>
-      </Card>
+      </FoundCard>
     );
   }
   if (state === undefined) return undefined;
@@ -552,10 +550,18 @@ export function ByoKeysSection({
   };
 
   return (
-    <Card
-      title="Model keys (BYO)"
+    <FoundCard
+      {...BYO_CARD}
       description={`Bring your own API keys or cross-account Amazon Bedrock IAM role (plan: ${state.plan}). Keys are encrypted per tenant and never displayed again once saved.`}
     >
+      <FormState
+        unsaved={
+          roleArn.trim() !== (existingBedrock?.roleArn ?? "") ||
+          region !== (existingBedrock?.region ?? "us-east-1") ||
+          bedrockFallback !== (baseBedrockFallback ?? false)
+        }
+        problem={formNotice?.ok === false ? formNotice : undefined}
+      />
       <div className="byo-keys">
         {state.credentials.length === 0 ? (
           <p className="muted">
@@ -700,6 +706,6 @@ export function ByoKeysSection({
           </form>
         </div>
       </div>
-    </Card>
+    </FoundCard>
   );
 }

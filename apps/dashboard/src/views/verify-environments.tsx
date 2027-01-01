@@ -9,8 +9,8 @@ import { Table } from "../components.js";
 import { when } from "../format.js";
 import { usePage } from "../page.js";
 import type { RepoSummary, VerifyEnvironment, VerifyEnvironmentsView } from "../types.js";
-import { Button, Card, TextField } from "../ui/kit.js";
-import { useFormState } from "./settings-sections.js";
+import { Button, TextField } from "../ui/kit.js";
+import { FoundCard, useFormState, type CardText } from "./settings-sections.js";
 
 /**
  * Verify environments in Settings (NIC-1875): a repository's named environments that verify runs
@@ -980,6 +980,14 @@ function EnvironmentsPanel({
   );
 }
 
+export const VERIFY_CARD: CardText = {
+  title: "Verify environments",
+  description:
+    "The variables a verify run starts a pull request's app with, per repository. Settings are public and shown with their values; secret values are sent once and can't be read back, so only their names are shown.",
+  fields:
+    "Repository. In environment. Name. Kind. Setting. Secret variable. Value. Variables. One by one. Paste a .env file.",
+};
+
 /**
  * The Settings section: a repository to show, then its environments and the form, or the API's
  * reason it won't manage them.
@@ -1039,10 +1047,7 @@ export function VerifyEnvironmentsSection({
   }
 
   return (
-    <Card
-      title="Verify environments"
-      description="The variables a verify run starts a pull request's app with, per repository. Settings are public and shown with their values; secret values are sent once and can't be read back, so only their names are shown."
-    >
+    <FoundCard {...VERIFY_CARD}>
       <div className="byo-keys">
         <form
           className="verify-env-repo"
@@ -1076,6 +1081,6 @@ export function VerifyEnvironmentsSection({
         </form>
         {body}
       </div>
-    </Card>
+    </FoundCard>
   );
 }

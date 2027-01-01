@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { fakeControls, renderSettings, stubApi, stubRadixDom } from "../testing.js";
 import type { ByoCredentialsState, OrgSettingsState, Setting } from "../types.js";
 import { loadSettings, SettingsPage, type SettingsData } from "./settings.js";
@@ -287,5 +287,145 @@ describe("a change that's refused after its section was left", () => {
     fireEvent.submit(field("Name"));
     goTo("models");
     await waitFor(() => expect(notMade()).toContainEqual(expect.stringMatching(/^Verify.*$/)));
+  });
+});
+
+describe("the search over the sections", () => {
+  const box = () => screen.getByRole("searchbox", { name: "Search settings" }) as HTMLInputElement;
+  const search = (text: string) => fireEvent.change(box(), { target: { value: text } });
+  const count = () => within(screen.getByRole("search")).getByRole("status").textContent;
+  /** What's shown: each section, its cards, and the settings in them. */
+  const found = () =>
+    screen.queryAllByRole("region", { name: /^(?!Notifications)/ }).map((region) => {
+      const [title, ...cards] = within(region).getAllByRole("heading", { level: 2 });
+      const settings = [...region.querySelectorAll("[data-setting]")]
+        .filter((row) => row.closest("[hidden]") === null)
+        .map((row) => row.getAttribute("data-setting"));
+      return [title?.textContent, cards.map((card) => card.textContent), settings];
+    });
+  const start = (owner = true, section: "spend" | undefined = "spend") => {
+    const controls = fakeControls();
+    const settings = [
+      ...SETTINGS,
+      { ...setting("learnings.maxActive", 50), description: "How many rules a review reads." },
+      setting("budgets.prices.fast.input", 1),
+      setting("budgets.prices.fast.output", 5),
+    ];
+    const page = <SettingsPage {...CLOUD} settings={settings} owner={owner} login="ada" />;
+    return { controls, ...renderSettings(page, section, controls) };
+  };
+
+  beforeEach(() => {
+    vi.spyOn(window, "scrollTo").mockImplementation(() => undefined);
+  });
+
+  it("shows each section's matches in place, by name, key, help or heading, and then the section again", () => {
+    start();
+    const before = shown();
+    expect(count()).toBe("");
+    search("SHADOW");
+    expect(found()).toEqual([["Reviews", ["Mode"], ["shadow"]]]);
+    expect(count()).toBe("1 result");
+    // No section is the one shown.
+    expect(links().some((one) => one.hasAttribute("aria-current"))).toBe(false);
+    // Words in any order, from a setting's help and its heading.
+    search("reads learnings");
+    expect(found()).toEqual([["Reviews", ["Pipeline and batching"], ["learnings.maxActive"]]]);
+    // In several sections, with the organization's cards, which are found as a whole.
+    search("monthly");
+    expect(found()).toEqual([
+      ["Spend", ["Spend & overage caps", "Budgets and prices"], ["budgets.monthlyUsd"]],
+    ]);
+    search("model");
+    expect(found().map(([title]) => title)).toEqual([
+      "Models and keys",
+      "Spend",
+      "Ignored overrides",
+    ]);
+    // The prices, as one.
+    search("prices output");
+    expect(found()).toEqual([
+      [
+        "Spend",
+        ["Budgets and prices"],
+        ["budgets.prices.fast.input", "budgets.prices.fast.output"],
+      ],
+    ]);
+    expect(count()).toBe("1 result");
+    // A section's own name finds all that's in it.
+    search("verify env");
+    expect(found()).toEqual([["Verify environments", ["Verify environments"], []]]);
+    search("  ");
+    expect(shown()).toEqual(before);
+    expect(count()).toBe("");
+  });
+
+  it("says when nothing matches, which values never do, and empties on Escape", () => {
+    start();
+    // The value of a setting, and a repository of the organization's.
+    for (const text of ["gpt", "acme/api"]) {
+      search(text);
+      expect(found(), text).toEqual([]);
+      expect(count()).toBe(`Nothing here matches “${text}”.`);
+    }
+    fireEvent.keyDown(box(), { key: "Escape" });
+    expect(box().value).toBe("");
+    expect(shown().section).toBe("Spend");
+  });
+
+  it("finds nothing of the owners' cards for a member", () => {
+    start(false, undefined);
+    search("linear");
+    expect(found()).toEqual([]);
+    search("monthlyUsd");
+    expect(found()).toEqual([["Spend", ["Budgets and prices"], ["budgets.monthlyUsd"]]]);
+    expect(screen.queryByRole("textbox", { name: /New value/ })).toBeNull();
+  });
+
+  it("goes to a section from its name over the results, or from the list", () => {
+    const { controls, goTo } = start();
+    search("usd");
+    // The section it was in already: no address to go to.
+    fireEvent.click(within(screen.getByRole("heading", { name: "Spend" })).getByRole("link"));
+    expect(controls.navigations).toEqual([]);
+    expect(box().value).toBe("");
+    expect(shown().section).toBe("Spend");
+    expect(document.activeElement).toBe(screen.getByRole("region", { name: "Spend" }));
+    search("shadow");
+    fireEvent.click(link("Reviews"));
+    expect(controls.navigations).toEqual(["/settings?section=reviews"]);
+    goTo("reviews");
+    expect(box().value).toBe("");
+    expect(shown().section).toBe("Reviews");
+    expect(document.activeElement).toBe(screen.getByRole("region", { name: "Reviews" }));
+  });
+
+  it("keeps what's typed, and says above the results when a change it hides is refused", async () => {
+    let answer: (value: Response) => void = () => undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise<Response>((resolve) => (answer = resolve))),
+    );
+    start();
+    const alerts = () => screen.queryAllByRole("alert").map((alert) => alert.textContent);
+    const cap = () => field(`New value for ${CAP.key}`);
+    search("budgets.monthlyUsd");
+    fireEvent.change(cap(), { target: { value: "5" } });
+    fireEvent.submit(cap());
+    // Another card of the same section.
+    search("billing portal");
+    expect(found()).toEqual([["Spend", ["Plan & billing"], []]]);
+    await act(async () => answer(Response.json({ error: "Too small." }, { status: 400 })));
+    expect(alerts()).toEqual(["Spend: that didn't work.Too small."]);
+    expect(marked()).toEqual(["Spend"]);
+    fireEvent.click(within(screen.getByRole("alert")).getByRole("link", { name: "Spend" }));
+    // Under the field only, once it's in view.
+    expect(alerts()).toEqual(["Too small."]);
+    expect(cap().value).toBe("5");
+    // And only there when the search still shows it.
+    search("budgets.monthlyUsd");
+    fireEvent.submit(cap());
+    await act(async () => answer(Response.json({ error: "Still." }, { status: 400 })));
+    expect(alerts()).toEqual(["Still."]);
   });
 });

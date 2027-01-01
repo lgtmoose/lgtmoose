@@ -250,14 +250,16 @@ export function Badge({
 export function Card({
   title,
   description,
+  hidden,
   children,
 }: {
   title?: string;
   description?: string;
+  hidden?: boolean;
   children: ReactNode;
 }): ReactNode {
   return (
-    <section className="card">
+    <section className="card" hidden={hidden}>
       {title === undefined ? undefined : (
         <header className="card__header">
           <h2 className="card__title">{title}</h2>

@@ -38,6 +38,32 @@ export const SETTINGS_SECTIONS = [
 ] as const;
 export type SettingsSectionId = (typeof SETTINGS_SECTIONS)[number];
 
+const SETTINGS_TITLES: Readonly<Record<SettingsSectionId, string>> = {
+  repositories: "Repositories and rules",
+  models: "Models",
+  spend: "Spend",
+  reviews: "Reviews",
+  commands: "Commands",
+  tickets: "Tickets",
+  access: "Access",
+  verify: "Verify environments",
+  ignored: "Ignored overrides",
+  other: "Other",
+};
+
+/** A section's name; `keys`: its person has the organization's model keys there too. */
+export function settingsTitle(id: SettingsSectionId, { keys }: { keys: boolean }): string {
+  return id === "models" && keys ? "Models and keys" : SETTINGS_TITLES[id];
+}
+
+/** What's typed in a search, as the words each thing found must have. */
+export const wordsOf = (text: string): string[] => text.toLowerCase().split(/\s+/).filter(Boolean);
+
+export function hasWords(text: string, words: readonly string[]): boolean {
+  const lower = text.toLowerCase();
+  return words.every((word) => lower.includes(word));
+}
+
 export interface RouteExtensionMatcher {
   id: string;
   matchesRoute(pathname: string): boolean;
