@@ -589,8 +589,10 @@ export class CoworkerStack extends Stack {
     });
     const exporter = lgtmooseFunction(this, "ExportFunction", {
       entry: EXPORT_HANDLER,
-      // It holds the whole CSV: 198 MB at 50,000 turns, measured locally (NIC-2210).
-      memorySize: 512,
+      // It holds the whole CSV (198 MB at 50,000 turns, NIC-2210) or a person's whole export:
+      // 777 MB with 270,000 spend rows and 250,000 tool calls, as of 28 hourly routines one admin made
+      // that each call one tool a run (NIC-2715). More needs more. Measured locally.
+      memorySize: 2048,
       timeout: exportTimeout,
       vpc: this.vpc,
       vpcSubnets: { subnetGroupName: "app" },
