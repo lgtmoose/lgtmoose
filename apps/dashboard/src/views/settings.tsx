@@ -43,6 +43,7 @@ import {
 } from "../ui/kit.js";
 import { ToastProvider, useToast } from "../ui/toast.js";
 import { byoCard, ByoKeysSection } from "./byo-keys.js";
+import { useDraft } from "./draft.js";
 import { useOrgSettings } from "./org-settings.js";
 import {
   cardText,
@@ -254,11 +255,6 @@ function valueOf(draft: Draft, control: Control): { value: unknown } | { problem
   }
 }
 
-/** Whether a draft differs from the setting's value, as its control shows it. */
-function isDirty(draft: Draft, control: Control, setting: Setting): boolean {
-  return JSON.stringify(draft) !== JSON.stringify(draftOf(setting.value, control));
-}
-
 /**
  * A setting's PUT and DELETE: while one is out `busy`; the API's refusal in `message`. On
  * success, the setting as the API now has it, after telling the page (`changed`).
@@ -465,9 +461,8 @@ function SettingEditor({
   login: string;
   changed: Changed;
 }): ReactNode {
-  const [draft, setDraft] = useState(() => draftOf(setting.value, control));
+  const [draft, setDraft, dirty] = useDraft(draftOf(setting.value, control));
   const { busy, message, setMessage, request, reset } = useChange(setting, login, changed);
-  const dirty = isDirty(draft, control, setting);
   useFormState(dirty, message);
   const save = async (): Promise<void> => {
     const next = valueOf(draft, control);
@@ -476,7 +471,7 @@ function SettingEditor({
       return;
     }
     const updated = await request("PUT", next.value);
-    if (updated !== undefined) setDraft(draftOf(updated.value, control));
+    if (updated !== undefined) setDraft(undefined);
   };
   return (
     <form
@@ -507,7 +502,7 @@ function SettingEditor({
               disabled={busy}
               onClick={() =>
                 void reset().then((updated) => {
-                  if (updated !== undefined) setDraft(draftOf(updated.value, control));
+                  if (updated !== undefined) setDraft(undefined);
                 })
               }
             >
@@ -651,9 +646,8 @@ function PriceCell({
   changed: Changed;
 }): ReactNode {
   const control = controlOf(setting);
-  const [draft, setDraft] = useState(() => draftOf(setting.value, control));
+  const [draft, setDraft, dirty] = useDraft(draftOf(setting.value, control));
   const { busy, message, setMessage, request, reset } = useChange(setting, login, changed);
-  const dirty = isDirty(draft, control, setting);
   useFormState(dirty, message);
   if (!owner) {
     return (
@@ -672,7 +666,7 @@ function PriceCell({
       return;
     }
     const updated = await request("PUT", next.value);
-    if (updated !== undefined) setDraft(draftOf(updated.value, control));
+    if (updated !== undefined) setDraft(undefined);
   };
   return (
     <form
@@ -718,7 +712,7 @@ function PriceCell({
             disabled={busy}
             onClick={() =>
               void reset().then((updated) => {
-                if (updated !== undefined) setDraft(draftOf(updated.value, control));
+                if (updated !== undefined) setDraft(undefined);
               })
             }
           >

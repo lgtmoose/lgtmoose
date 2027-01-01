@@ -305,6 +305,7 @@ describe("a change that's refused after its section was left", () => {
       "PUT /api/verify/environments/acme%2Fweb/staging/variables/PORT": no,
     });
     const { goTo } = renderSettings(<SettingsPage {...CLOUD} owner={true} login="ada" />);
+    fireEvent.click(screen.getByRole("checkbox", { name: /acme\/api/ }));
     fireEvent.click(screen.getByRole("button", { name: "Save repositories" }));
     goTo("models");
     await waitFor(() => expect(notMade()).toEqual([expect.stringMatching(/^Repositories.*No\.$/)]));
@@ -498,10 +499,12 @@ describe("the search over the sections", () => {
     search("shadow");
     await says(capSays);
     search("overage");
+    fireEvent.click(screen.getByRole("switch", { name: "Allow pay-as-you-go overage" }));
     press("Save spend caps");
     search("shadow");
     await says(capSays, spend);
     search("repositories scope");
+    fireEvent.click(screen.getByRole("checkbox", { name: /acme\/api/ }));
     press("Save repositories");
     search("shadow");
     await says(repos, capSays, spend);

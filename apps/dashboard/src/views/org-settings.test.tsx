@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
-import { renderSettings, stubApi } from "../testing.js";
-import type { OrgSettingsState } from "../types.js";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { openMenu, renderSettings, stubApi, stubRadixDom } from "../testing.js";
+import type { OrgSettingsState, Setting } from "../types.js";
 import { SettingsPage } from "./settings.js";
 
+beforeAll(stubRadixDom);
 afterEach(cleanup);
 
 function makeOrg(overrides: Partial<OrgSettingsState> = {}): OrgSettingsState {
@@ -198,6 +199,7 @@ describe("Cloud Organization Settings UI (NIC-1566)", () => {
     goTo("repositories");
     fireEvent.click(typescript);
 
+    fireEvent.click(checkbox(/acme\/api/));
     fireEvent.click(screen.getByRole("button", { name: "Save repositories" }));
     expect(await screen.findByText("Saved repositories in scope.")).toBeTruthy();
     goTo("spend");
@@ -210,7 +212,7 @@ describe("Cloud Organization Settings UI (NIC-1566)", () => {
     expect(teams.value).toBe("ENG");
     expect(typescript.checked).toBe(true);
 
-    // And a save still sends its whole card, then shows what the API stored.
+    // And a save sends its own card's edits, then shows what the API stored.
     goTo("repositories");
     fireEvent.click(web);
     goTo("spend");
@@ -218,13 +220,238 @@ describe("Cloud Organization Settings UI (NIC-1566)", () => {
     expect(await screen.findByText("Saved organization spend caps.")).toBeTruthy();
     expect(sent.at(-1)?.body).toEqual({
       monthlyUsd: 300,
-      perRepoMonthlyUsd: 50,
       overageCapUsd: null,
       overageEnabled: true,
     });
     expect(monthly.value).toBe("150");
     expect(web.checked).toBe(false);
     expect(typescript.checked).toBe(true);
+  });
+
+  const cap = () => screen.getByLabelText("Monthly spend cap (USD)") as HTMLInputElement;
+  const perRepo = () => screen.getByLabelText("Per-repo monthly cap (USD)") as HTMLInputElement;
+  const unsaved = () => screen.queryAllByText("(unsaved changes)").length;
+
+  it("sends only the repositories and spend caps that were changed, so another owner's changes stay", async () => {
+    // More than one save may name.
+    const repositories = Array.from({ length: 501 }, (_, index) => ({
+      repo: `acme/r${index}`,
+      private: true,
+      enabled: true,
+    }));
+    const initial = makeOrg({ repositories });
+    const sent = stubApi({
+      "POST /api/org/settings/repositories": { body: initial },
+      "POST /api/org/settings/spend": { body: initial },
+    });
+    const { goTo } = renderSettings(
+      <SettingsPage settings={[]} owner={true} login="alice" org={initial} />,
+      "repositories",
+    );
+    const box = (name: string) => screen.getByText(name).closest("label")!;
+    const save = (name: string) => fireEvent.click(screen.getByText(name));
+    save("Save repositories");
+    expect(screen.getByText("No changes to save.")).toBeTruthy();
+    fireEvent.click(box("acme/r3"));
+    fireEvent.click(box("acme/r3"));
+    fireEvent.click(box("acme/r500"));
+    save("Save repositories");
+    await screen.findByText("Saved repositories in scope.");
+
+    goTo("spend");
+    save("Save spend caps");
+    expect(screen.getByText("No changes to save.")).toBeTruthy();
+    // Blank takes a cap away.
+    fireEvent.change(perRepo(), { target: { value: "" } });
+    save("Save spend caps");
+    await screen.findByText("Saved organization spend caps.");
+    fireEvent.click(screen.getByRole("switch", { name: "Allow pay-as-you-go overage" }));
+    save("Save spend caps");
+    await waitFor(() => expect(sent).toHaveLength(3));
+    expect(sent.map(({ body }) => body)).toEqual([
+      { repositories: [{ repo: "acme/r500", enabled: false }] },
+      { perRepoMonthlyUsd: null },
+      { overageCapUsd: null, overageEnabled: true },
+    ]);
+  });
+
+  it("sends overage and its cap together, as shown, when either was changed", async () => {
+    const overage = (overageCapUsd: number) =>
+      makeOrg({ spend: { overageCapUsd, overageEnabled: false, overageUnitPriceUsd: 0.25 } });
+    const sent = stubApi({ "POST /api/org/settings/spend": { body: overage(100) } });
+    renderSettings(
+      <SettingsPage settings={[]} owner={true} login="alice" org={overage(100)} />,
+      "spend",
+    );
+    const save = async (count: number) => {
+      fireEvent.click(screen.getByText("Save spend caps"));
+      await waitFor(() => expect(sent).toHaveLength(count));
+      await screen.findByText("Saved organization spend caps.");
+    };
+    fireEvent.click(screen.getByRole("switch", { name: "Allow pay-as-you-go overage" }));
+    await save(1);
+    fireEvent.change(screen.getByLabelText("Overage cap (USD)"), { target: { value: "200" } });
+    await save(2);
+    expect(sent.map(({ body }) => body)).toEqual([
+      { overageCapUsd: 100, overageEnabled: true },
+      { overageCapUsd: 200, overageEnabled: false },
+    ]);
+  });
+
+  it.each([
+    ["the connection drops", "lost"],
+    ["the API answers 502", 502],
+    ["the API refuses it", 400],
+  ] as const)(
+    "sends a save's fields again after %s, unless nothing was stored",
+    async (_, answer) => {
+      const initial = makeOrg();
+      const sent = stubApi({
+        "POST /api/org/settings/repositories": { body: initial },
+        "POST /api/org/settings/spend": { body: initial },
+      });
+      const working = globalThis.fetch;
+      const fail = () =>
+        vi.stubGlobal("fetch", () =>
+          answer === "lost"
+            ? Promise.reject(new TypeError("Failed to fetch"))
+            : Promise.resolve(new Response(JSON.stringify({ error: "No." }), { status: answer })),
+        );
+      const { goTo } = renderSettings(
+        <SettingsPage settings={[]} owner={true} login="alice" org={initial} />,
+        "spend",
+      );
+      const again = answer === 400 ? 0 : 1;
+      const message = answer === "lost" ? "Failed to fetch" : "No.";
+
+      fail();
+      fireEvent.change(cap(), { target: { value: "300" } });
+      fireEvent.click(screen.getByText("Save spend caps"));
+      await screen.findByText(message);
+      vi.stubGlobal("fetch", working);
+      // Back to what was stored before that save.
+      fireEvent.change(cap(), { target: { value: "150" } });
+      expect(unsaved()).toBe(again);
+      fireEvent.click(screen.getByText("Save spend caps"));
+      await screen.findByText(again ? "Saved organization spend caps." : "No changes to save.");
+      expect(unsaved()).toBe(0);
+
+      goTo("repositories");
+      const api = () => screen.getByRole("checkbox", { name: /acme\/api/ });
+      fail();
+      fireEvent.click(api());
+      fireEvent.click(screen.getByText("Save repositories"));
+      await screen.findByText(message);
+      vi.stubGlobal("fetch", working);
+      fireEvent.click(api());
+      expect(unsaved()).toBe(again);
+      fireEvent.click(screen.getByText("Save repositories"));
+      if (again) await screen.findByText("Saved repositories in scope.");
+      else expect(screen.getAllByText("No changes to save.")).toHaveLength(2);
+      expect(unsaved()).toBe(0);
+
+      expect(sent.map(({ body }) => body)).toEqual(
+        again ? [{ monthlyUsd: 150 }, { repositories: [{ repo: "acme/api", enabled: true }] }] : [],
+      );
+      // Once a save succeeded, a value put back is no edit again.
+      fireEvent.click(api());
+      fireEvent.click(api());
+      expect(unsaved()).toBe(0);
+    },
+  );
+
+  it("holds nothing typed and put back, so another owner's change shows as stored", async () => {
+    // The answer to one card's save has what someone else changed in the others.
+    const theirs = makeOrg({
+      repositories: [
+        { repo: "acme/api", private: true, enabled: false },
+        { repo: "acme/web", private: false, enabled: true },
+      ],
+      selectedRulePacks: ["generic", "security", "typescript"],
+      tickets: { linear: { configured: true, status: "active", teamKeys: ["OPS"] } },
+      spend: { monthlyUsd: 900, overageEnabled: false, overageUnitPriceUsd: 0.25 },
+    });
+    stubApi({ "POST /api/org/settings/members": { body: theirs } });
+    const { goTo } = renderSettings(
+      <SettingsPage settings={[]} owner={true} login="alice" org={makeOrg()} />,
+      "repositories",
+    );
+    const twice = (name: RegExp) => {
+      fireEvent.click(screen.getByRole("checkbox", { name }));
+      fireEvent.click(screen.getByRole("checkbox", { name }));
+    };
+    twice(/acme\/api/);
+    twice(/TypeScript/);
+    goTo("spend");
+    fireEvent.change(cap(), { target: { value: "1500" } });
+    fireEvent.change(cap(), { target: { value: "150" } });
+    goTo("access");
+    openMenu(screen.getByRole("combobox", { name: "Dashboard role for bob" }));
+    fireEvent.keyDown(screen.getByRole("option", { name: "Owner" }), { key: "Enter" });
+    await screen.findByText("Updated bob to owner.");
+    expect(unsaved()).toBe(0);
+    goTo("spend");
+    expect(cap().value).toBe("900");
+    expect(perRepo().value).toBe("");
+    goTo("repositories");
+    const checked = (name: RegExp) =>
+      (screen.getByRole("checkbox", { name }) as HTMLInputElement).checked;
+    expect(checked(/acme\/api/)).toBe(false);
+    expect(checked(/TypeScript/)).toBe(true);
+  });
+
+  it("shows what the runtime settings are now after Linear is saved, and keeps what's typed in them", async () => {
+    const setting = (key: string, value: unknown): Setting => ({
+      key,
+      value,
+      source: "file",
+      default: null,
+      description: "",
+    });
+    const org = makeOrg();
+    stubApi({
+      "POST /api/org/settings/tickets/linear": { body: org },
+      // Changed meanwhile, in another tab or with the CLI.
+      "GET /api/settings": {
+        body: {
+          settings: [
+            setting("shadow", false),
+            setting("budgets.monthlyUsd", 70),
+            setting("budgets.perRepoMonthlyUsd", 7),
+            setting("budgets.prices.fast.input", 2),
+          ],
+        },
+      },
+    });
+    const before = [
+      setting("shadow", true),
+      setting("budgets.monthlyUsd", 50),
+      setting("budgets.perRepoMonthlyUsd", 5),
+      setting("budgets.prices.fast.input", 1),
+    ];
+    const { goTo } = renderSettings(
+      <SettingsPage settings={before} owner={true} login="alice" org={org} />,
+      "spend",
+    );
+    const value = (key: string) =>
+      (screen.getByLabelText(`New value for ${key}`) as HTMLInputElement).value;
+    fireEvent.change(screen.getByLabelText("New value for budgets.perRepoMonthlyUsd"), {
+      target: { value: "6" },
+    });
+    goTo("tickets");
+    fireEvent.change(screen.getByLabelText("Linear API key"), {
+      target: { value: "lin_api_test_secret_value" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save Linear credentials" }));
+    await waitFor(() => expect(value("budgets.monthlyUsd")).toBe("70"));
+    expect(value("budgets.prices.fast.input")).toBe("2");
+    expect(value("budgets.perRepoMonthlyUsd")).toBe("6");
+    // Spend, for the one that was typed; not Reviews.
+    expect(unsaved()).toBe(1);
+    goTo("reviews");
+    expect(
+      screen.getByRole("switch", { name: "New value for shadow" }).getAttribute("aria-checked"),
+    ).toBe("false");
   });
 
   it("never renders org settings sections for non-owners", () => {

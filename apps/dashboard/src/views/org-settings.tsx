@@ -1,14 +1,14 @@
 import { useState, type ReactNode } from "react";
-import { errorText, post } from "../api.js";
+import { errorText, post, SignedOut } from "../api.js";
 import { A, Table } from "../components.js";
 import { when } from "../format.js";
 import type {
   OrgSettingsLinearTicketView,
   OrgSettingsMemberView,
-  OrgSettingsRepositoryItem,
   OrgSettingsState,
 } from "../types.js";
 import { Badge, Button, Select, Switch, TextField } from "../ui/kit.js";
+import { useDraft } from "./draft.js";
 import { cardText, FormState, FoundCard, type Cards, type CardText } from "./settings-sections.js";
 
 /**
@@ -34,22 +34,14 @@ function parseCapDraft(text: string): number | null | "invalid" {
   return num;
 }
 
-/** The spend card's fields, as they're typed. */
-interface SpendFields {
-  monthlyUsd: string;
-  perRepoMonthlyUsd: string;
-  overageCapUsd: string;
-  overageEnabled: boolean;
-}
+/** A cap as its field shows it: blank when it isn't set. */
+const capText = (cap: number | undefined): string => String(cap ?? "");
 
-function spendFields({ spend }: OrgSettingsState): SpendFields {
-  return {
-    monthlyUsd: String(spend.monthlyUsd ?? ""),
-    perRepoMonthlyUsd: String(spend.perRepoMonthlyUsd ?? ""),
-    overageCapUsd: String(spend.overageCapUsd ?? ""),
-    overageEnabled: spend.overageEnabled === true,
-  };
-}
+/** Whether a save that threw may have been stored all the same: not when the API answered 401. */
+const mayBeStored = (error: unknown): boolean => !(error instanceof SignedOut);
+
+/** What a save says when there's nothing to send. */
+const NO_CHANGES = "No changes to save.";
 
 /** The sections of Settings that have some of the organization's cards. */
 type OrgSection = "repositories" | "spend" | "tickets" | "access";
@@ -104,10 +96,25 @@ export function useOrgSettings({
   const [state, setState] = useState<OrgSettingsState | undefined>(initial);
   // What's been edited and not saved, apart from `state`: a card's save empties only its own.
   const [repoEnabled, setRepoEnabled] = useState<Record<string, boolean>>({});
+  /** The ones sent by a save whose answer was lost: to send again, whatever is stored. */
+  const [keptRepos, setKeptRepos] = useState<ReadonlySet<string>>(new Set());
   const [packsDraft, setPacksDraft] = useState<ReadonlySet<string>>();
   const [linearApiKey, setLinearApiKey] = useState("");
-  const [teamKeysDraft, setTeamKeysDraft] = useState<string>();
-  const [spendDraft, setSpendDraft] = useState<Partial<SpendFields>>({});
+  const [linearTeamKeys, setLinearTeamKeys, teamKeysEdited] = useDraft(
+    (state?.tickets.linear.teamKeys ?? []).join(", "),
+  );
+  const [monthly, setMonthly, monthlyEdited, keepMonthly] = useDraft(
+    capText(state?.spend.monthlyUsd),
+  );
+  const [perRepo, setPerRepo, perRepoEdited, keepPerRepo] = useDraft(
+    capText(state?.spend.perRepoMonthlyUsd),
+  );
+  const [overageCap, setOverageCap, overageCapEdited, keepOverageCap] = useDraft(
+    capText(state?.spend.overageCapUsd),
+  );
+  const [overageEnabled, setOverageEnabled, overageEnabledEdited, keepOverageEnabled] = useDraft(
+    state?.spend.overageEnabled === true,
+  );
   const [busyKey, setBusyKey] = useState<string | undefined>();
   const [repoMsg, setRepoMsg] = useState("");
   const [packMsg, setPackMsg] = useState("");
@@ -119,11 +126,23 @@ export function useOrgSettings({
 
   if (state === undefined) return undefined;
   const selectedPacks = packsDraft ?? new Set(state.selectedRulePacks);
-  const linearTeamKeys = teamKeysDraft ?? state.tickets.linear.teamKeys.join(", ");
-  const spend: SpendFields = { ...spendFields(state), ...spendDraft };
-  const { overageEnabled } = spend;
-  const setSpend = (edited: Partial<SpendFields>) =>
-    setSpendDraft((now) => ({ ...now, ...edited }));
+  const packsEdited =
+    packsDraft !== undefined &&
+    (packsDraft.size !== state.selectedRulePacks.length ||
+      state.selectedRulePacks.some((id) => !packsDraft.has(id)));
+  const changedRepos = state.repositories.flatMap(({ repo, enabled }) => {
+    const wanted = repoEnabled[repo] ?? enabled;
+    return wanted === enabled && !keptRepos.has(repo) ? [] : [{ repo, enabled: wanted }];
+  });
+  // As `useDraft`: a choice that's the stored one again is no edit.
+  if (packsDraft !== undefined && !packsEdited) setPacksDraft(undefined);
+  if (Object.keys(repoEnabled).length > changedRepos.length) {
+    setRepoEnabled(Object.fromEntries(changedRepos.map(({ repo, enabled }) => [repo, enabled])));
+  }
+
+  // The switch and its cap are one decision: an edit to either sends both, as shown.
+  const overageEdited = overageCapEdited || overageEnabledEdited;
+  const spendEdited = monthlyEdited || perRepoEdited || overageEdited;
 
   const refuse = (card: CardId, say: (text: string) => void, text: string): void => {
     say(text);
@@ -137,19 +156,21 @@ export function useOrgSettings({
   );
 
   async function saveRepositories(): Promise<void> {
-    if (state === undefined || state.repositories.length === 0) return;
     forget("repos");
+    if (changedRepos.length === 0) {
+      setRepoMsg(NO_CHANGES);
+      return;
+    }
+    const keep = () =>
+      setKeptRepos((now) => new Set([...now, ...changedRepos.map(({ repo }) => repo)]));
     setBusyKey("repos");
     setRepoMsg("");
     try {
-      const payload: { repo: string; enabled: boolean }[] = state.repositories.map(
-        (item: OrgSettingsRepositoryItem) => ({
-          repo: item.repo,
-          enabled: repoEnabled[item.repo] ?? item.enabled,
-        }),
-      );
-      const res = await post("/api/org/settings/repositories", { repositories: payload });
+      const res = await post("/api/org/settings/repositories", {
+        repositories: changedRepos,
+      });
       if (res.status >= 400) {
+        if (res.status >= 500) keep();
         refuse(
           "repos",
           setRepoMsg,
@@ -159,8 +180,10 @@ export function useOrgSettings({
       }
       setState(res.body as unknown as OrgSettingsState);
       setRepoEnabled({});
+      setKeptRepos(new Set());
       setRepoMsg("Saved repositories in scope.");
     } catch (error) {
+      if (mayBeStored(error)) keep();
       refuse("repos", setRepoMsg, errorText(error));
     } finally {
       setBusyKey(undefined);
@@ -220,7 +243,7 @@ export function useOrgSettings({
         return;
       }
       setLinearApiKey("");
-      setTeamKeysDraft(undefined);
+      setLinearTeamKeys(undefined);
       setState(res.body as unknown as OrgSettingsState);
       setLinearMsg("Saved encrypted Linear credentials.");
       await onTicketsChanged?.();
@@ -246,7 +269,7 @@ export function useOrgSettings({
         return;
       }
       setLinearApiKey("");
-      setTeamKeysDraft(undefined);
+      setLinearTeamKeys(undefined);
       setState(res.body as unknown as OrgSettingsState);
       setLinearMsg("Removed Linear credentials.");
       await onTicketsChanged?.();
@@ -259,23 +282,35 @@ export function useOrgSettings({
 
   async function saveSpendCaps(): Promise<void> {
     forget("spend");
-    const monthly = parseCapDraft(spend.monthlyUsd);
-    const perRepo = parseCapDraft(spend.perRepoMonthlyUsd);
-    const overage = parseCapDraft(spend.overageCapUsd);
-    if (monthly === "invalid" || perRepo === "invalid" || overage === "invalid") {
+    // Only what was edited: another owner may have changed the rest since.
+    const caps = [
+      ...(monthlyEdited ? [["monthlyUsd", parseCapDraft(monthly)] as const] : []),
+      ...(perRepoEdited ? [["perRepoMonthlyUsd", parseCapDraft(perRepo)] as const] : []),
+      ...(overageEdited ? [["overageCapUsd", parseCapDraft(overageCap)] as const] : []),
+    ];
+    if (caps.some(([, cap]) => cap === "invalid")) {
       setSpendMsg("Spend and overage caps must be non-negative numbers (or blank to unset).");
       return;
     }
+    if (!spendEdited) {
+      setSpendMsg(NO_CHANGES);
+      return;
+    }
+    const keep = () => {
+      keepMonthly();
+      keepPerRepo();
+      keepOverageCap();
+      keepOverageEnabled();
+    };
     setBusyKey("spend");
     setSpendMsg("");
     try {
       const res = await post("/api/org/settings/spend", {
-        monthlyUsd: monthly,
-        perRepoMonthlyUsd: perRepo,
-        overageCapUsd: overage,
-        overageEnabled,
+        ...Object.fromEntries(caps),
+        ...(overageEdited ? { overageEnabled } : {}),
       });
       if (res.status >= 400) {
+        if (res.status >= 500) keep();
         refuse(
           "spend",
           setSpendMsg,
@@ -284,9 +319,14 @@ export function useOrgSettings({
         return;
       }
       setState(res.body as unknown as OrgSettingsState);
-      setSpendDraft({});
+      // The stored amounts may be rounded ones.
+      setMonthly(undefined);
+      setPerRepo(undefined);
+      setOverageCap(undefined);
+      setOverageEnabled(undefined);
       setSpendMsg("Saved organization spend caps.");
     } catch (error) {
+      if (mayBeStored(error)) keep();
       refuse("spend", setSpendMsg, errorText(error));
     } finally {
       setBusyKey(undefined);
@@ -324,11 +364,6 @@ export function useOrgSettings({
 
   const linear: OrgSettingsLinearTicketView = state.tickets.linear;
 
-  const packsEdited =
-    packsDraft !== undefined &&
-    (packsDraft.size !== state.selectedRulePacks.length ||
-      state.selectedRulePacks.some((id) => !packsDraft.has(id)));
-  const stored = spendFields(state);
   const spendCard = {
     ...CARDS.spend,
     description: `${CARDS.spend.description.slice(0, -1)} ($${state.spend.overageUnitPriceUsd.toFixed(2)}/unit).`,
@@ -337,12 +372,7 @@ export function useOrgSettings({
     repositories: (
       <>
         <FoundCard {...CARDS.repos}>
-          {formState(
-            "repos",
-            state.repositories.some(
-              ({ repo, enabled }) => (repoEnabled[repo] ?? enabled) !== enabled,
-            ),
-          )}
+          {formState("repos", changedRepos.length > 0)}
           {state.repositories.length === 0 ? (
             <p className="muted">No repositories synced from the GitHub App installation yet.</p>
           ) : (
@@ -432,10 +462,7 @@ export function useOrgSettings({
     tickets: (
       <>
         <FoundCard {...CARDS.linear}>
-          {formState(
-            "linear",
-            linearApiKey !== "" || linearTeamKeys !== linear.teamKeys.join(", "),
-          )}
+          {formState("linear", linearApiKey !== "" || teamKeysEdited)}
           <div className="org-stack">
             <div className="byo-item__title-row">
               <Badge tone={linear.configured ? "accent" : "neutral"}>
@@ -474,7 +501,7 @@ export function useOrgSettings({
                 value={linearTeamKeys}
                 placeholder="ENG, PLATFORM"
                 disabled={busyKey !== undefined}
-                onChange={(event) => setTeamKeysDraft(event.target.value)}
+                onChange={(event) => setLinearTeamKeys(event.target.value)}
               />
             </div>
             <div className="welcome-step__actions">
@@ -505,20 +532,14 @@ export function useOrgSettings({
     spend: (
       <>
         <FoundCard {...spendCard}>
-          {formState(
-            "spend",
-            spend.monthlyUsd !== stored.monthlyUsd ||
-              spend.perRepoMonthlyUsd !== stored.perRepoMonthlyUsd ||
-              spend.overageCapUsd !== stored.overageCapUsd ||
-              overageEnabled !== stored.overageEnabled,
-          )}
+          {formState("spend", spendEdited)}
           <div className="org-stack">
             <div className="byo-form__row">
               <Switch
                 label="Allow pay-as-you-go overage"
                 checked={overageEnabled}
                 disabled={busyKey !== undefined}
-                onChange={(checked) => setSpend({ overageEnabled: checked })}
+                onChange={(checked) => setOverageEnabled(checked)}
               />
               <span className="muted">
                 {overageEnabled
@@ -533,10 +554,10 @@ export function useOrgSettings({
                 </label>
                 <TextField
                   id="org-monthly-cap"
-                  value={spend.monthlyUsd}
+                  value={monthly}
                   placeholder="150"
                   disabled={busyKey !== undefined}
-                  onChange={(event) => setSpend({ monthlyUsd: event.target.value })}
+                  onChange={(event) => setMonthly(event.target.value)}
                 />
               </div>
               <div className="byo-form__row">
@@ -545,10 +566,10 @@ export function useOrgSettings({
                 </label>
                 <TextField
                   id="org-repo-cap"
-                  value={spend.perRepoMonthlyUsd}
+                  value={perRepo}
                   placeholder="50"
                   disabled={busyKey !== undefined}
-                  onChange={(event) => setSpend({ perRepoMonthlyUsd: event.target.value })}
+                  onChange={(event) => setPerRepo(event.target.value)}
                 />
               </div>
               <div className="byo-form__row">
@@ -557,10 +578,10 @@ export function useOrgSettings({
                 </label>
                 <TextField
                   id="org-overage-cap"
-                  value={spend.overageCapUsd}
+                  value={overageCap}
                   placeholder="100"
                   disabled={busyKey !== undefined}
-                  onChange={(event) => setSpend({ overageCapUsd: event.target.value })}
+                  onChange={(event) => setOverageCap(event.target.value)}
                 />
               </div>
             </div>
