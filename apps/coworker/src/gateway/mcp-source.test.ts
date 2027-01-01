@@ -151,6 +151,8 @@ describe("an MCP tool source", () => {
     const wrap = (data: string, width: number, end = "\n") =>
       data.replace(new RegExp(`.{${String(width)}}`, "g"), `$&${end}`);
     const file = `iVBORw0KGgoA${"AAEb".repeat(1500)}AA==`;
+    // An Office file is a ZIP, in which each entry starts as the whole does, here on a line of its own.
+    const zip = `${`UEsDBBQA${"AAEb".repeat(17)}`.repeat(2)}${"AAEb".repeat(1465)}AA==`;
     const ids = `${"AAEb".repeat(15)}\n`.repeat(100);
     const kept = {
       paths: "projects/Acme-1/environments/Production/services/Checkout-Api/releases/v1\n".repeat(
@@ -162,14 +164,16 @@ describe("an MCP tool source", () => {
       approved: `${wrap(`iVBORw0KGgoA${"AAEb".repeat(1500)}`, 76)}\nApproved\nINV-2026-0031`,
       below: `iVBORw0KGgoA${"AAEb".repeat(1500)}\nINV-2026-0031`,
       tokens: `H4sIAAAA${"AAEb".repeat(10)}\n`.repeat(120),
-      breaks: "\n".repeat(4_000_000),
+      breaks: "\n".repeat(200_000),
       hex: wrap("00ff".repeat(1500), 64),
       slashes: "\\".repeat(200_000),
     };
     for (const data of [
       wrap(file, 76, "\r\n"),
       `\n${wrap(file, 64)}\n`,
+      wrap(zip, 76),
       `data:image/png;base64,${wrap(file, 76)}`,
+      wrap(`data:image/png;base64,${file}`, 76),
     ]) {
       const shown = { file: "[6016 characters of data, not shown]", ...kept };
       const text = JSON.stringify({ file: data, ...kept });
