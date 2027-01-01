@@ -873,6 +873,10 @@ main:focus {
   text-decoration: none;
 }
 
+.page-tabs .badge {
+  margin-left: var(--space-1);
+}
+
 .page-tabs a:hover {
   color: var(--ink);
 }
@@ -2100,8 +2104,15 @@ pre.body {
 
 /* Contributors: your credentials. */
 .credentials {
-  margin-top: var(--space-7);
   max-width: 52rem;
+}
+
+.credential .credential__use {
+  margin: 0;
+}
+
+.credential__use dd {
+  color: var(--ink);
 }
 
 .credential {
@@ -3392,6 +3403,24 @@ td .badge {
 
   .list .pr-cell a + a {
     margin-left: auto;
+  }
+
+  /* Someone's credentials: who, which provider, then each part on a line with its name. */
+  .list .list__person {
+    font-weight: 600;
+  }
+
+  .list :is(.list__runs-on, .list__stored, .list__expires, .list__last-used, .list__last-use) {
+    flex-basis: 100%;
+  }
+
+  .list
+    :is(.list__runs-on, .list__stored, .list__expires, .list__last-used, .list__last-use)::before {
+    position: static;
+    width: auto;
+    height: auto;
+    clip-path: none;
+    color: var(--ink-muted);
   }
 
   /* A finding: severity and category, title, path, state, pull request and when, Details. */

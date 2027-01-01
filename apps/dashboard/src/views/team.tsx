@@ -110,7 +110,10 @@ export function Team(props: ContributorsData): ReactNode {
       />
       {/* PRs turned away for their author's credentials (the access gate). */}
       <WaitingSection data={waiting} loadError={waitingError} />
-      <Section title="Everyone's credentials" description="A row per person and personal provider.">
+      <Section
+        title="Everyone else's credentials"
+        description="A row per person and personal provider."
+      >
         <List
           noun="row"
           rows={rowsOf(props)}
