@@ -305,6 +305,7 @@ describe("a change that's refused after its section was left", () => {
       "PUT /api/verify/environments/acme%2Fweb/staging/variables/PORT": no,
     });
     const { goTo } = renderSettings(<SettingsPage {...CLOUD} owner={true} login="ada" />);
+    fireEvent.click(screen.getByRole("checkbox", { name: /acme\/api/ }));
     fireEvent.click(screen.getByRole("button", { name: "Save repositories" }));
     goTo("models");
     await waitFor(() => expect(notMade()).toEqual([expect.stringMatching(/^Repositories.*No\.$/)]));
