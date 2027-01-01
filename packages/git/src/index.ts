@@ -16,6 +16,8 @@ export {
   reviewDiff,
   type ReadingDepth,
   type ChangedPath,
+  type FileKind,
+  type ModeChange,
   type RawDiff,
   type DiffOptions,
   type FileDiff,

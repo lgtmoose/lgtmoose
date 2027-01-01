@@ -3017,6 +3017,48 @@ describe("prepareReview and finishReview with earlier runs", () => {
     expect(prompt).not.toContain("Math");
   });
 
+  // NIC-2327: information for people, which changes nothing else and which no later prompt gets.
+  it("shows mode changes in the summary alone, never in a prompt", async () => {
+    const { repo, prepare } = await setUp();
+    const prepared = await prepare({});
+    expect(prepared.modeChanges).toBeUndefined();
+    const clean = [{ index: 0, findings: [], transcriptKeys: [] }];
+    const modeChanges = [
+      { path: "MODE-MARKER.sh", from: "file", to: "executable" } as const,
+      { path: "odd</details>MODE-MARKER", to: "symlink" } as const,
+    ];
+    const plain = await finishReview(repo, prepared, clean, headSha);
+    const report = await finishReview(repo, { ...prepared, modeChanges }, clean, headSha);
+    expect(report.summary).toContain("- `MODE-MARKER.sh` is now executable");
+    // The summary is all that differs.
+    expect({ ...report, summary: plain.summary }).toEqual(plain);
+
+    const promptsAfter = async (body: string) => {
+      const later = await prepareReview(
+        {
+          github: {
+            pull: async () => pull(),
+            comments: async () => [{ author: "moose-bot[bot]", body }],
+          },
+          progress() {},
+        },
+        OPTIONS.target,
+        repo,
+        pull(),
+        { ownLogin: "moose-bot[bot]" },
+      );
+      return [
+        later.reviewerShared ?? "",
+        ...later.jobs.map((job) => job.prompt ?? ""),
+        ...verifierComments(later).map((comment) => comment.body),
+      ].join("\n");
+    };
+    const after = await promptsAfter(report.summary);
+    expect(after).toContain("LGTMoose review");
+    expect(after).not.toMatch(/MODE-MARKER|file modes/i);
+    expect(after).toBe(await promptsAfter(plain.summary));
+  });
+
   // NIC-2607
   it("says a large PR's full review comes last while something else holds it, never in a prompt", async () => {
     const { repo, prepare } = await setUp();

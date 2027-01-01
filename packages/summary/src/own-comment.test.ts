@@ -69,6 +69,17 @@ describe("trimOwnComment", () => {
     expect(trimOwnComment(renderSummary(waits))).toBe(trimOwnComment(renderSummary(INPUT)));
   });
 
+  // NIC-2327
+  it("drops the file mode changes, whatever their paths hold", () => {
+    const paths = ["deploy.sh", "a\n</details>\nMARKER", "b</details>", "`c`<details>"];
+    const modes = {
+      ...INPUT,
+      modeChanges: paths.map((path) => ({ path, to: "executable" as const })),
+    };
+    expect(renderSummary(modes)).toContain("`deploy.sh` is new, and executable");
+    expect(trimOwnComment(renderSummary(modes))).toBe(trimOwnComment(renderSummary(INPUT)));
+  });
+
   // NIC-2612: figures for the owner, which no later prompt gets.
   it("drops the batches in the run details", () => {
     // A run with batches to name has other run details too: its usage, from the same records.

@@ -3,8 +3,11 @@ const MARKER = /^<!-- [\w:-]+ -->$/;
 
 /** The blocks of ours that later reviews don't need, by the fixed lines that open them. */
 const PROMPT = "<summary>🤖 Prompt for AI agents</summary>";
+/** The PR's file mode changes (NIC-2327): information for people. */
+export const FILE_MODES = "<summary>File modes</summary>";
 const BLOCKS: ReadonlySet<string> = new Set([
   PROMPT,
+  FILE_MODES,
   "<summary>Files</summary>",
   "<summary>Walkthrough</summary>",
   "<summary>Run details</summary>",
@@ -58,6 +61,8 @@ export function trimOwnComment(body: string): string {
     const opens = line === "<details>" || line === "<details open>";
     if (opens && i < lastClose && BLOCKS.has(summary)) {
       i = summary === PROMPT ? lastClose : lines.indexOf("</details>", i);
+      // With the blank line after it, so a later prompt is the same as without the block.
+      if (summary === FILE_MODES && lines[i + 1] === "") i += 1;
     } else if (
       !line.startsWith(FULL_REVIEW_LAST) &&
       !line.startsWith(ONE_MORE_REVIEW) &&
