@@ -301,6 +301,18 @@ export const unansweredNotice = (job: RunJob, mayHaveWritten: boolean): string =
     : "";
   return `_${lost}${look} If you have no complete answer from me, ask me here._`;
 };
+/** Whether a routine's run that ended so pauses its routine for good (`pauseRefusedRoutine`). */
+export function stopsRoutine(result: TurnResult): boolean {
+  if (result.kind === "refused-asker") return true;
+  return (
+    result.kind === "refused-admission" &&
+    ["guest", "other-workspace", "shared-channel"].includes(result.reason)
+  );
+}
+/** Ends a refusal that stops a routine: getting past it doesn't start the routine again (NIC-2710). */
+const ROUTINE_STOPPED_TEXT =
+  "*This routine has stopped, and won't start again by itself.* To have it again once this is fixed, an admin runs `/coworker routine add` in the channel it should post in, sets up its webhook again if it had one, and deletes the old one. `/coworker routine list` shows what it asks.";
+
 /** Posted after a reply when a later part failed (NIC-2146). Slack may still have taken that part. */
 export const REST_LOST_NOTICE = "_Part of this answer may be missing: I couldn't post all of it._";
 /** Posted once Slack is back, when `REST_LOST_NOTICE` couldn't be: maybe under later messages (NIC-2626). */
@@ -506,6 +518,11 @@ export async function runChatTurn(
     return { kind: "paused" };
   }
 
+  const refuse = async (result: TurnResult, reply: string): Promise<TurnResult> => {
+    const stops = job.kind === "routine" && stopsRoutine(result);
+    await first(noticeReply(stops ? `${reply}\n${ROUTINE_STOPPED_TEXT}` : reply));
+    return result;
+  };
   let admission: Admission;
   try {
     admission = await patiently(() => deps.admission(job));
@@ -517,15 +534,13 @@ export async function runChatTurn(
     return { kind: "failed", stage: "admission" };
   }
   if (!admission.admit) {
-    await first(noticeReply(admission.reply));
-    return { kind: "refused-admission", reason: admission.reason };
+    return refuse({ kind: "refused-admission", reason: admission.reason }, admission.reply);
   }
 
   // What admission read of the asker may have expired since, so this can meet the limit too.
   const asker = await patiently(() => resolvePrincipal(deps.identity, account));
   if (!asker.ok) {
-    await first(noticeReply(asker.reply));
-    return { kind: "refused-asker", reason: asker.reason };
+    return refuse({ kind: "refused-asker", reason: asker.reason }, asker.reply);
   }
   const principal = asker.principal;
   // An admin may have paused the coworker during a wait. When this can't be read, the queue retries.

@@ -34,6 +34,7 @@ import {
   OVER_BUDGET_NOTICE,
   PAUSED_NOTICE,
   runChatTurn,
+  stopsRoutine,
   UpdateLimitedError,
   type ChatPoster,
   type SpendGate,
@@ -813,6 +814,27 @@ describe("runChatTurn", () => {
     expect(ids[1]).toBe(ids[0]);
     expect(new Set(ids).size).toBe(3);
   });
+
+  it.each(["guest", "other-workspace", "shared-channel", "not-mapped", "channel-off"])(
+    "says that a routine stopped when its run's refusal stops it: %s (NIC-2710)",
+    async (reason) => {
+      const refusal = { admit: false, reason, reply: "Sorry." } as never;
+      const base = deps();
+      const refused: Partial<TurnDeps> =
+        reason === "not-mapped"
+          ? { identity: { ...base.identity, personByEmail: async () => undefined } }
+          : { admission: async () => refusal };
+      const textOf = async (asked: Parameters<typeof runChatTurn>[0]) => {
+        const { p, log } = poster();
+        const result = await runChatTurn(asked, deps({ ...refused, poster: p }), live());
+        return { text: JSON.stringify(log), stops: stopsRoutine(result) };
+      };
+      const run = await textOf({ ...job, kind: "routine", routineId: "7" });
+      expect(run.stops).toBe(reason !== "channel-off");
+      expect(run.text.includes("This routine has stopped")).toBe(run.stops);
+      expect((await textOf(job)).text).not.toContain("This routine has stopped");
+    },
+  );
 
   it("runs a routine's run as its creator, in its header's thread, from its prompt (NIC-1959)", async () => {
     const routineJob = {

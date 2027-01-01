@@ -194,6 +194,9 @@ function spendCode(text: string): string {
 
 /** How the Messages API words an empty prepaid balance: a 400 that nothing else tells apart. */
 const NO_CREDIT = /credit balance is too low/i;
+/** How it words a spending limit the team set itself, also a 400 (NIC-2706). */
+const OWN_LIMIT = /reached your specified (workspace )?API usage limits/i;
+const SPENDING_LIMIT = "The model provider's spending limit is reached.";
 const ACCOUNT_REASONS = new Map([
   [401, "The model provider refused the key."],
   [402, "The model provider refused the call for billing."],
@@ -209,9 +212,11 @@ function accountRefusal(
   const { status, errorCode } = error as { status?: unknown; errorCode?: unknown };
   if (typeof status !== "number") return undefined;
   if (typeof errorCode === "string" && SPEND_LIMIT_CODES.has(errorCode)) {
-    return { status, reason: "The model provider's spending limit is reached." };
+    return { status, reason: SPENDING_LIMIT };
   }
-  const noCredit = status === 400 && error instanceof Error && NO_CREDIT.test(error.message);
+  const message = status === 400 && error instanceof Error ? error.message : "";
+  if (OWN_LIMIT.test(message)) return { status, reason: SPENDING_LIMIT };
+  const noCredit = NO_CREDIT.test(message);
   const reason = ACCOUNT_REASONS.get(noCredit ? 402 : status);
   return reason === undefined ? undefined : { status, reason };
 }

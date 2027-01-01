@@ -49,6 +49,7 @@ export function drizzleVerifyRunStore(
           setup: row.setup as VerifyRunSetup,
           status: row.status,
           blocking: row.blocking,
+          requestKey: row.requestKey,
           ...(found.installationId === null ? {} : { installationId: found.installationId }),
           ...(row.nonce === null ? {} : { nonce: row.nonce }),
         };

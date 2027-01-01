@@ -27,6 +27,7 @@ import { checkVerifyVariables } from "@lgtmoose/verify-environments";
 import { z } from "zod";
 import { BEFORE_ANY_EVENT } from "./job.js";
 import type { ControlDeps, RunStore, VerifyVariableSources } from "./ports.js";
+import { automaticRunRefusalAt, isAutomaticRun } from "./verify-auto.js";
 import { postVerifyRunComment, reasonCode, type VerifyRunEnd } from "./verify-comment.js";
 import { computeCostUsd, taskCostUsd, type VerifyCompute } from "./verify-compute.js";
 import { recordVerifyFindings, verifyOutcome, type VerifyFindingStore } from "./verify-findings.js";
@@ -39,8 +40,9 @@ import { autoSetup, autoSetupHint, setupInput } from "./verify-setup-auto.js";
  * 1. **Prepare** (`prepareVerifyRun`, control task): reads the run's environment secret, clones
  *    the run's head commit, packs it (without `.git`) into `runs/<id>/checkout.tar.gz` as the
  *    review path does, and writes the runner's input, with the environment's values and a new
- *    nonce for the run (NIC-1398), which it records. A run that can't be given to the runner as
- *    it is today (a ready URL off loopback, no scenarios for the head, a secret that doesn't
+ *    nonce for the run (NIC-1398), which it records. A run nobody asked for (NIC-1987) is checked
+ *    again first (`automaticRunRefusalAt`), and one that no longer qualifies is blocked with no
+ *    comment. A run that can't be given to the runner as it is today (a ready URL off loopback, no scenarios for the head, a secret that doesn't
  *    exist or isn't an environment) is recorded `blocked` here and never starts. With
  *    `verify.apps` (NIC-1873), the scenarios are the run's app's, and a head with none for that
  *    app blocks the run as `no_app_scenarios`. So is one whose runner compute would
@@ -207,6 +209,8 @@ export interface VerifyRunRow {
   status: "queued" | "running" | "passed" | "failed" | "blocked";
   /** `verify.blocking` at the base when the run was accepted: its findings block the merge. */
   blocking: boolean;
+  /** What asked for it: a command's comment or review, or `automaticRequestKey` (NIC-1987). */
+  requestKey: string;
   /** The installation the PR's `pull_requests` row records; undefined when it has no row. */
   installationId?: number;
   /** The nonce prepare put in the runner's input (NIC-1398); undefined before prepare. */
@@ -384,6 +388,26 @@ export async function prepareVerifyRun(
   if (row === undefined) throw new Error("No such verify run.");
   const { app } = row;
   if (row.status !== "queued" && row.status !== "running") return { run: false };
+  if (isAutomaticRun(row)) {
+    const [owner, repo] = row.repo.split("/") as [string, string];
+    const refusal = await automaticRunRefusalAt(
+      () => deps.github(job.installationId),
+      { owner, repo, number: row.prNumber },
+      row.headSha,
+    );
+    if (refusal !== undefined) {
+      // An earlier attempt may have left both, and no finish runs for a run that never starts.
+      await deps.store.delete(verifyRunKeys(row.id).input);
+      await deps.spend?.store.settle(row.id, 0);
+      // Nobody asked for the run, so nothing is posted.
+      await deps.verifyRuns.settle(row.id, "blocked", `automatic run not started (${refusal})`);
+      deps.log("automatic verify run blocked before it started", {
+        verifyRunId: row.id,
+        reason: refusal,
+      });
+      return { run: false };
+    }
+  }
   const blocked = async (reason: string): Promise<VerifyRunPrepared> => {
     const settled = await deps.verifyRuns.settle(row.id, "blocked", reason);
     deps.log("verify run blocked before it started", { verifyRunId: row.id, reason });
