@@ -122,7 +122,7 @@ const TEAM_SOURCES: readonly string[] = ["github", "linear", "sentry"];
 
 /** The reply to `/coworker connect` with a team source, which nobody connects (NIC-2705). */
 export function teamSourceText(source: string): string {
-  return `You don't connect \`${source}\` yourself: where an admin has set it up, I already read it with the team's token. Just ask me.`;
+  return `\`${source}\` needs no connecting: once an admin has set it up, I read it with the team's token. If I can't answer from it, ask an admin.`;
 }
 
 /** Logged so an operator who restores an older database knows who to tell (NIC-2159). */
@@ -254,8 +254,7 @@ export const NOT_CHANNEL_PAUSED_TEXT = `I wasn't paused in this channel, so noth
 export const STILL_OFF_TEXT =
   "I'm still off in this channel, so I won't answer here until an admin runs `/coworker on`.";
 /** `/coworker allow` in a channel that hadn't paused yet but would have once found public. */
-export const PAUSE_CLEARED_TEXT =
-  "I wasn't paused in this channel. I won't pause here if it's made public, until someone asks me here while it's private and I'm on.";
+export const PAUSE_CLEARED_TEXT = `I wasn't paused in this channel. I won't pause here if it's made public, until someone asks me here while it's private and I'm on. ${IF_PAUSED_TEXT}`;
 
 export const SWITCH_REFUSED_TEXT = "Only the coworker's admins can turn me on or off in a channel.";
 /** Slack sends no mention from a channel the app isn't in (NIC-2587). */

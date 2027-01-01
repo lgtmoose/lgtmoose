@@ -390,6 +390,9 @@ describe("handleSlackCommands (NIC-1633)", () => {
       );
     expect(await say("U-other", "C-public")).toBe(ALLOW_REFUSED_TEXT);
     expect(allowed).toEqual([]);
+    for (const text of [ALLOWED_TEXT, NOT_CHANNEL_PAUSED_TEXT, PAUSE_CLEARED_TEXT]) {
+      expect(text).toContain("`/coworker resume`");
+    }
     expect(await say("U-admin", "C-public")).toBe(ALLOWED_TEXT);
     expect(await say("U-admin", "C-public")).toBe(NOT_CHANNEL_PAUSED_TEXT);
     expect(await say("U-admin", "C-other")).toBe(NOT_CHANNEL_PAUSED_TEXT);
