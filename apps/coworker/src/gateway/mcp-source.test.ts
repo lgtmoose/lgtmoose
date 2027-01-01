@@ -159,15 +159,16 @@ describe("an MCP tool source", () => {
       mail: wrap(Buffer.from("The order is overdue. ".repeat(400)).toString("base64"), 76),
       ids,
       signed: `${wrap(file, 76)}\nRegards`,
+      approved: `${wrap(`iVBORw0KGgoA${"AAEb".repeat(1500)}`, 76)}\nApproved\nINV-2026-0031`,
       breaks: "\n".repeat(4_000_000),
       hex: wrap("00ff".repeat(1500), 64),
       slashes: "\\".repeat(200_000),
     };
-    for (const [width, end] of [
-      [76, "\r\n"],
-      [64, "\n"],
-    ] as const) {
-      const data = wrap(file, width, end);
+    for (const data of [
+      wrap(file, 76, "\r\n"),
+      `\n${wrap(file, 64)}\n`,
+      `data:image/png;base64,${wrap(file, 76)}`,
+    ]) {
       const shown = { file: "[6016 characters of data, not shown]", ...kept };
       const text = JSON.stringify({ file: data, ...kept });
       const results: McpCallResult[] = [
