@@ -117,6 +117,14 @@ export interface SourceConnections {
 export const NO_SOURCES_TEXT =
   "I can't connect any source yet. An admin adds a custom source to `coworker.sources`, and my chat secret needs the Slack app's OAuth client and my bot user id (`U…`).";
 
+/** The sources that take the team's token, named in the config's schema (`TEAM_SOURCES`). */
+const TEAM_SOURCES: readonly string[] = ["github", "linear", "sentry"];
+
+/** The reply to `/coworker connect` with a team source, which nobody connects (NIC-2705). */
+export function teamSourceText(source: string): string {
+  return `You don't connect \`${source}\` yourself: where an admin has set it up, I already read it with the team's token. Just ask me.`;
+}
+
 /** Logged so an operator who restores an older database knows who to tell (NIC-2159). */
 function logDisconnect(userId: string, source: string): void {
   console.warn("coworker: a person disconnected a source", { by: userId, source });
@@ -237,8 +245,8 @@ export const ALREADY_PAUSED_TEXT =
 export const RESUMED_TEXT = "Resumed. I'm answering again.";
 export const NOT_PAUSED_TEXT = "I wasn't paused, so nothing changed.";
 export const ALLOW_REFUSED_TEXT = "Only the coworker's admins can lift my pause in a channel.";
-export const ALLOWED_TEXT = "I'm no longer paused in this channel.";
-export const NOT_CHANNEL_PAUSED_TEXT = "I wasn't paused in this channel, so nothing changed.";
+export const ALLOWED_TEXT = `I'm no longer paused in this channel. ${IF_PAUSED_TEXT}`;
+export const NOT_CHANNEL_PAUSED_TEXT = `I wasn't paused in this channel, so nothing changed. ${IF_PAUSED_TEXT}`;
 /**
  * Added to the `/coworker allow` reply in a channel that is off (NIC-1689): lifting a pause doesn't
  * turn the coworker on.
@@ -454,6 +462,14 @@ export async function handleSlackCommands(
     // It names a source that isn't set up, or isn't any more.
     const earlier =
       verb === "disconnect" && words.length === 2 ? ` ${EARLIER_DISCONNECT_TEXT}` : "";
+    if (
+      verb === "connect" &&
+      words.length === 2 &&
+      TEAM_SOURCES.includes(source) &&
+      connections?.sources.includes(source) !== true
+    ) {
+      return ephemeral(teamSourceText(source));
+    }
     if (connections === undefined || connections.sources.length === 0) {
       return ephemeral(NO_SOURCES_TEXT + earlier);
     }

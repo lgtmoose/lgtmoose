@@ -100,7 +100,8 @@ const OUTCOME_TEXT: Record<CardOutcome, string> = {
 const FAILURE_TEXT: Record<ActionFailure, string> = {
   interrupted:
     "It stopped while it ran, so I can't tell whether the change was made. It won't run again: check before you ask again.",
-  "not-allowed": "The write rule no longer lets you make this change, so nothing was sent.",
+  "not-allowed":
+    "You may no longer make this change, so nothing was sent: the write rule no longer lists you for it, or I no longer answer you. An admin can check both.",
   paused: "The coworker was paused, so nothing was sent.",
   "writes-off":
     "An admin turned writes off, for this source or for every source, so nothing was sent.",
