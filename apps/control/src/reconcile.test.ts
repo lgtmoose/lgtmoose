@@ -1396,6 +1396,49 @@ describe("PRs out of review", () => {
     return { asked, marks };
   }
 
+  it("clears the close of the PRs GitHub lists as open, with no other read and nothing queued", async () => {
+    const reviewed = { headSha: HEAD, lastReviewedSha: HEAD };
+    const pulls = [pull({ number: 3 }), pull({ number: 4, draft: true })];
+    const sweep = async (turnedOff = new Set<string>(), fail = false) => {
+      const records = new Map([
+        [3, recorded({ id: "pr-3", ...reviewed })],
+        [4, recorded({ id: "pr-4", ...reviewed })],
+      ]);
+      const context = setup({ pulls, records });
+      const asked: [string, number[]][] = [];
+      context.deps.store.clearClosed = async (repo, open) => {
+        asked.push([repo, open.map(({ number }) => number)]);
+        if (fail) throw new Error("db down");
+        return 2;
+      };
+      const counts = await reconcile({ ...context.deps, turnedOff });
+      return { ...context, asked, counts };
+    };
+    const on = await sweep();
+    expect(on.asked).toEqual([["acme/shop", [3, 4]]]);
+    expect([on.sent, on.stateReads]).toEqual([[], []]);
+    expect(on.counts).toMatchObject({ errors: 0 });
+    // In a repository turned off too: it's a record, not a review.
+    expect((await sweep(new Set(["acme/shop"]))).asked).toEqual(on.asked);
+    // A write that fails is counted, and the sweep goes on.
+    expect((await sweep(new Set(), true)).counts).toMatchObject({ openPullRequests: 1, errors: 1 });
+  });
+
+  it("clears no close when the open list wasn't read, or is empty", async () => {
+    const asked: unknown[] = [];
+    const clearClosed = async (repo: string) => asked.push(repo);
+    const failing = setup({ pulls: [pull({ number: 3 })] });
+    failing.deps.store.clearClosed = clearClosed;
+    failing.github.openPulls = async () => {
+      throw new Error("rate limited");
+    };
+    expect(await reconcile(failing.deps)).toMatchObject({ errors: 1 });
+    const empty = setup({ pulls: [] });
+    empty.deps.store.clearClosed = clearClosed;
+    await reconcile(empty.deps);
+    expect(asked).toEqual([]);
+  });
+
   it("records closed PRs in one write per repository, once each is read as closed", async () => {
     const context = setup({ pulls: [pull({ number: 3 }), pull({ number: 4 })] });
     const some = withClosed(context, [1, 2]);
