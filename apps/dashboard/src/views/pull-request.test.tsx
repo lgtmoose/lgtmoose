@@ -108,7 +108,7 @@ describe("a pull request's page", () => {
   it("leaves out the filters only when there's nothing to filter", () => {
     window.history.replaceState(null, "", "/findings?repo=acme%2Fapi&pr=7&severity=nit");
     show(APPROVED);
-    expect(screen.getByText("No open findings.")).toBeTruthy();
+    expect(screen.getByText("None of LGTMoose's own findings are open.")).toBeTruthy();
     expect(screen.queryByRole("search")).toBeNull();
     cleanup();
     show(DECISION, { findings: [FINDING] });
