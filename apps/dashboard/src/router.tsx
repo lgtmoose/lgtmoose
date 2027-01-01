@@ -426,8 +426,8 @@ export function App({
   }, [shown]);
 
   // The link or button that asked for this page may have gone with the last one: start from the
-  // page, not from the top of the document.
-  useEffect(() => {
+  // page, not from the top of the document. In the same step that shows the page.
+  useLayoutEffect(() => {
     if (shown.load > 1 && page !== undefined && document.activeElement === document.body) {
       document.getElementById("main")?.focus({ preventScroll: true });
     }
