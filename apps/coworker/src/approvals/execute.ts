@@ -4,6 +4,7 @@ import type { ChatAccount, PendingAction } from "../contracts/index.js";
 import {
   EXCLUDED_TOOLS,
   errorKind,
+  TeamTokenRefusedError,
   type McpConnection,
   type WriteAllowance,
 } from "../gateway/index.js";
@@ -62,7 +63,7 @@ export const CHECK_WAIT_MS = 20_000;
  * action's id in `_meta` as its idempotency key, for a source that reads one. The outcome is a fixed
  * code: no text from the source's answer is kept or returned. Checks that meet the chat app's rate
  * limit all run again after it, for up to `CHECK_WAIT_MS` (NIC-2450); any other check that throws fails the action
- * as `check-failed`, a connection that can't be opened as `not-connected`, and a source that throws, times out or answers `isError` fails it as
+ * as `check-failed`, a connection that can't be opened as `not-connected`, one that refuses the write token as `token-refused`, and a source that throws, times out or answers `isError` fails it as
  * `source-failed`; either is logged with the error's kind only.
  *
  * Not covered: a source that ignores the idempotency key and gets the call but doesn't answer in
@@ -136,7 +137,7 @@ export async function runApprovedAction(
       actionId: action.id,
       ...errorKind(error),
     });
-    return failed("not-connected");
+    return failed(error instanceof TeamTokenRefusedError ? "token-refused" : "not-connected");
   }
   try {
     const result = await connection.callTool(own, action.args, {
@@ -156,7 +157,7 @@ export async function runApprovedAction(
       actionId: action.id,
       ...errorKind(error),
     });
-    return failed("source-failed");
+    return failed(error instanceof TeamTokenRefusedError ? "token-refused" : "source-failed");
   } finally {
     await connection.close().catch(() => undefined);
   }

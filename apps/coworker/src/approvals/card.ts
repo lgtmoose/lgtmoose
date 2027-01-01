@@ -107,6 +107,8 @@ const FAILURE_TEXT: Record<ActionFailure, string> = {
   "check-failed": "I couldn't check the write rule again, so nothing was sent. You can try again.",
   "no-write-token": "Its source has no write access set up, so nothing was sent.",
   "not-connected": "I couldn't connect to its source, so nothing was sent. You can try again.",
+  "token-refused":
+    "Its source refused the team's token for writes, so nothing was sent. An admin must check that token.",
   "source-failed":
     "The source answered with an error, or didn't answer in time. If it didn't answer, the change may have been made: check before you ask again.",
 };

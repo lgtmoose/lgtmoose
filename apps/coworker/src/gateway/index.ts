@@ -43,6 +43,7 @@ export {
   SOURCE_TIMEOUT_MS,
   teamSources,
   teamWriters,
+  TeamTokenRefusedError,
   type PersonalSourceConfig,
   type TeamSourceConfig,
 } from "./sources.js";
