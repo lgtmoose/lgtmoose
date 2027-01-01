@@ -244,7 +244,15 @@ export function countedByGate<Listed extends ListedFinding>(listed: readonly Lis
  * whether a review is running, so the words don't claim to know.
  */
 function findingsMeaning(decision: RunDecision, listed: readonly ListedFinding[]): string[] {
-  const open = countedByGate(listed).filter(({ severity }) => severity !== "nit");
+  const { decision: outcome, blocking = 0, shouldFix = 0, holds } = decision;
+  const counts = { blocking, should_fix: shouldFix, nit: 0 };
+  // The gate drops an outdated one whose file the pull request no longer changes, which the list
+  // can't say: it's named only when the decision counted one like it, or requested changes.
+  const open = countedByGate(listed).filter(
+    ({ severity, status }) =>
+      severity !== "nit" &&
+      (status !== "outdated" || counts[severity] > 0 || outcome === "request_changes"),
+  );
   const names = [
     open.some(({ severity }) => severity === "blocking") ? "blocking" : "",
     open.some(({ severity }) => severity === "should_fix") ? "should-fix" : "",
@@ -266,12 +274,16 @@ function findingsMeaning(decision: RunDecision, listed: readonly ListedFinding[]
     }
     return lines;
   }
-  const { decision: outcome, blocking = 0, shouldFix = 0 } = decision;
   // A run from before counts were kept requested changes for a finding all the same.
   const counted = blocking > 0 || shouldFix > 0 || outcome === "request_changes";
   if (outcome === "approve" || !counted) return [];
+  // A review doesn't decide again for a declined verify finding, unless it has files left to read.
+  const verify =
+    holds?.includes("incomplete") === true
+      ? ""
+      : " (after declining a verify run's finding, `full review`)";
   return [
-    "None of LGTMoose's own findings listed here holds approval now. If one was just declined or closed, comment `review`, unless one is already running. Otherwise it's something that isn't listed here, such as a ticket's requirement or another reviewer's comment: settle that first.",
+    `None of LGTMoose's own findings listed here holds approval now. If one was just declined or closed, comment \`review\`, unless one is already running${verify}. Otherwise it's something that isn't listed here, such as a ticket's requirement or another reviewer's comment: settle that first.`,
   ];
 }
 

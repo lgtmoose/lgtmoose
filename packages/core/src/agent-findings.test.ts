@@ -606,15 +606,27 @@ describe("why a decision held (NIC-1145)", () => {
       expect(countsNote(decided, outdated(category))).toBeUndefined();
     }
     expect(decisionMeaning(decided, outdated("correctness")).join()).not.toContain("every");
+    // One the gate dropped, as the pull request no longer changes its file: the decision didn't
+    // count it, so nothing asks to fix it.
+    const draft = { ...base, holds: ["draft" as const] };
+    for (const decision of [fromDecide([]), draft]) {
+      expect(decisionMeaning(decision, outdated("money"))).toEqual(decisionMeaning(decision, []));
+    }
     expect(countsNote(decided, outdated("correctness"))).toBeDefined();
   });
 
   it("claims neither why nothing counts any more nor that a review would help", () => {
     for (const severity of ["blocking", "should_fix"] as const) {
       expect(decisionMeaning(fromDecide([severity]), [])).toEqual([
-        "None of LGTMoose's own findings listed here holds approval now. If one was just declined or closed, comment `review`, unless one is already running. Otherwise it's something that isn't listed here, such as a ticket's requirement or another reviewer's comment: settle that first.",
+        "None of LGTMoose's own findings listed here holds approval now. If one was just declined or closed, comment `review`, unless one is already running (after declining a verify run's finding, `full review`). Otherwise it's something that isn't listed here, such as a ticket's requirement or another reviewer's comment: settle that first.",
       ]);
     }
+  });
+
+  it("never asks for a full review where finishing the review is what decides", () => {
+    const unfinished = decisionMeaning(fromDecide(["blocking"], { complete: false }), []);
+    expect(unfinished.join()).toContain("Comment `review` to finish it, not `full review`.");
+    expect(unfinished.at(-1)).toContain("unless one is already running. Otherwise");
   });
 
   // Each decision the gate can make, with any one or two findings listed now that count, or none.
@@ -670,10 +682,16 @@ describe("why a decision held (NIC-1145)", () => {
           // What only the decision saw, such as a ticket's requirement, and may still hold it.
           for (const unlisted of sets)
             for (const ours of sets)
-              for (const now of listings)
+              for (const listing of listings)
                 for (const recorded of [true, false]) {
                   const { outcome, counts, holds } = gated([...ours, ...unlisted]);
                   if (outcome === "skipped") throw new Error("not a recorded decision");
+                  // Not an outdated one it didn't count: its file isn't in the change any more.
+                  const known = recorded ? counts : { blocking: 0, should_fix: 0 };
+                  const now = listing.filter(
+                    ({ status, severity }) =>
+                      status === "open" || known[severity] > 0 || outcome === "request_changes",
+                  );
                   const again = gated([...now.map(({ severity }) => severity), ...unlisted]);
                   const kept = {
                     blocking: counts.blocking,
@@ -684,7 +702,7 @@ describe("why a decision held (NIC-1145)", () => {
                   const none = { blocking: undefined, shouldFix: undefined, nits: undefined };
                   const lines = decisionMeaning(
                     { ...base, ...none, decision: outcome, ...(recorded ? kept : {}) },
-                    [...ignored, ...now],
+                    [...ignored, ...listing],
                   );
                   const text = lines.join("\n");
                   const toFix = lines.find((line) => line.includes("is fixed or declined")) ?? "";
@@ -734,7 +752,8 @@ describe("why a decision held (NIC-1145)", () => {
                   };
                   cases += 1;
                   for (const [rule, kept] of Object.entries(rules)) {
-                    if (!kept) wrong.add(`${rule}: ${outcome}, ${JSON.stringify(now)}: ${text}`);
+                    if (!kept)
+                      wrong.add(`${rule}: ${outcome}, ${JSON.stringify(listing)}: ${text}`);
                   }
                 }
         }
