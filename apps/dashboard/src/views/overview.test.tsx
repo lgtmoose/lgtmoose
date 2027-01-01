@@ -383,8 +383,8 @@ describe("the Overview", () => {
     stubAll({ ...CALM, "GET /api/findings": { body: { findings } } });
     show();
     expect(await lines()).toHaveLength(5);
-    expect(screen.getByText(/^2 more pull requests are in/).textContent).toBe(
-      "2 more pull requests are in Findings and Runs.",
+    expect(screen.getByText(/^Only the first 5 of 7 /).textContent).toBe(
+      "Only the first 5 of 7 pull requests that need a look are listed. The rest are in Findings and Runs.",
     );
   });
 
